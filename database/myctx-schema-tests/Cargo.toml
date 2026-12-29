@@ -21,6 +21,7 @@ age = { workspace = true }
 myctx-admin = { workspace = true }
 myctx-keyfiles = { workspace = true }
 myctx-sealing = { workspace = true }
+myctx-sources = { workspace = true }
 myctx-types = { workspace = true }
 percent-encoding = { workspace = true }
 rstest = { workspace = true }

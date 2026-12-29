@@ -7,8 +7,8 @@ use jiff_sqlx::ToSqlx;
 use myctx_caller::ServiceError;
 use myctx_config::load_server_key;
 use myctx_db::{Keys, RowTimestamp, RowValidated, format_ts};
-use myctx_sources::LoginBinding;
 use myctx_sources::store::{SourceRecord, parse_source_row};
+use myctx_sources::{LoginBinding, Plugins};
 use myctx_types::{CircleName, DisplayName, OidcIssuer, OidcSubject, RecordKind, UserId, Username};
 use secrecy::SecretString;
 use serde::Serialize;
@@ -755,6 +755,7 @@ async fn preflight_merge_collisions(
     dst: &ResolvedUser,
     personal_documents_policy: MergePersonalDocumentsPolicy,
     keys: &Keys,
+    plugins: &Plugins,
 ) -> Result<Vec<SourceRecord>> {
     // 1. Preflight import key collisions when moving personal documents.
     if personal_documents_policy == MergePersonalDocumentsPolicy::Move {
@@ -807,15 +808,13 @@ async fn preflight_merge_collisions(
     let sources = src_source_rows
         .iter()
         .map(|row| {
-            let source = parse_source_row(row)?;
-            source
-                .open_login::<serde_json::Value>(keys)
-                .with_context(|| {
-                    format!(
-                        "the login of source {:?} ({}) does not open",
-                        source.name, source.id
-                    )
-                })?;
+            let source = parse_source_row(plugins, row)?;
+            source.open_login(keys).with_context(|| {
+                format!(
+                    "the login of source {:?} ({}) does not open",
+                    source.name, source.id
+                )
+            })?;
             Ok(source)
         })
         .collect::<Result<Vec<_>>>()?;
@@ -1214,14 +1213,14 @@ async fn apply_merge_documents_sources_and_identities(
 
     // Reassign `ingest.sources`, with each login encrypted for its new owner, and `ingest.email_triage`.
     for source in sources {
-        let login = keys.open_login(&source.login_binding().place(), &source.login)?;
-        let moved = LoginBinding::new(source.id, dst.id, &source.config);
+        let login = source.open_login(keys)?;
+        let moved = LoginBinding::new(source.id, dst.id, &source.settings.endpoint);
         sqlx::query(
             "UPDATE ingest.sources SET owner_user_id = $2, login = $3, updated_at = now() WHERE id = $1",
         )
         .bind(source.id.as_uuid())
         .bind(dst.id.as_uuid())
-        .bind(keys.seal_login(&moved.place(), &login)?.as_bytes())
+        .bind(moved.seal(keys, &login)?.as_bytes())
         .execute(&mut **tx)
         .await?;
     }
@@ -1333,6 +1332,7 @@ pub async fn merge_users(
     pool: &PgPool,
     args: &UsersMergeArgs,
     server_key: Option<&SecretString>,
+    plugins: &Plugins,
 ) -> Result<MergeReport> {
     assert_owner(pool).await?;
     // Only logins are encrypted for their owner.
@@ -1356,7 +1356,8 @@ pub async fn merge_users(
 
     let (src, dst) = lock_merge_users_pair(&mut tx, &args.from, &args.into).await?;
     let sources =
-        preflight_merge_collisions(&mut tx, &src, &dst, args.personal_documents, &keys).await?;
+        preflight_merge_collisions(&mut tx, &src, &dst, args.personal_documents, &keys, plugins)
+            .await?;
     let plan = load_merge_membership_plan(&mut tx, &src, &dst, args.personal_documents).await?;
 
     if args.dry_run {
@@ -1753,7 +1754,7 @@ pub async fn ownership_transfer_document(
     })
 }
 
-pub async fn run_users_cmd(args: UsersArgs) -> Result<()> {
+pub async fn run_users_cmd(args: UsersArgs, plugins: &Plugins) -> Result<()> {
     let url = resolve_owner_database_url(args.database_url.as_deref())?;
     let pool = connect_same_version(&url).await?;
     let res = match args.command {
@@ -1900,7 +1901,8 @@ pub async fn run_users_cmd(args: UsersArgs) -> Result<()> {
             Ok(())
         }
         UsersCommand::Merge(merge_args) => {
-            let report = merge_users(&pool, &merge_args, load_server_key()?.as_ref()).await?;
+            let report =
+                merge_users(&pool, &merge_args, load_server_key()?.as_ref(), plugins).await?;
             println!("{}", serde_json::to_string_pretty(&report)?);
             Ok(())
         }

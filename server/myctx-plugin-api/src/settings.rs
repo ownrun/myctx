@@ -1,0 +1,39 @@
+use std::time::Duration;
+
+use anyhow::Context as _;
+use myctx_types::{SyncMode, SyncPart};
+use serde::Serialize;
+use serde_json::{Map, Value};
+
+use crate::PluginError;
+
+/// The checked settings of one connection. The plugin reads `saved`, and the rest is what everybody else needs of it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Settings {
+    /// The JSON in the database. It is an object with a field `sync_mode`.
+    pub saved: Value,
+    /// The server that gets the login. Every saved login names it, so this text must stay the same.
+    pub endpoint: String,
+    pub sync_mode: SyncMode,
+    pub sync_every: Duration,
+    /// What syncs on its own, such as folders. Empty if there are no parts.
+    pub parts: Vec<SyncPart>,
+    /// Whether an import also saves files, if nobody says otherwise.
+    pub saves_files: bool,
+    /// What the log of a change shows besides the name.
+    pub noted: Map<String, Value>,
+}
+
+impl Settings {
+    /// The JSON of settings that the plugin has checked.
+    pub fn json(settings: &impl Serialize) -> Result<Value, PluginError> {
+        Ok(serde_json::to_value(settings).context("the settings have no JSON")?)
+    }
+
+    pub fn set_sync_mode(&mut self, mode: SyncMode) {
+        self.sync_mode = mode;
+        if let Some(saved) = self.saved.as_object_mut() {
+            saved.insert("sync_mode".to_owned(), mode.as_str().into());
+        }
+    }
+}

@@ -1,3 +1,4 @@
+mod another_system;
 mod approvals;
 mod circles_and_links;
 mod console_circles_api;
@@ -77,6 +78,11 @@ async fn assistants_mark_as_sensitive() -> Result<()> {
 #[tokio::test]
 async fn earlier_versions_come_back() -> Result<()> {
     with_server(async |env| saving::earlier_versions_come_back(env).await).await
+}
+
+#[tokio::test]
+async fn notebooks_are_a_source_too() -> Result<()> {
+    with_server(async |env| another_system::notebooks(env).await).await
 }
 
 #[tokio::test]

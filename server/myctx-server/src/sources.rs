@@ -7,18 +7,21 @@ use myctx_caller::Caller;
 use myctx_config::{Config, DbRole};
 use myctx_db::db::DbPools;
 use myctx_options::stores;
+use myctx_plugin_imap::{ImapCredentials, ImapSourceConfig, ImapTransport as _, LiveImapTransport};
 use myctx_sources::store::{
     SourceChange, SourceOwner, create_source_with_limit, list_user_sources, update_source_tx,
 };
 use myctx_sources::{
-    Connections, CredentialUpdate, ImapCredentials, ImapSourceConfig, ImapTlsMode,
-    ImapTransport as _, LiveImapTransport, SourceAuditActor, SourceAuditMeta, SourceConfig,
-    SourceRecord, SourceSyncEngine, SyncMode, SyncOutcome,
+    Connections, Login, LoginChange, SourceAuditActor, SourceAuditMeta, SourceRecord,
+    SourceSyncEngine, SyncOutcome,
 };
-use myctx_types::{EffectiveScopes, SourceName, SourceUuid, UserId, Username};
+use myctx_types::{
+    EffectiveScopes, ImapTlsMode, SourceKind, SourceName, SourceUuid, SyncMode, UserId, Username,
+};
 use zeroize::Zeroizing;
 
 use crate::options::sync_options;
+use crate::plugins::plugins;
 use crate::run::connect_database;
 
 async fn start_engine() -> Result<(DbPools, SourceSyncEngine)> {
@@ -29,7 +32,7 @@ async fn start_engine() -> Result<(DbPools, SourceSyncEngine)> {
     let blobs: Arc<dyn BlobStore> = Arc::new(stores::open_registry(&config).await?);
     // Drop and zeroize all raw age private identities immediately after eager boot validation.
     config.secrets.drop_private_keys();
-    let engine = SourceSyncEngine::new(sync_options(&config), pools.clone(), blobs);
+    let engine = SourceSyncEngine::new(sync_options(&config), pools.clone(), blobs, plugins());
     Ok((pools, engine))
 }
 
@@ -186,7 +189,7 @@ pub async fn upsert_source(args: ImapSource, password: impl Read) -> Result<Upse
         sync_mode,
     };
     imap_cfg
-        .validate_and_normalize(config.sources.max_initial_messages)
+        .validate_and_normalize()
         .map_err(|e| anyhow::anyhow!("{e}"))?;
 
     if !args.no_test {
@@ -210,7 +213,8 @@ pub async fn upsert_source(args: ImapSource, password: impl Read) -> Result<Upse
     )]
     let caller = Caller::new(owner_user_id, EffectiveScopes::console_full(), "sync-cli")
         .with_reason("myctx upsert-source");
-    let existing = list_user_sources(&Connections::new(pools.clone()), &caller)
+    let connections = Connections::new(pools.clone(), plugins());
+    let existing = list_user_sources(&connections, &caller)
         .await
         .map_err(|e| anyhow::anyhow!("{e}"))?
         .into_iter()
@@ -221,31 +225,29 @@ pub async fn upsert_source(args: ImapSource, password: impl Read) -> Result<Upse
         username: &owner_role,
     };
     let (record, created) = if let Some(prev) = existing {
-        let Some(prev_imap) = prev.imap_config() else {
+        if prev.kind != SourceKind::Imap {
             pools.close().await;
             anyhow::bail!(
                 "source {:?} already exists as a non-IMAP connector ({})",
                 prev.name,
                 prev.kind.as_str()
             );
-        };
-        imap_cfg.sender_rules = prev_imap.sender_rules.clone();
-        imap_cfg.only_matching_rules = prev_imap.only_matching_rules;
-        imap_cfg.max_initial_messages = prev_imap.max_initial_messages;
-        imap_cfg.poll_interval = prev_imap.poll_interval;
-        let cfg_enum = SourceConfig::Imap(imap_cfg);
+        }
+        let kept: ImapSourceConfig = serde_json::from_value(prev.settings.saved)?;
+        imap_cfg.sender_rules = kept.sender_rules;
+        imap_cfg.only_matching_rules = kept.only_matching_rules;
+        imap_cfg.max_initial_messages = kept.max_initial_messages;
+        imap_cfg.poll_interval = kept.poll_interval;
         let updated = update_source_tx(
-            pools
-                .begin_write_tx(&caller)
-                .await
-                .map_err(|e| anyhow::anyhow!("{e}"))?,
-            pools.keys(),
+            &connections,
+            &caller,
             owner,
             prev.id,
             SourceChange {
                 name,
-                config: cfg_enum,
-                credentials: CredentialUpdate::Replace(creds),
+                kind: SourceKind::Imap,
+                settings: imap_cfg.settings()?,
+                login: LoginChange::New(Login::of(&creds)?),
                 enabled: true,
             },
             audit_meta,
@@ -258,14 +260,15 @@ pub async fn upsert_source(args: ImapSource, password: impl Read) -> Result<Upse
         (updated, false)
     } else {
         let inserted = create_source_with_limit(
-            &pools,
+            &connections,
             &caller,
             owner,
             config.sources.max_sources_per_user,
             SourceChange {
                 name,
-                config: SourceConfig::Imap(imap_cfg),
-                credentials: CredentialUpdate::Replace(creds),
+                kind: SourceKind::Imap,
+                settings: imap_cfg.settings()?,
+                login: LoginChange::New(Login::of(&creds)?),
                 enabled: true,
             },
             audit_meta,

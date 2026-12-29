@@ -11,9 +11,12 @@ use futures_util::TryStreamExt;
 use jiff::Timestamp;
 use jiff::civil::Date;
 use myctx_email::parse_rfc5322_header_preview;
-use myctx_outbound::resolve_public_host;
-use myctx_plugin_api::PluginError;
-use myctx_types::{BoxFuture, ImapFolder, ImapTlsMode, ImapUid, ImapUidValidity, ValidationError};
+use myctx_outbound::{ResolveError, resolve_public_host};
+use myctx_plugin_api::{FIND_NEW_TIMEOUT, Failure, PluginError, Reason};
+use myctx_types::{
+    BoxFuture, ImapFolder, ImapMessageFetchRef, ImapTlsMode, ImapUid, ImapUidValidity,
+    ValidationError,
+};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 use tokio::time::{Instant as TokioInstant, timeout, timeout_at};
@@ -28,7 +31,7 @@ const _: () = assert!(!matches!(log::STATIC_MAX_LEVEL, log::LevelFilter::Trace))
 
 const IMAP_CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 const IMAP_OP_TIMEOUT: Duration = Duration::from_secs(45);
-pub const IMAP_SESSION_TIMEOUT: Duration = Duration::from_secs(180);
+const IMAP_SESSION_TIMEOUT: Duration = FIND_NEW_TIMEOUT;
 const IMAP_FETCH_BATCH_SIZE: usize = 10;
 const MAX_LIST_FOLDERS: usize = 500;
 const MAX_SEARCH_LIMIT: usize = 50;
@@ -92,24 +95,6 @@ pub struct ImapSearchHit {
     pub size_bytes: u32,
     pub unseen: bool,
     pub has_attachments: bool,
-}
-
-/// Target `(folder, uid, uidvalidity)` reference for batched read-only IMAP fetches.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct ImapMessageFetchRef {
-    pub folder: ImapFolder,
-    pub uid: ImapUid,
-    pub uidvalidity: ImapUidValidity,
-}
-
-impl ImapMessageFetchRef {
-    pub fn try_new(folder: &str, uid: u32, uidvalidity: u32) -> Result<Self, ValidationError> {
-        Ok(Self {
-            folder: ImapFolder::try_new(folder)?,
-            uid: ImapUid::try_new(uid)?,
-            uidvalidity: ImapUidValidity::try_new(uidvalidity)?,
-        })
-    }
 }
 
 /// Result of an on-demand read-only IMAP search.
@@ -221,7 +206,9 @@ impl ImapTransport for LiveImapTransport {
         allowed_private_hosts: &'a [String],
     ) -> BoxFuture<'a, Result<Vec<String>, PluginError>> {
         Box::pin(async move {
-            let mut session = connect_and_login(cfg, creds, allowed_private_hosts).await?;
+            let mut session = connect_and_login(cfg, creds, allowed_private_hosts)
+                .await
+                .map_err(PluginError::Unavailable)?;
             let names: Vec<async_imap::types::Name> = timeout(IMAP_OP_TIMEOUT, async {
                 let mut list_stream = session
                     .list(Some(""), Some("*"))
@@ -246,7 +233,14 @@ impl ImapTransport for LiveImapTransport {
                 Ok::<_, anyhow::Error>(collected)
             })
             .await
-            .context("IMAP LIST timed out")??;
+            .map_err(|elapsed| {
+                failure(
+                    Reason::TimedOut,
+                    anyhow::Error::from(elapsed).context("IMAP LIST timed out"),
+                )
+            })
+            .and_then(|names| names.map_err(|error| failure(Reason::Other, error)))
+            .map_err(PluginError::Unavailable)?;
 
             logout_best_effort(&mut session).await;
 
@@ -321,10 +315,13 @@ impl ImapTransport for LiveImapTransport {
                 let caps = timeout(IMAP_OP_TIMEOUT, session.capabilities())
                     .await
                     .map_err(|_elapsed| {
-                        PluginError::Unavailable("IMAP CAPABILITY timed out.".into())
+                        PluginError::unavailable(Reason::TimedOut, "IMAP CAPABILITY timed out.")
                     })?
                     .map_err(|e| {
-                        PluginError::Unavailable(format!("IMAP CAPABILITY failed: {e}"))
+                        PluginError::unavailable(
+                            Reason::Other,
+                            format!("IMAP CAPABILITY failed: {e}"),
+                        )
                     })?;
                 caps.has_str("LITERAL+") || caps.has_str("LITERAL-")
             } else {
@@ -350,8 +347,12 @@ impl ImapTransport for LiveImapTransport {
 
             let uid_set = timeout(IMAP_OP_TIMEOUT, session.uid_search(&search_query))
                 .await
-                .map_err(|_elapsed| PluginError::Unavailable("IMAP UID SEARCH timed out.".into()))?
-                .map_err(|e| PluginError::Unavailable(format!("IMAP UID SEARCH failed: {e}")))?;
+                .map_err(|_elapsed| {
+                    PluginError::unavailable(Reason::TimedOut, "IMAP UID SEARCH timed out.")
+                })?
+                .map_err(|e| {
+                    PluginError::unavailable(Reason::Other, format!("IMAP UID SEARCH failed: {e}"))
+                })?;
 
             let mut matched_uids: Vec<ImapUid> =
                 uid_set.into_iter().filter_map(ImapUid::new).collect();
@@ -371,14 +372,13 @@ impl ImapTransport for LiveImapTransport {
                 });
             }
 
-            let wanted_set: HashSet<ImapUid> = matched_uids.iter().copied().collect();
             let seq_set = format_uid_seq_set(&matched_uids);
             let max_responses = matched_uids.len().saturating_mul(2).saturating_add(16);
 
             let fetches = uid_fetch_bounded_app(
                 &mut session,
                 &seq_set,
-                "(UID FLAGS RFC822.SIZE BODY.PEEK[HEADER])",
+                SEARCH_FIELDS,
                 matched_uids.len(),
                 max_responses,
                 "IMAP header fetch",
@@ -388,46 +388,11 @@ impl ImapTransport for LiveImapTransport {
 
             logout_best_effort(&mut session).await;
 
-            let mut seen_uids = HashSet::with_capacity(matched_uids.len());
-            let mut hits = Vec::with_capacity(matched_uids.len());
-            fetches.into_iter().for_each(|f| {
-                let Some(uid) = f.uid.and_then(ImapUid::new) else {
-                    return;
-                };
-                if !wanted_set.contains(&uid) || !seen_uids.insert(uid) {
-                    return;
-                }
-                let is_seen = f
-                    .flags()
-                    .any(|fl| matches!(fl, async_imap::types::Flag::Seen));
-                let size_bytes = f.size.unwrap_or(0);
-                let preview = f
-                    .header()
-                    .map(parse_rfc5322_header_preview)
-                    .unwrap_or_else(|| parse_rfc5322_header_preview(b""));
-                hits.push(ImapSearchHit {
-                    uid,
-                    from: preview.from,
-                    to: preview.to,
-                    subject: preview.subject,
-                    date: preview.date,
-                    message_id: preview.message_id,
-                    in_reply_to: preview.in_reply_to,
-                    references: preview.references,
-                    size_bytes,
-                    unseen: !is_seen,
-                    has_attachments: preview.has_attachments,
-                });
-            });
-
-            // Return newest UIDs first so agents see the most recent matching mail at the top.
-            hits.sort_by_key(|a| std::cmp::Reverse(a.uid));
-
             Ok(ImapSearchResult {
                 folder,
                 uidvalidity,
                 total_matches,
-                messages: hits,
+                messages: search_hits(&fetches, &matched_uids),
             })
         })
     }
@@ -481,6 +446,41 @@ impl ImapTransport for LiveImapTransport {
     }
 }
 
+const SEARCH_FIELDS: &str = "(UID FLAGS RFC822.SIZE BODY.PEEK[HEADER])";
+
+/// Newest first. A response with only flags can come before the one with the header.
+fn search_hits(fetches: &[async_imap::types::Fetch], wanted: &[ImapUid]) -> Vec<ImapSearchHit> {
+    let mut seen_uids = HashSet::with_capacity(wanted.len());
+    let mut hits: Vec<ImapSearchHit> = fetches
+        .iter()
+        .filter_map(|f| {
+            let uid = f.uid.and_then(ImapUid::new)?;
+            let preview = parse_rfc5322_header_preview(f.header()?);
+            if !wanted.contains(&uid) || !seen_uids.insert(uid) {
+                return None;
+            }
+            let is_seen = f
+                .flags()
+                .any(|fl| matches!(fl, async_imap::types::Flag::Seen));
+            Some(ImapSearchHit {
+                uid,
+                from: preview.from,
+                to: preview.to,
+                subject: preview.subject,
+                date: preview.date,
+                message_id: preview.message_id,
+                in_reply_to: preview.in_reply_to,
+                references: preview.references,
+                size_bytes: f.size.unwrap_or(0),
+                unseen: !is_seen,
+                has_attachments: preview.has_attachments,
+            })
+        })
+        .collect();
+    hits.sort_by_key(|hit| std::cmp::Reverse(hit.uid));
+    hits
+}
+
 fn format_uid_seq_set(uids: &[ImapUid]) -> String {
     uids.iter()
         .map(ImapUid::to_string)
@@ -509,7 +509,7 @@ async fn connect_and_login_app(
 ) -> Result<ImapSession, PluginError> {
     connect_and_login(cfg, creds, allowed_private_hosts)
         .await
-        .map_err(|e| PluginError::Unavailable(format!("IMAP connection failed: {e}")))
+        .map_err(|e| PluginError::unavailable(e.reason, format!("IMAP connection failed: {e}")))
 }
 
 async fn examine_folder_app<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug>(
@@ -518,8 +518,9 @@ async fn examine_folder_app<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debu
     session_deadline: TokioInstant,
 ) -> Result<async_imap::types::Mailbox, PluginError> {
     if TokioInstant::now() >= session_deadline {
-        return Err(PluginError::Unavailable(
-            "IMAP session exceeded overall deadline.".into(),
+        return Err(PluginError::unavailable(
+            Reason::TimedOut,
+            "IMAP session exceeded overall deadline.",
         ));
     }
     match timeout_at(
@@ -531,22 +532,23 @@ async fn examine_folder_app<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debu
         Ok(Ok(mb)) => Ok(mb),
         Ok(Err(e)) => {
             logout_best_effort(session).await;
-            Err(PluginError::Invalid(format!(
+            Err(PluginError::Refused(format!(
                 "Unable to open IMAP folder {:?}: {e}",
                 folder.as_str()
             )))
         }
         Err(_) => {
             if TokioInstant::now() >= session_deadline {
-                return Err(PluginError::Unavailable(
-                    "IMAP session exceeded overall deadline.".into(),
+                return Err(PluginError::unavailable(
+                    Reason::TimedOut,
+                    "IMAP session exceeded overall deadline.",
                 ));
             }
             logout_best_effort(session).await;
-            Err(PluginError::Unavailable(format!(
-                "IMAP EXAMINE {:?} timed out.",
-                folder.as_str()
-            )))
+            Err(PluginError::unavailable(
+                Reason::TimedOut,
+                format!("IMAP EXAMINE {:?} timed out.", folder.as_str()),
+            ))
         }
     }
 }
@@ -613,8 +615,9 @@ async fn uid_fetch_bounded_app<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::D
     session_deadline: TokioInstant,
 ) -> Result<Vec<async_imap::types::Fetch>, PluginError> {
     if TokioInstant::now() >= session_deadline {
-        return Err(PluginError::Unavailable(
-            "IMAP session exceeded overall deadline.".into(),
+        return Err(PluginError::unavailable(
+            Reason::TimedOut,
+            "IMAP session exceeded overall deadline.",
         ));
     }
     match timeout_at(
@@ -626,16 +629,23 @@ async fn uid_fetch_bounded_app<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::D
         Ok(Ok(v)) => Ok(v),
         Ok(Err(e)) => {
             logout_best_effort(session).await;
-            Err(PluginError::Unavailable(format!("{op_label} failed: {e}")))
+            Err(PluginError::unavailable(
+                Reason::Other,
+                format!("{op_label} failed: {e}"),
+            ))
         }
         Err(_) => {
             if TokioInstant::now() >= session_deadline {
-                return Err(PluginError::Unavailable(
-                    "IMAP session exceeded overall deadline.".into(),
+                return Err(PluginError::unavailable(
+                    Reason::TimedOut,
+                    "IMAP session exceeded overall deadline.",
                 ));
             }
             logout_best_effort(session).await;
-            Err(PluginError::Unavailable(format!("{op_label} timed out.")))
+            Err(PluginError::unavailable(
+                Reason::TimedOut,
+                format!("{op_label} timed out."),
+            ))
         }
     }
 }
@@ -878,10 +888,13 @@ async fn fetch_messages_by_uid_inner(
     })
     .await
     .map_err(|_elapsed| {
-        PluginError::Unavailable(format!(
-            "IMAP message fetch session exceeded {}s deadline.",
-            IMAP_SESSION_TIMEOUT.as_secs()
-        ))
+        PluginError::unavailable(
+            Reason::TimedOut,
+            format!(
+                "IMAP message fetch session exceeded {}s deadline.",
+                IMAP_SESSION_TIMEOUT.as_secs()
+            ),
+        )
     })?
 }
 
@@ -909,9 +922,10 @@ async fn fetch_messages_by_uid_on_session<S: AsyncRead + AsyncWrite + Unpin + Se
 
             for chunk in uids.chunks(IMAP_FETCH_BATCH_SIZE) {
                 if TokioInstant::now() >= session_deadline {
-                    return Err(PluginError::Unavailable(
-                        "IMAP message fetch session exceeded overall deadline.".into(),
-                    ));
+                    return Err(PluginError::unavailable(
+            Reason::TimedOut,
+            "IMAP message fetch session exceeded overall deadline.",
+        ));
                 }
                 let seq_set = format_uid_seq_set(chunk);
                 let wanted: HashSet<ImapUid> = chunk.iter().copied().collect();
@@ -972,10 +986,11 @@ async fn fetch_messages_by_uid_on_session<S: AsyncRead + AsyncWrite + Unpin + Se
                     let Some(uid) = f.uid.and_then(ImapUid::new) else {
                         continue;
                     };
+                    // A response with only flags can come before the one with the body.
+                    let Some(body) = f.body() else { continue };
                     if !wanted.contains(&uid) || !seen_bodies.insert(uid) {
                         continue;
                     }
-                    let Some(body) = f.body() else { continue };
                     if body.len() > max_message_bytes {
                         logout_best_effort(session).await;
                         return Err(PluginError::TooLarge(format!(
@@ -1018,7 +1033,10 @@ async fn fetch_messages_by_uid_on_session<S: AsyncRead + AsyncWrite + Unpin + Se
     })
     .await
     .map_err(|_elapsed| {
-        PluginError::Unavailable("IMAP message fetch session exceeded overall deadline.".into())
+        PluginError::unavailable(
+            Reason::TimedOut,
+            "IMAP message fetch session exceeded overall deadline.",
+        )
     })?
 }
 
@@ -1268,89 +1286,155 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for BoundedStream<S> {
 type TlsImapStream = BoundedStream<tokio_rustls::client::TlsStream<TcpStream>>;
 type ImapSession = async_imap::Session<TlsImapStream>;
 
+fn failure(reason: Reason, error: impl Into<anyhow::Error>) -> Failure {
+    Failure {
+        reason,
+        error: error.into(),
+    }
+}
+
+/// One step on the way to a session. `reason` is for a server that answers in time, but not with a yes.
+async fn step<T, E: Into<anyhow::Error>>(
+    reason: Reason,
+    name: &str,
+    failed: String,
+    work: impl Future<Output = Result<T, E>>,
+) -> Result<T, Failure> {
+    timeout(IMAP_CONNECT_TIMEOUT, work)
+        .await
+        .map_err(|elapsed| {
+            failure(
+                Reason::TimedOut,
+                anyhow::Error::from(elapsed).context(format!("{name} timed out")),
+            )
+        })?
+        .map_err(|error| failure(reason, error.into().context(failed)))
+}
+
 async fn connect_and_login(
     cfg: &ImapSourceConfig,
     creds: &ImapCredentials,
     allowed_private_hosts: &[String],
-) -> Result<ImapSession> {
+) -> Result<ImapSession, Failure> {
     let addrs = resolve_public_host(
         &cfg.host,
         cfg.port,
         allowed_private_hosts,
         IMAP_CONNECT_TIMEOUT,
     )
-    .await?;
-    let tls_connector = build_tls_connector()?;
+    .await
+    .map_err(|error| {
+        let reason = if matches!(error, ResolveError::TimedOut(_)) {
+            Reason::TimedOut
+        } else {
+            Reason::Other
+        };
+        failure(reason, error)
+    })?;
+    let tls_connector = build_tls_connector().map_err(|error| failure(Reason::Tls, error))?;
     let server_name = ServerName::try_from(cfg.host.clone())
-        .with_context(|| format!("invalid TLS server name {:?}", cfg.host))?;
+        .with_context(|| format!("invalid TLS server name {:?}", cfg.host))
+        .map_err(|error| failure(Reason::Tls, error))?;
 
-    let tcp = timeout(IMAP_CONNECT_TIMEOUT, TcpStream::connect(&addrs[..]))
-        .await
-        .with_context(|| format!("TCP connect to {}:{} timed out", cfg.host, cfg.port))?
-        .with_context(|| format!("TCP connect to {}:{} failed", cfg.host, cfg.port))?;
+    let name = format!("TCP connect to {}:{}", cfg.host, cfg.port);
+    let tcp = step(
+        Reason::Other,
+        &name,
+        format!("{name} failed"),
+        TcpStream::connect(&addrs[..]),
+    )
+    .await?;
 
     let client = match cfg.tls_mode {
         ImapTlsMode::Implicit => {
-            let tls_stream = timeout(
-                IMAP_CONNECT_TIMEOUT,
+            let name = format!("TLS handshake with {}", cfg.host);
+            let tls_stream = step(
+                Reason::Tls,
+                &name,
+                format!("{name} failed"),
                 tls_connector.connect(server_name, tcp),
             )
-            .await
-            .with_context(|| format!("TLS handshake with {} timed out", cfg.host))?
-            .with_context(|| format!("TLS handshake with {} failed", cfg.host))?;
+            .await?;
 
             let mut client = async_imap::Client::new(BoundedStream::new(
                 tls_stream,
                 MAX_IMAP_SESSION_READ_BYTES,
             ));
-            let greeting = timeout(IMAP_CONNECT_TIMEOUT, client.read_response())
-                .await
-                .context("IMAP greeting timed out")?
-                .context("IMAP greeting read failed")?;
-            check_imap_greeting(greeting.as_ref().map(|r| r.parsed()), "IMAP greeting")?;
+            let name = "IMAP greeting";
+            let greeting = step(
+                Reason::Other,
+                name,
+                format!("{name} read failed"),
+                client.read_response(),
+            )
+            .await?;
+            check_imap_greeting(greeting.as_ref().map(|r| r.parsed()), name)
+                .map_err(|error| failure(Reason::Other, error))?;
             client
         }
         ImapTlsMode::StartTls => {
             let mut plain_client = async_imap::Client::new(BoundedStream::new(tcp, 64 * 1024));
-            let greeting = timeout(IMAP_CONNECT_TIMEOUT, plain_client.read_response())
-                .await
-                .context("IMAP STARTTLS greeting timed out")?
-                .context("IMAP STARTTLS greeting read failed")?;
-            check_imap_greeting(
-                greeting.as_ref().map(|r| r.parsed()),
-                "IMAP STARTTLS greeting",
-            )?;
+            let name = "IMAP STARTTLS greeting";
+            let greeting = step(
+                Reason::Tls,
+                name,
+                format!("{name} read failed"),
+                plain_client.read_response(),
+            )
+            .await?;
+            check_imap_greeting(greeting.as_ref().map(|r| r.parsed()), name)
+                .map_err(|error| failure(Reason::Tls, error))?;
 
-            timeout(
-                IMAP_CONNECT_TIMEOUT,
+            step(
+                Reason::Tls,
+                "IMAP STARTTLS command",
+                "IMAP server rejected STARTTLS upgrade".into(),
                 plain_client.run_command_and_check_ok("STARTTLS", None),
             )
-            .await
-            .context("IMAP STARTTLS command timed out")?
-            .context("IMAP server rejected STARTTLS upgrade")?;
+            .await?;
 
             let plain_tcp = plain_client.into_inner().inner;
-            let tls_stream = timeout(
-                IMAP_CONNECT_TIMEOUT,
+            let name = format!("STARTTLS handshake with {}", cfg.host);
+            let tls_stream = step(
+                Reason::Tls,
+                &name,
+                format!("{name} failed"),
                 tls_connector.connect(server_name, plain_tcp),
             )
-            .await
-            .with_context(|| format!("STARTTLS handshake with {} timed out", cfg.host))?
-            .with_context(|| format!("STARTTLS handshake with {} failed", cfg.host))?;
+            .await?;
 
             async_imap::Client::new(BoundedStream::new(tls_stream, MAX_IMAP_SESSION_READ_BYTES))
         }
     };
 
-    let session = timeout(
+    timeout(
         IMAP_CONNECT_TIMEOUT,
         client.login(&creds.username, &creds.password),
     )
     .await
-    .context("IMAP LOGIN timed out")?
-    .map_err(|(err, _client)| anyhow::anyhow!("IMAP LOGIN failed: {err}"))?;
+    .context("IMAP LOGIN timed out")
+    .map_err(|error| failure(Reason::TimedOut, error))?
+    .map_err(|(err, _client)| {
+        failure(
+            Reason::LoginRefused,
+            login_refused(&err.to_string(), &creds.password),
+        )
+    })
+}
 
-    Ok(session)
+/// People see this text, so it must not repeat the password if the server did.
+fn login_refused(answer: &str, password: &str) -> anyhow::Error {
+    // The command puts a backslash before quotes, and the error does it again and escapes control characters.
+    let plain = |text: &str| text.replace(['\\', '"'], "");
+    let (shown, escaped) = (plain(answer), password.escape_debug().to_string());
+    if [password, &escaped]
+        .iter()
+        .any(|text| shown.contains(&plain(text)))
+    {
+        anyhow::anyhow!("IMAP LOGIN failed")
+    } else {
+        anyhow::anyhow!("IMAP LOGIN failed: {answer}")
+    }
 }
 
 fn build_tls_connector() -> Result<TlsConnector> {
@@ -1555,6 +1639,8 @@ mod tests {
         stall_body_uid: Option<u32>,
         // RFC822.SIZE reported for every UID instead of the real body length.
         declared_size: Option<usize>,
+        // A response with only flags comes before each one with a body or header.
+        flags_first: bool,
     ) -> anyhow::Result<(
         async_imap::Session<BoundedStream<tokio::io::DuplexStream>>,
         tokio::task::JoinHandle<()>,
@@ -1622,7 +1708,8 @@ mod tests {
                         break;
                     };
                     let mut out = Vec::new();
-                    let is_size = query.to_ascii_uppercase().contains("RFC822.SIZE");
+                    let is_size = query == "(UID RFC822.SIZE)";
+                    let section = if query == SEARCH_FIELDS { "HEADER" } else { "" };
                     for raw_uid in seq_set.split(',') {
                         let Ok(uid) = raw_uid.trim().parse::<u32>() else {
                             continue;
@@ -1639,9 +1726,14 @@ mod tests {
                             if stall_body_uid == Some(uid) {
                                 std::future::pending::<()>().await;
                             }
+                            if flags_first {
+                                out.extend_from_slice(
+                                    format!("* {uid} FETCH (UID {uid} FLAGS ())\r\n").as_bytes(),
+                                );
+                            }
                             out.extend_from_slice(
                                 format!(
-                                    "* {uid} FETCH (UID {uid} BODY[] {{{}}}\r\n",
+                                    "* {uid} FETCH (UID {uid} BODY[{section}] {{{}}}\r\n",
                                     body_bytes.len()
                                 )
                                 .as_bytes(),
@@ -1698,7 +1790,7 @@ mod tests {
         // (size check done at 60ms, first body not before 120ms) gathers nothing and must abort
         // cleanly at the session deadline even though each fetch is far below IMAP_OP_TIMEOUT (45s).
         let (mut session, server_task) =
-            spawn_mock_imap_session(25, Duration::from_millis(60), None, None).await?;
+            spawn_mock_imap_session(25, Duration::from_millis(60), None, None, false).await?;
         let started = TokioInstant::now();
         let deadline = started + Duration::from_millis(100);
         let Err(err) =
@@ -1720,7 +1812,7 @@ mod tests {
         // 2. fetch_messages_by_uid_on_session: same tarpit across 25 UIDs must return
         // BadGateway when the session deadline expires.
         let (mut session2, server_task2) =
-            spawn_mock_imap_session(25, Duration::from_millis(60), None, None).await?;
+            spawn_mock_imap_session(25, Duration::from_millis(60), None, None, false).await?;
         let started2 = TokioInstant::now();
         let deadline2 = started2 + Duration::from_millis(150);
         let uids = (1u32..=25)
@@ -1742,7 +1834,7 @@ mod tests {
             );
         };
         assert!(
-            matches!(err2, PluginError::Unavailable(ref msg) if msg.contains("deadline")),
+            matches!(err2, PluginError::Unavailable(ref err) if err.reason == Reason::TimedOut),
             "expected BadGateway deadline error, got: {err2:?}"
         );
         assert!(
@@ -1754,7 +1846,7 @@ mod tests {
 
         // 3. Fast server within the session deadline succeeds and returns all 12 messages.
         let (mut session3, server_task3) =
-            spawn_mock_imap_session(12, Duration::ZERO, None, None).await?;
+            spawn_mock_imap_session(12, Duration::ZERO, None, None, false).await?;
         let ok_res = fetch_folder_on_session(
             &mut session3,
             &cfg,
@@ -1769,6 +1861,66 @@ mod tests {
         assert_eq!(ok_res.highest_seen_uid, ImapUid::new(12));
         server_task3.abort();
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_response_with_only_flags_does_not_hide_the_message() -> anyhow::Result<()> {
+        let deadline = TokioInstant::now() + Duration::from_secs(5);
+        let uids = [1, 2].map(ImapUid::try_new);
+        let uids = uids.into_iter().collect::<Result<Vec<_>, _>>()?;
+        let (mut session, server_task) =
+            spawn_mock_imap_session(2, Duration::ZERO, None, None, true).await?;
+        let label = "IMAP header fetch";
+        let set = format_uid_seq_set(&uids);
+        let headers =
+            uid_fetch_bounded_app(&mut session, &set, SEARCH_FIELDS, 2, 20, label, deadline)
+                .await?;
+        let hits = search_hits(&headers, &uids);
+        let listed: Vec<_> = hits
+            .iter()
+            .map(|hit| (hit.uid.get(), hit.subject.as_str()))
+            .collect();
+        assert_eq!(listed, [(2, "Hi"), (1, "Hi")]);
+
+        let groups = vec![(
+            ImapFolder::try_new("INBOX")?,
+            ImapUidValidity::try_new(42)?,
+            uids,
+        )];
+        let messages =
+            fetch_messages_by_uid_on_session(&mut session, groups, 1024, true, 2, deadline).await?;
+        assert_eq!(messages.len(), 2);
+        assert!(
+            messages
+                .iter()
+                .all(|m| m.raw_rfc822.ends_with(b"Hello world\r\n"))
+        );
+        server_task.abort();
+        Ok(())
+    }
+
+    #[test]
+    fn an_answer_with_the_password_is_left_out() {
+        [
+            ("no such login: alice horse battery", "horse battery"),
+            (
+                r#"code: None, info: Some("LOGIN \"a\\\"b\\\\c\"")"#,
+                r#"a"b\c"#,
+            ),
+            (
+                r#"code: None, info: Some("LOGIN horse\tbattery")"#,
+                "horse\tbattery",
+            ),
+        ]
+        .into_iter()
+        .for_each(|(answer, password)| {
+            let shown = login_refused(answer, password).to_string();
+            assert_eq!(shown, "IMAP LOGIN failed", "{answer}");
+        });
+        assert_eq!(
+            login_refused("too many tries", "horse battery").to_string(),
+            "IMAP LOGIN failed: too many tries"
+        );
     }
 
     fn mock_folder_cfg() -> anyhow::Result<ImapSourceConfig> {
@@ -1795,7 +1947,7 @@ mod tests {
         // The server never answers the body fetch of UID 2: the pass ends at the session deadline
         // and still succeeds with UID 1, so the cursor advances to 1.
         let (mut session, server_task) =
-            spawn_mock_imap_session(12, Duration::ZERO, Some(2), None).await?;
+            spawn_mock_imap_session(12, Duration::ZERO, Some(2), None, false).await?;
         let res = fetch_folder_on_session(
             &mut session,
             &cfg,
@@ -1814,13 +1966,11 @@ mod tests {
 
         // The next pass starts at UID 2, gathers nothing and reports the failure.
         let cursor = ImapCursor {
-            source_id: myctx_types::SourceUuid::now_v7(),
-            folder: inbox.clone(),
             uidvalidity: res.uidvalidity,
             last_uid: res.highest_seen_uid,
         };
         let (mut session2, server_task2) =
-            spawn_mock_imap_session(12, Duration::ZERO, Some(2), None).await?;
+            spawn_mock_imap_session(12, Duration::ZERO, Some(2), None, false).await?;
         let Err(err) = fetch_folder_on_session(
             &mut session2,
             &cfg,
@@ -1849,7 +1999,7 @@ mod tests {
         let declared = MAX_FOLDER_PASS_BYTES + 1;
         let inbox = ImapFolder::try_new("INBOX")?;
         let (mut session, server_task) =
-            spawn_mock_imap_session(3, Duration::ZERO, None, Some(declared)).await?;
+            spawn_mock_imap_session(3, Duration::ZERO, None, Some(declared), false).await?;
         let res = fetch_folder_on_session(
             &mut session,
             &mock_folder_cfg()?,

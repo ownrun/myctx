@@ -174,10 +174,12 @@ async fn main() -> Result<()> {
             init_tracing();
             myctx_server::worker(startup.wait_for_db(), shutdown_signal()).await
         }
-        Command::Db(command) | Command::LegacyDb(command) => command.run().await,
+        Command::Db(command) | Command::LegacyDb(command) => {
+            command.run(&myctx_server::plugins()).await
+        }
         Command::Embeddings(args) => run_embeddings_cmd(args).await,
         Command::SearchLanguages(args) => run_search_languages_cmd(args).await,
-        Command::Users(args) => run_users_cmd(args).await,
+        Command::Users(args) => run_users_cmd(args, &myctx_server::plugins()).await,
         Command::Ownership(args) => run_ownership_cmd(args).await,
         Command::Gc(args) => cmd_gc(&args, shutdown_signal()).await,
         Command::GcBlobs(args) => cmd_gc_blobs(&args).await,
@@ -357,9 +359,6 @@ async fn cmd_upsert_source(args: UpsertSourceArgs) -> Result<()> {
         std::io::stdin(),
     )
     .await?;
-    let (host, port) = record
-        .imap_config()
-        .map_or(("", 0), |c| (c.host.as_str(), c.port));
     println!(
         "{}",
         serde_json::json!({
@@ -368,9 +367,9 @@ async fn cmd_upsert_source(args: UpsertSourceArgs) -> Result<()> {
             "owner_role": owner_role.as_str(),
             "name": record.name,
             "kind": record.kind.as_str(),
-            "host": host,
-            "port": port,
-            "sync_mode": record.config.sync_mode().as_str(),
+            "host": record.settings.saved["host"],
+            "port": record.settings.saved["port"],
+            "sync_mode": record.settings.sync_mode.as_str(),
             "created": created,
         })
     );

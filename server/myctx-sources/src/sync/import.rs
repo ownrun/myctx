@@ -7,13 +7,7 @@ use myctx_access::sharing::has_readers_outside;
 use myctx_caller::{AuthUser, Caller, ErrorCode, ServiceError};
 use myctx_db::tx::UserTx;
 use myctx_db::{Keys, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
-use myctx_email::{
-    AttachmentSelection, ParseEmailWithSelectionError, ParsedEmail, parse_rfc5322_with_selection,
-};
-use myctx_plugin_imap::{
-    EmailSource, PreparedEmailDocument, prepare_email_document_for_import,
-    prepare_email_thread_document_for_import,
-};
+use myctx_plugin_api::{Content, Draft, DraftFile, Wish};
 use myctx_records::imports::{
     ImportLink, ImportUpdate, ImportedFile, NewImport, SavedImport, UpdatedImport, add_import,
     attach_import, check_may_import, find_import, may_add_files, update_import,
@@ -21,58 +15,32 @@ use myctx_records::imports::{
 use myctx_records::quotas::{UploadTarget, upload_budget};
 use myctx_transfers::upload::add_blob;
 use myctx_types::{
-    AuditReason, AuthScope, BlobPutResult, EffectiveScopes, ExternalKey, ImapFolder, ImapUid,
-    RecordLevel, RecordPrefix, RecordUuid, SourceUuid, SpaceName, UserId,
+    AuthScope, BlobPutResult, EffectiveScopes, ExternalKey, RecordLevel, RecordPrefix, RecordUuid,
+    SourceUuid, SpaceName, UserId,
 };
 use sqlx::Row;
 
-use super::feed::cmp_opt_dates_oldest_first;
 use super::types::{
-    ImportEmailOutcome, ImportEmailRequest, ImportEmailStatus, ImportEmailThreadOutcome,
-    ImportEmailThreadRequest, ImportOptions, SourceImportStats, SourceImportedEmailSummary,
-    SyncAuditContext,
+    ImportEmailStatus, ImportOptions, ImportOutcome, ImportRequest, Original, SourceImportStats,
+    SourceImportedEmailSummary, SyncAuditContext,
 };
 use super::{SYNC_ACTOR, SourceSyncEngine};
 use crate::Connections;
 use crate::error::service_error;
-use crate::store::{SourceAuditAction, SourceAuditActor};
-
-const MAX_ATTACHMENT_INDICES: usize = 64;
+use crate::store::SourceAuditAction;
 
 impl SourceSyncEngine {
-    /// Selectively import a single IMAP email into `context.records` (+ optional safe PDF/image
-    /// attachments into `context.record_versions` + optional `context.record_links` link) idempotently under
-    /// `SET LOCAL ROLE <auth.db_role>`.
+    /// Import one item, or one conversation, as one document with its files.
     ///
-    /// - Never overwrites an already-imported active document (`outcome = Existing`, still applies
-    ///   `link_to_id` idempotently when requested).
-    /// - Never resurrects a soft-archived document (`outcome = ArchivedSkip`).
-    /// - Verifies target space write access, optional link target, and vault privileges BEFORE
-    ///   writing any bytes to `BlobStore::put` (zero orphan blobs).
-    pub async fn import_source_email(
+    /// - It never overwrites a saved document. Only a conversation gets its new messages.
+    /// - It never brings back an archived document.
+    /// - It asks for all rights before it stores a file, so a refused import leaves nothing behind.
+    pub async fn import_item(
         &self,
         auth: &AuthUser,
-        req: ImportEmailRequest,
-    ) -> Result<ImportEmailOutcome, ServiceError> {
-        self.import_source_email_with_audit(
-            auth,
-            req,
-            SyncAuditContext {
-                actor: SourceAuditActor::McpClient(auth.caller.actor()),
-                auth_key_id: None,
-                session_jti: None,
-            },
-        )
-        .await
-    }
-
-    /// Selectively import a single IMAP email with explicit caller attribution for `ingest.audit_log`.
-    pub async fn import_source_email_with_audit(
-        &self,
-        auth: &AuthUser,
-        req: ImportEmailRequest,
+        request: ImportRequest,
         audit: SyncAuditContext<'_>,
-    ) -> Result<ImportEmailOutcome, ServiceError> {
+    ) -> Result<ImportOutcome, ServiceError> {
         let ImportOptions {
             space,
             prefix,
@@ -80,485 +48,258 @@ impl SourceSyncEngine {
             tags,
             link,
             reason,
-        } = req.options;
-        let common = CommonImportParams::new(auth, space, prefix, link, reason)?;
-        let normalized_attachment_indices = req
-            .attachment_indices
-            .as_deref()
-            .map(normalize_attachment_indices)
-            .transpose()?;
-
-        let (source, imap_cfg, creds) = self.load_enabled_user_source(auth, req.source_id).await?;
-        let fetched = self
-            .transport
-            .fetch_single_message(
-                &imap_cfg,
-                &creds,
-                &req.message,
-                self.options.max_message_bytes,
-                &self.options.allowed_private_hosts,
-            )
+        } = request.options;
+        let space = match space {
+            Some(space) => space,
+            None => SpaceName::try_new(auth.db_role.as_str())
+                .map_err(|err| ServiceError::Internal(err.into()))?,
+        };
+        let (source, plugin, login) = self
+            .open_source(auth, request.source_id, request.kind)
+            .await?;
+        let connection = self.connection(&source, &login);
+        let wish = Wish {
+            title,
+            tags,
+            files: request.files,
+            only_files: request.only_files,
+        };
+        let draft = plugin
+            .fetch(&connection, &request.asked, &wish)
             .await
             .map_err(service_error)?;
+        let keys: Vec<ExternalKey> = draft.messages.iter().map(|m| m.key.clone()).collect();
+        let (label, is_conversation) = (draft.label, draft.is_conversation);
+        let mut noted = draft.noted.clone();
 
-        let save_attachments = req.save_attachments;
-        let max_attachment_bytes = self.max_attachment_bytes();
-        let raw_bytes = fetched.raw_rfc822;
-        let parsed = tokio::task::spawn_blocking(move || {
-            parse_email_for_import(
-                &raw_bytes,
-                save_attachments,
-                normalized_attachment_indices.as_deref(),
-                max_attachment_bytes,
-            )
-        })
-        .await
-        .map_err(|e| ServiceError::Internal(anyhow::anyhow!("email parser task failed: {e}")))??;
-
-        let prepared = prepare_email_document_for_import(
-            EmailSource {
-                id: source.id,
-                name: &source.name,
-                account_username: &creds.username,
-            },
-            &fetched.folder,
-            &imap_cfg,
-            parsed,
-            title,
-            &tags,
-        )?;
-
-        let preflight = preflight_import(
-            self,
-            auth,
-            &prepared.external_key,
-            &common,
-            "email",
-            None,
-            prepared.saved_keys.clone(),
-        )
-        .await?;
-
-        match preflight {
-            ImportPreflight::Archived { id, space, title } => Ok(ImportEmailOutcome {
-                outcome: ImportEmailStatus::ArchivedSkip,
-                document_id: id,
-                space,
-                title,
-                external_key: prepared.external_key,
-                file_ids: Vec::new(),
-                attachments_not_allowed: Vec::new(),
-                link_added: false,
-            }),
-            ImportPreflight::Existing { id, space, title } => {
-                let link_added = self
-                    .upsert_document_link_if_requested(
-                        auth,
-                        id,
-                        common.link_spec,
-                        common.reason.into_inner(),
-                    )
-                    .await?;
-                self.clear_dismissed_triage_keys(
-                    &auth.caller,
-                    source.id,
-                    std::slice::from_ref(&prepared.external_key),
-                    "failed auto-clearing dismissed triage row on existing email import",
-                )
-                .await;
-                Ok(ImportEmailOutcome {
-                    outcome: ImportEmailStatus::Existing,
-                    document_id: id,
-                    space,
-                    title,
-                    external_key: prepared.external_key,
-                    file_ids: Vec::new(),
-                    attachments_not_allowed: Vec::new(),
-                    link_added,
-                })
+        let preflight = self
+            .preflight_import(auth, source.id, &draft, &space, link.as_ref())
+            .await?;
+        let updates = matches!(preflight, ImportPreflight::ReadyToUpdate { .. });
+        let outcome = match preflight {
+            ImportPreflight::Archived(saved) => {
+                return Ok(import_outcome(
+                    ImportEmailStatus::ArchivedSkip,
+                    saved,
+                    &draft,
+                ));
             }
-            ImportPreflight::ReadyToCreate { can_add_files }
-            | ImportPreflight::ReadyToUpdate { can_add_files, .. } => {
-                // Stage attachments AFTER preflight succeeds (zero orphan blobs on denied/existing imports)
-                let clear_key = prepared.external_key.clone();
-                let outcome = self
-                    .stage_and_insert_on_demand_email(
-                        auth,
-                        source.id,
-                        common,
-                        prepared,
-                        can_add_files,
-                        std::slice::from_ref(&clear_key),
-                    )
+            ImportPreflight::Existing(saved) => {
+                let link_added = self
+                    .upsert_document_link_if_requested(auth, saved.id, link, reason.into_inner())
                     .await?;
-
-                if outcome.outcome == ImportEmailStatus::Created {
-                    self.record_audit(
-                        &auth.caller,
-                        auth.db_role.as_str(),
-                        source.id,
-                        SourceAuditAction::EmailImported,
-                        audit,
-                        serde_json::json!({
-                            "document_id": outcome.document_id,
-                            "space": outcome.space,
-                            "folder": fetched.folder,
-                            "uid": fetched.uid,
-                            "attachments_saved": outcome.file_ids.len(),
-                            "link_added": outcome.link_added,
-                        }),
-                    )
+                self.clear_dismissed_triage_keys(&auth.caller, source.id, &keys, label)
                     .await;
-                }
-
-                Ok(outcome)
-            }
-        }
-    }
-
-    /// Import an entire email conversation (`1..=25` unique messages) into ONE Markdown document in
-    /// `context.records` (+ deduplicated safe PDF/image attachments `<= 20` into `context.record_versions` +
-    /// optional `context.record_links` link) idempotently under `SET LOCAL ROLE <auth.db_role>`.
-    pub async fn import_source_email_thread(
-        &self,
-        auth: &AuthUser,
-        req: ImportEmailThreadRequest,
-    ) -> Result<ImportEmailThreadOutcome, ServiceError> {
-        self.import_source_email_thread_with_audit(
-            auth,
-            req,
-            SyncAuditContext {
-                actor: SourceAuditActor::McpClient(auth.caller.actor()),
-                auth_key_id: None,
-                session_jti: None,
-            },
-        )
-        .await
-    }
-
-    /// Import an entire email conversation with explicit caller attribution for `ingest.audit_log`.
-    pub async fn import_source_email_thread_with_audit(
-        &self,
-        auth: &AuthUser,
-        req: ImportEmailThreadRequest,
-        audit: SyncAuditContext<'_>,
-    ) -> Result<ImportEmailThreadOutcome, ServiceError> {
-        let ImportOptions {
-            space,
-            prefix,
-            title,
-            tags,
-            link,
-            reason,
-        } = req.options;
-        let common = CommonImportParams::new(auth, space, prefix, link, reason)?;
-
-        let (source, imap_cfg, creds) = self.load_enabled_user_source(auth, req.source_id).await?;
-        let fetched_messages = self
-            .transport
-            .fetch_messages_by_uid(
-                &imap_cfg,
-                &creds,
-                req.messages.as_slice(),
-                self.options.max_message_bytes,
-                &self.options.allowed_private_hosts,
-            )
-            .await
-            .map_err(service_error)?;
-
-        let max_attachment_bytes = self.max_attachment_bytes();
-        let save_attachments = req.save_attachments;
-        let mut sorted_messages: Vec<(ImapFolder, ImapUid, ParsedEmail)> =
-            tokio::task::spawn_blocking(move || {
-                let out = fetched_messages
-                    .into_iter()
-                    .map(|msg| {
-                        let parsed = parse_email_for_import(
-                            &msg.raw_rfc822,
-                            save_attachments,
-                            None,
-                            max_attachment_bytes,
-                        )?;
-                        Ok((msg.folder, msg.uid, parsed))
-                    })
-                    .collect::<Result<Vec<_>, ServiceError>>()?;
-                Ok::<_, ServiceError>(out)
-            })
-            .await
-            .map_err(|e| {
-                ServiceError::Internal(anyhow::anyhow!("email parser task failed: {e}"))
-            })??;
-
-        sorted_messages.sort_by(|(_, uid_a, a), (_, uid_b, b)| {
-            cmp_opt_dates_oldest_first(a.date, b.date).then_with(|| uid_a.cmp(uid_b))
-        });
-
-        let mut prepared = prepare_email_thread_document_for_import(
-            EmailSource {
-                id: source.id,
-                name: &source.name,
-                account_username: &creds.username,
-            },
-            &imap_cfg,
-            sorted_messages,
-            title,
-            &tags,
-        )?;
-
-        let preflight = preflight_import(
-            self,
-            auth,
-            &prepared.document.external_key,
-            &common,
-            "email thread",
-            Some(prepared.member_external_keys.clone()),
-            prepared.document.saved_keys.clone(),
-        )
-        .await?;
-
-        let member_keys = prepared.member_external_keys;
-        let message_count = prepared.message_count;
-
-        match preflight {
-            ImportPreflight::Archived { id, space, title } => Ok(ImportEmailThreadOutcome {
-                outcome: ImportEmailStatus::ArchivedSkip,
-                document_id: id,
-                space,
-                title,
-                external_key: prepared.document.external_key,
-                file_ids: Vec::new(),
-                attachments_not_allowed: Vec::new(),
-                link_added: false,
-                messages_imported: 0,
-            }),
-            ImportPreflight::Existing { id, space, title } => {
-                let link_added = self
-                    .upsert_document_link_if_requested(
-                        auth,
-                        id,
-                        common.link_spec,
-                        common.reason.into_inner(),
-                    )
-                    .await?;
-                self.clear_dismissed_triage_keys(
-                    &auth.caller,
-                    source.id,
-                    &member_keys,
-                    "failed auto-clearing dismissed triage row after email thread import",
-                )
-                .await;
-                Ok(ImportEmailThreadOutcome {
-                    outcome: ImportEmailStatus::Existing,
-                    document_id: id,
-                    space,
-                    title,
-                    external_key: prepared.document.external_key,
-                    file_ids: Vec::new(),
-                    attachments_not_allowed: Vec::new(),
+                return Ok(ImportOutcome {
                     link_added,
-                    messages_imported: 0,
-                })
+                    ..import_outcome(ImportEmailStatus::Existing, saved, &draft)
+                });
             }
             ImportPreflight::ReadyToUpdate {
                 id,
                 revision,
                 can_add_files,
             } => {
-                let attachments_not_allowed = refused(can_add_files, &prepared.document);
-                let staged = stage_attachments_for_import(
-                    self,
-                    &auth.caller,
-                    &mut prepared.document,
-                    UploadTarget::Edit(id),
-                    can_add_files,
-                )
-                .await?;
-                let payload = ExistingThreadUpdate {
-                    document_id: id,
-                    revision,
-                    title: prepared.document.title,
-                    body: prepared.document.body,
-                    tags: prepared.document.tags,
-                    starts_on: prepared.document.starts_on,
-                    external_key: prepared.document.external_key,
-                    attachments: staged,
-                    attachments_not_allowed,
-                    link: common.link_spec,
-                    messages_imported: message_count,
-                    keys: self.pools.keys().clone(),
-                };
-                let outcome = self
-                    .pools
-                    .with_write_tx(
-                        &auth.caller.with_reason(common.reason.into_inner()),
-                        move |tx| Box::pin(update_existing_thread_in_tx(tx, payload)),
-                    )
+                let staged = self
+                    .stage(&auth.caller, draft, UploadTarget::Edit(id), can_add_files)
                     .await?;
-                self.wake_after_import(!outcome.file_ids.is_empty());
-                self.clear_dismissed_triage_keys(
-                    &auth.caller,
-                    source.id,
-                    &member_keys,
-                    "failed auto-clearing dismissed triage row after email thread import",
-                )
-                .await;
-                self.record_audit(
-                    &auth.caller,
-                    auth.db_role.as_str(),
-                    source.id,
-                    SourceAuditAction::EmailImported,
-                    audit,
-                    serde_json::json!({
-                        "kind": "email_thread",
-                        "updated": true,
-                        "document_id": outcome.document_id,
-                        "space": outcome.space,
-                        "messages_imported": outcome.messages_imported,
-                        "attachments_saved": outcome.file_ids.len(),
-                        "link_added": outcome.link_added,
-                    }),
-                )
-                .await;
-                Ok(outcome)
+                let keys = self.pools.keys().clone();
+                self.pools
+                    .with_write_tx(&auth.caller.with_reason(reason.into_inner()), move |tx| {
+                        Box::pin(update_conversation_in_tx(
+                            tx, id, revision, staged, link, keys,
+                        ))
+                    })
+                    .await?
             }
             ImportPreflight::ReadyToCreate { can_add_files } => {
-                let base_outcome = self
-                    .stage_and_insert_on_demand_email(
-                        auth,
-                        source.id,
-                        common,
-                        prepared.document,
+                let staged = self
+                    .stage(
+                        &auth.caller,
+                        draft,
+                        UploadTarget::NewDocument,
                         can_add_files,
-                        &member_keys,
                     )
                     .await?;
-
-                let messages_imported = if base_outcome.outcome == ImportEmailStatus::Created {
-                    message_count
-                } else {
-                    0
+                let new = NewDocument {
+                    space,
+                    prefix,
+                    staged,
+                    link,
+                    imported_twice: plugin.wording().imported_twice,
                 };
-                let outcome = ImportEmailThreadOutcome {
-                    outcome: base_outcome.outcome,
-                    document_id: base_outcome.document_id,
-                    space: base_outcome.space,
-                    title: base_outcome.title,
-                    external_key: base_outcome.external_key,
-                    file_ids: base_outcome.file_ids,
-                    attachments_not_allowed: base_outcome.attachments_not_allowed,
-                    link_added: base_outcome.link_added,
-                    messages_imported,
-                };
-
-                if outcome.outcome == ImportEmailStatus::Created {
-                    self.record_audit(
-                        &auth.caller,
-                        auth.db_role.as_str(),
-                        source.id,
-                        SourceAuditAction::EmailImported,
-                        audit,
-                        serde_json::json!({
-                            "kind": "email_thread",
-                            "document_id": outcome.document_id,
-                            "space": outcome.space,
-                            "messages_imported": outcome.messages_imported,
-                            "attachments_saved": outcome.file_ids.len(),
-                            "link_added": outcome.link_added,
-                        }),
-                    )
-                    .await;
-                }
-
-                Ok(outcome)
+                let keys = self.pools.keys().clone();
+                self.pools
+                    .with_write_tx(&auth.caller.with_reason(reason.into_inner()), move |tx| {
+                        Box::pin(insert_document_in_tx(tx, new, keys))
+                    })
+                    .await?
             }
+        };
+        if outcome.outcome == ImportEmailStatus::ArchivedSkip {
+            return Ok(outcome);
         }
+        self.clear_dismissed_triage_keys(&auth.caller, source.id, &keys, label)
+            .await;
+        if outcome.outcome != ImportEmailStatus::Created && !updates {
+            // Another import was faster.
+            return Ok(outcome);
+        }
+
+        self.wake_after_import(!outcome.file_ids.is_empty());
+        noted.extend([
+            (
+                "document_id".to_owned(),
+                outcome.document_id.to_string().into(),
+            ),
+            ("space".to_owned(), outcome.space.as_str().into()),
+            (
+                "attachments_saved".to_owned(),
+                outcome.file_ids.len().into(),
+            ),
+            ("link_added".to_owned(), outcome.link_added.into()),
+        ]);
+        if updates {
+            noted.insert("updated".to_owned(), true.into());
+        }
+        if is_conversation {
+            noted.insert("messages_imported".to_owned(), keys.len().into());
+        }
+        if let Some(original) = &outcome.original {
+            noted.insert("pdf_saved".to_owned(), original.file_saved.into());
+        }
+        self.record_audit(
+            &auth.caller,
+            auth.db_role.as_str(),
+            source.id,
+            SourceAuditAction::EmailImported,
+            audit,
+            noted.into(),
+        )
+        .await;
+        Ok(outcome)
     }
 
-    async fn stage_and_insert_on_demand_email<S: AsRef<str>>(
+    /// Store the files of a draft. The caller asked for all rights before.
+    pub(super) async fn stage(
         &self,
-        auth: &AuthUser,
-        source_id: SourceUuid,
-        common: CommonImportParams,
-        mut document: PreparedEmailDocument,
+        caller: &Caller,
+        draft: Draft<'_>,
+        target: UploadTarget,
         can_add_files: bool,
-        clear_keys: &[S],
-    ) -> Result<ImportEmailOutcome, ServiceError> {
-        let attachments_not_allowed = refused(can_add_files, &document);
-        let staged = stage_attachments_for_import(
-            self,
-            &auth.caller,
-            &mut document,
-            UploadTarget::NewDocument,
-            can_add_files,
-        )
-        .await?;
-        let payload = OnDemandEmailInsert {
-            target_space: common.target_space,
-            prefix: common.prefix,
-            title: document.title,
-            body: document.body,
-            tags: document.tags,
-            starts_on: document.starts_on,
-            external_key: document.external_key,
-            attachments: staged,
-            attachments_not_allowed,
-            link: common.link_spec,
-            keys: self.pools.keys().clone(),
+    ) -> Result<StagedDraft, ServiceError> {
+        let (files, not_allowed) = if can_add_files {
+            (draft.files, Vec::new())
+        } else {
+            let names = draft.files.into_iter().map(|file| file.filename);
+            (Vec::new(), names.collect())
         };
-        let outcome = self
-            .pools
-            .with_write_tx(
-                &auth.caller.with_reason(common.reason.into_inner()),
-                move |tx| Box::pin(insert_on_demand_email_in_tx(tx, payload)),
-            )
-            .await?;
-        if outcome.outcome == ImportEmailStatus::Created {
-            self.wake_after_import(!outcome.file_ids.is_empty());
+        let sizes: Vec<u64> = files
+            .iter()
+            .filter_map(|file| match &file.content {
+                Content::Bytes(bytes) => Some(bytes.len() as u64),
+                // Nobody knows the size before it is here. The database checks it when the file is saved.
+                Content::Download(_) | Content::Elsewhere => None,
+            })
+            .collect();
+        if !sizes.is_empty() {
+            let budget = upload_budget(&self.records, caller, target).await?;
+            budget.check_content(&draft.title, &draft.body)?;
+            budget.check_size(sizes.iter().sum())?;
         }
+        let mut staged = Vec::with_capacity(files.len());
+        for file in files {
+            staged.push(self.stage_file(file).await?);
+        }
+        Ok(StagedDraft {
+            title: draft.title,
+            body: draft.body,
+            tags: draft.tags,
+            starts_on: draft.starts_on,
+            external_key: draft.external_key,
+            external_uri: draft.external_uri,
+            label: draft.label,
+            messages: draft.is_conversation.then_some(draft.messages.len()),
+            files: staged,
+            not_allowed,
+        })
+    }
 
-        if matches!(
-            outcome.outcome,
-            ImportEmailStatus::Created | ImportEmailStatus::Existing
-        ) {
-            self.clear_dismissed_triage_keys(
-                &auth.caller,
-                source_id,
-                clear_keys,
-                "failed auto-clearing dismissed triage row after email import",
-            )
-            .await;
-        }
-        Ok(outcome)
+    async fn stage_file(&self, file: DraftFile<'_>) -> Result<StagedFile, ServiceError> {
+        let mut filename = file.filename;
+        let bytes = match file.content {
+            Content::Bytes(bytes) => Some(bytes),
+            Content::Download(download) => {
+                let (name, bytes) = download.await.map_err(service_error)?;
+                filename = name;
+                Some(bytes)
+            }
+            Content::Elsewhere => None,
+        };
+        let blob = match bytes {
+            Some(bytes) => Some(
+                self.blobs
+                    .put(Box::pin(Cursor::new(bytes)), self.options.max_blob_bytes)
+                    .await?,
+            ),
+            None => None,
+        };
+        Ok(StagedFile {
+            filename,
+            mime_type: file.mime_type,
+            description: file.description,
+            text: file.text,
+            blob,
+        })
     }
 }
 
-/// Extract the covered individual member `external_key`s recorded in an imported thread
-/// document's Markdown header (`- **Message-Keys:** ...`).
-pub(super) fn parse_thread_message_keys_from_header(header_snippet: &str) -> HashSet<String> {
+/// The answer about a document that was saved before.
+fn import_outcome(
+    outcome: ImportEmailStatus,
+    saved: SavedImport,
+    draft: &Draft<'_>,
+) -> ImportOutcome {
+    ImportOutcome {
+        outcome,
+        document_id: saved.id,
+        space: saved.space,
+        title: saved.title,
+        external_key: draft.external_key.clone(),
+        file_ids: Vec::new(),
+        attachments_not_allowed: Vec::new(),
+        link_added: false,
+        messages_imported: draft.is_conversation.then_some(0),
+        original: draft.external_uri.clone().map(|external_uri| Original {
+            external_uri,
+            file_saved: false,
+        }),
+    }
+}
+
+/// The import keys of the messages in a saved conversation. Its text lists them in the line `- **Message-Keys:** ...`.
+/// If the text was cut in this line, the last key can be a part of one, so it does not count.
+pub(super) fn parse_thread_message_keys_from_header(text: &str, cut: bool) -> HashSet<String> {
+    const BETWEEN_KEYS: [char; 3] = [',', ' ', '\t'];
     let mut seen = HashSet::new();
-    header_snippet
-        .lines()
-        .find_map(|line| line.trim().strip_prefix("- **Message-Keys:**"))
+    text.split_inclusive('\n')
+        .find_map(|line| {
+            let keys = line.trim().strip_prefix("- **Message-Keys:**")?;
+            if cut && !line.ends_with('\n') {
+                Some(keys.rsplit_once(BETWEEN_KEYS)?.0)
+            } else {
+                Some(keys)
+            }
+        })
         .into_iter()
-        .flat_map(|rest| rest.split([',', ' ', '\t']))
+        .flat_map(|keys| keys.split(BETWEEN_KEYS))
         .map(|raw_token| raw_token.trim().trim_matches('`').trim())
-        .filter(|token| token.starts_with("email:") && token.len() == 63 && seen.insert(*token))
+        .filter(|token| {
+            ExternalKey::try_new(*token).is_ok_and(|key| key.is_import()) && seen.insert(*token)
+        })
         .take(64)
         .map(str::to_string)
         .collect()
-}
-
-/// The attachments that an import leaves out because the caller may not add files there.
-fn refused(can_add_files: bool, document: &PreparedEmailDocument) -> Vec<String> {
-    if can_add_files {
-        Vec::new()
-    } else {
-        document
-            .attachments
-            .iter()
-            .map(|attachment| attachment.filename.clone())
-            .collect()
-    }
 }
 
 impl SourceSyncEngine {
@@ -567,12 +308,15 @@ impl SourceSyncEngine {
         &self,
         auth: &AuthUser,
         saved_keys: Vec<String>,
+        conversations_of: Option<SourceUuid>,
     ) -> Result<Vec<String>, ServiceError> {
-        if auth.caller.scopes().is_console_full() {
-            return Ok(saved_keys);
+        match conversations_of {
+            Some(source) if !auth.caller.scopes().is_console_full() => {
+                self.with_conversations(auth.caller.user_id(), source, saved_keys)
+                    .await
+            }
+            _ => Ok(saved_keys),
         }
-        self.with_conversations(auth.caller.user_id(), saved_keys)
-            .await
     }
 
     /// Add the keys of the conversations of the person whose text lists one of these messages, if they or their files
@@ -581,16 +325,9 @@ impl SourceSyncEngine {
     pub(super) async fn with_conversations(
         &self,
         person: UserId,
+        source: SourceUuid,
         mut saved_keys: Vec<String>,
     ) -> Result<Vec<String>, ServiceError> {
-        // A key is `email:<source>:<message>`.
-        let Some(source) = saved_keys
-            .iter()
-            .find_map(|key| Some(key.strip_prefix("email:")?.split_once(':')?.0))
-        else {
-            return Ok(saved_keys);
-        };
-        let source = source.to_owned();
         let scopes = EffectiveScopes::from_scopes([AuthScope::ContextRead])
             .map_err(|err| ServiceError::Internal(err.into()))?
             .for_background();
@@ -610,11 +347,11 @@ impl SourceSyncEngine {
                         .map_err(from_sqlx)?;
                     sqlx::query(
                         "SELECT r.id, r.external_key, t.body, t.sealed
-                         FROM context.sensitive_conversations($1::uuid) c (id)
+                         FROM context.sensitive_conversations($1) c (id)
                          JOIN context.records r USING (id)
                          JOIN context.record_texts t ON t.record_id = r.id",
                     )
-                    .bind(source)
+                    .bind(source.as_uuid())
                     .fetch_all(&mut **tx)
                     .await
                     .map_err(from_sqlx)
@@ -625,7 +362,8 @@ impl SourceSyncEngine {
             .iter()
             .map(|row| {
                 let text = self.pools.keys().text(row.entity_uuid("id")?, row)?;
-                let members = parse_thread_message_keys_from_header(&text.unwrap_or_default());
+                let members =
+                    parse_thread_message_keys_from_header(&text.unwrap_or_default(), false);
                 Ok(saved_keys
                     .iter()
                     .any(|key| members.contains(key))
@@ -677,47 +415,54 @@ pub(super) async fn require_original_in_tx(
     }
 }
 
-pub async fn preflight_import(
-    engine: &SourceSyncEngine,
-    auth: &AuthUser,
-    external_key: &ExternalKey,
-    common: &CommonImportParams,
-    document_label: &'static str,
-    thread_member_keys: Option<Vec<String>>,
-    saved_keys: Vec<String>,
-) -> Result<ImportPreflight, ServiceError> {
-    let saved_keys = engine.keys_to_ask_for(auth, saved_keys).await?;
-    // An approved read of a sensitive record is logged.
-    let pf_key = external_key.clone();
-    let pf_space = common.target_space.clone();
-    let pf_link = common.link_spec.clone();
-    let keys = engine.pools.keys().clone();
-    engine.pools
+impl SourceSyncEngine {
+    /// The future does not borrow the draft, because the downloads in it cannot be shared between threads.
+    fn preflight_import<'a>(
+        &'a self,
+        auth: &'a AuthUser,
+        source: SourceUuid,
+        draft: &Draft<'_>,
+        space: &SpaceName,
+        link: Option<&ImportLink>,
+    ) -> impl Future<Output = Result<ImportPreflight, ServiceError>> + Send + use<'a> {
+        let saved_keys = draft.saved_keys.clone();
+        let conversations_of = draft.in_conversations.then_some(source);
+        let member_keys = draft.is_conversation.then(|| {
+            let keys = draft.messages.iter().map(|m| m.key.as_str().to_owned());
+            keys.collect::<Vec<String>>()
+        });
+        let label = draft.label;
+        let external_key = draft.external_key.clone();
+        let space = space.clone();
+        let link = link.cloned();
+        let keys = self.pools.keys().clone();
+        async move {
+            let saved_keys = self
+                .keys_to_ask_for(auth, saved_keys, conversations_of)
+                .await?;
+            // An approved read of a sensitive record is logged.
+            self.pools
         .with_write_tx(&auth.caller, move |tx| {
             Box::pin(async move {
                 if let Some(existing) =
-                    find_import(tx, &pf_key, thread_member_keys.is_some().then_some(&keys)).await?
+                    find_import(tx, &external_key, member_keys.is_some().then_some(&keys)).await?
                 {
                     if existing.archived {
-                        return Ok(ImportPreflight::Archived {
-                            id: existing.id,
-                            space: existing.space,
-                            title: existing.title,
-                        });
+                        return Ok(ImportPreflight::Archived(existing));
                     }
-                    if let Some(link) = &pf_link {
-                        check_edit(&existing, document_label)?;
+                    if let Some(link) = &link {
+                        check_edit(&existing, label)?;
                         link.check(tx, Some(existing.id)).await?;
                     }
-                    if let Some(member_keys) = thread_member_keys {
+                    if let Some(member_keys) = member_keys {
                         // Without the text nobody knows which messages are new.
-                        let Some(header) = existing.text.as_deref() else {
+                        let Some(text) = existing.text.as_deref() else {
                             return Err(ServiceError::approval_required(
                                 &[existing.id],
                                 RecordLevel::Edit,
                             ));
                         };
-                        let covered = parse_thread_message_keys_from_header(header);
+                        let covered = parse_thread_message_keys_from_header(text, false);
                         if covered.is_empty() {
                             return Err(ServiceError::Conflict(format!(
                                 "This thread is already saved as \"{}\" in `{}`, but the line `Message-Keys` with the list of its messages is gone from the text. Without it nobody knows which replies are new, so nothing was changed. Restore an earlier version of the document that has the line, or import the new messages one at a time with `folder`, `uid` and `uidvalidity`.",
@@ -726,14 +471,14 @@ pub async fn preflight_import(
                         }
                         let has_new_members = member_keys.iter().any(|k| !covered.contains(k));
                         if has_new_members {
-                            check_edit(&existing, document_label)?;
+                            check_edit(&existing, label)?;
                             // A sender can steer a new conversation onto an old thread key, so
                             // only merge when every reader of the record can read the destination.
-                            if has_readers_outside(tx, existing.id, &pf_space)
+                            if has_readers_outside(tx, existing.id, &space)
                                 .await?
                             {
                                 return Err(ServiceError::Conflict(format!(
-                                    "This thread is already saved as \"{}\" in `{}`, and people who cannot read `{pf_space}` can read that record, so the new replies were not added. Confirm with the user, then import again with a destination all of them can read, or import the new messages one at a time with `folder`, `uid` and `uidvalidity`.",
+                                    "This thread is already saved as \"{}\" in `{}`, and people who cannot read `{space}` can read that record, so the new replies were not added. Confirm with the user, then import again with a destination all of them can read, or import the new messages one at a time with `folder`, `uid` and `uidvalidity`.",
                                     existing.title, existing.space
                                 )));
                             }
@@ -755,68 +500,51 @@ pub async fn preflight_import(
                             });
                         }
                     }
-                    return Ok(ImportPreflight::Existing {
-                        id: existing.id,
-                        space: existing.space,
-                        title: existing.title,
-                    });
+                    return Ok(ImportPreflight::Existing(existing));
                 }
                 require_original_in_tx(tx, &saved_keys, true, None).await?;
                 // Ask before anything is stored.
-                check_may_import(tx, &pf_space).await?;
-                if let Some(link) = &pf_link {
+                check_may_import(tx, &space).await?;
+                if let Some(link) = &link {
                     link.check(tx, None).await?;
                 }
-                let can_add_files = may_add_files(tx, &pf_space).await?;
+                let can_add_files = may_add_files(tx, &space).await?;
                 Ok(ImportPreflight::ReadyToCreate { can_add_files })
             })
         })
         .await
+        }
+    }
 }
 
-pub async fn stage_attachments_for_import(
-    engine: &SourceSyncEngine,
-    caller: &Caller,
-    document: &mut PreparedEmailDocument,
-    target: UploadTarget,
-    can_add_files: bool,
-) -> Result<Vec<StagedAttachment>, ServiceError> {
-    let attachments = std::mem::take(&mut document.attachments);
-    if !can_add_files || attachments.is_empty() {
-        return Ok(Vec::new());
-    }
-    let bytes = attachments.iter().map(|a| a.bytes.len() as u64).sum();
-    let budget = upload_budget(&engine.records, caller, target).await?;
-    budget.check_content(&document.title, &document.body)?;
-    budget.check_size(bytes)?;
-    let mut staged = Vec::with_capacity(attachments.len());
-    for att in attachments {
-        let blob = engine
-            .blobs
-            .put(
-                Box::pin(Cursor::new(att.bytes)),
-                engine.options.max_blob_bytes,
-            )
-            .await?;
-        staged.push(StagedAttachment {
-            filename: att.filename,
-            mime_type: att.mime_type,
-            blob,
-        });
-    }
-    Ok(staged)
+/// A draft whose files are stored, for the transaction that saves it.
+pub(super) struct StagedDraft {
+    pub title: String,
+    pub body: String,
+    pub tags: Vec<String>,
+    pub starts_on: Option<Timestamp>,
+    pub external_key: ExternalKey,
+    pub external_uri: Option<String>,
+    pub label: &'static str,
+    /// How many messages a conversation has.
+    pub messages: Option<usize>,
+    pub files: Vec<StagedFile>,
+    pub not_allowed: Vec<String>,
 }
 
-pub struct StagedAttachment {
+pub(super) struct StagedFile {
     filename: String,
     mime_type: &'static str,
-    blob: BlobPutResult,
+    description: &'static str,
+    text: String,
+    /// `None` if the file stays in the other system.
+    blob: Option<BlobPutResult>,
 }
 
 /// Query imported-document counts and up to 5 most recent active imported documents per source
-/// across all caller-visible spaces (`email:<src32>:%` and `paperless:<src32>:%`), respecting full RLS.
+/// across all caller-visible spaces, respecting full RLS.
 pub async fn query_source_import_stats(
-    Connections { pools }: &Connections,
+    Connections { pools, plugins }: &Connections,
     auth: &AuthUser,
     source_ids: &[SourceUuid],
 ) -> Result<HashMap<SourceUuid, SourceImportStats>, ServiceError> {
@@ -825,13 +553,15 @@ pub async fn query_source_import_stats(
     }
 
     let mut prefix_to_id: HashMap<String, SourceUuid> = HashMap::with_capacity(source_ids.len());
-    let mut patterns: Vec<String> = Vec::with_capacity(source_ids.len() * 3);
+    let mut patterns: Vec<String> = Vec::new();
     source_ids.iter().for_each(|&id| {
         let src32 = id.as_uuid().simple().to_string();
         if prefix_to_id.insert(src32.clone(), id).is_none() {
-            patterns.push(format!("email:{src32}:%"));
-            patterns.push(format!("thread:{src32}:%"));
-            patterns.push(format!("paperless:{src32}:%"));
+            patterns.extend(
+                plugins
+                    .key_prefixes()
+                    .map(|prefix| format!("{prefix}:{src32}:%")),
+            );
         }
     });
 
@@ -925,24 +655,9 @@ pub async fn query_source_import_stats(
     Ok(out)
 }
 
-pub struct CommonImportParams {
-    pub target_space: SpaceName,
-    pub prefix: RecordPrefix,
-    pub link_spec: Option<ImportLink>,
-    pub reason: AuditReason,
-}
-
-pub enum ImportPreflight {
-    Archived {
-        id: RecordUuid,
-        space: SpaceName,
-        title: String,
-    },
-    Existing {
-        id: RecordUuid,
-        space: SpaceName,
-        title: String,
-    },
+enum ImportPreflight {
+    Archived(SavedImport),
+    Existing(SavedImport),
     ReadyToUpdate {
         id: RecordUuid,
         revision: i32,
@@ -953,12 +668,12 @@ pub enum ImportPreflight {
     },
 }
 
-fn check_edit(existing: &SavedImport, document_label: &str) -> Result<(), ServiceError> {
+fn check_edit(existing: &SavedImport, label: &str) -> Result<(), ServiceError> {
     if !existing.may_write {
         return Err(ServiceError::tool(
             ErrorCode::WriteAccessDenied,
             format!(
-                "You have read-only access to the existing imported {document_label} and cannot change it."
+                "You have read-only access to the existing imported {label} and cannot change it."
             ),
         ));
     }
@@ -971,236 +686,173 @@ fn check_edit(existing: &SavedImport, document_label: &str) -> Result<(), Servic
     Ok(())
 }
 
-pub struct OnDemandDocumentMeta<'a> {
-    pub target_space: &'a SpaceName,
-    pub prefix: &'a RecordPrefix,
-    pub title: &'a str,
-    pub body: &'a str,
-    pub tags: &'a [String],
-    pub starts_on: Option<Timestamp>,
-    pub external_key: &'a ExternalKey,
-    pub link: Option<&'a ImportLink>,
-    pub existing_document_label: &'static str,
-    pub concurrent_conflict_msg: &'static str,
+struct NewDocument {
+    space: SpaceName,
+    prefix: RecordPrefix,
+    staged: StagedDraft,
+    link: Option<ImportLink>,
+    /// What a person hears if another import was faster, but its document cannot be used.
+    imported_twice: &'static str,
 }
 
-pub enum OnDemandDocumentUpsert {
-    ArchivedSkip {
-        id: RecordUuid,
-        space: SpaceName,
-        title: String,
-    },
-    Existing {
-        id: RecordUuid,
-        space: SpaceName,
-        title: String,
-        link_added: bool,
-    },
-    Created {
-        id: RecordUuid,
-        space: SpaceName,
-        title: String,
-    },
-}
-
-impl CommonImportParams {
-    pub fn new(
-        auth: &AuthUser,
-        space: Option<SpaceName>,
-        prefix: RecordPrefix,
-        link_spec: Option<ImportLink>,
-        reason: AuditReason,
-    ) -> Result<Self, ServiceError> {
-        let target_space = match space {
-            Some(space) => space,
-            None => SpaceName::try_new(auth.db_role.as_str())
-                .map_err(|err| ServiceError::Internal(err.into()))?,
-        };
-        Ok(Self {
-            target_space,
-            prefix,
-            link_spec,
-            reason,
-        })
-    }
-}
-
-async fn existing_with_link(
+/// Use a document that another import saved since the preflight. Nobody compared the messages of a conversation with
+/// it, so that has to start again.
+async fn use_existing(
     tx: &mut UserTx,
     existing: SavedImport,
-    meta: &OnDemandDocumentMeta<'_>,
-) -> Result<OnDemandDocumentUpsert, ServiceError> {
-    let link_added = match meta.link {
+    staged: StagedDraft,
+    link: Option<ImportLink>,
+    imported_twice: &str,
+) -> Result<ImportOutcome, ServiceError> {
+    if staged.messages.is_some() && !existing.archived {
+        return Err(ServiceError::Conflict(imported_twice.to_owned()));
+    }
+    let outcome = if existing.archived {
+        ImportEmailStatus::ArchivedSkip
+    } else {
+        ImportEmailStatus::Existing
+    };
+    let link_added = match link.filter(|_| !existing.archived) {
         Some(link) => {
-            check_edit(&existing, meta.existing_document_label)?;
+            check_edit(&existing, staged.label)?;
             link.save(tx, existing.id).await?
         }
         None => false,
     };
-    Ok(OnDemandDocumentUpsert::Existing {
-        id: existing.id,
+    Ok(ImportOutcome {
+        outcome,
+        document_id: existing.id,
         space: existing.space,
         title: existing.title,
+        external_key: staged.external_key,
+        file_ids: Vec::new(),
+        attachments_not_allowed: Vec::new(),
         link_added,
+        messages_imported: staged.messages.map(|_| 0),
+        original: staged.external_uri.map(|external_uri| Original {
+            external_uri,
+            file_saved: false,
+        }),
     })
 }
 
-pub async fn upsert_on_demand_document_in_tx(
+async fn insert_document_in_tx(
     tx: &mut UserTx,
-    meta: &OnDemandDocumentMeta<'_>,
-) -> Result<OnDemandDocumentUpsert, ServiceError> {
-    // Re-check across all visible spaces inside the write tx to handle concurrent imports cleanly.
-    if let Some(existing) = find_import(tx, meta.external_key, None).await? {
-        if existing.archived {
-            return Ok(OnDemandDocumentUpsert::ArchivedSkip {
-                id: existing.id,
-                space: existing.space,
-                title: existing.title,
-            });
-        }
-        return existing_with_link(tx, existing, meta).await;
+    new: NewDocument,
+    keys: Keys,
+) -> Result<ImportOutcome, ServiceError> {
+    let NewDocument {
+        space,
+        prefix,
+        staged,
+        link,
+        imported_twice,
+    } = new;
+    add_file_contents(tx, &staged.files).await?;
+    // Look again in all spaces, because another import may have been faster.
+    if let Some(existing) = find_import(tx, &staged.external_key, None).await? {
+        return use_existing(tx, existing, staged, link, imported_twice).await;
     }
-
-    let inserted = add_import(
-        tx,
-        &NewImport {
-            space: meta.target_space,
-            prefix: meta.prefix,
-            title: meta.title,
-            body: meta.body,
-            tags: meta.tags,
-            starts_on: meta.starts_on,
-            external_key: meta.external_key,
-        },
-    )
-    .await?;
-
-    let Some(id) = inserted else {
-        // A concurrent import or the background sync was first. Use its document.
-        return match find_import(tx, meta.external_key, None).await? {
-            Some(existing) if !existing.archived => existing_with_link(tx, existing, meta).await,
-            _ => Err(ServiceError::Conflict(
-                meta.concurrent_conflict_msg.to_string(),
-            )),
+    let Some(document_id) = add_import(tx, &staged.document(&space, &prefix)).await? else {
+        // Another import or the sync was faster. Use its document.
+        return match find_import(tx, &staged.external_key, None).await? {
+            Some(existing) if !existing.archived => {
+                use_existing(tx, existing, staged, link, imported_twice).await
+            }
+            _ => Err(ServiceError::Conflict(imported_twice.to_string())),
         };
     };
-
-    Ok(OnDemandDocumentUpsert::Created {
-        id,
-        space: meta.target_space.clone(),
-        title: meta.title.to_owned(),
-    })
-}
-
-struct OnDemandEmailInsert {
-    pub target_space: SpaceName,
-    prefix: RecordPrefix,
-    title: String,
-    body: String,
-    tags: Vec<String>,
-    pub starts_on: Option<Timestamp>,
-    external_key: ExternalKey,
-    attachments: Vec<StagedAttachment>,
-    attachments_not_allowed: Vec<String>,
-    link: Option<ImportLink>,
-    keys: Keys,
-}
-
-async fn insert_on_demand_email_in_tx(
-    tx: &mut UserTx,
-    payload: OnDemandEmailInsert,
-) -> Result<ImportEmailOutcome, ServiceError> {
-    add_attachment_blobs(tx, &payload.attachments).await?;
-    let meta = OnDemandDocumentMeta {
-        target_space: &payload.target_space,
-        prefix: &payload.prefix,
-        title: &payload.title,
-        body: &payload.body,
-        tags: &payload.tags,
-        starts_on: payload.starts_on,
-        external_key: &payload.external_key,
-        link: payload.link.as_ref(),
-        existing_document_label: "email",
-        concurrent_conflict_msg: "Email was concurrently imported in this space; retry to inspect the existing document.",
-    };
-    let (document_id, space, title) = match upsert_on_demand_document_in_tx(tx, &meta).await? {
-        OnDemandDocumentUpsert::ArchivedSkip { id, space, title } => {
-            return Ok(ImportEmailOutcome {
-                outcome: ImportEmailStatus::ArchivedSkip,
-                document_id: id,
-                space,
-                title,
-                external_key: payload.external_key,
-                file_ids: Vec::new(),
-                attachments_not_allowed: Vec::new(),
-                link_added: false,
-            });
-        }
-        OnDemandDocumentUpsert::Existing {
-            id,
-            space,
-            title,
-            link_added,
-        } => {
-            return Ok(ImportEmailOutcome {
-                outcome: ImportEmailStatus::Existing,
-                document_id: id,
-                space,
-                title,
-                external_key: payload.external_key,
-                file_ids: Vec::new(),
-                attachments_not_allowed: Vec::new(),
-                link_added,
-            });
-        }
-        OnDemandDocumentUpsert::Created { id, space, title } => (id, space, title),
-    };
-
-    let file_ids =
-        insert_staged_attachments_in_tx(tx, document_id, false, payload.attachments, &payload.keys)
-            .await?;
-
-    let link_added = if let Some(ref link) = payload.link {
-        link.save(tx, document_id).await?
-    } else {
-        false
-    };
-
-    Ok(ImportEmailOutcome {
-        outcome: ImportEmailStatus::Created,
+    save_files_and_link(
+        tx,
+        ImportEmailStatus::Created,
         document_id,
-        space,
-        title,
-        external_key: payload.external_key,
+        UpdatedImport {
+            space,
+            sensitive: false,
+        },
+        staged,
+        link,
+        &keys,
+    )
+    .await
+}
+
+async fn update_conversation_in_tx(
+    tx: &mut UserTx,
+    id: RecordUuid,
+    revision: i32,
+    staged: StagedDraft,
+    link: Option<ImportLink>,
+    keys: Keys,
+) -> Result<ImportOutcome, ServiceError> {
+    add_file_contents(tx, &staged.files).await?;
+    let update = ImportUpdate {
+        id,
+        revision,
+        title: &staged.title,
+        body: &staged.body,
+        tags: &staged.tags,
+        starts_on: staged.starts_on,
+    };
+    let saved = update_import(tx, &update, &keys).await?.ok_or_else(|| {
+        ServiceError::Conflict(
+            "Email thread was archived or modified concurrently; refresh and retry.".to_string(),
+        )
+    })?;
+    save_files_and_link(
+        tx,
+        ImportEmailStatus::Existing,
+        id,
+        saved,
+        staged,
+        link,
+        &keys,
+    )
+    .await
+}
+
+async fn save_files_and_link(
+    tx: &mut UserTx,
+    outcome: ImportEmailStatus,
+    document_id: RecordUuid,
+    saved: UpdatedImport,
+    staged: StagedDraft,
+    link: Option<ImportLink>,
+    keys: &Keys,
+) -> Result<ImportOutcome, ServiceError> {
+    let file_ids = staged
+        .attach_files(tx, document_id, saved.sensitive, keys)
+        .await?;
+    let link_added = match link {
+        Some(link) => link.save(tx, document_id).await?,
+        None => false,
+    };
+    let file_saved = staged.files.iter().any(|file| file.blob.is_some());
+    Ok(ImportOutcome {
+        outcome,
+        document_id,
+        space: saved.space,
+        title: staged.title,
+        external_key: staged.external_key,
         file_ids,
-        attachments_not_allowed: payload.attachments_not_allowed,
+        attachments_not_allowed: staged.not_allowed,
         link_added,
+        messages_imported: staged.messages,
+        original: staged.external_uri.map(|external_uri| Original {
+            external_uri,
+            file_saved,
+        }),
     })
 }
 
-struct ExistingThreadUpdate {
-    document_id: RecordUuid,
-    revision: i32,
-    title: String,
-    body: String,
-    tags: Vec<String>,
-    pub starts_on: Option<Timestamp>,
-    external_key: ExternalKey,
-    attachments: Vec<StagedAttachment>,
-    attachments_not_allowed: Vec<String>,
-    link: Option<ImportLink>,
-    messages_imported: usize,
-    keys: Keys,
-}
-
-/// Record the contents of the attachments. This comes before the document, as in an upload. Otherwise the two can
-/// wait for each other, because a saved document holds the counters of the quota.
-pub async fn add_attachment_blobs(
+/// Record the contents of the files. This comes before the document, as in an upload. Otherwise the two can wait for
+/// each other, because a saved document holds the counters of the quota.
+pub(super) async fn add_file_contents(
     tx: &mut UserTx,
-    attachments: &[StagedAttachment],
+    files: &[StagedFile],
 ) -> Result<(), ServiceError> {
-    // Two imports with the same attachments must lock them in the same order.
-    let mut blobs: Vec<_> = attachments.iter().map(|att| &att.blob).collect();
+    // Two imports with the same files must lock them in the same order.
+    let mut blobs: Vec<_> = files.iter().filter_map(|file| file.blob.as_ref()).collect();
     blobs.sort_by(|a, b| a.sha256_hex.as_str().cmp(b.sha256_hex.as_str()));
     for blob in blobs {
         add_blob(tx, blob).await?;
@@ -1208,121 +860,40 @@ pub async fn add_attachment_blobs(
     Ok(())
 }
 
-/// Attach files whose contents [`add_attachment_blobs`] has recorded.
-pub async fn insert_staged_attachments_in_tx(
-    tx: &mut UserTx,
-    document_id: RecordUuid,
-    sensitive: bool,
-    attachments: Vec<StagedAttachment>,
-    keys: &Keys,
-) -> Result<Vec<RecordUuid>, ServiceError> {
-    let mut file_ids = Vec::with_capacity(attachments.len());
-    for att in attachments {
-        let file = ImportedFile {
-            filename: &att.filename,
-            mime_type: att.mime_type,
-            description: "Email attachment",
-            checksum: Some(&att.blob.sha256_hex),
-            external_uri: None,
-            text: "",
-        };
-        file_ids.extend(attach_import(tx, document_id, sensitive, &file, keys).await?);
-    }
-    Ok(file_ids)
-}
-
-async fn update_existing_thread_in_tx(
-    tx: &mut UserTx,
-    payload: ExistingThreadUpdate,
-) -> Result<ImportEmailThreadOutcome, ServiceError> {
-    add_attachment_blobs(tx, &payload.attachments).await?;
-    let document_id = payload.document_id;
-    let update = ImportUpdate {
-        id: document_id,
-        revision: payload.revision,
-        title: &payload.title,
-        body: &payload.body,
-        tags: &payload.tags,
-        starts_on: payload.starts_on,
-    };
-    let UpdatedImport { space, sensitive } = update_import(tx, &update, &payload.keys)
-        .await?
-        .ok_or_else(|| {
-            ServiceError::Conflict(
-                "Email thread was archived or modified concurrently; refresh and retry."
-                    .to_string(),
-            )
-        })?;
-    let title = payload.title;
-
-    let file_ids = insert_staged_attachments_in_tx(
-        tx,
-        document_id,
-        sensitive,
-        payload.attachments,
-        &payload.keys,
-    )
-    .await?;
-
-    let link_added = if let Some(ref link) = payload.link {
-        link.save(tx, document_id).await?
-    } else {
-        false
-    };
-
-    Ok(ImportEmailThreadOutcome {
-        outcome: ImportEmailStatus::Existing,
-        document_id,
-        space,
-        title,
-        external_key: payload.external_key,
-        file_ids,
-        attachments_not_allowed: payload.attachments_not_allowed,
-        link_added,
-        messages_imported: payload.messages_imported,
-    })
-}
-
-pub fn normalize_attachment_indices(indices: &[usize]) -> Result<Vec<usize>, ServiceError> {
-    if indices.len() > MAX_ATTACHMENT_INDICES {
-        return Err(ServiceError::tool(
-            ErrorCode::InvalidInput,
-            format!("Too many attachment_indices: maximum is {MAX_ATTACHMENT_INDICES}."),
-        ));
-    }
-    let mut out = indices.to_vec();
-    out.sort_unstable();
-    out.dedup();
-    Ok(out)
-}
-
-pub fn parse_email_for_import(
-    raw_bytes: &[u8],
-    save_attachments: Option<bool>,
-    attachment_indices: Option<&[usize]>,
-    max_attachment_bytes: u64,
-) -> Result<ParsedEmail, ServiceError> {
-    let normalized = attachment_indices
-        .map(normalize_attachment_indices)
-        .transpose()?;
-    let selection = match normalized.as_deref() {
-        Some(indices) => AttachmentSelection::Indices(indices),
-        None if save_attachments.unwrap_or(true) => AttachmentSelection::All,
-        None => AttachmentSelection::None,
-    };
-    match parse_rfc5322_with_selection(raw_bytes, selection, max_attachment_bytes) {
-        Ok((parsed, _)) => Ok(parsed),
-        Err(ParseEmailWithSelectionError::MalformedMessage) => {
-            Err(ServiceError::UnprocessableEntity(
-                "Unable to parse RFC 5322 email message.".to_string(),
-            ))
+impl StagedDraft {
+    pub fn document<'a>(&'a self, space: &'a SpaceName, prefix: &'a RecordPrefix) -> NewImport<'a> {
+        NewImport {
+            space,
+            prefix,
+            title: &self.title,
+            body: &self.body,
+            tags: &self.tags,
+            starts_on: self.starts_on,
+            external_key: &self.external_key,
         }
-        Err(ParseEmailWithSelectionError::InvalidAttachmentIndex { index, count }) => {
-            Err(ServiceError::tool(
-                ErrorCode::InvalidInput,
-                format!("Invalid attachment index {index}: email has {count} attachment(s)."),
-            ))
+    }
+
+    /// Attach the files whose contents [`add_file_contents`] has recorded.
+    pub async fn attach_files(
+        &self,
+        tx: &mut UserTx,
+        document_id: RecordUuid,
+        sensitive: bool,
+        keys: &Keys,
+    ) -> Result<Vec<RecordUuid>, ServiceError> {
+        let mut file_ids = Vec::with_capacity(self.files.len());
+        for file in &self.files {
+            let file = ImportedFile {
+                filename: &file.filename,
+                mime_type: file.mime_type,
+                description: file.description,
+                checksum: file.blob.as_ref().map(|blob| &blob.sha256_hex),
+                external_uri: self.external_uri.as_deref(),
+                text: &file.text,
+            };
+            file_ids.extend(attach_import(tx, document_id, sensitive, &file, keys).await?);
         }
+        Ok(file_ids)
     }
 }
 
@@ -1340,16 +911,32 @@ mod tests {
 
     #[test]
     fn saved_messages_are_read_from_their_line_only() {
-        let key = |n: u8| format!("email:{}", format!("{n:x}").repeat(57));
+        let key = |n: u8| format!("email:{}:{}", "a".repeat(32), format!("{n:x}").repeat(24));
         let text = format!(
             "# Lease\n- **Message-Keys:** `{}`, `{}`, `email:short`\n\n{}\n",
             key(1),
             key(2),
             key(3)
         );
-        let saved = parse_thread_message_keys_from_header(&text);
+        let saved = parse_thread_message_keys_from_header(&text, true);
         assert_eq!(saved, HashSet::from([key(1), key(2)]));
-        assert!(parse_thread_message_keys_from_header("# Lease").is_empty());
+        assert!(parse_thread_message_keys_from_header("# Lease", false).is_empty());
+    }
+
+    /// The feed reads only the start of a long text.
+    #[test]
+    fn a_key_at_the_end_of_a_cut_text_does_not_count() {
+        let key = |n: u8| format!("email:{}:{}", "a".repeat(32), format!("{n:x}").repeat(24));
+        let text = format!("- **Message-Keys:** `{}`, `{}`", key(1), key(2));
+        [1, 2, 20, 26].into_iter().for_each(|missing| {
+            let cut = &text[..text.len() - missing];
+            let saved = parse_thread_message_keys_from_header(cut, true);
+            assert_eq!(saved, HashSet::from([key(1)]), "{cut}");
+        });
+        let first = &text[..text.len() - key(2).len() - 10];
+        assert!(parse_thread_message_keys_from_header(first, true).is_empty());
+        let whole = parse_thread_message_keys_from_header(&text, false);
+        assert_eq!(whole, HashSet::from([key(1), key(2)]));
     }
 
     /// Both record the contents first. The document of a mail holds the counters of the quota, which the upload
@@ -1375,23 +962,34 @@ mod tests {
                 size_bytes: 5,
                 stored_size_bytes: None,
             };
-            let mail = OnDemandEmailInsert {
-                target_space: SpaceName::try_new("dad")?,
+            let mail = |messages| anyhow::Ok(NewDocument {
+                space: SpaceName::try_new("dad")?,
                 prefix: RecordPrefix::default(),
-                title: "Invoice".into(),
-                body: "Paid".into(),
-                tags: Vec::new(),
-                starts_on: None,
-                external_key: ExternalKey::try_new(format!("email:{}:{}", source.simple(), "0".repeat(24)))?,
-                attachments: vec![StagedAttachment {
-                    filename: "scan.pdf".into(),
-                    mime_type: "application/pdf",
-                    blob: blob.clone(),
-                }],
-                attachments_not_allowed: Vec::new(),
+                staged: StagedDraft {
+                    title: "Invoice".into(),
+                    body: "Paid".into(),
+                    tags: Vec::new(),
+                    starts_on: None,
+                    external_key: ExternalKey::try_new(format!(
+                        "email:{}:{}",
+                        source.simple(),
+                        "0".repeat(24)
+                    ))?,
+                    external_uri: None,
+                    label: "email",
+                    messages,
+                    files: vec![StagedFile {
+                        filename: "scan.pdf".into(),
+                        mime_type: "application/pdf",
+                        description: "Email attachment",
+                        text: String::new(),
+                        blob: Some(blob.clone()),
+                    }],
+                    not_allowed: Vec::new(),
+                },
                 link: None,
-                keys: Keys::default(),
-            };
+                imported_twice: "Try again.",
+            });
 
             let timeout = Duration::from_secs(30);
             let pools = DbPools::from_pools(db.admin.clone(), db.admin.clone(), timeout, timeout);
@@ -1422,7 +1020,7 @@ mod tests {
                         anyhow::Ok(())
                     },
                     async {
-                        let done = insert_on_demand_email_in_tx(&mut import, mail).await?;
+                        let done = insert_document_in_tx(&mut import, mail(None)?, Keys::default()).await?;
                         import.commit().await?;
                         anyhow::Ok(done.file_ids.len())
                     }
@@ -1432,6 +1030,12 @@ mod tests {
             .context("the import never waited for the upload")?;
             uploaded?;
             assert_eq!(imported?, 1);
+
+            // Nobody compared the messages of a conversation with a document that is new since the first look.
+            let again = insert_document_in_tx(&mut begin(dad).await?, mail(None)?, Keys::default()).await?;
+            assert_eq!(again.outcome, ImportEmailStatus::Existing);
+            let replies = insert_document_in_tx(&mut begin(dad).await?, mail(Some(2))?, Keys::default()).await;
+            assert!(matches!(replies, Err(ServiceError::Conflict(text)) if text == "Try again."));
             Ok(())
         })
         .await

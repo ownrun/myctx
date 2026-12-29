@@ -6,7 +6,6 @@ license = { workspace = true }
 description = "Per-user encrypted IMAP and Paperless-ngx ingestion sources and sync engine for myctx"
 
 [dependencies]
-aes-gcm = { workspace = true }
 anyhow = { workspace = true }
 base64 = { workspace = true }
 futures-util = { workspace = true }
@@ -16,10 +15,7 @@ myctx-access = { workspace = true }
 myctx-blobs = { workspace = true }
 myctx-caller = { workspace = true }
 myctx-db = { workspace = true }
-myctx-email = { workspace = true }
 myctx-plugin-api = { workspace = true }
-myctx-plugin-imap = { workspace = true }
-myctx-plugin-paperless = { workspace = true }
 myctx-records = { workspace = true }
 myctx-sealing = { workspace = true }
 myctx-transfers = { workspace = true }
@@ -31,7 +27,6 @@ sha2 = { workspace = true }
 sqlx = { workspace = true, features = ["uuid", "json"] }
 tokio = { workspace = true, features = ["sync", "time"] }
 tracing = { workspace = true }
-zeroize = { workspace = true }
 
 [dev-dependencies]
 myctx-schema-tests = { workspace = true }

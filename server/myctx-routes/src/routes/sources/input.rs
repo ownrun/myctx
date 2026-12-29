@@ -7,21 +7,18 @@ pub use myctx_console_api::sources::{
     PaperlessTriagePayload, SourcePayload,
 };
 use myctx_records::imports::ImportLink;
-use myctx_sources::store::{
-    CredentialUpdate, ImapSourceConfig, PaperlessSourceConfig, SourceChange, SourceConfig,
-    SourceKind, SyncMode, parse_sender_rules_lines,
-};
-use myctx_sources::sync::{
-    EmailFeedRequest, ImportEmailRequest, ImportEmailThreadRequest, ImportOptions,
-    ImportPaperlessRequest, ThreadMessages,
-};
-use myctx_sources::{
-    ImapCredentials, ImapMessageFetchRef, ImapSearchRequest, PaperlessCredentials, service_error,
-};
+use myctx_sources::store::{LoginChange, SourceChange};
+use myctx_sources::sync::old_items::{ThreadMessages, mail_item, scan_item};
+use myctx_sources::sync::{Asked, EmailFeedRequest, ImportOptions, ImportRequest, ItemRef, Query};
+use myctx_sources::{Connections, Login, service_error};
 use myctx_types::{
-    AuditReason, DocumentTitle, PaperlessDocId, RecordPrefix, SourceUuid, SpaceName, Tag,
+    AuditReason, DocumentTitle, ImapMessageFetchRef, RecordPrefix, SourceKind, SourceUuid,
+    SpaceName, SyncMode, Tag,
 };
 
+use super::settings::{
+    MailLogin, MailSettings, PaperlessLogin, PaperlessSettings, parse_sender_rules,
+};
 use crate::options::SourceDefaults;
 
 const MAX_EMAIL_SEARCH_TERM_CHARS: usize = 200;
@@ -60,9 +57,7 @@ fn validate_email_search_term(
     Ok(Some(trimmed.to_string()))
 }
 
-pub fn parse_email_search_payload(
-    payload: &EmailSearchPayload,
-) -> Result<ImapSearchRequest, ServiceError> {
+pub fn parse_email_search_payload(payload: &EmailSearchPayload) -> Result<Query, ServiceError> {
     let folder = payload.folder.clone();
     let query = validate_email_search_term(payload.query.as_deref(), "query")?;
     let from = validate_email_search_term(payload.from.as_deref(), "from")?;
@@ -81,9 +76,9 @@ pub fn parse_email_search_payload(
         .unwrap_or(DEFAULT_EMAIL_SEARCH_LIMIT)
         .clamp(1, MAX_EMAIL_SEARCH_LIMIT);
 
-    Ok(ImapSearchRequest {
+    Ok(Query {
         folder,
-        query,
+        text: query,
         from,
         subject,
         since,
@@ -123,12 +118,12 @@ pub fn parse_email_feed_payload(
 
 pub fn parse_email_preview_payload(
     payload: &EmailPreviewPayload,
-) -> Result<(ImapMessageFetchRef, usize), ServiceError> {
-    let message = ImapMessageFetchRef {
+) -> Result<(ItemRef, usize), ServiceError> {
+    let message = mail_item(&ImapMessageFetchRef {
         folder: payload.folder.clone(),
         uid: payload.uid,
         uidvalidity: payload.uidvalidity,
-    };
+    })?;
     let max_body_chars = preview_limit(payload.max_body_chars);
     Ok((message, max_body_chars))
 }
@@ -178,12 +173,12 @@ fn normalize_email_import_attachment_indices(
 pub fn parse_email_import_payload(
     source_id: SourceUuid,
     payload: &EmailImportPayload,
-) -> Result<ImportEmailRequest, ServiceError> {
-    let message = ImapMessageFetchRef {
+) -> Result<ImportRequest, ServiceError> {
+    let message = mail_item(&ImapMessageFetchRef {
         folder: payload.folder.clone(),
         uid: payload.uid,
         uidvalidity: payload.uidvalidity,
-    };
+    })?;
     let attachment_indices = payload
         .attachment_indices
         .as_deref()
@@ -203,19 +198,20 @@ pub fn parse_email_import_payload(
         resolve_import_reason(payload.reason.as_ref(), DEFAULT_EMAIL_IMPORT_REASON)?,
     )?;
 
-    Ok(ImportEmailRequest {
+    Ok(ImportRequest {
         source_id,
-        message,
+        kind: SourceKind::Imap,
+        asked: Asked::One(message),
         options,
-        save_attachments: payload.save_attachments,
-        attachment_indices,
+        files: payload.save_attachments,
+        only_files: attachment_indices,
     })
 }
 
 pub fn parse_email_thread_import_payload(
     source_id: SourceUuid,
     payload: &EmailThreadImportPayload,
-) -> Result<ImportEmailThreadRequest, ServiceError> {
+) -> Result<ImportRequest, ServiceError> {
     let messages =
         ThreadMessages::from_refs(payload.messages.iter().map(|m| ImapMessageFetchRef {
             folder: m.folder.clone(),
@@ -236,18 +232,20 @@ pub fn parse_email_thread_import_payload(
         resolve_import_reason(payload.reason.as_ref(), DEFAULT_EMAIL_THREAD_IMPORT_REASON)?,
     )?;
 
-    Ok(ImportEmailThreadRequest {
+    Ok(ImportRequest {
         source_id,
-        messages,
+        kind: SourceKind::Imap,
+        asked: messages.asked()?,
         options,
-        save_attachments: payload.save_attachments,
+        files: payload.save_attachments,
+        only_files: None,
     })
 }
 
 pub fn parse_paperless_import_payload(
     source_id: SourceUuid,
     payload: &PaperlessImportPayload,
-) -> Result<ImportPaperlessRequest, ServiceError> {
+) -> Result<ImportRequest, ServiceError> {
     let options = parse_import_options(
         payload.space.clone(),
         payload.prefix.clone(),
@@ -264,110 +262,86 @@ pub fn parse_paperless_import_payload(
         )?,
     )?;
 
-    Ok(ImportPaperlessRequest {
+    Ok(ImportRequest {
         source_id,
-        doc_id: payload.doc_id,
+        kind: SourceKind::Paperless,
+        asked: Asked::One(scan_item(payload.doc_id)?),
         options,
-        save_pdf: payload.save_pdf,
+        files: payload.save_pdf,
+        only_files: None,
     })
 }
 
 pub fn parse_source_payload(
+    connections: &Connections,
     payload: &SourcePayload,
     defaults: &SourceDefaults,
     require_secret: bool,
     default_sync_mode: SyncMode,
 ) -> Result<SourceChange, ServiceError> {
-    let name = payload.name.clone();
     let kind = payload.kind.unwrap_or(SourceKind::Imap);
     let sync_mode = payload.sync_mode.unwrap_or(default_sync_mode);
+    let texts = |tags: &[Tag]| tags.iter().map(|tag| tag.as_str().to_owned()).collect();
 
-    match kind {
-        SourceKind::Imap => {
-            let tls_mode = payload.tls_mode;
-            let sender_rules = parse_sender_rules_lines(&payload.sender_rules_text);
-
-            let max_initial_messages = payload
-                .max_initial_messages
-                .unwrap_or(defaults.max_initial_messages);
-            let poll_interval = payload.poll_interval.unwrap_or(defaults.poll_interval);
-
-            let mut cfg = ImapSourceConfig {
+    let (settings, new_login, kept_account) = match kind {
+        SourceKind::Imap => (
+            serde_json::to_value(MailSettings {
                 host: payload.host.clone(),
                 port: payload.port,
-                tls_mode,
+                tls_mode: payload.tls_mode,
                 folders: payload.folders.clone(),
-                default_tags: payload
-                    .default_tags
-                    .iter()
-                    .map(|t| t.as_str().to_string())
-                    .collect(),
-                sender_rules,
+                default_tags: texts(&payload.default_tags),
+                sender_rules: parse_sender_rules(&payload.sender_rules_text),
                 only_matching_rules: payload.only_matching_rules,
                 save_attachments: payload.save_attachments,
-                max_initial_messages,
-                poll_interval,
+                max_initial_messages: payload
+                    .max_initial_messages
+                    .unwrap_or(defaults.max_initial_messages)
+                    .min(defaults.max_initial_messages),
+                poll_interval_secs: payload
+                    .poll_interval
+                    .unwrap_or(defaults.poll_interval)
+                    .as_secs(),
                 sync_mode,
-            };
-            cfg.validate_and_normalize(defaults.max_initial_messages)
-                .map_err(service_error)?;
-
-            let creds = if !payload.password.is_empty() || require_secret {
-                let c = ImapCredentials {
-                    username: payload.username.trim().to_string(),
-                    password: payload.password.clone(),
-                };
-                c.validate().map_err(service_error)?;
-                CredentialUpdate::Replace(c)
-            } else {
-                CredentialUpdate::KeepExisting {
-                    username: payload.username.clone(),
-                }
-            };
-
-            Ok(SourceChange {
-                name,
-                config: SourceConfig::Imap(cfg),
-                credentials: creds,
-                enabled: payload.enabled,
-            })
-        }
-        SourceKind::Paperless => {
-            let mut cfg = PaperlessSourceConfig {
+            }),
+            (!payload.password.is_empty() || require_secret).then(|| {
+                Login::of(&MailLogin {
+                    username: payload.username.trim(),
+                    password: &payload.password,
+                })
+            }),
+            Some(payload.username.clone()),
+        ),
+        SourceKind::Paperless => (
+            serde_json::to_value(PaperlessSettings {
                 base_url: payload.base_url.clone(),
-                default_tags: payload
-                    .default_tags
-                    .iter()
-                    .map(|t| t.as_str().to_string())
-                    .collect(),
-                include_tags: payload
-                    .include_tags
-                    .iter()
-                    .map(|t| t.as_str().to_string())
-                    .collect(),
+                default_tags: texts(&payload.default_tags),
+                include_tags: texts(&payload.include_tags),
                 save_pdf: payload.save_pdf,
                 sync_mode,
-            };
-            cfg.validate_and_normalize().map_err(service_error)?;
+            }),
+            (!payload.api_token.trim().is_empty() || require_secret).then(|| {
+                Login::of(&PaperlessLogin {
+                    api_token: payload.api_token.trim(),
+                })
+            }),
+            None,
+        ),
+    };
+    let settings = settings.map_err(|err| ServiceError::Internal(err.into()))?;
 
-            let creds = if !payload.api_token.trim().is_empty() || require_secret {
-                let c = PaperlessCredentials {
-                    api_token: payload.api_token.trim().to_string(),
-                };
-                c.validate().map_err(service_error)?;
-                CredentialUpdate::ReplacePaperless(c)
-            } else {
-                CredentialUpdate::KeepExistingPaperless
-            };
-
-            Ok(SourceChange {
-                name,
-                config: SourceConfig::Paperless(cfg),
-                credentials: creds,
-                enabled: payload.enabled,
-            })
-        }
-    }
+    Ok(SourceChange {
+        name: payload.name.clone(),
+        kind,
+        settings: connections.check_settings(kind, settings)?,
+        login: match new_login.transpose().map_err(service_error)? {
+            Some(entered) => LoginChange::New(connections.check_login(kind, &entered)?),
+            None => LoginChange::Keep {
+                account: kept_account,
+            },
+        },
+        enabled: payload.enabled,
+    })
 }
 
 fn preview_limit(requested: Option<usize>) -> usize {
@@ -378,8 +352,11 @@ fn preview_limit(requested: Option<usize>) -> usize {
 
 pub fn parse_paperless_preview_payload(
     payload: PaperlessPreviewPayload,
-) -> Result<(PaperlessDocId, usize), ServiceError> {
-    Ok((payload.doc_id, preview_limit(payload.max_body_chars)))
+) -> Result<(ItemRef, usize), ServiceError> {
+    Ok((
+        scan_item(payload.doc_id)?,
+        preview_limit(payload.max_body_chars),
+    ))
 }
 
 #[cfg(test)]

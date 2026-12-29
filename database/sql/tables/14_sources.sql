@@ -25,17 +25,16 @@ ALTER TABLE ingest.sources ENABLE ROW LEVEL SECURITY;
 COMMENT ON TABLE ingest.sources IS
 'Mailboxes and Paperless servers of a person. Row rules limit access to the owner.';
 
-CREATE TABLE ingest.imap_cursors (
+CREATE TABLE ingest.sync_places (
   source_id uuid NOT NULL REFERENCES ingest.sources (id) ON DELETE CASCADE,
-  folder context.imap_folder NOT NULL,
-  uidvalidity context.imap_uid_validity,
-  last_uid context.imap_uid,
+  part context.sync_part NOT NULL,
+  place jsonb NOT NULL,
   updated_at timestamptz DEFAULT now() NOT NULL,
-  PRIMARY KEY (source_id, folder)
+  PRIMARY KEY (source_id, part)
 );
-ALTER TABLE ingest.imap_cursors ENABLE ROW LEVEL SECURITY;
-COMMENT ON TABLE ingest.imap_cursors IS
-'Incremental IMAP UIDVALIDITY + last synced UID watermarks per (source_id, folder).';
+ALTER TABLE ingest.sync_places ENABLE ROW LEVEL SECURITY;
+COMMENT ON TABLE ingest.sync_places IS
+'How far the sync came in each part of a source, such as a folder. Only the connector of the source reads the place.';
 
 CREATE TABLE ingest.email_triage (
   source_id uuid NOT NULL REFERENCES ingest.sources (id) ON DELETE CASCADE,

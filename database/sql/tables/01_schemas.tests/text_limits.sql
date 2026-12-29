@@ -89,10 +89,10 @@ BEGIN
   v_file_id := pg_temp.file(v_doc_id, repeat('f', 1020) || '.pdf', 'application/pdf', NULL, p_uri => 'paperless:doc/1');
   PERFORM pg_temp.file(v_doc_id, 'résumé-東京.pdf', 'application/pdf', NULL, p_uri => 'paperless:doc/1');
 
-  -- Valid ingest.imap_cursors boundary (200 chars and Unicode).
-  INSERT INTO ingest.imap_cursors (source_id, folder, uidvalidity, last_uid)
-  VALUES (v_source_id, repeat('m', 200), 1, 10),
-         (v_source_id, 'Rechnungen/Büro/東京', 2, 20);
+  -- Valid ingest.sync_places boundary (200 chars and Unicode).
+  INSERT INTO ingest.sync_places (source_id, part, place)
+  VALUES (v_source_id, repeat('m', 200), '{}'),
+         (v_source_id, 'Rechnungen/Büro/東京', '{}');
 
   -- 4. Runtime CHECK rejections on context.records.
   -- Title > 300 chars and control characters rejected.
@@ -192,7 +192,7 @@ BEGIN
     ASSERT v_state = '23514', format('bad context.record_versions.filename %L must fail check_violation', v_bad);
   END LOOP;
 
-  -- 7. Runtime CHECK rejections on ingest.imap_cursors.folder.
+  -- 7. Runtime CHECK rejections on ingest.sync_places.part.
   FOREACH v_bad IN ARRAY ARRAY[
     '',
     '   ',
@@ -207,10 +207,10 @@ BEGIN
   ] LOOP
     v_state := NULL;
     BEGIN
-      INSERT INTO ingest.imap_cursors (source_id, folder, uidvalidity, last_uid)
-      VALUES (v_source_id, v_bad, 1, 1);
+      INSERT INTO ingest.sync_places (source_id, part, place)
+      VALUES (v_source_id, v_bad, '{}');
     EXCEPTION WHEN check_violation THEN v_state := SQLSTATE; END;
-    ASSERT v_state = '23514', format('bad imap_cursors.folder %L must fail check_violation', v_bad);
+    ASSERT v_state = '23514', format('bad sync_places.part %L must fail check_violation', v_bad);
   END LOOP;
 
   -- 8. mcp.blob_uploads.filename valid edge cases and CHECK rejections as myctx_mcp.

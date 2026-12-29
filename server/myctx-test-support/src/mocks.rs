@@ -8,23 +8,33 @@ use axum::{Form, Json, Router};
 use http::{HeaderMap, StatusCode, header};
 use jsonwebtoken::jwk::{Jwk, PublicKeyUse};
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
-use myctx_plugin_api::PluginError;
+use myctx_plugin_api::{PluginError, Reason};
 use myctx_plugin_imap::{
     FetchedMessage, FetchedSingleMessage, FolderFetchResult, ImapCredentials, ImapCursor,
-    ImapMessageFetchRef, ImapSearchHit, ImapSearchRequest, ImapSearchResult, ImapSourceConfig,
-    ImapTransport,
+    ImapSearchHit, ImapSearchRequest, ImapSearchResult, ImapSourceConfig, ImapTransport,
+    MailPlugin,
 };
 use myctx_plugin_paperless::{
     PaperlessCredentials, PaperlessDocumentDetail, PaperlessDocumentSummary,
-    PaperlessDownloadedPdf, PaperlessListResult, PaperlessSourceConfig, PaperlessTestResult,
-    PaperlessTransport,
+    PaperlessDownloadedPdf, PaperlessListResult, PaperlessPlugin, PaperlessSourceConfig,
+    PaperlessTestResult, PaperlessTransport,
 };
+use myctx_sources::Plugins;
 use myctx_types::{
-    BoxFuture, ImapFolder, ImapUid, ImapUidValidity, PaperlessDocId, ValidationError,
+    BoxFuture, ImapFolder, ImapMessageFetchRef, ImapUid, ImapUidValidity, PaperlessDocId,
+    ValidationError,
 };
 use serde_json::json;
 use tokio::net::TcpListener;
 use tokio::sync::Mutex;
+
+/// The plugins of the server, without a network.
+pub fn mock_plugins() -> Plugins {
+    Plugins::new([
+        Arc::new(MailPlugin::new(Arc::new(MockImapTransport))) as _,
+        Arc::new(PaperlessPlugin::new(Arc::new(MockPaperlessTransport))) as _,
+    ])
+}
 
 // Minimal valid 1x1 PNG bytes for `get_file(inline_image = true)` verification.
 pub const TINY_PNG: &[u8] = &[
@@ -66,12 +76,14 @@ fn connects() {
 
 pub struct MockImapTransport;
 
-fn check_mock_imap_creds(creds: &ImapCredentials) -> Result<()> {
+fn check_mock_imap_creds(creds: &ImapCredentials) -> Result<(), PluginError> {
     connects();
-    anyhow::ensure!(
-        creds.username == "alice@gmail.com" && creds.password == "super-secret-app-pw",
-        "unexpected mock IMAP credentials"
-    );
+    if creds.username != "alice@gmail.com" || creds.password != "super-secret-app-pw" {
+        return Err(PluginError::unavailable(
+            Reason::LoginRefused,
+            "IMAP LOGIN failed: unexpected mock IMAP credentials",
+        ));
+    }
     Ok(())
 }
 
@@ -386,8 +398,9 @@ pub struct MockPaperlessTransport;
 fn check_paperless_token(creds: &PaperlessCredentials) -> Result<(), PluginError> {
     connects();
     if creds.api_token != "pl-test-token-secret" {
-        return Err(PluginError::Unavailable(
-            "Invalid Paperless API token.".to_string(),
+        return Err(PluginError::unavailable(
+            Reason::LoginRefused,
+            "Invalid Paperless API token.",
         ));
     }
     Ok(())

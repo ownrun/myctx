@@ -64,6 +64,13 @@ fn imap_folder_source_name_and_source_prefix_cover_all_variants() -> Result<(), 
     assert!(ImapFolder::try_optional(Some("a\nb")).is_err());
     assert!(ImapFolder::try_optional(Some("  "))?.is_none());
 
+    // Every name of a folder fits, and it stays as it is.
+    assert_eq!(
+        SyncPart::try_new("INBOX").map(SyncPart::into_inner),
+        Ok("INBOX".to_owned())
+    );
+    assert_eq!(SyncPart::try_new(" "), Err(SyncPartError::Empty));
+
     let src = SourceName::try_new("  Personal Gmail  ")?;
     assert_eq!(src.as_str(), "Personal Gmail");
     assert_eq!(SourceName::try_new("  "), Err(SourceNameError::Empty));

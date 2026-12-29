@@ -7,13 +7,32 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use jiff::Timestamp;
 use myctx_caller::ServiceError;
 use myctx_db::from_sqlx;
-use myctx_types::{SourceUuid, TokenHash, UserId};
+use myctx_types::{ImapTlsMode, SourceKind, SourceUuid, SyncMode, TokenHash, UserId};
 use rand::Rng as _;
 use serde::{Deserialize, Serialize};
 use sqlx::types::Json;
 
 use crate::Connections;
-use crate::store::{ImapTlsMode, SourceKind, SyncMode, serde_opt_duration_secs};
+
+mod serde_opt_duration_secs {
+    use std::time::Duration;
+
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S, T>(value: &T, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+        T: Copy + Into<Option<Duration>>,
+    {
+        (*value).into().map(|d| d.as_secs()).serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<Duration>, D::Error> {
+        Option::<u64>::deserialize(deserializer).map(|opt| opt.map(Duration::from_secs))
+    }
+}
 
 fn generate_token_256() -> String {
     let mut bytes = [0u8; 32];
@@ -73,7 +92,7 @@ pub struct SourceDraft {
 impl SourceDraft {
     pub async fn mint(
         self,
-        Connections { pools }: &Connections,
+        Connections { pools, .. }: &Connections,
         owner: UserId,
     ) -> Result<(String, Timestamp), ServiceError> {
         let token = generate_token_256();
@@ -93,7 +112,7 @@ impl SourceDraft {
     }
 
     pub async fn consume(
-        Connections { pools }: &Connections,
+        Connections { pools, .. }: &Connections,
         owner: UserId,
         token: &str,
     ) -> Result<Option<Self>, ServiceError> {

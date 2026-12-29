@@ -279,8 +279,8 @@ BEGIN
   )
   RETURNING id INTO v_source_id;
 
-  INSERT INTO ingest.imap_cursors (source_id, folder, uidvalidity, last_uid)
-  VALUES (v_source_id, 'INBOX', 42, 100);
+  INSERT INTO ingest.sync_places (source_id, part, place)
+  VALUES (v_source_id, 'INBOX', '{}');
 
   -- A readable login is refused.
   v_blocked := FALSE;

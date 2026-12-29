@@ -6,14 +6,15 @@
 //! that it may call. It gets lists, documents and PDFs, and the document of ours that each one becomes.
 
 mod client;
+mod explain;
 mod login;
+mod plugin;
 mod settings;
 
 pub use client::{
     LivePaperlessTransport, PaperlessDocumentDetail, PaperlessDocumentSummary,
     PaperlessDownloadedPdf, PaperlessListResult, PaperlessTestResult, PaperlessTransport,
-    format_paperless_external_key, format_paperless_external_uri,
-    prepare_paperless_document_for_import, validate_and_normalize_base_url,
 };
 pub use login::PaperlessCredentials;
+pub use plugin::PaperlessPlugin;
 pub use settings::PaperlessSourceConfig;

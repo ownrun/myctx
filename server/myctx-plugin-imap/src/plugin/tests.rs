@@ -1,0 +1,238 @@
+use anyhow::Result;
+use myctx_plugin_api::Limits;
+use myctx_types::{ImapUid, ImapUidValidity, SourceName};
+
+use super::*;
+use crate::{FetchedMessage, FolderFetchResult, LiveImapTransport};
+
+fn plugin() -> MailPlugin {
+    MailPlugin::new(Arc::new(LiveImapTransport))
+}
+
+fn parse(
+    raw: &[u8],
+    files: Option<bool>,
+    only_files: Option<&[usize]>,
+) -> Result<ParsedEmail, PluginError> {
+    Files::wished(&Wish {
+        files,
+        only_files: only_files.map(<[usize]>::to_vec),
+        ..Wish::default()
+    })?
+    .parse(raw, 1024)
+}
+
+#[test]
+fn selective_attachment_indices_filtering_validation_and_backward_compat() -> Result<()> {
+    // 1. Validation & deterministic deduplication
+    let only = |indices: &[usize]| {
+        Files::wished(&Wish {
+            only_files: Some(indices.to_vec()),
+            ..Wish::default()
+        })
+    };
+    assert_eq!(only(&[2, 0, 2, 1])?, Files::Only(vec![0, 1, 2]));
+    assert_eq!(only(&[])?, Files::Only(vec![]));
+    assert_eq!(only(&[0; 64])?, Files::Only(vec![0]));
+    assert!(matches!(only(&[0; 65]), Err(PluginError::Invalid(_))));
+
+    // 2. Email with: [0] tool.exe (non-importable), [1] logo.png (inline), [2] receipt.pdf (regular)
+    let raw_multi = concat!(
+        "From: Vendor <billing@vendor.example>\r\n",
+        "To: Alice <alice@example.com>\r\n",
+        "Subject: Order Receipt\r\n",
+        "MIME-Version: 1.0\r\n",
+        "Content-Type: multipart/mixed; boundary=\"B\"\r\n",
+        "\r\n",
+        "--B\r\n",
+        "Content-Type: text/plain; charset=utf-8\r\n\r\n",
+        "Thanks for your order.\r\n",
+        "--B\r\n",
+        "Content-Type: application/octet-stream; name=\"tool.exe\"\r\n",
+        "Content-Disposition: attachment; filename=\"tool.exe\"\r\n",
+        "Content-Transfer-Encoding: base64\r\n\r\n",
+        "TVqQAAMAAAA=\r\n",
+        "--B\r\n",
+        "Content-Type: image/png; name=\"logo.png\"\r\n",
+        "Content-Disposition: inline; filename=\"logo.png\"\r\n",
+        "Content-Transfer-Encoding: base64\r\n\r\n",
+        "iVBORw0KGgo=\r\n",
+        "--B\r\n",
+        "Content-Type: application/pdf; name=\"receipt.pdf\"\r\n",
+        "Content-Disposition: attachment; filename=\"receipt.pdf\"\r\n",
+        "Content-Transfer-Encoding: base64\r\n\r\n",
+        "JVBERi0xLjQKJSB0ZXN0Cg==\r\n",
+        "--B--\r\n"
+    );
+
+    // Select only regular PDF at index 2 (skipping inline logo at index 1)
+    let parsed_pdf_only = parse(raw_multi.as_bytes(), None, Some(&[2]))?;
+    assert_eq!(parsed_pdf_only.attachments.len(), 1);
+    assert_eq!(parsed_pdf_only.attachments[0].filename, "receipt.pdf");
+    assert!(!parsed_pdf_only.attachments[0].is_inline);
+
+    // Duplicate & unordered indices deduplicate into deterministic MIME order
+    let parsed_dedup = parse(raw_multi.as_bytes(), None, Some(&[2, 1, 2]))?;
+    let names_dedup: Vec<&str> = parsed_dedup
+        .attachments
+        .iter()
+        .map(|a| a.filename.as_str())
+        .collect();
+    assert_eq!(names_dedup, vec!["logo.png", "receipt.pdf"]);
+
+    // Selecting disallowed .exe at index 0 still enforces magic-byte safety guard (0 saved)
+    let parsed_exe = parse(raw_multi.as_bytes(), None, Some(&[0]))?;
+    assert!(parsed_exe.attachments.is_empty());
+
+    // Some(vec![]) imports zero attachments even when save_attachments is None or Some(true)
+    let parsed_empty_none = parse(raw_multi.as_bytes(), None, Some(&[]))?;
+    assert!(parsed_empty_none.attachments.is_empty());
+    let parsed_empty_true = parse(raw_multi.as_bytes(), Some(true), Some(&[]))?;
+    assert!(parsed_empty_true.attachments.is_empty());
+
+    // Out-of-range index returns invalid input with "Invalid attachment index"
+    let Err(oor_err) = parse(raw_multi.as_bytes(), None, Some(&[3])) else {
+        anyhow::bail!("expected invalid input for out-of-range attachment index");
+    };
+    assert!(matches!(oor_err, PluginError::Invalid(_)));
+    assert!(
+        oor_err.to_string().contains("Invalid attachment index"),
+        "unexpected error message: {oor_err}"
+    );
+
+    // Zero-attachment email: Some(&[]) succeeds; Some(&[0]) is invalid
+    let raw_plain = "From: a@example.com\r\nSubject: Plain\r\n\r\nHello.\r\n";
+    assert!(
+        parse(raw_plain.as_bytes(), None, Some(&[]))?
+            .attachments
+            .is_empty()
+    );
+    let Err(plain_oor) = parse(raw_plain.as_bytes(), None, Some(&[0])) else {
+        anyhow::bail!("expected invalid input for index 0 on email without attachments");
+    };
+    assert!(matches!(plain_oor, PluginError::Invalid(_)));
+    assert!(plain_oor.to_string().contains("Invalid attachment index"));
+
+    // Backward-compatible None preserves save_attachments (None/true -> all importable, false -> none)
+    let parsed_compat_default = parse(raw_multi.as_bytes(), None, None)?;
+    assert_eq!(parsed_compat_default.attachments.len(), 2);
+    let parsed_compat_true = parse(raw_multi.as_bytes(), Some(true), None)?;
+    assert_eq!(parsed_compat_true.attachments.len(), 2);
+    let parsed_compat_false = parse(raw_multi.as_bytes(), Some(false), None)?;
+    assert!(parsed_compat_false.attachments.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_key_belongs_to_one_connection_and_message() -> Result<()> {
+    let source = SourceUuid::now_v7();
+    let src32 = source.as_uuid().simple().to_string();
+    let valid = format!("email:{src32}:0123456789abcdef01234567");
+    let key = |source, text: &str| plugin().key(source, &Named::Key(text.to_owned()));
+    assert_eq!(key(source, &valid)?.as_str(), valid);
+    assert!(key(SourceUuid::now_v7(), &valid).is_err());
+    [
+        format!("email:{src32}:0123456789ABCDEF01234567"),
+        format!("email:{src32}:0123456789abcdef0123456"),
+        format!("email:{src32}:0123456789abcdef012345678"),
+        format!(" email:{src32}:0123456789abcdef01234567"),
+        format!("email:{src32}:0123456789abcdef01234567\n"),
+        format!("email:{src32}:0123456789abcdef0123456g"),
+        format!("thread:{src32}:0123456789abcdef01234567"),
+        "Subject: Bank Statement".to_string(),
+        String::new(),
+    ]
+    .iter()
+    .for_each(|bad| assert!(key(source, bad).is_err(), "{bad:?}"));
+    Ok(())
+}
+
+/// Every saved login names this text, and the database has the settings of all versions.
+#[test]
+fn settings_of_an_old_version_can_be_read() -> Result<()> {
+    let old =
+        serde_json::json!({ "host": " IMAP.example.com", "port": 993, "tls_mode": "implicit" });
+    let settings = plugin().read_settings(old)?;
+    assert_eq!(settings.endpoint, "imap:imap.example.com:993:implicit");
+    assert_eq!(settings.parts, [SyncPart::try_new("INBOX")?]);
+    assert_eq!(plugin().read_settings(settings.saved.clone())?, settings);
+    Ok(())
+}
+
+#[test]
+fn a_login_of_another_kind_is_refused() -> Result<()> {
+    let token = Login::of(&serde_json::json!({ "api_token": "horse-battery" }))?;
+    let refused = plugin().check_login(&token);
+    assert!(
+        matches!(&refused, Err(PluginError::Invalid(text)) if !text.contains("horse-battery")),
+        "{refused:?}"
+    );
+    Ok(())
+}
+
+/// A folder with the mails 10 and 11 and a mail 12 that is too big.
+struct Folder;
+
+impl ImapTransport for Folder {
+    fn test_and_list_folders<'a>(
+        &'a self,
+        _cfg: &'a ImapSourceConfig,
+        _creds: &'a ImapCredentials,
+        _allowed_private_hosts: &'a [String],
+    ) -> BoxFuture<'a, Result<Vec<String>, PluginError>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn fetch_folder<'a>(
+        &'a self,
+        _cfg: &'a ImapSourceConfig,
+        _creds: &'a ImapCredentials,
+        _folder: &'a ImapFolder,
+        _cursor: Option<&'a ImapCursor>,
+        _max_message_bytes: usize,
+        _allowed_private_hosts: &'a [String],
+    ) -> BoxFuture<'a, Result<FolderFetchResult, PluginError>> {
+        Box::pin(async {
+            let messages = [10, 11].into_iter().filter_map(ImapUid::new);
+            Ok(FolderFetchResult {
+                uidvalidity: ImapUidValidity::new(9001),
+                highest_seen_uid: ImapUid::new(12),
+                messages: messages
+                    .map(|uid| FetchedMessage {
+                        uid,
+                        raw_rfc822: b"Subject: Hi\r\n\r\nHello\r\n".to_vec(),
+                    })
+                    .collect(),
+                skipped_oversized: 1,
+            })
+        })
+    }
+}
+
+#[tokio::test]
+async fn the_place_after_each_mail_is_its_own_number() -> Result<()> {
+    let plugin = MailPlugin::new(Arc::new(Folder));
+    let settings = plugin.check_settings(serde_json::json!({ "host": "imap.example.com" }))?;
+    let login = serde_json::json!({ "username": "alice@example.com", "password": "horse-battery" });
+    let connection = Connection {
+        id: SourceUuid::now_v7(),
+        name: &SourceName::try_new("Mail")?,
+        settings: &settings.saved,
+        login: &plugin.check_login(&Login::of(&login)?)?,
+        limits: &Limits {
+            allowed_private_hosts: Vec::new(),
+            max_item_bytes: 1024,
+            max_file_bytes: 1024,
+        },
+    };
+    let place = |uid: u32| serde_json::json!({ "uidvalidity": 9001, "last_uid": uid });
+    let inbox = SyncPart::try_new("INBOX")?;
+    let news = plugin
+        .find_new(&connection, &inbox, Some(&place(9)))
+        .await?;
+    let places: Vec<_> = news.items.into_iter().map(|item| item.place).collect();
+    assert_eq!(places, [place(10), place(11)]);
+    assert_eq!(news.place, place(12));
+    assert_eq!(news.skipped_oversized, 1);
+    Ok(())
+}

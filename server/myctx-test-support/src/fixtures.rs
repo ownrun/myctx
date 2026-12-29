@@ -51,7 +51,7 @@ use url::Url;
 use uuid::Uuid;
 
 pub use crate::client::{WebClient, shown};
-use crate::mocks::{MockImapTransport, MockPaperlessTransport, MockRauthy};
+use crate::mocks::{MockRauthy, mock_plugins};
 
 pub const FULL_MCP_SCOPES: &str =
     "context:read context:write sharing:write vault:read vault:write sources:read sources:write";
@@ -390,12 +390,11 @@ max_initial_messages = 25
             pools.clone(),
             registry,
         ));
-        let sync_engine = Arc::new(SourceSyncEngine::with_transports(
+        let sync_engine = Arc::new(SourceSyncEngine::new(
             sync_options(&config),
             pools.clone(),
             blobs.clone(),
-            Arc::new(MockImapTransport),
-            Arc::new(MockPaperlessTransport),
+            mock_plugins(),
         ));
         let http = Client::builder()
             .redirect(Policy::none())
@@ -703,7 +702,7 @@ max_initial_messages = 25
             requests: Requests::new(self.pools.clone()),
             search: Search::new(Arc::new(search_options(&config)), self.pools.clone()),
             sign_ins: SignIns::new(self.pools.clone()),
-            connections: Connections::new(self.pools.clone()),
+            connections: Connections::new(self.pools.clone(), mock_plugins()),
             transfers: Arc::new(FileTransfers::new(
                 Arc::new(file_options(&config)),
                 self.pools.clone(),

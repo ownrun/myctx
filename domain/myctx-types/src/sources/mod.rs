@@ -295,6 +295,67 @@ impl ImapFolder {
     }
 }
 
+/// One message of a mailbox, as the web addresses and tools name it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ImapMessageFetchRef {
+    pub folder: ImapFolder,
+    pub uid: ImapUid,
+    pub uidvalidity: ImapUidValidity,
+}
+
+impl ImapMessageFetchRef {
+    pub fn try_new(
+        folder: &str,
+        uid: u32,
+        uidvalidity: u32,
+    ) -> Result<Self, crate::ValidationError> {
+        Ok(Self {
+            folder: ImapFolder::try_new(folder)?,
+            uid: ImapUid::try_new(uid)?,
+            uidvalidity: ImapUidValidity::try_new(uidvalidity)?,
+        })
+    }
+}
+
+/// One document of a Paperless-ngx server, as the web addresses and tools name it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PaperlessDocumentRef {
+    pub doc_id: PaperlessDocId,
+}
+
+single_line_validator!(SyncPart, SyncPartError, "part of a source");
+
+/// A part of a source that syncs on its own, such as a folder of a mailbox.
+#[nutype(
+    sanitize(trim),
+    validate(with = SyncPart::validate, error = SyncPartError),
+    derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        PartialOrd,
+        Ord,
+        Hash,
+        Display,
+        AsRef,
+        Deref,
+        TryFrom,
+        FromStr,
+        Serialize,
+        Deserialize,
+    )
+)]
+pub struct SyncPart(String);
+
+impl SyncPart {
+    const MAX_CHARS: usize = 200;
+
+    pub fn as_str(&self) -> &str {
+        self.as_ref()
+    }
+}
+
 single_line_validator!(SourceName, SourceNameError, "source name");
 
 /// Validated ingestion source display name (`1..=120` chars, trimmed, no control chars).

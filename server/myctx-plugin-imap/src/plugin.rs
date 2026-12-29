@@ -1,0 +1,521 @@
+use std::sync::Arc;
+
+use anyhow::Context as _;
+use myctx_email::{
+    AttachmentSelection, ParseEmailWithSelectionError, ParsedEmail, parse_rfc5322,
+    parse_rfc5322_with_selection, parse_rfc5322_with_summary,
+};
+use myctx_plugin_api::{
+    Accounts, Asked, Connection, Draft, Failure, FileInfo, FindsNew, Found, ItemRef, Login, Named,
+    NewItem, News, Page, Plugin, PluginError, Preview, Query, Reason, Settings, Tested, Wish,
+    Wording,
+};
+use myctx_types::{
+    BoxFuture, ExternalKey, ImapFolder, ImapMessageFetchRef, SourceKind, SourceUuid, SyncPart,
+    ValidationError,
+};
+use serde_json::{Map, Value};
+
+use crate::client::{ImapSearchRequest, ImapTransport};
+use crate::email::{
+    EmailSource, compute_external_key, keys_of_message, prepare_email_document,
+    prepare_email_document_for_import, prepare_email_thread_document_for_import,
+};
+use crate::group::{Listed, group_into_conversations};
+use crate::login::ImapCredentials;
+use crate::settings::{ImapCursor, ImapSourceConfig};
+
+const MAX_ATTACHMENT_INDICES: usize = 64;
+
+static WORDING: Wording = Wording {
+    not_found: "Email source not found.",
+    other_kind: "Source is not an IMAP email connector.",
+    paused: "Email source is disabled; enable it in /sources before accessing emails.",
+    login_locked: "Unable to unlock saved mailbox credentials.",
+    login_lost: "Unable to decrypt existing credentials; please enter a new password.",
+    login_for_other_server: "Password must be re-entered when changing IMAP host, port, or TLS mode.",
+    imported_twice: "Email was concurrently imported in this space; retry to inspect the existing document.",
+    login_changed_field: "password_rotated",
+};
+
+pub struct MailPlugin {
+    transport: Arc<dyn ImapTransport>,
+}
+
+impl MailPlugin {
+    pub fn new(transport: Arc<dyn ImapTransport>) -> Self {
+        Self { transport }
+    }
+}
+
+/// What nearly every call needs, in the types of this crate.
+fn open(connection: &Connection<'_>) -> Result<(ImapSourceConfig, ImapCredentials), PluginError> {
+    Ok((connection.settings()?, connection.login.read()?))
+}
+
+fn source<'a>(connection: &Connection<'a>, login: &'a ImapCredentials) -> EmailSource<'a> {
+    EmailSource {
+        id: connection.id,
+        name: connection.name,
+        account_username: &login.username,
+    }
+}
+
+impl Plugin for MailPlugin {
+    fn kind(&self) -> SourceKind {
+        SourceKind::Imap
+    }
+
+    fn wording(&self) -> &'static Wording {
+        &WORDING
+    }
+
+    fn key_prefixes(&self) -> &'static [&'static str] {
+        &["email", "thread"]
+    }
+
+    fn check_settings(&self, entered: Value) -> Result<Settings, PluginError> {
+        let mut settings: ImapSourceConfig = serde_json::from_value(entered)
+            .map_err(|err| PluginError::Invalid(format!("Invalid mailbox settings: {err}.")))?;
+        settings.validate_and_normalize()?;
+        settings.settings()
+    }
+
+    fn read_settings(&self, saved: Value) -> Result<Settings, PluginError> {
+        serde_json::from_value::<ImapSourceConfig>(saved)
+            .map_err(|err| anyhow::anyhow!("invalid ingest.sources.config IMAP JSON: {err}"))?
+            .settings()
+    }
+
+    fn check_login(&self, entered: &Login) -> Result<Login, PluginError> {
+        let login: ImapCredentials = entered.read().map_err(|_other_fields| {
+            PluginError::Invalid("A mailbox needs a username and a password.".to_owned())
+        })?;
+        login.validate()?;
+        Login::of(&login)
+    }
+
+    fn test<'a>(
+        &'a self,
+        connection: &'a Connection<'a>,
+    ) -> BoxFuture<'a, Result<Tested, PluginError>> {
+        Box::pin(async move {
+            let (settings, login) = open(connection)?;
+            let hosts = &connection.limits.allowed_private_hosts;
+            let folders = self
+                .transport
+                .test_and_list_folders(&settings, &login, hosts)
+                .await
+                .map_err(|err| {
+                    let text = format!("IMAP test failed for {:?}: {err}", connection.name);
+                    let reason = match err {
+                        PluginError::Unavailable(failure) => failure.reason,
+                        _ => Reason::Other,
+                    };
+                    PluginError::Unavailable(Failure {
+                        reason,
+                        error: anyhow::Error::msg(text),
+                    })
+                })?;
+            Ok(Tested {
+                noted: Map::from_iter([("folder_count".to_owned(), folders.len().into())]),
+                folders: Some(folders),
+                ..Tested::default()
+            })
+        })
+    }
+
+    fn list<'a>(
+        &'a self,
+        connection: &'a Connection<'a>,
+        query: &'a Query,
+    ) -> BoxFuture<'a, Result<Page, PluginError>> {
+        Box::pin(async move {
+            let (settings, login) = open(connection)?;
+            let request = ImapSearchRequest {
+                folder: query.folder.as_ref().or(settings.folders.first()).cloned(),
+                query: query.text.clone(),
+                from: query.from.clone(),
+                subject: query.subject.clone(),
+                since: query.since,
+                before: query.before,
+                before_uid: query.before_uid,
+                unseen_only: query.unseen_only,
+                limit: query.limit,
+            };
+            let hosts = &connection.limits.allowed_private_hosts;
+            let found = self
+                .transport
+                .search_messages(&settings, &login, &request, hosts)
+                .await?;
+
+            let has_more = found.total_matches > found.messages.len();
+            let next_before_uid = found
+                .messages
+                .iter()
+                .map(|message| message.uid)
+                .min()
+                .filter(|_| has_more);
+            let searched = [&query.text, &query.from, &query.subject]
+                .into_iter()
+                .flatten()
+                .any(|text| !text.trim().is_empty());
+            let listed = found
+                .uidvalidity
+                .map(|uidvalidity| {
+                    found
+                        .messages
+                        .into_iter()
+                        .map(|hit| Listed::new(connection.id, &found.folder, uidvalidity, hit))
+                        .collect::<Result<Vec<_>, _>>()
+                })
+                .transpose()?
+                .unwrap_or_default();
+            Ok(Page {
+                items: group_into_conversations(connection.id, listed, searched),
+                total: found.total_matches,
+                has_more,
+                folder: Some(found.folder),
+                uidvalidity: found.uidvalidity,
+                next_before_uid,
+            })
+        })
+    }
+
+    fn preview<'a>(
+        &'a self,
+        connection: &'a Connection<'a>,
+        item: &'a ItemRef,
+    ) -> BoxFuture<'a, Result<Preview, PluginError>> {
+        Box::pin(async move {
+            let (settings, login) = open(connection)?;
+            let limits = connection.limits;
+            let fetched = self
+                .transport
+                .fetch_single_message(
+                    &settings,
+                    &login,
+                    &item.read()?,
+                    limits.max_item_bytes,
+                    &limits.allowed_private_hosts,
+                )
+                .await?;
+            let max_file_bytes = limits.max_file_bytes;
+            let (parsed, files) = parse_apart(move || {
+                parse_rfc5322_with_summary(&fetched.raw_rfc822, false, max_file_bytes)
+                    .ok_or_else(unreadable)
+            })
+            .await?;
+            Ok(Preview {
+                item: ItemRef::of(&ImapMessageFetchRef {
+                    folder: fetched.folder,
+                    uid: fetched.uid,
+                    uidvalidity: fetched.uidvalidity,
+                })?,
+                key: ExternalKey::try_new(compute_external_key(connection.id, &parsed))
+                    .context("the import key of a mail is wrong")?,
+                saved_keys: keys_of_message(connection.id, &parsed),
+                in_conversations: true,
+                title: parsed.subject,
+                from: parsed.from_display,
+                to: (!parsed.to_display.is_empty()).then_some(parsed.to_display),
+                cc: parsed.cc_display,
+                reply_to: parsed.reply_to_display,
+                date: parsed.date,
+                message_id: parsed.message_id,
+                text: parsed.body_text,
+                text_of_file: false,
+                files: files
+                    .into_iter()
+                    .map(|file| FileInfo {
+                        filename: file.filename,
+                        mime_type: file.mime_type,
+                        size_bytes: file.size_bytes,
+                        importable: file.importable,
+                        is_inline: file.is_inline,
+                    })
+                    .collect(),
+                document: None,
+            })
+        })
+    }
+
+    fn fetch<'a>(
+        &'a self,
+        connection: &'a Connection<'a>,
+        asked: &'a Asked,
+        wish: &'a Wish,
+    ) -> BoxFuture<'a, Result<Draft<'a>, PluginError>> {
+        Box::pin(async move {
+            let (settings, login) = open(connection)?;
+            let limits = connection.limits;
+            let max_file_bytes = limits.max_file_bytes;
+            let files = Files::wished(wish)?;
+            match asked {
+                Asked::One(item) => {
+                    let fetched = self
+                        .transport
+                        .fetch_single_message(
+                            &settings,
+                            &login,
+                            &item.read()?,
+                            limits.max_item_bytes,
+                            &limits.allowed_private_hosts,
+                        )
+                        .await?;
+                    let parsed =
+                        parse_apart(move || files.parse(&fetched.raw_rfc822, max_file_bytes))
+                            .await?;
+                    let draft = prepare_email_document_for_import(
+                        source(connection, &login),
+                        &fetched.folder,
+                        &settings,
+                        parsed,
+                        wish.title.clone(),
+                        &wish.tags,
+                    )?;
+                    Ok(Draft {
+                        noted: Map::from_iter([
+                            ("folder".to_owned(), fetched.folder.as_str().into()),
+                            ("uid".to_owned(), fetched.uid.get().into()),
+                        ]),
+                        ..draft
+                    })
+                }
+                Asked::Conversation(items) => {
+                    let refs = items
+                        .iter()
+                        .map(ItemRef::read::<ImapMessageFetchRef>)
+                        .collect::<Result<Vec<_>, _>>()?;
+                    let fetched = self
+                        .transport
+                        .fetch_messages_by_uid(
+                            &settings,
+                            &login,
+                            &refs,
+                            limits.max_item_bytes,
+                            &limits.allowed_private_hosts,
+                        )
+                        .await?;
+                    let mut messages = parse_apart(move || {
+                        fetched
+                            .into_iter()
+                            .map(|message| {
+                                let parsed = files.parse(&message.raw_rfc822, max_file_bytes)?;
+                                Ok((message.folder, message.uid, parsed))
+                            })
+                            .collect::<Result<Vec<_>, _>>()
+                    })
+                    .await?;
+                    messages.sort_by_key(|(_, uid, parsed)| (parsed.date, *uid));
+                    Ok(prepare_email_thread_document_for_import(
+                        source(connection, &login),
+                        &settings,
+                        messages,
+                        wish.title.clone(),
+                        &wish.tags,
+                    )?)
+                }
+            }
+        })
+    }
+
+    fn key(&self, source: SourceUuid, named: &Named) -> Result<ExternalKey, PluginError> {
+        let wrong = || {
+            PluginError::Invalid(
+                "Invalid `external_key`: expected source-bound `email:<source32>:<hash24>` key."
+                    .to_owned(),
+            )
+        };
+        let Named::Key(key) = named else {
+            return Err(wrong());
+        };
+        key.strip_prefix(&format!("email:{}:", source.as_uuid().simple()))
+            .filter(|hash| {
+                hash.len() == 24
+                    && hash
+                        .bytes()
+                        .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+            })
+            .and_then(|_| ExternalKey::try_new(key).ok())
+            .ok_or_else(wrong)
+    }
+
+    fn explain(&self, err: &PluginError) -> &'static str {
+        crate::explain::explain(err)
+    }
+
+    fn accounts(&self) -> Option<&dyn Accounts> {
+        Some(self)
+    }
+
+    fn finds_new(&self) -> Option<&dyn FindsNew> {
+        Some(self)
+    }
+}
+
+impl Accounts for MailPlugin {
+    fn name(&self, login: &Login) -> Result<String, PluginError> {
+        let login: ImapCredentials = login.read()?;
+        Ok(login.username.clone())
+    }
+
+    fn rename(&self, login: &Login, name: &str) -> Result<Login, PluginError> {
+        let mut login: ImapCredentials = login.read()?;
+        login.username = name.to_owned();
+        login.validate()?;
+        Login::of(&login)
+    }
+}
+
+impl FindsNew for MailPlugin {
+    fn find_new<'a>(
+        &'a self,
+        connection: &'a Connection<'a>,
+        part: &'a SyncPart,
+        place: Option<&'a Value>,
+    ) -> BoxFuture<'a, Result<News, PluginError>> {
+        Box::pin(async move {
+            let (settings, login) = open(connection)?;
+            let folder = ImapFolder::try_new(part.as_str()).map_err(ValidationError::from)?;
+            let cursor: Option<ImapCursor> = place
+                .map(|place| serde_json::from_value(place.clone()))
+                .transpose()
+                .with_context(|| format!("damaged cursor for folder {folder:?}"))?;
+            let limits = connection.limits;
+            let fetched = self
+                .transport
+                .fetch_folder(
+                    &settings,
+                    &login,
+                    &folder,
+                    cursor.as_ref(),
+                    limits.max_item_bytes,
+                    &limits.allowed_private_hosts,
+                )
+                .await
+                .with_context(|| format!("IMAP fetch failed for folder {folder:?}"))?;
+
+            let uidvalidity = fetched.uidvalidity;
+            let place_after = |last_uid| {
+                serde_json::to_value(ImapCursor {
+                    uidvalidity,
+                    last_uid,
+                })
+                .context("a place has no JSON")
+            };
+            // Without a number of the mailbox nobody knows whether the old place still counts.
+            let mut last_uid = cursor
+                .filter(|cursor| uidvalidity.is_some() && cursor.uidvalidity == uidvalidity)
+                .and_then(|cursor| cursor.last_uid);
+            let settings = Arc::new(settings);
+            let username: Arc<str> = login.username.as_str().into();
+            let items = fetched
+                .messages
+                .into_iter()
+                .map(|message| {
+                    let uid = message.uid;
+                    last_uid = last_uid.max(Some(uid));
+                    let (source_id, name) = (connection.id, connection.name.clone());
+                    let (settings, username) = (settings.clone(), username.clone());
+                    let (folder, max_file_bytes) = (folder.clone(), limits.max_file_bytes);
+                    Ok(NewItem {
+                        name: format!("email UID {uid} from folder {:?}", folder.as_str()),
+                        place: place_after(last_uid)?,
+                        open: Box::new(move || {
+                            let raw = message.raw_rfc822;
+                            let Some(parsed) =
+                                parse_rfc5322(&raw, settings.save_attachments, max_file_bytes)
+                            else {
+                                tracing::warn!(
+                                    %source_id,
+                                    %folder,
+                                    %uid,
+                                    bytes = raw.len(),
+                                    "skipping unparseable RFC 5322 email message"
+                                );
+                                return Ok(Found::Unreadable);
+                            };
+                            let source = EmailSource {
+                                id: source_id,
+                                name: &name,
+                                account_username: &username,
+                            };
+                            let draft = prepare_email_document(source, &folder, &settings, parsed)?;
+                            Ok(
+                                draft
+                                    .map_or(Found::Unwanted, |draft| Found::Draft(Box::new(draft))),
+                            )
+                        }),
+                    })
+                })
+                .collect::<Result<_, PluginError>>()?;
+            Ok(News {
+                items,
+                place: place_after(fetched.highest_seen_uid.max(last_uid))?,
+                skipped_oversized: fetched.skipped_oversized,
+            })
+        })
+    }
+}
+
+/// Parsing a big message takes long, so it must not hold up other requests.
+async fn parse_apart<T: Send + 'static>(
+    parse: impl FnOnce() -> Result<T, PluginError> + Send + 'static,
+) -> Result<T, PluginError> {
+    tokio::task::spawn_blocking(parse)
+        .await
+        .map_err(|err| anyhow::anyhow!("email parser task failed: {err}"))?
+}
+
+fn unreadable() -> PluginError {
+    PluginError::WrongFile("Unable to parse RFC 5322 email message.".to_owned())
+}
+
+/// The attachments that an import saves.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Files {
+    All,
+    No,
+    /// Sorted, without repeats.
+    Only(Vec<usize>),
+}
+
+impl Files {
+    fn wished(wish: &Wish) -> Result<Self, PluginError> {
+        match &wish.only_files {
+            Some(indices) if indices.len() > MAX_ATTACHMENT_INDICES => Err(PluginError::Invalid(
+                format!("Too many attachment_indices: maximum is {MAX_ATTACHMENT_INDICES}."),
+            )),
+            Some(indices) => {
+                let mut indices = indices.clone();
+                indices.sort_unstable();
+                indices.dedup();
+                Ok(Self::Only(indices))
+            }
+            None if wish.files.unwrap_or(true) => Ok(Self::All),
+            None => Ok(Self::No),
+        }
+    }
+
+    fn parse(&self, raw: &[u8], max_file_bytes: u64) -> Result<ParsedEmail, PluginError> {
+        let selection = match self {
+            Self::All => AttachmentSelection::All,
+            Self::No => AttachmentSelection::None,
+            Self::Only(indices) => AttachmentSelection::Indices(indices),
+        };
+        parse_rfc5322_with_selection(raw, selection, max_file_bytes)
+            .map(|(parsed, _)| parsed)
+            .map_err(|err| match err {
+                ParseEmailWithSelectionError::MalformedMessage => unreadable(),
+                ParseEmailWithSelectionError::InvalidAttachmentIndex { index, count } => {
+                    PluginError::Invalid(format!(
+                        "Invalid attachment index {index}: email has {count} attachment(s)."
+                    ))
+                }
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests;

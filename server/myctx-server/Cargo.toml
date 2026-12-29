@@ -18,6 +18,8 @@ myctx-db = { workspace = true }
 myctx-keyfiles = { workspace = true }
 myctx-mcp = { workspace = true }
 myctx-options = { workspace = true }
+myctx-plugin-imap = { workspace = true }
+myctx-plugin-paperless = { workspace = true }
 myctx-records = { workspace = true }
 myctx-requests = { workspace = true }
 myctx-routes = { workspace = true }

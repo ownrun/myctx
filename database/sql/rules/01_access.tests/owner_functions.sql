@@ -103,7 +103,7 @@ INSERT INTO allowed VALUES
   ('context.lock_circle(text)'),
   ('context.lock_circle_to_leave(text)'),
   ('context.lock_to_delete(uuid[])'),
-  ('context.lock_sync_source(uuid,timestamp with time zone,text,bigint,bigint)'),
+  ('context.lock_sync_source(uuid,timestamp with time zone,text,jsonb)'),
   ('context.mail_is_known(text[])'),
   ('context.may_archive(uuid)'),
   ('context.may_edit(uuid)'),

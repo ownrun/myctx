@@ -10,17 +10,15 @@ use myctx_admin::users::{
     disable_user, enable_user, list_users, merge_users, ownership_inspect, ownership_orphans,
     ownership_transfer_circle, ownership_transfer_document, update_user,
 };
-use myctx_caller::Caller;
+use myctx_caller::{Caller, ServiceError};
 use myctx_schema_tests::begin_role_tx;
 use myctx_sources::store::{
-    SourceChange, SourceOwner, create_source_with_limit, list_user_sources,
+    SourceChange, SourceOwner, create_source_with_limit, list_user_sources, update_source_tx,
 };
-use myctx_sources::{
-    Connections, CredentialUpdate, ImapCredentials, ImapSourceConfig, ImapTlsMode,
-    SourceAuditActor, SourceAuditMeta, SourceConfig, SyncMode,
-};
+use myctx_sources::{Connections, Login, LoginChange, SourceAuditActor, SourceAuditMeta};
 use myctx_test_support::fixtures::TestServer;
-use myctx_types::{EffectiveScopes, RecordKind, TokenHash, UserId};
+use myctx_test_support::mocks::mock_plugins;
+use myctx_types::{EffectiveScopes, RecordKind, SourceKind, TokenHash, UserId};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
@@ -293,47 +291,63 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
         .await?;
     tx.commit().await?;
 
-    let imap_cfg = ImapSourceConfig {
-        host: "imap.example.com".to_string(),
-        port: 993,
-        tls_mode: ImapTlsMode::Implicit,
-        folders: vec![myctx_types::ImapFolder::try_new("INBOX")?],
-        default_tags: vec!["email".to_string()],
-        sender_rules: vec![],
-        only_matching_rules: false,
-        save_attachments: true,
-        max_initial_messages: 50,
-        poll_interval: std::time::Duration::from_secs(300),
-        sync_mode: SyncMode::Manual,
-    };
-    let creds = ImapCredentials {
-        username: "dave@example.com".to_string(),
-        password: "app-password-secret".to_string(),
-    };
+    let connections = Connections::new(env.pools.clone(), mock_plugins());
+    let settings = connections
+        .check_settings(
+            SourceKind::Imap,
+            serde_json::json!({ "host": "imap.example.com", "sync_mode": "manual" }),
+        )
+        .map_err(|e| anyhow::anyhow!("{e:?}"))?;
     let dave_old = myctx_types::Username::try_new("dave_old")?;
-    create_source_with_limit(
-        &env.pools,
-        &console_caller(src_uid),
-        SourceOwner {
-            id: src_uid,
-            username: &dave_old,
-        },
-        5,
-        SourceChange {
+    let caller = console_caller(src_uid);
+    let owner = SourceOwner {
+        id: src_uid,
+        username: &dave_old,
+    };
+    let audit = SourceAuditMeta {
+        actor: SourceAuditActor::Cli,
+        auth_key_id: None,
+        session_jti: None,
+        enc_key_id: None,
+    };
+    let with_password = |password: &str| {
+        anyhow::Ok(SourceChange {
             name: myctx_types::SourceName::try_new("Personal IMAP")?,
-            config: SourceConfig::Imap(imap_cfg),
-            credentials: CredentialUpdate::Replace(creds),
+            kind: SourceKind::Imap,
+            settings: settings.clone(),
+            login: LoginChange::New(Login::of(&serde_json::json!({
+                "username": "dave@example.com",
+                "password": password,
+            }))?),
             enabled: true,
-        },
-        SourceAuditMeta {
-            actor: SourceAuditActor::Cli,
-            auth_key_id: None,
-            session_jti: None,
-            enc_key_id: None,
-        },
+        })
+    };
+    let refused = |result: Result<(), ServiceError>| {
+        assert!(
+            matches!(&result, Err(ServiceError::BadRequest(text)) if !text.contains("secret")),
+            "{result:?}"
+        );
+    };
+    // A mail server would read the second line as a command.
+    let wrong = "app-password\nsecret";
+    let change = with_password(wrong)?;
+    let created = create_source_with_limit(&connections, &caller, owner, 5, change, audit).await;
+    refused(created.map(|_| ()));
+    let change = with_password("app-password-secret")?;
+    let (source, _) =
+        create_source_with_limit(&connections, &caller, owner, 5, change, audit).await?;
+    let change = with_password(wrong)?;
+    let updated = update_source_tx(
+        &connections,
+        &caller,
+        owner,
+        source.id,
+        change,
+        audit,
+        false,
     )
-    .await
-    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    .await;
+    refused(updated.map(|_| ()));
 
     // 3. [M-5] Active-only session count on `disable_user`: seed 1 active + 1 already-expired unrevoked session!
     let dummy_csrf = [7_u8; 32];
@@ -550,6 +564,7 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
             dry_run: false,
         },
         env.config.secrets.server_key.as_ref(),
+        &mock_plugins(),
     )
     .await;
     assert!(
@@ -621,6 +636,7 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
             dry_run: true,
         },
         env.config.secrets.server_key.as_ref(),
+        &mock_plugins(),
     )
     .await?;
     assert!(dry.dry_run);
@@ -669,20 +685,19 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
             dry_run: false,
         },
         env.config.secrets.server_key.as_ref(),
+        &mock_plugins(),
     )
     .await?;
     assert!(!merged.dry_run);
     assert_eq!(merged.sources_reassigned, 1);
-    let moved = list_user_sources(
-        &Connections::new(env.pools.clone()),
-        &console_caller(dst_uid),
-    )
-    .await
-    .map_err(|e| anyhow::anyhow!("{e:?}"))?;
-    let login: ImapCredentials = moved[0]
-        .open_login(env.pools.keys())
+    let moved = list_user_sources(&connections, &console_caller(dst_uid))
+        .await
         .map_err(|e| anyhow::anyhow!("{e:?}"))?;
-    assert_eq!(login.password, "app-password-secret");
+    let login: serde_json::Value = moved[0]
+        .open_login(env.pools.keys())
+        .map_err(|e| anyhow::anyhow!("{e:?}"))?
+        .read()?;
+    assert_eq!(login["password"], "app-password-secret");
     assert_eq!(merged.identities_reparented, 1);
     assert_eq!(merged.web_sessions_revoked, 1);
     assert_eq!(merged.invites_revoked, 1);

@@ -1,6 +1,9 @@
-use myctx_plugin_api::{MAX_TAGS, PluginError};
+use std::time::Duration;
+
+use myctx_plugin_api::{MAX_TAGS, PluginError, Settings};
 use myctx_types::{SyncMode, Tag};
 use serde::{Deserialize, Serialize};
+use serde_json::Map;
 
 use crate::client::validate_and_normalize_base_url;
 
@@ -28,9 +31,21 @@ fn default_paperless_sync_mode() -> SyncMode {
 }
 
 impl PaperlessSourceConfig {
-    /// Returns true if the Paperless-ngx server URL differs.
-    pub fn endpoint_changed(&self, other: &Self) -> bool {
-        self.base_url != other.base_url
+    /// What everybody else needs to know of the settings.
+    pub fn settings(&self) -> Result<Settings, PluginError> {
+        Ok(Settings {
+            saved: Settings::json(self)?,
+            endpoint: format!("paperless:{}", self.base_url.trim().trim_end_matches('/')),
+            sync_mode: self.sync_mode,
+            // It never syncs on its own.
+            sync_every: Duration::from_secs(300),
+            parts: Vec::new(),
+            saves_files: self.save_pdf,
+            noted: Map::from_iter([
+                ("base_url".to_owned(), self.base_url.as_str().into()),
+                ("save_pdf".to_owned(), self.save_pdf.into()),
+            ]),
+        })
     }
 
     pub fn validate_and_normalize(&mut self) -> Result<(), PluginError> {

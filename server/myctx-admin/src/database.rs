@@ -10,13 +10,13 @@ use myctx_schema::{
     check_version, up_migrations,
 };
 use myctx_sealing::DatabaseKey;
-use myctx_sources::store::SourceConfig;
-use myctx_sources::{LoginBinding, OldLogin as OpenOldLogin};
-use myctx_types::{SealedValue, SourceKind, SourceUuid, UserId};
+use myctx_sources::{LoginBinding, Plugins};
+use myctx_types::{SealedValue, SourceUuid, UserId};
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{PgPool, Row};
 
 use super::database_key::{KeyArgs, RecoveryRecipientArg, cmd_key, new_key};
+use super::old_login::OldLogin as OpenOldLogin;
 use super::provision::{BootstrapArgs, cmd_bootstrap};
 use super::secret_fields::SecretCipher;
 use crate::owner::assert_owner;
@@ -54,16 +54,17 @@ pub enum DbCommand {
 }
 
 impl DbCommand {
-    pub async fn run(self) -> Result<()> {
+    /// `plugins` say to which server an old login goes.
+    pub async fn run(self, plugins: &Plugins) -> Result<()> {
         match self {
-            Self::Bootstrap(args) => cmd_bootstrap(args).await,
+            Self::Bootstrap(args) => cmd_bootstrap(args, plugins).await,
             Self::SetupSql => {
                 print!("{SETUP_SQL}");
                 Ok(())
             }
             Self::Migrate(args) => {
                 with_owner_pool(args.database.database_url.as_deref(), async |pool| {
-                    cmd_migrate(pool, &args.keys).await
+                    cmd_migrate(pool, &args.keys, plugins).await
                 })
                 .await
             }
@@ -210,7 +211,7 @@ pub(super) fn owner_pool_options() -> PgPoolOptions {
         })
 }
 
-pub async fn cmd_migrate(pool: &PgPool, keys: &UpgradeKeyArgs) -> Result<()> {
+pub async fn cmd_migrate(pool: &PgPool, keys: &UpgradeKeyArgs, plugins: &Plugins) -> Result<()> {
     // Read the key only for a field. Later upgrades must not fail because the key is gone.
     let cipher = LazyLock::new(|| {
         let key = load_old_secrets_key(keys.secrets_key_file.as_deref())?;
@@ -244,7 +245,7 @@ pub async fn cmd_migrate(pool: &PgPool, keys: &UpgradeKeyArgs) -> Result<()> {
             ),
             Err(error) => anyhow::bail!("{error:#}"),
         };
-        reseal_login(key, old_key, old)
+        reseal_login(key, old_key, old, plugins)
     };
     let secrets = Secrets {
         open_field: Some(&open_field),
@@ -256,20 +257,26 @@ pub async fn cmd_migrate(pool: &PgPool, keys: &UpgradeKeyArgs) -> Result<()> {
     cmd_status(pool).await
 }
 
-fn reseal_login(key: &DatabaseKey, old_key: &[u8; 32], old: &OldLogin) -> Result<SealedValue> {
+fn reseal_login(
+    key: &DatabaseKey,
+    old_key: &[u8; 32],
+    old: &OldLogin,
+    plugins: &Plugins,
+) -> Result<SealedValue> {
     let source = SourceUuid::try_from(old.id)?;
-    let config =
-        SourceConfig::from_kind_and_json(old.kind.parse::<SourceKind>()?, old.config.clone())?;
+    let endpoint = plugins
+        .read_settings(old.kind.parse()?, old.config.clone())?
+        .endpoint;
     let login = OpenOldLogin {
         source,
         owner: &old.aad_owner,
-        config: &config,
+        endpoint: &endpoint,
         version: old.key_version,
         ciphertext: &old.credentials_enc,
         nonce: &old.credentials_nonce,
     }
     .open(old_key)?;
-    let binding = LoginBinding::new(source, UserId::try_from(old.owner_user_id)?, &config);
+    let binding = LoginBinding::new(source, UserId::try_from(old.owner_user_id)?, &endpoint);
     Ok(key.seal_login(&binding.place(), &login)?)
 }
 

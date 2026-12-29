@@ -1068,6 +1068,7 @@ mod tests {
             },
             pools,
             blobs,
+            myctx_sources::Plugins::new([]),
         ));
 
         let server_all = MyctxMcpServer::new(ToolDeps {

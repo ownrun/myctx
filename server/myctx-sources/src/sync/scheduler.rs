@@ -4,30 +4,25 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use jiff_sqlx::ToSqlx;
 use myctx_caller::{Caller, ServiceError};
+use myctx_db::from_sqlx;
 use myctx_db::tx::UserTx;
-use myctx_db::{Keys, from_sqlx};
-use myctx_email::parse_rfc5322;
-use myctx_plugin_imap::{
-    EmailSource, ImapCredentials, PreparedEmailDocument, prepare_email_document,
-};
-use myctx_records::imports::{NewImport, add_import, may_add_files};
+use myctx_plugin_api::{Draft, FIND_NEW_TIMEOUT, Found};
+use myctx_records::imports::{add_import, may_add_files};
+use myctx_records::quotas::UploadTarget;
 use myctx_types::{
-    AuthScope, EffectiveScopes, ExternalKey, ImapFolder, RecordPrefix, SourceUuid, SpaceName,
-    UserId, Username,
+    AuthScope, EffectiveScopes, RecordPrefix, SourceUuid, SpaceName, SyncMode, SyncPart, UserId,
+    Username,
 };
+use serde_json::Value;
 use tokio::sync::watch;
 
-use super::import::{
-    StagedAttachment, add_attachment_blobs, insert_staged_attachments_in_tx,
-    stage_attachments_for_import,
-};
+use super::import::add_file_contents;
 use super::locks::{InFlightGuard, PgAdvisoryLockGuard};
 use super::types::{SyncAuditContext, SyncOutcome};
 use super::{SYNC_ACTOR, SourceSyncEngine};
 use crate::store::{
-    ImapCursor, SourceAuditAction, SourceAuditActor, SourceConfig, SourceRecord, SyncTarget,
-    advance_imap_cursor, get_imap_cursor, get_user_source, list_sources_to_sync, record_sync_error,
-    record_sync_success,
+    SourceAuditAction, SourceAuditActor, SourceRecord, SyncTarget, get_place, get_user_source,
+    list_sources_to_sync, record_sync_error, record_sync_success, save_place,
 };
 
 /// Explicit least-privilege scopes used by background auto-sync (`email-sync`):
@@ -49,16 +44,6 @@ fn background_sync_scopes() -> Result<EffectiveScopes> {
 #[expect(clippy::disallowed_methods, reason = "a sync acts for the owner")]
 fn sync_caller(owner: UserId) -> Result<Caller> {
     Ok(Caller::new(owner, background_sync_scopes()?, SYNC_ACTOR))
-}
-
-enum EmailPreflight {
-    AlreadyExists,
-    ReadyToInsert { can_add_files: bool },
-}
-
-struct UpsertEmailResult {
-    inserted: bool,
-    attached_files: u32,
 }
 
 impl SourceSyncEngine {
@@ -142,10 +127,8 @@ impl SourceSyncEngine {
         // Run due source syncs with bounded concurrency and a per-source wall-clock deadline
         // so one slow/tarpit IMAP server cannot starve other users.
         use futures_util::StreamExt as _;
-        // Longer than one IMAP session, so a folder pass that runs to its own deadline still gets
-        // its partial result committed.
-        const PER_SOURCE_DEADLINE: Duration =
-            Duration::from_secs(myctx_plugin_imap::IMAP_SESSION_TIMEOUT.as_secs() + 120);
+        // Longer than a plugin has for one part, so what it found until its own deadline still gets saved.
+        const PER_SOURCE_DEADLINE: Duration = Duration::from_secs(FIND_NEW_TIMEOUT.as_secs() + 120);
         const MAX_CONCURRENT_SCHEDULED_SYNCS: usize = 4;
 
         let results: Vec<Option<SyncOutcome>> = futures_util::stream::iter(due)
@@ -323,7 +306,7 @@ impl SourceSyncEngine {
             return Ok(None);
         }
         if matches!(audit.actor, SourceAuditActor::McpClient(_))
-            && current.config.sync_mode() == crate::store::SyncMode::Manual
+            && current.settings.sync_mode == SyncMode::Manual
         {
             return Err(anyhow::anyhow!("Source is configured for on-demand access"));
         }
@@ -417,7 +400,8 @@ impl SourceSyncEngine {
         owner_username: &Username,
         shutdown: Option<&watch::Receiver<bool>>,
     ) -> Result<(SyncOutcome, bool)> {
-        let SourceConfig::Imap(imap_cfg) = &source.config else {
+        let plugin = self.plugin(source.kind)?;
+        let Some(finder) = plugin.finds_new() else {
             return Err(anyhow::anyhow!(
                 "source {:?} ({}) operates on-demand and does not support background IMAP sync",
                 source.name,
@@ -425,7 +409,8 @@ impl SourceSyncEngine {
             ));
         };
 
-        let creds: ImapCredentials = source.open_login(self.pools.keys())?;
+        let login = source.open_login(self.pools.keys())?;
+        let connection = self.connection(source, &login);
 
         let mut outcome = SyncOutcome {
             source_id: source.id,
@@ -439,52 +424,32 @@ impl SourceSyncEngine {
             skipped_oversized: 0,
         };
 
-        let max_attachment_bytes = self.max_attachment_bytes();
-
         let mut interrupted = false;
-        for folder in &imap_cfg.folders {
+        for part in &source.settings.parts {
             if shutdown.is_some_and(|s| *s.borrow()) {
                 tracing::info!(
                     source_id = %source.id,
-                    folder = %folder,
+                    folder = %part,
                     "stopping email source sync early between folders due to shutdown"
                 );
                 interrupted = true;
                 break;
             }
 
-            let mut cursor = get_imap_cursor(&self.pools, caller, source.id, folder)
+            let mut place = get_place(&self.pools, caller, source.id, part)
                 .await
-                .map_err(|e| anyhow::anyhow!("failed reading cursor for folder {folder:?}: {e}"))?;
-
-            let fetched = self
-                .transport
-                .fetch_folder(
-                    imap_cfg,
-                    &creds,
-                    folder,
-                    cursor.as_ref(),
-                    self.options.max_message_bytes,
-                    &self.options.allowed_private_hosts,
-                )
-                .await
-                .with_context(|| format!("IMAP fetch failed for folder {folder:?}"))?;
+                .map_err(|e| anyhow::anyhow!("failed reading cursor for folder {part:?}: {e}"))?;
+            let news = finder.find_new(&connection, part, place.as_ref()).await?;
 
             outcome.skipped_oversized = outcome
                 .skipped_oversized
-                .saturating_add(fetched.skipped_oversized);
+                .saturating_add(news.skipped_oversized);
 
-            let mut last_committed_uid = cursor
-                .as_ref()
-                .filter(|c| c.uidvalidity == fetched.uidvalidity && fetched.uidvalidity.is_some())
-                .and_then(|c| c.last_uid);
-
-            for msg in fetched.messages {
+            for item in news.items {
                 if shutdown.is_some_and(|s| *s.borrow()) {
                     tracing::info!(
                         source_id = %source.id,
-                        folder = %folder,
-                        uid = %msg.uid,
+                        item = %item.name,
                         "stopping email source sync early mid-folder due to shutdown"
                     );
                     interrupted = true;
@@ -493,99 +458,44 @@ impl SourceSyncEngine {
 
                 outcome.fetched_messages = outcome.fetched_messages.saturating_add(1);
 
-                let raw_bytes = msg.raw_rfc822;
-                let raw_len = raw_bytes.len();
-                let save_attachments = imap_cfg.save_attachments;
-                let parsed = tokio::task::spawn_blocking(move || {
-                    parse_rfc5322(&raw_bytes, save_attachments, max_attachment_bytes)
-                })
-                .await
-                .context("email parser task failed")?;
-
-                if let Some(parsed) = parsed {
-                    if let Some(prepared) = prepare_email_document(
-                        EmailSource {
-                            id: source.id,
-                            name: &source.name,
-                            account_username: &creds.username,
-                        },
-                        folder,
-                        imap_cfg,
-                        parsed,
-                    )? {
-                        let upsert = self
-                            .upsert_email_document(
+                let found = tokio::task::spawn_blocking(item.open)
+                    .await
+                    .context("the task that reads a new item failed")??;
+                match found {
+                    Found::Draft(draft) => {
+                        let saved = self
+                            .save_new_item(
                                 caller,
                                 source,
                                 owner_username,
-                                folder,
-                                cursor.as_ref(),
-                                prepared,
+                                part,
+                                place.as_ref(),
+                                *draft,
                             )
                             .await
-                            .with_context(|| {
-                                format!(
-                                    "failed saving email UID {} from folder {:?}",
-                                    msg.uid,
-                                    folder.as_str()
-                                )
-                            })?;
-                        if upsert.inserted {
+                            .with_context(|| format!("failed saving {}", item.name))?;
+                        if let Some(files) = saved {
                             outcome.imported_documents =
                                 outcome.imported_documents.saturating_add(1);
+                            outcome.attached_files = outcome.attached_files.saturating_add(files);
                         }
-                        outcome.attached_files =
-                            outcome.attached_files.saturating_add(upsert.attached_files);
-                    } else {
+                    }
+                    Found::Unwanted => {
                         outcome.skipped_filtered = outcome.skipped_filtered.saturating_add(1);
                     }
-                } else {
-                    tracing::warn!(
-                        source_id = %source.id,
-                        owner_user_id = %source.owner_user_id,
-                        folder = %folder,
-                        uid = %msg.uid,
-                        bytes = raw_len,
-                        "skipping unparseable RFC 5322 email message"
-                    );
+                    Found::Unreadable => {}
                 }
 
-                last_committed_uid = last_committed_uid.max(Some(msg.uid));
-                cursor = Some(
-                    advance_imap_cursor(
-                        &self.pools,
-                        caller,
-                        source,
-                        folder,
-                        cursor.as_ref(),
-                        fetched.uidvalidity,
-                        last_committed_uid,
-                    )
-                    .await
-                    .context("failed updating IMAP cursor")?,
-                );
+                self.move_to(caller, source, part, &mut place, item.place)
+                    .await?;
             }
 
             if interrupted {
                 break;
             }
 
-            let validity_changed = cursor
-                .as_ref()
-                .is_none_or(|c| c.uidvalidity != fetched.uidvalidity);
-            if fetched.highest_seen_uid > last_committed_uid || validity_changed {
-                advance_imap_cursor(
-                    &self.pools,
-                    caller,
-                    source,
-                    folder,
-                    cursor.as_ref(),
-                    fetched.uidvalidity,
-                    fetched.highest_seen_uid.max(last_committed_uid),
-                )
-                .await
-                .context("failed updating IMAP cursor")?;
-            }
+            self.move_to(caller, source, part, &mut place, news.place)
+                .await?;
         }
 
         tracing::info!(
@@ -603,104 +513,87 @@ impl SourceSyncEngine {
         Ok((outcome, !interrupted))
     }
 
-    /// Idempotently insert one prepared email AND its safe attachments into the owner's userspace
-    /// (`space = owner_username`) under `myctx.user_id = source.owner_user_id` in a single atomic DB transaction.
+    async fn move_to(
+        &self,
+        caller: &Caller,
+        source: &SourceRecord,
+        part: &SyncPart,
+        place: &mut Option<Value>,
+        next: Value,
+    ) -> Result<()> {
+        if place.as_ref() != Some(&next) {
+            save_place(&self.pools, caller, source, part, place.as_ref(), &next)
+                .await
+                .context("failed updating IMAP cursor")?;
+            *place = Some(next);
+        }
+        Ok(())
+    }
+
+    /// Save a new item with its files in the space of the owner, all in one transaction. Returns how many files it
+    /// got, or `None` if the person has the item already.
     ///
-    /// - Read-only preflight checks whether the person has the mail already and may add files
-    ///   BEFORE writing any blobs to `blob_dir`.
-    /// - Blobs are fsynced to `blob_dir` before opening the write transaction.
-    /// - `context.records` + all `context.record_versions` rows commit together in ONE transaction (closing both
-    ///   spoofed `Message-ID` attachment poisoning AND mid-sync crash attachment loss).
-    async fn upsert_email_document(
+    /// Files are stored only after a first look says that the item is new and may have files. So an item that comes
+    /// again, and a person who may not add files, leave no contents behind.
+    async fn save_new_item(
         &self,
         caller: &Caller,
         source: &SourceRecord,
         owner_username: &Username,
-        folder: &ImapFolder,
-        cursor: Option<&ImapCursor>,
-        mut document: PreparedEmailDocument,
-    ) -> Result<UpsertEmailResult> {
-        let target_space =
+        part: &SyncPart,
+        place: Option<&Value>,
+        mut draft: Draft<'_>,
+    ) -> Result<Option<u32>> {
+        let space =
             SpaceName::try_new(owner_username.as_str()).map_err(|err| anyhow::anyhow!(err))?;
-        let reason = format!("Synced email from {} ({folder})", source.name);
+        let reason = format!("Synced email from {} ({part})", source.name);
 
-        document.saved_keys = self
-            .with_conversations(source.owner_user_id, document.saved_keys)
-            .await
-            .context("failed looking for the conversation of an email")?;
-        let preflight_space = target_space.clone();
-        let preflight_keys = document.saved_keys.clone();
-        let preflight = self
+        let mut saved_keys = std::mem::take(&mut draft.saved_keys);
+        if draft.in_conversations {
+            saved_keys = self
+                .with_conversations(source.owner_user_id, source.id, saved_keys)
+                .await
+                .context("failed looking for the conversation of an email")?;
+        }
+        let (preflight_space, preflight_keys) = (space.clone(), saved_keys.clone());
+        let can_add_files = self
             .pools
             .with_read_tx(caller, move |tx| {
                 Box::pin(async move {
                     if is_known(tx, &preflight_keys).await? {
-                        return Ok(EmailPreflight::AlreadyExists);
+                        return Ok(None);
                     }
-
-                    let can_add_files = may_add_files(tx, &preflight_space).await?;
-                    Ok(EmailPreflight::ReadyToInsert { can_add_files })
+                    may_add_files(tx, &preflight_space).await.map(Some)
                 })
             })
             .await
             .map_err(|e| anyhow::anyhow!("database email preflight failed: {e}"))?;
-
-        let can_add_files = match preflight {
-            EmailPreflight::AlreadyExists => {
-                return Ok(UpsertEmailResult {
-                    inserted: false,
-                    attached_files: 0,
-                });
-            }
-            EmailPreflight::ReadyToInsert { can_add_files } => can_add_files,
+        let Some(can_add_files) = can_add_files else {
+            return Ok(None);
         };
 
-        // Stage attachments only AFTER verifying `can_add_files == true` and confirming
-        // the email is new so restricted roles (e.g. `kid1`) and duplicate messages never create
-        // orphan blobs in `blob_dir`.
-        let staged = stage_attachments_for_import(
-            self,
-            caller,
-            &mut document,
-            myctx_records::quotas::UploadTarget::NewDocument,
-            can_add_files,
-        )
-        .await
-        .map_err(|e| anyhow::anyhow!("failed writing attachment blob: {e}"))?;
-
-        let triage_clear_key = document.external_key.clone();
-        let payload = AtomicEmailInsert {
-            target_space,
-            title: document.title,
-            body: document.body,
-            tags: document.tags,
-            starts_on: document.starts_on,
-            external_key: document.external_key,
-            saved_keys: document.saved_keys,
-            attachments: staged,
-            keys: self.pools.keys().clone(),
-        };
+        let label = draft.label;
+        let staged = self
+            .stage(caller, draft, UploadTarget::NewDocument, can_add_files)
+            .await
+            .map_err(|e| anyhow::anyhow!("failed writing attachment blob: {e}"))?;
+        let external_key = staged.external_key.clone();
 
         let source_id = source.id;
         let revision = source.updated_at;
-        let folder = folder.as_str().to_owned();
-        let previous = cursor.map(|c| {
-            (
-                c.uidvalidity.map_or(0i64, i64::from),
-                c.last_uid.map_or(0i64, i64::from),
-            )
-        });
-        let outcome = self
+        let part = part.as_str().to_owned();
+        let place = place.cloned();
+        let keys = self.pools.keys().clone();
+        let files = self
             .pools
             .with_write_tx(&caller.with_reason(reason), move |tx| {
                 Box::pin(async move {
                     let current: bool =
-                        sqlx::query_scalar("SELECT context.lock_sync_source($1,$2,$3,$4,$5)")
+                        sqlx::query_scalar("SELECT context.lock_sync_source($1,$2,$3,$4)")
                             .bind(source_id.as_uuid())
                             .bind(revision.to_sqlx())
-                            .bind(folder)
-                            .bind(previous.map(|p| p.0))
-                            .bind(previous.map(|p| p.1))
+                            .bind(part)
+                            .bind(place)
                             .fetch_one(&mut **tx)
                             .await
                             .map_err(from_sqlx)?;
@@ -709,36 +602,29 @@ impl SourceSyncEngine {
                             "Mailbox changed during sync.".into(),
                         ));
                     }
-                    insert_email_and_attachments_in_tx(tx, payload).await
+                    // Ask again, because an import on demand may have been faster.
+                    if is_known(tx, &saved_keys).await? {
+                        return Ok(None);
+                    }
+                    add_file_contents(tx, &staged.files).await?;
+                    let prefix = RecordPrefix::default();
+                    let Some(id) = add_import(tx, &staged.document(&space, &prefix)).await? else {
+                        return Ok(None);
+                    };
+                    let files = staged.attach_files(tx, id, false, &keys).await?;
+                    Ok(Some(u32::try_from(files.len()).unwrap_or(u32::MAX)))
                 })
             })
             .await
             .context("database atomic email upsert failed")?;
 
-        if outcome.inserted {
-            self.wake_after_import(outcome.attached_files > 0);
-            self.clear_dismissed_triage_keys(
-                caller,
-                source.id,
-                std::slice::from_ref(&triage_clear_key),
-                "failed auto-clearing dismissed triage row after background email sync",
-            )
-            .await;
+        if let Some(files) = files {
+            self.wake_after_import(files > 0);
+            self.clear_dismissed_triage_keys(caller, source.id, &[external_key], label)
+                .await;
         }
-        Ok(outcome)
+        Ok(files)
     }
-}
-
-struct AtomicEmailInsert {
-    target_space: SpaceName,
-    title: String,
-    body: String,
-    tags: Vec<String>,
-    starts_on: Option<jiff::Timestamp>,
-    external_key: ExternalKey,
-    saved_keys: Vec<String>,
-    attachments: Vec<StagedAttachment>,
-    keys: Keys,
 }
 
 /// Whether the person has this mail already, also archived, in another space or in the trash. A mail of a sensitive
@@ -749,45 +635,6 @@ async fn is_known(tx: &mut UserTx, saved_keys: &[String]) -> Result<bool, Servic
         .fetch_one(&mut **tx)
         .await
         .map_err(from_sqlx)
-}
-
-async fn insert_email_and_attachments_in_tx(
-    tx: &mut UserTx,
-    payload: AtomicEmailInsert,
-) -> Result<UpsertEmailResult, ServiceError> {
-    // Ask again, because an import on demand may have been faster.
-    if is_known(tx, &payload.saved_keys).await? {
-        return Ok(UpsertEmailResult {
-            inserted: false,
-            attached_files: 0,
-        });
-    }
-
-    add_attachment_blobs(tx, &payload.attachments).await?;
-    let new = NewImport {
-        space: &payload.target_space,
-        prefix: &RecordPrefix::default(),
-        title: &payload.title,
-        body: &payload.body,
-        tags: &payload.tags,
-        starts_on: payload.starts_on,
-        external_key: &payload.external_key,
-    };
-    let Some(document_id) = add_import(tx, &new).await? else {
-        // Concurrent sync already inserted this `(space, external_key)`; skip attachments.
-        return Ok(UpsertEmailResult {
-            inserted: false,
-            attached_files: 0,
-        });
-    };
-    let files =
-        insert_staged_attachments_in_tx(tx, document_id, false, payload.attachments, &payload.keys)
-            .await?;
-
-    Ok(UpsertEmailResult {
-        inserted: true,
-        attached_files: u32::try_from(files.len()).unwrap_or(u32::MAX),
-    })
 }
 
 #[cfg(test)]

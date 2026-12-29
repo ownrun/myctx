@@ -1,0 +1,256 @@
+use std::cmp::{Ordering, Reverse};
+use std::collections::{HashMap, HashSet};
+
+use myctx_email::{
+    normalize_message_id_token, normalize_thread_subject, short_sender_name,
+    subject_has_reply_or_forward_prefix,
+};
+use myctx_plugin_api::{Conversation, ItemRef, ListedItem, Member, PluginError};
+use myctx_types::{ExternalKey, ImapFolder, ImapMessageFetchRef, ImapUidValidity, SourceUuid};
+
+use crate::client::ImapSearchHit;
+use crate::email::{
+    ThreadIdMember, compute_external_key_from_message_id, compute_thread_id_for_sorted_members,
+};
+
+/// One message of a list, before it is part of a conversation.
+pub struct Listed {
+    item: ItemRef,
+    hit: ImapSearchHit,
+    key: Option<ExternalKey>,
+}
+
+impl Listed {
+    pub fn new(
+        source_id: SourceUuid,
+        folder: &ImapFolder,
+        uidvalidity: ImapUidValidity,
+        hit: ImapSearchHit,
+    ) -> Result<Self, PluginError> {
+        let key = hit
+            .message_id
+            .as_deref()
+            .and_then(|id| compute_external_key_from_message_id(source_id, id))
+            .and_then(|key| ExternalKey::try_new(key).ok());
+        let item = ItemRef::of(&ImapMessageFetchRef {
+            folder: folder.clone(),
+            uid: hit.uid,
+            uidvalidity,
+        })?;
+        Ok(Self { item, hit, key })
+    }
+
+    fn into_item(self, conversation: Option<Conversation>) -> ListedItem {
+        let Self { item, hit, key } = self;
+        ListedItem {
+            item,
+            key,
+            title: hit.subject,
+            from: hit.from,
+            to: hit.to,
+            date: hit.date,
+            order: hit.uid.get().into(),
+            message_id: hit.message_id,
+            size_bytes: hit.size_bytes,
+            unseen: hit.unseen,
+            has_files: hit.has_attachments,
+            conversation,
+            document: None,
+        }
+    }
+}
+
+/// Deterministic Disjoint-Set (Union-Find) keeping the smaller index as canonical root.
+struct UnionFind {
+    parent: Vec<usize>,
+}
+
+impl UnionFind {
+    fn new(len: usize) -> Self {
+        Self {
+            parent: (0..len).collect(),
+        }
+    }
+
+    fn find(&mut self, x: usize) -> usize {
+        std::iter::successors(Some(x), |&at| {
+            let parent = self.parent[at];
+            (parent != at).then(|| {
+                self.parent[at] = self.parent[parent];
+                self.parent[at]
+            })
+        })
+        .last()
+        .unwrap_or(x)
+    }
+
+    fn union(&mut self, a: usize, b: usize) {
+        let ra = self.find(a);
+        let rb = self.find(b);
+        if ra == rb {
+            return;
+        }
+        if ra < rb {
+            self.parent[rb] = ra;
+        } else {
+            self.parent[ra] = rb;
+        }
+    }
+}
+
+fn oldest_first(a: &Listed, b: &Listed) -> Ordering {
+    (a.hit.date, a.hit.uid).cmp(&(b.hit.date, b.hit.uid))
+}
+
+/// Group IMAP hits for ONE `source_id` using deterministic Union-Find threading:
+/// 1. Primary: union messages sharing any normalized `Message-ID`, `In-Reply-To`, or `References` token.
+/// 2. Fallback: union messages in the same `source_id` sharing a non-empty `normalize_thread_subject`
+///    (`len >= 4`, excluding `"(no subject)"`) AND (at least one has a `Re:`/`Fwd:`/`Fw:`/`Aw:`/`Sv:`
+///    prefix OR their dates are within 30 days of each other).
+///
+/// `matched` says that the messages are the answer to a search.
+pub fn group_into_conversations(
+    source_id: SourceUuid,
+    mut members: Vec<Listed>,
+    matched: bool,
+) -> Vec<ListedItem> {
+    if members.is_empty() {
+        return Vec::new();
+    }
+
+    // Sort deterministically before Union-Find so component roots and ordering never depend on
+    // IMAP server response order.
+    members.sort_by(oldest_first);
+    let n = members.len();
+    let mut uf = UnionFind::new(n);
+
+    // Pass 1: Primary RFC 5322 Message-ID / In-Reply-To / References unioning.
+    let mut token_owner: HashMap<String, usize> = HashMap::new();
+    members.iter().enumerate().for_each(|(idx, member)| {
+        let mut tokens = Vec::with_capacity(2 + member.hit.references.len());
+        if let Some(ref mid) = member.hit.message_id
+            && let Some(norm) = normalize_message_id_token(mid)
+        {
+            tokens.push(norm);
+        }
+        if let Some(ref irt) = member.hit.in_reply_to
+            && let Some(norm) = normalize_message_id_token(irt)
+        {
+            tokens.push(norm);
+        }
+        member.hit.references.iter().for_each(|r| {
+            if let Some(norm) = normalize_message_id_token(r) {
+                tokens.push(norm);
+            }
+        });
+        tokens.into_iter().for_each(|tok| {
+            if let Some(&first_idx) = token_owner.get(&tok) {
+                uf.union(idx, first_idx);
+            } else {
+                token_owner.insert(tok, idx);
+            }
+        });
+    });
+
+    // Pass 2: Fallback subject grouping within the same `source_id`.
+    let mut subject_buckets: HashMap<String, Vec<usize>> = HashMap::new();
+    members.iter().enumerate().for_each(|(idx, member)| {
+        let norm_subj = normalize_thread_subject(&member.hit.subject);
+        if norm_subj.chars().count() < 4 || norm_subj == "(no subject)" {
+            return;
+        }
+        subject_buckets.entry(norm_subj).or_default().push(idx);
+    });
+
+    let max_window = jiff::SignedDuration::from_hours(30 * 24);
+    subject_buckets.into_values().for_each(|bucket| {
+        if bucket.len() < 2 {
+            return;
+        }
+        let any_reply_prefix = bucket
+            .iter()
+            .any(|&idx| subject_has_reply_or_forward_prefix(&members[idx].hit.subject));
+        if any_reply_prefix {
+            let first = bucket[0];
+            bucket[1..].iter().for_each(|&other| {
+                uf.union(first, other);
+            });
+        } else {
+            // `members` is already sorted chronologically (`date ASC NULLS FIRST, uid ASC`).
+            bucket.windows(2).for_each(|pair| {
+                let (a, b) = (pair[0], pair[1]);
+                if let (Some(da), Some(db)) = (members[a].hit.date, members[b].hit.date)
+                    && (db - da) <= max_window
+                {
+                    uf.union(a, b);
+                }
+            });
+        }
+    });
+
+    // Extract connected components while preserving chronological member order.
+    let mut components: HashMap<usize, Vec<Listed>> = HashMap::new();
+    members.into_iter().enumerate().for_each(|(idx, member)| {
+        let root = uf.find(idx);
+        components.entry(root).or_default().push(member);
+    });
+
+    let mut out = Vec::with_capacity(components.len());
+
+    components.into_values().for_each(|mut group| {
+        group.sort_by(oldest_first);
+
+        let id_members: Vec<ThreadIdMember<'_>> = group
+            .iter()
+            .map(|m| ThreadIdMember {
+                message_id: m.hit.message_id.as_deref(),
+                in_reply_to: m.hit.in_reply_to.as_deref(),
+                references: &m.hit.references,
+                external_key: m.key.as_ref().map(ExternalKey::as_str),
+                subject: &m.hit.subject,
+                uid: m.hit.uid,
+            })
+            .collect();
+        let thread_id = compute_thread_id_for_sorted_members(source_id, &id_members);
+
+        let mut participants = Vec::new();
+        let mut seen_participants = HashSet::new();
+        group.iter().for_each(|m| {
+            let short = short_sender_name(&m.hit.from);
+            if seen_participants.insert(short.to_lowercase()) && participants.len() < 25 {
+                participants.push(short);
+            }
+        });
+
+        let unseen = group.iter().any(|m| m.hit.unseen);
+        let has_files = group.iter().any(|m| m.hit.has_attachments);
+        let members = group
+            .iter()
+            .map(|m| Member {
+                item: m.item.clone(),
+                key: m.key.clone(),
+                from: m.hit.from.clone(),
+                title: m.hit.subject.clone(),
+                date: m.hit.date,
+                has_files: m.hit.has_attachments,
+                matched,
+            })
+            .collect::<Vec<_>>();
+        let conversation = (members.len() > 1).then_some(Conversation {
+            key: thread_id,
+            participants,
+            members,
+        });
+        out.extend(group.pop().map(|newest| ListedItem {
+            unseen,
+            has_files,
+            ..newest.into_item(conversation)
+        }));
+    });
+
+    out.sort_by_key(|item| Reverse((item.date, item.order)));
+    out
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,25 +1,21 @@
 -- Only the person who connected a source can use it.
 
+-- Whether the source did not change since the sync began, and the sync is still at this place, or at none.
 CREATE FUNCTION context.lock_sync_source(
-  src uuid, revision timestamp with time zone, mailbox text, generation bigint, watermark bigint
+  src uuid, revision timestamp with time zone, sync_part text, known_place jsonb
 ) RETURNS boolean
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-DECLARE
-    current_generation bigint;
-    current_uid bigint;
 BEGIN
     PERFORM FROM ingest.sources s WHERE s.id=src AND s.enabled AND s.updated_at=revision
         AND s.owner_user_id=context._acting_enabled_user_id()
         AND current_setting('myctx.actor',true)='email-sync' AND context.has_scope('sources:write')
         FOR UPDATE;
     IF NOT FOUND THEN RETURN false; END IF;
-    SELECT uidvalidity,last_uid INTO current_generation,current_uid
-        FROM ingest.imap_cursors WHERE source_id=src AND folder=mailbox;
-    RETURN current_generation IS NOT DISTINCT FROM generation
-        AND current_uid IS NOT DISTINCT FROM watermark;
+    RETURN (SELECT p.place FROM ingest.sync_places p WHERE p.source_id=src AND p.part=sync_part)
+        IS NOT DISTINCT FROM known_place;
 END;
 $$;
-GRANT EXECUTE ON FUNCTION context.lock_sync_source(uuid, timestamp with time zone, text, bigint, bigint)
+GRANT EXECUTE ON FUNCTION context.lock_sync_source(uuid, timestamp with time zone, text, jsonb)
 TO myctx_user;
 
 -- The sensitive records of the caller with one of these import keys and, with p_files, the sensitive files on any
@@ -136,15 +132,15 @@ USING (owner_user_id = context.acting_user_id() AND context.has_scope('sources:w
 CREATE POLICY own_delete ON ingest.sources FOR DELETE
 USING (owner_user_id = context.acting_user_id() AND context.has_scope('sources:write'));
 
--- ingest.imap_cursors
-GRANT SELECT, INSERT, UPDATE, DELETE ON ingest.imap_cursors TO myctx_user;
+-- ingest.sync_places
+GRANT SELECT, INSERT, UPDATE, DELETE ON ingest.sync_places TO myctx_user;
 -- The subquery follows the rules of ingest.sources.
-CREATE POLICY own_source ON ingest.imap_cursors
+CREATE POLICY own_source ON ingest.sync_places
 USING (
   context.has_scope('sources:write')
   AND EXISTS (
     SELECT FROM ingest.sources s
-    WHERE s.id = imap_cursors.source_id
+    WHERE s.id = sync_places.source_id
   )
 );
 

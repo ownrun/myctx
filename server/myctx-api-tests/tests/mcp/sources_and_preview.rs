@@ -9,6 +9,7 @@ use myctx_test_support::fixtures::{
     TestServer, assert_no_store_headers, extract_location_url, extract_query_params,
     extract_set_cookie_pair, header_str, json_arr, json_str, json_uuid,
 };
+use myctx_test_support::mocks::mock_plugins;
 use myctx_types::EffectiveScopes;
 use reqwest::Method;
 use serde_json::{Value, json};
@@ -363,7 +364,7 @@ pub async fn sources_ui_and_sync(
     assert_eq!(test_body["folders"], json!(["INBOX", "School"]));
 
     let queued = get_user_source(
-        &Connections::new(env.pools.clone()),
+        &Connections::new(env.pools.clone(), mock_plugins()),
         &alice(env),
         myctx_types::SourceUuid::from_non_nil(source_id)?,
     )
@@ -448,7 +449,7 @@ pub async fn sources_ui_and_sync(
     };
     let load = async || {
         get_user_source(
-            &Connections::new(env.pools.clone()),
+            &Connections::new(env.pools.clone(), mock_plugins()),
             &alice(env),
             source_uuid,
         )
@@ -993,78 +994,43 @@ fn alice(env: &TestServer) -> Caller {
 }
 
 async fn check_cursor_conflicts(env: &TestServer, source_id: Uuid) -> Result<()> {
-    use myctx_sources::store::{advance_imap_cursor, get_imap_cursor};
-    use myctx_types::{ImapFolder, ImapUid, ImapUidValidity};
+    use myctx_sources::store::{get_place, save_place};
+    use myctx_types::SyncPart;
     let source_uuid = myctx_types::SourceUuid::from_non_nil(source_id)?;
     let (pools, ctx) = (&env.pools, &alice(env));
-    let source = get_user_source(&Connections::new(pools.clone()), ctx, source_uuid)
-        .await?
-        .context("new mailbox")?;
-    let folder = ImapFolder::try_new("test-folder")?;
-    let first = advance_imap_cursor(
-        pools,
+    let source = get_user_source(
+        &Connections::new(pools.clone(), mock_plugins()),
         ctx,
-        &source,
-        &folder,
-        None,
-        ImapUidValidity::new(5),
-        ImapUid::new(17),
+        source_uuid,
     )
-    .await?;
-    let next = advance_imap_cursor(
-        pools,
-        ctx,
-        &source,
-        &folder,
-        Some(&first),
-        ImapUidValidity::new(6),
-        ImapUid::new(1),
-    )
-    .await?;
+    .await?
+    .context("new mailbox")?;
+    let part = SyncPart::try_new("test-folder")?;
+    let place = |validity: u32, uid: u32| json!({"uidvalidity": validity, "last_uid": uid});
+    let (first, next) = (place(5, 17), place(6, 1));
+    save_place(pools, ctx, &source, &part, None, &first).await?;
+    save_place(pools, ctx, &source, &part, Some(&first), &next).await?;
     assert!(
-        advance_imap_cursor(
-            pools,
-            ctx,
-            &source,
-            &folder,
-            Some(&first),
-            ImapUidValidity::new(5),
-            ImapUid::new(18),
-        )
-        .await
-        .is_err()
+        save_place(pools, ctx, &source, &part, Some(&first), &place(5, 18))
+            .await
+            .is_err()
     );
-    assert_eq!(
-        get_imap_cursor(pools, ctx, source_uuid, &folder).await?,
-        Some(next)
-    );
+    assert_eq!(get_place(pools, ctx, source_uuid, &part).await?, Some(next));
     // Simulate a source reset on another replica, including losing the cursor.
     sqlx::query("UPDATE ingest.sources SET config=config WHERE id=$1")
         .bind(source_id)
         .execute(&env.ephemeral_admin_pool)
         .await?;
-    sqlx::query("DELETE FROM ingest.imap_cursors WHERE source_id=$1 AND folder=$2")
+    sqlx::query("DELETE FROM ingest.sync_places WHERE source_id=$1 AND part=$2")
         .bind(source_id)
-        .bind(folder.as_str())
+        .bind(part.as_str())
         .execute(&env.ephemeral_admin_pool)
         .await?;
     assert!(
-        advance_imap_cursor(
-            pools,
-            ctx,
-            &source,
-            &folder,
-            None,
-            ImapUidValidity::new(5),
-            ImapUid::new(19),
-        )
-        .await
-        .is_err()
+        save_place(pools, ctx, &source, &part, None, &place(5, 19))
+            .await
+            .is_err()
     );
-    assert!(
-        get_imap_cursor(pools, ctx, source_uuid, &folder)
-            .await?
-            .is_none()
-    );
+    assert!(get_place(pools, ctx, source_uuid, &part).await?.is_none());
     Ok(())
 }

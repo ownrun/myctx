@@ -1,22 +1,19 @@
+use anyhow::Context as _;
 use myctx_caller::{AuthUser, ErrorCode, ServiceError};
 use myctx_records::imports::ImportLink;
 use myctx_sources::store::{
-    AuditEvent, CredentialUpdate, SourceAuditAction, SourceAuditActor, SourceAuditMeta,
-    SourceChange, SourceConfig, SourceKind, SyncMode, TriageTarget, get_user_source,
-    insert_audit_event, validate_paperless_doc_id,
+    AuditEvent, LoginChange, SourceAuditAction, SourceAuditActor, SourceAuditMeta, SourceChange,
+    get_user_source, insert_audit_event,
 };
-use myctx_sources::sync::{
-    ConnectionTest, ImportOptions, ThreadMessages, sanitize_feed_source_error,
-    sanitize_paperless_feed_error,
-};
+use myctx_sources::sync::old_items::{ThreadMessages, mail_item, mail_of, scan_item, scan_of};
+use myctx_sources::sync::{Asked, ImportOptions, ImportOutcome, ImportRequest, Query, TestFailure};
 use myctx_sources::{
-    EmailFeedHit, EmailFeedRequest, EmailImportStatus, EmailThreadMember, ImapMessageFetchRef,
-    ImapSearchRequest, ImportEmailRequest, ImportEmailThreadRequest, ImportPaperlessRequest,
-    SourceDraft, SourcesHandle, SyncAuditContext, service_error, validate_and_normalize_base_url,
+    EmailFeedHit, EmailFeedRequest, EmailImportStatus, EmailThreadMember, Named, SourceDraft,
+    SourcesHandle, SyncAuditContext,
 };
 use myctx_types::{
-    AuditReason, AuthScope, DocumentTitle, ImapFolder, MAX_QUERY_CHARS, RecordPrefix, SourceName,
-    SpaceName, Tag,
+    AuditReason, AuthScope, DocumentTitle, ImapFolder, ImapMessageFetchRef, MAX_QUERY_CHARS,
+    PaperlessDocId, RecordPrefix, SourceKind, SourceName, SpaceName, SyncMode, Tag,
 };
 use rmcp::model::CallToolResult;
 use serde_json::json;
@@ -42,21 +39,27 @@ fn require_sources(deps: &ToolDeps) -> Result<&SourcesHandle, ServiceError> {
     })
 }
 
-fn map_thread_member(m: EmailThreadMember) -> EmailSearchThreadMember {
-    EmailSearchThreadMember {
-        uid: m.uid,
-        uidvalidity: m.uidvalidity,
-        folder: m.folder,
-        from: m.from,
-        subject: m.subject,
-        date: m.date,
-        has_attachments: m.has_attachments,
-        external_key: m.external_key,
-        import_status: m.import_status,
-        existing_document_id: m.existing_document_id,
-        existing_space: m.existing_space.map(SpaceName::into_inner),
-        matched: m.matched,
-    }
+/// Every message of a mailbox has a folder and a number.
+fn map_thread_members(members: Vec<EmailThreadMember>) -> Vec<EmailSearchThreadMember> {
+    members
+        .into_iter()
+        .filter_map(|m| {
+            Some(EmailSearchThreadMember {
+                uid: m.uid?,
+                uidvalidity: m.uidvalidity?,
+                folder: m.folder?,
+                from: m.from,
+                subject: m.subject,
+                date: m.date,
+                has_attachments: m.has_attachments,
+                external_key: m.external_key,
+                import_status: m.import_status,
+                existing_document_id: m.existing_document_id,
+                existing_space: m.existing_space.map(SpaceName::into_inner),
+                matched: m.matched,
+            })
+        })
+        .collect()
 }
 
 fn map_feed_hit(h: EmailFeedHit) -> SourceSearchHit {
@@ -83,11 +86,7 @@ fn map_feed_hit(h: EmailFeedHit) -> SourceSearchHit {
             thread_id: h.thread_id,
             thread_count: Some(h.thread_count),
             thread_participants: h.thread_participants,
-            thread_messages: h
-                .thread_messages
-                .into_iter()
-                .map(map_thread_member)
-                .collect(),
+            thread_messages: map_thread_members(h.thread_messages),
             paperless_document_id: None,
             title: None,
             correspondent: None,
@@ -119,7 +118,7 @@ fn map_feed_hit(h: EmailFeedHit) -> SourceSearchHit {
             thread_count: None,
             thread_participants: Vec::new(),
             thread_messages: Vec::new(),
-            paperless_document_id: h.doc_id.map(myctx_types::PaperlessDocId::get),
+            paperless_document_id: h.doc_id.map(PaperlessDocId::get),
             title: Some(h.subject),
             correspondent: h.correspondent,
             document_type: h.document_type,
@@ -203,9 +202,9 @@ pub async fn search_sources(
         }
 
         if src.kind == SourceKind::Imap {
-            let req = ImapSearchRequest {
+            let req = Query {
                 folder,
-                query,
+                text: query,
                 from,
                 subject: None,
                 since,
@@ -214,7 +213,10 @@ pub async fn search_sources(
                 unseen_only: false,
                 limit: limit as usize,
             };
-            let outcome = enabled.sync.search_source_emails(auth, sid, &req).await?;
+            let outcome = enabled
+                .sync
+                .search_source(auth, sid, SourceKind::Imap, req)
+                .await?;
             let pre_filter_hit_count = outcome.messages.len();
             let pre_filter_new_count = outcome
                 .messages
@@ -226,48 +228,14 @@ pub async fn search_sources(
                 .messages
                 .into_iter()
                 .filter(|h| status_filter.is_none_or(|st| h.import_status == st))
-                .map(|h| SourceSearchHit {
-                    source_id: outcome.source_id,
-                    source_name: outcome.source_name.clone(),
-                    kind: SourceKind::Imap,
-                    external_key: h.external_key,
-                    import_status: h.import_status,
-                    existing_document_id: h.existing_document_id,
-                    existing_space: h.existing_space.map(SpaceName::into_inner),
-                    date: h.date,
-                    folder: Some(outcome.folder.clone()),
-                    uidvalidity: outcome.uidvalidity,
-                    uid: Some(h.uid),
-                    from: Some(h.from),
-                    subject: Some(h.subject),
-                    message_id: h.message_id,
-                    size_bytes: Some(h.size_bytes),
-                    unseen: Some(h.unseen),
-                    has_attachments: Some(h.has_attachments),
-                    thread_id: h.thread_id,
-                    thread_count: Some(h.thread_count),
-                    thread_participants: h.thread_participants,
-                    thread_messages: h
-                        .thread_messages
-                        .into_iter()
-                        .map(map_thread_member)
-                        .collect(),
-                    paperless_document_id: None,
-                    title: None,
-                    correspondent: None,
-                    document_type: None,
-                    paperless_tags: None,
-                    original_file_name: None,
-                    external_uri: None,
-                    archive_serial_number: None,
-                })
+                .map(map_feed_hit)
                 .collect();
             let returned = documents.len();
             let sources = vec![SearchSourceStatus {
                 source_id: outcome.source_id,
                 source_name: outcome.source_name.clone(),
                 kind: SourceKind::Imap,
-                folder: Some(outcome.folder.clone()),
+                folder: outcome.folder.clone(),
                 uidvalidity: outcome.uidvalidity,
                 ok: true,
                 error: None,
@@ -278,7 +246,7 @@ pub async fn search_sources(
             return json_success(&SearchSourcesOutput {
                 source_id: Some(outcome.source_id),
                 source_name: Some(outcome.source_name),
-                folder: Some(outcome.folder),
+                folder: outcome.folder,
                 uidvalidity: outcome.uidvalidity,
                 total_matches: Some(outcome.total_matches),
                 returned,
@@ -403,11 +371,19 @@ pub async fn get_source_document(
 
             let outcome = enabled
                 .sync
-                .get_source_email(auth, source_id, &message, max_body_chars as usize)
+                .preview_item(
+                    auth,
+                    source_id,
+                    SourceKind::Imap,
+                    &mail_item(&message)?,
+                    max_body_chars as usize,
+                )
                 .await?;
+            let mail = outcome.preview;
+            let place = mail_of(&mail.item)?;
 
-            let attachments = outcome
-                .attachments
+            let attachments = mail
+                .files
                 .into_iter()
                 .enumerate()
                 .map(|(index, a)| EmailAttachmentSummary {
@@ -423,21 +399,21 @@ pub async fn get_source_document(
                 source_id: outcome.source_id,
                 source_name: outcome.source_name,
                 kind: SourceKind::Imap,
-                external_key: outcome.external_key,
-                body: outcome.body,
-                body_total_chars: outcome.body_total_chars,
-                body_truncated: outcome.body_truncated,
+                external_key: mail.key,
+                body: mail.text,
+                body_total_chars: outcome.total_chars,
+                body_truncated: outcome.truncated,
                 import_status: outcome.import_status,
                 existing_document_id: outcome.existing_document_id,
                 existing_space: outcome.existing_space.map(SpaceName::into_inner),
-                folder: Some(outcome.folder),
-                uid: Some(outcome.uid),
-                uidvalidity: Some(outcome.uidvalidity),
-                from: Some(outcome.from),
-                to: outcome.to,
-                subject: Some(outcome.subject),
-                date: outcome.date,
-                message_id: outcome.message_id,
+                folder: Some(place.folder),
+                uid: Some(place.uid),
+                uidvalidity: Some(place.uidvalidity),
+                from: Some(mail.from),
+                to: mail.to,
+                subject: Some(mail.title),
+                date: mail.date,
+                message_id: mail.message_id,
                 attachments: Some(attachments),
                 paperless_document_id: None,
                 title: None,
@@ -464,21 +440,32 @@ pub async fn get_source_document(
                     "`paperless_document_id` is required for Paperless sources.",
                 )
             })?;
-            let doc_id = validate_paperless_doc_id(doc_id)?;
+            let scan = scan_item(validate_paperless_doc_id(doc_id)?)?;
 
             let outcome = enabled
                 .sync
-                .preview_paperless_document(auth, source_id, doc_id, max_body_chars as usize)
+                .preview_item(
+                    auth,
+                    source_id,
+                    SourceKind::Paperless,
+                    &scan,
+                    max_body_chars as usize,
+                )
                 .await?;
+            let scan = outcome.preview;
+            let document = scan
+                .document
+                .context("a scan has no details of its document")
+                .map_err(ServiceError::Internal)?;
 
             json_success(&GetSourceDocumentOutput {
                 source_id: outcome.source_id,
                 source_name: outcome.source_name,
                 kind: SourceKind::Paperless,
-                external_key: outcome.external_key,
-                body: outcome.content,
-                body_total_chars: outcome.content_total_chars,
-                body_truncated: outcome.content_truncated,
+                external_key: scan.key,
+                body: scan.text,
+                body_total_chars: outcome.total_chars,
+                body_truncated: outcome.truncated,
                 import_status: outcome.import_status,
                 existing_document_id: outcome.existing_document_id,
                 existing_space: outcome.existing_space.map(SpaceName::into_inner),
@@ -491,19 +478,27 @@ pub async fn get_source_document(
                 date: None,
                 message_id: None,
                 attachments: None,
-                paperless_document_id: Some(outcome.doc_id.get()),
-                title: Some(outcome.title),
-                correspondent: outcome.correspondent,
-                document_type: outcome.document_type,
-                tags: Some(outcome.tags),
-                created: outcome.created,
-                archive_serial_number: outcome.archive_serial_number,
-                original_file_name: outcome.original_file_name,
-                external_uri: Some(outcome.external_uri),
-                default_save_pdf: Some(outcome.default_save_pdf),
+                paperless_document_id: Some(scan_of(&scan.item)?.get()),
+                title: Some(scan.title),
+                correspondent: document.correspondent,
+                document_type: document.document_type,
+                tags: Some(document.tags),
+                created: scan.date,
+                archive_serial_number: document.archive_serial_number,
+                original_file_name: document.original_file_name,
+                external_uri: Some(document.external_uri),
+                default_save_pdf: Some(outcome.saves_files),
             })
         }
     }
+}
+
+fn validate_paperless_doc_id(doc_id: u64) -> Result<PaperlessDocId, ServiceError> {
+    PaperlessDocId::try_new(doc_id).map_err(|_only_reason| {
+        ServiceError::BadRequest(
+            "Invalid `doc_id`: must be between 1 and 999999999999.".to_string(),
+        )
+    })
 }
 
 pub async fn import_source_document(
@@ -567,7 +562,7 @@ pub async fn import_source_document(
                 || input.save_attachments == Some(false)),
         "`attachment_indices` is only valid for one email, and not with `save_attachments: false`.",
     )?;
-    match src.kind {
+    let asked = match src.kind {
         SourceKind::Imap => {
             if input.paperless_document_id.is_some() {
                 return Err(ServiceError::tool(
@@ -592,35 +587,7 @@ pub async fn import_source_document(
                     .iter()
                     .map(|m| ImapMessageFetchRef::try_new(&m.folder, m.uid, m.uidvalidity))
                     .collect::<Result<_, _>>()?;
-                let messages = ThreadMessages::from_refs(refs)?;
-                let outcome = enabled
-                    .sync
-                    .import_source_email_thread_with_audit(
-                        auth,
-                        ImportEmailThreadRequest {
-                            source_id,
-                            messages,
-                            options,
-                            save_attachments: input.save_attachments,
-                        },
-                        audit_ctx,
-                    )
-                    .await?;
-
-                json_success(&ImportSourceDocumentOutput {
-                    kind: SourceKind::Imap,
-                    outcome: outcome.outcome,
-                    id: outcome.document_id,
-                    space: outcome.space.into_inner(),
-                    title: outcome.title,
-                    external_key: outcome.external_key,
-                    external_uri: None,
-                    pdf_saved: None,
-                    file_ids: outcome.file_ids,
-                    attachments_not_allowed: outcome.attachments_not_allowed,
-                    link_added: outcome.link_added,
-                    messages_imported: Some(outcome.messages_imported),
-                })
+                ThreadMessages::from_refs(refs)?.asked()?
             } else {
                 let raw_folder = input.folder.as_deref().ok_or_else(|| {
                     ServiceError::tool(
@@ -640,37 +607,11 @@ pub async fn import_source_document(
                         "`uidvalidity` is required for single IMAP email import.",
                     )
                 })?;
-                let message = ImapMessageFetchRef::try_new(raw_folder, uid, uidvalidity)?;
-
-                let outcome = enabled
-                    .sync
-                    .import_source_email_with_audit(
-                        auth,
-                        ImportEmailRequest {
-                            source_id,
-                            message,
-                            options,
-                            save_attachments: input.save_attachments,
-                            attachment_indices: input.attachment_indices,
-                        },
-                        audit_ctx,
-                    )
-                    .await?;
-
-                json_success(&ImportSourceDocumentOutput {
-                    kind: SourceKind::Imap,
-                    outcome: outcome.outcome,
-                    id: outcome.document_id,
-                    space: outcome.space.into_inner(),
-                    title: outcome.title,
-                    external_key: outcome.external_key,
-                    external_uri: None,
-                    pdf_saved: None,
-                    file_ids: outcome.file_ids,
-                    attachments_not_allowed: outcome.attachments_not_allowed,
-                    link_added: outcome.link_added,
-                    messages_imported: None,
-                })
+                Asked::One(mail_item(&ImapMessageFetchRef::try_new(
+                    raw_folder,
+                    uid,
+                    uidvalidity,
+                )?)?)
             }
         }
         SourceKind::Paperless => {
@@ -690,37 +631,45 @@ pub async fn import_source_document(
                     "`paperless_document_id` is required for Paperless sources.",
                 )
             })?;
-            let doc_id = validate_paperless_doc_id(doc_id)?;
-
-            let outcome = enabled
-                .sync
-                .import_paperless_document(
-                    auth,
-                    ImportPaperlessRequest {
-                        source_id,
-                        doc_id,
-                        options,
-                        save_pdf: input.save_attachments,
-                    },
-                    audit_ctx,
-                )
-                .await?;
-
-            json_success(&ImportSourceDocumentOutput {
-                kind: SourceKind::Paperless,
-                outcome: outcome.outcome,
-                id: outcome.document_id,
-                space: outcome.space.into_inner(),
-                title: outcome.title,
-                external_key: outcome.external_key,
-                external_uri: Some(outcome.external_uri),
-                pdf_saved: Some(outcome.pdf_saved),
-                file_ids: outcome.file_ids,
-                attachments_not_allowed: outcome.attachments_not_allowed,
-                link_added: outcome.link_added,
-                messages_imported: None,
-            })
+            Asked::One(scan_item(validate_paperless_doc_id(doc_id)?)?)
         }
+    };
+    let outcome = enabled
+        .sync
+        .import_item(
+            auth,
+            ImportRequest {
+                source_id,
+                kind: src.kind,
+                asked,
+                options,
+                files: input.save_attachments,
+                only_files: input.attachment_indices,
+            },
+            audit_ctx,
+        )
+        .await?;
+    json_success(&map_import(src.kind, outcome))
+}
+
+fn map_import(kind: SourceKind, outcome: ImportOutcome) -> ImportSourceDocumentOutput {
+    let (external_uri, pdf_saved) = outcome
+        .original
+        .map(|original| (original.external_uri, original.file_saved))
+        .unzip();
+    ImportSourceDocumentOutput {
+        kind,
+        outcome: outcome.outcome,
+        id: outcome.document_id,
+        space: outcome.space.into_inner(),
+        title: outcome.title,
+        external_key: outcome.external_key,
+        external_uri,
+        pdf_saved,
+        file_ids: outcome.file_ids,
+        attachments_not_allowed: outcome.attachments_not_allowed,
+        link_added: outcome.link_added,
+        messages_imported: outcome.messages_imported,
     }
 }
 
@@ -803,7 +752,11 @@ async fn manage_source_setup_link(
     let (host, base_url) = match (effective_kind, raw_host_or_url) {
         (Some(SourceKind::Paperless), Some(ep)) => (
             None,
-            Some(validate_and_normalize_base_url(ep).map_err(service_error)?),
+            deps.connections
+                .check_settings(SourceKind::Paperless, json!({ "base_url": ep }))?
+                .saved["base_url"]
+                .as_str()
+                .map(str::to_owned),
         ),
         (_, Some(ep)) => {
             let norm = ep.to_ascii_lowercase();
@@ -923,15 +876,15 @@ async fn manage_source_setup_link(
     })
 }
 
-/// A sync creates documents, and files if the source saves attachments.
-fn require_sync_scopes(auth: &AuthUser, config: &SourceConfig) -> Result<(), ServiceError> {
+/// A sync creates documents, and files if the source saves them.
+fn require_sync_scopes(auth: &AuthUser, files: bool) -> Result<(), ServiceError> {
     let mut required = vec![
         AuthScope::SourcesRead,
         AuthScope::SourcesWrite,
         AuthScope::ContextRead,
         AuthScope::ContextWrite,
     ];
-    if matches!(config, SourceConfig::Imap(imap) if imap.save_attachments) {
+    if files {
         required.extend([AuthScope::VaultRead, AuthScope::VaultWrite]);
     }
     require_scopes(auth, &required)
@@ -980,7 +933,7 @@ async fn manage_source_sync(
         ));
     }
 
-    if src.config.sync_mode() == SyncMode::Manual {
+    if src.settings.sync_mode == SyncMode::Manual {
         return Err(ServiceError::tool(
             ErrorCode::InvalidInput,
             format!(
@@ -990,8 +943,9 @@ async fn manage_source_sync(
         ));
     }
 
-    require_sync_scopes(auth, &src.config)?;
-    enabled.sync.check_may_sync(auth, &src.config).await?;
+    let files = enabled.sync.sync_adds_files(src.kind, &src.settings);
+    require_sync_scopes(auth, files)?;
+    enabled.sync.check_may_sync(auth, files).await?;
     let outcome = enabled
         .sync
         .sync_source_record_with_audit(
@@ -1053,7 +1007,7 @@ async fn manage_source_test(
         "`source_id` is required for `action: \"test\"`.",
     )?;
     let source_id = parse_uuid(&raw_id, "source_id")?;
-    let source = get_user_source(&deps.connections, &auth.caller, source_id)
+    get_user_source(&deps.connections, &auth.caller, source_id)
         .await?
         .ok_or_else(|| {
             ServiceError::tool(ErrorCode::NotFound, "Source not found in your account.")
@@ -1069,22 +1023,15 @@ async fn manage_source_test(
         .test_source(auth, source_id, audit)
         .await
         // The answer of the other server does not belong in a chat.
-        .map_err(|err| {
-            tracing::warn!(%source_id, error = %format!("{err:#}"), "testing a source failed");
-            ServiceError::BadGateway(match source.kind {
-                SourceKind::Imap => sanitize_feed_source_error(&err),
-                SourceKind::Paperless => sanitize_paperless_feed_error(&err),
-            })
+        .map_err(|TestFailure { error, short }| {
+            tracing::warn!(%source_id, error = %format!("{error:#}"), "testing a source failed");
+            ServiceError::BadGateway(short.to_owned())
         })?;
-    let (folders, document_count) = match tested {
-        ConnectionTest::Imap(folders) => (Some(folders), None),
-        ConnectionTest::Paperless(found) => (None, Some(found.document_count)),
-    };
     json_success(&ManageSourceTestOutput {
         action: input.action.as_str(),
         source_id,
-        folders,
-        document_count,
+        folders: tested.folders,
+        document_count: tested.document_count,
     })
 }
 
@@ -1135,28 +1082,26 @@ async fn manage_source_update(
     }
 
     let new_name = parsed_name.unwrap_or_else(|| src.name.clone());
-    let mut new_config = src.config.clone();
+    let mut new_settings = src.settings.clone();
     if let Some(mode) = parsed_sync_mode {
-        new_config.set_sync_mode(mode);
+        new_settings.set_sync_mode(mode);
     }
     let new_enabled = input.enabled.unwrap_or(src.enabled);
     let starts_sync = parsed_sync_mode == Some(SyncMode::Auto) || input.enabled == Some(true);
-    if starts_sync && new_enabled && new_config.sync_mode() == SyncMode::Auto {
-        require_sync_scopes(auth, &new_config)?;
-        enabled.sync.check_may_sync(auth, &new_config).await?;
+    if starts_sync && new_enabled && new_settings.sync_mode == SyncMode::Auto {
+        let files = enabled.sync.sync_adds_files(src.kind, &new_settings);
+        require_sync_scopes(auth, files)?;
+        enabled.sync.check_may_sync(auth, files).await?;
     }
 
-    let cred_update = match &src.config {
-        SourceConfig::Imap(_) => CredentialUpdate::KeepExisting {
-            // `source_username` logs the cause.
-            username: enabled.sync.source_username(&src).map_err(|_logged| {
-                ServiceError::tool(
-                    ErrorCode::InternalError,
-                    "Unable to unlock saved mailbox credentials; re-enter them in /?tab=sources.",
-                )
-            })?,
-        },
-        SourceConfig::Paperless(_) => CredentialUpdate::KeepExistingPaperless,
+    let login = LoginChange::Keep {
+        // `source_username` logs the cause.
+        account: enabled.sync.source_username(&src).map_err(|_logged| {
+            ServiceError::tool(
+                ErrorCode::InternalError,
+                "Unable to unlock saved mailbox credentials; re-enter them in /?tab=sources.",
+            )
+        })?,
     };
 
     let key_id = enabled.sync.key_id();
@@ -1174,8 +1119,9 @@ async fn manage_source_update(
             source_id,
             SourceChange {
                 name: new_name,
-                config: new_config,
-                credentials: cred_update,
+                kind: src.kind,
+                settings: new_settings,
+                login,
                 enabled: new_enabled,
             },
             parsed_sync_mode.is_none(),
@@ -1194,7 +1140,7 @@ async fn manage_source_update(
         source_id: updated.id,
         kind: updated.kind,
         name: updated.name,
-        sync_mode: updated.config.sync_mode(),
+        sync_mode: updated.settings.sync_mode,
         enabled: updated.enabled,
     })
 }
@@ -1257,7 +1203,8 @@ async fn manage_source_triage(
         .set_dismissed(
             auth,
             source_id,
-            TriageTarget::ExternalKey(external_key.to_owned()),
+            None,
+            &Named::Key(external_key.to_owned()),
             action == ManageSourceAction::Dismiss,
             audit_meta,
         )

@@ -1297,6 +1297,28 @@ pub async fn on_demand_email(
         .await?;
     assert!(json_str(&unknown["error"], "message")?.contains("Message-Keys"));
     assert_eq!(thread_body(alice_jwt).await?.0, without_list);
+
+    // The list counts as a whole, also far behind the start of a long text and as its last line.
+    let list = with_list
+        .lines()
+        .find(|line| line.starts_with("- **Message-Keys:**"))
+        .context("the list of the messages")?;
+    let far_behind = format!("{}\n{list}", "x".repeat(4096 - 91));
+    set_body(far_behind.clone()).await?;
+    let partial = env
+        .tool_err(
+            alice_jwt,
+            "import_source_document",
+            json!({
+                "source_id": manual_source_id,
+                "thread_messages": thread_msgs(&[202, 205]),
+                "reason": "the older replies must stay"
+            }),
+            "EXTERNAL_KEY_CONFLICT",
+        )
+        .await?;
+    assert!(json_str(&partial["error"], "message")?.contains("leaves out messages"));
+    assert_eq!(thread_body(alice_jwt).await?.0, far_behind);
     set_body(with_list).await?;
 
     env.tool_ok(

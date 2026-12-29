@@ -1,6 +1,7 @@
-use jiff::Timestamp;
-use myctx_email::{EmailAttachment, ParsedEmail, clean_single_line};
+use myctx_email::{EmailAttachment, ParsedEmail, clean_single_line, normalize_message_id_token};
+use myctx_plugin_api::{Content, Draft, DraftFile, DraftMessage};
 use myctx_types::{DocumentTitle, ExternalKey, SourceUuid, Tag, ValidationError};
+use serde_json::Map;
 use sha2::{Digest as _, Sha256};
 
 use super::EmailSource;
@@ -10,19 +11,6 @@ use crate::settings::{ImapSourceConfig, SenderRule};
 // Part of the persisted fallback key format, independent of the displayed title.
 pub const KEY_SUBJECT_CHARS: usize = 200;
 pub const MAX_BODY_CHARS: usize = 80_000;
-
-/// Ready-to-upsert document derived from a `ParsedEmail` and source config.
-#[derive(Debug, Clone)]
-pub struct PreparedEmailDocument {
-    pub external_key: ExternalKey,
-    /// The keys under which its messages can be saved already. See `keys_of_message`.
-    pub saved_keys: Vec<String>,
-    pub title: String,
-    pub body: String,
-    pub tags: Vec<String>,
-    pub starts_on: Option<Timestamp>,
-    pub attachments: Vec<EmailAttachment>,
-}
 
 pub fn matching_rules<'a>(
     config: &'a ImapSourceConfig,
@@ -65,37 +53,20 @@ pub fn merge_email_tags<'a>(
     )
 }
 
-/// Evaluate sender/subject rules and build the final Markdown document.
-/// Returns `None` when `config.only_matching_rules` is `true` and no rule matched.
+/// The document that a sync saves. `None` if the settings only want mails that match a rule, and none matches.
 pub fn prepare_email_document(
     source: EmailSource<'_>,
     folder: &str,
     config: &ImapSourceConfig,
     parsed: ParsedEmail,
-) -> Result<Option<PreparedEmailDocument>, ValidationError> {
-    let mut rules = matching_rules(config, &parsed).peekable();
-    if config.only_matching_rules && rules.peek().is_none() {
+) -> Result<Option<Draft<'static>>, ValidationError> {
+    if config.only_matching_rules && matching_rules(config, &parsed).next().is_none() {
         return Ok(None);
     }
-    let tags = merge_email_tags(config, rules, &[])?;
-
-    let external_key = ExternalKey::try_new(compute_external_key(source.id, &parsed))?;
-    let body = format_email_markdown(source, folder, &parsed);
-
-    Ok(Some(PreparedEmailDocument {
-        external_key,
-        saved_keys: keys_of_message(source.id, &parsed),
-        title: parsed.subject,
-        body,
-        tags,
-        starts_on: parsed.date,
-        attachments: parsed.attachments,
-    }))
+    prepare_email_document_for_import(source, folder, config, parsed, None, &[]).map(Some)
 }
 
-/// Build a `PreparedEmailDocument` for explicit on-demand import (always imports regardless of
-/// `config.only_matching_rules`, merging source `default_tags`, matching `sender_rules` tags,
-/// `"email"`, and caller-provided `extra_tags`).
+/// The document that a person or an assistant asked for. It needs no matching rule.
 pub fn prepare_email_document_for_import(
     source: EmailSource<'_>,
     folder: &str,
@@ -103,25 +74,56 @@ pub fn prepare_email_document_for_import(
     parsed: ParsedEmail,
     title_override: Option<DocumentTitle>,
     extra_tags: &[String],
-) -> Result<PreparedEmailDocument, ValidationError> {
+) -> Result<Draft<'static>, ValidationError> {
     let tags = merge_email_tags(config, matching_rules(config, &parsed), extra_tags)?;
-
     let external_key = ExternalKey::try_new(compute_external_key(source.id, &parsed))?;
     let body = format_email_markdown(source, folder, &parsed);
-    let saved_keys = keys_of_message(source.id, &parsed);
     let title = title_override
         .map(DocumentTitle::into_inner)
-        .unwrap_or(parsed.subject);
+        .unwrap_or_else(|| parsed.subject.clone());
 
-    Ok(PreparedEmailDocument {
-        external_key,
-        saved_keys,
+    Ok(Draft {
+        external_key: external_key.clone(),
+        label: "email",
+        saved_keys: keys_of_message(source.id, &parsed),
+        in_conversations: true,
+        is_conversation: false,
+        external_uri: None,
         title,
         body,
         tags,
         starts_on: parsed.date,
-        attachments: parsed.attachments,
+        messages: vec![draft_message(external_key, &parsed)],
+        files: parsed
+            .attachments
+            .into_iter()
+            .map(|attachment| draft_file(0, attachment))
+            .collect(),
+        noted: Map::new(),
     })
+}
+
+pub fn draft_message(key: ExternalKey, parsed: &ParsedEmail) -> DraftMessage {
+    DraftMessage {
+        own_id: parsed
+            .message_id
+            .as_deref()
+            .and_then(normalize_message_id_token),
+        key,
+        sender: (!parsed.from_display.is_empty()).then(|| parsed.from_display.clone()),
+        date: parsed.date,
+    }
+}
+
+pub fn draft_file(message: usize, attachment: EmailAttachment) -> DraftFile<'static> {
+    DraftFile {
+        filename: attachment.filename,
+        mime_type: attachment.mime_type,
+        description: "Email attachment",
+        message,
+        text: String::new(),
+        content: Content::Bytes(attachment.bytes),
+    }
 }
 
 /// Compute a deterministic `external_key` directly from `(source_id, Message-ID)` so header-only
@@ -206,10 +208,10 @@ pub fn append_address_meta_lines(out: &mut String, parsed: &ParsedEmail) {
     }
 }
 
-pub fn append_attachments_line(out: &mut String, attachments: &[EmailAttachment]) {
-    if !attachments.is_empty() {
+pub fn append_attachments_line(out: &mut String, count: usize) {
+    if count > 0 {
         // Note readers can search the body even when file access is disabled.
-        out.push_str(&format!("- **Attachments:** {}\n", attachments.len()));
+        out.push_str(&format!("- **Attachments:** {count}\n"));
     }
 }
 
@@ -250,7 +252,7 @@ fn format_email_markdown(source: EmailSource<'_>, folder: &str, parsed: &ParsedE
             .collect();
         out.push_str(&format!("- **References:** `{}`\n", formatted.join(" ")));
     }
-    append_attachments_line(&mut out, &parsed.attachments);
+    append_attachments_line(&mut out, parsed.attachments.len());
 
     let trimmed_body = parsed.body_text.trim();
     if !trimmed_body.is_empty() {
