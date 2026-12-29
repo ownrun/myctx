@@ -16,6 +16,8 @@ use crate::ui::{
 pub(super) fn AssistantAccess(
     api_store: StoredValue<ConsoleApi>,
     doc: Signal<ContentDocumentDetailResponse>,
+    /// Another change of who has the record runs, and can end in a dialog.
+    busy: Signal<bool>,
     on_navigate: Callback<ConsoleRoute>,
     on_reload_doc: Callback<()>,
     on_flash: Callback<FlashMessage>,
@@ -56,6 +58,7 @@ pub(super) fn AssistantAccess(
                         <button
                             type="button"
                             class="btn btn-sm"
+                            disabled=busy
                             on:click=move |_| {
                                 let d = doc.get_untracked();
                                 change.set(Some(SensitiveChange {

@@ -4,6 +4,7 @@ use anyhow::{Context, Result};
 use http::{StatusCode, header};
 use myctx_types::ApprovalTime;
 use reqwest::{Method, Response};
+use serde::Serialize;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
@@ -26,6 +27,15 @@ pub fn shown<I: Display, R: Into<Value>>(
     body
 }
 
+/// Who has records: `POST` shares them, `PUT` changes a role, `DELETE` stops sharing.
+pub const RECORD_ACCESS: &str = "/api/content/records/access";
+
+/// The body of a call that changes these records.
+pub fn named(ids: impl Serialize, mut body: Value) -> Result<Value> {
+    body["ids"] = serde_json::to_value(ids)?;
+    Ok(body)
+}
+
 #[derive(Clone)]
 pub struct WebClient<'a> {
     pub env: &'a TestServer,
@@ -45,6 +55,43 @@ impl<'a> WebClient<'a> {
         self.put_json("/api/content/records/sensitive", body, StatusCode::OK)
             .await?;
         Ok(())
+    }
+
+    /// Change who has records or where they are, and confirm it if the server asks for that.
+    pub async fn change(&self, method: Method, path: &str, mut body: Value) -> Result<Value> {
+        let answer = self.api(method.clone(), path, Some(body.clone())).await?;
+        if answer.status() == StatusCode::CONFLICT {
+            let asked: Value = answer.json().await?;
+            assert_eq!(asked["code"], "person_required", "{asked}");
+            body["seen"] = asked["error"]["details"]["seen"].clone();
+            return self
+                .req_json(method, path, Some(body), StatusCode::OK)
+                .await;
+        }
+        assert_eq!(answer.status(), StatusCode::OK, "{method} {path}: {body}");
+        Ok(answer.json().await?)
+    }
+
+    /// Share records with one `member` or `circle`, and a `role`.
+    pub async fn share(&self, ids: impl Serialize, with: Value) -> Result<Value> {
+        self.change(Method::POST, RECORD_ACCESS, named(ids, with)?)
+            .await
+    }
+
+    pub async fn set_role(&self, ids: impl Serialize, with: Value) -> Result<Value> {
+        self.change(Method::PUT, RECORD_ACCESS, named(ids, with)?)
+            .await
+    }
+
+    pub async fn unshare(&self, ids: impl Serialize, with: Value) -> Result<Value> {
+        self.change(Method::DELETE, RECORD_ACCESS, named(ids, with)?)
+            .await
+    }
+
+    pub async fn leave(&self, ids: impl Serialize) -> Result<Value> {
+        let path = "/api/content/records/leave";
+        self.change(Method::POST, path, named(ids, json!({}))?)
+            .await
     }
 
     pub fn approval_id_from_url(url: &str) -> Result<&str> {

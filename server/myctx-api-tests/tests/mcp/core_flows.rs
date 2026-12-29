@@ -430,22 +430,21 @@ pub async fn moving_a_sensitive_document(
             space,
             Some(shown([(&document_id, 1)], json!({ "space": "family" }))),
             StatusCode::CONFLICT,
-            "sensitive_share_confirmation_required",
+            "person_required",
         )
         .await?;
     let moved = alice
-        .put_json(
+        .change(
+            Method::PUT,
             space,
-            shown(
-                [(&document_id, 1)],
-                json!({ "space": "family", "confirm_share_sensitive": true }),
-            ),
-            StatusCode::OK,
+            shown([(&document_id, 1)], json!({ "space": "family" })),
         )
         .await?;
     assert_eq!(
         moved["records"],
-        json!([{ "id": document_id, "revision": 2, "changed": true }])
+        json!([{
+            "id": document_id, "kind": "document", "title": "Passport", "revision": 2, "changed": true
+        }])
     );
 
     // Bob and Kid can open it. Their assistants need an approval.

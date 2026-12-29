@@ -8,9 +8,10 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use jiff::{SignedDuration, Timestamp};
 use myctx_console_api::access::{
-    AgentApprovalView, AgentApprovalsResponse, AgentView, CircleMemberView, CircleView,
-    CirclesListResponse, DocumentAccessSummary, DocumentCircleView, DocumentMemberView,
-    OpenQuestionView, QuestionRecordView, QuestionView, RecordRef,
+    AccessChangedResponse, AgentApprovalView, AgentApprovalsResponse, AgentView, ChangedRecordView,
+    CircleMemberView, CircleView, CirclesListResponse, DocumentAccessSummary, DocumentCircleView,
+    DocumentMemberView, FileLeftOutView, OpenQuestionView, QuestionRecordView, QuestionView,
+    RecordRef,
 };
 use myctx_console_api::auth::{
     AuthInfoResponse, AuthProviderView, AuthProvidersResponse, MeResponse, UploadCapabilitiesView,
@@ -35,6 +36,8 @@ use myctx_types::{
     SessionUuid, Sha256Hex, SpaceName, StoredOidcIssuer, UserId, Username, VersionUuid,
 };
 use uuid::{Uuid, uuid};
+
+use crate::RouteAction;
 
 pub const ALICE_USER_UUID: Uuid = uuid!("22222222-2222-4222-8222-222222222222");
 pub const AGENT_1: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -219,7 +222,7 @@ pub fn empty_overview() -> Result<ContentOverviewResponse> {
 pub fn circle_summary(
     circle: impl Into<String>,
     role: AclRole,
-    auto_co_own: bool,
+    joint_ownership: bool,
     description: impl Into<String>,
     member_count: i64,
     document_count: i64,
@@ -227,7 +230,7 @@ pub fn circle_summary(
     Ok(CircleSummary {
         circle: CircleName::try_new(circle.into()).context("build fixture CircleName")?,
         role,
-        auto_co_own,
+        joint_ownership,
         description: description.into(),
         member_count,
         document_count,
@@ -423,6 +426,37 @@ pub fn changed(id: RecordUuid, revision: i32) -> ChangedRecordsResponse {
             changed: true,
         }],
     }
+}
+
+/// The answer after a change of who has records.
+pub fn access_changed(files_left_out: Vec<FileLeftOutView>) -> AccessChangedResponse {
+    AccessChangedResponse {
+        files_left_out,
+        ..AccessChangedResponse::default()
+    }
+}
+
+/// The answer to a change that the person has to confirm. The same call with `seen` makes it.
+pub fn asks_first(seen: &str, title: &str, effect: &str, lasting: &[&str]) -> RouteAction {
+    asks_about(&[], &[], seen, title, effect, lasting)
+}
+
+/// The same with the records that change and the files that do not.
+pub fn asks_about(
+    records: &[ChangedRecordView],
+    files_left_out: &[FileLeftOutView],
+    seen: &str,
+    title: &str,
+    effect: &str,
+    lasting: &[&str],
+) -> RouteAction {
+    let details = serde_json::json!({
+        "seen": seen, "title": title, "reason": null, "records": records, "effects": [effect],
+        "lasting": lasting, "files_left_out": files_left_out
+    });
+    let mut answer = api_error_with_code("Look at what this changes.", "person_required");
+    answer.error.details = Some(details);
+    RouteAction::json_status(409, answer)
 }
 
 pub fn record_ref(id: RecordUuid, title: impl Into<String>) -> RecordRef {
@@ -705,7 +739,7 @@ pub fn circle_view(
     Ok(CircleView {
         name: CircleName::try_new(name.into()).context("build fixture CircleName")?,
         description: description.into(),
-        auto_co_own: false,
+        joint_ownership: false,
         my_role: AclRole::Owner,
         document_count: 1,
         file_count: 0,

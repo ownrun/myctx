@@ -9,6 +9,7 @@ mod perform;
 use jiff::Timestamp;
 use myctx_access::Access;
 use myctx_access::requests::{AskedAction, RequestedRecord, answer, ask, finish, result};
+use myctx_access::rights::RecordsToChange;
 use myctx_access::sharing::FileLeftOut;
 use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_db::db::DbPools;
@@ -22,8 +23,8 @@ use myctx_types::{
 use sqlx::Row;
 use sqlx::types::Json;
 
-use crate::change::run;
 pub use crate::change::{AccessChanged, Change, ChangedRecord};
+use crate::change::{Ran, run, run_request};
 use crate::perform::Outcome;
 
 /// What the person allows with one click.
@@ -73,7 +74,7 @@ pub async fn ask_action(
     let person = as_person(caller);
     // Nothing commits this transaction, so it is undone.
     let mut tx = pools.begin_write_tx(&person).await?;
-    run(&mut tx, caller.user_id(), action, requests.trash_days).await?;
+    run_request(&mut tx, caller.user_id(), action, requests.trash_days).await?;
     tx.rollback().await.map_err(from_sqlx)?;
     if requests.only_a_link(action) {
         return Ok(AskedAction {
@@ -103,21 +104,71 @@ async fn call_ask(
 /// Change who has access to records, or where they are, with the rights of the caller. It fails with `PERSON_REQUIRED` if
 /// only the person can allow it. [`ask_action`] asks them.
 pub async fn change_access(
-    Requests { pools, .. }: &Requests,
+    requests: &Requests,
     caller: &Caller,
     action: &AssistantAction,
 ) -> Result<AccessChanged, ServiceError> {
-    let (user, action) = (caller.user_id(), action.clone());
-    let moves = matches!(action, AssistantAction::Move { .. });
-    let changed = pools
-        .with_write_tx(caller, move |tx| {
-            Box::pin(async move { change::make(tx, user, &action).await })
-        })
-        .await?;
-    if moves {
+    let ran = begin(requests, caller, action, &RecordsToChange::new()).await?;
+    commit(requests, action, ran).await
+}
+
+/// What the console gets for a change.
+#[derive(Debug)]
+pub enum ConsoleAnswer {
+    Done(AccessChanged),
+    /// Nothing changed. The person has to look at this first, and the next call brings the digest of `change`.
+    Look {
+        change: Change,
+        files_left_out: Vec<FileLeftOut>,
+    },
+}
+
+/// Make a change for the person in the console, if an assistant could make it without a click, or if `seen` is the
+/// digest of what the person confirmed. `shown` has the revisions that the page showed.
+pub async fn change_in_console(
+    requests: &Requests,
+    caller: &Caller,
+    action: &AssistantAction,
+    shown: &RecordsToChange,
+    seen: Option<&Sha256Hex>,
+) -> Result<ConsoleAnswer, ServiceError> {
+    let (tx, mut ran) = begin(requests, caller, action, shown).await?;
+    if let Some(change) = ran.change.take_if(|_| ran.needs_person)
+        && seen != Some(&change.digest()?)
+    {
+        tx.rollback().await.map_err(from_sqlx)?;
+        return Ok(ConsoleAnswer::Look {
+            change,
+            files_left_out: ran.done.files_left_out,
+        });
+    }
+    let done = commit(requests, action, (tx, ran)).await?;
+    Ok(ConsoleAnswer::Done(done))
+}
+
+/// Nothing is changed until [`commit`].
+async fn begin(
+    requests: &Requests,
+    caller: &Caller,
+    action: &AssistantAction,
+    shown: &RecordsToChange,
+) -> Result<(UserTx, Ran), ServiceError> {
+    let mut tx = requests.pools.begin_write_tx(caller).await?;
+    let days = requests.trash_days;
+    let ran = run(&mut tx, caller.user_id(), action, shown, days).await?;
+    Ok((tx, ran))
+}
+
+async fn commit(
+    Requests { pools, .. }: &Requests,
+    action: &AssistantAction,
+    (tx, ran): (UserTx, Ran),
+) -> Result<AccessChanged, ServiceError> {
+    tx.commit().await.map_err(from_sqlx)?;
+    if matches!(action, AssistantAction::Move { .. }) {
         pools.wake_file_indexing();
     }
-    Ok(changed)
+    Ok(ran.done)
 }
 
 /// The rights with which the server does what the person allowed, or tries it out before it asks them.
@@ -299,7 +350,7 @@ async fn run_if_possible(
     let done = if requests.only_a_link(action) {
         Err(ServiceError::person_required())
     } else {
-        run(tx, user, action, requests.trash_days).await
+        run_request(tx, user, action, requests.trash_days).await
     };
     match done {
         Err(err) if may_pass(&err) => Err(err),

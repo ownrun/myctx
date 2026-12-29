@@ -204,39 +204,24 @@ endpoints! {
 
     // Who can see a record
 
-    /// Move records to another space, all or none.
-    pub const MOVE_RECORDS:
-        Endpoint<(), (), MoveRecordsRequest, ChangedRecordsResponse> =
-        Endpoint::put("/api/content/records/space");
-    pub const ADD_RECORD_MEMBER:
-        Endpoint<RecordUuid, (), AddDocumentMemberRequest, DocumentAclMutationResponse> =
-        Endpoint::post("/api/content/records/{id}/members");
-    pub const SET_RECORD_MEMBER_ROLE:
-        Endpoint<(RecordUuid, Username), (), SetRoleRequest, DocumentAclMutationResponse> =
-        Endpoint::put("/api/content/records/{id}/members/{member}");
-    pub const REMOVE_RECORD_MEMBER:
-        Endpoint<(RecordUuid, Username), (), OptionalReasonRequest, DocumentAclMutationResponse> =
-        Endpoint::delete("/api/content/records/{id}/members/{member}");
-    pub const LINK_RECORD_CIRCLE:
-        Endpoint<RecordUuid, (), LinkDocumentCircleRequest, DocumentAclMutationResponse> =
-        Endpoint::post("/api/content/records/{id}/circles");
-    pub const SET_RECORD_CIRCLE_ACCESS:
-        Endpoint<(RecordUuid, CircleName), (), SetCircleAccessRequest, DocumentAclMutationResponse> =
-        Endpoint::put("/api/content/records/{id}/circles/{circle}");
-    pub const UNLINK_RECORD_CIRCLE:
-        Endpoint<(RecordUuid, CircleName), (), OptionalReasonRequest, DocumentAclMutationResponse> =
-        Endpoint::delete("/api/content/records/{id}/circles/{circle}");
-    /// Share several records with one person or circle, all or none.
+    // Each for one or many records, all or none. The answer can be `PERSON_REQUIRED` with a `ConfirmView`.
+
     pub const SHARE_RECORDS:
-        Endpoint<(), (), ShareRecordsRequest, OkResponse> =
+        Endpoint<(), (), ChangeAccessRequest, AccessChangedResponse> =
         Endpoint::post("/api/content/records/access");
+    /// Change the role of somebody who has them.
+    pub const SET_RECORDS_ROLE:
+        Endpoint<(), (), ChangeAccessRequest, AccessChangedResponse> =
+        Endpoint::put("/api/content/records/access");
     pub const UNSHARE_RECORDS:
-        Endpoint<(), (), UnshareRecordsRequest, OkResponse> =
+        Endpoint<(), (), ChangeAccessRequest, AccessChangedResponse> =
         Endpoint::delete("/api/content/records/access");
-    /// The attached files that the person may share, and whether the member or circle sees them already.
-    pub const LIST_UNSHARED_FILES:
-        Endpoint<RecordUuid, UnsharedFilesQuery, NoBody, UnsharedFilesResponse> =
-        Endpoint::get("/api/content/records/{id}/unshared-files");
+    pub const LEAVE_RECORDS:
+        Endpoint<(), (), LeaveRecordsRequest, AccessChangedResponse> =
+        Endpoint::post("/api/content/records/leave");
+    pub const MOVE_RECORDS:
+        Endpoint<(), (), MoveRecordsRequest, AccessChangedResponse> =
+        Endpoint::put("/api/content/records/space");
 
     // Circles
 

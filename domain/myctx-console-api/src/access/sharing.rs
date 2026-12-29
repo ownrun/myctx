@@ -1,21 +1,14 @@
+use std::collections::BTreeMap;
+
 use jiff::Timestamp;
 use myctx_types::{
-    AclRole, AgentId, AgentName, AuditReason, CircleAccess, CircleName, RecordLevel, RecordUuid,
-    Username,
+    AclRole, AgentId, AgentName, AuditReason, CircleAccess, CircleName, RecordKind, RecordLevel,
+    RecordUuid, Sha256Hex, SpaceName, Username,
 };
 use serde::{Deserialize, Serialize};
 
+use super::ChangeView;
 use crate::deserialize_opt_blank_as_none;
-
-/// Name one of the two.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct UnsharedFilesQuery {
-    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
-    pub member: Option<Username>,
-    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
-    pub circle: Option<CircleName>,
-}
 
 /// A document or file by name, where the rest does not matter.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,53 +63,95 @@ pub struct RecordAgentView {
     pub ends_at: Option<Timestamp>,
 }
 
+/// Who has the records of one call. The address says what changes, for all of them or none.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChangeAccessRequest {
+    pub ids: Vec<RecordUuid>,
+    /// As in [`ChangeRecordsRequest`](crate::records::ChangeRecordsRequest).
+    #[serde(default)]
+    pub expected_revisions: BTreeMap<RecordUuid, i32>,
+    /// Name either a member or a circle.
+    #[serde(default)]
+    pub member: Option<Username>,
+    #[serde(default)]
+    pub circle: Option<CircleName>,
+    /// Not to stop sharing. A circle cannot be an owner.
+    #[serde(default)]
+    pub role: Option<AclRole>,
+    /// From [`ConfirmView`], after the person confirmed it.
+    #[serde(default)]
+    pub seen: Option<Sha256Hex>,
+    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
+    pub reason: Option<AuditReason>,
+}
+
+/// Give up the own access of the person.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LeaveRecordsRequest {
+    pub ids: Vec<RecordUuid>,
+    #[serde(default)]
+    pub expected_revisions: BTreeMap<RecordUuid, i32>,
+    #[serde(default)]
+    pub seen: Option<Sha256Hex>,
+    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
+    pub reason: Option<AuditReason>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct UnsharedFileView {
+#[serde(deny_unknown_fields)]
+pub struct MoveRecordsRequest {
+    pub ids: Vec<RecordUuid>,
+    #[serde(default)]
+    pub expected_revisions: BTreeMap<RecordUuid, i32>,
+    pub space: SpaceName,
+    #[serde(default)]
+    pub seen: Option<Sha256Hex>,
+    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
+    pub reason: Option<AuditReason>,
+}
+
+/// What a change of access did.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccessChangedResponse {
+    pub records: Vec<AccessRecordView>,
+    /// Who can do more or less now, as sentences.
+    pub effects: Vec<String>,
+    /// Records where somebody keeps a higher role.
+    pub kept: Vec<RecordUuid>,
+    pub files_left_out: Vec<FileLeftOutView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccessRecordView {
+    pub id: RecordUuid,
+    pub kind: RecordKind,
+    pub title: String,
+    /// Missing if the person lost the record.
+    pub revision: Option<i32>,
+    /// False if it was like this already.
+    pub changed: bool,
+}
+
+/// An attached file that the call did not name. After a share the other one cannot open it, after an unshare they still
+/// can.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileLeftOutView {
     #[serde(flatten)]
     pub file: RecordRef,
     pub archived_at: Option<Timestamp>,
-    /// The person or circle can see the file already.
-    pub shared: bool,
-    /// Without their own share they would no longer see it. Not so for an owner, or if a circle shows it too.
-    pub can_stop: bool,
+    /// It is not theirs, or the other one keeps it as an owner or through a circle.
+    pub cannot_change: bool,
 }
 
-/// The attached files that the person may share.
+/// The `details` of `PERSON_REQUIRED`: nothing changed, because the person has to look at this first. The same call with
+/// `seen` makes exactly this change.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct UnsharedFilesResponse {
-    pub files: Vec<UnsharedFileView>,
-}
-
-/// Share records with one person (`member` and `role`) or one circle (`circle` and `access`), all or none.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ShareRecordsRequest {
-    pub ids: Vec<RecordUuid>,
-    #[serde(default)]
-    pub member: Option<Username>,
-    #[serde(default)]
-    pub role: Option<AclRole>,
-    #[serde(default)]
-    pub circle: Option<CircleName>,
-    #[serde(default)]
-    pub access: Option<CircleAccess>,
-    #[serde(default)]
-    pub confirm_share_sensitive: Option<bool>,
-    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
-    pub reason: Option<AuditReason>,
-}
-
-/// Take records away from one person or one circle, all or none.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct UnshareRecordsRequest {
-    pub ids: Vec<RecordUuid>,
-    #[serde(default)]
-    pub member: Option<Username>,
-    #[serde(default)]
-    pub circle: Option<CircleName>,
-    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
-    pub reason: Option<AuditReason>,
+pub struct ConfirmView {
+    #[serde(flatten)]
+    pub change: ChangeView,
+    pub files_left_out: Vec<FileLeftOutView>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

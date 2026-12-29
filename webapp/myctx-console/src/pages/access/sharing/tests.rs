@@ -49,7 +49,7 @@ fn sample_circle(name: &str, members: Vec<(&str, AclRole)>) -> anyhow::Result<Ci
     Ok(CircleView {
         name: CircleName::try_new(name)?,
         description: String::new(),
-        auto_co_own: false,
+        joint_ownership: false,
         my_role: AclRole::Owner,
         file_count: 0,
         document_count: 1,

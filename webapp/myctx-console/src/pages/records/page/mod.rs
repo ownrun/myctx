@@ -275,6 +275,13 @@ pub fn RecordPageView(
     };
 
     let on_reload_doc = Callback::new(move |()| load_document());
+    let on_lost = Callback::new(move |()| {
+        set_preview_target.set(None);
+        edit.forget(ApiClientError::local(format!(
+            "You have no access to this {} any more.",
+            kind.as_str()
+        )));
+    });
 
     Effect::new(load_document);
 
@@ -910,6 +917,8 @@ pub fn RecordPageView(
                                                         allowed_spaces=allowed_spaces
                                                         on_navigate=on_navigate
                                                         on_reload_doc=on_reload_doc
+                                                        on_lost=on_lost
+                                                        on_changed=on_changed
                                                         on_flash=on_flash_cb
                                                         on_auth_err=on_auth_err_cb
                                                     />

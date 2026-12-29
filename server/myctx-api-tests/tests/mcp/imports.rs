@@ -157,7 +157,7 @@ pub async fn sync_after_deleting(env: &TestServer) -> Result<()> {
         json!({ "space": "family" }),
     );
     alice
-        .put_json("/api/content/records/space", moved, StatusCode::OK)
+        .change(Method::PUT, "/api/content/records/space", moved)
         .await?;
     assert_eq!(sync().await?, (0, 0));
     delete(&alice, &record(&alice, id).await?).await?;
@@ -327,13 +327,13 @@ pub async fn known_conversations(env: &TestServer) -> Result<()> {
     assert_eq!(alone["outcome"], "existing");
     assert_eq!(alone["document_id"], *id);
     alice
-        .put_json(
+        .change(
+            Method::PUT,
             "/api/content/records/space",
             shown(
                 [(json_str(&first, "document_id")?, 1)],
                 json!({ "space": "family" }),
             ),
-            StatusCode::OK,
         )
         .await?;
     alice

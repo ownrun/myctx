@@ -1,6 +1,8 @@
 use anyhow::{Context, Result};
 use http::StatusCode;
-use myctx_test_support::fixtures::{TestServer, WebClient, json_arr, json_str, shown};
+use myctx_test_support::fixtures::{
+    RECORD_ACCESS, TestServer, WebClient, json_arr, json_str, named, shown,
+};
 use reqwest::Method;
 use serde_json::{Value, json};
 
@@ -70,12 +72,8 @@ async fn circle_with_secret_asks_before_opening(
         .await?;
     let id = json_str(&document, "id")?;
     bob.set_sensitive(id, true).await?;
-    bob.post_status(
-        &format!("/api/content/records/{id}/circles"),
-        json!({ "circle": circle, "access": "read", "confirm_share_sensitive": true }),
-        StatusCode::CREATED,
-    )
-    .await?;
+    bob.share([&id], json!({ "circle": circle, "role": "read" }))
+        .await?;
 
     alice
         .expect_err(
@@ -151,13 +149,7 @@ async fn circle_with_secret_asks_before_opening(
         .await?;
 
     // Without the sensitive record, the assistant may do both.
-    alice
-        .delete_json(
-            &format!("/api/content/records/{id}/circles/{circle}"),
-            None,
-            StatusCode::OK,
-        )
-        .await?;
+    alice.unshare([id], json!({ "circle": circle })).await?;
     let call = |action: &str| json!({ "action": action, "circle": circle, "reason": "test" });
     env.tool_ok(alice_jwt, "manage_circle", call("archive"))
         .await?;
@@ -233,7 +225,7 @@ async fn run_flow_15a_circles_api(
             json!({
                 "name": CIRCLE_NAME,
                 "description": "Initial Flow 15 circle",
-                "auto_co_own": false,
+                "joint_ownership": false,
                 "reason": "e2e create flow15 circle"
             }),
             StatusCode::CREATED,
@@ -244,7 +236,7 @@ async fn run_flow_15a_circles_api(
         created_body["circle"]["description"],
         "Initial Flow 15 circle"
     );
-    assert_eq!(created_body["circle"]["auto_co_own"], false);
+    assert_eq!(created_body["circle"]["joint_ownership"], false);
     assert_eq!(created_body["circle"]["my_role"], "owner");
     assert_eq!(created_body["circle"]["document_count"], 0);
     assert!(created_body["circle"]["archived_at"].is_null());
@@ -254,7 +246,7 @@ async fn run_flow_15a_circles_api(
             &format!("/api/circles/{CIRCLE_NAME}"),
             json!({
                 "description": "Updated Flow 15 circle",
-                "auto_co_own": true,
+                "joint_ownership": true,
                 "reason": "e2e update flow15 circle"
             }),
             StatusCode::OK,
@@ -264,7 +256,7 @@ async fn run_flow_15a_circles_api(
         updated_body["circle"]["description"],
         "Updated Flow 15 circle"
     );
-    assert_eq!(updated_body["circle"]["auto_co_own"], true);
+    assert_eq!(updated_body["circle"]["joint_ownership"], true);
 
     alice
         .post_status(
@@ -348,14 +340,13 @@ async fn run_flow_15a_circles_api(
         .await?;
     let kid_document_id = json_str(&kid_document, "id")?.to_string();
 
-    kid.post_status(
-        &format!("/api/content/records/{kid_document_id}/circles"),
+    kid.share(
+        [&kid_document_id],
         json!({
             "circle": CIRCLE_NAME,
-            "access": "read",
+            "role": "read",
             "reason": "kid links own document to flow15-circle"
         }),
-        StatusCode::CREATED,
     )
     .await?;
 
@@ -504,16 +495,16 @@ async fn run_flow_15b_document_access(
     assert!(detail_members[0]["added_at"].is_string());
     assert_eq!(json_arr(&detail, "circles")?.len(), 0);
 
-    // CSRF + bad Origin guard on `/api/content/records/{id}/members`
-    let members_path = format!("/api/content/records/{sec_document_id}/members");
-    let circles_path = format!("/api/content/records/{sec_document_id}/circles");
+    // CSRF + bad Origin guard
+    let body = |with: Value| named([&sec_document_id], with);
+    let bob_reads = body(json!({ "member": env.bob_role, "role": "read" }))?;
     assert_eq!(
         env.plugins_api(
             Method::POST,
-            &members_path,
+            RECORD_ACCESS,
             Some(&alice.cookie),
             None,
-            Some(json!({ "member": env.bob_role, "role": "read" })),
+            Some(bob_reads.clone()),
         )
         .await?
         .status(),
@@ -521,222 +512,156 @@ async fn run_flow_15b_document_access(
     );
     assert_eq!(
         alice
-            .post_bad_origin(
-                &members_path,
-                json!({ "member": env.bob_role, "role": "read" })
-            )
+            .post_bad_origin(RECORD_ACCESS, bob_reads.clone())
             .await?
             .status(),
         StatusCode::FORBIDDEN
     );
 
-    // Secret share confirmation gate
-    let share_no_confirm_json = alice
+    // The console shows what a share of something sensitive does, and the next call confirms exactly that.
+    let asked = alice
         .expect_err(
             Method::POST,
-            &members_path,
-            Some(json!({
-                "member": env.bob_role,
-                "role": "read",
-                "reason": "attempt unconfirmed secret share"
-            })),
+            RECORD_ACCESS,
+            Some(bob_reads.clone()),
             StatusCode::CONFLICT,
-            "sensitive_share_confirmation_required",
+            "person_required",
         )
         .await?;
-    assert_eq!(
-        share_no_confirm_json["error"]["code"],
-        "sensitive_share_confirmation_required"
-    );
-
-    let share_confirmed_json = alice
-        .post_json(
-            &members_path,
-            json!({
-                "member": env.bob_role,
-                "role": "read",
-                "confirm_share_sensitive": true,
-                "reason": "confirmed secret share with bob"
-            }),
-            StatusCode::CREATED,
-        )
-        .await?;
-    assert_eq!(share_confirmed_json["sensitive"], true);
-    assert!(
-        json_arr(&share_confirmed_json, "members")?
+    let look = &asked["error"]["details"];
+    assert_eq!(look["records"][0]["id"], sec_document_id, "{asked}");
+    let can_read = json!([format!("Bob ({}) can only read it.", env.bob_role)]);
+    assert_eq!(look["effects"], can_read, "{asked}");
+    assert_eq!(look["files_left_out"], json!([]), "{asked}");
+    let member_of = async |web: &WebClient, member: &str| -> Result<Value> {
+        let page = format!("/api/content/records/{sec_document_id}");
+        let page = web.get_json(&page).await?;
+        let found = json_arr(&page, "members")?
             .iter()
-            .any(|m| m["member"] == env.bob_role && m["role"] == "read")
-    );
+            .find(|row| row["member"] == member);
+        Ok(found.map_or(Value::Null, |row| row["role"].clone()))
+    };
+    assert!(member_of(alice, &env.bob_role).await?.is_null());
+    let mut confirmed = bob_reads;
+    confirmed["seen"] = look["seen"].clone();
+    // The same `seen` does not allow another role.
+    let mut more = confirmed.clone();
+    more["role"] = json!("write");
+    alice
+        .expect_err(
+            Method::POST,
+            RECORD_ACCESS,
+            Some(more),
+            StatusCode::CONFLICT,
+            "person_required",
+        )
+        .await?;
+    let shared = alice
+        .post_json(RECORD_ACCESS, confirmed, StatusCode::OK)
+        .await?;
+    assert_eq!(shared["effects"], can_read, "{shared}");
+    assert_eq!(member_of(alice, &env.bob_role).await?, "read");
 
     // Non-owner Bob cannot mutate document ACL
-    bob.expect_err(
-        Method::POST,
-        &members_path,
-        Some(json!({ "member": env.kid_role, "role": "read", "confirm_share_sensitive": true })),
-        StatusCode::FORBIDDEN,
-        "owner_access_required",
-    )
-    .await?;
-    bob.expect_err(
-        Method::PUT,
-        &format!("{members_path}/{}", env.alice_role),
-        Some(json!({ "role": "read" })),
-        StatusCode::FORBIDDEN,
-        "owner_access_required",
-    )
-    .await?;
+    let refused = async |web: &WebClient, method: Method, with: Value, status, code: &str| {
+        web.expect_err(method, RECORD_ACCESS, Some(body(with)?), status, code)
+            .await
+    };
+    for (method, with) in [
+        (
+            Method::POST,
+            json!({ "member": env.kid_role, "role": "read" }),
+        ),
+        (
+            Method::PUT,
+            json!({ "member": env.alice_role, "role": "read" }),
+        ),
+    ] {
+        let status = StatusCode::FORBIDDEN;
+        refused(bob, method, with, status, "owner_access_required").await?;
+    }
 
     // Promote Bob -> co-owner protection -> Bob self-leaves -> last-owner protection
-    alice
-        .put_status(
-            &format!("{members_path}/{}", env.bob_role),
-            json!({ "role": "owner", "reason": "make bob co-owner" }),
-            StatusCode::OK,
-        )
-        .await?;
-
-    alice
-        .expect_err(
+    let bob_owns = json!({ "member": env.bob_role, "role": "owner" });
+    alice.set_role([&sec_document_id], bob_owns).await?;
+    for (method, with) in [
+        (
             Method::PUT,
-            &format!("{members_path}/{}", env.bob_role),
-            Some(json!({ "role": "write" })),
-            StatusCode::FORBIDDEN,
-            "cannot_modify_co_owner",
-        )
-        .await?;
-    alice
-        .expect_err(
-            Method::DELETE,
-            &format!("{members_path}/{}", env.bob_role),
-            Some(json!({ "reason": "cannot remove co-owner" })),
-            StatusCode::FORBIDDEN,
-            "cannot_modify_co_owner",
-        )
-        .await?;
+            json!({ "member": env.bob_role, "role": "write" }),
+        ),
+        (Method::DELETE, json!({ "member": env.bob_role })),
+    ] {
+        let status = StatusCode::FORBIDDEN;
+        refused(alice, method, with, status, "cannot_modify_co_owner").await?;
+    }
 
-    let bob_leave_document_json = bob
-        .delete_json(
-            &format!("{members_path}/{}", env.bob_role),
-            Some(json!({ "reason": "bob leaves document" })),
-            StatusCode::OK,
-        )
-        .await?;
-    assert!(bob_leave_document_json["my_access"].is_null());
+    let left = bob.leave([&sec_document_id]).await?;
+    assert!(left["records"][0]["revision"].is_null(), "{left}");
 
+    let alice_reads = json!({ "member": env.alice_role, "role": "write" });
+    let status = StatusCode::CONFLICT;
+    refused(
+        alice,
+        Method::PUT,
+        alice_reads,
+        status,
+        "last_owner_protected",
+    )
+    .await?;
     alice
         .expect_err(
-            Method::PUT,
-            &format!("{members_path}/{}", env.alice_role),
-            Some(json!({ "role": "write" })),
-            StatusCode::CONFLICT,
-            "last_owner_protected",
-        )
-        .await?;
-    alice
-        .expect_err(
-            Method::DELETE,
-            &format!("{members_path}/{}", env.alice_role),
-            Some(json!({ "reason": "last owner cannot leave" })),
+            Method::POST,
+            "/api/content/records/leave",
+            Some(body(json!({ "reason": "last owner cannot leave" }))?),
             StatusCode::CONFLICT,
             "last_owner_protected",
         )
         .await?;
 
     // Circle link secret gate + cap toggle + owner/circle-owner unlink rules
+    let circle = |role: &str| json!({ "circle": CIRCLE_NAME, "role": role });
+    let circle_role = async || -> Result<Value> {
+        let page = format!("/api/content/records/{sec_document_id}");
+        let page = alice.get_json(&page).await?;
+        Ok(page["circles"][0]["access"].clone())
+    };
+    refused(
+        alice,
+        Method::POST,
+        circle("read"),
+        status,
+        "person_required",
+    )
+    .await?;
+    assert!(circle_role().await?.is_null());
+    alice.share([&sec_document_id], circle("read")).await?;
+    assert_eq!(circle_role().await?, "read");
+    // They can open it already, so nothing asks.
     alice
-        .expect_err(
-            Method::POST,
-            &circles_path,
-            Some(json!({
-                "circle": CIRCLE_NAME,
-                "access": "read",
-                "reason": "attempt unconfirmed secret circle link"
-            })),
-            StatusCode::CONFLICT,
-            "sensitive_share_confirmation_required",
-        )
+        .put_json(RECORD_ACCESS, body(circle("write"))?, StatusCode::OK)
         .await?;
+    assert_eq!(circle_role().await?, "write");
 
-    let link_confirmed_json = alice
-        .post_json(
-            &circles_path,
-            json!({
-                "circle": CIRCLE_NAME,
-                "access": "read",
-                "confirm_share_sensitive": true,
-                "reason": "confirmed link to flow15-circle"
-            }),
-            StatusCode::CREATED,
-        )
-        .await?;
-    assert!(
-        json_arr(&link_confirmed_json, "circles")?
-            .iter()
-            .any(|c| c["circle"] == CIRCLE_NAME && c["access"] == "read")
-    );
+    for (method, with) in [
+        (Method::PUT, circle("read")),
+        (Method::DELETE, json!({ "circle": CIRCLE_NAME })),
+    ] {
+        let status = StatusCode::FORBIDDEN;
+        refused(kid, method, with, status, "owner_access_required").await?;
+    }
 
-    let circle_document_path = format!("{circles_path}/{CIRCLE_NAME}");
-    let cap_write_json = alice
-        .put_json(
-            &circle_document_path,
-            json!({ "access": "write", "reason": "raise circle cap to write" }),
-            StatusCode::OK,
-        )
-        .await?;
-    assert!(
-        json_arr(&cap_write_json, "circles")?
-            .iter()
-            .any(|c| c["circle"] == CIRCLE_NAME && c["access"] == "write")
-    );
-
-    kid.expect_err(
-        Method::PUT,
-        &circle_document_path,
-        Some(json!({ "access": "read" })),
-        StatusCode::FORBIDDEN,
-        "owner_access_required",
-    )
-    .await?;
-    kid.expect_err(
-        Method::DELETE,
-        &circle_document_path,
-        Some(json!({ "reason": "non-owner unlink must fail" })),
-        StatusCode::FORBIDDEN,
-        "owner_access_required",
-    )
-    .await?;
-
-    // Circle owner (Bob) CAN unlink
-    let bob_unlink_json = bob
-        .delete_json(
-            &circle_document_path,
-            Some(json!({ "reason": "circle owner unlinks document" })),
-            StatusCode::OK,
-        )
-        .await?;
-    assert!(bob_unlink_json["my_access"].is_null());
+    // Circle owner (Bob) CAN unlink. He cannot put it back, so he confirms it.
+    let out = json!({ "circle": CIRCLE_NAME });
+    refused(bob, Method::DELETE, out.clone(), status, "person_required").await?;
+    let unlinked = bob.unshare([&sec_document_id], out.clone()).await?;
+    assert!(unlinked["records"][0]["revision"].is_null(), "{unlinked}");
 
     // Re-link and verify document owner (Alice) can also unlink
+    alice.share([&sec_document_id], circle("write")).await?;
     alice
-        .post_status(
-            &circles_path,
-            json!({
-                "circle": CIRCLE_NAME,
-                "access": "write",
-                "confirm_share_sensitive": true,
-                "reason": "re-link for document owner unlink test"
-            }),
-            StatusCode::CREATED,
-        )
+        .delete_json(RECORD_ACCESS, Some(body(out)?), StatusCode::OK)
         .await?;
-    let alice_unlink_json = alice
-        .delete_json(
-            &circle_document_path,
-            Some(json!({ "reason": "document owner unlinks circle" })),
-            StatusCode::OK,
-        )
-        .await?;
-    assert_eq!(json_arr(&alice_unlink_json, "circles")?.len(), 0);
+    assert!(circle_role().await?.is_null());
 
     // Archived document share rejected (`409 record_archived`)
     let arch_document = env
@@ -759,24 +684,20 @@ async fn run_flow_15b_document_access(
     )
     .await?;
 
-    alice
-        .expect_err(
-            Method::POST,
-            &format!("/api/content/records/{arch_document_id}/members"),
-            Some(json!({ "member": env.bob_role, "role": "read" })),
-            StatusCode::CONFLICT,
-            "record_archived",
-        )
-        .await?;
-    alice
-        .expect_err(
-            Method::POST,
-            &format!("/api/content/records/{arch_document_id}/circles"),
-            Some(json!({ "circle": CIRCLE_NAME, "access": "read" })),
-            StatusCode::CONFLICT,
-            "record_archived",
-        )
-        .await?;
+    for with in [
+        json!({ "member": env.bob_role, "role": "read" }),
+        circle("read"),
+    ] {
+        alice
+            .expect_err(
+                Method::POST,
+                RECORD_ACCESS,
+                Some(named([&arch_document_id], with)?),
+                StatusCode::CONFLICT,
+                "record_archived",
+            )
+            .await?;
+    }
 
     Ok(())
 }
@@ -806,10 +727,9 @@ async fn run_flow_15d_space_move(
 
     // Bob can read it, but not move it.
     alice
-        .post_status(
-            &format!("/api/content/records/{document_id}/members"),
-            json!({ "member": env.bob_role, "role": "read", "confirm_share_sensitive": true }),
-            StatusCode::CREATED,
+        .share(
+            [&document_id],
+            json!({ "member": env.bob_role, "role": "read" }),
         )
         .await?;
 
@@ -820,10 +740,7 @@ async fn run_flow_15d_space_move(
     bob.expect_err(
         Method::PUT,
         space_path,
-        Some(shown(
-            [(&document_id, 2)],
-            json!({ "space": CIRCLE_NAME, "confirm_share_sensitive": true }),
-        )),
+        Some(shown([(&document_id, 2)], json!({ "space": CIRCLE_NAME }))),
         StatusCode::FORBIDDEN,
         "owner_access_required",
     )
@@ -835,23 +752,20 @@ async fn run_flow_15d_space_move(
             space_path,
             Some(shown([(&document_id, 2)], json!({ "space": CIRCLE_NAME }))),
             StatusCode::CONFLICT,
-            "sensitive_share_confirmation_required",
+            "person_required",
         )
         .await?;
-    assert_eq!(move_no_confirm_json["error"]["details"]["sensitive"], true);
+    let look = &move_no_confirm_json["error"]["details"];
+    assert_eq!(look["records"][0]["sensitive"], true, "{look}");
 
     let moved_json = alice
-        .put_json(
+        .change(
+            Method::PUT,
             space_path,
             shown(
                 [(&document_id, 2)],
-                json!({
-                    "space": CIRCLE_NAME,
-                    "confirm_share_sensitive": true,
-                    "reason": "move to flow15 circle"
-                }),
+                json!({ "space": CIRCLE_NAME, "reason": "move to flow15 circle" }),
             ),
-            StatusCode::OK,
         )
         .await?;
     assert_eq!(moved_json["records"][0]["id"], document_id);
@@ -876,23 +790,28 @@ async fn run_flow_15d_space_move(
             space_path,
             Some(shown(
                 [(&document_id, moved_revision)],
-                json!({ "space": "nonexistent-circle-xyz", "confirm_share_sensitive": true }),
+                json!({ "space": "nonexistent-circle-xyz" }),
             )),
             StatusCode::FORBIDDEN,
             "space_access_denied",
         )
         .await?;
 
-    let back_json = alice
-        .put_json(
+    // It is sensitive, so the console also asks for the own space of the person.
+    let back = shown(
+        [(&document_id, moved_revision)],
+        json!({ "space": env.alice_role }),
+    );
+    alice
+        .expect_err(
+            Method::PUT,
             space_path,
-            shown(
-                [(&document_id, moved_revision)],
-                json!({ "space": env.alice_role }),
-            ),
-            StatusCode::OK,
+            Some(back.clone()),
+            StatusCode::CONFLICT,
+            "person_required",
         )
         .await?;
+    let back_json = alice.change(Method::PUT, space_path, back).await?;
     let back = alice.get_json(&page).await?;
     assert_eq!(back["space"], env.alice_role);
     let back_revision = back_json["records"][0]["revision"]
@@ -920,7 +839,7 @@ async fn run_flow_15d_space_move(
             space_path,
             Some(shown(
                 [(&document_id, back_revision + 1)],
-                json!({ "space": CIRCLE_NAME, "confirm_share_sensitive": true }),
+                json!({ "space": CIRCLE_NAME }),
             )),
             StatusCode::CONFLICT,
             "record_archived",
@@ -968,10 +887,9 @@ async fn run_flow_15e_document_links_api(
 
     for shared_id in [&src_id, &dst_id] {
         alice
-            .post_status(
-                &format!("/api/content/records/{shared_id}/members"),
+            .share(
+                [shared_id],
                 json!({ "member": env.bob_role, "role": "read" }),
-                StatusCode::CREATED,
             )
             .await?;
     }

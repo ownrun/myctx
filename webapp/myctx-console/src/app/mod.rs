@@ -22,7 +22,9 @@ use crate::api::ConsoleApi;
 use crate::components::KnownPrefixes;
 use crate::pages::records::trash::TrashDays;
 use crate::routes::{ConsoleRoute, ListFilter, SettingsRoute, SettingsTab};
-use crate::ui::{capture_active_element, has_blocking_dialog, restore_focus_deferred};
+use crate::ui::{
+    capture_active_element, has_blocking_dialog, remember_focus, restore_focus_deferred,
+};
 
 #[component]
 pub fn App() -> impl IntoView {
@@ -119,6 +121,7 @@ pub fn App() -> impl IntoView {
     });
 
     state.install_listeners();
+    remember_focus();
 
     view! {
         {move || match state.me.get() {

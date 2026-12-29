@@ -44,7 +44,6 @@ impl HttpError for ServiceError {
                 | ErrorCode::CannotModifyCoOwner
                 | ErrorCode::InsufficientScope
                 | ErrorCode::ApprovalRequired
-                | ErrorCode::PersonRequired
                 | ErrorCode::PluginsOff
                 | ErrorCode::PasswordsOff
                 | ErrorCode::RequestDenied
@@ -53,6 +52,7 @@ impl HttpError for ServiceError {
                 | ErrorCode::InviteEmailMismatch
                 | ErrorCode::UserDisabled => StatusCode::FORBIDDEN,
                 ErrorCode::VersionConflict
+                | ErrorCode::PersonRequired
                 | ErrorCode::RecordArchived
                 | ErrorCode::ExternalKeyConflict
                 | ErrorCode::LastOwnerProtected

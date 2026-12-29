@@ -1081,7 +1081,7 @@ mod tests {
             circles: vec![CircleSummary {
                 circle: myctx_types::CircleName::try_new("family")?,
                 role: AclRole::Owner,
-                auto_co_own: false,
+                joint_ownership: false,
                 description: "Shared".to_string(),
                 member_count: 2,
                 document_count: 1,

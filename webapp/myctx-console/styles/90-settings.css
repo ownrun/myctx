@@ -534,6 +534,7 @@
 .radio-line input:focus-visible,
 .question input:focus-visible,
 .question a:focus-visible,
+.confirm-details a:focus-visible,
 .question summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .radio-line label:has(input:disabled) { opacity: 0.5; cursor: not-allowed; }
 
@@ -576,6 +577,13 @@
 .question-actions .btn { height: 40px; padding: 0 18px; font-size: 14px; }
 .question-app summary { cursor: pointer; }
 .question-app p { margin-top: 6px; }
+.confirm-details { display: flex; flex-direction: column; gap: 12px; margin: 0 0 20px; font-size: 13px; overflow-wrap: anywhere; }
+.confirm-details small { color: var(--muted); }
+.confirm-details a { color: var(--fg); text-underline-offset: 0.18em; }
+.confirm-details :is(ul, p) { margin: 0; }
+.confirm-details ul { padding-left: 18px; }
+.confirm-details .question-records { max-height: 40vh; padding: 0; overflow-y: auto; list-style: none; }
+.confirm-details .question-record { padding: 10px 12px; }
 
 @media (max-width: 639px) {
   .question { margin: 0; padding: 0; border: 0; }

@@ -1,7 +1,7 @@
 //! Make the change: every action asks the service that has it.
 use jiff::Timestamp;
 use myctx_access::agents;
-use myctx_access::circles::{self, InviteCircleMemberParams, MoveRecordsParams};
+use myctx_access::circles::{self, InviteCircleMemberParams};
 use myctx_access::rights::{RecordsToChange, lock_owned};
 use myctx_access::sharing::{AccessChange, FileLeftOut, change_access_in_tx};
 use myctx_caller::{ErrorCode, ServiceError};
@@ -37,13 +37,7 @@ pub(crate) async fn perform(
     let mut outcome = Outcome::default();
     match action.clone() {
         AssistantAction::Move { space, .. } => {
-            let params = MoveRecordsParams {
-                records,
-                target_space: space,
-                confirm_share_sensitive: CONFIRMED,
-                skip_confirm_space: None,
-            };
-            let moved = circles::move_records_in_tx(tx, &params).await?;
+            let moved = circles::move_records_in_tx(tx, &records, &space).await?;
             let unchanged = moved.records.iter().filter(|record| !record.changed);
             outcome.unchanged = unchanged.map(|record| record.id).collect();
             outcome.files_left_out = moved.files_left_out.into_iter().map(Into::into).collect();
@@ -65,7 +59,8 @@ pub(crate) async fn perform(
             ..
         } => {
             let (&id, &revision) = records.first_key_value().ok_or_else(no_record)?;
-            let revision = revision.ok_or_else(no_record)?;
+            let revision =
+                revision.ok_or_else(|| ServiceError::tool(ErrorCode::NotFound, "Not found."))?;
             outcome.purge_at =
                 Some(delete_version_in_tx(tx, id, revision, trash_days, version).await?);
         }
@@ -154,7 +149,7 @@ async fn change_access(
     ids: Vec<RecordUuid>,
     change: AccessChange,
 ) -> Result<Outcome, ServiceError> {
-    let changed = change_access_in_tx(tx, user, ids, &change, CONFIRMED).await?;
+    let changed = change_access_in_tx(tx, user, ids, &change).await?;
     Ok(Outcome {
         unchanged: changed.unchanged,
         kept: changed.kept,

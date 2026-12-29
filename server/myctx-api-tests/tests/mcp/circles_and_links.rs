@@ -337,12 +337,12 @@ pub async fn circles_and_acls(
     assert_eq!(co_created["space"], env.alice_role);
     let co_document_id = json_str(&co_created, "id")?.to_string();
     for with in [
-        json!({ "ids": [co_document_id], "member": env.bob_role, "role": "owner" }),
-        json!({ "ids": [co_document_id], "circle": "family", "access": "read" }),
+        json!({ "member": env.bob_role, "role": "owner" }),
+        json!({ "circle": "family", "role": "read" }),
     ] {
         env.alice_web()
             .await?
-            .post_json("/api/content/records/access", with, StatusCode::OK)
+            .share([&co_document_id], with)
             .await?;
     }
 

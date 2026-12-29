@@ -1,17 +1,14 @@
 use myctx_console_api::access::{
-    ActionsQuery, ActionsResponse, AddDocumentMemberRequest, AgentApprovalsQuery,
+    AccessChangedResponse, ActionsQuery, ActionsResponse, AgentApprovalsQuery,
     AgentApprovalsResponse, AgentLimitsRequest, AgentNameRequest, AgentRecordsQuery,
-    AgentRecordsView, AgentView, AnswerQuestionRequest, AnswerQuestionResponse, CircleEnvelope,
-    CirclesListQuery, CirclesListResponse, CreateCircleRequest, DocumentAclMutationResponse,
-    EndedApprovalsResponse, InactiveAgentView, InviteCircleMemberRequest,
-    LinkDocumentCircleRequest, MoveRecordsRequest, NewAgentDefaults, OpenQuestionView,
+    AgentRecordsView, AgentView, AnswerQuestionRequest, AnswerQuestionResponse,
+    ChangeAccessRequest, CircleEnvelope, CirclesListQuery, CirclesListResponse,
+    CreateCircleRequest, EndedApprovalsResponse, InactiveAgentView, InviteCircleMemberRequest,
+    LeaveRecordsRequest, MoveRecordsRequest, NewAgentDefaults, OpenQuestionView,
     OptionalReasonRequest, QuestionView, RecordAgentView, RecordReadView,
-    RemoveCircleMemberResponse, RestoreCircleRequest, SetCircleAccessRequest, SetRoleRequest,
-    ShareRecordsRequest, UnshareRecordsRequest, UnsharedFilesQuery, UnsharedFilesResponse,
-    UpdateCircleRequest,
+    RemoveCircleMemberResponse, RestoreCircleRequest, SetRoleRequest, UpdateCircleRequest,
 };
 use myctx_console_api::endpoint::EmptyJson;
-use myctx_console_api::records::ChangedRecordsResponse;
 use myctx_console_api::{OkResponse, endpoints};
 use myctx_types::{
     AgentId, AgentName, AuditReason, CircleName, QuestionUuid, RecordUuid, Username,
@@ -21,22 +18,26 @@ use super::request::ApiRequest;
 use super::{ApiCall, ConsoleApi};
 
 impl ConsoleApi {
-    /// Share several records with one person or circle, all or none.
-    pub fn share_records(&self, req: &ShareRecordsRequest) -> ApiCall<OkResponse> {
+    /// Each of these is for one or several records, all or none. The error can have a question of the server, see
+    /// [`ApiClientError::to_confirm`](super::ApiClientError::to_confirm).
+    pub fn share_records(&self, req: &ChangeAccessRequest) -> ApiCall<AccessChangedResponse> {
         self.call(ApiRequest::send(endpoints::SHARE_RECORDS, (), req))
     }
 
-    pub fn unshare_records(&self, req: &UnshareRecordsRequest) -> ApiCall<OkResponse> {
+    pub fn set_records_role(&self, req: &ChangeAccessRequest) -> ApiCall<AccessChangedResponse> {
+        self.call(ApiRequest::send(endpoints::SET_RECORDS_ROLE, (), req))
+    }
+
+    pub fn unshare_records(&self, req: &ChangeAccessRequest) -> ApiCall<AccessChangedResponse> {
         self.call(ApiRequest::send(endpoints::UNSHARE_RECORDS, (), req))
     }
 
-    /// The attached files that the person may share, and whether the member or circle sees them already.
-    pub fn unshared_files(
-        &self,
-        id: RecordUuid,
-        query: &UnsharedFilesQuery,
-    ) -> ApiCall<UnsharedFilesResponse> {
-        self.call(ApiRequest::get(endpoints::LIST_UNSHARED_FILES, id, query))
+    pub fn leave_records(&self, req: &LeaveRecordsRequest) -> ApiCall<AccessChangedResponse> {
+        self.call(ApiRequest::send(endpoints::LEAVE_RECORDS, (), req))
+    }
+
+    pub fn move_records(&self, req: &MoveRecordsRequest) -> ApiCall<AccessChangedResponse> {
+        self.call(ApiRequest::send(endpoints::MOVE_RECORDS, (), req))
     }
 
     /// Who opened a sensitive record, for its owners.
@@ -64,78 +65,6 @@ impl ConsoleApi {
         req: &AnswerQuestionRequest,
     ) -> ApiCall<AnswerQuestionResponse> {
         self.call(ApiRequest::send(endpoints::ANSWER_QUESTION, id, req))
-    }
-
-    pub fn move_records(&self, req: &MoveRecordsRequest) -> ApiCall<ChangedRecordsResponse> {
-        self.call(ApiRequest::send(endpoints::MOVE_RECORDS, (), req))
-    }
-
-    pub fn add_document_member(
-        &self,
-        id: RecordUuid,
-        req: &AddDocumentMemberRequest,
-    ) -> ApiCall<DocumentAclMutationResponse> {
-        self.call(ApiRequest::send(endpoints::ADD_RECORD_MEMBER, id, req))
-    }
-
-    pub fn set_document_member_role(
-        &self,
-        id: RecordUuid,
-        member: &Username,
-        req: &SetRoleRequest,
-    ) -> ApiCall<DocumentAclMutationResponse> {
-        self.call(ApiRequest::send(
-            endpoints::SET_RECORD_MEMBER_ROLE,
-            (id, member.clone()),
-            req,
-        ))
-    }
-
-    pub fn remove_document_member(
-        &self,
-        id: RecordUuid,
-        member: &Username,
-        req: &OptionalReasonRequest,
-    ) -> ApiCall<DocumentAclMutationResponse> {
-        self.call(ApiRequest::send(
-            endpoints::REMOVE_RECORD_MEMBER,
-            (id, member.clone()),
-            req,
-        ))
-    }
-
-    pub fn link_document_circle(
-        &self,
-        id: RecordUuid,
-        req: &LinkDocumentCircleRequest,
-    ) -> ApiCall<DocumentAclMutationResponse> {
-        self.call(ApiRequest::send(endpoints::LINK_RECORD_CIRCLE, id, req))
-    }
-
-    pub fn set_document_circle_access(
-        &self,
-        id: RecordUuid,
-        circle: &CircleName,
-        req: &SetCircleAccessRequest,
-    ) -> ApiCall<DocumentAclMutationResponse> {
-        self.call(ApiRequest::send(
-            endpoints::SET_RECORD_CIRCLE_ACCESS,
-            (id, circle.clone()),
-            req,
-        ))
-    }
-
-    pub fn unlink_document_circle(
-        &self,
-        id: RecordUuid,
-        circle: &CircleName,
-        req: &OptionalReasonRequest,
-    ) -> ApiCall<DocumentAclMutationResponse> {
-        self.call(ApiRequest::send(
-            endpoints::UNLINK_RECORD_CIRCLE,
-            (id, circle.clone()),
-            req,
-        ))
     }
 
     pub fn circles(&self, include_archived: bool) -> ApiCall<CirclesListResponse> {

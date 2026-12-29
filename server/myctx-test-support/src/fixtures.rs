@@ -50,7 +50,7 @@ use tower::ServiceExt as _;
 use url::Url;
 use uuid::Uuid;
 
-pub use crate::client::{WebClient, shown};
+pub use crate::client::{RECORD_ACCESS, WebClient, named, shown};
 use crate::mocks::{MockRauthy, mock_plugins};
 
 pub const FULL_MCP_SCOPES: &str = "context:read context:write sharing:write vault:read vault:write";

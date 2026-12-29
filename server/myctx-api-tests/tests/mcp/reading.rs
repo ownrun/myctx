@@ -668,8 +668,7 @@ pub async fn sign_in_rights_for_files(env: &TestServer) -> Result<()> {
     let web = env.alice_web().await?;
     let path = format!("/api/content/records/{document}");
     let share = json!({ "member": env.bob_role, "role": "read" });
-    web.post_status(&format!("{path}/members"), share, StatusCode::CREATED)
-        .await?;
+    web.share([document], share).await?;
     let bob = env.bob_web().await?;
     assert_eq!(bob.get_json(&path).await?["files"], json!([]));
     let list = bob

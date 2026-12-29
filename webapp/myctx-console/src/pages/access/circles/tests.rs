@@ -8,12 +8,12 @@ use super::*;
 fn sample_circle_named(
     name: &str,
     members: &[(&str, AclRole)],
-    auto_co_own: bool,
+    joint_ownership: bool,
 ) -> anyhow::Result<CircleView> {
     Ok(CircleView {
         name: CircleName::try_new(name)?,
         description: "Shared household docs".to_string(),
-        auto_co_own,
+        joint_ownership,
         my_role: AclRole::Owner,
         file_count: 0,
         document_count: 3,
@@ -36,8 +36,8 @@ fn known_users(names: &[&str]) -> anyhow::Result<Vec<Username>> {
     names.iter().map(|u| Ok(Username::try_new(*u)?)).collect()
 }
 
-fn sample_circle(members: &[(&str, AclRole)], auto_co_own: bool) -> anyhow::Result<CircleView> {
-    sample_circle_named("family", members, auto_co_own)
+fn sample_circle(members: &[(&str, AclRole)], joint_ownership: bool) -> anyhow::Result<CircleView> {
+    sample_circle_named("family", members, joint_ownership)
 }
 
 #[test]
@@ -133,7 +133,7 @@ fn builds_partial_circle_update_requests() -> anyhow::Result<()> {
     // No-op returns None.
     assert!(build_circle_update_request("Shared", false, &shared, false).is_none());
 
-    // Changing description alone omits auto_co_own so concurrent toggles are preserved.
+    // Changing description alone omits joint_ownership so concurrent toggles are preserved.
     let desc_only = build_circle_update_request("Shared", false, &updated, false);
     assert_eq!(
         desc_only
@@ -141,15 +141,18 @@ fn builds_partial_circle_update_requests() -> anyhow::Result<()> {
             .and_then(|r| r.description.as_ref().map(ShortDescription::as_str)),
         Some("Updated")
     );
-    assert_eq!(desc_only.as_ref().and_then(|r| r.auto_co_own), None);
+    assert_eq!(desc_only.as_ref().and_then(|r| r.joint_ownership), None);
 
-    // Changing auto_co_own alone omits description.
+    // Changing joint_ownership alone omits description.
     let co_own_only = build_circle_update_request("Shared", false, &shared, true);
     assert_eq!(
         co_own_only.as_ref().and_then(|r| r.description.as_ref()),
         None
     );
-    assert_eq!(co_own_only.as_ref().and_then(|r| r.auto_co_own), Some(true));
+    assert_eq!(
+        co_own_only.as_ref().and_then(|r| r.joint_ownership),
+        Some(true)
+    );
 
     // Changing both sends both.
     let both = build_circle_update_request("Shared", false, &updated, true);
@@ -158,7 +161,7 @@ fn builds_partial_circle_update_requests() -> anyhow::Result<()> {
             .and_then(|r| r.description.as_ref().map(ShortDescription::as_str)),
         Some("Updated")
     );
-    assert_eq!(both.as_ref().and_then(|r| r.auto_co_own), Some(true));
+    assert_eq!(both.as_ref().and_then(|r| r.joint_ownership), Some(true));
     Ok(())
 }
 
@@ -177,7 +180,7 @@ fn reconciles_circle_list_seeds_empty_snapshot_and_reconciles_invitees() -> anyh
     upsert_circle_in_list(&mut list, updated.clone(), false);
     assert_eq!(list.len(), 1);
     assert_eq!(list[0].members.len(), 2);
-    assert!(list[0].auto_co_own);
+    assert!(list[0].joint_ownership);
 
     // Archiving removes the circle when archived items are hidden, keeps it when shown.
     updated.archived_at = Some(Timestamp::UNIX_EPOCH);
@@ -259,7 +262,7 @@ fn mutation_state_serializes_per_circle_and_rejects_stale_envelopes_and_in_fligh
         known_users: known_users(&["alice"])?,
     };
     let merged_cabin = state.reconcile_fetched_list(&pre_error_get_epochs, fresh_cabin, None);
-    assert!(merged_cabin.circles[0].auto_co_own);
+    assert!(merged_cabin.circles[0].joint_ownership);
 
     // A stale completion with an older epoch is ignored without unlocking the active epoch.
     let epoch_a2 = state.try_lock(&family);

@@ -21,8 +21,8 @@ use myctx_records::files::place::UploadPlace;
 use myctx_server::options::{file_options, oauth_options};
 use myctx_server::{ServerComponents, build_app};
 use myctx_test_support::fixtures::{
-    FULL_MCP_SCOPES, TEST_OIDC_ISSUER, TestServer, default_test_runtime_secrets, mint_web_cookie,
-    sha256_hex,
+    FULL_MCP_SCOPES, RECORD_ACCESS, TEST_OIDC_ISSUER, TestServer, default_test_runtime_secrets,
+    mint_web_cookie, sha256_hex,
 };
 use myctx_test_support::fixtures::{shown, with_fixture};
 use myctx_transfers::{
@@ -1986,16 +1986,13 @@ async fn access_revocation(env: &TestServer, fixture: UploadFixture) -> Result<(
 
     let share = || {
         env.http
-            .post(format!(
-                "{}/api/content/records/{document_a}/members",
-                srv.base_url
-            ))
+            .post(format!("{}{RECORD_ACCESS}", srv.base_url))
             .header(header::COOKIE, &alice_cookie)
             .header(header::ORIGIN, &srv.base_url)
             .header("x-csrf-token", &alice_csrf)
     };
     let grant_resp = share()
-        .json(&json!({ "member": env.bob_role, "role": "write" }))
+        .json(&json!({ "ids": [document_a], "member": env.bob_role, "role": "write" }))
         .send()
         .await?;
     assert!(
@@ -2083,14 +2080,11 @@ async fn access_revocation(env: &TestServer, fixture: UploadFixture) -> Result<(
     // Alice demotes Bob from `write` to `read` on document_a!
     let demote_resp = env
         .http
-        .put(format!(
-            "{}/api/content/records/{document_a}/members/{}",
-            srv.base_url, env.bob_role
-        ))
+        .put(format!("{}{RECORD_ACCESS}", srv.base_url))
         .header(header::COOKIE, &alice_cookie)
         .header(header::ORIGIN, &srv.base_url)
         .header("x-csrf-token", &alice_csrf)
-        .json(&json!({ "role": "read" }))
+        .json(&json!({ "ids": [document_a], "member": env.bob_role, "role": "read" }))
         .send()
         .await?;
     assert!(

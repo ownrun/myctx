@@ -454,6 +454,34 @@ impl Page {
         self.record_json_status(pattern, method, 200, answer).await
     }
 
+    /// Gives these answers one after the other, the last one again and again, and keeps what was sent.
+    pub async fn answer_in_turn(
+        &self,
+        pattern: impl Into<String>,
+        method: &'static str,
+        answers: Vec<RouteAction>,
+    ) -> Result<Arc<Mutex<Vec<Value>>>> {
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let keep = Arc::clone(&sent);
+        self.route(pattern, move |req| {
+            let (keep, answers) = (Arc::clone(&keep), answers.clone());
+            async move {
+                if req.method != method {
+                    return RouteAction::method_not_allowed(&req.method);
+                }
+                let Ok(body) = req.post_data_json() else {
+                    return RouteAction::Abort;
+                };
+                let mut sent = keep.lock().await;
+                let answer = answers.get(sent.len()).or(answers.last()).cloned();
+                sent.push(body);
+                answer.unwrap_or(RouteAction::Abort)
+            }
+        })
+        .await?;
+        Ok(sent)
+    }
+
     pub async fn record_json_status(
         &self,
         pattern: impl Into<String>,

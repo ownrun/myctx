@@ -2,18 +2,19 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use myctx_browser_tests::fixtures::{
-    AGENT_1, DEFAULT_TIMESTAMP, api_error_with_code, changed, circle_member_view, circle_view,
-    content_file_view, document_detail, empty_overview, empty_relations_response, future_expiry,
-    record_ref, shared_household_doc, signed_in_me,
+    AGENT_1, DEFAULT_TIMESTAMP, access_changed, api_error, asks_about, asks_first, changed,
+    circle_member_view, circle_view, content_file_view, document_detail, empty_overview,
+    empty_relations_response, future_expiry, record_ref, shared_household_doc, signed_in_me,
 };
 use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
-use myctx_console_api::OkResponse;
 use myctx_console_api::access::{
-    CirclesListResponse, DocumentAclMutationResponse, DocumentMemberView, RecordAgentView,
-    RecordReadView, RecordReader, RecordRef, UnsharedFileView, UnsharedFilesResponse,
+    AccessChangedResponse, AccessRecordView, ChangedRecordView, CirclesListResponse,
+    DocumentMemberView, FileLeftOutView, RecordAgentView, RecordReadView, RecordReader, RecordRef,
 };
 use myctx_console_api::records::{AttachedRecordView, ContentDocumentDetailResponse};
-use myctx_types::{AclRole, AgentId, AgentName, RecordLevel, RecordPrefix, RecordUuid, Username};
+use myctx_types::{
+    AclRole, AgentId, AgentName, RecordKind, RecordLevel, RecordPrefix, RecordUuid, Username,
+};
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, Notify};
 
@@ -216,19 +217,16 @@ pub async fn serve_document(page: &Page, doc: &ContentDocumentDetailResponse) ->
     .await
 }
 
-fn shared_with(
-    doc: &ContentDocumentDetailResponse,
-    files_not_shared: Vec<RecordRef>,
-) -> DocumentAclMutationResponse {
-    DocumentAclMutationResponse {
-        record_id: doc.id,
-        revision: Some(doc.revision),
-        my_access: Some(AclRole::Owner),
-        members: doc.members.clone(),
-        circles: doc.circles.clone(),
-        sensitive: doc.sensitive,
-        files_not_shared,
-    }
+const ACCESS: &str = "**/api/content/records/access";
+
+/// The answer after the document was shared, with the files that are not.
+fn shared_without(files: impl IntoIterator<Item = RecordRef>) -> RouteAction {
+    let left_out = files.into_iter().map(|file| FileLeftOutView {
+        file,
+        archived_at: None,
+        cannot_change: false,
+    });
+    RouteAction::json(access_changed(left_out.collect()))
 }
 
 async fn add_bob(page: &Page) -> Result<()> {
@@ -252,18 +250,21 @@ async fn sharing_a_document_offers_its_files_but_ticks_none() -> Result<()> {
     let page = env.new_page().await?;
     let doc = insurance()?;
     open_access(&env, &page, &doc).await?;
-    page.record_json_status(
-        format!("**/api/content/records/{DOC}/members"),
-        "POST",
-        201,
-        shared_with(&doc, files()?.to_vec()),
-    )
-    .await?;
     let shared = page
-        .record_json(
-            "**/api/content/records/access",
+        .answer_in_turn(
+            ACCESS,
             "POST",
-            OkResponse { ok: true },
+            vec![
+                shared_without(files()?),
+                shared_without(files()?),
+                asks_first(
+                    &"a".repeat(64),
+                    "Share 2 records with bob, to read",
+                    "bob can only read them.",
+                    &[],
+                ),
+                shared_without([]),
+            ],
         )
         .await?;
 
@@ -288,55 +289,322 @@ async fn sharing_a_document_offers_its_files_but_ticks_none() -> Result<()> {
         .click()
         .await?;
     offer.wait_for_detached().await?;
-    assert_eq!(shared.lock().await.len(), 0);
+    assert_eq!(shared.lock().await.len(), 1);
 
     add_bob(&page).await?;
     offer.get_by_label("policy.pdf").check().await?;
     offer.get_by_label("codes.pdf").check().await?;
     share.click().await?;
-    offer.wait_for_detached().await?;
+    // One of them is sensitive, so the server asks about both, in its own words.
+    let question = page.get_by_role(
+        "dialog",
+        Some(NameMatch::exact("Share 2 records with bob, to read?")),
+    );
+    question
+        .get_by_text("bob can only read them.")
+        .wait_for()
+        .await?;
+    question
+        .get_by_role("button", Some(NameMatch::exact("Share")))
+        .click()
+        .await?;
+    question.wait_for_detached().await?;
     let sent = shared.lock().await.clone();
-    assert_eq!(sent.len(), 2);
-    // Alice agreed to share a sensitive file only where the question called it sensitive.
-    assert_eq!(sent[0]["ids"], json!([POLICY]));
-    assert_eq!(sent[0]["confirm_share_sensitive"], Value::Null);
-    assert_eq!(sent[1]["ids"], json!([CODES]));
-    assert_eq!(sent[1]["confirm_share_sensitive"], true);
-    assert_eq!(sent[0]["member"], "bob");
-    assert_eq!(sent[0]["role"], "read");
+    assert_eq!(sent.len(), 4);
+    assert_eq!(sent[2]["ids"], json!([POLICY, CODES]));
+    assert_eq!(sent[2]["seen"], Value::Null);
+    assert_eq!(sent[2]["member"], "bob");
+    assert_eq!(sent[2]["role"], "read");
+    let mut confirmed = sent[2].clone();
+    confirmed["seen"] = json!("a".repeat(64));
+    assert_eq!(sent[3], confirmed);
     page.close().await
 }
 
+/// No dialog is open during the first call, so the button and a message show how it goes. The dialog then has the words
+/// of the server, also when they changed meanwhile.
 #[tokio::test]
-async fn a_file_that_became_sensitive_meanwhile_is_not_shared() -> Result<()> {
+async fn the_server_asks_before_it_shares() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let mut doc = insurance()?;
+    doc.files.clear();
+    open_access(&env, &page, &doc).await?;
+    let question = |seen: &str, can: &str| {
+        let lasting = ["You cannot take this away from bob again."];
+        let effect = format!("bob can {can}.");
+        let title = "Make bob an owner of \"Home insurance\"";
+        asks_first(&seen.repeat(64), title, &effect, &lasting)
+    };
+    let answers = [
+        RouteAction::json_status(503, api_error("Try again later.")),
+        question("a", "read it"),
+        question("b", "read and change it"),
+        shared_without([]),
+    ];
+    let release = Arc::new(Notify::new());
+    let sent = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let (gate, keep) = (Arc::clone(&release), Arc::clone(&sent));
+    page.route(ACCESS, move |req| {
+        let (gate, keep, answers) = (Arc::clone(&gate), Arc::clone(&keep), answers.clone());
+        async move {
+            let Ok(body) = req.post_data_json() else {
+                return RouteAction::Abort;
+            };
+            let mut sent = keep.lock().await;
+            let answer = answers.get(sent.len()).cloned();
+            sent.push(body);
+            if sent.len() == 1 {
+                gate.notified().await;
+            }
+            answer.unwrap_or(RouteAction::Abort)
+        }
+    })
+    .await?;
+
+    let button = |name: &str| page.get_by_role("button", Some(NameMatch::exact(name)));
+    add_bob(&page).await?;
+    let adding = button("Adding...");
+    adding.wait_for().await?;
+    assert!(adding.is_disabled().await?);
+    // No second dialog can open while the answer to this one is on its way.
+    assert!(button("Mark as sensitive").is_disabled().await?);
+    release.notify_one();
+    page.get_by_text("Try again later.").wait_for().await?;
+    let dialog = page.get_by_role(
+        "dialog",
+        Some(NameMatch::exact("Make bob an owner of \"Home insurance\"?")),
+    );
+    assert_eq!(dialog.count().await?, 0);
+
+    button("Add").click().await?;
+    dialog.get_by_text("bob can read it.").wait_for().await?;
+    dialog
+        .get_by_text("You cannot take this away from bob again.")
+        .wait_for()
+        .await?;
+    page.screenshots("access-server-asks").await?;
+    let share = dialog.get_by_role("button", Some(NameMatch::exact("Share")));
+    share.click().await?;
+    dialog
+        .get_by_text("bob can read and change it.")
+        .wait_for()
+        .await?;
+    page.get_by_text("Something changed in the meantime. Look once more.")
+        .wait_for()
+        .await?;
+    share.click().await?;
+    page.get_by_text("Member added.").wait_for().await?;
+    dialog.wait_for_detached().await?;
+    let seen: Vec<_> = sent
+        .lock()
+        .await
+        .iter()
+        .map(|body| body["seen"].clone())
+        .collect();
+    let expected = [
+        Value::Null,
+        Value::Null,
+        json!("a".repeat(64)),
+        json!("b".repeat(64)),
+    ];
+    assert_eq!(seen, expected);
+    page.close().await
+}
+
+/// The dialog shows all that the page for a question shows, so the person sees what is different the second time.
+#[tokio::test]
+async fn a_file_that_became_sensitive_meanwhile_is_not_shared_unseen() -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
     let doc = insurance()?;
     open_access(&env, &page, &doc).await?;
-    let [policy, _] = files()?;
-    page.record_json_status(
-        format!("**/api/content/records/{DOC}/members"),
-        "POST",
-        201,
-        shared_with(&doc, vec![policy]),
-    )
-    .await?;
-    page.route("**/api/content/records/access", |_| async {
-        let code = "sensitive_share_confirmation_required";
-        RouteAction::json_status(409, api_error_with_code("It is sensitive.", code))
-    })
-    .await?;
+    let [policy, codes] = files()?;
+    let asks = |seen: &str, title: &str| {
+        let file = ChangedRecordView {
+            id: policy.id,
+            kind: RecordKind::File,
+            title: title.to_string(),
+            sensitive: true,
+            by_assistant: Some(DEFAULT_TIMESTAMP),
+            title_before: Some("policy.pdf".to_string()),
+            version: None,
+        };
+        let left_out = FileLeftOutView {
+            file: codes.clone(),
+            archived_at: Some(DEFAULT_TIMESTAMP),
+            cannot_change: false,
+        };
+        let effect = "bob can only read it.";
+        let question = "Share a file with bob, to read";
+        asks_about(
+            &[file],
+            &[left_out],
+            &seen.repeat(64),
+            question,
+            effect,
+            &[],
+        )
+    };
+    let shared = page
+        .answer_in_turn(
+            ACCESS,
+            "POST",
+            vec![
+                shared_without([record_ref(policy.id, "policy.pdf")]),
+                asks("a", "terms.pdf"),
+                asks("b", "price.pdf"),
+            ],
+        )
+        .await?;
     add_bob(&page).await?;
-    let offer = page.get_by_role("dialog", None);
+    let offer = page.get_by_role(
+        "dialog",
+        Some(NameMatch::exact("Share its files with bob too?")),
+    );
     offer.get_by_label("policy.pdf").check().await?;
     offer
         .get_by_role("button", Some(NameMatch::exact("Share")))
         .click()
         .await?;
-    page.get_by_text("A file became sensitive in the meantime, so it was not shared.")
+    let question = page.get_by_role(
+        "dialog",
+        Some(NameMatch::exact("Share a file with bob, to read?")),
+    );
+    question.get_by_text("terms.pdf").first().wait_for().await?;
+    let text = question.inner_text().await?;
+    [
+        "Sensitive",
+        "Earlier title: policy.pdf",
+        "Last changed by an assistant",
+        "bob can only read it.",
+        "Attached files that stay as they are",
+        "codes.pdf",
+        "Archived",
+    ]
+    .into_iter()
+    .for_each(|part| assert!(text.contains(part), "{part} is not in {text}"));
+    page.screenshots("access-records").await?;
+    question
+        .get_by_role("button", Some(NameMatch::exact("Share")))
+        .click()
+        .await?;
+    question.get_by_text("price.pdf").first().wait_for().await?;
+    page.get_by_text("Something changed in the meantime. Look once more.")
         .wait_for()
         .await?;
-    offer.wait_for_detached().await?;
+    question
+        .get_by_role("button", Some(NameMatch::exact("Cancel")))
+        .click()
+        .await?;
+    question.wait_for_detached().await?;
+    let seen: Vec<_> = shared
+        .lock()
+        .await
+        .iter()
+        .map(|body| body["seen"].clone())
+        .collect();
+    assert_eq!(seen, [Value::Null, Value::Null, json!("a".repeat(64))]);
+    page.close().await
+}
+
+/// The server says that the person lost it. The page does not wait for the next load, which fails here.
+#[tokio::test]
+async fn a_document_that_the_person_left_is_forgotten_at_once() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let mut doc = insurance()?;
+    doc.members = ["alice", "dad"]
+        .into_iter()
+        .map(|name| {
+            Ok(DocumentMemberView {
+                member: Username::try_new(name)?,
+                role: AclRole::Owner,
+                added_at: DEFAULT_TIMESTAMP,
+            })
+        })
+        .collect::<Result<_>>()?;
+    open_access(&env, &page, &doc).await?;
+    let left = AccessChangedResponse {
+        records: vec![AccessRecordView {
+            id: doc.id,
+            kind: doc.kind,
+            title: doc.title.clone(),
+            revision: None,
+            changed: true,
+        }],
+        ..AccessChangedResponse::default()
+    };
+    page.route_json("**/api/content/records/leave", left)
+        .await?;
+    page.route(format!("**/api/content/records/{DOC}*"), |_| async {
+        RouteAction::json_status(503, api_error("Try again later."))
+    })
+    .await?;
+    // The lists and what was open recently change with it.
+    let counted = page.watch_request(|url, _| url.path() == "/api/content/overview");
+    page.get_by_role("button", Some(NameMatch::exact("Leave")))
+        .click()
+        .await?;
+    page.get_by_text("You have no access to this document any more.")
+        .wait_for()
+        .await?;
+    counted.await?;
+    let html = page.locator("body").inner_text().await?;
+    assert!(!html.contains("policy"), "{html}");
+    page.close().await
+}
+
+#[tokio::test]
+async fn who_left_the_panel_still_hears_what_came_of_it() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let doc = insurance()?;
+    open_access(&env, &page, &doc).await?;
+    let release = Arc::new(Notify::new());
+    let answers = [
+        asks_first(&"a".repeat(64), "Make bob an owner", "bob can do all.", &[]),
+        shared_without([]),
+    ];
+    let number = Arc::new(Mutex::new(0_usize));
+    let gate = Arc::clone(&release);
+    page.route(ACCESS, move |_| {
+        let (gate, number, answers) = (Arc::clone(&gate), Arc::clone(&number), answers.clone());
+        async move {
+            gate.notified().await;
+            let mut number = number.lock().await;
+            let answer = answers.get(*number).cloned();
+            *number += 1;
+            answer.unwrap_or(RouteAction::Abort)
+        }
+    })
+    .await?;
+    let button = |name: &str| page.get_by_role("button", Some(NameMatch::exact(name)));
+    let back = page
+        .locator("button")
+        .filter_has_text("Back to document")
+        .first();
+
+    add_bob(&page).await?;
+    button("Adding...").wait_for().await?;
+    back.click().await?;
+    page.locator(".access-panel").wait_for_detached().await?;
+    release.notify_one();
+    page.get_by_text("Nothing changed, because it needs your confirmation: Make bob an owner.")
+        .wait_for()
+        .await?;
+    assert_eq!(page.get_by_role("dialog", None).count().await?, 0);
+
+    button("Access and sharing").click().await?;
+    add_bob(&page).await?;
+    button("Adding...").wait_for().await?;
+    back.click().await?;
+    page.locator(".access-panel").wait_for_detached().await?;
+    let path = format!("/api/content/records/{DOC}");
+    let loaded = page.watch_request(move |url, _| url.path() == path);
+    release.notify_one();
+    page.get_by_text("Member added.").wait_for().await?;
+    loaded.await?;
     page.close().await
 }
 
@@ -351,35 +619,36 @@ async fn ending_the_sharing_of_a_document_asks_about_its_files() -> Result<()> {
         added_at: DEFAULT_TIMESTAMP,
     });
     open_access(&env, &page, &doc).await?;
-    page.record_json(
-        format!("**/api/content/records/{DOC}/members/bob"),
-        "DELETE",
-        shared_with(&doc, Vec::new()),
-    )
-    .await?;
     let [policy, codes] = files()?;
     let scan = record_ref(RecordUuid::now_v7(), "scan.pdf");
-    let still = |file, can_stop: bool| UnsharedFileView {
+    let still = |file, cannot_change: bool| FileLeftOutView {
         file,
-        archived_at: (!can_stop).then_some(DEFAULT_TIMESTAMP),
-        shared: true,
-        can_stop,
+        archived_at: cannot_change.then_some(DEFAULT_TIMESTAMP),
+        cannot_change,
     };
-    page.route_json(
-        format!("**/api/content/records/{DOC}/unshared-files*"),
-        UnsharedFilesResponse {
-            files: vec![still(scan, false), still(codes, true), still(policy, true)],
-        },
-    )
-    .await?;
+    let left = access_changed(vec![
+        still(scan, true),
+        still(codes, false),
+        still(policy, false),
+    ]);
     let (release, stopped) = (Arc::new(Notify::new()), Arc::new(Mutex::new(Vec::new())));
     let (gate, sent) = (Arc::clone(&release), Arc::clone(&stopped));
     page.route("**/api/content/records/access", move |req| {
-        let (gate, sent) = (Arc::clone(&gate), Arc::clone(&sent));
+        let (gate, sent, left) = (Arc::clone(&gate), Arc::clone(&sent), left.clone());
         async move {
-            sent.lock().await.push(req.post_data_json().ok());
+            if req.method != "DELETE" {
+                return RouteAction::method_not_allowed(&req.method);
+            }
+            let number = {
+                let mut sent = sent.lock().await;
+                sent.push(req.post_data_json().ok());
+                sent.len()
+            };
+            if number == 1 {
+                return RouteAction::json(left);
+            }
             gate.notified().await;
-            RouteAction::json(OkResponse { ok: true })
+            RouteAction::json(access_changed(Vec::new()))
         }
     })
     .await?;
@@ -400,7 +669,7 @@ async fn ending_the_sharing_of_a_document_asks_about_its_files() -> Result<()> {
     let scan = offer.locator("input").first();
     assert!(scan.is_disabled().await?);
     offer
-        .get_by_text("Archived. bob is an owner, or sees it through a circle.")
+        .get_by_text("Archived. It is not yours, or bob is an owner or sees it through a circle.")
         .wait_for()
         .await?;
     offer.get_by_label("policy.pdf").check().await?;
@@ -415,9 +684,9 @@ async fn ending_the_sharing_of_a_document_asks_about_its_files() -> Result<()> {
     offer.wait_for_detached().await?;
     // Taking away needs no confirmation, so a sensitive file is in the same request.
     let sent = stopped.lock().await.clone();
-    assert_eq!(sent.len(), 1);
+    assert_eq!(sent.len(), 2);
     assert_eq!(
-        sent[0].as_ref().map(|body| &body["ids"]),
+        sent[1].as_ref().map(|body| &body["ids"]),
         Some(&json!([CODES, POLICY]))
     );
     page.close().await
@@ -578,17 +847,8 @@ async fn an_archived_document_keeps_its_shares_until_they_end() -> Result<()> {
     page.screenshots("access-archived").await?;
 
     let removed = page
-        .record_json(
-            format!("**/api/content/records/{DOC}/members/bob"),
-            "DELETE",
-            shared_with(&doc, Vec::new()),
-        )
+        .record_json(ACCESS, "DELETE", access_changed(Vec::new()))
         .await?;
-    page.route_json(
-        format!("**/api/content/records/{DOC}/unshared-files*"),
-        UnsharedFilesResponse { files: Vec::new() },
-    )
-    .await?;
     page.route_json(
         format!("**/api/content/records/{DOC}/attached"),
         Vec::<AttachedRecordView>::new(),
@@ -637,10 +897,18 @@ async fn moving_a_document_takes_only_the_ticked_files() -> Result<()> {
     )
     .await?;
     let moved = page
-        .record_json(
+        .answer_in_turn(
             "**/api/content/records/space",
             "PUT",
-            changed(doc.id, doc.revision + 1),
+            vec![
+                asks_first(
+                    &"a".repeat(64),
+                    "Move 2 records from alice to family",
+                    "lee can read and change them.",
+                    &[],
+                ),
+                shared_without([]),
+            ],
         )
         .await?;
     page.get_by_role("combobox", Some(NameMatch::exact("Move to space")))
@@ -654,11 +922,30 @@ async fn moving_a_document_takes_only_the_ticked_files() -> Result<()> {
         .click()
         .await?;
     let dialog = page.get_by_role("dialog", None);
-    dialog.get_by_label("codes.pdf").check().await?;
+    // Only with the keyboard from here on.
+    dialog.get_by_label("codes.pdf").press("Space").await?;
     page.screenshots("access-move").await?;
     dialog
         .get_by_role("button", Some(NameMatch::exact("Move")))
-        .click()
+        .press("Enter")
+        .await?;
+    // The codes are sensitive, so the server asks.
+    let question = page.get_by_role(
+        "dialog",
+        Some(NameMatch::exact("Move 2 records from alice to family?")),
+    );
+    question.wait_for().await?;
+    // The first dialog gives the focus back in the next frame, but not over the second one.
+    let focused = page
+        .eval_json(
+            "new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => \
+             done(document.activeElement.closest('[role=dialog]')?.innerText ?? ''))))",
+        )
+        .await?;
+    assert!(focused.to_string().contains("Move 2 records"), "{focused}");
+    question
+        .get_by_role("button", Some(NameMatch::exact("Move")))
+        .press("Enter")
         .await?;
     page.get_by_text("Moved document to new space.")
         .wait_for()
@@ -666,8 +953,9 @@ async fn moving_a_document_takes_only_the_ticked_files() -> Result<()> {
     let sent = moved.lock().await.clone();
     assert_eq!(sent[0]["expected_revisions"], shown_with(&doc, CODES));
     assert!(names_what_was_shown(&sent[0])?);
-    // The codes are sensitive, and the dialog said so.
-    assert_eq!(sent[0]["confirm_share_sensitive"], true);
+    let mut confirmed = sent[0].clone();
+    confirmed["seen"] = json!("a".repeat(64));
+    assert_eq!(sent[1..], [confirmed]);
     page.close().await
 }
 
@@ -681,20 +969,8 @@ async fn nobody_can_tick_more_files_than_one_request_takes() -> Result<()> {
     let many: Vec<_> = (0..101)
         .map(|number| record_ref(RecordUuid::now_v7(), format!("scan-{number}.pdf")))
         .collect();
-    page.record_json_status(
-        format!("**/api/content/records/{DOC}/members"),
-        "POST",
-        201,
-        shared_with(&doc, many.clone()),
-    )
-    .await?;
-    let shared = page
-        .record_json(
-            "**/api/content/records/access",
-            "POST",
-            OkResponse { ok: true },
-        )
-        .await?;
+    let answers = vec![shared_without(many.clone()), shared_without([])];
+    let shared = page.answer_in_turn(ACCESS, "POST", answers).await?;
     add_bob(&page).await?;
     let offer = page.get_by_role(
         "dialog",
@@ -729,9 +1005,9 @@ async fn nobody_can_tick_more_files_than_one_request_takes() -> Result<()> {
         .filter(|file| file.title != "scan-7.pdf")
         .map(|file| file.id)
         .collect();
-    assert_eq!(sent.len(), 1);
-    assert_eq!(sent[0]["ids"], json!(ids));
-    assert_eq!(sent[0]["member"], "bob");
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[1]["ids"], json!(ids));
+    assert_eq!(sent[1]["member"], "bob");
 
     // Moving names the document in the same request, so one file fewer.
     let files: Vec<_> = many
@@ -750,7 +1026,7 @@ async fn nobody_can_tick_more_files_than_one_request_takes() -> Result<()> {
         .record_json(
             "**/api/content/records/space",
             "PUT",
-            changed(doc.id, doc.revision + 1),
+            access_changed(Vec::new()),
         )
         .await?;
     page.get_by_role("combobox", Some(NameMatch::exact("Move to space")))

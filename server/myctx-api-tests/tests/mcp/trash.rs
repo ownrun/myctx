@@ -54,9 +54,7 @@ pub async fn records_in_the_trash(env: &TestServer) -> Result<()> {
         let path = format!("/api/content/records/{id}");
         let delete = "/api/content/records/delete";
         let shared = json!({ "member": env.bob_role, "role": "write" });
-        alice
-            .post_status(&format!("{path}/members"), shared, StatusCode::CREATED)
-            .await?;
+        alice.share([id], shared).await?;
         let open = json!({ "id": id });
         env.tool_ok(&bob_jwt, tool, open.clone()).await?;
 
@@ -195,9 +193,7 @@ pub async fn an_earlier_version_in_the_trash(env: &TestServer) -> Result<()> {
         let id = add(env, kind, "notes.txt").await?;
         let path = format!("/api/content/records/{id}");
         let shared = json!({ "member": env.bob_role, "role": "write" });
-        alice
-            .post_status(&format!("{path}/members"), shared, StatusCode::CREATED)
-            .await?;
+        alice.share([id], shared).await?;
         match kind {
             RecordKind::Document => {
                 let args = json!({
@@ -266,9 +262,7 @@ pub async fn delete_now_with_another_owner(env: &TestServer) -> Result<()> {
     let id = add(env, RecordKind::Document, "Lease").await?;
     let path = format!("/api/content/records/{id}");
     let owner = json!({ "member": env.bob_role, "role": "owner" });
-    alice
-        .post_status(&format!("{path}/members"), owner, StatusCode::CREATED)
-        .await?;
+    alice.share([id], owner).await?;
     let revision = alice.get_json(&path).await?["revision"].clone();
     let seen = shown([(id, revision)], json!({}));
     let deleted = alice
@@ -305,26 +299,12 @@ pub async fn an_assistant_asks_to_delete(env: &TestServer) -> Result<()> {
     let bill = add_scan(env, "bill.txt", Some(boiler)).await?;
     // Alice can only read this one. It stays too.
     let photo = add_scan(env, "photo.txt", Some(boiler)).await?;
-    let members = format!("{}/members", page(photo));
     let bob = json!({ "member": env.bob_role, "role": "owner" });
-    alice
-        .post_status(&members, bob, StatusCode::CREATED)
-        .await?;
-    alice
-        .put_status(
-            &format!("{members}/{}", env.alice_role),
-            json!({ "role": "read" }),
-            StatusCode::OK,
-        )
-        .await?;
+    alice.share([photo], bob).await?;
+    let read = json!({ "member": env.alice_role, "role": "read" });
+    alice.set_role([photo], read).await?;
     let shared = json!({ "member": env.bob_role, "role": "write" });
-    alice
-        .post_status(
-            &format!("{}/members", page(boiler)),
-            shared,
-            StatusCode::CREATED,
-        )
-        .await?;
+    alice.share([boiler], shared).await?;
 
     // Only an owner, with the scopes for each record. Nobody gets a question about it.
     let no_files = env.mint_jwt_with_scopes("rauthy-sub-alice", "context:read context:write")?;

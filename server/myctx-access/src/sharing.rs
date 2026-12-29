@@ -2,7 +2,7 @@
 use std::collections::BTreeMap;
 
 use jiff::Timestamp;
-use myctx_caller::{Caller, ServiceError};
+use myctx_caller::ServiceError;
 use myctx_db::tx::UserTx;
 use myctx_db::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx, to_raw_uuids};
 use myctx_types::{
@@ -12,10 +12,9 @@ use myctx_types::{
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
 
-use crate::Access;
-use crate::circles::{self, AddDocumentMemberParams};
+use crate::circles;
+use crate::resolve_enabled_user_id;
 use crate::rights::Failed;
-use crate::{MemberOrder, check_access_once, resolve_enabled_user_id};
 
 /// Lock the records whose access this transaction changes, and their approvals. `circle` is one that loses them, because
 /// its owner can take out what somebody else owns.
@@ -133,22 +132,6 @@ pub(crate) async fn files_to_share(
     .collect()
 }
 
-/// Those that the caller can share, for a dialog. It checks the access once, because a document can have thousands of
-/// files.
-pub async fn list_files_to_share(
-    Access { pools }: &Access,
-    caller: &Caller,
-    document: RecordUuid,
-    member: Option<&Username>,
-    circle: Option<&CircleName>,
-) -> Result<Vec<FileToShare>, ServiceError> {
-    let tx = &mut pools.begin_read_tx(caller).await?;
-    check_access_once(tx).await?;
-    let mut files = files_to_share(tx, document, member, circle).await?;
-    files.retain(|found| found.can_share);
-    Ok(files)
-}
-
 /// The files that the person or circle can still see (`shared`), or cannot.
 pub(crate) async fn files_by_share(
     tx: &mut UserTx,
@@ -238,29 +221,11 @@ pub struct ChangedAccess {
 }
 
 /// Change who has access to records, all or none.
-pub async fn change_access(
-    Access { pools }: &Access,
-    caller: &Caller,
-    ids: Vec<RecordUuid>,
-    change: AccessChange,
-    confirm_share_sensitive: bool,
-) -> Result<ChangedAccess, ServiceError> {
-    let user = caller.user_id();
-    pools
-        .with_write_tx(caller, move |tx| {
-            Box::pin(async move {
-                change_access_in_tx(tx, user, ids, &change, confirm_share_sensitive).await
-            })
-        })
-        .await
-}
-
 pub async fn change_access_in_tx(
     tx: &mut UserTx,
     user: UserId,
     mut ids: Vec<RecordUuid>,
     change: &AccessChange,
-    confirm_share_sensitive: bool,
 ) -> Result<ChangedAccess, ServiceError> {
     ids.sort_unstable();
     ids.dedup();
@@ -269,7 +234,7 @@ pub async fn change_access_in_tx(
     let mut failed = Failed::default();
     for id in ids.iter().copied() {
         Failed::try_one(tx).await?;
-        let done = change_one(tx, user, id, change, confirm_share_sensitive).await;
+        let done = change_one(tx, user, id, change).await;
         match failed.keep(tx, id, done).await? {
             Some(Done::Same) => out.unchanged.push(id),
             Some(Done::Kept) => {
@@ -298,7 +263,7 @@ pub async fn change_access_in_tx(
     Ok(out)
 }
 
-pub(crate) enum Done {
+enum Done {
     Changed,
     Same,
     /// A higher role stays.
@@ -312,15 +277,14 @@ impl Done {
 }
 
 /// The caller has called [`AccessChange::lock`].
-pub(crate) async fn change_one(
+async fn change_one(
     tx: &mut UserTx,
     user: UserId,
     id: RecordUuid,
     change: &AccessChange,
-    confirm_share_sensitive: bool,
 ) -> Result<Done, ServiceError> {
     match change {
-        AccessChange::Share(with) => share(tx, user, id, with, confirm_share_sensitive).await,
+        AccessChange::Share(with) => share(tx, user, id, with).await,
         AccessChange::SetRole(ShareWith::Member(member, role)) => {
             let changed = circles::change_member_role(tx, user, id, member, *role).await?;
             Ok(Done::changed(changed))
@@ -342,7 +306,6 @@ async fn share(
     user: UserId,
     document_id: RecordUuid,
     with: &ShareWith,
-    confirm_share_sensitive: bool,
 ) -> Result<Done, ServiceError> {
     let (now, wanted) = match with {
         ShareWith::Member(member, role) => (
@@ -379,17 +342,10 @@ async fn share(
             circles::change_circle_access(tx, document_id, circle, *access).await?;
         }
         ShareWith::Member(member, role) => {
-            let params = AddDocumentMemberParams {
-                document_id,
-                member: member.clone(),
-                role: *role,
-                confirm_share_sensitive,
-                member_order: MemberOrder::RoleThenUsername,
-            };
-            circles::add_member(tx, &params).await?;
+            circles::add_member(tx, document_id, member, *role).await?;
         }
         ShareWith::Circle(circle, access) => {
-            circles::link_circle(tx, document_id, circle, *access, confirm_share_sensitive).await?;
+            circles::link_circle(tx, document_id, circle, *access).await?;
         }
     }
     Ok(Done::Changed)
