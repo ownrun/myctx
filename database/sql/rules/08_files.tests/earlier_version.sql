@@ -34,7 +34,9 @@ BEGIN
       ('one with the level Find', mom, 'find', NULL, false, NULL),
       ('one with an approval to read', mom, 'find', 'read', false, NULL),
       ('one with an approval to edit', mom, 'find', 'edit', false, '1 2'),
-      ('one with an approval for something sensitive', mom, 'edit', 'edit', true, NULL),
+      ('one with the level Edit for something sensitive', mom, 'edit', NULL, true, NULL),
+      ('one with an approval to read something sensitive', mom, 'edit', 'read', true, NULL),
+      ('one with an approval to edit something sensitive', mom, 'edit', 'edit', true, '1 2'),
       ('the owner of something sensitive', mom, NULL, NULL, true, '1 2')
     ) c (who, person, level, approved, sensitive, versions) LOOP
     PERFORM pg_temp.console(item.person);

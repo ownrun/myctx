@@ -145,7 +145,7 @@ pub fn test_state_with(oauth: OAuthOptions, db_url: &str) -> anyhow::Result<Cons
         oauth: Arc::new(OAuthState::new(oauth, pools.clone())?),
         access: Access::new(pools.clone()),
         records: Records::new(pools.clone()),
-        requests: Requests::new(pools.clone()),
+        requests: Requests::new(pools.clone(), 3),
         search: Search::new(Arc::default(), pools.clone()),
         sign_ins: SignIns::new(pools.clone()),
         connections: Connections::new(pools.clone(), test_plugins()),

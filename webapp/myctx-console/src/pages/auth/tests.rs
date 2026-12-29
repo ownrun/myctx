@@ -265,6 +265,11 @@ fn activity_says_what_happened_to_a_record_and_hides_what_is_gone() -> anyhow::R
             "restore_circle",
             "Let Research Bot ask again to restore the circle family",
         ),
+        (
+            "request.allow",
+            "join_ownership",
+            "Allowed Research Bot to turn on joint ownership of the circle family",
+        ),
     ]
     .into_iter()
     .try_for_each(|(action, what, expected)| {
@@ -273,6 +278,15 @@ fn activity_says_what_happened_to_a_record_and_hides_what_is_gone() -> anyhow::R
         assert_eq!(sentence(action, details)?, expected);
         anyhow::Ok(())
     })?;
+    let deleted = |version: Option<u32>| serde_json::json!({"agent_name": "Research Bot", "do": "delete", "title": "Boiler", "records": 1, "version": version});
+    assert_eq!(
+        sentence("request.allow", deleted(None))?,
+        "Allowed Research Bot to delete \"Boiler\""
+    );
+    assert_eq!(
+        sentence("request.allow", deleted(Some(1)))?,
+        "Allowed Research Bot to delete version 1 of \"Boiler\""
+    );
     assert_eq!(
         sentence("approval.ask", unnamed.clone())?,
         "An assistant asked to read a record"

@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use http::{Method, StatusCode};
-use myctx_test_support::fixtures::{TestServer, WebClient, json_arr, json_str, shown};
+use myctx_test_support::fixtures::{NewFile, TestServer, WebClient, json_arr, json_str, shown};
 use myctx_types::{ApprovalTime, RecordKind, RecordUuid};
 use serde_json::{Value, json};
 
@@ -152,20 +152,31 @@ pub async fn owner_actions(env: &TestServer) -> Result<()> {
         assert_eq!(assistant.status(), StatusCode::UNAUTHORIZED);
         alice.put_json(sensitive, on, StatusCode::OK).await?;
 
-        // An approval to edit does not cover who sees a sensitive record. The person allows each change of that once.
+        // Taking access away and letting somebody write who reads it already needs nobody.
+        for change in [
+            json!({ "action": "remove_member", "member": env.kid_role }),
+            json!({ "action": "set_member_role", "member": env.bob_role, "role": "read" }),
+            json!({ "action": "set_member_role", "member": env.bob_role, "role": "write" }),
+            json!({ "action": "set_circle_access", "circle": "family", "access": "read" }),
+            json!({ "action": "set_circle_access", "circle": "family", "access": "write" }),
+        ] {
+            let mut args = change;
+            args["id"] = json!(id);
+            args["reason"] = json!("test");
+            env.tool_ok(&alice_jwt, "manage_record_access", args)
+                .await?;
+        }
+
+        // An approval to edit does not cover who else gets a sensitive record. The person allows each change of that once.
         let args = json!({ "edit_ids": [id], "reason": "test" });
         let asked = env
             .tool_ok(&alice_jwt, "create_approval_link", args)
             .await?;
         alice.answer(&asked, Some(ApprovalTime::OneDay)).await?;
         let mut calls = owner_calls(env, id).to_vec();
-        calls[0].1["action"] = json!("remove_member");
-        calls[0].1.as_object_mut().map(|args| args.remove("role"));
-        calls[1].1["action"] = json!("set_circle_access");
-        // It has `read` already.
-        calls[1].1["access"] = json!("write");
-        calls[2].1["target_space"] = json!(env.alice_space);
         let archive = calls.pop();
+        calls[2].1["target_space"] = json!(env.alice_space);
+        calls.remove(1);
         for (tool, args) in calls {
             let before = revision().await?;
             let refused = env
@@ -224,7 +235,7 @@ pub async fn owner_actions(env: &TestServer) -> Result<()> {
 }
 
 /// The page of a `PERSON_REQUIRED`.
-fn question(refused: &Value) -> Result<String> {
+pub fn question(refused: &Value) -> Result<String> {
     let url = json_str(&refused["error"]["details"], "approval_url")?;
     Ok(format!(
         "/api/questions/{}",
@@ -237,7 +248,7 @@ fn request_id(refused: &Value) -> Value {
 }
 
 /// What an assistant learns after the person allowed it.
-async fn result_of(env: &TestServer, jwt: &str, tool: &str, refused: &Value) -> Result<Value> {
+pub async fn result_of(env: &TestServer, jwt: &str, tool: &str, refused: &Value) -> Result<Value> {
     env.tool_ok(jwt, tool, only_result(tool, refused)).await
 }
 
@@ -268,7 +279,7 @@ pub async fn asking_for_a_change(env: &TestServer) -> Result<()> {
     let access = "manage_record_access";
 
     // What cannot work is refused at once, so the person gets no question about it.
-    env.tool_err(&jwt, access, share("nobody", "read"), "NOT_FOUND")
+    env.tool_err(&jwt, access, share("nobody", "read"), "INVALID_INPUT")
         .await?;
     assert_eq!(alice.get_json("/api/questions").await?, json!([]));
 
@@ -384,9 +395,8 @@ pub async fn asking_for_a_change(env: &TestServer) -> Result<()> {
         )
         .await?;
     alice.answer_change(&refused, false).await?;
-    let leave =
-        json!({ "id": id, "action": "remove_member", "member": env.bob_role, "reason": "test" });
-    let denied = env.tool_err(&jwt, access, leave, "REQUEST_DENIED").await?;
+    let link = json!({ "id": id, "action": "link_circle", "circle": "family", "reason": "test" });
+    let denied = env.tool_err(&jwt, access, link, "REQUEST_DENIED").await?;
     let details = &denied["error"]["details"];
     assert!(details["ends_at"].is_string(), "{denied}");
     let agents = alice.get_json("/api/agents").await?;
@@ -419,7 +429,7 @@ pub async fn asking_for_a_change(env: &TestServer) -> Result<()> {
     assert_eq!(change["effects"], json!(["You can no longer open it."]));
     assert_eq!(
         change["lasting"],
-        json!(["You cannot give yourself access again. Only an owner can."])
+        json!(["You cannot give yourself access to it again. Only an owner can."])
     );
     let done = result_of(env, &jwt, access, &refused).await?;
     assert_eq!(done["records"], json!([{ "id": joint }]), "{done}");
@@ -530,7 +540,7 @@ pub async fn asking_for_a_change(env: &TestServer) -> Result<()> {
     Ok(())
 }
 
-/// An assistant changes nothing about assistants and reads no log before the person allows it.
+/// An assistant can ask for other limits of its own. For everything else it gets only a link to the page.
 pub async fn asking_about_assistants(env: &TestServer) -> Result<()> {
     let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
     let id = add(env, RecordKind::Document, "Alarm").await?;
@@ -541,60 +551,78 @@ pub async fn asking_about_assistants(env: &TestServer) -> Result<()> {
             .await
     };
 
-    // The log holds only who opened something sensitive, so there is nothing to ask for.
-    let mut reads = call("list_reads");
-    reads["record_id"] = json!(id);
-    env.tool_err(&jwt, tool, reads.clone(), "INVALID_INPUT")
+    // The link is the same for what does not exist.
+    let (other, missing) = ("0".repeat(64), RecordUuid::now_v7());
+    env.tool_ok(&jwt, "orient", json!({})).await?;
+    let own = json_str(&alice.get_json("/api/agents").await?[0], "id")?.to_string();
+    for (action, more, page) in [
+        ("list", json!({}), "tab=agents".to_string()),
+        (
+            "end_approvals",
+            json!({}),
+            format!("tab=agents&agent={own}"),
+        ),
+        (
+            "end_approvals",
+            json!({ "assistant": other }),
+            format!("tab=agents&agent={other}"),
+        ),
+        // It cannot know the ID of another one.
+        (
+            "end_approvals",
+            json!({ "assistant": "Pi" }),
+            "tab=agents".into(),
+        ),
+        (
+            "set_access",
+            json!({ "assistant": "Pi", "level": "find" }),
+            "tab=agents".into(),
+        ),
+        (
+            "set_access",
+            json!({ "assistant": " ", "level": "find" }),
+            "tab=agents".into(),
+        ),
+        (
+            "set_access",
+            json!({ "assistant": other, "level": "find" }),
+            format!("tab=agents&agent={other}"),
+        ),
+        (
+            "list_reads",
+            json!({ "record_id": id }),
+            format!("document={id}"),
+        ),
+        (
+            "list_reads",
+            json!({ "record_id": missing }),
+            format!("document={missing}"),
+        ),
+        ("list_sign_ins", json!({}), "tab=auth".into()),
+        ("sign_out", json!({}), "tab=auth".into()),
+    ] {
+        let mut args = call(action);
+        args.as_object_mut()
+            .context("arguments")?
+            .extend(more.as_object().context("arguments")?.clone());
+        let link = env.tool_ok(&jwt, tool, args).await?;
+        assert_eq!(
+            link["console_url"],
+            env.url(&format!("/?{page}")),
+            "{action}"
+        );
+        assert_eq!(
+            link.as_object().map(serde_json::Map::len),
+            Some(2),
+            "{link}"
+        );
+    }
+    env.tool_err(&jwt, tool, call("list_reads"), "INVALID_INPUT")
         .await?;
-    alice.set_sensitive(&id.to_string(), true).await?;
-    alice.get_status(&path(id), StatusCode::OK).await?;
-    let refused = ask(&reads).await?;
-    alice.answer_change(&refused, true).await?;
-    let read = result_of(env, &jwt, tool, &refused).await?;
-    assert_eq!(read["reads"][0]["member"], json!(env.alice_role), "{read}");
-    // Without the ID it asks again.
-    ask(&reads).await?;
-
-    let refused = ask(&call("list")).await?;
-    let change = alice.answer_change(&refused, true).await?;
-    assert!(!change.to_string().contains("Alarm"), "{change}");
-    let list = result_of(env, &jwt, tool, &refused).await?;
-    let own = json_arr(&list, "assistants")?
-        .iter()
-        .find(|assistant| assistant["you"] == true)
-        .context("its own entry")?
-        .clone();
-    assert_eq!(own["level"], "edit", "{own}");
-
-    // It has 10 minutes to read this.
-    sqlx::query("UPDATE context.action_requests SET answer_until = now() WHERE id = $1::uuid")
-        .bind(request_id(&refused).as_str())
-        .execute(&env.ephemeral_admin_pool)
-        .await?;
-    env.tool_err(&jwt, tool, only_result(tool, &refused), "NOT_FOUND")
-        .await?;
-
-    let refused = ask(&call("list_sign_ins")).await?;
-    env.tool_err(&jwt, tool, only_result(tool, &refused), "PERSON_REQUIRED")
-        .await?;
-    alice.answer_change(&refused, true).await?;
-    result_of(env, &jwt, tool, &refused).await?;
-    let link = env.tool_ok(&jwt, tool, call("sign_out")).await?;
-    assert_eq!(link["console_url"], env.url("/?tab=auth"));
-
-    // An approval that ends.
-    let end = call("end_approvals");
-    env.tool_err(&jwt, tool, end.clone(), "NOT_FOUND").await?;
-    let args = json!({ "read_ids": [id], "reason": "test" });
-    let asked = env.tool_ok(&jwt, "create_approval_link", args).await?;
-    alice.answer(&asked, Some(ApprovalTime::OneDay)).await?;
-    let change = alice.answer_change(&ask(&end).await?, true).await?;
-    assert_eq!(
-        change["effects"],
-        json!(["It has to ask again for \"Alarm\"."])
-    );
-    let note = env.tool_ok(&jwt, "get_record", json!({ "id": id })).await?;
-    assert_eq!(note["needs_approval"], true, "{note}");
+    let mut approvals = call("end_approvals");
+    approvals["record_id"] = json!(id);
+    env.tool_err(&jwt, tool, approvals, "INVALID_INPUT").await?;
+    assert_eq!(alice.get_json("/api/questions").await?, json!([]));
 
     // The page shows the old and the new limits. What is left out stays.
     let mut limits = call("set_access");
@@ -670,85 +698,49 @@ pub async fn asking_about_assistants(env: &TestServer) -> Result<()> {
     both["selected_only"] = json!(false);
     both["circles"] = json!(["vaults"]);
     env.tool_err(&jwt, tool, both, "INVALID_INPUT").await?;
-
-    // It learns nothing about the others now.
-    let mut other = call("end_approvals");
-    other["assistant"] = json!("0".repeat(64));
-    env.tool_err(&jwt, tool, other, "INVALID_INPUT").await?;
     Ok(())
 }
 
-/// The person sees all limits of the other assistant, and an old page changes nothing.
-pub async fn asking_about_another_assistant(env: &TestServer) -> Result<()> {
+/// The page also says what stays, because the same level opens much more without a selection.
+pub async fn asking_for_another_level(env: &TestServer) -> Result<()> {
     let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
     let id = add(env, RecordKind::Document, "Alarm").await?;
-    let other = env.rauthy.sign_client_token(
-        &env.url("/mcp"),
-        "rauthy-sub-alice",
-        "context:read context:write",
-        "another-app",
-    )?;
-    env.tool_ok(&other, "orient", json!({})).await?;
-    let agents = alice.get_json("/api/agents").await?;
-    let other = json_str(&agents[0], "id")?;
-    assert_eq!(agents.as_array().map(Vec::len), Some(1), "{agents}");
-    let agent = format!("/api/agents/{other}");
-    let limit = async |selected: bool, records: Value| -> Result<()> {
+    env.tool_ok(&jwt, "orient", json!({})).await?;
+    let own = json_str(&alice.get_json("/api/agents").await?[0], "id")?.to_string();
+    let agent = format!("/api/agents/{own}");
+    let wanted = json!({
+        "action": "set_access", "assistant": own, "level": "edit", "reason": "test"
+    });
+    for (selected, records, stays) in [
+        (
+            true,
+            json!([id]),
+            format!("It still finds only \"Alarm\" in {}.", env.alice_space),
+        ),
+        (
+            false,
+            json!([]),
+            "It still finds everything you can.".into(),
+        ),
+    ] {
         let limits = json!({
             "revision": alice.get_json(&agent).await?["revision"], "selected": selected,
             "level": "read", "records": records, "circles": []
         });
         alice.put_status(&agent, limits, StatusCode::OK).await?;
-        Ok(())
-    };
-    let level = async || -> Result<Value> {
-        let agents = alice.get_json("/api/agents").await?;
-        let mut agents = agents.as_array().into_iter().flatten();
-        let agent = agents.find(|agent| agent["id"] == *other);
-        Ok(agent.context("the other assistant")?["level"].clone())
-    };
-    limit(true, json!([id])).await?;
-
-    let wanted = json!({
-        "action": "set_access", "assistant": other, "level": "edit", "reason": "test"
-    });
-    let ask = async || {
-        env.tool_err(&jwt, "manage_assistant", wanted.clone(), "PERSON_REQUIRED")
-            .await
-    };
-    let refused = ask().await?;
-    let page = question(&refused)?;
-    let old = alice.get_json(&page).await?["change"].clone();
-    let line =
-        "It can find, read and change ordinary documents and files. Until now: find and read.";
-    assert_eq!(
-        old["effects"],
-        json!([
-            line,
-            format!("It still finds only \"Alarm\" in {}.", env.alice_space)
-        ])
-    );
-
-    // The page looks the same after the person saved the same settings again, but the answer is for the old ones.
-    limit(true, json!([id])).await?;
-    let same = alice.get_json(&page).await?["change"].clone();
-    assert_eq!(same["effects"], old["effects"]);
-    alice
-        .post_status(&page, json!({ "seen": old["seen"] }), StatusCode::CONFLICT)
-        .await?;
-
-    // Without the selection the same level opens everything.
-    limit(false, json!([])).await?;
-    alice
-        .post_status(&page, json!({ "seen": same["seen"] }), StatusCode::CONFLICT)
-        .await?;
-    assert_eq!(level().await?, "read");
-    let change = alice.answer_change(&refused, true).await?;
-    assert_eq!(
-        change["effects"],
-        json!([line, "It still finds everything you can."])
-    );
-    assert_eq!(level().await?, "edit");
+        let refused = env
+            .tool_err(&jwt, "manage_assistant", wanted.clone(), "PERSON_REQUIRED")
+            .await?;
+        let change = alice.answer_change(&refused, true).await?;
+        let line =
+            "It can find, read and change ordinary documents and files. Until now: find and read.";
+        assert_eq!(change["effects"], json!([line, stays]));
+        let now = env.tool_ok(&jwt, "orient", json!({})).await?;
+        assert_eq!(
+            (&now["level"], &now["selected_only"]),
+            (&json!("edit"), &json!(selected))
+        );
+    }
     Ok(())
 }
 
@@ -1733,13 +1725,11 @@ pub async fn the_page_names_what_matters_first(env: &TestServer) -> Result<()> {
     assert!(later["records"][0]["title_before"].is_null(), "{later}");
     assert!(later["records"][0]["by_assistant"].is_string(), "{later}");
 
-    // Going back shows the version itself.
+    // Deleting an earlier version shows that version.
     let revision = &record(&alice, codes).await?["revision"];
-    let back = json!({
-        "id": codes, "action": "restore_version", "version": 1, "expected_revision": revision, "reason": "test"
-    });
+    let delete = json!({ "ids": [codes], "action": "delete", "version": 1, "reason": "test" });
     let refused = env
-        .tool_err(&jwt, "manage_record", back, "PERSON_REQUIRED")
+        .tool_err(&jwt, "manage_record", delete, "PERSON_REQUIRED")
         .await?;
     let shown = alice.get_json(&question(&refused)?).await?;
     assert_eq!(shown["change"]["records"][0]["version"], 1, "{shown}");
@@ -2031,15 +2021,15 @@ pub async fn who_gets_a_result(env: &TestServer) -> Result<()> {
     Ok(())
 }
 
-/// Alice makes something ordinary while she shares it in another tab. The page did not show the new person.
+/// Alice allows a deletion while she shares the record in another tab. The page did not show the new person.
 pub async fn sharing_during_an_answer(env: &TestServer) -> Result<()> {
     let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
     let id = add(env, RecordKind::Document, "Alarm").await?;
     alice.set_sensitive(&id.to_string(), true).await?;
     let before = record(&alice, id).await?;
-    let ordinary = json!({ "ids": [id], "action": "mark_ordinary", "reason": "test" });
+    let delete = json!({ "ids": [id], "action": "delete", "reason": "test" });
     let refused = env
-        .tool_err(&jwt, "manage_record", ordinary, "PERSON_REQUIRED")
+        .tool_err(&jwt, "manage_record", delete, "PERSON_REQUIRED")
         .await?;
     let page = question(&refused)?;
     let seen = json!({ "seen": alice.get_json(&page).await?["change"]["seen"] });
@@ -2062,7 +2052,6 @@ pub async fn sharing_during_an_answer(env: &TestServer) -> Result<()> {
     })
     .await??;
     let now = record(&alice, id).await?;
-    assert_eq!(now["sensitive"], true, "{now}");
     assert_eq!(now["revision"], before["revision"]);
     Ok(())
 }
@@ -2202,43 +2191,303 @@ pub async fn nobody_is_renamed_during_an_answer(env: &TestServer) -> Result<()> 
     Ok(())
 }
 
-/// Bob can write through the circle already. His own new role still counts, because he keeps it if he leaves.
-pub async fn a_new_role_is_a_change(env: &TestServer) -> Result<()> {
-    let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
-    let member = format!("/api/circles/family/members/{}", env.bob_role);
-    let write = Some(json!({ "role": "write" }));
-    // Both own the circle, so only Bob can change his role.
-    env.bob_web()
-        .await?
-        .req_status(Method::PUT, &member, write, StatusCode::OK)
+/// Nobody can take something back from an owner, or put back what they do not own. So the person allows that also for
+/// something ordinary.
+pub async fn owners_and_what_is_not_yours(env: &TestServer) -> Result<()> {
+    const ACCESS: &str = "manage_record_access";
+    const CIRCLE: &str = "manage_circle";
+    let (alice, bob) = (env.alice_web().await?, env.bob_web().await?);
+    let (jwt, bob_jwt) = (env.alice_jwt()?, env.bob_jwt()?);
+    let with_reason = |mut args: Value| {
+        args["reason"] = json!("test");
+        args
+    };
+    let at_once = async |tool: &str, args: Value| env.tool_ok(&jwt, tool, with_reason(args)).await;
+    // The page, after the person allowed it.
+    let click = async |tool: &str, args: Value| -> Result<Value> {
+        let args = with_reason(args);
+        let refused = env.tool_err(&jwt, tool, args, "PERSON_REQUIRED").await?;
+        let change = alice.answer_change(&refused, true).await?;
+        result_of(env, &jwt, tool, &refused).await?;
+        Ok(change)
+    };
+    let owners = async |id: RecordUuid| -> Result<Vec<String>> {
+        let sql = "SELECT u.username FROM context.record_members m JOIN context.users u ON u.id = m.user_id
+                   WHERE m.record_id = $1 AND m.role = 'owner' ORDER BY m.user_id = $2 DESC, 1";
+        Ok(sqlx::query_scalar(sql)
+            .bind(id.as_uuid())
+            .bind(env.alice_id.as_uuid())
+            .fetch_all(&env.ephemeral_admin_pool)
+            .await?)
+    };
+    let new_owner = "It needs you, because nobody can take away what somebody owns.";
+    let (own, both) = (
+        vec![env.alice_role.clone()],
+        vec![env.alice_role.clone(), env.bob_role.clone()],
+    );
+
+    // Joint ownership. Turning it off takes nothing from anybody.
+    at_once(CIRCLE, json!({ "action": "create", "circle": "parents" })).await?;
+    let invite = json!({ "action": "add_member", "circle": "parents", "member": env.bob_role, "role": "owner" });
+    let change = click(CIRCLE, invite).await?;
+    assert_eq!(change["reason"], new_owner, "{change}");
+    assert_eq!(change["records"], json!([]), "{change}");
+    let joint = json!({ "action": "update", "circle": "parents", "auto_co_own": true, "description": "Ours" });
+    let change = click(CIRCLE, joint.clone()).await?;
+    assert_eq!(
+        change["title"],
+        "Turn on joint ownership of the circle parents"
+    );
+    assert_eq!(change["reason"], new_owner, "{change}");
+    let effects = change["effects"].to_string();
+    assert!(
+        effects.contains(&env.bob_role) && effects.contains("Ours"),
+        "{change}"
+    );
+    let off = json!({ "action": "update", "circle": "parents", "auto_co_own": false });
+    assert_eq!(at_once(CIRCLE, off).await?["description"], "Ours");
+    click(CIRCLE, joint.clone()).await?;
+    at_once(CIRCLE, json!({ "action": "create", "circle": "garage" })).await?;
+    for args in [
+        json!({ "action": "add_member", "circle": "garage", "member": env.bob_role, "role": "owner" }),
+        json!({ "action": "update", "circle": "garage", "auto_co_own": true }),
+    ] {
+        click(CIRCLE, args).await?;
+    }
+    let in_circle = async |circle: &str| -> Result<i64> {
+        let sql = "SELECT count(*) FROM context.record_circles WHERE circle = $1";
+        Ok(sqlx::query_scalar(sql)
+            .bind(circle)
+            .fetch_one(&env.ephemeral_admin_pool)
+            .await?)
+    };
+    // It is on, so only the description changes.
+    at_once(CIRCLE, joint).await?;
+
+    for kind in [RecordKind::Document, RecordKind::File] {
+        let id = add(env, kind, "Alarm").await?;
+        let other = add(env, kind, "Boiler").await?;
+
+        // Nobody new owns what a circle only reads.
+        let link = |access: &str| json!({ "action": "link_circle", "id": id, "circle": "parents", "access": access });
+        at_once(ACCESS, link("read")).await?;
+        at_once(
+            ACCESS,
+            json!({ "action": "unlink_circle", "id": id, "circle": "parents" }),
+        )
         .await?;
-    let id = add(env, RecordKind::Document, "Alarm").await?;
-    let bobs = json!({ "member": env.bob_role, "role": "read" });
-    alice
-        .post_status(&format!("{}/members", path(id)), bobs, StatusCode::CREATED)
-        .await?;
-    let family = json!({ "circle": "family", "access": "write" });
-    alice
-        .post_status(
-            &format!("{}/circles", path(id)),
-            family,
+        assert_eq!(owners(id).await?, own);
+        // A writer cannot ask for more, and a no changes nothing.
+        let owner = |ids: &[RecordUuid]| json!({ "action": "add_member", "ids": ids, "member": env.bob_role, "role": "owner", "reason": "test" });
+        env.tool_err(&bob_jwt, ACCESS, owner(&[id]), "NOT_FOUND")
+            .await?;
+        let refused = env
+            .tool_err(&jwt, ACCESS, owner(&[other]), "PERSON_REQUIRED")
+            .await?;
+        alice.answer_change(&refused, false).await?;
+        env.tool_err(&jwt, ACCESS, owner(&[other]), "REQUEST_DENIED")
+            .await?;
+        assert_eq!(owners(other).await?, own);
+        sqlx::query("DELETE FROM context.action_requests")
+            .execute(&env.ephemeral_admin_pool)
+            .await?;
+
+        // What the person cannot find is the same as what does not exist.
+        let hidden = add_for_bob(env, kind).await?;
+        let unknown = env
+            .tool_err(&jwt, ACCESS, owner(&[RecordUuid::now_v7()]), "NOT_FOUND")
+            .await?;
+        assert_eq!(
+            env.tool_err(&jwt, ACCESS, owner(&[hidden]), "NOT_FOUND")
+                .await?,
+            unknown
+        );
+
+        // Bob can read one of them already, so only the other one changes.
+        let read =
+            json!({ "action": "add_member", "id": id, "member": env.bob_role, "role": "read" });
+        at_once(ACCESS, read).await?;
+        let two = env
+            .tool_err(&jwt, ACCESS, owner(&[id, other]), "PERSON_REQUIRED")
+            .await?;
+        let shown = alice.get_json(&question(&two)?).await?["change"].clone();
+        let title = json_str(&shown, "title")?;
+        assert!(
+            title.starts_with("Make ") && title.ends_with(" an owner of \"Boiler\""),
+            "{title}"
+        );
+        let same = json!("Nothing changes for \"Alarm\".");
+        assert!(json_arr(&shown, "effects")?.contains(&same), "{shown}");
+        let remove = json!({ "action": "remove_member", "id": id, "member": env.bob_role });
+        at_once(ACCESS, remove).await?;
+        sqlx::query("DELETE FROM context.action_requests")
+            .execute(&env.ephemeral_admin_pool)
+            .await?;
+
+        let change = click(ACCESS, link("write")).await?;
+        assert_eq!(change["reason"], new_owner, "{change}");
+        let lasting = change["lasting"].to_string();
+        assert!(lasting.contains(&env.bob_role), "{change}");
+        assert_eq!(owners(id).await?, both);
+        // One of them needs the click, so both wait. Bob owns the first one already.
+        let third = add(env, kind, "Radio").await?;
+        let link = json!({ "action": "link_circle", "ids": [id, third], "circle": "garage", "access": "write" });
+        let before = in_circle("garage").await?;
+        let refused = env
+            .tool_err(&jwt, ACCESS, with_reason(link), "PERSON_REQUIRED")
+            .await?;
+        assert_eq!(in_circle("garage").await?, before);
+        alice.answer_change(&refused, true).await?;
+        assert_eq!(in_circle("garage").await?, before + 2);
+        assert_eq!(owners(third).await?, both);
+        let into = json!({ "action": "move_space", "ids": [other], "target_space": "parents" });
+        let change = click("manage_record", into).await?;
+        assert!(
+            change["lasting"].to_string().contains(&env.bob_role),
+            "{change}"
+        );
+        assert_eq!(owners(other).await?, both);
+        // All owners of the circle own it now, so nobody new does.
+        let back =
+            json!({ "action": "move_space", "ids": [other], "target_space": env.alice_space });
+        at_once("manage_record", back.clone()).await?;
+        let into = json!({ "action": "move_space", "ids": [other], "target_space": "parents" });
+        at_once("manage_record", into).await?;
+        // It stays there, so the page is about the other one.
+        let fourth = add(env, kind, "Lamp").await?;
+        let into =
+            json!({ "action": "move_space", "ids": [other, fourth], "target_space": "parents" });
+        let change = click("manage_record", into).await?;
+        assert_eq!(
+            change["title"],
+            format!("Move \"Lamp\" from {} to parents", env.alice_space)
+        );
+        let same = json!("Nothing changes for \"Boiler\".");
+        assert!(json_arr(&change, "effects")?.contains(&same), "{change}");
+        at_once("manage_record", back).await?;
+
+        // Somebody who reads it becomes an owner.
+        let kid = |action: &str, role: &str| json!({ "action": action, "id": id, "member": env.kid_role, "role": role });
+        at_once(ACCESS, kid("add_member", "read")).await?;
+        at_once(ACCESS, kid("set_member_role", "write")).await?;
+        let change = click(ACCESS, kid("set_member_role", "owner")).await?;
+        assert_eq!(change["reason"], new_owner, "{change}");
+
+        // Stepping down, and then leaving.
+        let step = json!({ "action": "set_member_role", "id": id, "member": env.alice_role, "role": "read" });
+        let change = click(ACCESS, step).await?;
+        assert_eq!(
+            change["title"],
+            "Step down as an owner of \"Alarm\", and only read it"
+        );
+        assert_eq!(
+            change["lasting"],
+            json!(["You cannot make yourself an owner of it again. Only an owner can."])
+        );
+        let leave = json!({ "action": "leave", "id": id });
+        click(ACCESS, leave).await?;
+        assert!(!owners(id).await?.contains(&env.alice_role));
+
+        // Alice owns the circle, but not what Bob shows there. She can take it out, and cannot put it back.
+        let his = env
+            .add_document(env.bob_id, &env.bob_role, "Lease", false)
+            .await?;
+        let family = json!({ "circle": "family", "access": "write" });
+        bob.post_status(
+            &format!("{}/circles", path(his)),
+            family.clone(),
             StatusCode::CREATED,
         )
         .await?;
-    alice.set_sensitive(&id.to_string(), true).await?;
-    let access = "manage_record_access";
-    let role = json!({
-        "action": "set_member_role", "id": id, "member": env.bob_role, "role": "write", "reason": "test"
-    });
-    for changed in [true, false] {
-        let refused = env
-            .tool_err(&jwt, access, role.clone(), "PERSON_REQUIRED")
+        alice
+            .post_status(
+                &format!("{}/circles", path(other)),
+                family,
+                StatusCode::CREATED,
+            )
             .await?;
+        let out = |ids: &[RecordUuid]| json!({ "action": "unlink_circle", "ids": ids, "circle": "family" });
+        let there = in_circle("family").await?;
+        let refused = env
+            .tool_err(
+                &jwt,
+                ACCESS,
+                with_reason(out(&[other, his])),
+                "PERSON_REQUIRED",
+            )
+            .await?;
+        assert_eq!(in_circle("family").await?, there);
         alice.answer_change(&refused, true).await?;
-        let done = result_of(env, &jwt, access, &refused).await?;
-        assert_eq!(done["records"][0]["changed"], changed, "{done}");
+        assert_eq!(in_circle("family").await?, there - 2);
+        for (web, id) in [(&bob, his), (&alice, other)] {
+            web.post_status(
+                &format!("{}/circles", path(id)),
+                json!({ "circle": "family", "access": "write" }),
+                StatusCode::CREATED,
+            )
+            .await?;
+        }
+        let change = click(ACCESS, out(&[his, third])).await?;
+        assert_eq!(change["title"], "Take \"Lease\" out of the circle family");
+        let same = json!("Nothing changes for \"Radio\".");
+        assert!(json_arr(&change, "effects")?.contains(&same), "{change}");
+        assert_eq!(
+            change["reason"],
+            "It needs you, because you do not own this, so you cannot put it back."
+        );
+        alice.get_status(&path(his), StatusCode::NOT_FOUND).await?;
+        bob.get_status(&path(his), StatusCode::OK).await?;
+        at_once(ACCESS, out(&[other])).await?;
     }
+
+    // The last owner cannot step down, so nobody is asked. After somebody else owns the circle too, the person can.
+    let role = |circle: &str, member: &str, role: &str| json!({ "action": "set_member_role", "circle": circle, "member": member, "role": role });
+    at_once(CIRCLE, json!({ "action": "create", "circle": "garden" })).await?;
+    let step = role("garden", &env.alice_role, "read");
+    env.tool_err(
+        &jwt,
+        CIRCLE,
+        with_reason(step.clone()),
+        "LAST_OWNER_PROTECTED",
+    )
+    .await?;
+    let invite = json!({ "action": "add_member", "circle": "garden", "member": env.bob_role, "role": "read" });
+    at_once(CIRCLE, invite).await?;
+    at_once(CIRCLE, role("garden", &env.bob_role, "write")).await?;
+    let change = click(CIRCLE, role("garden", &env.bob_role, "owner")).await?;
+    assert_eq!(change["reason"], new_owner, "{change}");
+    let change = click(CIRCLE, step).await?;
+    assert_eq!(
+        change["title"],
+        "Step down as an owner of the circle garden"
+    );
+    assert_eq!(
+        change["reason"],
+        "It needs you, because you give up a right that you cannot take back."
+    );
+    let now = env.tool_ok(&jwt, "orient", json!({})).await?;
+    let garden = json_arr(&now, "circles")?
+        .iter()
+        .find(|circle| circle["name"] == "garden")
+        .context("garden")?;
+    assert_eq!(garden["my_role"], "read", "{now}");
     Ok(())
+}
+
+async fn add_for_bob(env: &TestServer, kind: RecordKind) -> Result<RecordUuid> {
+    if kind == RecordKind::Document {
+        return env
+            .add_document(env.bob_id, &env.bob_role, "Will", false)
+            .await;
+    }
+    let file = NewFile {
+        space: &env.bob_role,
+        filename: "will.txt",
+        mime_type: "text/plain",
+        sensitive: false,
+        attach_to: None,
+    };
+    env.add_file(env.bob_id, file, b"will").await
 }
 
 /// Two records of Bob in the order of their locks.

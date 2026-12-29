@@ -112,30 +112,33 @@ BEGIN
   PERFORM pg_temp.older(asked, interval '1 minute');
   PERFORM pg_temp.same('after a day', pg_temp.result(asked), NULL);
 
-  -- What it asked to read it gets for 10 minutes, and only with the same limits.
-  PERFORM pg_temp.assistant(mom, 'reader');
-  asked := pg_temp.want('{"do":"list_sign_ins"}', '{}');
+  -- A deletion says until when an owner can restore it, and of the record only the ID.
+  PERFORM pg_temp.assistant(mom, 'bin');
+  asked := pg_temp.want('{"do":"delete"}', ARRAY[far]);
+  PERFORM pg_temp.same('an assistant deletes', pg_temp.refusal(format('SELECT context.move_to_trash(%L, 1, 3)', far)), '42501');
   PERFORM pg_temp.console(mom);
   PERFORM context.answer_request(asked, true);
-  PERFORM pg_temp.assistant(mom, 'reader');
-  PERFORM pg_temp.assistant(mom, 'reader', 'sources:read');
-  PERFORM pg_temp.same('sign-ins for a token for sources', pg_temp.result(asked), NULL);
-  PERFORM pg_temp.assistant(mom, 'reader');
-  PERFORM pg_temp.same('for 10 minutes', (SELECT (ends_at < now() + interval '11 minutes')::text FROM context.request_result(asked)), 'true');
+  PERFORM context.finish_request(asked, '{}', '{}', context.move_to_trash(far, 1, 3));
+  PERFORM pg_temp.assistant(mom, 'bin');
+  PERFORM pg_temp.same('after deleting', pg_temp.result(asked), format('done [{"id": "%s"}] []', far));
+  PERFORM pg_temp.same('the last day', (SELECT (purge_at BETWEEN now() + interval '3 days' AND now() + interval '73 hours')::text
+    FROM context.request_result(asked)), 'true');
   PERFORM pg_temp.console(mom);
-  PERFORM context.set_agent_access(agent_id, access_revision, true, 'edit', '{}', '{}') FROM context.agents WHERE client_id = 'reader';
-  PERFORM pg_temp.assistant(mom, 'reader');
-  PERFORM pg_temp.same('not with new limits', pg_temp.result(asked), NULL);
+  PERFORM context.restore_from_trash(far);
 
-  -- A record that changed since the assistant asked cannot become ordinary any more. Other changes do not care.
+  -- A record that changed since the assistant asked cannot become ordinary or be deleted any more. Other changes do
+  -- not care.
   PERFORM pg_temp.assistant(mom, 'late');
   asked := pg_temp.want('{"do":"mark_ordinary"}', ARRAY[visa]);
   other := pg_temp.want('{"do":"leave"}', ARRAY[visa]);
+  PERFORM pg_temp.want('{"do":"delete"}', ARRAY[visa]);
   PERFORM pg_temp.console(mom);
-  PERFORM pg_temp.same('both wait', (SELECT count(*)::text FROM context.action_requests WHERE id IN (asked, other)), '2');
+  PERFORM pg_temp.same('both wait', (SELECT count(*)::text FROM context.action_requests
+    WHERE id IN (asked, other) OR action ->> 'do' = 'delete'), '3');
   UPDATE context.records SET archived_at = now() WHERE id = visa;
   UPDATE context.records SET archived_at = NULL WHERE id IN (bank, visa);
-  PERFORM pg_temp.same('one waits', (SELECT string_agg(id::text, ' ') FROM context.action_requests WHERE id IN (asked, other)), other::text);
+  PERFORM pg_temp.same('one waits', (SELECT string_agg(id::text, ' ') FROM context.action_requests
+    WHERE id IN (asked, other) OR action ->> 'do' = 'delete'), other::text);
   PERFORM pg_temp.same('allow what changed', context.answer_request(asked, true)::text, NULL);
   PERFORM pg_temp.assistant(mom, 'late');
   PERFORM pg_temp.same('its result', pg_temp.result(asked), NULL);

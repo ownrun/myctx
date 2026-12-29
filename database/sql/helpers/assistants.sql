@@ -54,3 +54,18 @@ EXCEPTION WHEN OTHERS THEN
   RETURN SQLSTATE;
 END;
 $$;
+-- The same with the reason, such as person_required, or "nothing" if a policy hides the row. It changes nothing.
+CREATE FUNCTION pg_temp.attempt(p_statement text) RETURNS text
+LANGUAGE plpgsql AS $$
+DECLARE
+  n integer;
+  why text;
+BEGIN
+  EXECUTE p_statement;
+  GET DIAGNOSTICS n = ROW_COUNT;
+  RAISE EXCEPTION 'undo' USING DETAIL = CASE n WHEN 0 THEN 'nothing' ELSE 'allowed' END;
+EXCEPTION WHEN OTHERS THEN
+  GET STACKED DIAGNOSTICS why = PG_EXCEPTION_DETAIL;
+  RETURN coalesce(nullif(why, ''), SQLSTATE);
+END;
+$$;

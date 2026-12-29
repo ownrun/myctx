@@ -3,7 +3,7 @@
 use jiff::Timestamp;
 use myctx_caller::{Caller, ServiceError};
 use myctx_db::tx::UserTx;
-use myctx_db::{RowValidated, from_sqlx, to_raw_uuids};
+use myctx_db::{from_sqlx, to_raw_uuids};
 use myctx_types::{
     AclRole, AgentId, AuthScope, CircleName, RecordKind, RecordLevel, RecordPrefix, RecordUuid,
     SpaceName, StoredOidcIssuer,
@@ -141,24 +141,6 @@ pub async fn all(tx: &mut UserTx) -> Result<Vec<AgentDirectoryEntry>, ServiceErr
              FROM context.agents g WHERE g.last_seen IS NOT NULL ORDER BY g.last_seen DESC,g.agent_id"
         ).fetch_all(&mut **tx).await.map_err(from_sqlx)?;
     Ok(rows.into_iter().map(|row| row.0).collect())
-}
-
-/// The ID of the assistant that calls, and whether the person limited it to a selection.
-pub async fn calling_assistant(
-    Access { pools }: &Access,
-    caller: &Caller,
-) -> Result<(AgentId, bool), ServiceError> {
-    pools
-        .with_read_tx(caller, |tx| {
-            Box::pin(async move {
-                let row = sqlx::query("SELECT current_setting('myctx.agent_id') AS id")
-                    .fetch_one(&mut **tx)
-                    .await
-                    .map_err(from_sqlx)?;
-                Ok((row.validated("id")?, crate::only_selected_in_tx(tx).await?))
-            })
-        })
-        .await
 }
 
 pub async fn new_agents_limited(

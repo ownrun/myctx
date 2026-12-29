@@ -226,7 +226,7 @@ fn QuestionForm(
                         .collect_view())}
                 </div>
                 <p class="question-note">
-                    "This is for the whole record, also after it changes. The assistant cannot delete it, and asks you again before it shares it."
+                    "This is for the whole record, also after it changes. If it may change the record, it can also bring back an earlier version, which everybody with access can then read. The assistant asks you again before it shares or deletes it."
                 </p>
                 {move || error.get().map(|message| view! { <FlashError message /> })}
                 <div class="question-actions">

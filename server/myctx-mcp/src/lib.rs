@@ -110,7 +110,7 @@ Writing:
 - A PDF or scan without text is found only by its name. Save what it says as its `body`, or offer that.
 
 Access, Files & Sources:
-- Use `manage_circle`/`manage_record_access` only if asked. Attached files are not shared with their document. Confirm before adding an `owner` or `move_space`.
+- Use `manage_circle`/`manage_record_access` only if asked. Attached files are not shared with their document. Confirm before `move_space`.
 - Files: `search_files`, `get_file`, `upload_file` (small direct uploads), `create_upload_link` (`raw_upload_url` PUT, or `upload_url` for a phone). Attach with `manage_record_links`.
 - Sources (IMAP + Paperless): `search_sources`, `get_source_document`, `import_source_document`, `manage_source` (never ask for passwords).";
 
@@ -302,7 +302,7 @@ impl MyctxMcpServer {
 
     #[tool(
         name = "manage_record",
-        description = "Archive, restore, move a document or file across spaces (`move_space`), go back to an earlier `version`, or change if it is sensitive. Attached files are records of their own: name them in `ids` to change them too. Only the person can delete. They may first have to allow it (`approval_url`).",
+        description = "Archive, restore, move a document or file across spaces (`move_space`), go back to an earlier `version`, or change if it is sensitive. Attached files are records of their own: name them in `ids` to change them too. The person may first have to allow it (`approval_url`), always to delete.",
         annotations(
             title = "Manage Record",
             read_only_hint = false,
@@ -426,7 +426,7 @@ impl MyctxMcpServer {
 
     #[tool(
         name = "manage_assistant",
-        description = "Only when asked: show or limit assistants, end approvals, show who opened a sensitive record or the latest sign-ins. The person allows each call (`approval_url`).",
+        description = "Only when asked: change what you may do (`set_access`, the person allows it at `approval_url`). The rest gives a link for them.",
         annotations(
             title = "Manage Assistants",
             read_only_hint = false,

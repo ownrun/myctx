@@ -22,7 +22,7 @@ use crate::tools::{
     require_scopes,
 };
 
-/// Assistants are not asked to confirm, because PostgreSQL never lets them share something sensitive. The person is.
+/// Assistants are not asked to confirm, because PostgreSQL leaves it to the person where that is needed.
 pub(crate) const SENSITIVE_IS_REFUSED: bool = true;
 
 const MCP_CIRCLE_DETAIL: CircleDetailOptions =
@@ -47,12 +47,19 @@ fn circle_detail_to_output(c: CircleDetail, action: &'static str) -> ManageCircl
     }
 }
 
-/// What to ask the person for if the circle holds something sensitive, or if a member leaves.
+/// What to ask the person for if PostgreSQL leaves it to them.
 fn circle_to_ask(input: &ManageCircleInput) -> Option<AssistantAction> {
     let circle = CircleName::try_new(&input.circle).ok()?;
     match input.action {
         ManageCircleAction::Restore => return Some(AssistantAction::RestoreCircle { circle }),
         ManageCircleAction::Leave => return Some(AssistantAction::LeaveCircle { circle }),
+        ManageCircleAction::Update => {
+            let description = input.description.as_ref().map(ShortDescription::try_new);
+            return Some(AssistantAction::JoinOwnership {
+                circle,
+                description: description.transpose().ok()?,
+            });
+        }
         _ => {}
     }
     let member = normalize_member_role(input.member.as_deref()?, "member").ok()?;
@@ -85,7 +92,7 @@ pub async fn manage_circle(
     }
     let (action, reason) = (circle_to_ask(&input), input.reason.clone());
     let result = change_circle(deps, auth, input).await;
-    or_ask(deps, auth, &reason, None, action, result).await
+    or_ask(deps, auth, &reason, action, result).await
 }
 
 async fn change_circle(
@@ -325,7 +332,7 @@ async fn unshare_many(
     })
 }
 
-/// What to ask the person for if a record is sensitive.
+/// What to ask the person for if PostgreSQL leaves it to them.
 fn access_to_ask(input: &ManageRecordAccessInput) -> Option<AssistantAction> {
     let ids = match &input.ids {
         Some(ids) => parse_ids(ids).ok()?,
@@ -343,25 +350,19 @@ fn access_to_ask(input: &ManageRecordAccessInput) -> Option<AssistantAction> {
             ids,
             with: ShareWith::Circle(circle()?, input.access.unwrap_or(CircleLinkAccess::Write)),
         },
-        ManageRecordAccessAction::RemoveMember => AssistantAction::Unshare {
-            ids,
-            with: UnshareWith::Member(member()?),
-        },
         ManageRecordAccessAction::UnlinkCircle => AssistantAction::Unshare {
             ids,
-            with: UnshareWith::Circle(circle()?),
+            circle: circle()?,
         },
         ManageRecordAccessAction::SetMemberRole => AssistantAction::SetMemberRole {
             ids: one(ids)?,
             member: member()?,
             role: input.role?,
         },
-        ManageRecordAccessAction::SetCircleAccess => AssistantAction::SetCircleAccess {
-            ids: one(ids)?,
-            circle: circle()?,
-            access: input.access?,
-        },
         ManageRecordAccessAction::Leave => AssistantAction::Leave { ids: one(ids)? },
+        ManageRecordAccessAction::RemoveMember | ManageRecordAccessAction::SetCircleAccess => {
+            return None;
+        }
     })
 }
 
@@ -375,7 +376,7 @@ pub async fn manage_record_access(
     }
     let (action, reason) = (access_to_ask(&input), input.reason.clone());
     let result = change_access(deps, auth, input).await;
-    or_ask(deps, auth, &reason, None, action, result).await
+    or_ask(deps, auth, &reason, action, result).await
 }
 
 async fn change_access(

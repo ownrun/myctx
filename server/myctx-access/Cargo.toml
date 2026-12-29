@@ -7,6 +7,7 @@ description = "Who can open the records of myctx: circles, sharing, assistants a
 
 [dependencies]
 jiff = { workspace = true }
+jiff-sqlx = { workspace = true }
 myctx-caller = { workspace = true }
 myctx-db = { workspace = true }
 myctx-types = { workspace = true }

@@ -98,8 +98,9 @@ BEGIN
     (mom, NULL, 'context:read,vault:read', NULL, 'f:find read d:find read F:find read D:find read'),
     (dad, NULL, 'console:full', NULL, 'f:find read share d:find read share F:find read share D:find read share'),
     (lee, NULL, 'console:full', NULL, 'f: d: F: D:'),
-    -- The level of an assistant limits it for both kinds. Sensitive records only show that they exist.
-    (mom, aid, every, 'edit', 'f:find read change share d:find read change share F:find D:find'),
+    -- The level of an assistant limits it for both kinds. Sensitive records only show that they exist. What it may do
+    -- with the share of one is in the tests of 05_sharing.
+    (mom, aid, every, 'edit', 'f:find read change share d:find read change share F:find share D:find share'),
     (mom, aid, every, 'read', 'f:find read d:find read F:find D:find'),
     (mom, aid, every, 'find', 'f:find d:find F:find D:find'),
     -- Its sign-in limits it too. A token for files finds no documents, one for documents finds files.
@@ -110,7 +111,7 @@ BEGIN
     (mom, aid, 'sharing:write', 'edit', 'f: d: F: D:'),
     (mom, aid, '', 'edit', 'f: d: F: D:'),
     -- An assistant is never the console, and an unknown one gets nothing.
-    (mom, aid, 'console:full', 'edit', 'f:find read change share d:find read change share F:find D:find'),
+    (mom, aid, 'console:full', 'edit', 'f:find read change share d:find read change share F:find share D:find share'),
     (mom, repeat('b', 64), every, 'edit', 'f: d: F: D:')
   ) c (person, agent, scopes, level, expected) LOOP
     RESET ROLE;

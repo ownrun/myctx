@@ -243,6 +243,8 @@ BEGIN
   IF pg_trigger_depth() = 1 AND NOT context.is_operator() AND NOT context.may_share(OLD.id) THEN
     RAISE EXCEPTION 'permission denied: changing the space of a record requires sharing:write'
       USING ERRCODE = '42501', DETAIL = 'sharing_scope_required';
+  ELSIF pg_trigger_depth() = 1 AND OLD.sensitive AND context.is_assistant() THEN
+    RAISE EXCEPTION 'Only a person can move a sensitive record' USING ERRCODE = '42501', DETAIL = 'person_required';
   END IF;
   RETURN NEW;
 END;

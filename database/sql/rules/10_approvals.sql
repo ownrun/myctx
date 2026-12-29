@@ -25,7 +25,7 @@ LANGUAGE sql SET search_path = pg_catalog, pg_temp AS $$
   INSERT INTO mcp.auth_audit_log (occurred_at, user_id, action, actor, details)
   SELECT clock_timestamp(), q.user_id, 'request.' || p_event, p_actor, jsonb_strip_nulls(jsonb_build_object(
     'request_id', q.id, 'do', q.action ->> 'do', 'record_id', q.records[1], 'records', cardinality(q.records),
-    'circle', q.circle, 'agent_id', a.agent_id, 'issuer', a.issuer, 'client_id', a.client_id))
+    'version', q.action -> 'version', 'circle', q.circle, 'agent_id', a.agent_id, 'issuer', a.issuer, 'client_id', a.client_id))
   FROM context.agents a WHERE a.user_id = q.user_id AND a.agent_id = q.agent_id
 $$;
 
@@ -57,7 +57,7 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
   SELECT num_nonnulls(q.denied_at, q.done_at) = 0 AND q.answer_until > clock_timestamp() AND EXISTS (
     SELECT FROM context.agents a
     WHERE a.user_id = q.user_id AND a.agent_id = q.agent_id AND a.access_revision = q.access_revision)
-    AND (q.action ->> 'do' <> 'mark_ordinary' OR NOT EXISTS (
+    AND (q.action ->> 'do' NOT IN ('mark_ordinary', 'delete') OR NOT EXISTS (
       SELECT FROM unnest(q.records, q.revisions) x (id, revision) WHERE NOT EXISTS (
         SELECT FROM context.records r JOIN context.record_members m ON m.record_id = r.id
         WHERE r.id = x.id AND r.revision = x.revision AND r.deleted_at IS NULL AND m.user_id = q.user_id AND m.role = 'owner')))
@@ -310,7 +310,7 @@ DECLARE
   uid uuid := context._acting_enabled_user_id();
   client jsonb := nullif(current_setting('myctx.secret_client', true), '')::jsonb;
   what text := p_action ->> 'do';
-  about_assistants boolean := what IN ('list_assistants', 'set_assistant_access', 'end_approvals', 'list_reads', 'list_sign_ins');
+  about_itself boolean := what = 'set_assistant_access';
   agent context.agents;
   request context.action_requests;
   denied timestamptz;
@@ -325,24 +325,21 @@ BEGIN
   END IF;
   -- What the assistant may never ask for, whoever it is: more than its scopes, level and selection allow with something
   -- ordinary. IF ends at the first THEN outside of parentheses.
-  IF (CASE WHEN about_assistants THEN
+  IF (CASE WHEN about_itself THEN
         NOT (context.has_scope('context:read') OR context.has_scope('vault:read'))
-        OR agent.selected_only AND (what NOT IN ('set_assistant_access', 'end_approvals')
-          OR p_action ->> 'assistant' IS DISTINCT FROM agent.agent_id)
+        OR p_action ->> 'assistant' IS DISTINCT FROM agent.agent_id
       ELSE context.agent_level() < 3
-        OR NOT context.has_scope('sharing:write') AND what NOT IN ('mark_ordinary', 'restore_version') END)
+        OR NOT context.has_scope('sharing:write') AND what NOT IN ('mark_ordinary', 'delete')
+        -- Leaving a circle opens nothing, and with records each of them counts below.
+        OR p_circle IS NOT NULL AND cardinality(p_records) = 0 AND what <> 'leave_circle'
+          AND NOT context.may_open_circles() END)
      OR EXISTS (SELECT FROM unnest(p_records) x (id) LEFT JOIN context.records r ON r.id = x.id
-       WHERE context.my_record_access(x.id) < 1 OR context.my_level(r.kind) < 3 AND what <> 'list_reads') THEN
+       WHERE context.my_record_access(x.id) < 1 OR context.my_level(r.kind) < 3) THEN
     RAISE EXCEPTION 'This assistant cannot ask for this change' USING ERRCODE = '42501', DETAIL = 'assistant_cannot_ask';
-  END IF;
-  -- It can find a file with a sign-in for documents, but would not get the list. See context.request_result.
-  IF what = 'list_reads' AND NOT context.has_scope('vault:read')
-     AND EXISTS (SELECT FROM context.records r WHERE r.id = ANY(p_records) AND r.kind = 'file') THEN
-    RAISE EXCEPTION 'This sign-in cannot read files' USING ERRCODE = '42501', DETAIL = 'file_scope_required';
   END IF;
   -- Apps that cannot be identified share one entry, so nobody knows which one would get this. An ordinary record even
   -- stays open to all of them.
-  IF agent.client_id = 'external-as' AND (about_assistants OR what = 'mark_ordinary') THEN
+  IF agent.client_id = 'external-as' AND (about_itself OR what = 'mark_ordinary') THEN
     RETURN QUERY SELECT 'link', NULL::timestamptz, NULL::uuid;
     RETURN;
   END IF;
@@ -390,7 +387,7 @@ $$;
 
 -- The person answers a request once. Returns the change that the server makes now, in the same transaction, or
 -- NULL if there is no such open request. The history says who asked for the change. The assistant can get the result
--- for a day, but what it asked to read only for 10 minutes.
+-- for a day.
 CREATE FUNCTION context.answer_request(p_request uuid, p_allow boolean) RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -405,14 +402,15 @@ BEGIN
   PERFORM FROM context.users u WHERE u.id = (
     SELECT q.person FROM context.action_requests q WHERE q.id = p_request AND q.user_id = uid) FOR KEY SHARE;
   -- Editing and sharing these waits, so what the next statement and the person see is still true when they change.
+  PERFORM context.lock_to_delete(q.records) FROM context.action_requests q
+  WHERE p_allow AND q.id = p_request AND q.user_id = uid AND q.action ->> 'do' = 'delete';
   PERFORM FROM context.records r WHERE p_allow AND r.id = ANY(ARRAY(
     SELECT unnest(q.records) FROM context.action_requests q
     WHERE q.id = p_request AND q.user_id = uid AND q.action ->> 'do' = 'mark_ordinary')) ORDER BY r.id FOR UPDATE;
   UPDATE context.action_requests q SET
     done_at = CASE WHEN p_allow THEN clock_timestamp() END,
     denied_at = CASE WHEN NOT p_allow THEN clock_timestamp() END,
-    answer_until = clock_timestamp() + CASE WHEN p_allow AND q.action ->> 'do' IN ('list_assistants', 'list_reads', 'list_sign_ins')
-      THEN interval '10 minutes' ELSE interval '1 day' END
+    answer_until = clock_timestamp() + interval '1 day'
   WHERE q.id = p_request AND q.user_id = uid AND context.request_open(q)
   RETURNING * INTO request;
   IF NOT FOUND THEN RETURN NULL; END IF;
@@ -427,9 +425,11 @@ $$;
 
 -- Keep the result of a change that the person just allowed, in the same transaction. It holds only IDs and revisions.
 -- The titles come with the question for the result, because the assistant can have lost a record by then.
-CREATE FUNCTION context.finish_request(p_request uuid, p_unchanged uuid[], p_files_left_out uuid[]) RETURNS void
+CREATE FUNCTION context.finish_request(
+  p_request uuid, p_unchanged uuid[], p_files_left_out uuid[], p_purge_at timestamptz DEFAULT null
+) RETURNS void
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-  UPDATE context.action_requests q SET unchanged = p_unchanged, files_left_out = p_files_left_out,
+  UPDATE context.action_requests q SET unchanged = p_unchanged, files_left_out = p_files_left_out, purge_at = p_purge_at,
     revisions = ARRAY(SELECT r.revision FROM unnest(q.records) WITH ORDINALITY x (id, position)
       LEFT JOIN context.records r ON r.id = x.id ORDER BY x.position)
   WHERE q.id = p_request AND q.user_id = context._acting_enabled_user_id() AND context.is_console()
@@ -443,11 +443,11 @@ $$;
 --   denied: it cannot ask about the same before ends_at.
 --   done: the person allowed it. A record that the assistant cannot find any more has only its ID.
 CREATE FUNCTION context.request_result(p_request uuid) RETURNS TABLE (
-  status text, ends_at timestamp with time zone, action jsonb, records jsonb, files_left_out jsonb
+  status text, ends_at timestamp with time zone, records jsonb, files_left_out jsonb, purge_at timestamptz
 )
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   SELECT CASE WHEN q.denied_at IS NOT NULL THEN 'denied' WHEN q.done_at IS NOT NULL THEN 'done' ELSE 'pending' END,
-    q.answer_until, context.request_action(q),
+    q.answer_until,
     (SELECT coalesce(jsonb_agg(CASE WHEN r.id IS NULL THEN jsonb_build_object('id', x.id) ELSE jsonb_build_object(
         'id', r.id, 'kind', r.kind, 'title', r.title, 'revision', x.revision, 'changed', r.id <> ALL(q.unchanged)) END
         ORDER BY x.position), '[]')
@@ -455,16 +455,14 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
       LEFT JOIN context.records r ON r.id = x.id AND context.my_record_access(r.id) >= 1),
     (SELECT coalesce(jsonb_agg(jsonb_build_object('id', r.id, 'title', r.title, 'sensitive', r.sensitive)
         ORDER BY lower(r.title), r.id), '[]')
-      FROM context.records r WHERE r.id = ANY(q.files_left_out) AND context.my_record_access(r.id) >= 1)
-  FROM context.action_requests q JOIN context.agents a USING (user_id, agent_id)
+      FROM context.records r WHERE r.id = ANY(q.files_left_out) AND context.my_record_access(r.id) >= 1), q.purge_at
+  FROM context.action_requests q
   WHERE q.id = p_request AND q.user_id = context._acting_enabled_user_id()
     AND q.agent_id = nullif(current_setting('myctx.agent_id', true), '') AND q.answer_until > clock_timestamp()
     AND (context.has_scope('context:read') OR context.has_scope('vault:read') AND q.circle IS NULL)
     AND NOT EXISTS (SELECT FROM context.records r WHERE r.id = ANY(q.records)
       AND NOT context.has_scope(CASE r.kind WHEN 'file' THEN 'vault:read' ELSE 'context:read' END))
-    AND (q.denied_at IS NOT NULL OR context.request_open(q) OR q.done_at IS NOT NULL
-      -- The server reads these when the assistant asks for the result, so the limits must be those that the person knew.
-      AND (q.action ->> 'do' NOT IN ('list_assistants', 'list_reads', 'list_sign_ins') OR a.access_revision = q.access_revision))
+    AND (num_nonnulls(q.denied_at, q.done_at) > 0 OR context.request_open(q))
 $$;
 
 -- End approvals and open questions. A denial stays, unless the person ends it.
@@ -659,7 +657,7 @@ context.ask_action(jsonb, uuid[], text, text, boolean),
 context.request_open(context.action_requests), context.request_action(context.action_requests),
 context.agent_paused_until(context.agents),
 context.answer_request(uuid, boolean),
-context.finish_request(uuid, uuid[], uuid[]), context.request_result(uuid),
+context.finish_request(uuid, uuid[], uuid[], timestamptz), context.request_result(uuid),
 context.end_approvals(uuid[]), context.end_denials(text), context.lock_approvals(uuid[], text),
 context.read_approved(uuid, integer), context.read_approved_pages(uuid),
 context.log_opened(uuid), context.record_reads(uuid) TO myctx_user;

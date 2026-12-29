@@ -187,6 +187,13 @@ BEGIN
     NEW.added_by := v_actor;
     NEW.added_at := now();
     RETURN NEW;
+  ELSIF TG_OP = 'DELETE' THEN
+    -- The owner of a circle can take out what others put in, but cannot put it back.
+    IF context.is_assistant() AND pg_trigger_depth() = 1 AND context.my_record_access(OLD.record_id) < 3 THEN
+      RAISE EXCEPTION 'Only a person can take record % of somebody else out of a circle', OLD.record_id
+        USING ERRCODE = '42501', DETAIL = 'person_required';
+    END IF;
+    RETURN OLD;
   END IF;
 
   NEW.record_id := OLD.record_id;
@@ -196,7 +203,7 @@ BEGIN
   RETURN NEW;
 END;
 $$;
-CREATE TRIGGER trg_record_circles_before_write BEFORE INSERT OR UPDATE ON context.record_circles
+CREATE TRIGGER trg_record_circles_before_write BEFORE INSERT OR DELETE OR UPDATE ON context.record_circles
 FOR EACH ROW EXECUTE FUNCTION context.trg_record_circles_before_write();
 
 CREATE FUNCTION context.trg_record_members_before_write() RETURNS trigger
@@ -206,6 +213,16 @@ DECLARE
   v_actor        UUID := context.acting_person();
   v_other_owners INTEGER;
 BEGIN
+  -- Nobody can take a record back from an owner. This also stops sharing with and moving to a circle with joint
+  -- ownership, if one of its owners does not own the record yet. A record of this transaction is new.
+  IF TG_OP <> 'DELETE' AND NEW.role = 'owner' AND context.is_assistant()
+    AND EXISTS (SELECT FROM context.records WHERE id = NEW.record_id AND created_at <> now())
+    AND NOT EXISTS (
+      SELECT FROM context.record_members WHERE record_id = NEW.record_id AND user_id = NEW.user_id AND role = 'owner') THEN
+    RAISE EXCEPTION 'Only a person can add an owner to record %', NEW.record_id
+      USING ERRCODE = '42501', DETAIL = 'person_required';
+  END IF;
+
   IF TG_OP = 'INSERT' THEN
     IF NEW.user_id IS NULL OR NOT EXISTS (SELECT 1 FROM context.users WHERE id = NEW.user_id) THEN
       RAISE EXCEPTION 'User % does not exist', NEW.user_id
@@ -246,6 +263,10 @@ BEGIN
         RAISE EXCEPTION 'Cannot demote the last owner of record %', OLD.record_id
           USING ERRCODE = '23514', DETAIL = 'last_owner_protected';
       END IF;
+      IF context.is_assistant() THEN
+        RAISE EXCEPTION 'Only a person can step down as an owner of record %', OLD.record_id
+          USING ERRCODE = '42501', DETAIL = 'person_required';
+      END IF;
     END IF;
     RETURN NEW;
   END IF;
@@ -269,6 +290,10 @@ BEGIN
       RAISE EXCEPTION 'Cannot remove the last owner from record %', OLD.record_id
         USING ERRCODE = '23514', DETAIL = 'last_owner_protected';
     END IF;
+  END IF;
+  IF OLD.user_id = v_caller_id AND context.is_assistant() THEN
+    RAISE EXCEPTION 'Only a person can give up their access to record %', OLD.record_id
+      USING ERRCODE = '42501', DETAIL = 'person_required';
   END IF;
 
   RETURN OLD;
@@ -307,7 +332,7 @@ BEGIN
      AND context.my_record_access(NEW.record_id) < 3 THEN
     RAISE EXCEPTION 'permission denied: only an owner can share record %', NEW.record_id
       USING ERRCODE = '42501', DETAIL = 'owner_access_required';
-  -- It can also have become sensitive during the wait.
+  -- An assistant leaves a sensitive one to the person. It can also have become sensitive during the wait.
   ELSIF pg_trigger_depth() = 1 AND NOT context.is_operator() AND NOT context.may_change(NEW.record_id) THEN
     RAISE EXCEPTION 'permission denied: only a person can share record %', NEW.record_id
       USING ERRCODE = '42501', DETAIL = 'person_required';

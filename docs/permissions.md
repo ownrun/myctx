@@ -285,13 +285,13 @@ The **Assistant needs** column is about ordinary records. **Edit** there means t
 | Change the text, title, tags, dates or prefix. The text of a file is its description | `write` | Edit, or an approval to edit | Function |
 | Replace a file | `write` | Edit, or an approval to edit | Function |
 | Open an earlier version | `read`, [from the start of your access](#48-history) | Read, or an approval | Row rule. Function with an approval |
-| Restore an earlier version | `write` | Edit, or an approval to edit. For a sensitive one it [asks for that](#requests) | Function |
+| Restore an earlier version | `write` | Edit, or an approval to edit | Function |
 | Archive or restore | `owner` | Edit, also for a sensitive one | Row rule and trigger |
-| Move to another space | `owner`, plus `write` in the target circle | Edit and `sharing:write`. For a sensitive one it [asks for that](#requests) | Row rule and trigger |
+| Move to another space | `owner`, plus `write` in the target circle | Edit and `sharing:write`. For a sensitive one, or if it adds an owner, it [asks for that](#requests) | Row rule and trigger |
 | Make it sensitive | `owner` | Edit | Function |
 | Make it ordinary again | `owner` | It [asks for that](#requests) | Function |
 | Create or upload it as sensitive | As for an ordinary one | Edit | Function |
-| [Delete, and restore from the trash](#trash) | `owner` | Only in the console | Function |
+| [Delete, and restore from the trash](#trash) | `owner` | Delete with a [click](#requests) of the person. Restoring only in the console | Function |
 | See or use an `external_key` you set | `read` to see, `write` to save | Find to see, Edit to save | Row rule. Saving by function |
 | Set or remove your own `external_key` | `write` | Edit, or an approval to edit | Function |
 | Set a key reserved for mail or Paperless imports, or remove it | Owner of that source to set, `write` to remove | Edit. An approval does not count, and only a person removes it if a file on the document is sensitive | Trigger. Removing by row rule and trigger |
@@ -309,7 +309,7 @@ Everyone who can find a record sees all its direct members and the names of all 
 
 ### 4.4 Sharing a document or file
 
-These rules are the same for documents and files. An assistant needs `sharing:write` and the level Edit. For a sensitive record it [asks for each change](#requests).
+These rules are the same for documents and files. An assistant needs `sharing:write` and the level Edit, and [asks for some of these changes](#requests).
 
 | Action | Role needed | Enforced by |
 | --- | --- | --- |
@@ -346,15 +346,15 @@ Nothing is shared together with something else. When you share, move or archive 
 | Create in a circle | Circle writer | No |
 | Make a shared record ordinary | Record owner. People already had access, but now their assistants have it too | No |
 | Raise a person's role or a circle link's level | Record owner | No |
-| Invite someone to a circle | Circle owner | Yes, if any record in the circle is sensitive |
+| Invite someone to a circle | Circle owner | Yes, if any record in the circle is sensitive, in use or archived |
 | Raise a member's role | Circle owner | No |
-| Restore an archived circle | Circle owner | Yes, if any record in the circle is sensitive |
+| Restore an archived circle | Circle owner | Yes, if any record in the circle is sensitive, in use or archived |
 | Accept an invite that includes circles | The invited person | No |
 | Assign an owner or merge accounts | An operator | No |
 
 Only the server asks. For a circle, the owner is told that there is a sensitive record, even if they cannot open it, but not which one.
 
-An assistant cannot confirm this. PostgreSQL refuses it: sharing or moving a sensitive record by row rule and trigger, and inviting to a circle that holds one, raising a role in it or restoring it by trigger. The assistant gets a link instead, where the person can [allow that change](#requests).
+An assistant cannot confirm this. Triggers refuse it: sharing or moving a sensitive record, and inviting to a circle that holds one or restoring it. The same goes for a new owner of any record or circle that exists. The assistant gets a link instead, where the person can [allow that change](#requests).
 
 <a name="45-circles"></a>
 
@@ -365,11 +365,11 @@ An assistant cannot confirm this. PostgreSQL refuses it: sharing or moving a sen
 | See a circle and its members | Any member, also when archived. The console lists archived circles only to owners | `context:read` | Row rule. Console list by server |
 | Create | Any enabled person | Edit and `context:write` | Row rule |
 | Archive or restore | Circle `owner` | `sharing:write`, `context:write` and `vault:write`, and the level [Edit](#levels) | Row rule |
-| Change settings | Circle `owner`, active circle | The same | Row rule. Active circle by server |
-| Invite or change a role | Circle `owner`, active circle | The same | Row rule and trigger. For a new role in an archived circle, server |
+| Change settings | Circle `owner`, active circle | The same, and a [click](#requests) of the person to turn joint ownership on | Row rule and trigger. Active circle by server |
+| Invite or change a role | Circle `owner`, active circle | The same, and a [click](#requests) of the person for a new owner, or to invite if the circle holds something sensitive | Row rule and trigger. For a new role in an archived circle, server |
 | Remove a member | Circle `owner`, active circle | The same, and a [click](#requests) of the person | Row rule and trigger |
 | Change or remove another owner | Nobody | - | Row rule and trigger |
-| Step down as owner | Yourself, if another owner remains, active circle | `sharing:write`, `context:write` and `vault:write`, and the level [Edit](#levels) | Row rule and trigger |
+| Step down as owner | Yourself, if another owner remains, active circle | `sharing:write`, `context:write` and `vault:write`, the level [Edit](#levels) and a [click](#requests) of the person | Row rule and trigger |
 | Leave, also when archived | Any member, except the last owner | `sharing:write`, the level Edit and a [click](#requests) of the person | Row rule and trigger |
 | Rename or delete | Nobody | - | Trigger and grant |
 
@@ -424,7 +424,7 @@ A version keeps the title, text, tags and dates, and for a file also the content
 
 ### 4.10 Trash
 
-Only owners can delete, only in the console, and only what they can see. A function checks all of this.
+Only owners can delete, and only what they can see. An assistant can ask for it, and then the person allows it with a [click](#requests). Everything else about the trash is only in the console. A function checks all of this.
 
 | Rule | Enforced by |
 | --- | --- |
@@ -533,25 +533,32 @@ Nothing starts a paused time again: one day stays one day.
 
 ### Changes that the person allows once
 
-Some changes of a sensitive record are not covered by an approval: sharing it or changing who can use it, moving it, making it ordinary and going back to an earlier version. The same is true for inviting to a circle that holds one, raising a role in it and restoring it, and for removing a member of any circle or leaving it. An assistant that tries one of these gets a link. The person sees there what would change and who gets or loses access, and allows it or not. Then the server makes the change as the person.
+Some changes matter so much that an assistant only starts them, and no approval covers them:
 
-In the same way an assistant can ask to change what an assistant may do, to end approvals, and to read the list of assistants, who opened a sensitive record, or the latest sign-ins. It can do that at every level. To ask who opened a file, its sign-in needs `vault:read`.
+- **Something sensitive:** sharing or moving it, and making it ordinary. Also inviting to a circle that holds something sensitive, in use or archived, and restoring such a circle.
+- **A new owner** of any record or circle that exists, also through [joint ownership](sharing.md#joint-ownership) by sharing or moving a record, and turning joint ownership on for a circle that exists. A record counts as new only until it is saved.
+- **Losing something:** leaving a record or circle, stepping down as an owner, removing a member of a circle, and taking a record that the person does not own out of a circle.
+- **Deleting** a record or an earlier version of it. It goes to the [trash](#trash).
+
+It does the opposite at once: it can stop sharing something sensitive, and let somebody edit it who can read it already. An assistant that tries one of the changes above gets a link. The person sees there what would change and who gets or loses access, and allows it or not. Then the server makes the change as the person.
+
+In the same way an assistant can ask for another level or other limits of its own, at every level. For everything else about assistants, logs and sign-ins it gets a link to the page, and the person sees or does it there. The link is the same for what does not exist.
 
 | Rule | Enforced by |
 | --- | --- |
 | About a record or circle, an assistant can only ask for what its scopes, level and limits allow with an ordinary one. Below the level Edit, everything but editing is refused, not asked. | Function |
-| An app that cannot be identified gets a link to the page in the console, and no request, for making a record ordinary and for everything about assistants or logs. The person makes the change there. | Function |
-| The server tries the change first and undoes it. What cannot work, or names an old revision, is refused at once, without a question. Making a record ordinary is only checked, because trying it would decrypt the text. What an assistant may do is not tried, and always gets a link. | Server |
+| An app that cannot be identified gets a link to the page in the console, and no request, for making a record ordinary and for other limits. The person makes the change there. | Function |
+| The server tries the change first and undoes it. What cannot work is refused at once, without a question. Making a record ordinary is only checked, because trying it would decrypt the text. What an assistant may do is not tried, and always gets a link. | Server |
 | Only the person answers, once, in the console. | Function |
 | The change is made in the same transaction as the answer, with the person's own rights. The people in it are those that the assistant named, also after somebody changes a username. | Row rules and triggers |
 | It is made only if it would still do what the page showed. Otherwise the question stays open and the page has to be loaded again. | Server |
-| A record that changed since the assistant asked, or that the person no longer owns, cannot be made ordinary any more. The request ends, and the assistant has to look at the record and ask again. | Function |
+| A record that changed since the assistant asked, or that the person no longer owns, cannot be made ordinary or deleted any more. The request ends, and the assistant has to look at the record and ask again. | Function |
 | After a denial the same assistant cannot ask for anything about that record or circle for one day, also not for an [approval](#approvals). Without a record or circle, that counts for the same kind of request. After 5 denials within a day it cannot ask for anything for a day. The person can end this earlier. | Function |
 | A question stays open for one day, or until the person changes what the assistant may do. The number of open links per assistant is limited, for changes and approvals together. | Function |
-| Only the assistant that asked gets the result, with the ID of the request and for one day after the answer, also if its limits changed. It names no record that the assistant cannot find now. For everybody else, and for every other ID, there is no such request. Asking for the result changes nothing. | Function |
-| What it asked to read, it can read for 10 minutes after the answer, and only while its limits stay the same. It never gets session IDs, addresses or the names of browsers. | Function. What it gets by server |
-| An assistant limited to a selection can ask only for its own rights, to end its own approvals, and to make its records ordinary, not for the list of assistants or the logs. Going back to an earlier version of a sensitive record in it is a click too. To change what an assistant may do, it can name any circle or record and always gets a link, so it cannot find out what else there is. Only the page says that one does not exist. | Function. The link by server |
-| No request deletes anything, renames or forgets an assistant, or signs anybody out. | Server: there is none |
+| Only the assistant that asked gets the result, with the ID of the request and for one day after the answer, also if its limits changed. Its sign-in then needs `context:read` if the request is about documents or circles, `vault:read` if it is about files, and both if it names both. It names no record that the assistant cannot find now. For everybody else, and for every other ID, there is no such request. Asking for the result changes nothing. | Function |
+| An assistant limited to a selection can ask only for its own rights, and to make its records ordinary or delete them. To change what an assistant may do, it can name any circle or record and always gets a link, so it cannot find out what else there is. Only the page says that one does not exist. | Function. The link by server |
+| If the server keeps deleted records for 0 days, there is no request to delete. The assistant gets a link to the record, and a request from before cannot be allowed. | Server |
+| No request restores something from the trash or empties it, renames or forgets an assistant, or signs anybody out. | Server: there is none |
 
 <a name="assistants"></a>
 
@@ -604,7 +611,7 @@ An assistant is recognized by the account, the provider, the provider's ID for t
 | **Only selected documents, files and circles** | Finds only those. Loses `sharing:write` | Row rule and function |
 | | Loses `sources:read` and `sources:write` | Function works out the scopes. Row rules apply them |
 | | Cannot create documents or circles. It can add a file only to a document in its selection. The new file joins the selection | Row rule and function |
-| Changing the level, limits or the name | Only the person, in the console. An assistant can [ask for](#requests) a new level and limits, not for a name | Grant, row rule and function |
+| Changing the level, limits or the name | Only the person, in the console. An assistant can [ask for](#requests) a new level and limits of its own, not for a name | Grant, row rule and function |
 | Forgetting an assistant | Only the person, and only if it has no limits, open questions, denials, approvals or valid tokens left. An empty selection does not count while **Limit new assistants** is on | Function |
 
 - The files of a selected document are not selected with it. The console reminds you to select them too.
@@ -633,7 +640,7 @@ Every tool also needs the person's role from the tables above. A record that is 
 | `manage_circle`: leave | `sharing:write` |
 | `manage_circle`: everything else | `sharing:write`, `context:write` and `vault:write` |
 | `manage_record_access` | `sharing:write`, plus `context:write` for a document or `vault:write` for a file. With several records, for each one, and one refusal changes none |
-| `manage_assistant` | `context:read` or `vault:read`. The person allows each call. `sign_out` only returns the link to the page. So does every action for an app that cannot be identified |
+| `manage_assistant` | `context:read` or `vault:read`. The person allows new limits of the assistant itself. Every other action only returns the link to the page. So does every action for an app that cannot be identified |
 | `create_upload_link`, `upload_file` | `vault:write`. For a file on a document also `context:write` |
 | `search_sources`, `get_source_document` | `sources:read` |
 | `import_source_document` | `sources:write` + `context:write`. Attachments that it may not add are left out and named |

@@ -1,9 +1,16 @@
 //! The trash. Its owners reach it in the console. For everybody else, a deleted record never existed.
-use anyhow::Result;
+use std::sync::Arc;
+
+use anyhow::{Context, Result};
 use http::{Method, StatusCode};
+use myctx_caller::Caller;
+use myctx_requests::{Requests, answer_request, open_request};
 use myctx_test_support::fixtures::{NewFile, TestServer, WebClient, json_arr, json_str, shown};
-use myctx_types::{ApprovalTime, RecordKind, RecordUuid};
+use myctx_types::{ApprovalTime, EffectiveScopes, QuestionUuid, RecordKind, RecordUuid};
 use serde_json::{Value, json};
+use uuid::Uuid;
+
+use crate::sharing::{question, result_of};
 
 pub async fn add(env: &TestServer, kind: RecordKind, title: &str) -> Result<RecordUuid> {
     match kind {
@@ -282,6 +289,232 @@ pub async fn delete_now_with_another_owner(env: &TestServer) -> Result<()> {
     Ok(())
 }
 
+/// An assistant asks, and the person deletes with one click.
+pub async fn an_assistant_asks_to_delete(env: &TestServer) -> Result<()> {
+    let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
+    let tool = "manage_record";
+    let call = |ids: &[RecordUuid]| json!({ "action": "delete", "ids": ids, "reason": "Sold" });
+    let page = |id: RecordUuid| format!("/api/content/records/{id}");
+    let boiler = add(env, RecordKind::Document, "Boiler").await?;
+    let scan = add_scan(env, "scan.txt", Some(boiler)).await?;
+    let bill = add_scan(env, "bill.txt", Some(boiler)).await?;
+    // Alice can only read this one. It stays too.
+    let photo = add_scan(env, "photo.txt", Some(boiler)).await?;
+    let members = format!("{}/members", page(photo));
+    let bob = json!({ "member": env.bob_role, "role": "owner" });
+    alice
+        .post_status(&members, bob, StatusCode::CREATED)
+        .await?;
+    alice
+        .put_status(
+            &format!("{members}/{}", env.alice_role),
+            json!({ "role": "read" }),
+            StatusCode::OK,
+        )
+        .await?;
+    let shared = json!({ "member": env.bob_role, "role": "write" });
+    alice
+        .post_status(
+            &format!("{}/members", page(boiler)),
+            shared,
+            StatusCode::CREATED,
+        )
+        .await?;
+
+    // Only an owner, with the scopes for each record. Nobody gets a question about it.
+    let no_files = env.mint_jwt_with_scopes("rauthy-sub-alice", "context:read context:write")?;
+    for (jwt, ids) in [
+        (env.bob_jwt()?, vec![boiler]),
+        (no_files, vec![boiler, scan]),
+    ] {
+        let (failed, refused, _) = env.call_tool(&jwt, tool, call(&ids)).await?;
+        assert!(failed, "{refused}");
+        assert!(
+            refused["error"]["details"]["approval_url"].is_null(),
+            "{refused}"
+        );
+    }
+    let mut current = call(&[boiler, scan]);
+    current["version"] = json!(1);
+    env.tool_err(&jwt, tool, current, "INVALID_INPUT").await?;
+    let mut current = call(&[boiler]);
+    current["version"] = json!(1);
+    env.tool_err(&jwt, tool, current, "NOT_FOUND").await?;
+    assert_eq!(trash(&alice).await?.len(), 0);
+
+    let refused = env
+        .tool_err(&jwt, tool, call(&[boiler, scan]), "PERSON_REQUIRED")
+        .await?;
+    let shown = alice.get_json(&question(&refused)?).await?["change"].clone();
+    assert_eq!(shown["title"], "Delete 2 records", "{shown}");
+    assert_eq!(
+        shown["reason"], "It needs you, because it deletes something.",
+        "{shown}"
+    );
+    let effects = shown["effects"].to_string();
+    [
+        "An owner can restore them from the trash for 30 days.",
+        "Attached files stay: \\\"bill.txt\\\" and \\\"photo.txt\\\".",
+        "can no longer open",
+    ]
+    .iter()
+    .for_each(|line| assert!(effects.contains(line), "{line}: {effects}"));
+    assert_eq!(
+        shown["lasting"],
+        json!(["After 30 days nobody can restore them."])
+    );
+    // Asking deletes nothing.
+    alice.get_status(&page(boiler), StatusCode::OK).await?;
+    alice.answer_change(&refused, true).await?;
+    for (id, status) in [
+        (boiler, StatusCode::NOT_FOUND),
+        (scan, StatusCode::NOT_FOUND),
+        (bill, StatusCode::OK),
+    ] {
+        alice.get_status(&page(id), status).await?;
+    }
+    let found = trash(&alice).await?;
+    assert_eq!(found.len(), 2);
+    let done = result_of(env, &jwt, tool, &refused).await?;
+    assert_eq!(done["records"], json!([{ "id": boiler }, { "id": scan }]));
+    let stay: Vec<_> = json_arr(&done, "files_left_out")?
+        .iter()
+        .map(|file| &file["id"])
+        .collect();
+    assert_eq!(stay, [&json!(bill), &json!(photo)]);
+    assert!(
+        found
+            .iter()
+            .any(|entry| entry["purge_at"] == done["purge_at"]),
+        "{done} {found:?}"
+    );
+
+    // A sensitive one, without an approval to open it. After a no it stays.
+    let alarm = add(env, RecordKind::Document, "Alarm").await?;
+    alice.set_sensitive(&alarm.to_string(), true).await?;
+    let refused = env
+        .tool_err(&jwt, tool, call(&[alarm]), "PERSON_REQUIRED")
+        .await?;
+    alice.answer_change(&refused, false).await?;
+    env.tool_err(&jwt, tool, call(&[alarm]), "REQUEST_DENIED")
+        .await?;
+    alice.get_status(&page(alarm), StatusCode::OK).await?;
+
+    // The person cannot allow it for a text that came later.
+    let refused = env
+        .tool_err(&jwt, tool, call(&[bill]), "PERSON_REQUIRED")
+        .await?;
+    alice.set_sensitive(&bill.to_string(), true).await?;
+    alice
+        .get_status(&question(&refused)?, StatusCode::NOT_FOUND)
+        .await?;
+    let (failed, gone, _) = env
+        .call_tool(
+            &jwt,
+            tool,
+            json!({
+                "action": "archive", "reason": "test",
+                "request_id": refused["error"]["details"]["request_id"]
+            }),
+        )
+        .await?;
+    assert!(failed && gone["error"]["code"] == "NOT_FOUND", "{gone}");
+    alice.get_status(&page(bill), StatusCode::OK).await?;
+    Ok(())
+}
+
+pub async fn an_assistant_asks_to_delete_a_version(env: &TestServer) -> Result<()> {
+    let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
+    let id = add(env, RecordKind::Document, "Boiler").await?;
+    let path = format!("/api/content/records/{id}");
+    let edit = json!({ "id": id, "expected_revision": 1, "body": "Newer", "reason": "test" });
+    env.tool_ok(&jwt, "save_record", edit).await?;
+    let delete = |version: i32| json!({ "action": "delete", "ids": [id], "version": version, "reason": "test" });
+    // The current one goes only with the record.
+    env.tool_err(&jwt, "manage_record", delete(2), "NOT_FOUND")
+        .await?;
+    let refused = env
+        .tool_err(&jwt, "manage_record", delete(1), "PERSON_REQUIRED")
+        .await?;
+    let shown = alice.get_json(&question(&refused)?).await?["change"].clone();
+    assert_eq!(shown["title"], "Delete version 1 of \"Boiler\"", "{shown}");
+    alice.answer_change(&refused, true).await?;
+    alice.get_status(&path, StatusCode::OK).await?;
+    alice
+        .get_status(&format!("{path}/versions/1"), StatusCode::NOT_FOUND)
+        .await?;
+    let found = trash(&alice).await?;
+    assert_eq!((found.len(), &found[0]["version"]), (1, &json!(1)));
+    let done = result_of(env, &jwt, "manage_record", &refused).await?;
+    assert_eq!(done["purge_at"], found[0]["purge_at"]);
+    assert_eq!(done["records"][0]["title"], "Boiler");
+    let logged: Vec<Option<i32>> = sqlx::query_scalar(
+        "SELECT (details ->> 'version')::integer FROM mcp.auth_audit_log WHERE action LIKE 'request.%'",
+    )
+    .fetch_all(&env.ephemeral_admin_pool)
+    .await?;
+    assert_eq!(logged, [Some(1), Some(1)]);
+    Ok(())
+}
+
+/// Without days in the trash a deletion is final, so an assistant never gets a click for it.
+pub async fn an_assistant_never_deletes_for_good(env: &TestServer) -> Result<()> {
+    let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
+    let id = add(env, RecordKind::Document, "Boiler").await?;
+    let call = json!({ "action": "delete", "ids": [id], "reason": "test" });
+    let mut config = (*env.config).clone();
+    config.server.trash_days = 0;
+    let config = Arc::new(config);
+    let refused = env
+        .tool_on_replica(config.clone(), &jwt, "manage_record", call.clone())
+        .await?;
+    assert_eq!(refused["error"]["code"], "PERSON_REQUIRED", "{refused}");
+    assert_eq!(
+        refused["error"]["details"],
+        json!({ "approval_url": env.url(&format!("/?document={id}")) })
+    );
+    assert_eq!(alice.get_json("/api/questions").await?, json!([]));
+
+    // A request from before the setting changed.
+    let asked = env
+        .tool_err(&jwt, "manage_record", call.clone(), "PERSON_REQUIRED")
+        .await?;
+    assert!(
+        asked["error"]["details"]["request_id"].is_string(),
+        "{asked}"
+    );
+    let again = env
+        .tool_on_replica(config, &jwt, "manage_record", call)
+        .await?;
+    assert_eq!(again["error"]["details"], refused["error"]["details"]);
+    let open: Uuid = sqlx::query_scalar("SELECT id FROM context.action_requests")
+        .fetch_one(&env.ephemeral_admin_pool)
+        .await?;
+    let open = QuestionUuid::from_non_nil(open)?;
+    let days = |days| Requests::new(env.pools.clone(), days);
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the console of Alice, with other settings"
+    )]
+    let person = Caller::new(env.alice_id, EffectiveScopes::console_full(), "console-ui");
+    let request = open_request(&days(0), &person, open).await?;
+    assert!(request.is_some_and(|request| request.change.is_none()));
+    // Also not on a page that was open before.
+    let seen = open_request(&days(3), &person, open)
+        .await?
+        .and_then(|request| request.change)
+        .context("change")?
+        .digest()?;
+    assert!(
+        answer_request(&days(0), &person, open, Some(seen))
+            .await
+            .is_err()
+    );
+    let page = format!("/api/content/records/{id}");
+    alice.get_status(&page, StatusCode::OK).await?;
+    Ok(())
+}
+
 /// Whatever an assistant tries with the ID of a deleted record, it gets the answer for one that never existed.
 pub async fn an_assistant_cannot_tell(env: &TestServer) -> Result<()> {
     let alice = env.alice_web().await?;
@@ -323,6 +556,10 @@ pub async fn an_assistant_cannot_tell(env: &TestServer) -> Result<()> {
         (
             "manage_record",
             json!({ "action": "archive", "ids": ["ID"], "reason": "test" }),
+        ),
+        (
+            "manage_record",
+            json!({ "action": "delete", "ids": ["ID"], "reason": "test" }),
         ),
         (
             "manage_record",
@@ -371,14 +608,6 @@ pub async fn an_assistant_cannot_tell(env: &TestServer) -> Result<()> {
         (
             "manage_record_access",
             json!({ "action": "leave", "id": "ID", "reason": "test" }),
-        ),
-        (
-            "manage_assistant",
-            json!({ "action": "list_reads", "record_id": "ID", "reason": "test" }),
-        ),
-        (
-            "manage_assistant",
-            json!({ "action": "end_approvals", "record_id": "ID", "reason": "test" }),
         ),
     ];
     let answer = async |tool: &str, args: &Value, id: RecordUuid| -> Result<(bool, String)> {

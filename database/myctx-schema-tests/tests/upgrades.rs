@@ -1237,6 +1237,61 @@ async fn an_assistant_never_gets_more_with_one_level() -> Result<()> {
     .await
 }
 
+// The new server cannot read these requests. What the person denied stays denied.
+#[tokio::test]
+async fn requests_of_the_old_rules_end() -> Result<()> {
+    isolated(async |db| {
+        db.prepare().await?;
+        let owner = connect(&db.owner_url).await?;
+        let before = RevertArgs {
+            database_url: None,
+            steps: None,
+            to: Some(20270106000001),
+            dry_run: false,
+            yes: true,
+        };
+        cmd_revert(&owner, &before).await?;
+        sqlx::raw_sql(
+            "INSERT INTO context.users (username) VALUES ('alice');
+             INSERT INTO context.agents (user_id, agent_id, default_name)
+               SELECT id, repeat('a', 64), 'Laptop' FROM context.users;
+             INSERT INTO context.action_requests (id, user_id, agent_id, access_revision, action, records, denied_at, done_at)
+               SELECT ('00000000-0000-4000-8000-00000000000' || r.n)::uuid, a.user_id, a.agent_id, 0, r.action::jsonb, '{}',
+                 CASE r.state WHEN 'denied' THEN now() END, CASE r.state WHEN 'done' THEN now() END
+               FROM context.agents a, (VALUES
+                 (1, 'open', '{\"do\":\"unshare\",\"with\":{\"circle\":\"family\"}}'), (2, 'open', '{\"do\":\"list_reads\"}'),
+                 (3, 'open', '{\"do\":\"set_member_role\",\"role\":\"write\"}'), (4, 'open', '{\"do\":\"share\"}'),
+                 (5, 'denied', '{\"do\":\"unshare\",\"with\":{\"circle\":\"family\"}}'), (6, 'denied', '{\"do\":\"share\"}'),
+                 (7, 'done', '{\"do\":\"restore_version\"}')) r (n, state, action)",
+        )
+        .execute(&owner)
+        .await?;
+        let left = async || -> Result<String> {
+            Ok(sqlx::query_scalar(
+                "SELECT string_agg(right(id::text, 1) || CASE WHEN denied_at IS NOT NULL THEN ' denied' WHEN done_at IS NOT NULL THEN ' done'
+                   ELSE ' open' END, ', ' ORDER BY id) FROM context.action_requests",
+            )
+            .fetch_one(&owner)
+            .await?)
+        };
+        MIGRATOR.run_to(20270107000004, &owner).await?;
+        assert_eq!(left().await?, "5 denied, 6 denied, 7 done");
+        // Only the older server knows the old form of `unshare`, and not the new one.
+        sqlx::raw_sql(
+            "INSERT INTO context.action_requests (id, user_id, agent_id, access_revision, action, records, denied_at)
+               SELECT ('00000000-0000-4000-8000-00000000000' || r.n)::uuid, a.user_id, a.agent_id, 0, r.action::jsonb, '{}', now()
+               FROM context.agents a, (VALUES (8, '{\"do\":\"unshare\",\"circle\":\"family\"}'), (9, '{\"do\":\"delete\"}'), (0, '{\"do\":\"join_ownership\"}')) r (n, action)",
+        )
+        .execute(&owner)
+        .await?;
+        MIGRATOR.undo(&owner, 20270106000001).await?;
+        assert_eq!(left().await?, "5 denied, 6 denied, 7 done");
+        owner.close().await;
+        Ok(())
+    })
+    .await
+}
+
 // An existing deployment can install pgvector after its last upgrade.
 #[tokio::test]
 async fn embeddings_move_to_pgvector() -> Result<()> {

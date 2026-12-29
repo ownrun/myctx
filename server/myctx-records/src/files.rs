@@ -5,10 +5,9 @@ pub mod place;
 pub mod text;
 
 use jiff::Timestamp;
+use myctx_access::access_role;
 use myctx_access::approvals::{ApprovedRecord, log_opened};
-use myctx_access::rights::check_assistant;
 use myctx_access::sharing::RecordName;
-use myctx_access::{access_role, is_sensitive};
 use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_db::keys::sealed;
 use myctx_db::tx::UserTx;
@@ -388,16 +387,12 @@ pub async fn restore_version(
     Ok(revision)
 }
 
-pub async fn restore_version_in_tx(
+async fn restore_version_in_tx(
     tx: &mut UserTx,
     id: RecordUuid,
     expected_revision: i32,
     version: i32,
 ) -> Result<i32, ServiceError> {
-    // Not even an approval to edit allows this.
-    if is_sensitive(tx, id).await? {
-        check_assistant(tx, id, false).await?;
-    }
     check_edit(tx, id, expected_revision).await?;
     let version_id: VersionUuid =
         sqlx::query("SELECT version_id FROM context.earlier_version($1, $2)")

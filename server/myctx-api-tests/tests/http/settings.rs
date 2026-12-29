@@ -113,7 +113,7 @@ async fn uploads_need_a_store_that_accepts_files(
             }),
             access: Access::new(env.pools.clone()),
             records: Records::new(env.pools.clone()),
-            requests: Requests::new(env.pools.clone()),
+            requests: Requests::new(env.pools.clone(), env.config.server.trash_days),
             search: Search::new(Arc::default(), env.pools.clone()),
             sign_ins: SignIns::new(env.pools.clone()),
             connections: Connections::new(env.pools.clone(), mock_plugins()),

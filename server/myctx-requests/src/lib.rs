@@ -8,8 +8,6 @@ mod perform;
 
 use jiff::Timestamp;
 use myctx_access::Access;
-use myctx_access::agents::{AgentDirectoryEntry, directory};
-use myctx_access::approvals::{Approvals, RecordRead, approvals_by_agent, record_reads};
 use myctx_access::requests::{AskedAction, RequestedRecord, answer, ask, finish, result};
 use myctx_access::sharing::RecordName;
 use myctx_caller::{Caller, ErrorCode, ServiceError};
@@ -35,14 +33,22 @@ use crate::perform::Outcome;
 pub struct Requests {
     pools: DbPools,
     access: Access,
+    /// How long what is deleted stays in the trash.
+    trash_days: u16,
 }
 
 impl Requests {
-    pub fn new(pools: DbPools) -> Self {
+    pub fn new(pools: DbPools, trash_days: u16) -> Self {
         Self {
             access: Access::new(pools.clone()),
             pools,
+            trash_days,
         }
+    }
+
+    /// Without the trash a deletion is final, so the person does it on the page of the record.
+    fn only_a_link(&self, action: &AssistantAction) -> bool {
+        self.trash_days == 0 && matches!(action, AssistantAction::Delete { .. })
     }
 }
 
@@ -50,14 +56,15 @@ impl Requests {
 /// question about something that cannot work. Only for what an assistant may do it always asks, because the answer would
 /// tell a limited one what it may not see. The page tells the person.
 pub async fn ask_action(
-    Requests { pools, .. }: &Requests,
+    requests: &Requests,
     caller: &Caller,
     action: &AssistantAction,
-    expected_revision: Option<i32>,
     why: &AuditReason,
 ) -> Result<AskedAction, ServiceError> {
+    let Requests { pools, .. } = requests;
     let seen = call_ask(pools, caller, action, why, false).await?;
-    if seen.status != RequestStatus::New {
+    // A link asks nothing, so it does not matter what waits or was denied.
+    if seen.status != RequestStatus::New && !requests.only_a_link(action) {
         return Ok(seen);
     }
     if matches!(action, AssistantAction::SetAssistantAccess { .. }) {
@@ -66,16 +73,15 @@ pub async fn ask_action(
     let person = as_person(caller);
     // Nothing commits this transaction, so it is undone.
     let mut tx = pools.begin_write_tx(&person).await?;
-    let (change, _) = run(&mut tx, caller.user_id(), action).await?;
-    if let (Some(expected), Some(record)) = (expected_revision, change.records.first())
-        && expected != record.revision
-    {
-        return Err(ServiceError::tool(
-            ErrorCode::VersionConflict,
-            "The record changed. Load it again before you ask the person.",
-        ));
-    }
+    run(&mut tx, caller.user_id(), action, requests.trash_days).await?;
     tx.rollback().await.map_err(from_sqlx)?;
+    if requests.only_a_link(action) {
+        return Ok(AskedAction {
+            status: RequestStatus::Link,
+            ends_at: None,
+            id: None,
+        });
+    }
     call_ask(pools, caller, action, why, true).await
 }
 
@@ -117,42 +123,27 @@ pub enum RequestAnswer {
     Done {
         records: Vec<RequestedRecord>,
         files_left_out: Vec<RecordName>,
+        /// After a deletion: the last day in the trash.
+        purge_at: Option<Timestamp>,
     },
-    /// The assistants of the person with their approvals.
-    Assistants(Vec<(AgentDirectoryEntry, Approvals)>),
-    /// Who opened a record.
-    Reads(Vec<RecordRead>),
-    /// It may read the sign-ins now.
-    SignIns,
 }
 
 /// What became of a request, for the assistant that made it. `None` for everybody else, and if it ended or never
-/// existed. This changes nothing. `approvals` is the most for each assistant.
+/// existed. This changes nothing.
 pub async fn request_answer(
     Requests { access, .. }: &Requests,
     caller: &Caller,
     id: QuestionUuid,
-    approvals: u32,
 ) -> Result<Option<RequestAnswer>, ServiceError> {
     let Some(found) = result(access, caller, id).await? else {
         return Ok(None);
     };
-    let person = as_person(caller);
-    Ok(Some(match (found.status, found.action) {
-        (RequestStatus::Denied, _) => RequestAnswer::Denied(found.ends_at),
-        (RequestStatus::Done, AssistantAction::ListAssistants) => {
-            let agents = directory(access, &person).await?;
-            let ids: Vec<AgentId> = agents.iter().map(|agent| agent.id.clone()).collect();
-            let allowed = approvals_by_agent(access, &person, &ids, Some(approvals)).await?;
-            RequestAnswer::Assistants(agents.into_iter().zip(allowed).collect())
-        }
-        (RequestStatus::Done, AssistantAction::ListReads { ids: [record] }) => {
-            RequestAnswer::Reads(record_reads(access, &person, record).await?)
-        }
-        (RequestStatus::Done, AssistantAction::ListSignIns) => RequestAnswer::SignIns,
-        (RequestStatus::Done, _) => RequestAnswer::Done {
+    Ok(Some(match found.status {
+        RequestStatus::Denied => RequestAnswer::Denied(found.ends_at),
+        RequestStatus::Done => RequestAnswer::Done {
             records: found.records,
             files_left_out: found.files_left_out,
+            purge_at: found.purge_at,
         },
         _ => RequestAnswer::Waits(found.ends_at),
     }))
@@ -180,11 +171,11 @@ pub struct Request {
 /// A request with what it would change now. `None` once it is answered, its time is over, or it belongs to somebody
 /// else. This makes the change and undoes it.
 pub async fn open_request(
-    Requests { pools, .. }: &Requests,
+    requests: &Requests,
     caller: &Caller,
     id: QuestionUuid,
 ) -> Result<Option<Request>, ServiceError> {
-    let mut tx = pools.begin_write_tx(caller).await?;
+    let mut tx = requests.pools.begin_write_tx(caller).await?;
     let Some(row) = sqlx::query(
         "SELECT context.request_action(q) AS action, g.agent_id, coalesce(g.custom_name, g.default_name, 'Unidentified app') AS agent_name,
                 q.reported_name, g.client_id, g.issuer, g.client_id = 'external-as' AS unidentified, q.why, q.asked_at, q.answer_until
@@ -199,13 +190,14 @@ pub async fn open_request(
         return Ok(None);
     };
     let Json(action): Json<AssistantAction> = row.get("action");
-    let (change, problem) = match run_if_possible(&mut tx, caller.user_id(), id, &action).await? {
-        Ok((change, _)) => (Some(change), None),
-        Err(err) => {
-            let untold = matches!(action, AssistantAction::SetAssistantAccess { .. });
-            (None, untold.then(|| err.public_message().into_owned()))
-        }
-    };
+    let (change, problem) =
+        match run_if_possible(requests, &mut tx, caller.user_id(), id, &action).await? {
+            Ok((change, _)) => (Some(change), None),
+            Err(err) => {
+                let untold = matches!(action, AssistantAction::SetAssistantAccess { .. });
+                (None, untold.then(|| err.public_message().into_owned()))
+            }
+        };
     tx.rollback().await.map_err(from_sqlx)?;
     Ok(Some(Request {
         id,
@@ -226,12 +218,14 @@ pub async fn open_request(
 /// Deny a request, or allow it with the digest of the change that the person saw, and make that change. `false` if there
 /// is no such open request.
 pub async fn answer_request(
-    Requests { pools, .. }: &Requests,
+    requests: &Requests,
     caller: &Caller,
     id: QuestionUuid,
     seen: Option<Sha256Hex>,
 ) -> Result<bool, ServiceError> {
+    let Requests { pools, .. } = requests;
     let (user, keys, allow) = (caller.user_id(), pools.keys().clone(), seen.is_some());
+    let requests = requests.clone();
     let answered = pools
         .with_write_tx(caller, move |tx| {
             Box::pin(async move {
@@ -241,7 +235,7 @@ pub async fn answer_request(
                 let Some(seen) = seen else {
                     return Ok(true);
                 };
-                let now = run_if_possible(tx, user, id, &action).await?.ok();
+                let now = run_if_possible(&requests, tx, user, id, &action).await?.ok();
                 let digest = now.as_ref().map(|(change, _)| change.digest()).transpose()?;
                 let Some((change, outcome)) = now.filter(|_| digest == Some(seen)) else {
                     // This also undoes the change and the answer.
@@ -253,7 +247,7 @@ pub async fn answer_request(
                 if matches!(action, AssistantAction::MarkOrdinary { .. }) {
                     make_ordinary(tx, &change.records, &keys).await?;
                 }
-                finish(tx, id, &outcome.unchanged, &outcome.files_left_out).await?;
+                finish(tx, id, &outcome.unchanged, &outcome.files_left_out, outcome.purge_at).await?;
                 Ok(true)
             })
         })
@@ -267,12 +261,19 @@ pub async fn answer_request(
 
 /// The inner error is why it cannot be done any more. The log says it too.
 async fn run_if_possible(
+    requests: &Requests,
     tx: &mut UserTx,
     user: UserId,
     id: QuestionUuid,
     action: &AssistantAction,
 ) -> Result<Result<(Change, Outcome), ServiceError>, ServiceError> {
-    match run(tx, user, action).await {
+    // The setting can change while a request waits.
+    let done = if requests.only_a_link(action) {
+        Err(ServiceError::person_required())
+    } else {
+        run(tx, user, action, requests.trash_days).await
+    };
+    match done {
         Err(err) if may_pass(&err) => Err(err),
         done => Ok(done.inspect_err(|err| {
             tracing::info!(request = %id, error = %err, "a request cannot be done any more");

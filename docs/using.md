@@ -109,7 +109,7 @@ If a password was in an ordinary note before, assistants may have read it. Chang
 
 **Archive** what you no longer use but want to keep. It leaves the lists of documents and files, and everyone keeps their access. The filter **Archived** in these lists brings it up again, and its owners can **Restore** it on its page. To edit, move or share it with somebody new, restore it first. [All places where it still appears](actions.md#archived-and-deleted).
 
-**Delete** what should go away. Only an owner can, and only in the web console. Nobody can open it any more, and it lies in the **Trash** for some days, where its owners can **Restore** it. After that it is gone for good, with its versions. The console says until when you can restore it. It comes back as it was, so an archived one is archived again. **Delete now** does not wait for the last day. It is only there if no other owner can restore it.
+**Delete** what should go away. Only an owner can, in the web console or by [allowing it](sharing.md#allow-a-change) when their assistant asks. Nobody can open it any more, and it lies in the **Trash** for some days, where its owners can **Restore** it. After that it is gone for good, with its versions. The console says until when you can restore it. It comes back as it was, so an archived one is archived again. **Delete now** does not wait for the last day. It is only there if no other owner can restore it.
 
 - Deleting a document leaves its files where they are, unless you tick them in the dialog.
 - In **Version history**, or under **Versions** of a file, you can delete one earlier version. Use this for a text that should never have been saved.

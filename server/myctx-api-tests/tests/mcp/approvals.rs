@@ -346,21 +346,6 @@ pub async fn unidentified_apps(env: &TestServer) -> Result<()> {
             json!({ "action": "set_access", "circles": ["nothing-here"], "reason": "test" }),
             limits,
         ),
-        (
-            "manage_assistant",
-            json!({ "action": "list", "reason": "test" }),
-            limits,
-        ),
-        (
-            "manage_assistant",
-            json!({ "action": "list_reads", "record_id": document, "reason": "test" }),
-            &page,
-        ),
-        (
-            "manage_assistant",
-            json!({ "action": "list_sign_ins", "reason": "test" }),
-            "/?tab=auth",
-        ),
     ] {
         let refused = env.tool_err(&first, tool, args, "PERSON_REQUIRED").await?;
         assert_eq!(
@@ -587,7 +572,10 @@ pub async fn levels_without_asking(env: &TestServer) -> Result<()> {
     let mut invite = circle("add_member");
     invite["member"] = json!(env.alice_role);
     invite["role"] = json!("owner");
-    env.tool_ok(&bob, "manage_circle", invite).await?;
+    let refused = env
+        .tool_err(&bob, "manage_circle", invite, "PERSON_REQUIRED")
+        .await?;
+    env.bob_web().await?.answer_change(&refused, true).await?;
     let mut create = circle("create");
     create["circle"] = json!("orchard");
     let mut role = circle("set_member_role");
@@ -623,6 +611,26 @@ pub async fn levels_without_asking(env: &TestServer) -> Result<()> {
     alice.set_sensitive(&document.to_string(), true).await?;
     assert_eq!(alice.get_json(&approvals).await?["total"], 0);
     assert_eq!(can().await?, ["find", "find"]);
+
+    // An approval to edit is not enough to ask to delete it.
+    let radio = env
+        .add_document(env.alice_id, &env.alice_space, "Radio", false)
+        .await?;
+    let asked = ask(env, &jwt, &[], &[radio]).await?;
+    alice.answer(&asked, Some(ApprovalTime::UntilEnded)).await?;
+    let delete = json!({ "action": "delete", "ids": [radio], "reason": "test" });
+    for (revision, level) in [(5, "read"), (6, "find")] {
+        set(revision, level).await?;
+        let asked = ask(env, &jwt, &[], &[radio]).await?;
+        assert_eq!(status(&asked, radio)?, "approved");
+        env.tool_err(&jwt, "manage_record", delete.clone(), "WRITE_ACCESS_DENIED")
+            .await?;
+    }
+    let sql = "SELECT count(*) FROM context.action_requests WHERE action ->> 'do' = 'delete'";
+    let asked: i64 = sqlx::query_scalar(sql)
+        .fetch_one(&env.ephemeral_admin_pool)
+        .await?;
+    assert_eq!(asked, 0);
     Ok(())
 }
 
@@ -862,7 +870,6 @@ pub async fn working_on_a_selection(env: &TestServer) -> Result<()> {
 
     let mut moving = change("move_space");
     moving["target_space"] = json!("family");
-    let mut reads = json!({ "action": "list_reads", "record_id": document, "reason": "test" });
     for (tool, args) in [
         ("save_record", json!({ "title": "New", "reason": "test" })),
         (
@@ -883,35 +890,13 @@ pub async fn working_on_a_selection(env: &TestServer) -> Result<()> {
             json!({ "action": "leave", "circle": "family", "reason": "test" }),
         ),
         ("search_sources", json!({ "query": "train" })),
-        ("manage_assistant", reads.clone()),
     ] {
         env.tool_err(&jwt, tool, args, "WRITE_ACCESS_DENIED")
             .await?;
     }
-    reads
-        .as_object_mut()
-        .context("arguments")?
-        .remove("record_id");
-    for action in ["list_sign_ins", "list"] {
-        reads["action"] = json!(action);
-        env.tool_err(
-            &jwt,
-            "manage_assistant",
-            reads.clone(),
-            "WRITE_ACCESS_DENIED",
-        )
-        .await?;
-    }
     assert_eq!(alice.get_json("/api/questions").await?, json!([]));
 
     // What is left are clicks for its own records and its own rights.
-    let approved = ask(env, &jwt, &[document], &[]).await?;
-    alice.answer(&approved, Some(ApprovalTime::OneDay)).await?;
-    let end = json!({ "action": "end_approvals", "reason": "test" });
-    let asked = env
-        .tool_err(&jwt, "manage_assistant", end, "PERSON_REQUIRED")
-        .await?;
-    alice.answer_change(&asked, true).await?;
     let asked = env
         .tool_err(
             &jwt,
@@ -924,6 +909,12 @@ pub async fn working_on_a_selection(env: &TestServer) -> Result<()> {
     let mut outside = change("mark_ordinary");
     outside["ids"] = json!([hidden]);
     env.tool_err(&jwt, "manage_record", outside, "NOT_FOUND")
+        .await?;
+    let delete = |id: RecordUuid| json!({ "action": "delete", "ids": [id], "reason": "test" });
+    env.tool_err(&jwt, "manage_record", delete(hidden), "NOT_FOUND")
+        .await?;
+    assert_eq!(alice.get_json("/api/questions").await?, json!([]));
+    env.tool_err(&jwt, "manage_record", delete(second), "PERSON_REQUIRED")
         .await?;
     let mut all = json!({
         "action": "set_access", "selected_only": false, "level": "read", "reason": "test"

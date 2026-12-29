@@ -173,7 +173,7 @@ BEGIN
   -- A denied request keeps it too. One that nobody can answer any more does not.
   RESET ROLE;
   INSERT INTO context.action_requests (user_id, agent_id, access_revision, action, records, denied_at)
-    VALUES (uid, aid, 0, '{"do":"list_sign_ins"}', '{}', now()) RETURNING id INTO question;
+    VALUES (uid, aid, 0, '{"do":"leave"}', '{}', now()) RETURNING id INTO question;
   SET LOCAL ROLE myctx_user;
   PERFORM pg_temp.same('forget one with a denied request', context.forget_agent(aid)::text, 'false');
   RESET ROLE;

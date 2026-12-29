@@ -133,7 +133,7 @@ BEGIN
   IF problems <> '' THEN RAISE EXCEPTION 'FAIL: versions:%', problems; END IF;
 END $$;
 
--- An assistant goes back too, but not with a sensitive record.
+-- An assistant goes back too. With a sensitive record it needs an approval to edit.
 DO $$
 DECLARE
   owner uuid := context.resolve_user_id('v_owner');
@@ -143,12 +143,19 @@ DECLARE
 BEGIN
   SET LOCAL ROLE myctx_user;
   FOR attempt IN SELECT * FROM (VALUES
-    ('sensitive', owner, true, '42501'), ('of a reader', context.resolve_user_id('v_reader'), false, '42501'),
-    ('ordinary', owner, false, 'allowed')
-  ) t (name, person, sensitive, expected) LOOP
+    ('sensitive', owner, true, NULL, '42501'), ('sensitive, only to read', owner, true, 'read', '42501'),
+    ('sensitive, to edit', owner, true, 'edit', 'allowed'),
+    ('of a reader', context.resolve_user_id('v_reader'), false, NULL, '42501'), ('ordinary', owner, false, NULL, 'allowed')
+  ) t (name, person, sensitive, approved, expected) LOOP
     PERFORM pg_temp.console(owner);
     PERFORM pg_temp.sensitive(file, attempt.sensitive);
     PERFORM pg_temp.assistant(attempt.person, 'Helper');
+    RESET ROLE;
+    DELETE FROM context.record_grants;
+    INSERT INTO context.record_grants (user_id, record_id, agent_id, asked, level, granted_at)
+      SELECT attempt.person, file, current_setting('myctx.agent_id'), attempt.approved, attempt.approved, now()
+      WHERE attempt.approved IS NOT NULL;
+    SET LOCAL ROLE myctx_user;
     PERFORM pg_temp.same('go back, ' || attempt.name, pg_temp.refusal(format(
       'SELECT context.restore_version(%L, (SELECT revision FROM context.records WHERE id = %1$L), %L)', file, earlier)), attempt.expected);
   END LOOP;

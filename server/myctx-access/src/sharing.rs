@@ -77,10 +77,8 @@ pub struct FileToShare {
     pub shared: bool,
     /// It would be hidden from them without their own share. Not from an owner, or if a circle shows it too.
     pub can_stop: bool,
-    /// Not if it belongs to somebody else, or if an assistant may not share it, for example a sensitive one.
+    /// Not if it belongs to somebody else, or if the assistant can neither share it nor ask for that.
     pub can_share: bool,
-    /// It is theirs, so they can allow what an assistant may not do.
-    pub owned: bool,
 }
 
 pub(crate) async fn files_to_share(
@@ -90,8 +88,7 @@ pub(crate) async fn files_to_share(
     circle: Option<&CircleName>,
 ) -> Result<Vec<FileToShare>, ServiceError> {
     sqlx::query(
-        "SELECT r.id, r.title, r.sensitive, r.revision, r.archived_at, f.shared, f.can_stop, f.can_share,
-           context.my_record_access(r.id) = 3 AS owned
+        "SELECT r.id, r.title, r.sensitive, r.revision, r.archived_at, f.shared, f.can_stop, f.can_share
          FROM context.files_to_share($1, (SELECT id FROM context.user_directory WHERE username = $2), $3) f
          JOIN context.records r ON r.id = f.record_id
          ORDER BY lower(r.title), r.id",
@@ -115,7 +112,6 @@ pub(crate) async fn files_to_share(
             shared: row.get("shared"),
             can_stop: row.get("can_stop"),
             can_share: row.get("can_share"),
-            owned: row.get("owned"),
         })
     })
     .collect()

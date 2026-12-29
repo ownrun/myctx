@@ -1,10 +1,12 @@
-//! `manage_record`: archive, restore, move and mark documents and files as sensitive, and bring back earlier versions.
+//! `manage_record`: archive, restore, move, delete and mark documents and files as sensitive, and bring back earlier
+//! versions.
 use myctx_access::circles::{MoveRecordsParams, move_records};
 use myctx_access::rights::{RecordChange, RecordsToChange};
 use myctx_caller::{AuthUser, ServiceError};
 use myctx_records::documents::archive::archive_records;
 use myctx_records::files::restore_version;
 use myctx_records::sensitive::set_sensitive;
+use myctx_records::trash::check_ask_to_delete;
 use myctx_types::{AssistantAction, AuditReason, AuthScope, SpaceName};
 use rmcp::model::CallToolResult;
 
@@ -20,14 +22,8 @@ use crate::tools::{
     require_scopes,
 };
 
-/// What to ask the person for if a record is sensitive. Input that is not valid is refused before that.
+/// What to ask the person for if only they can do it. Input that is not valid is refused before that.
 fn to_ask(input: &ManageRecordInput) -> Option<AssistantAction> {
-    if input.action == ManageRecordAction::RestoreVersion {
-        return Some(AssistantAction::RestoreVersion {
-            ids: [parse_uuid(input.id.as_deref()?, "id").ok()?],
-            version: input.version?,
-        });
-    }
     let ids = parse_ids(input.ids.as_deref()?).ok()?;
     match input.action {
         ManageRecordAction::MoveSpace => Some(AssistantAction::Move {
@@ -35,6 +31,10 @@ fn to_ask(input: &ManageRecordInput) -> Option<AssistantAction> {
             space: SpaceName::try_new(input.target_space.as_deref()?).ok()?,
         }),
         ManageRecordAction::MarkOrdinary => Some(AssistantAction::MarkOrdinary { ids }),
+        ManageRecordAction::Delete => Some(AssistantAction::Delete {
+            ids,
+            version: input.version,
+        }),
         ManageRecordAction::RestoreVersion
         | ManageRecordAction::Archive
         | ManageRecordAction::Restore
@@ -50,13 +50,9 @@ pub async fn manage_record(
     if let Some(id) = &input.request_id {
         return request_result(deps, auth, id).await;
     }
-    let (action, reason, revision) = (
-        to_ask(&input),
-        input.reason.clone(),
-        input.expected_revision,
-    );
+    let (action, reason) = (to_ask(&input), input.reason.clone());
     let result = change_record(deps, auth, input).await;
-    or_ask(deps, auth, &reason, revision, action, result).await
+    or_ask(deps, auth, &reason, action, result).await
 }
 
 async fn change_record(
@@ -114,11 +110,18 @@ async fn change_record(
         });
     }
 
+    let deleting = input.action == ManageRecordAction::Delete;
     reject_if(
-        input.id.is_some() || input.expected_revision.is_some() || input.version.is_some(),
-        "`id`, `expected_revision` and `version` are only valid for `restore_version`. Name the records in `ids`.",
+        input.id.is_some()
+            || input.expected_revision.is_some()
+            || input.version.is_some() && !deleting,
+        "`id` and `expected_revision` are only valid for `restore_version`, and `version` for that and `delete`. Name the records in `ids`.",
     )?;
     let ids = require_field(input.ids, "`ids` is required.")?;
+    reject_if(
+        input.version.is_some() && ids.len() != 1,
+        "To delete a `version`, name one record.",
+    )?;
     // The assistant names no revision, because these actions change no content.
     let records: RecordsToChange = parse_ids(&ids)?.into_iter().map(|id| (id, None)).collect();
     let output = match input.action {
@@ -148,6 +151,10 @@ async fn change_record(
                 files_not_sensitive: AttachedFilesOutput::new(marked.files_left_out),
                 ..Default::default()
             }
+        }
+        ManageRecordAction::Delete => {
+            check_ask_to_delete(&deps.records, &caller, &records).await?;
+            return Err(ServiceError::person_required());
         }
         action => {
             let archive = action == ManageRecordAction::Archive;

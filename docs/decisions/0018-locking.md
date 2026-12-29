@@ -57,6 +57,7 @@ A transaction takes only the locks it needs, and skips the rest:
 - **After saving a record, a transaction does nothing slow.** From then on it holds the counter, and every
   other save on the server waits for it. So contents are written to the file store before.
 - To change several records, lock them all in one statement with `ORDER BY id`.
+- An answer that allows a deletion takes lock 3 before 1. This is safe, because nobody who holds 1 waits for 3.
 - A few rare actions still take two of these locks in the other order. PostgreSQL then stops one of
   them, and nothing is lost: choosing records for an assistant while the daily clean-up removes
   one of them, deleting a document in the moment its upload link is used, removing one for good while the person allows a
