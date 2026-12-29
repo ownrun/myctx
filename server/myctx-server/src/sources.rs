@@ -18,6 +18,7 @@ use myctx_sources::{
 use myctx_types::{EffectiveScopes, SourceName, SourceUuid, UserId, Username};
 use zeroize::Zeroizing;
 
+use crate::options::sync_options;
 use crate::run::connect_database;
 
 async fn start_engine() -> Result<(DbPools, SourceSyncEngine)> {
@@ -28,8 +29,7 @@ async fn start_engine() -> Result<(DbPools, SourceSyncEngine)> {
     let blobs: Arc<dyn BlobStore> = Arc::new(stores::open_registry(&config).await?);
     // Drop and zeroize all raw age private identities immediately after eager boot validation.
     config.secrets.drop_private_keys();
-    let config = Arc::new(config);
-    let engine = SourceSyncEngine::new(config, pools.clone(), blobs);
+    let engine = SourceSyncEngine::new(sync_options(&config), pools.clone(), blobs);
     Ok((pools, engine))
 }
 

@@ -90,8 +90,8 @@ impl SourceSyncEngine {
                 &imap_cfg,
                 &creds,
                 &req.message,
-                self.config.sources.max_message_bytes,
-                &self.config.sources.allowed_private_hosts,
+                self.options.max_message_bytes,
+                &self.options.allowed_private_hosts,
             )
             .await?;
 
@@ -254,8 +254,8 @@ impl SourceSyncEngine {
                 &imap_cfg,
                 &creds,
                 req.messages.as_slice(),
-                self.config.sources.max_message_bytes,
-                &self.config.sources.allowed_private_hosts,
+                self.options.max_message_bytes,
+                &self.options.allowed_private_hosts,
             )
             .await?;
 
@@ -779,7 +779,7 @@ pub async fn stage_attachments_for_import(
             .blobs
             .put(
                 Box::pin(Cursor::new(att.bytes)),
-                engine.config.files.max_blob_bytes,
+                engine.options.max_blob_bytes,
             )
             .await?;
         staged.push(StagedAttachment {

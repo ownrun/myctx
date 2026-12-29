@@ -149,7 +149,6 @@ uses = [
   "myctx-transfers",
   "myctx-types",
 ]
-exceptions.myctx-config = "Reads the settings of the sync. It needs options of its own"
 owns = ["14_sources"]
 sql_exceptions."context.add_record" = "Adds what it imports. It should ask the crate of the records"
 sql_exceptions."context.read_approved" = "Reads a sensitive document to import it again and notes it. It should ask the crate of the approvals"

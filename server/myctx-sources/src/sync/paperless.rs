@@ -67,12 +67,7 @@ impl SourceSyncEngine {
         let (source, pl_cfg, creds) = self.load_enabled_paperless_source(auth, source_id).await?;
         let doc = self
             .paperless
-            .get_document(
-                &pl_cfg,
-                &creds,
-                doc_id,
-                &self.config.sources.allowed_private_hosts,
-            )
+            .get_document(&pl_cfg, &creds, doc_id, &self.options.allowed_private_hosts)
             .await?;
 
         let external_key =
@@ -142,7 +137,7 @@ impl SourceSyncEngine {
                 &pl_cfg,
                 &creds,
                 req.doc_id,
-                &self.config.sources.allowed_private_hosts,
+                &self.options.allowed_private_hosts,
             )
             .await?;
 
@@ -218,14 +213,14 @@ impl SourceSyncEngine {
                             &pl_cfg,
                             &creds,
                             doc.doc_id,
-                            &self.config.sources.allowed_private_hosts,
+                            &self.options.allowed_private_hosts,
                         )
                         .await?;
                     let pdf = self
                         .blobs
                         .put(
                             Box::pin(Cursor::new(downloaded.bytes)),
-                            self.config.files.max_blob_bytes,
+                            self.options.max_blob_bytes,
                         )
                         .await?;
                     (Some(pdf), downloaded.filename)

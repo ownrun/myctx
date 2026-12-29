@@ -7,6 +7,7 @@ pub mod draft;
 pub mod email;
 pub mod imap;
 mod old_login;
+pub mod options;
 pub mod paperless;
 pub mod store;
 pub mod sync;

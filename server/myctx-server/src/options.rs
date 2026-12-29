@@ -6,8 +6,10 @@ mod files;
 mod http;
 mod mcp;
 mod oauth;
+mod sync;
 
 pub use self::files::file_options;
 pub use self::http::http_options;
 pub use self::mcp::mcp_options;
 pub use self::oauth::oauth_options;
+pub use self::sync::sync_options;

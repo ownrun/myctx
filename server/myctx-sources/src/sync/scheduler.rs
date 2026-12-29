@@ -85,7 +85,7 @@ impl SourceSyncEngine {
 
     /// Background polling loop spawned by `myctx worker` when `sources.enabled = true`.
     pub async fn run_background_loop(self: Arc<Self>, mut shutdown: watch::Receiver<bool>) {
-        let tick = self.config.sources.poll_tick;
+        let tick = self.options.poll_tick;
         tracing::info!(
             poll_tick_secs = tick.as_secs(),
             "email sources background sync loop started"
@@ -463,8 +463,8 @@ impl SourceSyncEngine {
                     &creds,
                     folder,
                     cursor.as_ref(),
-                    self.config.sources.max_message_bytes,
-                    &self.config.sources.allowed_private_hosts,
+                    self.options.max_message_bytes,
+                    &self.options.allowed_private_hosts,
                 )
                 .await
                 .with_context(|| format!("IMAP fetch failed for folder {folder:?}"))?;
