@@ -10,15 +10,15 @@ use myctx_email::parse_rfc5322;
 use myctx_plugin_imap::{
     EmailSource, ImapCredentials, PreparedEmailDocument, prepare_email_document,
 };
+use myctx_records::imports::{NewImport, add_import, may_add_files};
 use myctx_types::{
-    AuthScope, EffectiveScopes, ExternalKey, ImapFolder, RecordUuid, SourceUuid, SpaceName, UserId,
-    Username,
+    AuthScope, EffectiveScopes, ExternalKey, ImapFolder, RecordPrefix, SourceUuid, SpaceName,
+    UserId, Username,
 };
-use sqlx::types::Uuid;
 use tokio::sync::watch;
 
 use super::import::{
-    StagedAttachment, add_attachment_blobs, insert_staged_attachments_in_tx, may_add_files,
+    StagedAttachment, add_attachment_blobs, insert_staged_attachments_in_tx,
     stage_attachments_for_import,
 };
 use super::locks::{InFlightGuard, PgAdvisoryLockGuard};
@@ -764,30 +764,24 @@ async fn insert_email_and_attachments_in_tx(
     }
 
     add_attachment_blobs(tx, &payload.attachments).await?;
-    let inserted: Option<Uuid> = sqlx::query_scalar(
-        "SELECT context.add_record('document', $1, $2, $3, $4, p_starts => $5, p_key => $6)",
-    )
-    .bind(payload.target_space.as_str())
-    .bind(&payload.title)
-    .bind(&payload.body)
-    .bind(&payload.tags)
-    .bind(payload.starts_on.map(ToSqlx::to_sqlx))
-    .bind(payload.external_key.as_str())
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(from_sqlx)?;
-
-    let Some(document) = inserted else {
+    let new = NewImport {
+        space: &payload.target_space,
+        prefix: &RecordPrefix::default(),
+        title: &payload.title,
+        body: &payload.body,
+        tags: &payload.tags,
+        starts_on: payload.starts_on,
+        external_key: &payload.external_key,
+    };
+    let Some(document_id) = add_import(tx, &new).await? else {
         // Concurrent sync already inserted this `(space, external_key)`; skip attachments.
         return Ok(UpsertEmailResult {
             inserted: false,
             attached_files: 0,
         });
     };
-    let document_id =
-        RecordUuid::try_from(document).map_err(|err| ServiceError::Internal(err.into()))?;
     let files =
-        insert_staged_attachments_in_tx(tx, document_id, payload.attachments, &payload.keys)
+        insert_staged_attachments_in_tx(tx, document_id, false, payload.attachments, &payload.keys)
             .await?;
 
     Ok(UpsertEmailResult {

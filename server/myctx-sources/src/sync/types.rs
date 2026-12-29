@@ -6,10 +6,11 @@ use jiff::civil::Date;
 use myctx_caller::ServiceError;
 use myctx_email::EmailAttachmentMeta;
 use myctx_plugin_imap::ImapMessageFetchRef;
+use myctx_records::imports::ImportLink;
 use myctx_types::{
-    AuditReason, DocumentTitle, ExternalKey, ImapFolder, ImapUid, ImapUidValidity, LinkRelation,
-    MAX_THREAD_IMPORT_MESSAGES, PaperlessDocId, RecordPrefix, RecordUuid, ShortDescription,
-    SourceName, SourceUuid, SpaceName, UserId, Username,
+    AuditReason, DocumentTitle, ExternalKey, ImapFolder, ImapUid, ImapUidValidity,
+    MAX_THREAD_IMPORT_MESSAGES, PaperlessDocId, RecordPrefix, RecordUuid, SourceName, SourceUuid,
+    SpaceName, UserId, Username,
 };
 pub use myctx_types::{EmailImportStatus, ImportEmailStatus};
 use serde::{Serialize, Serializer};
@@ -293,64 +294,6 @@ pub struct GetEmailOutcome {
     pub body_total_chars: usize,
     pub body_truncated: bool,
     pub attachments: Vec<EmailAttachmentMeta>,
-}
-
-/// A link created alongside an imported document.
-#[derive(Debug, Clone)]
-pub struct ImportLink {
-    pub to_id: RecordUuid,
-    pub relation: LinkRelation,
-    pub note: ShortDescription,
-}
-
-impl ImportLink {
-    pub fn from_parts(
-        to_id: Option<RecordUuid>,
-        relation: Option<LinkRelation>,
-        note: Option<ShortDescription>,
-    ) -> Result<Option<Self>, ServiceError> {
-        let note = note.filter(|n| !n.as_str().is_empty());
-        let Some(to_id) = to_id else {
-            if relation.is_some() || note.is_some() {
-                return Err(ServiceError::BadRequest(
-                    "`link_relation` and `link_note` are only valid when `link_to_id` is provided."
-                        .to_string(),
-                ));
-            }
-            return Ok(None);
-        };
-        let relation = match relation {
-            Some(relation) => relation,
-            None => LinkRelation::try_new("related_to")?,
-        };
-        Ok(Some(Self {
-            to_id,
-            relation,
-            note: note.unwrap_or_default(),
-        }))
-    }
-
-    pub fn parse(
-        to_id: Option<RecordUuid>,
-        relation: Option<&str>,
-        note: Option<&str>,
-    ) -> Result<Option<Self>, ServiceError> {
-        if to_id.is_none() {
-            if relation.is_some() || note.is_some() {
-                return Err(ServiceError::BadRequest(
-                    "`link_relation` and `link_note` are only valid when `link_to_id` is provided."
-                        .to_string(),
-                ));
-            }
-            return Ok(None);
-        }
-        let relation = relation
-            .filter(|r| !r.trim().is_empty())
-            .map(LinkRelation::try_new)
-            .transpose()?;
-        let note = note.map(ShortDescription::try_new).transpose()?;
-        Self::from_parts(to_id, relation, note)
-    }
 }
 
 /// Destination, metadata, and audit context for all on-demand imports.

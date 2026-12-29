@@ -2,27 +2,26 @@ use std::io::Cursor;
 
 use jiff::Timestamp;
 use myctx_caller::{AuthUser, ErrorCode, ServiceError};
-use myctx_db::from_sqlx;
+use myctx_db::Keys;
 use myctx_db::tx::UserTx;
 use myctx_plugin_paperless::{
     PaperlessCredentials, format_paperless_external_key, format_paperless_external_uri,
     prepare_paperless_document_for_import,
 };
+use myctx_records::imports::{ImportLink, ImportedFile, attach_import};
 use myctx_transfers::upload::add_blob;
 use myctx_types::{
-    BlobPutResult, ExternalKey, IMPORTED_OCR_VERSION, PaperlessDocId, RecordPrefix, RecordUuid,
-    SourceUuid, SpaceName, VersionUuid,
+    BlobPutResult, ExternalKey, PaperlessDocId, RecordPrefix, SourceUuid, SpaceName,
 };
-use sqlx::types::Uuid;
 
 use super::SourceSyncEngine;
 use super::feed::{classify_email_status, resolve_email_statuses, truncate_preview_body};
 use super::import::{
     CommonImportParams, ImportPreflight, OnDemandDocumentMeta, OnDemandDocumentUpsert,
-    preflight_import, upsert_document_link_in_tx, upsert_on_demand_document_in_tx,
+    preflight_import, upsert_on_demand_document_in_tx,
 };
 use super::types::{
-    ImportEmailStatus, ImportLink, ImportOptions, ImportPaperlessOutcome, ImportPaperlessRequest,
+    ImportEmailStatus, ImportOptions, ImportPaperlessOutcome, ImportPaperlessRequest,
     PaperlessPreviewOutcome, SyncAuditContext,
 };
 use crate::error::service_error;
@@ -246,6 +245,7 @@ impl SourceSyncEngine {
                     can_add_files,
                     pdf,
                     link: common.link_spec,
+                    keys: self.pools.keys().clone(),
                 };
 
                 let outcome = self
@@ -310,6 +310,7 @@ struct OnDemandPaperlessInsert {
     can_add_files: bool,
     pdf: Option<BlobPutResult>,
     link: Option<ImportLink>,
+    keys: Keys,
 }
 
 async fn insert_on_demand_paperless_in_tx(
@@ -377,43 +378,20 @@ async fn insert_on_demand_paperless_in_tx(
         } else {
             "Paperless-ngx document reference"
         };
-        let checksum = payload.pdf.as_ref().map(|pdf| pdf.sha256_hex.as_str());
-        let version = VersionUuid::now_v7();
-        let file: Uuid = sqlx::query_scalar(
-            "SELECT context.add_record('file', d.space, $2, $4, p_prefix => d.prefix, p_mime => 'application/pdf',
-                      p_checksum => $3, p_uri => $5, p_version => $6, p_attach_to => d.id)
-             FROM context.records d WHERE d.id = $1",
-        )
-        .bind(document_id.as_uuid())
-        .bind(&payload.filename)
-        .bind(checksum)
-        .bind(description)
-        .bind(&payload.external_uri)
-        .bind(version.as_uuid())
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(from_sqlx)?;
-        // Page text belongs to stored contents, and a reference has none.
-        if checksum.is_some() && !payload.ocr.is_empty() {
-            sqlx::query(
-                "INSERT INTO context.record_pages(version_id,record_id,extractor,page_no,body)
-                 VALUES ($1,$2,$3,1,$4)",
-            )
-            .bind(version.as_uuid())
-            .bind(file)
-            .bind(IMPORTED_OCR_VERSION)
-            .bind(payload.ocr)
-            .execute(&mut **tx)
-            .await
-            .map_err(from_sqlx)?;
-        }
-        file_ids
-            .push(RecordUuid::try_from(file).map_err(|err| ServiceError::Internal(err.into()))?);
+        let file = ImportedFile {
+            filename: &payload.filename,
+            mime_type: "application/pdf",
+            description,
+            checksum: payload.pdf.as_ref().map(|pdf| &pdf.sha256_hex),
+            external_uri: Some(&payload.external_uri),
+            text: &payload.ocr,
+        };
+        file_ids.extend(attach_import(tx, document_id, false, &file, &payload.keys).await?);
         pdf_saved = payload.pdf.is_some();
     }
 
     let link_added = if let Some(ref link) = payload.link {
-        upsert_document_link_in_tx(tx, document_id, link).await?
+        link.save(tx, document_id).await?
     } else {
         false
     };

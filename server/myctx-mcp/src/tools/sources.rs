@@ -1,11 +1,12 @@
 use myctx_caller::{AuthUser, ErrorCode, ServiceError};
+use myctx_records::imports::ImportLink;
 use myctx_sources::store::{
     AuditEvent, CredentialUpdate, SourceAuditAction, SourceAuditActor, SourceAuditMeta,
     SourceChange, SourceConfig, SourceKind, SyncMode, TriageTarget, get_user_source,
     insert_audit_event, validate_paperless_doc_id,
 };
 use myctx_sources::sync::{
-    ConnectionTest, ImportLink, ImportOptions, ThreadMessages, sanitize_feed_source_error,
+    ConnectionTest, ImportOptions, ThreadMessages, sanitize_feed_source_error,
     sanitize_paperless_feed_error,
 };
 use myctx_sources::{

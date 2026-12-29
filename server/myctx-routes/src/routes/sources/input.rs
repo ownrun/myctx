@@ -6,12 +6,13 @@ pub use myctx_console_api::sources::{
     EmailThreadImportPayload, EmailTriagePayload, PaperlessImportPayload, PaperlessPreviewPayload,
     PaperlessTriagePayload, SourcePayload,
 };
+use myctx_records::imports::ImportLink;
 use myctx_sources::store::{
     CredentialUpdate, ImapSourceConfig, PaperlessSourceConfig, SourceChange, SourceConfig,
     SourceKind, SyncMode, parse_sender_rules_lines,
 };
 use myctx_sources::sync::{
-    EmailFeedRequest, ImportEmailRequest, ImportEmailThreadRequest, ImportLink, ImportOptions,
+    EmailFeedRequest, ImportEmailRequest, ImportEmailThreadRequest, ImportOptions,
     ImportPaperlessRequest, ThreadMessages,
 };
 use myctx_sources::{
