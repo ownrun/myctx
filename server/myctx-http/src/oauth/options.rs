@@ -88,7 +88,7 @@ registration = "group"
 groups_claim = "realm_access.roles"
 allowed_groups = ["family"]
 backchannel_logout = true
-rp_initiated_logout = true
+rp_initiated_logout = false
 internal_url = "http://127.0.0.1:8085"
 forward_public_host = true
 
@@ -180,7 +180,7 @@ fresh_auth_ttl = "4m"
         assert_eq!(groups_claim, "realm_access.roles");
         assert_eq!(allowed_groups, &["family"]);
         assert!(*backchannel_logout);
-        assert!(*rp_initiated_logout);
+        assert!(!*rp_initiated_logout);
         assert_eq!(
             internal_url.as_ref().map(url::Url::as_str),
             Some("http://127.0.0.1:8085/")
