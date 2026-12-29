@@ -14,7 +14,7 @@ Before, the console and assistants had two APIs with different names. The person
 assistant could make somebody an owner without a question, although nobody can undo that. And no page showed what an assistant did.
 
 1. **One function for each change.** The console calls it over the web, assistants over MCP, with the same inputs and the same rules.
-   Only what one of them needs alone is different, and the tables say so. A document and a file have the same rules too.
+   Only what one of them needs alone is different, and the tables say so. [A document and a file](#documents-and-files) have the same rules too.
 2. **An assistant can start everything that the console can do.** Nothing is refused only because it comes from an assistant. Most of it happens at once.
 3. **What matters does not happen silently.** The tool then changes nothing, and the person decides in the console. Five rules say when:
 
@@ -99,7 +99,7 @@ For everybody who can read the record.
 | F6 | `id`. MCP: `include_versions` |
 
 - `kind` is `document` or `file`. `archived` is `exclude` (without it), `include` or `only` ([where archived records appear](#archived-and-deleted)). `file_type` is `pdf`, `image`, `text` or `other`.
-- With `file_type` or `document_id` a search finds only files, the newest first. Otherwise words bring the best matches first. These end after 100, and then
+- Without `kind`, a list or search has both, and documents and files are sorted together. With `file_type` or `document_id` it finds only files, the newest first. Otherwise words bring the best matches first. These end after 100, and then
   `narrow_search: true` says that there may be more.
 - `file_type` leaves out files that need an approval, and `needs_approval_left_out: true` says so.
 - A document has one text. A file can have its `contents`, if it is a text file or an imported scan, and its `description`. `text_of` chooses one. Without it, the
@@ -108,7 +108,7 @@ For everybody who can read the record.
 - An assistant can name a document by `space` and `external_key` instead of `id`.
 - Without an approval, the answer has `needs_approval: true`, but not the text, the search aliases or the number of the version. For a file, its type, size, checksum
   and address are missing too.
-- `orient` also returns the limits of the assistant with its selection and "Use plugins", the names of archived circles, recent and expiring documents, and
+- `orient` also returns the limits of the assistant with its selection and "Use plugins", the names of archived circles, recent and expiring records, and
   plugins. It names the first people to share with, those from the circles of the person before others, and `people_truncated: true` says that there are more.
   Sharing also takes a name that is not in the list.
 - `orient` also returns `console_pages` with the addresses of the trash, plugins, requests, assistants, actions and account. Every assistant gets them, also a
@@ -147,14 +147,14 @@ If an assistant attaches a new file to a sensitive document, the file becomes se
 | --- | --- |
 | W1 | `title`, `text?`, `space?`, `prefix?`, `tags?`, `starts_on?`, `ends_on?`, `search_aliases?`, `external_key?`, `sensitive?` |
 | W2 | `id`, `expected_revision`, what changes, `clear_fields?` |
-| W3 | `description?`, `space?`, `prefix?`, `document_id?`, `sensitive?` |
-| W4 | `replace_file_id`, `expected_revision` |
+| W3 | `title?`, `text?`, `space?`, `prefix?`, `tags?`, `starts_on?`, `ends_on?`, `search_aliases?`, `document_id?`, `sensitive?` |
+| W4 | `replace_file_id`, `expected_revision`, `text?` |
 | W5 | `from_id`, `to_id`, `relation`, `note?` |
 | W6 | `from_id`, `to_id`, `relation` |
 | W7 | `id`, `version`, `expected_revision` |
 
 - `space` can name a circle. Sharing a new document with somebody else is a second call. Without `space`, a file goes to the person's own space.
-- For a file, `text` is its description. What is left out stays, but a new title or text removes the search aliases unless they are sent again.
+- For a file, `text` is its description and `title` its name. A text that is too long is refused, never cut. What is left out stays, but a new title or text removes the search aliases unless they are sent again.
 - The same `external_key` in the same `space` changes the document of the person that has it. That is W2, without `expected_revision`. If only another member of
   the circle uses this key, the call is refused.
 - If a document is archived, or a sensitive one moved to another space, its key stays taken where it was: a save with it is refused, and names that document if the
@@ -165,7 +165,7 @@ If an assistant attaches a new file to a sensitive document, the file becomes se
 - `upload_file` is for a small file, `create_upload_link` for a large one or one that the person has. `upload_file` takes `filename`, `mime_type?` and
   `content_text` or `content_base64`. `create_upload_link` returns a page for the person and an address for programs.
 - W3 answers who can open the document but not the new file.
-- W7 is an edit. The page of an approval to edit says that it can also bring back an earlier text, which everybody who can open the record can then read. The
+- W7 is an edit. It brings back all that the version holds: title, text, tags and dates, and the contents of a file. The page of an approval to edit says that it can also bring back an earlier text, which everybody who can open the record can then read. The
   console names those who cannot read that version now.
 
 </details>
@@ -221,7 +221,7 @@ For owners of the record.
 | P6 | See the trash, or restore from it | yes. asks before it restores (2) | `orient` | **link** | **link** |
 | P7 | Delete for good now | asks | `orient` | **link** | **link** |
 
-1. Not for a file.
+1. Only for several records, or for a document with files, to choose which files follow.
 2. It shows who can open the record then.
 
 <details>
@@ -490,7 +490,7 @@ Where an archived record is shown, it is marked: with a badge in the console, an
 - **Assistants:** approvals go on, and an assistant can ask for a new one to read. Downloads work too. The record stays archived.
 - **Links** belong to the record that they start from. A record in use can link to an archived one, or remove that link. It can also detach an archived file. To
   attach a file, both must be in use.
-- **Search** finds an archived file by its name, tags and description, but not by its pages or its meaning.
+- **Search** with the filter finds an archived record by the same texts as before, also by the pages of a file. Archiving deletes none of them.
 - **New replies** to an archived conversation are not added until it is restored.
 - **The overview** says how many documents and files are archived.
 - **Archived circles** are shown to all their members, but give no access.
@@ -505,6 +505,28 @@ Where an archived record is shown, it is marked: with a badge in the console, an
 - **An earlier version** can be deleted alone. It is then only in the trash.
 
 </details>
+
+<a name="documents-and-files"></a>
+
+### 3.4 Documents and files
+
+**Both are records and follow the same rules,** except where one has contents that are uploaded.
+
+| | Rule for both |
+| --- | --- |
+| **Versions** | Every saved change of the title, text, tags, dates or contents makes one. Only another prefix does not. A new version without new contents uses the stored ones again and takes no more space |
+| **Lists** | One list and one search. Tags, recent records and what ends soon cover both. Recent records leave out files that are on a document, because one mail can bring ten |
+| **Archive** | It hides a record from the everyday lists and deletes nothing, also not the text that was read from a file |
+| **Adding one** | The same details: title, text, tags, dates, search aliases, space and prefix |
+| **Limits** | The title and the text count in the quota, and both count as records. Contents are counted apart |
+| **Console** | One list with a filter for the kind, one layout for the page of a record, and the same dialogs |
+
+**What stays different:**
+
+- **Contents** are uploaded, replaced and downloaded, and a text is edited.
+- **`external_key`** is only for documents. No assistant has needed one for a file so far.
+- **Search by meaning** covers files only if the administrator turns that on, because their text goes to a model.
+- **The scopes** `context:*` and `vault:*` stay apart. With one pair, a sign-in from before would give an assistant more than the person agreed to.
 
 <a name="one-click"></a>
 
@@ -770,6 +792,10 @@ tool also has the standard hints of MCP. A tool that can change, replace or remo
   settings of a plugin are a link now.
 - **One level for each assistant** instead of one for documents and one for files. The upgrade takes the lower of the two, so no assistant can do more than
   before. If one can then do too little, the person raises its level. The changelog says so.
+- **A file has a version for every saved change,** also of its name, description, tags and dates. Old descriptions then stay in its history until somebody deletes
+  the version. The versions from before the upgrade have no tags and dates. Going back to one of them leaves these as they are.
+- **Files count in the quota for records,** and their descriptions with the texts. The upgrade counts the files that are there. Whoever is over the limit then keeps
+  everything, but cannot add more until the administrator raises it. The changelog says how to check that before.
 - **An archived file opens for everybody who has access to it,** as an archived document does. Where a sensitive one would open for somebody new through a circle,
   the upgrade shares it directly with exactly the people who can open it now, with the same role, instead of with the circle.
 - **For other programs, MCP is the interface.** The web API belongs to the console and can change with every release. It needs the session of a browser, so a
@@ -876,7 +902,8 @@ These keep their names:
 **What nobody can take back**
 
 - What a person or an assistant read. What an assistant gets goes to the service that runs it.
-- The old name, description, tags and dates of a file, the old prefix of a record, and old search aliases. They are not kept.
+- The old prefix of a record and old search aliases. They are not kept. The same goes for changes of a file from before this is built, except for the name and
+  description that it had at each upload.
 - The search aliases and the text from Paperless of a record that was made sensitive, and approvals that ended.
 - The history of a person who lost access. If they get it back, they do not see the earlier versions any more.
 
@@ -948,6 +975,12 @@ These keep their names:
 - **Free the `external_key` when a document is archived.** An assistant that writes a journal would start a second one without a word.
 - **A status `deleted` for mail.** An assistant would learn what the person deleted, and after the last day in the trash the mail would look new again.
 
+**Documents and files**
+
+- **Versions only for new contents of a file.** Then nobody can undo a wrong name, description or date, also not after an assistant changed them.
+- **Leave files out of a list without `kind`, because there are many.** The same search would find files as soon as somebody adds a tag. Whoever wants only
+  documents says so.
+
 **The API**
 
 - **Keep two APIs and only align the names.** Each change would still be written, checked and tested twice.
@@ -988,6 +1021,8 @@ These keep their names:
     restore it.
   - An archived file stays hidden from people who got access later.
   - Documents and files have separate levels.
+  - Only new contents make a version of a file, and going back brings back only the contents.
+  - A file does not count as a document in the quota.
 - [3.3](#archived-and-deleted) says where archived records appear, which decision 0019 left open. It also replaces that approvals rest while a record is
   archived, and that a restore from the trash always puts it in use. In [decision 0008](0008-document-keys.md) it replaces that a save with the key of an
   archived document makes a new one.
@@ -1008,7 +1043,7 @@ These keep their names:
 | **Prefix** | A folder inside a space, such as `Travel/2026` |
 | **Search aliases** | More words that a document is found by, such as translations |
 | **`external_key`** | A name that an assistant gives a document, to find it again. Each person has their own keys in each space ([decision 0008](0008-document-keys.md)) |
-| **Version** | An older or the current state of a text or of the contents of a file |
+| **Version** | An older or the current state of a record: its title, text, tags and dates, and the contents of a file |
 | **Revision** | A number that goes up with each change of a record |
 | **Level** | What the person lets one assistant do with ordinary documents and files: find, read or edit. A new assistant starts with edit |
 | **Selection** | The person can limit an assistant to some records and circles |

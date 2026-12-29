@@ -584,8 +584,9 @@ The assistant asks for the level it needs. The person decides.
   read it there. Who does not want that deletes the earlier version.
 - Sharing, moving and deleting are not part of **Edit**, and neither is making a record ordinary.
   [The list of actions](../actions.md) says what an assistant can ask for instead.
-- The person can go back after an edit that [makes a version](#what-makes-a-version). The old name, description,
-  tags and dates of a file and the old prefix of a record are not kept.
+- The person can go back after an edit that [makes a version](#what-makes-a-version). Of a file, a version
+  keeps the name and description that it had then, but not its tags and dates, and changes between two uploads are
+  not kept. The old prefix of a record is not kept either.
 - An app that cannot be identified gets only 10 minutes, as it gets only single reads today.
 
 The question in the console says who asks, and why in the words of the assistant. It lists each record
