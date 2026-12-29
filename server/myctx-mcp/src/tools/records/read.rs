@@ -3,7 +3,7 @@ use myctx_caller::{AuthUser, ErrorCode, ServiceError};
 use myctx_records::approved::open_approved;
 use myctx_records::documents as documents_domain;
 use myctx_records::documents::links::DocumentLinkDetailRow;
-use myctx_records::documents::{DocumentLookup, GetDocumentParams, history};
+use myctx_records::documents::{DocumentLookup, GetDocumentParams, RecordChange, history};
 use myctx_search::text::{NoText, read_text};
 use myctx_types::{AuthScope, ExternalKey, FileStorageKind, RecordKind, SpaceName, TextOf};
 use rmcp::model::CallToolResult;
@@ -17,6 +17,18 @@ use crate::schema::records::read::{
 };
 use crate::tools::transfers::downloads::{download_links, image};
 use crate::tools::{ToolDeps, console_url, json_success, require_read, require_scopes};
+
+/// The database calls the text `body`.
+fn named_like_inputs(fields: Vec<String>) -> Vec<String> {
+    let name = |field: String| {
+        if field == "body" {
+            "text".into()
+        } else {
+            field
+        }
+    };
+    fields.into_iter().map(name).collect()
+}
 
 pub async fn get_record(
     deps: &ToolDeps,
@@ -120,7 +132,7 @@ pub async fn get_record(
                         && file.description.is_empty()
                         && file.storage() == FileStorageKind::Blob;
                     next_step = (reason == NoText::NoText && undescribed).then_some(
-                        "Read the file yourself, with `file_as`. Then save what it says as its `body` with `save_record`, so that a search finds it, or ask the person if they want that. If you cannot open it, tell them.",
+                        "Read the file yourself, with `file_as`. Then save what it says as its `text` with `save_record`, so that a search finds it, or ask the person if they want that. If you cannot open it, tell them.",
                     );
                 }
             }
@@ -161,7 +173,7 @@ pub async fn get_record(
                             mime_type,
                             size_bytes,
                             change_reason: v.change_reason,
-                            changed_fields: v.changed_fields,
+                            changed_fields: named_like_inputs(v.changed_fields),
                         }
                     })
                     .collect(),
@@ -197,7 +209,10 @@ pub async fn get_record(
                 latest_version: text.latest_version,
                 is_historical: text.change.is_some(),
                 search_aliases: text.search_aliases,
-                change: text.change,
+                change: text.change.map(|change| RecordChange {
+                    changed_fields: change.changed_fields.map(named_like_inputs),
+                    ..change
+                }),
             };
             (version, page)
         })

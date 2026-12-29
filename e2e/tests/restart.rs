@@ -10,7 +10,7 @@ async fn a_connected_agent_goes_on_after_a_restart() -> Result<()> {
     let stack = Stack::start().await?;
     let agent = Agent::connect(ALICE, &[]).await?;
     let body = "The spare fuse is in the drawer.";
-    let note = json!({"space": "alice", "title": "Fuse", "body": body, "reason": "test"});
+    let note = json!({"space": "alice", "title": "Fuse", "text": body, "reason": "test"});
     let saved = agent.call("save_record", note).await?;
 
     stack.restart().await?;

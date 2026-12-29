@@ -400,7 +400,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
         json!({
             "space": env.alice_space,
             "title": "Phase 2 Multipart Primary Dossier",
-            "body": "Holds multi-part encrypted S3 attachments.",
+            "text": "Holds multi-part encrypted S3 attachments.",
             "tags": ["s3", "phase2"],
             "reason": "e2e phase2 setup"
         }),
@@ -421,7 +421,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
         json!({
             "space": env.bob_role,
             "title": "Bob Multipart Dossier",
-            "body": "Used for sweeper and disable revocation tests.",
+            "text": "Used for sweeper and disable revocation tests.",
             "tags": ["s3"],
             "reason": "e2e phase2 bob document"
         }),
@@ -762,7 +762,7 @@ async fn part_boundaries(env: &TestServer, fixture: UploadFixture) -> Result<()>
         "create_upload_link",
         json!({
             "document_id": document_a.to_string(),
-            "description": "5 MiB single-part MPU via /u/{tok}",
+            "text": "5 MiB single-part MPU via /u/{tok}",
             "reason": "e2e phase2 cap 5m"
         }),
     )
@@ -1146,7 +1146,7 @@ async fn resume_after_restart(env: &TestServer, fixture: UploadFixture) -> Resul
         "create_upload_link",
         json!({
             "document_id": document_a.to_string(),
-            "description": "Restart-resumable /u/{tok} upload",
+            "text": "Restart-resumable /u/{tok} upload",
             "reason": "e2e phase2 restart cap"
         }),
     )
@@ -3061,7 +3061,7 @@ async fn approved_replacement(env: &TestServer, fixture: UploadFixture) -> Resul
     let third = alice.complete(third, StatusCode::CREATED).await?;
     assert_eq!(third["version"], 3, "{third}");
     // Whoever has only the link does not read what was written later.
-    let edit = json!({"expected_revision": 3, "title": "Later.pdf", "body": "Written later"});
+    let edit = json!({"expected_revision": 3, "title": "Later.pdf", "text": "Written later"});
     let record = format!("/api/content/records/{path}");
     let (status, edited) = alice
         .send(

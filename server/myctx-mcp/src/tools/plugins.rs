@@ -436,13 +436,17 @@ async fn manage_plugin_setup_link(
         .filter(|s| !s.is_empty());
 
     // Guard against indirect prompt injection phishing: edit setup links must NEVER
-    // swap an existing plugin's kind or endpoint.
-    if plugin_id.is_some() && (explicit_kind.is_some() || raw_host_or_url.is_some()) {
-        return Err(ServiceError::tool(
-            ErrorCode::InvalidInput,
-            "Edit setup links cannot modify `kind` or `host_or_url`; ask the user to edit endpoints directly in /?tab=plugins.",
-        ));
-    }
+    // swap an existing plugin's endpoint, and the person must see only their own settings.
+    reject_if(
+        plugin_id.is_some()
+            && (explicit_kind.is_some()
+                || input.name.is_some()
+                || input.host_or_url.is_some()
+                || input.username.is_some()
+                || input.sync_mode.is_some()
+                || input.enabled.is_some()),
+        "With `plugin_id`, `setup_link` takes nothing else. The person changes the settings on the page that it opens.",
+    )?;
 
     let effective_kind = match (explicit_kind, raw_host_or_url) {
         (Some(k), _) => Some(k),

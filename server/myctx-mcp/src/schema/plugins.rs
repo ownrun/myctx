@@ -250,7 +250,7 @@ impl ManagePluginAction {
 #[serde(deny_unknown_fields)]
 pub struct ManagePluginInput {
     pub action: ManagePluginAction,
-    /// Not for `dismiss` and `undismiss`.
+    /// Not for `dismiss` and `undismiss`. `setup_link` takes nothing else with it.
     pub plugin_id: Option<String>,
     pub kind: Option<PluginKind>,
     pub name: Option<String>,

@@ -638,6 +638,36 @@ BEGIN
 END;
 $$;
 
+-- The versions that an approval of the calling assistant opens, the newest first, without their texts. They are the
+-- same ones as in read_approved. Whoever reads the record without an approval has record_history for that.
+CREATE FUNCTION context.approved_history(p_record uuid, p_limit integer) RETURNS TABLE (
+  version_id uuid,
+  kind text,
+  version integer,
+  changed_at timestamp with time zone,
+  changed_by text,
+  actor_app text,
+  change_reason text,
+  changed_fields text[],
+  title text,
+  tags text[],
+  starts_on timestamp with time zone,
+  ends_on timestamp with time zone,
+  mime_type text,
+  external_uri text,
+  size_bytes bigint,
+  checksum text,
+  body_chars integer
+)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT h.version_id, h.kind, h.version, h.changed_at, h.changed_by, h.actor_app, h.change_reason, h.changed_fields,
+    h.title, h.tags, h.starts_on, h.ends_on, h.mime_type, h.external_uri, h.size_bytes, h.checksum, char_length(h.body)
+  FROM context.record_history h
+  WHERE h.record_id = p_record AND context.my_grant(p_record) IS NOT NULL AND NOT context.may_read(p_record)
+    AND (h.replaced_at IS NULL OR h.replaced_at > (SELECT context.my_record_added_at(p_record)))
+  ORDER BY h.version DESC LIMIT p_limit
+$$;
+
 -- The console calls this when a person opens a version of a record. Only sensitive ones are logged. A viewer
 -- loads one file with many requests, so those of 10 minutes count as one.
 CREATE FUNCTION context.log_opened(p_version uuid) RETURNS void
@@ -699,6 +729,7 @@ context.answer_request(uuid, boolean),
 context.finish_request(uuid, uuid[], uuid[], timestamptz, uuid[], uuid[]), context.request_result(uuid),
 context.end_approvals(uuid[]), context.end_denials(text), context.lock_approvals(uuid[], text),
 context.read_approved(uuid, integer, boolean), context.read_approved_pages(uuid),
+context.approved_history(uuid, integer),
 context.log_opened(uuid), context.record_reads(uuid) TO myctx_user;
 
 -- context.record_grants

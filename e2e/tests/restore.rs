@@ -128,7 +128,7 @@ impl Key {
 
 /// Save a sensitive note with a sensitive file, and the login of a mailbox. Returns both IDs.
 async fn save(agent: &Agent) -> Result<(String, String)> {
-    let note = json!({"space": "alice", "title": "Safe", "body": NOTE, "reason": "test"});
+    let note = json!({"space": "alice", "title": "Safe", "text": NOTE, "reason": "test"});
     let note = agent.call("save_record", note).await?["id"].take();
     let file = upload(agent, &note, "passport.txt", FILE).await?;
     let id = |id: &Value| anyhow::Ok(id.as_str().context("no ID")?.to_owned());

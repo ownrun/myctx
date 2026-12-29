@@ -103,11 +103,11 @@ Workflow:
 3. `needs_approval`: use `create_approval_link` once for all records of the task.
 
 Writing:
-- Lead `body` with a short summary. Reuse tags and prefixes from `orient` and lowercase `external_key` slugs for `save_record` upserts.
+- Lead `text` with a short summary. Reuse tags and prefixes from `orient` and lowercase `external_key` slugs for `save_record` upserts.
 - Derive `search_aliases` only from the document. Use requested languages or infer them from the document and conversation. All readers can search them. Exclude secrets and private chat details.
-- Write ID, passport and policy numbers, PINs and passwords only into the body of a document created with `sensitive: true`, never into titles, names, tags, prefixes, notes or reasons.
+- Write ID, passport and policy numbers, PINs and passwords only into the `text` of a document created with `sensitive: true`, never into titles, names, tags, prefixes, notes or reasons.
 - Pass `expected_revision` + `reason` on updates.
-- A PDF or scan without text is found only by its name. Save what it says as its `body`, or offer that.
+- A PDF or scan without text is found only by its name. Save what it says as its `text`, or offer that.
 
 Access, Files & Plugins:
 - Use `manage_circle`/`manage_record_access` only if asked. Attached files are not shared with their document (`files_left_out`). Confirm before `move`.

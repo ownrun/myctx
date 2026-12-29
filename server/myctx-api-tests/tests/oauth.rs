@@ -511,7 +511,7 @@ pub async fn external_as(env: &TestServer) -> Result<()> {
         .call_tool(
             &jit_read,
             "save_record",
-            json!({ "title": "Denied", "body": "x", "reason": "test" }),
+            json!({ "title": "Denied", "text": "x", "reason": "test" }),
         )
         .await?;
     assert!(save_denied["is_error"].as_bool().unwrap_or(false));
@@ -532,7 +532,7 @@ pub async fn external_as(env: &TestServer) -> Result<()> {
         .call_tool(
             &jit_rw,
             "save_record",
-            json!({ "title": "Passport Record", "body": "Main doc", "reason": "create" }),
+            json!({ "title": "Passport Record", "text": "Main doc", "reason": "create" }),
         )
         .await?;
     assert!(!saved["is_error"].as_bool().unwrap_or(true));

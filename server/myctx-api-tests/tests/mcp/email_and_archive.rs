@@ -309,7 +309,7 @@ pub async fn on_demand_email(
         json!({ "from": "USCIS <no-reply@uscis.dhs.gov>", "sent_at": "2026-12-12T10:15:00Z" });
     assert_eq!(shown["mail"], sent);
     let edit =
-        json!({ "expected_revision": shown["revision"], "body": "A note", "reason": "shorter" });
+        json!({ "expected_revision": shown["revision"], "text": "A note", "reason": "shorter" });
     let edited = alice_web
         .req_json(Method::PATCH, &url, Some(edit), StatusCode::OK)
         .await?;
@@ -1293,7 +1293,7 @@ pub async fn archive_restore(env: &TestServer, alice_jwt: &str, bob_jwt: &str) -
             "save_record",
             json!({
                 "title": "Flow 14 Web Archive Target",
-                "body": "Owned by Alice, shared with Bob for archive/restore testing.",
+                "text": "Owned by Alice, shared with Bob for archive/restore testing.",
                 "tags": ["flow14"],
                 "external_key": "f14-web-key",
                 "reason": "create web archive test document"
@@ -1492,7 +1492,7 @@ pub async fn archive_restore(env: &TestServer, alice_jwt: &str, bob_jwt: &str) -
         &env.tool_ok(
             alice_jwt,
             "save_record",
-            json!({ "title": "Web Bulk A", "body": "a", "tags": ["flow14"], "reason": "bulk a" }),
+            json!({ "title": "Web Bulk A", "text": "a", "tags": ["flow14"], "reason": "bulk a" }),
         )
         .await?,
         "id",
@@ -1502,7 +1502,7 @@ pub async fn archive_restore(env: &TestServer, alice_jwt: &str, bob_jwt: &str) -
         &env.tool_ok(
             alice_jwt,
             "save_record",
-            json!({ "title": "Web Bulk B", "body": "b", "tags": ["flow14"], "reason": "bulk b" }),
+            json!({ "title": "Web Bulk B", "text": "b", "tags": ["flow14"], "reason": "bulk b" }),
         )
         .await?,
         "id",
@@ -1512,7 +1512,7 @@ pub async fn archive_restore(env: &TestServer, alice_jwt: &str, bob_jwt: &str) -
         &env.tool_ok(
             bob_jwt,
             "save_record",
-            json!({ "title": "Bob Private Bulk", "body": "priv", "tags": ["flow14"], "reason": "bob priv" }),
+            json!({ "title": "Bob Private Bulk", "text": "priv", "tags": ["flow14"], "reason": "bob priv" }),
         )
         .await?,
         "id",
@@ -1522,7 +1522,7 @@ pub async fn archive_restore(env: &TestServer, alice_jwt: &str, bob_jwt: &str) -
         &env.tool_ok(
             bob_jwt,
             "save_record",
-            json!({ "title": "Bob Shared Read Bulk", "body": "ro", "tags": ["flow14"], "reason": "bob shared ro" }),
+            json!({ "title": "Bob Shared Read Bulk", "text": "ro", "tags": ["flow14"], "reason": "bob shared ro" }),
         )
         .await?,
         "id",
@@ -1580,7 +1580,7 @@ pub async fn archive_restore(env: &TestServer, alice_jwt: &str, bob_jwt: &str) -
         &env.tool_ok(
             alice_jwt,
             "save_record",
-            json!({ "title": "MCP Bulk 1", "body": "1", "tags": ["flow14"], "reason": "mb1" }),
+            json!({ "title": "MCP Bulk 1", "text": "1", "tags": ["flow14"], "reason": "mb1" }),
         )
         .await?,
         "id",
@@ -1590,7 +1590,7 @@ pub async fn archive_restore(env: &TestServer, alice_jwt: &str, bob_jwt: &str) -
         &env.tool_ok(
             alice_jwt,
             "save_record",
-            json!({ "title": "MCP Bulk 2", "body": "2", "tags": ["flow14"], "reason": "mb2" }),
+            json!({ "title": "MCP Bulk 2", "text": "2", "tags": ["flow14"], "reason": "mb2" }),
         )
         .await?,
         "id",
@@ -1628,7 +1628,7 @@ pub async fn archive_restore(env: &TestServer, alice_jwt: &str, bob_jwt: &str) -
             "save_record",
             json!({
                 "title": "MCP Restore Document",
-                "body": "Document for MCP restore_document tests.",
+                "text": "Document for MCP restore_document tests.",
                 "tags": ["flow14"],
                 "external_key": "f14-mcp-key",
                 "reason": "create mcp restore target"

@@ -26,7 +26,7 @@ pub async fn save_record(
 
     let title = input.title.take();
     let fields = DocumentFields {
-        body: input.body.take().map(DocumentBody::try_new).transpose()?,
+        body: input.text.take().map(DocumentBody::try_new).transpose()?,
         starts_on: parse_opt_timestamp(input.starts_on.as_deref(), "starts_on")?,
         ends_on: parse_opt_timestamp(input.ends_on.as_deref(), "ends_on")?,
         external_key: input

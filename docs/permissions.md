@@ -284,7 +284,7 @@ The **Assistant needs** column is about ordinary records. **Edit** there means t
 | Create in a circle | Circle `write`, active circle | Edit | Function |
 | Change the text, title, tags, dates or prefix. The text of a file is its description | `write` | Edit, or an approval to edit | Function |
 | Replace a file | `write` | Edit, or an approval to edit | Function |
-| Open an earlier version | `read`, [from the start of your access](#48-history) | Read, or an approval | Row rule. Function with an approval |
+| List and open earlier versions | `read`, [from the start of your access](#48-history) | Read, or an approval | Row rule. Function with an approval |
 | Restore an earlier version | `write` | Edit, or an approval to edit | Function |
 | Archive or restore | `owner` | Edit, also for a sensitive one | Row rule and trigger |
 | Move to another space | `owner`, plus `write` in the target circle | Edit and `sharing:write`. For a sensitive one, or if it adds an owner, it [asks for that](#requests) | Row rule and trigger |
@@ -659,7 +659,7 @@ Every tool also needs the person's role from the tables above. A record that is 
 
 | Tool | Scopes |
 | --- | --- |
-| `orient` | `context:read` or `vault:read`. Without `context:read` it returns only the level of the assistant and the addresses of the pages, and does not say whether there is a selection. The list of plugins has those for which **Use plugins** or **Use passwords** is on |
+| `orient` | `context:read` or `vault:read`. Without `context:read` it returns only the level of the assistant and the addresses of the pages, and does not say whether there is a selection. The list of plugins has those for which **Use plugins** or **Use passwords** is on. It names the first people to share with, those from the person's circles before others |
 | `get_record` | `context:read` or `vault:read`. With only `vault:read` it opens only files, by ID, and leaves out who has access, links and circles. With only `context:read` it withholds what a file says and which type it has, even after an approval |
 | `search_records` | `context:read` or `vault:read`. With only `vault:read` it finds only files, and `kind: document`, `document_id`, `attached` and `shared_with` are refused. With only `context:read` it finds files, but neither by their text nor by their type |
 | `create_approval_link` | `context:read` or `vault:read`, and for each record what reading or editing it needs. Otherwise it names the missing scopes and asks nothing |

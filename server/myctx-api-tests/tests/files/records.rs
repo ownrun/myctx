@@ -259,10 +259,10 @@ pub async fn new_files_have_details(env: &TestServer) -> Result<()> {
     };
     let text = "Two years\nwith Lee";
     let args = json!({
-        "filename": "a.txt", "content_text": "a", "description": text, "reason": "test"
+        "filename": "a.txt", "content_text": "a", "text": text, "reason": "test"
     });
     let direct = env.tool_ok(&jwt, "upload_file", with(args)?).await?;
-    let args = json!({"description": text, "reason": "test"});
+    let args = json!({"text": text, "reason": "test"});
     let link = env.tool_ok(&jwt, "create_upload_link", with(args)?).await?;
     let linked = created(put(env, &link, "b.txt", "b").await?).await?;
     let mut given = with(json!({}))?;
@@ -350,7 +350,8 @@ pub async fn a_document_becomes_sensitive(env: &TestServer) -> Result<()> {
     let document = env
         .add_document(env.alice_id, &env.alice_space, "Passport", false)
         .await?;
-    let place = json!({"document_id": document, "description": "The number is on page 2", "reason": "test"});
+    let place =
+        json!({"document_id": document, "text": "The number is on page 2", "reason": "test"});
     let link = async || env.tool_ok(&jwt, "create_upload_link", place.clone()).await;
     let old = link().await?;
     alice.set_sensitive(&document.to_string(), true).await?;

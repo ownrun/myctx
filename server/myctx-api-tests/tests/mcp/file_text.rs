@@ -119,7 +119,7 @@ pub async fn text_of_files(env: &TestServer) -> Result<()> {
 
     // The assistant can save what the scan says, of any length. Lists show only the start of it.
     let says = "Lease of the flat.\n".repeat(40);
-    let describe = json!({ "id": scan, "expected_revision": 1, "body": says, "reason": "test" });
+    let describe = json!({ "id": scan, "expected_revision": 1, "text": says, "reason": "test" });
     env.tool_ok(&jwt, "save_record", describe).await?;
     let found = env
         .tool_ok(&jwt, "search_records", json!({ "query": "lease flat" }))
@@ -159,7 +159,7 @@ pub async fn text_of_files(env: &TestServer) -> Result<()> {
     assert_eq!(contents["text_skipped_reason"], "no_text", "{contents}");
     assert!(contents.get("text").is_none(), "{contents}");
     let upload = json!({
-        "filename": "ticket.pdf", "content_base64": "JVBERi0xLjQ=", "description": says, "reason": "test"
+        "filename": "ticket.pdf", "content_base64": "JVBERi0xLjQ=", "text": says, "reason": "test"
     });
     env.tool_ok(&jwt, "upload_file", upload).await?;
     // What Paperless read from a scan.
@@ -269,7 +269,7 @@ async fn old_file(env: &TestServer, text: &'static str, in_database: bool) -> Re
     });
     let newer = env.tool_ok(&jwt, "upload_file", newer).await?;
     let rename = json!({
-        "id": id, "expected_revision": newer["revision"], "title": "plan.json", "body": "New note",
+        "id": id, "expected_revision": newer["revision"], "title": "plan.json", "text": "New note",
         "reason": "test"
     });
     env.tool_ok(&jwt, "save_record", rename).await?;
@@ -411,11 +411,11 @@ pub async fn details_of_files(env: &TestServer) -> Result<()> {
 pub async fn overdue_travel(env: &TestServer) -> Result<()> {
     let jwt = env.alice_jwt()?;
     let trip = json!({
-        "title": "Lisbon", "body": "Flight", "tags": ["travel"], "ends_on": "2020-01-01", "reason": "test"
+        "title": "Lisbon", "text": "Flight", "tags": ["travel"], "ends_on": "2020-01-01", "reason": "test"
     });
     env.tool_ok(&jwt, "save_record", trip).await?;
     let policy = json!({
-        "title": "Flight insurance", "body": "Flight", "ends_on": "2020-01-01", "reason": "test"
+        "title": "Flight insurance", "text": "Flight", "ends_on": "2020-01-01", "reason": "test"
     });
     env.tool_ok(&jwt, "save_record", policy).await?;
     // The last day counts as a whole.

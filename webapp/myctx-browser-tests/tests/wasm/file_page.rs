@@ -188,7 +188,7 @@ async fn answer(server: Shared, req: RouteRequest) -> Result<RouteAction> {
         if let Some(prefix) = body["prefix"].as_str() {
             server.file.prefix = RecordPrefix::try_new(prefix)?;
         }
-        if let Some(description) = body["body"].as_str() {
+        if let Some(description) = body["text"].as_str() {
             server.file.text = description.to_string();
         }
         if let Some(tags) = body.get("tags").filter(|tags| !tags.is_null()) {
@@ -346,7 +346,7 @@ async fn the_editor_sends_only_what_changed() -> Result<()> {
     assert!(
         server.sent.iter().all(|(what, body)| {
             what == "PATCH "
-                && body["body"].is_null()
+                && body["text"].is_null()
                 && body["tags"].is_null()
                 && body.get("starts_on").is_none()
                 && body["reason"] == "Edited in the console"
@@ -452,7 +452,7 @@ async fn what_somebody_else_changed_is_not_overwritten_unseen() -> Result<()> {
         .map(|(_, body)| body["expected_revision"].clone())
         .collect();
     assert_eq!(revisions, [json!(7), json!(8)]);
-    assert_eq!(sent[1].1["body"], "Bob: ends in June. Signed in January");
+    assert_eq!(sent[1].1["text"], "Bob: ends in June. Signed in January");
     page.close().await
 }
 

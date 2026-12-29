@@ -25,8 +25,12 @@ SELECT
   v.replaced_at
 FROM context.record_versions v
 LEFT JOIN LATERAL (
-  SELECT l.changed_fields FROM context.audit_log l
-  WHERE l.version_id = v.id AND l.action IN ('INSERT', 'UPDATE')
+  SELECT l.changed_fields
+  FROM context.audit_log l
+  WHERE
+    l.version_id = v.id AND l.action IN ('INSERT', 'UPDATE')
+    -- The policy of the log says this too, but not for context.approved_history.
+    AND l.changed_at >= context.my_record_added_at(v.record_id)
   ORDER BY l.id LIMIT 1
 ) a ON true
 WHERE v.purge_at IS null;

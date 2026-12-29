@@ -674,7 +674,7 @@ pub async fn editing_below_its_level(env: &TestServer) -> Result<()> {
                 ("upload_file", args)
             } else {
                 let args =
-                    json!({ "id": id, "expected_revision": 1, "body": "Second", "reason": "test" });
+                    json!({ "id": id, "expected_revision": 1, "text": "Second", "reason": "test" });
                 ("save_record", args)
             };
             env.tool_ok(&jwt, call.0, call.1).await?;
@@ -692,7 +692,7 @@ pub async fn editing_below_its_level(env: &TestServer) -> Result<()> {
                 let (tool, args) = match step {
                     0 => (
                         "save_record",
-                        json!({ "id": document, "expected_revision": revision(document).await?, "body": "Third", "reason": "test" }),
+                        json!({ "id": document, "expected_revision": revision(document).await?, "text": "Third", "reason": "test" }),
                     ),
                     1 => (
                         "upload_file",
@@ -1090,7 +1090,7 @@ pub async fn working_on_a_selection(env: &TestServer) -> Result<()> {
         .await?;
     assert_eq!(read["needs_approval"], false, "{read}");
     let edit =
-        json!({ "id": document, "expected_revision": 1, "body": "By train", "reason": "test" });
+        json!({ "id": document, "expected_revision": 1, "text": "By train", "reason": "test" });
     env.tool_ok(&jwt, "save_record", edit).await?;
     let link = |to: RecordUuid| {
         json!({
@@ -1635,7 +1635,7 @@ pub async fn new_agents_start_limited(env: &TestServer) -> Result<()> {
     env.tool_ok(
         &known,
         "save_record",
-        json!({ "title": "Boiler manual", "body": "Reset steps.", "reason": "test" }),
+        json!({ "title": "Boiler manual", "text": "Reset steps.", "reason": "test" }),
     )
     .await?;
     let found = async |token: &str| -> Result<usize> {

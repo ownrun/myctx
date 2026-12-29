@@ -260,7 +260,7 @@ fn upload_file_input_rejects_unknown_fields_and_redacts_debug() -> anyhow::Resul
         "filename": "notes.txt",
         "content_text": "super-secret-body",
         "mime_type": "text/plain",
-        "description": "Trip notes",
+        "text": "Trip notes",
         "reason": "attach notes"
     }))?;
     let dbg = format!("{valid:?}");

@@ -585,18 +585,23 @@ pub async fn plugins_ui_and_sync(
     )
     .await?;
 
-    // Edit setup_link anti-phishing guard: cannot swap `host_or_url` on existing plugin
-    env.tool_err(
-        &alice_jwt,
-        "manage_plugin",
-        json!({
-            "action": "setup_link",
-            "plugin_id": plugin_id.to_string(),
-            "host_or_url": "evil.example.com"
-        }),
-        "INVALID_INPUT",
-    )
-    .await?;
+    // A link to edit a plugin changes nothing on the page that the person sees.
+    for (setting, value) in [
+        ("kind", json!("imap")),
+        ("name", json!("Other")),
+        ("host_or_url", json!("evil.example.com")),
+        ("username", json!("bob@example.com")),
+        ("sync_mode", json!("auto")),
+        ("enabled", json!(false)),
+    ] {
+        let mut edit = json!({ "action": "setup_link", "plugin_id": plugin_id.to_string() });
+        edit[setting] = value;
+        env.tool_err(&alice_jwt, "manage_plugin", edit, "INVALID_INPUT")
+            .await?;
+    }
+    let edit = json!({ "action": "setup_link", "plugin_id": plugin_id.to_string() });
+    let edit = env.tool_ok(&alice_jwt, "manage_plugin", edit).await?;
+    assert_eq!(edit["mode"], "edit");
 
     // MCP `manage_plugin(sync)` refuses `manual` (on-demand) plugins with clear guidance
     let manual_sync_refused = env

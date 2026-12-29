@@ -155,7 +155,7 @@ async fn nobody_else_gets_in(
 
 /// Save a private note. Returns its ID.
 async fn save(agent: &Agent, title: &str, body: &str) -> Result<Value> {
-    let note = json!({"space": "alice", "title": title, "body": body, "reason": "test"});
+    let note = json!({"space": "alice", "title": title, "text": body, "reason": "test"});
     Ok(agent.call("save_record", note).await?["id"].take())
 }
 

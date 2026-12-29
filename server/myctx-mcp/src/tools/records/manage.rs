@@ -33,6 +33,13 @@ fn to_ask(input: &ManageRecordInput) -> Option<AssistantAction> {
     }
 }
 
+/// What the person must hear when records become sensitive.
+const MARKED_SENSITIVE: [&str; 3] = [
+    "The search aliases are gone, and so is the text that Paperless read from a scan. The PDF stays, and so does the document in Paperless.",
+    "The approvals of all assistants for it ended.",
+    "Whoever runs the server can still read it.",
+];
+
 pub async fn manage_record(
     deps: &ToolDeps,
     auth: &AuthUser,
@@ -109,9 +116,15 @@ async fn change_record(
             archive_records(&deps.records, &caller, records, archive).await?
         }
     };
+    let marked = input.action == ManageRecordAction::MarkSensitive
+        && done.records.iter().any(|record| record.changed);
     let files = done.files_left_out.into_iter();
-    json_success(&ChangeOutput::new(
+    let mut output = ChangeOutput::new(
         done.records.into_iter().map(Into::into).collect(),
         files.map(Into::into).collect(),
-    ))
+    );
+    if marked {
+        output.effects = MARKED_SENSITIVE.map(str::to_owned).to_vec();
+    }
+    json_success(&output)
 }

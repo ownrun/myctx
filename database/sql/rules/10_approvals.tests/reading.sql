@@ -26,6 +26,21 @@ CREATE FUNCTION pg_temp.read(p_id uuid, p_version integer DEFAULT null, p_is_ver
 LANGUAGE sql AS $$
   SELECT string_agg(concat_ws('|', version, title, body || coalesce(pg_temp.unseal(sealed), ''), convert_from(data, 'UTF8')), ' and ') FROM context.read_approved(p_id, p_version, p_is_version)
 $$;
+-- The versions in the list of an approval.
+CREATE FUNCTION pg_temp.versions(p_id uuid, p_limit integer DEFAULT 9) RETURNS text
+LANGUAGE sql AS $$
+  SELECT string_agg(concat_ws('|', version, title, changed_by), ' and ') FROM context.approved_history(p_id, p_limit)
+$$;
+-- What a list of versions says about each one, but not the text.
+CREATE FUNCTION pg_temp.details(p_list text, p_id uuid) RETURNS text
+LANGUAGE plpgsql AS $$
+DECLARE
+  got text;
+BEGIN
+  EXECUTE format('SELECT string_agg(concat_ws(''|'', version_id, version, changed_at, changed_by, actor_app, change_reason, title,
+    ''fields:'' || changed_fields::text), E''\n'' ORDER BY version DESC) FROM %s', format(p_list, p_id)) INTO got;
+  RETURN got;
+END $$;
 CREATE FUNCTION pg_temp.version_of(p_record uuid, p_version integer) RETURNS uuid
 LANGUAGE sql SECURITY DEFINER AS $$
   SELECT id FROM context.record_versions WHERE record_id = p_record AND version = p_version
@@ -38,6 +53,7 @@ DECLARE
   lee uuid := context.resolve_user_id('r_lee');
   bank uuid; scan uuid; other uuid; plain uuid; old uuid;
   attempt text;
+  approved text;
   n bigint;
 BEGIN
   SET LOCAL ROLE myctx_user;
@@ -58,8 +74,10 @@ BEGIN
   -- Without an approval nothing comes back, also not with an open question or in the console.
   PERFORM pg_temp.assistant(dad, 'helper');
   PERFORM pg_temp.same('no approval', pg_temp.read(bank), NULL);
+  PERFORM pg_temp.same('versions without an approval', pg_temp.versions(bank), NULL);
   PERFORM pg_temp.ask(ARRAY[bank]);
   PERFORM pg_temp.same('an open question', pg_temp.read(bank), NULL);
+  PERFORM pg_temp.same('versions with an open question', pg_temp.versions(bank), NULL);
   PERFORM pg_temp.console(dad);
   PERFORM pg_temp.same('the console', pg_temp.read(bank), NULL);
 
@@ -69,6 +87,16 @@ BEGIN
   PERFORM pg_temp.same('current text', pg_temp.read(bank), '3|Bank|pin 3');
   PERFORM pg_temp.same('a version that Dad could see', pg_temp.read(bank, 2), '2|Bank|pin 2');
   PERFORM pg_temp.same('a version from before Dad got access', pg_temp.read(bank, 1), NULL);
+  PERFORM pg_temp.same('the versions since Dad got access', pg_temp.versions(bank), '3|Bank|r_mom and 2|Bank|r_mom');
+  PERFORM pg_temp.same('the newest version', pg_temp.versions(bank, 1), '3|Bank|r_mom');
+  -- It says as much as the person's own history. What changed in version 2 is from before Dad got access.
+  approved := pg_temp.details('context.approved_history(%L, 9)', bank);
+  PERFORM pg_temp.same('versions that say what changed', (length(approved) - length(replace(approved, 'fields:{body}', '')))::text, '13');
+  PERFORM pg_temp.console(dad);
+  PERFORM pg_temp.same('the history of the person', approved, pg_temp.details('context.record_history WHERE record_id = %L', bank));
+  PERFORM pg_temp.assistant(dad, 'helper');
+  PERFORM pg_temp.same('the versions of a file', pg_temp.versions(scan), '3|front.txt|r_mom and 2|scan.txt|r_mom and 1|scan.txt|r_mom');
+  PERFORM pg_temp.same('the versions of another record', pg_temp.versions(other), NULL);
   PERFORM pg_temp.same('the current version of a file', pg_temp.read(scan), '3|front.txt|front side|sharp');
   PERFORM pg_temp.same('an earlier version of a file', pg_temp.read(scan, 1), '1|scan.txt|front|blurred');
   PERFORM pg_temp.same('a version by its own ID', pg_temp.read(pg_temp.version_of(scan, 1), p_is_version => true), '1|scan.txt|front|blurred');
@@ -86,12 +114,15 @@ BEGIN
   -- The sign-in must allow it, and only the assistant that asked has it.
   PERFORM pg_temp.assistant(dad, 'helper', 'context:read');
   PERFORM pg_temp.same('a file with a sign-in for notes', pg_temp.read(scan), NULL);
+  PERFORM pg_temp.same('its versions with a sign-in for notes', pg_temp.versions(scan), NULL);
   PERFORM pg_temp.assistant(dad, 'helper', 'sources:read');
   PERFORM pg_temp.same('a document with a sign-in for plugins', pg_temp.read(bank), NULL);
   PERFORM pg_temp.assistant(dad, 'stranger');
   PERFORM pg_temp.same('another assistant', pg_temp.read(bank), NULL);
+  PERFORM pg_temp.same('versions for another assistant', pg_temp.versions(bank), NULL);
   PERFORM pg_temp.assistant(mom, 'helper');
   PERFORM pg_temp.same('an assistant of another person', pg_temp.read(bank), NULL);
+  PERFORM pg_temp.same('versions for an assistant of another person', pg_temp.versions(bank), NULL);
 
   -- An approval to edit changes the text and the contents. It cannot do what an owner does, also not for one.
   PERFORM pg_temp.assistant(mom, 'helper');
@@ -127,6 +158,7 @@ BEGIN
   UPDATE context.record_versions SET purge_at = now() + interval '1 day' WHERE record_id = bank AND version = 2;
   SET LOCAL ROLE myctx_user;
   PERFORM pg_temp.same('a version in the trash', pg_temp.read(bank, 2), NULL);
+  PERFORM pg_temp.same('the list without the one in the trash', pg_temp.versions(bank), '4|Bank account|r_mom and 3|Bank|r_mom');
 
   -- The person ends one approval. Someone else cannot, and neither can the assistant.
   PERFORM pg_temp.same('an assistant ends an approval', pg_temp.refusal('SELECT context.end_approvals(''{}'')'), '42501');
@@ -138,6 +170,7 @@ BEGIN
   PERFORM pg_temp.console(dad);
   PERFORM pg_temp.same('Dad ends an approval', context.end_approvals(ARRAY(SELECT id FROM mine WHERE record_id = bank))::text, '1');
   PERFORM pg_temp.assistant(dad, 'helper');
+  PERFORM pg_temp.same('versions after the end', pg_temp.versions(bank), NULL);
   PERFORM pg_temp.same('after the end', concat_ws(', ', pg_temp.read(bank), pg_temp.read(scan)), '4|front.txt|front side|new');
 
   -- Every read of a document by the assistant is in the log, and of a file one for each version in 10 minutes. In the console, opening a version is one entry in 10 minutes, and only

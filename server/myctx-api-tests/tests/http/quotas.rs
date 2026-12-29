@@ -23,7 +23,7 @@ file_bytes = 4
 
 pub async fn run(env: &TestServer) -> Result<()> {
     let alice = env.alice_jwt()?;
-    let note = json!({"space":env.alice_space,"title":"First","body":"abc","reason":"quota test"});
+    let note = json!({"space":env.alice_space,"title":"First","text":"abc","reason":"quota test"});
     let created = env.tool_ok(&alice, "save_record", note).await?;
     let id = json_str(&created, "id")?;
     let file = |name: &str, body: &str| json!({"document_id":id,"filename":name,"content_text":body,"reason":"quota test"});

@@ -228,7 +228,7 @@ pub async fn circles_and_acls(
             json!({
                 "space": "parents",
                 "title": "House Deed",
-                "body": "Jointly owned house deed.",
+                "text": "Jointly owned house deed.",
                 "tags": ["housing"],
                 "reason": "create joint parents doc"
             }),
@@ -399,7 +399,7 @@ pub async fn circles_and_acls(
             "save_record",
             json!({
                 "title": "ACL Protected Doc",
-                "body": "Version 1 private draft that must stay hidden from later shares.",
+                "text": "Version 1 private draft that must stay hidden from later shares.",
                 "tags": ["acl"],
                 "reason": "acl v1 draft"
             }),
@@ -414,7 +414,7 @@ pub async fn circles_and_acls(
             json!({
                 "id": acl_document_id,
                 "expected_revision": 1,
-                "body": "Version 2 sanitized text ready to share.",
+                "text": "Version 2 sanitized text ready to share.",
                 "reason": "acl v2 share-ready"
             }),
         )
@@ -515,7 +515,7 @@ pub async fn circles_and_acls(
         json!({
             "id": acl_document_id,
             "expected_revision": 2,
-            "body": "unauthorized edit",
+            "text": "unauthorized edit",
             "reason": "should fail"
         }),
         "WRITE_ACCESS_DENIED",
@@ -626,7 +626,7 @@ pub async fn circles_and_acls(
             "save_record",
             json!({
                 "title": "Journal",
-                "body": "for my eyes only",
+                "text": "for my eyes only",
                 "external_key": "journal",
                 "reason": "private save"
             }),
@@ -723,7 +723,7 @@ pub async fn circles_and_acls(
         json!({
             "id": acl_document_id,
             "expected_revision": 2,
-            "body": "blocked by circle read cap",
+            "text": "blocked by circle read cap",
             "reason": "should fail"
         }),
         "WRITE_ACCESS_DENIED",
@@ -749,7 +749,7 @@ pub async fn circles_and_acls(
             json!({
                 "id": acl_document_id,
                 "expected_revision": 2,
-                "body": "Version 3 edited by bob via write circle link.",
+                "text": "Version 3 edited by bob via write circle link.",
                 "reason": "bob edit via circle"
             }),
         )
@@ -836,7 +836,7 @@ pub async fn circles_and_acls(
             json!({
                 "space": "collab",
                 "title": "Bob Collab Notes",
-                "body": "Owned solely by bob and linked to collab.",
+                "text": "Owned solely by bob and linked to collab.",
                 "tags": ["collab"],
                 "reason": "bob creates doc in collab"
             }),
@@ -890,7 +890,7 @@ pub async fn circles_and_acls(
             "save_record",
             json!({
                 "title": "Kid School Project",
-                "body": "Owned by kid, linked into family circle by a write (non-owner) circle member.",
+                "text": "Owned by kid, linked into family circle by a write (non-owner) circle member.",
                 "tags": ["school"],
                 "reason": "kid creates personal doc"
             }),
@@ -939,7 +939,7 @@ pub async fn mcp_uploads(
             "save_record",
             json!({
                 "title": "MCP Direct & Raw Upload Target",
-                "body": "Container for Flow 11 2-tier upload E2E checks.",
+                "text": "Container for Flow 11 2-tier upload E2E checks.",
                 "tags": ["uploads"],
                 "reason": "create Flow 11 target document"
             }),
@@ -991,7 +991,7 @@ pub async fn mcp_uploads(
                 "document_id": up_document_id,
                 "filename": "notes.txt",
                 "content_text": text_payload,
-                "description": "Direct UTF-8 notes",
+                "text": "Direct UTF-8 notes",
                 "reason": "attach text notes via upload_file"
             }),
         )
@@ -1023,7 +1023,7 @@ pub async fn mcp_uploads(
                 "document_id": up_document_id,
                 "filename": "scan-v1.pdf",
                 "content_base64": B64_STD.encode(pdf_v1_bytes),
-                "description": "Initial PDF scan",
+                "text": "Initial PDF scan",
                 "reason": "attach pdf v1 via upload_file"
             }),
         )
@@ -1135,7 +1135,7 @@ pub async fn mcp_uploads(
             "INVALID_INPUT",
         ),
         (
-            json!({"description": "Other"}),
+            json!({"text": "Other"}),
             up_pdf2["revision"].clone(),
             "INVALID_INPUT",
         ),
@@ -1204,7 +1204,7 @@ pub async fn mcp_uploads(
             "create_upload_link",
             json!({
                 "document_id": up_document_id,
-                "description": "Default desc",
+                "text": "Default desc",
                 "reason": "mint link for PUT /u/{tok}/raw"
             }),
         )
@@ -1351,7 +1351,7 @@ pub async fn family_documents(env: &TestServer, alice_jwt: &str) -> Result<(Stri
             json!({
                 "space": "family",
                 "title": "I-485 Dossier",
-                "body": "Green card filing packet.",
+                "text": "Green card filing packet.",
                 "tags": ["immigration"],
                 "external_key": "e2e-dossier-i485",
                 "reason": "create dossier for document_links test"
@@ -1367,7 +1367,7 @@ pub async fn family_documents(env: &TestServer, alice_jwt: &str) -> Result<(Stri
             json!({
                 "space": "family",
                 "title": "Joint Lease 2026",
-                "body": "Bona fide marriage evidence.",
+                "text": "Bona fide marriage evidence.",
                 "tags": ["housing"],
                 "external_key": "e2e-exhibit-lease",
                 "reason": "create exhibit for document_links test"
@@ -1386,7 +1386,7 @@ pub async fn keys_in_a_circle(env: &TestServer, alice_jwt: &str, bob_jwt: &str) 
     let mut save = json!({
         "space": "family",
         "title": "Bob's Dossier",
-        "body": "from bob",
+        "text": "from bob",
         "external_key": "e2e-dossier-i485",
         "reason": "same key, other member"
     });
@@ -1524,7 +1524,7 @@ pub async fn keys_in_a_circle(env: &TestServer, alice_jwt: &str, bob_jwt: &str) 
         .tool_ok(
             alice_jwt,
             "save_record",
-            json!({ "space": "family", "title": "Trip", "body": "Alice's", "reason": "plan a trip" }),
+            json!({ "space": "family", "title": "Trip", "text": "Alice's", "reason": "plan a trip" }),
         )
         .await?;
     env.tool_ok(
@@ -1568,7 +1568,7 @@ pub async fn document_links(env: &TestServer, alice_jwt: &str, bob_jwt: &str) ->
             json!({
                 "space": "family",
                 "title": "Old Lease 2024",
-                "body": "Superseded lease.",
+                "text": "Superseded lease.",
                 "tags": ["housing"],
                 "reason": "create superseded doc"
             }),
@@ -1592,7 +1592,7 @@ pub async fn document_links(env: &TestServer, alice_jwt: &str, bob_jwt: &str) ->
             "save_record",
             json!({
                 "title": "Alice Private Immigration Notes",
-                "body": "Strictly private notes.",
+                "text": "Strictly private notes.",
                 "tags": ["private"],
                 "reason": "create private doc for two-sided RLS link check"
             }),
@@ -1607,7 +1607,7 @@ pub async fn document_links(env: &TestServer, alice_jwt: &str, bob_jwt: &str) ->
             "save_record",
             json!({
                 "title": "Read-Only Reference Doc",
-                "body": "Shared read-only with Bob.",
+                "text": "Shared read-only with Bob.",
                 "tags": ["reference"],
                 "reason": "create read-only target for document_links test"
             }),
@@ -1633,7 +1633,7 @@ pub async fn document_links(env: &TestServer, alice_jwt: &str, bob_jwt: &str) ->
             "save_record",
             json!({
                 "title": "Bob Checklist",
-                "body": "Bob private checklist referencing read-only doc.",
+                "text": "Bob private checklist referencing read-only doc.",
                 "tags": ["checklist"],
                 "reason": "create bob writable doc"
             }),

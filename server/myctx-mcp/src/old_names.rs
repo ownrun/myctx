@@ -1,4 +1,4 @@
-//! Which names of tools, actions and inputs changed? A call with an old one is refused and says the new one, so that
+//! Which names of tools, actions and inputs changed since the release before? A call with an old one is refused and says the new one, so that
 //! nobody takes it for done.
 use rmcp::model::{CallToolRequestParams, JsonObject};
 use serde_json::Value;
@@ -23,13 +23,20 @@ const TOOLS: &[(&str, &str)] = &[
 
 const ACTIONS: &[OldName] = &[
     ("manage_record", "move_space", MOVE),
-    ("manage_circle", "set_member_role", "`set_role`"),
+    ("manage_circle", "list", ORIENT),
+    ("manage_circle", "invite", "`add_member`"),
+    ("manage_circle", "remove", "`remove_member`"),
     ("manage_record_access", "add_member", SHARE),
     ("manage_record_access", "link_circle", SHARE),
     ("manage_record_access", "set_member_role", SET_ROLE),
     ("manage_record_access", "set_circle_access", SET_ROLE),
     ("manage_record_access", "remove_member", UNSHARE),
     ("manage_record_access", "unlink_circle", UNSHARE),
+    (
+        "manage_plugin",
+        "update",
+        "the page `plugins` of `orient.console_pages`, where the person changes it",
+    ),
 ];
 
 const MOVE: &str = "`manage_record_access` with `action: move`, `ids` and `space`";
@@ -37,24 +44,61 @@ const SHARE: &str = "`share` with `ids`, `role`, and `member` or `circle`";
 const SHARE_NEW: &str = "`manage_record_access` with `action: share` after you saved it";
 const SET_ROLE: &str = "`set_role` with `ids`, `role`, and `member` or `circle`";
 const UNSHARE: &str = "`unshare` with `ids`, and `member` or `circle`";
+const ORIENT: &str = "`orient`, which lists the circles and the names of the archived ones";
+const LISTS: &str = "`search_records`, which has a `limit` and pages";
+const EXPIRING: &str = "`expiring_within_days` of `search_records`, which includes what is overdue";
+const ITEM: &str = "`item` from `search_plugin_items`";
+const ITEMS: &str = "`items` from `search_plugin_items`";
 
 const INPUTS: &[OldName] = &[
-    ("search_records", "include_archived", "`archived`"),
+    ("orient", "recent_limit", LISTS),
     (
-        "search_records",
-        "offset",
-        "`cursor` with the `next_cursor` of the page before",
+        "orient",
+        "catalog_limit",
+        "`orient` without it. The lists of tags and prefixes have a fixed length now",
+    ),
+    ("orient", "expiring_days", EXPIRING),
+    ("search_records", "include_overdue", EXPIRING),
+    ("search_records", "include_archived", "`archived`"),
+    ("get_record", "file_id", "`id`"),
+    (
+        "get_record",
+        "include_archived",
+        "`id` alone, which also opens an archived record",
     ),
     ("get_record", "body_offset", "`text_offset`"),
     ("get_record", "max_body_chars", "`max_text_chars`"),
     ("get_record", "inline_image", "`file_as: image`"),
+    ("save_record", "body", "`text`"),
     ("save_record", "co_owners", SHARE_NEW),
     ("save_record", "circles", SHARE_NEW),
     ("manage_record", "target_space", MOVE),
-    ("manage_record", "file_ids", "`ids`"),
+    ("upload_file", "description", "`text`"),
+    ("create_upload_link", "description", "`text`"),
+    ("manage_circle", "include_archived", ORIENT),
     ("manage_circle", "auto_co_own", "`joint_ownership`"),
     ("manage_record_access", "id", "`ids`"),
     ("manage_record_access", "access", "`role`"),
+    ("search_plugin_items", "source_id", "`plugin_id`"),
+    ("get_plugin_item", "source_id", ITEM),
+    ("get_plugin_item", "paperless_document_id", ITEM),
+    ("get_plugin_item", "folder", ITEM),
+    ("get_plugin_item", "uid", ITEM),
+    ("get_plugin_item", "uidvalidity", ITEM),
+    ("get_plugin_item", "max_body_chars", "`max_text_chars`"),
+    ("import_plugin_items", "source_id", ITEMS),
+    ("import_plugin_items", "paperless_document_id", ITEMS),
+    ("import_plugin_items", "folder", ITEMS),
+    ("import_plugin_items", "uid", ITEMS),
+    ("import_plugin_items", "uidvalidity", ITEMS),
+    ("import_plugin_items", "thread_messages", ITEMS),
+    ("import_plugin_items", "save_attachments", "`save_files`"),
+    (
+        "manage_plugin",
+        "source_id",
+        "`plugin_id`, but for `dismiss` and `undismiss` only `items` from `search_plugin_items`",
+    ),
+    ("manage_plugin", "external_key", ITEMS),
 ];
 
 /// What is wrong with a call that uses an old name.
@@ -98,6 +142,11 @@ mod tests {
     #[case::tool("get_file", json!({ "file_id": "1" }), "`get_record`")]
     #[case::action("manage_record", json!({ "action": "move_space" }), "`action: move`")]
     #[case::input("manage_record_access", json!({ "action": "share", "access": "read" }), "`role`")]
+    #[case::text("save_record", json!({ "body": "x" }), "`text`")]
+    #[case::member("manage_circle", json!({ "action": "invite" }), "`add_member`")]
+    #[case::dismiss("manage_plugin", json!({ "action": "dismiss", "source_id": "1", "external_key": "x" }), "`undismiss` only `items`")]
+    #[case::key("manage_plugin", json!({ "action": "undismiss", "external_key": "x" }), "`items`")]
+    #[case::item("import_plugin_items", json!({ "uid": 1 }), "`items`")]
     #[case::without_arguments("search_files", Value::Null, "`search_records`")]
     fn an_old_name_is_refused_with_the_new_one(
         #[case] tool: &str,

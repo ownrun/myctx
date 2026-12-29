@@ -36,7 +36,7 @@ pub struct ManageCircleInput {
     pub description: Option<String>,
     /// Owners of the circle also own what is shared with it for writing.
     pub joint_ownership: Option<bool>,
-    /// From `known_users` in `orient`.
+    /// Username, also one not in `known_users`.
     pub member: Option<String>,
     pub role: Option<AclRole>,
     pub reason: String,
@@ -63,7 +63,7 @@ pub struct ManageRecordAccessInput {
     pub action: ManageRecordAccessAction,
     /// All or none, 1..=100.
     pub ids: Vec<String>,
-    /// From `known_users` in `orient`.
+    /// Username, also one not in `known_users`.
     pub member: Option<String>,
     /// Instead of `member`.
     pub circle: Option<String>,
@@ -113,7 +113,7 @@ pub struct ManageCircleOutput {
 #[derive(Debug, Serialize)]
 pub struct ChangeOutput {
     pub records: Vec<RequestedRecord>,
-    /// Sentences for the person: who can do more or less now. Only with a change at once, because the page for a click
+    /// Sentences for the person: who can do more or less now, or what is gone. Only with a change at once, because the page for a click
     /// has shown them.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub effects: Vec<String>,

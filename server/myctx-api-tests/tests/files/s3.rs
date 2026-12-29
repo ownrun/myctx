@@ -145,7 +145,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
             json!({
                 "space": env.alice_space,
                 "title": "S3 Phase 1 Coexistence Dossier",
-                "body": "Holds both legacy local blob and encrypted S3 LCB2 blobs.",
+                "text": "Holds both legacy local blob and encrypted S3 LCB2 blobs.",
                 "tags": ["s3", "coexistence"],
                 "reason": "e2e s3 phase1 setup"
             }),
@@ -166,7 +166,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
             json!({
                 "document_id": document_id_str,
                 "filename": "legacy-local.pdf",
-                "description": "Pre-existing local blob",
+                "text": "Pre-existing local blob",
                 "mime_type": "application/pdf",
                 "content_base64": B64_STD.encode(local_payload),
                 "reason": "seed legacy local blob"
@@ -449,7 +449,7 @@ recipients = [{recipients_toml}]
         json!({
             "document_id": document_id_str,
             "filename": "tiny-s3.png",
-            "description": "Small PNG via MCP upload_file",
+            "text": "Small PNG via MCP upload_file",
             "mime_type": "image/png",
             "content_base64": B64_STD.encode(&small_png),
             "reason": "e2e small s3 png"
@@ -482,7 +482,7 @@ recipients = [{recipients_toml}]
         "create_upload_link",
         json!({
             "document_id": document_id_str,
-            "description": "Small PDF via browser form POST /u/{tok}",
+            "text": "Small PDF via browser form POST /u/{tok}",
             "reason": "e2e s3 form upload"
         }),
     )
@@ -520,7 +520,7 @@ recipients = [{recipients_toml}]
         "create_upload_link",
         json!({
             "document_id": document_id_str,
-            "description": "10.5 MiB multipart encrypted PDF",
+            "text": "10.5 MiB multipart encrypted PDF",
             "reason": "e2e s3 multipart raw upload"
         }),
     )

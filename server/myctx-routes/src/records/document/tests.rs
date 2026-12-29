@@ -14,7 +14,7 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
         r###"{
             "expected_revision": 4,
             "title": "  Family Travel Notes  ",
-            "body": "## Plan\n\n- Pack passports\t(2)\n",
+            "text": "## Plan\n\n- Pack passports\t(2)\n",
             "tags": ["Travel", "  ", "Школа", "travel", "Kid1", "школа"],
             "reason": "  Updated flight dates  "
         }"###,
@@ -43,7 +43,7 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
     let title_only = validate_update_document_request(UpdateContentDocumentRequest {
         expected_revision: 1,
         title: Some(RecordTitle::try_new("Renamed")?),
-        body: None,
+        text: None,
         tags: None,
         prefix: None,
         starts_on: None,
@@ -60,7 +60,7 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
     assert_eq!(title_only.reason, "Edited in web console");
 
     let empty_body_raw: RawUpdateContentDocumentInput =
-        serde_json::from_str(r#"{"expected_revision": 2, "body": "", "reason": "   "}"#)?;
+        serde_json::from_str(r#"{"expected_revision": 2, "text": "", "reason": "   "}"#)?;
     let empty_body =
         validate_update_document_request(UpdateContentDocumentRequest::try_from(empty_body_raw)?)?;
     assert_eq!(
@@ -72,7 +72,7 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
     let clear_tags = validate_update_document_request(UpdateContentDocumentRequest {
         expected_revision: 3,
         title: None,
-        body: None,
+        text: None,
         tags: Some(vec![]),
         prefix: None,
         starts_on: None,
@@ -114,7 +114,7 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
             validate_update_document_request(UpdateContentDocumentRequest {
                 expected_revision: bad_ver,
                 title: Some(ok_title.clone()),
-                body: None,
+                text: None,
                 tags: None,
                 prefix: None,
                 starts_on: None,
@@ -131,7 +131,7 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
         validate_update_document_request(UpdateContentDocumentRequest {
             expected_revision: 1,
             title: None,
-            body: None,
+            text: None,
             tags: None,
             prefix: None,
             starts_on: None,
@@ -147,7 +147,7 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
         validate_update_document_request(UpdateContentDocumentRequest {
             expected_revision: 1,
             title: Some(RecordTitle::try_new("a".repeat(RecordTitle::MAX_CHARS))?),
-            body: None,
+            text: None,
             tags: None,
             prefix: None,
             starts_on: None,
@@ -171,7 +171,7 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
             UpdateContentDocumentRequest::try_from(RawUpdateContentDocumentInput {
                 expected_revision: 1,
                 title: Some(bad_title),
-                body: None,
+                text: None,
                 tags: None,
                 prefix: None,
                 starts_on: None,
@@ -191,7 +191,7 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
                 UpdateContentDocumentRequest::try_from(RawUpdateContentDocumentInput {
                     expected_revision: 1,
                     title: None,
-                    body: Some(bad_body),
+                    text: Some(bad_body),
                     tags: None,
                     prefix: None,
                     starts_on: None,
@@ -211,7 +211,7 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
         validate_update_document_request(UpdateContentDocumentRequest {
             expected_revision: 1,
             title: None,
-            body: None,
+            text: None,
             tags: Some(fifty_tags),
             prefix: None,
             starts_on: None,
@@ -228,7 +228,7 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
         validate_update_document_request(UpdateContentDocumentRequest {
             expected_revision: 1,
             title: None,
-            body: None,
+            text: None,
             tags: Some(fifty_one_tags),
             prefix: None,
             starts_on: None,
@@ -242,7 +242,7 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
         validate_update_document_request(UpdateContentDocumentRequest {
             expected_revision: 1,
             title: None,
-            body: None,
+            text: None,
             tags: Some(vec!["a".repeat(Tag::MAX_CHARS)]),
             prefix: None,
             starts_on: None,
@@ -256,7 +256,7 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
         validate_update_document_request(UpdateContentDocumentRequest {
             expected_revision: 1,
             title: None,
-            body: None,
+            text: None,
             tags: Some(vec!["a".repeat(Tag::MAX_CHARS + 1)]),
             prefix: None,
             starts_on: None,
@@ -270,7 +270,7 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
         validate_update_document_request(UpdateContentDocumentRequest {
             expected_revision: 1,
             title: None,
-            body: None,
+            text: None,
             tags: Some(vec!["bad\ntag".to_string()]),
             prefix: None,
             starts_on: None,
@@ -286,7 +286,7 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
         UpdateContentDocumentRequest::try_from(RawUpdateContentDocumentInput {
             expected_revision: 1,
             title: Some("Ok".to_string()),
-            body: None,
+            text: None,
             tags: None,
             prefix: None,
             starts_on: None,
@@ -300,7 +300,7 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
         UpdateContentDocumentRequest::try_from(RawUpdateContentDocumentInput {
             expected_revision: 1,
             title: Some("Ok".to_string()),
-            body: None,
+            text: None,
             tags: None,
             prefix: None,
             starts_on: None,
@@ -350,7 +350,7 @@ async fn patch_body_limit_and_validation() -> anyhow::Result<()> {
 
     // 3a. 90 KiB payload (> outer 64 KiB, < inner 128 KiB) succeeds.
     let body_90k = format!(
-        r#"{{"expected_revision":1,"body":"{}"}}"#,
+        r#"{{"expected_revision":1,"text":"{}"}}"#,
         "b".repeat(90 * 1024)
     );
     let ok_resp = patch_router
@@ -370,7 +370,7 @@ async fn patch_body_limit_and_validation() -> anyhow::Result<()> {
 
     // 3b. 140 KiB payload (> inner 128 KiB limit) returns 413 payload_too_large.
     let body_140k = format!(
-        r#"{{"expected_revision":1,"body":"{}"}}"#,
+        r#"{{"expected_revision":1,"text":"{}"}}"#,
         "c".repeat(140 * 1024)
     );
     let big_resp = patch_router

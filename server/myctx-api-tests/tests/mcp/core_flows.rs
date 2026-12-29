@@ -189,7 +189,7 @@ pub async fn saving_a_document(env: &TestServer, alice_jwt: &str, bob_jwt: &str)
             json!({
                 "space": env.alice_space,
                 "title": "\tAlice US Passport <Secret & \"Meta\">  \n",
-                "body": "US biometric passport (загранпаспорт). Last 4: 4821.",
+                "text": "US biometric passport (загранпаспорт). Last 4: 4821.",
                 "tags": ["Alice", "Passport", "passport"],
                 "search_aliases": [" Travel document ", "travel document", "удостоверение"],
                 "ends_on": "2028-06-15",
@@ -210,7 +210,7 @@ pub async fn saving_a_document(env: &TestServer, alice_jwt: &str, bob_jwt: &str)
             json!({
                 "space": env.alice_space,
                 "title": "Alice US Passport <Secret & \"Meta\">",
-                "body": "US biometric passport (загранпаспорт). Last 4: 4821.",
+                "text": "US biometric passport (загранпаспорт). Last 4: 4821.",
                 "tags": ["PASSPORT", "alice"],
                 "ends_on": "2028-06-15",
                 "external_key": "passport:alice-us",
@@ -241,7 +241,7 @@ pub async fn saving_a_document(env: &TestServer, alice_jwt: &str, bob_jwt: &str)
             json!({
                 "space": env.alice_space,
                 "title": "Alice US Passport <Secret & \"Meta\">",
-                "body": "US biometric passport (загранпаспорт). Last 4: 4821. Renewed in NY.",
+                "text": "US biometric passport (загранпаспорт). Last 4: 4821. Renewed in NY.",
                 "tags": ["alice", "passport"],
                 "ends_on": "2028-06-15",
                 "external_key": "passport:alice-us",
@@ -298,7 +298,7 @@ pub async fn saving_a_document(env: &TestServer, alice_jwt: &str, bob_jwt: &str)
             json!({
                 "id": document_id,
                 "expected_revision": 1,
-                "body": "stale write",
+                "text": "stale write",
                 "reason": "should conflict"
             }),
             "VERSION_CONFLICT",
@@ -327,7 +327,7 @@ pub async fn saving_a_document(env: &TestServer, alice_jwt: &str, bob_jwt: &str)
                 "id": document_id,
                 "expected_revision": 2,
                 "title": "  Alice US Passport <Secret & \"Meta\">\t",
-                "body": "US biometric passport (загранпаспорт). Last 4: 4821. Issued in New York.",
+                "text": "US biometric passport (загранпаспорт). Last 4: 4821. Issued in New York.",
                 "search_aliases": ["удостоверение"],
                 "reason": "clarified city"
             }),
@@ -479,7 +479,7 @@ pub async fn file_transfers(
             json!({
                 "space": env.alice_space,
                 "title": "Private Scan <Alice & \"Bob\">",
-                "body": "Private scan container",
+                "text": "Private scan container",
                 "tags": ["private"],
                 "reason": "upload test document"
             }),
@@ -494,7 +494,7 @@ pub async fn file_transfers(
             "create_upload_link",
             json!({
                 "document_id": priv_document_id,
-                "description": "Bio page scan",
+                "text": "Bio page scan",
                 "reason": "attach passport scan"
             }),
         )
