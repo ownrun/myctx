@@ -25,14 +25,14 @@ and which permissions apply. Only document search uses embeddings.
 | --- | --- | --- |
 | Find saved information across sources | Main search or `search_records` | Documents and files, each as a result of its own, with the page that matched |
 | Browse saved records without text | Lists or the same tool with filters only | Records the caller can find, including an expiry view when requested |
-| Browse files | Files library or `search_files` | Files only, newest first |
+| Browse files | Files library or `search_records` with `kind: file` | Files only, last changed first |
 | Check a connected system | Live feed or `search_sources` | Source records or email threads with import status |
 | Review who has access | Agents and approvals | Agents, records in scope or approvals |
 
 ### 1.2 How specialized searches differ
 
 **File search** uses the [same function](../../database/sql/rules/11_search.sql)
-as the main search, limited to files, and adds filters such as the kind of
+as the main search, limited to files, and adds filters such as the type of
 file. So `repo review` finds `repo-review.pdf` in both. An assistant that may
 only find files gets their names, and no hit from their description or pages.
 

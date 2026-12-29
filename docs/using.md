@@ -73,7 +73,7 @@ Earlier versions that v0.2.0 or an older release saved do not know their tags an
 
 ## 4. Find things again
 
-The main search box looks for documents and files. It searches titles, filenames, tags, prefixes, the text of notes, descriptions of files and [indexed file text](operations/search.md#index-pdf-text-and-scans). Each file is a result of its own: a note is not found by the text of a file on it. Assistants use `search_records` for both, and `search_files` to browse files.
+The main search box looks for documents and files. It searches titles, filenames, tags, prefixes, the text of notes, descriptions of files and [indexed file text](operations/search.md#index-pdf-text-and-scans). Each file is a result of its own: a note is not found by the text of a file on it. Assistants use `search_records` for both.
 
 You can search by title, filename and every word of a note as soon as you save, however long the note is. With results sorted by relevance, `review repo` puts "Review repo" ahead of "How to review a repository", even while indexing is in progress. Searching inside files and finding matches by meaning can take longer. If you just uploaded a file, try its name first.
 
@@ -85,7 +85,7 @@ You can search by title, filename and every word of a note as soon as you save, 
 
 > Add "spreadsheet download" as a search alias for "CSV export" in myctx. Keep the existing aliases.
 
-Everyone with access can search the aliases. Keep sensitive details out of them. They go away when the title or text changes, unless new ones come with the change, and a sensitive note cannot have any. For exact matches, quote a phrase. For paraphrases, ask the operator about [semantic search](operations/search.md#optional-semantic-search).
+Everyone with access can search the aliases. Keep sensitive details out of them. They stay when the title or text changes, until you ask for others. A sensitive note cannot have any. For exact matches, quote a phrase. For paraphrases, ask the operator about [semantic search](operations/search.md#optional-semantic-search).
 
 <a name="keep-a-password"></a>
 

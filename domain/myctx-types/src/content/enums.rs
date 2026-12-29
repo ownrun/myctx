@@ -155,11 +155,12 @@ impl RelatedDocumentKind {
     }
 }
 
-/// Listing mode returned by document browse, expiring, and search responses.
+/// Whether a list holds archived records.
 #[derive(
     Debug,
     Clone,
     Copy,
+    Default,
     PartialEq,
     Eq,
     Hash,
@@ -171,16 +172,17 @@ impl RelatedDocumentKind {
     EnumString,
     VariantArray,
 )]
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[serde(rename_all = "lowercase")]
-#[strum(serialize_all = "lowercase")]
-pub enum ListingMode {
-    Browse,
-    Expiring,
-    Search,
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema), schemars(inline))]
+#[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case", ascii_case_insensitive)]
+pub enum ArchivedFilter {
+    #[default]
+    Exclude,
+    Include,
+    Only,
 }
 
-impl ListingMode {
+impl ArchivedFilter {
     pub const VARIANTS: &'static [Self] = <Self as VariantArray>::VARIANTS;
 
     pub fn as_str(self) -> &'static str {

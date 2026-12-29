@@ -94,10 +94,13 @@ async fn an_uploaded_file_can_be_searched_and_downloaded(
         .context("the text of the file is not searchable")??;
 
     let found = agent
-        .call("search_files", json!({"query": "packing"}))
+        .call(
+            "search_records",
+            json!({"query": "packing", "kind": "file"}),
+        )
         .await?;
-    assert_eq!(found["files"][0]["id"], file);
-    assert_eq!(found["files"][0]["attached_to"][0]["id"], id);
+    assert_eq!(found["records"][0]["id"], file);
+    assert_eq!(found["records"][0]["attached_to"][0]["id"], id);
     assert_eq!(download(&agent, &file).await?, contents);
     Ok(())
 }

@@ -9,11 +9,12 @@ use myctx_types::{
 use uuid::Uuid;
 
 use super::model::{
-    DocTableEntry, DocTableKey, append_unique_documents, build_doc_table_entries_with,
-    date_group_label_from_ms, default_sort_for_view, expiry_group_label, is_archivable_row,
-    resolve_effective_sort, toggle_tag_list,
+    DocTableEntry, DocTableKey, build_doc_table_entries_with, date_group_label_from_ms,
+    default_sort_for_view, expiry_group_label, is_archivable_row, resolve_effective_sort,
+    toggle_tag_list,
 };
 use super::toolbar::{ListRoute, ListRouteSignals};
+use crate::pages::records::append_new;
 use crate::routes::ConsoleRoute;
 
 fn doc_id(n: u128) -> anyhow::Result<RecordUuid> {
@@ -47,6 +48,8 @@ fn sample_summary(
         match_type: None,
         page: None,
         excerpt: None,
+        file: None,
+        attached_to: Vec::new(),
     })
 }
 
@@ -310,7 +313,7 @@ fn doc_table_key_tracks_search_gen_only_in_search_mode() -> anyhow::Result<()> {
 }
 
 #[test]
-fn append_unique_documents_skips_overlapping_offset_ids() -> anyhow::Result<()> {
+fn a_page_adds_only_new_records() -> anyhow::Result<()> {
     let mut doc_a = sample_summary(AclRole::Owner, None)?;
     doc_a.id = doc_id(1)?;
     let mut doc_b = sample_summary(AclRole::Owner, None)?;
@@ -319,7 +322,7 @@ fn append_unique_documents_skips_overlapping_offset_ids() -> anyhow::Result<()> 
     doc_c.id = doc_id(3)?;
 
     let mut all = vec![doc_a, doc_b.clone()];
-    append_unique_documents(&mut all, vec![doc_b, doc_c.clone(), doc_c]);
+    append_new(&mut all, vec![doc_b, doc_c.clone(), doc_c]);
 
     let ids: Vec<RecordUuid> = all.iter().map(|d| d.id).collect();
     assert_eq!(ids, vec![doc_id(1)?, doc_id(2)?, doc_id(3)?]);

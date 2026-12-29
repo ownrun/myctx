@@ -41,8 +41,8 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   WITH request AS MATERIALIZED (
     SELECT o->>'space' AS space,nullif(lower(btrim(o->>'prefix','/')),'') AS below,o->>'kind' AS kind,
       ARRAY(SELECT jsonb_array_elements_text(o->'tags')) AS tags,
-      o IS NULL OR coalesce((o->>'archived')::boolean,false) AS archived,
-      context.agent_allows_circle(o->>'space') AS in_circle
+      CASE WHEN o IS NULL THEN 'include' ELSE coalesce(o->>'archived','exclude') END AS archived,
+      context.has_scope('context:read') AND context.agent_allows_circle(o->>'space') AS in_circle
     FROM (SELECT nullif(current_setting('myctx.embedding_search',true),'')::jsonb) x (o)
   ), allowed AS MATERIALIZED (
     -- OFFSET 0 joins before the filters. Otherwise the plan expects them to leave one record, and compares each of
@@ -52,7 +52,8 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
       FROM context.my_records() m JOIN context.records d ON d.id=m.record_id WHERE m.can_read OFFSET 0
     ) r CROSS JOIN request q
     WHERE NOT ('no-embed'=ANY(r.tags)) AND r.tags @> q.tags
-      AND (r.archived_at IS NULL OR r.kind='document' AND q.archived)
+      AND (q.archived='include' OR (q.archived='only')=(r.archived_at IS NOT NULL))
+      AND (r.archived_at IS NULL OR r.kind='document')
       AND (q.kind IS NULL OR r.kind=q.kind)
       AND (q.below IS NULL OR lower(r.prefix)=q.below OR starts_with(lower(r.prefix),q.below || '/'))
       AND (q.space IS NULL OR r.space=q.space OR q.in_circle AND r.id IN (

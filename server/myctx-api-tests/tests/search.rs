@@ -152,17 +152,17 @@ pub async fn titles(env: &TestServer) -> Result<()> {
     assert_eq!(bob["records"], json!([]));
 
     let alice = env.alice_web().await?;
-    let page = alice
-        .get_json("/api/content/documents?q=review%20repo&limit=1&offset=2")
-        .await?;
-    assert_eq!(page["documents"][0]["title"], "Review a repository");
+    let path = "/api/content/records?kind=document&query=review%20repo";
+    let page = alice.get_json(&format!("{path}&limit=3")).await?;
+    assert_eq!(page["records"][2]["title"], "Review a repository");
+    let cursor = json_str(&page, "next_cursor")?;
     let later = alice
-        .get_json("/api/content/documents?q=review%20repo&limit=1&offset=3")
+        .get_json(&format!("{path}&limit=1&cursor={cursor}"))
         .await?;
-    assert_eq!(later["documents"][0]["snippet"], "Review repo");
-    assert_eq!(later["documents"][0]["id"], result["records"][3]["id"]);
+    assert_eq!(later["records"][0]["snippet"], "Review repo");
+    assert_eq!(later["records"][0]["id"], result["records"][3]["id"]);
     assert_eq!(result["records"][3]["snippet"], "**Review** **repo**");
-    assert_eq!(page["next_offset"], 3);
+    assert!(later.get("next_cursor").is_none(), "{later}");
     Ok(())
 }
 
@@ -382,19 +382,21 @@ async fn exercise_hybrid(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Resul
         assert_eq!(first["id"], article.to_string());
         assert_eq!(first["match_type"], "title+fts");
         assert!(first["score"].as_f64().is_some_and(|s| s > 0.18));
-        assert_eq!(result["has_more"], true);
+        assert!(result["next_cursor"].is_string());
     }
     let alice = env.alice_web().await?;
     let console = alice
-        .get_json("/api/content/documents?q=review%20repo")
+        .get_json("/api/content/records?kind=document&query=review%20repo")
         .await?;
-    assert_eq!(console["documents"][0]["id"], article.to_string());
+    assert_eq!(console["records"][0]["id"], article.to_string());
     assert_eq!(take_inputs(inputs).await, ["review repo"; 5]);
 
     // The last keyword hit is outside every MCP page. Both clients must
     // still combine it with its semantic match before trimming the results.
-    let console = alice.get_json("/api/content/documents?q=changes").await?;
-    assert_eq!(console["documents"][0]["title"], "Message 40");
+    let console = alice
+        .get_json("/api/content/records?kind=document&query=changes")
+        .await?;
+    assert_eq!(console["records"][0]["title"], "Message 40");
     for limit in [1, 10, 30] {
         let result = env
             .tool_ok(
@@ -406,7 +408,7 @@ async fn exercise_hybrid(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Resul
         let hits = result["records"].as_array().context("MCP hits")?;
         assert_eq!(hits.len(), limit);
         hits.iter().enumerate().try_for_each(|(pos, hit)| {
-            assert_eq!(hit["id"], console["documents"][pos]["id"]);
+            assert_eq!(hit["id"], console["records"][pos]["id"]);
             if hit["id"] == article.to_string() {
                 assert_eq!(hit["match_type"], "semantic");
                 assert!(json_str(hit, "snippet")?.starts_with("Useful steps."));
@@ -415,7 +417,7 @@ async fn exercise_hybrid(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Resul
             }
             anyhow::Ok(())
         })?;
-        assert_eq!(result["has_more"], true);
+        assert!(result["next_cursor"].is_string());
     }
     assert_eq!(take_inputs(inputs).await, ["changes"; 4]);
     let unavailable = env
@@ -427,7 +429,7 @@ async fn exercise_hybrid(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Resul
         .await?;
     assert_eq!(unavailable["records"].as_array().context("hits")?.len(), 1);
     assert_eq!(unavailable["records"][0]["match_type"], "fts");
-    assert_eq!(unavailable["has_more"], true);
+    assert!(unavailable["next_cursor"].is_string());
 
     // A prefix expansion must never override search operators or filters.
     for args in [
@@ -465,9 +467,9 @@ async fn exercise_hybrid(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Resul
         )
         .await?;
     let web = alice
-        .get_json("/api/content/documents?q=REVIEW%20repo&limit=1")
+        .get_json("/api/content/records?kind=document&query=REVIEW%20repo&limit=1")
         .await?;
-    [&mcp["records"][0], &web["documents"][0]]
+    [&mcp["records"][0], &web["records"][0]]
         .into_iter()
         .for_each(|first| {
             assert_eq!(first["id"], fresh["id"]);
@@ -636,19 +638,18 @@ async fn exercise(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Result<()> {
     // The person finds the file in the console by its meaning too, but not in a list of documents.
     let console = async |path: &str| -> Result<Value> {
         let found = alice
-            .get_json(&format!("/api/content/{path}q=expenses"))
+            .get_json(&format!("/api/content/records?{path}query=expenses"))
             .await?;
-        Ok(found["documents"].clone())
+        Ok(found["records"].clone())
     };
-    let found = console("search?").await?;
+    let found = console("").await?;
     assert_eq!(found[0]["match_type"], "semantic");
     assert_eq!(
         (&found[0]["id"], &found[0]["kind"]),
         (&json!(public), &json!("file"))
     );
-    assert_eq!(console("search?kind=file&").await?, found);
-    assert_eq!(console("search?kind=document&").await?, json!([]));
-    assert_eq!(console("documents?").await?, json!([]));
+    assert_eq!(console("kind=file&").await?, found);
+    assert_eq!(console("kind=document&").await?, json!([]));
     let limited_result = env
         .tool_ok(&limited, "search_records", json!({"query":"expenses"}))
         .await?;
@@ -659,9 +660,9 @@ async fn exercise(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Result<()> {
     let asked = env.tool_ok(&jwt, "create_approval_link", ask).await?;
     alice.answer(&asked, Some(ApprovalTime::UntilEnded)).await?;
     let console = alice
-        .get_json("/api/content/documents?q=combination")
+        .get_json("/api/content/records?kind=document&query=combination")
         .await?;
-    assert_eq!(console["documents"], json!([]));
+    assert_eq!(console["records"], json!([]));
     for query in ["combination", "airfare"] {
         assert_eq!(search(query).await?["records"], json!([]));
     }
@@ -865,23 +866,23 @@ pub async fn filtered_search(env: &TestServer) -> Result<()> {
     for filter in [
         "origin=email",
         "plugin_prefix=abcdef12abcdef12abcdef12abcdef12",
-        "expiring_days=3",
+        "expiring_within_days=3",
         "sort=title",
         "sort=version",
     ] {
         let page = web
             .get_json(&format!(
-                "/api/content/documents?q=repo%20review&limit=1&{filter}"
+                "/api/content/records?kind=document&query=repo%20review&limit=1&{filter}"
             ))
             .await?;
-        assert_eq!(page["documents"][0]["id"], id.to_string(), "{filter}");
+        assert_eq!(page["records"][0]["id"], id.to_string(), "{filter}");
     }
     let args = json!({"query":"repo review","limit":1,"expiring_within_days":3});
     let found = env
         .tool_ok(&env.alice_jwt()?, "search_records", args.clone())
         .await?;
     assert_eq!(found["records"][0]["id"], id.to_string());
-    assert_eq!(found["has_more"], false);
+    assert!(found.get("next_cursor").is_none(), "{found}");
     let hidden = env.tool_ok(&env.bob_jwt()?, "search_records", args).await?;
     assert_eq!(hidden["records"], json!([]));
     sorted_pages(env).await
@@ -926,18 +927,19 @@ async fn sorted_pages(env: &TestServer) -> Result<()> {
         ("title", ["Beta", "Twin", "twin", "Zulu"]),
         ("expiring", ["twin", "Twin", "Beta", "Zulu"]),
     ] {
+        let mut cursor = String::new();
         for (offset, expected) in order.into_iter().enumerate() {
             let page = web
                 .get_json(&format!(
-                    "/api/content/documents?q=quartz&sort={sort}&limit=1&offset={offset}"
+                    "/api/content/records?query=quartz&sort={sort}&limit=1&cursor={cursor}"
                 ))
                 .await?;
-            let hits = page["documents"].as_array().context("page")?;
+            let hits = page["records"].as_array().context("page")?;
             assert_eq!(hits.len(), 1, "{sort} offset {offset}");
             assert_eq!(hits[0]["title"], expected, "{sort} offset {offset}");
             let more = offset + 1 < order.len();
-            assert_eq!(page["has_more"], more);
-            assert_eq!(page["next_offset"], json!(more.then_some(offset + 1)));
+            cursor = page["next_cursor"].as_str().unwrap_or_default().to_owned();
+            assert_eq!(!cursor.is_empty(), more);
         }
     }
     Ok(())

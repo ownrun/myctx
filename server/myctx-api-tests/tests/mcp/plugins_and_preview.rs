@@ -926,9 +926,8 @@ pub async fn plugins_ui_and_sync(
     Ok(())
 }
 
-#[expect(clippy::disallowed_methods, reason = "a caller of the test")]
 fn alice(env: &TestServer) -> Caller {
-    Caller::new(env.alice_id, EffectiveScopes::console_full(), "test")
+    crate::alice_with(env, EffectiveScopes::console_full())
 }
 
 async fn check_cursor_conflicts(env: &TestServer, plugin_id: Uuid) -> Result<()> {

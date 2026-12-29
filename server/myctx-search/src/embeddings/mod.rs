@@ -95,11 +95,11 @@ async fn set_search_scope(
         .bind(key.map(EmbeddingModelKey::as_str))
         .bind(trusted)
         .bind(resolve)
-        .bind(&q.space)
-        .bind(q.prefix.as_ref().map(RecordPrefix::as_str))
-        .bind(q.kind.map(RecordKind::as_str))
-        .bind(&q.tags)
-        .bind(q.include_archived)
+        .bind(&q.filter.space)
+        .bind(q.filter.prefix.as_ref().map(RecordPrefix::as_str))
+        .bind(q.filter.kind.map(RecordKind::as_str))
+        .bind(&q.filter.tags)
+        .bind(q.filter.archived().as_str())
         .fetch_optional(&mut **tx)
         .await
         .map_err(from_sqlx)?;
@@ -361,6 +361,8 @@ mod tests {
             match_type: Some(source.into()),
             page: None,
             excerpt: None,
+            file_count: 0,
+            file: None,
         })
     }
 

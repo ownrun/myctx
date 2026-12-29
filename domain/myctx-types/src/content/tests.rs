@@ -33,8 +33,8 @@ fn content_enums_roundtrip_and_reject_unknown() -> anyhow::Result<()> {
     assert_enum_roundtrip(RelatedDocumentKind::VARIANTS)?;
     assert!("mention".parse::<RelatedDocumentKind>().is_err());
 
-    assert_enum_roundtrip(ListingMode::VARIANTS)?;
-    assert!("recent".parse::<ListingMode>().is_err());
+    assert_enum_roundtrip(ArchivedFilter::VARIANTS)?;
+    assert!("true".parse::<ArchivedFilter>().is_err());
 
     assert_enum_roundtrip(RecordKind::VARIANTS)?;
     assert!("field".parse::<RecordKind>().is_err());

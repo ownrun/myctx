@@ -4,9 +4,8 @@ use std::sync::Arc;
 use anyhow::Result;
 use myctx_browser_tests::fixtures::{
     DEFAULT_TIMESTAMP, api_error, attached_to, body_page, changed, content_file_view,
-    document_summary, empty_circles_response, empty_documents_response, empty_files_response,
-    empty_overview, file_detail, owner_member, signed_in_me_builder, uploaded_file, utc_ts,
-    version_conflict,
+    document_summary, empty_circles_response, empty_overview, empty_records_response, file_detail,
+    owner_member, signed_in_me_builder, uploaded_file, utc_ts, version_conflict,
 };
 use myctx_browser_tests::{FilePayload, NameMatch, Page, RouteAction, RouteRequest, WasmTestEnv};
 use myctx_console_api::OkResponse;
@@ -260,8 +259,11 @@ async fn open(page: &Page, file: ContentDocumentDetailResponse) -> Result<Shared
         .await?;
     page.route_json("**/api/circles*", empty_circles_response()?)
         .await?;
-    page.route_json("**/api/content/files*", empty_files_response())
-        .await?;
+    page.route_json(
+        "**/api/content/{files*,records?*kind=file*}",
+        empty_records_response(),
+    )
+    .await?;
     for path in [id.to_string().as_str(), "{archive,restore,delete}"] {
         let shared = Arc::clone(&server);
         page.route(format!("**/api/content/records/{path}*"), move |req| {
@@ -593,9 +595,9 @@ async fn attaching_shares_nothing_until_the_person_ticks_somebody() -> Result<()
     let document = RecordUuid::now_v7();
     let server = open(&page, lease()?).await?;
     let id = server.lock().await.file.id;
-    let mut trip = empty_documents_response();
-    trip.documents = vec![document_summary(document, "alice", "Summer trip")?];
-    page.route_json("**/api/content/{documents,search}*", trip)
+    let mut trip = empty_records_response();
+    trip.records = vec![document_summary(document, "alice", "Summer trip")?];
+    page.route_json("**/api/content/records?*kind=document*", trip)
         .await?;
     let links: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
     let (seen, shared) = (Arc::clone(&links), Arc::clone(&server));
@@ -805,11 +807,11 @@ async fn leaving_the_page_does_not_stop_a_running_replacement() -> Result<()> {
     let id = server.lock().await.file.id;
     let release = Arc::new(Notify::new());
     let gate = Arc::clone(&release);
-    page.route("**/api/content/files*", move |req| {
+    page.route("**/api/content/{files*,records?*kind=file*}", move |req| {
         let gate = Arc::clone(&gate);
         async move {
             if req.method == "GET" {
-                return RouteAction::json(empty_files_response());
+                return RouteAction::json(empty_records_response());
             }
             gate.notified().await;
             RouteAction::from_result(

@@ -1,12 +1,11 @@
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_console_api::search::{
-    ContentDocumentSummary, SharedRecordsQuery, SharedRecordsResponse,
-};
+use myctx_console_api::search::{ContentDocumentSummary, RecordsQuery, RecordsResponse};
 use myctx_types::{RecordKind, SpaceName};
 
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::components::{Loaded, PageFrame, RouteLink};
+use crate::pages::records::append_new;
 use crate::routes::{ConsoleRoute, DocPanel, HistoryMode};
 use crate::ui::{
     EmptyState, FlashError, Icon, IconName, IconSize, MascotScene, format_place,
@@ -18,10 +17,13 @@ use crate::ui::{
 pub fn SharedView(
     api: ConsoleApi,
     with: Signal<Option<SpaceName>>,
+    /// The person. With their own name the list holds what others share with them.
+    me: SpaceName,
     on_navigate: Callback<ConsoleRoute>,
     on_auth_err: Callback<ApiClientError>,
 ) -> impl IntoView {
-    let api = StoredValue::new(api);
+    let (api, me) = (StoredValue::new(api), StoredValue::new(me));
+    let with = Signal::derive(move || with.get().filter(|name| *name != me.get_value()));
     let title = Signal::derive(move || match with.get() {
         Some(name) => format!("What {name} can see"),
         None => "Shared with me".to_string(),
@@ -38,38 +40,42 @@ pub fn SharedView(
             </p>
             <Loaded
                 load=move || {
-                    api.with_value(|api| api.shared_records(&page_query(with.get(), None)))
+                    let with = with.get().unwrap_or_else(|| me.get_value());
+                    api.with_value(|api| api.records(&page_query(with, None)))
                 }
                 on_auth_err=on_auth_err
-                show=move |first| view! {
-                    <SharedRows api with=with.get_untracked() first on_navigate on_auth_err />
+                show=move |first| {
+                    let other = with.get_untracked();
+                    let show_access = other.is_some();
+                    let with = other.unwrap_or_else(|| me.get_value());
+                    view! { <SharedRows api with show_access first on_navigate on_auth_err /> }
                 }
             />
         </PageFrame>
     }
 }
 
-fn page_query(with: Option<SpaceName>, offset: Option<i64>) -> SharedRecordsQuery {
-    SharedRecordsQuery {
-        with,
-        offset,
-        ..SharedRecordsQuery::default()
+fn page_query(with: SpaceName, cursor: Option<String>) -> RecordsQuery {
+    RecordsQuery {
+        shared_with: Some(with),
+        cursor,
+        ..RecordsQuery::default()
     }
 }
 
 #[component]
 fn SharedRows(
     api: StoredValue<ConsoleApi>,
-    with: Option<SpaceName>,
-    first: SharedRecordsResponse,
+    with: SpaceName,
+    show_access: bool,
+    first: RecordsResponse,
     on_navigate: Callback<ConsoleRoute>,
     on_auth_err: Callback<ApiClientError>,
 ) -> impl IntoView {
     let rows = RwSignal::new(first.records);
-    let next = RwSignal::new(first.next_offset);
+    let next = RwSignal::new(first.next_cursor);
     let loading = RwSignal::new(false);
     let error = RwSignal::new(Option::<String>::None);
-    let show_access = with.is_some();
     let with = StoredValue::new(with);
     let load_more = Callback::new(move |()| {
         if loading.get_untracked() {
@@ -78,18 +84,12 @@ fn SharedRows(
         loading.set(true);
         error.set(None);
         let query = page_query(with.get_value(), next.get_untracked());
-        let call = api.with_value(|api| api.shared_records(&query));
+        let call = api.with_value(|api| api.records(&query));
         spawn_local(async move {
             match call.await {
                 Ok(page) => {
-                    let _ = rows.try_update(|all| {
-                        // A change in between can move a record to the next page.
-                        let more = page.records.into_iter();
-                        let new: Vec<_> =
-                            more.filter(|r| all.iter().all(|a| a.id != r.id)).collect();
-                        all.extend(new);
-                    });
-                    let _ = next.try_set(page.next_offset);
+                    let _ = rows.try_update(|all| append_new(all, page.records));
+                    let _ = next.try_set(page.next_cursor);
                 }
                 Err(err) if err.requires_auth_redirect() => {
                     let _ = on_auth_err.try_run(err);

@@ -2,34 +2,31 @@ use std::collections::HashMap;
 
 use myctx_access::circles::{list_circles, list_known_users};
 use myctx_access::{MemberOrder, my_level};
-use myctx_caller::{AuthUser, ErrorCode, ServiceError};
+use myctx_caller::{AuthUser, ServiceError};
 use myctx_plugins::query_plugin_import_stats;
 use myctx_plugins::store::list_user_plugins;
-use myctx_search::documents::{
-    DEFAULT_EXPIRING_DAYS, DocumentSortOrder, ExpiringDocumentsQuery, ExpiringSearchFilter,
-    MAX_EXPIRING_FILTER_DAYS, SEARCH_CANDIDATES, SearchDocumentsQuery, query_expiring_documents,
-    query_search_documents,
-};
-use myctx_search::files::{FileFilter, FileSearch, browse_files};
+use myctx_records::files::FileContents;
+use myctx_search::documents::DocumentListRow;
+use myctx_search::lists::{ListQuery, RecordFilter, SharedWith, list_records};
 use myctx_search::orientation::orientation;
-use myctx_search::shared::shared_with_person;
 use myctx_types::{
-    AuthScope, ImapFolder, MAX_QUERY_CHARS, PluginKind, PluginUuid, RecordKind, RecordPrefix,
-    SnippetSegment, SpaceName, Tag,
+    AuthScope, ImapFolder, PluginKind, PluginUuid, RecordKind, RecordPrefix, SnippetSegment,
+    SpaceName, Tag,
 };
 use rmcp::model::CallToolResult;
 
 use super::records::files::{attached_to, require_find_files};
 use super::{ToolDeps, json_success, reject_if, require_scopes};
 use crate::schema::access::sharing::{CircleMemberSummary, CircleSummary};
-use crate::schema::records::files::FileDetails;
+use crate::schema::parse_opt_uuid;
 use crate::schema::search::{
     ConsolePages, ExpiringDocumentSummary, FileHit, KnownUserEntry, OrientInput,
-    OrientLimitsOutput, OrientOutput, OrientPluginSummary, PrefixEntry, RecentDocumentSummary,
-    SearchFilesInput, SearchFilesOutput, SearchHit, SearchRecordsInput, SearchRecordsOutput,
-    TagEntry,
+    OrientLimitsOutput, OrientOutput, OrientPluginSummary, PrefixEntry, RecentRecordSummary,
+    SearchHit, SearchRecordsInput, SearchRecordsOutput, TagEntry,
 };
-use crate::schema::{normalize_member_role, parse_opt_uuid};
+
+/// Tags and prefixes in `orient`.
+const TAG_LIMIT: u32 = 100;
 
 fn console_pages(deps: &ToolDeps) -> ConsolePages {
     let page = |tab: &str| format!("{}/?tab={tab}", deps.options.public_base_url);
@@ -57,21 +54,6 @@ pub async fn orient(
     }
     require_scopes(auth, &[AuthScope::ContextRead])?;
     let space = SpaceName::try_optional(input.space.as_deref())?.map(SpaceName::into_inner);
-    let recent_limit = input.recent_limit.unwrap_or(10);
-    reject_if(
-        recent_limit > 20,
-        "`recent_limit` must be between 0 and 20.",
-    )?;
-    let tag_limit = input.tag_limit.unwrap_or(100);
-    reject_if(
-        !(1..=200).contains(&tag_limit),
-        "`tag_limit` must be between 1 and 200.",
-    )?;
-    let expiring_days = input.expiring_days.unwrap_or(DEFAULT_EXPIRING_DAYS);
-    reject_if(
-        !(1..=365).contains(&expiring_days),
-        "`expiring_days` must be between 1 and 365.",
-    )?;
 
     let effective_scopes = auth.caller.scopes().to_strings();
     let caller = &auth.caller;
@@ -91,15 +73,7 @@ pub async fn orient(
             .filter(|circle| circle.archived_at.is_some())
             .map(|circle| circle.name)
             .collect();
-    let found = orientation(
-        &deps.search,
-        caller,
-        space.as_deref(),
-        tag_limit,
-        recent_limit,
-        expiring_days,
-    )
-    .await?;
+    let found = orientation(&deps.search, caller, space.as_deref(), TAG_LIMIT).await?;
     let username = found.who.username.into_inner();
     let allowed_spaces: Vec<String> = found
         .who
@@ -147,8 +121,8 @@ pub async fn orient(
         .collect();
 
     let mut prefixes = found.prefixes;
-    let prefixes_truncated = prefixes.len() > tag_limit as usize;
-    prefixes.truncate(tag_limit as usize);
+    let prefixes_truncated = prefixes.len() > TAG_LIMIT as usize;
+    prefixes.truncate(TAG_LIMIT as usize);
     let prefixes = prefixes
         .into_iter()
         .map(|r| PrefixEntry {
@@ -159,11 +133,12 @@ pub async fn orient(
         })
         .collect();
 
-    let recent_documents = found
+    let recent_records = found
         .recent
         .into_iter()
-        .map(|r| RecentDocumentSummary {
+        .map(|r| RecentRecordSummary {
             id: r.id,
+            kind: r.kind,
             space: r.space.into_inner(),
             title: r.title,
             tags: r.tags,
@@ -203,7 +178,7 @@ pub async fn orient(
         prefixes_truncated,
         tags,
         tags_truncated: found.tags_truncated,
-        recent_documents,
+        recent_records,
         expiring_soon,
         expiring_has_more: found.expiring_has_more,
         use_plugins: deps.plugins.is_some().then_some(found.use_plugins),
@@ -259,268 +234,100 @@ fn mark_match(segment: &SnippetSegment) -> String {
     }
 }
 
-/// How far a list without words goes. PostgreSQL returns no more.
-const MAX_BROWSED: u32 = 1000;
+/// Without `context:read` no document is visible, so these would answer as if there were none.
+fn require_search(auth: &AuthUser, input: &SearchRecordsInput) -> Result<(), ServiceError> {
+    require_find_files(auth)?;
+    if input.kind == Some(RecordKind::Document)
+        || input.document_id.is_some()
+        || input.attached.is_some()
+        || input.shared_with.is_some()
+    {
+        require_scopes(auth, &[AuthScope::ContextRead])?;
+    }
+    Ok(())
+}
 
 pub async fn search_records(
     deps: &ToolDeps,
     auth: &AuthUser,
     input: SearchRecordsInput,
 ) -> Result<CallToolResult, ServiceError> {
-    require_scopes(auth, &[AuthScope::ContextRead])?;
-    let query = input
-        .query
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
-    if let Some(ref q) = query
-        && q.chars().count() > MAX_QUERY_CHARS
-    {
-        return Err(ServiceError::tool(
-            ErrorCode::InvalidInput,
-            format!("`query` exceeds maximum length of {MAX_QUERY_CHARS} characters."),
-        ));
-    }
-
-    let space = SpaceName::try_optional(input.space.as_deref())?.map(SpaceName::into_inner);
-    let prefix = input
-        .prefix
-        .as_deref()
-        .map(RecordPrefix::try_new)
-        .transpose()?;
-    let tags = match input.tags.as_deref() {
-        None => None,
-        Some(raw) => {
-            let norm = Tag::normalize_document_tags(raw)?;
-            if norm.is_empty() { None } else { Some(norm) }
-        }
-    };
-
-    if let Some(days) = input.expiring_within_days
-        && !(1..=MAX_EXPIRING_FILTER_DAYS).contains(&days)
-    {
-        return Err(ServiceError::tool(
-            ErrorCode::InvalidInput,
-            format!("`expiring_within_days` must be between 1 and {MAX_EXPIRING_FILTER_DAYS}."),
-        ));
-    }
-
+    require_search(auth, &input)?;
     let limit = input.limit.unwrap_or(10);
-    if !(1..=30).contains(&limit) {
-        return Err(ServiceError::tool(
-            ErrorCode::InvalidInput,
-            "`limit` must be between 1 and 30.",
-        ));
-    }
-
-    let offset = input.offset.unwrap_or(0);
-    // PostgreSQL ranks this many records, and lists more without words.
-    let searching = query.is_some();
-    let most = if searching {
-        SEARCH_CANDIDATES as u32
-    } else {
-        MAX_BROWSED
-    };
-    if offset >= most {
-        return Err(ServiceError::tool(
-            ErrorCode::InvalidInput,
-            format!("`offset` must be below {most}. Narrow the search instead."),
-        ));
-    }
-    let end = (offset + limit).min(most);
-
-    let include_overdue = input.include_overdue.unwrap_or(true);
-    let include_archived = input.include_archived.unwrap_or(false);
-    let expiring_within_days = input.expiring_within_days;
-    let caller = &auth.caller;
-    let expiring_only = query.is_none() && expiring_within_days.is_some();
-    let shared_with = input
-        .shared_with
+    reject_if(
+        !(1..=30).contains(&limit),
+        "`limit` must be between 1 and 30.",
+    )?;
+    let tags = input
+        .tags
         .as_deref()
-        .map(|name| normalize_member_role(name, "shared_with"))
-        .transpose()?;
-    reject_if(
-        shared_with.is_some()
-            && (query.is_some()
-                || input.kind.is_some()
-                || space.is_some()
-                || prefix.is_some()
-                || tags.is_some()
-                || expiring_within_days.is_some()
-                || input.include_overdue.is_some()
-                || input.include_archived.is_some()),
-        "`shared_with` is only valid with `limit` and `offset`.",
-    )?;
-    let sharing = shared_with.is_some();
-    // `expiring_soon` holds only active records, and no past travel.
-    let rows = if let Some(person) = shared_with {
-        let person = (person != auth.db_role).then_some(person);
-        shared_with_person(
-            &deps.search,
-            caller,
-            person.as_ref(),
-            i64::from(end - offset) + 1,
-            i64::from(offset),
-        )
-        .await?
-    } else if let Some(days) = expiring_within_days
-        && query.is_none()
-        && !include_archived
-        && input.include_overdue != Some(true)
-    {
-        query_expiring_documents(
-            &deps.search,
-            caller,
-            &ExpiringDocumentsQuery {
-                kind: input.kind,
-                days,
-                include_overdue,
-                include_snippet: false,
-                space: space.as_deref(),
-                prefix: prefix.as_ref(),
-                tags: tags.as_deref(),
-                origin: None,
-                plugin_prefix: None,
-                sort: DocumentSortOrder::Expiring,
-                limit: i64::from(end - offset) + 1,
-                offset: i64::from(offset),
-            },
-        )
-        .await?
-    } else {
-        Box::pin(query_search_documents(
-            &deps.search,
-            caller,
-            SearchDocumentsQuery {
-                // Files would fill a list of a whole space.
-                kind: input.kind.or((query.is_none()
-                    && prefix.is_none()
-                    && tags.is_none()
-                    && !expiring_only)
-                    .then_some(RecordKind::Document)),
-                sort: if expiring_only {
-                    DocumentSortOrder::Expiring
-                } else if query.is_none() {
-                    DocumentSortOrder::Updated
-                } else {
-                    DocumentSortOrder::Relevance
-                },
-                query,
-                space,
-                prefix,
-                tags,
-                include_archived,
-                // The number of candidates changes their order, so each page of a search needs the same number.
-                sql_limit: if searching { most } else { (end + 1).min(most) } as i32,
-                expiring: expiring_within_days.map(|days| ExpiringSearchFilter::McpWindow {
-                    days,
-                    include_overdue,
-                }),
-                origin: None,
-                plugin_prefix: None,
-            },
-            offset as usize..end as usize,
-        ))
-        .await?
-        .into_iter()
-        .skip(offset as usize)
-        .collect()
-    };
-    let shown = (end - offset) as usize;
-    // At the limit PostgreSQL cannot return one row more, so a full page may not be the last.
-    let has_more = rows.len() > shown || (end == most && rows.len() == shown);
-    let records: Vec<SearchHit> = rows
-        .into_iter()
-        .take(shown)
-        .map(|r| {
-            let my_access = r.my_access;
-            SearchHit {
-                id: r.id,
-                kind: r.kind,
-                space: r.space.into_inner(),
-                prefix: r.prefix,
-                title: r.title,
-                snippet: r
-                    .snippet
-                    .filter(|_| !expiring_only)
-                    .map(|segments| segments.iter().map(mark_match).collect()),
-                tags: r.tags,
-                external_key: if expiring_only { None } else { r.external_key },
-                starts_on: r.starts_on,
-                ends_on: r.ends_on,
-                days_left: if expiring_only { r.days_left } else { None },
-                revision: r.revision,
-                sensitive: r.sensitive,
-                needs_approval: !r.can_read,
-                updated_at: r.updated_at,
-                archived_at: r.archived_at,
-                updated_by: (!expiring_only).then_some(r.updated_by),
-                score: r.score,
-                match_type: if sharing {
-                    "shared".to_string()
-                } else if expiring_only {
-                    "expiring".to_string()
-                } else {
-                    r.match_type.unwrap_or_default()
-                },
-                page: r.page,
-                excerpt: r.excerpt,
-                my_access,
-            }
-        })
-        .collect();
-    let output = SearchRecordsOutput {
-        returned: records.len(),
-        records,
-        has_more,
-        next_offset: (has_more && end < most).then_some(end),
-    };
-    json_success(&output)
-}
-
-pub async fn search_files(
-    deps: &ToolDeps,
-    auth: &AuthUser,
-    input: SearchFilesInput,
-) -> Result<CallToolResult, ServiceError> {
-    require_find_files(auth)?;
-    reject_if(
-        input.attached == Some(false) && input.document_id.is_some(),
-        "`attached: false` finds files on no document, so omit `document_id`.",
-    )?;
-    if input.attached.is_some() || input.document_id.is_some() {
-        // Without it no document is visible, so every file would look loose and no document would have files.
-        require_scopes(auth, &[AuthScope::ContextRead])?;
-    }
-    let search = FileSearch::new(
-        input.query,
-        FileFilter {
+        .map(Tag::normalize_document_tags)
+        .transpose()?
+        .filter(|tags| !tags.is_empty());
+    let query = ListQuery {
+        query: input.query,
+        filter: RecordFilter {
             kind: input.kind,
             space: SpaceName::try_optional(input.space.as_deref())?.map(SpaceName::into_inner),
             prefix: input.prefix.map(RecordPrefix::try_new).transpose()?,
-            document: parse_opt_uuid(input.document_id.as_deref(), "document_id")?,
+            tags,
+            archived: input.archived,
+            expiring_within_days: input.expiring_within_days,
+            file_type: input.file_type,
+            document_id: parse_opt_uuid(input.document_id.as_deref(), "document_id")?,
             attached: input.attached,
-            archived: input.archived.unwrap_or(false),
-            ..FileFilter::default()
+            // A blank name must not give all records.
+            shared_with: input
+                .shared_with
+                .map(SpaceName::try_new)
+                .transpose()?
+                .map(|name| SharedWith::new(name, &auth.db_role)),
+            ..RecordFilter::default()
         },
-        input.cursor,
-        input.limit.unwrap_or(10),
-    )
-    .map_err(|msg| ServiceError::tool(ErrorCode::InvalidInput, msg.to_string()))?;
-    let page = browse_files(&deps.search, &auth.caller, search).await?;
-    json_success(&SearchFilesOutput {
-        files: page
-            .files
-            .into_iter()
-            .map(|mut hit| FileHit {
-                id: hit.file.id,
-                attached_to: attached_to(&mut hit.file),
-                file: FileDetails::from(hit.file).shortened(),
-                page: hit.page,
-                excerpt: hit.excerpt,
-            })
-            .collect(),
+        sort: None,
+        cursor: input.cursor,
+        limit: limit as usize,
+    };
+    let page = Box::pin(list_records(&deps.search, &auth.caller, query)).await?;
+    json_success(&SearchRecordsOutput {
+        records: page.rows.into_iter().map(search_hit).collect(),
         next_cursor: page.next_cursor,
+        narrow_search: page.narrow_search,
+        needs_approval_left_out: page.needs_approval_left_out,
     })
+}
+
+fn search_hit(r: DocumentListRow) -> SearchHit {
+    let file = r.file.map(|mut file| FileHit {
+        attached_to: attached_to(&mut file),
+        size_bytes: file.contents.as_ref().and_then(FileContents::size_bytes),
+        mime_type: file.contents.map(|contents| contents.mime_type),
+    });
+    SearchHit {
+        id: r.id,
+        kind: r.kind,
+        space: r.space.into_inner(),
+        prefix: r.prefix,
+        title: r.title,
+        snippet: r
+            .snippet
+            .map(|segments| segments.iter().map(mark_match).collect()),
+        tags: r.tags,
+        external_key: r.external_key,
+        starts_on: r.starts_on,
+        ends_on: r.ends_on,
+        days_left: r.days_left,
+        revision: r.revision,
+        sensitive: r.sensitive,
+        needs_approval: !r.can_read,
+        updated_at: r.updated_at,
+        archived_at: r.archived_at,
+        updated_by: r.updated_by,
+        file,
+        score: r.score,
+        match_type: r.match_type,
+        page: r.page,
+        excerpt: r.excerpt,
+        my_access: r.my_access,
+    }
 }

@@ -4,11 +4,11 @@ use std::time::Duration;
 
 use anyhow::Result;
 use myctx_browser_tests::fixtures::{
-    api_error, content_file_view, document_summary, empty_documents_response, empty_overview,
+    api_error, content_file_view, document_summary, empty_overview, empty_records_response,
     file_detail, signed_in_me, space_summary,
 };
 use myctx_browser_tests::{NameMatch, RouteAction, WasmTestEnv};
-use myctx_console_api::search::{ContentDocumentsResponse, ListingMode, SnippetSegment};
+use myctx_console_api::search::{RecordsResponse, SnippetSegment};
 use myctx_types::{PageNumber, RecordKind, RecordUuid};
 use serde_json::json;
 use tokio::sync::{Mutex, watch};
@@ -37,11 +37,11 @@ async fn command_palette_live_search_hands_off_in_flight_preview_on_enter_reuses
     let (first_search_tx, first_search_rx) = watch::channel(false);
 
     let search_calls_route = Arc::clone(&search_calls);
-    page.route("**/api/content/{documents,search}*", move |req| {
+    page.route("**/api/content/records?*", move |req| {
         let search_calls_route = Arc::clone(&search_calls_route);
         let mut gate_rx = first_search_rx.clone();
         async move {
-            let q = req.query_param("q");
+            let q = req.query_param("query");
             let origin = req.query_param("origin");
 
             let Some(q) = q.filter(|s| !s.is_empty()) else {
@@ -50,8 +50,8 @@ async fn command_palette_live_search_hands_off_in_flight_preview_on_enter_reuses
                 };
                 recent.snippet = "Initial note".to_string();
                 recent.tags = vec!["home".to_string()];
-                let mut browse = empty_documents_response();
-                browse.documents = vec![recent];
+                let mut browse = empty_records_response();
+                browse.records = vec![recent];
                 return RouteAction::json(browse);
             };
 
@@ -82,13 +82,9 @@ async fn command_palette_live_search_hands_off_in_flight_preview_on_enter_reuses
             ]);
             matched.score = Some(0.9);
             matched.match_type = Some("keyword".to_string());
-            RouteAction::json(ContentDocumentsResponse {
-                mode: ListingMode::Search,
-                sort: myctx_console_api::search::DocumentSortOrder::Relevance,
-                documents: vec![matched],
-                related_tags: Vec::new(),
-                has_more: false,
-                next_offset: None,
+            RouteAction::json(RecordsResponse {
+                records: vec![matched],
+                ..RecordsResponse::default()
             })
         }
     })
@@ -120,7 +116,7 @@ async fn command_palette_live_search_hands_off_in_flight_preview_on_enter_reuses
     // Type query, wait for debounced preview to start, then press Enter while STILL IN-FLIGHT.
     let first_req = page.watch_request(|url, _| {
         let raw = url.as_str();
-        raw.contains("/api/content/search") && raw.contains("q=repo+review")
+        raw.contains("/api/content/records") && raw.contains("query=repo+review")
     });
     input.fill("repo review").await?;
     page.clock().run_for(250).await?;
@@ -204,31 +200,24 @@ async fn command_palette_invalidates_stale_results_on_query_extension_and_opens_
     page.route_json("**/api/me", signed_in_me()?).await?;
     page.route_json("**/api/content/overview*", empty_overview()?)
         .await?;
-    page.route(
-        "**/api/content/{documents,search}*",
-        move |req| async move {
-            let q = req.query_param("q");
-            if q.as_deref().is_none_or(str::is_empty) {
-                return RouteAction::json(empty_documents_response());
-            }
-            let Ok(mut file) = document_summary(file_id, "alice", "policy-2026.pdf") else {
-                return RouteAction::Abort;
-            };
-            file.kind = RecordKind::File;
-            file.score = Some(0.95);
-            file.match_type = Some("semantic".to_string());
-            file.page = PageNumber::try_new(2).ok();
-            file.excerpt = Some("Deductible schedule".to_string());
-            RouteAction::json(ContentDocumentsResponse {
-                mode: ListingMode::Search,
-                sort: myctx_console_api::search::DocumentSortOrder::Relevance,
-                documents: vec![file],
-                related_tags: Vec::new(),
-                has_more: false,
-                next_offset: None,
-            })
-        },
-    )
+    page.route("**/api/content/records?*", move |req| async move {
+        let q = req.query_param("query");
+        if q.as_deref().is_none_or(str::is_empty) {
+            return RouteAction::json(empty_records_response());
+        }
+        let Ok(mut file) = document_summary(file_id, "alice", "policy-2026.pdf") else {
+            return RouteAction::Abort;
+        };
+        file.kind = RecordKind::File;
+        file.score = Some(0.95);
+        file.match_type = Some("semantic".to_string());
+        file.page = PageNumber::try_new(2).ok();
+        file.excerpt = Some("Deductible schedule".to_string());
+        RouteAction::json(RecordsResponse {
+            records: vec![file],
+            ..RecordsResponse::default()
+        })
+    })
     .await?;
 
     let mut policy_file = content_file_view(file_id, "policy-2026.pdf", "application/pdf");
@@ -310,13 +299,13 @@ async fn command_palette_transitions_to_sign_in_on_401_and_preserves_explicit_se
     let (slow_tx, slow_rx) = watch::channel(false);
 
     let unauth_route = Arc::clone(&unauth);
-    page.route("**/api/content/{documents,search}*", move |req| {
+    page.route("**/api/content/records?*", move |req| {
         let unauth_route = Arc::clone(&unauth_route);
         let mut gate_rx = slow_rx.clone();
         async move {
-            let q = req.query_param("q");
+            let q = req.query_param("query");
             if q.as_deref().is_none_or(str::is_empty) {
-                return RouteAction::json(empty_documents_response());
+                return RouteAction::json(empty_records_response());
             }
             if unauth_route.load(Ordering::Acquire) {
                 return RouteAction::json_status(401, api_error("Sign in required."));
@@ -328,13 +317,9 @@ async fn command_palette_transitions_to_sign_in_on_401_and_preserves_explicit_se
             guide.snippet = "Profile steps".to_string();
             guide.score = Some(0.9);
             guide.match_type = Some("keyword".to_string());
-            RouteAction::json(ContentDocumentsResponse {
-                mode: ListingMode::Search,
-                sort: myctx_console_api::search::DocumentSortOrder::Relevance,
-                documents: vec![guide],
-                related_tags: Vec::new(),
-                has_more: false,
-                next_offset: None,
+            RouteAction::json(RecordsResponse {
+                records: vec![guide],
+                ..RecordsResponse::default()
             })
         }
     })
@@ -401,21 +386,13 @@ async fn fake_clock_command_palette_and_inline_search_handle_gt_i32_timer_cancel
         "Recent",
     )?;
     browse_doc.snippet = "Example".to_string();
-    let browse_docs_json = serde_json::to_string(&ContentDocumentsResponse {
-        mode: ListingMode::Browse,
-        sort: myctx_console_api::search::DocumentSortOrder::Updated,
-        documents: vec![browse_doc.clone()],
-        related_tags: Vec::new(),
-        has_more: false,
-        next_offset: None,
+    let browse_docs_json = serde_json::to_string(&RecordsResponse {
+        records: vec![browse_doc.clone()],
+        ..RecordsResponse::default()
     })?;
-    let search_docs_template_json = serde_json::to_string(&ContentDocumentsResponse {
-        mode: ListingMode::Search,
-        sort: myctx_console_api::search::DocumentSortOrder::Updated,
-        documents: vec![browse_doc],
-        related_tags: Vec::new(),
-        has_more: false,
-        next_offset: None,
+    let search_docs_template_json = serde_json::to_string(&RecordsResponse {
+        records: vec![browse_doc],
+        ..RecordsResponse::default()
     })?;
     let search_error_json = serde_json::to_string(&api_error("Search unavailable"))?;
 
@@ -442,10 +419,10 @@ async fn fake_clock_command_palette_and_inline_search_handle_gt_i32_timer_cancel
             if (pathname === '/api/content/overview') {
                 return Response.json(overviewPayload);
             }
-            const q = searchParams.get('q');
+            const q = searchParams.get('query');
             if (!q) return Response.json(browsePayload);
             const payload = structuredClone(searchTemplate);
-            payload.documents[0].title = `Result for ${q}`;
+            payload.records[0].title = `Result for ${q}`;
             const { promise, resolve, reject } = Promise.withResolvers();
             if (!window.deliverLate) {
                 sig?.addEventListener('abort', () => reject(sig.reason), { once: true });
@@ -572,20 +549,16 @@ async fn command_palette_overflowing_results_do_not_squish_or_overlap_snippets()
         })
         .collect::<Result<Vec<_>>>()?;
 
-    page.route("**/api/content/{documents,search}*", move |req| {
+    page.route("**/api/content/records?*", move |req| {
         let docs = docs.clone();
         async move {
-            let q = req.query_param("q").unwrap_or_default();
+            let q = req.query_param("query").unwrap_or_default();
             if q.is_empty() {
-                RouteAction::json(empty_documents_response())
+                RouteAction::json(empty_records_response())
             } else {
-                RouteAction::json(ContentDocumentsResponse {
-                    documents: docs,
-                    mode: ListingMode::Search,
-                    sort: myctx_console_api::search::DocumentSortOrder::Relevance,
-                    related_tags: Vec::new(),
-                    has_more: false,
-                    next_offset: None,
+                RouteAction::json(RecordsResponse {
+                    records: docs,
+                    ..RecordsResponse::default()
                 })
             }
         }
@@ -661,8 +634,8 @@ async fn command_palette_mouse_hover_does_not_scroll_or_jump_selection() -> Resu
     overview.total_documents = 5;
     overview.spaces = vec![space_summary("alice", 5)?];
 
-    let mut browse = empty_documents_response();
-    browse.documents = (1..=5u128)
+    let mut browse = empty_records_response();
+    browse.records = (1..=5u128)
         .map(|i| -> Result<_> {
             let mut doc = document_summary(
                 RecordUuid::from_non_nil(Uuid::from_u128(
@@ -679,8 +652,7 @@ async fn command_palette_mouse_hover_does_not_scroll_or_jump_selection() -> Resu
     page.route_json("**/api/me", signed_in_me()?).await?;
     page.route_json("**/api/content/overview*", overview)
         .await?;
-    page.route_json("**/api/content/{documents,search}*", browse)
-        .await?;
+    page.route_json("**/api/content/records?*", browse).await?;
 
     page.goto(&env.url("/")).await?;
     page.get_by_text(NameMatch::exact("Household Note 5"))

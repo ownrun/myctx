@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_console_api::search::{ContentDocumentsResponse, DocumentsQuery};
+use myctx_console_api::search::{RecordsQuery, RecordsResponse};
 
 use crate::api::{ApiClientError, ConsoleApi};
 
@@ -13,11 +13,11 @@ static NEXT_PREVIEW_ID: AtomicU64 = AtomicU64::new(1);
 #[derive(Clone)]
 pub enum PreviewFetchState {
     Loading,
-    Ready(ContentDocumentsResponse),
+    Ready(RecordsResponse),
     Failed(ApiClientError),
 }
 
-/// Shared handle for a Command Palette live-search preview (`GET /api/content/search?q=...`).
+/// Shared handle for a Command Palette live-search preview (`GET /api/content/records?query=...`).
 ///
 /// Uses an `ArcRwSignal` so the reactive state outlives `CommandPalette` unmounting when handed
 /// off to `DocumentsView` for "Show all results".
@@ -36,14 +36,13 @@ impl SearchPreviewHandle {
         let signal = controller.as_ref().map(|c| c.signal());
         let state = ArcRwSignal::new(PreviewFetchState::Loading);
         let state_bg = state.clone();
-        let req = DocumentsQuery {
-            q: Some(query.clone()),
+        let req = RecordsQuery {
+            query: Some(query.clone()),
             sort: Some(myctx_console_api::search::DocumentSortOrder::Relevance),
-            offset: Some(0),
-            ..DocumentsQuery::default()
+            ..RecordsQuery::default()
         };
         spawn_local(async move {
-            let res = client.search(&req).signal_opt(signal.as_ref()).await;
+            let res = client.records(&req).signal_opt(signal.as_ref()).await;
             match res {
                 Ok(page) => state_bg.set(PreviewFetchState::Ready(page)),
                 Err(err) => state_bg.set(PreviewFetchState::Failed(err)),

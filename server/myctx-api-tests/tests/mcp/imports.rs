@@ -145,8 +145,8 @@ pub async fn sync_after_deleting(env: &TestServer) -> Result<()> {
         Ok((outcome.imported_documents, outcome.attached_files))
     };
     assert_eq!(sync().await?, (1, 1));
-    let overview = alice.get_json("/api/content/documents").await?;
-    let id = &json_arr(&overview, "documents")?[0]["id"];
+    let overview = alice.get_json("/api/content/records?kind=document").await?;
+    let id = &json_arr(&overview, "records")?[0]["id"];
     let document = record(&alice, id).await?;
     let file = attached(&alice, id).await?;
     assert_eq!(document["space"], env.alice_space);
@@ -224,8 +224,8 @@ pub async fn an_upgrade_from_sources(env: &TestServer) -> Result<()> {
     let shown = feed().await?;
     assert_eq!(shown, [(new.clone(), "dismissed".to_owned(), item)]);
     let documents = async || -> Result<Value> {
-        let overview = alice.get_json("/api/content/documents").await?;
-        Ok(json_arr(&overview, "documents")?.clone().into())
+        let overview = alice.get_json("/api/content/records?kind=document").await?;
+        Ok(json_arr(&overview, "records")?.clone().into())
     };
     let imported = documents().await?;
     assert_eq!(imported.as_array().map(Vec::len), Some(1));

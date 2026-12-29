@@ -1,4 +1,4 @@
-//! Document listings, overview counts and tag facets under the caller's RLS policies.
+//! Overview counts, tags and prefixes under the caller's RLS policies.
 use std::collections::{HashMap, HashSet};
 
 use jiff::Timestamp;
@@ -6,18 +6,11 @@ use myctx_access::{MyCircleRow, check_access_once, load_my_circles, load_whoami}
 use myctx_caller::{Caller, ServiceError};
 use myctx_db::tx::UserTx;
 use myctx_db::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
-pub use myctx_types::{ListingMode, OriginFilter};
-use myctx_types::{PluginPrefix, RecordKind, RecordPrefix, RecordUuid, SpaceName};
+use myctx_types::{RecordKind, RecordPrefix, RecordUuid, SpaceName};
 use sqlx::Row;
 
-use super::{
-    BrowseDocumentsQuery, DocumentListRow, DocumentSortOrder as SortOrder, ExpiringDocumentsQuery,
-    ExpiringSearchFilter, SearchDocumentsQuery, load_file_counts,
-};
 use crate::Search;
 
-const RELATED_TAGS_SLICE_LIMIT: i64 = 500;
-const RELATED_TAGS_LIMIT: i64 = 20;
 const OVERVIEW_TAGS_LIMIT: i64 = 200;
 
 #[derive(Debug)]
@@ -58,23 +51,6 @@ pub struct SpaceSummary {
 pub struct TagSummary {
     pub tag: String,
     pub document_count: i64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ListingParams {
-    pub query: Option<String>,
-    /// Only for a search. Lists without words hold documents.
-    pub kind: Option<RecordKind>,
-    pub space: Option<String>,
-    pub prefix: Option<RecordPrefix>,
-    pub tags: Vec<String>,
-    pub origin: Option<OriginFilter>,
-    pub plugin_prefix: Option<PluginPrefix>,
-    pub expiring_days: Option<i32>,
-    pub include_archived: bool,
-    pub sort: Option<SortOrder>,
-    pub limit: i64,
-    pub offset: i64,
 }
 
 pub async fn overview(
@@ -302,288 +278,6 @@ pub(crate) async fn load_prefixes_in_tx(
     .collect()
 }
 
-async fn load_related_tags(
-    tx: &mut UserTx,
-    params: &ListingParams,
-) -> Result<Vec<TagSummary>, ServiceError> {
-    let tags = (!params.tags.is_empty()).then_some(&params.tags);
-    let sql = if params.expiring_days.is_some() {
-        "WITH matched AS (
-           SELECT e.tags
-           FROM context.expiring_soon e
-           JOIN context.records i ON i.id = e.id
-           WHERE i.kind = 'document' AND e.days_left <= $1
-             AND ($2::text IS NULL OR e.space = $2 OR EXISTS (
-                   SELECT 1 FROM context.record_circles ic
-                   WHERE ic.record_id = e.id AND ic.circle = $2
-                 ))
-             AND ($3::text[] IS NULL OR e.tags @> $3::text[])
-             AND (
-               $4::text IS NULL
-               OR ($4 = 'email' AND i.external_key IS NOT NULL AND starts_with(i.external_key, 'email:'))
-               OR ($4 = 'note'  AND (i.external_key IS NULL OR NOT starts_with(i.external_key, 'email:')))
-             )
-             AND (
-               $5::text IS NULL
-               OR (i.external_key IS NOT NULL AND starts_with(i.external_key, $5))
-             )
-             AND ($8::text IS NULL OR lower(i.prefix) = lower($8) OR starts_with(lower(i.prefix), lower($8) || '/'))
-           ORDER BY e.ends_on ASC, e.id ASC
-           LIMIT $6
-         )
-         SELECT t.tag, COUNT(*)::bigint AS document_count
-         FROM matched m
-         CROSS JOIN LATERAL unnest(m.tags) AS t(tag)
-         WHERE t.tag <> '(untagged)'
-           AND ($3::text[] IS NULL OR NOT (t.tag = ANY($3::text[])))
-         GROUP BY t.tag
-         ORDER BY document_count DESC, t.tag ASC
-         LIMIT $7"
-    } else {
-        "WITH matched AS (
-           SELECT i.tags
-           FROM context.records i
-           WHERE i.kind = 'document' AND ($1::boolean OR i.archived_at IS NULL)
-             AND ($2::text IS NULL OR i.space = $2 OR EXISTS (
-                   SELECT 1 FROM context.record_circles ic
-                   WHERE ic.record_id = i.id AND ic.circle = $2
-                 ))
-             AND ($3::text[] IS NULL OR i.tags @> $3::text[])
-             AND (
-               $4::text IS NULL
-               OR ($4 = 'email' AND i.external_key IS NOT NULL AND starts_with(i.external_key, 'email:'))
-               OR ($4 = 'note'  AND (i.external_key IS NULL OR NOT starts_with(i.external_key, 'email:')))
-             )
-             AND (
-               $5::text IS NULL
-               OR (i.external_key IS NOT NULL AND starts_with(i.external_key, $5))
-             )
-             AND ($8::text IS NULL OR lower(i.prefix) = lower($8) OR starts_with(lower(i.prefix), lower($8) || '/'))
-           ORDER BY i.updated_at DESC, i.id DESC
-           LIMIT $6
-         )
-         SELECT t.tag, COUNT(*)::bigint AS document_count
-         FROM matched m
-         CROSS JOIN LATERAL unnest(m.tags) AS t(tag)
-         WHERE t.tag <> '(untagged)'
-           AND ($3::text[] IS NULL OR NOT (t.tag = ANY($3::text[])))
-         GROUP BY t.tag
-         ORDER BY document_count DESC, t.tag ASC
-         LIMIT $7"
-    };
-
-    let q = sqlx::query(sql);
-    let q = if let Some(days) = params.expiring_days {
-        q.bind(days)
-    } else {
-        q.bind(params.include_archived)
-    };
-    let rows = q
-        .bind(&params.space)
-        .bind(tags)
-        .bind(params.origin.map(OriginFilter::as_str))
-        .bind(
-            params
-                .plugin_prefix
-                .as_ref()
-                .map(PluginPrefix::email_external_key_prefix),
-        )
-        .bind(RELATED_TAGS_SLICE_LIMIT)
-        .bind(RELATED_TAGS_LIMIT)
-        .bind(params.prefix.as_ref().map(RecordPrefix::as_str))
-        .fetch_all(&mut **tx)
-        .await
-        .map_err(from_sqlx)?;
-
-    Ok(rows
-        .into_iter()
-        .map(|r| TagSummary {
-            tag: r.get("tag"),
-            document_count: r.get("document_count"),
-        })
-        .collect())
-}
-
-pub struct DocumentPage {
-    pub mode: ListingMode,
-    pub sort: SortOrder,
-    pub rows: Vec<DocumentListRow>,
-    pub file_counts: HashMap<RecordUuid, i64>,
-    pub related_tags: Vec<TagSummary>,
-    pub has_more: bool,
-}
-
-fn search_facets(rows: &[DocumentListRow], selected: &[String]) -> Vec<TagSummary> {
-    let selected_set: HashSet<&str> = selected.iter().map(String::as_str).collect();
-    let mut tag_counts: HashMap<String, i64> = HashMap::new();
-    rows.iter()
-        .flat_map(|r| &r.tags)
-        .filter(|t| *t != "(untagged)" && !selected_set.contains(t.as_str()))
-        .for_each(|t| *tag_counts.entry(t.clone()).or_insert(0) += 1);
-    let mut related: Vec<TagSummary> = tag_counts
-        .into_iter()
-        .map(|(tag, document_count)| TagSummary {
-            tag,
-            document_count,
-        })
-        .collect();
-    related.sort_by(|a, b| {
-        b.document_count
-            .cmp(&a.document_count)
-            .then_with(|| a.tag.cmp(&b.tag))
-    });
-    related.truncate(RELATED_TAGS_LIMIT as usize);
-
-    related
-}
-
-async fn page(
-    tx: &mut UserTx,
-    mode: ListingMode,
-    sort: SortOrder,
-    mut rows: Vec<DocumentListRow>,
-    limit: usize,
-    related_tags: Vec<TagSummary>,
-) -> Result<DocumentPage, ServiceError> {
-    let has_more = rows.len() > limit;
-    rows.truncate(limit);
-    let ids: Vec<_> = rows.iter().map(|row| row.id).collect();
-    let file_counts = load_file_counts(tx, &ids).await?;
-    Ok(DocumentPage {
-        mode,
-        sort,
-        rows,
-        file_counts,
-        related_tags,
-        has_more,
-    })
-}
-
-pub async fn list(
-    search @ Search { pools, .. }: &Search,
-    caller: &Caller,
-    params: ListingParams,
-) -> Result<DocumentPage, ServiceError> {
-    let limit = usize::try_from(params.limit)
-        .ok()
-        .filter(|limit| *limit > 0 && *limit < usize::MAX)
-        .ok_or_else(|| ServiceError::BadRequest("Invalid document limit.".into()))?;
-    let query_limit = params
-        .limit
-        .checked_add(1)
-        .ok_or_else(|| ServiceError::BadRequest("Invalid document limit.".into()))?;
-    let origin = params.origin;
-    let tags = (!params.tags.is_empty()).then(|| params.tags.clone());
-    if let Some(query) = params.query {
-        let sort = params.sort.unwrap_or(SortOrder::Relevance);
-        let rows = super::query_search_documents(
-            search,
-            caller,
-            SearchDocumentsQuery {
-                query: Some(query),
-                kind: params.kind,
-                space: params.space,
-                prefix: params.prefix,
-                tags: tags.clone(),
-                include_archived: params.include_archived,
-                sql_limit: super::SEARCH_CANDIDATES,
-                expiring: params
-                    .expiring_days
-                    .map(|days| ExpiringSearchFilter::ConsoleWindow { days }),
-                origin,
-                plugin_prefix: params.plugin_prefix,
-                sort,
-            },
-            params.offset as usize..(params.offset as usize).saturating_add(limit),
-        )
-        .await?;
-        // Count facets over all hits and discard off-page rows before borrowing a connection.
-        let related = search_facets(&rows, tags.as_deref().unwrap_or_default());
-        let rows = rows
-            .into_iter()
-            .skip(params.offset as usize)
-            .take(limit + 1)
-            .collect::<Vec<_>>();
-        if rows.is_empty() {
-            return Ok(DocumentPage {
-                mode: ListingMode::Search,
-                sort,
-                rows,
-                file_counts: HashMap::new(),
-                related_tags: related,
-                has_more: false,
-            });
-        }
-        return pools
-            .with_read_tx(caller, move |tx| {
-                Box::pin(page(tx, ListingMode::Search, sort, rows, limit, related))
-            })
-            .await;
-    }
-    pools
-        .with_read_tx(caller, move |tx| {
-            Box::pin(async move {
-                let space = params.space.as_deref();
-                let tags = tags.as_deref();
-                let plugin_prefix = params.plugin_prefix.as_ref();
-                let prefix = params.prefix.as_ref();
-                let (mode, sort, rows) = if let Some(days) = params.expiring_days {
-                    let sort = match params.sort {
-                        None | Some(SortOrder::Expiring | SortOrder::Relevance) => {
-                            SortOrder::Expiring
-                        }
-                        Some(other) => other,
-                    };
-                    let rows = super::query_expiring_documents_in_tx(
-                        tx,
-                        &ExpiringDocumentsQuery {
-                            kind: Some(RecordKind::Document),
-                            days,
-                            include_overdue: true,
-                            include_snippet: true,
-                            space,
-                            prefix,
-                            tags,
-                            origin,
-                            plugin_prefix,
-                            sort,
-                            limit: query_limit,
-                            offset: params.offset,
-                        },
-                    )
-                    .await?;
-                    (ListingMode::Expiring, sort, rows)
-                } else {
-                    let sort = match params.sort {
-                        None | Some(SortOrder::Updated | SortOrder::Relevance) => {
-                            SortOrder::Updated
-                        }
-                        Some(other) => other,
-                    };
-                    let rows = super::query_browse_documents(
-                        tx,
-                        &BrowseDocumentsQuery {
-                            include_archived: params.include_archived,
-                            space,
-                            prefix,
-                            tags,
-                            origin,
-                            plugin_prefix,
-                            sort,
-                            limit: query_limit,
-                            offset: params.offset,
-                        },
-                    )
-                    .await?;
-                    (ListingMode::Browse, sort, rows)
-                };
-                let related = load_related_tags(tx, &params).await?;
-                page(tx, mode, sort, rows, limit, related).await
-            })
-        })
-        .await
-}
-
 /// One tag of one space in `context.catalog`.
 #[derive(Debug)]
 pub struct CatalogRow {
@@ -596,8 +290,9 @@ pub struct CatalogRow {
 }
 
 #[derive(Debug)]
-pub struct RecentDocumentRow {
+pub struct RecentRecordRow {
     pub id: RecordUuid,
+    pub kind: RecordKind,
     pub space: SpaceName,
     pub title: String,
     pub tags: Vec<String>,
@@ -657,37 +352,34 @@ pub async fn load_catalog(
     Ok((catalog, has_more))
 }
 
-/// Load the active documents changed last, in a space or linked to that circle.
-pub async fn load_recent_documents(
+/// Load the ten records in use that changed last, in a space or linked to that circle. Files on a document that the
+/// caller can find are left out, because one mail can bring many.
+pub async fn load_recent_records(
     tx: &mut UserTx,
     space: Option<&str>,
-    limit: u32,
-) -> Result<Vec<RecentDocumentRow>, ServiceError> {
+) -> Result<Vec<RecentRecordRow>, ServiceError> {
     sqlx::query(
-        "SELECT id, space, title, tags,
-                context.record_key(id, space, external_key) AS external_key,
-                ends_on, revision, updated_at
-         FROM context.active_documents
-         WHERE (
-           $1::text IS NULL
-           OR space = $1
-           OR EXISTS (
-             SELECT 1 FROM context.record_circles ic
-             WHERE ic.record_id = context.active_documents.id AND ic.circle = $1
-           )
-         )
-         ORDER BY updated_at DESC
-         LIMIT $2",
+        "SELECT r.id, r.kind, r.space, r.title, r.tags,
+                context.record_key(r.id, r.space, r.external_key) AS external_key,
+                r.ends_on, r.revision, r.updated_at
+         FROM context.records r
+         WHERE r.archived_at IS NULL AND r.deleted_at IS NULL
+           AND ($1::text IS NULL OR r.space = $1 OR EXISTS (
+                 SELECT FROM context.record_circles c WHERE c.record_id = r.id AND c.circle = $1))
+           AND NOT EXISTS (
+                 SELECT FROM context.record_links l WHERE l.to_id = r.id AND l.relation = 'attachment')
+         ORDER BY r.updated_at DESC, r.id DESC
+         LIMIT 10",
     )
     .bind(space)
-    .bind(i64::from(limit))
     .fetch_all(&mut **tx)
     .await
     .map_err(from_sqlx)?
     .into_iter()
     .map(|r| {
-        Ok(RecentDocumentRow {
+        Ok(RecentRecordRow {
             id: r.entity_uuid("id")?,
+            kind: r.validated("kind")?,
             space: r.validated("space")?,
             title: r.get("title"),
             tags: r.get("tags"),
@@ -700,11 +392,10 @@ pub async fn load_recent_documents(
     .collect()
 }
 
-/// Load the next ten documents and files that expire within `days`, and whether there are more.
+/// Load the next ten documents and files that expire within [`super::DEFAULT_EXPIRING_DAYS`], and whether there are more.
 pub async fn load_expiring_soon(
     tx: &mut UserTx,
     space: Option<&str>,
-    days: i32,
 ) -> Result<(Vec<ExpiringDocumentRow>, bool), ServiceError> {
     let rows = sqlx::query(
         "SELECT id, kind, space, title, tags, starts_on, ends_on, days_left, updated_at
@@ -721,7 +412,7 @@ pub async fn load_expiring_soon(
          ORDER BY ends_on ASC
          LIMIT 11",
     )
-    .bind(days)
+    .bind(super::DEFAULT_EXPIRING_DAYS)
     .bind(space)
     .fetch_all(&mut **tx)
     .await

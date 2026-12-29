@@ -144,8 +144,7 @@ BEGIN
   v.title := coalesce(p_title, v.title);
   v.checksum := p_checksum;
   v.mime_type := p_mime;
-  -- Another ending of the title is no reason to lose the search aliases.
-  RETURN context._save(old, v, p_aliases => (SELECT search_aliases FROM context.record_texts WHERE record_id = p_id));
+  RETURN context._save(old, v);
 END;
 $$;
 

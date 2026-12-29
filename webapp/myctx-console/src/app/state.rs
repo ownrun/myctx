@@ -8,7 +8,7 @@ use leptos::task::spawn_local;
 use myctx_console_api::auth::{AuthProviderView, MeResponse, UploadCapabilitiesView};
 use myctx_console_api::plugins::{PluginDefaultsView, PluginView};
 use myctx_console_api::search::{
-    ContentDocumentSummary, ContentOverviewResponse, DocumentsQuery, PrefixSummary, TagSummary,
+    ContentDocumentSummary, ContentOverviewResponse, PrefixSummary, RecordsQuery, TagSummary,
 };
 use myctx_types::{QuestionUuid, RecordKind, RecordUuid, SpaceName, UserId, Username};
 
@@ -579,9 +579,10 @@ impl AppState {
             spawn_local(async move {
                 let client = ConsoleApi::new(csrf_token);
                 let res = client
-                    .documents(&DocumentsQuery {
+                    .records(&RecordsQuery {
+                        kind: Some(RecordKind::Document),
                         limit: Some(5),
-                        ..DocumentsQuery::default()
+                        ..RecordsQuery::default()
                     })
                     .await;
                 if gen_arc.load(Ordering::Acquire) != req_gen {
@@ -590,7 +591,7 @@ impl AppState {
                 match res {
                     Ok(resp) => {
                         if self.recent_documents.get_untracked().is_empty() {
-                            let _ = self.set_recent_documents.try_set(resp.documents);
+                            let _ = self.set_recent_documents.try_set(resp.records);
                         }
                     }
                     Err(err) if is_auth_redirect_error(&err) => {

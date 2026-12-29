@@ -17,7 +17,7 @@ BEGIN
 END $$;
 CREATE FUNCTION test.found_new() RETURNS TABLE (what text, name text, item text, val text) LANGUAGE sql AS $$
   SELECT DISTINCT 'search', test.name(s.record_id), q.word, NULL
-  FROM test.words q, context.search_records(q.word, p_archived => true, p_limit => 100) s WHERE s.match_type <> 'fuzzy' OR s.page IS NOT NULL
+  FROM test.words q, context.search_records(q.word, p_archived => 'include', p_limit => 100) s WHERE s.match_type <> 'fuzzy' OR s.page IS NOT NULL
   UNION ALL SELECT 'open with approval', test.name(id), '', NULL FROM test.sensitive WHERE test.is_assistant() AND test.opens_new(id)
 $$;
 CREATE FUNCTION test.seen_new() RETURNS TABLE (what text, name text, item text, val text) LANGUAGE sql AS $$

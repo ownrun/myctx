@@ -75,12 +75,15 @@ pub async fn text_of_files(env: &TestServer) -> Result<()> {
     let describe = json!({ "id": scan, "expected_revision": 1, "body": says, "reason": "test" });
     env.tool_ok(&jwt, "save_record", describe).await?;
     let found = env
-        .tool_ok(&jwt, "search_files", json!({ "query": "lease flat" }))
+        .tool_ok(&jwt, "search_records", json!({ "query": "lease flat" }))
         .await?;
-    let hit = &found["files"][0];
+    let hit = &found["records"][0];
     assert_eq!(hit["id"], json!(scan), "{found}");
-    assert_eq!(hit["description_truncated"], true, "{hit}");
-    assert_eq!(json_str(hit, "description")?.chars().count(), 300);
+    let shown = json_str(hit, "snippet")?;
+    assert!(
+        shown.contains("**Lease**") && shown.len() < says.len(),
+        "{hit}"
+    );
     let whole = env.tool_ok(&jwt, "get_file", json!({ "id": scan })).await?;
     assert_eq!(whole["description"], says);
     let upload = json!({
@@ -159,18 +162,18 @@ pub async fn details_of_files(env: &TestServer) -> Result<()> {
     let archive = json!({ "ids": [archived], "action": "archive", "reason": "test" });
     env.tool_ok(&jwt, "manage_record", archive).await?;
     let names = async |filter: Value| -> Result<Vec<String>> {
-        let found = env.tool_ok(&jwt, "search_files", filter).await?;
-        json_arr(&found, "files")?
+        let found = env.tool_ok(&jwt, "search_records", filter).await?;
+        json_arr(&found, "records")?
             .iter()
-            .map(|file| Ok(json_str(file, "filename")?.to_owned()))
+            .map(|file| Ok(json_str(file, "title")?.to_owned()))
             .collect()
     };
     for (filter, name) in [
         (json!({ "attached": false }), "badger-loose.txt"),
         (json!({ "attached": true }), "badger-attached.txt"),
-        (json!({ "archived": true }), "badger-old.txt"),
+        (json!({ "archived": "only" }), "badger-old.txt"),
         (
-            json!({ "query": "badger", "archived": true }),
+            json!({ "query": "badger", "archived": "only" }),
             "badger-old.txt",
         ),
         (
@@ -181,8 +184,21 @@ pub async fn details_of_files(env: &TestServer) -> Result<()> {
         assert_eq!(names(filter.clone()).await?, [name], "{filter}");
     }
     let both = json!({ "attached": false, "document_id": document });
-    env.tool_err(&jwt, "search_files", both, "INVALID_INPUT")
+    env.tool_err(&jwt, "search_records", both, "INVALID_INPUT")
         .await?;
+    // Files that are on a document are not among the recent records.
+    let start = env.tool_ok(&jwt, "orient", json!({})).await?;
+    let recent: Vec<_> = json_arr(&start, "recent_records")?
+        .iter()
+        .map(|record| (&record["title"], &record["kind"]))
+        .collect();
+    assert_eq!(
+        recent,
+        [
+            (&json!("badger-loose.txt"), &json!("file")),
+            (&json!("Badger folder"), &json!("document"))
+        ]
+    );
 
     let newer = json!({
         "replace_file_id": loose, "expected_revision": 1, "filename": "badger.md",
@@ -226,34 +242,40 @@ pub async fn details_of_files(env: &TestServer) -> Result<()> {
     Ok(())
 }
 
-/// Travel that is over disappears from the list of what expires, unless the assistant asks for it.
+/// What is over stays in the list of what ends soon, except travel.
 pub async fn overdue_travel(env: &TestServer) -> Result<()> {
     let jwt = env.alice_jwt()?;
     let trip = json!({
         "title": "Lisbon", "body": "Flight", "tags": ["travel"], "ends_on": "2020-01-01", "reason": "test"
     });
-    let trip = env.tool_ok(&jwt, "save_record", trip).await?;
-    for (overdue, count) in [(None, 0), (Some(true), 1), (Some(false), 0)] {
-        let mut args = json!({ "expiring_within_days": 30 });
-        if let Some(overdue) = overdue {
-            args["include_overdue"] = json!(overdue);
-        }
-        let found = env.tool_ok(&jwt, "search_records", args).await?;
-        let found = json_arr(&found, "records")?;
-        assert_eq!(found.len(), count, "{overdue:?}");
-        assert!(found.iter().all(|hit| hit["id"] == trip["id"]));
-    }
-    // The last day counts as a whole, however the assistant asks.
+    env.tool_ok(&jwt, "save_record", trip).await?;
+    let policy = json!({
+        "title": "Flight insurance", "body": "Flight", "ends_on": "2020-01-01", "reason": "test"
+    });
+    env.tool_ok(&jwt, "save_record", policy).await?;
+    // The last day counts as a whole.
     let mut tx = env.begin_user_tx(env.alice_id).await?;
     sqlx::query("SELECT context.add_record('document', $1, 'Passport', p_ends => now() + interval '30 days 12 hours')")
         .bind(&env.alice_space)
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
-    for overdue in [true, false] {
-        let args = json!({ "expiring_within_days": 30, "include_overdue": overdue });
+    for (args, expected) in [
+        (
+            json!({ "expiring_within_days": 30 }),
+            vec!["Flight insurance", "Passport"],
+        ),
+        (
+            json!({ "expiring_within_days": 30, "query": "flight" }),
+            vec!["Flight insurance"],
+        ),
+    ] {
         let found = env.tool_ok(&jwt, "search_records", args).await?;
-        assert!(found.to_string().contains("Passport"), "{found}");
+        let titles: Vec<_> = json_arr(&found, "records")?
+            .iter()
+            .map(|hit| &hit["title"])
+            .collect();
+        assert_eq!(titles, expected);
     }
     let start = env.tool_ok(&jwt, "orient", json!({})).await?;
     let known = start["known_users"].as_array().context("known_users")?;

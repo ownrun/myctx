@@ -37,8 +37,8 @@ async fn sign_in(env: &TestServer, user_id: UserId, subject: &str) -> Result<Pag
 async fn search_docs(page: &Page) -> Result<Value> {
     page.keyboard().press("Control+k").await?;
     let wait_resp = page.watch_response(|url, _| {
-        url.path() == "/api/content/search"
-            && url.query_pairs().any(|(k, v)| k == "q" && v == TITLE)
+        url.path() == "/api/content/records"
+            && url.query_pairs().any(|(k, v)| k == "query" && v == TITLE)
     });
     page.get_by_role(
         "combobox",
@@ -81,7 +81,7 @@ async fn edit_attach_and_share(env: &TestServer) -> Result<()> {
 
     let alice = sign_in(env, env.alice_id, "rauthy-sub-alice").await?;
     let bob = sign_in(env, env.bob_id, "rauthy-sub-bob").await?;
-    assert_eq!(search_docs(&bob).await?["documents"], json!([]));
+    assert_eq!(search_docs(&bob).await?["records"], json!([]));
     bob.keyboard().press("Escape").await?;
 
     open_document(&alice).await?;
@@ -415,7 +415,7 @@ async fn file_on_its_own(env: &TestServer) -> Result<()> {
         .await?;
 
     let web = env.alice_web().await?;
-    let files = web.get_json("/api/content/files").await?["files"].clone();
+    let files = web.get_json("/api/content/records?kind=file").await?["records"].clone();
     // Version 1 brought back its tags and dates. Moving a file makes no version, so it stays where it is.
     assert_eq!(files[0]["prefix"], "House/Lease");
     let id = json_str(&files[0], "id")?;

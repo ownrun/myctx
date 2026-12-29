@@ -40,7 +40,7 @@ INSERT INTO open VALUES
   ('context.embedding_cutoff(text)'), ('context.file_embedding_access(text)'),
   ('context.grant_ended(context.record_grants)'), ('context.request_open(context.action_requests)'),
   ('context.request_action(context.action_requests)'), ('context.agent_paused_until(context.agents)'),
-  ('context.has_scope(text)'),
+  ('context.file_type(text)'), ('context.has_scope(text)'),
   ('context.is_assistant()'), ('context.is_console()'), ('context.is_operator()'), ('context.my_circle_access(text)'),
   ('context.my_circle_access_any(text)'), ('context.my_circle_member_exists(text)'), ('context.my_circles()'),
   ('context.circle_has_sensitive(text)'), ('context.may_link(uuid,uuid,text)'), ('context.may_open_circles()'),
@@ -64,7 +64,7 @@ INSERT INTO open VALUES
   -- These work on documents, or read files only through the tables above.
   ('context.embedding_work_record(uuid)'), ('context.find_record_by_key(text,text)'),
   ('context.later_match(uuid,tsquery)'),
-  ('context.search_records(text,text,text,text,text[],boolean,integer,text,integer,boolean,boolean,text,text,integer)'), -- noqa: LT05
+  ('context.search_records(text,text,text,text,text[],text,integer,text,integer,text,text,integer,text,uuid,boolean,boolean)'), -- noqa: LT05
   ('context.search(text,text,text[],boolean,integer,text,text)'), ('context.set_import_key(uuid,text)'),
   ('context.set_record_key(uuid,text)'),
   -- The server calls these with an identity or a claim of its own.

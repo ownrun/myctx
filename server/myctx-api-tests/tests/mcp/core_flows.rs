@@ -64,7 +64,7 @@ pub async fn tools_and_orient(env: &TestServer, alice_jwt: &str) -> Result<()> {
     let tools = json_arr(&list_rpc["result"], "tools")?;
     assert_eq!(
         tools.len(),
-        18,
+        17,
         "expected all unified MCP tools with plugins enabled"
     );
     let tools_json_bytes = serde_json::to_string(&list_rpc["result"]["tools"])?.len();
@@ -78,7 +78,6 @@ pub async fn tools_and_orient(env: &TestServer, alice_jwt: &str) -> Result<()> {
         "create_approval_link",
         "manage_assistant",
         "upload_file",
-        "search_files",
         "manage_record",
         "manage_circle",
         "manage_record_access",
@@ -228,7 +227,7 @@ pub async fn saving_a_document(env: &TestServer, alice_jwt: &str, bob_jwt: &str)
     let hidden = env
         .tool_ok(bob_jwt, "search_records", query.clone())
         .await?;
-    assert_eq!(hidden["returned"], 0);
+    assert_eq!(hidden["records"], json!([]));
 
     let upserted = env
         .tool_ok(
@@ -266,14 +265,13 @@ pub async fn saving_a_document(env: &TestServer, alice_jwt: &str, bob_jwt: &str)
     assert_eq!(partial["tags"], json!(["alice", "passport"]));
     assert_eq!(partial["ends_on"], upserted["ends_on"]);
 
-    // A changed body invalidates the old terms. A later alias refresh is version-neutral.
-    let stale = env
+    // The aliases stay when the body changes. Other ones make no version.
+    let kept = env
         .tool_ok(alice_jwt, "search_records", query.clone())
         .await?;
-    assert_eq!(stale["returned"], 0);
+    assert_eq!(kept["records"].as_array().map(Vec::len), Some(1));
     for (terms, changed) in [
-        (json!(["удостоверение"]), true),
-        (json!(["удостоверение"]), false),
+        (json!(["Travel document", "удостоверение"]), false),
         (json!([]), true),
     ] {
         let refreshed = env.tool_ok(alice_jwt, "save_record", json!({
@@ -286,7 +284,7 @@ pub async fn saving_a_document(env: &TestServer, alice_jwt: &str, bob_jwt: &str)
     let cleared = env
         .tool_ok(alice_jwt, "search_records", query.clone())
         .await?;
-    assert_eq!(cleared["returned"], 0);
+    assert_eq!(cleared["records"], json!([]));
 
     let conflict = env
         .tool_err(
@@ -355,7 +353,7 @@ pub async fn saving_a_document(env: &TestServer, alice_jwt: &str, bob_jwt: &str)
         )
         .await?;
     assert_eq!(search_exp["records"][0]["id"], document_id);
-    assert_eq!(search_exp["records"][0]["match_type"], "expiring");
+    assert!(search_exp["records"][0]["days_left"].is_i64());
 
     // 3.3b Historical get_record(version: 1)
     let hist_document = env

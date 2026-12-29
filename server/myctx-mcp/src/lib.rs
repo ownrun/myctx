@@ -37,7 +37,7 @@ use crate::schema::records::links::ManageRecordLinksInput;
 use crate::schema::records::manage::ManageRecordInput;
 use crate::schema::records::read::GetRecordInput;
 use crate::schema::records::save::SaveRecordInput;
-use crate::schema::search::{OrientInput, SearchFilesInput, SearchRecordsInput};
+use crate::schema::search::{OrientInput, SearchRecordsInput};
 use crate::schema::transfers::{CreateUploadLinkInput, UploadFileInput};
 pub use crate::tools::ToolDeps;
 
@@ -97,7 +97,7 @@ pub const SERVER_INSTRUCTIONS: &str = "\
 myctx stores private and shared documents and files.
 
 Workflow:
-1. Start with `orient` for spaces, circles, prefixes, recent documents, tags and plugins.
+1. Start with `orient` for spaces, circles, prefixes, recent records, tags and plugins.
 2. Use `search_records` (stemmed FTS, \"phrase\", OR, -exclude, typos, `expiring_within_days`) before `get_record`. Page bodies with `body_offset=next_body_offset`.
 3. `needs_approval`: use `create_approval_link` once for all records of the task.
 
@@ -110,7 +110,7 @@ Writing:
 
 Access, Files & Plugins:
 - Use `manage_circle`/`manage_record_access` only if asked. Attached files are not shared with their document. Confirm before `move_space`.
-- Files: `search_files`, `get_file`, `upload_file` (small direct uploads), `create_upload_link` (`raw_upload_url` PUT, or `upload_url` for a phone). Attach with `manage_record_links`.
+- Files: `get_file`, `upload_file` (small direct uploads), `create_upload_link` (`raw_upload_url` PUT, or `upload_url` for a phone). Attach with `manage_record_links`.
 - Plugins (IMAP + Paperless): `search_plugin_items`, `get_plugin_item`, `import_plugin_items`, `manage_plugin` (never ask for passwords).";
 
 fn shorten_schema(value: &mut serde_json::Value) {
@@ -219,7 +219,7 @@ impl MyctxMcpServer {
 impl MyctxMcpServer {
     #[tool(
         name = "orient",
-        description = "Call once at start to list spaces, circles, prefixes, tags, recent documents, expirations, plugins and pages for the person.",
+        description = "Call once at start to list spaces, circles, prefixes, tags, recent records, expirations, plugins and pages for the person.",
         annotations(
             title = "Orient",
             read_only_hint = true,
@@ -239,7 +239,7 @@ impl MyctxMcpServer {
 
     #[tool(
         name = "search_records",
-        description = "Search documents and files by title, tags and readable text. Sensitive ones match only by title, prefix and tags. Browse by prefix, tags or expiry.",
+        description = "Search documents and files by title, tags and readable text. Sensitive ones match only by title, prefix and tags. Without `query` it lists them. `file_type`, `document_id` and `attached` find only files.",
         annotations(
             title = "Search Records",
             read_only_hint = true,
@@ -320,26 +320,6 @@ impl MyctxMcpServer {
     }
 
     #[tool(
-        name = "search_files",
-        description = "Browse files, newest first, or find names, descriptions and indexed file text. `kind` leaves out files that need approval. Page with `next_cursor`.",
-        annotations(
-            title = "Search Files",
-            idempotent_hint = true,
-            read_only_hint = true,
-            destructive_hint = false,
-            open_world_hint = false
-        )
-    )]
-    async fn search_files(
-        &self,
-        Extension(parts): Extension<Parts>,
-        Parameters(input): Parameters<SearchFilesInput>,
-    ) -> Result<CallToolResult, McpError> {
-        self.dispatch(&parts, |auth| tools::search_files(&self.deps, auth, input))
-            .await
-    }
-
-    #[tool(
         name = "get_file",
         description = "Get file metadata, its text (`text_offset`) and a download link that needs sign-in (programs use `raw_download_url`). `inline_image: true` shows a JPEG, PNG, GIF or WebP.",
         annotations(
@@ -361,7 +341,7 @@ impl MyctxMcpServer {
 
     #[tool(
         name = "create_upload_link",
-        description = "Create a short-lived upload link (`upload_url` browser form + `raw_upload_url` HTTP PUT) for files above the direct-upload limit. Afterwards find the file with `search_files`.",
+        description = "Create a short-lived upload link (`upload_url` browser form + `raw_upload_url` HTTP PUT) for files above the direct-upload limit. Afterwards find the file with `search_records`.",
         annotations(
             title = "Create Upload Link",
             read_only_hint = false,
@@ -728,13 +708,12 @@ mod tests {
     {
         let router = MyctxMcpServer::tools();
         let tools = router.list_all();
-        assert_eq!(tools.len(), 18);
+        assert_eq!(tools.len(), 17);
 
         let mut names: Vec<&str> = tools.iter().map(|t| t.name.as_ref()).collect();
         names.sort_unstable();
         let mut expected = vec![
             "create_upload_link",
-            "search_files",
             "get_file",
             "get_record",
             "create_approval_link",
@@ -778,22 +757,16 @@ mod tests {
                 .with_context(|| format!("missing tool {name}"))
         };
 
-        [
-            "orient",
-            "search_records",
-            "get_record",
-            "search_files",
-            "get_file",
-        ]
-        .into_iter()
-        .try_for_each(|ro| {
-            let ann = by_name(ro)?.annotations.as_ref().context("annotations")?;
-            assert_eq!(ann.read_only_hint, Some(true), "{ro} read_only_hint");
-            assert_eq!(ann.destructive_hint, Some(false), "{ro} destructive_hint");
-            assert_eq!(ann.idempotent_hint, Some(true), "{ro} idempotent_hint");
-            assert_eq!(ann.open_world_hint, Some(false), "{ro} open_world_hint");
-            anyhow::Ok(())
-        })?;
+        ["orient", "search_records", "get_record", "get_file"]
+            .into_iter()
+            .try_for_each(|ro| {
+                let ann = by_name(ro)?.annotations.as_ref().context("annotations")?;
+                assert_eq!(ann.read_only_hint, Some(true), "{ro} read_only_hint");
+                assert_eq!(ann.destructive_hint, Some(false), "{ro} destructive_hint");
+                assert_eq!(ann.idempotent_hint, Some(true), "{ro} idempotent_hint");
+                assert_eq!(ann.open_world_hint, Some(false), "{ro} open_world_hint");
+                anyhow::Ok(())
+            })?;
 
         ["manage_record", "manage_circle", "manage_record_access"]
             .into_iter()
@@ -1047,7 +1020,7 @@ mod tests {
         let deps = deps_with(&pools, blobs.clone());
         let server = MyctxMcpServer::new(deps.clone());
         let legacy = server.tool_list(None, None)?;
-        assert_eq!(legacy.tools.len(), 14);
+        assert_eq!(legacy.tools.len(), 13);
         assert_eq!((legacy.ttl_ms, legacy.cache_scope), (None, None));
         let current = server.tool_list(None, Some(ProtocolVersion::V_2026_07_28))?;
         assert_eq!(current.tools, legacy.tools);
@@ -1074,7 +1047,7 @@ mod tests {
             plugins: Some(PluginsHandle { sync }),
             ..deps
         });
-        assert_eq!(server_all.tool_router.list_all().len(), 18);
+        assert_eq!(server_all.tool_router.list_all().len(), 17);
 
         let info = server.get_info();
         assert_eq!(info.server_info.name, "myctx-mcp");

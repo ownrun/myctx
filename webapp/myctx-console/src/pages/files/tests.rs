@@ -1,3 +1,6 @@
+use myctx_console_api::search::ArchivedFilter;
+use myctx_types::RecordKind;
+
 use super::model::{FilesFilter, validate_staged_file_size};
 use crate::routes::{ConsoleRoute, FileShow};
 
@@ -12,13 +15,14 @@ fn a_filter_survives_the_address_and_asks_for_one_kind_of_files() {
         let back = ConsoleRoute::from_search(href.trim_start_matches('/'));
         assert_eq!(FilesFilter::from_route(back), filter);
         let request = filter.into_request(None);
+        assert_eq!(request.kind, Some(RecordKind::File));
         assert_eq!(
             (request.attached, request.sensitive, request.archived),
             match show {
                 FileShow::All => (None, None, None),
                 FileShow::Unattached => (Some(false), None, None),
                 FileShow::Sensitive => (None, Some(true), None),
-                FileShow::Archived => (None, None, Some(true)),
+                FileShow::Archived => (None, None, Some(ArchivedFilter::Only)),
             }
         );
     });

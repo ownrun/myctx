@@ -434,12 +434,7 @@ pub fn CommandPalette(
                 set_searching.set(true);
             }
             PreviewFetchState::Ready(resp) => {
-                set_results.set(
-                    resp.documents
-                        .into_iter()
-                        .take(MAX_SEARCH_RESULTS)
-                        .collect(),
-                );
+                set_results.set(resp.records.into_iter().take(MAX_SEARCH_RESULTS).collect());
                 set_searching.set(false);
                 set_search_error.set(None);
             }
@@ -1064,6 +1059,8 @@ mod tests {
             match_type: None,
             page: None,
             excerpt: None,
+            file: None,
+            attached_to: Vec::new(),
         })
     }
 

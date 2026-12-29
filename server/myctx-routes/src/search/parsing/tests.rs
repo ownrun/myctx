@@ -1,10 +1,6 @@
-use myctx_console_api::records::{DocumentDetailQuery, RecordKind, VersionDetailQuery};
-use myctx_console_api::search::{
-    DocumentsQuery, FilesQuery, OriginFilter, OverviewQuery, SnippetSegment,
-};
+use myctx_console_api::records::{DocumentDetailQuery, VersionDetailQuery};
+use myctx_console_api::search::{OverviewQuery, RecordsQuery, SnippetSegment};
 use myctx_console_api::transfers::FileDownloadQuery;
-use myctx_search::documents::DocumentSortOrder as SortOrder;
-use myctx_types::MAX_QUERY_CHARS;
 use rstest::rstest;
 
 use super::*;
@@ -14,14 +10,6 @@ fn seg(text: &str, highlight: bool) -> SnippetSegment {
         text: text.to_string(),
         highlight,
     }
-}
-
-#[test]
-fn filters_are_trimmed_and_lowercase() {
-    assert_eq!(
-        normalize_opt_filter(Some("  Школа ")).as_deref(),
-        Some("школа")
-    );
 }
 
 #[test]
@@ -49,254 +37,58 @@ fn clean_browse_snippet_cases(#[case] raw: &str, #[case] expected: &str) {
 }
 
 #[test]
-fn documents_query_clamping_and_defaults() -> anyhow::Result<()> {
-    let defaults = parse_documents_params(&RawDocumentsQuery::default())?;
-    assert_eq!(defaults.query, None);
-    assert_eq!(defaults.space, None);
-    assert!(defaults.tags.is_empty());
-    assert_eq!(defaults.origin, None);
-    assert_eq!(defaults.plugin_prefix, None);
-    assert_eq!(defaults.expiring_days, None);
-    assert!(!defaults.include_archived);
-    assert_eq!(defaults.sort, None);
+fn records_query_defaults_and_limits() -> anyhow::Result<()> {
+    let me = Username::try_new("alice")?;
+    let list = |query| list_query(query, &me);
+    let defaults = list(RecordsQuery::default())?;
+    assert_eq!(defaults.filter, RecordFilter::default());
     assert_eq!(defaults.limit, 30);
-    assert_eq!(defaults.offset, 0);
-
-    // Empty strings treated cleanly as omitted
-    let empties = parse_documents_params(&RawDocumentsQuery {
-        q: Some("   ".into()),
-        kind: None,
-        space: Some("".into()),
-        prefix: Some(" ".into()),
-        tag: Some("  ".into()),
-        tags: Some(" , , ".into()),
-        origin: Some("  ".into()),
-        plugin_prefix: Some(" ".into()),
-        expiring_days: Some("".into()),
-        include_archived: Some("".into()),
-        sort: Some("  ".into()),
-        limit: Some("".into()),
-        offset: Some("".into()),
+    let blank = list(RecordsQuery {
+        tags: Some(" \n \n ".into()),
+        ..RecordsQuery::default()
     })?;
-    assert_eq!(empties, defaults);
+    assert_eq!(blank.filter, defaults.filter);
 
-    // Out-of-range values clamp cleanly; multi-tag merges legacy `tag` + `tags` with Unicode folding & dedup
-    let clamped_hi = parse_documents_params(&RawDocumentsQuery {
-        q: Some("  Passport  ".into()),
-        kind: None,
-        space: Some(" Family ".into()),
-        prefix: Some(" Taxes/2026 ".into()),
-        tag: Some(" Travel ".into()),
-        tags: Some("Школа, travel , Kid1 ".into()),
-        origin: Some("EMAIL".into()),
-        plugin_prefix: Some("019A2B3C4D5E".into()),
-        expiring_days: Some("99999".into()),
-        include_archived: Some("true".into()),
-        sort: Some(" TITLE ".into()),
-        limit: Some("999".into()),
-        offset: Some("99999".into()),
+    let clamped = list(RecordsQuery {
+        tags: Some("Школа\n travel \nHome,Work\n TRAVEL ".into()),
+        limit: Some(999),
+        ..RecordsQuery::default()
     })?;
-    assert_eq!(clamped_hi.query.as_deref(), Some("Passport"));
-    assert_eq!(clamped_hi.space.as_deref(), Some("family"));
-    assert_eq!(
-        clamped_hi.prefix.as_ref().map(RecordPrefix::as_str),
-        Some("Taxes/2026")
-    );
-    assert_eq!(clamped_hi.tags, vec!["школа", "travel", "kid1"]);
-    assert_eq!(clamped_hi.origin, Some(OriginFilter::Email));
-    assert_eq!(
-        clamped_hi.plugin_prefix.as_ref().map(PluginPrefix::as_str),
-        Some("019a2b3c4d5e")
-    );
-    assert_eq!(
-        clamped_hi
-            .plugin_prefix
-            .as_ref()
-            .map(PluginPrefix::email_external_key_prefix)
-            .as_deref(),
-        Some("email:019a2b3c4d5e:")
-    );
-    assert_eq!(clamped_hi.expiring_days, Some(3650));
-    assert!(clamped_hi.include_archived);
-    assert_eq!(clamped_hi.sort, Some(SortOrder::Title));
-    assert_eq!(clamped_hi.limit, 50);
-    assert_eq!(clamped_hi.offset, 5000);
-
-    let clamped_lo = parse_documents_params(&RawDocumentsQuery {
-        origin: Some("note".into()),
-        expiring_days: Some("-10".into()),
-        limit: Some("0".into()),
-        offset: Some("-5".into()),
-        ..Default::default()
+    let tags = ["школа", "travel", "home,work"].map(str::to_owned).to_vec();
+    assert_eq!((clamped.filter.tags, clamped.limit), (Some(tags), 50));
+    let least = list(RecordsQuery {
+        limit: Some(-5),
+        ..RecordsQuery::default()
     })?;
-    assert_eq!(clamped_lo.origin, Some(OriginFilter::Note));
-    assert_eq!(clamped_lo.expiring_days, Some(1));
-    assert_eq!(clamped_lo.limit, 1);
-    assert_eq!(clamped_lo.offset, 0);
-    Ok(())
-}
+    assert_eq!(least.limit, 1);
 
-#[rstest]
-#[case::both(None, None, Some(None))]
-#[case::files(Some("file"), None, Some(Some(RecordKind::File)))]
-#[case::mail_is_a_document(None, Some("email"), Some(Some(RecordKind::Document)))]
-#[case::unknown(Some("folder"), None, None)]
-fn search_kinds(
-    #[case] kind: Option<&str>,
-    #[case] origin: Option<&str>,
-    #[case] expected: Option<Option<RecordKind>>,
-) {
-    let query = RawDocumentsQuery {
-        q: Some("lease".into()),
-        kind: kind.map(str::to_string),
-        origin: origin.map(str::to_string),
-        ..Default::default()
+    let shared = |name| {
+        list(RecordsQuery {
+            shared_with: Some(name),
+            ..RecordsQuery::default()
+        })
     };
-    let found = parse_search_params(&query).ok();
-    assert_eq!(found.map(|params| params.kind), expected);
-    assert!(parse_search_params(&RawDocumentsQuery { q: None, ..query }).is_err());
-}
-
-#[test]
-fn documents_query_rejects_invalid_tags_origin_and_plugin_prefix() -> anyhow::Result<()> {
-    // More tags than a document can have
-    let too_many_tags = (0..=Tag::MAX_PER_DOCUMENT)
-        .map(|i| format!("t{i}"))
-        .collect::<Vec<_>>()
-        .join(",");
-    assert!(
-        parse_documents_params(&RawDocumentsQuery {
-            tags: Some(too_many_tags),
-            ..Default::default()
-        })
-        .is_err()
-    );
-    // As many tags as a document can have
-    let most_tags = (0..Tag::MAX_PER_DOCUMENT)
-        .map(|i| format!("t{i}"))
-        .collect::<Vec<_>>()
-        .join(",");
     assert_eq!(
-        parse_documents_params(&RawDocumentsQuery {
-            tags: Some(most_tags),
-            ..Default::default()
-        })?
-        .tags
-        .len(),
-        Tag::MAX_PER_DOCUMENT
+        shared(SpaceName::try_new("alice")?)?.filter.shared_with,
+        Some(SharedWith::Me)
     );
-
-    // Invalid origin allowlist
-    assert!(
-        parse_documents_params(&RawDocumentsQuery {
-            origin: Some("sms".into()),
-            ..Default::default()
-        })
-        .is_err()
-    );
-
-    // Invalid plugin_prefix: too short, too long, non-hex
-    ["1234567", &"a".repeat(33), "zzzzzzzz", "1234-5678"]
-        .into_iter()
-        .for_each(|bad| {
-            assert!(
-                parse_documents_params(&RawDocumentsQuery {
-                    plugin_prefix: Some(bad.into()),
-                    ..Default::default()
-                })
-                .is_err(),
-                "expected plugin_prefix `{bad}` to be rejected"
-            );
-        });
-    // Valid 8-char and 32-char hex prefixes accepted
-    let prefix8 = parse_plugin_prefix(Some("deadbeef"))?;
-    assert_eq!(prefix8.as_ref().map(PluginPrefix::as_str), Some("deadbeef"));
+    let family = SpaceName::try_new("family")?;
     assert_eq!(
-        prefix8
-            .as_ref()
-            .map(PluginPrefix::email_external_key_prefix)
-            .as_deref(),
-        Some("email:deadbeef:")
-    );
-    let hex32 = "0123456789abcdef0123456789abcdef";
-    let prefix32 = parse_plugin_prefix(Some(hex32))?;
-    assert_eq!(prefix32.as_ref().map(PluginPrefix::as_str), Some(hex32));
-    assert_eq!(
-        prefix32
-            .as_ref()
-            .map(PluginPrefix::email_external_key_prefix)
-            .as_deref(),
-        Some(format!("email:{hex32}:").as_str())
+        shared(family.clone())?.filter.shared_with,
+        Some(SharedWith::Name(family))
     );
     Ok(())
 }
 
 #[test]
-fn invalid_integer_preserves_the_parse_error_without_echoing_the_input() -> anyhow::Result<()> {
-    let Err(err) = parse_opt_i64(Some("private text"), "limit") else {
-        anyhow::bail!("accepted an invalid limit");
-    };
-    assert!(matches!(err, QueryError::Integer { name: "limit", .. }));
-    assert!(std::error::Error::source(&err).is_some_and(|e| e.is::<std::num::ParseIntError>()));
-    assert!(!err.to_string().contains("private text"));
-    Ok(())
-}
-
-#[test]
-fn documents_query_rejects_oversized_q_and_malformed_numbers() -> anyhow::Result<()> {
-    let too_long = "a".repeat(MAX_QUERY_CHARS + 1);
-    let Err(err) = parse_documents_params(&RawDocumentsQuery {
-        q: Some(too_long),
-        ..Default::default()
-    }) else {
-        anyhow::bail!("expected error for oversized query");
-    };
-    assert_eq!(err, QueryError::TooLong);
-
-    let at_limit = "a".repeat(MAX_QUERY_CHARS);
-    assert!(
-        parse_documents_params(&RawDocumentsQuery {
-            q: Some(at_limit),
-            ..Default::default()
-        })
-        .is_ok()
+fn too_many_tags_are_refused() {
+    let tags = |count: usize| (0..count).map(|i| format!("t{i}\n")).collect::<String>();
+    let most = Tag::MAX_PER_DOCUMENT;
+    assert_eq!(
+        parse_tags_filter(Some(&tags(most))).map(|tags| tags.len()),
+        Ok(most)
     );
-
-    assert!(
-        parse_documents_params(&RawDocumentsQuery {
-            limit: Some("abc".into()),
-            ..Default::default()
-        })
-        .is_err()
-    );
-    assert!(
-        parse_documents_params(&RawDocumentsQuery {
-            include_archived: Some("maybe".into()),
-            ..Default::default()
-        })
-        .is_err()
-    );
-    Ok(())
-}
-
-#[rstest]
-#[case::omitted(None, Ok(None))]
-#[case::empty(Some(""), Ok(None))]
-#[case::whitespace(Some("   "), Ok(None))]
-#[case::updated(Some("updated"), Ok(Some(SortOrder::Updated)))]
-#[case::created(Some("  CREATED "), Ok(Some(SortOrder::Created)))]
-#[case::title(Some("Title"), Ok(Some(SortOrder::Title)))]
-#[case::expiring(Some("expiring"), Ok(Some(SortOrder::Expiring)))]
-#[case::version(Some("VERSION"), Ok(Some(SortOrder::Version)))]
-#[case::relevance(Some("relevance"), Ok(Some(SortOrder::Relevance)))]
-#[case::rejects_unknown(Some("drop_table"), Err(QueryError::Sort))]
-#[case::rejects_sql_injection(Some("updated; DROP TABLE context.records"), Err(QueryError::Sort))]
-#[case::rejects_desc_suffix(Some("updated_desc"), Err(QueryError::Sort))]
-fn parse_sort_param_cases(
-    #[case] raw: Option<&str>,
-    #[case] expected: Result<Option<SortOrder>, QueryError>,
-) {
-    assert_eq!(parse_sort_param(raw), expected);
+    assert_eq!(parse_tags_filter(Some(&tags(most + 1))), Err(TooManyTags));
 }
 
 #[test]
@@ -304,7 +96,9 @@ fn axum_query_extractors_preserve_empty_string_and_truthy_bool_semantics() -> an
     use axum::extract::Query;
     use axum::http::Uri;
     use myctx_console_api::access::CirclesListQuery;
-    use myctx_types::{DocumentSortOrder, FileKind, OriginFilter, PluginPrefix, SpaceName};
+    use myctx_types::{
+        ArchivedFilter, DocumentSortOrder, FileKind, OriginFilter, PluginPrefix, SpaceName,
+    };
 
     let uri = |s: &str| -> anyhow::Result<Uri> { Ok(s.parse::<Uri>()?) };
 
@@ -316,51 +110,55 @@ fn axum_query_extractors_preserve_empty_string_and_truthy_bool_semantics() -> an
         Query::<OverviewQuery>::try_from_uri(&uri("/api/content/overview?space=Family")?)?;
     assert_eq!(ov_ok.space, Some(SpaceName::try_new("family")?));
 
-    // DocumentsQuery via Axum Query<T>: empty strings, truthy flags, case-insensitive enums.
-    let Query(docs_empty) = Query::<DocumentsQuery>::try_from_uri(&uri(
-        "/api/content/documents?q=&space=&origin=&plugin_prefix=&expiring_days=&include_archived=&sort=&limit=&offset=",
+    // RecordsQuery: empty strings, flags, case-insensitive enums, and no names of before.
+    let Query(empty) = Query::<RecordsQuery>::try_from_uri(&uri(
+        "/api/content/records?space=&origin=&plugin_prefix=&expiring_within_days=&archived=&file_type=&sort=&limit=&cursor=",
     )?)?;
-    assert_eq!(docs_empty.space, None);
-    assert_eq!(docs_empty.origin, None);
-    assert_eq!(docs_empty.plugin_prefix, None);
-    assert_eq!(docs_empty.expiring_days, None);
-    assert_eq!(docs_empty.include_archived, None);
-    assert_eq!(docs_empty.sort, None);
-    assert_eq!(docs_empty.limit, None);
-    assert_eq!(docs_empty.offset, None);
-
-    let Query(docs_full) = Query::<DocumentsQuery>::try_from_uri(&uri(
-        "/api/content/documents?space=Family&origin=EMAIL&plugin_prefix=019A2B3C&expiring_days=30&include_archived=1&sort=TITLE&limit=25&offset=10",
+    assert_eq!(empty, RecordsQuery::default());
+    let Query(full) = Query::<RecordsQuery>::try_from_uri(&uri(
+        "/api/content/records?space=Family&origin=EMAIL&plugin_prefix=019A2B3C&expiring_within_days=30&archived=only&file_type=PDF&attached=0&sort=TITLE&limit=25&cursor=abc,10",
     )?)?;
-    assert_eq!(docs_full.space, Some(SpaceName::try_new("family")?));
-    assert_eq!(docs_full.origin, Some(OriginFilter::Email));
     assert_eq!(
-        docs_full.plugin_prefix,
-        Some(PluginPrefix::try_new("019a2b3c")?)
+        full,
+        RecordsQuery {
+            space: Some(SpaceName::try_new("family")?),
+            origin: Some(OriginFilter::Email),
+            plugin_prefix: Some(PluginPrefix::try_new("019a2b3c")?),
+            expiring_within_days: Some(30),
+            archived: Some(ArchivedFilter::Only),
+            file_type: Some(FileKind::Pdf),
+            attached: Some(false),
+            sort: Some(DocumentSortOrder::Title),
+            limit: Some(25),
+            cursor: Some("abc,10".into()),
+            ..RecordsQuery::default()
+        }
     );
-    assert_eq!(docs_full.expiring_days, Some(30));
-    assert_eq!(docs_full.include_archived, Some(true));
-    assert_eq!(docs_full.sort, Some(DocumentSortOrder::Title));
-    assert_eq!(docs_full.limit, Some(25));
-    assert_eq!(docs_full.offset, Some(10));
-
-    // FilesQuery: case-insensitive kind, blank space/limit, invalid kind rejected.
-    let Query(files_ok) = Query::<FilesQuery>::try_from_uri(&uri(
-        "/api/content/files?kind=PDF&space=Family&limit=10",
-    )?)?;
-    assert_eq!(files_ok.kind, Some(FileKind::Pdf));
-    assert_eq!(files_ok.space, Some(SpaceName::try_new("family")?));
-    assert_eq!(files_ok.limit, Some(10));
-    let Query(files_blank) =
-        Query::<FilesQuery>::try_from_uri(&uri("/api/content/files?kind=&space=&limit=")?)?;
-    assert_eq!(files_blank.kind, None);
-    assert_eq!(files_blank.space, None);
-    assert_eq!(files_blank.limit, None);
-    assert!(Query::<FilesQuery>::try_from_uri(&uri("/api/content/files?kind=exe")?).is_err());
+    [
+        "kind=folder",
+        "file_type=exe",
+        "archived=true",
+        "origin=sms",
+        "plugin_prefix=1234567",
+        "plugin_prefix=1234-5678",
+        "sort=updated_desc",
+        "limit=abc",
+        "document_id=1",
+        "shared_with=",
+        "shared_with=+",
+        "include_archived=1",
+        "offset=10",
+    ]
+    .into_iter()
+    .try_for_each(|bad| {
+        let uri = uri(&format!("/api/content/records?{bad}"))?;
+        assert!(Query::<RecordsQuery>::try_from_uri(&uri).is_err(), "{bad}");
+        anyhow::Ok(())
+    })?;
 
     // DocumentDetailQuery, VersionDetailQuery, FileDownloadQuery, CirclesListQuery.
     let Query(det) = Query::<DocumentDetailQuery>::try_from_uri(&uri(
-        "/api/content/documents/x?body_offset=-50&max_body_chars=500&include_archived=yes",
+        "/api/content/records/x?body_offset=-50&max_body_chars=500&include_archived=yes",
     )?)?;
     assert_eq!(det.body_offset, Some(-50));
     assert_eq!(det.max_body_chars, Some(500));

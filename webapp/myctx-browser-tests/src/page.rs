@@ -1348,7 +1348,7 @@ pub fn url_matches_glob(pattern: &str, url: &str) -> bool {
             pi += p[pi..].iter().take_while(|&&ch| ch == '*').count();
             star_pi = Some(pi);
             star_si = si;
-        } else if pi < p.len() && (p[pi] == '?' || p[pi] == s[si]) {
+        } else if pi < p.len() && p[pi] == s[si] {
             pi += 1;
             si += 1;
         } else if let Some(sp) = star_pi {
@@ -1389,7 +1389,7 @@ mod tests {
         ));
         assert!(url_matches_glob(
             "**/api/**",
-            "http://127.0.0.1:4175/api/content/documents?limit=20"
+            "http://127.0.0.1:4175/api/content/records?limit=20"
         ));
         assert!(url_matches_glob(
             "**/api/content/overview*",
@@ -1399,8 +1399,9 @@ mod tests {
             "**/api/content/overview*",
             "http://127.0.0.1:4175/api/content/overview?space=alice"
         ));
-        assert!(url_matches_glob("a?c", "abc"));
-        assert!(!url_matches_glob("a?c", "ac"));
+        // Only the list, and not one record.
+        assert!(url_matches_glob("**/records?*", "http://x/records?q=1"));
+        assert!(!url_matches_glob("**/records?*", "http://x/records/1?q=1"));
         assert!(url_matches_glob("**/{a,b}*", "http://x/b?q=1"));
         assert!(!url_matches_glob("**/{a,b}*", "http://x/c"));
     }
@@ -1454,13 +1455,13 @@ mod tests {
         let mut headers = HashMap::new();
         headers.insert("X-CSRF-Token".to_string(), "tok123".to_string());
         let req = RouteRequest {
-            url: "http://127.0.0.1:4175/api/content/documents?q=home+insurance&limit=20"
+            url: "http://127.0.0.1:4175/api/content/records?query=home+insurance&limit=20"
                 .to_string(),
             method: "POST".to_string(),
             headers,
             post_data: Some(r#"{"title":"Home"}"#.to_string()),
         };
-        assert_eq!(req.query_param("q").as_deref(), Some("home insurance"));
+        assert_eq!(req.query_param("query").as_deref(), Some("home insurance"));
         assert_eq!(req.query_param("limit").as_deref(), Some("20"));
         assert_eq!(req.query_param("missing"), None);
         assert_eq!(req.header("x-csrf-token"), Some("tok123"));

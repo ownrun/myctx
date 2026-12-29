@@ -103,7 +103,7 @@ pub(super) fn save_inspector_open_pref(open: bool) {
 }
 
 /// Extract the 8..=32 lowercase hex plugin prefix from an `email:<hex>:<rest>` external key
-/// (matching server-side `/api/content/documents?plugin_prefix=`).
+/// (matching server-side `/api/content/records?plugin_prefix=`).
 pub fn plugin_prefix_from_external_key(key: &str) -> Option<PluginPrefix> {
     PluginPrefix::from_email_external_key(key)
 }

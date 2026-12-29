@@ -98,6 +98,13 @@ BEGIN
     ('{"space":"scope_owner","kind":"document"}','Notes 1'),('{"space":"scope_circle"}','Plain 5'),('{"space":"scope_other"}',NULL)
   ) c(f,wanted) WHERE pg_temp.filtered(f) IS DISTINCT FROM wanted;
   IF seen IS NOT NULL THEN RAISE EXCEPTION 'wrong chunks for the filters: %',seen; END IF;
+  -- Who sees no circles does not learn which files are in one.
+  PERFORM set_config('myctx.scopes','vault:read',true);
+  IF pg_temp.filtered('{"space":"scope_circle"}') IS NOT NULL
+     OR pg_temp.filtered('{"space":"scope_owner"}') IS DISTINCT FROM 'Plain 5' THEN
+    RAISE EXCEPTION 'the filter told that a file is in a circle';
+  END IF;
+  PERFORM set_config('myctx.scopes','console:full',true);
   PERFORM set_config('myctx.user_id',other_id::text,true);
   IF pg_temp.filtered('{"space":"scope_owner"}') IS NOT NULL THEN RAISE EXCEPTION 'a filter granted access'; END IF;
   PERFORM set_config('myctx.user_id',owner_id::text,true);
@@ -118,13 +125,14 @@ BEGIN
   UPDATE context.records SET archived_at=now() WHERE id IN (doc,private);
   PERFORM pg_temp.chunk(doc,6);
   PERFORM set_config('myctx.keyword_search','on',true);
-  IF pg_temp.filtered('{}') IS DISTINCT FROM 'Plain 5' OR pg_temp.filtered('{"archived":true}') IS DISTINCT FROM 'Notes 1, Plain 5' THEN
+  IF pg_temp.filtered('{}') IS DISTINCT FROM 'Plain 5' OR pg_temp.filtered('{"archived":"include"}') IS DISTINCT FROM 'Notes 1, Plain 5'
+     OR pg_temp.filtered('{"archived":"only"}') IS DISTINCT FROM 'Notes 1' THEN
     RAISE EXCEPTION 'wrong archived chunks';
   END IF;
   RESET ROLE;
   UPDATE context.embedding_users SET include_files=false WHERE user_id=owner_id;
   SET LOCAL ROLE myctx_user;
-  IF pg_temp.filtered('{"archived":true}') IS DISTINCT FROM 'Notes 1' THEN
+  IF pg_temp.filtered('{"archived":"include"}') IS DISTINCT FROM 'Notes 1' THEN
     RAISE EXCEPTION 'withdrawn file enrollment retained indexed files';
   END IF;
 END;

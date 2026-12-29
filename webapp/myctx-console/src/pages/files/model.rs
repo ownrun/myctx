@@ -1,5 +1,5 @@
-use myctx_console_api::search::FilesQuery;
-use myctx_types::{RecordPrefix, SpaceName};
+use myctx_console_api::search::{ArchivedFilter, RecordsQuery};
+use myctx_types::{RecordKind, RecordPrefix, SpaceName};
 
 use crate::routes::{ConsoleRoute, FileKindFilter, FileShow};
 use crate::ui::format_bytes;
@@ -50,17 +50,18 @@ impl FilesFilter {
         }
     }
 
-    pub fn into_request(self, before: Option<String>) -> FilesQuery {
-        FilesQuery {
-            q: self.query,
-            kind: self.kind.0,
+    pub fn into_request(self, cursor: Option<String>) -> RecordsQuery {
+        RecordsQuery {
+            query: self.query,
+            kind: Some(RecordKind::File),
+            file_type: self.kind.0,
             space: self.space,
             prefix: self.prefix,
             attached: (self.show == FileShow::Unattached).then_some(false),
             sensitive: (self.show == FileShow::Sensitive).then_some(true),
-            archived: (self.show == FileShow::Archived).then_some(true),
-            before,
-            ..FilesQuery::default()
+            archived: (self.show == FileShow::Archived).then_some(ArchivedFilter::Only),
+            cursor,
+            ..RecordsQuery::default()
         }
     }
 

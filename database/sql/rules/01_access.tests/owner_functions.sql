@@ -134,7 +134,7 @@ INSERT INTO allowed VALUES
   ('context.retire_record_access()'),
   ('context.revoke_my_sessions()'),
   (
-    'context.search_records(text,text,text,text,text[],boolean,integer,text,integer,boolean,boolean,text,text,integer)' -- noqa: LT05
+    'context.search_records(text,text,text,text,text[],text,integer,text,integer,text,text,integer,text,uuid,boolean,boolean)' -- noqa: LT05
   ),
   ('context.deleted_imports(text[])'),
   ('context.imported(text[])'),

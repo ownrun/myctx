@@ -37,7 +37,7 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
            context.person_name(i.updated_by),w.score,w.match_type
     FROM context.search_records(p_query,nullif(lower(btrim(p_space)),''),p_prefix,p_kind,
         (SELECT array_agg(DISTINCT lower(btrim(t))) FROM unnest(p_tags) t WHERE btrim(t)<>''),
-        p_include_archived,coalesce(p_limit,10)) WITH ORDINALITY w
+        CASE WHEN p_include_archived THEN 'include' ELSE 'exclude' END,coalesce(p_limit,10)) WITH ORDINALITY w
     -- LIMIT 1 keeps a generic plan from checking the access to all records.
     CROSS JOIN LATERAL (SELECT * FROM context.records r WHERE r.id=w.record_id LIMIT 1) i
     LEFT JOIN LATERAL (SELECT x.body FROM context.record_texts x WHERE x.record_id=i.id LIMIT 1) t ON true
@@ -277,17 +277,29 @@ $$;
 GRANT EXECUTE ON FUNCTION context.record_headline(text, tsquery, regconfig[], context.preview_passages, integer)
 TO myctx_user;
 
+-- What kind of file it is, for the filter file_type.
+CREATE FUNCTION context.file_type(p_mime text) RETURNS text
+LANGUAGE sql IMMUTABLE AS $$
+  SELECT CASE
+    WHEN p_mime = 'application/pdf' THEN 'pdf'
+    WHEN p_mime LIKE 'image/%' THEN 'image'
+    WHEN p_mime LIKE 'text/%' THEN 'text'
+    ELSE 'other' END
+$$;
+GRANT EXECUTE ON FUNCTION context.file_type(text) TO myctx_user;
+
 -- Find records, best first. There are two lists. In what the caller can read, every word counts. What it can only
 -- find matches by title, tags and prefix, so neither a hit nor its place tells anything about the text. The
 -- caller gives filters only, never a list of records. It gets no text: page and extractor name the first page
--- that matches, for page_match, and terms are the words for record_headline. With p_limit NULL it returns every hit,
--- for a list that filters further, but not what the caller may do with it.
+-- that matches, for page_match, and terms are the words for record_headline. p_archived is exclude, include or only.
+-- p_file_type leaves out files that the caller cannot read. Only the type hidden finds them, whatever they are, so that
+-- the caller can say that some were left out.
 CREATE FUNCTION context.search_records(
   q text DEFAULT NULL, p_space text DEFAULT NULL, p_prefix text DEFAULT NULL, p_kind text DEFAULT NULL,
-  p_tags text[] DEFAULT NULL, p_archived boolean DEFAULT FALSE, p_limit integer DEFAULT 10,
-  p_sort text DEFAULT 'relevance', p_days integer DEFAULT NULL, p_overdue boolean DEFAULT FALSE,
-  p_console_window boolean DEFAULT FALSE, p_origin text DEFAULT NULL, p_plugin_prefix text DEFAULT NULL,
-  p_extractor integer DEFAULT 1
+  p_tags text[] DEFAULT NULL, p_archived text DEFAULT 'exclude', p_limit integer DEFAULT 10,
+  p_sort text DEFAULT 'relevance', p_days integer DEFAULT NULL, p_origin text DEFAULT NULL,
+  p_plugin_prefix text DEFAULT NULL, p_extractor integer DEFAULT 1, p_file_type text DEFAULT NULL,
+  p_document uuid DEFAULT NULL, p_attached boolean DEFAULT NULL, p_sensitive boolean DEFAULT NULL
 ) RETURNS TABLE (
   record_id uuid,
   terms text,
@@ -303,9 +315,10 @@ CREATE FUNCTION context.search_records(
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     started timestamptz := clock_timestamp();
-    window_size integer := CASE WHEN p_limit IS NOT NULL THEN greatest(1,least(p_limit,1000)) END;
+    window_size integer := greatest(1,least(p_limit,100));
     below text := lower(btrim(p_prefix,'/'));
-    in_circle boolean := context.agent_allows_circle(p_space);
+    -- Who sees no circles must not learn from the filter which records are in one.
+    in_circle boolean := context.has_scope('context:read') AND context.agent_allows_circle(p_space);
     needle text := context.search_norm(q);
     literal text := lower(btrim(q));
     -- Only words: no phrase, no word that must be missing and no "or".
@@ -325,6 +338,7 @@ DECLARE
     files uuid[];
     scans uuid[];
 BEGIN
+    WITH mine AS MATERIALIZED (SELECT * FROM context.my_records())
     SELECT array_agg(a.id),array_agg(a.level),array_agg(a.reads),array_agg(a.id) FILTER (WHERE a.reads),
            array_agg(a.id) FILTER (WHERE a.fits),
            array_agg(a.id) FILTER (WHERE a.fits AND a.reads),
@@ -339,16 +353,25 @@ BEGIN
             -- "a" is "a" and "a/b", not "ab".
             AND (coalesce(below,'')='' OR lower(r.prefix)=below OR starts_with(lower(r.prefix),below || '/'))
             AND (p_tags IS NULL OR r.tags @> p_tags)
-            AND (p_days IS NULL OR (r.ends_on IS NOT NULL AND CASE WHEN p_console_window
-                THEN floor(extract(epoch FROM (r.ends_on-now()))/86400)::integer<=p_days
-                     AND NOT ('travel'=ANY(r.tags) AND r.ends_on<now())
-                ELSE r.ends_on<now()+make_interval(days=>p_days+1) AND (p_overdue OR r.ends_on>=now())
-            END))
-            AND (p_origin IS NULL OR (p_origin='email' AND starts_with(r.external_key,'email:'))
-                 OR (p_origin='note' AND (r.external_key IS NULL OR NOT starts_with(r.external_key,'email:'))))
+            -- As in expiring_soon: what is over is in it too, except a trip.
+            AND (p_days IS NULL OR r.ends_on IS NOT NULL
+                 AND floor(extract(epoch FROM (r.ends_on-now()))/86400)::integer<=p_days
+                 AND NOT ('travel'=ANY(r.tags) AND r.ends_on<now()))
+            AND (p_origin IS NULL OR r.kind='document' AND (p_origin='email')=coalesce(starts_with(r.external_key,'email:'),false))
             AND (p_plugin_prefix IS NULL OR starts_with(r.external_key,p_plugin_prefix))
-            AND (p_archived OR r.archived_at IS NULL) AS fits
-        FROM context.my_records() m JOIN context.records r ON r.id=m.record_id
+            AND (p_archived='include' OR (p_archived='only')=(r.archived_at IS NOT NULL))
+            AND (p_sensitive IS NULL OR r.sensitive=p_sensitive)
+            -- Only files fit from here on. A document that the caller cannot find has no files for them.
+            AND (p_document IS NULL OR r.id IN (
+                SELECT l.to_id FROM context.record_links l WHERE l.from_id=p_document AND l.relation='attachment'
+                  AND l.from_id IN (SELECT mine.record_id FROM mine)))
+            AND (p_attached IS NULL OR r.kind='file' AND p_attached=(r.id IN (
+                SELECT l.to_id FROM context.record_links l JOIN mine ON mine.record_id=l.from_id
+                WHERE l.relation='attachment')))
+            AND (p_file_type IS NULL OR r.kind='file' AND CASE WHEN p_file_type='hidden' THEN NOT m.can_read
+                ELSE m.can_read AND p_file_type=(SELECT context.file_type(v.mime_type) FROM context.record_versions v
+                    WHERE v.record_id=r.id AND v.replaced_at IS NULL) END) AS fits
+        FROM mine m JOIN context.records r ON r.id=m.record_id
     ) a;
     access_us := greatest(0,extract(epoch FROM clock_timestamp()-started)*1000000)::bigint;
     IF eligible IS NULL THEN RETURN; END IF;
@@ -411,12 +434,12 @@ BEGIN
     -- Look up the access only for the hits that are left.
     SELECT w.id,w.terms::text,w.score,w.match_type,w.title_rank=3,levels[a.n],reads[a.n],
            w.page_no::integer,w.extractor,access_us
-    FROM winners w LEFT JOIN LATERAL (SELECT array_position(found,w.id) AS n WHERE p_limit IS NOT NULL) a ON true
+    FROM winners w CROSS JOIN LATERAL (SELECT array_position(found,w.id) AS n) a
     ORDER BY w.pos;
 END;
 $$;
 GRANT EXECUTE ON FUNCTION context.search_records(
-  text, text, text, text, text[], boolean, integer, text, integer, boolean, boolean, text, text, integer
+  text, text, text, text, text[], text, integer, text, integer, text, text, integer, text, uuid, boolean, boolean
 )
 TO myctx_user;
 

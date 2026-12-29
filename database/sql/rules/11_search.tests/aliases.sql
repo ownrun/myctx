@@ -50,10 +50,15 @@ BEGIN
                 WHERE record_id = doc AND (new_data ? 'search_aliases' OR old_data ? 'search_aliases')) THEN
     RAISE EXCEPTION 'Reindex and metadata edits must preserve aliases outside the audit payload';
   END IF;
-  PERFORM pg_temp.save(doc, p_title => 'Vision plan');
+  PERFORM pg_temp.save(doc, 'Vision plan', 'Glasses');
+  IF NOT EXISTS (SELECT 1 FROM context.search('брекеты') WHERE id = doc)
+     OR EXISTS (SELECT 1 FROM context.search('orthodontic') WHERE id = doc) THEN
+    RAISE EXCEPTION 'Another title and text must keep the aliases';
+  END IF;
+  PERFORM pg_temp.save(doc, p_body => 'Lenses', p_aliases => '{}');
   IF EXISTS (SELECT 1 FROM context.search('брекеты') WHERE id = doc)
      OR EXISTS (SELECT 1 FROM context.search('брекетты') WHERE id = doc) THEN
-    RAISE EXCEPTION 'Stale alias survived title change';
+    RAISE EXCEPTION 'A removed alias still matched';
   END IF;
 END $$;
 

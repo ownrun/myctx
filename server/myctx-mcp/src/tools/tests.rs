@@ -4,7 +4,7 @@ use anyhow::Context as _;
 use myctx_blobs::BlobStore;
 use myctx_caller::{AuthUser, Caller, ErrorCode, ServiceError};
 use myctx_db::db::DbPools;
-use myctx_types::{AuthScope, DbRole, EffectiveScopes, UserId};
+use myctx_types::{AuthScope, DbRole, EffectiveScopes, RecordKind, UserId};
 use sqlx::postgres::PgPoolOptions;
 use uuid::Uuid;
 
@@ -20,7 +20,7 @@ use crate::schema::records::links::{ManageRecordLinksAction, ManageRecordLinksIn
 use crate::schema::records::manage::{ManageRecordAction, ManageRecordInput};
 use crate::schema::records::read::GetRecordInput;
 use crate::schema::records::save::SaveRecordInput;
-use crate::schema::search::{OrientInput, SearchFilesInput, SearchRecordsInput};
+use crate::schema::search::{OrientInput, SearchRecordsInput};
 use crate::schema::transfers::{CreateUploadLinkInput, UploadFileInput};
 
 pub fn deps_with(pools: &DbPools, blobs: Arc<dyn BlobStore>) -> ToolDeps {
@@ -98,44 +98,41 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
     let ctx_read = auth_with_scopes(&[AuthScope::ContextRead])?;
     let ctx_rw = auth_with_scopes(&[AuthScope::ContextRead, AuthScope::ContextWrite])?;
     let vault_read = auth_with_scopes(&[AuthScope::VaultRead])?;
+    let nothing = auth_with_scopes(&[])?;
 
-    // 1. search_records / get_record require context:read, and orient that or vault:read
-    let err = orient(
-        &deps,
-        &auth_with_scopes(&[])?,
-        OrientInput {
-            space: None,
-            recent_limit: None,
-            tag_limit: None,
-            expiring_days: None,
-        },
-    )
-    .await
-    .err()
-    .context("orient must reject a token without a scope for reading")?;
+    // 1. get_record requires context:read, orient that or vault:read, and some filters of search_records too
+    let err = orient(&deps, &nothing, OrientInput::default())
+        .await
+        .err()
+        .context("orient must reject a token without a scope for reading")?;
     assert_insufficient_scope(err, &["context:read"])?;
 
-    let err = search_records(
-        &deps,
-        &vault_read,
+    // Without the right to find documents, an empty list would look like a document without files.
+    let document = Some(Uuid::now_v7().to_string());
+    for input in [
         SearchRecordsInput {
-            query: None,
-            kind: None,
-            space: None,
-            prefix: None,
-            tags: None,
-            expiring_within_days: None,
-            include_overdue: None,
-            include_archived: None,
-            shared_with: None,
-            limit: None,
-            offset: None,
+            kind: Some(RecordKind::Document),
+            ..SearchRecordsInput::default()
         },
-    )
-    .await
-    .err()
-    .context("search_records must reject vault-only token")?;
-    assert_insufficient_scope(err, &["context:read"])?;
+        SearchRecordsInput {
+            document_id: document,
+            ..SearchRecordsInput::default()
+        },
+        SearchRecordsInput {
+            attached: Some(false),
+            ..SearchRecordsInput::default()
+        },
+        SearchRecordsInput {
+            shared_with: Some("bob".into()),
+            ..SearchRecordsInput::default()
+        },
+    ] {
+        let err = search_records(&deps, &vault_read, input)
+            .await
+            .err()
+            .context("search_records must not hide that the right is missing")?;
+        assert_insufficient_scope(err, &["context:read"])?;
+    }
 
     let err = get_record(
         &deps,
@@ -211,7 +208,6 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
     assert_insufficient_scope(err, &["context:read", "context:write", "sharing:write"])?;
 
     // A result needs a scope for reading too, whichever tool asks for it.
-    let nothing = auth_with_scopes(&[])?;
     let result = |action: &str| json!({ "action": action, "circle": "family", "reason": "test", "request_id": Uuid::now_v7() });
     let without = |action: &str, field: &str| {
         let mut call = result(action);
@@ -407,7 +403,6 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
     assert_insufficient_scope(err, &["context:read", "sharing:write"])?;
 
     // 5. Files are found with either scope, and stored with the one for files
-    let nothing = auth_with_scopes(&[])?;
     let err = get_file(
         &deps,
         &nothing,
@@ -423,32 +418,11 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
     .context("get_file must reject a token without a scope")?;
     assert_insufficient_scope(err, &["context:read"])?;
 
-    let search = |document_id: Option<String>, attached| SearchFilesInput {
-        query: None,
-        kind: None,
-        space: None,
-        prefix: None,
-        document_id,
-        attached,
-        archived: None,
-        cursor: None,
-        limit: None,
-    };
-    let err = search_files(&deps, &nothing, search(None, None))
+    let err = search_records(&deps, &nothing, SearchRecordsInput::default())
         .await
         .err()
-        .context("search_files must reject a token without a scope")?;
+        .context("search_records must reject a token without a scope")?;
     assert_insufficient_scope(err, &["context:read"])?;
-    // Without the right to find documents, an empty list would look like a document without files.
-    let files_only = auth_with_scopes(&[AuthScope::VaultRead])?;
-    let document = Some(Uuid::now_v7().to_string());
-    for input in [search(document, None), search(None, Some(false))] {
-        let err = search_files(&deps, &files_only, input)
-            .await
-            .err()
-            .context("search_files must not hide that the right is missing")?;
-        assert_insufficient_scope(err, &["context:read"])?;
-    }
 
     let upload_link = |document_id: Option<String>| CreateUploadLinkInput {
         document_id,

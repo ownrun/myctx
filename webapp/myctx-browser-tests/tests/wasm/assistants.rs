@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use myctx_browser_tests::fixtures::{
-    AGENT_1, agent_view, api_error, approval_view, approvals_response, empty_documents_response,
-    empty_overview, future_expiry, open_question, question_view, signed_in_me,
+    AGENT_1, agent_view, api_error, approval_view, approvals_response, empty_overview,
+    empty_records_response, future_expiry, open_question, question_view, signed_in_me,
     signed_in_me_builder,
 };
 use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
@@ -34,11 +34,8 @@ async fn serve_question(
     page.route_json("**/api/me", signed_in_me()?).await?;
     page.route_json("**/api/content/overview*", empty_overview()?)
         .await?;
-    page.route_json(
-        "**/api/content/{documents,search}*",
-        empty_documents_response(),
-    )
-    .await?;
+    page.route_json("**/api/content/records?*", empty_records_response())
+        .await?;
     let answers = Answers::default();
     let open = vec![open_question(question)];
     let seen = Arc::clone(&answers);

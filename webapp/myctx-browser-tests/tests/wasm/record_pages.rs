@@ -3,13 +3,13 @@ use anyhow::Result;
 use myctx_browser_tests::fixtures::{
     AGENT_1, ALICE_USER_UUID, DEFAULT_TIMESTAMP, agent_view, api_error, approval_view,
     approvals_response, attached_to, content_file_view, document_detail, document_summary,
-    empty_documents_response, empty_overview, file_detail, open_question, question_view,
+    empty_overview, empty_records_response, file_detail, open_question, question_view,
     sensitive_document, signed_in_me, trash_entry, trash_response,
 };
 use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
 use myctx_console_api::access::{AgentRecordsView, InactiveAgentView, NewAgentDefaults};
 use myctx_console_api::records::{AttachedToView, DeleteDocumentLinkResponse};
-use myctx_console_api::search::SharedRecordsResponse;
+use myctx_console_api::search::RecordsResponse;
 use myctx_types::{AclRole, QuestionUuid, RecordKind, RecordLevel, RecordUuid, Username};
 use serde_json::json;
 
@@ -17,11 +17,8 @@ async fn sign_in(page: &Page) -> Result<()> {
     page.route_json("**/api/me", signed_in_me()?).await?;
     page.route_json("**/api/content/overview*", empty_overview()?)
         .await?;
-    page.route_json(
-        "**/api/content/{documents,search}*",
-        empty_documents_response(),
-    )
-    .await
+    page.route_json("**/api/content/records?*", empty_records_response())
+        .await
 }
 
 async fn address(page: &Page, expected: &str) -> Result<()> {
@@ -161,10 +158,10 @@ async fn the_library_leads_to_the_trash_and_to_what_others_share() -> Result<()>
     let mut shared = document_summary(file, "mom", "recipe.pdf")?;
     shared.kind = RecordKind::File;
     page.route_json(
-        "**/api/content/records*",
-        SharedRecordsResponse {
+        "**/api/content/records?*shared_with=*",
+        RecordsResponse {
             records: vec![shared],
-            next_offset: None,
+            ..RecordsResponse::default()
         },
     )
     .await?;

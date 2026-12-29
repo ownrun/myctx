@@ -1013,7 +1013,7 @@ pub async fn circles_and_acls(
         .tool_ok(alice_jwt, "orient", json!({ "space": "family" }))
         .await?;
     assert!(
-        json_arr(&alice_orient_fam, "recent_documents")?
+        json_arr(&alice_orient_fam, "recent_records")?
             .iter()
             .any(|document| document["id"] == kid_doc_id),
         "orient(space: family) must include documents linked to family via document_circles"

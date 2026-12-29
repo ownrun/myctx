@@ -433,7 +433,7 @@ mod tests {
     #[test]
     fn same_origin_path_validation_rejects_cross_origin_and_malformed_urls() {
         assert!(validate_same_origin_path("/api/circles").is_ok());
-        assert!(validate_same_origin_path("/api/content/documents?q=test").is_ok());
+        assert!(validate_same_origin_path("/api/content/records?query=test").is_ok());
         assert!(validate_same_origin_path("https://evil.example/api/circles").is_err());
         assert!(validate_same_origin_path("//evil.example/api/circles").is_err());
         assert!(validate_same_origin_path("/\\evil.example/api").is_err());

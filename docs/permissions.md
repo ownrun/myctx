@@ -639,8 +639,9 @@ Every tool also needs the person's role from the tables above. A record that is 
 | Tool | Scopes |
 | --- | --- |
 | `orient` | `context:read` or `vault:read`. Without `context:read` it returns only the level of the assistant and the addresses of the pages, and does not say whether there is a selection. The list of plugins also needs **Use plugins** |
-| `search_records`, `get_record` | `context:read` |
-| `search_files`, `get_file` | `vault:read`. With only `context:read` it finds files but does not open them. The filters by document need `context:read` |
+| `get_record` | `context:read` |
+| `search_records` | `context:read` or `vault:read`. With only `vault:read` it finds only files, and `kind: document`, `document_id`, `attached` and `shared_with` are refused. With only `context:read` it finds files, but neither by their text nor by their type |
+| `get_file` | `vault:read` |
 | `create_approval_link` | `context:read` or `vault:read`, and for each record what reading or editing it needs. Otherwise it names the missing scopes and asks nothing |
 | `save_record` | `context:write`. For a file, `vault:write` is enough. Adding co-owners or other circles also needs `sharing:write` |
 | `manage_record`: everything but moving | `context:write` for documents, `vault:write` for files |

@@ -1,22 +1,23 @@
 use leptos::prelude::*;
-use myctx_console_api::search::FileListEntry;
+use myctx_console_api::search::ContentDocumentSummary;
 use myctx_types::{RecordPrefix, SpaceName};
 
 use crate::api::transfers::build_file_download_url;
 use crate::components::RouteLink;
 use crate::routes::ConsoleRoute;
 use crate::ui::{
-    EmptyState, Icon, IconName, IconSize, LoadingBox, MascotScene, PreviewTarget, format_bytes,
-    format_file_type_label, format_relative_past_ts, format_ts_iso,
+    EmptyState, Icon, IconName, IconSize, LoadingBox, MascotScene, NARROW_SEARCH_HINT,
+    PreviewTarget, format_bytes, format_file_type_label, format_relative_past_ts, format_ts_iso,
 };
 
 #[component]
 pub(super) fn FilesTable(
-    items: ReadSignal<Vec<FileListEntry>>,
+    items: ReadSignal<Vec<ContentDocumentSummary>>,
     loading: ReadSignal<bool>,
     loading_more: ReadSignal<bool>,
     error: ReadSignal<Option<String>>,
     next_cursor: ReadSignal<Option<String>>,
+    narrow_search: ReadSignal<bool>,
     has_any_filter: Signal<bool>,
     on_clear_all: Callback<()>,
     on_navigate: Callback<ConsoleRoute>,
@@ -78,31 +79,32 @@ pub(super) fn FilesTable(
 
                     <For
                         each=move || items.get()
-                        key=|e| (e.file.id, e.page, e.file.revision, e.file.sensitive, e.attached_to.len())
+                        key=|e| (e.id, e.page, e.revision, e.sensitive, e.attached_to.len())
                         children=move |entry| {
-                            let fid = entry.file.id;
-                            let sensitive = entry.file.sensitive;
-                            let can_preview = entry.file.preview_kind.is_some() && entry.file.downloadable;
+                            let file = entry.file?;
+                            let fid = file.id;
+                            let sensitive = file.sensitive;
+                            let can_preview = file.preview_kind.is_some() && file.downloadable;
                             let dl_url = build_file_download_url(fid, false, None);
-                            let preview_file = entry.file.clone();
+                            let preview_file = file.clone();
                             let prefix = entry.prefix;
                             let attached_to = entry.attached_to;
                             let space_filter = entry.space.clone();
                             let page = entry.page;
                             let excerpt = entry.excerpt;
                             let type_label = format_file_type_label(
-                                &entry.file.mime_type,
-                                &entry.file.filename,
-                                entry.file.downloadable,
-                                entry.file.external_uri.is_some(),
+                                &file.mime_type,
+                                &file.filename,
+                                file.downloadable,
+                                file.external_uri.is_some(),
                             );
-                            let size = entry.file.size_bytes.map_or_else(|| "-".to_string(), format_bytes);
-                            let added_rel = format_relative_past_ts(entry.file.created_at);
-                            let added_iso = format_ts_iso(entry.file.created_at);
-                            let name = entry.file.filename.clone();
-                            let fname_aria = entry.file.filename.clone();
-                            let fname_dl_aria = entry.file.filename.clone();
-                            view! {
+                            let size = file.size_bytes.map_or_else(|| "-".to_string(), format_bytes);
+                            let added_rel = format_relative_past_ts(file.created_at);
+                            let added_iso = format_ts_iso(file.created_at);
+                            let name = file.filename.clone();
+                            let fname_aria = file.filename.clone();
+                            let fname_dl_aria = file.filename.clone();
+                            Some(view! {
                                 <div class="doc-table-row files-lib-grid" role="row">
                                     <div class="doc-col-title" role="cell">
                                         <div class="files-title-cell">
@@ -169,7 +171,7 @@ pub(super) fn FilesTable(
                                     </div>
 
                                     <div class="files-col-type" role="cell">
-                                        <span class="doc-tag-token files-type-token" title=entry.file.mime_type>{type_label}</span>
+                                        <span class="doc-tag-token files-type-token" title=file.mime_type>{type_label}</span>
                                     </div>
 
                                     <div class="files-col-size tabular" role="cell">{size}</div>
@@ -197,12 +199,12 @@ pub(super) fn FilesTable(
                                                 </button>
                                             }
                                         })}
-                                        {if entry.file.downloadable {
+                                        {if file.downloadable {
                                             view! {
                                                 <a
                                                     class="icon-btn"
                                                     href=dl_url
-                                                    download=entry.file.filename
+                                                    download=file.filename
                                                     title="Download"
                                                     aria-label=format!("Download {fname_dl_aria}")
                                                 >
@@ -214,7 +216,7 @@ pub(super) fn FilesTable(
                                         }}
                                     </div>
                                 </div>
-                            }
+                            })
                         }
                     />
                 </section>
@@ -232,6 +234,9 @@ pub(super) fn FilesTable(
                             }
                         }}
                     </span>
+                    {move || narrow_search.get().then(|| view! {
+                        <span class="hint">{NARROW_SEARCH_HINT}</span>
+                    })}
                     {move || next_cursor.get().map(|cursor| view! {
                         <button
                             type="button"

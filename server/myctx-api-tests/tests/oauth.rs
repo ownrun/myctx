@@ -573,16 +573,18 @@ pub async fn external_as(env: &TestServer) -> Result<()> {
     let uploaded: Value = put_resp.json().await?;
     let file_id = uploaded["file_id"].as_str().context("file_id")?.to_string();
 
-    let found = srv.call_tool(&jit_read, "search_files", json!({})).await?;
-    let found = &found["payload"]["files"][0];
+    let found = srv
+        .call_tool(&jit_read, "search_records", json!({"kind": "file"}))
+        .await?;
+    let found = &found["payload"]["records"][0];
     assert_eq!(found["id"], file_id);
-    assert_eq!(found["filename"], "passport.pdf");
+    assert_eq!(found["title"], "passport.pdf");
     assert_eq!(found["needs_approval"], true);
     assert!(found.get("mime_type").is_none() && found.get("size_bytes").is_none());
     let visible = srv
-        .call_tool(&jit_vault, "search_files", json!({"query":"passport"}))
+        .call_tool(&jit_vault, "search_records", json!({"query":"passport"}))
         .await?;
-    assert_eq!(visible["payload"]["files"][0]["id"], file_id);
+    assert_eq!(visible["payload"]["records"][0]["id"], file_id);
 
     let dl_link = srv
         .call_tool(&jit_vault, "get_file", json!({ "id": file_id }))

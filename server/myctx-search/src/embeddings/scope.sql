@@ -11,6 +11,6 @@ SELECT name,model,trusted_local,
        set_config('myctx.keyword_search','on',true) IS NOT NULL AND
        set_config('myctx.embedding_search',jsonb_build_object(
          'space',$4::text,'prefix',$5::text,'kind',$6::text,'tags',coalesce($7::text[],'{}'),
-         'archived',$8::boolean
+         'archived',$8::text
        )::text,true) IS NOT NULL
 FROM selected WHERE model IS NOT NULL

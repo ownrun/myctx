@@ -44,8 +44,8 @@ pub async fn console_previews(env: &TestServer) -> Result<()> {
     let random_file_id = Uuid::now_v7();
     for path in [
         "/api/content/overview",
-        "/api/content/files",
-        "/api/content/documents",
+        "/api/content/records?kind=file",
+        "/api/content/records?kind=document",
         &format!("/api/content/records/{alice_private_email_id}"),
         &format!("/api/content/records/{alice_private_email_id}/versions"),
         &format!("/api/content/records/{alice_private_email_id}/versions/1"),
@@ -361,10 +361,10 @@ async fn verify_preview_overview_documents_and_detail(
             >= 1
     );
 
-    // 3. GET /api/content/documents
+    // 3. GET /api/content/records
     let alice_browse_text = alice
         .get_status(
-            "/api/content/documents?q=&space=&tag=preview-test&expiring_days=&include_archived=false&limit=30&offset=0",
+            "/api/content/records?kind=document&query=&space=&tags=preview-test&expiring_within_days=&archived=exclude&limit=30&cursor=",
             StatusCode::OK,
         )
         .await?
@@ -375,11 +375,8 @@ async fn verify_preview_overview_documents_and_detail(
         "documents list MUST NEVER show the text of a sensitive document"
     );
     let alice_browse: Value = serde_json::from_str(&alice_browse_text)?;
-    assert_eq!(alice_browse["mode"], "browse");
-    assert_eq!(alice_browse["sort"], "updated");
-    assert_eq!(alice_browse["has_more"], false);
-    assert!(alice_browse["next_offset"].is_null());
-    let browse_documents = json_arr(&alice_browse, "documents")?;
+    assert!(alice_browse["next_cursor"].is_null());
+    let browse_documents = json_arr(&alice_browse, "records")?;
     assert_eq!(browse_documents.len(), 1);
     assert_eq!(browse_documents[0]["id"], fx.fam_document_id.to_string());
     assert_eq!(browse_documents[0]["sensitive"], true);
@@ -394,11 +391,9 @@ async fn verify_preview_overview_documents_and_detail(
 
     // Search mode returns snippet_segments with highlight: true and no markers
     let search_body = alice
-        .get_json("/api/content/documents?q=dossier+checklist&space=family")
+        .get_json("/api/content/records?kind=document&query=dossier+checklist&space=family")
         .await?;
-    assert_eq!(search_body["mode"], "search");
-    assert_eq!(search_body["sort"], "relevance");
-    let dossier_hit = json_arr(&search_body, "documents")?
+    let dossier_hit = json_arr(&search_body, "records")?
         .iter()
         .find(|i| i["id"] == fx.fam_document_id.to_string())
         .context("expected family dossier in search results")?;
@@ -407,7 +402,7 @@ async fn verify_preview_overview_documents_and_detail(
     // The person finds a sensitive document by its text, and sees the text after opening it.
     assert_eq!(dossier_hit["snippet"], "");
     assert!(dossier_hit["snippet_segments"].is_null());
-    let dossier_hit = json_arr(&search_body, "documents")?
+    let dossier_hit = json_arr(&search_body, "records")?
         .iter()
         .find(|i| i["title"] == "Dossier notes")
         .context("expected the ordinary document in search results")?;
@@ -425,52 +420,54 @@ async fn verify_preview_overview_documents_and_detail(
     let long_q = "x".repeat(501);
     alice
         .get_status(
-            &format!("/api/content/documents?q={long_q}"),
+            &format!("/api/content/records?kind=document&query={long_q}"),
             StatusCode::BAD_REQUEST,
         )
         .await?;
 
     // Expiring mode
     let exp_resp = alice
-        .get_json("/api/content/documents?expiring_days=45&tag=preview-test")
+        .get_json("/api/content/records?kind=document&expiring_within_days=45&tags=preview-test")
         .await?;
-    assert_eq!(exp_resp["mode"], "expiring");
-    assert_eq!(exp_resp["sort"], "expiring");
-    let exp_documents = json_arr(&exp_resp, "documents")?;
+    let exp_documents = json_arr(&exp_resp, "records")?;
     assert_eq!(exp_documents.len(), 1);
     assert_eq!(exp_documents[0]["id"], fx.fam_document_id.to_string());
     assert_eq!(exp_documents[0]["sensitive"], true);
 
     // Pagination
     let page1 = alice
-        .get_json("/api/content/documents?limit=1&offset=0")
+        .get_json("/api/content/records?kind=document&limit=1")
         .await?;
-    assert_eq!(json_arr(&page1, "documents")?.len(), 1);
-    assert_eq!(page1["has_more"], true);
-    assert_eq!(page1["next_offset"], 1);
+    assert_eq!(json_arr(&page1, "records")?.len(), 1);
+    let cursor = json_str(&page1, "next_cursor")?;
     let page2 = alice
-        .get_json("/api/content/documents?limit=1&offset=1")
+        .get_json(&format!(
+            "/api/content/records?kind=document&limit=1&cursor={cursor}"
+        ))
         .await?;
-    assert_eq!(json_arr(&page2, "documents")?.len(), 1);
-    assert_ne!(page1["documents"][0]["id"], page2["documents"][0]["id"]);
+    assert_eq!(json_arr(&page2, "records")?.len(), 1);
+    assert_ne!(page1["records"][0]["id"], page2["records"][0]["id"]);
 
     // RLS isolation: Bob never sees Alice's private space or synced email
     let bob_alice_space = bob
-        .get_json(&format!("/api/content/documents?space={}", env.alice_space))
+        .get_json(&format!(
+            "/api/content/records?kind=document&space={}",
+            env.alice_space
+        ))
         .await?;
-    assert_eq!(json_arr(&bob_alice_space, "documents")?.len(), 0);
+    assert_eq!(json_arr(&bob_alice_space, "records")?.len(), 0);
     let bob_search_private = bob
-        .get_json("/api/content/documents?q=Field+Trip+Permission")
+        .get_json("/api/content/records?kind=document&query=Field+Trip+Permission")
         .await?;
-    assert_eq!(json_arr(&bob_search_private, "documents")?.len(), 0);
+    assert_eq!(json_arr(&bob_search_private, "records")?.len(), 0);
 
     // Flat-peer `kid` lists family documents in Console (with the number of files)
     let kid_documents = kid
-        .get_json("/api/content/documents?tag=preview-test")
+        .get_json("/api/content/records?kind=document&tags=preview-test")
         .await?;
-    assert_eq!(json_arr(&kid_documents, "documents")?.len(), 1);
-    assert_eq!(kid_documents["documents"][0]["file_count"], 2);
-    assert_eq!(kid_documents["documents"][0]["sensitive"], true);
+    assert_eq!(json_arr(&kid_documents, "records")?.len(), 1);
+    assert_eq!(kid_documents["records"][0]["file_count"], 2);
+    assert_eq!(kid_documents["records"][0]["sensitive"], true);
 
     // 4. GET /api/content/records/{id}
     alice
@@ -565,45 +562,49 @@ async fn verify_preview_overview_documents_and_detail(
 
     // List through the same RLS boundary as document detail. Both PDFs have the
     // same updated_at, so paginating by timestamp alone would skip a row.
-    let filter = "/api/content/files?space=family&kind=pdf&q=DOSSIER&limit=1";
-    let first = kid.get_json(filter).await?;
-    let cursor = json_str(&first, "next_cursor")?;
-    let encoded: String = url::form_urlencoded::byte_serialize(cursor.as_bytes()).collect();
-    let second = kid.get_json(&format!("{filter}&before={encoded}")).await?;
-    assert!(second["next_cursor"].is_null());
-    let ids = [&first, &second]
-        .into_iter()
-        .map(|page| {
-            let entries = json_arr(page, "files")?;
-            assert_eq!(entries.len(), 1);
-            assert_eq!(
-                entries[0]["attached_to"][0]["id"],
-                fx.fam_document_id.to_string()
-            );
-            Ok(RecordUuid::from_non_nil(json_uuid(&entries[0], "id")?)?)
-        })
-        .collect::<Result<Vec<_>>>()?;
-    assert!(ids.contains(&fx.inline_file_id) && ids.contains(&fx.paperless_file_id));
-    let private = "/api/content/files?q=PERMISSION.pdf";
+    let shared_files = "/api/content/records?space=family&file_type=pdf&limit=1";
+    for list in [
+        shared_files.to_owned(),
+        format!("{shared_files}&query=DOSSIER"),
+    ] {
+        let first = kid.get_json(&list).await?;
+        let cursor = json_str(&first, "next_cursor")?;
+        let second = kid.get_json(&format!("{list}&cursor={cursor}")).await?;
+        assert!(second["next_cursor"].is_null(), "{list}");
+        let ids = [&first, &second]
+            .into_iter()
+            .map(|page| {
+                let entries = json_arr(page, "records")?;
+                assert_eq!(entries.len(), 1, "{list}");
+                assert_eq!(
+                    entries[0]["attached_to"][0]["id"],
+                    fx.fam_document_id.to_string()
+                );
+                Ok(RecordUuid::from_non_nil(json_uuid(&entries[0], "id")?)?)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        assert!(ids.contains(&fx.inline_file_id) && ids.contains(&fx.paperless_file_id));
+    }
+    let private = "/api/content/records?kind=file&query=PERMISSION.pdf";
     let visible = alice.get_json(private).await?;
-    let entry = json_arr(&visible, "files")?
+    let entry = json_arr(&visible, "records")?
         .iter()
         .find(|f| f["id"] == alice_blob_file_id)
         .context("missing private attachment")?;
-    assert_eq!(entry["downloadable"], true);
-    assert!(entry["external_uri"].is_null());
+    assert_eq!(entry["file"]["downloadable"], true);
+    assert!(entry["file"]["external_uri"].is_null());
     for viewer in [kid, bob] {
         let page = viewer.get_json(private).await?;
         assert!(
-            json_arr(&page, "files")?
+            json_arr(&page, "records")?
                 .iter()
                 .all(|f| f["id"] != alice_blob_file_id)
         );
     }
-    for invalid in ["before=bad", "kind=unknown", "limit=0"] {
+    for invalid in ["cursor=bad", "file_type=unknown", "limit=many"] {
         alice
             .get_status(
-                &format!("/api/content/files?{invalid}"),
+                &format!("/api/content/records?kind=file&{invalid}"),
                 StatusCode::BAD_REQUEST,
             )
             .await?;
@@ -962,7 +963,7 @@ async fn verify_preview_facets_versions_and_relations(
 ) -> Result<(Uuid, Uuid)> {
     // 5c. Hierarchy: multi-tag facets, related_tags, origin=email|note, plugin_prefix
     let facet_resp = alice
-        .get_json("/api/content/documents?tags=preview-test")
+        .get_json("/api/content/records?kind=document&tags=preview-test")
         .await?;
     let related_tags = json_arr(&facet_resp, "related_tags")?;
     assert!(
@@ -977,9 +978,9 @@ async fn verify_preview_facets_versions_and_relations(
     );
 
     let origin_email = alice
-        .get_json("/api/content/documents?origin=email")
+        .get_json("/api/content/records?kind=document&origin=email")
         .await?;
-    let email_documents = json_arr(&origin_email, "documents")?;
+    let email_documents = json_arr(&origin_email, "records")?;
     assert!(!email_documents.is_empty());
     assert!(
         email_documents.iter().all(|i| {
@@ -992,13 +993,13 @@ async fn verify_preview_facets_versions_and_relations(
 
     alice
         .get_status(
-            "/api/content/documents?origin=invalid",
+            "/api/content/records?kind=document&origin=invalid",
             StatusCode::BAD_REQUEST,
         )
         .await?;
     alice
         .get_status(
-            "/api/content/documents?plugin_prefix=not-hex",
+            "/api/content/records?kind=document&plugin_prefix=not-hex",
             StatusCode::BAD_REQUEST,
         )
         .await?;
@@ -1057,10 +1058,10 @@ async fn verify_preview_facets_versions_and_relations(
 
     // Circle-aware space filter
     let fam_circle_documents = bob
-        .get_json("/api/content/documents?space=family&tags=roadmap,rel-test")
+        .get_json("/api/content/records?kind=document&space=family&tags=roadmap%0Arel-test")
         .await?;
     assert!(
-        json_arr(&fam_circle_documents, "documents")?
+        json_arr(&fam_circle_documents, "records")?
             .iter()
             .any(|i| i["id"] == ver_document_id.to_string()),
         "circle-linked document must appear under ?space=family for circle members"
@@ -1415,10 +1416,10 @@ async fn verify_preview_sorting(
     ver_document_id: Uuid,
     shared_tag_document_id: Uuid,
 ) -> Result<()> {
-    let sort_title = alice.get_json("/api/content/documents?sort=title").await?;
-    assert_eq!(sort_title["mode"], "browse");
-    assert_eq!(sort_title["sort"], "title");
-    let title_documents = json_arr(&sort_title, "documents")?;
+    let sort_title = alice
+        .get_json("/api/content/records?kind=document&sort=title")
+        .await?;
+    let title_documents = json_arr(&sort_title, "records")?;
     assert!(title_documents.len() >= 3);
     let titles_lower: Vec<String> = title_documents
         .iter()
@@ -1432,11 +1433,9 @@ async fn verify_preview_sorting(
     );
 
     let sort_version = alice
-        .get_json("/api/content/documents?sort=version")
+        .get_json("/api/content/records?kind=document&sort=version")
         .await?;
-    assert_eq!(sort_version["mode"], "browse");
-    assert_eq!(sort_version["sort"], "version");
-    let version_documents = json_arr(&sort_version, "documents")?;
+    let version_documents = json_arr(&sort_version, "records")?;
     assert!(version_documents.len() >= 3);
     assert!(version_documents[0]["revision"].as_i64().context("v0")? >= 3);
     version_documents.windows(2).try_for_each(|pair| {
@@ -1449,10 +1448,9 @@ async fn verify_preview_sorting(
     })?;
 
     let sort_version_scoped = alice
-        .get_json("/api/content/documents?tags=rel-test&sort=version")
+        .get_json("/api/content/records?kind=document&tags=rel-test&sort=version")
         .await?;
-    assert_eq!(sort_version_scoped["sort"], "version");
-    let scoped_ver_documents = json_arr(&sort_version_scoped, "documents")?;
+    let scoped_ver_documents = json_arr(&sort_version_scoped, "records")?;
     assert_eq!(scoped_ver_documents.len(), 2);
     assert_eq!(scoped_ver_documents[0]["id"], ver_document_id.to_string());
     assert_eq!(scoped_ver_documents[0]["revision"], 3);
@@ -1463,11 +1461,9 @@ async fn verify_preview_sorting(
     assert_eq!(scoped_ver_documents[1]["revision"], 1);
 
     let sort_expiring = alice
-        .get_json("/api/content/documents?sort=expiring")
+        .get_json("/api/content/records?kind=document&sort=expiring")
         .await?;
-    assert_eq!(sort_expiring["mode"], "browse");
-    assert_eq!(sort_expiring["sort"], "expiring");
-    let expiring_documents = json_arr(&sort_expiring, "documents")?;
+    let expiring_documents = json_arr(&sort_expiring, "records")?;
     assert!(expiring_documents.len() >= 3);
     assert!(
         expiring_documents
@@ -1501,23 +1497,25 @@ async fn verify_preview_sorting(
     );
 
     let sort_created = alice
-        .get_json("/api/content/documents?sort=created")
+        .get_json("/api/content/records?kind=document&sort=created")
         .await?;
-    assert_eq!(sort_created["sort"], "created");
-    assert!(!json_arr(&sort_created, "documents")?.is_empty());
+    assert!(!json_arr(&sort_created, "records")?.is_empty());
 
-    let sort_relevance_browse = alice
-        .get_json("/api/content/documents?sort=relevance")
-        .await?;
-    assert_eq!(sort_relevance_browse["mode"], "browse");
-    assert_eq!(sort_relevance_browse["sort"], "updated");
+    // Without words nothing is more relevant, so the last changed come first.
+    let ids = async |sort: &str| -> Result<Vec<Value>> {
+        let page = alice
+            .get_json(&format!("/api/content/records?kind=document&{sort}"))
+            .await?;
+        let rows = json_arr(&page, "records")?.iter();
+        Ok(rows.map(|row| row["id"].clone()).collect())
+    };
+    assert_eq!(ids("sort=relevance").await?, ids("").await?);
+    assert_eq!(ids("sort=updated").await?, ids("").await?);
 
     let sort_search_title = alice
-        .get_json("/api/content/documents?q=roadmap&sort=title")
+        .get_json("/api/content/records?kind=document&query=roadmap&sort=title")
         .await?;
-    assert_eq!(sort_search_title["mode"], "search");
-    assert_eq!(sort_search_title["sort"], "title");
-    let search_titles: Vec<String> = json_arr(&sort_search_title, "documents")?
+    let search_titles: Vec<String> = json_arr(&sort_search_title, "records")?
         .iter()
         .map(|i| Ok(json_str(i, "title")?.to_lowercase()))
         .collect::<Result<_>>()?;
@@ -1525,21 +1523,12 @@ async fn verify_preview_sorting(
     expected_search_titles.sort();
     assert_eq!(search_titles, expected_search_titles);
 
-    let sort_expiring_mode_title = alice
-        .get_json("/api/content/documents?expiring_days=45&sort=title")
-        .await?;
-    assert_eq!(sort_expiring_mode_title["mode"], "expiring");
-    assert_eq!(sort_expiring_mode_title["sort"], "title");
-
-    let bad_sort_body: Value = alice
+    alice
         .get_status(
-            "/api/content/documents?sort=drop_table",
+            "/api/content/records?kind=document&sort=drop_table",
             StatusCode::BAD_REQUEST,
         )
-        .await?
-        .json()
         .await?;
-    assert_eq!(bad_sort_body["error"]["message"], "Invalid sort parameter.");
 
     Ok(())
 }

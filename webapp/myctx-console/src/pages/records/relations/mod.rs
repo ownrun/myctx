@@ -12,10 +12,10 @@ use myctx_console_api::records::{
     CreateDocumentLinkRequest, DeleteDocumentLinkRequest, DocumentLinkDirection,
 };
 use myctx_console_api::search::{
-    ContentDocumentRelationsResponse, ContentDocumentSummary, DocumentsQuery, RelatedDocumentKind,
+    ContentDocumentRelationsResponse, ContentDocumentSummary, RecordsQuery, RelatedDocumentKind,
     RelatedDocumentView,
 };
-use myctx_types::{DocumentSortOrder, RecordUuid, ShortDescription};
+use myctx_types::{DocumentSortOrder, RecordKind, RecordUuid, ShortDescription};
 use strum::VariantArray;
 
 use self::model::{PendingUnlink, group_related_documents, relation_label};
@@ -116,11 +116,12 @@ pub fn RelationsPanel(
         let is_empty_q = trimmed.is_empty();
         spawn_local(async move {
             let res = client
-                .documents(&DocumentsQuery {
-                    q: (!is_empty_q).then_some(trimmed),
+                .records(&RecordsQuery {
+                    query: (!is_empty_q).then_some(trimmed),
+                    kind: Some(RecordKind::Document),
                     sort: is_empty_q.then_some(DocumentSortOrder::Updated),
                     limit: Some(8),
-                    ..DocumentsQuery::default()
+                    ..RecordsQuery::default()
                 })
                 .await;
             if !alive_tok.load(Ordering::Acquire) || gen_arc.load(Ordering::Acquire) != req_gen {
@@ -131,7 +132,7 @@ pub fn RelationsPanel(
             match res {
                 Ok(resp) => {
                     let filtered = resp
-                        .documents
+                        .records
                         .into_iter()
                         .filter(|d| d.id != document_id)
                         .collect();

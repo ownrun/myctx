@@ -11,8 +11,8 @@ use myctx_types::{CircleName, RecordLevel};
 
 use crate::Search;
 use crate::documents::catalog::{
-    CatalogRow, ExpiringDocumentRow, PrefixSummary, RecentDocumentRow, load_catalog,
-    load_expiring_soon, load_prefixes_in_tx, load_recent_documents,
+    CatalogRow, ExpiringDocumentRow, PrefixSummary, RecentRecordRow, load_catalog,
+    load_expiring_soon, load_prefixes_in_tx, load_recent_records,
 };
 
 #[derive(Debug)]
@@ -27,19 +27,17 @@ pub struct Orientation {
     pub tags: Vec<CatalogRow>,
     pub tags_truncated: bool,
     pub prefixes: Vec<PrefixSummary>,
-    pub recent: Vec<RecentDocumentRow>,
+    pub recent: Vec<RecentRecordRow>,
     pub expiring: Vec<ExpiringDocumentRow>,
     pub expiring_has_more: bool,
 }
 
-/// `space` narrows the tags, prefixes and records. With a `recent_limit` of zero there are no recent documents.
+/// `space` narrows the tags, prefixes and records.
 pub async fn orientation(
     Search { pools, .. }: &Search,
     caller: &Caller,
     space: Option<&str>,
     tag_limit: u32,
-    recent_limit: u32,
-    expiring_days: i32,
 ) -> Result<Orientation, ServiceError> {
     let tx = &mut pools.begin_read_tx(caller).await?;
     let who = load_whoami(tx).await?;
@@ -51,12 +49,8 @@ pub async fn orientation(
         load_members_by_circle(tx, None, None, MemberOrder::UsernameAsc).await?;
     let (tags, tags_truncated) = load_catalog(tx, space, tag_limit).await?;
     let prefixes = load_prefixes_in_tx(tx, space).await?;
-    let recent = if recent_limit > 0 {
-        load_recent_documents(tx, space, recent_limit).await?
-    } else {
-        Vec::new()
-    };
-    let (expiring, expiring_has_more) = load_expiring_soon(tx, space, expiring_days).await?;
+    let recent = load_recent_records(tx, space).await?;
+    let (expiring, expiring_has_more) = load_expiring_soon(tx, space).await?;
     Ok(Orientation {
         who,
         level,
