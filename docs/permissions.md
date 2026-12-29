@@ -275,7 +275,7 @@ Every rule about a record belongs to one of these layers. A person in the consol
 
 ### 4.3 What people and assistants can do
 
-The **Assistant needs** column is about ordinary records. **Edit** there means the level Edit for that kind of record, which needs `context:write` for documents and `vault:write` for files.
+The **Assistant needs** column is about ordinary records. **Edit** there means the [level](#levels) Edit, which also needs `context:write` for documents and `vault:write` for files.
 
 | Action | Role needed | Assistant needs | Enforced by |
 | --- | --- | --- | --- |
@@ -286,7 +286,7 @@ The **Assistant needs** column is about ordinary records. **Edit** there means t
 | Change the text, title, tags, dates or prefix, or a file's description | `write` | Edit, or an approval to edit | Function |
 | Replace a file | `write` | Edit, or an approval to edit | Function |
 | Open an earlier version | `read`, [from the start of your access](#48-history) | Read, or an approval | Row rule. Function with an approval |
-| Restore an earlier version | `write` | Edit. For a sensitive one it [asks for that](#requests) | Function |
+| Restore an earlier version | `write` | Edit, or an approval to edit. For a sensitive one it [asks for that](#requests) | Function |
 | Archive or restore | `owner` | Edit. Restoring a sensitive one it [asks for](#requests) | Row rule and trigger |
 | Move to another space | `owner`, plus `write` in the target circle | Edit and `sharing:write`. For a sensitive one it [asks for that](#requests) | Row rule and trigger |
 | Make it sensitive | `owner` | Edit | Function |
@@ -310,7 +310,7 @@ Everyone who can find a record sees all its direct members and the names of all 
 
 ### 4.4 Sharing a document or file
 
-These rules are the same for documents and files. An assistant needs `sharing:write` and the level Edit for that kind of record. For a sensitive record it [asks for each change](#requests).
+These rules are the same for documents and files. An assistant needs `sharing:write` and the level Edit. For a sensitive record it [asks for each change](#requests).
 
 | Action | Role needed | Enforced by |
 | --- | --- | --- |
@@ -364,17 +364,17 @@ An assistant cannot confirm this. PostgreSQL refuses it: sharing or moving a sen
 | Action | Role needed | Assistant needs | Enforced by |
 | --- | --- | --- | --- |
 | See a circle and its members | Any member, also when archived. The console lists archived circles only to owners | `context:read` | Row rule. Console list by server |
-| Create | Any enabled person | Edit for documents | Row rule |
-| Archive or restore | Circle `owner` | `sharing:write`, and [Edit](#levels) for documents and files | Row rule |
+| Create | Any enabled person | Edit and `context:write` | Row rule |
+| Archive or restore | Circle `owner` | `sharing:write`, `context:write` and `vault:write`, and the level [Edit](#levels) | Row rule |
 | Change settings | Circle `owner`, active circle | The same | Row rule. Active circle by server |
 | Invite or change a role | Circle `owner`, active circle | The same | Row rule and trigger. For a new role in an archived circle, server |
 | Remove a member | Circle `owner`, active circle | The same | Row rule and trigger |
 | Change or remove another owner | Nobody | - | Row rule and trigger |
-| Step down as owner | Yourself, if another owner remains, active circle | `sharing:write`, and Edit for documents and files | Row rule and trigger |
-| Leave, also when archived | Any member, except the last owner | `sharing:write` | Row rule and trigger |
+| Step down as owner | Yourself, if another owner remains, active circle | The same | Row rule and trigger |
+| Leave, also when archived | Any member, except the last owner | `sharing:write` and the level Edit | Row rule and trigger |
 | Rename or delete | Nobody | - | Trigger and grant |
 
-An assistant needs Edit for both kinds, from the person and from its sign-in, because someone who joins a circle can open all its documents and files.
+To manage a circle, an assistant needs the write scopes of documents and files, because someone who joins a circle can open all its documents and files.
 
 Archiving a circle suspends the access it gives. Restoring brings it back.
 
@@ -536,11 +536,12 @@ Nothing starts a paused time again: one day stays one day.
 
 Some changes of a sensitive record are not covered by an approval: sharing it or changing who can use it, moving it, making it ordinary, restoring it from the archive and going back to an earlier version. The same is true for inviting to a circle that holds one, raising a role in it and restoring it. An assistant that tries one of these gets a link. The person sees there what would change and who gets or loses access, and allows it or not. Then the server makes the change as the person.
 
-In the same way an assistant can ask to change what an assistant may do, to end approvals, and to read the list of assistants, who opened a sensitive record, or the latest sign-ins.
+In the same way an assistant can ask to change what an assistant may do, to end approvals, and to read the list of assistants, who opened a sensitive record, or the latest sign-ins. It can do that at every level.
 
 | Rule | Enforced by |
 | --- | --- |
-| About a record or circle, an assistant can only ask for what its scopes, level and limits allow with an ordinary one. An app that cannot be identified cannot ask to make a record ordinary. | Function |
+| About a record or circle, an assistant can only ask for what its scopes, level and limits allow with an ordinary one. Below the level Edit, everything but editing is refused, not asked. | Function |
+| An app that cannot be identified gets a link to the page in the console, and no request, for making a record ordinary and for everything about assistants or logs. The person makes the change there. | Function |
 | The server tries the change first and undoes it. What cannot work, or names an old revision, is refused at once, without a question. Making a record ordinary is only checked, because trying it would decrypt the text. | Server |
 | Only the person answers, once, in the console. | Function |
 | The change is made in the same transaction as the answer, with the person's own rights. | Row rules and triggers |
@@ -548,7 +549,7 @@ In the same way an assistant can ask to change what an assistant may do, to end 
 | After a denial the same assistant cannot ask for anything about that record or circle for one day. Without a record or circle, that counts for the same kind of request. | Function |
 | A question stays open for one day, or until the person changes what the assistant may do. The number of open ones per assistant is limited. | Function |
 | It learns once that a change is made, and what it was allowed to read, it reads once. Both only in the 10 minutes after the answer. The same call afterwards asks again. It never gets session IDs, addresses or the names of browsers. | Function. What it gets by server |
-| An assistant limited to a selection can ask only about itself and its records, not for the sign-ins. For a selection, an assistant can name only circles and records that it finds, so it cannot guess what else there is. An app that cannot be identified cannot ask about assistants or logs. | Function |
+| An assistant limited to a selection can ask only for its own rights and to make its records ordinary, not for the logs. Restoring a sensitive record in it, or going back to an earlier version of one, is a click too. For a selection, an assistant can name only circles and records that it finds, so it cannot guess what else there is. | Function |
 | No request deletes anything, renames or forgets an assistant, or signs anybody out. | Server: there is none |
 
 <a name="assistants"></a>
@@ -576,7 +577,7 @@ A token with a write scope but not its read scope is refused. So is any token th
 
 ### 6.2 What it may do without asking
 
-The person sets one level for ordinary documents and one for ordinary files: **Find**, **Read** or **Edit**. The lower one of this level and the scopes counts:
+The person sets one level for ordinary documents and files: **Find**, **Read** or **Edit**. The scopes can still differ for documents and files, and the lower one of the level and the scopes counts:
 
 | Scopes on the token | Documents | Files |
 | --- | --- | --- |
@@ -585,7 +586,7 @@ The person sets one level for ordinary documents and one for ordinary files: **F
 | `vault:read` | Nothing | Read |
 | `vault:read`, `vault:write` | Nothing | Edit |
 
-For sensitive records it is always **Find**. For more, the assistant asks. An approval can give more than the level, but never more than the scopes.
+For sensitive records it is always **Find**. For more, the assistant asks. An approval can give more than the level, but never more than the scopes. It allows reading or editing one record: changing its text and details, replacing a file, linking, unlinking and going back to an earlier version. Every other change needs the level Edit and is refused below it.
 
 <a name="limits-set-by-the-person"></a>
 <a name="62-limits-set-by-the-person"></a>
@@ -596,19 +597,19 @@ An assistant is recognized by the account, the provider, the provider's ID for t
 
 | Limit | Effect | Enforced by |
 | --- | --- | --- |
-| New assistant | Level Edit for both kinds, as far as its scopes go, and no selection. Sensitive records need an approval from the start | Function |
+| New assistant | Level Edit, as far as its scopes go, and no selection. Sensitive records need an approval from the start | Function |
 | **Limit new assistants** on | An assistant that connects for the first time starts with an empty selection. Known assistants keep their limits | Function |
-| Level **Find** or **Read** | See [above](#levels). It cannot share or move records of that kind, and needs Edit for both to manage circles | Row rule and function |
+| Level **Find** or **Read** | See [above](#levels). It asks before it reads or edits more. It cannot create, share, move, archive or mark records, or change circles | Row rule and function |
 | **Only selected documents, files and circles** | Finds only those. Loses `sharing:write` | Row rule and function |
 | | Loses `sources:read` and `sources:write` | Function works out the scopes. Row rules apply them |
 | | Cannot create documents or circles. It can add a file only to a document in its selection. The new file joins the selection | Row rule and function |
-| Changing the levels, limits or the name | Only the person, in the console. An assistant can [ask for](#requests) new levels and limits, not for a name | Grant, row rule and function |
+| Changing the level, limits or the name | Only the person, in the console. An assistant can [ask for](#requests) a new level and limits, not for a name | Grant, row rule and function |
 | Forgetting an assistant | Only the person, and only if it has no limits, open questions, denials, approvals or valid tokens left. An empty selection does not count while **Limit new assistants** is on | Function |
 
 - The files of a selected document are not selected with it. The console reminds you to select them too.
-- Within its selection, a limited assistant can still edit, link, archive and restore with the person's role. That is the person's strongest role, also when it comes from a circle that is not selected.
-- The levels do not stop an assistant from reading mail and Paperless sources. A selection does.
-- Levels and limits also apply to download tokens and upload links it has already created. They do not apply to a [link for a person](#file-links), which uses that person's own access.
+- Within its selection, a limited assistant can still read, edit, link, archive, restore and make sensitive with the person's role. That is the person's strongest role, also when it comes from a circle that is not selected.
+- The level does not stop an assistant from reading mail and Paperless sources. A selection does.
+- The level and limits also apply to download tokens and upload links it has already created. They do not apply to a [link for a person](#file-links), which uses that person's own access.
 - Leaving a circle removes the circle from the selection for good. A selected record stays selected and becomes visible again if the person regains access.
 
 <a name="63-what-each-tool-needs"></a>
@@ -631,11 +632,11 @@ Every tool also needs the person's role from the tables above. A record that is 
 | `manage_circle`: leave | `sharing:write` |
 | `manage_circle`: everything else | `sharing:write`, `context:write` and `vault:write` |
 | `manage_record_access` | `sharing:write`, plus `context:write` for a document or `vault:write` for a file. With several records, for each one, and one refusal changes none |
-| `manage_assistant` | `context:read` or `vault:read`. The person allows each call. `sign_out` only returns the link to the page |
+| `manage_assistant` | `context:read` or `vault:read`. The person allows each call. `sign_out` only returns the link to the page. So does every action for an app that cannot be identified |
 | `create_upload_link`, `upload_file` | `vault:write`. For a file on a document also `context:write` |
 | `search_sources`, `get_source_document` | `sources:read` |
 | `import_source_document` | `sources:write` + `context:write`. Attachments that it may not add are left out and named |
-| `manage_source` | `sources:write`. To sync or turn on automatic sync, also `context:write`, and `vault:write` if the source saves attachments, and the level Edit for what it saves |
+| `manage_source` | `sources:write`. To sync or turn on automatic sync, also `context:write`, and `vault:write` if the source saves attachments, and the level Edit |
 
 Each write scope also needs its read scope, and `sharing:write` needs `context:read`. The tool list itself is the same for every assistant: the source tools are hidden only when the server has them turned off. An assistant that you limit to a selection of records and circles has no right to share or to use sources, and is told so.
 
@@ -713,7 +714,7 @@ The [worker](operations.md#background-jobs) does this work, with the same databa
 
 **Semantic search** covers only people and circles that an operator has enrolled, and never records tagged `no-embed`. Files need a separate enrolment. PostgreSQL checks this when indexing and again when searching.
 
-- A mail sync uses its own scopes. An assistant that starts one with `manage_source`, or turns on automatic sync, therefore needs the scopes and the level for what the sync creates: `context:write` and Edit for documents, and `vault:write` and Edit for files if the source saves attachments. The server asks for both before it starts, and the sync itself does not check them again.
+- A mail sync uses its own scopes. An assistant that starts one with `manage_source`, or turns on automatic sync, therefore needs the level Edit and the scopes for what the sync creates: `context:write`, and `vault:write` if the source saves attachments. The server asks for both before it starts, and the sync itself does not check them again.
 - Background work has no assistant, so assistant limits do not apply to it. The server labels it, and PostgreSQL trusts the label.
 - `myctx gc` is not part of the worker. It runs as the [database owner](#operator-commands).
 

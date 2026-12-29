@@ -868,7 +868,6 @@ New is `delete` in `manage_record`.
 | `save_attachments` | `save_files` |
 | `auto_co_own` | `joint_ownership` |
 | `co_owners` and `circles` of `save_record` | Gone. Use `share` |
-| `document_level`, `file_level` | `level` |
 | `sources_console_url` in `orient` | `console_pages` |
 | `include_overdue`, `recent_limit`, `expiring_days`, `tag_limit` | Gone |
 | `expected_revision` to archive, restore or move | Gone |
