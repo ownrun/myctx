@@ -313,6 +313,7 @@ impl RawItem {
             .flatten()
             .filter(|uri| uri.rule != Some(REGULAR_EXPRESSION))
             .filter_map(|uri| uri.uri.as_deref())
+            .filter(|uri| !uri.is_empty())
             .map(|uri| Ok(website(&key.open_text(uri)?)))
             .collect::<Result<Vec<_>, CryptoError>>()?;
         Ok(Item {

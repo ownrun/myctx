@@ -1,23 +1,38 @@
 //! The websites of a login.
 
-use url::Url;
+use url::{Host, Url};
+
+/// Websites and apps. Other addresses can have a secret in the place of the host, such as `steam://` with the secret
+/// for one-time codes.
+const SCHEMES: [&str; 4] = ["http", "https", "androidapp", "iosapp"];
 
 /// Only the scheme, host and port. Paths, queries and user names in an address can hold passwords, links to reset
-/// one or tokens. Returns `None` for a text that is no address.
+/// one or tokens. Returns `None` for a text that is no address of a website or app.
 pub(crate) fn website(raw: &str) -> Option<String> {
     let raw = raw.trim();
-    // People also save `example.com` or `example.com:8443/login`, which reads like a scheme.
-    let has_scheme = raw.split('/').next()?.ends_with(':');
-    let with_scheme = (!has_scheme).then(|| format!("https://{raw}"));
-    let url = [Some(raw), with_scheme.as_deref()]
-        .into_iter()
-        .flatten()
-        .filter_map(|address| Url::parse(address).ok())
-        .find(|url| url.host_str().is_some_and(|host| !host.is_empty()))?;
+    let url = Url::parse(raw)
+        .ok()
+        .filter(Url::has_host)
+        .or_else(|| without_scheme(raw))
+        .filter(|url| SCHEMES.contains(&url.scheme()))?;
+    let host = url.host_str().filter(|host| !host.is_empty())?;
     let port = url
         .port()
         .map_or_else(String::new, |port| format!(":{port}"));
-    Some(format!("{}://{}{port}", url.scheme(), url.host_str()?))
+    Some(format!("{}://{host}{port}", url.scheme()))
+}
+
+/// People also save `example.com` or `example.com:8443/login`. A single word or number could be a password in the
+/// wrong field.
+fn without_scheme(raw: &str) -> Option<Url> {
+    let url = Url::parse(&format!("https://{raw}")).ok()?;
+    let is_host = match url.host()? {
+        Host::Domain(name) => name.trim_matches('.').contains('.'),
+        // The parser also makes an IP address from a number.
+        Host::Ipv4(ip) => raw.contains(&ip.to_string()),
+        Host::Ipv6(_) => true,
+    };
+    is_host.then_some(url)
 }
 
 #[cfg(test)]
@@ -40,7 +55,10 @@ mod tests {
         "androidapp://com.example.shop?token=SECRET",
         "androidapp://com.example.shop"
     )]
-    #[case("otpauth://totp/Shop?secret=SECRET", "otpauth://totp")]
+    #[case("iosapp://com.example.shop/SECRET", "iosapp://com.example.shop")]
+    #[case("192.0.2.10:8080/SECRET", "https://192.0.2.10:8080")]
+    #[case("[2001:db8::1]:8080", "https://[2001:db8::1]:8080")]
+    #[case("http://localhost:8080", "http://localhost:8080")]
     fn keeps_only_scheme_host_and_port(#[case] raw: &str, #[case] expected: &str) {
         assert_eq!(website(raw).as_deref(), Some(expected));
     }
@@ -50,6 +68,14 @@ mod tests {
     #[case("my SECRET note")]
     #[case("https://")]
     #[case("^https://.*SECRET$")]
+    #[case("steam://SECRET")]
+    #[case("myapp://SECRET")]
+    #[case("otpauth://totp/Shop?secret=SECRET")]
+    #[case("SECRET")]
+    #[case("SECRET.")]
+    #[case("sk_live_SECRET")]
+    #[case("alice:12345")]
+    #[case("12345678")]
     fn leaves_out_what_is_no_address(#[case] raw: &str) {
         assert_eq!(website(raw), None);
     }

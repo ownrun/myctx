@@ -255,7 +255,7 @@ async fn lists_items_without_secrets_after_the_person_approved() -> anyhow::Resu
     let fake = Fake::new().await?;
     fake.change(|state| {
         let uris = &mut state.vault["ciphers"][1]["login"]["uris"];
-        *uris = json!([uris[0], {"uri": uris[0]["uri"], "match": 4}]);
+        *uris = json!([uris[0], {"uri": uris[0]["uri"], "match": 4}, {"uri": ""}, {"uri": null}]);
     });
     let started = start(&fake.login, None, &fake.allowed).await?;
 
