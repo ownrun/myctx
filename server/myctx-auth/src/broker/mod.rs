@@ -2,7 +2,6 @@ mod callback;
 mod invite;
 mod logout;
 mod oidc;
-mod repo;
 mod session;
 
 use std::collections::HashMap;
@@ -10,6 +9,7 @@ use std::time::Duration as StdDuration;
 
 use anyhow::{Context, Result};
 use myctx_db::db::DbPools;
+use myctx_types::{SessionUuid, UserId};
 use tokio::sync::{Mutex, RwLock};
 
 pub use self::callback::{
@@ -20,13 +20,12 @@ pub use self::logout::{Backchannel, LogoutError};
 pub use self::oidc::{AccessTokenVerifyError, verify_access_token_detailed};
 use self::oidc::{DiscoveryCache, JwksCache, OidcProviderRuntime};
 pub use self::oidc::{OidcDiscoveryDoc, OidcProbeSummary, probe_oidc_provider_discovery_and_jwks};
-use self::repo::AuthRepo;
-pub use self::repo::InviteSummary;
 pub use self::session::sanitize_web_return_to;
 pub use self::session::{
     AUTH_TX_TTL, AuthPruneCounts, ConsoleSessionError, SignInStart, WebSessionUser,
     compute_pkce_s256, decode_identity_id, encode_identity_id, generate_random_token,
 };
+use crate::audit::{AuthAuditAction, NewAuthAuditEvent, insert_auth_audit_event};
 use crate::options::{ExternalAsOptions, OAuthOptions, SessionOptions};
 
 /// Shared external-AS Resource Server, OIDC RP BFF, Back-Channel Logout, and Invite state.
@@ -35,7 +34,7 @@ pub struct OAuthState {
     mcp_resource: String,
     external_as: ExternalAsOptions,
     sessions: SessionOptions,
-    repo: AuthRepo,
+    pools: DbPools,
     http_client: reqwest::Client,
     providers: Vec<OidcProviderRuntime>,
     providers_by_id: HashMap<String, usize>,
@@ -75,7 +74,7 @@ impl OAuthState {
             mcp_resource: options.mcp_resource,
             external_as: options.external_as,
             sessions: options.sessions,
-            repo: AuthRepo::new(pools),
+            pools,
             http_client,
             providers,
             providers_by_id,
@@ -115,5 +114,25 @@ impl OAuthState {
 
     fn default_provider(&self) -> &OidcProviderRuntime {
         &self.providers[0]
+    }
+
+    async fn record_auth_audit(
+        &self,
+        user_id: Option<UserId>,
+        action: AuthAuditAction,
+        actor: &str,
+        provider_id: Option<&str>,
+        session_id: Option<SessionUuid>,
+        details: serde_json::Value,
+    ) {
+        let event = NewAuthAuditEvent {
+            user_id,
+            action,
+            actor,
+            provider_id,
+            session_id,
+            details,
+        };
+        insert_auth_audit_event(&self.pools, &event).await;
     }
 }

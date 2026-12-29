@@ -11,6 +11,7 @@ use jsonwebtoken::jwk::{
     AlgorithmParameters, EllipticCurve, Jwk, JwkSet, KeyAlgorithm, KeyOperations, PublicKeyUse,
 };
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
+use myctx_access::agents::observe_agent;
 use myctx_caller::{AuthUser, Caller, ErrorCode, ServiceError};
 use myctx_outbound::is_non_public_ip;
 use myctx_types::{
@@ -29,7 +30,7 @@ use zeroize::Zeroizing;
 
 use super::OAuthState;
 use crate::audit::AuthAuditAction;
-use crate::db::{IdentityLookupStatus, ProvisionOidcUserParams};
+use crate::db::{self, IdentityLookupStatus, ProvisionOidcUserParams};
 use crate::options::{ClientAuthMethod, ExternalAsOptions, ProviderOptions};
 
 pub const BCL_EVENT_URI: &str = "http://schemas.openid.net/event/backchannel-logout";
@@ -410,10 +411,9 @@ pub async fn verify_access_token_detailed(
         true
     };
 
-    let identity = match state
-        .repo
-        .lookup_identity_status(issuer_no_slash, sub)
+    let identity = match db::lookup_identity_status(&state.pools, issuer_no_slash, sub)
         .await
+        .context("failed querying mcp.user_identities")
         .map_err(AccessTokenVerifyError::InvalidToken)?
     {
         IdentityLookupStatus::Enabled(identity) => {
@@ -482,7 +482,7 @@ pub async fn verify_access_token_detailed(
                 email_verified: email.is_some(),
                 starter_circles: &[],
             };
-            let provisioned = match state.repo.provision_oidc_user(&params).await {
+            let provisioned = match db::provision_oidc_user(&state.pools, &params).await {
                 Ok(p) => p,
                 Err(ServiceError::Tool {
                     code: ErrorCode::UserDisabled,
@@ -520,7 +520,6 @@ pub async fn verify_access_token_detailed(
             }
             if provisioned.created {
                 state
-                    .repo
                     .record_auth_audit(
                         Some(provisioned.identity.user.user_id),
                         AuthAuditAction::UserProvisioned,
@@ -574,21 +573,16 @@ pub async fn verify_access_token_detailed(
             "external-as".to_string()
         },
     };
-    let effective_scopes = state
-        .repo
-        .observe_agent(
-            identity.user.user_id,
-            effective_scopes,
-            verified.clone(),
-            token_expiry,
-        )
+    #[expect(clippy::disallowed_methods, reason = "sign-in of an assistant")]
+    let observer = Caller::new(identity.user.user_id, effective_scopes, "mcp");
+    let effective_scopes = observe_agent(&state.pools, &observer, verified.clone(), token_expiry)
         .await
         .map_err(AccessTokenVerifyError::InvalidToken)?;
     // Pending requests, retries and one-time grants always require this exact token.
     // Never turn an approval service outage into a bearer authentication
     // failure. Load the current deployment key, including after a restore.
     let binding = if effective_scopes.can_ask() {
-        match state.repo.approval_binding_key().await {
+        match db::approval_binding_key(&state.pools).await {
             Ok(key) => Hmac::<Sha256>::new_from_slice(&key).ok().map(|mut mac| {
                 mac.update(token.as_bytes());
                 hex::encode(mac.finalize().into_bytes())

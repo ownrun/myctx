@@ -5,8 +5,8 @@ use super::OAuthState;
 use super::oidc::{
     JWT_CLOCK_SKEW, OidcProviderRuntime, discover_oidc_provider, verify_backchannel_logout_token,
 };
-use super::repo::LogoutRequest;
 use crate::audit::AuthAuditAction;
+use crate::db::{LogoutRequest, apply_logout};
 
 const BCL_JTI_RETENTION: SignedDuration = SignedDuration::from_hours(24);
 
@@ -85,7 +85,7 @@ impl Backchannel<'_> {
                 .filter(|s| !s.is_empty()),
             subject: claims.sub.as_deref(),
         };
-        let outcome = match state.repo.apply_logout(&request).await {
+        let outcome = match apply_logout(&state.pools, &request).await {
             Ok(Some(outcome)) => outcome,
             Ok(None) => {
                 return Err(LogoutError::Invalid("Replayed logout_token jti."));
@@ -96,7 +96,6 @@ impl Backchannel<'_> {
         };
 
         state
-            .repo
             .record_auth_audit(
                 outcome.user_id,
                 AuthAuditAction::BackchannelLogout,

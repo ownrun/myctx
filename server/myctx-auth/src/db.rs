@@ -1,6 +1,7 @@
+use anyhow::Context as _;
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
-use myctx_caller::{ErrorCode, ServiceError};
+use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_db::db::{DbPools, DbUser, parse_db_user_row};
 use myctx_db::{RowEntityUuid, RowTimestamp, from_sqlx};
 use myctx_types::{
@@ -71,6 +72,13 @@ pub struct RedeemedInvite {
     pub user_id: UserId,
     pub username: DbRole,
     pub display_name: DisplayName,
+}
+
+pub struct InviteSummary {
+    pub username: String,
+    pub display_name: String,
+    pub allowed_issuer: Option<String>,
+    pub expires_at: Timestamp,
 }
 
 /// Parameters for creating a durable Web Console session in `mcp.web_sessions`.
@@ -154,6 +162,21 @@ pub struct NewAuthTransaction {
     pub link_user_id: Option<UserId>,
     pub require_fresh_auth: bool,
     pub expires_at: Timestamp,
+}
+
+pub(crate) struct LogoutRequest<'a> {
+    pub issuer: &'a str,
+    pub jti: &'a str,
+    /// By the clock of the provider.
+    pub issued_at: Timestamp,
+    pub expires_at: Timestamp,
+    pub sid: Option<&'a str>,
+    pub subject: Option<&'a str>,
+}
+
+pub(crate) struct LogoutResult {
+    pub user_id: Option<UserId>,
+    pub revoked_sessions: u64,
 }
 
 /// Linked OIDC identity metadata stored in `mcp.user_identities`.
@@ -394,6 +417,33 @@ pub(crate) async fn provision_oidc_user(
         },
         created,
     })
+}
+
+pub(crate) async fn lookup_pending_invite_summary(
+    pools: &DbPools,
+    token_hash: &TokenHash,
+) -> anyhow::Result<Option<InviteSummary>> {
+    let row = sqlx::query(
+        "SELECT u.username, u.display_name, i.allowed_issuer, i.expires_at
+         FROM mcp.user_invites i
+         JOIN mcp.users_ro u ON u.user_id = i.user_id
+         WHERE i.token_hash = $1
+           AND i.revoked_at IS NULL
+           AND i.redeemed_at IS NULL
+           AND i.expires_at > now()
+           AND u.enabled = TRUE",
+    )
+    .bind(token_hash.to_bytes())
+    .fetch_optional(pools.system())
+    .await
+    .context("failed querying mcp.user_invites")?;
+
+    Ok(row.map(|r| InviteSummary {
+        username: r.get("username"),
+        display_name: r.get("display_name"),
+        allowed_issuer: r.get("allowed_issuer"),
+        expires_at: r.timestamp("expires_at"),
+    }))
 }
 
 /// Atomically redeem an invite token via `mcp.redeem_invite(...)`.
@@ -645,6 +695,25 @@ pub(crate) async fn revoke_web_session_by_id(
     Ok(res.rows_affected() > 0)
 }
 
+/// Ends all sessions of the caller and refuses their older tokens. Returns the time of the cutoff.
+pub(crate) async fn revoke_my_sessions(
+    pools: &DbPools,
+    caller: &Caller,
+) -> Result<Timestamp, ServiceError> {
+    pools
+        .with_write_tx(caller, |tx| {
+            Box::pin(async move {
+                let ts: jiff_sqlx::Timestamp =
+                    sqlx::query_scalar("SELECT context.revoke_my_sessions()")
+                        .fetch_one(&mut **tx)
+                        .await
+                        .map_err(from_sqlx)?;
+                Ok(ts.to_jiff())
+            })
+        })
+        .await
+}
+
 pub(crate) async fn prune_expired_web_sessions(pools: &DbPools) -> Result<u64, ServiceError> {
     let res = sqlx::query(
         "DELETE FROM mcp.web_sessions
@@ -739,12 +808,83 @@ pub(crate) async fn prune_expired_auth_transactions(pools: &DbPools) -> Result<u
 // OIDC Back-Channel Logout JTI Replay Cache (`mcp.logout_token_jtis`)
 // ========================================================================
 
+/// None means the notification was already applied.
+pub(crate) async fn apply_logout(
+    pools: &DbPools,
+    request: &LogoutRequest<'_>,
+) -> anyhow::Result<Option<LogoutResult>> {
+    // A failed revocation must leave the notification available for retry.
+    let mut tx = pools.begin_system_tx().await?;
+    let fresh = sqlx::query(
+        "INSERT INTO mcp.logout_token_jtis (issuer, jti, expires_at)
+         VALUES ($1, $2, $3) ON CONFLICT (issuer, jti) DO NOTHING",
+    )
+    .bind(request.issuer)
+    .bind(request.jti)
+    .bind(request.expires_at.to_sqlx())
+    .execute(&mut *tx)
+    .await?;
+    if fresh.rows_affected() == 0 {
+        tx.rollback().await?;
+        return Ok(None);
+    }
+    let revoked_sessions = sqlx::query(
+        "UPDATE mcp.web_sessions SET revoked_at = now()
+         WHERE identity_issuer = $1 AND revoked_at IS NULL
+           AND (upstream_sid = $2 OR identity_subject = $3)",
+    )
+    .bind(request.issuer)
+    .bind(request.sid)
+    .bind(request.subject)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+
+    let user_id = if let Some(subject) = request.subject {
+        sqlx::query("SELECT mcp.advance_identity_tokens_valid_after($1, $2, $3)")
+            .bind(request.issuer)
+            .bind(subject)
+            .bind(request.issued_at.to_sqlx())
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query_scalar::<_, Uuid>(
+            "SELECT u.user_id FROM mcp.user_identities i
+             JOIN mcp.users_ro u ON u.user_id = i.user_id
+             WHERE i.issuer = $1 AND i.subject = $2 AND u.enabled",
+        )
+        .bind(request.issuer)
+        .bind(subject)
+        .fetch_optional(&mut *tx)
+        .await?
+        .map(UserId::from_non_nil)
+        .transpose()?
+    } else {
+        None
+    };
+    tx.commit().await?;
+    Ok(Some(LogoutResult {
+        user_id,
+        revoked_sessions,
+    }))
+}
+
 pub(crate) async fn prune_expired_logout_token_jtis(pools: &DbPools) -> Result<u64, ServiceError> {
     let res = sqlx::query("DELETE FROM mcp.logout_token_jtis WHERE expires_at <= now()")
         .execute(pools.system())
         .await
         .map_err(from_sqlx)?;
     Ok(res.rows_affected())
+}
+
+pub(crate) async fn approval_binding_key(
+    pools: &DbPools,
+) -> anyhow::Result<zeroize::Zeroizing<Vec<u8>>> {
+    let bytes = sqlx::query_scalar::<_, Vec<u8>>(
+        "SELECT key_bytes FROM mcp.approval_binding_key WHERE singleton",
+    )
+    .fetch_one(pools.system())
+    .await?;
+    Ok(zeroize::Zeroizing::new(bytes))
 }
 
 fn parse_user_identity_row(row: PgRow) -> Result<UserIdentity, ServiceError> {
