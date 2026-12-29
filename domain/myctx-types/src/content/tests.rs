@@ -39,6 +39,9 @@ fn content_enums_roundtrip_and_reject_unknown() -> anyhow::Result<()> {
     assert_enum_roundtrip(RecordKind::VARIANTS)?;
     assert!("field".parse::<RecordKind>().is_err());
 
+    assert_enum_roundtrip(CallAction::VARIANTS)?;
+    assert!("purge".parse::<CallAction>().is_err());
+
     assert_enum_roundtrip(RecordLevel::VARIANTS)?;
     assert!("write".parse::<RecordLevel>().is_err());
     assert!(RecordLevel::Find < RecordLevel::Read && RecordLevel::Read < RecordLevel::Edit);

@@ -80,6 +80,7 @@ INSERT INTO allowed VALUES
   ('context.answer_question(uuid,uuid[],text[],text[])'),
   ('context.answer_request(uuid,boolean)'),
   ('context.ask_access(uuid[],uuid[],text)'),
+  ('context.assistant_actions(text,boolean,uuid,integer)'),
   ('context.ask_action(jsonb,uuid[],text,text,boolean)'),
   ('context.assert_upload_publishable(uuid,text)'),
   ('context.note_upload_published(uuid,uuid)'),

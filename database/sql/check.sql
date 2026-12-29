@@ -183,6 +183,14 @@ CROSS JOIN
   ) actual
 WHERE actual.rights IS DISTINCT FROM e.rights
 
+-- Which assistant did what is only for the person whose assistant it is, so only a function reads it.
+UNION ALL
+SELECT r.rolname || ' must not read ' || c.attname || ' of ' || t.name
+FROM request_role r CROSS JOIN relation t JOIN pg_attribute c ON c.attrelid = t.oid
+WHERE
+  t.name = 'context.audit_log' AND c.attname IN ('agent_id', 'call_id', 'call_action', 'allowed')
+  AND has_column_privilege(r.oid, t.oid, c.attnum, 'SELECT')
+
 UNION ALL
 SELECT
   CASE

@@ -40,7 +40,7 @@ BEGIN
     'SELECT * FROM context.record_history WHERE record_id = %L ORDER BY version DESC LIMIT 50', doc));
   IF blocks > 5000 THEN RAISE EXCEPTION 'FAIL: a page of versions reads % blocks', blocks; END IF;
   blocks := pg_temp.blocks(format(
-    'SELECT * FROM context.audit_log WHERE record_id = %L ORDER BY changed_at DESC, id DESC LIMIT 50', doc));
+    'SELECT id, new_data FROM context.audit_log WHERE record_id = %L ORDER BY changed_at DESC, id DESC LIMIT 50', doc));
   IF blocks > 5000 THEN RAISE EXCEPTION 'FAIL: a page of the log reads % blocks', blocks; END IF;
 END $$;
 ROLLBACK;

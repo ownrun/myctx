@@ -220,6 +220,52 @@ impl RecordKind {
     }
 }
 
+/// What an assistant did in one call, under the name that the action has in MCP.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    AsRefStr,
+    IntoStaticStr,
+    Display,
+    EnumString,
+    VariantArray,
+)]
+#[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
+pub enum CallAction {
+    Create,
+    Update,
+    RestoreVersion,
+    Move,
+    Share,
+    Unshare,
+    SetRole,
+    Leave,
+    AddMember,
+    RemoveMember,
+    MarkSensitive,
+    MarkOrdinary,
+    Archive,
+    Restore,
+    Delete,
+    Link,
+    Unlink,
+}
+
+impl CallAction {
+    pub const VARIANTS: &'static [Self] = <Self as VariantArray>::VARIANTS;
+
+    pub fn as_str(self) -> &'static str {
+        self.into()
+    }
+}
+
 /// What an assistant may do with a record. Each level includes the one before it.
 #[derive(
     Debug,

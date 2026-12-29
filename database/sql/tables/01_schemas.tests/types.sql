@@ -70,6 +70,14 @@ BEGIN
   ),
   ('record_kind', ARRAY['document', 'file'], ARRAY['', 'File', 'field']),
   ('record_level', ARRAY['find', 'read', 'edit'], ARRAY['', 'Read', 'write']),
+  (
+    'call_action',
+    ARRAY[
+      'create', 'update', 'restore_version', 'move', 'share', 'unshare', 'set_role', 'leave', 'add_member', 'remove_member',
+      'mark_sensitive', 'mark_ordinary', 'archive', 'restore', 'delete', 'link', 'unlink'
+    ],
+    ARRAY['', 'Create', 'purge']
+  ),
   ('acl_role', ARRAY['read', 'write', 'owner'], ARRAY['', 'Read', 'admin']),
   ('circle_access', ARRAY['read', 'write'], ARRAY['', 'Read', 'owner']),
   ('plugin_kind', ARRAY['imap', 'paperless'], ARRAY['', 'IMAP', 'webdav']),
