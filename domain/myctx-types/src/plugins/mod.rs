@@ -60,6 +60,25 @@ impl PluginKind {
     }
 }
 
+/// The settings of one connection, as its system has them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PluginSettings {
+    Imap(MailSettings),
+    Paperless(PaperlessSettings),
+    Bitwarden(BitwardenSettings),
+}
+
+impl PluginSettings {
+    pub fn kind(&self) -> PluginKind {
+        match self {
+            Self::Imap(_) => PluginKind::Imap,
+            Self::Paperless(_) => PluginKind::Paperless,
+            Self::Bitwarden(_) => PluginKind::Bitwarden,
+        }
+    }
+}
+
 /// Supported TLS transport modes for IMAP (plaintext IMAP is intentionally disallowed).
 #[derive(
     Debug,

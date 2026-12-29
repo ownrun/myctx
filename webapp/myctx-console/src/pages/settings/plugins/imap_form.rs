@@ -5,7 +5,7 @@ use leptos::prelude::*;
 use myctx_console_api::plugins::{
     ImapTlsModeWire, PluginDefaultsView, PluginDraftView, PluginPayload, PluginView, SyncModeWire,
 };
-use myctx_types::{PluginUuid, SpaceName};
+use myctx_types::{ImapFolder, MailSettings, PluginUuid, SpaceName};
 use strum::VariantArray;
 use wasm_bindgen::JsCast;
 
@@ -18,7 +18,7 @@ use crate::ui::{
 
 #[component]
 pub(super) fn ImapPluginEditor(
-    initial_plugin: Option<PluginView>,
+    initial: Option<(PluginView, MailSettings)>,
     live_plugin: Signal<Option<PluginView>>,
     draft: Option<PluginDraftView>,
     show_draft_banner: Signal<bool>,
@@ -39,129 +39,59 @@ pub(super) fn ImapPluginEditor(
     on_dismiss_draft: Callback<()>,
     on_unsaved: Callback<bool>,
 ) -> impl IntoView {
-    let is_edit = initial_plugin.is_some();
-    let edit_id = initial_plugin.as_ref().map(|s| s.id);
-
-    let orig_host = initial_plugin
-        .as_ref()
-        .map(|s| s.host.clone())
-        .unwrap_or_default();
-    let orig_port = initial_plugin.as_ref().map(|s| s.port).unwrap_or(993);
-    let orig_tls = initial_plugin
-        .as_ref()
-        .map(|s| s.tls_mode)
-        .unwrap_or(ImapTlsModeWire::Implicit);
-
-    let mut init_name = initial_plugin
-        .as_ref()
-        .map(|s| s.name.clone())
-        .unwrap_or_else(|| {
-            if draft.is_some() {
-                String::new()
+    let is_edit = initial.is_some();
+    let edit_id = initial.as_ref().map(|(src, _)| src.id);
+    let (init_name, init_name_touched, init_username, init_enabled, mail) = match initial {
+        Some((src, mail)) => (src.name, true, src.username, src.enabled, mail),
+        // Only a new mailbox takes what an assistant filled in.
+        None => {
+            let preset = if draft.is_some() {
+                ImapPreset::Custom
             } else {
-                ImapPreset::Gmail.suggested_name().to_string()
-            }
-        });
-    let mut init_host = initial_plugin
-        .as_ref()
-        .map(|s| s.host.clone())
-        .unwrap_or_else(|| {
-            if draft.is_some() {
-                String::new()
-            } else {
-                ImapPreset::Gmail.host().to_string()
-            }
-        });
-    let mut init_port = orig_port;
-    let mut init_tls = orig_tls;
-    let mut init_username = initial_plugin
-        .as_ref()
-        .map(|s| s.username.clone())
-        .unwrap_or_default();
-    let mut init_folders = initial_plugin
-        .as_ref()
-        .map(|s| s.folders.join(", "))
-        .unwrap_or_else(|| "INBOX".to_string());
-    let mut init_tags = initial_plugin
-        .as_ref()
-        .map(|s| s.default_tags.join(", "))
-        .unwrap_or_else(|| "email".to_string());
-    let mut init_rules = initial_plugin
-        .as_ref()
-        .map(|s| parse_rules_text_to_rows(&s.sender_rules_text))
-        .unwrap_or_default();
-    let mut init_only_matching = initial_plugin
-        .as_ref()
-        .map(|s| s.only_matching_rules)
-        .unwrap_or(false);
-    let mut init_save_attachments = initial_plugin
-        .as_ref()
-        .map(|s| s.save_attachments)
-        .unwrap_or(true);
-    let mut init_max_initial = initial_plugin
-        .as_ref()
-        .map(|s| s.max_initial_messages)
-        .unwrap_or(defaults.max_initial_messages);
-    let mut init_poll_interval = initial_plugin
-        .as_ref()
-        .map(|s| s.poll_interval.as_secs())
-        .unwrap_or_else(|| defaults.poll_interval.as_secs());
-    let mut init_sync_mode = initial_plugin
-        .as_ref()
-        .map(|s| s.sync_mode)
-        .unwrap_or(SyncModeWire::Manual);
-    let mut init_enabled = initial_plugin.as_ref().map(|s| s.enabled).unwrap_or(true);
-    let mut init_name_touched = is_edit;
-
-    if let Some(d) = &draft {
-        if let Some(n) = d.name.as_ref().filter(|n| !n.trim().is_empty()) {
-            init_name = n.clone();
-            init_name_touched = true;
+                ImapPreset::Gmail
+            };
+            let draft = draft.unwrap_or_default();
+            let name = draft.name.filter(|name| !name.trim().is_empty());
+            let name_touched = name.is_some();
+            let mail = MailSettings {
+                host: draft.host.unwrap_or_else(|| preset.host().to_string()),
+                port: preset.port(),
+                tls_mode: preset.tls_mode(),
+                folders: ImapFolder::try_new("INBOX").into_iter().collect(),
+                default_tags: vec!["email".to_string()],
+                sender_rules: Vec::new(),
+                only_matching_rules: false,
+                save_attachments: true,
+                max_initial_messages: defaults.max_initial_messages,
+                poll_interval: defaults.poll_interval,
+                sync_mode: draft.sync_mode.unwrap_or(SyncModeWire::Manual),
+            };
+            (
+                name.unwrap_or_else(|| preset.suggested_name().to_string()),
+                name_touched,
+                draft.username.unwrap_or_default(),
+                draft.enabled.unwrap_or(true),
+                mail,
+            )
         }
-        // Only apply endpoint connection fields from creation drafts (edit setup links cannot
-        // modify server endpoints).
-        if !is_edit {
-            if let Some(h) = &d.host {
-                init_host = h.clone();
-            }
-            if let Some(p) = d.port {
-                init_port = p;
-            }
-            if let Some(t) = d.tls_mode {
-                init_tls = t;
-            }
-        }
-        if let Some(u) = &d.username {
-            init_username = u.clone();
-        }
-        if let Some(f) = &d.folders {
-            init_folders = f.join(", ");
-        }
-        if let Some(t) = &d.default_tags {
-            init_tags = t.join(", ");
-        }
-        if let Some(rt) = &d.sender_rules_text {
-            init_rules = parse_rules_text_to_rows(rt);
-        }
-        if let Some(om) = d.only_matching_rules {
-            init_only_matching = om;
-        }
-        if let Some(sa) = d.save_attachments {
-            init_save_attachments = sa;
-        }
-        if let Some(mi) = d.max_initial_messages {
-            init_max_initial = mi;
-        }
-        if let Some(pi) = d.poll_interval {
-            init_poll_interval = pi.as_secs();
-        }
-        if let Some(sm) = d.sync_mode {
-            init_sync_mode = sm;
-        }
-        if let Some(en) = d.enabled {
-            init_enabled = en;
-        }
-    }
+    };
+    let (orig_host, orig_port, orig_tls) = (mail.host.clone(), mail.port, mail.tls_mode);
+    let init_host = mail.host;
+    let init_port = mail.port;
+    let init_tls = mail.tls_mode;
+    let init_folders = mail
+        .folders
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let init_tags = mail.default_tags.join(", ");
+    let init_rules = rows_of(&mail.sender_rules);
+    let init_only_matching = mail.only_matching_rules;
+    let init_save_attachments = mail.save_attachments;
+    let init_max_initial = mail.max_initial_messages;
+    let init_poll_interval = mail.poll_interval.as_secs();
+    let init_sync_mode = mail.sync_mode;
 
     let init_preset = detect_preset_from_host(&init_host);
     let init_advanced = !init_rules.is_empty()
@@ -446,7 +376,7 @@ pub(super) fn ImapPluginEditor(
                             let src_sync = src.clone();
                             let src_test = src.clone();
                             let src_toggle = src.clone();
-                            let is_auto = src.sync_mode == SyncModeWire::Auto;
+                            let is_auto = src.sync_mode() == SyncModeWire::Auto;
                             let is_enabled = src.enabled;
                             view! {
                                 <div class="editor-actions">

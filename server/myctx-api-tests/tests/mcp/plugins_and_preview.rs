@@ -16,25 +16,16 @@ use serde_json::{Value, json};
 use url::Url;
 use uuid::Uuid;
 
-use crate::imports::{mail, sync_by_itself};
+use crate::imports::{mail, mail_payload, sync_by_itself};
 
 fn imap_plugin_payload(name: &str, host: &str, password: &str) -> Value {
-    json!({
-        "name": name,
-        "host": host,
-        "port": 993,
-        "tls_mode": "implicit",
-        "username": "alice@gmail.com",
-        "password": password,
-        "folders": ["INBOX"],
-        "default_tags": ["email", "personal"],
-        "sender_rules_text": "school-portal.example=school",
-        "only_matching_rules": false,
-        "save_attachments": true,
-        "max_initial_messages": 50,
-        "poll_interval_secs": 300,
-        "enabled": true
-    })
+    let mut payload = mail_payload(name, password, "manual");
+    let settings = &mut payload["system"]["imap"]["settings"];
+    settings["host"] = json!(host);
+    settings["default_tags"] = json!(["email", "personal"]);
+    settings["sender_rules"] =
+        json!([{ "from_contains": "school-portal.example", "tags": ["school"] }]);
+    payload
 }
 
 /// Per-User Self-Service IMAP Email Plugins (Embedded WebAssembly UI + JSON API + Sync)

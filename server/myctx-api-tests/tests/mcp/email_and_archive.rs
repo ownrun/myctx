@@ -8,25 +8,21 @@ use reqwest::Method;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::imports::{lease, mail, mails, old_mail};
+use crate::imports::{lease, mail, mail_payload, mails, old_mail, paperless_payload};
 
 fn manual_imap_payload(name: &str, default_tags: &[&str]) -> Value {
-    json!({
-        "name": name,
-        "host": "imap.gmail.com",
-        "port": 993,
-        "tls_mode": "implicit",
-        "username": "alice@gmail.com",
-        "password": "super-secret-app-pw",
-        "folders": ["INBOX"],
-        "default_tags": default_tags,
-        "sender_rules_text": "",
-        "only_matching_rules": false,
-        "save_attachments": true,
-        "max_initial_messages": 25,
-        "poll_interval_secs": 300,
-        "enabled": true
-    })
+    let mut payload = mail_payload(name, "super-secret-app-pw", "manual");
+    let settings = &mut payload["system"]["imap"]["settings"];
+    settings["default_tags"] = json!(default_tags);
+    settings["max_initial_messages"] = json!(25);
+    payload
+}
+
+/// Only links to the documents, without a copy of the PDF.
+fn paperless_links(name: &str) -> Value {
+    let mut payload = paperless_payload(name);
+    payload["system"]["paperless"]["settings"]["save_pdf"] = json!(false);
+    payload
 }
 
 /// On-Demand Email MCP, Paperless-ngx MCP, and Console HTTP Selective Email & Feed API
@@ -39,7 +35,6 @@ pub async fn on_demand_email(
 ) -> Result<()> {
     let alice_web = env.alice_web().await?;
 
-    // Create plugin omitting `sync_mode` -> defaults to `"manual"`
     let manual_created = alice_web
         .post_json(
             "/api/plugins",
@@ -47,7 +42,10 @@ pub async fn on_demand_email(
             StatusCode::CREATED,
         )
         .await?;
-    assert_eq!(manual_created["plugin"]["sync_mode"], "manual");
+    assert_eq!(
+        manual_created["plugin"]["settings"]["imap"]["sync_mode"],
+        "manual"
+    );
     let manual_plugin_id = json_str(&manual_created["plugin"], "id")?.to_string();
 
     // Confirm background scheduler skips `manual` plugins completely
@@ -440,16 +438,7 @@ pub async fn on_demand_email(
     let pl_created = alice_web
         .post_json(
             "/api/plugins",
-            json!({
-                "kind": "paperless",
-                "name": "Home Paperless",
-                "base_url": "https://paperless.example.com",
-                "api_token": "pl-test-token-secret",
-                "default_tags": ["paperless"],
-                "save_pdf": false,
-                "sync_mode": "manual",
-                "enabled": true
-            }),
+            paperless_links("Home Paperless"),
             StatusCode::CREATED,
         )
         .await?;
@@ -539,16 +528,7 @@ pub async fn on_demand_email(
     let links_only = alice_web
         .post_json(
             "/api/plugins",
-            json!({
-                "kind": "paperless",
-                "name": "Paperless links",
-                "base_url": "https://paperless.example.com",
-                "api_token": "pl-test-token-secret",
-                "default_tags": ["paperless"],
-                "save_pdf": false,
-                "sync_mode": "manual",
-                "enabled": true
-            }),
+            paperless_links("Paperless links"),
             StatusCode::CREATED,
         )
         .await?;

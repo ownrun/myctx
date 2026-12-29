@@ -16,9 +16,7 @@ use myctx_console_api::access::{
 use myctx_console_api::auth::{
     AuthInfoResponse, AuthProviderView, AuthProvidersResponse, MeResponse, UploadCapabilitiesView,
 };
-use myctx_console_api::plugins::{
-    ImapTlsModeWire, PluginDefaultsView, PluginKindWire, PluginView, SyncModeWire,
-};
+use myctx_console_api::plugins::{ImapTlsModeWire, PluginDefaultsView, PluginView, SyncModeWire};
 use myctx_console_api::records::{
     AttachedToView, ChangedRecordsResponse, ContentDocumentDetailResponse, ContentFileView,
     OverdueTrashView, PreviewKind, RecordChangeView, TrashEntryView, TrashResponse,
@@ -31,9 +29,10 @@ use myctx_console_api::search::{
 use myctx_console_api::transfers::{FileStorageKind, UploadedFileView};
 use myctx_console_api::{ApiErrorBody, ApiErrorEnvelope};
 use myctx_types::{
-    AclRole, AgentId, CircleAccess, CircleName, OidcProviderId, PluginUuid,
-    ProviderRegistrationMode, QuestionUuid, RecordKind, RecordLevel, RecordPrefix, RecordUuid,
-    SessionUuid, Sha256Hex, SpaceName, StoredOidcIssuer, UserId, Username, VersionUuid,
+    AclRole, AgentId, BitwardenSettings, CircleAccess, CircleName, ImapFolder, MailSettings,
+    OidcProviderId, PaperlessSettings, PluginSettings, PluginUuid, ProviderRegistrationMode,
+    QuestionUuid, RecordKind, RecordLevel, RecordPrefix, RecordUuid, SessionUuid, Sha256Hex,
+    SpaceName, StoredOidcIssuer, UserId, Username, VersionUuid,
 };
 use uuid::{Uuid, uuid};
 
@@ -815,26 +814,17 @@ pub fn shared_household_doc(
     Ok(doc)
 }
 
-pub fn imap_plugin_view(id: PluginUuid, name: impl Into<String>, folders: Vec<&str>) -> PluginView {
+fn plugin_view(
+    id: PluginUuid,
+    name: impl Into<String>,
+    username: &str,
+    settings: PluginSettings,
+) -> PluginView {
     PluginView {
         id,
-        kind: PluginKindWire::Imap,
         name: name.into(),
-        host: "imap.example.com".to_string(),
-        port: 993,
-        tls_mode: ImapTlsModeWire::Implicit,
-        username: "alice@example.com".to_string(),
-        folders: folders.into_iter().map(str::to_string).collect(),
-        default_tags: vec!["email".to_string()],
-        sender_rules_text: String::new(),
-        only_matching_rules: false,
-        save_attachments: true,
-        max_initial_messages: 50,
-        poll_interval: Duration::from_secs(300),
-        sync_mode: SyncModeWire::Manual,
-        base_url: None,
-        include_tags: None,
-        save_pdf: None,
+        username: username.to_string(),
+        settings,
         enabled: true,
         last_sync_at: None,
         last_success_at: None,
@@ -845,12 +835,38 @@ pub fn imap_plugin_view(id: PluginUuid, name: impl Into<String>, folders: Vec<&s
     }
 }
 
+pub fn imap_plugin_view(id: PluginUuid, name: impl Into<String>, folders: Vec<&str>) -> PluginView {
+    mail_plugin_view(id, name, folders, |_| ())
+}
+
+/// A mailbox with other settings than those of [`imap_plugin_view`].
+pub fn mail_plugin_view(
+    id: PluginUuid,
+    name: impl Into<String>,
+    folders: Vec<&str>,
+    change: impl FnOnce(&mut MailSettings),
+) -> PluginView {
+    let mut mail = MailSettings {
+        host: "imap.example.com".to_string(),
+        port: 993,
+        tls_mode: ImapTlsModeWire::Implicit,
+        folders: folders.into_iter().flat_map(ImapFolder::try_new).collect(),
+        default_tags: vec!["email".to_string()],
+        sender_rules: Vec::new(),
+        only_matching_rules: false,
+        save_attachments: true,
+        max_initial_messages: 50,
+        poll_interval: Duration::from_secs(300),
+        sync_mode: SyncModeWire::Manual,
+    };
+    change(&mut mail);
+    plugin_view(id, name, "alice@example.com", PluginSettings::Imap(mail))
+}
+
 pub fn bitwarden_plugin_view(id: PluginUuid, name: impl Into<String>) -> PluginView {
-    PluginView {
-        kind: PluginKindWire::Bitwarden,
-        base_url: Some("https://vault.example.com".to_string()),
-        ..imap_plugin_view(id, name, Vec::new())
-    }
+    let base_url = "https://vault.example.com".to_string();
+    let settings = PluginSettings::Bitwarden(BitwardenSettings { base_url });
+    plugin_view(id, name, "alice@example.com", settings)
 }
 
 pub fn paperless_plugin_view(
@@ -858,33 +874,14 @@ pub fn paperless_plugin_view(
     name: impl Into<String>,
     save_pdf: bool,
 ) -> PluginView {
-    PluginView {
-        id,
-        kind: PluginKindWire::Paperless,
-        name: name.into(),
-        host: String::new(),
-        port: 0,
-        tls_mode: ImapTlsModeWire::Implicit,
-        username: String::new(),
-        folders: Vec::new(),
+    let settings = PluginSettings::Paperless(PaperlessSettings {
+        base_url: "https://paperless.example.com".to_string(),
         default_tags: vec!["paperless".to_string()],
-        sender_rules_text: String::new(),
-        only_matching_rules: false,
-        save_attachments: save_pdf,
-        max_initial_messages: 50,
-        poll_interval: Duration::from_secs(300),
+        include_tags: Vec::new(),
+        save_pdf,
         sync_mode: SyncModeWire::Manual,
-        base_url: Some("https://paperless.example.com".to_string()),
-        include_tags: Some(Vec::new()),
-        save_pdf: Some(save_pdf),
-        enabled: true,
-        last_sync_at: None,
-        last_success_at: None,
-        next_sync_at: None,
-        last_sync_count: 0,
-        consecutive_errors: 0,
-        last_error: None,
-    }
+    });
+    plugin_view(id, name, "", settings)
 }
 
 #[cfg(test)]

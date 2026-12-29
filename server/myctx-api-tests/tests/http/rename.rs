@@ -34,20 +34,16 @@ pub async fn user_rename(env: &TestServer) -> Result<()> {
             "/api/plugins",
             json!({
                 "name": "UUID AAD Mail",
-                "host": "imap.gmail.com",
-                "port": 993,
-                "tls_mode": "implicit",
-                "username": "alice@gmail.com",
-                "password": "app-password-uuid-1234",
-                "folders": ["INBOX"],
-                "default_tags": ["email"],
-                "sender_rules_text": "",
-                "only_matching_rules": false,
-                "save_attachments": true,
-                "max_initial_messages": 50,
-                "poll_interval_secs": 300,
                 "enabled": true,
-                "sync_mode": "auto"
+                "system": { "imap": {
+                    "settings": {
+                        "host": "imap.gmail.com", "port": 993, "tls_mode": "implicit", "folders": ["INBOX"],
+                        "default_tags": ["email"], "sender_rules": [], "only_matching_rules": false,
+                        "save_attachments": true, "max_initial_messages": 50, "poll_interval_secs": 300,
+                        "sync_mode": "auto"
+                    },
+                    "login": { "username": "alice@gmail.com", "password": "app-password-uuid-1234" }
+                } }
             }),
             StatusCode::CREATED,
         )

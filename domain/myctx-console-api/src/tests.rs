@@ -40,16 +40,45 @@ fn error_envelope_roundtrips_with_optional_fields() -> TestResult {
     Ok(())
 }
 
+/// All settings of a mailbox, as a form sends them.
+fn mail_settings(folder: &str) -> Result<serde_json::Value, serde_json::Error> {
+    let settings: myctx_types::MailSettings = serde_json::from_value(serde_json::json!({
+        "host": "imap.example.com", "sync_mode": "manual"
+    }))?;
+    let mut settings = serde_json::to_value(settings)?;
+    settings["folders"] = serde_json::json!([folder]);
+    Ok(settings)
+}
+
 #[test]
 fn plugin_debug_redacts_sensitive_fields() -> TestResult {
-    let src: PluginPayload = serde_json::from_value(serde_json::json!({
-        "name": "Inbox",
-        "password": "imap-password-123",
-        "api_token": "paperless-token-456"
-    }))?;
-    let src_debug = format!("{src:?}");
-    assert!(!src_debug.contains("imap-password-123"));
-    assert!(!src_debug.contains("paperless-token-456"));
+    [
+        serde_json::json!({ "imap": {
+            "settings": mail_settings("INBOX")?,
+            "login": { "username": "alice@example.com", "password": "the-secret" },
+        } }),
+        serde_json::json!({ "paperless": {
+            "settings": {
+                "base_url": "https://paperless.example.com", "default_tags": [], "include_tags": [],
+                "save_pdf": false, "sync_mode": "manual"
+            },
+            "login": { "api_token": "the-secret" },
+        } }),
+        serde_json::json!({ "bitwarden": {
+            "settings": { "base_url": "https://vault.example.com" },
+            "login": { "email": "alice@example.com", "client_id": "the-secret", "client_secret": "the-secret" },
+        } }),
+    ]
+    .into_iter()
+    .try_for_each(|system| {
+        let sent = serde_json::json!({ "name": "Mine", "enabled": true, "system": system });
+        let payload: PluginPayload = serde_json::from_value(sent)?;
+        let shown = format!("{payload:?}");
+        assert!(shown.contains("Mine") && !shown.contains("the-secret"), "{shown}");
+        // The secret still reaches the server.
+        assert!(serde_json::to_string(&payload)?.contains("the-secret"));
+        Ok::<_, serde_json::Error>(())
+    })?;
     Ok(())
 }
 
@@ -679,51 +708,22 @@ fn closed_wire_enums_reject_unknown_values_and_roundtrip_strictly() -> TestResul
         .is_err()
     );
 
-    let src: PluginView = serde_json::from_value(serde_json::json!({
-        "id": id,
-        "kind": "paperless",
-        "name": "Archive",
-        "host": "",
-        "port": 0,
-        "tls_mode": "implicit",
-        "username": "",
-        "folders": [],
-        "default_tags": [],
-        "sender_rules_text": "",
-        "only_matching_rules": false,
-        "save_attachments": true,
-        "max_initial_messages": 50,
-        "poll_interval_secs": 300,
-        "sync_mode": "manual",
-        "enabled": true,
-        "last_sync_count": 0,
-        "consecutive_errors": 0
-    }))?;
-    assert_eq!(src.kind, PluginKindWire::Paperless);
-    assert!(src.is_paperless());
-    assert!(
+    let view = |system: &str| {
         serde_json::from_value::<PluginView>(serde_json::json!({
             "id": id,
-            "kind": "dropbox",
             "name": "Archive",
-            "host": "",
-            "port": 0,
-            "tls_mode": "implicit",
             "username": "",
-            "folders": [],
-            "default_tags": [],
-            "sender_rules_text": "",
-            "only_matching_rules": false,
-            "save_attachments": true,
-            "max_initial_messages": 50,
-            "poll_interval_secs": 300,
-            "sync_mode": "manual",
+            "settings": { system: { "base_url": "https://paperless.example.com" } },
             "enabled": true,
             "last_sync_count": 0,
             "consecutive_errors": 0
         }))
-        .is_err()
-    );
+    };
+    let src = view("paperless")?;
+    assert_eq!(src.kind(), PluginKindWire::Paperless);
+    assert!(src.is_paperless() && src.has_items() && src.folders().is_empty());
+    assert!(!view("bitwarden")?.has_items());
+    assert!(view("dropbox").is_err());
     Ok(())
 }
 
@@ -1038,8 +1038,7 @@ fn typed_handles_plugin_ids_and_poll_interval_roundtrip() -> TestResult {
     use crate::access::{CircleView, CirclesListResponse};
     use crate::access::{DocumentCircleView, DocumentMemberView};
     use crate::plugins::{
-        EmailFeedHitView, ItemImportPayload, PluginDefaultsView, PluginDraftView, PluginView,
-        SyncOutcomeView,
+        EmailFeedHitView, ItemImportPayload, PluginDefaultsView, SyncOutcomeView,
     };
     use crate::records::ContentDocumentLinkMutationResponse;
     use crate::search::{CircleSummary, ContentDocumentLinkView, SpaceSummary};
@@ -1214,42 +1213,6 @@ fn typed_handles_plugin_ids_and_poll_interval_roundtrip() -> TestResult {
     assert_eq!(defaults.poll_interval, Duration::from_secs(300));
     assert_eq!(serde_json::to_value(&defaults)?["poll_interval_secs"], 300);
 
-    let payload: PluginPayload = serde_json::from_value(serde_json::json!({
-        "name": "Inbox",
-        "poll_interval_secs": 600
-    }))?;
-    assert_eq!(payload.poll_interval, Some(Duration::from_secs(600)));
-    assert_eq!(serde_json::to_value(&payload)?["poll_interval_secs"], 600);
-
-    let draft: PluginDraftView = serde_json::from_value(serde_json::json!({
-        "poll_interval_secs": 900
-    }))?;
-    assert_eq!(draft.poll_interval, Some(Duration::from_secs(900)));
-    assert_eq!(serde_json::to_value(&draft)?["poll_interval_secs"], 900);
-
-    let src_view: PluginView = serde_json::from_value(serde_json::json!({
-        "id": src_id,
-        "kind": "imap",
-        "name": "Inbox",
-        "host": "imap.example.com",
-        "port": 993,
-        "tls_mode": "implicit",
-        "username": "alice",
-        "folders": ["INBOX"],
-        "default_tags": ["email"],
-        "sender_rules_text": "",
-        "only_matching_rules": false,
-        "save_attachments": true,
-        "max_initial_messages": 50,
-        "poll_interval_secs": 300,
-        "sync_mode": "manual",
-        "enabled": true,
-        "last_sync_count": 0,
-        "consecutive_errors": 0
-    }))?;
-    assert_eq!(src_view.poll_interval, Duration::from_secs(300));
-    assert_eq!(serde_json::to_value(&src_view)?["poll_interval_secs"], 300);
-
     // Sha256Hex on UploadedFileView rejects non-hex checksums.
     assert!(
         serde_json::from_value::<UploadedFileView>(serde_json::json!({
@@ -1326,7 +1289,7 @@ fn typed_handles_plugin_ids_and_poll_interval_roundtrip() -> TestResult {
 fn tightened_wire_payloads_views_and_query_structs_roundtrip() -> TestResult {
     use myctx_types::{
         ArchivedFilter, AuditReason, AuthScope, DocumentSortOrder, FileKind, ImapFolder,
-        OidcProviderId, OriginFilter, PluginName, PluginPrefix, Tag,
+        OidcProviderId, OriginFilter, PluginName, PluginPrefix,
     };
 
     use crate::access::AgentTokenView;
@@ -1364,41 +1327,43 @@ fn tightened_wire_payloads_views_and_query_structs_roundtrip() -> TestResult {
         zero_status
     );
 
-    // PluginPayload validates PluginName, skips blanks in folders/tags, and rejects invalid items.
-    let src_payload: PluginPayload = serde_json::from_value(serde_json::json!({
-        "name": "  Family Inbox  ",
-        "folders": ["inbox", "  ", "Receipts"],
-        "default_tags": ["Email", "   ", "Family"],
-        "include_tags": ["", "Taxes"]
-    }))?;
-    assert_eq!(src_payload.name, PluginName::try_new("Family Inbox")?);
-    assert_eq!(
-        src_payload.folders,
-        vec![
-            ImapFolder::try_new("INBOX")?,
-            ImapFolder::try_new("Receipts")?
-        ]
-    );
-    assert_eq!(
-        src_payload.default_tags,
-        vec![Tag::try_new("email")?, Tag::try_new("family")?]
-    );
-    assert_eq!(src_payload.include_tags, vec![Tag::try_new("taxes")?]);
-    assert!(serde_json::from_value::<PluginPayload>(serde_json::json!({ "name": "   " })).is_err());
-    assert!(
-        serde_json::from_value::<PluginPayload>(serde_json::json!({
-            "name": "Inbox",
-            "folders": ["bad\nfolder"]
-        }))
-        .is_err()
-    );
-    assert!(
-        serde_json::from_value::<PluginPayload>(serde_json::json!({
-            "name": "Inbox",
-            "default_tags": ["bad\ttag"]
-        }))
-        .is_err()
-    );
+    // PluginPayload checks the name and the folders. An open page of an older version still sends one flat list.
+    let sent = |name: &str, folder: &str| {
+        Ok::<_, serde_json::Error>(
+            serde_json::json!({ "name": name, "enabled": true, "system": { "imap": {
+                "settings": mail_settings(folder)?,
+                "login": { "username": "alice@example.com", "password": "" },
+            } } }),
+        )
+    };
+    let read = serde_json::from_value::<PluginPayload>;
+    let payload = read(sent("  Family Inbox  ", "inbox")?)?;
+    assert_eq!(payload.name, PluginName::try_new("Family Inbox")?);
+    let crate::plugins::PluginForm::Imap { settings, .. } = payload.system else {
+        return Err("expected a mailbox".into());
+    };
+    assert_eq!(settings.folders, [ImapFolder::try_new("INBOX")?]);
+    assert!(read(sent("   ", "INBOX")?).is_err());
+    assert!(read(sent("Inbox", "bad\nfolder")?).is_err());
+    let mut old = sent("Inbox", "INBOX")?;
+    old["host"] = serde_json::json!("imap.example.com");
+    assert!(read(old).is_err());
+    // Without the sync mode, a mailbox would import everything by itself.
+    ["sync_mode", "max_initial_messages", "poll_interval_secs"]
+        .into_iter()
+        .try_for_each(|missing| {
+            let mut short = sent("Inbox", "INBOX")?;
+            let settings = short["system"]["imap"]["settings"].as_object_mut();
+            assert!(settings.is_some_and(|settings| settings.remove(missing).is_some()));
+            assert!(read(short).is_err(), "{missing}");
+            Ok::<_, serde_json::Error>(())
+        })?;
+    let mut unknown = sent("Inbox", "INBOX")?;
+    unknown["system"]["imap"]["settings"]["save_pdf"] = serde_json::json!(true);
+    assert!(read(unknown).is_err());
+    let mut misplaced = sent("Inbox", "INBOX")?;
+    misplaced["system"]["imap"]["sync_mode"] = serde_json::json!("manual");
+    assert!(read(misplaced).is_err());
 
     // Folder, link_note and AuditReason of plugins.
     let folder = |folder: &str| {

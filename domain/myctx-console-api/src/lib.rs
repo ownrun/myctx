@@ -65,21 +65,6 @@ where
         .map_err(serde::de::Error::custom)
 }
 
-pub(crate) fn deserialize_vec_skip_blank<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: FromStr,
-    T::Err: fmt::Display,
-{
-    let Some(raw) = Option::<Vec<String>>::deserialize(deserializer)? else {
-        return Ok(Vec::new());
-    };
-    raw.into_iter()
-        .filter(|item| !item.trim().is_empty())
-        .map(|item| item.parse::<T>().map_err(serde::de::Error::custom))
-        .collect()
-}
-
 /// Tell a key with `null` apart from a missing key: `#[serde(default)]` gives `None`, this `Some(None)`.
 pub(crate) fn deserialize_present<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
 where

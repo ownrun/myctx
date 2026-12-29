@@ -2,7 +2,8 @@ use std::time::Duration;
 
 use anyhow::Context as _;
 use myctx_types::{
-    AuditReason, EmailImportStatus, ImapFolder, ImapTlsMode, PluginName, RecordUuid, Tag,
+    AuditReason, EmailImportStatus, ImapFolder, ImapTlsMode, MailLogin, MailSettings,
+    PaperlessLogin, PaperlessSettings, PluginName, RecordUuid, SenderRule, SyncMode,
 };
 
 use super::*;
@@ -20,35 +21,61 @@ fn new_login(change: PluginChange) -> anyhow::Result<serde_json::Value> {
     Ok(serde_json::from_slice(login.as_json())?)
 }
 
-fn sample_payload() -> anyhow::Result<PluginPayload> {
-    let mut payload = PluginPayload::new(PluginName::try_new("Alice Private Inbox")?);
-    payload.host = "IMAP.GMAIL.COM".to_string();
-    payload.port = 993;
-    payload.tls_mode = ImapTlsMode::Implicit;
-    payload.username = "alice@gmail.com".to_string();
-    payload.password = "super-secret-password".to_string();
-    payload.folders = vec![
-        ImapFolder::try_new("INBOX")?,
-        ImapFolder::try_new("receipts")?,
-    ];
-    payload.default_tags = vec![Tag::try_new("email")?, Tag::try_new("personal")?];
-    payload.sender_rules_text =
-        "school-portal.example=school\n@school.edu|trip=kids,trip".to_string();
-    payload.max_initial_messages = Some(25);
-    payload.poll_interval = Some(Duration::from_secs(600));
-    Ok(payload)
+fn mailbox(
+    password: &str,
+    change: impl FnOnce(&mut MailSettings),
+) -> anyhow::Result<PluginPayload> {
+    let mut settings = MailSettings {
+        host: "IMAP.GMAIL.COM".to_string(),
+        port: 993,
+        tls_mode: ImapTlsMode::Implicit,
+        folders: vec![
+            ImapFolder::try_new("INBOX")?,
+            ImapFolder::try_new("receipts")?,
+        ],
+        default_tags: vec!["Email".to_string(), " ".to_string(), "personal".to_string()],
+        sender_rules: vec![SenderRule {
+            from_contains: "@School.edu".to_string(),
+            subject_contains: Some("trip".to_string()),
+            tags: vec!["Kids".to_string()],
+        }],
+        only_matching_rules: false,
+        save_attachments: true,
+        max_initial_messages: 25,
+        poll_interval: Duration::from_secs(600),
+        sync_mode: SyncMode::Manual,
+    };
+    change(&mut settings);
+    Ok(PluginPayload {
+        name: PluginName::try_new("Alice Private Inbox")?,
+        enabled: true,
+        system: PluginForm::Imap {
+            settings,
+            login: MailLogin {
+                username: " alice@gmail.com ".to_string(),
+                password: password.to_string(),
+            },
+        },
+    })
 }
 
-#[test]
-fn plugin_payload_debug_redacts_password_and_api_token() -> anyhow::Result<()> {
-    let mut payload = sample_payload()?;
-    payload.api_token = "plx-super-secret-token".to_string();
-    let dbg = format!("{payload:?}");
-    assert!(!dbg.contains("super-secret-password"));
-    assert!(!dbg.contains("plx-super-secret-token"));
-    assert!(dbg.contains("[REDACTED]"));
-    assert!(dbg.contains("Alice Private Inbox"));
-    Ok(())
+fn paperless(api_token: &str) -> anyhow::Result<PluginPayload> {
+    Ok(PluginPayload {
+        name: PluginName::try_new("Home Paperless")?,
+        enabled: false,
+        system: PluginForm::Paperless {
+            settings: PaperlessSettings {
+                base_url: "https://paperless.example.com/".to_string(),
+                default_tags: vec!["Taxes".to_string()],
+                include_tags: vec!["Important".to_string()],
+                save_pdf: true,
+                sync_mode: SyncMode::Manual,
+            },
+            login: PaperlessLogin {
+                api_token: api_token.to_string(),
+            },
+        },
+    })
 }
 
 #[tokio::test]
@@ -58,122 +85,70 @@ async fn parse_plugin_payload_validates_fields_and_password_requirement() -> any
         max_initial_messages: 40,
         poll_interval: Duration::from_secs(420),
     };
+    let parse = |payload: anyhow::Result<PluginPayload>, is_new: bool| {
+        anyhow::Ok(parse_plugin_payload(
+            &connections,
+            payload?,
+            &defaults,
+            is_new,
+        )?)
+    };
 
-    // Valid create payload (omitted sync_mode uses supplied default, e.g. SyncMode::Manual)
-    let payload = sample_payload()?;
-    let parsed = parse_plugin_payload(&connections, &payload, &defaults, true, SyncMode::Manual)?;
+    let parsed = parse(mailbox(" secret password ", |_| ()), true)?;
     assert_eq!(parsed.name, "Alice Private Inbox");
-    let parsed_cfg: MailSettings = saved(&parsed)?;
-    assert_eq!(parsed_cfg.host, "imap.gmail.com");
-    assert_eq!(parsed_cfg.port, 993);
-    assert_eq!(parsed_cfg.tls_mode, ImapTlsMode::Implicit);
-    assert_eq!(parsed_cfg.folders, vec!["INBOX", "receipts"]);
-    assert_eq!(parsed_cfg.sender_rules.len(), 2);
-    assert_eq!(parsed_cfg.max_initial_messages, 25);
-    assert_eq!(parsed_cfg.poll_interval, Duration::from_secs(600));
-    assert_eq!(parsed_cfg.sync_mode, SyncMode::Manual);
-    assert!(parsed_cfg.save_attachments);
-    assert!(!parsed_cfg.only_matching_rules);
     assert!(parsed.enabled);
+    let mail: MailSettings = saved(&parsed)?;
+    assert_eq!(mail.host, "imap.gmail.com");
+    assert_eq!(mail.folders, vec!["INBOX", "receipts"]);
+    assert_eq!(mail.default_tags, vec!["email", "personal"]);
+    assert_eq!(mail.sender_rules[0].from_contains, "@school.edu");
+    assert_eq!(mail.sender_rules[0].tags, vec!["kids"]);
+    assert_eq!(mail.max_initial_messages, 25);
+    assert_eq!(mail.poll_interval, Duration::from_secs(600));
+    assert_eq!(parsed.settings.sync_mode, SyncMode::Manual);
+    // Spaces may belong to a password.
     assert_eq!(
         new_login(parsed)?,
-        serde_json::json!({ "username": "alice@gmail.com", "password": "super-secret-password" })
+        serde_json::json!({ "username": "alice@gmail.com", "password": " secret password " })
     );
 
-    // Explicit sync_mode overrides default; invalid value is rejected at deserialization
-    let mut auto_payload = sample_payload()?;
-    auto_payload.sync_mode = Some(SyncMode::Auto);
-    let auto_parsed = parse_plugin_payload(
-        &connections,
-        &auto_payload,
-        &defaults,
-        true,
-        SyncMode::Manual,
-    )?;
-    assert_eq!(auto_parsed.settings.sync_mode, SyncMode::Auto);
-
-    // What the person leaves out comes from the settings, which also limit the first sync.
-    let mut short = sample_payload()?;
-    short.max_initial_messages = None;
-    short.poll_interval = None;
-    let short = parse_plugin_payload(&connections, &short, &defaults, true, SyncMode::Manual)?;
-    let short: MailSettings = saved(&short)?;
-    assert_eq!(short.max_initial_messages, 40);
-    assert_eq!(short.poll_interval, Duration::from_secs(420));
-    let mut greedy = sample_payload()?;
-    greedy.max_initial_messages = Some(41);
-    let greedy = parse_plugin_payload(&connections, &greedy, &defaults, true, SyncMode::Manual)?;
+    let auto = parse(mailbox("pw", |mail| mail.sync_mode = SyncMode::Auto), true)?;
+    assert_eq!(auto.settings.sync_mode, SyncMode::Auto);
+    // The settings of the server limit the first sync.
+    let greedy = parse(mailbox("pw", |mail| mail.max_initial_messages = 41), true)?;
     let greedy: MailSettings = saved(&greedy)?;
     assert_eq!(greedy.max_initial_messages, 40);
-
-    assert!(
-        serde_json::from_value::<PluginPayload>(serde_json::json!({
-            "name": "Bad",
-            "sync_mode": "realtime"
-        }))
-        .is_err()
-    );
-
-    // Blank password rejected on create (require_secret = true), allowed on edit (require_secret = false)
-    let mut blank_pw = sample_payload()?;
-    blank_pw.password.clear();
-    assert!(
-        parse_plugin_payload(&connections, &blank_pw, &defaults, true, SyncMode::Manual).is_err()
-    );
-    let edit_parsed =
-        parse_plugin_payload(&connections, &blank_pw, &defaults, false, SyncMode::Manual)?;
-    assert!(matches!(
-        edit_parsed.login,
-        LoginChange::Keep { account: Some(_) }
-    ));
-
-    // Port 0 rejected
-    let mut bad_port = sample_payload()?;
-    bad_port.port = 0;
-    assert!(
-        parse_plugin_payload(&connections, &bad_port, &defaults, true, SyncMode::Manual).is_err()
-    );
-
-    // Invalid TLS mode rejected at deserialization
-    assert!(
-        serde_json::from_value::<PluginPayload>(serde_json::json!({
-            "name": "Bad TLS",
-            "tls_mode": "plaintext"
-        }))
-        .is_err()
-    );
-
-    // Paperless payload create/edit validation
-    let pl_json = serde_json::json!({
-        "kind": "paperless",
-        "name": "Home Paperless",
-        "base_url": "https://paperless.example.com/",
-        "api_token": "tok-12345",
-        "default_tags": ["Taxes"],
-        "include_tags": ["Important"],
-        "save_pdf": true
+    assert!(parse(mailbox("pw", |mail| mail.port = 0), true).is_err());
+    let bad_tag = mailbox("pw", |mail| {
+        mail.default_tags = vec!["bad\ttag".to_string()]
     });
-    let pl_payload: PluginPayload = serde_json::from_value(pl_json)?;
-    let pl_parsed =
-        parse_plugin_payload(&connections, &pl_payload, &defaults, true, SyncMode::Manual)?;
-    let pl_cfg: PaperlessSettings = saved(&pl_parsed)?;
-    assert_eq!(pl_cfg.base_url, "https://paperless.example.com");
-    assert_eq!(pl_cfg.default_tags, vec!["paperless", "taxes"]);
-    assert_eq!(pl_cfg.include_tags, vec!["important"]);
-    assert!(pl_cfg.save_pdf);
+    assert!(parse(bad_tag, true).is_err());
+
+    // Without a secret, only a connection that exists can be saved. It keeps its login.
+    [mailbox("", |_| ()), paperless(" ")]
+        .into_iter()
+        .for_each(|payload| assert!(parse(payload, true).is_err()));
+    let kept = |payload| match parse(payload, false)?.login {
+        LoginChange::Keep { account } => Ok(account),
+        LoginChange::New(_) => anyhow::bail!("expected the saved login"),
+    };
     assert_eq!(
-        new_login(pl_parsed)?,
+        kept(mailbox("", |_| ()))?.as_deref(),
+        Some("alice@gmail.com")
+    );
+    assert_eq!(kept(paperless(" "))?, None);
+
+    let parsed = parse(paperless(" tok-12345 "), true)?;
+    assert!(!parsed.enabled);
+    let server: PaperlessSettings = saved(&parsed)?;
+    assert_eq!(server.base_url, "https://paperless.example.com");
+    assert_eq!(server.default_tags, vec!["paperless", "taxes"]);
+    assert_eq!(server.include_tags, vec!["important"]);
+    assert!(server.save_pdf);
+    assert_eq!(
+        new_login(parsed)?,
         serde_json::json!({ "api_token": "tok-12345" })
     );
-
-    let mut pl_no_tok = pl_payload;
-    pl_no_tok.api_token.clear();
-    assert!(
-        parse_plugin_payload(&connections, &pl_no_tok, &defaults, true, SyncMode::Manual).is_err()
-    );
-    let pl_edit =
-        parse_plugin_payload(&connections, &pl_no_tok, &defaults, false, SyncMode::Manual)?;
-    assert!(matches!(pl_edit.login, LoginChange::Keep { account: None }));
     Ok(())
 }
 

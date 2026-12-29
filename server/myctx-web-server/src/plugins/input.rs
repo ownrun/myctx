@@ -1,16 +1,12 @@
 use myctx_caller::ServiceError;
 pub use myctx_console_api::plugins::PluginPayload;
-use myctx_console_api::plugins::{ItemImportPayload, ItemSearchPayload};
+use myctx_console_api::plugins::{ItemImportPayload, ItemSearchPayload, PluginForm};
 use myctx_plugin_host::store::{LoginChange, PluginChange};
 use myctx_plugin_host::sync::{EmailFeedRequest, ImportOptions, ImportRequest};
 use myctx_plugin_host::{Connections, Login, service_error};
 use myctx_records::imports::ImportLink;
-use myctx_types::{
-    AuditReason, BitwardenLogin, BitwardenSettings, MailLogin, MailSettings, PaperlessLogin,
-    PaperlessSettings, PluginKind, SyncMode, Tag,
-};
+use myctx_types::{AuditReason, PaperlessLogin, PluginKind, Tag};
 
-use super::sender_rules::parse_sender_rules;
 use crate::options::PluginDefaults;
 
 const MAX_EMAIL_SEARCH_TERM_CHARS: usize = 200;
@@ -102,87 +98,65 @@ pub fn parse_item_import(payload: ItemImportPayload) -> Result<ImportRequest, Se
     })
 }
 
+/// A new connection needs its whole login. When one changes, an empty secret keeps the saved login.
 pub fn parse_plugin_payload(
     connections: &Connections,
-    payload: &PluginPayload,
+    payload: PluginPayload,
     defaults: &PluginDefaults,
-    require_secret: bool,
-    default_sync_mode: SyncMode,
+    is_new: bool,
 ) -> Result<PluginChange, ServiceError> {
-    let kind = payload.kind.unwrap_or(PluginKind::Imap);
-    let sync_mode = payload.sync_mode.unwrap_or(default_sync_mode);
-    let texts = |tags: &[Tag]| tags.iter().map(|tag| tag.as_str().to_owned()).collect();
-
-    let (settings, new_login, kept_account) = match kind {
-        PluginKind::Imap => (
-            serde_json::to_value(MailSettings {
-                host: payload.host.clone(),
-                port: payload.port,
-                tls_mode: payload.tls_mode,
-                folders: payload.folders.clone(),
-                default_tags: texts(&payload.default_tags),
-                sender_rules: parse_sender_rules(&payload.sender_rules_text),
-                only_matching_rules: payload.only_matching_rules,
-                save_attachments: payload.save_attachments,
-                max_initial_messages: payload
-                    .max_initial_messages
-                    .unwrap_or(defaults.max_initial_messages)
-                    .min(defaults.max_initial_messages),
-                poll_interval: payload.poll_interval.unwrap_or(defaults.poll_interval),
-                sync_mode,
-            }),
-            (!payload.password.is_empty() || require_secret).then(|| {
-                Login::of(&MailLogin {
-                    username: payload.username.trim().to_owned(),
-                    password: payload.password.clone(),
-                })
-            }),
-            Some(payload.username.clone()),
-        ),
-        PluginKind::Paperless => (
-            serde_json::to_value(PaperlessSettings {
-                base_url: payload.base_url.clone(),
-                default_tags: texts(&payload.default_tags),
-                include_tags: texts(&payload.include_tags),
-                save_pdf: payload.save_pdf,
-                sync_mode,
-            }),
-            (!payload.api_token.trim().is_empty() || require_secret).then(|| {
-                Login::of(&PaperlessLogin {
-                    api_token: payload.api_token.trim().to_owned(),
-                })
-            }),
-            None,
-        ),
-        PluginKind::Bitwarden => (
-            serde_json::to_value(BitwardenSettings {
-                base_url: payload.base_url.clone(),
-            }),
-            (require_secret
-                || !payload.client_id.trim().is_empty()
-                || !payload.client_secret.trim().is_empty())
-            .then(|| {
-                Login::of(&BitwardenLogin {
-                    email: payload.username.clone(),
-                    client_id: payload.client_id.clone(),
-                    client_secret: payload.client_secret.clone(),
-                })
-            }),
-            Some(payload.username.clone()),
+    let (kind, settings, login, has_secret, account) = match payload.system {
+        PluginForm::Imap {
+            mut settings,
+            mut login,
+        } => {
+            settings.max_initial_messages = settings
+                .max_initial_messages
+                .min(defaults.max_initial_messages);
+            login.username = login.username.trim().to_owned();
+            (
+                PluginKind::Imap,
+                serde_json::to_value(settings),
+                Login::of(&login),
+                !login.password.is_empty(),
+                Some(login.username.clone()),
+            )
+        }
+        PluginForm::Paperless {
+            settings,
+            login: entered,
+        } => {
+            // A copy, so that both are wiped.
+            let login = PaperlessLogin {
+                api_token: entered.api_token.trim().to_owned(),
+            };
+            (
+                PluginKind::Paperless,
+                serde_json::to_value(settings),
+                Login::of(&login),
+                !login.api_token.is_empty(),
+                None,
+            )
+        }
+        PluginForm::Bitwarden { settings, login } => (
+            PluginKind::Bitwarden,
+            serde_json::to_value(settings),
+            Login::of(&login),
+            !login.client_id.trim().is_empty() || !login.client_secret.trim().is_empty(),
+            Some(login.email.clone()),
         ),
     };
     let settings = settings.map_err(|err| ServiceError::Internal(err.into()))?;
-
+    let login = if is_new || has_secret {
+        LoginChange::New(connections.check_login(kind, &login.map_err(service_error)?)?)
+    } else {
+        LoginChange::Keep { account }
+    };
     Ok(PluginChange {
-        name: payload.name.clone(),
+        name: payload.name,
         kind,
         settings: connections.check_settings(kind, settings)?,
-        login: match new_login.transpose().map_err(service_error)? {
-            Some(entered) => LoginChange::New(connections.check_login(kind, &entered)?),
-            None => LoginChange::Keep {
-                account: kept_account,
-            },
-        },
+        login,
         enabled: payload.enabled,
     })
 }

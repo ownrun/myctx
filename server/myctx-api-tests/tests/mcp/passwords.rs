@@ -16,6 +16,7 @@ use tracing::span::{Attributes, Id, Record};
 use tracing::{Event, Subscriber};
 use tracing_subscriber::layer::{Context, Layer};
 
+use crate::imports::{mail_payload, paperless_payload};
 use crate::plugin_costs::listen;
 
 /// Without a secret, the saved key stays.
@@ -25,9 +26,10 @@ fn vault(email: &str, client_secret: &str) -> Value {
         _ => "user.00000000-0000-4000-8000-000000000001",
     };
     json!({
-        "kind": "bitwarden", "name": "Passwords", "base_url": "https://vault.example.com/",
-        "username": email, "client_id": client_id,
-        "client_secret": client_secret
+        "name": "Passwords", "enabled": true, "system": { "bitwarden": {
+            "settings": { "base_url": "https://vault.example.com/" },
+            "login": { "email": email, "client_id": client_id, "client_secret": client_secret }
+        } }
     })
 }
 
@@ -68,7 +70,10 @@ pub async fn the_list_of_a_password_manager(env: &TestServer) -> Result<()> {
         .await?;
     let plugin = &created["plugin"];
     assert_eq!(plugin["username"], "alice@example.com");
-    assert_eq!(plugin["base_url"], "https://vault.example.com");
+    assert_eq!(
+        plugin["settings"],
+        json!({ "bitwarden": { "base_url": "https://vault.example.com" } })
+    );
     assert!(!created.to_string().contains("API-SECRET"), "{created}");
     let one = format!("/api/plugins/{}", json_str(plugin, "id")?);
     let passwords = &format!("{one}/passwords");
@@ -144,10 +149,8 @@ pub async fn the_list_of_a_password_manager(env: &TestServer) -> Result<()> {
     // The command that syncs all plugins leaves it out, and Paperless, which finds nothing on its own.
     let mut added = Vec::new();
     for other in [
-        json!({ "name": "Mail to sync", "host": "imap.gmail.com", "username": "alice@gmail.com",
-            "password": "super-secret-app-pw", "folders": ["INBOX"], "sync_mode": "auto" }),
-        json!({ "name": "Scans to sync", "kind": "paperless", "base_url": "https://paperless.example.com",
-            "api_token": "pl-test-token-secret" }),
+        mail_payload("Mail to sync", "super-secret-app-pw", "auto"),
+        paperless_payload("Scans to sync"),
     ] {
         let created = alice
             .post_json("/api/plugins", other, StatusCode::CREATED)
@@ -194,8 +197,9 @@ pub async fn the_list_of_a_password_manager(env: &TestServer) -> Result<()> {
     let other = vault("waiting@example.com", "");
     alice.put_json(&one, other, StatusCode::BAD_REQUEST).await?;
     let mut half = vault("alice@example.com", "API-SECRET");
-    half["client_secret"] = json!("");
-    alice.put_json(&one, half, StatusCode::BAD_REQUEST).await?;
+    half["system"]["bitwarden"]["login"]["client_secret"] = json!("");
+    let refused = alice.put_json(&one, half, StatusCode::BAD_REQUEST).await?;
+    assert!(refused.to_string().contains("API key"), "{refused}");
     let other = vault("waiting@example.com", "API-SECRET");
     alice.put_json(&one, other, StatusCode::OK).await?;
     assert_eq!(alice.get_json(passwords).await?["list"], Value::Null);

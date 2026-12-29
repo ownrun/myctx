@@ -1,36 +1,14 @@
-use std::time::Duration;
-
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use jiff::Timestamp;
 use myctx_caller::ServiceError;
 use myctx_db::from_sqlx;
-use myctx_types::{ImapTlsMode, PluginKind, PluginUuid, SyncMode, TokenHash, UserId};
+use myctx_types::{PluginKind, PluginUuid, SyncMode, TokenHash, UserId};
 use rand::Rng as _;
 use serde::{Deserialize, Serialize};
 use sqlx::types::Json;
 
 use crate::Connections;
-
-mod serde_opt_duration_secs {
-    use std::time::Duration;
-
-    use serde::{Deserialize, Deserializer, Serialize, Serializer};
-
-    pub fn serialize<S, T>(value: &T, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-        T: Copy + Into<Option<Duration>>,
-    {
-        (*value).into().map(|d| d.as_secs()).serialize(serializer)
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(
-        deserializer: D,
-    ) -> Result<Option<Duration>, D::Error> {
-        Option::<u64>::deserialize(deserializer).map(|opt| opt.map(Duration::from_secs))
-    }
-}
 
 fn generate_token_256() -> String {
     let mut bytes = [0u8; 32];
@@ -51,36 +29,9 @@ pub struct PluginDraft {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub base_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub include_tags: Option<Vec<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub save_pdf: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub port: Option<u16>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub tls_mode: Option<ImapTlsMode>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub username: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub folders: Option<Vec<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub default_tags: Option<Vec<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub sender_rules_text: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub only_matching_rules: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub save_attachments: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub max_initial_messages: Option<u32>,
-    #[serde(
-        rename = "poll_interval_secs",
-        default,
-        skip_serializing_if = "Option::is_none",
-        with = "serde_opt_duration_secs"
-    )]
-    pub poll_interval: Option<Duration>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sync_mode: Option<SyncMode>,
     #[serde(skip_serializing_if = "Option::is_none")]

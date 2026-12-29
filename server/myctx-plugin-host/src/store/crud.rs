@@ -332,7 +332,6 @@ fn kept_login(
 /// locked state, encrypt a new login, update the
 /// row, forget the places of the sync if the server or the login changed, and record `plugin.updated` in
 /// `ingest.audit_log`.
-/// Preserve the locked row's sync mode when the caller omitted it.
 pub async fn update_plugin_tx(
     Connections { pools, systems }: &Connections,
     caller: &Caller,
@@ -340,12 +339,11 @@ pub async fn update_plugin_tx(
     plugin_id: PluginUuid,
     change: PluginChange,
     audit_meta: PluginAuditMeta<'_>,
-    preserve_existing_sync_mode: bool,
 ) -> Result<Option<(PluginRecord, Option<String>)>, ServiceError> {
     let PluginChange {
         name,
         kind,
-        mut settings,
+        settings,
         login: login_change,
         enabled,
     } = change;
@@ -382,9 +380,6 @@ pub async fn update_plugin_tx(
             None
         }
     };
-    if preserve_existing_sync_mode && let Some(previous) = &previous {
-        settings.set_sync_mode(previous.sync_mode);
-    }
     let endpoint_changed = previous.is_none_or(|previous| previous.endpoint != settings.endpoint);
 
     let binding = LoginBinding::new(plugin_id, owner_user_id, &settings.endpoint);

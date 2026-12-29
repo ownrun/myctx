@@ -15,7 +15,7 @@ use tracing::{Dispatch, Level};
 use tracing_subscriber::Registry;
 use tracing_subscriber::layer::{Context, Layer, SubscriberExt as _};
 
-use crate::imports::{lease, mail, mails};
+use crate::imports::{lease, mail, mail_payload, mails, paperless_payload};
 
 /// With a single subscriber, `tracing` only asks the thread that reaches a log statement first. If that is another test,
 /// nobody hears the statement again. So this one exists before the first counter and stays.
@@ -80,16 +80,8 @@ pub async fn work_for_plugins(env: &TestServer) -> Result<()> {
             .await?;
         Ok(json_str(&created["plugin"], "id")?.to_owned())
     };
-    let mailbox = plugin(json!({
-        "name": "Mail", "host": "imap.gmail.com", "username": "alice@gmail.com",
-        "password": "super-secret-app-pw", "folders": ["INBOX"], "sync_mode": "auto"
-    }))
-    .await?;
-    let scans = plugin(json!({
-        "name": "Scans", "kind": "paperless", "base_url": "https://paperless.example.com",
-        "api_token": "pl-test-token-secret", "save_pdf": true
-    }))
-    .await?;
+    let mailbox = plugin(mail_payload("Mail", "super-secret-app-pw", "auto")).await?;
+    let scans = plugin(paperless_payload("Scans")).await?;
 
     let search = "/api/plugins/items/search";
     let listed = alice.post_json(search, json!({}), StatusCode::OK).await?;

@@ -2,7 +2,6 @@ use std::collections::BTreeSet;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_console_api::plugins::PluginKindWire;
 use myctx_types::{CircleName, SpaceName};
 
 use super::state::{AppState, SignedInSession};
@@ -461,14 +460,14 @@ pub(super) fn PrimaryRail(
                                             (
                                                 src.id,
                                                 src.name.clone(),
-                                                src.kind,
+                                                src.kind(),
                                                 src.last_error.is_some(),
                                             )
                                         }
                                         children=move |src| {
                                             let sid = src.id;
                                             let has_err = src.last_error.is_some();
-                                            let is_pl = src.kind == PluginKindWire::Paperless;
+                                            let is_pl = src.is_paperless();
                                             view! {
                                                 <button
                                                     type="button"

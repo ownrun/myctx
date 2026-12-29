@@ -175,7 +175,7 @@ fn FeedEmptyState(state: FeedState, menus: FeedToolbarMenus) -> impl IntoView {
                 .filter(|s| {
                     s.enabled
                         && !s.is_paperless()
-                        && s.sync_mode == SyncModeWire::Auto
+                        && s.sync_mode() == SyncModeWire::Auto
                         && state
                             .selected_plugin_id
                             .get()

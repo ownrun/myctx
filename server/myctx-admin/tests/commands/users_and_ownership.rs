@@ -343,16 +343,7 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
     let (plugin, _) =
         create_plugin_with_limit(&connections, &caller, owner, 5, change, audit).await?;
     let change = with_password(wrong)?;
-    let updated = update_plugin_tx(
-        &connections,
-        &caller,
-        owner,
-        plugin.id,
-        change,
-        audit,
-        false,
-    )
-    .await;
+    let updated = update_plugin_tx(&connections, &caller, owner, plugin.id, change, audit).await;
     refused(updated.map(|_| ()));
 
     // 3. [M-5] Active-only session count on `disable_user`: seed 1 active + 1 already-expired unrevoked session!
