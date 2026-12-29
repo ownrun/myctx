@@ -1116,7 +1116,7 @@ async fn circle_has_sensitive(tx: &mut UserTx, circle: &CircleName) -> Result<bo
         .map_err(from_sqlx)
 }
 
-fn sensitive_confirm_err(msg: String, details: Value) -> ServiceError {
+pub(crate) fn sensitive_confirm_err(msg: String, details: Value) -> ServiceError {
     ServiceError::tool_with_details(ErrorCode::SensitiveShareConfirmationRequired, msg, details)
 }
 

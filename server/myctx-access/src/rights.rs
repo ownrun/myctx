@@ -104,7 +104,7 @@ impl<F> ChangedRecords<F> {
 #[derive(Debug)]
 pub struct OwnedRecord {
     pub id: RecordUuid,
-    pub space: SpaceName,
+    pub(crate) space: SpaceName,
     pub revision: i32,
     pub archived: bool,
     pub sensitive: bool,

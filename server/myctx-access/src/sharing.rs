@@ -5,10 +5,11 @@ use myctx_core::tx::UserTx;
 use myctx_core::{RowEntityUuid, RowValidated, from_sqlx, to_raw_uuids};
 use myctx_types::{CircleAccess, CircleName, RecordUuid, ShareWith, UnshareWith, UserId, Username};
 use serde::Deserialize;
+use serde_json::json;
 use sqlx::Row;
 
 use crate::circles::{self, AddDocumentMemberParams, LinkDocumentCircleParams};
-use crate::{MemberOrder, check_access_once};
+use crate::{MemberOrder, check_access_once, is_sensitive};
 
 /// Lock the approvals of the records that this transaction takes away from somebody, or from this circle.
 pub(crate) async fn lock_approvals(
@@ -178,14 +179,23 @@ pub async fn share(
     Ok(skipped)
 }
 
-/// Share a record that this transaction created, without asking for a confirmation. PostgreSQL decides whether an
-/// assistant may share it.
+/// Share a record that this transaction created. It cannot be sensitive, because nobody confirmed that.
 pub async fn share_new(
     tx: &mut UserTx,
     record_id: RecordUuid,
     co_owners: &[Username],
     circles: &[(CircleName, CircleAccess)],
 ) -> Result<(), ServiceError> {
+    if co_owners.is_empty() && circles.is_empty() {
+        return Ok(());
+    }
+    if is_sensitive(tx, record_id).await? {
+        return Err(circles::sensitive_confirm_err(
+            "It is sensitive. Save it without sharing it, then share it with a confirmation."
+                .into(),
+            json!({ "document_id": record_id }),
+        ));
+    }
     for co_owner in co_owners {
         let co_owner_id: Option<UserId> =
             sqlx::query("SELECT context.resolve_user_id($1) AS user_id")
