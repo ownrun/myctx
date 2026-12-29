@@ -33,7 +33,11 @@ WHERE v.purge_at IS null;
 GRANT SELECT ON context.record_history TO myctx_user;
 
 -- context.audit_log
-GRANT SELECT ON context.audit_log TO myctx_user;
+-- Not the columns about assistants. Only context.assistant_actions reads those, for the person whose assistant it is.
+GRANT SELECT (
+  id, changed_at, table_name, action, record_id, revision, version_id, space, changed_by, actor_app, change_reason,
+  changed_fields, old_data, new_data
+) ON context.audit_log TO myctx_user;
 -- The log of a record belongs to the text, because a reason can hold something private. People see what
 -- happened since they got access. Only owners see who else opened it, and only in the console.
 CREATE POLICY read ON context.audit_log FOR SELECT
@@ -281,6 +285,169 @@ END;
 $$;
 CREATE TRIGGER trg_audit_users AFTER INSERT OR UPDATE ON context.users
 FOR EACH ROW EXECUTE FUNCTION context.trg_audit_users();
+
+-- Say in each entry which assistant made the change, in which call, what it did, and if the person allowed it with a
+-- click. This is the only place that does, so it looks at what changed and not at the name of a tool. It runs for each
+-- entry of a bulk change, so it asks no table. A call is one transaction, and its ID is made here.
+-- A value that cannot be right never stops the change: then the entry only does not say who asked.
+CREATE FUNCTION context.trg_audit_call() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  own     text := nullif(current_setting('myctx.agent_id', true), '');
+  agent   text := coalesce(own, current_setting('myctx.asked_by', true));
+  call    text := coalesce(current_setting('myctx.call', true), '');
+  is_gone boolean := NEW.action = 'DELETE';
+BEGIN
+  IF NOT pg_input_is_valid(agent, 'context.agent_id') THEN RETURN NEW; END IF;
+  IF NOT pg_input_is_valid(call, 'uuid') THEN
+    call := uuidv7()::text;
+    PERFORM set_config('myctx.call', call, true);
+  END IF;
+  NEW.agent_id := agent;
+  NEW.call_id := call::uuid;
+  NEW.allowed := own IS NULL;
+  NEW.call_action := CASE
+    -- This trigger, and at most the one that writes the entry. Anything deeper followed from another change.
+    WHEN pg_trigger_depth() > 2 THEN NULL
+    WHEN NEW.table_name = 'context.records' THEN CASE
+      WHEN NEW.action = 'INSERT' THEN 'create'
+      WHEN NEW.version_id IS NOT NULL THEN
+        CASE current_setting('myctx.restored', true) WHEN concat_ws(' ', NEW.record_id, NEW.revision) THEN 'restore_version' ELSE 'update' END
+      WHEN 'purge_at' = ANY(NEW.changed_fields) THEN CASE WHEN NEW.new_data ->> 'purge_at' IS NULL THEN 'restore' ELSE 'delete' END
+      WHEN 'archived_at' = ANY(NEW.changed_fields) THEN CASE WHEN NEW.new_data ->> 'archived_at' IS NULL THEN 'restore' ELSE 'archive' END
+      WHEN 'sensitive' = ANY(NEW.changed_fields) THEN CASE NEW.new_data ->> 'sensitive' WHEN 'true' THEN 'mark_sensitive' ELSE 'mark_ordinary' END
+      WHEN 'space' = ANY(NEW.changed_fields) THEN 'move'
+      WHEN NEW.changed_fields <> '{external_key}' THEN 'update' END
+    WHEN NEW.table_name = 'context.record_links' THEN CASE WHEN is_gone THEN 'unlink' ELSE 'link' END
+    WHEN NEW.table_name = 'context.circles' THEN CASE
+      WHEN NEW.action = 'INSERT' THEN 'create'
+      WHEN 'archived_at' = ANY(NEW.changed_fields) THEN CASE WHEN NEW.new_data ->> 'archived_at' IS NULL THEN 'restore' ELSE 'archive' END
+      ELSE 'update' END
+    WHEN NEW.table_name IN ('context.record_members', 'context.record_circles', 'context.circle_members') THEN CASE
+      WHEN NEW.action = 'UPDATE' THEN 'set_role'
+      WHEN is_gone AND NEW.old_data ->> 'user_id' = NEW.changed_by::text THEN 'leave'
+      WHEN NEW.table_name = 'context.circle_members' THEN CASE WHEN is_gone THEN 'remove_member' ELSE 'add_member' END
+      WHEN is_gone THEN 'unshare' ELSE 'share' END
+  END;
+  RETURN NEW;
+END;
+$$;
+CREATE TRIGGER trg_audit_call BEFORE INSERT ON context.audit_log
+FOR EACH ROW WHEN (
+  new.action <> 'READ'
+  AND CONCAT(CURRENT_SETTING('myctx.agent_id', true), CURRENT_SETTING('myctx.asked_by', true)) <> ''
+) EXECUTE FUNCTION context.trg_audit_call();
+
+-- A record in the list below. It has no title if the person can neither find it nor see it in the trash. An archived
+-- one has the revision with which it can come back, but only as long as nobody changed it after that. If the change was
+-- about one earlier version, in_trash says if the person sees that one in the trash.
+CREATE FUNCTION context._action_record(
+  p_id uuid, p_archived integer DEFAULT null, p_version integer DEFAULT null
+) RETURNS jsonb
+LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
+  SELECT jsonb_build_object('id', r.id, 'kind', r.kind, 'title', CASE WHEN a.role >= 1 OR a.trash THEN r.title END, 'version', p_version,
+    'in_trash', CASE WHEN p_version IS NULL THEN a.trash ELSE a.role = 3 AND EXISTS (
+      SELECT FROM context.record_versions v WHERE v.record_id = r.id AND v.version = p_version
+        AND v.purge_at > clock_timestamp() AND v.replaced_at > context.my_record_added_at(r.id)) END,
+    'restore_revision', CASE WHEN a.role = 3 AND r.archived_at IS NOT NULL AND r.revision = p_archived THEN r.revision END)
+  FROM context.records r
+  CROSS JOIN LATERAL (SELECT context.my_record_access(r.id) AS role, context.may_see_trash(r.id) AS trash) a
+  WHERE r.id = p_id
+$$;
+
+-- What the assistants of the person changed, for the person in the console. The latest call is first. p_before is the
+-- last call of the page before. Everybody else gets nothing, and no error that would say more. The entries stay as long
+-- as the log: they go when the record is removed for good.
+--   records, circle, member, other: what and whom it was about. other is the second record of a link.
+--   was, became: the role or space before and after. For several records only the one after.
+--   effects: what followed from the change, or came with it, such as new owners or a link. Not if the person
+--     can neither find a record of it nor see it in the trash: it may be one that they never saw.
+-- shortcut: with p_agent or p_access_only it reads the newer entries of the person until the page is full. Add an index
+-- if that gets slow.
+CREATE FUNCTION context.assistant_actions(
+  p_agent text DEFAULT null, p_access_only boolean DEFAULT false, p_before uuid DEFAULT null,
+  p_limit integer DEFAULT 50
+) RETURNS TABLE (
+  call_id uuid, changed_at timestamptz, agent_id text, agent_name text, action text, allowed boolean, reason text,
+  records jsonb, circle text, member text, other jsonb, relation text, was text, became text, changed text[],
+  effects jsonb
+)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  WITH calls AS MATERIALIZED (
+    SELECT l.call_id FROM context.audit_log l
+    WHERE l.changed_by = (SELECT context.acting_user_id() WHERE context.is_console())
+      AND l.call_id < coalesce(p_before, 'ffffffff-ffff-ffff-ffff-ffffffffffff') AND l.call_action IS NOT NULL
+      AND (p_agent IS NULL OR l.agent_id = p_agent)
+      AND (NOT p_access_only OR l.table_name IN ('context.circles', 'context.circle_members')
+        OR l.call_action IN ('move', 'share', 'unshare', 'set_role', 'leave', 'restore', 'mark_sensitive', 'mark_ordinary')
+        OR l.call_action = 'create' AND EXISTS (SELECT FROM context.circles c WHERE c.name = l.space))
+    GROUP BY l.call_id ORDER BY l.call_id DESC LIMIT least(p_limit, 100)
+  )
+  SELECT f.call_id, f.changed_at, f.agent_id,
+    coalesce(g.custom_name, g.default_name, CASE WHEN g.agent_id IS NOT NULL THEN 'Unidentified apps' END), f.call_action, f.allowed,
+    -- After a click the log also says who asked.
+    nullif(CASE WHEN f.allowed AND starts_with(why.reason, why.asked) THEN ltrim(substr(why.reason, length(why.asked) + 1), ': ')
+      ELSE why.reason END, ''),
+    main.records, CASE WHEN f.table_name IN ('context.circles', 'context.circle_members', 'context.record_circles') THEN f.space END,
+    nullif(context.person_name((v.data ->> 'user_id')::uuid), ''),
+    context._action_record((v.data ->> 'to_id')::uuid), v.data ->> 'relation',
+    CASE WHEN main.records_count <= 1 THEN f.old_data ->> v.field END,
+    CASE WHEN f.call_action = 'create' AND f.record_id IS NOT NULL THEN f.space ELSE f.new_data ->> v.field END,
+    main.changed, also.effects
+  FROM calls c
+  CROSS JOIN LATERAL (
+    SELECT l.* FROM context.audit_log l
+    WHERE l.changed_by = context.acting_user_id() AND l.call_id = c.call_id AND l.call_action IS NOT NULL ORDER BY l.id LIMIT 1) f
+  LEFT JOIN context.agents g ON g.user_id = f.changed_by AND g.agent_id = f.agent_id
+  LEFT JOIN context.record_versions saved ON saved.id = f.version_id
+  CROSS JOIN LATERAL (
+    SELECT coalesce(saved.change_reason, f.change_reason)::text AS reason,
+      'Asked by ' || coalesce(g.default_name, 'an unidentified app') AS asked) why
+  CROSS JOIN LATERAL (
+    SELECT coalesce(f.new_data, f.old_data) AS data, CASE f.table_name
+      WHEN 'context.records' THEN 'space' WHEN 'context.record_circles' THEN 'access'
+      WHEN 'context.record_members' THEN 'role' WHEN 'context.circle_members' THEN 'role' END AS field) v
+  CROSS JOIN LATERAL (
+    SELECT coalesce(jsonb_agg(context._action_record(x.record_id, x.archived, x.version) ORDER BY x.first) FILTER (WHERE x.record_id IS NOT NULL), '[]') AS records,
+      count(x.record_id) AS records_count, (
+        SELECT array_agg(DISTINCT d.field) FROM context.audit_log l CROSS JOIN unnest(l.changed_fields) d (field)
+        WHERE f.call_action = 'update' AND l.changed_by = f.changed_by AND l.call_id = f.call_id AND l.call_action = 'update') AS changed
+    FROM (
+      SELECT l.record_id, (l.new_data ->> 'version')::integer AS version, min(l.id) AS first,
+        max(l.revision) FILTER (WHERE f.call_action = 'archive') AS archived
+      FROM context.audit_log l
+      WHERE l.changed_by = f.changed_by AND l.call_id = f.call_id AND l.call_action = f.call_action GROUP BY 1, 2
+    ) x
+  ) main
+  CROSS JOIN LATERAL (
+    SELECT coalesce(jsonb_agg(jsonb_build_object('action', e.action, 'member', nullif(context.person_name(e.member), ''),
+      'circle', e.circle, 'became', e.became, 'other', e.other, 'relation', e.relation, 'records', e.records) ORDER BY e.first), '[]') AS effects
+    FROM (
+      SELECT x.action, x.member, x.circle, x.became, r.other, x.relation, min(x.id) AS first, jsonb_agg(r.record ORDER BY x.id) AS records
+      FROM (
+        SELECT l.id, l.record_id, coalesce(l.call_action, CASE l.table_name
+            WHEN 'context.record_members' THEN 'share' WHEN 'context.record_circles' THEN 'unshare'
+            WHEN 'context.records' THEN CASE WHEN 'space' = ANY(l.changed_fields) THEN 'move' END END) AS action,
+          (coalesce(l.new_data, l.old_data) ->> 'user_id')::uuid AS member,
+          CASE l.table_name WHEN 'context.record_circles' THEN l.space END AS circle,
+          coalesce(l.new_data ->> 'role', l.new_data ->> 'access', l.new_data ->> 'space') AS became,
+          (coalesce(l.new_data, l.old_data) ->> 'to_id')::uuid AS other_id, coalesce(l.new_data, l.old_data) ->> 'relation' AS relation,
+          (l.new_data ->> 'version')::integer AS version
+        FROM context.audit_log l
+        WHERE l.changed_by = f.changed_by AND l.call_id = f.call_id AND l.record_id IS NOT NULL
+          AND l.call_action IS DISTINCT FROM f.call_action
+      ) x
+      CROSS JOIN LATERAL (
+        SELECT context._action_record(x.record_id, p_version => x.version) AS record, context._action_record(x.other_id) AS other) r
+      -- A record that moves leaves the circle that it came from.
+      WHERE x.action IS NOT NULL AND r.record ->> 'title' IS NOT NULL AND (x.other_id IS NULL OR r.other ->> 'title' IS NOT NULL)
+        AND NOT (f.call_action = 'move' AND x.action = 'unshare')
+      GROUP BY x.action, x.member, x.circle, x.became, r.other, x.relation
+    ) e
+  ) also
+  ORDER BY f.call_id DESC
+$$;
+GRANT EXECUTE ON FUNCTION context.assistant_actions(text, boolean, uuid, integer) TO myctx_user;
 
 -- Membership, sharing and edits can happen in the same transaction. now()
 -- is identical across those events. Use their actual order for new records.

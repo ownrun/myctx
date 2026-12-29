@@ -74,7 +74,7 @@ BEGIN
   THEN RAISE EXCEPTION 'FAIL: wrong history'; END IF;
   IF (SELECT count(*) FROM context.audit_log WHERE record_id = v_id AND version_id IS NOT NULL
         AND change_reason IS NULL AND old_data IS NULL AND new_data IS NULL) <> 3
-     OR EXISTS (SELECT FROM context.audit_log a WHERE a::text LIKE '%Flights%' OR a::text LIKE '%Trip Plan%') THEN
+     OR EXISTS (SELECT FROM context.audit_log WHERE concat(change_reason, changed_fields, old_data, new_data) ~ 'Flights|Trip Plan') THEN
     RAISE EXCEPTION 'FAIL: the log keeps a text or a reason';
   END IF;
 
@@ -142,7 +142,7 @@ BEGIN
   PERFORM pg_temp.sensitive(v_id);
   UPDATE context.records SET space = 'v_family' WHERE id = v_id;
   IF (SELECT string_agg(format('%s %s %s %s', changed_fields, old_data, new_data, change_reason), '; ' ORDER BY id)
-      FROM (SELECT * FROM context.audit_log WHERE record_id = v_id ORDER BY id DESC LIMIT 3) a) IS DISTINCT FROM
+      FROM (SELECT id, changed_fields, old_data, new_data, change_reason FROM context.audit_log WHERE record_id = v_id ORDER BY id DESC LIMIT 3) a) IS DISTINCT FROM
     '{prefix}   for the family; {sensitive} {"sensitive": false} {"sensitive": true} for the family; '
     || '{space} {"space": "v_alice"} {"space": "v_family"} for the family'
   THEN RAISE EXCEPTION 'FAIL: wrong entries for prefix, sensitive and space'; END IF;

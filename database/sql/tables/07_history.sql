@@ -18,6 +18,12 @@ CREATE TABLE context.audit_log (
   changed_fields text[] DEFAULT '{}' NOT NULL,
   old_data jsonb,
   new_data jsonb,
+  -- For a change by an assistant, or by a person who allowed it with a click. All that one call changed has the same
+  -- call_id, which is in the order of time. What only followed from the change has no call_action.
+  agent_id context.agent_id,
+  call_id uuid,
+  call_action context.call_action,
+  allowed boolean,
   CONSTRAINT audit_log_action_check CHECK (action IN ('INSERT', 'UPDATE', 'DELETE', 'READ')),
   CONSTRAINT audit_log_record CHECK (
     (record_id IS NULL) = (
@@ -52,6 +58,7 @@ CREATE INDEX idx_audit_log_changed_at ON context.audit_log (changed_at DESC, id 
 CREATE INDEX idx_audit_log_space ON context.audit_log (space, changed_at DESC);
 CREATE INDEX audit_log_record_time ON context.audit_log (record_id, changed_at DESC, id DESC);
 CREATE INDEX audit_log_version ON context.audit_log (version_id) WHERE version_id IS NOT NULL;
+CREATE INDEX audit_log_call ON context.audit_log (changed_by, call_id DESC, id) WHERE call_id IS NOT NULL;
 ALTER TABLE context.audit_log ENABLE ROW LEVEL SECURITY;
 COMMENT ON TABLE context.audit_log IS
 'Append-only, RLS-protected change history. It never holds texts or reasons of a save: version_id names the version that has them. App roles have SELECT only.';

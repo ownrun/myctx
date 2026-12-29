@@ -1,8 +1,10 @@
--- Act as a person in the console or as an assistant of that person. Only tests need it.
+-- Act as a person in the console or as an assistant of that person. Only tests need it. Each is a new call,
+-- as if it were a transaction of its own.
 CREATE FUNCTION pg_temp.console(p_user uuid) RETURNS void
 LANGUAGE sql AS $$
   SELECT set_config('myctx.user_id', p_user::text, true), set_config('myctx.scopes', 'console:full', true),
-    set_config('myctx.agent_id', '', true), set_config('myctx.secret_client', '', true), set_config('myctx.actor', 'console', true)
+    set_config('myctx.agent_id', '', true), set_config('myctx.secret_client', '', true), set_config('myctx.actor', 'console', true),
+    set_config('myctx.call', '', true), set_config('myctx.asked_by', '', true)
 $$;
 
 CREATE FUNCTION pg_temp.client(p_name text) RETURNS jsonb
@@ -18,7 +20,7 @@ CREATE FUNCTION pg_temp.assistant(
 LANGUAGE plpgsql AS $$
 BEGIN
   PERFORM set_config('myctx.user_id', p_user::text, true), set_config('myctx.scopes', p_scopes, true),
-    set_config('myctx.actor', p_name, true),
+    set_config('myctx.actor', p_name, true), set_config('myctx.call', '', true), set_config('myctx.asked_by', '', true),
     set_config('myctx.secret_client', (pg_temp.client(p_name) || jsonb_build_object('binding', p_token))::text, true);
   PERFORM set_config('myctx.agent_id', o.id, true)
     FROM context.observe_agent(pg_temp.client(p_name), extract(epoch FROM now())::bigint + 3600) o;

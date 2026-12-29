@@ -1479,6 +1479,40 @@ async fn requests_of_the_old_rules_end() -> Result<()> {
     .await
 }
 
+// Nobody can say which assistant made an older change. An older server keeps the entries of the new one.
+#[tokio::test]
+async fn older_entries_name_no_assistant() -> Result<()> {
+    isolated(async |db| {
+        db.prepare().await?;
+        let owner = connect(&db.owner_url).await?;
+        let change = "SELECT set_config('myctx.agent_id', repeat('a', 64), true);
+            INSERT INTO context.audit_log (table_name, action, record_id, space) VALUES ('context.records', 'UPDATE', uuidv7(), 'mom')";
+        let named = async || -> Result<Vec<i32>> {
+            Ok(sqlx::query_scalar(
+                "SELECT num_nonnulls(agent_id, call_id, call_action, allowed) FROM context.audit_log ORDER BY id",
+            )
+            .fetch_all(&owner)
+            .await?)
+        };
+        owner.execute(change).await?;
+        assert_eq!(named().await?, [4]);
+        let before = RevertArgs {
+            database_url: None,
+            steps: None,
+            to: Some(20270108000001),
+            dry_run: false,
+            yes: true,
+        };
+        cmd_revert(&owner, &before).await?;
+        owner.execute(change).await?;
+        migrate(&owner).await?;
+        assert_eq!(named().await?, [0, 0]);
+        owner.close().await;
+        Ok(())
+    })
+    .await
+}
+
 // An existing deployment can install pgvector after its last upgrade.
 #[tokio::test]
 async fn embeddings_move_to_pgvector() -> Result<()> {

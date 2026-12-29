@@ -167,6 +167,8 @@ BEGIN
   IF NOT FOUND THEN
     RAISE EXCEPTION 'permission denied: no such earlier version' USING ERRCODE = '42501';
   END IF;
+  -- For the log, which cannot tell the new revision from an edit.
+  PERFORM set_config('myctx.restored', concat_ws(' ', p_id, p_revision + 1), true);
   v.id := uuidv7();
   -- An old version of a file does not know its tags and dates.
   IF v.tags IS NULL THEN

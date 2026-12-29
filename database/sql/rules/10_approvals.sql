@@ -416,6 +416,8 @@ BEGIN
   IF NOT FOUND THEN RETURN NULL; END IF;
   IF NOT p_allow THEN PERFORM context._count_denial(request.agent_id); END IF;
   PERFORM context._log_request(request, CASE WHEN p_allow THEN 'allow' ELSE 'deny' END, 'console');
+  -- For the log only. As its own agent_id, the change would have the rights of the assistant and not of the person.
+  IF p_allow THEN PERFORM set_config('myctx.asked_by', request.agent_id, true); END IF;
   PERFORM set_config('myctx.reason', (
     SELECT btrim(left(concat_ws(': ', 'Asked by ' || coalesce(a.default_name, 'an unidentified app'), request.why), 500))
     FROM context.agents a WHERE a.user_id = uid AND a.agent_id = request.agent_id), true);

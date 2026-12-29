@@ -766,6 +766,9 @@ Assigning an owner adds one. It does not remove the previous owner. See `myctx -
 - Server roles cannot change or delete entries in any of the three. The database owner can.
 - The texts are in the versions of a record, not in the log. The reason for a save is there too. When a version is removed for good, its text and reason go with it.
 - The version history shows versions only. The **Trash** page shows who deleted something. No screen shows the other entries in `context.audit_log`.
+- For a change by an assistant, the entry also says which assistant it was, what it did, in which call, and if the person allowed it with a click. No server role can read these columns. `context.assistant_actions` gives them only to the person whose assistant it is, and only in the console. Everybody else gets an empty list. No page shows it yet.
+- These entries have no title and no text. The list looks up the title when the person opens it, and leaves it out if they can neither find the record nor see it in the trash. The reason for a save comes from its version, as long as that is kept.
+- Entries stay until the record is removed for good. Then one is left, which says that it was removed, and it names no assistant.
 - Opening a sensitive record in the console is recorded, once per version in 10 minutes. So is every read with an approval, also of an ordinary record. Opening an ordinary record in another way is not recorded in the database.
 - The owners of a sensitive record see the latest reads in the console: who, which version, when, and whether it was the console or an assistant, by its default name. The name that a person gave the assistant stays private. An assistant that the person has forgotten appears without a name.
 - If writing a sign-in entry fails, the sign-in still goes ahead.

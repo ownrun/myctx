@@ -852,6 +852,56 @@ pub async fn pages_for_the_person(env: &TestServer) -> Result<()> {
     Ok(())
 }
 
+/// The log has one entry for each call, also for a click and an upload link, and none for the person.
+pub async fn what_assistants_did(env: &TestServer) -> Result<()> {
+    let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
+    let trip = env
+        .add_document(env.alice_id, &env.alice_space, "Trip", false)
+        .await?;
+    let bill = env
+        .add_document(env.alice_id, &env.alice_space, "Bill", false)
+        .await?;
+    let share = json!({
+        "action": "add_member", "ids": [trip, bill], "member": env.bob_role, "role": "read", "reason": "He asked"
+    });
+    env.tool_ok(&jwt, "manage_record_access", share).await?;
+    let delete = json!({ "action": "delete", "ids": [bill], "reason": "It is paid" });
+    let refused = env
+        .tool_err(&jwt, "manage_record", delete, "PERSON_REQUIRED")
+        .await?;
+    alice.answer_change(&refused, true).await?;
+    let link = json!({ "document_id": trip, "reason": "The ticket" });
+    let link = env.tool_ok(&jwt, "create_upload_link", link).await?;
+    let added = env
+        .http
+        .put(json_str(&link, "raw_upload_url")?)
+        .header("x-filename", "ticket.pdf")
+        .body("%PDF-1.4 ticket")
+        .send()
+        .await?;
+    assert!(added.status().is_success(), "{}", added.text().await?);
+
+    let list = async |user| -> Result<Vec<String>> {
+        let mut tx = env.begin_user_tx(user).await?;
+        Ok(sqlx::query_scalar(
+            "SELECT concat_ws(' ', action, (SELECT string_agg(r ->> 'title', '+') FROM jsonb_array_elements(records) r), member, allowed)
+             FROM context.assistant_actions()",
+        )
+        .fetch_all(&mut *tx)
+        .await?)
+    };
+    assert_eq!(
+        list(env.alice_id).await?,
+        [
+            "create ticket.pdf f".to_owned(),
+            "delete Bill t".to_owned(),
+            format!("share Trip+Bill {} f", env.bob_role),
+        ]
+    );
+    assert!(list(env.bob_id).await?.is_empty());
+    Ok(())
+}
+
 /// With a selection, the assistant works on what is in it, and nothing else gets in.
 pub async fn working_on_a_selection(env: &TestServer) -> Result<()> {
     let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);

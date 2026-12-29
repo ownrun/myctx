@@ -186,6 +186,7 @@ BEGIN
     ('context.read_approved_pages(uuid)', format('SELECT context.read_approved_pages(%L)', pg_temp.current_version(secret))),
     ('context.log_opened(uuid)', format('SELECT ''logged'' FROM context.log_opened(%L)', pg_temp.current_version(secret))),
     ('context.record_reads(uuid)', format('SELECT person FROM context.record_reads(%L)', secret)),
+    ('context.assistant_actions(text,boolean,uuid,integer)', 'SELECT action FROM context.assistant_actions()'),
     ('context.can_forget_agent(text)', 'SELECT context.can_forget_agent(repeat(''a'', 64))'),
     ('context.forget_agent(text)', 'SELECT context.forget_agent(repeat(''a'', 64))'),
     ('context.limit_new_agents(boolean)', 'SELECT context.limit_new_agents(true)'),

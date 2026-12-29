@@ -165,6 +165,11 @@ async fn pages_for_the_person() -> Result<()> {
 }
 
 #[tokio::test]
+async fn what_assistants_did() -> Result<()> {
+    with_server(async |env| approvals::what_assistants_did(env).await).await
+}
+
+#[tokio::test]
 async fn assistants_of_a_record() -> Result<()> {
     with_server(async |env| approvals::assistants_of_a_record(env).await).await
 }
