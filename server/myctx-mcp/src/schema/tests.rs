@@ -4,21 +4,22 @@ use myctx_types::{
 use rstest::rstest;
 use schemars::schema_for;
 
-use super::approvals::CreateApprovalLinkInput;
-use super::files::SearchFilesInput;
-use super::manage::{ManageRecordAction, ManageRecordInput};
-use super::records::validate_body_offset;
-use super::save::normalize_search_aliases;
-use super::sharing::{
+use super::access::approvals::CreateApprovalLinkInput;
+use super::access::sharing::{
     CircleLinkAccess, ManageCircleAction, ManageCircleInput, ManageRecordAccessAction,
-    ManageRecordAccessInput, ManageRecordLinksAction, ManageRecordLinksInput,
+    ManageRecordAccessInput,
 };
+use super::records::links::{ManageRecordLinksAction, ManageRecordLinksInput};
+use super::records::manage::{ManageRecordAction, ManageRecordInput};
+use super::records::read::validate_body_offset;
+use super::records::save::normalize_search_aliases;
+use super::search::SearchFilesInput;
 use super::sources::{
     EmailSearchThreadMember, GetSourceDocumentInput, ImportSourceDocumentInput, ManageSourceAction,
     ManageSourceInput, SearchSourcesInput, SourceSearchHit, parse_imap_date_filter,
     validate_imap_search_term,
 };
-use super::uploads::{UploadFileInput, decode_upload_content};
+use super::transfers::{UploadFileInput, decode_upload_content};
 use super::*;
 
 #[rstest]

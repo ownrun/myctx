@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use leptos::ev;
 use leptos::prelude::*;
-use myctx_console_api::content::{ContentDocumentSummary, ContentOverviewResponse};
+use myctx_console_api::search::{ContentDocumentSummary, ContentOverviewResponse};
 use myctx_types::{RecordKind, RecordUuid};
 
 use crate::api::{ApiClientError, ConsoleApi};
@@ -1032,7 +1032,8 @@ pub fn CommandPalette(
 #[cfg(test)]
 mod tests {
     use myctx_console_api::Timestamp;
-    use myctx_console_api::content::{AclRole, CircleSummary, SpaceSummary};
+    use myctx_console_api::access::AclRole;
+    use myctx_console_api::search::{CircleSummary, SpaceSummary};
     use myctx_types::{PageNumber, SpaceName};
 
     use super::*;

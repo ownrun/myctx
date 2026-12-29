@@ -1,10 +1,11 @@
 use leptos::prelude::*;
-use myctx_console_api::content::{CreateDocumentLinkRequest, DeleteDocumentLinkRequest, RecordRef};
+use myctx_console_api::access::RecordRef;
+use myctx_console_api::records::{CreateDocumentLinkRequest, DeleteDocumentLinkRequest};
 use myctx_types::{LinkRelation, RecordKind, RecordUuid};
 
 use super::FilePage;
 use crate::components::{RecordPicker, RouteLink};
-use crate::pages::documents::access::{SharingOffer, SharingOfferDialog};
+use crate::pages::access::sharing::{SharingOffer, SharingOfferDialog};
 use crate::routes::ConsoleRoute;
 use crate::ui::SectionHead;
 

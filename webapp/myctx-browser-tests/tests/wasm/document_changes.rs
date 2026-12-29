@@ -9,12 +9,14 @@ use myctx_browser_tests::fixtures::{
 };
 use myctx_browser_tests::{FilePayload, NameMatch, Page, RouteAction, WasmTestEnv};
 use myctx_console_api::OkResponse;
+use myctx_console_api::access::CannotSee;
 use myctx_console_api::auth::UploadCapabilitiesView;
-use myctx_console_api::content::{
-    CannotSee, ContentDocumentDetailResponse, ContentDocumentLinkMutationResponse,
+use myctx_console_api::records::{
+    ContentDocumentDetailResponse, ContentDocumentLinkMutationResponse,
     ContentDocumentMutationResponse, ContentDocumentVersionsResponse, ContentVersionDetailResponse,
-    ContentVersionSummary, DeleteDocumentLinkResponse, DeleteRecordResponse, FilesResponse,
+    ContentVersionSummary, DeleteDocumentLinkResponse, DeleteRecordResponse,
 };
+use myctx_console_api::search::FilesResponse;
 use myctx_types::{
     AclRole, CircleName, LinkRelation, RecordPrefix, RecordUuid, Username, VersionUuid,
 };
@@ -47,7 +49,7 @@ async fn accept_patches(
                 return RouteAction::json(&*doc);
             }
             RouteAction::from_result(
-                req.post_data_as::<myctx_console_api::content::UpdateContentDocumentRequest>()
+                req.post_data_as::<myctx_console_api::records::UpdateContentDocumentRequest>()
                     .and_then(|change| {
                         if let Some(prefix) = change.prefix {
                             doc.prefix = prefix;

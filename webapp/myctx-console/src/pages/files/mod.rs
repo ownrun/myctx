@@ -12,8 +12,9 @@ use std::time::Duration;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use myctx_console_api::access::RecordRef;
 use myctx_console_api::auth::UploadCapabilitiesView;
-use myctx_console_api::content::{ContentOverviewResponse, FileListEntry, RecordRef};
+use myctx_console_api::search::{ContentOverviewResponse, FileListEntry};
 use myctx_types::{SpaceName, UserId};
 
 pub use self::model::FilesFilter;
@@ -23,10 +24,10 @@ use self::toolbar::{
     FilesActiveChips, FilesDesktopTopbar, FilesIntroRow, FilesMobileFilterbar, FilesToolbarState,
 };
 use self::upload_picker::{AttachDocument, FilesUploadPicker, UploadPickerState};
+use super::access::sharing::{SharingOffer, SharingOfferDialog};
+use super::transfers::engine::UploadController;
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::components::{KnownPrefixes, ResolvedShellTopbar};
-use crate::pages::documents::access::{SharingOffer, SharingOfferDialog};
-use crate::pages::documents::attachments::UploadController;
 use crate::routes::{ConsoleRoute, FlashMessage};
 use crate::ui::{
     AliveGuard, FileDropTracker, FilePreviewModal, FlashError, GenCounter, PreviewTarget,

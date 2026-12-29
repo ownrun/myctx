@@ -8,23 +8,23 @@
 //! Keep this crate free of server (`axum`, `sqlx`, `tokio`) and browser (`leptos`, `web-sys`)
 //! frameworks so both native and `wasm32-unknown-unknown` builds can import it directly.
 
-pub mod agents;
+pub mod access;
 pub mod auth;
-pub mod circles;
-pub mod content;
 pub mod endpoint;
 pub mod endpoints;
 mod query;
+pub mod records;
+pub mod search;
 pub mod sources;
 #[cfg(test)]
 mod tests;
+pub mod transfers;
 
 use std::fmt;
 use std::str::FromStr;
 
 pub use jiff::Timestamp;
 pub use jiff::civil::Date;
-use myctx_types::{AclRole, CircleAccess, CircleName, Username};
 pub use query::QueryValues;
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -237,22 +237,4 @@ pub struct ApiErrorBody {
     pub reauth_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub details: Option<serde_json::Value>,
-}
-
-/// Portable document member ACL entry serialized across Console responses.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DocumentMemberView {
-    pub member: Username,
-    pub role: AclRole,
-    /// They see what was current then, and everything after that.
-    pub added_at: Timestamp,
-}
-
-/// Portable linked circle entry on a document serialized across Console responses.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DocumentCircleView {
-    pub circle: CircleName,
-    pub access: CircleAccess,
-    /// They see what was current then, and everything after that.
-    pub added_at: Timestamp,
 }

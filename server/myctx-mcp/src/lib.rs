@@ -26,17 +26,19 @@ use rmcp::{ErrorData as McpError, RoleServer, ServerHandler, tool, tool_handler,
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::schema::approvals::CreateApprovalLinkInput;
-use crate::schema::assistants::ManageAssistantInput;
-use crate::schema::files::{GetFileInput, SearchFilesInput};
-use crate::schema::manage::ManageRecordInput;
-use crate::schema::records::{GetRecordInput, OrientInput, SearchRecordsInput};
-use crate::schema::save::SaveRecordInput;
-use crate::schema::sharing::{ManageCircleInput, ManageRecordAccessInput, ManageRecordLinksInput};
+use crate::schema::access::approvals::CreateApprovalLinkInput;
+use crate::schema::access::assistants::ManageAssistantInput;
+use crate::schema::access::sharing::{ManageCircleInput, ManageRecordAccessInput};
+use crate::schema::records::files::GetFileInput;
+use crate::schema::records::links::ManageRecordLinksInput;
+use crate::schema::records::manage::ManageRecordInput;
+use crate::schema::records::read::GetRecordInput;
+use crate::schema::records::save::SaveRecordInput;
+use crate::schema::search::{OrientInput, SearchFilesInput, SearchRecordsInput};
 use crate::schema::sources::{
     GetSourceDocumentInput, ImportSourceDocumentInput, ManageSourceInput, SearchSourcesInput,
 };
-use crate::schema::uploads::{CreateUploadLinkInput, UploadFileInput};
+use crate::schema::transfers::{CreateUploadLinkInput, UploadFileInput};
 pub use crate::tools::ToolDeps;
 
 #[derive(Debug, Serialize)]

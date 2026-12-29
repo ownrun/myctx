@@ -4,7 +4,8 @@ use std::sync::atomic::Ordering;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_console_api::content::{ChangeRecordsRequest, ContentDocumentSummary};
+use myctx_console_api::records::ChangeRecordsRequest;
+use myctx_console_api::search::ContentDocumentSummary;
 use myctx_types::{MAX_BULK_ARCHIVE_IDS, RecordUuid};
 
 use super::model::is_archivable_row;

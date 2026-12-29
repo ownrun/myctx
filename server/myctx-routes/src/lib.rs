@@ -2,23 +2,25 @@
 //!
 //! Never knows: SQL, keys and stored secrets.
 
-mod circles;
-mod content;
+mod access;
+mod auth;
 mod cookies;
 mod error;
-mod files;
+mod headers;
 mod http;
 mod http_util;
-pub mod oauth;
 pub mod options;
+mod records;
 mod routes;
+mod search;
 mod session;
 #[cfg(test)]
 mod test_support;
+mod transfers;
 
 use std::sync::Arc;
 
-pub use files::links as file_links;
+pub use auth::oauth;
 use myctx_access::Access;
 use myctx_blobs::BlobStore;
 use myctx_oauth::{OAuthState, SignIns};
@@ -28,6 +30,7 @@ use myctx_search::Search;
 use myctx_sources::{Connections, SourcesHandle};
 use myctx_transfers::FileTransfers;
 pub use routes::router;
+pub use transfers::links as file_links;
 
 use crate::options::HttpOptions;
 

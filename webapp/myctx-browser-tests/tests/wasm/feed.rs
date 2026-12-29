@@ -7,7 +7,7 @@ use myctx_browser_tests::fixtures::{
     signed_in_me_builder, space_summary,
 };
 use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
-use myctx_console_api::content::{PrefixSummary, PrefixesResponse};
+use myctx_console_api::search::{PrefixSummary, PrefixesResponse};
 use myctx_console_api::sources::{
     EmailAttachmentMetaView, EmailFeedCountsView, EmailFeedHitView, EmailFeedResponse,
     EmailFeedSourceStatusView, EmailImportPayload, EmailImportStatusWire, EmailPreviewPayload,

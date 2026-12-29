@@ -8,21 +8,22 @@ use std::sync::atomic::Ordering;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_console_api::auth::UploadCapabilitiesView;
-use myctx_console_api::content::{ChangeRecordsRequest, ContentDocumentDetailResponse};
+use myctx_console_api::records::{ChangeRecordsRequest, ContentDocumentDetailResponse};
 use myctx_types::{RecordKind, RecordUuid, SpaceName, UserId, Username};
 use wasm_bindgen::JsCast;
 
 use self::details::DetailsForm;
 use self::documents::DocumentsSection;
 use self::versions::VersionsSection;
-use crate::api::upload::UploadPhase;
-use crate::api::{ApiCall, ApiClientError, ConsoleApi, build_file_download_url};
+use crate::api::transfers::build_file_download_url;
+use crate::api::transfers::upload::UploadPhase;
+use crate::api::{ApiCall, ApiClientError, ConsoleApi};
 use crate::components::{Loaded, PageFrame, RouteLink};
-use crate::pages::documents::access::AccessPanel;
-use crate::pages::documents::attachments::{
-    ReplaceTarget, UploadController, UploadStagingAndProgress,
-};
-use crate::pages::documents::delete::{DeleteRecordDialog, RecordToDelete};
+use crate::pages::access::sharing::AccessPanel;
+use crate::pages::records::delete::{DeleteRecordDialog, RecordToDelete};
+use crate::pages::transfers::ReplaceTarget;
+use crate::pages::transfers::engine::UploadController;
+use crate::pages::transfers::upload_ui::UploadStagingAndProgress;
 use crate::routes::{ConsoleRoute, DocPanel, FlashMessage};
 use crate::ui::{
     AliveGuard, CopyButton, CopyFeedback, FilePreviewModal, GenCounter, IconName, PreviewTarget,
