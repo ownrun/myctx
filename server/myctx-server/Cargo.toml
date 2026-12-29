@@ -34,7 +34,6 @@ serde_json = { workspace = true }
 sqlx = { workspace = true }
 tokio = { workspace = true, features = ["net", "sync", "time"] }
 tower = { workspace = true }
-tower-http = { workspace = true }
 tracing = { workspace = true }
 uuid = { workspace = true }
 zeroize = { workspace = true }
@@ -44,7 +43,6 @@ age = { workspace = true }
 jsonwebtoken = { workspace = true }
 myctx-blobs = { workspace = true, features = ["test-util"] }
 myctx-sealing = { workspace = true }
-rstest = { workspace = true }
 url = { workspace = true }
 
 [lints]

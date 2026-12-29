@@ -1,19 +1,8 @@
-use std::borrow::Cow;
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Context, Result};
-use axum::extract::{DefaultBodyLimit, Request, State};
-use axum::http::header::{
-    ACCEPT, ACCESS_CONTROL_ALLOW_ORIGIN, AUTHORIZATION, CACHE_CONTROL, CONTENT_SECURITY_POLICY,
-    CONTENT_TYPE, FORWARDED, HeaderName, HeaderValue, REFERRER_POLICY, WWW_AUTHENTICATE,
-    X_CONTENT_TYPE_OPTIONS,
-};
-use axum::http::{HeaderMap, Method, StatusCode};
-use axum::middleware::{self, Next};
-use axum::response::{IntoResponse, Response};
-use axum::routing::get;
-use axum::{Json, Router};
+use anyhow::Result;
+use axum::Router;
 use myctx_access::Access;
 use myctx_auth::{OAuthState, SignIns};
 use myctx_config::Config;
@@ -23,34 +12,11 @@ use myctx_mcp::ToolDeps;
 use myctx_plugins::{Connections, PluginsHandle};
 use myctx_records::Records;
 use myctx_requests::Requests;
-use myctx_routes::ConsoleState;
-use myctx_routes::file_links;
-use myctx_routes::oauth;
+use myctx_routes::{Readiness, WebServer};
 use myctx_search::Search;
 use myctx_transfers::{FileTransfers, FilesState};
-use tower::limit::ConcurrencyLimitLayer;
-use tower_http::cors::{AllowOrigin, CorsLayer};
-use tower_http::request_id::{
-    MakeRequestId, PropagateRequestIdLayer, RequestId, SetRequestIdLayer,
-};
-use tower_http::set_header::SetResponseHeaderLayer;
-use tower_http::timeout::TimeoutLayer;
-use tower_http::trace::TraceLayer;
-use uuid::Uuid;
 
 use crate::options::{http_options, mcp_options};
-
-const HEADER_REQUEST_ID: &str = "x-request-id";
-const HEADER_MCP_PROTOCOL_VERSION: HeaderName = HeaderName::from_static("mcp-protocol-version");
-const HEADER_MCP_SESSION_ID: HeaderName = HeaderName::from_static("mcp-session-id");
-const HEADER_MCP_METHOD: HeaderName = HeaderName::from_static("mcp-method");
-const HEADER_MCP_NAME: HeaderName = HeaderName::from_static("mcp-name");
-const HEADER_LAST_EVENT_ID: HeaderName = HeaderName::from_static("last-event-id");
-
-// They stay with the program, because the MCP Registry links to them there.
-const ICON_PNG: &[u8] = include_bytes!("../../myctx/assets/icon.png");
-const ICON_SVG: &[u8] = include_bytes!("../../myctx/assets/icon.svg");
-const FAVICON_ICO: &[u8] = include_bytes!("../../myctx/assets/favicon.ico");
 
 /// All wired runtime components needed to assemble the HTTP application router.
 pub struct ServerComponents {
@@ -61,30 +27,7 @@ pub struct ServerComponents {
     pub plugins: Option<PluginsHandle>,
 }
 
-#[derive(Clone)]
-struct HealthState {
-    config: Arc<Config>,
-    pools: DbPools,
-    transfers: Arc<FileTransfers>,
-}
-
-#[derive(Clone, Default)]
-struct UuidV7RequestId;
-
-impl MakeRequestId for UuidV7RequestId {
-    fn make_request_id<B>(&mut self, _request: &http::Request<B>) -> Option<RequestId> {
-        let id = Uuid::now_v7().to_string();
-        HeaderValue::from_str(&id).ok().map(RequestId::new)
-    }
-}
-
-/// Assemble the complete Axum router for `myctx`:
-/// - `/.well-known/oauth-protected-resource{,/mcp}` (permissive CORS), `/oauth/callback`, and `/oauth/backchannel-logout/{provider_id}` (30s timeout)
-/// - `/invite/{token}` and `POST /invite/accept` (30s timeout, 4 KiB body cap)
-/// - `/mcp` (`rmcp 3.13` stateless Streamable HTTP + external-AS Bearer JWT + strict CORS + 30s timeout + concurrency limit)
-/// - `/f/raw`, `/u/{tok}`, `/u/{tok}/raw` (120s timeout; route-scoped streaming body limit)
-/// - `/healthz` (unauthenticated liveness) & `/readyz` (rejects proxied requests via `X-Forwarded-*`)
-/// - Safe `TraceLayer` + `UUIDv7` `x-request-id` logging ONLY redacted `uri.path()` (never query strings or secrets).
+/// Create the services, and give them to the web server and to the tools of assistants.
 pub fn build_app(components: ServerComponents) -> Result<Router> {
     let ServerComponents {
         config,
@@ -100,36 +43,7 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
     let search = Search::new(Arc::new(search_options(&config)), pools.clone());
     let sign_ins = SignIns::new(pools.clone());
     let connections = Connections::new(pools.clone(), crate::plugins::plugins());
-    let mcp_timeout = config.server.mcp_request_timeout;
-    let file_timeout = config.server.file_request_timeout;
-
-    let http = Arc::new(http_options(&config));
-
-    // 1. External-AS RFC 9728 PRM, OIDC callback, and Back-Channel Logout routes.
-    let sign_in = oauth::SignInState {
-        options: http.clone(),
-        oauth: oauth.clone(),
-    };
-    let oauth_routes = oauth::router(sign_in.clone())
-        .layer(middleware::from_fn(well_known_cors_middleware))
-        .layer(DefaultBodyLimit::max(16 * 1024))
-        .layer(ConcurrencyLimitLayer::new(8))
-        .layer(TimeoutLayer::with_status_code(
-            StatusCode::REQUEST_TIMEOUT,
-            Duration::from_secs(30),
-        ));
-
-    // 1b. Self-service invite confirmation & double-CSRF acceptance routes (`/invite/{token}`, `POST /invite/accept`).
-    let invite_routes = oauth::invite_router(sign_in.clone())
-        .layer(DefaultBodyLimit::max(4 * 1024))
-        .layer(ConcurrencyLimitLayer::new(8))
-        .layer(TimeoutLayer::with_status_code(
-            StatusCode::REQUEST_TIMEOUT,
-            Duration::from_secs(30),
-        ));
-
-    // 2. /mcp Streamable HTTP service (Bearer auth -> concurrency/timeout -> security headers -> strict CORS).
-    let mcp_service = myctx_mcp::streamable_http_service(ToolDeps {
+    let mcp = myctx_mcp::streamable_http_service(ToolDeps {
         options: Arc::new(mcp_options(&config)?),
         access: access.clone(),
         records: records.clone(),
@@ -139,78 +53,10 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
         transfers: files.transfers.clone(),
         plugins: plugins.clone(),
     })?;
-    let mcp_cors = build_mcp_cors(&config)?;
-
-    let mcp_routes = Router::new()
-        .route_service("/mcp", mcp_service)
-        .route_layer(middleware::from_fn_with_state(
-            sign_in,
-            oauth::bearer_auth_middleware,
-        ))
-        .layer(ConcurrencyLimitLayer::new(config.server.mcp_max_concurrent))
-        .layer(TimeoutLayer::with_status_code(
-            StatusCode::REQUEST_TIMEOUT,
-            mcp_timeout,
-        ))
-        .layer(SetResponseHeaderLayer::if_not_present(
-            CACHE_CONTROL,
-            HeaderValue::from_static("no-store"),
-        ))
-        .layer(SetResponseHeaderLayer::if_not_present(
-            X_CONTENT_TYPE_OPTIONS,
-            HeaderValue::from_static("nosniff"),
-        ))
-        .layer(SetResponseHeaderLayer::if_not_present(
-            REFERRER_POLICY,
-            HeaderValue::from_static("no-referrer"),
-        ))
-        .layer(mcp_cors);
-
-    // 3. Mobile file gateway routes (concurrency limit + route-scoped timeouts: standard routes keep
-    // `file_request_timeout`, while `PUT /u/{tok}/multipart/{upload_id}/parts/{part_number}`
-    // receives at least 360s so slow uplinks can stream 16-64 MiB parts cleanly).
     let transfers = files.transfers.clone();
-    let part_timeout = config
-        .server
-        .file_request_timeout
-        .max(Duration::from_secs(360));
-    let (file_standard, file_multipart_part) =
-        file_links::split_routers(files, config.server.public_base_url_trimmed());
-    let file_router = file_standard
-        .layer(ConcurrencyLimitLayer::new(16))
-        .layer(TimeoutLayer::with_status_code(
-            StatusCode::REQUEST_TIMEOUT,
-            file_timeout,
-        ))
-        .merge(
-            file_multipart_part
-                .layer(ConcurrencyLimitLayer::new(16))
-                .layer(TimeoutLayer::with_status_code(
-                    StatusCode::REQUEST_TIMEOUT,
-                    part_timeout,
-                )),
-        );
-
-    // 4. Health & readiness endpoints.
-    let health_state = HealthState {
-        config,
-        pools,
-        transfers: transfers.clone(),
-    };
-    let health_routes = Router::new()
-        .route("/healthz", get(healthz))
-        .route("/readyz", get(readyz))
-        .with_state(health_state);
-
-    let icon_routes = Router::new()
-        .route("/icon.png", get(serve_icon_png))
-        .route("/icon.svg", get(serve_icon_svg))
-        .route("/favicon.ico", get(serve_favicon_ico))
-        .route("/apple-touch-icon.png", get(serve_icon_png));
-
-    // 5. Root Web Console (`/` + `/login` + `/api/*`), always mounted even when `[plugins] enabled = false`.
-    let console_state = Arc::new(ConsoleState {
-        options: http,
+    let has_stores = !config.files.stores.is_empty();
+    myctx_routes::router(WebServer {
+        options: Arc::new(http_options(&config)),
         access,
         records,
         requests,
@@ -218,177 +64,11 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
         sign_ins,
         connections,
         oauth,
+        files,
         plugins,
-        transfers,
-    });
-    let console_routes = myctx_routes::router(console_state);
-
-    let req_id_header = HeaderName::from_static(HEADER_REQUEST_ID);
-
-    let app = Router::new()
-        .merge(oauth_routes)
-        .merge(invite_routes)
-        .merge(mcp_routes)
-        .merge(file_router)
-        .merge(health_routes)
-        .merge(icon_routes)
-        .merge(console_routes)
-        .layer(
-            TraceLayer::new_for_http().make_span_with(|req: &http::Request<_>| {
-                let req_id = req
-                    .headers()
-                    .get(HEADER_REQUEST_ID)
-                    .and_then(|v| v.to_str().ok())
-                    .unwrap_or("-");
-                let path = redact_log_path(req.uri().path());
-                tracing::info_span!(
-                    "http_request",
-                    request_id = %req_id,
-                    method = %req.method(),
-                    path = %path,
-                )
-            }),
-        )
-        .layer(PropagateRequestIdLayer::new(req_id_header.clone()))
-        .layer(SetRequestIdLayer::new(req_id_header, UuidV7RequestId));
-
-    Ok(app)
-}
-
-/// Redact capability, draft, and invite token path segments (`/f/<tok>`, `/f/<tok>/raw`, `/u/<tok>`,
-/// `/u/<tok>/raw`, `/u/<tok>/multipart/...`, `/api/plugins/draft/<tok>`, and its old addresses
-/// `/api/draft/<tok>` and `/sources/api/draft/<tok>`, `/invite/<tok>`) before writing structured logs. Query strings are never passed to this function
-/// or logged anywhere.
-pub fn redact_log_path(path: &str) -> Cow<'_, str> {
-    if let Some(rest) = path.strip_prefix("/f/") {
-        if rest.ends_with("/raw") {
-            return Cow::Borrowed("/f/[REDACTED]/raw");
-        }
-        return Cow::Borrowed("/f/[REDACTED]");
-    }
-    if let Some(rest) = path.strip_prefix("/u/") {
-        if let Some((_, tail)) = rest.split_once('/')
-            && (tail == "multipart" || tail.starts_with("multipart/"))
-        {
-            return Cow::Owned(format!("/u/[REDACTED]/{tail}"));
-        }
-        if rest.ends_with("/raw") {
-            return Cow::Borrowed("/u/[REDACTED]/raw");
-        }
-        return Cow::Borrowed("/u/[REDACTED]");
-    }
-    if path.starts_with("/api/plugins/draft/") {
-        return Cow::Borrowed("/api/plugins/draft/[REDACTED]");
-    }
-    if path.starts_with("/api/draft/") {
-        return Cow::Borrowed("/api/draft/[REDACTED]");
-    }
-    if path.starts_with("/sources/api/draft/") {
-        return Cow::Borrowed("/sources/api/draft/[REDACTED]");
-    }
-    if path.starts_with("/invite/") {
-        return Cow::Borrowed("/invite/[REDACTED]");
-    }
-    Cow::Borrowed(path)
-}
-
-fn build_mcp_cors(config: &Config) -> Result<CorsLayer> {
-    let origins = config
-        .server
-        .canonical_allowed_origins()
-        .iter()
-        .map(|raw| {
-            let hv = HeaderValue::from_str(raw)
-                .with_context(|| format!("invalid CORS allowed origin header value: {raw:?}"))?;
-            Ok(hv)
-        })
-        .collect::<Result<Vec<_>>>()?;
-
-    Ok(CorsLayer::new()
-        .allow_origin(AllowOrigin::list(origins))
-        .allow_methods([Method::GET, Method::POST, Method::DELETE, Method::OPTIONS])
-        .allow_headers([
-            AUTHORIZATION,
-            CONTENT_TYPE,
-            ACCEPT,
-            HEADER_LAST_EVENT_ID,
-            HEADER_MCP_PROTOCOL_VERSION,
-            HEADER_MCP_SESSION_ID,
-            HEADER_MCP_METHOD,
-            HEADER_MCP_NAME,
-        ])
-        .expose_headers([WWW_AUTHENTICATE, HEADER_MCP_SESSION_ID])
-        .allow_credentials(false))
-}
-
-async fn well_known_cors_middleware(req: Request, next: Next) -> Response {
-    let is_well_known = req.uri().path().starts_with("/.well-known/");
-    if !is_well_known {
-        return next.run(req).await;
-    }
-
-    let mut resp = if req.method() == Method::OPTIONS {
-        StatusCode::NO_CONTENT.into_response()
-    } else {
-        next.run(req).await
-    };
-
-    let headers = resp.headers_mut();
-    headers.insert(
-        axum::http::header::ACCESS_CONTROL_ALLOW_ORIGIN,
-        HeaderValue::from_static("*"),
-    );
-    headers.insert(
-        axum::http::header::ACCESS_CONTROL_ALLOW_METHODS,
-        HeaderValue::from_static("GET, OPTIONS"),
-    );
-    headers.insert(
-        axum::http::header::ACCESS_CONTROL_ALLOW_HEADERS,
-        HeaderValue::from_static(
-            "Authorization, Content-Type, MCP-Protocol-Version, Mcp-Method, Mcp-Name",
-        ),
-    );
-    resp
-}
-
-async fn serve_icon_png() -> Response {
-    icon_response(ICON_PNG, "image/png", false)
-}
-
-async fn serve_icon_svg() -> Response {
-    icon_response(ICON_SVG, "image/svg+xml; charset=utf-8", true)
-}
-
-async fn serve_favicon_ico() -> Response {
-    icon_response(FAVICON_ICO, "image/x-icon", false)
-}
-
-fn icon_response(bytes: &'static [u8], content_type: &'static str, sandbox_svg: bool) -> Response {
-    let mut resp = (StatusCode::OK, bytes).into_response();
-    let headers = resp.headers_mut();
-    headers.insert(CONTENT_TYPE, HeaderValue::from_static(content_type));
-    headers.insert(
-        CACHE_CONTROL,
-        HeaderValue::from_static("public, max-age=86400"),
-    );
-    headers.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
-    headers.insert(ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
-    if sandbox_svg {
-        headers.insert(
-            CONTENT_SECURITY_POLICY,
-            HeaderValue::from_static("default-src 'none'; sandbox"),
-        );
-    }
-    resp
-}
-
-async fn healthz() -> Response {
-    let mut resp = (StatusCode::OK, Json(serde_json::json!({ "status": "ok" }))).into_response();
-    resp.headers_mut()
-        .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    resp.headers_mut()
-        .insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
-    resp
+        mcp,
+        ready: Arc::new(move || Box::pin(readiness(pools.clone(), transfers.clone(), has_stores))),
+    })
 }
 
 /// The response only says "error", so the reason goes to the log.
@@ -399,31 +79,20 @@ fn ready_or_warn<T>(component: &str, check: anyhow::Result<T>) -> bool {
     check.is_ok()
 }
 
-async fn readyz(State(state): State<HealthState>, headers: HeaderMap) -> Response {
-    // Reject any request arriving via a reverse proxy (prevents Public VPS Caddy from exposing /readyz).
-    if headers.contains_key("x-forwarded-for")
-        || headers.contains_key("x-forwarded-proto")
-        || headers.contains_key(FORWARDED)
-    {
-        let mut resp = StatusCode::NOT_FOUND.into_response();
-        resp.headers_mut()
-            .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
-        return resp;
-    }
-
+async fn readiness(pools: DbPools, transfers: Arc<FileTransfers>, has_stores: bool) -> Readiness {
     let db_check = tokio::time::timeout(
         Duration::from_secs(2),
-        sqlx::query_scalar::<_, i32>("SELECT 1").fetch_one(state.pools.system()),
+        sqlx::query_scalar::<_, i32>("SELECT 1").fetch_one(pools.system()),
     )
     .await
     .map_err(anyhow::Error::from)
     .and_then(|res| Ok(res?));
     let db_ok = ready_or_warn("database", db_check);
 
-    let blob_ok = !state.config.files.stores.is_empty() && {
+    let blob_ok = has_stores && {
         let blob_check = tokio::time::timeout(
             Duration::from_secs(2),
-            tokio::task::spawn_blocking(move || state.transfers.check_local_stores()),
+            tokio::task::spawn_blocking(move || transfers.check_local_stores()),
         )
         .await
         .map_err(anyhow::Error::from)
@@ -431,36 +100,25 @@ async fn readyz(State(state): State<HealthState>, headers: HeaderMap) -> Respons
         ready_or_warn("blob_store", blob_check)
     };
 
-    let (status, overall) = if db_ok && blob_ok {
-        (StatusCode::OK, "ready")
-    } else {
-        (StatusCode::SERVICE_UNAVAILABLE, "not_ready")
-    };
-
-    let body = serde_json::json!({
-        "status": overall,
-        "db": if db_ok { "ok" } else { "error" },
-        "blob_store": if blob_ok { "ok" } else { "error" },
-    });
-    let mut resp = (status, Json(body)).into_response();
-    resp.headers_mut()
-        .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    resp.headers_mut()
-        .insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
-    resp
+    Readiness {
+        database: db_ok,
+        blob_store: blob_ok,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
+    use anyhow::Context as _;
+    use axum::Json;
     use axum::body::{Body, to_bytes};
     use axum::http::{Method, Request, StatusCode, header};
+    use axum::routing::get;
     use myctx_auth::OAuthState;
     use myctx_blobs::LocalPlaintextBlobStore;
     use myctx_config::{Config, RuntimeSecrets};
     use myctx_db::db::DbPools;
-    use myctx_routes::oauth::www_authenticate_header;
     use sqlx::postgres::PgPoolOptions;
     use tower::ServiceExt as _;
 
@@ -545,42 +203,6 @@ blob_dir = "{}"
             plugins: None,
         })?;
         Ok((app, config, blob_dir))
-    }
-
-    #[rstest::rstest]
-    #[case::file_token("/f/secret-tok", "/f/[REDACTED]")]
-    #[case::file_raw_token("/f/secret-tok/raw", "/f/[REDACTED]/raw")]
-    #[case::upload_token("/u/secret-tok", "/u/[REDACTED]")]
-    #[case::upload_raw_token("/u/secret-tok/raw", "/u/[REDACTED]/raw")]
-    #[case::upload_multipart_init("/u/secret-tok/multipart/init", "/u/[REDACTED]/multipart/init")]
-    #[case::upload_multipart_part(
-        "/u/secret-tok/multipart/01950a1b-0000-7000-8000-000000000001/parts/3",
-        "/u/[REDACTED]/multipart/01950a1b-0000-7000-8000-000000000001/parts/3"
-    )]
-    #[case::upload_multipart_status(
-        "/u/secret-tok/multipart/01950a1b-0000-7000-8000-000000000001/status",
-        "/u/[REDACTED]/multipart/01950a1b-0000-7000-8000-000000000001/status"
-    )]
-    #[case::upload_multipart_complete(
-        "/u/secret-tok/multipart/01950a1b-0000-7000-8000-000000000001/complete",
-        "/u/[REDACTED]/multipart/01950a1b-0000-7000-8000-000000000001/complete"
-    )]
-    #[case::upload_multipart_abort(
-        "/u/secret-tok/multipart/01950a1b-0000-7000-8000-000000000001",
-        "/u/[REDACTED]/multipart/01950a1b-0000-7000-8000-000000000001"
-    )]
-    #[case::api_draft_token("/api/plugins/draft/secret-draft-tok", "/api/plugins/draft/[REDACTED]")]
-    #[case::old_draft_token("/api/draft/secret-draft-tok", "/api/draft/[REDACTED]")]
-    #[case::legacy_draft_token(
-        "/sources/api/draft/secret-draft-tok",
-        "/sources/api/draft/[REDACTED]"
-    )]
-    #[case::invite_token("/invite/secret-invite-tok", "/invite/[REDACTED]")]
-    #[case::invite_accept("/invite/accept", "/invite/[REDACTED]")]
-    #[case::mcp_unchanged("/mcp", "/mcp")]
-    #[case::healthz_unchanged("/healthz", "/healthz")]
-    fn log_path_redaction_cases(#[case] raw: &str, #[case] expected: &str) {
-        assert_eq!(redact_log_path(raw), expected);
     }
 
     #[tokio::test]
@@ -716,7 +338,8 @@ blob_dir = "{}"
     #[tokio::test]
     async fn healthz_readyz_proxy_guard_and_mcp_401_work() -> anyhow::Result<()> {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-        let (app, config, _blob_dir) = test_app_with_provider(&listener.local_addr()?.to_string())?;
+        let (app, _config, _blob_dir) =
+            test_app_with_provider(&listener.local_addr()?.to_string())?;
         let idp = Router::new().route(
             "/auth/v1/.well-known/openid-configuration",
             get(|| async {
@@ -736,7 +359,7 @@ blob_dir = "{}"
             .oneshot(Request::builder().uri("/healthz").body(Body::empty())?)
             .await?;
         assert_eq!(resp.status(), StatusCode::OK);
-        assert!(resp.headers().contains_key(HEADER_REQUEST_ID));
+        assert!(resp.headers().contains_key("x-request-id"));
         let bytes = to_bytes(resp.into_body(), 1024).await?;
         let v: serde_json::Value = serde_json::from_slice(&bytes)?;
         assert_eq!(v["status"], "ok");
@@ -778,7 +401,7 @@ blob_dir = "{}"
             .to_str()?;
         assert_eq!(
             www,
-            www_authenticate_header(&http_options(&config)).as_str()
+            r#"Bearer realm="myctx", resource_metadata="https://ctx.example.com/.well-known/oauth-protected-resource/mcp", scope="context:read""#
         );
         assert!(www.contains(
             r#"resource_metadata="https://ctx.example.com/.well-known/oauth-protected-resource/mcp""#

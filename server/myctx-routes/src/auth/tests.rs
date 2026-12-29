@@ -10,8 +10,8 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::*;
+use crate::console::router;
 use crate::http::*;
-use crate::router;
 use crate::test_support::*;
 
 #[test]

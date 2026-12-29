@@ -7,18 +7,12 @@ use axum::Router;
 use axum::body::{Body, to_bytes};
 use http::{Method, StatusCode, header};
 use jiff::{SignedDuration, Timestamp};
-use myctx_access::Access;
 use myctx_api_tests::app_with;
-use myctx_auth::SignIns;
-use myctx_plugins::Connections;
-use myctx_records::Records;
-use myctx_requests::Requests;
-use myctx_routes::ConsoleState;
-use myctx_routes::options::HttpOptions;
-use myctx_search::Search;
-use myctx_server::options::http_options;
+use myctx_config::{
+    EncryptionMode, LocalEncryptedConfig, RecipientPolicy, StoreConfig, StoreEncryptionConfig,
+};
 use myctx_test_support::fixtures::{TestServer, WebClient, build_multipart_body, json_str};
-use myctx_test_support::mocks::mock_plugins;
+use myctx_types::{StoreId, StoreName};
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
 
@@ -105,21 +99,25 @@ async fn uploads_need_a_store_that_accepts_files(
     person: &WebClient<'_>,
 ) -> Result<()> {
     for (accepts_files, expected) in [(false, StatusCode::FORBIDDEN), (true, StatusCode::CREATED)] {
-        let app = myctx_routes::router(Arc::new(ConsoleState {
-            options: Arc::new(HttpOptions {
-                accepts_files,
-                ..http_options(&env.config)
-            }),
-            access: Access::new(env.pools.clone()),
-            records: Records::new(env.pools.clone()),
-            requests: Requests::new(env.pools.clone(), env.config.server.trash_days),
-            search: Search::new(Arc::default(), env.pools.clone()),
-            sign_ins: SignIns::new(env.pools.clone()),
-            connections: Connections::new(env.pools.clone(), mock_plugins()),
-            oauth: env.oauth.clone(),
-            plugins: None,
-            transfers: env.files.transfers.clone(),
-        }));
+        let mut config = (*env.config).clone();
+        if !accepts_files {
+            config.files.default_store = StoreName::try_new("old")?;
+            let old_keys = StoreConfig::LocalEncrypted(Box::new(LocalEncryptedConfig {
+                blob_dir: env.blob_dir.clone(),
+                encryption: StoreEncryptionConfig {
+                    mode: EncryptionMode::Encrypted,
+                    recipient_policy: RecipientPolicy::LegacyReadOnly,
+                    recipients: vec![],
+                    store_id: Some(StoreId::now_v7()),
+                    active_gen: Some(1),
+                    min_next_gen: Some(2),
+                    generations: vec![],
+                },
+            }));
+            let name = config.files.default_store.clone();
+            config.files.stores.insert(name, old_keys);
+        }
+        let app = app_with(env, Arc::new(config))?;
         let form = build_multipart_body(
             "settings",
             &[],

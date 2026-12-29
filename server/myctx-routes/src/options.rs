@@ -10,6 +10,11 @@ pub struct HttpOptions {
     pub public_base_url: String,
     /// The address that assistants connect to.
     pub mcp_resource: String,
+    /// The websites whose pages may call `/mcp`.
+    pub mcp_allowed_origins: Vec<String>,
+    /// How many requests of assistants run at once.
+    pub mcp_max_concurrent: usize,
+    pub mcp_request_timeout: Duration,
     /// Show the list of tools without a sign-in.
     pub public_tool_list: bool,
     /// The first one is used when a person does not choose. There must be one.

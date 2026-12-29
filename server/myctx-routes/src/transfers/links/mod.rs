@@ -49,14 +49,8 @@ impl FromRef<LinksState> for Arc<FilesState> {
 /// - `POST /u/{tok}`: 2-phase locked streaming multipart upload (bounded `DefaultBodyLimit::max(max_blob_bytes + 1 MiB)`)
 /// - `PUT /u/{tok}/raw`: programmatic upload capped by the streaming reader (no `Origin`)
 /// - `/u/{tok}/multipart/*`: 5 resumable S3 multipart upload endpoints (init, parts, status, complete, abort)
-pub fn router(files: Arc<FilesState>, public_base_url: &str) -> Router {
-    let (standard, multipart_part) = split_routers(files, public_base_url);
-    standard.merge(multipart_part)
-}
-
-/// Split file gateway routes into `(standard_routes, multipart_part_route)` so callers such as
-/// `server.rs` can attach an extended timeout (`>= max(file_request_timeout, 360s)`) to
-/// `PUT /u/{tok}/multipart/{upload_id}/parts/{part_number}` without extending non-part routes.
+///
+/// The second router has only the part of a large upload, because it can take longer than the others.
 pub fn split_routers(files: Arc<FilesState>, public_base_url: &str) -> (Router, Router) {
     let max_body_bytes = usize::try_from(files.transfers.options().max_blob_bytes)
         .unwrap_or(usize::MAX)
