@@ -129,8 +129,16 @@ pub async fn get_upload_page(
     }
 
     // Check access again before rendering. The page says who can open the file, but does not name a document or file.
-    let readers = match cap.place.preflight(&state.pools, &cap.caller).await {
-        Ok(()) => cap.place.readers(&state.pools, &cap.caller).await,
+    let readers = match cap
+        .place
+        .preflight(state.transfers.records(), &cap.caller)
+        .await
+    {
+        Ok(()) => {
+            cap.place
+                .readers(state.transfers.records(), &cap.caller)
+                .await
+        }
         Err(err) => Err(err),
     };
     let readers = match readers {

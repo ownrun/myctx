@@ -121,7 +121,7 @@ async fn load_activity(
     state: &ConsoleState,
     session: &WebSessionUser,
 ) -> Result<Vec<AuthAuditEntryView>, ServiceError> {
-    let mut entries: Vec<_> = list_user_auth_audit_log(&state.pools, session.user_id, 50)
+    let mut entries: Vec<_> = list_user_auth_audit_log(&state.sign_ins, session.user_id, 50)
         .await?
         .into_iter()
         .map(auth_audit_entry_view)
@@ -141,7 +141,7 @@ async fn load_activity(
         .into_iter()
         .filter_map(|id| AgentId::try_new(id).ok())
         .collect();
-    let names = activity_names(&state.pools, &session.caller(), &records, &agents).await?;
+    let names = activity_names(&state.access, &session.caller(), &records, &agents).await?;
     entries
         .iter_mut()
         .filter_map(|entry| entry.details.as_object_mut())
@@ -277,7 +277,7 @@ async fn get_api_auth(
     State(state): State<Arc<ConsoleState>>,
     Session(session): Session,
 ) -> ApiResult {
-    let raw_sessions = list_user_web_sessions(&state.pools, session.user_id)
+    let raw_sessions = list_user_web_sessions(&state.sign_ins, session.user_id)
         .await
         .map_err(|err| {
             tracing::error!(error = %err, db_role = %session.db_role, "failed listing user web sessions");
@@ -287,7 +287,7 @@ async fn get_api_auth(
             )
         })?;
 
-    let raw_identities = list_user_identities(&state.pools, session.user_id)
+    let raw_identities = list_user_identities(&state.sign_ins, session.user_id)
         .await
         .map_err(|err| {
             tracing::error!(error = %err, db_role = %session.db_role, "failed listing user OIDC identities");

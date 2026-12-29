@@ -4,12 +4,13 @@ use jiff_sqlx::ToSqlx;
 use myctx_access::circles::require_document_owner;
 use myctx_access::rights::{RecordsToChange, check_seen, read_owned};
 use myctx_caller::{Caller, ErrorCode, ServiceError};
-use myctx_core::db::DbPools;
 use myctx_core::tx::UserTx;
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx, to_raw_uuids};
 use myctx_types::{RecordKind, RecordPrefix, RecordUuid, SpaceName, VersionUuid};
 use sqlx::Row;
 use uuid::Uuid;
+
+use crate::Records;
 
 #[derive(Debug, Clone)]
 pub struct TrashEntry {
@@ -37,7 +38,7 @@ pub struct OverdueTrash {
 }
 
 pub async fn list(
-    pools: &DbPools,
+    Records { pools }: &Records,
     caller: &Caller,
 ) -> Result<(Vec<TrashEntry>, OverdueTrash), ServiceError> {
     let tx = &mut pools.begin_read_tx(caller).await?;
@@ -76,7 +77,7 @@ pub async fn list(
 
 /// Delete records, all or none. Returns when they will be gone for good.
 pub async fn delete(
-    pools: &DbPools,
+    Records { pools }: &Records,
     caller: &Caller,
     records: &RecordsToChange,
     days: u16,
@@ -100,7 +101,7 @@ pub async fn delete(
 
 /// Delete one earlier version of a record. Returns when it will be gone for good.
 pub async fn delete_version(
-    pools: &DbPools,
+    Records { pools }: &Records,
     caller: &Caller,
     id: RecordUuid,
     expected_revision: i32,
@@ -154,7 +155,7 @@ fn not_there(err: sqlx::Error, message: &'static str) -> ServiceError {
 
 /// Restore a record, or one version, from the trash. Returns the revision of the record.
 pub async fn restore(
-    pools: &DbPools,
+    Records { pools }: &Records,
     caller: &Caller,
     id: RecordUuid,
     version: Option<VersionUuid>,
@@ -178,7 +179,7 @@ pub async fn restore(
 /// Delete a record or version in the trash for good, if it has been there since the caller saw it with this
 /// `purge_at`. The contents go with the next `myctx gc`.
 pub async fn delete_now(
-    pools: &DbPools,
+    Records { pools }: &Records,
     caller: &Caller,
     id: RecordUuid,
     version: Option<VersionUuid>,

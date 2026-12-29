@@ -9,6 +9,7 @@ use myctx_caller::Caller;
 use myctx_core::db::DbPools;
 use myctx_core::options::{PoolOptions, QuotaOptions};
 use myctx_database_tests::enroll_embeddings;
+use myctx_search::Search;
 use myctx_search::documents::{
     DocumentListRow, DocumentSortOrder, SearchDocumentsQuery, load_search_previews,
     query_search_documents,
@@ -212,9 +213,8 @@ async fn files_are_found_by_a_page_or_their_name() -> Result<()> {
     with_search(async |env, options, _, model, _| {
         let files @ [report, scan, name] = seed_files(env, model).await?;
         let ctx = console_caller(env);
-        let search = |text: &str| {
-            query_search_documents(&env.pools, &ctx, options, search_query(text, 9), 0..9)
-        };
+        let index = Search::new(Arc::new(options.clone()), env.pools.clone());
+        let search = |text: &str| query_search_documents(&index, &ctx, search_query(text, 9), 0..9);
         let ids =
             |hits: &[DocumentListRow]| hits.iter().map(|hit| hit.id.as_uuid()).collect::<Vec<_>>();
         let page = |number| PageNumber::try_new(number).ok();
@@ -248,14 +248,8 @@ async fn files_are_found_by_a_page_or_their_name() -> Result<()> {
         );
 
         let (_, reader) = assistant(env).await?;
-        let mut hits = query_search_documents(
-            &env.pools,
-            &reader,
-            options,
-            search_query("nebula", 9),
-            0..0,
-        )
-        .await?;
+        let mut hits =
+            query_search_documents(&index, &reader, search_query("nebula", 9), 0..0).await?;
         assert_eq!(ids(&hits), [report, scan, name]);
 
         // The passage is read later than the vector. A change in between leaves it out.
@@ -360,8 +354,8 @@ async fn check_revocation(
     (article, retained): (Uuid, Uuid),
 ) -> Result<()> {
     let (agent, ctx) = assistant(env).await?;
-    let search =
-        |text: &str| query_search_documents(&env.pools, &ctx, options, search_query(text, 2), 0..2);
+    let index = Search::new(Arc::new(options.clone()), env.pools.clone());
+    let search = |text: &str| query_search_documents(&index, &ctx, search_query(text, 2), 0..2);
     let before = search("nebula").await?;
     assert_eq!(
         before.iter().map(|r| r.id.as_uuid()).collect::<Vec<_>>(),
@@ -414,9 +408,8 @@ async fn check_search_timing(
         .with_writer(path.reopen()?)
         .finish();
     let hits = query_search_documents(
-        pools,
+        &Search::new(Arc::new(options.clone()), pools.clone()),
         &console_caller(env),
-        options,
         search_query(text, 1),
         0..1,
     )
@@ -452,9 +445,8 @@ async fn check_search_timing(
         let mut keywords = options.clone();
         keywords.mode = EmbeddingMode::Off;
         let expected = query_search_documents(
-            pools,
+            &Search::new(Arc::new(keywords), pools.clone()),
             &console_caller(env),
-            &keywords,
             search_query(text, 2),
             0..2,
         )

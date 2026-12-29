@@ -11,6 +11,7 @@ use myctx_blobs::BlobStore;
 use myctx_caller::{Caller, ServiceError};
 use myctx_core::db::DbPools;
 use myctx_transfers::security::resolve_and_enforce_upload_policy;
+use myctx_transfers::test_support::test_options;
 use myctx_types::{AUDIT_ACTOR_UI, BlobRef, EffectiveScopes};
 use tokio::io::AsyncReadExt as _;
 use tokio_util::io::ReaderStream;
@@ -722,6 +723,7 @@ async fn single_shot_encrypted_local_store() -> anyhow::Result<()> {
         Duration::from_secs(5),
         Duration::from_secs(30),
     );
+    let failing = FileTransfers::new(Arc::new(test_options()), failing_pools, None);
     #[expect(clippy::disallowed_methods, reason = "a caller of the test")]
     let caller = Caller::new(
         myctx_types::UserId::from_non_nil(Uuid::now_v7())?,
@@ -730,7 +732,7 @@ async fn single_shot_encrypted_local_store() -> anyhow::Result<()> {
     );
 
     let commit_err = commit_single_shot_upload(
-        failing_pools,
+        &failing,
         &caller,
         UploadPlace::New {
             space: None,

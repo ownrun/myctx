@@ -12,6 +12,7 @@ use cookie::Cookie;
 use futures_util::FutureExt as _;
 use http::{StatusCode, header};
 use myctx::options::{file_options, http_options, mcp_options, oauth_options};
+use myctx_access::Access;
 use myctx_blobs::test_helpers::TestTempDir;
 use myctx_blobs::{BlobStore, LocalPlaintextBlobStore, encode_hex_lower};
 use myctx_caller::Caller;
@@ -21,14 +22,18 @@ use myctx_core::db::DbPools;
 use myctx_core::tx::UserTx;
 use myctx_database_tests::{TestDatabase, begin_role_tx, isolated};
 use myctx_keyfiles::ParsedIdentities;
+use myctx_mcp::ToolDeps;
 use myctx_oauth::db::{NewWebSession, create_web_session};
-use myctx_oauth::{OAuthState, generate_random_token};
+use myctx_oauth::{OAuthState, SignIns, generate_random_token};
 use myctx_options::pools::pool_options;
 use myctx_options::search::search_options;
 use myctx_options::stores::open_registry;
+use myctx_records::Records;
+use myctx_requests::Requests;
 use myctx_sealing::{SealedKey, new_identity};
-use myctx_sources::SourceSyncEngine;
-use myctx_transfers::FilesState;
+use myctx_search::Search;
+use myctx_sources::{Connections, SourceSyncEngine};
+use myctx_transfers::{FileTransfers, FilesState};
 use myctx_types::{
     BlobPutResult, EffectiveScopes, EmbeddingProfile, RecordUuid, SealedValue, StoreId, StoreName,
     TokenHash, UserId,
@@ -691,14 +696,22 @@ max_initial_messages = 25
 
     fn mcp_router_with(&self, config: Arc<Config>) -> Result<Router> {
         let oauth = Arc::new(OAuthState::new(oauth_options(&config), self.pools.clone())?);
-        let mcp = myctx_mcp::streamable_http_service(
-            Arc::new(mcp_options(&config)?),
-            Arc::new(file_options(&config)),
-            Arc::new(search_options(&config)),
-            self.pools.clone(),
-            Arc::new(LocalPlaintextBlobStore::open(self.blob_dir.clone())?),
-            None,
-        )?;
+        let mcp = myctx_mcp::streamable_http_service(ToolDeps {
+            options: Arc::new(mcp_options(&config)?),
+            access: Access::new(self.pools.clone()),
+            records: Records::new(self.pools.clone()),
+            requests: Requests::new(self.pools.clone()),
+            search: Search::new(Arc::new(search_options(&config)), self.pools.clone()),
+            sign_ins: SignIns::new(self.pools.clone()),
+            connections: Connections::new(self.pools.clone()),
+            transfers: Arc::new(FileTransfers::new(
+                Arc::new(file_options(&config)),
+                self.pools.clone(),
+                None,
+            )),
+            blobs: Arc::new(LocalPlaintextBlobStore::open(self.blob_dir.clone())?),
+            sources: None,
+        })?;
         let app =
             Router::new()
                 .route_service("/mcp", mcp)

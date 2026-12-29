@@ -34,7 +34,7 @@ async fn get_agents(
     Session(session): Session,
 ) -> ApiResult {
     let caller = session.caller();
-    let agents: Vec<_> = agents::directory(&state.pools, &caller)
+    let agents: Vec<_> = agents::directory(&state.access, &caller)
         .await?
         .into_iter()
         .map(agent_view)
@@ -47,7 +47,7 @@ async fn get_agent_defaults(
     Session(session): Session,
 ) -> ApiResult {
     let caller = session.caller();
-    let limited = agents::new_agents_limited(&state.pools, &caller).await?;
+    let limited = agents::new_agents_limited(&state.access, &caller).await?;
     Ok(no_cache_json(&NewAgentDefaults { limited }))
 }
 
@@ -58,7 +58,7 @@ async fn put_agent_defaults(
 ) -> ApiResult {
     let limited = parse_json(payload)?.limited;
     let caller = session.caller().with_reason("Update access for new agents");
-    agents::limit_new_agents(&state.pools, &caller, limited).await?;
+    agents::limit_new_agents(&state.access, &caller, limited).await?;
     Ok(no_cache_json(&NewAgentDefaults { limited }))
 }
 
@@ -82,7 +82,7 @@ async fn get_agent_records(
         offset: page.offset,
         edit: page.edit,
     };
-    let page = agents::records(&state.pools, &caller, agent, filter).await?;
+    let page = agents::records(&state.access, &caller, agent, filter).await?;
     Ok(no_cache_json(&agent_records_view(page)))
 }
 
@@ -103,7 +103,7 @@ async fn put_agent_access(
         records: Some(req.records),
         circles: Some(req.circles),
     };
-    agents::save(&state.pools, &caller, agent, limits).await?;
+    agents::save(&state.access, &caller, agent, limits).await?;
     Ok(no_cache_json(&OkResponse::OK))
 }
 
@@ -112,7 +112,7 @@ async fn get_inactive_agents(
     Session(session): Session,
 ) -> ApiResult {
     let caller = session.caller();
-    let agents: Vec<_> = approvals::inactive_agents(&state.pools, &caller)
+    let agents: Vec<_> = approvals::inactive_agents(&state.access, &caller)
         .await?
         .into_iter()
         .map(inactive_agent_view)
@@ -127,7 +127,7 @@ async fn forget_agent(
 ) -> ApiResult {
     let agent = parse_agent_id(agent)?;
     let caller = session.caller().with_reason("Forget inactive agent");
-    approvals::forget_agent(&state.pools, &caller, agent).await?;
+    approvals::forget_agent(&state.access, &caller, agent).await?;
     Ok(no_cache_json(&OkResponse::OK))
 }
 
@@ -140,7 +140,7 @@ async fn put_agent_name(
     let agent = parse_agent_id(agent)?;
     let payload = parse_json(payload)?;
     let caller = session.caller().with_reason("Rename agent");
-    approvals::name_agent(&state.pools, &caller, agent, payload.name).await?;
+    approvals::name_agent(&state.access, &caller, agent, payload.name).await?;
     Ok(no_cache_json(&OkResponse::OK))
 }
 

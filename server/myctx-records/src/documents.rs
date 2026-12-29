@@ -11,7 +11,6 @@ use myctx_access::{
     DocumentCircleRow, DocumentMemberRow, MemberOrder, access_role, load_document_acl_rows,
 };
 use myctx_caller::{Caller, ErrorCode, ServiceError};
-use myctx_core::db::DbPools;
 use myctx_core::tx::UserTx;
 use myctx_core::{Keys, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 use myctx_types::{AclRole, RecordKind, RecordPrefix, RecordUuid, SpaceName, VersionUuid};
@@ -21,6 +20,7 @@ use sqlx::Row;
 use self::history::VersionContents;
 use self::links::{DocumentLinkDetailRow, load_document_links_by_dir};
 use self::save::{RecordPatch, patch_record_in_tx};
+use crate::Records;
 use crate::files::{FileRow, load_document_files, load_file_in_tx};
 
 /// Lookup key for fetching a document.
@@ -174,7 +174,7 @@ impl DocumentDetailRecord {
 
 /// Load one version of a document or file for a person in the console. If it is sensitive, write down who opened it.
 pub async fn open_document_version(
-    pools: &DbPools,
+    Records { pools }: &Records,
     caller: &Caller,
     document_id: RecordUuid,
     version: i32,
@@ -257,7 +257,7 @@ async fn load_document_version_detail(
 
 /// Load a full document record (current or historical version) with ACLs, optional links and attached files.
 pub async fn get_document_detail(
-    pools: &DbPools,
+    Records { pools }: &Records,
     caller: &Caller,
     params: GetDocumentParams,
 ) -> Result<DocumentDetailRecord, ServiceError> {
@@ -448,7 +448,7 @@ async fn get_document_detail_in_tx(
 
 /// Load a record with its text for a person in the console. If it is sensitive, write down who opened it.
 pub async fn open_document(
-    pools: &DbPools,
+    Records { pools }: &Records,
     caller: &Caller,
     params: GetDocumentParams,
 ) -> Result<(DocumentDetailRecord, RecordText), ServiceError> {
@@ -460,7 +460,7 @@ pub async fn open_document(
 
 /// Change a document or file at the revision that the person has seen, and open it.
 pub async fn patch_document(
-    pools: &DbPools,
+    Records { pools }: &Records,
     caller: &Caller,
     id: RecordUuid,
     expected_revision: i32,

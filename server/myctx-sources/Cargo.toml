@@ -21,6 +21,7 @@ myctx-config = { workspace = true }
 myctx-core = { workspace = true }
 myctx-email = { workspace = true }
 myctx-outbound = { workspace = true }
+myctx-records = { workspace = true }
 myctx-sealing = { workspace = true }
 myctx-transfers = { workspace = true }
 myctx-types = { workspace = true }

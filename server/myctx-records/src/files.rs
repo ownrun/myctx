@@ -10,7 +10,6 @@ use myctx_access::rights::check_assistant;
 use myctx_access::sharing::RecordName;
 use myctx_access::{access_role, is_sensitive};
 use myctx_caller::{Caller, ErrorCode, ServiceError};
-use myctx_core::db::DbPools;
 use myctx_core::keys::sealed;
 use myctx_core::tx::UserTx;
 use myctx_core::{Keys, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx, to_raw_uuids};
@@ -22,6 +21,7 @@ use sqlx::Row;
 use sqlx::postgres::PgRow;
 use sqlx::types::Json;
 
+use crate::Records;
 use crate::approved::open_approved_in_tx;
 use crate::documents::archive::check_edit;
 
@@ -155,7 +155,7 @@ pub fn map_file(row: &PgRow) -> Result<FileRow, ServiceError> {
 /// Load a file, also an archived one, by its own ID or by the ID of one of its versions. A version that is not there
 /// is `None`, like a file.
 pub async fn load_file(
-    pools: &DbPools,
+    Records { pools }: &Records,
     caller: &Caller,
     id: RecordOrVersionUuid,
     version: Option<i32>,
@@ -172,7 +172,7 @@ pub async fn load_file(
 /// Load a file with its contents for a person in the console. If they will be `shown` and the file is sensitive, write
 /// down who opened it.
 pub async fn open_file_contents(
-    pools: &DbPools,
+    Records { pools }: &Records,
     caller: &Caller,
     id: RecordOrVersionUuid,
     version: Option<i32>,
@@ -194,7 +194,7 @@ pub async fn open_file_contents(
 
 /// Read a file with an approval that is in force, and log it. `None` without one.
 pub async fn open_approved_file(
-    pools: &DbPools,
+    Records { pools }: &Records,
     caller: &Caller,
     id: RecordOrVersionUuid,
     version: Option<i32>,
@@ -303,7 +303,7 @@ pub struct AttachedRecord {
 
 /// The files on a document that the caller owns. The console offers to change them too.
 pub async fn own_attached(
-    pools: &DbPools,
+    Records { pools }: &Records,
     caller: &Caller,
     document: RecordUuid,
 ) -> Result<Vec<AttachedRecord>, ServiceError> {
@@ -355,7 +355,7 @@ pub(crate) async fn own_attached_in_tx(
 /// Make an earlier version the current one, as a new version. A file keeps its name and description, but the ending
 /// of the name follows the contents. Returns the new revision, or the same one if nothing changed.
 pub async fn restore_version(
-    pools: &DbPools,
+    Records { pools }: &Records,
     caller: &Caller,
     id: RecordUuid,
     expected_revision: i32,

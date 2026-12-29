@@ -3,6 +3,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use http::{StatusCode, header};
 use myctx_caller::Caller;
+use myctx_sources::Connections;
 use myctx_sources::store::{get_user_source, list_sources_to_sync};
 use myctx_test_support::fixtures::{
     TestServer, assert_no_store_headers, extract_location_url, extract_query_params,
@@ -362,7 +363,7 @@ pub async fn sources_ui_and_sync(
     assert_eq!(test_body["folders"], json!(["INBOX", "School"]));
 
     let queued = get_user_source(
-        &env.pools,
+        &Connections::new(env.pools.clone()),
         &alice(env),
         myctx_types::SourceUuid::from_non_nil(source_id)?,
     )
@@ -446,9 +447,13 @@ pub async fn sources_ui_and_sync(
         targets.into_iter().find(|t| t.due).context("due mailbox")
     };
     let load = async || {
-        get_user_source(&env.pools, &alice(env), source_uuid)
-            .await?
-            .context("mailbox")
+        get_user_source(
+            &Connections::new(env.pools.clone()),
+            &alice(env),
+            source_uuid,
+        )
+        .await?
+        .context("mailbox")
     };
     let listed = find_due().await?;
     assert!(listed.is_current(&load().await?));
@@ -992,7 +997,7 @@ async fn check_cursor_conflicts(env: &TestServer, source_id: Uuid) -> Result<()>
     use myctx_types::{ImapFolder, ImapUid, ImapUidValidity};
     let source_uuid = myctx_types::SourceUuid::from_non_nil(source_id)?;
     let (pools, ctx) = (&env.pools, &alice(env));
-    let source = get_user_source(pools, ctx, source_uuid)
+    let source = get_user_source(&Connections::new(pools.clone()), ctx, source_uuid)
         .await?
         .context("new mailbox")?;
     let folder = ImapFolder::try_new("test-folder")?;

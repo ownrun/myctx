@@ -7,9 +7,9 @@ use myctx_access::{
     only_selected_in_tx,
 };
 use myctx_caller::{Caller, ServiceError};
-use myctx_core::db::DbPools;
 use myctx_types::{CircleName, RecordLevel};
 
+use crate::Search;
 use crate::documents::catalog::{
     CatalogRow, ExpiringDocumentRow, PrefixSummary, RecentDocumentRow, load_catalog,
     load_expiring_soon, load_prefixes_in_tx, load_recent_documents,
@@ -34,7 +34,7 @@ pub struct Orientation {
 
 /// `space` narrows the tags, prefixes and records. With a `recent_limit` of zero there are no recent documents.
 pub async fn orientation(
-    pools: &DbPools,
+    Search { pools, .. }: &Search,
     caller: &Caller,
     space: Option<&str>,
     tag_limit: u32,

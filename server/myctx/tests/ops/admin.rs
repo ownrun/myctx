@@ -16,8 +16,8 @@ use myctx_sources::store::{
     SourceChange, SourceOwner, create_source_with_limit, list_user_sources,
 };
 use myctx_sources::{
-    CredentialUpdate, ImapCredentials, ImapSourceConfig, ImapTlsMode, SourceAuditActor,
-    SourceAuditMeta, SourceConfig, SyncMode,
+    Connections, CredentialUpdate, ImapCredentials, ImapSourceConfig, ImapTlsMode,
+    SourceAuditActor, SourceAuditMeta, SourceConfig, SyncMode,
 };
 use myctx_test_support::fixtures::TestServer;
 use myctx_types::{EffectiveScopes, RecordKind, TokenHash, UserId};
@@ -673,9 +673,12 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
     .await?;
     assert!(!merged.dry_run);
     assert_eq!(merged.sources_reassigned, 1);
-    let moved = list_user_sources(&env.pools, &console_caller(dst_uid))
-        .await
-        .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+    let moved = list_user_sources(
+        &Connections::new(env.pools.clone()),
+        &console_caller(dst_uid),
+    )
+    .await
+    .map_err(|e| anyhow::anyhow!("{e:?}"))?;
     let login: ImapCredentials = moved[0]
         .open_login(env.pools.keys())
         .map_err(|e| anyhow::anyhow!("{e:?}"))?;

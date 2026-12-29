@@ -3,13 +3,13 @@ use myctx_access::rights::{
     ChangedRecords, RecordChange, RecordsToChange, check_assistant_all, check_seen, lock_owned,
 };
 use myctx_caller::{Caller, ErrorCode, ServiceError, VersionConflictDetails};
-use myctx_core::db::DbPools;
 use myctx_core::tx::UserTx;
 use myctx_core::{RowTimestamp, RowValidated, from_sqlx};
 use myctx_types::{AuthScope, RecordKind, RecordLevel, RecordUuid};
 use sqlx::Row;
 use sqlx::postgres::PgRow;
 
+use crate::Records;
 use crate::files::{AttachedRecord, own_attached_in_tx};
 
 /// Check that the caller may edit an active record at the revision they have seen, and return what it holds now.
@@ -93,7 +93,7 @@ fn version_conflict_err(expected_revision: i32, row: &PgRow) -> ServiceError {
 /// Archive or restore records, all or none, as an owner of each. The files that are left out are those on the records
 /// that could follow.
 pub async fn archive_records(
-    pools: &DbPools,
+    Records { pools }: &Records,
     caller: &Caller,
     records: RecordsToChange,
     archive: bool,

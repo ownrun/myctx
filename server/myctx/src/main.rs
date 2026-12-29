@@ -51,9 +51,9 @@ use myctx_sources::store::{
     SourceChange, SourceOwner, create_source_with_limit, list_user_sources, update_source_tx,
 };
 use myctx_sources::{
-    CredentialUpdate, ImapCredentials, ImapSourceConfig, ImapTlsMode, ImapTransport as _,
-    LiveImapTransport, SourceAuditActor, SourceAuditMeta, SourceConfig, SourceSyncEngine,
-    SourcesHandle, SyncMode,
+    Connections, CredentialUpdate, ImapCredentials, ImapSourceConfig, ImapTlsMode,
+    ImapTransport as _, LiveImapTransport, SourceAuditActor, SourceAuditMeta, SourceConfig,
+    SourceSyncEngine, SourcesHandle, SyncMode,
 };
 use myctx_transfers::FilesState;
 use myctx_types::{BlobId, EffectiveScopes, S3Prefix, SourceName, StoreId, StoreName, UserId};
@@ -1855,7 +1855,7 @@ async fn cmd_upsert_source(args: UpsertSourceArgs) -> Result<()> {
     )]
     let caller = Caller::new(owner_user_id, EffectiveScopes::console_full(), "sync-cli")
         .with_reason("myctx upsert-source");
-    let existing = list_user_sources(&pools, &caller)
+    let existing = list_user_sources(&Connections::new(pools.clone()), &caller)
         .await
         .map_err(|e| anyhow::anyhow!("{e}"))?
         .into_iter()

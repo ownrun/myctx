@@ -122,7 +122,7 @@ async fn get_api_content_document(
         params.max_body_chars,
         params.include_archived,
     );
-    let opened = documents_domain::open_document(&state.pools, &caller, detail).await;
+    let opened = documents_domain::open_document(&state.records, &caller, detail).await;
     let raw = match opened {
         Ok(document) => document,
         // Uniform 404 across nonexistent IDs, archived rows, and other users' private spaces.
@@ -284,7 +284,7 @@ async fn patch_api_content_document(
     let caller = session.caller().with_reason(validated.reason);
     let params = detail_params(document_id, 0, i32::MAX, true);
     let raw = documents_domain::patch_document(
-        &state.pools,
+        &state.records,
         &caller,
         document_id,
         validated.expected_revision,

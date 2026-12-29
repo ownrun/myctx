@@ -81,7 +81,7 @@ fn sources_handle(state: &ConsoleState) -> anyhow::Result<myctx_sources::Sources
     Ok(myctx_sources::SourcesHandle {
         sync: Arc::new(SourceSyncEngine::new(
             Arc::new(test_config()?),
-            state.pools.clone(),
+            lazy_pools(TEST_DB_URL)?,
             state.blobs.clone(),
         )),
     })

@@ -21,6 +21,20 @@ use myctx_types::{
 use serde::Serialize;
 use sqlx::Row;
 
+/// Who gets access, and who decided it.
+///
+/// Routes and tools hold it and cannot reach the database in it. So they can only call the functions that take it.
+#[derive(Clone)]
+pub struct Access {
+    pools: DbPools,
+}
+
+impl Access {
+    pub fn new(pools: DbPools) -> Self {
+        Self { pools }
+    }
+}
+
 /// Ordering strategy for member lists (`circle_members` and `document_members`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MemberOrder {
@@ -157,7 +171,10 @@ pub async fn load_my_levels(
 }
 
 /// Whether the person lets this assistant use only a selection of records and circles.
-pub async fn only_selected(pools: &DbPools, caller: &Caller) -> Result<bool, ServiceError> {
+pub async fn only_selected(
+    Access { pools }: &Access,
+    caller: &Caller,
+) -> Result<bool, ServiceError> {
     only_selected_in_tx(&mut pools.begin_read_tx(caller).await?).await
 }
 

@@ -13,13 +13,13 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use myctx_blobs::BlobStore;
 use myctx_caller::{Caller, ServiceError};
-use myctx_core::db::{DbPools, UploadBudget, UploadTarget};
 use myctx_oauth::WebSessionUser;
 use myctx_records::files::contents::{NewContents, UploadedFileResult};
 use myctx_records::files::place::{PlaceRequest, UploadPlace};
-use myctx_transfers::UploadError;
+use myctx_records::quotas::{UploadBudget, UploadTarget, upload_budget};
 use myctx_transfers::multipart::{MultipartCaller, MultipartInitInput};
 use myctx_transfers::upload::commit_direct_upload;
+use myctx_transfers::{FileTransfers, UploadError};
 use myctx_types::{BlobPutResult, RecordPrefix, RecordUuid, SpaceName, UploadUuid};
 use myctx_wire::endpoints;
 use serde::Deserialize;
@@ -126,7 +126,7 @@ async fn resolve_place(
     session: &WebSessionUser,
     place: PlaceRequest,
 ) -> Result<UploadPlace, ServiceError> {
-    place.resolve(&state.pools, &session.caller()).await
+    place.resolve(&state.records, &session.caller()).await
 }
 
 /// Raw HTTP body for `POST /api/content/files/multipart/init`.
@@ -390,7 +390,7 @@ async fn parse_and_stage_single_shot_multipart(
 }
 
 async fn commit_single_shot_upload(
-    pools: DbPools,
+    transfers: &FileTransfers,
     caller: &Caller,
     place: UploadPlace,
     parsed: ParsedSingleShotUpload,
@@ -409,7 +409,7 @@ async fn commit_single_shot_upload(
     } = parsed;
 
     commit_direct_upload(
-        &pools,
+        transfers,
         caller,
         NewContents {
             place,
@@ -447,7 +447,7 @@ async fn post_api_content_file_upload(
         Err(err) => return Ok(console_multipart_err(err)),
     };
     let maximum = state.transfers.options().max_blob_bytes;
-    let budget = match state.pools.upload_budget(&caller, UploadTarget::File).await {
+    let budget = match upload_budget(&state.records, &caller, UploadTarget::File).await {
         Ok(budget) => budget,
         Err(err) => return Ok(console_multipart_err(err)),
     };
@@ -477,8 +477,7 @@ async fn post_api_content_file_upload(
     };
 
     let caller = caller.with_reason(parsed.reason.clone());
-    let result = match commit_single_shot_upload(state.pools.clone(), &caller, place, parsed).await
-    {
+    let result = match commit_single_shot_upload(&state.transfers, &caller, place, parsed).await {
         Ok(res) => res,
         Err(err) => return Ok(console_multipart_err(err)),
     };

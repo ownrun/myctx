@@ -10,8 +10,8 @@ use bytes::Bytes;
 use futures_util::StreamExt;
 use myctx_blobs::BlobStore;
 use myctx_caller::ServiceError;
-use myctx_core::db::{UploadBudget, UploadTarget};
 use myctx_records::files::contents::UploadedFileResult;
+use myctx_records::quotas::{UploadBudget, UploadTarget, upload_budget};
 use myctx_transfers::ReservedUpload;
 use myctx_transfers::{extract_and_validate_filename, format_bytes, resolve_upload_mime};
 use myctx_types::{BlobPutResult, MimeType, ShortDescription, UploadFilename};
@@ -297,11 +297,10 @@ async fn upload_from_link(
     input: LinkBody,
 ) -> Result<UploadedFileResult, ServiceError> {
     let cap = reservation.cap();
-    cap.place.preflight(&state.pools, &cap.caller).await?;
-    let budget = state
-        .pools
-        .upload_budget(&cap.caller, UploadTarget::File)
+    cap.place
+        .preflight(state.transfers.records(), &cap.caller)
         .await?;
+    let budget = upload_budget(state.transfers.records(), &cap.caller, UploadTarget::File).await?;
     let maximum = state.transfers.options().max_blob_bytes;
     let limit = budget.file_limit(maximum);
     let (file, default_reason) = match input {

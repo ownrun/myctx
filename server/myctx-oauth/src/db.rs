@@ -13,6 +13,8 @@ use sqlx::Row;
 use sqlx::postgres::PgRow;
 use uuid::Uuid;
 
+use crate::SignIns;
+
 /// Validated external OIDC identity joined with `mcp.users_ro`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UserIdentity {
@@ -237,7 +239,7 @@ pub(crate) async fn lookup_user_identity(
 
 /// List all OIDC identities linked to `user_id` (ordered oldest-first).
 pub async fn list_user_identities(
-    pools: &DbPools,
+    SignIns { pools }: &SignIns,
     user_id: UserId,
 ) -> Result<Vec<OidcIdentityRecord>, ServiceError> {
     let rows = sqlx::query(
@@ -562,7 +564,7 @@ pub(crate) async fn touch_web_session(
 }
 
 pub async fn list_user_web_sessions(
-    pools: &DbPools,
+    SignIns { pools }: &SignIns,
     user_id: UserId,
 ) -> Result<Vec<WebSessionRecord>, ServiceError> {
     let rows = sqlx::query(

@@ -14,15 +14,20 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
+use myctx_access::Access;
 use myctx_blobs::{BlobStore, StoreRegistry};
 use myctx_config::Config;
 use myctx_core::db::DbPools;
-use myctx_oauth::OAuthState;
+use myctx_mcp::ToolDeps;
+use myctx_oauth::{OAuthState, SignIns};
 use myctx_options::search::search_options;
+use myctx_records::Records;
+use myctx_requests::Requests;
 use myctx_routes::ConsoleState;
 use myctx_routes::file_links;
 use myctx_routes::oauth;
-use myctx_sources::SourcesHandle;
+use myctx_search::Search;
+use myctx_sources::{Connections, SourcesHandle};
 use myctx_transfers::FilesState;
 use tower::limit::ConcurrencyLimitLayer;
 use tower_http::cors::{AllowOrigin, CorsLayer};
@@ -91,7 +96,12 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
         sources,
     } = components;
 
-    let search = Arc::new(search_options(&config));
+    let access = Access::new(pools.clone());
+    let records = Records::new(pools.clone());
+    let requests = Requests::new(pools.clone());
+    let search = Search::new(Arc::new(search_options(&config)), pools.clone());
+    let sign_ins = SignIns::new(pools.clone());
+    let connections = Connections::new(pools.clone());
     let mcp_timeout = config.server.mcp_request_timeout;
     let file_timeout = config.server.file_request_timeout;
 
@@ -123,14 +133,18 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
     let registry = files.transfers.registry().cloned();
 
     // 2. /mcp Streamable HTTP service (Bearer auth -> concurrency/timeout -> security headers -> strict CORS).
-    let mcp_service = myctx_mcp::streamable_http_service(
-        Arc::new(mcp_options(&config)?),
-        files.transfers.options().clone(),
-        search.clone(),
-        pools.clone(),
-        blobs.clone(),
-        sources.clone(),
-    )?;
+    let mcp_service = myctx_mcp::streamable_http_service(ToolDeps {
+        options: Arc::new(mcp_options(&config)?),
+        access: access.clone(),
+        records: records.clone(),
+        requests: requests.clone(),
+        search: search.clone(),
+        sign_ins: sign_ins.clone(),
+        connections: connections.clone(),
+        transfers: files.transfers.clone(),
+        blobs: blobs.clone(),
+        sources: sources.clone(),
+    })?;
     let mcp_cors = build_mcp_cors(&config)?;
 
     let mcp_routes = Router::new()
@@ -186,7 +200,7 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
     // 4. Health & readiness endpoints.
     let health_state = HealthState {
         config,
-        pools: pools.clone(),
+        pools,
         registry,
     };
     let health_routes = Router::new()
@@ -203,8 +217,12 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
     // 5. Root Web Console (`/` + `/login` + `/api/*`), always mounted even when `[sources] enabled = false`.
     let console_state = Arc::new(ConsoleState {
         options: http,
+        access,
+        records,
+        requests,
         search,
-        pools,
+        sign_ins,
+        connections,
         oauth,
         sources,
         blobs,

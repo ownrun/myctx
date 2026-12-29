@@ -8,7 +8,6 @@ use axum::response::{IntoResponse, Response};
 use myctx_caller::ServiceError;
 use myctx_oauth::{ConsoleSessionError, WebSessionUser};
 use myctx_records::files::{FileContents, FileRow, load_file, open_file_contents};
-use myctx_transfers::download::find_contents;
 use myctx_transfers::security::{is_inline_preview_allowed, sniff_mime};
 use myctx_types::{RecordOrVersionUuid, Sha256Hex};
 use myctx_wire::auth::ConsoleFlashError;
@@ -187,7 +186,7 @@ pub(super) async fn open_file(
             return redirect_found(&format!("{reauth_url}&return_to=/f/{file_id}"));
         }
     };
-    let found = load_file(&state.pools, &session.caller(), file_id, None).await;
+    let found = load_file(&state.records, &session.caller(), file_id, None).await;
     match found {
         Ok(Some(_)) => {
             let query = FileDownloadQuery {
@@ -245,7 +244,7 @@ async fn open_contents(
     shown: impl FnOnce(&FileContents) -> bool + Send,
 ) -> Result<(FileRow, FileContents), ApiErr> {
     let caller = session.caller().with_reason("Opened file in web console");
-    let found = open_file_contents(&state.pools, &caller, id, version, shown).await;
+    let found = open_file_contents(&state.records, &caller, id, version, shown).await;
     match found {
         Ok(Some(found)) => Ok(found),
         // Uniform 404 across nonexistent files, tokens without file access, and other users' spaces.
@@ -302,7 +301,9 @@ async fn get_api_content_file(
     }
 
     // A link to another system has no contents to send.
-    let stored = find_contents(&state.pools, &state.blobs, &caller, contents.version_id)
+    let stored = state
+        .transfers
+        .find_contents(&state.blobs, &caller, contents.version_id)
         .await?
         .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "File not found."))?;
     let blob = ManagedBlob::of(&stored);
@@ -364,7 +365,9 @@ async fn get_api_content_file_text(
     })
     .await?;
     let caller = session.caller();
-    let stored = find_contents(&state.pools, &state.blobs, &caller, contents.version_id)
+    let stored = state
+        .transfers
+        .find_contents(&state.blobs, &caller, contents.version_id)
         .await?
         .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "File not found."))?;
     if !is_text_preview_allowed(&contents.mime_type) {

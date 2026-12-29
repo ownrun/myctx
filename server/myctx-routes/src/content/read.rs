@@ -64,7 +64,7 @@ async fn get_api_content_overview(
     let caller = session.caller();
 
     let overview = catalog::overview(
-        &state.pools,
+        &state.search,
         &caller,
         space_filter,
         prefix_filter,
@@ -81,7 +81,7 @@ async fn get_prefixes(
 ) -> ApiResult {
     let space = parse_query(query)?.space;
     let prefixes = catalog::load_prefixes(
-        &state.pools,
+        &state.search,
         &session.caller(),
         space.as_ref().map(SpaceName::as_str),
     )
@@ -166,7 +166,7 @@ async fn list_records(
     let caller = session.caller();
 
     let next_offset = params.offset.saturating_add(params.limit);
-    let page = catalog::list(&state.pools, &caller, &state.search, params).await?;
+    let page = catalog::list(&state.search, &caller, params).await?;
     let documents = page
         .rows
         .into_iter()
@@ -213,7 +213,7 @@ async fn get_api_content_files(
     )
     .map_err(bad_request)?;
     let caller = session.caller();
-    let page = browse_files(&state.pools, &caller, search).await?;
+    let page = browse_files(&state.search, &caller, search).await?;
     let next_cursor = page.next_cursor;
     let files = page
         .files
@@ -249,7 +249,7 @@ async fn get_api_content_document_versions(
     let document_id = parse_document_id(&raw_id)?;
     let caller = session.caller();
 
-    let res = history::list(&state.pools, &caller, document_id).await;
+    let res = history::list(&state.records, &caller, document_id).await;
     match res {
         Ok(Some(history)) => Ok(api_json(StatusCode::OK, &history_view(history))),
         Ok(None) | Err(ServiceError::Tool { .. }) => Err(ApiErr::from(api_error(
@@ -274,7 +274,7 @@ async fn get_api_content_document_version(
         .caller()
         .with_reason("Opened version in web console");
     let res = open_document_version(
-        &state.pools,
+        &state.records,
         &caller,
         document_id,
         version,
@@ -328,7 +328,7 @@ async fn get_api_content_document_relations(
 ) -> ApiResult {
     let document_id = parse_document_id(&raw_id)?;
     let caller = session.caller();
-    let res = relations::load(&state.pools, &caller, document_id).await;
+    let res = relations::load(&state.search, &caller, document_id).await;
     match res {
         Ok(Some(relations)) => Ok(api_json(StatusCode::OK, &relations_view(relations))),
         Ok(None) | Err(ServiceError::Tool { .. }) => Err(ApiErr::from(api_error(
@@ -346,7 +346,7 @@ async fn get_record_reads(
     Session(session): Session,
 ) -> ApiResult {
     let id = parse_document_id(&raw_id)?;
-    let reads: Vec<RecordReadView> = approvals::record_reads(&state.pools, &session.caller(), id)
+    let reads: Vec<RecordReadView> = approvals::record_reads(&state.access, &session.caller(), id)
         .await?
         .into_iter()
         .map(read_view)

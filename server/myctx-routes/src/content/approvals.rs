@@ -46,7 +46,7 @@ async fn get_open_questions(
     State(state): State<Arc<ConsoleState>>,
     Session(session): Session,
 ) -> ApiResult {
-    let questions: Vec<_> = approvals::open_questions(&state.pools, &session.caller())
+    let questions: Vec<_> = approvals::open_questions(&state.access, &session.caller())
         .await?
         .into_iter()
         .map(open_question_view)
@@ -60,12 +60,12 @@ async fn get_question(
     Session(session): Session,
 ) -> ApiResult {
     let id: QuestionUuid = parse_uuid(&raw_id, "request")?;
-    let question = approvals::question(&state.pools, &session.caller(), id).await?;
+    let question = approvals::question(&state.access, &session.caller(), id).await?;
     if let Some(question) = question {
         return Ok(no_cache_json(&question_view(question)));
     }
     let caller = session.caller().with_reason("Looked at a request");
-    let request = myctx_requests::open_request(&state.pools, &caller, id)
+    let request = myctx_requests::open_request(&state.requests, &caller, id)
         .await?
         .ok_or_else(no_question)?;
     Ok(no_cache_json(&request_view(request)?))
@@ -84,10 +84,10 @@ async fn post_answer(
         .map(|record| (record.id, record.level, record.time))
         .collect();
     let caller = session.caller().with_reason("Answered an assistant");
-    if let Some(allowed) = approvals::answer_question(&state.pools, &caller, id, allow).await? {
+    if let Some(allowed) = approvals::answer_question(&state.access, &caller, id, allow).await? {
         return Ok(no_cache_json(&AnswerQuestionResponse { allowed }));
     }
-    if !myctx_requests::answer_request(&state.pools, &caller, id, seen).await? {
+    if !myctx_requests::answer_request(&state.requests, &caller, id, seen).await? {
         return Err(no_question());
     }
     let allowed = Vec::new();
@@ -102,7 +102,7 @@ async fn get_approvals(
 ) -> ApiResult {
     let agent = parse_agent_id(agent)?;
     let limit = parse_query(query)?.limit;
-    let found = approvals::approvals(&state.pools, &session.caller(), &agent, limit).await?;
+    let found = approvals::approvals(&state.access, &session.caller(), &agent, limit).await?;
     Ok(no_cache_json(&approvals_view(found)))
 }
 
@@ -141,7 +141,7 @@ async fn end_decisions(
 ) -> ApiResult {
     let agent = parse_agent_id(agent)?;
     let caller = session.caller().with_reason("Changed approvals");
-    let ended = approvals::end_decisions(&state.pools, &caller, agent, decided, record).await?;
+    let ended = approvals::end_decisions(&state.access, &caller, agent, decided, record).await?;
     Ok(no_cache_json(&EndedApprovalsResponse {
         ended: i64::from(ended),
     }))
@@ -153,7 +153,7 @@ async fn get_record_agents(
     Session(session): Session,
 ) -> ApiResult {
     let id = parse_document_id(&raw_id)?;
-    let agents: Vec<_> = approvals::record_agents(&state.pools, &session.caller(), id)
+    let agents: Vec<_> = approvals::record_agents(&state.access, &session.caller(), id)
         .await?
         .ok_or_else(|| ApiErr::from(api_error(StatusCode::NOT_FOUND, "Document not found.")))?
         .into_iter()

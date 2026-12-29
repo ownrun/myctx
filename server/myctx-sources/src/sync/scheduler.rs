@@ -72,7 +72,7 @@ impl SourceSyncEngine {
         let mut failed = 0;
         for target in targets {
             let caller = sync_caller(target.owner_user_id)?;
-            match get_user_source(&self.pools, &caller, target.source_id).await {
+            match get_user_source(&self.connections, &caller, target.source_id).await {
                 Ok(source) => sources.extend(source.filter(|s| keep(&target, s))),
                 Err(error) => {
                     failed += 1;
@@ -241,7 +241,7 @@ impl SourceSyncEngine {
             .find(|t| t.source_id == source_id)
             .with_context(|| format!("source {source_id} not found or owner is disabled"))?;
         let caller = sync_caller(target.owner_user_id)?;
-        let source = get_user_source(&self.pools, &caller, source_id)
+        let source = get_user_source(&self.connections, &caller, source_id)
             .await
             .with_context(|| format!("failed loading source {source_id}"))?
             .with_context(|| format!("source {source_id} is gone"))?;
@@ -312,7 +312,7 @@ impl SourceSyncEngine {
         // Scheduled work must still be the due revision. An explicit request
         // can use the latest settings. After an ownership change the row rules hide the source.
         let caller = sync_caller(listed.owner_user_id)?;
-        let Some(current) = get_user_source(&self.pools, &caller, listed.id)
+        let Some(current) = get_user_source(&self.connections, &caller, listed.id)
             .await?
             .filter(|s| s.enabled)
         else {
@@ -661,7 +661,7 @@ impl SourceSyncEngine {
             self,
             caller,
             &mut document,
-            myctx_core::db::UploadTarget::NewDocument,
+            myctx_records::quotas::UploadTarget::NewDocument,
             can_add_files,
         )
         .await

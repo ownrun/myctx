@@ -19,6 +19,8 @@ use myctx_types::{
 use tokio::sync::watch;
 use uuid::Uuid;
 
+use crate::Search;
+
 const MAX_BYTES: u64 = 25 * 1024 * 1024;
 const MAX_TEXT: usize = 2 * 1024 * 1024;
 
@@ -55,7 +57,7 @@ pub enum NoText {
 
 /// The text of a version that the caller may read: that of a text file, or what Paperless read from a scan.
 pub async fn read_text(
-    pools: &DbPools,
+    Search { pools, .. }: &Search,
     blobs: &Arc<dyn BlobStore>,
     caller: &Caller,
     file: &FileContents,

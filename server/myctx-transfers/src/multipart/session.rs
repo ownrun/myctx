@@ -6,6 +6,7 @@ use myctx_caller::{Caller, ServiceError};
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 use myctx_records::files::contents::{NewContents, UploadedFileResult, uploaded_file};
 use myctx_records::files::place::UploadPlace;
+use myctx_records::quotas::check_file_size;
 use myctx_types::{
     AgentId, AuditReason, AuthScope, BlobPutResult, BlobRef, EffectiveScopes, MimeType,
     MultipartUploadStatus, RecordUuid, SealedValue, ShortDescription, SpaceName, StoreName,
@@ -23,7 +24,6 @@ use super::types::{
     compute_multipart_framing, is_definite_business_rejection, load_completed_parts, parse_place,
     parse_session_row,
 };
-use crate::capability::FileLinks;
 use crate::error::{UploadError, UploadErrorCode};
 use crate::security::extract_and_validate_filename;
 use crate::upload::commit_multipart_upload;
@@ -109,9 +109,7 @@ impl FileTransfers {
         let agent_id: Option<AgentId> = row.opt_validated("agent_id")?;
         // An approval for an app that cannot be identified holds for one sign-in, and only the link knows which.
         // It lasts no longer than a link does by default.
-        let link = FileLinks::new(&self.pools, &self.options)
-            .get_upload(tok)
-            .await?;
+        let link = self.links().get_upload(tok).await?;
         #[expect(
             clippy::disallowed_methods,
             reason = "the upload session holds who asks"
@@ -193,7 +191,7 @@ impl FileTransfers {
         caller: &MultipartCaller,
         place: &UploadPlace,
     ) -> Result<(), ServiceError> {
-        place.preflight(&self.pools, &caller.caller).await
+        place.preflight(&self.records, &caller.caller).await
     }
 
     /// A lost init response leaves the holder with only their original link.
@@ -296,9 +294,7 @@ impl FileTransfers {
 
         // Live preflight RLS, write permission, vault USAGE, and optional replace_file_id check.
         self.verify_live_write_authz(caller, &input.place).await?;
-        self.pools
-            .check_file_size(&caller.caller, input.total_size_bytes)
-            .await?;
+        check_file_size(&self.records, &caller.caller, input.total_size_bytes).await?;
 
         let upload_id = UploadUuid::now_v7();
         let file_id = VersionUuid::now_v7();

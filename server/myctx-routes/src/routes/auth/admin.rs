@@ -38,7 +38,7 @@ async fn get_api_auth_sessions(
     State(state): State<Arc<ConsoleState>>,
     Session(session): Session,
 ) -> ApiResult {
-    let raw_sessions = list_user_web_sessions(&state.pools, session.user_id)
+    let raw_sessions = list_user_web_sessions(&state.sign_ins, session.user_id)
         .await
         .map_err(|err| {
             tracing::error!(error = %err, db_role = %session.db_role, "failed listing user web sessions");
@@ -110,7 +110,7 @@ async fn get_api_auth_identities(
     State(state): State<Arc<ConsoleState>>,
     Session(session): Session,
 ) -> ApiResult {
-    let raw_identities = list_user_identities(&state.pools, session.user_id)
+    let raw_identities = list_user_identities(&state.sign_ins, session.user_id)
         .await
         .map_err(|err| {
             tracing::error!(error = %err, db_role = %session.db_role, "failed listing user OIDC identities");

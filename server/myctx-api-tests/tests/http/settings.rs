@@ -8,9 +8,15 @@ use axum::body::{Body, to_bytes};
 use http::{Method, StatusCode, header};
 use jiff::{SignedDuration, Timestamp};
 use myctx::options::http_options;
+use myctx_access::Access;
 use myctx_api_tests::app_with;
+use myctx_oauth::SignIns;
+use myctx_records::Records;
+use myctx_requests::Requests;
 use myctx_routes::ConsoleState;
 use myctx_routes::options::HttpOptions;
+use myctx_search::Search;
+use myctx_sources::Connections;
 use myctx_test_support::fixtures::{TestServer, WebClient, build_multipart_body, json_str};
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
@@ -103,8 +109,12 @@ async fn uploads_need_a_store_that_accepts_files(
                 accepts_files,
                 ..http_options(&env.config)
             }),
-            search: Arc::default(),
-            pools: env.pools.clone(),
+            access: Access::new(env.pools.clone()),
+            records: Records::new(env.pools.clone()),
+            requests: Requests::new(env.pools.clone()),
+            search: Search::new(Arc::default(), env.pools.clone()),
+            sign_ins: SignIns::new(env.pools.clone()),
+            connections: Connections::new(env.pools.clone()),
             oauth: env.oauth.clone(),
             sources: None,
             blobs: env.blobs.clone(),

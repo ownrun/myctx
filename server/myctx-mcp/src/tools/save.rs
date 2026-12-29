@@ -168,7 +168,7 @@ async fn update_existing_document(
     }
 
     let saved = update_document(
-        &deps.pools,
+        &deps.records,
         caller,
         UpdateDocumentParams {
             document_id: id,
@@ -316,7 +316,7 @@ async fn create_or_upsert_document(
     };
 
     let saved = upsert_document(
-        &deps.pools,
+        &deps.records,
         caller,
         UpsertDocumentParams {
             space,

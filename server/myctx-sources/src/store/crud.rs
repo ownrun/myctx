@@ -15,6 +15,7 @@ use super::audit::{AuditEvent, SourceAuditAction, SourceAuditMeta, insert_audit_
 use super::types::{
     CredentialUpdate, ImapCursor, SourceChange, SourceConfig, SourceKind, SourceOwner, SourceRecord,
 };
+use crate::Connections;
 use crate::crypto::{ImapCredentials, LoginBinding, PaperlessCredentials};
 
 pub const MAX_ERROR_BACKOFF: Duration = Duration::from_secs(21_600);
@@ -66,7 +67,7 @@ macro_rules! source_select_sql {
 
 /// Row rules limit every query here to the sources of the caller.
 pub async fn list_user_sources(
-    pools: &DbPools,
+    Connections { pools }: &Connections,
     caller: &Caller,
 ) -> Result<Vec<SourceRecord>, ServiceError> {
     let mut tx = pools.begin_read_tx(caller).await?;
@@ -81,7 +82,7 @@ pub async fn list_user_sources(
 }
 
 pub async fn get_user_source(
-    pools: &DbPools,
+    Connections { pools }: &Connections,
     caller: &Caller,
     source_id: SourceUuid,
 ) -> Result<Option<SourceRecord>, ServiceError> {
@@ -490,7 +491,7 @@ pub async fn update_source_tx(
 }
 
 pub async fn toggle_source_enabled_with_audit(
-    pools: &DbPools,
+    Connections { pools }: &Connections,
     caller: &Caller,
     owner: SourceOwner<'_>,
     source_id: SourceUuid,
@@ -529,7 +530,7 @@ pub async fn toggle_source_enabled_with_audit(
 }
 
 pub async fn delete_source_with_audit(
-    pools: &DbPools,
+    Connections { pools }: &Connections,
     caller: &Caller,
     owner: SourceOwner<'_>,
     source_id: SourceUuid,

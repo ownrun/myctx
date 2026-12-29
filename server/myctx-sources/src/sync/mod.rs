@@ -20,6 +20,7 @@ use myctx_blobs::BlobStore;
 use myctx_caller::{AuthUser, Caller, ErrorCode, ServiceError};
 use myctx_config::Config;
 use myctx_core::db::DbPools;
+use myctx_records::Records;
 use myctx_types::{RecordUuid, SourceUuid, UserId};
 use tokio::sync::Notify;
 pub use types::{
@@ -35,6 +36,7 @@ use self::cache::{
     FEED_CACHE_MAX_GLOBAL, FEED_CACHE_MAX_PER_OWNER, FEED_CACHE_TTL, FeedHeaderCache,
 };
 use self::import::upsert_document_link_in_tx;
+use crate::Connections;
 use crate::crypto::ImapCredentials;
 use crate::imap::{ImapTransport, LiveImapTransport};
 use crate::paperless::{LivePaperlessTransport, PaperlessTransport};
@@ -50,6 +52,8 @@ const SYNC_ACTOR: &str = "email-sync";
 pub struct SourceSyncEngine {
     config: Arc<Config>,
     pools: DbPools,
+    connections: Connections,
+    records: Records,
     blobs: Arc<dyn BlobStore>,
     transport: Arc<dyn ImapTransport>,
     paperless: Arc<dyn PaperlessTransport>,
@@ -101,6 +105,8 @@ impl SourceSyncEngine {
     ) -> Self {
         Self {
             config,
+            connections: Connections::new(pools.clone()),
+            records: Records::new(pools.clone()),
             pools,
             blobs,
             transport,
@@ -155,7 +161,7 @@ impl SourceSyncEngine {
         details: serde_json::Value,
     ) {
         insert_audit_event(
-            &self.pools,
+            &self.connections,
             caller,
             &AuditEvent {
                 owner_user_id: Some(caller.user_id()),
@@ -219,7 +225,8 @@ impl SourceSyncEngine {
         wrong_kind_msg: &'static str,
         disabled_msg: Option<&'static str>,
     ) -> Result<SourceRecord, ServiceError> {
-        let Some(source) = get_user_source(&self.pools, &auth.caller, source_id).await? else {
+        let Some(source) = get_user_source(&self.connections, &auth.caller, source_id).await?
+        else {
             return Err(ServiceError::tool(ErrorCode::NotFound, not_found_msg));
         };
         if source.kind != expected_kind {

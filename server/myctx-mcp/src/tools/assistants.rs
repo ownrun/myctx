@@ -63,7 +63,7 @@ pub async fn manage_assistant(
             ),
         "Only `set_access` and `end_approvals` take `assistant`.",
     )?;
-    let (own, selected_only) = calling_assistant(&deps.pools, &auth.caller).await?;
+    let (own, selected_only) = calling_assistant(&deps.access, &auth.caller).await?;
     let record = input
         .record_id
         .as_deref()
@@ -111,13 +111,13 @@ pub async fn manage_assistant(
     let caller = auth.caller.with_reason(input.reason.clone());
     // `None` if this answer was used already.
     let data = match &action {
-        AssistantAction::ListReads { ids: [id] } => take_reads(&deps.pools, &caller, *id)
+        AssistantAction::ListReads { ids: [id] } => take_reads(&deps.requests, &caller, *id)
             .await?
             .map(reads)
             .transpose()?,
         AssistantAction::ListAssistants => {
             let only = selected_only.then_some(&own);
-            take_assistants(&deps.pools, &caller, only, SHOWN_APPROVALS)
+            take_assistants(&deps.requests, &caller, only, SHOWN_APPROVALS)
                 .await?
                 .map(|found| list(found, &own))
                 .transpose()?
@@ -199,7 +199,7 @@ fn reader(read: RecordRead) -> Option<String> {
 }
 
 async fn sign_ins(deps: &ToolDeps, auth: &AuthUser) -> Result<CallToolResult, ServiceError> {
-    let sign_ins = list_user_sign_ins(&deps.pools, auth.caller.user_id(), SHOWN_SIGN_INS)
+    let sign_ins = list_user_sign_ins(&deps.sign_ins, auth.caller.user_id(), SHOWN_SIGN_INS)
         .await?
         .into_iter()
         .map(|entry| SignInOutput {

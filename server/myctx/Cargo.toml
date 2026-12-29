@@ -10,6 +10,7 @@ anyhow = { workspace = true }
 axum = { workspace = true }
 clap = { workspace = true }
 http = { workspace = true }
+myctx-access = { workspace = true }
 myctx-admin = { workspace = true }
 myctx-blobs = { workspace = true }
 myctx-caller = { workspace = true }
@@ -20,6 +21,8 @@ myctx-keyfiles = { workspace = true }
 myctx-mcp = { workspace = true }
 myctx-oauth = { workspace = true }
 myctx-options = { workspace = true }
+myctx-records = { workspace = true }
+myctx-requests = { workspace = true }
 myctx-routes = { workspace = true }
 myctx-search = { workspace = true }
 myctx-sources = { workspace = true }

@@ -4,7 +4,7 @@ use axum::http::StatusCode;
 use bytes::Bytes;
 use myctx_blobs::BlobStore;
 use myctx_caller::ServiceError;
-use myctx_core::db::UploadBudget;
+use myctx_records::quotas::UploadBudget;
 use myctx_transfers::security::{
     extract_and_validate_filename, format_bytes, resolve_and_enforce_upload_policy, sniff_mime,
 };

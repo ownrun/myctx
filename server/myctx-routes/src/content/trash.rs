@@ -32,7 +32,7 @@ pub fn router() -> ConsoleRouter {
 }
 
 async fn get_trash(State(state): State<Arc<ConsoleState>>, Session(session): Session) -> ApiResult {
-    let found = trash::list(&state.pools, &session.caller()).await?;
+    let found = trash::list(&state.records, &session.caller()).await?;
     Ok(no_cache_json(&trash_view(found)))
 }
 
@@ -45,7 +45,7 @@ async fn restore(
     let id = parse_document_id(&raw_id)?;
     let version = parse_json(payload)?.version_id;
     let caller = session.caller().with_reason("Restored from the trash");
-    trash::restore(&state.pools, &caller, id, version).await?;
+    trash::restore(&state.records, &caller, id, version).await?;
     Ok(no_cache_json(&OkResponse::OK))
 }
 
@@ -58,7 +58,7 @@ async fn delete_now(
     let id = parse_document_id(&raw_id)?;
     let req = parse_json(payload)?;
     let caller = session.caller().with_reason("Deleted for good");
-    trash::delete_now(&state.pools, &caller, id, req.version_id, req.purge_at).await?;
+    trash::delete_now(&state.records, &caller, id, req.version_id, req.purge_at).await?;
     Ok(no_cache_json(&OkResponse::OK))
 }
 
@@ -71,7 +71,7 @@ async fn delete_records(
     let records = records_to_change(&req.ids, req.expected_revisions, true)?;
     let days = state.options.trash_days;
     let caller = delete_caller(&session, req.reason);
-    let purge_at = trash::delete(&state.pools, &caller, &records, days)
+    let purge_at = trash::delete(&state.records, &caller, &records, days)
         .await
         .map_err(reload_first)?;
     Ok(no_cache_json(&DeleteRecordResponse { purge_at }))
@@ -89,7 +89,7 @@ async fn delete_version(
     let days = state.options.trash_days;
     let caller = delete_caller(&session, req.reason);
     let purge_at = trash::delete_version(
-        &state.pools,
+        &state.records,
         &caller,
         id,
         req.expected_revision,

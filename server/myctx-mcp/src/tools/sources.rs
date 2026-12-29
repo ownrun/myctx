@@ -173,7 +173,7 @@ pub async fn search_sources(
     }
 
     if let Some(sid) = source_id {
-        let src = get_user_source(&deps.pools, &auth.caller, sid)
+        let src = get_user_source(&deps.connections, &auth.caller, sid)
             .await?
             .ok_or_else(|| {
                 ServiceError::tool(ErrorCode::NotFound, "Source not found in your account.")
@@ -366,7 +366,7 @@ pub async fn get_source_document(
         ));
     }
 
-    let src = get_user_source(&deps.pools, &auth.caller, source_id)
+    let src = get_user_source(&deps.connections, &auth.caller, source_id)
         .await?
         .ok_or_else(|| {
             ServiceError::tool(ErrorCode::NotFound, "Source not found in your account.")
@@ -547,7 +547,7 @@ pub async fn import_source_document(
         reason,
     };
 
-    let src = get_user_source(&deps.pools, &auth.caller, source_id)
+    let src = get_user_source(&deps.connections, &auth.caller, source_id)
         .await?
         .ok_or_else(|| {
             ServiceError::tool(ErrorCode::NotFound, "Source not found in your account.")
@@ -756,7 +756,7 @@ async fn manage_source_setup_link(
     }
     let source_id = parse_opt_uuid(input.source_id.as_deref(), "source_id")?;
     let existing = if let Some(id) = source_id {
-        let owned = get_user_source(&deps.pools, &auth.caller, id).await?;
+        let owned = get_user_source(&deps.connections, &auth.caller, id).await?;
         match owned {
             Some(src) => Some(src),
             None => {
@@ -881,9 +881,9 @@ async fn manage_source_setup_link(
         ..Default::default()
     };
 
-    let (token, expires_at) = draft.mint(&deps.pools, auth.caller.user_id()).await?;
+    let (token, expires_at) = draft.mint(&deps.connections, auth.caller.user_id()).await?;
     insert_audit_event(
-        &deps.pools,
+        &deps.connections,
         &auth.caller.with_reason("Create source setup link"),
         &AuditEvent {
             owner_user_id: Some(auth.caller.user_id()),
@@ -962,7 +962,7 @@ async fn manage_source_sync(
     })?;
     let source_id = parse_uuid(raw_id, "source_id")?;
 
-    let src = get_user_source(&deps.pools, &auth.caller, source_id)
+    let src = get_user_source(&deps.connections, &auth.caller, source_id)
         .await?
         .ok_or_else(|| {
             ServiceError::tool(ErrorCode::NotFound, "Source not found in your account.")
@@ -1051,7 +1051,7 @@ async fn manage_source_test(
         "`source_id` is required for `action: \"test\"`.",
     )?;
     let source_id = parse_uuid(&raw_id, "source_id")?;
-    let source = get_user_source(&deps.pools, &auth.caller, source_id)
+    let source = get_user_source(&deps.connections, &auth.caller, source_id)
         .await?
         .ok_or_else(|| {
             ServiceError::tool(ErrorCode::NotFound, "Source not found in your account.")
@@ -1119,7 +1119,7 @@ async fn manage_source_update(
         ));
     }
 
-    let src = get_user_source(&deps.pools, &auth.caller, source_id)
+    let src = get_user_source(&deps.connections, &auth.caller, source_id)
         .await?
         .ok_or_else(|| {
             ServiceError::tool(ErrorCode::NotFound, "Source not found in your account.")

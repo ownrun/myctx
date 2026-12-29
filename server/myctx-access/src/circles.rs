@@ -2,13 +2,13 @@ use std::collections::{BTreeMap, HashMap};
 
 use jiff::Timestamp;
 use myctx_caller::{Caller, ErrorCode, ServiceError};
-use myctx_core::db::DbPools;
 use myctx_core::tx::UserTx;
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 use myctx_types::{AclRole, CircleAccess, CircleName, RecordUuid, SpaceName, UserId, Username};
 use serde_json::{Value, json};
 use sqlx::Row;
 
+use crate::Access;
 use crate::rights::{
     ChangedRecords, OwnedRecord, RecordChange, RecordsToChange, check_assistant,
     check_assistant_all, check_seen, lock_owned,
@@ -166,7 +166,7 @@ pub struct KnownUser {
     clippy::disallowed_methods,
     reason = "usernames come from mcp.users_ro"
 )]
-pub async fn list_known_users(pools: &DbPools) -> Result<Vec<KnownUser>, ServiceError> {
+pub async fn list_known_users(Access { pools }: &Access) -> Result<Vec<KnownUser>, ServiceError> {
     let mut users = sqlx::query("SELECT username, display_name FROM mcp.users_ro WHERE enabled")
         .fetch_all(pools.main_pool())
         .await
@@ -517,7 +517,7 @@ async fn mutate_scoped_member_role(
 
 /// List circles visible to the caller, with member rosters and active document counts.
 pub async fn list_circles(
-    pools: &DbPools,
+    Access { pools }: &Access,
     caller: &Caller,
     include_archived: bool,
     only_owner_archived: bool,
@@ -603,7 +603,7 @@ pub async fn list_circles(
 }
 
 pub async fn create_circle(
-    pools: &DbPools,
+    Access { pools }: &Access,
     caller: &Caller,
     name: CircleName,
     description: String,
@@ -648,7 +648,7 @@ pub async fn create_circle(
 }
 
 pub async fn update_circle(
-    pools: &DbPools,
+    Access { pools }: &Access,
     caller: &Caller,
     name: CircleName,
     description: Option<String>,
@@ -750,7 +750,7 @@ pub async fn archive_circle(
 }
 
 pub async fn set_circle_archived(
-    pools: &DbPools,
+    Access { pools }: &Access,
     caller: &Caller,
     name: CircleName,
     archive: bool,
@@ -818,7 +818,7 @@ pub async fn add_to_circle(
 }
 
 pub async fn invite_circle_member(
-    pools: &DbPools,
+    Access { pools }: &Access,
     caller: &Caller,
     params: InviteCircleMemberParams,
     detail_options: CircleDetailOptions,
@@ -865,7 +865,7 @@ pub async fn change_circle_role(
 }
 
 pub async fn set_circle_member_role(
-    pools: &DbPools,
+    Access { pools }: &Access,
     caller: &Caller,
     circle: CircleName,
     member: Username,
@@ -893,7 +893,7 @@ pub async fn set_circle_member_role(
 }
 
 pub async fn remove_circle_member(
-    pools: &DbPools,
+    Access { pools }: &Access,
     caller: &Caller,
     circle: CircleName,
     member: Username,
@@ -955,7 +955,7 @@ pub async fn remove_circle_member(
 }
 
 pub async fn leave_circle(
-    pools: &DbPools,
+    Access { pools }: &Access,
     caller: &Caller,
     circle: CircleName,
 ) -> Result<LeaveCircleResult, ServiceError> {
@@ -1185,7 +1185,7 @@ pub(crate) async fn add_member(
 }
 
 pub async fn add_document_member(
-    pools: &DbPools,
+    Access { pools }: &Access,
     caller: &Caller,
     params: AddDocumentMemberParams,
 ) -> Result<DocumentAclResult, ServiceError> {
@@ -1234,7 +1234,7 @@ pub async fn change_member_role(
 }
 
 pub async fn set_document_member_role(
-    pools: &DbPools,
+    Access { pools }: &Access,
     caller: &Caller,
     document_id: RecordUuid,
     member: Username,
@@ -1301,7 +1301,7 @@ pub(crate) async fn remove_member(
 }
 
 pub async fn remove_document_member(
-    pools: &DbPools,
+    Access { pools }: &Access,
     caller: &Caller,
     document_id: RecordUuid,
     member: Username,
@@ -1349,7 +1349,7 @@ pub async fn leave(tx: &mut UserTx, document_id: RecordUuid) -> Result<bool, Ser
 }
 
 pub async fn leave_document(
-    pools: &DbPools,
+    Access { pools }: &Access,
     caller: &Caller,
     document_id: RecordUuid,
     order: MemberOrder,
@@ -1444,7 +1444,7 @@ pub(crate) async fn link_circle(
 }
 
 pub async fn link_document_circle(
-    pools: &DbPools,
+    Access { pools }: &Access,
     caller: &Caller,
     params: LinkDocumentCircleParams,
 ) -> Result<DocumentAclResult, ServiceError> {
@@ -1507,7 +1507,7 @@ pub async fn change_circle_access(
 }
 
 pub async fn set_document_circle_access(
-    pools: &DbPools,
+    Access { pools }: &Access,
     caller: &Caller,
     document_id: RecordUuid,
     circle: CircleName,
@@ -1582,7 +1582,7 @@ pub(crate) async fn unlink_circle(
 }
 
 pub async fn unlink_document_circle(
-    pools: &DbPools,
+    Access { pools }: &Access,
     caller: &Caller,
     document_id: RecordUuid,
     circle: CircleName,
@@ -1612,7 +1612,7 @@ pub async fn unlink_document_circle(
 /// Move records to another space, all or none, as an owner of each. The files that are left out are those on the
 /// records that the circle cannot see.
 pub async fn move_records(
-    pools: &DbPools,
+    Access { pools }: &Access,
     caller: &Caller,
     params: MoveRecordsParams,
 ) -> Result<ChangedRecords<FileToShare>, ServiceError> {

@@ -5,7 +5,6 @@ use axum::http::{HeaderMap, HeaderValue, Method, header};
 use axum::response::Response;
 use myctx_caller::ServiceError;
 use myctx_transfers::DownloadCap;
-use myctx_transfers::download::find_contents;
 use myctx_types::VersionUuid;
 
 use super::FilesState;
@@ -55,7 +54,11 @@ async fn serve_link(
 ) -> Response {
     // The link gives no right of its own. PostgreSQL decides again, also whether an approval is still in force.
     let file_id = cap.file_id;
-    let contents = match find_contents(&state.pools, &state.blobs, &cap.caller, file_id).await {
+    let contents = match state
+        .transfers
+        .find_contents(&state.blobs, &cap.caller, file_id)
+        .await
+    {
         Ok(Some(contents)) if !contents.archived => contents,
         // Never leak cross-space existence or privilege details on download
         Ok(_) | Err(ServiceError::Tool { .. }) => {

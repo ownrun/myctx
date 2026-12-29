@@ -144,6 +144,7 @@ uses = [
   "myctx-core",
   "myctx-email",
   "myctx-outbound",
+  "myctx-records",
   "myctx-sealing",
   "myctx-transfers",
   "myctx-types",
@@ -175,7 +176,6 @@ uses = [
   "myctx-types",
   "myctx-wire",
 ]
-exceptions.myctx-core = "Hands the pools and upload budgets to the services, until issue 400 changes that, and formats times"
 
 [crates.myctx-mcp]
 layer = "surface"
@@ -193,7 +193,6 @@ uses = [
   "myctx-transfers",
   "myctx-types",
 ]
-exceptions.myctx-core = "Hands the pools to the services, until issue 400 changes that"
 
 [crates.myctx-config]
 layer = "assembly"
@@ -232,6 +231,7 @@ layer = "program"
 question = "What runs, and with which settings?"
 never_knows = "Which records a person may see"
 uses = [
+  "myctx-access",
   "myctx-admin",
   "myctx-blobs",
   "myctx-caller",
@@ -242,6 +242,8 @@ uses = [
   "myctx-mcp",
   "myctx-oauth",
   "myctx-options",
+  "myctx-records",
+  "myctx-requests",
   "myctx-routes",
   "myctx-search",
   "myctx-sources",

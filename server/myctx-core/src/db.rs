@@ -6,7 +6,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use jiff::Timestamp;
 use myctx_caller::{Caller, ErrorCode, ServiceError};
-use myctx_types::{BoxFuture, DbRole, DisplayName, QuotaResource, RecordUuid, UserId};
+use myctx_types::{BoxFuture, DbRole, DisplayName, RecordUuid, UserId};
 use secrecy::ExposeSecret;
 use sqlx::postgres::{PgConnectOptions, PgConnection, PgPoolOptions, PgRow};
 use sqlx::{Executor, PgPool, Row};
@@ -31,53 +31,6 @@ pub struct DbUser {
     pub enabled: bool,
     pub tokens_valid_after: Option<Timestamp>,
     pub merged_into_user_id: Option<UserId>,
-}
-
-/// What an upload will publish.
-#[derive(Clone, Copy)]
-pub enum UploadTarget {
-    /// A new file or a new version of one. It counts by its contents, attached or not.
-    File,
-    NewDocument,
-    Edit(RecordUuid),
-}
-
-/// Snapshot for early rejection. Publication rechecks the actual deltas in SQL.
-#[derive(Clone, Copy, Default)]
-pub struct UploadBudget {
-    file_bytes: Option<i64>,
-    content_bytes: Option<i64>,
-}
-
-impl UploadBudget {
-    pub const fn with_limits(file_bytes: Option<i64>, content_bytes: Option<i64>) -> Self {
-        Self {
-            file_bytes,
-            content_bytes,
-        }
-    }
-
-    pub fn check_content(&self, title: &str, body: &str) -> Result<(), ServiceError> {
-        if self
-            .content_bytes
-            .is_some_and(|limit| title.trim_matches(' ').len() + body.len() > limit as usize)
-        {
-            return Err(ServiceError::quota_exceeded(QuotaResource::ContentBytes));
-        }
-        Ok(())
-    }
-
-    pub fn file_limit(&self, maximum: u64) -> u64 {
-        self.file_bytes
-            .map_or(maximum, |cap| maximum.min(cap as u64))
-    }
-
-    pub fn check_size(&self, bytes: u64) -> Result<(), ServiceError> {
-        if self.file_limit(bytes) < bytes {
-            return Err(ServiceError::quota_exceeded(QuotaResource::FileBytes));
-        }
-        Ok(())
-    }
 }
 
 /// Clear the role, all settings and locks before a connection returns to the pool. `RESET ALL`
@@ -376,50 +329,25 @@ impl DbPools {
         }
     }
 
-    pub async fn upload_budget(
-        &self,
-        caller: &Caller,
-        target: UploadTarget,
-    ) -> Result<UploadBudget, ServiceError> {
-        if self.quota_policy.is_empty()
-            || (!self.limit_files && matches!(target, UploadTarget::File))
-        {
-            return Ok(UploadBudget::default());
-        }
-        let edited = match target {
-            UploadTarget::Edit(id) => Some(id.into_uuid()),
-            _ => None,
-        };
-        // The only read-only transaction that needs the policy.
+    /// Whether a policy can refuse a write.
+    pub fn has_quotas(&self) -> bool {
+        !self.quota_policy.is_empty()
+    }
+
+    /// Whether a policy limits how much the files of a person take.
+    pub fn limits_files(&self) -> bool {
+        self.limit_files
+    }
+
+    /// Like [`Self::with_read_tx`], but it also knows the policy, to see early what a write would refuse.
+    pub async fn with_quota_read_tx<T, F>(&self, caller: &Caller, f: F) -> Result<T, ServiceError>
+    where
+        F: for<'c> FnOnce(&'c mut UserTx) -> BoxFuture<'c, Result<T, ServiceError>>,
+    {
         let tx = self
             .begin(&self.main, caller, READ_ONLY, &self.quota_policy)
             .await?;
-        run(tx, move |tx| {
-            Box::pin(async move {
-                let (file_bytes, content_bytes) = sqlx::query_as(
-                    "SELECT file_bytes, content_bytes FROM context.upload_budget($1, $2)",
-                )
-                .bind(matches!(target, UploadTarget::NewDocument))
-                .bind(edited)
-                .fetch_one(&mut **tx)
-                .await
-                .map_err(from_sqlx)?;
-                if file_bytes == Some(0) {
-                    return Err(ServiceError::quota_exceeded(QuotaResource::FileBytes));
-                }
-                Ok(UploadBudget {
-                    file_bytes,
-                    content_bytes,
-                })
-            })
-        })
-        .await
-    }
-
-    pub async fn check_file_size(&self, caller: &Caller, bytes: u64) -> Result<(), ServiceError> {
-        self.upload_budget(caller, UploadTarget::File)
-            .await?
-            .check_size(bytes)
+        run(tx, f).await
     }
 
     /// Look up an enabled user in `mcp.users_ro` by immutable `user_id` UUID.

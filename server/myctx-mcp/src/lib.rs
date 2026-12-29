@@ -10,12 +10,7 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use http::request::Parts;
-use myctx_blobs::BlobStore;
 use myctx_caller::{AuthUser, ErrorCode, ServiceError};
-use myctx_core::db::DbPools;
-use myctx_search::options::SearchOptions;
-use myctx_sources::SourcesHandle;
-use myctx_transfers::options::FileOptions;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::tool::Extension;
 use rmcp::handler::server::wrapper::Parameters;
@@ -31,7 +26,6 @@ use rmcp::{ErrorData as McpError, RoleServer, ServerHandler, tool, tool_handler,
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::options::McpOptions;
 use crate::schema::approvals::CreateApprovalLinkInput;
 use crate::schema::assistants::ManageAssistantInput;
 use crate::schema::files::{GetFileInput, SearchFilesInput};
@@ -43,7 +37,7 @@ use crate::schema::sources::{
     GetSourceDocumentInput, ImportSourceDocumentInput, ManageSourceInput, SearchSourcesInput,
 };
 use crate::schema::uploads::{CreateUploadLinkInput, UploadFileInput};
-use crate::tools::ToolDeps;
+pub use crate::tools::ToolDeps;
 
 #[derive(Debug, Serialize)]
 pub(crate) struct McpErrorEnvelope {
@@ -152,32 +146,15 @@ pub struct MyctxMcpServer {
 }
 
 impl MyctxMcpServer {
-    pub fn new(
-        options: Arc<McpOptions>,
-        files: Arc<FileOptions>,
-        search: Arc<SearchOptions>,
-        pools: DbPools,
-        blobs: Arc<dyn BlobStore>,
-        sources: Option<SourcesHandle>,
-    ) -> Self {
+    pub fn new(deps: ToolDeps) -> Self {
         let mut tool_router = Self::tools();
-        if sources.is_none() {
+        if deps.sources.is_none() {
             tool_router.remove_route("search_sources");
             tool_router.remove_route("get_source_document");
             tool_router.remove_route("import_source_document");
             tool_router.remove_route("manage_source");
         }
-        Self {
-            deps: ToolDeps {
-                options,
-                files,
-                search,
-                pools,
-                blobs,
-                sources,
-            },
-            tool_router,
-        }
+        Self { deps, tool_router }
     }
 
     /// The tools without what each client knows anyway: `$schema`, because MCP says that it is JSON Schema 2020-12,
@@ -640,7 +617,7 @@ impl ServerHandler for MyctxMcpServer {
         {
             let caller = auth.caller.with_reason("MCP client display name");
             if myctx_access::approvals::remember_client_name(
-                &self.deps.pools,
+                &self.deps.access,
                 &caller,
                 &request.client_info.name,
             )
@@ -677,13 +654,9 @@ impl ServerHandler for MyctxMcpServer {
 
 /// Build the stateless JSON Streamable HTTP MCP service (`rmcp 3.13`) configured per RFC Sec 4.2.
 pub fn streamable_http_service(
-    options: Arc<McpOptions>,
-    files: Arc<FileOptions>,
-    search: Arc<SearchOptions>,
-    pools: DbPools,
-    blobs: Arc<dyn BlobStore>,
-    sources: Option<SourcesHandle>,
+    deps: ToolDeps,
 ) -> Result<StreamableHttpService<MyctxMcpServer, NeverSessionManager>> {
+    let options = &deps.options;
     let http_config = StreamableHttpServerConfig::default()
         .with_legacy_session_mode(false)
         .with_json_response(true)
@@ -691,7 +664,7 @@ pub fn streamable_http_service(
         .with_allowed_origins(options.allowed_origins.clone())
         .with_max_request_body_bytes(options.max_request_body_bytes);
 
-    let server = MyctxMcpServer::new(options, files, search, pools, blobs, sources);
+    let server = MyctxMcpServer::new(deps);
 
     Ok(StreamableHttpService::new(
         move || Ok(server.clone()),
@@ -704,12 +677,15 @@ pub fn streamable_http_service(
 mod tests {
     use anyhow::Context as _;
     use http::{StatusCode, header};
+    use myctx_blobs::BlobStore;
     use myctx_config::{Config, RuntimeSecrets};
+    use myctx_core::db::DbPools;
+    use myctx_sources::SourcesHandle;
     use rstest::rstest;
     use sqlx::postgres::PgPoolOptions;
 
     use super::*;
-    use crate::options::test_options;
+    use crate::tools::tests::deps_with;
 
     #[test]
     fn server_instructions_cover_core_rules_and_stay_concise() {
@@ -1053,7 +1029,6 @@ mod tests {
 
     #[tokio::test]
     async fn server_info_exposes_brand_title_and_png_svg_icons() -> anyhow::Result<()> {
-        let options = Arc::new(test_options());
         let main_pool =
             PgPoolOptions::new().connect_lazy("postgres://myctx_mcp:pw@127.0.0.1/context")?;
         let file_pool =
@@ -1068,15 +1043,8 @@ mod tests {
         let blobs: Arc<dyn BlobStore> = Arc::new(myctx_blobs::LocalPlaintextBlobStore::open(
             blob_dir.path().to_path_buf(),
         )?);
-        let files = Arc::new(myctx_transfers::test_support::test_options());
-        let server = MyctxMcpServer::new(
-            options.clone(),
-            files.clone(),
-            Arc::default(),
-            pools.clone(),
-            blobs.clone(),
-            None,
-        );
+        let deps = deps_with(&pools, blobs.clone());
+        let server = MyctxMcpServer::new(deps.clone());
         let legacy = server.tool_list(None, None)?;
         assert_eq!(legacy.tools.len(), 14);
         assert_eq!((legacy.ttl_ms, legacy.cache_scope), (None, None));
@@ -1122,19 +1090,14 @@ enabled = true
         cfg_with_sources.verify_runtime_prereqs()?;
         let sync = Arc::new(myctx_sources::SourceSyncEngine::new(
             cfg_with_sources,
-            pools.clone(),
-            blobs.clone(),
-        ));
-        let sources_handle = SourcesHandle { sync };
-
-        let server_all = MyctxMcpServer::new(
-            options,
-            files,
-            Arc::default(),
             pools,
             blobs,
-            Some(sources_handle),
-        );
+        ));
+
+        let server_all = MyctxMcpServer::new(ToolDeps {
+            sources: Some(SourcesHandle { sync }),
+            ..deps
+        });
         assert_eq!(server_all.tool_router.list_all().len(), 18);
 
         let info = server.get_info();
@@ -1175,21 +1138,16 @@ enabled = true
         let blob_dir = tempfile::tempdir()?;
         let pool =
             PgPoolOptions::new().connect_lazy("postgres://myctx_mcp:pw@127.0.0.1/context")?;
-        let service = streamable_http_service(
-            Arc::new(test_options()),
-            Arc::new(myctx_transfers::test_support::test_options()),
-            Arc::default(),
-            DbPools::from_pools(
-                pool.clone(),
-                pool,
-                std::time::Duration::from_secs(10),
-                std::time::Duration::from_secs(30),
-            ),
-            Arc::new(myctx_blobs::LocalPlaintextBlobStore::open(
-                blob_dir.path().to_path_buf(),
-            )?),
-            None,
-        )?;
+        let pools = DbPools::from_pools(
+            pool.clone(),
+            pool,
+            std::time::Duration::from_secs(10),
+            std::time::Duration::from_secs(30),
+        );
+        let blobs = Arc::new(myctx_blobs::LocalPlaintextBlobStore::open(
+            blob_dir.path().to_path_buf(),
+        )?);
+        let service = streamable_http_service(deps_with(&pools, blobs))?;
         let list_tools = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
         let request = http::Request::post("/mcp")
             .header(header::HOST, host)

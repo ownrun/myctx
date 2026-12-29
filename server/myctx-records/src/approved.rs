@@ -1,14 +1,15 @@
 //! Open what an assistant may read only because the person approved it.
 use myctx_access::approvals::{ApprovedRecord, read_approved};
 use myctx_caller::{Caller, ServiceError};
-use myctx_core::db::DbPools;
 use myctx_core::tx::UserTx;
 use myctx_core::{Keys, from_sqlx};
 use myctx_types::RecordOrVersionUuid;
 
+use crate::Records;
+
 /// Read a record with an approval that is in force, and log it.
 pub async fn open_approved(
-    pools: &DbPools,
+    Records { pools }: &Records,
     caller: &Caller,
     id: RecordOrVersionUuid,
     version: Option<i32>,

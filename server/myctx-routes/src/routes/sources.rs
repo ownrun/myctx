@@ -256,7 +256,7 @@ async fn get_api_draft(
         .sources
         .as_ref()
         .ok_or_else(sources_disabled_response)?;
-    match myctx_sources::SourceDraft::consume(&state.pools, session.user_id, &tok).await? {
+    match myctx_sources::SourceDraft::consume(&state.connections, session.user_id, &tok).await? {
         Some(draft) => Ok(api_json(
             StatusCode::OK,
             &DraftEnvelope {
@@ -276,7 +276,7 @@ pub async fn load_source_views(
     sync: &SourceSyncEngine,
     session: &WebSessionUser,
 ) -> Result<Vec<SourceView>, Response> {
-    let records = list_user_sources(&state.pools, &session.caller())
+    let records = list_user_sources(&state.connections, &session.caller())
         .await
         .map_err(|err| {
             tracing::error!(error = %err, db_role = %session.db_role, "failed listing user sources");
@@ -373,7 +373,7 @@ async fn post_api_toggle_source(
     let audit_meta = ui_audit(&auth);
 
     let Some(enabled) = toggle_source_enabled_with_audit(
-        &state.pools,
+        &state.connections,
         &session.caller().with_reason("Toggle source"),
         SourceOwner::from(&auth),
         source_id,
@@ -421,7 +421,7 @@ async fn post_api_sync_source(
     let sync = require_sync(&state)?;
     let source_id = parse_uuid(&raw_id, "source")?;
 
-    let src = get_user_source(&state.pools, &session.caller(), source_id)
+    let src = get_user_source(&state.connections, &session.caller(), source_id)
         .await?
         .ok_or_else(source_not_found)?;
 
@@ -436,7 +436,7 @@ async fn post_api_sync_source(
             )
         })?;
     sync.invalidate_feed_cache(session.user_id);
-    let refreshed = get_user_source(&state.pools, &session.caller(), source_id)
+    let refreshed = get_user_source(&state.connections, &session.caller(), source_id)
         .await
         .ok()
         .flatten()
@@ -697,7 +697,7 @@ async fn delete_api_source(
     let audit_meta = ui_audit(&auth);
 
     let deleted = delete_source_with_audit(
-        &state.pools,
+        &state.connections,
         &session.caller().with_reason("Delete source"),
         SourceOwner::from(&auth),
         source_id,

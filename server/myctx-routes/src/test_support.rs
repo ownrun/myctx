@@ -1,13 +1,18 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use myctx_access::Access;
 use myctx_blobs::BlobStore;
 use myctx_config::{Config, RuntimeSecrets};
 use myctx_core::db::DbPools;
-use myctx_oauth::OAuthState;
 use myctx_oauth::options::{
     ClientAuthMethod, ExternalAsOptions, OAuthOptions, ProviderOptions, SessionOptions,
 };
+use myctx_oauth::{OAuthState, SignIns};
+use myctx_records::Records;
+use myctx_requests::Requests;
+use myctx_search::Search;
+use myctx_sources::Connections;
 use myctx_transfers::FileTransfers;
 use myctx_types::{EffectiveScopes, OidcIssuer, OidcProviderId, ProviderRegistrationMode};
 use sqlx::postgres::PgPoolOptions;
@@ -94,6 +99,8 @@ pub fn test_options(oauth: &OAuthOptions) -> HttpOptions {
     }
 }
 
+pub const TEST_DB_URL: &str = "postgres://myctx_mcp:pw@127.0.0.1/context";
+
 pub fn test_state() -> anyhow::Result<ConsoleState> {
     let provider = ProviderOptions {
         internal_url: Some("http://127.0.0.1:8085".parse()?),
@@ -103,30 +110,38 @@ pub fn test_state() -> anyhow::Result<ConsoleState> {
     };
     test_state_with(
         test_oauth_options("https://ctx.example.com", vec![provider]),
-        "postgres://myctx_mcp:pw@127.0.0.1/context",
+        TEST_DB_URL,
     )
 }
 
-pub fn test_state_with(oauth: OAuthOptions, db_url: &str) -> anyhow::Result<ConsoleState> {
+pub fn lazy_pools(db_url: &str) -> anyhow::Result<DbPools> {
     let pool = PgPoolOptions::new().connect_lazy(db_url)?;
-    let pools = DbPools::from_pools(
+    Ok(DbPools::from_pools(
         pool.clone(),
         pool,
         Duration::from_secs(5),
         Duration::from_secs(30),
-    );
+    ))
+}
+
+pub fn test_state_with(oauth: OAuthOptions, db_url: &str) -> anyhow::Result<ConsoleState> {
+    let pools = lazy_pools(db_url)?;
     Ok(ConsoleState {
         options: Arc::new(test_options(&oauth)),
         oauth: Arc::new(OAuthState::new(oauth, pools.clone())?),
-        search: Arc::default(),
+        access: Access::new(pools.clone()),
+        records: Records::new(pools.clone()),
+        requests: Requests::new(pools.clone()),
+        search: Search::new(Arc::default(), pools.clone()),
+        sign_ins: SignIns::new(pools.clone()),
+        connections: Connections::new(pools.clone()),
         sources: None,
         blobs: Arc::new(TestBlobStore(|| async { None })),
         transfers: Arc::new(FileTransfers::new(
             Arc::new(myctx_transfers::test_support::test_options()),
-            pools.clone(),
+            pools,
             None,
         )),
-        pools,
     })
 }
 

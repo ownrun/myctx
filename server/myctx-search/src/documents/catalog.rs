@@ -4,7 +4,6 @@ use std::collections::{HashMap, HashSet};
 use jiff::Timestamp;
 use myctx_access::{MyCircleRow, check_access_once, load_my_circles, load_whoami};
 use myctx_caller::{Caller, ServiceError};
-use myctx_core::db::DbPools;
 use myctx_core::tx::UserTx;
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 pub use myctx_types::{ListingMode, OriginFilter};
@@ -15,7 +14,7 @@ use super::{
     BrowseDocumentsQuery, DocumentListRow, DocumentSortOrder as SortOrder, ExpiringDocumentsQuery,
     ExpiringSearchFilter, SearchDocumentsQuery, load_file_counts,
 };
-use crate::options::SearchOptions;
+use crate::Search;
 
 const RELATED_TAGS_SLICE_LIMIT: i64 = 500;
 const RELATED_TAGS_LIMIT: i64 = 20;
@@ -79,7 +78,7 @@ pub struct ListingParams {
 }
 
 pub async fn overview(
-    pools: &DbPools,
+    Search { pools, .. }: &Search,
     caller: &Caller,
     space_filter: Option<String>,
     prefix_filter: Option<RecordPrefix>,
@@ -266,7 +265,7 @@ pub async fn overview(
 
 /// The prefixes in use, of one space or of all.
 pub async fn load_prefixes(
-    pools: &DbPools,
+    Search { pools, .. }: &Search,
     caller: &Caller,
     space: Option<&str>,
 ) -> Result<Vec<PrefixSummary>, ServiceError> {
@@ -461,9 +460,8 @@ async fn page(
 }
 
 pub async fn list(
-    pools: &DbPools,
+    search @ Search { pools, .. }: &Search,
     caller: &Caller,
-    options: &SearchOptions,
     params: ListingParams,
 ) -> Result<DocumentPage, ServiceError> {
     let limit = usize::try_from(params.limit)
@@ -479,9 +477,8 @@ pub async fn list(
     if let Some(query) = params.query {
         let sort = params.sort.unwrap_or(SortOrder::Relevance);
         let rows = super::query_search_documents(
-            pools,
+            search,
             caller,
-            options,
             SearchDocumentsQuery {
                 query: Some(query),
                 kind: params.kind,
