@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use myctx_blobs::{BlobStore, LocalPlaintextBlobStore, test_helpers::TestTempDir};
 use myctx_db::db::DbPools;
-use myctx_types::BlobPutResult;
+use myctx_types::{BlobPutResult, BlobRef, Sha256Hex};
 use sqlx::postgres::PgPoolOptions;
 
 use crate::download::StoredFile;
@@ -32,9 +32,14 @@ pub fn stored_file(
     )
 }
 
-/// As if a store had just written this.
-pub fn staged(put: BlobPutResult) -> Staged {
-    Staged(put)
+/// As if a store had just written these contents.
+pub fn staged(checksum: Sha256Hex, size_bytes: u64) -> Staged {
+    Staged(BlobPutResult {
+        blob_ref: BlobRef::LocalSha256(checksum.clone()),
+        sha256_hex: checksum,
+        size_bytes,
+        stored_size_bytes: None,
+    })
 }
 
 /// Small limits, each with another value.

@@ -430,7 +430,7 @@ pub async fn parse_and_stage_multipart_upload(
     .await;
 
     if let Err(err) = loop_res {
-        if let Some(ParsedUpload { staged, .. }) = &file {
+        if let Some(ParsedUpload { staged, .. }) = file {
             opts.store.discard(staged).await;
         }
         return Err(crate::transfers::upload_stream_error(

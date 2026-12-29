@@ -901,7 +901,7 @@ mod tests {
     use myctx_db::db::DbPools;
     use myctx_schema_tests::isolated;
     use myctx_transfers::test_support::staged;
-    use myctx_types::{BlobPutResult, BlobRef, EffectiveScopes, Sha256Hex, UserId};
+    use myctx_types::{EffectiveScopes, Sha256Hex, UserId};
     use sqlx::types::Uuid;
 
     use super::super::item::name_item;
@@ -959,12 +959,6 @@ mod tests {
             .fetch_one(&db.admin)
             .await?;
             let checksum = Sha256Hex::try_new("a".repeat(64))?;
-            let blob = staged(BlobPutResult {
-                blob_ref: BlobRef::LocalSha256(checksum.clone()),
-                sha256_hex: checksum,
-                size_bytes: 5,
-                stored_size_bytes: None,
-            });
             let key = ExternalKey::try_new(format!("email:{}:{}", plugin.simple(), "0".repeat(24)))?;
             let mail = |is_conversation| anyhow::Ok(NewDocument {
                 space: SpaceName::try_new("dad")?,
@@ -990,7 +984,7 @@ mod tests {
                         description: "Email attachment",
                         messages: vec![0],
                         text: String::new(),
-                        blob: Some(blob.clone()),
+                        blob: Some(staged(checksum.clone(), 5)),
                     }],
                     not_allowed: Vec::new(),
                 },
@@ -1007,7 +1001,7 @@ mod tests {
                 Ok(pools.begin_write_tx(&caller).await?)
             };
             let mut upload = begin(mom).await?;
-            add_blob(&mut upload, &blob).await?;
+            add_blob(&mut upload, &staged(checksum.clone(), 5)).await?;
             let mut import = begin(dad).await?;
             let (uploaded, imported) = tokio::time::timeout(Duration::from_secs(20), async {
                 tokio::join!(

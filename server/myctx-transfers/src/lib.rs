@@ -125,7 +125,7 @@ impl FileTransfers {
         &self.records
     }
 
-    /// To save new contents.
+    /// To save new contents or throw them away. Only [`download::find_contents`] reads from it.
     pub fn store(&self) -> &FileStore {
         &self.store
     }

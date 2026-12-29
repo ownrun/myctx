@@ -14,8 +14,8 @@ use tokio::io::AsyncRead;
 pub struct FileStore(Arc<dyn BlobStore>);
 
 /// New contents that no file has yet. Only this crate makes one, so routes and tools cannot save or delete the contents
-/// of another file by naming them.
-#[derive(Debug, Clone)]
+/// of another file by naming them. There is no copy, so what is saved cannot be thrown away later.
+#[derive(Debug)]
 pub struct Staged(pub(crate) BlobPutResult);
 
 impl Staged {
@@ -41,7 +41,7 @@ impl FileStore {
         &self.0
     }
 
-    /// Save contents before the file exists. It reads no more than `max_bytes`.
+    /// Save contents before the file exists. It refuses more than `max_bytes`.
     pub async fn stage(
         &self,
         reader: Pin<Box<dyn AsyncRead + Send>>,
@@ -52,7 +52,7 @@ impl FileStore {
 
     /// Delete contents that no file got. Only for an upload that never tried to save the file: after a lost answer of
     /// the database, a file can have them.
-    pub async fn discard(&self, staged: &Staged) {
+    pub async fn discard(&self, staged: Staged) {
         // Other stores name it by its contents, so it can belong to another upload.
         if let BlobRef::StoreV1 { .. } = staged.blob_ref()
             && let Err(err) = self.0.delete(staged.blob_ref()).await
@@ -76,8 +76,9 @@ mod tests {
         let blobs = Arc::new(LocalPlaintextBlobStore::open(root.path().to_path_buf())?);
         let store = FileStore::new(blobs.clone());
         let staged = store.stage(Box::pin(&b"Boiler"[..]), 6).await?;
-        store.discard(&staged).await;
-        assert!(blobs.stat(staged.blob_ref()).await?.is_some());
+        let blob = staged.blob_ref().clone();
+        store.discard(staged).await;
+        assert!(blobs.stat(&blob).await?.is_some());
         Ok(())
     }
 }

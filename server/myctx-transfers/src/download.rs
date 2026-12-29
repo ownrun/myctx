@@ -46,10 +46,6 @@ impl StoredFile {
         self.size_bytes.and_then(|size| size.try_into().ok())
     }
 
-    fn known_checksum(&self) -> Option<&str> {
-        (!self.checksum.trim().is_empty()).then_some(self.checksum.as_str())
-    }
-
     /// `None` if the contents are gone. It asks the store only if the database does not know the size.
     pub async fn total_size(&self) -> Result<Option<u64>, ServiceError> {
         match self.known_size() {
@@ -67,7 +63,7 @@ impl StoredFile {
                 first,
                 Some(last),
                 self.known_size(),
-                self.known_checksum(),
+                Some(&self.checksum),
             )
             .await?)
     }
@@ -76,7 +72,7 @@ impl StoredFile {
     pub async fn open_all(&self) -> Result<BlobRangeStream, ServiceError> {
         Ok(self
             .store
-            .open_verified_full(&self.blob, self.known_size(), self.known_checksum())
+            .open_verified_full(&self.blob, self.known_size(), Some(&self.checksum))
             .await?)
     }
 

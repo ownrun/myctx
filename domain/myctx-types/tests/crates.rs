@@ -70,10 +70,11 @@ struct FoundCrate {
 }
 
 /// Whoever holds one of these can use the database or its keys, also without a dependency on `myctx-db`. The file
-/// stores and their keys count too, because a store does not check who reads.
+/// stores and their keys count too, because a store does not check who reads. All names that end with `BlobStore` belong
+/// to them.
 const DATABASE: [&str; 12] = [
-    "BlobStore",
     "DbPools",
+    "EncryptedStore",
     "Keys",
     "PgConnection",
     "PgPool",
@@ -313,7 +314,9 @@ fn gives_database(code: &str) -> Vec<String> {
                     gives.trim_end_matches("BlobStore")
                 }
             } else if item.starts_with("pub use ")
-                && ["myctx_db", "sqlx"].iter().any(|all| item.contains(all))
+                && ["myctx_blobs", "myctx_db", "sqlx"]
+                    .iter()
+                    .any(|all| item.contains(all))
             {
                 return Some(item);
             } else if item.starts_with("pub struct ") {
@@ -323,7 +326,7 @@ fn gives_database(code: &str) -> Vec<String> {
             };
             given
                 .split(|c: char| !c.is_alphanumeric() && c != '_')
-                .any(|word| DATABASE.contains(&word))
+                .any(|word| DATABASE.contains(&word) || word.ends_with("BlobStore"))
                 .then_some(item)
         })
         .collect()
@@ -874,6 +877,8 @@ fn changes_are_found(#[case] code: &str, #[case] expected: &[&str]) {
 #[case::connection("pub async fn connection(&self) -> PoolConnection<Postgres> {", true)]
 #[case::stores("pub fn registry(&self) -> Option<&Arc<StoreRegistry>> {", true)]
 #[case::contents_of_all_files("pub blobs: Arc<dyn BlobStore>,", true)]
+#[case::one_store("pub fn s3(&self) -> Option<Arc<S3EncryptedBlobStore>> {", true)]
+#[case::all_of_the_stores("pub use myctx_blobs::*;", true)]
 #[case::own_store("impl BlobStore for DatabaseContents {", false)]
 #[case::as_ref_of_a_store("impl AsRef<dyn BlobStore> for Files {", true)]
 #[case::keys_of_a_store("pub keys: Arc<StoreKeyRuntime>,", true)]
