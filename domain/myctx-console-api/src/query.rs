@@ -1,6 +1,8 @@
 //! How the queries of [`crate::endpoints`] are written. The server reads them with `Deserialize`.
 
-use crate::access::{AgentApprovalsQuery, AgentRecordsQuery, CirclesListQuery, UnsharedFilesQuery};
+use crate::access::{
+    ActionsQuery, AgentApprovalsQuery, AgentRecordsQuery, CirclesListQuery, UnsharedFilesQuery,
+};
 use crate::records::{DocumentDetailQuery, VersionDetailQuery};
 use crate::search::{OverviewQuery, PrefixesQuery, RecordsQuery};
 use crate::transfers::{FileDownloadQuery, UploadFileQuery};
@@ -176,6 +178,21 @@ impl QueryValues for AgentRecordsQuery {
             ("q", Some(q.clone())),
             ("offset", Some(offset.to_string())),
             ("edit", Some(edit.to_string())),
+        ]
+    }
+}
+
+impl QueryValues for ActionsQuery {
+    fn values(&self) -> Values {
+        let Self {
+            assistant,
+            access_only,
+            before,
+        } = self;
+        vec![
+            ("assistant", text(assistant.as_ref())),
+            ("access_only", flag(*access_only)),
+            ("before", text(*before)),
         ]
     }
 }

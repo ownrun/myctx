@@ -105,6 +105,7 @@ pub async fn tools_and_orient(env: &TestServer, alice_jwt: &str) -> Result<()> {
         "plugins": env.url("/?tab=plugins"),
         "requests": env.url("/?tab=agents"),
         "assistants": env.url("/?tab=agents"),
+        "actions": env.url("/?tab=actions"),
         "account": env.url("/?tab=auth"),
     });
     assert_eq!(orient_out["console_pages"], pages);

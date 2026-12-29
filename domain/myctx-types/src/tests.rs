@@ -59,6 +59,7 @@ fn multibyte_utf8_ascii_slug_inputs_report_char_errors_not_byte_length() {
 #[case::plugin_uuid(ValidationError::from(PluginUuidError::NilUuid))]
 #[case::session_uuid(ValidationError::from(SessionUuidError::NilUuid))]
 #[case::question_uuid(ValidationError::from(QuestionUuidError::NilUuid))]
+#[case::call_uuid(ValidationError::from(CallUuidError::NilUuid))]
 #[case::auth_tx_uuid(ValidationError::from(AuthTxUuidError::NilUuid))]
 #[case::username(ValidationError::from(UsernameError::Empty))]
 #[case::display_name(ValidationError::from(DisplayNameError::ControlCharacters))]

@@ -24,7 +24,7 @@ use self::levels::AgentLevels;
 use self::model::*;
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::app::{AppOverlayState, ShellContext};
-use crate::components::{SidebarExpandButton, TopbarSearchButton};
+use crate::components::{RouteLink, SidebarExpandButton, TopbarSearchButton};
 use crate::routes::{ConsoleRoute, FlashMessage, SettingsRoute, is_auth_redirect_error};
 use crate::ui::{
     AliveGuard, ConfirmDialogSpec, ConfirmModal, EmptyState, FlashError, FlushRadioRow, GenCounter,
@@ -822,6 +822,13 @@ pub fn AgentsSettingsView(
                         })
                     />
                 }))}
+
+                {move || {
+                    let assistant = selected_agent_id.get();
+                    let label = if assistant.is_some() { "What it did" } else { "What assistants did" };
+                    let route = ConsoleRoute::Actions { assistant, access_only: false };
+                    view! { <p><RouteLink route on_navigate class="inline-link">{label}</RouteLink></p> }
+                }}
 
                 <Show when=move || selected_agent_id.get().is_none()>
                     {move || api_store.try_get_value().map(|api| view! { <NewAgentLimit api on_auth_err /> })}

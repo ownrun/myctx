@@ -1,12 +1,14 @@
+use myctx_access::actions::{Action, ActionRecord};
 use myctx_access::sharing::{CannotSee, RecordName};
 use myctx_access::{DocumentCircleRow, DocumentMemberRow, agents, approvals};
 use myctx_caller::ServiceError;
 use myctx_console_api::access as wire;
 use myctx_console_api::access::{
-    AgentApprovalView, AgentApprovalsResponse, AgentRecordView, AgentRecordsView, AgentTokenView,
-    AgentView, ChangeView, ChangedRecordView, DeniedRequestView, DocumentAccessSummary,
-    DocumentCircleView, DocumentMemberView, InactiveAgentView, OpenQuestionView,
-    QuestionRecordView, QuestionView, RecordAgentView, RecordReadView, RecordReader, RecordRef,
+    ActionAssistantView, ActionEffectView, ActionRecordView, ActionView, AgentApprovalView,
+    AgentApprovalsResponse, AgentRecordView, AgentRecordsView, AgentTokenView, AgentView,
+    ChangeView, ChangedRecordView, DeniedRequestView, DocumentAccessSummary, DocumentCircleView,
+    DocumentMemberView, InactiveAgentView, OpenQuestionView, QuestionRecordView, QuestionView,
+    RecordAgentView, RecordReadView, RecordReader, RecordRef,
 };
 use myctx_types::AUDIT_ACTOR_UI;
 
@@ -234,6 +236,56 @@ pub fn record_agent_view(row: approvals::RecordAgent) -> RecordAgentView {
         level: row.level,
         approved: row.approved,
         ends_at: row.ends_at,
+    }
+}
+
+pub fn action_view(row: Action) -> ActionView {
+    ActionView {
+        id: row.id,
+        at: row.at,
+        assistant: ActionAssistantView {
+            id: row.agent_id,
+            name: row.agent_name,
+        },
+        action: row.action,
+        records: action_records(row.records),
+        circle: row.circle,
+        member: row.member,
+        other: row.other.map(action_record),
+        relation: row.relation,
+        from: row.was,
+        to: row.became,
+        changed: row.changed,
+        effects: row
+            .effects
+            .into_iter()
+            .map(|effect| ActionEffectView {
+                action: effect.action,
+                records: action_records(effect.records),
+                circle: effect.circle,
+                member: effect.member,
+                other: effect.other.map(action_record),
+                relation: effect.relation,
+                to: effect.became,
+            })
+            .collect(),
+        reason: row.reason,
+        allowed: row.allowed,
+    }
+}
+
+fn action_records(records: Vec<ActionRecord>) -> Vec<ActionRecordView> {
+    records.into_iter().map(action_record).collect()
+}
+
+fn action_record(record: ActionRecord) -> ActionRecordView {
+    ActionRecordView {
+        id: record.id,
+        kind: record.kind,
+        title: record.title,
+        version: record.version,
+        in_trash: record.in_trash,
+        restore_revision: record.restore_revision,
     }
 }
 

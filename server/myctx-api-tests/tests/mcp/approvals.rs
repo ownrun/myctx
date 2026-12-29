@@ -8,6 +8,7 @@ use myctx_test_support::fixtures::{
 use myctx_types::{ApprovalTime, RecordUuid};
 use reqwest::Method;
 use serde_json::{Value, json};
+use sqlx::Executor as _;
 
 use crate::saving::set_level;
 
@@ -881,24 +882,129 @@ pub async fn what_assistants_did(env: &TestServer) -> Result<()> {
         .await?;
     assert!(added.status().is_success(), "{}", added.text().await?);
 
-    let list = async |user| -> Result<Vec<String>> {
-        let mut tx = env.begin_user_tx(user).await?;
-        Ok(sqlx::query_scalar(
-            "SELECT concat_ws(' ', action, (SELECT string_agg(r ->> 'title', '+') FROM jsonb_array_elements(records) r), member, allowed)
-             FROM context.assistant_actions()",
-        )
-        .fetch_all(&mut *tx)
-        .await?)
+    let actions = "/api/actions";
+    let list = async |query: &str| -> Result<Vec<String>> {
+        let page = alice.get_json(&format!("{actions}{query}")).await?;
+        let actions = page["actions"].as_array().context("a list")?;
+        Ok(actions
+            .iter()
+            .map(|action| {
+                let titles: Vec<_> = action["records"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|record| format!("{} in trash {}", record["title"], record["in_trash"]))
+                    .collect();
+                let effects = &action["effects"];
+                let link = json!([effects[0]["relation"], effects[0]["other"]["title"]]);
+                format!(
+                    "{} {} {} {} {} {link}",
+                    action["action"],
+                    titles.join("+"),
+                    action["member"],
+                    action["to"],
+                    action["allowed"]
+                )
+            })
+            .collect())
     };
-    assert_eq!(
-        list(env.alice_id).await?,
-        [
-            "create ticket.pdf f".to_owned(),
-            "delete Bill t".to_owned(),
-            format!("share Trip+Bill {} f", env.bob_role),
-        ]
+    let shared = format!(
+        r#""share" "Trip" in trash false+"Bill" in trash true "{}" "read" false [null,null]"#,
+        env.bob_role
     );
-    assert!(list(env.bob_id).await?.is_empty());
+    let all = [
+        format!(
+            r#""create" "ticket.pdf" in trash false null "{}" false ["attachment","ticket.pdf"]"#,
+            env.alice_space
+        ),
+        r#""delete" "Bill" in trash true null null true [null,null]"#.to_owned(),
+        shared.clone(),
+    ];
+    assert_eq!(list("").await?, all);
+    assert_eq!(list("?access_only=1").await?, [shared]);
+    let first = alice.get_json(actions).await?["actions"][0].clone();
+    let agent = json_str(&first["assistant"], "id")?;
+    assert_eq!(list(&format!("?assistant={agent}")).await?, all);
+    let other = "b".repeat(64);
+    assert!(list(&format!("?assistant={other}")).await?.is_empty());
+    let nothing = json!({ "actions": [], "next": null });
+    assert_eq!(env.bob_web().await?.get_json(actions).await?, nothing);
+    // The assistant itself has no way to the list.
+    let own = env.http.get(env.url(actions)).bearer_auth(&jwt);
+    assert_eq!(own.send().await?.status(), StatusCode::UNAUTHORIZED);
+    alice
+        .get_status("/api/actions?before=x", StatusCode::BAD_REQUEST)
+        .await?;
+
+    // What one call archived comes back with the revisions of the list, but only as long as nobody changed it.
+    let bus = env
+        .add_document(env.alice_id, &env.alice_space, "Bus", false)
+        .await?;
+    let archive = json!({ "action": "archive", "ids": [trip, bus], "reason": "Done" });
+    env.tool_ok(&jwt, "manage_record", archive).await?;
+    let revisions = async || -> Result<Value> {
+        let page = alice.get_json(actions).await?;
+        let records = page["actions"][0]["records"]
+            .as_array()
+            .context("records")?;
+        Ok(records
+            .iter()
+            .filter(|record| !record["restore_revision"].is_null())
+            .map(|record| {
+                Ok((
+                    json_str(record, "id")?.to_owned(),
+                    record["restore_revision"].clone(),
+                ))
+            })
+            .collect::<Result<serde_json::Map<_, _>>>()?
+            .into())
+    };
+    let shown = revisions().await?;
+    assert_eq!(shown.as_object().map(serde_json::Map::len), Some(2));
+    let old = json!({ "ids": [trip, bus], "expected_revisions": shown });
+    let post = async |action: &str, body: &Value, status| {
+        let path = format!("/api/content/records/{action}");
+        alice.post_json(&path, body.clone(), status).await
+    };
+    let (trip_id, bus_id) = (trip.to_string(), bus.to_string());
+    let only_bus = json!({ "ids": [bus], "expected_revisions": { &bus_id: shown[&bus_id] } });
+    let back = post("restore", &only_bus, StatusCode::OK).await?;
+    let revision = &back["records"][0]["revision"];
+    let again = json!({ "ids": [bus], "expected_revisions": { &bus_id: revision } });
+    let again = post("archive", &again, StatusCode::OK).await?;
+    let only_trip = json!({ &trip_id: shown[&trip_id] });
+    assert_eq!(revisions().await?, only_trip);
+    post("restore", &old, StatusCode::CONFLICT).await?;
+    assert_eq!(revisions().await?, only_trip);
+    let revision = &again["records"][0]["revision"];
+    let new = json!({ &trip_id: shown[&trip_id], &bus_id: revision });
+    let new = json!({ "ids": [trip, bus], "expected_revisions": new });
+    post("restore", &new, StatusCode::OK).await?;
+    assert_eq!(revisions().await?, json!({}));
+
+    // Pages of 50 calls. Each entry gets a call of its own.
+    let mut tx = env.begin_user_tx(env.alice_id).await?;
+    tx.execute("RESET ROLE").await?;
+    sqlx::query(
+        "INSERT INTO context.audit_log (table_name, action, record_id, space, changed_by, changed_fields, agent_id, call_id, call_action, allowed)
+         SELECT 'context.records', 'UPDATE', $1, $2, $3, '{title}', $4, uuidv7(), 'update', false FROM generate_series(1, 50)",
+    )
+    .bind(trip.as_uuid())
+    .bind(&env.alice_space)
+    .bind(env.alice_id.as_uuid())
+    .bind(agent)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    let page = alice.get_json(actions).await?;
+    assert_eq!(page["actions"].as_array().map(Vec::len), Some(50));
+    let next = json_str(&page, "next")?;
+    assert_eq!(page["actions"][49]["id"], next);
+    let last = alice.get_json(&format!("{actions}?before={next}")).await?;
+    let earlier = list(&format!("?before={next}")).await?;
+    assert_eq!(earlier.len(), 4);
+    assert_eq!(earlier[1..], all);
+    assert_eq!(last["next"], Value::Null);
     Ok(())
 }
 

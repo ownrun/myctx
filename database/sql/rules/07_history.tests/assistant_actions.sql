@@ -149,6 +149,10 @@ BEGIN
   PERFORM pg_temp.same('link', pg_temp.list(), 'bot | link | Plan | needs Scan');
   PERFORM pg_temp.same('link and access', pg_temp.list(p_access_only => true), 'bot | mark_sensitive | Visa');
   PERFORM pg_temp.assistant(mom, 'bot');
+  UPDATE context.record_links SET note = 'zqother' WHERE from_id = doc;
+  PERFORM pg_temp.console(mom);
+  PERFORM pg_temp.same('the note of a link', pg_temp.list(), 'bot | link | Plan | needs Scan | {note}');
+  PERFORM pg_temp.assistant(mom, 'bot');
   DELETE FROM context.record_links WHERE from_id = doc;
   PERFORM pg_temp.console(mom);
   PERFORM pg_temp.same('unlink', pg_temp.list(), 'bot | unlink | Plan | needs Scan');

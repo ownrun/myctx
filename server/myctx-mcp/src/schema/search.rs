@@ -126,6 +126,8 @@ pub struct ConsolePages {
     pub plugins: Option<String>,
     pub requests: String,
     pub assistants: String,
+    /// What the assistants of the person changed.
+    pub actions: String,
     pub account: String,
 }
 

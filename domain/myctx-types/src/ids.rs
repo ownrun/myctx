@@ -202,6 +202,13 @@ non_nil_uuid_type! {
 }
 
 non_nil_uuid_type! {
+    /// Validated non-nil ID of one call of an assistant (`context.audit_log.call_id`). A later call has a higher one.
+    pub struct CallUuid,
+    error = CallUuidError,
+    field = "call_id"
+}
+
+non_nil_uuid_type! {
     /// Validated non-nil OIDC browser auth transaction identifier (`mcp.auth_transactions.id`).
     pub struct AuthTxUuid,
     error = AuthTxUuidError,
@@ -218,6 +225,7 @@ impl_json_schema_delegate! {
     PluginUuid => String,
     SessionUuid => String,
     QuestionUuid => String,
+    CallUuid => String,
     AuthTxUuid => String,
 }
 

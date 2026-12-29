@@ -1,15 +1,14 @@
 use leptos::prelude::*;
-use leptos::task::spawn_local;
 use myctx_console_api::search::{ContentDocumentSummary, RecordsQuery, RecordsResponse};
 use myctx_types::{RecordKind, SpaceName};
 
 use crate::api::{ApiClientError, ConsoleApi};
-use crate::components::{Loaded, PageFrame, RouteLink};
+use crate::components::{LoadMore, Loaded, PageFrame, RouteLink};
 use crate::pages::records::append_new;
 use crate::routes::{ConsoleRoute, DocPanel, HistoryMode};
 use crate::ui::{
-    EmptyState, FlashError, Icon, IconName, IconSize, MascotScene, format_place,
-    format_relative_past_ts, format_ts_iso,
+    EmptyState, Icon, IconName, IconSize, MascotScene, format_place, format_relative_past_ts,
+    format_ts_iso,
 };
 
 /// What others share with me, or with a name what this person or circle can see.
@@ -74,33 +73,7 @@ fn SharedRows(
 ) -> impl IntoView {
     let rows = RwSignal::new(first.records);
     let next = RwSignal::new(first.next_cursor);
-    let loading = RwSignal::new(false);
-    let error = RwSignal::new(Option::<String>::None);
     let with = StoredValue::new(with);
-    let load_more = Callback::new(move |()| {
-        if loading.get_untracked() {
-            return;
-        }
-        loading.set(true);
-        error.set(None);
-        let query = page_query(with.get_value(), next.get_untracked());
-        let call = api.with_value(|api| api.records(&query));
-        spawn_local(async move {
-            match call.await {
-                Ok(page) => {
-                    let _ = rows.try_update(|all| append_new(all, page.records));
-                    let _ = next.try_set(page.next_cursor);
-                }
-                Err(err) if err.requires_auth_redirect() => {
-                    let _ = on_auth_err.try_run(err);
-                }
-                Err(err) => {
-                    let _ = error.try_set(Some(err.message));
-                }
-            }
-            let _ = loading.try_set(false);
-        });
-    });
     view! {
         <Show
             when=move || rows.with(|r| !r.is_empty())
@@ -114,19 +87,18 @@ fn SharedRows(
                 />
             </ul>
         </Show>
-        {move || error.get().map(|message| view! { <FlashError message on_retry=load_more /> })}
-        <Show when=move || next.get().is_some()>
-            <div class="collection-footer">
-                <button
-                    type="button"
-                    class="btn"
-                    disabled=move || loading.get()
-                    on:click=move |_| load_more.run(())
-                >
-                    {move || if loading.get() { "Loading..." } else { "Load more" }}
-                </button>
-            </div>
-        </Show>
+        <LoadMore
+            more=Signal::derive(move || next.get().is_some())
+            load=move || {
+                let query = page_query(with.get_value(), next.get());
+                api.with_value(|api| api.records(&query))
+            }
+            on_page=move |page: RecordsResponse| {
+                rows.update(|all| append_new(all, page.records));
+                next.set(page.next_cursor);
+            }
+            on_auth_err
+        />
     }
 }
 

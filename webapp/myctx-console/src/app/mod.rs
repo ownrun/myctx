@@ -264,6 +264,7 @@ fn SignedInWorkspace(state: AppState, session: SignedInSession) -> impl IntoView
             format!("What {name} can see")
         }
         ConsoleRoute::Shared { .. } => "Shared with me".to_string(),
+        ConsoleRoute::Actions { .. } => "What assistants did".to_string(),
         ConsoleRoute::Question { .. } => "Question".to_string(),
         ConsoleRoute::Feed { .. } => "Feed".to_string(),
         ConsoleRoute::Circles { .. } => "Circles".to_string(),

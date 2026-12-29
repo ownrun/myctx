@@ -84,7 +84,7 @@ Sharing with a circle for writing, or moving a record into it, can add owners: i
 | Make sensitive | Dialog | No | - | `PUT /api/content/records/sensitive` | `manage_record: mark_sensitive` |
 | Make ordinary | Dialog | - | One click | `PUT /api/content/records/sensitive` | `manage_record: mark_ordinary` |
 | Archive | Dialog, but not for one file | No | No | `POST /api/content/records/archive` | `manage_record: archive` |
-| Restore from the archive | Dialog, but not for a file | No | No | `POST /api/content/records/restore` | `manage_record: restore` |
+| Restore from the archive | Dialog, but not for a file or for **Restore all** in [what assistants did](sharing.md#what-assistants-did) | No | No | `POST /api/content/records/restore` | `manage_record: restore` |
 | Delete a record or an earlier version | Dialog | One click | One click | `POST /api/content/records/delete`, `POST /api/content/records/{id}/versions/{version}/delete` | `manage_record: delete` |
 | See the trash, or restore from it | No | It gives a link to the page | It gives a link to the page | `GET /api/trash`, `POST /api/trash/{id}/restore` | `orient` |
 | Delete for good now | Dialog | It gives a link to the page | It gives a link to the page | `POST /api/trash/{id}/delete-now` | `orient` |
@@ -178,6 +178,7 @@ An assistant can do these only if the person turned on [**Use plugins**](permiss
 | Rename an assistant | No | It gives a link to the page | `PUT /api/agents/{agent}/name` | `orient` |
 | Forget an assistant | Dialog | It gives a link to the page | `GET /api/agents/inactive`, `POST /api/agents/{agent}/forget` | `orient` |
 | Limit new assistants | No | It gives a link to the page | `GET /api/agent-defaults`, `PUT /api/agent-defaults` | `orient` |
+| See what assistants did | No | It gives a link to the page | `GET /api/actions` | `orient` |
 | See who opened something sensitive | No | It gives a link to the page, if the person owns the record | `GET /api/content/records/{id}/reads` | `get_record` |
 
 ### 2.8 Account

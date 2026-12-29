@@ -411,6 +411,11 @@ pub enum ConsoleRoute {
     Shared {
         with: Option<SpaceName>,
     },
+    /// What the assistants of the person changed.
+    Actions {
+        assistant: Option<AgentId>,
+        access_only: bool,
+    },
     /// The question of an agent. The server redirects `/a/{id}` here.
     Question {
         id: QuestionUuid,
@@ -583,6 +588,18 @@ impl ConsoleRoute {
                 ser.append_pair("tab", "shared");
                 if let Some(with) = with {
                     ser.append_pair("with", with.as_str());
+                }
+            }
+            Self::Actions {
+                assistant,
+                access_only,
+            } => {
+                ser.append_pair("tab", "actions");
+                if let Some(assistant) = assistant {
+                    ser.append_pair("agent", assistant.as_str());
+                }
+                if *access_only {
+                    ser.append_pair("show", "access");
                 }
             }
             Self::Question { id } => {
@@ -838,6 +855,10 @@ impl ConsoleRoute {
             Some("shared") => Self::Shared {
                 with: with.and_then(|s| SpaceName::try_new(s.trim()).ok()),
             },
+            Some("actions") => Self::Actions {
+                assistant: agent.and_then(|raw| AgentId::try_new(raw.trim()).ok()),
+                access_only: show.as_deref() == Some("access"),
+            },
             Some("feed") => Self::Feed {
                 plugin: plugin.and_then(|s| PluginUuid::parse(s.trim()).ok()),
                 status: FeedStatusFilter::from_query(status.as_deref()),
@@ -991,6 +1012,7 @@ impl ConsoleRoute {
             Self::Trash => "Trash".to_string(),
             Self::Shared { with: None } => "Shared with me".to_string(),
             Self::Shared { with: Some(name) } => format!("What {name} can see"),
+            Self::Actions { .. } => "What assistants did".to_string(),
             Self::Question { .. } => "Question".to_string(),
             Self::Feed { .. } => "Feed".to_string(),
             Self::Circles {
@@ -1346,6 +1368,14 @@ mod tests {
             ConsoleRoute::Shared {
                 with: Some(SpaceName::try_new("lee")?),
             },
+            ConsoleRoute::Actions {
+                assistant: None,
+                access_only: false,
+            },
+            ConsoleRoute::Actions {
+                assistant: Some(AgentId::try_new(AGENT_DIGEST)?),
+                access_only: true,
+            },
             ConsoleRoute::Question {
                 id: QuestionUuid::now_v7(),
             },
@@ -1420,6 +1450,13 @@ mod tests {
             (
                 "?tab=auth".into(),
                 ConsoleRoute::Settings(SettingsRoute::account()),
+            ),
+            (
+                "?tab=actions".into(),
+                ConsoleRoute::Actions {
+                    assistant: None,
+                    access_only: false,
+                },
             ),
             (
                 format!("?document={id}&view=access"),
