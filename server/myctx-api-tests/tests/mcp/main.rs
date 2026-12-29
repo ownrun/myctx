@@ -85,6 +85,11 @@ async fn assistants_mark_as_sensitive() -> Result<()> {
 }
 
 #[tokio::test]
+async fn marking_what_the_assistant_loses() -> Result<()> {
+    with_server(async |env| saving::marking_what_the_assistant_loses(env).await).await
+}
+
+#[tokio::test]
 async fn earlier_versions_come_back() -> Result<()> {
     with_server(async |env| saving::earlier_versions_come_back(env).await).await
 }
@@ -723,4 +728,9 @@ async fn old_names_are_refused() -> Result<()> {
 #[tokio::test]
 async fn open_requests_stay() -> Result<()> {
     with_server(async |env| access_changes::open_requests_stay(env).await).await
+}
+
+#[tokio::test]
+async fn an_upload_says_who_cannot_see_it() -> Result<()> {
+    with_server(async |env| access_changes::an_upload_says_who_cannot_see_it(env).await).await
 }

@@ -376,7 +376,7 @@ async fn setup_policy_notes_editor(
                             409,
                             api_error_with_code(
                                 "It is archived. Restore it first.",
-                                "document_archived",
+                                "record_archived",
                             ),
                         );
                     }
@@ -668,7 +668,7 @@ async fn document_editor_formats_409_conflicts_and_reloads_latest_via_confirm_mo
         .wait_for()
         .await?;
 
-    // 2. Second Done -> 409 document_archived renders conflict banner without generic Retry button.
+    // 2. Second Done -> 409 record_archived renders conflict banner without generic Retry button.
     title_input.fill("Edited again").await?;
     page.get_by_role("button", Some(NameMatch::exact("Done")))
         .click()

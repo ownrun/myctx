@@ -199,7 +199,7 @@ fn definite_business_rejection_never_treats_transient_db_errors_as_abortable() {
         ServiceError::Conflict("archived".to_string())
     )));
     assert!(is_definite_business_rejection(&UploadError::App(
-        ServiceError::tool(ErrorCode::DocumentArchived, "archived")
+        ServiceError::tool(ErrorCode::RecordArchived, "archived")
     )));
     assert!(!is_definite_business_rejection(&UploadError::App(
         ServiceError::ServiceUnavailable("busy".to_string())

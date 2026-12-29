@@ -370,6 +370,8 @@ pub async fn an_assistant_asks_to_delete(env: &TestServer) -> Result<()> {
     );
     // Asking deletes nothing.
     alice.get_status(&page(boiler), StatusCode::OK).await?;
+    let archive = json!({ "action": "archive", "ids": [bill], "reason": "test" });
+    env.tool_ok(&jwt, tool, archive).await?;
     alice.answer_change(&refused, true).await?;
     for (id, status) in [
         (boiler, StatusCode::NOT_FOUND),
@@ -384,9 +386,9 @@ pub async fn an_assistant_asks_to_delete(env: &TestServer) -> Result<()> {
     assert_eq!(done["records"], json!([{ "id": boiler }, { "id": scan }]));
     let stay: Vec<_> = json_arr(&done, "files_left_out")?
         .iter()
-        .map(|file| &file["id"])
+        .map(|file| (&file["id"], file["archived_at"].is_string()))
         .collect();
-    assert_eq!(stay, [&json!(bill), &json!(photo)]);
+    assert_eq!(stay, [(&json!(bill), true), (&json!(photo), false)]);
     assert!(
         found
             .iter()

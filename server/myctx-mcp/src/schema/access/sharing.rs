@@ -1,10 +1,8 @@
 use jiff::Timestamp;
 use myctx_access::requests::RequestedRecord;
 use myctx_access::sharing::{CannotSee, FileLeftOut};
-use myctx_records::files::AttachedRecord;
 use myctx_requests::AccessChanged;
-pub use myctx_types::{AclRole, CircleAccess as CircleLinkAccess};
-use myctx_types::{CircleName, MAX_BULK_ARCHIVE_IDS, RecordUuid, Username};
+use myctx_types::{AclRole, CircleName, MAX_BULK_ARCHIVE_IDS, RecordUuid, Username};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use strum::IntoStaticStr;
@@ -19,7 +17,7 @@ pub enum ManageCircleAction {
     Archive,
     Restore,
     AddMember,
-    SetMemberRole,
+    SetRole,
     RemoveMember,
     Leave,
 }
@@ -37,7 +35,7 @@ pub struct ManageCircleInput {
     pub circle: String,
     pub description: Option<String>,
     /// Owners of the circle also own what is shared with it for writing.
-    pub auto_co_own: Option<bool>,
+    pub joint_ownership: Option<bool>,
     /// From `known_users` in `orient`.
     pub member: Option<String>,
     pub role: Option<AclRole>,
@@ -89,7 +87,7 @@ pub struct CircleSummary {
     pub name: String,
     pub description: String,
     pub my_role: AclRole,
-    pub auto_co_own: bool,
+    pub joint_ownership: bool,
     pub member_count: i64,
     pub document_count: i64,
     pub file_count: i64,
@@ -103,7 +101,7 @@ pub struct ManageCircleOutput {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub auto_co_own: Option<bool>,
+    pub joint_ownership: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub archived_at: Option<Timestamp>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -154,53 +152,6 @@ impl From<AccessChanged> for ChangeOutput {
             kept: done.kept,
             ..Self::new(done.records, done.files_left_out)
         }
-    }
-}
-
-/// Files attached to a document.
-#[derive(Debug, Serialize)]
-pub struct AttachedFilesOutput {
-    pub count: usize,
-    /// The first ones, as many as one call can change.
-    pub files: Vec<AttachedFile>,
-}
-
-#[derive(Debug, Serialize)]
-pub struct AttachedFile {
-    pub id: RecordUuid,
-    pub filename: String,
-    pub revision: i32,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub sensitive: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub archived_at: Option<Timestamp>,
-}
-
-impl From<AttachedRecord> for AttachedFile {
-    fn from(file: AttachedRecord) -> Self {
-        Self {
-            id: file.record.id,
-            filename: file.record.title,
-            revision: file.revision,
-            sensitive: file.record.sensitive,
-            archived_at: file.archived_at,
-        }
-    }
-}
-
-impl AttachedFilesOutput {
-    const SHOWN: usize = MAX_BULK_ARCHIVE_IDS;
-
-    /// `None` if there are none.
-    pub fn new<F: Into<AttachedFile>>(files: Vec<F>) -> Option<Self> {
-        (!files.is_empty()).then(|| Self {
-            count: files.len(),
-            files: files
-                .into_iter()
-                .take(Self::SHOWN)
-                .map(Into::into)
-                .collect(),
-        })
     }
 }
 

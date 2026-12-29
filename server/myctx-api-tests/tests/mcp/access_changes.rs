@@ -993,6 +993,16 @@ pub async fn old_names_are_refused(env: &TestServer) -> Result<()> {
             json!({ "action": "share", "ids": [id], "circle": "family", "access": "read", "reason": "test" }),
             "`role`",
         ),
+        (
+            "manage_circle",
+            json!({ "action": "set_member_role", "circle": "family", "member": env.bob_role, "role": "read", "reason": "test" }),
+            "`set_role`",
+        ),
+        (
+            "save_record",
+            json!({ "title": "Trip", "co_owners": [env.bob_role], "reason": "test" }),
+            "`action: share`",
+        ),
         ("get_file", json!({ "file_id": id }), "`get_record`"),
         (
             "get_record",
@@ -1015,6 +1025,26 @@ pub async fn old_names_are_refused(env: &TestServer) -> Result<()> {
     .fetch_one(&env.ephemeral_admin_pool)
     .await?;
     assert_eq!(shared, 1);
+    Ok(())
+}
+
+/// Whoever can open the document hears nothing about a new file on it. So the assistant does, and can share it too.
+pub async fn an_upload_says_who_cannot_see_it(env: &TestServer) -> Result<()> {
+    let jwt = env.alice_jwt()?;
+    let document = add(env, RecordKind::Document, "Trip").await?;
+    let bob = with_role(&json!({ "member": env.bob_role }), "read");
+    env.tool_ok(&jwt, ACCESS, call("share", &[document], bob.clone()))
+        .await?;
+    let upload = json!({
+        "document_id": document, "filename": "map.txt", "content_text": "Left", "reason": "test"
+    });
+    let file = env.tool_ok(&jwt, "upload_file", upload).await?;
+    let only_bob = json!({ "members": [env.bob_role], "circles": [] });
+    assert_eq!(file["cannot_see"], only_bob, "{file}");
+    let mut share = call("share", &[], bob);
+    share["ids"] = json!([file["id"]]);
+    let shared = env.tool_ok(&jwt, ACCESS, share).await?;
+    assert_eq!(shared["records"][0]["title"], "map.txt", "{shared}");
     Ok(())
 }
 

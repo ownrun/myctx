@@ -1,6 +1,6 @@
 //! `manage_record`: archive, restore, delete and mark documents and files as sensitive, and bring back earlier
 //! versions.
-use myctx_access::rights::{RecordChange, RecordsToChange};
+use myctx_access::rights::RecordsToChange;
 use myctx_caller::{AuthUser, ServiceError};
 use myctx_records::documents::archive::archive_records;
 use myctx_records::files::restore_version;
@@ -9,11 +9,8 @@ use myctx_records::trash::check_ask_to_delete;
 use myctx_types::{AssistantAction, AuditReason, AuthScope};
 use rmcp::model::CallToolResult;
 
-use crate::schema::access::sharing::AttachedFilesOutput;
-use crate::schema::records::manage::{
-    ChangedRecordOutput, ChangedRecordsOutput, ManageRecordAction, ManageRecordInput,
-    RestoreVersionOutput,
-};
+use crate::schema::access::sharing::ChangeOutput;
+use crate::schema::records::manage::{ManageRecordAction, ManageRecordInput};
 use crate::schema::{parse_ids, parse_uuid};
 use crate::tools::{
     ToolDeps, invalid_input, json_success, or_ask, reject_if, request_result, require_field,
@@ -79,13 +76,9 @@ async fn change_record(
         };
         reject_if(expected_revision < 1, "`expected_revision` must be >= 1.")?;
         let id = parse_uuid(&id, "id")?;
-        let revision =
+        let restored =
             restore_version(&deps.records, &caller, id, expected_revision, version).await?;
-        return json_success(&RestoreVersionOutput {
-            id,
-            revision,
-            changed: revision != expected_revision,
-        });
+        return json_success(&ChangeOutput::new(vec![restored.into()], Vec::new()));
     }
 
     let deleting = input.action == ManageRecordAction::Delete;
@@ -102,15 +95,10 @@ async fn change_record(
     )?;
     // The assistant names no revision, because these actions change no content.
     let records: RecordsToChange = parse_ids(&ids)?.into_iter().map(|id| (id, None)).collect();
-    let output = match input.action {
+    let done = match input.action {
         ManageRecordAction::MarkSensitive | ManageRecordAction::MarkOrdinary => {
             let sensitive = input.action == ManageRecordAction::MarkSensitive;
-            let marked = set_sensitive(&deps.records, &caller, &records, sensitive).await?;
-            ChangedRecordsOutput {
-                records: changed(marked.records),
-                files_not_sensitive: AttachedFilesOutput::new(marked.files_left_out),
-                ..Default::default()
-            }
+            set_sensitive(&deps.records, &caller, &records, sensitive).await?
         }
         ManageRecordAction::Delete => {
             check_ask_to_delete(&deps.records, &caller, &records).await?;
@@ -118,28 +106,12 @@ async fn change_record(
         }
         action => {
             let archive = action == ManageRecordAction::Archive;
-            let done = archive_records(&deps.records, &caller, records, archive).await?;
-            let left = AttachedFilesOutput::new(done.files_left_out);
-            let (files_not_archived, files_archived) =
-                if archive { (left, None) } else { (None, left) };
-            ChangedRecordsOutput {
-                records: changed(done.records),
-                files_not_archived,
-                files_archived,
-                ..Default::default()
-            }
+            archive_records(&deps.records, &caller, records, archive).await?
         }
     };
-    json_success(&output)
-}
-
-fn changed(records: Vec<RecordChange>) -> Vec<ChangedRecordOutput> {
-    records
-        .into_iter()
-        .map(|record| ChangedRecordOutput {
-            id: record.id,
-            revision: record.revision,
-            changed: record.changed,
-        })
-        .collect()
+    let files = done.files_left_out.into_iter();
+    json_success(&ChangeOutput::new(
+        done.records.into_iter().map(Into::into).collect(),
+        files.map(Into::into).collect(),
+    ))
 }

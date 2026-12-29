@@ -13,8 +13,8 @@ use sqlx::Row;
 
 use crate::Access;
 use crate::rights::{
-    ChangedRecords, Failed, OwnedRecord, RecordChange, RecordsToChange, check_assistant,
-    check_assistant_each, check_seen, lock_found, needs_level_edit,
+    ChangedRecords, Failed, OwnedRecord, RecordsToChange, check_assistant, check_assistant_each,
+    check_seen, lock_found, needs_level_edit,
 };
 use crate::sharing::{
     AccessChange, FileToShare, change_one, files_by_share, lock_access, lock_approvals,
@@ -1093,7 +1093,7 @@ async fn require_owner(
     if let Some(msg) = archived_msg
         && archived_at.is_some()
     {
-        return Err(ServiceError::tool(ErrorCode::DocumentArchived, msg));
+        return Err(ServiceError::tool(ErrorCode::RecordArchived, msg));
     }
     Ok(())
 }
@@ -1747,7 +1747,7 @@ pub async fn move_records_in_tx(
             failed.push(
                 record.id,
                 ServiceError::tool(
-                    ErrorCode::DocumentArchived,
+                    ErrorCode::RecordArchived,
                     "Archived records cannot be moved. Restore them first.",
                 ),
             );
@@ -1766,10 +1766,9 @@ pub async fn move_records_in_tx(
         params.confirm_share_sensitive || params.skip_confirm_space.as_ref() == Some(target);
     let mut records = Vec::with_capacity(owned.len());
     for record in owned {
-        let changed = moves(&record);
-        let (id, mut revision) = (record.id, record.revision);
+        let mut revision = None;
         // The others are tried too, so that the error names all that cannot move.
-        if changed && !failed.has(id) {
+        if moves(&record) && !failed.has(record.id) {
             if record.sensitive && !confirmed && failed.is_empty() {
                 return Err(confirm_move(tx, &record, target).await?);
             }
@@ -1777,18 +1776,14 @@ pub async fn move_records_in_tx(
             let moved = sqlx::query_scalar(
                 "UPDATE context.records SET space = $2 WHERE id = $1 RETURNING revision",
             )
-            .bind(id.as_uuid())
+            .bind(record.id.as_uuid())
             .bind(target.as_str())
             .fetch_one(&mut **tx)
             .await
             .map_err(from_sqlx);
-            revision = failed.keep(tx, id, moved).await?.unwrap_or(revision);
+            revision = failed.keep(tx, record.id, moved).await?;
         }
-        records.push(RecordChange {
-            id,
-            revision,
-            changed,
-        });
+        records.push(record.after(revision));
     }
     failed.finish(params.records.len())?;
     let mut out = ChangedRecords {

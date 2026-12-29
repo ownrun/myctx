@@ -201,7 +201,7 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
     .context("get_record must reject vault-only token")?;
     assert_insufficient_scope(err, &["context:read"])?;
 
-    // 2. save_record requires context:read + context:write (+ sharing:write for co_owners)
+    // 2. save_record requires context:read + context:write
     let err = save_record(
         &deps,
         &ctx_read,
@@ -219,8 +219,6 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
             ends_on: None,
             clear_fields: None,
             sensitive: None,
-            circles: None,
-            co_owners: None,
             reason: "test".to_string(),
         },
     )
@@ -228,33 +226,6 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
     .err()
     .context("save_record must reject read-only token")?;
     assert_insufficient_scope(err, &["context:read", "context:write"])?;
-
-    let err = save_record(
-        &deps,
-        &ctx_rw,
-        SaveRecordInput {
-            id: None,
-            expected_revision: None,
-            space: None,
-            prefix: None,
-            title: Some("Shared Note".to_string()),
-            body: None,
-            tags: None,
-            search_aliases: None,
-            external_key: None,
-            starts_on: None,
-            ends_on: None,
-            clear_fields: None,
-            sensitive: None,
-            circles: None,
-            co_owners: Some(vec!["bob".to_string()]),
-            reason: "test".to_string(),
-        },
-    )
-    .await
-    .err()
-    .context("save_record with co_owners must require sharing:write")?;
-    assert_insufficient_scope(err, &["context:read", "context:write", "sharing:write"])?;
 
     // A result needs a scope for reading too, whichever tool asks for it.
     let result = |action: &str| json!({ "action": action, "circle": "family", "reason": "test", "request_id": Uuid::now_v7() });
@@ -338,7 +309,7 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
             action: ManageCircleAction::Create,
             circle: "family".to_string(),
             description: None,
-            auto_co_own: None,
+            joint_ownership: None,
             member: None,
             role: None,
             reason: "test".to_string(),
@@ -363,7 +334,7 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
                 action,
                 circle: "family".to_string(),
                 description: None,
-                auto_co_own: None,
+                joint_ownership: None,
                 member: None,
                 role: None,
                 reason: "test".to_string(),

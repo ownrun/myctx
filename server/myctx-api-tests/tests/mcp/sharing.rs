@@ -112,13 +112,8 @@ pub async fn owner_actions(env: &TestServer) -> Result<()> {
         let away = json!({
             "ids": [id], "action": "move", "space": env.alice_space, "reason": "test"
         });
-        env.tool_err(
-            &alice_jwt,
-            "manage_record_access",
-            away,
-            "DOCUMENT_ARCHIVED",
-        )
-        .await?;
+        env.tool_err(&alice_jwt, "manage_record_access", away, "RECORD_ARCHIVED")
+            .await?;
         for sensitive in [true, false] {
             alice.set_sensitive(&id.to_string(), sensitive).await?;
         }
@@ -223,7 +218,7 @@ pub async fn owner_actions(env: &TestServer) -> Result<()> {
                 &members,
                 Some(again),
                 StatusCode::CONFLICT,
-                "document_archived",
+                "record_archived",
             )
             .await?;
     }
@@ -831,7 +826,8 @@ pub async fn a_document_with_its_files(env: &TestServer) -> Result<()> {
     let files = json_arr(&stopped, "files_left_out")?;
     assert_eq!(files.len(), 3, "{stopped}");
     assert!(
-        files.iter().all(|file| file["cannot_change"].is_null()),
+        files.iter().all(|file| file["cannot_change"].is_null()
+            && file["archived_at"].is_string() == (file["id"] == json!(policy))),
         "{stopped}"
     );
     assert!(
@@ -1095,11 +1091,14 @@ pub async fn changing_several(env: &TestServer) -> Result<()> {
     let restored = env
         .tool_ok(&jwt, "manage_record", restore(&[document]))
         .await?;
-    assert_eq!(restored["files_archived"]["count"], 2, "{restored}");
+    let left = json_arr(&restored, "files_left_out")?;
+    assert_eq!(left.len(), 2, "{restored}");
     assert!(
-        restored["files_archived"]["files"][0]["archived_at"].is_string(),
+        left.iter().all(|file| file["archived_at"].is_string()),
         "{restored}"
     );
+    assert_eq!(restored["records"][0]["title"], "Car", "{restored}");
+    assert_eq!(restored["records"][0]["kind"], "document", "{restored}");
     let left = get(document).await?;
     let left = json_arr(&left, "files")?;
     assert_eq!(left.len(), 2);
@@ -1233,7 +1232,7 @@ pub async fn attaching(env: &TestServer) -> Result<()> {
     let seen = shown([(document, revision.clone())], json!({}));
     let archive = "/api/content/records/archive";
     alice.post_json(archive, seen, StatusCode::OK).await?;
-    env.tool_err(&alice_jwt, LINKS, call("unlink", old), "DOCUMENT_ARCHIVED")
+    env.tool_err(&alice_jwt, LINKS, call("unlink", old), "RECORD_ARCHIVED")
         .await?;
     // Nor for an ordinary one. Other records can still link to it, and end that.
     alice.set_sensitive(&document.to_string(), false).await?;
@@ -1248,11 +1247,11 @@ pub async fn attaching(env: &TestServer) -> Result<()> {
         if allowed {
             env.tool_ok(&alice_jwt, LINKS, args).await?;
         } else {
-            env.tool_err(&alice_jwt, LINKS, args, "DOCUMENT_ARCHIVED")
+            env.tool_err(&alice_jwt, LINKS, args, "RECORD_ARCHIVED")
                 .await?;
         }
     }
-    env.tool_err(&alice_jwt, LINKS, call("unlink", old), "DOCUMENT_ARCHIVED")
+    env.tool_err(&alice_jwt, LINKS, call("unlink", old), "RECORD_ARCHIVED")
         .await?;
     Ok(())
 }
@@ -1475,23 +1474,27 @@ pub async fn assistants_change_several(env: &TestServer) -> Result<()> {
 
     let archived = apply("archive").await?;
     assert_eq!(changed(&archived)?, [true; 3]);
-    let stays = &archived["files_not_archived"];
-    assert_eq!(stays["count"], 1, "{archived}");
-    assert_eq!(stays["files"][0]["id"], json!(sails), "{archived}");
+    let stays = json_arr(&archived, "files_left_out")?;
+    assert_eq!(stays.len(), 1, "{archived}");
+    assert_eq!(stays[0]["id"], json!(sails), "{archived}");
     assert!(get(sails).await?["archived_at"].is_null());
     for id in [document, engine, loose] {
         assert!(get(id).await?["archived_at"].is_string());
     }
     // A retry finds everything done.
     assert_eq!(changed(&apply("archive").await?)?, [false; 3]);
-    refused(&jwt, call("move", &[sails, engine]), "DOCUMENT_ARCHIVED").await?;
+    refused(&jwt, call("move", &[sails, engine]), "RECORD_ARCHIVED").await?;
     assert_eq!(get(sails).await?["space"], env.alice_space);
     let restored = env
         .tool_ok(&jwt, "manage_record", call("restore", &[document, sails]))
         .await?;
-    assert_eq!(restored["files_archived"]["count"], 1, "{restored}");
+    assert_eq!(
+        json_arr(&restored, "files_left_out")?.len(),
+        1,
+        "{restored}"
+    );
     let restored = apply("restore").await?;
-    assert!(restored.get("files_archived").is_none(), "{restored}");
+    assert!(restored.get("files_left_out").is_none(), "{restored}");
 
     let moved = apply("move").await?;
     let left = json_arr(&moved, "files_left_out")?;
@@ -1501,7 +1504,7 @@ pub async fn assistants_change_several(env: &TestServer) -> Result<()> {
     assert_eq!(get(sails).await?["space"], env.alice_space);
 
     let marked = apply("mark_sensitive").await?;
-    assert_eq!(marked["files_not_sensitive"]["count"], 1, "{marked}");
+    assert_eq!(json_arr(&marked, "files_left_out")?.len(), 1, "{marked}");
     assert_eq!(get(engine).await?["sensitive"], true);
     assert_eq!(get(sails).await?["sensitive"], false);
 
@@ -2162,7 +2165,7 @@ pub async fn owners_and_what_is_not_yours(env: &TestServer) -> Result<()> {
     let change = click(CIRCLE, invite).await?;
     assert_eq!(change["reason"], new_owner, "{change}");
     assert_eq!(change["records"], json!([]), "{change}");
-    let joint = json!({ "action": "update", "circle": "parents", "auto_co_own": true, "description": "Ours" });
+    let joint = json!({ "action": "update", "circle": "parents", "joint_ownership": true, "description": "Ours" });
     let change = click(CIRCLE, joint.clone()).await?;
     assert_eq!(
         change["title"],
@@ -2174,13 +2177,13 @@ pub async fn owners_and_what_is_not_yours(env: &TestServer) -> Result<()> {
         effects.contains(&env.bob_role) && effects.contains("Ours"),
         "{change}"
     );
-    let off = json!({ "action": "update", "circle": "parents", "auto_co_own": false });
+    let off = json!({ "action": "update", "circle": "parents", "joint_ownership": false });
     assert_eq!(at_once(CIRCLE, off).await?["description"], "Ours");
     click(CIRCLE, joint.clone()).await?;
     at_once(CIRCLE, json!({ "action": "create", "circle": "garage" })).await?;
     for args in [
         json!({ "action": "add_member", "circle": "garage", "member": env.bob_role, "role": "owner" }),
-        json!({ "action": "update", "circle": "garage", "auto_co_own": true }),
+        json!({ "action": "update", "circle": "garage", "joint_ownership": true }),
     ] {
         click(CIRCLE, args).await?;
     }
@@ -2370,7 +2373,7 @@ pub async fn owners_and_what_is_not_yours(env: &TestServer) -> Result<()> {
     }
 
     // The last owner cannot step down, so nobody is asked. After somebody else owns the circle too, the person can.
-    let role = |circle: &str, member: &str, role: &str| json!({ "action": "set_member_role", "circle": circle, "member": member, "role": role });
+    let role = |circle: &str, member: &str, role: &str| json!({ "action": "set_role", "circle": circle, "member": member, "role": role });
     at_once(CIRCLE, json!({ "action": "create", "circle": "garden" })).await?;
     let step = role("garden", &env.alice_role, "read");
     env.tool_err(

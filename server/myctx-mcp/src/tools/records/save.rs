@@ -1,22 +1,16 @@
-use std::collections::HashSet;
-
 use myctx_caller::{AuthUser, Caller, ErrorCode, ServiceError};
 use myctx_records::documents::save::{
     DocumentFields, RecordPatch, SavedDocument, UpdateDocumentParams, UpsertDocumentParams,
     normalize_search_aliases, update_document, upsert_document,
 };
 use myctx_types::{
-    AuditReason, AuthScope, CircleName, DocumentBody, DocumentTitle, ExternalKey, RecordPrefix,
-    RecordTitle, RecordUuid, SpaceName, Tag, Username,
+    AuditReason, AuthScope, DocumentBody, DocumentTitle, ExternalKey, RecordPrefix, RecordTitle,
+    RecordUuid, SpaceName, Tag,
 };
 use rmcp::model::CallToolResult;
 
-use crate::schema::access::sharing::CircleLinkAccess;
-use crate::schema::records::save::{
-    ClearableField, MAX_CREATE_CIRCLES, MAX_CREATE_CO_OWNERS, SaveRecordCircleLink,
-    SaveRecordInput, SaveRecordOutput,
-};
-use crate::schema::{normalize_member_role, parse_opt_timestamp, parse_opt_uuid};
+use crate::schema::records::save::{ClearableField, SaveRecordInput, SaveRecordOutput};
+use crate::schema::{parse_opt_timestamp, parse_opt_uuid};
 use crate::tools::{RELOAD, ToolDeps, console_url, json_success, require_scopes};
 
 pub async fn save_record(
@@ -108,12 +102,6 @@ async fn update_existing_document(
             "`space` cannot be changed via `save_record`; call `manage_record_access` with `action: \"move\"` instead.",
         ));
     }
-    if input.circles.is_some() || input.co_owners.is_some() {
-        return Err(ServiceError::tool(
-            ErrorCode::InvalidInput,
-            "`circles` and `co_owners` are only valid when creating a new document; use `manage_record_access` to modify sharing on an existing document.",
-        ));
-    }
     if input.sensitive.is_some() {
         return Err(ServiceError::tool(
             ErrorCode::InvalidInput,
@@ -195,58 +183,6 @@ fn clear_or_set<T>(clear: bool, new: Option<T>) -> Option<Option<T>> {
     if clear { Some(None) } else { new.map(Some) }
 }
 
-fn parse_create_circles(
-    raw: Option<Vec<SaveRecordCircleLink>>,
-) -> Result<Vec<(CircleName, CircleLinkAccess)>, ServiceError> {
-    let Some(raw) = raw else {
-        return Ok(Vec::new());
-    };
-    if raw.len() > MAX_CREATE_CIRCLES {
-        return Err(ServiceError::tool(
-            ErrorCode::InvalidInput,
-            format!("Too many `circles`: maximum is {MAX_CREATE_CIRCLES}."),
-        ));
-    }
-    let mut seen = HashSet::with_capacity(raw.len());
-    raw.into_iter()
-        .map(|link| {
-            let circle_name = CircleName::try_new(&link.circle)?;
-            if !seen.insert(circle_name.clone()) {
-                return Err(ServiceError::tool(
-                    ErrorCode::InvalidInput,
-                    format!("Duplicate circle `{circle_name}` in `circles`."),
-                ));
-            }
-            let access = link.access.unwrap_or(CircleLinkAccess::Write);
-            Ok((circle_name, access))
-        })
-        .collect()
-}
-
-fn parse_create_co_owners(
-    raw: Option<Vec<String>>,
-    caller_role: &Username,
-) -> Result<(bool, Vec<Username>), ServiceError> {
-    let supplied = raw.as_ref().is_some_and(|v| !v.is_empty());
-    let Some(raw) = raw else {
-        return Ok((false, Vec::new()));
-    };
-    if raw.len() > MAX_CREATE_CO_OWNERS {
-        return Err(ServiceError::tool(
-            ErrorCode::InvalidInput,
-            format!("Too many `co_owners`: maximum is {MAX_CREATE_CO_OWNERS}."),
-        ));
-    }
-    let mut out = raw
-        .iter()
-        .map(|m| normalize_member_role(m, "co_owners"))
-        .filter(|role| !matches!(role, Ok(name) if name == caller_role))
-        .collect::<Result<Vec<_>, _>>()?;
-    out.sort();
-    out.dedup();
-    Ok((supplied, out))
-}
-
 async fn create_or_upsert_document(
     deps: &ToolDeps,
     auth: &AuthUser,
@@ -275,38 +211,6 @@ async fn create_or_upsert_document(
     };
 
     let sensitive = input.sensitive.unwrap_or(false);
-    let mut create_circles = parse_create_circles(input.circles)?;
-    if sensitive {
-        // The space gives this already, and only the person can share something sensitive.
-        create_circles.retain(|(circle, access)| {
-            circle.as_str() != space.as_str() || *access != CircleLinkAccess::Write
-        });
-    }
-    let (co_owners_supplied, create_co_owners) =
-        parse_create_co_owners(input.co_owners, &auth.db_role)?;
-
-    if co_owners_supplied
-        || create_circles
-            .iter()
-            .any(|(c, _)| c.as_str() != space.as_str())
-    {
-        require_scopes(
-            auth,
-            &[
-                AuthScope::ContextRead,
-                AuthScope::ContextWrite,
-                AuthScope::SharingWrite,
-            ],
-        )?;
-    }
-
-    if sensitive && (co_owners_supplied || !create_circles.is_empty()) {
-        return Err(ServiceError::tool(
-            ErrorCode::PersonRequired,
-            "Nothing was saved. Create it without `circles` and `co_owners`, then share it with `manage_record_access`, which asks the person.",
-        ));
-    }
-
     let Some(title) = title.map(DocumentTitle::try_new).transpose()? else {
         return Err(ServiceError::tool(
             ErrorCode::InvalidInput,
@@ -322,8 +226,6 @@ async fn create_or_upsert_document(
             title,
             sensitive,
             fields,
-            co_owners: create_co_owners,
-            circles: create_circles,
         },
     )
     .await?;

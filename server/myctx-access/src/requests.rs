@@ -15,6 +15,7 @@ use sqlx::Row;
 use sqlx::types::Json;
 
 use crate::Access;
+use crate::rights::RecordChange;
 use crate::sharing::FileLeftOut;
 
 /// What the assistant learns.
@@ -114,6 +115,20 @@ pub struct RequestedRecord {
     pub id: RecordUuid,
     #[serde(flatten)]
     pub found: Option<FoundRecord>,
+}
+
+impl From<RecordChange> for RequestedRecord {
+    fn from(done: RecordChange) -> Self {
+        Self {
+            id: done.id,
+            found: Some(FoundRecord {
+                kind: done.kind,
+                title: done.title,
+                revision: Some(done.revision),
+                changed: done.changed,
+            }),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

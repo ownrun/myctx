@@ -1,8 +1,8 @@
-use myctx_access::sharing::RecordName;
+use myctx_access::sharing::{FileLeftOut, RecordName};
 use myctx_records::documents::save::normalize_search_aliases;
 use myctx_types::{
-    AuditReason, ExternalKey, ImapFolder, LinkRelation, RecordLevel, RecordUuid, SpaceName, Tag,
-    UploadFilename,
+    AclRole, AuditReason, ExternalKey, ImapFolder, LinkRelation, RecordLevel, RecordUuid,
+    SpaceName, Tag, UploadFilename,
 };
 use rstest::rstest;
 use schemars::schema_for;
@@ -10,7 +10,7 @@ use schemars::schema_for;
 use super::access::approvals::CreateApprovalLinkInput;
 use super::access::assistants::ManageAssistantInput;
 use super::access::sharing::{
-    AclRole, ChangeOutput, ManageCircleAction, ManageCircleInput, ManageRecordAccessAction,
+    ChangeOutput, ManageCircleAction, ManageCircleInput, ManageRecordAccessAction,
     ManageRecordAccessInput,
 };
 use super::plugins::{
@@ -193,7 +193,7 @@ fn manage_circle_and_document_access_inputs_reject_unknown_fields() -> anyhow::R
         "action": "create",
         "circle": "trips",
         "description": "Trip planning",
-        "auto_co_own": false,
+        "joint_ownership": false,
         "reason": "create trips circle"
     }))?;
     assert_eq!(valid_circle.action, ManageCircleAction::Create);
@@ -741,12 +741,16 @@ fn an_answer_lists_the_first_files_and_counts_the_others(
     #[case] listed: usize,
     #[case] more: Option<u64>,
 ) -> anyhow::Result<()> {
-    let one = || RecordName {
-        id: RecordUuid::now_v7(),
-        title: "scan.pdf".into(),
-        sensitive: false,
+    let one = || FileLeftOut {
+        file: RecordName {
+            id: RecordUuid::now_v7(),
+            title: "scan.pdf".into(),
+            sensitive: false,
+        },
+        archived_at: None,
+        cannot_change: false,
     };
-    let left = std::iter::repeat_with(one).take(files).map(Into::into);
+    let left = std::iter::repeat_with(one).take(files);
     let answer = serde_json::to_value(ChangeOutput::new(Vec::new(), left.collect()))?;
     assert_eq!(
         answer["files_left_out"].as_array().map(Vec::len),

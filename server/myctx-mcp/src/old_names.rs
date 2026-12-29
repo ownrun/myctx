@@ -23,6 +23,7 @@ const TOOLS: &[(&str, &str)] = &[
 
 const ACTIONS: &[OldName] = &[
     ("manage_record", "move_space", MOVE),
+    ("manage_circle", "set_member_role", "`set_role`"),
     ("manage_record_access", "add_member", SHARE),
     ("manage_record_access", "link_circle", SHARE),
     ("manage_record_access", "set_member_role", SET_ROLE),
@@ -33,6 +34,7 @@ const ACTIONS: &[OldName] = &[
 
 const MOVE: &str = "`manage_record_access` with `action: move`, `ids` and `space`";
 const SHARE: &str = "`share` with `ids`, `role`, and `member` or `circle`";
+const SHARE_NEW: &str = "`manage_record_access` with `action: share` after you saved it";
 const SET_ROLE: &str = "`set_role` with `ids`, `role`, and `member` or `circle`";
 const UNSHARE: &str = "`unshare` with `ids`, and `member` or `circle`";
 
@@ -46,8 +48,11 @@ const INPUTS: &[OldName] = &[
     ("get_record", "body_offset", "`text_offset`"),
     ("get_record", "max_body_chars", "`max_text_chars`"),
     ("get_record", "inline_image", "`file_as: image`"),
+    ("save_record", "co_owners", SHARE_NEW),
+    ("save_record", "circles", SHARE_NEW),
     ("manage_record", "target_space", MOVE),
     ("manage_record", "file_ids", "`ids`"),
+    ("manage_circle", "auto_co_own", "`joint_ownership`"),
     ("manage_record_access", "id", "`ids`"),
     ("manage_record_access", "access", "`role`"),
 ];

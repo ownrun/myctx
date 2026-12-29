@@ -582,7 +582,7 @@ pub async fn levels_without_asking(env: &TestServer) -> Result<()> {
     env.bob_web().await?.answer_change(&refused, true).await?;
     let mut create = circle("create");
     create["circle"] = json!("orchard");
-    let mut role = circle("set_member_role");
+    let mut role = circle("set_role");
     role["member"] = json!(env.bob_role);
     role["role"] = json!("read");
     for refused in [

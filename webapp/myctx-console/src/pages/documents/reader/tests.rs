@@ -28,7 +28,7 @@ fn formats_version_conflict_and_archived_conflict_messages() {
 
     let archived = ApiClientError {
         status: 409,
-        code: Some("document_archived".to_string()),
+        code: Some("record_archived".to_string()),
         message: "Archived".to_string(),
         reauth_url: None,
         details: None,

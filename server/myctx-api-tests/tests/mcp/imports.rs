@@ -1024,7 +1024,7 @@ pub async fn originals_of_sensitive_records(env: &TestServer) -> Result<()> {
     let asked = env.tool_ok(&jwt, "create_approval_link", ask).await?;
     alice.answer(&asked, Some(ApprovalTime::OneDay)).await?;
     // The approval goes on while the document is archived, but its links stay as they are until it is restored.
-    for (action, code) in [("archive", Some("DOCUMENT_ARCHIVED")), ("restore", None)] {
+    for (action, code) in [("archive", Some("RECORD_ARCHIVED")), ("restore", None)] {
         let call = json!({ "ids": [scan], "action": action, "reason": "test" });
         env.tool_ok(&jwt, "manage_record", call).await?;
         let detach = detach.clone();

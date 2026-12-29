@@ -23,6 +23,8 @@ use sqlx::Executor as _;
 use tower::ServiceExt as _;
 use uuid::Uuid;
 
+use crate::sharing::somebody_waits_for;
+
 async fn add_file(
     env: &TestServer,
     filename: &str,
@@ -80,6 +82,47 @@ pub async fn set_limits(alice: &WebClient<'_>, level: &str, records: &[&str]) ->
 
 fn new_title(id: RecordUuid, revision: i32) -> Value {
     json!({ "id": id, "expected_revision": revision, "title": "New name", "reason": "test" })
+}
+
+/// The person takes a record away from the assistant while it marks that record as sensitive.
+pub async fn marking_what_the_assistant_loses(env: &TestServer) -> Result<()> {
+    let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
+    let save = async |title: &str| {
+        let save = json!({ "title": title, "body": "marigold", "reason": "test" });
+        let saved = env.tool_ok(&jwt, "save_record", save).await?;
+        anyhow::Ok(json_str(&saved, "id")?.to_owned())
+    };
+    let (lost, stays) = (save("Router").await?, save("Recipe").await?);
+    set_limits(&alice, "edit", &[&lost, &stays]).await?;
+    // The change of the text comes after the last check of the access.
+    let mut held = env.ephemeral_admin_pool.begin().await?;
+    let locked =
+        sqlx::query("SELECT FROM context.record_texts WHERE record_id = $1::uuid FOR UPDATE")
+            .bind(&lost)
+            .execute(&mut *held)
+            .await?;
+    assert_eq!(locked.rows_affected(), 1);
+    let limit = async {
+        somebody_waits_for(env, &mut held).await?;
+        set_limits(&alice, "edit", &[&stays]).await?;
+        held.rollback().await?;
+        anyhow::Ok(())
+    };
+    let mark = json!({ "action": "mark_sensitive", "ids": [lost], "reason": "test" });
+    let mark = env.tool_err(&jwt, "manage_record", mark, "NOT_FOUND");
+    tokio::time::timeout(Duration::from_secs(20), async {
+        tokio::try_join!(limit, mark)
+    })
+    .await??;
+    let page = alice
+        .get_json(&format!("/api/content/records/{lost}"))
+        .await?;
+    assert_eq!(
+        (&page["sensitive"], &page["revision"]),
+        (&json!(false), &json!(1)),
+        "{page}"
+    );
+    Ok(())
 }
 
 /// An assistant saves a long text and finds and reads its end. The console changes it.
@@ -248,19 +291,10 @@ pub async fn assistants_mark_as_sensitive(env: &TestServer) -> Result<()> {
     let secret = json!({
         "title": "Bank login", "body": "PIN 4826", "external_key": "bank", "sensitive": true, "reason": "test"
     });
-    for (field, value, code) in [
-        ("search_aliases", json!(["money"]), "INVALID_INPUT"),
-        ("co_owners", json!([env.bob_role]), "PERSON_REQUIRED"),
-        (
-            "circles",
-            json!([{ "circle": "family" }]),
-            "PERSON_REQUIRED",
-        ),
-    ] {
-        let mut refused = secret.clone();
-        refused[field] = value;
-        env.tool_err(&jwt, "save_record", refused, code).await?;
-    }
+    let mut refused = secret.clone();
+    refused["search_aliases"] = json!(["money"]);
+    env.tool_err(&jwt, "save_record", refused, "INVALID_INPUT")
+        .await?;
     let saved = env.tool_ok(&jwt, "save_record", secret.clone()).await?;
     assert!(saved.get("earlier_versions_kept").is_none(), "{saved}");
     let id = json_str(&saved, "id")?;
@@ -290,14 +324,9 @@ pub async fn assistants_mark_as_sensitive(env: &TestServer) -> Result<()> {
     assert_eq!(codes["sensitive"], true, "{codes}");
     assert_eq!(tables_with(env, "snapdragon").await?, [""; 0]);
 
-    // In a circle, naming the circle again changes nothing. Less access than the space gives is a choice of the person.
-    let mut shared = json!({
+    let shared = json!({
         "title": "Alarm", "body": "PIN 1379", "space": "family", "sensitive": true, "reason": "test"
     });
-    shared["circles"] = json!([{ "circle": "family", "access": "read" }]);
-    env.tool_err(&jwt, "save_record", shared.clone(), "PERSON_REQUIRED")
-        .await?;
-    shared["circles"] = json!([{ "circle": "family", "access": "write" }]);
     let shared = env.tool_ok(&jwt, "save_record", shared).await?;
     assert_eq!(
         (&shared["sensitive"], &shared["space"]),
@@ -353,11 +382,7 @@ pub async fn assistants_mark_as_sensitive(env: &TestServer) -> Result<()> {
         "{readable:?}"
     );
     let marked = env.tool_ok(&jwt, "manage_record", mark(document)).await?;
-    assert_eq!(
-        marked["files_not_sensitive"]["files"][0]["id"],
-        json!(file),
-        "{marked}"
-    );
+    assert_eq!(marked["files_left_out"][0]["id"], json!(file), "{marked}");
     // A retry changes nothing.
     let again = env.tool_ok(&jwt, "manage_record", mark(document)).await?;
     let (again, marked) = (&again["records"][0], &marked["records"][0]);
@@ -434,10 +459,10 @@ pub async fn earlier_versions_come_back(env: &TestServer) -> Result<()> {
     let restored = env
         .tool_ok(&jwt, "manage_record", go_back(2, Some(1)))
         .await?;
-    assert_eq!(
-        restored,
-        json!({ "id": id, "revision": 3, "changed": true })
-    );
+    let one = json!({
+        "id": id, "kind": "document", "title": "Recipe", "revision": 3, "changed": true
+    });
+    assert_eq!(restored, json!({ "records": [one] }));
     let shown = env.tool_ok(&jwt, "get_record", json!({ "id": id })).await?;
     assert_eq!(shown["text"], "Two eggs");
 
@@ -473,10 +498,10 @@ pub async fn earlier_versions_come_back(env: &TestServer) -> Result<()> {
     let restored = env
         .tool_ok(&jwt, "manage_record", go_back(revision, Some(2)))
         .await?;
-    assert_eq!(
-        restored,
-        json!({ "id": id, "revision": revision + 1, "changed": true })
-    );
+    let one = json!({
+        "id": id, "kind": "document", "title": "Recipe", "revision": revision + 1, "changed": true
+    });
+    assert_eq!(restored, json!({ "records": [one] }));
     let shown = alice.get_json(&path).await?;
     assert_eq!(
         (&shown["text"], &shown["sensitive"]),
@@ -616,7 +641,7 @@ pub async fn sensitive_records_need_an_approval(env: &TestServer) -> Result<()> 
             StatusCode::OK,
         )
         .await?;
-    env.tool_err(&jwt, "save_record", save(file, 4), "DOCUMENT_ARCHIVED")
+    env.tool_err(&jwt, "save_record", save(file, 4), "RECORD_ARCHIVED")
         .await?;
     Ok(())
 }
@@ -1351,7 +1376,7 @@ async fn verify_console_edits(
     for (client, target, status, code) in [
         (owner, Uuid::now_v7(), StatusCode::NOT_FOUND, "not_found"),
         (reader, id, StatusCode::FORBIDDEN, "write_access_denied"),
-        (owner, archived, StatusCode::CONFLICT, "document_archived"),
+        (owner, archived, StatusCode::CONFLICT, "record_archived"),
     ] {
         let response = client
             .req_status(

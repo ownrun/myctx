@@ -457,8 +457,9 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
         ORDER BY x.position), '[]')
       FROM unnest(q.records, q.revisions) WITH ORDINALITY x (id, revision, position)
       LEFT JOIN context.records r ON r.id = x.id AND context.my_record_access(r.id) >= 1),
-    (SELECT coalesce(jsonb_agg(jsonb_build_object('id', r.id, 'title', r.title, 'sensitive', r.sensitive)
-        || CASE WHEN r.id = ANY(q.files_stuck) THEN '{"cannot_change": true}' ELSE '{}' END::jsonb
+    (SELECT coalesce(jsonb_agg(jsonb_strip_nulls(jsonb_build_object('id', r.id, 'title', r.title,
+        'sensitive', r.sensitive, 'archived_at', r.archived_at,
+        'cannot_change', CASE WHEN r.id = ANY(q.files_stuck) THEN true END))
         ORDER BY lower(r.title), r.id), '[]')
       FROM context.records r WHERE r.id = ANY(q.files_left_out) AND context.my_record_access(r.id) >= 1), q.purge_at,
     ARRAY(SELECT k.id FROM unnest(q.kept) WITH ORDINALITY k (id, position)

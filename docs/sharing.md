@@ -90,7 +90,7 @@ Circle owners can unlink documents. A circle link grants at most `write`. [Joint
 
 Owners cannot remove or demote each other. An owner can step down only if another owner remains.
 
-With `auto_co_own` enabled, giving a circle write access can make its current owners direct co-owners of the document.
+With joint ownership on (`joint_ownership` over MCP), giving a circle write access can make its current owners direct co-owners of the document.
 
 <details>
 <summary>Example with a family</summary>
