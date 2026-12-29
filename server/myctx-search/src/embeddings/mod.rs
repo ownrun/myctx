@@ -229,32 +229,32 @@ async fn try_search(
     let rows = rows
         .map_err(|e| unavailable("ranking", Some(&name), &e))
         .ok()?;
-    Some(
-        rows.into_iter()
-            .filter_map(|r| {
-                let start_char: i32 = r.get("start_char");
-                let end_char: i32 = r.get("end_char");
-                let page: Option<i32> = r.get("page");
-                let extractor: i32 = r.get("extractor");
-                let mut row = map_document_list_row(r, true).ok()?;
-                row.page = shown_page(page, Some(extractor)).ok()?;
-                // Nobody reads a sensitive text without an entry in its log.
-                row.preview = (!row.sensitive).then_some(match page {
-                    None => SearchPreview::Passage {
-                        start_char,
-                        end_char,
-                    },
-                    Some(page) => SearchPreview::PagePassage {
-                        extractor,
-                        page,
-                        start_char,
-                        end_char,
-                    },
-                });
-                Some(row)
-            })
-            .collect(),
-    )
+    rows.into_iter()
+        .map(|r| {
+            let start_char: i32 = r.get("start_char");
+            let end_char: i32 = r.get("end_char");
+            let page: Option<i32> = r.get("page");
+            let extractor: i32 = r.get("extractor");
+            let mut row = map_document_list_row(r, true)?;
+            row.page = shown_page(page, Some(extractor))?;
+            // Nobody reads a sensitive text without an entry in its log.
+            row.preview = (!row.sensitive).then_some(match page {
+                None => SearchPreview::Passage {
+                    start_char,
+                    end_char,
+                },
+                Some(page) => SearchPreview::PagePassage {
+                    extractor,
+                    page,
+                    start_char,
+                    end_char,
+                },
+            });
+            Ok(row)
+        })
+        .collect::<Result<_, ServiceError>>()
+        .map_err(|e| unavailable("ranking", Some(&name), &e))
+        .ok()
 }
 
 // A record can match keywords in its name and semantics on a page.

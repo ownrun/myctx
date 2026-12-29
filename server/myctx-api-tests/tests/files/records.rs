@@ -316,6 +316,9 @@ pub async fn new_files_have_details(env: &TestServer) -> Result<()> {
         (place.as_str(), r#"{"tags": ["x"]}"#),
         ("sensitive=true", r#"{"search_aliases": ["flat"]}"#),
         ("", r#"{"colour": "red"}"#),
+        // It needs the revision that the person saw, and stays as sensitive as it is.
+        (&format!("replace_file_id={id}"), "{}"),
+        (&format!("{place}&sensitive=true"), "{}"),
     ] {
         let fields = [("details", details)];
         let refused = upload_with(&alice, place, &fields, "d.txt", "d").await?;

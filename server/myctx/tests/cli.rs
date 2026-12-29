@@ -129,3 +129,40 @@ fn backup_manifest_needs_a_configuration_file() -> Result<()> {
     assert!(stderr.contains("--config"), "{stderr}");
     Ok(())
 }
+
+#[test]
+fn turned_off_plugins_do_not_sync() -> Result<()> {
+    let dir = TestTempDir::new("cli-plugins-off")?;
+    let config = r#"
+[server]
+public_base_url = "https://ctx.example.com"
+[auth.provider]
+id = "rauthy"
+issuer = "https://id.example.com/auth/v1"
+client_id = "myctx-console"
+client_auth = "none"
+[auth.external_as]
+provider = "rauthy"
+scopes_supported = ["context:read"]
+required_scopes = ["context:read"]
+[files]
+blob_dir = "blobs"
+[plugins]
+enabled = false
+"#;
+    let output = Command::new(env!("CARGO_BIN_EXE_myctx"))
+        .env_clear()
+        .env("MYCTX_CONFIG_TOML", config)
+        // Nothing listens on port 1.
+        .env(
+            "MYCTX_DB_URL",
+            "postgres://myctx_mcp:pw@127.0.0.1:1/context",
+        )
+        .current_dir(dir.path())
+        .arg("sync-plugins")
+        .output()?;
+    let stderr = String::from_utf8(output.stderr)?;
+    assert!(!output.status.success());
+    assert!(stderr.contains("plugins are turned off"), "{stderr}");
+    Ok(())
+}

@@ -29,14 +29,9 @@ struct Place<'a> {
 
 fn upload_place(auth: &AuthUser, place: Place<'_>) -> Result<PlaceRequest, ServiceError> {
     require_scopes(auth, &[AuthScope::VaultRead, AuthScope::VaultWrite])?;
-    let replaces = place.replace_file_id.is_some();
     reject_if(
-        replaces && (place.has_text || place.sensitive.is_some()),
-        "A new version keeps the description of the file and stays as sensitive as it is. Leave out `text` and `sensitive`.",
-    )?;
-    reject_if(
-        replaces != place.expected_revision.is_some(),
-        "`replace_file_id` and `expected_revision` belong together.",
+        place.replace_file_id.is_some() && place.has_text,
+        "A new version keeps the description of the file. Leave out `text`.",
     )?;
     let attach_to = parse_opt_uuid(place.document_id, "document_id")?;
     if attach_to.is_some() {

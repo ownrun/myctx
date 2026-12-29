@@ -467,16 +467,6 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
         .context("upload_file must require vault:write")?;
     assert_insufficient_scope(err, &["vault:read", "vault:write"])?;
 
-    let err = upload_file(
-        &deps,
-        &vault_rw,
-        upload(Some(Uuid::now_v7().to_string()), None),
-    )
-    .await
-    .err()
-    .context("replacing must require expected_revision")?;
-    assert_eq!(err.code(), ErrorCode::InvalidInput);
-
     // 6. Asking for records
     let ask = |count: usize| CreateApprovalLinkInput {
         read_ids: Some(

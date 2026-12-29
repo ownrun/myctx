@@ -127,19 +127,20 @@ pub async fn set_access(
     let circles: Option<Vec<String>> = limits
         .circles
         .map(|circles| circles.into_iter().map(CircleName::into_inner).collect());
-    let saved: bool =
-        sqlx::query_scalar("SELECT context.set_agent_access($1,$2,$3,$4,$5,$6,$7,$8)")
-            .bind(id.as_str())
-            .bind(limits.revision)
-            .bind(limits.selected)
-            .bind(limits.level.as_str())
-            .bind(limits.records.map(|records| to_raw_uuids(&records)))
-            .bind(circles)
-            .bind(limits.use_plugins)
-            .bind(limits.use_passwords)
-            .fetch_one(&mut **tx)
-            .await
-            .map_err(from_sqlx)?;
+    let saved: bool = sqlx::query_scalar(
+        "SELECT context.set_agent_access($1,$2,$3,$4,$5,$6, p_plugins => $7, p_passwords => $8)",
+    )
+    .bind(id.as_str())
+    .bind(limits.revision)
+    .bind(limits.selected)
+    .bind(limits.level.as_str())
+    .bind(limits.records.map(|records| to_raw_uuids(&records)))
+    .bind(circles)
+    .bind(limits.use_plugins)
+    .bind(limits.use_passwords)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(from_sqlx)?;
     if !saved {
         return Err(ServiceError::Conflict(
             "Access changed. Refresh and review the selection.".into(),

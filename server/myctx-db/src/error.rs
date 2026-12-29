@@ -203,6 +203,11 @@ pub fn from_sqlx(err: sqlx::Error) -> ServiceError {
                     "member_not_found" => {
                         ServiceError::tool(ErrorCode::InvalidInput, "Target member does not exist.")
                     }
+                    // The server did not encrypt or convert it.
+                    "text_not_sealed" => {
+                        tracing::error!("a text of a sensitive record was not encrypted");
+                        ServiceError::Database(err.into())
+                    }
                     _ => ServiceError::tool(
                         ErrorCode::InvalidInput,
                         "Input violated a database validation constraint (check space, circle, title, mime_type, or file size).",
@@ -245,5 +250,34 @@ pub fn from_sqlx(err: sqlx::Error) -> ServiceError {
             tracing::error!(error_kind = "sqlx", "unexpected database error");
             ServiceError::Database(err.into())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+    use std::path::Path;
+
+    /// PostgreSQL says why it refuses something in `DETAIL`. A name without an answer here gives a wrong reason.
+    #[test]
+    fn every_reason_of_the_database_has_an_answer() -> std::io::Result<()> {
+        let rules = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../database/sql/rules");
+        let sql = std::fs::read_dir(rules)?
+            .map(|entry| entry.map(|entry| entry.path()))
+            .filter(|path| path.as_ref().map_or(true, |path| path.is_file()))
+            .map(|path| std::fs::read_to_string(path?))
+            .collect::<std::io::Result<String>>()?;
+        let answers = include_str!("error.rs");
+        let missing: BTreeSet<_> = sql
+            .split("DETAIL = '")
+            .skip(1)
+            .filter_map(|rest| rest.split('\'').next())
+            // Its SQLSTATE says it already.
+            .filter(|name| *name != "identity_not_found")
+            .filter(|name| !answers.contains(&format!("\"{name}\"")))
+            .collect();
+        assert!(sql.contains("DETAIL = 'record_archived'"));
+        assert_eq!(missing, BTreeSet::new());
+        Ok(())
     }
 }

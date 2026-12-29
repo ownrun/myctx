@@ -59,45 +59,61 @@ pub(super) fn filter_chips(now: &ListFilter) -> Vec<(String, ListFilter)> {
         change(&mut rest);
         (label, rest)
     };
+    // Without `..`, so a new filter cannot be on without a chip.
+    let ListFilter {
+        prefix,
+        kind,
+        file_type,
+        unattached,
+        sensitive,
+        origin,
+        expiring,
+        archived,
+        plugin_prefix,
+        tags,
+        // The title, the search field and the menu show these.
+        space: _,
+        query: _,
+        sort: _,
+    } = now;
     let mut chips = Vec::new();
-    if let Some(prefix) = &now.prefix {
+    if let Some(prefix) = prefix {
         chips.push(chip(format!("Prefix: {prefix}"), &|f| f.prefix = None));
     }
-    if now.kind.is_some() {
-        let label = kind_label(now.kind).to_string();
+    if kind.is_some() {
+        let label = kind_label(*kind).to_string();
         chips.push((label, now.clone().with_kind(None)));
     }
-    if let Some(file_type) = now.file_type {
-        let label = file_type_label(file_type).to_string();
+    if let Some(file_type) = file_type {
+        let label = file_type_label(*file_type).to_string();
         chips.push(chip(label, &|f| f.file_type = None));
     }
-    if now.unattached {
+    if *unattached {
         chips.push(chip("On no document".into(), &|f| f.unattached = false));
     }
-    if now.sensitive {
+    if *sensitive {
         chips.push(chip("Sensitive".into(), &|f| f.sensitive = false));
     }
-    if let Some(origin) = now.origin {
-        chips.push(chip(origin_label(origin).into(), &|f| f.origin = None));
+    if let Some(origin) = origin {
+        chips.push(chip(origin_label(*origin).into(), &|f| f.origin = None));
     }
-    if now.expiring {
+    if *expiring {
         chips.push(chip("Expiring soon".into(), &|f| {
             f.expiring = false;
             f.sort = None;
         }));
     }
-    if now.archived != ArchivedFilter::Exclude {
-        let label = archived_label(now.archived).to_string();
+    if *archived != ArchivedFilter::Exclude {
+        let label = archived_label(*archived).to_string();
         chips.push(chip(label, &|f| f.archived = ArchivedFilter::Exclude));
     }
-    if let Some(plugin) = &now.plugin_prefix {
+    if let Some(plugin) = plugin_prefix {
         chips.push(chip(format!("Plugin: {plugin}"), &|f| {
             f.plugin_prefix = None;
         }));
     }
     chips.extend(
-        now.tags
-            .iter()
+        tags.iter()
             .map(|tag| chip(format!("#{tag}"), &|f| f.tags.retain(|other| other != tag))),
     );
     chips

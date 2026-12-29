@@ -287,3 +287,38 @@ fn an_import_is_checked() -> anyhow::Result<()> {
     .for_each(|bad| assert!(import(bad.clone()).is_err(), "{bad}"));
     Ok(())
 }
+
+/// A save replaces all settings, so one that the console does not know would go back to its default.
+#[tokio::test]
+async fn the_console_sends_every_setting() -> anyhow::Result<()> {
+    fn names(settings: impl serde::Serialize) -> anyhow::Result<Vec<String>> {
+        let settings = serde_json::to_value(settings)?;
+        let settings = settings.as_object().context("settings")?;
+        Ok(settings.keys().cloned().collect())
+    }
+    let connections = test_connections()?;
+    let defaults = PluginDefaults {
+        max_initial_messages: 40,
+        poll_interval: Duration::from_secs(420),
+    };
+    let parse = |payload: &PluginPayload| {
+        parse_plugin_payload(&connections, payload, &defaults, true, SyncMode::Manual)
+    };
+    let mail = parse(&sample_payload()?)?;
+    assert_eq!(
+        names(saved::<MailSettings>(&mail)?)?,
+        names(saved::<myctx_plugin_imap::ImapPluginConfig>(&mail)?)?
+    );
+    let mut scans = PluginPayload::new(PluginName::try_new("Scans")?);
+    scans.kind = Some(PluginKind::Paperless);
+    scans.base_url = "https://paperless.example.com".to_string();
+    scans.api_token = "token".to_string();
+    let scans = parse(&scans)?;
+    assert_eq!(
+        names(saved::<PaperlessSettings>(&scans)?)?,
+        names(saved::<myctx_plugin_paperless::PaperlessPluginConfig>(
+            &scans
+        )?)?
+    );
+    Ok(())
+}

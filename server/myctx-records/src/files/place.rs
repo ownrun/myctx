@@ -113,6 +113,11 @@ impl PlaceRequest {
     }
 
     pub async fn resolve_in_tx(self, tx: &mut UserTx) -> Result<UploadPlace, ServiceError> {
+        if self.replace_file_id.is_some() != self.expected_revision.is_some() {
+            return Err(ServiceError::Invalid(
+                "`replace_file_id` and `expected_revision` belong together.".into(),
+            ));
+        }
         let new_file = self
             .replace_file_id
             .is_none()
@@ -125,12 +130,15 @@ impl PlaceRequest {
                         .into(),
                 ));
             }
+            if self.sensitive {
+                return Err(ServiceError::Invalid(
+                    "A new version stays as sensitive as the file is. Leave out `sensitive`."
+                        .into(),
+                ));
+            }
             require_edit(tx, file, RecordKind::File).await?;
             let current = current_file(tx, file.into_uuid()).await?;
-            if self
-                .expected_revision
-                .is_some_and(|expected| expected != current.revision)
-            {
+            if self.expected_revision != Some(current.revision) {
                 return Err(file_replaced());
             }
             return UploadPlace::Replace {

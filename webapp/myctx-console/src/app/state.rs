@@ -457,28 +457,33 @@ impl AppState {
         });
     }
 
+    /// Nothing of the person stays on the page after they are signed out.
+    fn forget_person(self) {
+        self.overview_gen.bump();
+        self.forget_recent_documents();
+        self.space_tags_gen.bump();
+        clear_stored_sessions();
+        crate::pages::records::page::clear_all_local_drafts();
+        self.preview_handoff.clear();
+        self.set_editor_unsaved.set(false);
+        self.set_overview.set(None);
+        self.set_plugins.set(Vec::new());
+        self.set_expanded_spaces.set(BTreeSet::new());
+        self.set_space_tags.set(BTreeMap::new());
+        self.set_loading_space_tags.set(BTreeSet::new());
+        self.set_open_question_count.set(0);
+        self.set_pending_draft.set(None);
+        self.set_doc_traversal_stack.set(Vec::new());
+        self.set_palette_open.set(false);
+        self.set_shortcuts_open.set(false);
+        self.set_mobile_drawer_open.set(false);
+        self.set_mobile_settings_root.set(false);
+        set_document_title("myctx");
+    }
+
     pub(super) fn handle_auth_error(self, err: ApiClientError) {
         if is_auth_redirect_error(&err) {
-            self.overview_gen.bump();
-            self.forget_recent_documents();
-            self.space_tags_gen.bump();
-            clear_stored_sessions();
-            crate::pages::records::page::clear_all_local_drafts();
-            self.preview_handoff.clear();
-            self.set_editor_unsaved.set(false);
-            self.set_overview.set(None);
-            self.set_plugins.set(Vec::new());
-            self.set_expanded_spaces.set(BTreeSet::new());
-            self.set_space_tags.set(BTreeMap::new());
-            self.set_loading_space_tags.set(BTreeSet::new());
-            self.set_open_question_count.set(0);
-            self.set_pending_draft.set(None);
-            self.set_doc_traversal_stack.set(Vec::new());
-            self.set_palette_open.set(false);
-            self.set_shortcuts_open.set(false);
-            self.set_mobile_drawer_open.set(false);
-            self.set_mobile_settings_root.set(false);
-            set_document_title("myctx");
+            self.forget_person();
             self.set_me.set(Some(Err(err)));
         }
     }
@@ -489,23 +494,8 @@ impl AppState {
         oidc_display_name: String,
         logout_url: Option<String>,
     ) {
-        self.overview_gen.bump();
-        self.forget_recent_documents();
-        self.space_tags_gen.bump();
-        clear_stored_sessions();
-        crate::pages::records::page::clear_all_local_drafts();
-        self.set_editor_unsaved.set(false);
-        self.set_overview.set(None);
-        self.set_plugins.set(Vec::new());
-        self.set_expanded_spaces.set(BTreeSet::new());
-        self.set_space_tags.set(BTreeMap::new());
-        self.set_loading_space_tags.set(BTreeSet::new());
+        self.forget_person();
         self.set_sidebar_collapsed.set(false);
-        self.set_mobile_drawer_open.set(false);
-        self.set_mobile_settings_root.set(false);
-        self.set_pending_draft.set(None);
-        self.set_open_question_count.set(0);
-        set_document_title("myctx");
         self.set_me.set(Some(Ok(MeResponse::SignedOut {
             authenticated: false,
             plugins_enabled,
