@@ -71,7 +71,9 @@ pub async fn reveal(
         .get("/api/accounts/profile", MAX_ANSWER_BYTES)
         .await?;
     run_blocking(move || {
-        let keys = Keys::open(sign_in.open_key(&key)?, &profile)?;
+        let keys = Keys::open(sign_in.open_key(&key)?, &profile, |id| {
+            Some(id) == item.organization_id
+        })?;
         let secrets = item.secrets();
         let secret = secrets
             .iter()

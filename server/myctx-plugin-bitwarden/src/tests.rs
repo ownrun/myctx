@@ -476,7 +476,8 @@ async fn understands_waiting_denied_and_gone() -> anyhow::Result<()> {
         Answer::Waiting
     ));
     // Only Bitwarden keeps a denied request.
-    let denied = json!({"id": id(900), "requestApproved": false, "responseDate": REVISION, "key": null});
+    let denied =
+        json!({"id": id(900), "requestApproved": false, "responseDate": REVISION, "key": null});
     fake.replace(PATH, 200, denied.to_string());
     assert!(matches!(sign_in.poll(&fake.allowed).await?, Answer::Denied));
     // Not a denial: Vaultwarden says 400 also for a changed IP address, and Bitwarden 404 for an expired request.
@@ -581,6 +582,26 @@ async fn refuses_an_email_address_that_the_server_does_not_connect_with_the_key(
     fake.replace("/api/auth-requests", 400, "");
     let refused = start(&fake.login, None, &fake.allowed).await;
     assert!(matches!(refused, Err(Error::LoginRefused)));
+    Ok(())
+}
+
+#[tokio::test]
+async fn opens_only_the_keys_of_organizations_that_it_needs() -> anyhow::Result<()> {
+    let fake = Fake::new().await?;
+    fake.change(|state| {
+        let organizations = &mut state.vault["profile"]["organizations"];
+        let own = organizations[0].take();
+        let other = |number: u128| json!({"id": id(1000 + number), "key": "4.AAAA"});
+        *organizations = (0..200).map(other).chain([own]).collect();
+    });
+    let secret = fake.reveal(target(2, "password")).await?;
+    assert_eq!(text(secret), "SECRET team");
+
+    let (sign_in, key) = fake.approve(None).await?;
+    let list = list_items(&fake.login, sign_in, key, &fake.allowed).await?;
+    let names: Vec<_> = list.items.iter().map(|item| item.name.as_str()).collect();
+    assert_eq!(names, ["Example shop", "Card", "Passport", "Alarm"]);
+    assert_eq!(list.unreadable, 6);
     Ok(())
 }
 

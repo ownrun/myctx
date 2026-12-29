@@ -15,6 +15,9 @@ use crate::website::website;
 
 const MAX_VAULT_BYTES: usize = 32 * 1024 * 1024;
 const MAX_ITEMS: usize = 20_000;
+/// Opening the key of an organization is slow, and a server could send any number of them. The items of further ones
+/// count as unreadable.
+const MAX_ORGANIZATIONS: usize = 200;
 /// The number that Bitwarden gives an address that is a regular expression.
 const REGULAR_EXPRESSION: u8 = 4;
 
@@ -91,7 +94,7 @@ pub async fn list_items(
         return Err(Error::TooManyItems(MAX_ITEMS));
     }
     run_blocking(move || {
-        let keys = Keys::open(sign_in.open_key(&key)?, &vault.profile)?;
+        let keys = Keys::open(sign_in.open_key(&key)?, &vault.profile, |_| true)?;
         Ok(vault.open(&keys))
     })
     .await
@@ -105,13 +108,19 @@ pub(crate) struct Keys {
 
 impl Keys {
     /// Also makes sure that `account` is the key of this account: it has to open the private key.
-    pub(crate) fn open(account: SymmetricKey, profile: &RawProfile) -> Result<Self, Error> {
+    pub(crate) fn open(
+        account: SymmetricKey,
+        profile: &RawProfile,
+        is_needed: impl Fn(Uuid) -> bool,
+    ) -> Result<Self, Error> {
         let private_key = profile.private_key.as_deref().ok_or(Error::NoKeyPair)?;
         let private_key = account.open_private_key(private_key)?;
         let organizations = profile
             .organizations
             .iter()
             .flatten()
+            .filter(|organization| is_needed(organization.id))
+            .take(MAX_ORGANIZATIONS)
             .filter_map(|organization| {
                 SymmetricKey::from_shared(organization.key.as_deref()?, &private_key)
                     .inspect_err(|error| {
@@ -180,7 +189,7 @@ pub(crate) struct RawItem {
     #[serde(rename = "type")]
     kind: u8,
     folder_id: Option<Uuid>,
-    organization_id: Option<Uuid>,
+    pub(crate) organization_id: Option<Uuid>,
     collection_ids: Option<Vec<Uuid>>,
     key: Option<String>,
     name: Option<String>,
