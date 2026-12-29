@@ -380,7 +380,7 @@ pub async fn search_records(
         Box::pin(query_search_documents(
             &deps.pools,
             caller,
-            &deps.config,
+            &deps.search,
             SearchDocumentsQuery {
                 // Files would fill a list of a whole space.
                 kind: input.kind.or((query.is_none()

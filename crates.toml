@@ -70,7 +70,6 @@ layer = "database"
 question = "With whose rights does this run?"
 never_knows = "The web addresses and tools of the server"
 uses = ["myctx-caller", "myctx-keyfiles", "myctx-sealing", "myctx-types"]
-exceptions.myctx-config = "Reads the settings of the connections. It needs options of its own"
 sql_exceptions."context.add_blob" = "Adds the contents of a file. This and its SQL belong to the crate of the files"
 sql_exceptions."context.reserve_embedding_bytes" = "Counts what embeddings use. This belongs next to the quotas"
 
@@ -115,8 +114,7 @@ owns = [
 layer = "service"
 question = "How do I find it? This includes the lists of documents and files."
 never_knows = "How it is changed"
-uses = ["myctx-caller", "myctx-core", "myctx-store", "myctx-types"]
-exceptions.myctx-config = "Reads the settings of embeddings. It needs options of its own"
+uses = ["myctx-caller", "myctx-core", "myctx-keyfiles", "myctx-store", "myctx-types"]
 owns = ["11_search", "12_embeddings"]
 
 [crates.myctx-files]
@@ -200,7 +198,7 @@ uses = ["myctx-keyfiles", "myctx-types"]
 layer = "assembly"
 question = "What does each part get from the settings?"
 never_knows = "Requests, the database and the rights of its owner"
-uses = ["myctx-blobs", "myctx-config", "myctx-types"]
+uses = ["myctx-blobs", "myctx-config", "myctx-core", "myctx-search", "myctx-types"]
 
 [crates.myctx-admin]
 layer = "assembly"

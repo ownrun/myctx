@@ -11,6 +11,7 @@ use myctx_config::DbRole;
 use myctx_core::db::DbPools;
 use myctx_files::{FilesState, MintUploadRequest, UploadPlace, UploadState};
 use myctx_http::file_links::router;
+use myctx_options::pools::pool_options;
 use myctx_test_support::fixtures::{TestServer, with_fixture};
 use myctx_types::{AgentId, AuthScope, EffectiveScopes, TokenHash};
 use rstest::rstest;
@@ -27,7 +28,7 @@ async fn replica(env: &TestServer) -> anyhow::Result<Arc<FilesState>> {
     cfg.files.max_concurrent_transfers = 1;
     Ok(Arc::new(FilesState::new(
         Arc::new(cfg),
-        DbPools::connect(&env.config).await?,
+        DbPools::connect(&pool_options(&env.config)?).await?,
         Arc::new(LocalPlaintextBlobStore::open(env.blob_dir.clone())?),
     )))
 }
@@ -622,7 +623,7 @@ async fn a_connection_returns_to_the_pool_without_role_settings_and_locks() -> a
     with_server(async |env| {
         let mut config = env.config.as_ref().clone();
         config.server.db_max_connections = 1;
-        let pools = DbPools::connect(&config).await?;
+        let pools = DbPools::connect(&pool_options(&config)?).await?;
         let mut conn = pools.main_pool().acquire().await?;
         let before: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
             .fetch_one(&mut *conn)

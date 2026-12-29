@@ -4,7 +4,6 @@ use std::time::Duration;
 
 use anyhow::Result;
 use myctx_caller::{Caller, ServiceError};
-use myctx_config::EmbeddingBackend;
 use myctx_core::db::DbPools;
 use myctx_core::tx::UserTx;
 use myctx_core::{RowEntityUuid, collect_entity_uuids, from_sqlx};
@@ -17,6 +16,7 @@ use uuid::Uuid;
 
 use super::provider::{BATCH_SIZE, EmbeddingProvider, describe};
 use super::vector::Embedding;
+use crate::options::EmbeddingBackend;
 
 const WINDOW: usize = 1600;
 const OVERLAP: usize = 160;

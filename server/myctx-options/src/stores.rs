@@ -233,30 +233,10 @@ mod tests {
     const S3_ID: &str = "01950a1b-0000-7000-8000-000000000002";
 
     fn config(files: &str, store_secrets: HashMap<StoreName, StoreSecrets>) -> Result<Config> {
-        let toml = format!(
-            r#"
-[server]
-bind_addr = "127.0.0.1:8090"
-public_base_url = "https://ctx.example.com"
-
-[auth.provider]
-id = "rauthy"
-display_name = "Rauthy"
-issuer = "https://id.ts.example.com/auth/v1"
-client_id = "myctx-console"
-
-[auth.external_as]
-provider = "rauthy"
-scopes_supported = ["context:read", "context:write", "vault:read", "vault:write"]
-required_scopes = ["context:read"]
-
-{files}
-"#
-        );
         let mut secrets =
             RuntimeSecrets::empty_for_db_url("postgres://myctx_mcp:pw@127.0.0.1:5432/context");
         secrets.store_secrets = store_secrets;
-        Config::from_toml_and_secrets(&toml, secrets)
+        crate::test_config("", files, secrets)
     }
 
     /// The stores `local`, `local_enc` and `myb2` (S3), all with settings that are not the defaults.

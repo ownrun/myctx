@@ -22,6 +22,7 @@ use myctx_http::ConsoleState;
 use myctx_http::file_links;
 use myctx_http::oauth;
 use myctx_oauth::OAuthState;
+use myctx_options::search::search_options;
 use myctx_sources::SourcesHandle;
 use tower::limit::ConcurrencyLimitLayer;
 use tower_http::cors::{AllowOrigin, CorsLayer};
@@ -88,6 +89,7 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
         sources,
     } = components;
 
+    let search = Arc::new(search_options(&config));
     let mcp_timeout = config.server.mcp_request_timeout;
     let file_timeout = config.server.file_request_timeout;
 
@@ -119,6 +121,7 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
     // 2. /mcp Streamable HTTP service (Bearer auth -> concurrency/timeout -> security headers -> strict CORS).
     let mcp_service = myctx_mcp::streamable_http_service(
         config.clone(),
+        search.clone(),
         pools.clone(),
         blobs.clone(),
         sources.clone(),
@@ -194,6 +197,7 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
     // 5. Root Web Console (`/` + `/login` + `/api/*`), always mounted even when `[sources] enabled = false`.
     let console_state = Arc::new(ConsoleState {
         config,
+        search,
         pools,
         oauth,
         sources,

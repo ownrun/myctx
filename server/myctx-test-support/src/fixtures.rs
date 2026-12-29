@@ -24,6 +24,8 @@ use myctx_http::oauth::oauth_options;
 use myctx_keyfiles::ParsedIdentities;
 use myctx_oauth::db::{NewWebSession, create_web_session};
 use myctx_oauth::{OAuthState, generate_random_token};
+use myctx_options::pools::pool_options;
+use myctx_options::search::search_options;
 use myctx_options::stores::open_registry;
 use myctx_sealing::{SealedKey, new_identity};
 use myctx_sources::SourceSyncEngine;
@@ -374,7 +376,7 @@ max_initial_messages = 25
         secrets.embedding_profiles = profiles;
         let config = Arc::new(Config::from_toml_and_secrets(&toml, secrets)?);
         config.verify_runtime_prereqs()?;
-        let pools = DbPools::connect(&config).await?;
+        let pools = DbPools::connect(&pool_options(&config)?).await?;
         let registry = Arc::new(open_registry(&config).await?);
         let blobs: Arc<dyn BlobStore> = registry.clone();
         let oauth = Arc::new(OAuthState::new(oauth_options(&config), pools.clone())?);
@@ -691,6 +693,7 @@ max_initial_messages = 25
         let oauth = Arc::new(OAuthState::new(oauth_options(&config), self.pools.clone())?);
         let mcp = myctx_mcp::streamable_http_service(
             config.clone(),
+            Arc::new(search_options(&config)),
             self.pools.clone(),
             Arc::new(LocalPlaintextBlobStore::open(self.blob_dir.clone())?),
             None,

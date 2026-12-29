@@ -51,23 +51,6 @@ impl BgeM3Host {
         }
     }
 
-    /// The endpoint and the name this host gives the model.
-    pub fn endpoint(self) -> (&'static str, &'static str) {
-        match self {
-            Self::DeepInfra => (
-                "https://api.deepinfra.com/v1/openai/embeddings",
-                "BAAI/bge-m3",
-            ),
-            Self::Novita => ("https://api.novita.ai/openai/v1/embeddings", "baai/bge-m3"),
-            Self::OpenRouter => ("https://openrouter.ai/api/v1/embeddings", "baai/bge-m3"),
-            Self::OvhCloud => (
-                "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/embeddings",
-                "bge-m3",
-            ),
-            Self::SiliconFlow => ("https://api.siliconflow.com/v1/embeddings", "BAAI/bge-m3"),
-        }
-    }
-
     fn parse(name: &str) -> Result<Self> {
         Self::ALL
             .into_iter()

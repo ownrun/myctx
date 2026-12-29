@@ -6,9 +6,9 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use axum::{Json, Router, routing::post};
-use myctx_config::EmbeddingBackend;
 use myctx_database_tests::enroll_embeddings;
 use myctx_search::embeddings::{model_identity, run_indexer};
+use myctx_search::options::{EmbeddingBackend, EncoderPlace};
 use myctx_types::{EffectiveScopes, FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION, UserId};
 use serde_json::{Value, json};
 use sqlx::{Executor as _, PgPool};
@@ -27,7 +27,7 @@ pub async fn publication(env: &StoreFixture) -> Result<()> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let backend = EmbeddingBackend::OpenAiCompatible {
         endpoint: format!("http://{}/embeddings", listener.local_addr()?).parse()?,
-        trusted_local: true,
+        place: EncoderPlace::TrustedLocal,
         model: "fixture".into(),
         dimensions: 3,
         token_file: None,
@@ -134,7 +134,11 @@ pub async fn sensitive_records(env: &StoreFixture, local: bool) -> Result<()> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let backend = EmbeddingBackend::OpenAiCompatible {
         endpoint: format!("http://{}/embeddings", listener.local_addr()?).parse()?,
-        trusted_local: local,
+        place: if local {
+            EncoderPlace::TrustedLocal
+        } else {
+            EncoderPlace::Local
+        },
         model: "fixture".into(),
         dimensions: 3,
         token_file: None,
@@ -228,7 +232,7 @@ pub async fn long_text(env: &StoreFixture) -> Result<()> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let backend = EmbeddingBackend::OpenAiCompatible {
         endpoint: format!("http://{}/embeddings", listener.local_addr()?).parse()?,
-        trusted_local: true,
+        place: EncoderPlace::TrustedLocal,
         model: "fixture".into(),
         dimensions: 3,
         token_file: None,

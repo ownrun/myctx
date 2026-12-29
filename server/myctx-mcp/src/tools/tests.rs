@@ -64,6 +64,7 @@ blob_dir = "{}"
     )?);
     Ok((
         ToolDeps {
+            search: Arc::default(),
             config,
             pools,
             blobs,

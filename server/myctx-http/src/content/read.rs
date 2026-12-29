@@ -165,7 +165,7 @@ async fn list_records(
     let caller = session.caller();
 
     let next_offset = params.offset.saturating_add(params.limit);
-    let page = catalog::list(&state.pools, &caller, &state.config, params).await?;
+    let page = catalog::list(&state.pools, &caller, &state.search, params).await?;
     let documents = page
         .rows
         .into_iter()

@@ -2,14 +2,16 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use myctx_config::{BgeM3Host, EmbeddingBackend, check_owner_only_file_mode};
+use myctx_keyfiles::check_owner_only_file_mode;
 use myctx_types::{EmbeddingModelKey, EmbeddingModelKeyError};
 use reqwest::Client;
+use secrecy::ExposeSecret as _;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use sha2::{Digest, Sha256};
 
 use super::vector::Embedding;
+use crate::options::{BgeM3Host, EmbeddingBackend};
 
 const DIMENSIONS: usize = 1024;
 const MODEL: &str = "@cf/baai/bge-m3";
@@ -246,7 +248,8 @@ async fn send(
     let mut request = match backend {
         EmbeddingBackend::Cloudflare { account_id, .. } => client
             .post(format!(
-                "https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/{MODEL}"
+                "https://api.cloudflare.com/client/v4/accounts/{}/ai/run/{MODEL}",
+                account_id.expose_secret()
             ))
             .json(&serde_json::json!({"text":texts})),
         EmbeddingBackend::BgeM3 { host, .. } => client
@@ -302,6 +305,14 @@ async fn send(
 mod tests {
     use super::*;
 
+    const HOSTS: [BgeM3Host; 5] = [
+        BgeM3Host::DeepInfra,
+        BgeM3Host::Novita,
+        BgeM3Host::OpenRouter,
+        BgeM3Host::OvhCloud,
+        BgeM3Host::SiliconFlow,
+    ];
+
     #[test]
     fn compatible_batch_preserves_input_order_and_rejects_bad_indices() -> Result<()> {
         let data = br#"{"data":[{"index":1,"embedding":[1,2]},{"index":0,"embedding":[3,4]}]}"#;
@@ -317,10 +328,10 @@ mod tests {
     #[test]
     fn hosts_of_one_model_share_its_stored_vectors() {
         let cloudflare = EmbeddingBackend::Cloudflare {
-            account_id: "0".repeat(32),
+            account_id: "0".repeat(32).into(),
             token_file: "/token".into(),
         };
-        BgeM3Host::ALL.into_iter().for_each(|host| {
+        HOSTS.into_iter().for_each(|host| {
             let backend = EmbeddingBackend::BgeM3 {
                 host,
                 token_file: "/token".into(),
@@ -331,7 +342,7 @@ mod tests {
 
     #[test]
     fn openrouter_must_avoid_hosts_that_store_text() {
-        BgeM3Host::ALL.into_iter().for_each(|host| {
+        HOSTS.into_iter().for_each(|host| {
             let body = host_body(host, &["a"]);
             assert_eq!(body["input"], serde_json::json!(["a"]));
             assert_eq!(

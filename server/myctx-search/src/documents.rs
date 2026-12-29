@@ -8,7 +8,6 @@ use std::time::Instant;
 
 use jiff::Timestamp;
 use myctx_caller::{Caller, ServiceError};
-use myctx_config::{Config, EmbeddingMode};
 use myctx_core::db::DbPools;
 use myctx_core::tx::UserTx;
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx, to_raw_uuids};
@@ -20,6 +19,8 @@ use myctx_types::{
 };
 use serde::Serialize;
 use sqlx::Row;
+
+use crate::options::{EmbeddingMode, SearchOptions};
 
 /// An instruction for the final, version-checked read. Never includes body text.
 #[derive(Debug, Clone, Serialize)]
@@ -190,7 +191,7 @@ pub(crate) fn map_document_list_row(
 pub async fn query_search_documents(
     pools: &DbPools,
     caller: &Caller,
-    cfg: &Config,
+    options: &SearchOptions,
     mut q: SearchDocumentsQuery,
     preview_range: Range<usize>,
 ) -> Result<Vec<DocumentListRow>, ServiceError> {
@@ -204,7 +205,7 @@ pub async fn query_search_documents(
         && q.source_prefix.is_none()
         && q.sort == DocumentSortOrder::Relevance
     {
-        cfg.embeddings.mode
+        options.mode
     } else {
         EmbeddingMode::Off
     };
@@ -230,7 +231,7 @@ pub async fn query_search_documents(
         access_us = access;
         Ok::<_, ServiceError>(rows)
     };
-    let semantic = crate::embeddings::search(cfg, pools, caller, q, &mut semantic_times);
+    let semantic = crate::embeddings::search(options, pools, caller, q, &mut semantic_times);
     let mut preview_us = None;
     let result = async {
         let mut rows = match mode {
