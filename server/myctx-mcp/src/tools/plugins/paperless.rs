@@ -1,7 +1,7 @@
 use anyhow::Context as _;
-use myctx_caller::{ErrorCode, ServiceError};
+use myctx_caller::ServiceError;
 use myctx_plugin_host::{Connections, DocumentDetails, Preview};
-use myctx_types::{PluginKind, PluginName, SyncMode};
+use myctx_types::{PluginKind, SyncMode};
 use serde_json::json;
 
 use super::{CheckedAddress, Entered};
@@ -71,13 +71,4 @@ pub(super) fn check(
         base_url,
         ..CheckedAddress::default()
     })
-}
-
-pub(super) fn never_syncs(name: &PluginName) -> ServiceError {
-    ServiceError::tool(
-        ErrorCode::InvalidInput,
-        format!(
-            "Plugin '{name}' is a Paperless server and operates on-demand. Use `search_plugin_items`, `get_plugin_item`, and `import_plugin_items` instead."
-        ),
-    )
 }

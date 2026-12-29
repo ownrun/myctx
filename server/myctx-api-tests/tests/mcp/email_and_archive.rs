@@ -493,6 +493,12 @@ pub async fn on_demand_email(
     assert_eq!(pl_hit["correspondent"], "Oakwood Realty");
     assert_eq!(pl_hit["import_status"], "new");
     let scan = json_str(pl_hit, "item")?.to_string();
+    let sync = json!({ "action": "sync", "plugin_id": pl_hit["plugin_id"] });
+    let refused = env
+        .tool_err(alice_jwt, "manage_plugin", sync, "INVALID_INPUT")
+        .await?;
+    let why = json_str(&refused["error"], "message")?;
+    assert!(why.contains("never syncs"), "{why}");
 
     assert_eq!(
         env.tool_ok(

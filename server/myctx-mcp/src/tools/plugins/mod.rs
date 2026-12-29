@@ -478,9 +478,13 @@ async fn manage_plugin_sync(
 
     let src = with_items(deps, auth, plugin_id).await?;
 
-    if src.kind == PluginKind::Paperless {
-        return Err(paperless::never_syncs(&src.name));
-    }
+    reject_if(
+        !enabled.sync.can_sync(src.kind),
+        format!(
+            "Plugin '{}' never syncs. Use `search_plugin_items`, `get_plugin_item`, and `import_plugin_items` instead.",
+            src.name
+        ),
+    )?;
 
     if src.settings.sync_mode == SyncMode::Manual {
         return Err(ServiceError::tool(

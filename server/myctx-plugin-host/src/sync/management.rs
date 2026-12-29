@@ -25,7 +25,7 @@ pub struct TestFailure {
 }
 
 impl PluginSyncEngine {
-    pub(super) fn can_sync(&self, kind: PluginKind) -> bool {
+    pub fn can_sync(&self, kind: PluginKind) -> bool {
         self.system(kind)
             .is_ok_and(|system| system.finds_new().is_some())
     }
