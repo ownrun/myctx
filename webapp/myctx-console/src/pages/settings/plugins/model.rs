@@ -9,77 +9,12 @@ use myctx_console_api::plugins::{
 };
 use myctx_types::{
     ImapFolder, ImapFolderError, MailLogin, MailSettings, PaperlessLogin, PaperlessSettings,
-    PluginName, PluginNameError, PluginSettings, PluginUuid, SenderRule, Tag, TagError,
+    PluginName, PluginNameError, PluginUuid, SenderRule, Tag, TagError,
 };
 use strum::VariantArray;
 use url::Url;
 
 use crate::routes::PluginRouteTarget;
-use crate::ui::format_relative_past_ts;
-
-pub(super) fn format_plugin_subtitle(src: &PluginView) -> String {
-    match &src.settings {
-        PluginSettings::Imap(mail) => mail_subtitle(src, mail),
-        PluginSettings::Paperless(server) => paperless_subtitle(src, server),
-        PluginSettings::Bitwarden(_) => {
-            let paused = if src.enabled { "" } else { " \u{00B7} Paused" };
-            format!("{}{paused}", src.username)
-        }
-    }
-}
-
-fn paperless_subtitle(src: &PluginView, server: &PaperlessSettings) -> String {
-    let raw_base = server.base_url.trim();
-    let host = if raw_base.is_empty() {
-        "Paperless-ngx".to_string()
-    } else if let Ok(parsed) = Url::parse(raw_base)
-        && let Some(h) = parsed.host_str()
-    {
-        match parsed.port() {
-            Some(p) => format!("{h}:{p}"),
-            None => h.to_string(),
-        }
-    } else {
-        raw_base.to_string()
-    };
-    if !src.enabled {
-        return format!("{host} \u{00B7} Paused");
-    }
-    if let Some(ts) = src.last_sync_at {
-        return format!("{host} \u{00B7} Synced {}", format_relative_past_ts(ts));
-    }
-    let mode = if server.save_pdf {
-        "PDF copy"
-    } else {
-        "Reference only"
-    };
-    format!("{host} \u{00B7} {mode}")
-}
-
-fn mail_subtitle(src: &PluginView, mail: &MailSettings) -> String {
-    let mut parts: Vec<String> = Vec::new();
-    if !src.username.is_empty() {
-        parts.push(src.username.clone());
-    }
-    match mail.folders.as_slice() {
-        [] => {}
-        [one] => parts.push(one.to_string()),
-        [one, two] => parts.push(format!("{one}, {two}")),
-        [one, two, more @ ..] => parts.push(format!("{one}, {two} +{}", more.len())),
-    }
-    if !src.enabled {
-        parts.push("Paused".to_string());
-    } else if mail.sync_mode == SyncModeWire::Auto {
-        let sync = src
-            .last_sync_at
-            .map(|ts| format!("Synced {}", format_relative_past_ts(ts)))
-            .unwrap_or_else(|| "Auto-import pending".to_string());
-        parts.push(sync);
-    } else {
-        parts.push("Triage in Feed".to_string());
-    }
-    parts.join(" \u{00B7} ")
-}
 
 /// Typed validation errors for plugin forms and setup drafts.
 #[derive(Debug, Clone, PartialEq, Eq)]

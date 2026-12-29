@@ -1,10 +1,14 @@
 use std::time::Duration;
 
-use myctx_console_api::plugins::{ImapTlsModeWire, PluginDraftView, PluginForm};
+use myctx_console_api::plugins::{ImapTlsModeWire, PluginDraftView, PluginForm, SyncModeWire};
 use myctx_types::{ImapFolder, MailSettings, PaperlessSettings, SenderRule};
 use uuid::Uuid;
 
 use super::*;
+
+fn subtitle(src: &PluginView) -> String {
+    (system(src.kind()).subtitle)(src)
+}
 
 fn connected(id: PluginUuid, settings: PluginSettings) -> PluginView {
     PluginView {
@@ -323,52 +327,40 @@ fn formats_paperless_and_imap_plugin_subtitles() -> anyhow::Result<()> {
 
     // Paperless variants: PDF copy, reference only with port, empty/invalid base URL, paused, synced.
     let mut pl = connected(id, paperless("https://paperless.example.com", true));
-    assert_eq!(
-        format_plugin_subtitle(&pl),
-        "paperless.example.com \u{00B7} PDF copy"
-    );
+    assert_eq!(subtitle(&pl), "paperless.example.com \u{00B7} PDF copy");
 
     pl.settings = paperless("https://paperless.example.com:8443/api", false);
     assert_eq!(
-        format_plugin_subtitle(&pl),
+        subtitle(&pl),
         "paperless.example.com:8443 \u{00B7} Reference only"
     );
 
     pl.settings = paperless("   ", false);
-    assert_eq!(
-        format_plugin_subtitle(&pl),
-        "Paperless-ngx \u{00B7} Reference only"
-    );
+    assert_eq!(subtitle(&pl), "Paperless-ngx \u{00B7} Reference only");
 
     pl.settings = paperless("paperless.local", false);
-    assert_eq!(
-        format_plugin_subtitle(&pl),
-        "paperless.local \u{00B7} Reference only"
-    );
+    assert_eq!(subtitle(&pl), "paperless.local \u{00B7} Reference only");
 
     pl.settings = paperless("https://paperless.example.com", false);
     pl.last_sync_at = Some("2026-01-05T10:05:00Z".parse()?);
     assert_eq!(
-        format_plugin_subtitle(&pl),
+        subtitle(&pl),
         "paperless.example.com \u{00B7} Synced Jan 5, 2026"
     );
 
     pl.enabled = false;
-    assert_eq!(
-        format_plugin_subtitle(&pl),
-        "paperless.example.com \u{00B7} Paused"
-    );
+    assert_eq!(subtitle(&pl), "paperless.example.com \u{00B7} Paused");
 
     // IMAP variants: manual triage, 1/2/3+ folders, auto-import pending/synced, paused without user/folders.
     let mut imap = connected(id, mailbox(&["INBOX"], SyncModeWire::Manual)?);
     assert_eq!(
-        format_plugin_subtitle(&imap),
+        subtitle(&imap),
         "alice@example.com \u{00B7} INBOX \u{00B7} Triage in Feed"
     );
 
     imap.settings = mailbox(&["INBOX", "Receipts"], SyncModeWire::Manual)?;
     assert_eq!(
-        format_plugin_subtitle(&imap),
+        subtitle(&imap),
         "alice@example.com \u{00B7} INBOX, Receipts \u{00B7} Triage in Feed"
     );
 
@@ -377,36 +369,33 @@ fn formats_paperless_and_imap_plugin_subtitles() -> anyhow::Result<()> {
         SyncModeWire::Manual,
     )?;
     assert_eq!(
-        format_plugin_subtitle(&imap),
+        subtitle(&imap),
         "alice@example.com \u{00B7} INBOX, Receipts +2 \u{00B7} Triage in Feed"
     );
 
     imap.settings = mailbox(&["INBOX"], SyncModeWire::Auto)?;
     assert_eq!(
-        format_plugin_subtitle(&imap),
+        subtitle(&imap),
         "alice@example.com \u{00B7} INBOX \u{00B7} Auto-import pending"
     );
 
     imap.last_sync_at = Some("2026-01-05T10:05:00Z".parse()?);
     assert_eq!(
-        format_plugin_subtitle(&imap),
+        subtitle(&imap),
         "alice@example.com \u{00B7} INBOX \u{00B7} Synced Jan 5, 2026"
     );
 
     imap.username = String::new();
     imap.settings = mailbox(&[], SyncModeWire::Auto)?;
     imap.enabled = false;
-    assert_eq!(format_plugin_subtitle(&imap), "Paused");
+    assert_eq!(subtitle(&imap), "Paused");
 
     let vault = PluginSettings::Bitwarden(myctx_types::BitwardenSettings {
         base_url: "https://vault.example.com".to_string(),
     });
     let mut vault = connected(id, vault);
-    assert_eq!(format_plugin_subtitle(&vault), "alice@example.com");
+    assert_eq!(subtitle(&vault), "alice@example.com");
     vault.enabled = false;
-    assert_eq!(
-        format_plugin_subtitle(&vault),
-        "alice@example.com \u{00B7} Paused"
-    );
+    assert_eq!(subtitle(&vault), "alice@example.com \u{00B7} Paused");
     Ok(())
 }

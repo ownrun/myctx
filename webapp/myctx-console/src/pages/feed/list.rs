@@ -1,19 +1,17 @@
 use leptos::ev;
 use leptos::prelude::*;
-use myctx_console_api::plugins::{
-    EmailFeedHitView, EmailImportStatusWire, PluginKindWire, SyncModeWire,
-};
+use myctx_console_api::plugins::{EmailFeedHitView, EmailImportStatusWire};
 
 use super::model::{
     FeedListEntry, FeedRouteParams, MAX_BATCH_SELECT, build_feed_list_entries_with, chain_count,
-    feed_date_group_label, feed_table_group_label, hit_sender_label, is_batch_selectable,
-    is_email_chain,
+    feed_date_group_label, feed_table_group_label, is_batch_selectable,
 };
 use super::state::FeedState;
 use super::toolbar::{
     FeedActiveChips, FeedBatchBar, FeedMobileFilterbar, FeedToolbarMenus, FeedWarningsAndError,
 };
 use crate::routes::FeedStatusFilter;
+use crate::systems::{feed_of, feed_sender, imports_by_itself, is_email_chain, only_mail, system};
 use crate::ui::{
     Icon, IconName, IconSize, LoadingBox, QuietCheckbox, format_opt_relative_past_ts, format_ts_iso,
 };
@@ -32,13 +30,7 @@ pub(super) fn FeedListPane(
     let split_entries = Signal::derive(move || {
         build_feed_list_entries_with(state.visible_messages.get(), feed_date_group_label)
     });
-    let has_paperless_src = Signal::derive(move || {
-        state
-            .plugins
-            .get()
-            .iter()
-            .any(myctx_console_api::plugins::PluginView::is_paperless)
-    });
+    let only_mail = Signal::derive(move || state.plugins.with(|plugins| only_mail(plugins)));
 
     view! {
         <section
@@ -100,10 +92,10 @@ pub(super) fn FeedListPane(
                                     <span role="columnheader" aria-label="Select"></span>
                                 </Show>
                                 <span role="columnheader">
-                                    {move || if has_paperless_src.get() { "Plugin / Title" } else { "Sender / Subject" }}
+                                    {move || if only_mail.get() { "Sender / Subject" } else { "Plugin / Title" }}
                                 </span>
                                 <span role="columnheader">
-                                    {move || if has_paperless_src.get() { "Plugin" } else { "Mailbox" }}
+                                    {move || if only_mail.get() { "Mailbox" } else { "Plugin" }}
                                 </span>
                                 <span role="columnheader">"Attach"</span>
                                 <span class="feed-col-right" role="columnheader">"Date"</span>
@@ -174,8 +166,7 @@ fn FeedEmptyState(state: FeedState, menus: FeedToolbarMenus) -> impl IntoView {
                 .into_iter()
                 .filter(|s| {
                     s.enabled
-                        && !s.is_paperless()
-                        && s.sync_mode() == SyncModeWire::Auto
+                        && imports_by_itself(s) == Some(true)
                         && state
                             .selected_plugin_id
                             .get()
@@ -279,7 +270,8 @@ fn FeedTableRow(state: FeedState, hit: EmailFeedHitView) -> impl IntoView {
     let hit_hover_imp = hit.clone();
     let hit_hover_skip = hit.clone();
     let c_count = chain_count(&hit);
-    let sender = hit_sender_label(&hit);
+    let feed = feed_of(hit.kind);
+    let sender = feed_sender(&hit);
     let subject = if hit.subject.trim().is_empty() {
         "(No subject)".to_string()
     } else {
@@ -294,7 +286,9 @@ fn FeedTableRow(state: FeedState, hit: EmailFeedHitView) -> impl IntoView {
     };
     let time_label = format_opt_relative_past_ts(hit.date, "-");
     let date_title = hit.date.map(format_ts_iso).unwrap_or_default();
-    let is_pl = hit.kind == PluginKindWire::Paperless;
+    let file = feed.and_then(|feed| feed.file);
+    let shown = system(hit.kind);
+    let icon = shown.icon;
     let src_name = hit.plugin_name.clone();
     let src_name_col = hit.plugin_name.clone();
     let has_att = hit.has_attachments;
@@ -359,17 +353,17 @@ fn FeedTableRow(state: FeedState, hit: EmailFeedHitView) -> impl IntoView {
                         <span class="feed-subject-text">{subject}</span>
                     </span>
                     <span class="feed-mobile-meta">
-                        {is_pl.then(|| view! {
+                        {file.map(|_| view! {
                             <span class="feed-attach-inline" aria-hidden="true">
-                                <Icon name=IconName::FileText size=IconSize::Sm />
+                                <Icon name=icon size=IconSize::Sm />
                             </span>
                         })}
                         <span>{src_name}</span>
-                        {if is_pl {
+                        {if let Some(file) = file {
                             view! {
                                 <>
                                     <span aria-hidden="true">"\u{00B7}"</span>
-                                    <span>"PDF"</span>
+                                    <span>{file}</span>
                                 </>
                             }
                             .into_any()
@@ -396,11 +390,11 @@ fn FeedTableRow(state: FeedState, hit: EmailFeedHitView) -> impl IntoView {
                 </span>
                 <span class="feed-cell-mailbox">{src_name_col}</span>
                 <span class="feed-cell-attach">
-                    {if is_pl {
+                    {if let Some(file) = file {
                         view! {
-                            <span class="feed-attach-inline" title="Paperless-ngx PDF">
-                                <Icon name=IconName::FileText size=IconSize::Sm />
-                                <span>"PDF"</span>
+                            <span class="feed-attach-inline" title=format!("{} {file}", shown.name)>
+                                <Icon name=icon size=IconSize::Sm />
+                                <span>{file}</span>
                             </span>
                         }
                         .into_any()
@@ -495,7 +489,8 @@ fn FeedSplitRow(state: FeedState, hit: EmailFeedHitView) -> impl IntoView {
     } else {
         0
     };
-    let sender = hit_sender_label(&hit);
+    let feed = feed_of(hit.kind);
+    let sender = feed_sender(&hit);
     let subject = if hit.subject.trim().is_empty() {
         "(No subject)".to_string()
     } else {
@@ -509,7 +504,8 @@ fn FeedSplitRow(state: FeedState, hit: EmailFeedHitView) -> impl IntoView {
         EmailImportStatusWire::New => format_opt_relative_past_ts(hit.date, "-"),
     };
     let date_title = hit.date.map(format_ts_iso).unwrap_or_default();
-    let is_pl = hit.kind == PluginKindWire::Paperless;
+    let file = feed.and_then(|feed| feed.file);
+    let icon = system(hit.kind).icon;
     let src_name = hit.plugin_name.clone();
     let has_att = hit.has_attachments;
     let hit_select = hit;
@@ -569,15 +565,15 @@ fn FeedSplitRow(state: FeedState, hit: EmailFeedHitView) -> impl IntoView {
             </span>
             <span class="feed-split-subject">{subject}</span>
             <span class="feed-split-meta">
-                {if is_pl {
+                {if let Some(file) = file {
                     view! {
                         <>
                             <span class="feed-attach-inline" aria-hidden="true">
-                                <Icon name=IconName::FileText size=IconSize::Sm />
+                                <Icon name=icon size=IconSize::Sm />
                             </span>
                             <span>{src_name}</span>
                             <span aria-hidden="true">"\u{00B7}"</span>
-                            <span>"PDF"</span>
+                            <span>{file}</span>
                         </>
                     }
                     .into_any()

@@ -4,7 +4,7 @@ use std::time::Duration;
 use leptos::prelude::*;
 use myctx_console_api::plugins::{
     EmailFeedCountsView, EmailFeedHitView, EmailFeedPluginStatusView, GetEmailOutcomeView,
-    ItemPreviewView, PaperlessPreviewOutcomeView, PluginKindWire, PluginView,
+    ItemPreviewView, PluginKindWire, PluginView,
 };
 use myctx_types::{PluginItem, PluginUuid, RecordUuid, SpaceName};
 
@@ -64,10 +64,8 @@ pub(super) struct FeedState {
     pub set_feed_error: WriteSignal<Option<String>>,
     pub selected_key: ReadSignal<Option<PluginItem>>,
     pub set_selected_key: WriteSignal<Option<PluginItem>>,
-    pub email_preview: ReadSignal<Option<GetEmailOutcomeView>>,
-    pub set_email_preview: WriteSignal<Option<GetEmailOutcomeView>>,
-    pub paperless_preview: ReadSignal<Option<PaperlessPreviewOutcomeView>>,
-    pub set_paperless_preview: WriteSignal<Option<PaperlessPreviewOutcomeView>>,
+    pub preview: ReadSignal<Option<ItemPreviewView>>,
+    pub set_preview: WriteSignal<Option<ItemPreviewView>>,
     pub preview_loading: ReadSignal<bool>,
     pub set_preview_loading: WriteSignal<bool>,
     pub preview_error: ReadSignal<Option<String>>,
@@ -198,9 +196,7 @@ impl FeedState {
         let (feed_error, set_feed_error) = signal(Option::<String>::None);
 
         let (selected_key, set_selected_key) = signal(Option::<PluginItem>::None);
-        let (email_preview, set_email_preview) = signal(Option::<GetEmailOutcomeView>::None);
-        let (paperless_preview, set_paperless_preview) =
-            signal(Option::<PaperlessPreviewOutcomeView>::None);
+        let (preview, set_preview) = signal(Option::<ItemPreviewView>::None);
         let (preview_loading, set_preview_loading) = signal(false);
         let (preview_error, set_preview_error) = signal(Option::<String>::None);
         let (preview_cache, set_preview_cache) =
@@ -343,10 +339,8 @@ impl FeedState {
             set_feed_error,
             selected_key,
             set_selected_key,
-            email_preview,
-            set_email_preview,
-            paperless_preview,
-            set_paperless_preview,
+            preview,
+            set_preview,
             preview_loading,
             set_preview_loading,
             preview_error,
@@ -434,8 +428,7 @@ impl FeedState {
     pub(super) fn clear_preview(self) {
         let _ = self.preview_gen.next_token();
         self.set_selected_key.set(None);
-        self.set_email_preview.set(None);
-        self.set_paperless_preview.set(None);
+        self.set_preview.set(None);
         self.set_paperless_save_pdf.set(false);
         self.set_selected_attachments.set(HashSet::new());
         self.set_preview_loading.set(false);

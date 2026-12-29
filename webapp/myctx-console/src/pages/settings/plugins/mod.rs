@@ -13,7 +13,7 @@ use std::sync::atomic::Ordering;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_console_api::plugins::{
-    PluginDefaultsView, PluginKindWire, PluginPayload, PluginView, SyncModeWire,
+    PluginDefaultsView, PluginKindWire, PluginPayload, PluginTestResponse, PluginView,
 };
 use myctx_types::{PluginSettings, PluginUuid, SpaceName};
 
@@ -24,9 +24,29 @@ use self::paperless_form::PaperlessPluginEditor;
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::app::ShellContext;
 use crate::routes::{FlashMessage, PluginRouteTarget, SettingsRoute, is_auth_redirect_error};
+use crate::systems::{feed_of, imports_by_itself, system};
 use crate::ui::{
     AliveGuard, ConfirmDialogSpec, ConfirmModal, EmptyState, GenCounter, Icon, IconName, IconSize,
 };
+
+/// What a test found, in words and as a list to choose from.
+fn test_result(found: PluginTestResponse) -> (String, Vec<String>) {
+    let count = |count: u64, one: &str| {
+        let more = if count == 1 { "" } else { "s" };
+        format!("{count} {one}{more}")
+    };
+    match found {
+        PluginTestResponse::Imap(mail) => {
+            let folders = count(mail.folders.len() as u64, "folder");
+            (format!(" - found {folders}"), mail.folders)
+        }
+        PluginTestResponse::Paperless(server) => {
+            let documents = count(server.document_count, "document");
+            let tags = count(server.tags.len() as u64, "tag");
+            (format!(" - {documents} accessible ({tags})"), server.tags)
+        }
+    }
+}
 
 #[component]
 pub fn PluginsSettingsView(
@@ -53,9 +73,8 @@ pub fn PluginsSettingsView(
     let (add_kind, set_add_kind) = signal(Option::<PluginKindWire>::None);
     let (focus_secret_target, set_focus_secret_target) = signal(Option::<PluginUuid>::None);
     let (busy_by_plugin, set_busy_by_plugin) = signal(HashMap::<PluginUuid, BusyAction>::new());
-    let (discovered_folders, set_discovered_folders) =
-        signal(HashMap::<PluginUuid, Vec<String>>::new());
-    let (discovered_tags, set_discovered_tags) = signal(HashMap::<PluginUuid, Vec<String>>::new());
+    // The folders or tags that a test found.
+    let (discovered, set_discovered) = signal(HashMap::<PluginUuid, Vec<String>>::new());
     let (confirm_delete, set_confirm_delete) = signal(Option::<PluginView>::None);
     let (saving, set_saving) = signal(false);
     let (editor_error, set_editor_error) = signal(Option::<String>::None);
@@ -129,7 +148,7 @@ pub fn PluginsSettingsView(
             return;
         };
         let name = src.name.clone();
-        let (is_paperless, has_items) = (src.is_paperless(), src.has_items());
+        let has_items = feed_of(src.kind()).is_some();
         set_busy(id, Some(BusyAction::Test));
         spawn_local(async move {
             let res = client.test_plugin(id).await;
@@ -139,37 +158,15 @@ pub fn PluginsSettingsView(
             set_busy(id, None);
             match res {
                 Ok(test_res) => {
-                    if !has_items {
-                        let _ =
-                            on_flash.try_run(FlashMessage::ok(format!("Connected to \"{name}\".")));
-                    } else if is_paperless {
-                        let (count, tags) = match test_res.paperless() {
-                            Some(p) => (p.document_count, p.tags.clone()),
-                            None => (0, Vec::new()),
-                        };
-                        let tag_len = tags.len();
-                        let _ = set_discovered_tags.try_update(|m| {
-                            m.insert(id, tags);
-                        });
-                        let doc_word = if count == 1 { "document" } else { "documents" };
-                        let tag_word = if tag_len == 1 { "tag" } else { "tags" };
-                        let _ = on_flash.try_run(FlashMessage::ok(format!(
-                            "Connected to \"{name}\" - {count} {doc_word} accessible ({tag_len} {tag_word})."
-                        )));
+                    let found = if has_items {
+                        let (text, found) = test_result(test_res);
+                        let _ = set_discovered.try_update(|m| m.insert(id, found));
+                        text
                     } else {
-                        let folders = test_res
-                            .folders()
-                            .map(<[String]>::to_vec)
-                            .unwrap_or_default();
-                        let folder_len = folders.len();
-                        let _ = set_discovered_folders.try_update(|m| {
-                            m.insert(id, folders);
-                        });
-                        let folder_word = if folder_len == 1 { "folder" } else { "folders" };
-                        let _ = on_flash.try_run(FlashMessage::ok(format!(
-                            "Connected to \"{name}\" - found {folder_len} {folder_word}."
-                        )));
-                    }
+                        String::new()
+                    };
+                    let _ = on_flash
+                        .try_run(FlashMessage::ok(format!("Connected to \"{name}\"{found}.")));
                 }
                 Err(err) => {
                     if is_auth_redirect_error(&err) {
@@ -338,12 +335,7 @@ pub fn PluginsSettingsView(
             match res {
                 Ok(_) => {
                     let _ = set_plugins.try_update(|list| list.retain(|s| s.id != id));
-                    let _ = set_discovered_folders.try_update(|m| {
-                        m.remove(&id);
-                    });
-                    let _ = set_discovered_tags.try_update(|m| {
-                        m.remove(&id);
-                    });
+                    let _ = set_discovered.try_update(|m| m.remove(&id));
                     if pending_draft
                         .get_untracked()
                         .is_some_and(|b| b.target == PluginRouteTarget::Edit(id))
@@ -431,22 +423,16 @@ pub fn PluginsSettingsView(
                                 let _ = on_unsaved.try_run(false);
                                 let _ = on_select_route.try_run(SettingsRoute::plugins(None));
                             }
-                            if saved.is_paperless() || !saved.has_items() {
-                                let _ = on_flash.try_run(FlashMessage::ok(format!(
-                                    "Saved changes to \"{}\".",
-                                    saved.name
-                                )));
-                            } else if saved.sync_mode() == SyncModeWire::Auto {
-                                let _ = on_flash.try_run(FlashMessage::ok(format!(
-                                    "Saved \"{}\" (Auto-import to Documents).",
-                                    saved.name
-                                )));
-                            } else {
-                                let _ = on_flash.try_run(FlashMessage::ok(format!(
-                                    "Saved \"{}\" (Triage in Feed).",
-                                    saved.name
-                                )));
-                            }
+                            let text = match imports_by_itself(&saved) {
+                                None => format!("Saved changes to \"{}\".", saved.name),
+                                Some(true) => {
+                                    format!("Saved \"{}\" (Auto-import to Documents).", saved.name)
+                                }
+                                Some(false) => {
+                                    format!("Saved \"{}\" (Triage in Feed).", saved.name)
+                                }
+                            };
+                            let _ = on_flash.try_run(FlashMessage::ok(text));
                         } else {
                             let created_id = saved.id;
                             let created_for_test = saved.clone();
@@ -530,18 +516,13 @@ pub fn PluginsSettingsView(
                                 <div class="flush-list plugins-flush-list" aria-label="Connected plugins">
                                     {all_plugins.into_iter().map(|src| {
                                         let src_id = src.id;
-                                        let is_paperless = src.is_paperless();
-                                        let is_auto = !is_paperless && src.sync_mode() == SyncModeWire::Auto;
-                                        let subtitle = format_plugin_subtitle(&src);
-                                        let has_items = src.has_items();
-                                        let kind_badge = if !has_items {
-                                            "Bitwarden"
-                                        } else if is_paperless {
-                                            "Paperless-ngx"
-                                        } else if is_auto {
-                                            "Auto-import"
-                                        } else {
-                                            "Triage in Feed"
+                                        let shown = system(src.kind());
+                                        let subtitle = (shown.subtitle)(&src);
+                                        let by_itself = imports_by_itself(&src);
+                                        let kind_badge = match by_itself {
+                                            None => shown.name,
+                                            Some(true) => "Auto-import",
+                                            Some(false) => "Triage in Feed",
                                         };
                                         let last_err = src.last_error.clone();
                                         let src_for_test = src.clone();
@@ -562,13 +543,7 @@ pub fn PluginsSettingsView(
                                                 >
                                                     <span class="plugin-row-icon" aria-hidden="true">
                                                         <Icon
-                                                            name=if !has_items {
-                                                                IconName::Key
-                                                            } else if is_paperless {
-                                                                IconName::FileText
-                                                            } else {
-                                                                IconName::Mail
-                                                            }
+                                                            name=shown.icon
                                                             size=IconSize::Sm
                                                         />
                                                     </span>
@@ -628,7 +603,7 @@ pub fn PluginsSettingsView(
                                                                 }}
                                                             </button>
                                                         }.into_any()
-                                                    } else if is_auto {
+                                                    } else if by_itself == Some(true) {
                                                         view! {
                                                             <button
                                                                 type="button"
@@ -705,62 +680,29 @@ pub fn PluginsSettingsView(
                                 </div>
                             </Show>
                             <div class="flush-list">
-                                <button
-                                    type="button"
-                                    class="flush-row plugin-catalog-row"
-                                    on:click=move |_| set_add_kind.set(Some(PluginKindWire::Imap))
-                                >
-                                    <span class="plugin-catalog-left">
-                                        <span class="plugin-row-icon" aria-hidden="true">
-                                            <Icon name=IconName::Mail size=IconSize::Sm />
-                                        </span>
-                                        <span class="row-main">
-                                            <span class="row-title">"Email (IMAP)"</span>
-                                            <span class="row-sub">"Import messages and attachments"</span>
-                                        </span>
-                                    </span>
-                                    <span class="row-cue" aria-hidden="true">
-                                        <Icon name=IconName::Chevron size=IconSize::Sm />
-                                    </span>
-                                </button>
-
-                                <button
-                                    type="button"
-                                    class="flush-row plugin-catalog-row"
-                                    on:click=move |_| set_add_kind.set(Some(PluginKindWire::Paperless))
-                                >
-                                    <span class="plugin-catalog-left">
-                                        <span class="plugin-row-icon" aria-hidden="true">
-                                            <Icon name=IconName::FileText size=IconSize::Sm />
-                                        </span>
-                                        <span class="row-main">
-                                            <span class="row-title">"Paperless-ngx"</span>
-                                            <span class="row-sub">"Browse and import Paperless-ngx documents"</span>
-                                        </span>
-                                    </span>
-                                    <span class="row-cue" aria-hidden="true">
-                                        <Icon name=IconName::Chevron size=IconSize::Sm />
-                                    </span>
-                                </button>
-
-                                <button
-                                    type="button"
-                                    class="flush-row plugin-catalog-row"
-                                    on:click=move |_| set_add_kind.set(Some(PluginKindWire::Bitwarden))
-                                >
-                                    <span class="plugin-catalog-left">
-                                        <span class="plugin-row-icon" aria-hidden="true">
-                                            <Icon name=IconName::Key size=IconSize::Sm />
-                                        </span>
-                                        <span class="row-main">
-                                            <span class="row-title">"Bitwarden or Vaultwarden"</span>
-                                            <span class="row-sub">"List which logins you have, after a click on your phone"</span>
-                                        </span>
-                                    </span>
-                                    <span class="row-cue" aria-hidden="true">
-                                        <Icon name=IconName::Chevron size=IconSize::Sm />
-                                    </span>
-                                </button>
+                                {PluginKindWire::VARIANTS.iter().map(|&kind| {
+                                    let shown = system(kind);
+                                    view! {
+                                        <button
+                                            type="button"
+                                            class="flush-row plugin-catalog-row"
+                                            on:click=move |_| set_add_kind.set(Some(kind))
+                                        >
+                                            <span class="plugin-catalog-left">
+                                                <span class="plugin-row-icon" aria-hidden="true">
+                                                    <Icon name=shown.icon size=IconSize::Sm />
+                                                </span>
+                                                <span class="row-main">
+                                                    <span class="row-title">{shown.add_title}</span>
+                                                    <span class="row-sub">{shown.add_text}</span>
+                                                </span>
+                                            </span>
+                                            <span class="row-cue" aria-hidden="true">
+                                                <Icon name=IconName::Chevron size=IconSize::Sm />
+                                            </span>
+                                        </button>
+                                    }
+                                }).collect_view()}
                             </div>
                         </section>
                     </>
@@ -863,7 +805,7 @@ pub fn PluginsSettingsView(
                     match src.settings.clone() {
                         PluginSettings::Paperless(settings) => {
                             let tags_sig = Signal::derive(move || {
-                                discovered_tags.get().get(&edit_id).cloned()
+                                discovered.with(|found| found.get(&edit_id).cloned())
                             });
                             view! {
                                 <PaperlessPluginEditor
@@ -908,7 +850,7 @@ pub fn PluginsSettingsView(
                         }).into_any(),
                         PluginSettings::Imap(settings) => {
                             let folders_sig = Signal::derive(move || {
-                                discovered_folders.get().get(&edit_id).cloned()
+                                discovered.with(|found| found.get(&edit_id).cloned())
                             });
                             view! {
                                 <ImapPluginEditor
@@ -958,12 +900,7 @@ pub fn PluginsSettingsView(
                 let del_id = src.id;
                 let spec = ConfirmDialogSpec {
                     title: format!("Delete \"{}\"?", src.name),
-                    body: if src.has_items() {
-                        "Removes credentials. Imported documents are kept."
-                    } else {
-                        bitwarden_form::DELETE_HINT
-                    }
-                    .to_string(),
+                    body: system(src.kind()).delete_hint.to_string(),
                     confirm_label: "Delete plugin".to_string(),
                     danger: true,
                 };

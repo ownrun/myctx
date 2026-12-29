@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use leptos::prelude::*;
-use myctx_console_api::plugins::{EmailFeedPluginStatusView, PluginKindWire, SyncModeWire};
+use myctx_console_api::plugins::{EmailFeedPluginStatusView, PluginKindWire, PluginView};
 use myctx_types::{PluginUuid, SpaceName};
 use strum::VariantArray;
 
@@ -9,6 +9,7 @@ use super::model::{FeedRouteParams, MAX_BATCH_SELECT, has_new, is_batch_selectab
 use super::state::FeedState;
 use crate::components::{ResolvedShellTopbar, SidebarExpandButton, TopbarSearchButton};
 use crate::routes::FeedStatusFilter;
+use crate::systems::{feed_icon, imports_by_itself, only_mail, system};
 use crate::ui::focus_inline_filter_input;
 use crate::ui::{
     ActiveFilterChip, DestSplitButton, DropdownAlign, DropdownMenu, DropdownOption,
@@ -29,6 +30,14 @@ pub(super) struct FeedToolbarMenus {
     pub on_filter_select: Callback<String>,
 }
 
+fn all_label(plugins: &[PluginView]) -> &'static str {
+    if only_mail(plugins) {
+        "All mailboxes"
+    } else {
+        "All plugins"
+    }
+}
+
 pub(super) fn build_feed_toolbar_menus(state: FeedState) -> FeedToolbarMenus {
     let scope_label = Signal::derive(move || {
         let srcs = state.plugins.get();
@@ -38,69 +47,42 @@ pub(super) fn build_feed_toolbar_menus(state: FeedState) -> FeedToolbarMenus {
             return found.name.clone();
         }
         if let Some(kind) = state.selected_kind.get() {
-            return if kind == PluginKindWire::Paperless {
-                "Paperless-ngx".to_string()
-            } else {
-                "Email".to_string()
-            };
+            return system(kind).name.to_string();
         }
-        if srcs.iter().any(|s| s.is_paperless()) {
-            "All plugins".to_string()
-        } else {
-            "All mailboxes".to_string()
-        }
+        all_label(&srcs).to_string()
     });
 
     let scope_menu_options = Signal::derive(move || {
         let cur = state.selected_plugin_id.get();
         let cur_kind = state.selected_kind.get();
         let srcs = state.plugins.get();
-        let has_pl = srcs.iter().any(|s| s.is_paperless());
-        let has_imap = srcs.iter().any(|s| !s.is_paperless());
-        let all_lbl = if has_pl {
-            "All plugins"
-        } else {
-            "All mailboxes"
-        };
+        let icon = feed_icon(&srcs);
         let mut opts = vec![
-            DropdownOption::new("", all_lbl)
-                .icon(if has_pl {
-                    IconName::Layers
-                } else {
-                    IconName::Mail
-                })
+            DropdownOption::new("", all_label(&srcs))
+                .icon(icon)
                 .checked(cur.is_none() && cur_kind.is_none()),
         ];
-        if has_pl && has_imap {
-            opts.push(
-                DropdownOption::new(format!("kind:{}", PluginKindWire::Imap.as_str()), "Email")
+        let kinds: Vec<_> = PluginKindWire::VARIANTS
+            .iter()
+            .copied()
+            .filter(|kind| srcs.iter().any(|s| s.kind() == *kind))
+            .collect();
+        if kinds.len() > 1 {
+            opts.extend(kinds.into_iter().map(|kind| {
+                DropdownOption::new(format!("kind:{}", kind.as_str()), system(kind).name)
                     .group("By type")
-                    .icon(IconName::Mail)
-                    .checked(cur.is_none() && cur_kind == Some(PluginKindWire::Imap)),
-            );
-            opts.push(
-                DropdownOption::new(
-                    format!("kind:{}", PluginKindWire::Paperless.as_str()),
-                    "Paperless-ngx",
-                )
-                .group("By type")
-                .icon(IconName::FileText)
-                .checked(cur.is_none() && cur_kind == Some(PluginKindWire::Paperless)),
-            );
+                    .icon(system(kind).icon)
+                    .checked(cur.is_none() && cur_kind == Some(kind))
+            }));
         }
         srcs.into_iter().for_each(|s| {
-            let is_pl = s.is_paperless();
             let mut opt = DropdownOption::new(s.id.to_string(), s.name.clone())
                 .group("Plugins")
-                .icon(if is_pl {
-                    IconName::FileText
-                } else {
-                    IconName::Mail
-                })
+                .icon(system(s.kind()).icon)
                 .checked(cur == Some(s.id));
             if !s.enabled {
                 opt = opt.detail("Paused");
-            } else if s.sync_mode() == SyncModeWire::Auto {
+            } else if imports_by_itself(&s) == Some(true) {
                 opt = opt.detail("Auto-import");
             }
             opts.push(opt);
@@ -445,17 +427,17 @@ pub(super) fn FeedTopbar(
                                 <DropdownMenu
                                     label=menus.scope_label
                                     aria_label=Signal::derive(move || {
-                                        if state.plugins.get().iter().any(myctx_console_api::plugins::PluginView::is_paperless) {
-                                            "Select plugin".to_string()
-                                        } else {
+                                        if state.plugins.with(|plugins| only_mail(plugins)) {
                                             "Select mailbox".to_string()
+                                        } else {
+                                            "Select plugin".to_string()
                                         }
                                     })
                                     sheet_title=Signal::derive(move || {
-                                        if state.plugins.get().iter().any(myctx_console_api::plugins::PluginView::is_paperless) {
-                                            "Plugins".to_string()
-                                        } else {
+                                        if state.plugins.with(|plugins| only_mail(plugins)) {
                                             "Mailbox".to_string()
+                                        } else {
+                                            "Plugins".to_string()
                                         }
                                     })
                                     options=menus.scope_menu_options
@@ -638,17 +620,17 @@ pub(super) fn FeedMobileFilterbar(
                     <DropdownMenu
                         label=menus.scope_label
                         aria_label=Signal::derive(move || {
-                            if state.plugins.get().iter().any(myctx_console_api::plugins::PluginView::is_paperless) {
-                                "Select plugin".to_string()
-                            } else {
+                            if state.plugins.with(|plugins| only_mail(plugins)) {
                                 "Select mailbox".to_string()
+                            } else {
+                                "Select plugin".to_string()
                             }
                         })
                         sheet_title=Signal::derive(move || {
-                            if state.plugins.get().iter().any(myctx_console_api::plugins::PluginView::is_paperless) {
-                                "Plugins".to_string()
-                            } else {
+                            if state.plugins.with(|plugins| only_mail(plugins)) {
                                 "Mailbox".to_string()
+                            } else {
+                                "Plugins".to_string()
                             }
                         })
                         options=menus.scope_menu_options

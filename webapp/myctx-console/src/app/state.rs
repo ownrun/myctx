@@ -26,6 +26,7 @@ use crate::routes::{
     is_auth_redirect_error, is_safe_external_nav_url,
 };
 use crate::search_preview::PreviewHandoffSlot;
+use crate::systems::feed_of;
 use crate::ui::focus_inline_filter_input;
 use crate::ui::{GenCounter, TimerSlot, has_blocking_dialog, is_typing_target, trap_dialog_tab};
 
@@ -591,7 +592,7 @@ impl AppState {
     /// The plugins that have something for the feed.
     pub(super) fn feed_plugins(self) -> Vec<PluginView> {
         let mut plugins = self.plugins.get();
-        plugins.retain(PluginView::has_items);
+        plugins.retain(|plugin| feed_of(plugin.kind()).is_some());
         plugins
     }
 

@@ -5,7 +5,7 @@ use std::fmt;
 use myctx_console_api::Timestamp;
 use myctx_console_api::plugins::{
     EmailFeedCountsView, EmailFeedHitView, EmailFeedPluginStatusView, EmailImportStatusWire,
-    EmailThreadMemberView, PluginKindWire,
+    EmailThreadMemberView,
 };
 use myctx_types::{
     DocumentTitle, DocumentTitleError, LinkRelation, LinkRelationError, MAX_THREAD_IMPORT_MESSAGES,
@@ -15,6 +15,7 @@ use myctx_types::{
 
 use crate::pages::settings::plugins::parse_csv_list;
 use crate::routes::{FeedStatusFilter, LinkRelationPreset};
+use crate::systems::is_email_chain;
 
 pub const MAX_BATCH_SELECT: usize = 50;
 pub(super) const DEFAULT_PREVIEW_BODY_CHARS: usize = 20_000;
@@ -196,11 +197,6 @@ pub(super) struct FeedToast {
     pub(super) open_document_id: Option<RecordUuid>,
 }
 
-pub fn is_email_chain(hit: &EmailFeedHitView) -> bool {
-    hit.kind != PluginKindWire::Paperless
-        && (hit.thread_count >= 2 || hit.thread_messages.len() >= 2)
-}
-
 pub fn chain_count(hit: &EmailFeedHitView) -> usize {
     if !is_email_chain(hit) {
         1
@@ -214,61 +210,6 @@ pub fn is_batch_selectable(hit: &EmailFeedHitView) -> bool {
         hit.import_status,
         EmailImportStatusWire::New | EmailImportStatusWire::Dismissed
     )
-}
-
-pub fn extract_sender_display(from: &str) -> String {
-    let trimmed = from.trim();
-    if trimmed.is_empty() {
-        return "(Unknown sender)".to_string();
-    }
-    if let Some((before_lt, _)) = trimmed.split_once('<') {
-        let name = before_lt.trim().trim_matches(|c| c == '"' || c == '\'');
-        if !name.is_empty() {
-            return name.to_string();
-        }
-    }
-    trimmed.trim_matches(|c| c == '<' || c == '>').to_string()
-}
-
-pub fn hit_sender_label(hit: &EmailFeedHitView) -> String {
-    if hit.kind == PluginKindWire::Paperless {
-        return hit
-            .correspondent
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("Paperless")
-            .to_string();
-    }
-    if is_email_chain(hit) {
-        let mut seen = HashSet::new();
-        let mut names = Vec::new();
-        let raw_list: Vec<String> = if !hit.thread_participants.is_empty() {
-            hit.thread_participants.clone()
-        } else {
-            hit.thread_messages
-                .iter()
-                .map(|m| extract_sender_display(&m.from))
-                .collect()
-        };
-        raw_list.into_iter().for_each(|p| {
-            let clean = p.trim();
-            if clean.is_empty() {
-                return;
-            }
-            if seen.insert(clean.to_ascii_lowercase()) {
-                names.push(clean.to_string());
-            }
-        });
-        if names.is_empty() {
-            return extract_sender_display(&hit.from);
-        }
-        if names.len() <= 3 {
-            return names.join(", ");
-        }
-        return format!("{}, {}, +{}", names[0], names[1], names.len() - 2);
-    }
-    extract_sender_display(&hit.from)
 }
 
 pub fn compute_thread_status(members: &[EmailThreadMemberView]) -> EmailImportStatusWire {

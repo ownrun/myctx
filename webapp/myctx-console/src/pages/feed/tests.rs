@@ -9,6 +9,7 @@ use myctx_types::{ExternalKey, PluginItem, PluginUuid, RecordUuid, SpaceName};
 use uuid::Uuid;
 
 use super::*;
+use crate::systems::{feed_sender, is_email_chain};
 
 fn sample_plugin_id() -> anyhow::Result<PluginUuid> {
     Ok(PluginUuid::from_non_nil(Uuid::from_u128(1))?)
@@ -144,8 +145,8 @@ fn feed_helpers_handle_senders_thread_status_and_filters() -> anyhow::Result<()>
     )?;
     let dismissed = sample_hit(PluginKindWire::Imap, 3, EmailImportStatusWire::Dismissed)?;
 
-    assert_eq!(extract_sender_display("\"Lee\" <lee@example.com>"), "Lee");
-    assert_eq!(hit_sender_label(&pl), "City Clinic");
+    assert_eq!(feed_sender(&imap), "Lee");
+    assert_eq!(feed_sender(&pl), "City Clinic");
     assert!(is_batch_selectable(&imap));
     assert!(!is_batch_selectable(&pl));
     assert!(is_batch_selectable(&dismissed));
@@ -422,8 +423,7 @@ fn triage_candidate_group_labels_paperless_keys_chains_and_thread_status() -> an
         "EARLIER"
     );
 
-    let mut pl = sample_hit(PluginKindWire::Paperless, 42, EmailImportStatusWire::New)?;
-    // is_email_chain and chain_count across IMAP single, IMAP chain, and Paperless.
+    // is_email_chain and chain_count across IMAP single and IMAP chain.
     assert!(!is_email_chain(&h1));
     assert_eq!(chain_count(&h1), 1);
 
@@ -442,9 +442,12 @@ fn triage_candidate_group_labels_paperless_keys_chains_and_thread_status() -> an
     assert!(is_email_chain(&by_members));
     assert_eq!(chain_count(&by_members), 3);
 
-    pl.thread_count = 5;
-    assert!(!is_email_chain(&pl));
-    assert_eq!(chain_count(&pl), 1);
+    // The feed names no messages of this one, so there is nothing to import without a preview.
+    assert!(mails(&by_count).is_none());
+    let mut scan = by_count;
+    scan.kind = PluginKindWire::Paperless;
+    assert!(!is_email_chain(&scan));
+    assert_eq!(chain_count(&scan), 1);
 
     // compute_thread_status precedence: New > Imported > all Dismissed > Archived (including empty).
     assert_eq!(compute_thread_status(&[]), EmailImportStatusWire::Archived);

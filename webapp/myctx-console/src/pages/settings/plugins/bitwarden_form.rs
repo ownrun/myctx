@@ -1,6 +1,6 @@
 use leptos::ev;
 use leptos::prelude::*;
-use myctx_console_api::plugins::{PluginForm, PluginPayload, PluginView};
+use myctx_console_api::plugins::{PluginForm, PluginKindWire, PluginPayload, PluginView};
 use myctx_types::{BitwardenLogin, BitwardenSettings, PluginName, PluginUuid};
 
 use super::actions::PluginActions;
@@ -8,9 +8,8 @@ use super::model::BusyAction;
 use super::password_list::PasswordListSection;
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::app::ShellContext;
+use crate::systems::system;
 use crate::ui::{FlashError, Icon, IconName, IconSize};
-
-pub(super) const DELETE_HINT: &str = "Removes the API key and the list. Your vault stays as it is.";
 
 #[component]
 pub(super) fn BitwardenPluginEditor(
@@ -272,7 +271,7 @@ pub(super) fn BitwardenPluginEditor(
                     busy=busy
                     saving=saving
                     pause_hint="Your phone is not asked, and an open request ends."
-                    delete_hint=DELETE_HINT
+                    delete_hint=system(PluginKindWire::Bitwarden).delete_hint
                     on_test=on_test
                     on_toggle=on_toggle
                     on_delete=on_delete
