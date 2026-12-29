@@ -211,6 +211,8 @@ again, no assistant ever gets a secret of it. The secret then is with the assist
   sensitive. The person can change most of that back, but gets no message. They have to open [the list](#actions-list).
 - It can also send the person a link. The page shows what would really happen, but cannot know whether the person wanted it. A link can also lead to a copy of
   the console: check the address before you sign in or enter a password. Open requests are in the console too.
+- Everybody who can read a record can read the `reason` of each change, and for a circle all its members. It is not encrypted, also not for something
+  sensitive, so an assistant must not write a password, a number or something private from the conversation there.
 - Over MCP only the calls that need `expected_revision` notice that a record changed since the assistant read it. Sharing and moving do not.
 - When a record becomes ordinary, assistants can share it without asking, and the assistants of everybody who has access can read it, if their level allows
   reading, with the earlier versions that this person can see.
