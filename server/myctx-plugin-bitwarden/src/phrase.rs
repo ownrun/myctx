@@ -41,7 +41,17 @@ fn divide(number: &mut [u8], divisor: u32) -> u32 {
 
 #[cfg(test)]
 mod tests {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD as BASE64;
+
     use super::*;
+
+    const PUBLIC_KEY: &str = concat!(
+        "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA2tMxZnJsOAnXANvtIvyUe+f/67soxOdwEE1PIb3nz/BmPG6081Fba7",
+        "ZDM+R1qh0PkUMVB5RhTqeGsDF97ooAqE1x7y+5P97OdcAWvFC/UKWSuqnOc9rK2hDwtiUIRR3TvhjCD85qPwomEU0VV05YsPnq",
+        "rAr6/y/bYx7+Ytlohnp83QJTntUUssRbbQVXWq3XTP8orCqywbmqsK/lAh4dweqHiCRB2nfh2hFXOFtj1j2PGHef8s/A0bIXSA",
+        "iKxNa2hXTDx+g4w0O5VY78/Y1rCNe8rZ54oQahLCNaGvVjjbeiLgxDK/TDs2jcPnvsX3mND0tXDP1kG2lsBbcv52kSJQIDAQAB",
+    );
 
     #[test]
     fn the_word_list_is_complete() {
@@ -50,19 +60,17 @@ mod tests {
         assert_eq!((words[0], words[7775]), ("abacus", "zoom"));
     }
 
-    // The words were computed with Python. The same script gives the words that Bitwarden publishes for its test key.
+    // A key made for this test, and its words, both from Python. The same script gives the words that Bitwarden
+    // publishes for its own test key.
     #[test]
     fn gives_the_words_of_another_implementation() -> anyhow::Result<()> {
-        let phrase = fingerprint("alice@example.com", b"test-public-key-der")?;
-        assert_eq!(phrase, "publisher-sacrifice-diffused-identity-licorice");
-        assert_ne!(
-            phrase,
-            fingerprint("bob@example.com", b"test-public-key-der")?
-        );
-        assert_ne!(
-            phrase,
-            fingerprint("alice@example.com", b"other-public-key")?
-        );
+        let mut key = BASE64.decode(PUBLIC_KEY)?;
+        assert_eq!(key.len(), 294);
+        let phrase = fingerprint("alice@example.com", &key)?;
+        assert_eq!(phrase, "crank-tattered-tibia-syndrome-abroad");
+        assert_ne!(phrase, fingerprint("bob@example.com", &key)?);
+        key[100] ^= 1;
+        assert_ne!(phrase, fingerprint("alice@example.com", &key)?);
         Ok(())
     }
 }

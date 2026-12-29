@@ -51,8 +51,11 @@ struct Config {
 
 pub(crate) fn code_at(config: &str, now: Timestamp) -> Result<OneTimeCode, TotpError> {
     let config = Config::parse(config.trim())?;
+    if now < Timestamp::UNIX_EPOCH {
+        return Err(TotpError::InvalidTime);
+    }
     let step = now.as_second() / config.period;
-    let counter = u64::try_from(step).map_err(|_before_1970| TotpError::InvalidTime)?;
+    let counter = step.unsigned_abs();
     let mac = match config.hash {
         Hash::Sha1 => mac::<Hmac<Sha1>>(&config.secret, counter),
         Hash::Sha256 => mac::<Hmac<Sha256>>(&config.secret, counter),
@@ -239,6 +242,15 @@ mod tests {
         let config = format!("otpauth://totp/Shop?secret={SHA1}&period=60");
         let code = code_at(&config, Timestamp::from_second(119)?)?;
         assert_eq!(code.valid_until, Timestamp::from_second(120)?);
+        Ok(())
+    }
+
+    #[rstest]
+    #[case(-1)]
+    #[case(-30_000)]
+    fn refuses_times_before_1970(#[case] millisecond: i64) -> anyhow::Result<()> {
+        let now = Timestamp::from_millisecond(millisecond)?;
+        assert_eq!(code_at(SHA1, now).err(), Some(TotpError::InvalidTime));
         Ok(())
     }
 
