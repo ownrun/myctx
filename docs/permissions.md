@@ -145,14 +145,15 @@ An operator is someone with the [database owner login](#operator-commands). A ve
 | Sign-in unlinked | Those using it end | Refused in `invite_only` mode. In the other modes, the next use can create a new, empty account | Keep working until they expire |
 
 - An assistant that can renew its token at the provider can connect again after **sign out everywhere**. Revoke it at the provider too.
-- Every transaction on documents and files checks again that the account is enabled. A request that is already running when the person signs out can finish.
+- Every transaction on documents and files checks again that the account is enabled. A request that is already running when the person signs out can finish, and a link that it creates can work until it expires.
+- Unused invites stay valid after **sign out everywhere**. Disabling the account ends them for good.
 - Linking a sign-in or accepting an invite can finish if it started before **sign out everywhere**.
 
 ### 2.4 Merging accounts
 
 An operator can merge one account into another. Sign-ins, documents, files, sources, shares and circle memberships move over, and so does what is in the trash. Where both accounts had access, the stronger role and the earlier start date win. Where only the old account had access, the new account keeps its role and start date. The old account is disabled and its sessions and invites end.
 
-Limits and approvals for assistants do not move. Assistant tokens issued before the merge work on the new account without the old limits, so set the limits there again.
+Limits and approvals for assistants do not move. Assistant tokens issued before the merge work on the new account without the old limits, so set the limits there again. Tokens from before the last **sign out everywhere** on either account stay refused. So do those that disabling the old account had ended.
 
 <a name="database-roles"></a>
 
@@ -393,7 +394,9 @@ Archiving does not take away access. Everyone with `read` can still open the rec
 | Reading or changing it with an approval | Function |
 | Moving it, sharing it with a new person or circle | Server |
 
-These still work: changing or removing existing shares, making it sensitive or ordinary, deleting it, and linking from it to another document as an assistant. The console refuses that last one.
+These still work: changing or removing existing shares, making it sensitive or ordinary, deleting it, and linking from it to another document as an assistant. Of these, the console offers only deleting. For the rest, restore the record there first.
+
+[The list of actions](actions.md#archived-and-deleted) says where archived and deleted records appear.
 
 Archiving a document leaves its files active. On the page of the document, the console offers to archive them too. An assistant can name them in the same call.
 
