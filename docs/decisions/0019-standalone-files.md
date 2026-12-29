@@ -111,11 +111,13 @@ Sharing is offered, and never done or preselected:
 
 ### 2.2 Versions and names
 
+<a name="what-makes-a-version"></a>
+
 A version never changes. A new one is added, and the one before it stays in the history.
 
 | | Makes a new version | Makes none |
 | --- | --- | --- |
-| **Document** | Saving another title, text, tag or date | Sharing, attaching, archiving, moving, or making it sensitive |
+| **Document** | Saving another title, text, tag or date | Sharing, attaching, archiving, moving, another prefix, or making it sensitive |
 | **File** | An explicit Replace, or restoring an earlier version | The same, and also a new name, description, tag or date |
 
 For example, Mom replaces a lease with the signed one, and later goes back to the first:
@@ -581,7 +583,9 @@ The assistant asks for the level it needs. The person decides.
   read it there. Who does not want that deletes the earlier version.
 - Sharing, moving and deleting are not part of **Edit**, and neither is making a record ordinary.
   [The list of actions](../actions.md) says what an assistant can ask for instead.
-- Every edit of a text or of contents makes a version, so the person can go back.
+- The person can go back after an edit that [makes a version](#what-makes-a-version). Of a file, a version
+  keeps the name and description that it had then, but not its tags and dates, and changes between two uploads are
+  not kept. The old prefix of a record is not kept either.
 - An app that cannot be identified gets only 10 minutes, as it gets only single reads today.
 
 The question in the console says who asks, and why in the words of the assistant. It lists each record
@@ -782,8 +786,9 @@ The tables, the two layers and the upgrade work with made-up data. These details
 - Lists, histories and documents with many files are then faster than today. **Search by words is up to
   about twice as slow** for a person with many records, and a search in one circle can take longer than that.
   A test counts the work.
-- Leaving a circle locks only the records with approvals of that person. So giving an approval locks the
-  circle and the membership.
+- Leaving a circle locks the circle, the records that go home with the person, and their approvals, but not the
+  other records of the circle. So giving an approval locks the circles of a record and then the record, in
+  [the order for all locks](0018-locking.md#order-of-locks).
 
 **What deleting leaves**
 
@@ -823,10 +828,13 @@ The tables, the two layers and the upgrade work with made-up data. These details
 ## 8. Encryption of sensitive texts
 
 **Accepted, and built in steps.** The first version encrypts the texts and logins, has the two keys and commands
-for them, and does the upgrade. **Three parts are only proposed and come later:** a
-[new database key](#new-database-key) after a leak, the [key keeper](#key-keeper), and the page that
-[makes the recovery key](#make-the-recovery-key). For each of them, the text says what must be settled before it is
-built.
+for them, and does the upgrade. **These parts are only proposed and come later.** For each of them, the text says
+what must be settled before it is built:
+
+- [A new installation makes its server key](#server-key-by-default)
+- A [new database key](#new-database-key) after a leak
+- The [key keeper](#key-keeper)
+- The page that [makes the recovery key](#make-the-recovery-key)
 
 The first plan was to keep these texts readable. Then the upgrade would turn passwords that are encrypted today into
 readable text. An assistant never finds a sensitive record by its text, so the only thing that encryption takes away

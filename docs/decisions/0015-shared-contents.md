@@ -1,6 +1,7 @@
 # Store contents once, apart from the files
 
-**Accepted**
+**Accepted.** Since [decision 0019](0019-standalone-files.md), the tables are `context.blobs` and
+`context.record_versions`, and **Replace** adds a version to the same file.
 
 ## 1. Context
 
