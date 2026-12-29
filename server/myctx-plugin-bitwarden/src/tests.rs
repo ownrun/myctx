@@ -465,7 +465,7 @@ async fn refuses_a_key_of_another_account() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
-async fn understands_waiting_denied_and_expired() -> anyhow::Result<()> {
+async fn understands_waiting_denied_and_gone() -> anyhow::Result<()> {
     const PATH: &str = "/api/auth-requests/";
     let fake = Fake::new().await?;
     let sign_in = start(&fake.login, None, &fake.allowed).await?.sign_in;
@@ -475,14 +475,15 @@ async fn understands_waiting_denied_and_expired() -> anyhow::Result<()> {
         sign_in.poll(&fake.allowed).await?,
         Answer::Waiting
     ));
-    // Bitwarden keeps a denied request, Vaultwarden deletes it and says 400.
+    // Only Bitwarden keeps a denied request.
     let denied = json!({"requestApproved": false, "responseDate": REVISION, "key": null});
     fake.replace(PATH, 200, denied.to_string());
     assert!(matches!(sign_in.poll(&fake.allowed).await?, Answer::Denied));
+    // Not a denial: Vaultwarden says 400 also for a changed IP address, and Bitwarden 404 for an expired request.
     fake.replace(PATH, 400, "");
-    assert!(matches!(sign_in.poll(&fake.allowed).await?, Answer::Denied));
+    assert!(matches!(sign_in.poll(&fake.allowed).await?, Answer::Gone));
     fake.replace(PATH, 404, "");
-    assert!(matches!(sign_in.poll(&fake.allowed).await?, Answer::Denied));
+    assert!(matches!(sign_in.poll(&fake.allowed).await?, Answer::Gone));
     fake.replace(PATH, 500, "");
     assert!(matches!(
         sign_in.poll(&fake.allowed).await,
@@ -499,10 +500,7 @@ async fn understands_waiting_denied_and_expired() -> anyhow::Result<()> {
     let mut saved: Value = serde_json::from_slice(&sign_in.to_bytes()?)?;
     saved["expires_at"] = json!("2026-01-01T00:00:00Z");
     let expired = SignIn::from_bytes(saved.to_string().as_bytes())?;
-    assert!(matches!(
-        expired.poll(&fake.allowed).await?,
-        Answer::Expired
-    ));
+    assert!(matches!(expired.poll(&fake.allowed).await?, Answer::Gone));
     let late = list_items(&fake.login, expired, key, &fake.allowed).await;
     assert!(matches!(late, Err(Error::Expired)));
     Ok(())
@@ -523,8 +521,12 @@ async fn errors_do_not_quote_secrets() -> anyhow::Result<()> {
     assert!(matches!(error, Error::Connection(_)));
     assert!(!format!("{error:?}").contains(&code));
 
-    fake.replace("/identity/", 200, r#"{"access_token": ["SECRET"]}"#);
-    let Err(error) = check_login(&fake.login, &fake.allowed).await else {
+    // The parser itself quotes this value.
+    let answer = r#"{"requestApproved": "SECRET"}"#;
+    let quoted = serde_json::from_str::<HashMap<String, bool>>(answer).err();
+    assert!(quoted.is_some_and(|error| error.to_string().contains("SECRET")));
+    fake.replace("/api/auth-requests/", 200, answer);
+    let Err(error) = sign_in.poll(&fake.allowed).await else {
         anyhow::bail!("took a wrong answer");
     };
     assert!(!format!("{error:?} {error}").contains("SECRET"));

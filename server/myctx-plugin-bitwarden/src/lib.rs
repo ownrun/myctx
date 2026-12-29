@@ -12,6 +12,10 @@
 //!
 //! What this cannot prevent: the servers do not bind an encrypted value to its item and field. So a server that was
 //! taken over can put one encrypted value in the place of another, and a password into the name of an item.
+//!
+//! On Vaultwarden, whoever has a saved [`SignIn`] could also use its access code instead of the master password, for
+//! some minutes after the approval and only from our IP address. A second factor still applies. The server of
+//! Bitwarden does not allow this.
 
 mod client;
 mod crypto;

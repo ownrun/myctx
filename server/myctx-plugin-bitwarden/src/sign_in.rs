@@ -20,7 +20,8 @@ use crate::reveal::Target;
 const LIFETIME: SignedDuration = SignedDuration::from_mins(15);
 /// The most that the server of Bitwarden takes. About 149 random bits.
 const ACCESS_CODE_LENGTH: usize = 25;
-/// "Unlock". The type 0 would also let whoever has the access code sign in without the master password.
+/// "Unlock". With the type 0, the server of Bitwarden would let whoever has the access code sign in without the
+/// master password. Vaultwarden ignores the type and always allows that.
 const REQUEST_TYPE: u8 = 1;
 /// More than a saved request needs, so its memory never moves and leaves a copy behind.
 const SAVED_BYTES: usize = 8 * 1024;
@@ -122,9 +123,12 @@ struct Saved {
 pub enum Answer {
     Waiting,
     Approved(ApprovedKey),
-    /// Also if the server does not know the request any more. Vaultwarden deletes it when the person says no.
+    /// The person said no.
     Denied,
-    Expired,
+    /// There will be no answer, and nobody knows why: ask the person if they want to start again. The request expired
+    /// or the server does not know it any more. Vaultwarden also says this if the person said no, and if our public
+    /// IP address changed.
+    Gone,
 }
 
 /// The key of the vault, still sealed for the [`SignIn`]. There is no way to save it.
@@ -155,7 +159,7 @@ impl SignIn {
         }
 
         if self.is_expired() {
-            return Ok(Answer::Expired);
+            return Ok(Answer::Gone);
         }
         let connection = Connection::open(&self.0.server, allowed_private_hosts).await?;
         let path = format!(
@@ -164,7 +168,7 @@ impl SignIn {
         );
         let request: Request = match fetch(connection.get(&path), MAX_ANSWER_BYTES).await {
             Err(Error::Status(429)) => return Ok(Answer::Waiting),
-            Err(Error::Status(400 | 404)) => return Ok(Answer::Denied),
+            Err(Error::Status(400 | 404)) => return Ok(Answer::Gone),
             answer => answer?,
         };
         match (request.request_approved, request.key) {
