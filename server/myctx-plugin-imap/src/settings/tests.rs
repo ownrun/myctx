@@ -57,6 +57,12 @@ fn config_rejects_bad_host_and_empty_matching_rules() {
         sync_mode: SyncMode::Auto,
     };
     assert!(validate_and_normalize(&mut bad_host).is_err());
+    bad_host.host = "[mail.example]".to_string();
+    assert!(validate_and_normalize(&mut bad_host).is_err());
+    // An IPv6 address is saved as it was entered.
+    bad_host.host = "[FD00::1]".to_string();
+    assert!(validate_and_normalize(&mut bad_host).is_ok());
+    assert_eq!(bad_host.host, "[fd00::1]");
 
     let mut bad_only = MailSettings {
         host: "imap.gmail.com".to_string(),

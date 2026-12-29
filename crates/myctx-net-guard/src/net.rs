@@ -223,7 +223,7 @@ mod tests {
         #[case] first: IpAddr,
         #[case] last: IpAddr,
         #[case] above: Option<&str>,
-    ) -> Result<(), std::net::AddrParseError> {
+    ) -> anyhow::Result<()> {
         assert!(!is_public_ip(first) && !is_public_ip(last));
         [below, above].into_iter().flatten().try_for_each(|ip| {
             assert!(is_public_ip(ip.parse()?), "{ip}");

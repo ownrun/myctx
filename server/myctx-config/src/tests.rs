@@ -2553,16 +2553,18 @@ fn an_allowed_private_host_that_is_none_is_named() -> anyhow::Result<()> {
     };
     let good = load(r#"[" Mail.Example ", "10.0.0.7", "[fd00::1]", "fd00::2"]"#)?;
     assert_eq!(good.plugins.allowed_private_hosts.len(), 4);
-    ["", "[]", "[mail.example]"].into_iter().for_each(|host| {
-        let error = load(&format!("[\"10.0.0.7\", \"{host}\"]"))
-            .err()
-            .map(|err| format!("{err:#}"))
-            .unwrap_or_default();
-        assert!(
-            error.contains(&format!("\"{host}\" is not a host")),
-            "{error}"
-        );
-    });
+    ["", "[mail.example]", "mail.example:993", "10.0.0.0/24"]
+        .into_iter()
+        .for_each(|host| {
+            let error = load(&format!("[\"10.0.0.7\", \"{host}\"]"))
+                .err()
+                .map(|err| format!("{err:#}"))
+                .unwrap_or_default();
+            assert!(
+                error.contains(&format!("\"{host}\" is not a host")),
+                "{error}"
+            );
+        });
     Ok(())
 }
 

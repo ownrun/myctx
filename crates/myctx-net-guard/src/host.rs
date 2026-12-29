@@ -3,6 +3,7 @@ use std::net::{IpAddr, Ipv6Addr};
 use std::str::FromStr;
 
 use nutype::nutype;
+use rustls_pki_types::DnsName;
 use serde::Deserialize;
 
 /// Where a person wants to connect. Two spellings of the same host are equal.
@@ -14,7 +15,7 @@ pub enum Host {
     Name(HostName),
 }
 
-/// A name to look up, in lower case. Only the lookup shows whether it exists.
+/// A name to look up, in lower case, by the same rules as a name for TLS. Only the lookup shows whether it exists.
 #[nutype(
     sanitize(trim, with = |name: String| name.to_ascii_lowercase()),
     validate(with = check_name, error = InvalidHost),
@@ -23,10 +24,9 @@ pub enum Host {
 pub struct HostName(String);
 
 fn check_name(name: &str) -> Result<(), InvalidHost> {
-    if name.is_empty() || name.contains(['[', ']']) {
-        return Err(InvalidHost(name.to_owned()));
-    }
-    Ok(())
+    DnsName::try_from_str(name)
+        .map(|_valid| ())
+        .map_err(|_no_reason| InvalidHost(name.to_owned()))
 }
 
 /// The port of a server, never 0.
@@ -88,13 +88,15 @@ mod tests {
     #[case::upper_case("Mail.Example", " mail.example ", true)]
     #[case::ipv6("fd00::1", "[fd00:0:0:0:0:0:0:1]", true)]
     #[case::ipv4("10.0.0.7", "10.0.0.7", true)]
+    #[case::ends_with_a_dot("nas_1.my-home.example.", "NAS_1.my-home.example.", true)]
+    #[case::one_word("nas", "nas", true)]
     #[case::other_name("mail.example", "example", false)]
     #[case::other_ip("fd00::1", "fd00::2", false)]
     fn spellings_of_one_host_are_equal(
         #[case] a: &str,
         #[case] b: &str,
         #[case] same: bool,
-    ) -> Result<(), InvalidHost> {
+    ) -> anyhow::Result<()> {
         assert_eq!(a.parse::<Host>()? == b.parse()?, same);
         Ok(())
     }
@@ -109,6 +111,13 @@ mod tests {
     #[case("[[fd00::1]]")]
     #[case("[fd00::1")]
     #[case("[fd00::1]:993")]
+    #[case("mail.example:993")]
+    #[case("https://mail.example")]
+    #[case("10.0.0.0/24")]
+    #[case("*.example")]
+    #[case("10.0.0.256")]
+    #[case("10.0.0.7 10.0.0.8")]
+    #[case("mail..example")]
     fn refuses_what_is_not_a_host(#[case] entered: &str) {
         assert_eq!(
             entered.parse::<Host>(),

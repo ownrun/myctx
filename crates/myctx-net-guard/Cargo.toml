@@ -8,12 +8,14 @@ description = "Checks for myctx that a host is public, or a private one that is 
 [dependencies]
 ipnet = { workspace = true }
 nutype = { workspace = true }
+rustls-pki-types = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["net", "time"] }
 tracing = { workspace = true }
 
 [dev-dependencies]
+anyhow = { workspace = true }
 rstest = { workspace = true }
 
 [lints]

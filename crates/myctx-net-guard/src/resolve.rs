@@ -77,8 +77,6 @@ fn check_addresses(
 
 #[cfg(test)]
 mod tests {
-    use std::error::Error;
-
     use rstest::rstest;
 
     use super::*;
@@ -93,7 +91,7 @@ mod tests {
     #[tokio::test]
     async fn refuses_private_hosts_without_naming_the_address(
         #[case] entered: &str,
-    ) -> Result<(), Box<dyn Error>> {
+    ) -> anyhow::Result<()> {
         let host = entered.parse()?;
         let result = resolve_public_host(
             &host,
@@ -126,7 +124,7 @@ mod tests {
     async fn returns_addresses_of_allowlisted_hosts(
         #[case] host: &str,
         #[case] allowed: &str,
-    ) -> Result<(), Box<dyn Error>> {
+    ) -> anyhow::Result<()> {
         let result = resolve_public_host(
             &host.parse()?,
             Port::try_new(1)?,
@@ -143,9 +141,7 @@ mod tests {
     #[rstest]
     #[case(&[[1, 1, 1, 1], [10, 0, 0, 1]])]
     #[case(&[[10, 0, 0, 1], [1, 1, 1, 1]])]
-    fn one_private_address_refuses_the_whole_host(
-        #[case] ips: &[[u8; 4]],
-    ) -> Result<(), Box<dyn Error>> {
+    fn one_private_address_refuses_the_whole_host(#[case] ips: &[[u8; 4]]) -> anyhow::Result<()> {
         let addrs: Vec<SocketAddr> = ips.iter().map(|ip| (*ip, 993).into()).collect();
         let host = "mail.example".parse()?;
         assert!(matches!(
@@ -158,7 +154,7 @@ mod tests {
     }
 
     #[test]
-    fn public_addresses_need_no_permission() -> Result<(), Box<dyn Error>> {
+    fn public_addresses_need_no_permission() -> anyhow::Result<()> {
         let addrs: Vec<SocketAddr> = vec![([1, 1, 1, 1], 993).into(), ([8, 8, 8, 8], 993).into()];
         let result = check_addresses(&"mail.example".parse()?, addrs.clone(), &[]);
         assert!(result.is_ok_and(|checked| checked == addrs));
@@ -166,7 +162,7 @@ mod tests {
     }
 
     #[test]
-    fn host_without_addresses_is_an_error() -> Result<(), Box<dyn Error>> {
+    fn host_without_addresses_is_an_error() -> anyhow::Result<()> {
         let result = check_addresses(
             &"mail.example".parse()?,
             Vec::new(),

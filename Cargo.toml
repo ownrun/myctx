@@ -129,6 +129,7 @@ rmcp = { version = "3.13", default-features = false, features = ["server", "macr
 rsa = { version = "0.10", default-features = false, features = ["encoding", "getrandom"] }
 rstest = "0.29"
 rustix = { version = "1", features = ["fs"] }
+rustls-pki-types = { version = "1.16", default-features = false }
 schemars = "1"
 secrecy = { version = "0.10", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }

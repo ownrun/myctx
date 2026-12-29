@@ -81,19 +81,21 @@ pub fn format_zero_users_hint(config: &Config) -> &'static str {
 pub async fn run_doctor() -> DoctorReport {
     let config = match Config::load_from_env() {
         Ok(cfg) => cfg,
-        Err(err) => {
-            return DoctorReport {
-                checks: vec![DoctorCheck {
-                    index: 1,
-                    name: "Config & secret files",
-                    passed: false,
-                    detail: format!("failed to load configuration: {err}"),
-                }],
-            };
-        }
+        Err(err) => return config_not_loaded(&err),
     };
 
     run_doctor_with_config(&config).await
+}
+
+fn config_not_loaded(err: &anyhow::Error) -> DoctorReport {
+    DoctorReport {
+        checks: vec![DoctorCheck {
+            index: 1,
+            name: "Config & secret files",
+            passed: false,
+            detail: format!("failed to load configuration: {err:#}"),
+        }],
+    }
 }
 
 /// Run all 5 diagnostic checks against an already-loaded `Config`.
@@ -840,6 +842,25 @@ blob_dir = "{}"
         let invite_hint = format_zero_users_hint(&invite_cfg);
         assert!(invite_hint.contains("myctx users add"));
         assert!(!invite_hint.contains("bootstrap"));
+        Ok(())
+    }
+
+    #[test]
+    fn the_report_names_the_wrong_entry_of_the_settings() -> anyhow::Result<()> {
+        let dir = myctx_test_basics::TestTempDir::uncreated("doc-wrong-entry");
+        let Err(err) = build_test_config(
+            "https://ctx.example.com",
+            "http://127.0.0.1:8085",
+            dir.path(),
+            "[plugins]\nallowed_private_hosts = [\"mail.example:993\"]",
+        ) else {
+            anyhow::bail!("the entry is no host");
+        };
+        let report = config_not_loaded(&err).format_report();
+        assert!(
+            report.contains("\"mail.example:993\" is not a host"),
+            "{report}"
+        );
         Ok(())
     }
 
