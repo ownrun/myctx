@@ -14,11 +14,11 @@ myctx-access = { workspace = true }
 myctx-blobs = { workspace = true }
 myctx-caller = { workspace = true }
 myctx-core = { workspace = true }
-myctx-files = { workspace = true }
 myctx-oauth = { workspace = true }
 myctx-records = { workspace = true }
 myctx-search = { workspace = true }
 myctx-sources = { workspace = true }
+myctx-transfers = { workspace = true }
 myctx-types = { workspace = true, features = ["schemars"] }
 rmcp = { workspace = true }
 schemars = { workspace = true }
@@ -30,8 +30,8 @@ tracing = { workspace = true }
 
 [dev-dependencies]
 myctx-config = { workspace = true }
-myctx-files = { workspace = true, features = ["test-util"] }
 myctx-sealing = { workspace = true }
+myctx-transfers = { workspace = true, features = ["test-util"] }
 rstest = { workspace = true }
 sqlx = { workspace = true }
 tempfile = { workspace = true }

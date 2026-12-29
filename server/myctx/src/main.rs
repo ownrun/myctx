@@ -41,7 +41,6 @@ use myctx_blobs::{
 use myctx_caller::Caller;
 use myctx_config::{Config, DbRole, resolve_config_path};
 use myctx_core::db::DbPools;
-use myctx_files::FilesState;
 use myctx_keyfiles::ParsedIdentities;
 use myctx_oauth::OAuthState;
 use myctx_options::pools::pool_options;
@@ -56,6 +55,7 @@ use myctx_sources::{
     LiveImapTransport, SourceAuditActor, SourceAuditMeta, SourceConfig, SourceSyncEngine,
     SourcesHandle, SyncMode,
 };
+use myctx_transfers::FilesState;
 use myctx_types::{BlobId, EffectiveScopes, S3Prefix, SourceName, StoreId, StoreName, UserId};
 use tokio::sync::{Notify, watch};
 use tokio::task::JoinSet;
@@ -779,7 +779,7 @@ impl Runtime {
         let search = search_options(config);
         let embeddings_on = search.mode != EmbeddingMode::Off;
         let mut jobs = JoinSet::new();
-        let extractor = myctx_files::text::Extractor {
+        let extractor = myctx_search::text::Extractor {
             embeddings: embeddings_on,
         };
         jobs.spawn(extractor.run(pools.clone(), self.blobs.clone(), shutdown.clone()));

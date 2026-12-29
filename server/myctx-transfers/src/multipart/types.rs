@@ -7,6 +7,7 @@ use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_core::keys::sealed;
 use myctx_core::tx::{SystemTx, UserTx};
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
+use myctx_records::files::place::UploadPlace;
 use myctx_types::{
     MultipartUploadStatus, RecordUuid, SealedValue, Sha256Hex, StoreName, TokenHash, UploadUuid,
     UserId, Username, VersionUuid,
@@ -17,7 +18,6 @@ use uuid::Uuid;
 use crate::error::{UploadError, UploadErrorCode};
 use crate::options::FileOptions;
 use crate::security::format_bytes;
-use crate::upload::UploadPlace;
 
 /// Maximum number of candidate rows processed per sweeper category in a single pass.
 pub const SWEEPER_BATCH_LIMIT: i64 = 100;
@@ -130,7 +130,7 @@ pub async fn extend_fenced_lease_on_pool(
 
 /// Authenticated caller identity for resumable multipart upload operations.
 ///
-/// Reused by both `/u/{tok}/multipart/*` (`myctx-files`) and
+/// Reused by both `/u/{tok}/multipart/*` (`myctx-transfers`) and
 /// `/api/content/files/multipart/*` (`myctx-http`).
 #[derive(Debug, Clone)]
 pub struct MultipartCaller {

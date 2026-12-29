@@ -14,7 +14,6 @@ members = [
   "server/myctx-config",
   "server/myctx-core",
   "server/myctx-email",
-  "server/myctx-files",
   "server/myctx-http",
   "server/myctx-keyfiles",
   "server/myctx-mcp",
@@ -26,6 +25,7 @@ members = [
   "server/myctx-search",
   "server/myctx-sources",
   "server/myctx-test-support",
+  "server/myctx-transfers",
   "webapp/myctx-browser-tests",
   "webapp/myctx-markdown",
   "webapp/myctx-console",
@@ -83,7 +83,6 @@ myctx-caller = { path = "server/myctx-caller" }
 myctx-config = { path = "server/myctx-config" }
 myctx-core = { path = "server/myctx-core" }
 myctx-email = { path = "server/myctx-email" }
-myctx-files = { path = "server/myctx-files" }
 myctx-http = { path = "server/myctx-http" }
 myctx-keyfiles = { path = "server/myctx-keyfiles" }
 myctx-mcp = { path = "server/myctx-mcp" }
@@ -98,6 +97,7 @@ myctx-sources = { path = "server/myctx-sources" }
 myctx-access = { path = "server/myctx-access" }
 myctx-records = { path = "server/myctx-records" }
 myctx-test-support = { path = "server/myctx-test-support" }
+myctx-transfers = { path = "server/myctx-transfers" }
 myctx-markdown = { path = "webapp/myctx-markdown" }
 myctx-types = { path = "domain/myctx-types" }
 myctx-wire = { path = "domain/myctx-wire" }

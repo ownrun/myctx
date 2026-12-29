@@ -40,7 +40,7 @@ fn test_deps() -> anyhow::Result<(ToolDeps, tempfile::TempDir)> {
     )?);
     Ok((
         ToolDeps {
-            files: Arc::new(myctx_files::test_support::test_options()),
+            files: Arc::new(myctx_transfers::test_support::test_options()),
             search: Arc::default(),
             options: Arc::new(test_options()),
             pools,

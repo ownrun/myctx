@@ -12,11 +12,11 @@ use http::{StatusCode, header};
 use myctx::server::{ServerComponents, build_app};
 use myctx_blobs::{BlobStore, LocalPlaintextBlobStore};
 use myctx_core::tx::UserTx;
-use myctx_files::FilesState;
 use myctx_test_support::fixtures::{
     NewFile, TestServer, WebClient, assert_no_store_headers, header_str, json_arr, json_str,
     json_uuid,
 };
+use myctx_transfers::FilesState;
 use myctx_types::RecordUuid;
 use serde_json::{Value, json};
 use tower::ServiceExt as _;

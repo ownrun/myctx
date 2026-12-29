@@ -8,6 +8,7 @@ use myctx_core::db::DbPools;
 use myctx_core::from_sqlx;
 use myctx_core::tx::UserTx;
 use myctx_core::{Keys, RowEntityUuid, RowValidated};
+use myctx_records::files::place::UploadPlace;
 use myctx_types::{
     AgentId, AuditReason, AuthScope, DbRole, EffectiveScopes, FileLinkKind, RecordUuid,
     SealedValue, ShortDescription, TokenHash, UploadOutcome, UserId, VersionUuid,
@@ -19,7 +20,6 @@ use sqlx::{PgPool, Row, postgres::PgRow, types::Json};
 use uuid::Uuid;
 
 use crate::options::FileOptions;
-use crate::upload::UploadPlace;
 
 fn generate_token_256() -> String {
     let mut bytes = [0u8; 32];

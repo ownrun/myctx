@@ -19,13 +19,13 @@ use myctx_admin::users::{
 use myctx_blobs::{BlobStore, LocalPlaintextBlobStore};
 use myctx_config::Config;
 use myctx_core::RowTimestamp;
-use myctx_files::FilesState;
 use myctx_oauth::{OAuthState, encode_identity_id};
 use myctx_test_support::fixtures::{
     TestServer, default_test_runtime_secrets, extract_html_input_value, extract_location_url,
     extract_query_params, extract_set_cookie_pair, header_str,
 };
 use myctx_test_support::mocks::ed25519_test_key;
+use myctx_transfers::FilesState;
 use myctx_types::{TokenHash, UserId};
 use reqwest::Client;
 use reqwest::redirect::Policy;

@@ -1,5 +1,5 @@
 use myctx_config::Config;
-use myctx_files::options::FileOptions;
+use myctx_transfers::options::FileOptions;
 
 pub fn file_options(config: &Config) -> FileOptions {
     let files = &config.files;

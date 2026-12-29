@@ -1,0 +1,350 @@
+use std::sync::Arc;
+
+use myctx_blobs::BlobStore;
+use myctx_caller::{AuthUser, Caller, ServiceError};
+use myctx_core::Keys;
+use myctx_core::db::DbPools;
+use myctx_core::tx::UserTx;
+use myctx_records::files::contents::{CommitUploadParams, UploadedFileResult, publish_version};
+use myctx_records::files::place::PlaceRequest;
+use myctx_types::{AuditReason, BlobPutResult, DocumentBody, UploadFilename, VersionUuid};
+use uuid::Uuid;
+
+use crate::error::{UploadError, UploadErrorCode};
+use crate::multipart::acquire_upload_advisory_lock;
+use crate::options::FileOptions;
+use crate::security::{extract_and_validate_filename, format_bytes, resolve_upload_mime};
+
+/// A file for the MCP `upload_file` tool, with its contents in memory.
+#[derive(Debug, Clone)]
+pub struct DirectUploadRequest {
+    pub place: PlaceRequest,
+    pub filename: String,
+    pub bytes: Vec<u8>,
+    pub mime_type: Option<String>,
+    pub is_text: bool,
+    /// Replacing a file keeps its description.
+    pub description: String,
+    pub reason: String,
+}
+
+/// Save stored contents as a file, in one transaction with the access checks.
+///
+/// An upload in parts has reserved the ID of the version (`reserved`). Its lock keeps the sweeper from deleting the
+/// contents while they are published.
+pub async fn commit_direct_upload(
+    pools: &DbPools,
+    caller: &Caller,
+    params: CommitUploadParams,
+    staged: BlobPutResult,
+) -> Result<UploadedFileResult, ServiceError> {
+    commit_upload(pools, caller, params, staged, UploadOrigin::Direct).await
+}
+
+pub async fn commit_multipart_upload(
+    pools: &DbPools,
+    caller: &Caller,
+    params: CommitUploadParams,
+    staged: BlobPutResult,
+    version: VersionUuid,
+) -> Result<UploadedFileResult, UploadError> {
+    let keys = pools.keys().clone();
+    // The contents of old files are in the database, so this can take longer.
+    let published = pools
+        .with_file_timeout()
+        .with_write_tx_err(caller, move |tx| {
+            Box::pin(
+                async move { publish_multipart_upload(tx, params, staged, version, &keys).await },
+            )
+        })
+        .await?;
+    pools.wake_file_indexing();
+    Ok(published)
+}
+
+pub(crate) enum UploadOrigin {
+    Direct,
+    Link { attempt: Uuid, target: Option<Uuid> },
+}
+
+pub(crate) async fn commit_upload(
+    pools: &DbPools,
+    caller: &Caller,
+    params: CommitUploadParams,
+    staged: BlobPutResult,
+    origin: UploadOrigin,
+) -> Result<UploadedFileResult, ServiceError> {
+    let keys = pools.keys().clone();
+    // The contents of old files are in the database, so this can take longer.
+    let published = pools
+        .with_file_timeout()
+        .with_write_tx(caller, move |tx| {
+            Box::pin(async move { publish_upload(tx, params, staged, origin, &keys).await })
+        })
+        .await?;
+    pools.wake_file_indexing();
+    Ok(published)
+}
+
+async fn publish_multipart_upload(
+    tx: &mut UserTx,
+    params: CommitUploadParams,
+    staged: BlobPutResult,
+    version: VersionUuid,
+    keys: &Keys,
+) -> Result<UploadedFileResult, UploadError> {
+    acquire_upload_advisory_lock(tx, version).await?;
+    let publishable: bool = sqlx::query_scalar("SELECT context.assert_upload_publishable($1, $2)")
+        .bind(version.as_uuid())
+        .bind(staged.blob_ref.to_uri())
+        .fetch_one(&mut **tx)
+        .await?;
+    if !publishable {
+        return Err(UploadError::coded(
+            UploadErrorCode::UploadAborted,
+            "Upload session is no longer publishable.",
+        ));
+    }
+    publish_version(tx, params, staged, version, keys)
+        .await
+        .map_err(UploadError::App)
+}
+
+async fn publish_upload(
+    tx: &mut UserTx,
+    params: CommitUploadParams,
+    staged: BlobPutResult,
+    origin: UploadOrigin,
+    keys: &Keys,
+) -> Result<UploadedFileResult, ServiceError> {
+    let version = match origin {
+        UploadOrigin::Direct => VersionUuid::now_v7(),
+        UploadOrigin::Link { attempt, target } => {
+            crate::capability::spend(tx, target, attempt).await?;
+            VersionUuid::now_v7()
+        }
+    };
+    publish_version(tx, params, staged, version, keys).await
+}
+
+/// Store a direct (in-memory) file upload for the MCP `upload_file` tool.
+pub async fn store_direct_upload(
+    pools: &DbPools,
+    blobs: &Arc<dyn BlobStore>,
+    options: &FileOptions,
+    auth: &AuthUser,
+    req: DirectUploadRequest,
+) -> Result<UploadedFileResult, ServiceError> {
+    let effective_max = (options.max_direct_upload_bytes as u64).min(options.max_blob_bytes);
+    if req.bytes.is_empty() {
+        return Err(ServiceError::BadRequest(
+            "Uploaded file is empty.".to_string(),
+        ));
+    }
+    let size_bytes = req.bytes.len() as u64;
+    if size_bytes > effective_max {
+        return Err(ServiceError::PayloadTooLarge(format!(
+            "File exceeds maximum allowed direct upload size of {}.",
+            format_bytes(effective_max)
+        )));
+    }
+
+    let filename = extract_and_validate_filename(&req.filename)?;
+    let mime_type = resolve_upload_mime(req.mime_type.as_deref(), &req.bytes, req.is_text)?;
+    let filename = UploadFilename::try_with_mime(filename.as_str(), &mime_type)?.into_inner();
+    let description = DocumentBody::try_new(req.description)?.into_inner();
+    let reason = AuditReason::parse_or_default(Some(&req.reason), "MCP file upload")?;
+
+    // Pre-flight RLS & privilege check BEFORE writing to BlobStore (zero orphan blobs)
+    let place = req.place.resolve(pools, &auth.caller).await?;
+
+    pools.check_file_size(&auth.caller, size_bytes).await?;
+    let staged = blobs
+        .put(Box::pin(std::io::Cursor::new(req.bytes)), effective_max)
+        .await?;
+
+    let result = commit_direct_upload(
+        pools,
+        &auth.caller.with_reason(reason.into_inner()),
+        CommitUploadParams {
+            place,
+            filename,
+            description,
+            mime_type,
+        },
+        staged,
+    )
+    .await?;
+
+    tracing::info!(
+        file_id = %result.file_id,
+        document_id = ?result.document_id,
+        db_role = %auth.db_role,
+        mime_type = %result.mime_type,
+        size_bytes = result.size_bytes,
+        "uploaded file via direct mcp helper"
+    );
+
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use anyhow::Context as _;
+    use myctx_blobs::LocalPlaintextBlobStore;
+    use myctx_types::{AuthScope, DbRole, EffectiveScopes};
+    use sqlx::postgres::PgPoolOptions;
+
+    use super::*;
+    use crate::test_support::test_options;
+
+    type DummyUploadEnv = (
+        DbPools,
+        Arc<LocalPlaintextBlobStore>,
+        FileOptions,
+        AuthUser,
+        myctx_blobs::test_helpers::TestTempDir,
+    );
+
+    #[expect(clippy::disallowed_methods, reason = "a caller of the test")]
+    fn dummy_env() -> anyhow::Result<DummyUploadEnv> {
+        let main_pool =
+            PgPoolOptions::new().connect_lazy("postgres://myctx_mcp:pw@127.0.0.1:5432/context")?;
+        let file_pool =
+            PgPoolOptions::new().connect_lazy("postgres://myctx_mcp:pw@127.0.0.1:5432/context")?;
+        let pools = DbPools::from_pools(
+            main_pool,
+            file_pool,
+            std::time::Duration::from_secs(10),
+            std::time::Duration::from_secs(30),
+        );
+        let root = myctx_blobs::test_helpers::TestTempDir::uncreated("upload-test");
+        let blobs = Arc::new(LocalPlaintextBlobStore::open(root.path().to_path_buf())?);
+        let options = FileOptions {
+            max_direct_upload_bytes: 1024,
+            ..test_options()
+        };
+        let auth = AuthUser {
+            caller: Caller::new(
+                myctx_types::UserId::from_non_nil(Uuid::now_v7())?,
+                EffectiveScopes::from_scopes([AuthScope::VaultRead, AuthScope::VaultWrite])?,
+                "claude-mcp",
+            ),
+            db_role: DbRole::parse("alice")?,
+        };
+        Ok((pools, blobs, options, auth, root))
+    }
+
+    #[tokio::test]
+    async fn store_direct_upload_validates_inputs_before_touching_db_or_blobs() -> anyhow::Result<()>
+    {
+        let (pools, local_blobs, options, auth, _root) = dummy_env()?;
+        let blobs: Arc<dyn BlobStore> = local_blobs.clone();
+
+        // 1. Empty bytes -> 400 BadRequest
+        let err = store_direct_upload(
+            &pools,
+            &blobs,
+            &options,
+            &auth,
+            DirectUploadRequest {
+                place: PlaceRequest::default(),
+                filename: "note.txt".to_string(),
+                bytes: Vec::new(),
+                mime_type: None,
+                is_text: true,
+                description: String::new(),
+                reason: "test".to_string(),
+            },
+        )
+        .await
+        .err()
+        .context("empty upload must fail")?;
+        assert!(matches!(err, ServiceError::BadRequest(_)));
+
+        // 2. Oversized bytes (> max_direct_upload_bytes) -> 413 PayloadTooLarge
+        let err = store_direct_upload(
+            &pools,
+            &blobs,
+            &options,
+            &auth,
+            DirectUploadRequest {
+                place: PlaceRequest::default(),
+                filename: "big.bin".to_string(),
+                bytes: vec![b'x'; 2048],
+                mime_type: None,
+                is_text: false,
+                description: String::new(),
+                reason: "test".to_string(),
+            },
+        )
+        .await
+        .err()
+        .context("oversized upload must fail")?;
+        assert!(matches!(err, ServiceError::PayloadTooLarge(_)));
+
+        // 3. Traversal-only / empty filename -> 400 BadRequest
+        let err = store_direct_upload(
+            &pools,
+            &blobs,
+            &options,
+            &auth,
+            DirectUploadRequest {
+                place: PlaceRequest::default(),
+                filename: "../../..".to_string(),
+                bytes: b"hello".to_vec(),
+                mime_type: None,
+                is_text: true,
+                description: String::new(),
+                reason: "test".to_string(),
+            },
+        )
+        .await
+        .err()
+        .context("traversal filename must fail")?;
+        assert!(matches!(err, ServiceError::Validation(_)));
+
+        // 4. Invalid explicit MIME type -> 400 BadRequest
+        let err = store_direct_upload(
+            &pools,
+            &blobs,
+            &options,
+            &auth,
+            DirectUploadRequest {
+                place: PlaceRequest::default(),
+                filename: "note.txt".to_string(),
+                bytes: b"hello".to_vec(),
+                mime_type: Some("bad mime".to_string()),
+                is_text: true,
+                description: String::new(),
+                reason: "test".to_string(),
+            },
+        )
+        .await
+        .err()
+        .context("invalid mime_type must fail")?;
+        assert!(matches!(err, ServiceError::BadRequest(_)));
+
+        let result = store_direct_upload(
+            &pools,
+            &blobs,
+            &options,
+            &auth,
+            DirectUploadRequest {
+                place: PlaceRequest::default(),
+                filename: "note.txt".into(),
+                bytes: b"hello".to_vec(),
+                mime_type: None,
+                is_text: true,
+                description: String::new(),
+                reason: "two\nlines".into(),
+            },
+        )
+        .await;
+        assert!(matches!(result, Err(ServiceError::Validation(_))));
+
+        // Confirm zero blobs were written to disk
+        assert!(local_blobs.list_all_local().await?.is_empty());
+        Ok(())
+    }
+}

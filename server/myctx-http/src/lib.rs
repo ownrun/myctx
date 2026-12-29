@@ -21,10 +21,10 @@ use std::sync::Arc;
 pub use files::links as file_links;
 use myctx_blobs::BlobStore;
 use myctx_core::db::DbPools;
-use myctx_files::FileTransfers;
 use myctx_oauth::OAuthState;
 use myctx_search::options::SearchOptions;
 use myctx_sources::SourcesHandle;
+use myctx_transfers::FileTransfers;
 pub use routes::router;
 
 use crate::options::HttpOptions;

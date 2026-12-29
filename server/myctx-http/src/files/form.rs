@@ -5,7 +5,7 @@ use bytes::Bytes;
 use myctx_blobs::BlobStore;
 use myctx_caller::ServiceError;
 use myctx_core::db::UploadBudget;
-use myctx_files::security::{
+use myctx_transfers::security::{
     extract_and_validate_filename, format_bytes, resolve_and_enforce_upload_policy, sniff_mime,
 };
 use myctx_types::{AuditReason, BlobPutResult, BlobRef, ShortDescription, UploadFilename};

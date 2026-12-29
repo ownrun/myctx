@@ -11,7 +11,6 @@ pub mod security;
 mod state;
 #[cfg(any(test, feature = "test-util"))]
 pub mod test_support;
-pub mod text;
 pub mod upload;
 
 use std::collections::HashMap;
@@ -37,8 +36,7 @@ pub use security::{
 pub use state::{FilesState, LinkMultipartInput, ReservedUpload};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 pub use upload::{
-    CommitUploadParams, DirectUploadRequest, PlaceRequest, UploadPlace, UploadReaders,
-    UploadedFileResult, commit_direct_upload, commit_multipart_upload, store_direct_upload,
+    DirectUploadRequest, commit_direct_upload, commit_multipart_upload, store_direct_upload,
 };
 
 /// Holds capacity until the transfer finishes or is cancelled.

@@ -4,11 +4,11 @@ use std::time::Duration;
 use myctx_blobs::BlobStore;
 use myctx_config::{Config, RuntimeSecrets};
 use myctx_core::db::DbPools;
-use myctx_files::FileTransfers;
 use myctx_oauth::OAuthState;
 use myctx_oauth::options::{
     ClientAuthMethod, ExternalAsOptions, OAuthOptions, ProviderOptions, SessionOptions,
 };
+use myctx_transfers::FileTransfers;
 use myctx_types::{EffectiveScopes, OidcIssuer, OidcProviderId, ProviderRegistrationMode};
 use sqlx::postgres::PgPoolOptions;
 
@@ -122,7 +122,7 @@ pub fn test_state_with(oauth: OAuthOptions, db_url: &str) -> anyhow::Result<Cons
         sources: None,
         blobs: Arc::new(TestBlobStore(|| async { None })),
         transfers: Arc::new(FileTransfers::new(
-            Arc::new(myctx_files::test_support::test_options()),
+            Arc::new(myctx_transfers::test_support::test_options()),
             pools.clone(),
             None,
         )),

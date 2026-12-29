@@ -19,7 +19,6 @@ myctx-blobs = { workspace = true, features = ["test-util"] }
 myctx-caller = { workspace = true }
 myctx-config = { workspace = true }
 myctx-core = { workspace = true }
-myctx-files = { workspace = true }
 myctx-http = { workspace = true }
 myctx-keyfiles = { workspace = true }
 myctx-mcp = { workspace = true }
@@ -28,6 +27,7 @@ myctx-options = { workspace = true }
 myctx-database-tests = { workspace = true }
 myctx-sealing = { workspace = true }
 myctx-sources = { workspace = true }
+myctx-transfers = { workspace = true }
 myctx-types = { workspace = true }
 reqwest = { workspace = true }
 secrecy = { workspace = true }

@@ -5,6 +5,7 @@ use myctx_blobs::{BlobStore, StoreRegistry};
 use myctx_caller::ServiceError;
 use myctx_core::db::DbPools;
 use myctx_core::from_sqlx;
+use myctx_records::files::contents::{CommitUploadParams, UploadedFileResult};
 use myctx_types::{BlobPutResult, TokenHash};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -13,8 +14,8 @@ use uuid::Uuid;
 use crate::error::UploadError;
 use crate::options::FileOptions;
 use crate::{
-    CommitUploadParams, FileLinks, FileTransfers, MultipartCaller, MultipartInitInput,
-    MultipartInitResponse, UploadCap, UploadState, UploadedFileResult,
+    FileLinks, FileTransfers, MultipartCaller, MultipartInitInput, MultipartInitResponse,
+    UploadCap, UploadState,
 };
 
 /// File services shared by link redemption and uploads.

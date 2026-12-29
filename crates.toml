@@ -110,20 +110,27 @@ owns = ["04_records", "06_links", "07_history", "08_files", "13_quotas", "16_tra
 layer = "service"
 question = "How do I find it? This includes the lists of documents and files."
 never_knows = "How it is changed"
-uses = ["myctx-access", "myctx-caller", "myctx-core", "myctx-keyfiles", "myctx-records", "myctx-types"]
+uses = [
+  "myctx-access",
+  "myctx-blobs",
+  "myctx-caller",
+  "myctx-core",
+  "myctx-keyfiles",
+  "myctx-records",
+  "myctx-transfers",
+  "myctx-types",
+]
 owns = ["11_search", "12_embeddings"]
+sql_exceptions."context.read_approved_pages" = "Reads the text of a sensitive file and notes it. It should ask the crate of the approvals"
+sql_exceptions."context.record_pages" = "Saves the text of a file for search. This belongs in the crate of the records"
 
-[crates.myctx-files]
+[crates.myctx-transfers]
 layer = "service"
 question = "How do the bytes of a file get in and out?"
 never_knows = "The web addresses and tools of the server"
 uses = ["myctx-access", "myctx-blobs", "myctx-caller", "myctx-core", "myctx-records", "myctx-types"]
 owns = ["15_transfers"]
-sql_exceptions."context.add_record" = "Adds an uploaded file. It should ask the crate of the records"
 sql_exceptions."context.read_approved" = "Opens a sensitive file and notes it. It should ask the crate of the approvals"
-sql_exceptions."context.read_approved_pages" = "Reads the text of a sensitive file and notes it. It should ask the crate of the approvals"
-sql_exceptions."context.record_pages" = "Saves the text of a file for search. This belongs in the crate of the records"
-sql_exceptions."context.replace_file" = "Adds an uploaded version. It should ask the crate of the records"
 
 [crates.myctx-sources]
 layer = "service"
@@ -156,11 +163,11 @@ uses = [
   "myctx-access",
   "myctx-blobs",
   "myctx-caller",
-  "myctx-files",
   "myctx-oauth",
   "myctx-records",
   "myctx-search",
   "myctx-sources",
+  "myctx-transfers",
   "myctx-types",
   "myctx-wire",
 ]
@@ -174,11 +181,11 @@ uses = [
   "myctx-access",
   "myctx-blobs",
   "myctx-caller",
-  "myctx-files",
   "myctx-oauth",
   "myctx-records",
   "myctx-search",
   "myctx-sources",
+  "myctx-transfers",
   "myctx-types",
 ]
 exceptions.myctx-core = "Hands the pools to the services, until issue 400 changes that"
@@ -226,7 +233,6 @@ uses = [
   "myctx-config",
   "myctx-core",
   "myctx-database",
-  "myctx-files",
   "myctx-http",
   "myctx-keyfiles",
   "myctx-mcp",
@@ -234,6 +240,7 @@ uses = [
   "myctx-options",
   "myctx-search",
   "myctx-sources",
+  "myctx-transfers",
   "myctx-types",
 ]
 sql_exceptions."context.add_record" = "Only tries it without a person, to see that the database refuses"

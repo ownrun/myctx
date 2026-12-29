@@ -11,11 +11,10 @@ use myctx_core::db::DbPools;
 use myctx_core::from_sqlx;
 use myctx_core::tx::UserTx;
 use myctx_records::files::FileContents;
+use myctx_transfers::download::find_contents;
 use myctx_types::{EffectiveScopes, FILE_EXTRACTOR_VERSION, Sha256Hex, UserId, VersionUuid};
 use tokio::sync::watch;
 use uuid::Uuid;
-
-use crate::download::find_contents;
 
 const MAX_BYTES: u64 = 25 * 1024 * 1024;
 const MAX_TEXT: usize = 2 * 1024 * 1024;

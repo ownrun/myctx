@@ -7,8 +7,9 @@ use jiff::Timestamp;
 use myctx_caller::{Caller, ServiceError};
 use myctx_core::db::DbPools;
 use myctx_database_tests::isolated;
-use myctx_files::options::FileOptions;
-use myctx_files::{FileLinks, MintUploadRequest, UploadPlace};
+use myctx_records::files::place::UploadPlace;
+use myctx_transfers::options::FileOptions;
+use myctx_transfers::{FileLinks, MintUploadRequest};
 use myctx_types::{
     AuditReason, AuthScope, DbRole, EffectiveScopes, RecordPrefix, RecordUuid, ShortDescription,
     UserId, VersionUuid,

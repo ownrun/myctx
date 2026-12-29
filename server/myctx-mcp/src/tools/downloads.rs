@@ -2,9 +2,9 @@
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use myctx_caller::{AuthUser, Caller, ServiceError};
-use myctx_files::download::find_contents;
-use myctx_files::text::{NoText, read_text};
 use myctx_records::files::FileContents;
+use myctx_search::text::{NoText, read_text};
+use myctx_transfers::download::find_contents;
 use myctx_types::{FileStorageKind, RecordUuid};
 use rmcp::model::ContentBlock;
 
@@ -55,7 +55,7 @@ pub(super) async fn download(
     let base = &deps.options.public_base_url;
     let (token, download_expires_at) = match file.storage() {
         FileStorageKind::Blob => {
-            let (tok, exp) = myctx_files::FileLinks::new(&deps.pools, &deps.files)
+            let (tok, exp) = myctx_transfers::FileLinks::new(&deps.pools, &deps.files)
                 .mint_download(file.version_id, auth.db_role.clone(), &auth.caller)
                 .await?;
             (Some(tok), Some(exp))

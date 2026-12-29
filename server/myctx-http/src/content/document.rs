@@ -246,7 +246,7 @@ fn parse_patch_json<T>(
                 "payload_too_large",
                 format!(
                     "This is more than {}, the limit for one save. Split the text into several documents, or upload it as a file.",
-                    myctx_files::security::format_bytes(max_bytes as u64)
+                    myctx_transfers::security::format_bytes(max_bytes as u64)
                 ),
             ))
         } else {

@@ -1,5 +1,8 @@
 //! Files: records whose contents are in the file store.
 
+pub mod contents;
+pub mod place;
+
 use jiff::Timestamp;
 use myctx_access::approvals::{ApprovedRecord, log_opened};
 use myctx_access::rights::check_assistant;

@@ -5,7 +5,7 @@ use anyhow::{Context, Result};
 use http::{StatusCode, header};
 use myctx_blobs::BlobStore;
 use myctx_database_tests::enroll_embeddings;
-use myctx_files::text::{Extractor, UnreadableFiles};
+use myctx_search::text::{Extractor, UnreadableFiles};
 use myctx_test_support::fixtures::{
     FULL_MCP_SCOPES, NewFile, TestServer, WebClient, build_multipart_body, count_disk_blobs,
     json_str, protect, shown,

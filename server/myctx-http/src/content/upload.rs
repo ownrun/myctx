@@ -14,12 +14,12 @@ use axum::response::{IntoResponse, Response};
 use myctx_blobs::BlobStore;
 use myctx_caller::{Caller, ServiceError};
 use myctx_core::db::{DbPools, UploadBudget, UploadTarget};
-use myctx_files::UploadError;
-use myctx_files::multipart::{MultipartCaller, MultipartInitInput};
-use myctx_files::upload::{
-    CommitUploadParams, PlaceRequest, UploadPlace, UploadedFileResult, commit_direct_upload,
-};
 use myctx_oauth::WebSessionUser;
+use myctx_records::files::contents::{CommitUploadParams, UploadedFileResult};
+use myctx_records::files::place::{PlaceRequest, UploadPlace};
+use myctx_transfers::UploadError;
+use myctx_transfers::multipart::{MultipartCaller, MultipartInitInput};
+use myctx_transfers::upload::commit_direct_upload;
 use myctx_types::{BlobPutResult, RecordPrefix, RecordUuid, SpaceName, UploadUuid};
 use myctx_wire::endpoints;
 use serde::Deserialize;
