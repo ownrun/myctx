@@ -142,6 +142,12 @@ pub async fn revoke_user_sessions(
 
     let outcome = if let Some(raw) = target_user {
         let user = resolve_user(&mut *tx, raw, true).await?;
+        if let Some(merged_into) = user.merged_into_user_id {
+            anyhow::bail!(
+                "cannot revoke sessions of retired user {:?} (merged into {merged_into})",
+                user.username
+            );
+        }
         sqlx::query(
             "UPDATE context.users
              SET tokens_valid_after = mcp.next_cutoff(tokens_valid_after)
@@ -159,6 +165,11 @@ pub async fn revoke_user_sessions(
             web_sessions_revoked: revoked.max(0) as u64,
         }
     } else {
+        // A merge locks two accounts in its own order.
+        sqlx::query("SELECT pg_advisory_xact_lock($1)")
+            .bind(USERS_LOCK_KEY)
+            .execute(&mut *tx)
+            .await?;
         let updated = sqlx::query(
             "UPDATE context.users
              SET tokens_valid_after = mcp.next_cutoff(tokens_valid_after)",
@@ -216,7 +227,8 @@ pub async fn create_user_invite(pool: &PgPool, args: &UsersInviteArgs) -> Result
         .execute(&mut *tx)
         .await?;
 
-    let target = resolve_user(&mut *tx, &args.user, false).await?;
+    // The row lock waits for a `disable` that is still running, which ends all invites.
+    let target = resolve_user(&mut *tx, &args.user, true).await?;
     if !target.enabled {
         anyhow::bail!(
             "cannot create invite for disabled user {:?}",

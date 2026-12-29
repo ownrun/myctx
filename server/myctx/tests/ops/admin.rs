@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use myctx_admin::auth::{
     UsersInviteArgs, UsersLinkArgs, UsersUnlinkArgs, create_user_invite, link_user_identity,
     list_user_identities, revoke_user_sessions, unlink_user_identity,
@@ -648,6 +648,17 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
     };
     let history_start = started(src_uid).await?;
 
+    // A sign-in can have a later date than its account. The merge must keep it.
+    sqlx::query(
+        "UPDATE mcp.user_identities SET tokens_valid_after = '2100-01-01Z' WHERE subject = 'sub-dave-old'",
+    )
+    .execute(&ctx_pool)
+    .await?;
+    sqlx::query("UPDATE context.users SET tokens_valid_after = '2020-01-01Z' WHERE id = $1")
+        .bind(src_uid.as_uuid())
+        .execute(&ctx_pool)
+        .await?;
+
     // Real merge succeeds, upgrades roles, preserves AAD decryptability, reparents identities, and retires `dave_old`!
     let merged = merge_users(
         &ctx_pool,
@@ -672,6 +683,21 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
     assert_eq!(merged.identities_reparented, 1);
     assert_eq!(merged.web_sessions_revoked, 1);
     assert_eq!(merged.invites_revoked, 1);
+    let cutoffs: Vec<(String, Option<bool>)> = sqlx::query_as(
+        "SELECT subject, tokens_valid_after = '2100-01-01Z' FROM mcp.user_identities
+         WHERE user_id = $1 ORDER BY 1",
+    )
+    .bind(dst_uid.as_uuid())
+    .fetch_all(&ctx_pool)
+    .await?;
+    assert_eq!(
+        cutoffs,
+        [
+            ("sub-dave-old".to_string(), Some(true)),
+            ("sub-dave-p2".to_string(), None),
+        ],
+        "the later date moves along and the other sign-in keeps its own"
+    );
     assert_eq!(
         started(dst_uid).await?,
         history_start,
@@ -761,6 +787,12 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
     let (_, _, post_ids) = list_user_identities(&ctx_pool, "dave").await?;
     assert_eq!(post_ids.len(), 2);
     assert!(enable_user(&ctx_pool, "dave_old").await.is_err());
+    // Its sign-ins belong to `dave` now, so these would report success and end nothing.
+    let disabled = disable_user(&ctx_pool, "dave_old").await;
+    let revoked = revoke_user_sessions(&ctx_pool, Some("dave_old")).await;
+    let refused = [disabled.err(), revoked.err()]
+        .map(|err| err.is_some_and(|err| err.to_string().contains("merged into")));
+    assert_eq!(refused, [true, true]);
 
     // Unlink one identity via CLI.
     unlink_user_identity(
@@ -772,6 +804,47 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
         },
     )
     .await?;
+
+    // An invite made while the account is being disabled must not survive.
+    let mut disabling = ctx_pool.begin().await?;
+    sqlx::query("UPDATE context.users SET enabled = FALSE WHERE id = $1")
+        .bind(dst_uid.as_uuid())
+        .execute(&mut *disabling)
+        .await?;
+    let invite_args = UsersInviteArgs {
+        user: "dave".to_string(),
+        provider: None,
+        email: None,
+        circles: vec![],
+        ttl_hours: 72,
+        public_base_url: Some(env.base_url.clone()),
+    };
+    let blocker: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *disabling)
+        .await?;
+    let disable_when_the_invite_waits = async {
+        while !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted AND $1 = ANY(pg_blocking_pids(pid)))",
+        )
+        .bind(blocker)
+        .fetch_one(&ctx_pool)
+        .await?
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        anyhow::Ok(disabling.commit().await?)
+    };
+    let (invite, committed) = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        tokio::join!(
+            create_user_invite(&ctx_pool, &invite_args),
+            disable_when_the_invite_waits
+        )
+    })
+    .await
+    .context("the invite did not wait for the change of the account")?;
+    committed?;
+    let message = invite.err().map(|err| err.to_string()).unwrap_or_default();
+    assert!(message.contains("disabled user"), "{message:?}");
 
     ctx_pool.close().await;
     Ok(())

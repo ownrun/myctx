@@ -552,6 +552,12 @@ pub async fn disable_user(pool: &PgPool, raw_user: &str) -> Result<u64> {
         .await?;
 
     let target = resolve_user(&mut *tx, raw_user, true).await?;
+    if let Some(merged_into) = target.merged_into_user_id {
+        anyhow::bail!(
+            "cannot disable retired user {:?} (merged into {merged_into})",
+            target.username
+        );
+    }
 
     sqlx::query(
         "UPDATE context.users
@@ -1226,12 +1232,19 @@ async fn apply_merge_documents_sources_and_identities(
         .execute(&mut **tx)
         .await?;
 
-    // Reparent `mcp.user_identities`.
-    sqlx::query("UPDATE mcp.user_identities SET user_id = $2 WHERE user_id = $1")
-        .bind(src.id.as_uuid())
-        .bind(dst.id.as_uuid())
-        .execute(&mut **tx)
-        .await?;
+    // Tokens are checked against the new account from now on. So the sign-ins keep the date of the old one, or a
+    // token that was revoked before the merge would work again.
+    sqlx::query(
+        "UPDATE mcp.user_identities i
+         SET user_id = $2,
+             tokens_valid_after = GREATEST(i.tokens_valid_after, NULLIF(u.tokens_valid_after, '-infinity'))
+         FROM context.users u
+         WHERE u.id = $1 AND i.user_id = u.id",
+    )
+    .bind(src.id.as_uuid())
+    .bind(dst.id.as_uuid())
+    .execute(&mut **tx)
+    .await?;
     Ok(())
 }
 
