@@ -517,18 +517,9 @@ may be found and what may be read cannot be in one row.
 - A note on a link belongs to the first layer, like a title. It is no place for a password.
 - Finding needs `context:read`. A token that has only `vault:read` finds only files.
 
-**Who may change what:**
-
-| Action | Person | An assistant also needs |
-| --- | --- | --- |
-| Create, change, Replace, attach | Write | The level [Edit](#29-what-an-assistant-may-do), and `context:write` for documents, `vault:write` for files, both to attach |
-| Archive and restore | Owner | The level Edit and the same rights |
-| Share, move to another space | Owner, as today | The level Edit, `sharing:write` and the right for the kind. An approval does not count here. For a sensitive record or a new owner: [the person allows it once](../actions.md#one-click) |
-| Change a sensitive record | Write | An approval to edit |
-| Make sensitive | Owner | The level Edit and the same rights |
-| Make ordinary | Owner | [The person allows it once](../actions.md#one-click) |
-| Delete | Owner | [The person allows it once](../actions.md#one-click). If the trash keeps nothing, it only gives a link to the console |
-| Restore from the trash | Owner | Not possible, only in the console |
+**Who may change what:** everybody with write access edits, and only owners share, move, archive, delete, or make a record
+sensitive or ordinary. An assistant needs its [level](#29-what-an-assistant-may-do) and scopes too, and for some changes the
+person. [The list of actions](../actions.md) has each of them, for the console and for assistants.
 
 Sharing or moving a sensitive record asks for confirmation, as today.
 

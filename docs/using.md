@@ -70,6 +70,8 @@ Earlier versions that v0.2.0 or an older release saved do not know their tags an
 
 <a name="password-manager"></a>
 
+**Nobody has tried the connection to Bitwarden or Vaultwarden with a real server and phone yet.** Only tests against a copy of the protocol exist.
+
 **The list of a password manager.** With Bitwarden or Vaultwarden, the server can know which logins, cards, notes and personal details you have. For each item it keeps, encrypted, what kind it is, its name, username, folder and collections, the names of your own fields, which secrets it has, and whether Bitwarden asks for the master password again before it shows them. It also keeps the web addresses and apps of a login, but of an address only the server and not the rest. It does not keep passwords, codes, the text of notes or any other secret. An assistant can search the list only after you turned on [**Use passwords**](sharing.md#agent-access) for it.
 
 1. In the web vault, open the security settings of your account and show the personal API key. It signs in, but it cannot open the vault. Never enter your master password in myctx.
@@ -87,8 +89,6 @@ The server reads the list once and then forgets the key of the vault. It never u
 3. Tell the assistant to go on. It gets this secret once, and for the next one you do all this again. If you change the item in between, the assistant has to ask again after you updated the list.
 
 The server does not save the secret, but the assistant and its provider have it from then on, and it can stay in the chat. Change it if you do not want that. If Bitwarden asks for your master password again before it shows an item, no assistant gets a secret of it. Turn that on in Bitwarden for what no assistant should ever see.
-
-**Nobody has tried any of this with a real server and phone yet.** Only tests against a copy of the protocol exist.
 
 <a name="find-a-source"></a>
 <a name="4-make-a-note-easier-to-find"></a>
