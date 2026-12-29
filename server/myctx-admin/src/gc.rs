@@ -1,5 +1,4 @@
-//! `myctx gc` and its second step alone, `myctx gc-blobs`. [`trash`](crate::trash) and [`blobs`](crate::blobs) do the
-//! work.
+//! `myctx gc` and its second step alone, `myctx gc-blobs`. `trash` and [`blobs`](crate::blobs) do the work.
 
 use std::time::Duration;
 

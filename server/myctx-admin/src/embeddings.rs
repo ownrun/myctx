@@ -14,7 +14,7 @@ use crate::owner::assert_owner;
 #[derive(Debug, Clone, Args)]
 pub struct EmbeddingsArgs {
     #[command(flatten)]
-    pub database: DatabaseUrlArg,
+    database: DatabaseUrlArg,
     #[command(subcommand)]
     action: Option<Action>,
 }

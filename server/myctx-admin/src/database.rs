@@ -84,7 +84,7 @@ impl DbCommand {
 pub struct DatabaseUrlArg {
     /// PostgreSQL owner (`context`) connection URL (defaults to DATABASE_URL or DATABASE_URL_FILE)
     #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
-    pub database_url: Option<String>,
+    pub(crate) database_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Args)]
@@ -92,21 +92,21 @@ pub struct UpgradeKeyArgs {
     /// File with the key of the secret fields that older versions had. The upgrade adds them to
     /// the text of their documents and needs the key once (defaults to MYCTX_SECRETS_KEY_FILE or MYCTX_SECRETS_KEY)
     #[arg(long)]
-    pub secrets_key_file: Option<String>,
+    secrets_key_file: Option<String>,
     /// File with the key of the logins of connected services that older versions had. The upgrade encrypts them with the
     /// key of the database and needs the old key once (defaults to MYCTX_SOURCES_KEY_FILE or MYCTX_SOURCES_KEY)
     #[arg(long)]
-    pub sources_key_file: Option<String>,
+    sources_key_file: Option<String>,
     #[command(flatten)]
-    pub recovery: RecoveryRecipientArg,
+    recovery: RecoveryRecipientArg,
 }
 
 #[derive(Debug, Clone, Args)]
 pub struct MigrateArgs {
     #[command(flatten)]
-    pub database: DatabaseUrlArg,
+    database: DatabaseUrlArg,
     #[command(flatten)]
-    pub keys: UpgradeKeyArgs,
+    keys: UpgradeKeyArgs,
 }
 
 #[derive(Debug, Clone, Args)]
