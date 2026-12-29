@@ -113,7 +113,7 @@ BEGIN
     END;
     RESET ROLE;
     IF got <> attempt.expected THEN problems := problems || format(E'\nattach, %s: %s', attempt.who, got); END IF;
-    -- Whoever cannot attach cannot detach either. Only a person detaches a sensitive file.
+    -- Whoever cannot attach cannot detach either.
     IF attempt.expected <> '23514' AND EXISTS (SELECT FROM context.records WHERE id = attempt.to_id) THEN
       INSERT INTO context.record_links (from_id, to_id, relation) VALUES (attempt.from_id, attempt.to_id, 'attachment')
         ON CONFLICT DO NOTHING;
@@ -121,10 +121,9 @@ BEGIN
         SET LOCAL ROLE myctx_user;
         DELETE FROM context.record_links WHERE from_id = attempt.from_id AND to_id = attempt.to_id;
         got := CASE WHEN FOUND THEN 'ok' ELSE 'none' END;
-      EXCEPTION WHEN insufficient_privilege THEN
-        GET STACKED DIAGNOSTICS got = PG_EXCEPTION_DETAIL;
+      EXCEPTION WHEN insufficient_privilege THEN got := SQLSTATE;
       END;
-      IF got <> (CASE WHEN attempt.expected <> 'ok' THEN 'none' WHEN attempt.agent IS NULL THEN 'ok' ELSE 'person_required' END) THEN
+      IF got <> (CASE WHEN attempt.expected = 'ok' THEN 'ok' ELSE 'none' END) THEN
         problems := problems || format(E'\ndetach, %s: %s', attempt.who, got);
       END IF;
       RESET ROLE;

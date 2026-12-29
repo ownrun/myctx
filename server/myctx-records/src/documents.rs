@@ -22,6 +22,7 @@ use self::links::{DocumentLinkDetailRow, load_document_links_by_dir};
 use self::save::{RecordPatch, patch_record_in_tx};
 use crate::Records;
 use crate::files::{FileRow, load_document_files, load_file_in_tx};
+use crate::imports::{SavedMail, saved_mail};
 
 /// Lookup key for fetching a document.
 #[derive(Debug, Clone)]
@@ -450,12 +451,20 @@ async fn get_document_detail_in_tx(
     Ok(rec)
 }
 
+/// A record that a person opened in the console.
+#[derive(Debug)]
+pub struct OpenedRecord {
+    pub record: DocumentDetailRecord,
+    pub text: RecordText,
+    pub mail: Option<SavedMail>,
+}
+
 /// Load a record with its text for a person in the console. If it is sensitive, write down who opened it.
 pub async fn open_document(
     Records { pools }: &Records,
     caller: &Caller,
     params: GetDocumentParams,
-) -> Result<(DocumentDetailRecord, RecordText), ServiceError> {
+) -> Result<OpenedRecord, ServiceError> {
     let mut tx = pools.begin_write_tx(caller).await?;
     let opened = open_document_in_tx(&mut tx, params, pools.keys()).await?;
     tx.commit().await.map_err(from_sqlx)?;
@@ -470,7 +479,7 @@ pub async fn patch_document(
     expected_revision: i32,
     patch: RecordPatch,
     params: GetDocumentParams,
-) -> Result<(DocumentDetailRecord, RecordText), ServiceError> {
+) -> Result<OpenedRecord, ServiceError> {
     let mut tx = pools.begin_write_tx(caller).await?;
     patch_record_in_tx(&mut tx, id, expected_revision, patch, pools.keys()).await?;
     // Return the exact version saved. A later writer may commit as soon as we release the row.
@@ -483,7 +492,7 @@ async fn open_document_in_tx(
     tx: &mut UserTx,
     params: GetDocumentParams,
     keys: &Keys,
-) -> Result<(DocumentDetailRecord, RecordText), ServiceError> {
+) -> Result<OpenedRecord, ServiceError> {
     let mut record = get_document_detail_in_tx(tx, params, keys).await?;
     let text = record
         .text
@@ -492,7 +501,11 @@ async fn open_document_in_tx(
     if record.sensitive {
         log_opened(tx, text.version_id).await?;
     }
-    Ok((record, text))
+    let mail = match record.kind {
+        RecordKind::Document => saved_mail(tx, record.id, keys).await?,
+        RecordKind::File => None,
+    };
+    Ok(OpenedRecord { record, text, mail })
 }
 
 pub fn compute_body_pagination(

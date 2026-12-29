@@ -3,7 +3,7 @@ use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use myctx_caller::{ErrorCode, ServiceError};
 use myctx_db::tx::UserTx;
-use myctx_db::{Keys, RowEntityUuid, RowValidated, from_sqlx};
+use myctx_db::{Keys, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 use myctx_types::{
     ExternalKey, IMPORTED_OCR_VERSION, LinkRelation, RecordPrefix, RecordUuid, SealedValue,
     Sha256Hex, ShortDescription, SpaceName, VersionUuid,
@@ -99,6 +99,40 @@ pub struct ImportedMessage<'a> {
     pub key: &'a ExternalKey,
     pub sender: Option<&'a str>,
     pub sent_at: Option<Timestamp>,
+}
+
+/// The mail that a document was imported from.
+#[derive(Debug)]
+pub struct SavedMail {
+    pub sender: Option<String>,
+    pub sent_at: Option<Timestamp>,
+}
+
+/// The mail that this document was imported from, if the caller may read the document and it is one mail and not a
+/// conversation. `None` too if nobody knows the sender and the date any more.
+pub(crate) async fn saved_mail(
+    tx: &mut UserTx,
+    document: RecordUuid,
+    keys: &Keys,
+) -> Result<Option<SavedMail>, ServiceError> {
+    let row = sqlx::query(
+        "SELECT i.sender::text AS body, i.sealed, i.sent_at FROM context.record_imports i
+         WHERE i.record_id = $1 AND i.external_key LIKE 'email:%'
+           AND num_nonnulls(i.sender, i.sealed, i.sent_at) > 0 AND NOT EXISTS (
+           SELECT FROM context.record_imports t WHERE t.record_id = $1 AND t.external_key LIKE 'thread:%')
+         LIMIT 1",
+    )
+    .bind(document.as_uuid())
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(from_sqlx)?;
+    row.map(|row| {
+        Ok(SavedMail {
+            sender: keys.text(document, &row)?,
+            sent_at: row.opt_timestamp("sent_at"),
+        })
+    })
+    .transpose()
 }
 
 /// Remember what a document was made from, after this transaction has saved it and its files. `files` has the contents

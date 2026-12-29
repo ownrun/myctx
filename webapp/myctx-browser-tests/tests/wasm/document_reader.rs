@@ -12,7 +12,7 @@ use myctx_browser_tests::fixtures::{
 use myctx_browser_tests::{NameMatch, Page, RouteAction, RouteRequest, WasmTestEnv};
 use myctx_console_api::access::{DocumentAclMutationResponse, DocumentMemberView};
 use myctx_console_api::records::{
-    ChangeRecordsRequest, ContentDocumentDetailResponse, UpdateContentDocumentRequest,
+    ChangeRecordsRequest, ContentDocumentDetailResponse, MailView, UpdateContentDocumentRequest,
 };
 use myctx_console_api::transfers::ContentFileTextResponse;
 use myctx_types::RecordUuid;
@@ -24,7 +24,7 @@ fn router_setup_email_doc(doc_id: RecordUuid) -> Result<ContentDocumentDetailRes
     let body = [
         "Email from Lee <lee@example.com> - Router Setup",
         "",
-        "- **From:** Lee <lee@example.com>",
+        "- **From:** somebody else",
         "- **To:** alice@example.com",
         "- **Date:** 2026-12-20T09:00:00Z",
         "",
@@ -43,6 +43,11 @@ fn router_setup_email_doc(doc_id: RecordUuid) -> Result<ContentDocumentDetailRes
     let mut doc = document_detail(doc_id, "alice", "Router Setup Email", body)?;
     doc.tags = vec!["network".to_string()];
     doc.external_key = Some("email:abc:42".to_string());
+    // The byline does not come from the text, which a person can change.
+    doc.mail = Some(MailView {
+        from: Some("Lee <lee@example.com>".to_string()),
+        sent_at: Some(myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 9, 0, 0)),
+    });
     doc.version = 2;
     doc.revision = 2;
     doc.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 9, 0, 0);

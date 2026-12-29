@@ -728,14 +728,14 @@ pub async fn import_keys(env: &TestServer) -> Result<()> {
     assert_eq!(upserted["id"], owner_keyed["id"]);
     assert_eq!(upserted["outcome"], "updated");
 
-    // More rights for the assistant would help with an ordinary document.
+    // An approval would help with an ordinary document too.
     let id = json_str(&owner_keyed, "id")?;
     let detach = json!({
         "id": id, "expected_revision": upserted["revision"], "clear_fields": ["external_key"],
         "reason": "test"
     });
     set_level(&alice, "read").await?;
-    env.tool_err(&alice_jwt, "save_record", detach, "WRITE_ACCESS_DENIED")
+    env.tool_err(&alice_jwt, "save_record", detach, "APPROVAL_REQUIRED")
         .await?;
     set_level(&alice, "edit").await?;
 
@@ -744,20 +744,20 @@ pub async fn import_keys(env: &TestServer) -> Result<()> {
     let again = json!({ "title": "Replacement", "external_key": thread_key, "reason": "test" });
     env.tool_err(&alice_jwt, "save_record", again, "APPROVAL_REQUIRED")
         .await?;
-    // That does not cover the key itself. The assistant learns it before it asks, and also afterwards.
+    // Also to change the key, or to change something else without the key.
     let revision = &alice
         .get_json(&format!("/api/content/records/{id}"))
         .await?["revision"];
     let mut detach = json!({
         "id": id, "expected_revision": revision, "clear_fields": ["external_key"], "reason": "test"
     });
-    env.tool_err(&alice_jwt, "save_record", detach.clone(), "PERSON_REQUIRED")
-        .await?;
-    // Nor would it help to let the assistant change documents.
-    set_level(&alice, "read").await?;
-    env.tool_err(&alice_jwt, "save_record", detach.clone(), "PERSON_REQUIRED")
-        .await?;
-    set_level(&alice, "edit").await?;
+    env.tool_err(
+        &alice_jwt,
+        "save_record",
+        detach.clone(),
+        "APPROVAL_REQUIRED",
+    )
+    .await?;
     detach["clear_fields"] = json!(["ends_on"]);
     env.tool_err(
         &alice_jwt,
@@ -775,13 +775,111 @@ pub async fn import_keys(env: &TestServer) -> Result<()> {
         .tool_ok(&alice_jwt, "create_approval_link", args)
         .await?;
     alice.answer(&asked, Some(ApprovalTime::OneDay)).await?;
-    for level in ["read", "edit"] {
-        set_level(&alice, level).await?;
-        env.tool_err(&alice_jwt, "save_record", detach.clone(), "PERSON_REQUIRED")
-            .await?;
-    }
-    detach["clear_fields"] = json!(["ends_on"]);
+    set_level(&alice, "read").await?;
     env.tool_ok(&alice_jwt, "save_record", detach).await?;
+    let document = alice
+        .get_json(&format!("/api/content/records/{id}"))
+        .await?;
+    assert_eq!(document["external_key"], Value::Null);
+    Ok(())
+}
+
+/// An edit of this sensitive document. Outside of the selection the document does not exist, and in it the edit needs an
+/// approval. A denial holds for a day. At the end the approval is there.
+async fn only_with_approval(
+    env: &TestServer,
+    document: &str,
+    other: &str,
+    tool: &str,
+    edit: &Value,
+) -> Result<()> {
+    let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
+    set_limits(&alice, "edit", &[other]).await?;
+    env.tool_err(&jwt, tool, edit.clone(), "NOT_FOUND").await?;
+    set_limits(&alice, "edit", &[document]).await?;
+    env.tool_err(&jwt, tool, edit.clone(), "APPROVAL_REQUIRED")
+        .await?;
+    let ask = async || {
+        let args = json!({ "edit_ids": [document], "reason": "test" });
+        env.tool_ok(&jwt, "create_approval_link", args).await
+    };
+    alice.answer(&ask().await?, None).await?;
+    assert_eq!(ask().await?["records"][0]["status"], "denied");
+    env.tool_err(&jwt, tool, edit.clone(), "APPROVAL_REQUIRED")
+        .await?;
+    let agent = alice.get_json("/api/agents").await?;
+    let denials = format!("/api/agents/{}/denials", json_str(&agent[0], "id")?);
+    alice.delete_json(&denials, None, StatusCode::OK).await?;
+    alice
+        .answer(&ask().await?, Some(ApprovalTime::OneDay))
+        .await?;
+    Ok(())
+}
+
+/// Detaching a sensitive file follows the selection, the approvals and the denials of its document.
+pub async fn detaching_a_sensitive_file(env: &TestServer) -> Result<()> {
+    let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
+    let note = |title: &str| json!({ "title": title, "body": "plain", "reason": "test" });
+    let document = env.tool_ok(&jwt, "save_record", note("Bank")).await?;
+    let document = json_str(&document, "id")?;
+    let other = env.tool_ok(&jwt, "save_record", note("Other")).await?;
+    let scan = NewFile {
+        space: &env.alice_space,
+        filename: "scan.txt",
+        mime_type: "text/plain",
+        sensitive: true,
+        attach_to: Some(document.parse()?),
+    };
+    let scan = env.add_file(env.alice_id, scan, b"scan").await?.to_string();
+    alice.set_sensitive(document, true).await?;
+    let (tool, detach) = (
+        "manage_record_links",
+        json!({ "action": "unlink", "from_id": document, "to_id": scan, "relation": "attachment", "reason": "test" }),
+    );
+    only_with_approval(env, document, json_str(&other, "id")?, tool, &detach).await?;
+    // The approval is for the document. It does not tell anything about a file outside of the selection.
+    env.tool_err(&jwt, tool, detach.clone(), "NOT_FOUND")
+        .await?;
+    set_limits(&alice, "edit", &[document, &scan]).await?;
+    env.tool_ok(&jwt, tool, detach).await?;
+    let document = alice
+        .get_json(&format!("/api/content/records/{document}"))
+        .await?;
+    assert_eq!(document["files"], json!([]));
+    Ok(())
+}
+
+/// Removing an import key follows the selection, the approvals and the denials of its document.
+pub async fn removing_an_import_key(env: &TestServer) -> Result<()> {
+    let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
+    let note = |title: &str| json!({ "title": title, "body": "plain", "reason": "test" });
+    let document = env.tool_ok(&jwt, "save_record", note("Mail")).await?;
+    let document = json_str(&document, "id")?;
+    let other = env.tool_ok(&jwt, "save_record", note("Other")).await?;
+    let key = format!("email:{}:1", Uuid::now_v7().simple());
+    sqlx::query("UPDATE context.records SET external_key = $2 WHERE id = $1::uuid")
+        .bind(document)
+        .bind(&key)
+        .execute(&env.ephemeral_admin_pool)
+        .await?;
+    alice.set_sensitive(document, true).await?;
+    let path = format!("/api/content/records/{document}");
+    let before = alice.get_json(&path).await?;
+    assert_eq!(before["external_key"], json!(key));
+    let clear = json!({
+        "id": document, "expected_revision": before["revision"], "clear_fields": ["external_key"], "reason": "test"
+    });
+    only_with_approval(
+        env,
+        document,
+        json_str(&other, "id")?,
+        "save_record",
+        &clear,
+    )
+    .await?;
+    assert_eq!(alice.get_json(&path).await?["external_key"], json!(key));
+    env.tool_ok(&jwt, "save_record", clear).await?;
+    assert_eq!(alice.get_json(&path).await?["external_key"], Value::Null);
     Ok(())
 }
 

@@ -827,23 +827,27 @@ pub async fn originals_of_sensitive_records(env: &TestServer) -> Result<()> {
     env.tool_ok(&jwt, "manage_record", into).await?;
     env.tool_err(&jwt, preview, lease.clone(), "APPROVAL_REQUIRED")
         .await?;
-    // The assistant cannot hide which document the file belongs to, or that the document came from there.
+    // It may detach the file and take the import key away, but the server still knows where both came from.
     let detach = json!({ "action": "unlink", "from_id": scan, "to_id": file, "relation": "attachment", "reason": "test" });
-    // Also from a sensitive document. An approval would not help, so it does not ask for one.
-    alice.set_sensitive(scan, true).await?;
-    env.tool_err(
-        &jwt,
-        "manage_record_links",
-        detach.clone(),
-        "PERSON_REQUIRED",
-    )
-    .await?;
-    // For an ordinary file, or without such a link, the approval is what is missing.
-    let mut other = detach.clone();
-    other["to_id"] = json!(thread);
-    env.tool_err(&jwt, "manage_record_links", other, "APPROVAL_REQUIRED")
+    env.tool_ok(&jwt, "manage_record_links", detach.clone())
         .await?;
-    alice.set_sensitive(file, false).await?;
+    let revision = &record(&alice, &json!(scan)).await?["revision"];
+    let clear = json!({ "id": scan, "expected_revision": revision, "clear_fields": ["external_key"], "reason": "test" });
+    env.tool_ok(&jwt, "save_record", clear).await?;
+    let refused = env
+        .tool_err(&jwt, preview, lease.clone(), "APPROVAL_REQUIRED")
+        .await?;
+    assert!(refused.to_string().contains(file), "{refused}");
+    // From a sensitive document only with an approval to edit it.
+    let attach = json!({ "to_id": file, "relation": "attachment" });
+    alice
+        .post_json(
+            &format!("/api/content/records/{scan}/links"),
+            attach,
+            StatusCode::OK,
+        )
+        .await?;
+    alice.set_sensitive(scan, true).await?;
     env.tool_err(
         &jwt,
         "manage_record_links",
@@ -851,34 +855,24 @@ pub async fn originals_of_sensitive_records(env: &TestServer) -> Result<()> {
         "APPROVAL_REQUIRED",
     )
     .await?;
-    alice.set_sensitive(file, true).await?;
-    alice.set_sensitive(scan, false).await?;
-    let revision = &record(&alice, &json!(scan)).await?["revision"];
-    let clear = json!({ "id": scan, "expected_revision": revision, "clear_fields": ["external_key"], "reason": "test" });
-    for (tool, item) in [
-        ("manage_record_links", detach),
-        ("save_record", clear.clone()),
-    ] {
-        env.tool_err(&jwt, tool, item, "PERSON_REQUIRED").await?;
+    let ask = json!({ "edit_ids": [scan], "reason": "detach the scan" });
+    let asked = env.tool_ok(&jwt, "create_approval_link", ask).await?;
+    alice.answer(&asked, Some(ApprovalTime::OneDay)).await?;
+    // The approval goes on while the document is archived, but its links stay as they are until it is restored.
+    for (action, code) in [("archive", Some("DOCUMENT_ARCHIVED")), ("restore", None)] {
+        let call = json!({ "ids": [scan], "action": action, "reason": "test" });
+        env.tool_ok(&jwt, "manage_record", call).await?;
+        let detach = detach.clone();
+        match code {
+            Some(code) => {
+                env.tool_err(&jwt, "manage_record_links", detach, code)
+                    .await?
+            }
+            None => env.tool_ok(&jwt, "manage_record_links", detach).await?,
+        };
     }
-    // More rights for the assistant would not help. It does not hear of a file that it cannot find.
-    let agent = alice.get_json("/api/agents").await?;
-    let agent = format!("/api/agents/{}", json_str(&agent[0], "id")?);
-    for (selected, level, code) in [
-        (false, "read", Some("PERSON_REQUIRED")),
-        (true, "read", Some("WRITE_ACCESS_DENIED")),
-        (false, "edit", None),
-    ] {
-        let limits = json!({
-            "revision": alice.get_json(&agent).await?["revision"], "selected": selected, "level": level,
-            "records": if selected { json!([scan]) } else { json!([]) }, "circles": []
-        });
-        alice.put_status(&agent, limits, StatusCode::OK).await?;
-        if let Some(code) = code {
-            env.tool_err(&jwt, "save_record", clear.clone(), code)
-                .await?;
-        }
-    }
+    let document = record(&alice, &json!(scan)).await?;
+    assert_eq!(document["files"], json!([]));
     // An archived file protects the original too, and the person can let the assistant read both.
     let revision = record(&alice, &json!(file)).await?["revision"].clone();
     let seen = shown([(file, revision)], json!({}));

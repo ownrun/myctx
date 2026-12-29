@@ -40,6 +40,7 @@ fn sample_doc(
         files: Vec::new(),
         contents: None,
         attached_to: Vec::new(),
+        mail: None,
     })
 }
 

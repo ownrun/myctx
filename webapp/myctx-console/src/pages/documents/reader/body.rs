@@ -7,7 +7,6 @@ use myctx_console_api::records::ContentDocumentDetailResponse;
 use myctx_types::{RecordUuid, SpaceName, Username};
 
 use super::edit::EditorController;
-use super::email::ParsedEmailBody;
 use super::model::documents_at;
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::components::RouteLink;
@@ -15,7 +14,7 @@ use crate::editor::SaveBanner;
 use crate::routes::{ConsoleRoute, FlashMessage};
 use crate::ui::{
     AliveGuard, CopyButton, CopyFeedback, GenCounter, Icon, IconName, IconSize, MarkdownBodyView,
-    format_email_date,
+    format_email_date_ts,
 };
 
 #[component]
@@ -177,7 +176,6 @@ pub(super) fn ReaderReadContent(
     is_editing: Memo<bool>,
     doc_state: ReadSignal<Option<Result<ContentDocumentDetailResponse, ApiClientError>>>,
     set_doc_state: WriteSignal<Option<Result<ContentDocumentDetailResponse, ApiClientError>>>,
-    parsed_email: Memo<Option<ParsedEmailBody>>,
     display_body: Signal<String>,
     collapsed_sections: ReadSignal<BTreeSet<String>>,
     set_collapsed_sections: WriteSignal<BTreeSet<String>>,
@@ -225,10 +223,10 @@ pub(super) fn ReaderReadContent(
                 }}
             </div>
 
-            {move || parsed_email.get().and_then(|p| p.envelope).map(|env| {
-                let from_str = env.from.unwrap_or_default();
-                let raw_date = env.date.unwrap_or_default();
-                let date_str = format_email_date(&raw_date);
+            {move || doc_state.get().and_then(Result::ok).and_then(|doc| doc.mail).map(|mail| {
+                let from_str = mail.from.unwrap_or_default();
+                let date_str = mail.sent_at.map(format_email_date_ts).unwrap_or_default();
+                let raw_date = mail.sent_at.map(|at| at.to_string()).unwrap_or_default();
                 let has_from = !from_str.is_empty();
                 let has_date = !date_str.is_empty();
                 (has_from || has_date).then(|| view! {

@@ -481,7 +481,7 @@ pub fn DocumentReaderView(
         doc_state
             .get()
             .and_then(Result::ok)
-            .map(|d| extract_email_envelope(&d.body, d.external_key.as_deref()))
+            .map(|d| extract_email_envelope(&d.body, d.mail.is_some()))
     });
     let display_body =
         Signal::derive(move || parsed_email.get().map(|p| p.body).unwrap_or_default());
@@ -717,7 +717,6 @@ pub fn DocumentReaderView(
                                                         is_editing=edit.is_editing
                                                         doc_state=doc_state
                                                         set_doc_state=set_doc_state
-                                                        parsed_email=parsed_email
                                                         display_body=display_body
                                                         collapsed_sections=collapsed_sections
                                                         set_collapsed_sections=set_collapsed_sections

@@ -722,6 +722,7 @@ mod tests {
             files: Vec::new(),
             contents: None,
             attached_to: Vec::new(),
+            mail: None,
         })
     }
 

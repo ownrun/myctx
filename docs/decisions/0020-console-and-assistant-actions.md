@@ -134,9 +134,8 @@ For everybody who can `write` the record, or in the space for something new.
 1. On a document, the person needs `write` there too.
 2. The person needs `read` on the other record. Only the first record counts as ordinary or sensitive.
 
-**Refused for assistants until something else is built:** detaching a sensitive file, and changing or removing the import key of something sensitive or of a document with a
-sensitive file. The server uses both to find the original mail or scan. Once
-[it remembers by itself what it imported](0021-crate-layering.md#28-the-text-belongs-to-the-person), these are edits like the others.
+Detaching a sensitive file, and changing or removing an import key, are edits like the others. The server does not need them to find the original mail or scan, because
+[it remembers by itself what it imported](0021-crate-layering.md#28-the-text-belongs-to-the-person).
 
 If an assistant attaches a new file to a sensitive document, the file becomes sensitive too. In the console the person chooses.
 

@@ -2,7 +2,6 @@
 //! search aliases and first ACLs.
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
-use myctx_access::rights::check_assistant;
 use myctx_access::sharing::share_new;
 use myctx_access::{MemberOrder, load_document_acl_rows};
 use myctx_caller::{Caller, ErrorCode, ServiceError, VersionConflictDetails};
@@ -265,27 +264,6 @@ async fn set_document_key(
         .map_err(from_sqlx)
 }
 
-/// Say why an assistant may not change the key of an import. More rights for the assistant do not help if the document
-/// or an attached file is sensitive. The assistant learns nothing here about a file that it cannot find.
-async fn check_import_key(tx: &mut UserTx, id: RecordUuid) -> Result<(), ServiceError> {
-    let checked = check_assistant(tx, id, false).await;
-    if let Err(err) = &checked
-        && err.code() == ErrorCode::WriteAccessDenied
-        && sqlx::query_scalar(
-            "SELECT EXISTS (SELECT FROM context.records WHERE id = $1 AND sensitive)
-               OR EXISTS (SELECT FROM context.record_links l JOIN context.records f ON f.id = l.to_id
-                 WHERE l.from_id = $1 AND l.relation = 'attachment' AND f.sensitive)",
-        )
-        .bind(id.as_uuid())
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(from_sqlx)?
-    {
-        return Err(ServiceError::person_required());
-    }
-    checked
-}
-
 /// Update an active document or file at the revision that the caller has seen.
 pub async fn update_document(
     Records { pools }: &Records,
@@ -303,16 +281,7 @@ pub async fn update_document(
                     aliases,
                     external_key,
                 } = params;
-                let before = check_edit(tx, id, expected_revision).await;
-                if let Err(err) = &before
-                    && err.code() == ErrorCode::ApprovalRequired
-                    && let Some(key) = &external_key
-                    && changes_import_key(tx, id, key.as_ref()).await?
-                {
-                    // An approval to edit does not cover this key, so do not send the assistant to ask for one.
-                    check_import_key(tx, id).await?;
-                }
-                let before = before?;
+                let before = check_edit(tx, id, expected_revision).await?;
                 if external_key.is_some()
                     && before.validated::<RecordKind>("kind")? == RecordKind::File
                 {
@@ -327,9 +296,7 @@ pub async fn update_document(
                 if let Some(key) = external_key {
                     let (import_key, own_key) = split_key(key.as_ref());
                     if changes_import_key(tx, id, key.as_ref()).await? {
-                        // An approval does not cover this key. PostgreSQL would only skip the row.
-                        check_import_key(tx, id).await?;
-                        sqlx::query("UPDATE context.records SET external_key = $2 WHERE id = $1")
+                        sqlx::query("SELECT context.set_import_key($1, $2)")
                             .bind(id.as_uuid())
                             .bind(import_key)
                             .execute(&mut **tx)

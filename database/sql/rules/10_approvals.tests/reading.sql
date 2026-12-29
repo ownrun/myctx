@@ -42,6 +42,7 @@ DECLARE
 BEGIN
   SET LOCAL ROLE myctx_user;
   PERFORM pg_temp.console(mom);
+  INSERT INTO context.circles (name) VALUES ('r_home');
   bank := context.add_record('document', 'r_mom', 'Bank', p_sensitive => true, p_sealed => pg_temp.seal('pin 1'));
   scan := context.add_record('file', 'r_mom', 'scan.txt', p_sensitive => true, p_sealed => pg_temp.seal('front'), p_mime => 'text/plain', p_checksum => pg_temp.blob('blurred'));
   other := context.add_record('document', 'r_mom', 'Other', p_sensitive => true, p_sealed => pg_temp.seal('pin 9'));
@@ -94,7 +95,7 @@ BEGIN
   PERFORM pg_temp.same('after a save and a new file', pg_temp.read(bank) || ', ' || pg_temp.read(scan),
     '4|Bank account|pin 4, 4|front.txt|front side|new');
   FOREACH attempt IN ARRAY ARRAY[
-    format('UPDATE context.records SET space = ''r_mom'', external_key = ''x'' WHERE id = %L', bank),
+    format('UPDATE context.records SET space = ''r_home'' WHERE id = %L', bank),
     format('INSERT INTO context.record_members (record_id, user_id, role) VALUES (%L, %L, ''read'')', bank, lee)
   ] LOOP
     BEGIN

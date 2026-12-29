@@ -101,6 +101,16 @@ async fn import_keys() -> Result<()> {
 }
 
 #[tokio::test]
+async fn detaching_a_sensitive_file() -> Result<()> {
+    with_server(async |env| saving::detaching_a_sensitive_file(env).await).await
+}
+
+#[tokio::test]
+async fn removing_an_import_key() -> Result<()> {
+    with_server(async |env| saving::removing_an_import_key(env).await).await
+}
+
+#[tokio::test]
 async fn a_key_removed_during_a_save() -> Result<()> {
     with_server(async |env| saving::a_key_removed_during_a_save(env).await).await
 }

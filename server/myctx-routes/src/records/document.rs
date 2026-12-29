@@ -11,15 +11,13 @@ use myctx_access::MemberOrder;
 use myctx_caller::{ErrorCode, ServiceError};
 use myctx_console_api::endpoints;
 use myctx_console_api::records::{
-    ContentDocumentDetailResponse, DocumentDetailQuery, UpdateContentDocumentRequest,
+    ContentDocumentDetailResponse, DocumentDetailQuery, MailView, UpdateContentDocumentRequest,
 };
 use myctx_records::documents as documents_domain;
 use myctx_records::documents::compute_body_pagination;
 use myctx_records::documents::save::RecordPatch;
 use myctx_records::documents::save::VersionedMutationError;
-use myctx_records::documents::{
-    DocumentDetailRecord, DocumentLookup, GetDocumentParams, RecordText,
-};
+use myctx_records::documents::{DocumentLookup, GetDocumentParams, OpenedRecord};
 use myctx_types::{AuditReason, DocumentBody, RecordPrefix, RecordTitle, RecordUuid, Tag};
 use serde::{Deserialize, Deserializer};
 
@@ -63,7 +61,11 @@ fn detail_params(
 }
 
 fn render_detail(
-    (raw, text): (DocumentDetailRecord, RecordText),
+    OpenedRecord {
+        record: raw,
+        text,
+        mail,
+    }: OpenedRecord,
     body_offset: i32,
 ) -> ContentDocumentDetailResponse {
     let returned_chars = text.body.chars().count();
@@ -103,6 +105,10 @@ fn render_detail(
         files: raw.files.into_iter().filter_map(file_view).collect(),
         contents: raw.file.and_then(file_view),
         attached_to,
+        mail: mail.map(|mail| MailView {
+            from: mail.sender,
+            sent_at: mail.sent_at,
+        }),
     }
 }
 
