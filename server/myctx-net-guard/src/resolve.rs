@@ -1,5 +1,5 @@
 use std::io;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
 use tokio::time::timeout;
@@ -53,17 +53,22 @@ fn check_addresses(
         return Err(ResolveError::NoAddresses(host.into()));
     }
 
-    let allow_private = allowed_private_hosts.iter().any(|allowed| {
-        allowed
-            .trim()
-            .trim_matches(['[', ']'])
-            .eq_ignore_ascii_case(host)
-    });
+    let host_key = one_spelling(host);
+    let allow_private = allowed_private_hosts
+        .iter()
+        .any(|allowed| one_spelling(allowed) == host_key);
     if !allow_private && let Some(addr) = addrs.iter().find(|addr| is_non_public_ip(addr.ip())) {
         tracing::warn!(%host, resolved_ip = %addr.ip(), "refusing connection to non-public IP");
         return Err(ResolveError::NonPublic(host.into()));
     }
     Ok(addrs)
+}
+
+/// An IPv6 address can be written in several ways, and a URL changes how the person wrote it.
+fn one_spelling(host: &str) -> String {
+    let host = host.trim().trim_matches(['[', ']']);
+    host.parse::<IpAddr>()
+        .map_or_else(|_a_name| host.to_ascii_lowercase(), |ip| ip.to_string())
 }
 
 #[cfg(test)]
@@ -99,6 +104,8 @@ mod tests {
     #[case("127.0.0.1", "127.0.0.1")]
     #[case("::1", "[::1]")]
     #[case("LOCALHOST", " localhost ")]
+    #[case("::1", "0:0:0:0:0:0:0:1")]
+    #[case("0:0:0:0:0:0:0:1", "[::1]")]
     #[tokio::test]
     async fn returns_addresses_of_allowlisted_hosts(#[case] host: &str, #[case] allowed: &str) {
         let result = resolve_public_host(host, 1143, &[allowed.into()], DEADLINE).await;
