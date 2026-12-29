@@ -32,6 +32,8 @@ pub enum Error {
     UnexpectedAnswer,
     #[error("the server refused the API key, or the email address belongs to another account")]
     LoginRefused,
+    #[error("the account uses the new encryption of Bitwarden, which is not supported yet")]
+    NewEncryption,
     #[error("the account has no key pair: sign in once with an app of Bitwarden")]
     NoKeyPair,
     #[error("the approval expired")]

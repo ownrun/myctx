@@ -184,6 +184,9 @@ fn answer(state: &mut State, head: &str, path: &str, body: &str) -> (u16, String
     if !head.contains("\r\ndevice-type: 8") {
         return (400, "no device type".into());
     }
+    if !head.contains("\r\nbitwarden-client-version: 2026.10.0") {
+        return (400, json!({"error": "version_header_missing"}).to_string());
+    }
     let is_open = path == "/identity/connect/token" || path.starts_with("/api/auth-requests");
     if !is_open && !head.contains("\r\nauthorization: bearer test-token") {
         return (401, String::new());
@@ -531,6 +534,7 @@ async fn errors_do_not_quote_secrets() -> anyhow::Result<()> {
 #[rstest]
 #[case(400, "{}".to_owned(), "LoginRefused")]
 #[case(401, String::new(), "LoginRefused")]
+#[case(400, r#"{"error": "invalid_client_version"}"#.to_owned(), "NewEncryption")]
 #[case(302, String::new(), "Redirect")]
 #[case(503, String::new(), "Status(503)")]
 #[case(200, "<html>".to_owned(), "UnexpectedAnswer")]

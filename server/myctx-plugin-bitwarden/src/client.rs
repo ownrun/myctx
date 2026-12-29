@@ -4,9 +4,9 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use myctx_outbound::resolve_public_host;
-use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue};
+use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use reqwest::redirect::Policy;
-use reqwest::{Client, RequestBuilder};
+use reqwest::{Client, RequestBuilder, Response};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use url::{Host, Url, form_urlencoded};
@@ -23,6 +23,10 @@ const MAX_TEXT: usize = 512;
 /// "Linux" in the list of devices of the account. The server wants the same type in every request.
 const DEVICE_TYPE: &str = "8";
 const DEVICE_NAME: &str = "myctx";
+/// The apps of Bitwarden up to this version cannot read accounts with the new encryption, and neither can we. So the
+/// server refuses such an account at once. Without a version it refuses every account. Raise it only together with
+/// support for what the newer apps can read.
+const CLIENT_VERSION: &str = "2026.10.0";
 
 /// Where the vault is, and the personal API key of its owner. It has no `Debug`, and the secret is wiped.
 pub struct Login {
@@ -119,6 +123,10 @@ impl Connection {
         struct Token {
             access_token: String,
         }
+        #[derive(Default, Deserialize)]
+        struct Refusal {
+            error: Option<String>,
+        }
 
         // Vaultwarden also takes names with underscores, the server of Bitwarden only these.
         let device = login.device.to_string();
@@ -138,10 +146,16 @@ impl Connection {
             .post(self.address("/identity/connect/token"))
             .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
             .body(form);
-        let token: Token = match fetch(request, MAX_ANSWER_BYTES).await {
-            Err(Error::Status(400 | 401 | 403)) => return Err(Error::LoginRefused),
-            answer => answer?,
-        };
+        let response = send(request).await?;
+        if matches!(response.status().as_u16(), 400 | 401 | 403) {
+            // A refusal without a reason that we can read is still one.
+            let refusal: Refusal = read(response, MAX_ANSWER_BYTES).await.unwrap_or_default();
+            return Err(match refusal.error.as_deref() {
+                Some("invalid_client_version") => Error::NewEncryption,
+                _ => Error::LoginRefused,
+            });
+        }
+        let token: Token = read_success(response, MAX_ANSWER_BYTES).await?;
         let token = Zeroizing::new(format!("Bearer {}", token.access_token));
         let mut token =
             HeaderValue::from_str(&token).map_err(|_not_a_token| Error::UnexpectedAnswer)?;
@@ -189,8 +203,12 @@ fn pinned_client(name: Option<&str>, addresses: &[SocketAddr]) -> Result<Client,
     let headers = HeaderMap::from_iter([
         (ACCEPT, HeaderValue::from_static("application/json")),
         (
-            reqwest::header::HeaderName::from_static("device-type"),
+            HeaderName::from_static("device-type"),
             HeaderValue::from_static(DEVICE_TYPE),
+        ),
+        (
+            HeaderName::from_static("bitwarden-client-version"),
+            HeaderValue::from_static(CLIENT_VERSION),
         ),
     ]);
     let builder = Client::builder()
@@ -211,14 +229,29 @@ pub(crate) async fn fetch<T: DeserializeOwned>(
     request: RequestBuilder,
     max_bytes: usize,
 ) -> Result<T, Error> {
-    let mut response = request.send().await?;
-    let status = response.status();
-    if status.is_redirection() {
+    read_success(send(request).await?, max_bytes).await
+}
+
+async fn send(request: RequestBuilder) -> Result<Response, Error> {
+    let response = request.send().await?;
+    if response.status().is_redirection() {
         return Err(Error::Redirect);
     }
+    Ok(response)
+}
+
+async fn read_success<T: DeserializeOwned>(
+    response: Response,
+    max_bytes: usize,
+) -> Result<T, Error> {
+    let status = response.status();
     if !status.is_success() {
         return Err(Error::Status(status.as_u16()));
     }
+    read(response, max_bytes).await
+}
+
+async fn read<T: DeserializeOwned>(mut response: Response, max_bytes: usize) -> Result<T, Error> {
     let mut body = Zeroizing::new(Vec::new());
     while let Some(chunk) = response.chunk().await? {
         if body.len() + chunk.len() > max_bytes {
