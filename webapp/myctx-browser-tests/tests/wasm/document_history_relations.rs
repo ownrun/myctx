@@ -38,6 +38,7 @@ fn version_summary(
         ends_on: detail.ends_on,
         body_chars: 20,
         contents: None,
+        new_readers: None,
     }
 }
 
@@ -75,6 +76,7 @@ async fn history_panel_shows_metadata_diff_and_drops_stale_cmp_on_snapshot() -> 
         current_version: 2,
         revision: 2,
         hidden_earlier_versions: false,
+        who_can_open: "Only you can open it.".to_string(),
         versions: vec![
             version_summary(&v2, &["body", "tags"]),
             version_summary(&v1, &["title", "body"]),
@@ -304,6 +306,7 @@ async fn history_rail_compare_with_v1_switches_to_diff_view() -> Result<()> {
         current_version: 2,
         revision: 2,
         hidden_earlier_versions: false,
+        who_can_open: "Only you can open it.".to_string(),
         versions: vec![
             version_summary(&v2, &["body"]),
             version_summary(&v1, &["body"]),

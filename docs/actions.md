@@ -58,7 +58,7 @@ What confirms an action depends on what can go wrong:
 | Upload or replace a file | No | No | Approval to replace one, or to add one to a sensitive document | `POST /api/content/files`, `POST /api/content/files/multipart/init`, `PUT /api/content/files/multipart/{upload_id}/parts/{part_number}`, `GET /api/content/files/multipart/{upload_id}/status`, `POST /api/content/files/multipart/{upload_id}/complete`, `DELETE /api/content/files/multipart/{upload_id}` | `upload_file`, `create_upload_link` |
 | Link two documents, or attach a file | No | No | Approval | `POST /api/content/records/{id}/links` | `manage_record_links: link` |
 | Remove a link, or detach a file | Dialog | No | Approval | `DELETE /api/content/records/{id}/links` | `manage_record_links: unlink` |
-| Go back to an earlier version | Dialog | No | Approval | `POST /api/content/records/{id}/versions/{version}/restore` | `manage_record: restore_version` |
+| Go back to an earlier version | Dialog. It names who cannot read that version now | No | Approval | `POST /api/content/records/{id}/versions/{version}/restore` | `manage_record: restore_version` |
 
 ### 2.3 Share and move
 
@@ -92,7 +92,7 @@ In the console, the server says when to ask, and what the change does. It asks w
 | Archive | Dialog | No | No | `POST /api/content/records/archive` | `manage_record: archive` |
 | Restore from the archive | Dialog, but not for **Restore all** in [what assistants did](sharing.md#what-assistants-did) | No | No | `POST /api/content/records/restore` | `manage_record: restore` |
 | Delete a record or an earlier version | Dialog | One click | One click | `POST /api/content/records/delete`, `POST /api/content/records/{id}/versions/{version}/delete` | `manage_record: delete` |
-| See the trash, or restore from it | No | It gives a link to the page | It gives a link to the page | `GET /api/trash`, `POST /api/trash/{id}/restore` | `orient` |
+| See the trash, or restore from it | Dialog to restore. It says who can open it then | It gives a link to the page | It gives a link to the page | `GET /api/trash`, `GET /api/trash/{id}/who-can-open`, `POST /api/trash/{id}/restore` | `orient` |
 | Delete for good now | Dialog | It gives a link to the page | It gives a link to the page | `POST /api/trash/{id}/delete-now` | `orient` |
 
 <a name="archived-and-deleted"></a>

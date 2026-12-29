@@ -4,7 +4,7 @@ use myctx_console_api::records::{
     ContentDocumentMutationResponse, ContentDocumentVersionsResponse, CreateDocumentLinkRequest,
     DeleteDocumentLinkRequest, DeleteDocumentLinkResponse, DeleteNowRequest, DeleteRecordResponse,
     DocumentDetailQuery, RestoreFromTrashRequest, SetSensitiveRequest, TrashResponse,
-    UpdateContentDocumentRequest, VersionMutationRequest,
+    UpdateContentDocumentRequest, VersionMutationRequest, WhoCanOpenResponse,
 };
 use myctx_console_api::{OkResponse, endpoints};
 use myctx_types::{RecordUuid, TextOf};
@@ -67,6 +67,18 @@ impl ConsoleApi {
         req: &RestoreFromTrashRequest,
     ) -> ApiCall<OkResponse> {
         self.call(ApiRequest::send(endpoints::RESTORE_FROM_TRASH, id, req))
+    }
+
+    pub fn who_can_open_restored(
+        &self,
+        id: RecordUuid,
+        restore: &RestoreFromTrashRequest,
+    ) -> ApiCall<WhoCanOpenResponse> {
+        self.call(ApiRequest::get(
+            endpoints::WHO_CAN_OPEN_RESTORED,
+            id,
+            restore,
+        ))
     }
 
     /// Delete for good what is in the trash.

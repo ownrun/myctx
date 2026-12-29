@@ -71,6 +71,7 @@ fn version(number: i32, name: &str) -> ContentVersionSummary {
             downloadable: true,
             preview_kind: Some(PreviewKind::Pdf),
         }),
+        new_readers: None,
     }
 }
 
@@ -104,6 +105,7 @@ async fn answer(server: Shared, req: RouteRequest) -> Result<RouteAction> {
                 current_version: server.file.version,
                 revision: server.file.revision,
                 hidden_earlier_versions: server.file.my_access != AclRole::Owner,
+                who_can_open: "Only you can open it.".to_string(),
                 versions: (1..=server.file.version)
                     .rev()
                     .filter(|number| server.deleted != Some(*number))

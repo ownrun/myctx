@@ -11,10 +11,11 @@ use myctx_browser_tests::fixtures::{
 };
 use myctx_browser_tests::{NameMatch, Page, PageGuard, RouteAction, WasmTestEnv};
 use myctx_console_api::OkResponse;
-use myctx_console_api::records::OverdueTrashView;
+use myctx_console_api::records::{OverdueTrashView, WhoCanOpenResponse};
 use myctx_console_api::search::{ContentDocumentSummary, PrefixSummary, RecordsResponse};
 use myctx_types::{AclRole, RecordKind, RecordPrefix, RecordUuid, SpaceName, VersionUuid};
 use serde_json::json;
+use tokio::sync::{Mutex, Notify};
 
 const FILTER: &str = "Filter documents and files";
 
@@ -348,6 +349,12 @@ async fn a_filter_changes_only_its_part_of_the_address() -> Result<()> {
     page.close().await
 }
 
+fn who_can_open(line: &str) -> WhoCanOpenResponse {
+    WhoCanOpenResponse {
+        who_can_open: line.to_string(),
+    }
+}
+
 #[tokio::test]
 async fn the_trash_restores_and_deletes_for_good() -> Result<()> {
     let env = WasmTestEnv::shared().await?;
@@ -373,6 +380,11 @@ async fn the_trash_restores_and_deletes_for_good() -> Result<()> {
             OkResponse { ok: true },
         )
         .await?;
+    page.route_json(
+        format!("**/api/trash/{list}/who-can-open?version_id={version}"),
+        who_can_open("You and Lee (lee) can open it."),
+    )
+    .await?;
     let deleted = page
         .record_json(
             format!("**/api/trash/{scan}/delete-now"),
@@ -437,6 +449,16 @@ async fn the_trash_restores_and_deletes_for_good() -> Result<()> {
     )
     .click()
     .await?;
+    dialog
+        .get_by_text("It is in the history again afterwards. You and Lee (lee) can open it.")
+        .wait_for()
+        .await?;
+    page.screenshots("trash-restore").await?;
+    assert!(restored.lock().await.is_empty());
+    dialog
+        .get_by_role("button", Some(NameMatch::exact("Restore")))
+        .click()
+        .await?;
     page.get_by_text("Restored. It is in the history again.")
         .wait_for()
         .await?;
@@ -449,6 +471,80 @@ async fn the_trash_restores_and_deletes_for_good() -> Result<()> {
     )
     .await?;
     assert_eq!(*restored.lock().await, [json!({ "version_id": version })]);
+    page.close().await
+}
+
+/// The server is slow to say who can open the first one. Meanwhile no other dialog opens, and none after the person left.
+#[tokio::test]
+async fn the_trash_asks_one_question_at_a_time() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    sign_in(&page).await?;
+    let (first, second) = (RecordUuid::now_v7(), RecordUuid::now_v7());
+    let entries = vec![
+        trash_entry(first, "First list")?,
+        trash_entry(second, "Second list")?,
+    ];
+    page.route_json("**/api/trash", trash_response(entries))
+        .await?;
+    let release = Arc::new(Notify::new());
+    let asked = Arc::new(Mutex::new(Vec::<String>::new()));
+    let (gate, keep) = (Arc::clone(&release), Arc::clone(&asked));
+    page.route("**/api/trash/*/who-can-open", move |req| {
+        let (gate, keep) = (Arc::clone(&gate), Arc::clone(&keep));
+        async move {
+            let count = {
+                let mut asked = keep.lock().await;
+                asked.push(req.url.clone());
+                asked.len()
+            };
+            gate.notified().await;
+            if count == 1 {
+                RouteAction::json(who_can_open("Only you can open it."))
+            } else {
+                RouteAction::json_status(500, api_error_with_code("Too late.", "internal_error"))
+            }
+        }
+    })
+    .await?;
+    page.goto(&env.url("/?tab=trash")).await?;
+    let button = |name: &str| page.get_by_role("button", Some(NameMatch::exact(name)));
+    button("Restore First list").click().await?;
+    button("Restore Second list").click().await?;
+    button("Delete Second list now").click().await?;
+    let dialog = page.get_by_role("dialog", None);
+    assert_eq!(dialog.count().await?, 0);
+    release.notify_one();
+    dialog
+        .get_by_text("It comes back as it was. Only you can open it.")
+        .wait_for()
+        .await?;
+    page.get_by_role("dialog", Some(NameMatch::exact("Restore \"First list\"?")))
+        .wait_for()
+        .await?;
+    {
+        let asked = asked.lock().await;
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        assert!(asked[0].contains(&first.to_string()), "{asked:?}");
+    }
+    dialog
+        .get_by_role("button", Some(NameMatch::exact("Cancel")))
+        .click()
+        .await?;
+    dialog.wait_for_detached().await?;
+
+    // The next answer is an error, and it comes when the person is on another page.
+    button("Restore Second list").click().await?;
+    page.get_by_role("button", Some(NameMatch::exact("Shared with me")))
+        .click()
+        .await?;
+    page.get_by_role("heading", Some(NameMatch::exact("Shared with me")))
+        .wait_for()
+        .await?;
+    release.notify_one();
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert_eq!(asked.lock().await.len(), 2);
+    assert_eq!(page.get_by_text("Too late.").count().await?, 0);
     page.close().await
 }
 
@@ -480,7 +576,21 @@ async fn a_refused_restore_says_why_and_loads_the_trash_again() -> Result<()> {
     })
     .await?;
     page.goto(&env.url("/?tab=trash")).await?;
+    page.route_json(
+        format!("**/api/trash/{id}/who-can-open"),
+        who_can_open("Only you can open it."),
+    )
+    .await?;
     page.get_by_role("button", Some(NameMatch::exact("Restore Old list")))
+        .click()
+        .await?;
+    let dialog = page.get_by_role("dialog", None);
+    dialog
+        .get_by_text("It comes back as it was. Only you can open it.")
+        .wait_for()
+        .await?;
+    dialog
+        .get_by_role("button", Some(NameMatch::exact("Restore")))
         .click()
         .await?;
     page.get_by_text("It is not in your trash.")

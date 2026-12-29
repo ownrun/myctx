@@ -2,16 +2,17 @@
 use std::sync::Arc;
 
 use axum::Json;
-use axum::extract::rejection::JsonRejection;
-use axum::extract::{Path, State};
+use axum::extract::rejection::{JsonRejection, QueryRejection};
+use axum::extract::{Path, Query, State};
 use myctx_auth::WebSessionUser;
 use myctx_caller::Caller;
 use myctx_console_api::records::{
     ChangeRecordsRequest, DeleteNowRequest, DeleteRecordResponse, RestoreFromTrashRequest,
-    VersionMutationRequest,
+    VersionMutationRequest, WhoCanOpenResponse,
 };
 use myctx_console_api::{OkResponse, endpoints};
 use myctx_records::trash;
+use myctx_requests::who_can_open_restored;
 use myctx_types::AuditReason;
 
 use super::document::reload_first;
@@ -19,13 +20,16 @@ use super::mutations::{parse_version, reason_or_default, records_to_change};
 use super::views::trash_view;
 use crate::ConsoleState;
 use crate::http::EndpointRouter as _;
-use crate::http::{ApiResult, ConsoleRouter, no_cache_json, parse_document_id, parse_json};
+use crate::http::{
+    ApiResult, ConsoleRouter, no_cache_json, parse_document_id, parse_json, parse_query,
+};
 use crate::session::Session;
 
 pub fn router() -> ConsoleRouter {
     ConsoleRouter::new()
         .on(endpoints::LIST_TRASH, get_trash)
         .on(endpoints::RESTORE_FROM_TRASH, restore)
+        .on(endpoints::WHO_CAN_OPEN_RESTORED, who_can_open)
         .on(endpoints::DELETE_NOW, delete_now)
         .on(endpoints::DELETE_RECORDS, delete_records)
         .on(endpoints::DELETE_VERSION, delete_version)
@@ -47,6 +51,19 @@ async fn restore(
     let caller = session.caller().with_reason("Restored from the trash");
     trash::restore(&state.records, &caller, id, version).await?;
     Ok(no_cache_json(&OkResponse::OK))
+}
+
+async fn who_can_open(
+    State(state): State<Arc<ConsoleState>>,
+    Path(raw_id): Path<String>,
+    Session(session): Session,
+    query: Result<Query<RestoreFromTrashRequest>, QueryRejection>,
+) -> ApiResult {
+    let id = parse_document_id(&raw_id)?;
+    let version = parse_query(query)?.version_id;
+    let who_can_open =
+        who_can_open_restored(&state.requests, &session.caller(), id, version).await?;
+    Ok(no_cache_json(&WhoCanOpenResponse { who_can_open }))
 }
 
 async fn delete_now(

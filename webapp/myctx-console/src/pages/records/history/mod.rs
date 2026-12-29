@@ -794,6 +794,7 @@ pub fn HistoryPanel(
                             Some(Ok(resp)) => {
                                 let current = resp.current_version;
                                 let revision = resp.revision;
+                                let who_can_open = resp.who_can_open;
                                 let version_nums: Vec<i32> =
                                     resp.versions.iter().map(|v| v.version).collect();
                                 view! {
@@ -802,6 +803,13 @@ pub fn HistoryPanel(
                                         let vnum = ver.version;
                                         let prev_vnum = version_nums.get(r_idx + 1).copied();
                                         let is_current = vnum == current;
+                                        let readers = StoredValue::new(
+                                            [Some(who_can_open.clone()), ver.new_readers.clone()]
+                                                .into_iter()
+                                                .flatten()
+                                                .collect::<Vec<_>>()
+                                                .join(" "),
+                                        );
                                         let when = format_relative_past_ts(ver.changed_at);
                                         let changed_iso = format_ts_iso(ver.changed_at);
                                         let changed = changed_text(kind, &ver);
@@ -908,6 +916,7 @@ pub fn HistoryPanel(
                                                                         version: vnum,
                                                                         revision,
                                                                         delete: false,
+                                                                        readers: readers.get_value(),
                                                                     }))
                                                                 >
                                                                     "Restore"
@@ -923,6 +932,7 @@ pub fn HistoryPanel(
                                                                         version: vnum,
                                                                         revision,
                                                                         delete: true,
+                                                                        readers: String::new(),
                                                                     }))
                                                                 >
                                                                     "Delete"

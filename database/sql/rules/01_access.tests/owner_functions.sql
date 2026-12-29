@@ -86,6 +86,7 @@ INSERT INTO allowed VALUES
   ('context.assert_upload_publishable(uuid,text)'),
   ('context.note_upload_published(uuid,uuid)'),
   ('context.circle_has_sensitive(text)'),
+  ('context.circle_opens_record(text,uuid)'),
   ('context.clear_record_chunks()'),
   ('context.embedding_cutoff(text)'),
   ('context.end_approvals(uuid[])'),

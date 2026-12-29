@@ -201,6 +201,10 @@ endpoints! {
     pub const RESTORE_FROM_TRASH:
         Endpoint<RecordUuid, (), RestoreFromTrashRequest, OkResponse> =
         Endpoint::post("/api/trash/{id}/restore");
+    /// Who can open it after a restore.
+    pub const WHO_CAN_OPEN_RESTORED:
+        Endpoint<RecordUuid, RestoreFromTrashRequest, NoBody, WhoCanOpenResponse> =
+        Endpoint::get("/api/trash/{id}/who-can-open");
     /// Delete for good what is in the trash.
     pub const DELETE_NOW:
         Endpoint<RecordUuid, (), DeleteNowRequest, OkResponse> =

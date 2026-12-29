@@ -72,6 +72,8 @@ pub(crate) struct State {
     pub(crate) record: ChangedRecord,
     space: SpaceName,
     people: BTreeMap<String, i16>,
+    /// Since when they have access. They can open what was current then, and what came after it.
+    since: BTreeMap<String, Timestamp>,
 }
 
 impl State {
@@ -89,19 +91,19 @@ async fn states(tx: &mut UserTx, ids: &[RecordUuid]) -> Result<Vec<State>, Servi
     sqlx::query(
         "SELECT r.id, r.kind, r.title, r.revision, r.sensitive, r.space, a.at AS by_assistant,
            CASE WHEN p.version < a.latest THEN p.title END AS title_before, (
-           SELECT coalesce(jsonb_object_agg(p.name, p.level), '{}') FROM (
-             SELECT x.name, max(x.level) AS level FROM (
-               SELECT CASE WHEN u.id = context.acting_user_id() THEN $2 ELSE context.person_label(u.username, u.display_name) END AS name, a.level
+           SELECT coalesce(jsonb_object_agg(p.name, jsonb_build_array(p.level, p.since)), '{}') FROM (
+             SELECT x.name, max(x.level) AS level, min(x.since) AS since FROM (
+               SELECT CASE WHEN u.id = context.acting_user_id() THEN $2 ELSE context.person_label(u.username, u.display_name) END AS name, a.level, a.since
                FROM (
-                 SELECT m.user_id, context.role_rank(m.role) AS level FROM context.record_members m WHERE m.record_id = r.id
+                 SELECT m.user_id, context.role_rank(m.role) AS level, m.added_at AS since FROM context.record_members m WHERE m.record_id = r.id
                  UNION ALL
-                 SELECT m.user_id, least(context.role_rank(m.role), context.role_rank(l.access))
+                 SELECT m.user_id, least(context.role_rank(m.role), context.role_rank(l.access)), greatest(l.added_at, m.joined_at)
                  FROM context.record_circles l JOIN context.circles c ON c.name = l.circle AND c.archived_at IS NULL
                  JOIN context.circle_members m ON m.circle = l.circle WHERE l.record_id = r.id
                ) a JOIN context.user_directory u ON u.id = a.user_id
                UNION ALL
-               SELECT $4 || l.circle, context.role_rank(l.access)
-               FROM context.record_circles l WHERE l.record_id = r.id AND NOT EXISTS (
+               SELECT $4 || l.circle, context.role_rank(l.access), l.added_at
+               FROM context.record_circles l WHERE l.record_id = r.id AND context.circle_opens_record(l.circle, r.id) AND NOT EXISTS (
                  SELECT FROM context.circle_members m WHERE m.circle = l.circle AND m.user_id = context.acting_user_id())
              ) x GROUP BY x.name
            ) p) AS people
@@ -125,7 +127,7 @@ async fn states(tx: &mut UserTx, ids: &[RecordUuid]) -> Result<Vec<State>, Servi
     .map_err(from_sqlx)?
     .into_iter()
     .map(|row| {
-        let Json(people) = row.get("people");
+        let Json(people): Json<BTreeMap<String, (i16, Timestamp)>> = row.get("people");
         let title: String = row.get("title");
         let before: Option<String> = row.get("title_before");
         Ok(State {
@@ -140,7 +142,14 @@ async fn states(tx: &mut UserTx, ids: &[RecordUuid]) -> Result<Vec<State>, Servi
                 version: None,
             },
             space: row.validated("space")?,
-            people,
+            since: people
+                .iter()
+                .map(|(name, (_, since))| (name.clone(), *since))
+                .collect(),
+            people: people
+                .into_iter()
+                .map(|(name, (level, _))| (name, level))
+                .collect(),
         })
     })
     .collect()
@@ -867,6 +876,97 @@ fn who_can_open(records: &[State]) -> Vec<String> {
     })
 }
 
+/// Who can open a record or, with the time when it was replaced, one of its earlier versions.
+pub(crate) async fn readers(
+    tx: &mut UserTx,
+    id: RecordUuid,
+    replaced_at: Option<Timestamp>,
+) -> Result<String, ServiceError> {
+    let mut found = states(tx, &[id]).await?;
+    if let (Some(replaced_at), [state]) = (replaced_at, found.as_mut_slice()) {
+        let State { people, since, .. } = state;
+        people.retain(|name, _| since.get(name).is_some_and(|since| *since < replaced_at));
+        // Nothing tells when each member of such a circle joined.
+        *people = std::mem::take(people)
+            .into_iter()
+            .map(|(name, level)| {
+                if name.starts_with(MEMBERS_OF) {
+                    (format!("{name} who were in it before"), level)
+                } else {
+                    (name, level)
+                }
+            })
+            .collect();
+    }
+    who_can_open(&found)
+        .pop()
+        .ok_or_else(|| ServiceError::tool(ErrorCode::NotFound, "Not found."))
+}
+
+/// Who can open a record, and for each earlier version who cannot read it now.
+#[derive(Debug)]
+pub struct VersionReaders {
+    pub who_can_open: String,
+    pub new_readers: BTreeMap<i32, String>,
+}
+
+pub(crate) async fn version_readers(
+    tx: &mut UserTx,
+    id: RecordUuid,
+) -> Result<Option<VersionReaders>, ServiceError> {
+    let found = states(tx, &[id]).await?;
+    let ([state], Some(who_can_open)) = (found.as_slice(), who_can_open(&found).pop()) else {
+        return Ok(None);
+    };
+    let new_readers = sqlx::query(
+        "SELECT version, replaced_at FROM context.record_history WHERE record_id = $1 AND replaced_at IS NOT NULL",
+    )
+    .bind(id.as_uuid())
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(from_sqlx)?
+    .into_iter()
+    .filter_map(|row| {
+        let line = new_readers(state, row.timestamp("replaced_at"))?;
+        Some((row.get("version"), line))
+    })
+    .collect();
+    Ok(Some(VersionReaders {
+        who_can_open,
+        new_readers,
+    }))
+}
+
+/// Who got access only after a version was replaced, so they read it only if somebody restores it. A circle that the
+/// person is not in can already let one of them read it. Nothing tells that here.
+fn new_readers(state: &State, replaced_at: Timestamp) -> Option<String> {
+    let names: Vec<String> = state
+        .since
+        .iter()
+        .filter(|(name, _)| *name != YOU)
+        .filter_map(|(name, since)| {
+            if *since >= replaced_at {
+                Some(name.clone())
+            } else {
+                name.starts_with(MEMBERS_OF)
+                    .then(|| format!("{name} who joined later"))
+            }
+        })
+        .collect();
+    (!names.is_empty()).then(|| {
+        format!(
+            "{} cannot read this version now, but can after you restore it.",
+            sentence_start(&all(&names))
+        )
+    })
+}
+
+/// A circle that the person is not in starts with a small letter.
+fn sentence_start(name: &str) -> String {
+    name.strip_prefix("the ")
+        .map_or_else(|| name.to_string(), |rest| format!("The {rest}"))
+}
+
 /// The other circles that have the record and that the person is not in.
 const UNSEEN: &str = "a circle that you are not in";
 const MEMBERS_OF: &str = "the members of the circle ";
@@ -914,10 +1014,7 @@ fn differences(before: &[State], after: &[State]) -> Vec<String> {
         });
     about(before, changes, |(name, role, more), it| {
         let circle = name.starts_with(MEMBERS_OF);
-        // A sentence starts with it.
-        let name = name
-            .strip_prefix("the ")
-            .map_or_else(|| name.clone(), |rest| format!("The {rest}"));
+        let name = sentence_start(name);
         match role {
             // Some of them can have it directly too.
             None if circle => {
@@ -1065,7 +1162,26 @@ mod tests {
                 .iter()
                 .map(|(name, level)| ((*name).to_string(), *level))
                 .collect(),
+            since: BTreeMap::new(),
         })
+    }
+
+    #[test]
+    fn it_names_who_cannot_read_an_earlier_version_yet() -> anyhow::Result<()> {
+        let at = Timestamp::from_second;
+        let mut bank = state(&[(YOU, 3)])?;
+        let team = "the members of the circle team".to_string();
+        bank.since = [(YOU.to_string(), at(9)?), ("Dad (dad)".to_string(), at(5)?)].into();
+        assert_eq!(new_readers(&bank, at(6)?), None);
+        // Whoever comes at that moment sees only what replaced it.
+        let dad = "Dad (dad) cannot read this version now, but can after you restore it.";
+        assert_eq!(new_readers(&bank, at(5)?).as_deref(), Some(dad));
+        bank.since.insert(team, at(4)?);
+        let both = "Dad (dad) and the members of the circle team who joined later cannot read this version now, but can after you restore it.";
+        assert_eq!(new_readers(&bank, at(5)?).as_deref(), Some(both));
+        let circle = "Dad (dad) and the members of the circle team cannot read this version now, but can after you restore it.";
+        assert_eq!(new_readers(&bank, at(3)?).as_deref(), Some(circle));
+        Ok(())
     }
 
     #[test]

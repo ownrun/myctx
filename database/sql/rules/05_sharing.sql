@@ -66,6 +66,17 @@ WITH CHECK (context.my_record_access(record_id) = 3);
 CREATE POLICY agent_links ON context.record_circles AS RESTRICTIVE
 USING (context.agent_allows_circle(circle));
 
+-- Whether a circle on a record that the caller can find opens it for its members. An archived one does not. The caller
+-- sees the link also if they are not in the circle, but not the circle itself.
+CREATE FUNCTION context.circle_opens_record(p_circle text, p_record_id uuid) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT context.has_scope('context:read') AND context.agent_allows_circle(p_circle)
+    AND context.my_record_access(p_record_id) >= 1 AND EXISTS (
+      SELECT FROM context.record_circles l JOIN context.circles c ON c.name = l.circle
+      WHERE l.record_id = p_record_id AND l.circle = p_circle AND c.archived_at IS NULL)
+$$;
+GRANT EXECUTE ON FUNCTION context.circle_opens_record(text, uuid) TO myctx_user;
+
 -- Moves a record to this circle, or without one to the personal space of an owner that is left. Only triggers
 -- with the rights of the owner call it.
 CREATE FUNCTION context._move_home(p_record uuid, p_circle text DEFAULT null) RETURNS void

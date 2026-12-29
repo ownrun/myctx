@@ -16,15 +16,16 @@ use myctx_db::db::DbPools;
 use myctx_db::tx::UserTx;
 use myctx_db::{Keys, RowTimestamp, RowValidated, from_sqlx};
 use myctx_records::sensitive::set_sensitive_in_tx;
+use myctx_records::trash::restore_in_tx;
 use myctx_types::{
     AUDIT_ACTOR_UI, AgentId, AskedSecret, AssistantAction, AuditReason, EffectiveScopes,
-    QuestionUuid, RecordUuid, RequestStatus, Sha256Hex, StoredOidcIssuer, UserId,
+    QuestionUuid, RecordUuid, RequestStatus, Sha256Hex, StoredOidcIssuer, UserId, VersionUuid,
 };
 use sqlx::Row;
 use sqlx::types::Json;
 
-pub use crate::change::{AccessChanged, Change, ChangedRecord};
-use crate::change::{Ran, run, run_request};
+pub use crate::change::{AccessChanged, Change, ChangedRecord, VersionReaders};
+use crate::change::{Ran, readers, run, run_request, version_readers};
 use crate::perform::Outcome;
 
 /// What the person allows with one click.
@@ -185,6 +186,43 @@ fn as_person(caller: &Caller) -> Caller {
         EffectiveScopes::console_full(),
         AUDIT_ACTOR_UI,
     )
+}
+
+/// Who can open a record, or one version of it, after a restore from the trash. It restores it and undoes that, so the
+/// database decides who may do this and whose names they see.
+pub async fn who_can_open_restored(
+    Requests { pools, .. }: &Requests,
+    caller: &Caller,
+    id: RecordUuid,
+    version: Option<VersionUuid>,
+) -> Result<String, ServiceError> {
+    // Nothing commits this transaction, so it is undone.
+    let mut tx = pools.begin_write_tx(caller).await?;
+    let _ = restore_in_tx(&mut tx, id, version).await?;
+    let replaced_at = match version {
+        Some(version) => {
+            sqlx::query("SELECT replaced_at FROM context.record_versions WHERE id = $1")
+                .bind(version.as_uuid())
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(from_sqlx)?
+                .opt_timestamp("replaced_at")
+        }
+        None => None,
+    };
+    let line = readers(&mut tx, id, replaced_at).await?;
+    tx.rollback().await.map_err(from_sqlx)?;
+    Ok(line)
+}
+
+/// Who can open a record, and who could read an earlier version only after somebody restores it. Nothing if the caller
+/// cannot open the record.
+pub async fn who_reads_versions(
+    Requests { pools, .. }: &Requests,
+    caller: &Caller,
+    id: RecordUuid,
+) -> Result<Option<VersionReaders>, ServiceError> {
+    version_readers(&mut pools.begin_read_tx(caller).await?, id).await
 }
 
 /// What the assistant learns with the ID of its request.

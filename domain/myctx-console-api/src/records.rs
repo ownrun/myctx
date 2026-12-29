@@ -301,6 +301,12 @@ pub struct RestoreFromTrashRequest {
     pub version_id: Option<VersionUuid>,
 }
 
+/// Such as "You and Dad (dad) can open it."
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WhoCanOpenResponse {
+    pub who_can_open: String,
+}
+
 /// Delete for good what the person saw in the trash. Without a version, the whole record.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -318,6 +324,8 @@ pub struct ContentDocumentVersionsResponse {
     /// For the next change of the record.
     pub revision: i32,
     pub hidden_earlier_versions: bool,
+    /// Such as "You and Dad (dad) can open it."
+    pub who_can_open: String,
     pub versions: Vec<ContentVersionSummary>,
 }
 
@@ -349,4 +357,6 @@ pub struct ContentVersionSummary {
     /// Zero for a sensitive text, because PostgreSQL cannot count its characters.
     pub body_chars: i32,
     pub contents: Option<VersionContentsView>,
+    /// Who cannot read it now, but could after a restore, in a sentence.
+    pub new_readers: Option<String>,
 }

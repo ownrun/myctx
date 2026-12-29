@@ -392,6 +392,7 @@ async fn serve_versions(page: &Page, id: &str, numbers: &[i32]) -> Result<()> {
     let mut versions = Vec::new();
     for number in numbers {
         let text = VERSION_TEXTS[usize::try_from(number - 1)?];
+        let late = "Lee (lee) cannot read this version now, but can after you restore it.";
         versions.push(ContentVersionSummary {
             version_id: VersionUuid::now_v7(),
             version: *number,
@@ -406,6 +407,7 @@ async fn serve_versions(page: &Page, id: &str, numbers: &[i32]) -> Result<()> {
             ends_on: None,
             body_chars: 10,
             contents: None,
+            new_readers: (*number == 2).then(|| late.to_string()),
         });
         page.route_json(
             format!("**/api/content/records/{id}?version={number}&*"),
@@ -420,6 +422,7 @@ async fn serve_versions(page: &Page, id: &str, numbers: &[i32]) -> Result<()> {
             current_version: numbers[0],
             revision: 7,
             hidden_earlier_versions: false,
+            who_can_open: "You and Lee (lee) can open it.".to_string(),
             versions,
         },
     )
@@ -486,7 +489,12 @@ async fn earlier_versions_can_be_restored_and_deleted() -> Result<()> {
     doc.revision = 8;
     page.route_json(format!("**/api/content/records/{DOC}?text_of=*"), &doc)
         .await?;
-    page.get_by_role("dialog", None)
+    let dialog = page.get_by_role("dialog", None);
+    dialog
+        .get_by_text("You and Lee (lee) can open it. Lee (lee) cannot read this version now, but can after you restore it.")
+        .wait_for()
+        .await?;
+    dialog
         .get_by_role("button", Some(NameMatch::exact("Restore")))
         .click()
         .await?;

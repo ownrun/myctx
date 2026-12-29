@@ -430,6 +430,7 @@ Only owners can delete, and only what they can see. An assistant can ask for it,
 | --- | --- |
 | Nobody can find or open a deleted record. Its owners see it on the **Trash** page and can restore it until its days are over. | Row rule and function |
 | Nobody restores or opens it after that, also if it is still in the database. | Function |
+| Only somebody who can restore it learns before who can open it then. The names are those on its access list. For a circle that they are not in, it names the circle and not its members. | Function and row rule |
 | Its approvals and open upload and download links end at once. Restoring does not bring them back. | Function and trigger |
 | An earlier version can be deleted alone. The current one cannot. | Function |
 | **Delete now** is refused if somebody restored it and deleted it again after you opened the page. | Function |

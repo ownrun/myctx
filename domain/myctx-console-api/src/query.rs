@@ -1,7 +1,7 @@
 //! How the queries of [`crate::endpoints`] are written. The server reads them with `Deserialize`.
 
 use crate::access::{ActionsQuery, AgentApprovalsQuery, AgentRecordsQuery, CirclesListQuery};
-use crate::records::DocumentDetailQuery;
+use crate::records::{DocumentDetailQuery, RestoreFromTrashRequest};
 use crate::search::{OverviewQuery, RecordsQuery};
 use crate::transfers::{FileDownloadQuery, UploadFileQuery};
 
@@ -131,6 +131,13 @@ impl QueryValues for UploadFileQuery {
             ("replace_file_id", text(*replace_file_id)),
             ("expected_revision", text(*expected_revision)),
         ]
+    }
+}
+
+impl QueryValues for RestoreFromTrashRequest {
+    fn values(&self) -> Values {
+        let Self { version_id } = self;
+        vec![("version_id", text(version_id.as_ref()))]
     }
 }
 
