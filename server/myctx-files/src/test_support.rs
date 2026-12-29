@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use myctx_blobs::{BlobStore, LocalPlaintextBlobStore, test_helpers::TestTempDir};
-use myctx_core::config::{Config, RuntimeSecrets};
+use myctx_config::{Config, RuntimeSecrets};
 use myctx_core::db::DbPools;
 use sqlx::postgres::PgPoolOptions;
 
@@ -18,7 +18,6 @@ pub fn local_files() -> anyhow::Result<LocalFiles> {
     let toml = format!(
         r#"
 [server]
-allow_secrets = true
 bind_addr = "127.0.0.1:8090"
 public_base_url = "https://ctx.example.com"
 

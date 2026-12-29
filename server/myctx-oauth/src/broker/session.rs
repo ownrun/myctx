@@ -3,15 +3,13 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use cookie::time::Duration as CookieDuration;
-use cookie::{Cookie, SameSite};
 use jiff::SignedDuration;
 use jiff::Timestamp;
-use myctx_core::config::{DbRole, OidcProviderConfig, ProviderRegistrationMode};
-use myctx_core::error::AppError;
-use myctx_core::types::AuthAuditAction;
+use myctx_caller::{Caller, ServiceError};
+use myctx_config::{DbRole, OidcProviderConfig, ProviderRegistrationMode};
 use myctx_types::{
-    AuthTxUuid, OidcProviderId, OidcSubject, SessionUuid, StoredOidcIssuer, UserId, Username,
+    AUDIT_ACTOR_UI, AuthTransactionPurpose, AuthTxUuid, EffectiveScopes, OidcProviderId,
+    OidcSubject, SessionUuid, StoredOidcIssuer, TokenHash, UserId, Username,
 };
 use rand::Rng as _;
 use sha2::{Digest as _, Sha256};
@@ -20,7 +18,8 @@ use url::Url;
 
 use super::OAuthState;
 use super::oidc::{OidcProviderRuntime, discover_oidc_provider};
-use crate::db::{AuthTransactionPurpose, NewAuthTransaction};
+use crate::audit::AuthAuditAction;
+use crate::db::NewAuthTransaction;
 
 const MAX_WEB_RETURN_TO_LEN: usize = 1024;
 pub fn sanitize_web_return_to(raw: &str) -> String {
@@ -37,51 +36,15 @@ pub fn sanitize_web_return_to(raw: &str) -> String {
     trimmed.to_string()
 }
 
-pub const WEB_SESSION_COOKIE_NAME: &str = "lc_session";
-pub const AUTH_TX_COOKIE_NAME: &str = "lc_tx";
 pub const WEB_SESSION_TOKEN_PREFIX: &str = "lc_ws_";
 pub const AUTH_TX_TOKEN_PREFIX: &str = "lc_tx_";
 pub const AUTH_TX_TTL: Duration = Duration::from_secs(300);
-pub const INVITE_CSRF_TTL: Duration = Duration::from_secs(600);
 const SESSION_SLIDING_DEBOUNCE: SignedDuration = SignedDuration::from_secs(300);
 
-/// Typed first-party authentication cookies issued by the OIDC RP BFF.
-/// Enforces consistent `__Host-` prefix, `Path=/`, `HttpOnly`, `SameSite=Lax`, and `Secure`
-/// attributes across HTTPS production and loopback HTTP development.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AuthCookie {
-    WebSession,
-    AuthTx,
-    InviteCsrf,
-}
-
-impl AuthCookie {
-    pub const fn name(self, is_https: bool) -> &'static str {
-        match (self, is_https) {
-            (Self::WebSession, true) => "__Host-lc_session",
-            (Self::WebSession, false) => WEB_SESSION_COOKIE_NAME,
-            (Self::AuthTx, true) => "__Host-lc_tx",
-            (Self::AuthTx, false) => AUTH_TX_COOKIE_NAME,
-            (Self::InviteCsrf, true) => "__Host-lc_invite_csrf",
-            (Self::InviteCsrf, false) => "lc_invite_csrf",
-        }
-    }
-
-    pub fn build_set(self, is_https: bool, value: &str, max_age: Duration) -> String {
-        let max_age = i64::try_from(max_age.as_secs()).unwrap_or(i64::MAX);
-        Cookie::build((self.name(is_https), value))
-            .http_only(true)
-            .same_site(SameSite::Lax)
-            .secure(is_https)
-            .path("/")
-            .max_age(CookieDuration::seconds(max_age))
-            .build()
-            .to_string()
-    }
-
-    pub fn build_clear(self, is_https: bool) -> String {
-        self.build_set(is_https, "", Duration::ZERO)
-    }
+/// Where to send the browser to sign in, and the token that ties the answer to that browser.
+pub struct SignInStart {
+    pub authorize_url: String,
+    pub tx_token: String,
 }
 
 /// Per-table deleted row counts returned by `OAuthState::run_prune_expired_auth_rows`.
@@ -100,21 +63,16 @@ impl AuthPruneCounts {
     }
 }
 
-pub use myctx_core::types::generate_random_token;
+/// Generate a 256-bit OS CSPRNG opaque token encoded as 43-char URL-safe unpadded base64.
+pub fn generate_random_token() -> String {
+    URL_SAFE_NO_PAD.encode(generate_random_bytes_32())
+}
 
 /// Generate 32 random bytes from OS CSPRNG.
 pub fn generate_random_bytes_32() -> [u8; 32] {
     let mut bytes = [0u8; 32];
     rand::rng().fill_bytes(&mut bytes);
     bytes
-}
-
-/// SHA-256 digest of a raw opaque token/cookie for database storage (`BYTEA` 32 bytes).
-pub fn hash_token(raw: &str) -> [u8; 32] {
-    let digest = Sha256::digest(raw.as_bytes());
-    let mut out = [0u8; 32];
-    out.copy_from_slice(&digest);
-    out
 }
 
 /// Compute RFC 7636 PKCE `S256` code challenge (`BASE64URL(SHA256(verifier))`).
@@ -133,7 +91,7 @@ pub fn decode_identity_id(id: &str) -> Option<(String, String)> {
     let bytes = URL_SAFE_NO_PAD.decode(id.trim()).ok()?;
     let decoded = String::from_utf8(bytes).ok()?;
     let (issuer, subject) = decoded.split_once('|')?;
-    if issuer.trim().is_empty() || subject.trim().is_empty() {
+    if issuer.trim().is_empty() || OidcSubject::try_new(subject).is_err() {
         return None;
     }
     Some((issuer.to_string(), subject.to_string()))
@@ -160,6 +118,16 @@ pub struct WebSessionUser {
 impl WebSessionUser {
     pub fn username(&self) -> &Username {
         &self.db_role
+    }
+
+    /// The person in the console, with all rights.
+    #[expect(clippy::disallowed_methods, reason = "a signed-in person")]
+    pub fn caller(&self) -> Caller {
+        Caller::new(
+            self.user_id,
+            EffectiveScopes::console_full(),
+            AUDIT_ACTOR_UI,
+        )
     }
 
     /// Returns `true` when the session's `authenticated_at` is within `fresh_auth_ttl`.
@@ -199,17 +167,17 @@ pub async fn begin_oidc_browser_tx(
     provider: &OidcProviderRuntime,
     purpose: AuthTransactionPurpose,
     return_to: &str,
-    invite_token_hash: Option<[u8; 32]>,
+    invite_token_hash: Option<TokenHash>,
     link_user_id: Option<UserId>,
     require_fresh_auth: bool,
-) -> Result<(String, String)> {
+) -> Result<SignInStart> {
     let safe_return = sanitize_web_return_to(return_to);
     let doc = discover_oidc_provider(state, provider).await?;
 
     let raw_tx = format!("{AUTH_TX_TOKEN_PREFIX}{}", generate_random_token());
-    let tx_hash = hash_token(&raw_tx);
+    let tx_hash = TokenHash::of(&raw_tx);
     let upstream_state = generate_random_token();
-    let state_hash = hash_token(&upstream_state);
+    let state_hash = TokenHash::of(&upstream_state);
     let upstream_nonce = generate_random_token();
     let upstream_code_verifier = generate_random_token();
     let upstream_code_challenge = compute_pkce_s256(&upstream_code_verifier);
@@ -242,8 +210,10 @@ pub async fn begin_oidc_browser_tx(
         &upstream_code_challenge,
         max_age,
     )?;
-    let set_cookie = state.build_auth_tx_cookie(&raw_tx);
-    Ok((url.into(), set_cookie))
+    Ok(SignInStart {
+        authorize_url: url.into(),
+        tx_token: raw_tx,
+    })
 }
 
 fn build_oidc_authorize_url(
@@ -279,7 +249,7 @@ fn build_oidc_authorize_url(
 
 impl OAuthState {
     /// Start an OIDC PKCE browser login (or fresh re-auth) using the default provider.
-    pub async fn begin_web_login(&self, return_to: &str, fresh: bool) -> Result<(String, String)> {
+    pub async fn begin_web_login(&self, return_to: &str, fresh: bool) -> Result<SignInStart> {
         let provider = self.default_provider();
         let purpose = if fresh {
             AuthTransactionPurpose::Reauth
@@ -295,7 +265,7 @@ impl OAuthState {
         provider_id: &str,
         return_to: &str,
         fresh: bool,
-    ) -> Result<(String, String)> {
+    ) -> Result<SignInStart> {
         let provider = self
             .resolve_provider(provider_id)
             .ok_or_else(|| anyhow::anyhow!("unknown OIDC provider: {provider_id}"))?;
@@ -313,7 +283,7 @@ impl OAuthState {
         user_id: UserId,
         provider_id: &str,
         return_to: &str,
-    ) -> Result<(String, String)> {
+    ) -> Result<SignInStart> {
         let provider = self
             .resolve_provider(provider_id)
             .ok_or_else(|| anyhow::anyhow!("unknown OIDC provider: {provider_id}"))?;
@@ -340,7 +310,7 @@ impl OAuthState {
         if !trimmed.starts_with(WEB_SESSION_TOKEN_PREFIX) {
             return Err(ConsoleSessionError::Unauthorized);
         }
-        let token_hash = hash_token(trimmed);
+        let token_hash = TokenHash::of(trimmed);
         let lookup_failed = |err: anyhow::Error| {
             tracing::error!(error = %format!("{err:#}"), "web session lookup failed");
             ConsoleSessionError::Unauthorized
@@ -441,7 +411,7 @@ impl OAuthState {
         if !trimmed.starts_with(WEB_SESSION_TOKEN_PREFIX) {
             return Ok(None);
         }
-        let token_hash = hash_token(trimmed);
+        let token_hash = TokenHash::of(trimmed);
         let Some(session) = self.repo.lookup_web_session(&token_hash).await? else {
             return Ok(None);
         };
@@ -525,9 +495,9 @@ impl OAuthState {
         &self,
         session: &WebSessionUser,
         identity_id: &str,
-    ) -> std::result::Result<(), AppError> {
+    ) -> std::result::Result<(), ServiceError> {
         let Some((issuer, subject)) = decode_identity_id(identity_id) else {
-            return Err(AppError::BadRequest(
+            return Err(ServiceError::BadRequest(
                 "Invalid identity identifier.".to_string(),
             ));
         };

@@ -1,3 +1,5 @@
+use nutype::nutype;
+
 use crate::storage::{UploadFilename, UploadFilenameError};
 
 /// Strict 6-type allowlist permitted for `Content-Disposition: inline` previews.
@@ -12,65 +14,36 @@ pub const INLINE_PREVIEW_MIMES: &[&str] = &[
     "image/heic",
 ];
 
-/// Maximum length accepted for a normalized `type/subtype` MIME string.
-const MAX_MIME_TYPE_LEN: usize = 128;
-
 /// Result of magic-byte sniffing against the strict 6-format upload allowlist.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SniffedMime {
     pub mime: &'static str,
-    /// True when the database trigger `trg_vault_files_before_write`
-    /// can auto-detect this exact header if `mime_type = ''` is passed for inline `BYTEA`.
-    pub db_auto_detectable: bool,
 }
 
-/// Sniff the first >=12 bytes of a file against the strict safe allowlist
-/// matching the database trigger (PDF, JPEG, PNG, GIF, WebP, HEIC).
+/// Sniff the first >=12 bytes of a file against the strict safe allowlist (PDF, JPEG, PNG, GIF, WebP, HEIC).
 /// Returns `None` for HTML, SVG, scripts, ZIPs, executables, or unknown formats.
 pub fn sniff_mime(head: &[u8]) -> Option<SniffedMime> {
     if head.len() >= 5 && &head[0..5] == b"%PDF-" {
         return Some(SniffedMime {
             mime: "application/pdf",
-            db_auto_detectable: true,
         });
     }
     if head.len() >= 3 && &head[0..3] == b"\xff\xd8\xff" {
-        return Some(SniffedMime {
-            mime: "image/jpeg",
-            db_auto_detectable: true,
-        });
+        return Some(SniffedMime { mime: "image/jpeg" });
     }
     if head.len() >= 8 && &head[0..8] == b"\x89PNG\r\n\x1a\n" {
-        return Some(SniffedMime {
-            mime: "image/png",
-            db_auto_detectable: true,
-        });
+        return Some(SniffedMime { mime: "image/png" });
     }
     if head.len() >= 6 && (&head[0..6] == b"GIF87a" || &head[0..6] == b"GIF89a") {
-        return Some(SniffedMime {
-            mime: "image/gif",
-            db_auto_detectable: true,
-        });
+        return Some(SniffedMime { mime: "image/gif" });
     }
     if head.len() >= 12 && &head[0..4] == b"RIFF" && &head[8..12] == b"WEBP" {
-        return Some(SniffedMime {
-            mime: "image/webp",
-            db_auto_detectable: true,
-        });
+        return Some(SniffedMime { mime: "image/webp" });
     }
     if head.len() >= 12 && &head[4..8] == b"ftyp" {
         let brand = &head[8..12];
-        if matches!(brand, b"heic" | b"heix" | b"mif1") {
-            return Some(SniffedMime {
-                mime: "image/heic",
-                db_auto_detectable: true,
-            });
-        }
-        if brand == b"msf1" {
-            return Some(SniffedMime {
-                mime: "image/heic",
-                db_auto_detectable: false,
-            });
+        if matches!(brand, b"heic" | b"heix" | b"mif1" | b"msf1") {
+            return Some(SniffedMime { mime: "image/heic" });
         }
     }
     None
@@ -83,34 +56,79 @@ pub fn is_inline_preview_allowed(mime_type: &str) -> bool {
     INLINE_PREVIEW_MIMES.contains(&normalized.as_str())
 }
 
-/// Normalize and validate a MIME type string against `vault.files`'s PostgreSQL CHECK regex:
-/// `^[a-z0-9][a-z0-9.+_-]*/[a-z0-9][a-z0-9.+_-]*$`.
-/// Strips parameters (`; charset=utf-8`), trims whitespace, and lowercases.
-pub fn normalize_and_validate_mime_type(raw: &str) -> Option<String> {
-    let media_type = raw.split(';').next()?.trim().to_ascii_lowercase();
-    if media_type.is_empty() || media_type.len() > MAX_MIME_TYPE_LEN {
-        return None;
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum MimeTypeError {
+    #[error("MIME type exceeds maximum length of {max} characters (got {actual})")]
+    TooLong { max: usize, actual: usize },
+    #[error("MIME type must be a lowercase type/subtype such as application/pdf")]
+    InvalidFormat,
+}
+
+/// Lowercase `type/subtype` without parameters.
+#[nutype(
+    sanitize(trim, lowercase),
+    validate(with = MimeType::validate, error = MimeTypeError),
+    derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        Hash,
+        Display,
+        AsRef,
+        Deref,
+        TryFrom,
+        FromStr,
+        Serialize,
+        Deserialize,
+    )
+)]
+pub struct MimeType(String);
+
+impl MimeType {
+    const MAX_CHARS: usize = 128;
+
+    /// Drop parameters such as `; charset=utf-8`.
+    pub fn from_header(raw: &str) -> Result<Self, MimeTypeError> {
+        Self::try_new(
+            raw.split_once(';')
+                .map_or(raw, |(media_type, _)| media_type),
+        )
     }
-    let (ty, sub) = media_type.split_once('/')?;
-    if sub.contains('/') {
-        return None;
-    }
-    let valid_part = |part: &str| -> bool {
-        let mut bytes = part.bytes();
-        let Some(first) = bytes.next() else {
-            return false;
-        };
-        if !(first.is_ascii_lowercase() || first.is_ascii_digit()) {
-            return false;
+
+    fn validate(s: &str) -> Result<(), MimeTypeError> {
+        let actual = s.chars().count();
+        if actual > Self::MAX_CHARS {
+            return Err(MimeTypeError::TooLong {
+                max: Self::MAX_CHARS,
+                actual,
+            });
         }
-        bytes.all(|b| {
-            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'+' | b'_' | b'-')
-        })
-    };
-    if valid_part(ty) && valid_part(sub) {
-        Some(media_type)
-    } else {
-        None
+        let Some((kind, subtype)) = s.split_once('/') else {
+            return Err(MimeTypeError::InvalidFormat);
+        };
+        Self::validate_part(kind)?;
+        Self::validate_part(subtype)?;
+        Ok(())
+    }
+
+    fn validate_part(part: &str) -> Result<(), MimeTypeError> {
+        let mut chars = part.chars();
+        let Some(first) = chars.next() else {
+            return Err(MimeTypeError::InvalidFormat);
+        };
+        if !(first.is_ascii_lowercase() || first.is_ascii_digit())
+            || !chars.all(|c| {
+                c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '+' | '_' | '-')
+            })
+        {
+            return Err(MimeTypeError::InvalidFormat);
+        }
+        Ok(())
+    }
+
+    pub fn as_str(&self) -> &str {
+        self.as_ref()
     }
 }
 
@@ -131,7 +149,7 @@ pub fn default_extension_for_mime(mime_type: &str) -> &'static str {
     }
 }
 
-/// Best-effort cleanup for external attachments and download headers.
+/// Best-effort cleanup for external attachments.
 /// User uploads use the strict UploadFilename constructors instead.
 pub fn sanitize_filename(raw: &str, fallback_mime: &str) -> String {
     UploadFilename::sanitize_truncated(raw)
@@ -162,6 +180,35 @@ impl UploadFilename {
         let suffix = required_extension(name, mime);
         Self::try_new(format!("{name}{suffix}"))
     }
+
+    /// The name of a file that gets contents of another type: the old ending goes, and the new one comes.
+    pub fn for_contents(name: &str, mime: &str) -> Result<Self, UploadFilenameError> {
+        const BINARY: &[&str] = &[
+            ".pdf", ".jpg", ".jpeg", ".png", ".gif", ".webp", ".heic", ".heif",
+        ];
+        const TEXT: &[&str] = &[".txt", ".md", ".csv", ".json"];
+        let lower = name.to_ascii_lowercase();
+        let stem = |endings: &[&str]| {
+            endings
+                .iter()
+                .find(|ending| lower.len() > ending.len() && lower.ends_with(**ending))
+                .and_then(|ending| name.get(..name.len() - ending.len()))
+        };
+        // Text can have any ending, except that of a picture or PDF.
+        let is_binary = !required_extension("", mime).is_empty();
+        let renamed = match default_extension_for_mime(mime) {
+            ".bin" => None,
+            _ if is_binary && required_extension(name, mime).is_empty() => None,
+            ending if is_binary => {
+                Some((stem(BINARY).or_else(|| stem(TEXT)).unwrap_or(name), ending))
+            }
+            ending => stem(BINARY).map(|stem| (stem, ending)),
+        };
+        Self::try_new(renamed.map_or_else(
+            || name.to_string(),
+            |(stem, ending)| format!("{stem}{ending}"),
+        ))
+    }
 }
 
 /// For external attachments, shorten the stem to leave room for the required extension.
@@ -179,15 +226,33 @@ mod tests {
     use super::*;
 
     #[rstest]
-    #[case::pdf(b"%PDF-1.7\n...", Some(SniffedMime { mime: "application/pdf", db_auto_detectable: true }))]
-    #[case::jpeg(b"\xff\xd8\xff\xe0\x00\x10JFIF", Some(SniffedMime { mime: "image/jpeg", db_auto_detectable: true }))]
-    #[case::png(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR", Some(SniffedMime { mime: "image/png", db_auto_detectable: true }))]
-    #[case::gif89a(b"GIF89a\x01\x00\x01\x00", Some(SniffedMime { mime: "image/gif", db_auto_detectable: true }))]
-    #[case::gif87a(b"GIF87a\x01\x00\x01\x00", Some(SniffedMime { mime: "image/gif", db_auto_detectable: true }))]
-    #[case::webp(b"RIFF\x24\x00\x00\x00WEBP", Some(SniffedMime { mime: "image/webp", db_auto_detectable: true }))]
-    #[case::heic_brand(b"\x00\x00\x00\x18ftypheic\x00\x00", Some(SniffedMime { mime: "image/heic", db_auto_detectable: true }))]
-    #[case::heic_mif1(b"\x00\x00\x00\x18ftypmif1\x00\x00", Some(SniffedMime { mime: "image/heic", db_auto_detectable: true }))]
-    #[case::heic_msf1(b"\x00\x00\x00\x18ftypmsf1\x00\x00", Some(SniffedMime { mime: "image/heic", db_auto_detectable: false }))]
+    #[case::same_type("lease.PDF", "application/pdf", "lease.PDF")]
+    #[case::picture_becomes_pdf("lease.png", "application/pdf", "lease.pdf")]
+    #[case::text_becomes_picture("lease.txt", "image/jpeg", "lease.jpg")]
+    #[case::pdf_becomes_text("lease.pdf", "text/plain", "lease.txt")]
+    #[case::text_keeps_any_ending("lease.log", "text/plain", "lease.log")]
+    #[case::unknown_ending_stays("lease.v2", "application/pdf", "lease.v2.pdf")]
+    #[case::unknown_type("lease.pdf", "application/zip", "lease.pdf")]
+    #[case::only_an_ending(".pdf", "image/png", ".pdf.png")]
+    fn the_ending_follows_the_contents(
+        #[case] name: &str,
+        #[case] mime: &str,
+        #[case] expected: &str,
+    ) -> Result<(), UploadFilenameError> {
+        assert_eq!(UploadFilename::for_contents(name, mime)?.as_str(), expected);
+        Ok(())
+    }
+
+    #[rstest]
+    #[case::pdf(b"%PDF-1.7\n...", Some(SniffedMime { mime: "application/pdf" }))]
+    #[case::jpeg(b"\xff\xd8\xff\xe0\x00\x10JFIF", Some(SniffedMime { mime: "image/jpeg" }))]
+    #[case::png(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR", Some(SniffedMime { mime: "image/png" }))]
+    #[case::gif89a(b"GIF89a\x01\x00\x01\x00", Some(SniffedMime { mime: "image/gif" }))]
+    #[case::gif87a(b"GIF87a\x01\x00\x01\x00", Some(SniffedMime { mime: "image/gif" }))]
+    #[case::webp(b"RIFF\x24\x00\x00\x00WEBP", Some(SniffedMime { mime: "image/webp" }))]
+    #[case::heic_brand(b"\x00\x00\x00\x18ftypheic\x00\x00", Some(SniffedMime { mime: "image/heic" }))]
+    #[case::heic_mif1(b"\x00\x00\x00\x18ftypmif1\x00\x00", Some(SniffedMime { mime: "image/heic" }))]
+    #[case::heic_msf1(b"\x00\x00\x00\x18ftypmsf1\x00\x00", Some(SniffedMime { mime: "image/heic" }))]
     #[case::rejects_html(b"<!DOCTYPE html><html>", None)]
     #[case::rejects_svg(b"<svg xmlns='http://www.w3.org/2000/svg'>", None)]
     #[case::rejects_xml_svg(b"<?xml version=\"1.0\"?><svg/>", None)]
@@ -231,6 +296,41 @@ mod tests {
     )]
     fn sanitize_filename_cases(#[case] raw: &str, #[case] mime: &str, #[case] expected: &str) {
         assert_eq!(sanitize_filename(raw, mime), expected);
+    }
+
+    #[rstest]
+    #[case::fits(1019, ".docx", 1019, ".docx")]
+    #[case::too_long(1020, ".docx", 1019, ".docx")]
+    #[case::last_extension(1100, ".tar.gz", 1021, ".gz")]
+    #[case::no_extension(1100, "", 1024, "")]
+    #[case::sentence_is_no_extension(1019, ". See the notes", 1019, ". See")]
+    #[case::too_long_to_be_an_extension(1100, ".abcdefghijklmnopq", 1024, "")]
+    fn shortened_filenames_keep_their_extension(
+        #[case] stem: usize,
+        #[case] end: &str,
+        #[case] kept: usize,
+        #[case] kept_end: &str,
+    ) {
+        assert_eq!(
+            sanitize_filename(&format!("{}{end}", "界".repeat(stem)), "text/plain"),
+            format!("{}{kept_end}", "界".repeat(kept))
+        );
+    }
+
+    #[rstest]
+    #[case::fits(83, ".docx", 83, ".docx")]
+    #[case::too_long(84, ".docx", 83, ".docx")]
+    #[case::no_extension(1024, "", 85, "")]
+    fn download_names_fit_in_255_bytes(
+        #[case] stem: usize,
+        #[case] end: &str,
+        #[case] kept: usize,
+        #[case] kept_end: &str,
+    ) {
+        assert_eq!(
+            UploadFilename::for_download(&format!("{}{end}", "界".repeat(stem))),
+            Some(format!("{}{kept_end}", "界".repeat(kept)))
+        );
     }
 
     #[test]
@@ -289,7 +389,13 @@ mod tests {
     #[case::rejects_leading_dot(".text/plain", None)]
     #[case::rejects_space("text/pl ain", None)]
     #[case::rejects_control("text/plain\r\nX-Bad: 1", None)]
-    fn normalize_and_validate_mime_type_cases(#[case] raw: &str, #[case] expected: Option<&str>) {
-        assert_eq!(normalize_and_validate_mime_type(raw).as_deref(), expected);
+    fn mime_type_cases(#[case] raw: &str, #[case] expected: Option<&str>) {
+        assert_eq!(
+            MimeType::from_header(raw)
+                .ok()
+                .as_deref()
+                .map(String::as_str),
+            expected
+        );
     }
 }

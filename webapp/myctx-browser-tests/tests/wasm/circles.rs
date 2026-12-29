@@ -293,16 +293,19 @@ async fn circles_crud_creates_circle_archives_toggles_archived_list_and_restores
             let confirmed = match path.as_str() {
                 "/api/circles/cabin/restore" => req
                     .post_data_as::<RestoreCircleRequest>()
-                    .map(|r| r.confirm_share_secret),
+                    .map(|r| r.confirm_share_sensitive),
                 "/api/circles/cabin/members" => req
                     .post_data_as::<InviteCircleMemberRequest>()
-                    .map(|r| r.confirm_share_secret),
+                    .map(|r| r.confirm_share_sensitive),
                 _ => Ok(Some(true)),
             };
             if req.method == "POST" && !matches!(confirmed, Ok(Some(true))) {
                 return RouteAction::json_status(
                     409,
-                    api_error_with_code("Has a secret", "secret_share_confirmation_required"),
+                    api_error_with_code(
+                        "Has a sensitive record",
+                        "sensitive_share_confirmation_required",
+                    ),
                 );
             }
             if req.method == "POST" && path == "/api/circles/cabin/members" {
@@ -399,12 +402,12 @@ async fn circles_crud_creates_circle_archives_toggles_archived_list_and_restores
         .filter_has_text(NameMatch::contains("cabin"));
     archived_row.wait_for().await?;
 
-    // 4. Open archived circle and restore it. It holds a secret, so the console asks first.
+    // 4. Open archived circle and restore it. It holds a sensitive record, so the console asks first.
     archived_row.click().await?;
     page.get_by_role("button", Some(NameMatch::exact("Restore")))
         .click()
         .await?;
-    page.get_by_role("button", Some(NameMatch::exact("Restore & share secrets")))
+    page.get_by_role("button", Some(NameMatch::exact("Restore & share")))
         .click()
         .await?;
     page.get_by_text(NameMatch::contains("Restored circle \"cabin\""))
@@ -424,7 +427,7 @@ async fn circles_crud_creates_circle_archives_toggles_archived_list_and_restores
     page.get_by_role("button", Some(NameMatch::exact("Invite")))
         .click()
         .await?;
-    page.get_by_role("button", Some(NameMatch::exact("Invite & share secrets")))
+    page.get_by_role("button", Some(NameMatch::exact("Invite & share")))
         .click()
         .await?;
     page.get_by_text(NameMatch::contains("Added bob to \"cabin\" as write"))

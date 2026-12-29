@@ -1,27 +1,28 @@
-WITH docs AS MATERIALIZED (
-    SELECT i.id FROM context.documents i WHERE i.id=(SELECT context.embedding_work_document($4)) AND i.archived_at IS NULL
-    AND context.file_embedding_access(i.space)>=2 AND context.my_document_access(i.id)>=2
-    AND NOT ('no-embed'=ANY(i.tags)) AND to_regtype('public.vector') IS NOT NULL
-), files AS MATERIALIZED (
-    SELECT f.id,f.document_id,f.filename,f.checksum FROM vault.files f JOIN docs d ON d.id=f.document_id
-    WHERE f.archived_at IS NULL AND (NOT f.is_secret OR $1)
-), targets AS (
-    SELECT f.document_id, f.id AS file_id, f.filename AS label, 0 AS page_no, 0 AS extractor, f.checksum FROM files f
+-- One piece of the record that still needs vectors: page 0 is its title and text, the others are pages of a file.
+-- A long one gets them in several steps. The next one starts where the last chunk ends.
+WITH job AS MATERIALIZED (
+    SELECT r.id,r.title,t.body,v.id AS version_id
+    FROM context.records r
+    JOIN context.record_texts t ON t.record_id=r.id
+    JOIN context.record_versions v ON v.record_id=r.id AND v.replaced_at IS NULL
+    WHERE r.id=(SELECT context.embedding_work_record($1)) AND (r.kind='document' OR r.archived_at IS NULL)
+      AND CASE r.kind WHEN 'file' THEN context.file_embedding_access(r.space)
+          ELSE context.embedding_access(r.space) END >= 2
+      AND context.my_record_access(r.id)>=2 AND NOT ('no-embed'=ANY(r.tags))
+      AND to_regtype('public.vector') IS NOT NULL
+), pages AS (
+    SELECT id,version_id,0 AS extractor,0 AS page_no,title,body FROM job
     UNION ALL
-    SELECT f.document_id,f.id,f.filename,p.page_no,p.extractor,f.checksum FROM files f
-    JOIN vault.file_pages p ON p.file_id=f.id AND p.checksum=f.checksum AND p.extractor IN ($2,$5)
-    WHERE p.body<>''
-    UNION ALL
-    SELECT s.document_id,NULL,k,0,0,NULL FROM vault.secrets s JOIN docs d ON d.id=s.document_id
-    CROSS JOIN LATERAL jsonb_object_keys(s.data) k WHERE $1
-), candidate AS (
-    SELECT * FROM targets t
-    -- A job has one parent. Bind that ID directly so a generic plan can
-    -- probe the source index before applying the visibility policy.
-    WHERE NOT EXISTS (SELECT FROM context.target_embeddings e WHERE e.document_id=(SELECT id FROM docs)
-        AND e.model=$3 AND e.file_id IS NOT DISTINCT FROM t.file_id AND e.label=t.label
-        AND e.page_no=t.page_no AND e.extractor=t.extractor)
-    ORDER BY t.file_id,t.label,t.extractor,t.page_no LIMIT 1
+    -- A name alone should never find a page.
+    SELECT j.id,j.version_id,p.extractor,p.page_no,'',p.body
+    FROM job j JOIN context.record_pages p ON p.version_id=j.version_id
+    WHERE p.extractor IN ($3,$4) AND p.body<>''
 )
-SELECT c.*,coalesce(p.body,'') FROM candidate c LEFT JOIN vault.file_pages p
-ON p.file_id=c.file_id AND p.checksum=c.checksum AND p.extractor=c.extractor AND p.page_no=c.page_no
+SELECT p.*,coalesce(l.chunk_no+1,0) AS next_chunk,coalesce(l.end_char,0) AS indexed_to
+FROM pages p LEFT JOIN LATERAL (
+    SELECT c.chunk_no,c.end_char FROM context.record_chunks c
+    WHERE c.version_id=p.version_id AND c.model=$2 AND c.extractor=p.extractor AND c.page_no=p.page_no
+    ORDER BY c.chunk_no DESC LIMIT 1
+) l ON true
+WHERE l.end_char IS NULL OR l.end_char<length(p.body)
+ORDER BY p.extractor,p.page_no LIMIT 1

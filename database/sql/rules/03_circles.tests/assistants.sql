@@ -1,0 +1,86 @@
+-- Who joins a circle can open its records, so an assistant opens a circle only with the level Edit.
+BEGIN;
+\ir ../../helpers/assistants.sql
+\ir ../../helpers/records.sql
+
+INSERT INTO context.users (username) VALUES ('ca_mom'), ('ca_dad'), ('ca_lee'), ('ca_harvey');
+
+DO $$
+DECLARE
+  mom uuid := context.resolve_user_id('ca_mom');
+  dad uuid := context.resolve_user_id('ca_dad');
+  lee uuid := context.resolve_user_id('ca_lee');
+  harvey uuid := context.resolve_user_id('ca_harvey');
+  scopes text;
+  app text;
+  levels text[];
+  expected text;
+BEGIN
+  SET LOCAL ROLE myctx_user;
+  PERFORM pg_temp.console(mom);
+  INSERT INTO context.circles (name) VALUES ('ca_home');
+  INSERT INTO context.circle_members (circle, user_id, role) VALUES ('ca_home', dad, 'read'), ('ca_home', harvey, 'read');
+  PERFORM pg_temp.assistant(mom, 'app');
+  app := current_setting('myctx.agent_id');
+
+  FOREACH levels SLICE 1 IN ARRAY ARRAY[['find', 'find'], ['read', 'read'], ['edit', 'find'], ['find', 'edit'], ['edit', 'edit']] LOOP
+    PERFORM pg_temp.console(mom);
+    PERFORM context.set_agent_access(app, access_revision, false, levels[1], levels[2], '{}', '{}')
+      FROM context.agents WHERE agent_id = app;
+    PERFORM pg_temp.assistant(mom, 'app');
+    expected := CASE WHEN levels = '{edit,edit}' THEN 'allowed' ELSE '42501' END;
+    PERFORM pg_temp.same('invite with ' || levels::text,
+      pg_temp.refusal(format('INSERT INTO context.circle_members (circle, user_id, role) VALUES (''ca_home'', %L, ''read'')', lee)),
+      expected);
+    -- A policy hides the rows of an update.
+    UPDATE context.circle_members SET role = 'write' WHERE circle = 'ca_home' AND user_id = dad;
+    PERFORM pg_temp.same('change a role with ' || levels::text, FOUND::text, (expected = 'allowed')::text);
+    UPDATE context.circles SET auto_co_own = true WHERE name = 'ca_home';
+    PERFORM pg_temp.same('change the circle with ' || levels::text, FOUND::text, (expected = 'allowed')::text);
+    DELETE FROM context.circle_members WHERE circle = 'ca_home' AND user_id = harvey;
+    PERFORM pg_temp.same('remove a member with ' || levels::text, FOUND::text, (expected = 'allowed')::text);
+  END LOOP;
+
+  -- The sign-in must allow it for both kinds too.
+  FOREACH scopes IN ARRAY ARRAY['context:read,context:write,vault:read,vault:write',
+    'context:read,context:write,vault:read,sharing:write', 'context:read,vault:read,vault:write,sharing:write'] LOOP
+    PERFORM pg_temp.assistant(mom, 'app', scopes);
+    UPDATE context.circles SET auto_co_own = false WHERE name = 'ca_home';
+    PERFORM pg_temp.same('change the circle with ' || scopes, FOUND::text, 'false');
+    PERFORM pg_temp.same('invite with ' || scopes,
+      pg_temp.refusal(format('INSERT INTO context.circle_members (circle, user_id, role) VALUES (''ca_home'', %L, ''read'')', harvey)),
+      '42501');
+    DELETE FROM context.circle_members WHERE circle = 'ca_home' AND user_id = lee;
+    PERFORM pg_temp.same('remove a member with ' || scopes, FOUND::text, 'false');
+  END LOOP;
+
+  -- With a sensitive record in the circle, the assistant gives nobody more rights. It can take them away.
+  PERFORM pg_temp.console(mom);
+  PERFORM pg_temp.sensitive(context.add_record('document', 'ca_home', 'Locker', 'Code 1234'));
+  PERFORM pg_temp.assistant(mom, 'app');
+  PERFORM pg_temp.same('invite to a sensitive record',
+    pg_temp.refusal(format('INSERT INTO context.circle_members (circle, user_id, role) VALUES (''ca_home'', %L, ''read'')', harvey)), '42501');
+  PERFORM pg_temp.same('make an owner', pg_temp.refusal(format('UPDATE context.circle_members SET role = ''owner'' WHERE user_id = %L', dad)), '42501');
+  PERFORM pg_temp.same('let a reader write', pg_temp.refusal(format('UPDATE context.circle_members SET role = ''write'' WHERE user_id = %L', lee)), '42501');
+  UPDATE context.circle_members SET role = 'read' WHERE circle = 'ca_home' AND user_id = dad;
+  PERFORM pg_temp.same('lower a role', FOUND::text, 'true');
+  DELETE FROM context.circle_members WHERE circle = 'ca_home' AND user_id = lee;
+  PERFORM pg_temp.same('remove from a sensitive record', FOUND::text, 'true');
+  PERFORM pg_temp.console(mom);
+  UPDATE context.circle_members SET role = 'owner' WHERE circle = 'ca_home' AND user_id = dad;
+  PERFORM pg_temp.same('a person makes an owner', FOUND::text, 'true');
+
+  -- Whoever only finds things can still leave.
+  PERFORM pg_temp.assistant(dad, 'finder');
+  app := current_setting('myctx.agent_id');
+  PERFORM pg_temp.console(dad);
+  PERFORM context.set_agent_access(app, access_revision, false, 'find', 'find', '{}', '{}') FROM context.agents WHERE agent_id = app;
+  PERFORM pg_temp.assistant(dad, 'finder');
+  DELETE FROM context.circle_members WHERE circle = 'ca_home' AND user_id = dad;
+  PERFORM pg_temp.same('leave with the level Find', FOUND::text, 'true');
+  PERFORM pg_temp.same('create with the level Find', pg_temp.refusal('INSERT INTO context.circles (name) VALUES (''ca_new'')'), '42501');
+  PERFORM pg_temp.assistant(mom, 'app');
+  PERFORM pg_temp.same('create with the level Edit', pg_temp.refusal('INSERT INTO context.circles (name) VALUES (''ca_new'')'), 'allowed');
+END $$;
+
+ROLLBACK;

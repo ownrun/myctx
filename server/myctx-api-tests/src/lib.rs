@@ -1,13 +1,16 @@
+//! Do the web addresses and tools of the server do what they promise?
+//!
 //! Run contract tests against the same router as the application.
 use std::collections::BTreeMap;
 use std::ops::AsyncFnOnce;
 
 use anyhow::Result;
 use axum::Router;
-use myctx::config::EmbeddingBackend;
 use myctx::server::{ServerComponents, build_app};
-use myctx::sources::SourcesHandle;
+use myctx_config::EmbeddingBackend;
+use myctx_sources::SourcesHandle;
 use myctx_test_support::fixtures::{TestServer, with_fixture};
+use myctx_types::EmbeddingProfile;
 
 fn app(env: &TestServer) -> Result<Router> {
     build_app(ServerComponents {
@@ -28,7 +31,7 @@ pub async fn with_server(run: impl AsyncFnOnce(&TestServer) -> Result<()>) -> Re
 
 pub async fn with_configured_server(
     config: &str,
-    profiles: BTreeMap<String, EmbeddingBackend>,
+    profiles: BTreeMap<EmbeddingProfile, EmbeddingBackend>,
     run: impl AsyncFnOnce(&TestServer) -> Result<()>,
 ) -> Result<()> {
     with_fixture(config, profiles, Some(app), run).await

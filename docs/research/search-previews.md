@@ -11,16 +11,16 @@ the earlier experiments. Section 5 measures the implemented map.
 
 ## 2. Experiment
 
-The [PostgreSQL benchmark](../../postgres/benchmarks/search_previews.sql)
-creates 80 synthetic engineering notes with the phrase `repo review` near
-the beginning of half and near the end of the rest. Every run ranks the
-same documents. The benchmark checks how many snippets contain a highlight
-and how many opening prefixes contain the phrase.
+The [PostgreSQL benchmark](https://github.com/ownrun/myctx/blob/7ee2529d61399fd9d8463b369ec0640b461fa8ec/postgres/benchmarks/search_previews.sql)
+created 80 synthetic engineering notes with the phrase `repo review` near
+the beginning of half and near the end of the rest. Every run ranked the
+same documents. The benchmark checked how many snippets contained a highlight
+and how many opening prefixes contained the phrase.
 
-For the passage experiment, a temporary table stores a start offset and
+For the passage experiment, a temporary table stored a start offset and
 an English full-text vector for each non-overlapping 1,600-character
-passage. For each selected document the query finds the earliest matching
-passage and highlights that part of the original body. This uses no
+passage. For each selected document the query found the earliest matching
+passage and highlighted that part of the original body. This used no
 embedding model.
 
 ## 3. Results
@@ -72,23 +72,23 @@ that page compared with the index alone. These results exclude browser
 rendering. Real encoder latency, vector scoring and document lengths
 can change which branch finishes last.
 
-The [command palette](../../webapp/myctx-web/src/components/command_palette.rs)
+The [command palette](../../webapp/myctx-console/src/components/command_palette.rs)
 requests the full first page and displays a subset.
-[Search all](../../webapp/myctx-web/src/search_preview.rs)
+[Search all](../../webapp/myctx-console/src/search_preview.rs)
 can reuse that request. Requesting only the visible rows would save
 preview work, but changing the URL for Search all would trigger another
 search. Measure both interactions together before changing the request.
 
 ## 5. Persisted passage maps
 
-The [implemented map](../../postgres/migrations/20261220000030_search_execution.up.sql)
+The [implemented map](https://github.com/ownrun/myctx/blob/7ee2529d61399fd9d8463b369ec0640b461fa8ec/postgres/migrations/20261220000030_search_execution.up.sql)
 uses whitespace boundaries and keeps neighboring text around matches.
 It stores character offsets and sets of words from the raw text. It
 skips short notes, possible tags, literal highlight markers, custom
 language configurations and bodies without safe breaks or enough
 context. These cases retain the original highlighting path.
 
-The [comparison](../../postgres/benchmarks/preview_passages.sql) ranks 80
+The [comparison](../../database/sql/benchmarks/preview_passages.sql) ranks 80
 synthetic long notes in PostgreSQL 18.7 and checks the ten returned
 snippets against the original highlighter. Each row reports the median
 of five timed runs after one warm-up. All snippets matched in this fixture.
@@ -106,18 +106,17 @@ vocabularies. More distinct words and more languages can increase storage
 and write cost. The transactional migration builds existing maps before
 releasing its lock on document writes. Allow for that work during upgrades.
 
-The [regression suite](../../postgres/tests/25_preview_passages.sql) also checks
+The [regression suite](../../database/sql/rules/11_search.tests/previews.sql) also checks
 phrases across boundaries, distant matches, typo expansion, accents,
 language changes and revocation. Real documents can have different
 surrounding words in a shortened excerpt.
 
-## 6. Reproduce the SQL experiments
+## 6. Reproduce the comparison
 
 Run the following from the repository root with `psql` connected to a
-disposable, migrated test database as the test administrator. Both
-scripts roll back their data and settings.
+disposable, migrated test database as the test administrator. The
+script rolls back its data and settings.
 
 ```sh
-psql -X -f postgres/benchmarks/search_previews.sql
-psql -X -f postgres/benchmarks/preview_passages.sql
+psql -X -f database/sql/benchmarks/preview_passages.sql
 ```

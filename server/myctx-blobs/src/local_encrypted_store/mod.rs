@@ -19,4 +19,4 @@ pub use marker::{
     LOCAL_MARKER_FORMAT, LOCAL_MARKER_VERSION, LocalStoreMarker, read_and_validate_marker,
     read_marker_from_dir,
 };
-pub use store::LocalEncryptedBlobStore;
+pub use store::{LocalEncryptedBlobStore, LocalEncryptedDirs};

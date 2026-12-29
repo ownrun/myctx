@@ -1,0 +1,117 @@
+name: Lint
+
+# Checks that do not run the product. CI calls this file for every pull request and commit on main.
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  files:
+    name: Docs, workflows and scripts
+    runs-on: ubuntu-26.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Test packaging and release scripts
+        run: python3 -B -m unittest discover -s .github/release
+
+      # A maintained fork of actionlint. The original has had no release since March 2026.
+      # The commit of v1.17 names the image by its digest. The one of v1.17.1 does not.
+      - name: Check workflows
+        uses: kjanat/actionlint@1a9278318c43b72cdf644214128fb0786d210147 # v1.17
+
+      - name: Check packaging scripts
+        run: shellcheck .github/release/*.sh demo/preview/*.sh
+
+      - name: Install Biome
+        uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2.91.9
+        with:
+          tool: biome
+          fallback: none
+
+      - name: Check YAML files
+        run: biome ci .
+
+      - name: Check deployment templates, installer and catalog exports
+        run: |
+          python3 self-hosting/installer/templates/render.py --check
+          python3 -B -m unittest discover -s self-hosting/installer/tests
+
+      - name: Reject AI punctuation and invisible characters
+        uses: ownrun/charlint@956b1bd5d80d2ae6e6d23d651644e1cd00a66f72 # v0.2.0
+
+      - name: Check documentation links and headings
+        run: |
+          curl -fsSL --retry 3 https://github.com/rvben/rumdl/releases/download/v0.4.4/rumdl-v0.4.4-x86_64-unknown-linux-musl.tar.gz -o "$RUNNER_TEMP/rumdl.tar.gz"
+          echo "790ee6380c6dc5488f66eb8bfdcf0148132641cd797db89f2b7ad75a950f88c0  $RUNNER_TEMP/rumdl.tar.gz" | sha256sum -c -
+          tar xzf "$RUNNER_TEMP/rumdl.tar.gz" -C "$RUNNER_TEMP" rumdl
+          "$RUNNER_TEMP/rumdl" check .
+
+      # The publisher sends the metadata to the public registry for validation.
+      - name: Check the MCP registry entry
+        uses: ./.github/actions/validate-mcp
+
+  rust:
+    name: Rust formatting and project rules
+    runs-on: ubuntu-26.04
+    env:
+      # Make explicit loops an error that code cannot allow. Dylint only warns about them by default.
+      DYLINT_RUSTFLAGS: -Fprefer-functional-iteration
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check formatting
+        # Nightly is needed only for group_imports in rustfmt.toml, which sorts imports into std, external
+        # and crate groups. Stable rustfmt ignores it with a warning. Builds and tests use stable.
+        run: |
+          rustup toolchain install nightly-2026-12-19 --profile minimal --component rustfmt --no-self-update
+          cargo +nightly-2026-12-19 fmt --all -- --check
+      - name: Cache lint dependencies and compiler driver
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: ci-dylint
+          cache-on-failure: true
+          # Pull requests can read caches from main but not from each other. Saving theirs evicts the shared ones.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-directories: |
+            ~/.dylint_drivers
+            ~/.cargo/bin
+      - name: Install Dylint
+        run: cargo install --locked --version 6.7.0 cargo-dylint
+      - name: Check project rules in all crates
+        run: cargo dylint --all --workspace -- --all-targets --locked
+      - name: Check project rules in the shared types, for the browser
+        run: cargo dylint --all -p myctx-types -- --no-default-features --target wasm32-unknown-unknown --locked
+      - name: Check project rules in the console, for the browser
+        run: cargo dylint --all -p myctx-wire -p myctx-markdown -p myctx-console -- --target wasm32-unknown-unknown --locked
+
+  dependencies:
+    name: Dependencies and licenses
+    runs-on: ubuntu-26.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+
+      - name: Install cargo-machete and cargo-deny
+        uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2.91.9
+        with:
+          tool: cargo-machete@0.10.1, cargo-deny@0.22.3
+
+      - name: Find unused dependencies
+        run: cargo machete --with-metadata
+
+      - name: Check who uses axum and sqlx, licenses, sources and security advisories
+        run: cargo deny check bans licenses sources advisories

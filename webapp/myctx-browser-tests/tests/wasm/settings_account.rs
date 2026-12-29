@@ -3,9 +3,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::{Context, Result};
 use myctx_browser_tests::fixtures::{
-    ALICE_USER_UUID, api_error, api_error_with_code, auth_info_response, auth_provider_view,
-    auth_providers_response, empty_documents_response, empty_overview, fresh_auth_required_error,
-    signed_in_me, signed_in_secrets_me,
+    ALICE_USER_UUID, api_error, auth_info_response, auth_provider_view, auth_providers_response,
+    empty_documents_response, empty_overview, fresh_auth_required_error, signed_in_me,
 };
 use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
 use myctx_types::SessionUuid;
@@ -29,8 +28,11 @@ async fn setup_sign_out_routes(page: &Page) -> Result<()> {
     page.route_json("**/api/me", signed_in_me()?).await?;
     page.route_json("**/api/content/overview*", empty_overview()?)
         .await?;
-    page.route_json("**/api/content/documents*", empty_documents_response())
-        .await?;
+    page.route_json(
+        "**/api/content/{documents,search}*",
+        empty_documents_response(),
+    )
+    .await?;
     page.route_json(
         "**/api/auth",
         auth_info_response(SessionUuid::parse(CURRENT_SESSION_ID)?)?,
@@ -58,7 +60,7 @@ async fn setup_sign_out_routes(page: &Page) -> Result<()> {
 }
 
 async fn verify_sign_out_clears_local_state(page: &Page, selector: &str) -> Result<()> {
-    let uploads = "myctx.multipart.uploads.v1";
+    let uploads = "myctx.multipart.uploads.v2";
     let draft_key = format!("lc_doc_draft:{ALICE_USER_UUID}:11111111-1111-4111-8111-111111111111");
     let _ = page
         .eval_json(&format!(
@@ -92,10 +94,11 @@ fn two_sessions(
     other_session_id: SessionUuid,
 ) -> Result<Vec<WebSessionView>> {
     let issuer = myctx_types::StoredOidcIssuer::try_new("https://idp.example.com")?;
+    let dex = myctx_types::OidcProviderId::try_new("dex")?;
     Ok(vec![
         WebSessionView {
             id: current_session_id,
-            provider_id: "dex".to_string(),
+            provider_id: Some(dex.clone()),
             issuer: issuer.clone(),
             user_agent: "Chrome Desktop".to_string(),
             created_at: myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0),
@@ -106,7 +109,7 @@ fn two_sessions(
         },
         WebSessionView {
             id: other_session_id,
-            provider_id: "dex".to_string(),
+            provider_id: Some(dex),
             issuer,
             user_agent: "Mobile Browser".to_string(),
             created_at: myctx_browser_tests::fixtures::utc_ts(2026, 12, 19, 0, 0, 0),
@@ -119,8 +122,7 @@ fn two_sessions(
 }
 
 async fn setup_account_tab_routes(page: &Page) -> Result<AccountTabRoutes> {
-    page.route_json("**/api/me", signed_in_secrets_me()?)
-        .await?;
+    page.route_json("**/api/me", signed_in_me()?).await?;
     page.route_json("**/api/content/overview*", empty_overview()?)
         .await?;
 
@@ -219,7 +221,9 @@ async fn setup_account_tab_routes(page: &Page) -> Result<AccountTabRoutes> {
                     // Ordinary 403 (e.g. CSRF error) must NOT kick user out to sign-in screen.
                     return RouteAction::json_status(
                         403,
-                        api_error_with_code("CSRF token mismatch", "csrf_invalid"),
+                        api_error(
+                            "Session security token expired or invalid. Please reload and retry.",
+                        ),
                     );
                 }
                 let mut list = sessions_revoke.lock().await;
@@ -353,7 +357,7 @@ async fn settings_account_tab_handles_ordinary_403_flash_and_revokes_session_on_
         .get_by_role("button", Some(NameMatch::contains("Sign out")))
         .click()
         .await?;
-    page.get_by_text(NameMatch::regex("CSRF token mismatch"))
+    page.get_by_text(NameMatch::regex("Session security token expired"))
         .wait_for()
         .await?;
 

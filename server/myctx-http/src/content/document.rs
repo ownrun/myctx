@@ -4,48 +4,47 @@ use axum::Json;
 use axum::extract::DefaultBodyLimit;
 use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
+use axum::handler::Handler as _;
 use axum::http::StatusCode;
-use axum::routing::get;
-use futures_util::stream::{self, StreamExt};
-use myctx_blobs::BlobStore;
-use myctx_core::error::{AppError, McpErrorCode};
-use myctx_core::types::AclRole;
-use myctx_files::upload::resolve_file_size;
+use jiff::Timestamp;
+use myctx_caller::{ErrorCode, ServiceError};
+use myctx_store::documents::save::RecordPatch;
 use myctx_store::documents::{
-    self as documents_domain, DocumentDetailRecord, DocumentLookup, GetDocumentParams,
+    self as documents_domain, DocumentDetailRecord, DocumentLookup, GetDocumentParams, RecordText,
 };
-use myctx_store::{MemberOrder, RawFileRow, compute_body_pagination};
-use myctx_types::{DocumentTitle, DocumentUuid, FileUuid, Tag};
+use myctx_store::{MemberOrder, VersionedMutationError, compute_body_pagination};
+use myctx_types::{AuditReason, DocumentBody, RecordPrefix, RecordTitle, RecordUuid, Tag};
+use myctx_wire::endpoints;
+use serde::{Deserialize, Deserializer};
 
 use super::dto::{
-    ContentDocumentDetailResponse, ContentFileView, DocumentDetailQuery,
-    UpdateContentDocumentRequest, document_circle_view, document_member_view,
+    ContentDocumentDetailResponse, DocumentDetailQuery, UpdateContentDocumentRequest,
+    document_circle_view, document_member_view,
 };
-use super::file_view;
 use super::parsing::parse_detail_params;
+use super::{file_view, record_ref};
 use crate::ConsoleState;
 use crate::http::ConsoleRouter;
+use crate::http::EndpointRouter as _;
 use crate::http::{
-    ApiErr, ApiResult, api_error, api_error_with_code, api_json, bad_request, parse_document_id,
-    parse_query, validate_reason,
+    ApiErr, ApiResult, api_error, api_error_with_code, api_json, parse_document_id, parse_query,
 };
 use crate::session::Session;
 
 pub fn router(body_limit: usize) -> ConsoleRouter {
-    ConsoleRouter::new().route(
-        "/api/content/documents/{id}",
-        get(get_api_content_document)
-            .patch(patch_api_content_document)
-            .layer(DefaultBodyLimit::max(body_limit)),
-    )
+    ConsoleRouter::new()
+        .on(endpoints::GET_RECORD, get_api_content_document)
+        .on(
+            endpoints::UPDATE_RECORD,
+            patch_api_content_document.layer(DefaultBodyLimit::max(body_limit)),
+        )
 }
 
 fn detail_params(
-    document_id: DocumentUuid,
+    document_id: RecordUuid,
     body_offset: i32,
     max_body_chars: i32,
     include_archived: bool,
-    focus_file: Option<FileUuid>,
 ) -> GetDocumentParams {
     GetDocumentParams {
         lookup: DocumentLookup::ById {
@@ -57,57 +56,29 @@ fn detail_params(
         requested_version: None,
         member_order: MemberOrder::RoleThenUsername,
         include_links: false,
-        files_newest_first: false,
-        focus_file,
-        include_secret_privileges: true,
     }
 }
 
-async fn resolve_files(blobs: &dyn BlobStore, files: Vec<RawFileRow>) -> Vec<ContentFileView> {
-    // Legacy blobs can require a remote stat. Bound the fan-out and keep the
-    // original order, including any file promoted by the focus_file parameter.
-    stream::iter(files)
-        .map(|file| async move {
-            let size = resolve_file_size(
-                blobs,
-                file.size_bytes,
-                file.external_size_bytes,
-                file.external_uri.as_deref(),
-            )
-            .await;
-            file_view(file, size)
-        })
-        .buffered(4)
-        .collect()
-        .await
-}
-
-async fn render_detail(
-    state: &ConsoleState,
-    raw: DocumentDetailRecord,
+fn render_detail(
+    (raw, text): (DocumentDetailRecord, RecordText),
     body_offset: i32,
 ) -> ContentDocumentDetailResponse {
-    let files = resolve_files(state.blobs.as_ref(), raw.files).await;
-
-    let returned_chars = raw.body.chars().count();
+    let returned_chars = text.body.chars().count();
     let (body_total_chars, body_offset, body_truncated, next_body_offset) =
-        compute_body_pagination(body_offset, raw.body_total_chars, returned_chars);
-    let has_secret = raw.has_secret.unwrap_or(false);
-    let (can_reveal_secret, can_manage_secret) = compute_secret_capabilities(
-        state.config.server.allow_secrets,
-        raw.can_access_vault,
-        raw.secret_privileges.can_select_secrets,
-        raw.secret_privileges.can_write_secrets,
-        raw.secret_version.is_some(),
-        raw.my_access,
-        raw.archived_at.is_some(),
-    );
+        compute_body_pagination(body_offset, text.body_total_chars, returned_chars);
+    let attached_to = raw
+        .file
+        .iter()
+        .flat_map(|file| file.attached_to.iter().cloned().map(record_ref))
+        .collect();
 
     ContentDocumentDetailResponse {
         id: raw.id,
+        kind: raw.kind,
         space: raw.space,
+        prefix: raw.prefix,
         title: raw.title,
-        body: raw.body,
+        body: text.body,
         body_total_chars,
         body_offset,
         body_truncated,
@@ -117,38 +88,19 @@ async fn render_detail(
         starts_on: raw.starts_on,
         ends_on: raw.ends_on,
         days_left: raw.days_left,
-        version: raw.version,
+        version: text.version,
+        revision: raw.revision,
         created_at: raw.created_at,
         updated_at: raw.updated_at,
         archived_at: raw.archived_at,
-        has_secret,
-        secret_version: raw.secret_version,
-        can_reveal_secret,
-        can_manage_secret,
+        sensitive: raw.sensitive,
         my_access: raw.my_access,
         members: raw.members.into_iter().map(document_member_view).collect(),
         circles: raw.circles.into_iter().map(document_circle_view).collect(),
-        files,
+        files: raw.files.into_iter().filter_map(file_view).collect(),
+        contents: raw.file.and_then(file_view),
+        attached_to,
     }
-}
-
-fn compute_secret_capabilities(
-    allow_secrets: bool,
-    can_access_vault: bool,
-    can_select_secrets: bool,
-    can_write_secrets: bool,
-    has_secret: bool,
-    my_access: AclRole,
-    is_archived: bool,
-) -> (bool, bool) {
-    let can_reveal_secret = allow_secrets && can_access_vault && can_select_secrets && has_secret;
-    let can_manage_secret = allow_secrets
-        && can_access_vault
-        && can_select_secrets
-        && can_write_secrets
-        && my_access.can_write()
-        && !is_archived;
-    (can_reveal_secret, can_manage_secret)
 }
 
 async fn get_api_content_document(
@@ -159,25 +111,20 @@ async fn get_api_content_document(
 ) -> ApiResult {
     let document_id = parse_document_id(&raw_id)?;
     let query = parse_query(query)?;
-    let params = parse_detail_params(&query).map_err(bad_request)?;
-    let tx_ctx = state.read_tx(session.user_id);
-    let raw = match documents_domain::get_document_detail(
-        &state.pools,
-        &tx_ctx,
-        detail_params(
-            document_id,
-            params.body_offset,
-            params.max_body_chars,
-            params.include_archived,
-            query.focus_file,
-        ),
-    )
-    .await
-    {
+    let params = parse_detail_params(&query);
+    let caller = session.caller().with_reason("Opened in web console");
+    let detail = detail_params(
+        document_id,
+        params.body_offset,
+        params.max_body_chars,
+        params.include_archived,
+    );
+    let opened = documents_domain::open_document(&state.pools, &caller, detail).await;
+    let raw = match opened {
         Ok(document) => document,
         // Uniform 404 across nonexistent IDs, archived rows, and other users' private spaces.
-        Err(AppError::Tool {
-            code: McpErrorCode::NotFound,
+        Err(ServiceError::Tool {
+            code: ErrorCode::NotFound,
             ..
         }) => {
             return Err(ApiErr::from(api_error(
@@ -188,78 +135,116 @@ async fn get_api_content_document(
         Err(err) => return Err(ApiErr::from(err)),
     };
 
-    let detail = render_detail(&state, raw, params.body_offset).await;
+    let detail = render_detail(raw, params.body_offset);
     Ok(api_json(StatusCode::OK, &detail))
 }
 
-const MAX_DOCUMENT_BODY_CHARS: usize = 250_000;
-
 #[derive(Debug, PartialEq, Eq)]
 struct ValidatedUpdateDocument {
-    expected_version: i32,
-    title: Option<String>,
-    body: Option<String>,
-    tags: Option<Vec<String>>,
+    expected_revision: i32,
+    patch: RecordPatch,
     reason: String,
+}
+
+/// Tell a key with `null` apart from a missing key.
+fn present<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Option<Timestamp>>, D::Error> {
+    Option::deserialize(deserializer).map(Some)
+}
+
+/// Raw HTTP body for `PATCH /api/content/records/{id}` so JSON syntax/unknown-field
+/// rejections stay HTTP 400 while semantic domain validation (`RecordTitle`, `DocumentBody`,
+/// `AuditReason`, `Tag`) returns HTTP 422 `invalid_input`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawUpdateContentDocumentInput {
+    expected_revision: i32,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    body: Option<String>,
+    #[serde(default)]
+    tags: Option<Vec<String>>,
+    #[serde(default)]
+    prefix: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    starts_on: Option<Option<Timestamp>>,
+    #[serde(default, deserialize_with = "present")]
+    ends_on: Option<Option<Timestamp>>,
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+impl TryFrom<RawUpdateContentDocumentInput> for UpdateContentDocumentRequest {
+    type Error = ServiceError;
+
+    fn try_from(raw: RawUpdateContentDocumentInput) -> Result<Self, Self::Error> {
+        Ok(Self {
+            expected_revision: raw.expected_revision,
+            title: raw.title.map(RecordTitle::try_new).transpose()?,
+            body: raw.body.map(DocumentBody::try_new).transpose()?,
+            tags: raw.tags,
+            prefix: raw.prefix.map(RecordPrefix::try_new).transpose()?,
+            starts_on: raw.starts_on,
+            ends_on: raw.ends_on,
+            reason: AuditReason::try_optional(raw.reason.as_deref())?,
+        })
+    }
 }
 
 fn validate_update_document_request(
     req: UpdateContentDocumentRequest,
-) -> Result<ValidatedUpdateDocument, AppError> {
-    if req.expected_version < 1 {
-        return Err(AppError::UnprocessableEntity(
-            "expected_version must be >= 1.".to_string(),
+) -> Result<ValidatedUpdateDocument, ServiceError> {
+    if req.expected_revision < 1 {
+        return Err(ServiceError::UnprocessableEntity(
+            "expected_revision must be >= 1.".to_string(),
         ));
     }
-    if req.title.is_none() && req.body.is_none() && req.tags.is_none() {
-        return Err(AppError::UnprocessableEntity(
-            "Provide at least one of title, body, or tags to update.".to_string(),
-        ));
-    }
-
-    let title = req
-        .title
-        .map(DocumentTitle::try_new)
-        .transpose()?
-        .map(DocumentTitle::into_inner);
-
-    if let Some(body) = &req.body {
-        if body.contains('\0') {
-            return Err(AppError::UnprocessableEntity(
-                "`body` must not contain NUL bytes.".to_string(),
-            ));
-        }
-        if body.len() > MAX_DOCUMENT_BODY_CHARS && body.chars().count() > MAX_DOCUMENT_BODY_CHARS {
-            return Err(AppError::UnprocessableEntity(format!(
-                "`body` exceeds maximum length of {MAX_DOCUMENT_BODY_CHARS} characters."
-            )));
-        }
-    }
-
     let tags = req
         .tags
         .as_deref()
         .map(Tag::normalize_document_tags)
         .transpose()?;
-
-    let reason = validate_reason(req.reason.as_deref(), "Edited in web console")?;
-
-    Ok(ValidatedUpdateDocument {
-        expected_version: req.expected_version,
-        title,
+    let patch = RecordPatch {
+        title: req.title,
         body: req.body,
         tags,
+        prefix: req.prefix,
+        starts_on: req.starts_on,
+        ends_on: req.ends_on,
+    };
+    if patch == RecordPatch::default() {
+        return Err(ServiceError::UnprocessableEntity(
+            "Provide at least one of title, body, tags, prefix, starts_on or ends_on to update."
+                .to_string(),
+        ));
+    }
+    let reason = req.reason.map_or_else(
+        || "Edited in web console".to_string(),
+        AuditReason::into_inner,
+    );
+
+    Ok(ValidatedUpdateDocument {
+        expected_revision: req.expected_revision,
+        patch,
         reason,
     })
 }
 
-fn parse_patch_json<T>(payload: Result<Json<T>, JsonRejection>) -> Result<T, ApiErr> {
+fn parse_patch_json<T>(
+    payload: Result<Json<T>, JsonRejection>,
+    max_bytes: usize,
+) -> Result<T, ApiErr> {
     payload.map(|Json(v)| v).map_err(|err| {
         if err.status() == StatusCode::PAYLOAD_TOO_LARGE {
             ApiErr::from(api_error_with_code(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "payload_too_large",
-                "Request body exceeds maximum allowed size.",
+                format!(
+                    "This is more than {}, the limit for one save. Split the text into several documents, or upload it as a file.",
+                    myctx_files::security::format_bytes(max_bytes as u64)
+                ),
             ))
         } else {
             ApiErr::from(api_error(
@@ -270,7 +255,7 @@ fn parse_patch_json<T>(payload: Result<Json<T>, JsonRejection>) -> Result<T, Api
     })
 }
 
-fn unprocessable_entity(msg: AppError) -> ApiErr {
+fn unprocessable_entity(msg: ServiceError) -> ApiErr {
     ApiErr::from(api_error_with_code(
         StatusCode::UNPROCESSABLE_ENTITY,
         "invalid_input",
@@ -278,36 +263,34 @@ fn unprocessable_entity(msg: AppError) -> ApiErr {
     ))
 }
 
+/// Tell someone who changed an old state what to do.
+pub(super) fn reload_first(err: ServiceError) -> ServiceError {
+    VersionedMutationError::from_tx_error(err).into_app_error("Reload and try again.")
+}
+
 async fn patch_api_content_document(
     State(state): State<Arc<ConsoleState>>,
     Path(raw_id): Path<String>,
     Session(session): Session,
-    payload: Result<Json<UpdateContentDocumentRequest>, JsonRejection>,
+    payload: Result<Json<RawUpdateContentDocumentInput>, JsonRejection>,
 ) -> ApiResult {
     let document_id = parse_document_id(&raw_id)?;
-    let req = parse_patch_json(payload)?;
+    let raw = parse_patch_json(payload, state.config.server.mcp_max_request_body_bytes)?;
+    let req = UpdateContentDocumentRequest::try_from(raw).map_err(unprocessable_entity)?;
     let validated = validate_update_document_request(req).map_err(unprocessable_entity)?;
-    let tx_ctx = state.write_tx(session.user_id, validated.reason);
-    let params = detail_params(document_id, 0, MAX_DOCUMENT_BODY_CHARS as i32, true, None);
-    let raw = state
-        .pools
-        .with_user_tx(&tx_ctx, move |tx| {
-            Box::pin(async move {
-                documents_domain::patch_document_in_tx(
-                    tx,
-                    document_id,
-                    validated.expected_version,
-                    validated.title.as_deref(),
-                    validated.body.as_deref(),
-                    validated.tags.as_deref(),
-                )
-                .await?;
-                // Return the exact version saved. A later writer may commit as soon as we release the row.
-                documents_domain::get_document_detail_in_tx(tx, params).await
-            })
-        })
-        .await?;
-    let detail = render_detail(&state, raw, 0).await;
+    let caller = session.caller().with_reason(validated.reason);
+    let params = detail_params(document_id, 0, i32::MAX, true);
+    let raw = documents_domain::patch_document(
+        &state.pools,
+        &caller,
+        document_id,
+        validated.expected_revision,
+        validated.patch,
+        params,
+    )
+    .await
+    .map_err(reload_first)?;
+    let detail = render_detail(raw, 0);
     Ok(api_json(StatusCode::OK, &detail))
 }
 

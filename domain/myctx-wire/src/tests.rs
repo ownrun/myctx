@@ -1,27 +1,29 @@
+use std::collections::HashSet;
 use std::time::Duration;
 
 use myctx_types::{
-    AgentId, CircleName, ConnectionId, DocumentTitle, DocumentUuid, ExternalKey, FileUuid, ImapUid,
-    ImapUidValidity, LinkRelation, PaperlessDocId, SecretFieldId, Sha256Hex, ShortDescription,
-    SpaceName, UserId, Username,
+    AgentId, CircleName, DocumentTitle, ExternalKey, ImapUid, ImapUidValidity, LinkRelation,
+    PaperlessDocId, QuestionUuid, RecordPrefix, RecordTitle, RecordUuid, Sha256Hex,
+    ShortDescription, SpaceName, UserId, Username,
 };
 use uuid::Uuid;
 
 use crate::agents::{
-    AgentDocumentsQuery, AgentLimitsRequest, AgentView, ApprovalDecision, SecretApprovalView,
+    AgentLimitsRequest, AgentRecordsQuery, AgentView, AnswerQuestionRequest, ApprovalTime,
+    QuestionView, RecordLevel,
 };
-use crate::auth::{LinkIdentityPayload, MeResponse, UploadCapabilitiesView};
+use crate::auth::{ConsoleFlashError, LinkIdentityPayload, MeResponse, UploadCapabilitiesView};
 use crate::circles::{
     AclRole, CircleAccess, CreateCircleRequest, InviteCircleMemberRequest,
     MoveDocumentSpaceRequest, SetCircleAccessRequest,
 };
 use crate::content::{
-    AgentNameRequest, ApprovalAction, ApprovalDecisionRequest, CreateDocumentLinkRequest,
-    FileStorageKind, MultipartInitRequest, PutSecretRequest, SecretRevealResponse,
-    UpdateContentDocumentRequest, UploadedFileView,
+    AgentNameRequest, CreateDocumentLinkRequest, DocumentsQuery, FileStorageKind,
+    MultipartInitRequest, RecordReadView, UpdateContentDocumentRequest, UploadFileQuery,
+    UploadedFileView,
 };
 use crate::sources::{EmailImportStatusWire, ImapTlsModeWire, SourcePayload, SyncModeWire};
-use crate::{ApiErrorBody, ApiErrorEnvelope, DeletedResponse, OkResponse};
+use crate::{ApiErrorBody, ApiErrorEnvelope, DeletedResponse, OkResponse, endpoints};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -44,30 +46,7 @@ fn error_envelope_roundtrips_with_optional_fields() -> TestResult {
 }
 
 #[test]
-fn secret_and_source_debug_redacts_sensitive_fields() -> TestResult {
-    let reveal = SecretRevealResponse {
-        document_id: DocumentUuid::now_v7(),
-        space: SpaceName::try_new("personal")?,
-        version: 1,
-        latest_version: 1,
-        is_historical: false,
-        updated_by: "alice".to_string(),
-        updated_at: "2026-01-01T00:00:00Z".parse()?,
-        data: serde_json::json!({ "password": "super-secret-value" }),
-    };
-    let debug = format!("{reveal:?}");
-    assert!(debug.contains("[REDACTED]"));
-    assert!(!debug.contains("super-secret-value"));
-
-    let put = PutSecretRequest {
-        data: serde_json::json!({ "pin": "998877" }),
-        expected_version: Some(1),
-        reason: None,
-    };
-    let put_debug = format!("{put:?}");
-    assert!(put_debug.contains("[REDACTED]"));
-    assert!(!put_debug.contains("998877"));
-
+fn source_debug_redacts_sensitive_fields() -> TestResult {
     let src: SourcePayload = serde_json::from_value(serde_json::json!({
         "name": "Inbox",
         "password": "imap-password-123",
@@ -82,7 +61,7 @@ fn secret_and_source_debug_redacts_sensitive_fields() -> TestResult {
 #[test]
 fn request_structs_reject_unknown_fields() {
     let bad = serde_json::from_value::<UpdateContentDocumentRequest>(serde_json::json!({
-        "expected_version": 1,
+        "expected_revision": 1,
         "unexpected": true
     }));
     assert!(bad.is_err());
@@ -90,14 +69,15 @@ fn request_structs_reject_unknown_fields() {
     let bad_limits = serde_json::from_value::<AgentLimitsRequest>(serde_json::json!({
         "revision": 1,
         "selected": false,
-        "files": true,
-        "documents": [],
+        "documents": "edit",
+        "files": "edit",
+        "records": [],
         "circles": [],
         "extra": true
     }));
     assert!(bad_limits.is_err());
 
-    let bad_browse = serde_json::from_value::<AgentDocumentsQuery>(serde_json::json!({
+    let bad_browse = serde_json::from_value::<AgentRecordsQuery>(serde_json::json!({
         "q": "tax",
         "extra": 1
     }));
@@ -109,7 +89,6 @@ fn me_response_distinguishes_signed_in_and_signed_out() -> TestResult {
     let signed_out = MeResponse::SignedOut {
         authenticated: false,
         sources_enabled: false,
-        allow_secrets: true,
         oidc_display_name: "Dex".to_string(),
     };
     let json = serde_json::to_string(&signed_out)?;
@@ -119,7 +98,6 @@ fn me_response_distinguishes_signed_in_and_signed_out() -> TestResult {
     let signed_in = MeResponse::SignedIn {
         authenticated: true,
         sources_enabled: true,
-        allow_secrets: true,
         user_id: UserId::from_non_nil(Uuid::now_v7())?,
         user: Username::try_new("alice")?,
         display_name: myctx_types::DisplayName::try_new("Alice")?,
@@ -177,7 +155,7 @@ fn wire_nutype_fields_sanitize_and_reject_invalid_values() -> TestResult {
     );
 
     let moved: MoveDocumentSpaceRequest = serde_json::from_value(serde_json::json!({
-        "space": "  Family "
+        "space": "  Family ", "expected_revision": 1
     }))?;
     assert_eq!(moved.space, SpaceName::try_new("family")?);
 
@@ -252,60 +230,44 @@ fn wire_nutype_fields_sanitize_and_reject_invalid_values() -> TestResult {
         "seen": "2026-12-20T00:00:00Z",
         "revision": 1,
         "selected": false,
-        "files": true,
-        "documents": [],
+        "documents": "read",
+        "files": "find",
+        "records": [],
         "circles": ["family"],
         "tokens": []
     }))?;
     assert_eq!(agent.id, AgentId::try_new(&digest)?);
-
-    let max_space = "a".repeat(63);
-    let approval: SecretApprovalView = serde_json::from_value(serde_json::json!({
-        "id": Uuid::now_v7(),
-        "document_id": Uuid::now_v7(),
-        "title": "Doc",
-        "space": max_space,
-        "key": "secret.pin",
-        "issuer": "https://idp.example.com",
-        "client_id": "dyn$1",
-        "connection_id": digest,
-        "agent_id": digest,
-        "field_id": digest,
-        "can_remember": true,
-        "decision": "pending",
-        "requested_at": "2026-12-20T00:00:00Z",
-        "granted_at": null,
-        "expires_at": null,
-        "available": true
-    }))?;
-    assert_eq!(approval.connection_id, ConnectionId::try_new(&digest)?);
-    assert_eq!(approval.field_id, SecretFieldId::try_new(&digest)?);
-    assert_eq!(approval.decision, ApprovalDecision::Pending);
     assert_eq!(
-        approval.space.as_ref().map(SpaceName::as_str),
-        Some(max_space.as_str())
+        (agent.documents, agent.files),
+        (RecordLevel::Read, RecordLevel::Find)
     );
-    assert!(
-        serde_json::from_value::<SecretApprovalView>(serde_json::json!({
+
+    let mut question = serde_json::json!({
+        "id": Uuid::now_v7(),
+        "agent_id": digest,
+        "agent_name": "Bot",
+        "client": "dyn$1",
+        "issuer": "https://idp.example.com",
+        "unidentified": false,
+        "why": "To compare the leases",
+        "asked_at": "2026-12-20T00:00:00Z",
+        "answer_until": "2026-12-21T00:00:00Z",
+        "records": [{
             "id": Uuid::now_v7(),
-            "document_id": Uuid::now_v7(),
-            "title": "Doc",
-            "space": "a".repeat(64),
-            "key": "secret.pin",
-            "issuer": "https://idp.example.com",
-            "client_id": "dyn$1",
-            "connection_id": digest,
-            "agent_id": digest,
-            "field_id": digest,
-            "can_remember": true,
-            "decision": "pending",
-            "requested_at": "2026-12-20T00:00:00Z",
-            "granted_at": null,
-            "expires_at": null,
-            "available": true
-        }))
-        .is_err()
-    );
+            "kind": "file",
+            "title": "lease.pdf",
+            "space": "alice",
+            "prefix": "Home",
+            "sensitive": true,
+            "asked": "read",
+            "most": "edit",
+            "access": { "members": [], "circles": [] }
+        }]
+    });
+    let view: QuestionView = serde_json::from_value(question.clone())?;
+    assert_eq!(view.records[0].asked, RecordLevel::Read);
+    question["records"][0]["space"] = "a".repeat(64).into();
+    assert!(serde_json::from_value::<QuestionView>(question).is_err());
 
     let invite: InviteCircleMemberRequest = serde_json::from_value(serde_json::json!({
         "member": "alice",
@@ -322,15 +284,17 @@ fn wire_nutype_fields_sanitize_and_reject_invalid_values() -> TestResult {
         CircleAccess::Read
     );
 
-    let decide: ApprovalDecisionRequest = serde_json::from_value(serde_json::json!({
-        "action": "revoke_connection",
-        "expected_ids": [Uuid::now_v7()]
-    }))?;
-    assert_eq!(decide.action, ApprovalAction::RevokeConnection);
-    assert!(
-        serde_json::from_value::<ApprovalDecisionRequest>(serde_json::json!({ "action": "allow" }))
-            .is_err()
+    let answer = |level: &str, time: &str| {
+        serde_json::from_value::<AnswerQuestionRequest>(serde_json::json!({
+            "allow": [{ "id": Uuid::now_v7(), "level": level, "time": time }]
+        }))
+    };
+    assert_eq!(
+        answer("edit", "until_ended")?.allow[0].time,
+        ApprovalTime::UntilEnded
     );
+    assert!(answer("write", "one_day").is_err());
+    assert!(answer("read", "always").is_err());
 
     let init: MultipartInitRequest = serde_json::from_value(serde_json::json!({
         "filename": "  scan.pdf  ",
@@ -353,8 +317,12 @@ fn wire_nutype_fields_sanitize_and_reject_invalid_values() -> TestResult {
 
     let uploaded: UploadedFileView = serde_json::from_value(serde_json::json!({
         "file_id": Uuid::now_v7(),
-        "document_id": Uuid::now_v7(),
+        "version_id": Uuid::now_v7(),
+        "version": 1,
+        "revision": 1,
+        "document_id": null,
         "space": "alice",
+        "prefix": "",
         "filename": "scan.pdf",
         "mime_type": "application/pdf",
         "size_bytes": 1024,
@@ -367,8 +335,12 @@ fn wire_nutype_fields_sanitize_and_reject_invalid_values() -> TestResult {
     assert!(
         serde_json::from_value::<UploadedFileView>(serde_json::json!({
             "file_id": Uuid::now_v7(),
-            "document_id": Uuid::now_v7(),
+            "version_id": Uuid::now_v7(),
+            "version": 1,
+            "revision": 1,
+            "document_id": null,
             "space": "alice",
+            "prefix": "",
             "filename": "scan.pdf",
             "mime_type": "application/pdf",
             "size_bytes": 1024,
@@ -579,24 +551,25 @@ fn enum_string_and_serde_representations_stay_in_lockstep() -> Result<(), Box<dy
     assert_lockstep_variants(myctx_types::DocumentLinkDirection::VARIANTS)?;
     assert_lockstep_variants(myctx_types::RelatedDocumentKind::VARIANTS)?;
     assert_lockstep_variants(myctx_types::SourceStatusFilter::VARIANTS)?;
-    assert_lockstep_variants(ApprovalAction::VARIANTS)?;
-    assert_lockstep_variants(ApprovalDecision::VARIANTS)?;
+    assert_lockstep_variants(ApprovalTime::VARIANTS)?;
+    assert_lockstep_variants(RecordLevel::VARIANTS)?;
+    assert_lockstep_variants(myctx_types::RecordKind::VARIANTS)?;
     assert_lockstep_variants(ListingMode::VARIANTS)?;
-    assert_eq!(ApprovalAction::RevokeField.as_str(), "revoke_field");
-    assert_eq!(ApprovalDecision::Pending.as_str(), "pending");
+    assert_eq!(ApprovalTime::TenMinutes.as_str(), "ten_minutes");
     assert_eq!(ListingMode::Expiring.as_str(), "expiring");
     Ok(())
 }
 
 #[test]
-fn search_match_parses_file_secret_file_and_secret_field_hits() -> TestResult {
-    use crate::content::{ContentDocumentSummary, SearchMatch};
+fn an_import_key_marks_an_email() -> TestResult {
+    use crate::content::ContentDocumentSummary;
 
-    let file_id = FileUuid::now_v7();
     let doc: ContentDocumentSummary = serde_json::from_value(serde_json::json!({
-        "id": DocumentUuid::now_v7(),
+        "id": RecordUuid::now_v7(),
+        "kind": "file",
         "space": "alice",
-        "title": "Home insurance",
+        "prefix": "Home/Insurance",
+        "title": "policy.pdf",
         "snippet": "Policy overview",
         "snippet_segments": null,
         "tags": ["insurance"],
@@ -604,37 +577,17 @@ fn search_match_parses_file_secret_file_and_secret_field_hits() -> TestResult {
         "starts_on": null,
         "ends_on": null,
         "days_left": null,
-        "version": 1,
+        "revision": 1,
         "updated_at": "2026-12-20T00:00:00Z",
         "archived_at": null,
-        "file_count": 1,
-        "has_secret": true,
+        "file_count": 0,
+        "sensitive": false,
         "my_access": "owner",
         "score": 0.92,
-        "matches": [
-            { "kind": "secret_field", "key": "policy_pin" },
-            { "kind": "secret_file", "file_id": file_id, "filename": "id-card.pdf", "page": 2 },
-            { "kind": "file", "file_id": file_id, "filename": "policy.pdf", "excerpt": "Coverage until 2027" },
-            { "kind": "unknown_future_kind", "foo": 1 }
-        ],
         "match_type": "semantic"
     }))?;
 
     assert!(doc.is_email_document());
-    let hits = doc.parsed_matches();
-    assert_eq!(hits.len(), 3);
-    assert_eq!(
-        hits[0],
-        SearchMatch::SecretField {
-            key: "policy_pin".to_string()
-        }
-    );
-    assert_eq!(hits[0].label(), "Secret field: policy_pin");
-    assert!(hits[0].is_secret_field());
-    assert_eq!(hits[1].label(), "Secret file: id-card.pdf (page 2)");
-    assert_eq!(hits[1].file_id(), Some(file_id));
-    assert_eq!(hits[2].label(), "File: policy.pdf");
-    assert_eq!(hits[2].excerpt(), Some("Coverage until 2027"));
     Ok(())
 }
 
@@ -648,14 +601,14 @@ fn closed_wire_enums_reject_unknown_values_and_roundtrip_strictly() -> TestResul
     let member: DocumentMemberView = serde_json::from_value(serde_json::json!({
         "member": "alice",
         "role": "owner",
-        "from_version": 1
+        "added_at": "2026-12-20T00:00:00Z"
     }))?;
     assert_eq!(member.role, AclRole::Owner);
     assert!(
         serde_json::from_value::<DocumentMemberView>(serde_json::json!({
             "member": "alice",
             "role": "admin",
-            "from_version": 1
+            "added_at": "2026-12-20T00:00:00Z"
         }))
         .is_err()
     );
@@ -663,14 +616,14 @@ fn closed_wire_enums_reject_unknown_values_and_roundtrip_strictly() -> TestResul
     let circle: DocumentCircleView = serde_json::from_value(serde_json::json!({
         "circle": "family",
         "access": "write",
-        "from_version": 1
+        "added_at": "2026-12-20T00:00:00Z"
     }))?;
     assert_eq!(circle.access, CircleAccess::Write);
     assert!(
         serde_json::from_value::<DocumentCircleView>(serde_json::json!({
             "circle": "family",
             "access": "owner",
-            "from_version": 1
+            "added_at": "2026-12-20T00:00:00Z"
         }))
         .is_err()
     );
@@ -693,7 +646,7 @@ fn closed_wire_enums_reject_unknown_values_and_roundtrip_strictly() -> TestResul
     let id = Uuid::now_v7();
     let status: MultipartStatusResponse = serde_json::from_value(serde_json::json!({
         "upload_id": id,
-        "file_id": id,
+        "version_id": id,
         "document_id": id,
         "store_name": "r2",
         "filename": "scan.pdf",
@@ -713,7 +666,7 @@ fn closed_wire_enums_reject_unknown_values_and_roundtrip_strictly() -> TestResul
     assert!(
         serde_json::from_value::<MultipartStatusResponse>(serde_json::json!({
             "upload_id": id,
-            "file_id": id,
+            "version_id": id,
             "document_id": id,
             "store_name": "r2",
             "filename": "scan.pdf",
@@ -788,7 +741,7 @@ fn multipart_responses_validate_store_name_and_computed_sha256() -> TestResult {
     let digest = "a".repeat(64);
     let init: MultipartInitResponse = serde_json::from_value(serde_json::json!({
         "upload_id": id,
-        "file_id": id,
+        "version_id": id,
         "document_id": id,
         "store_name": "primary_r2",
         "filename": "scan.pdf",
@@ -804,7 +757,7 @@ fn multipart_responses_validate_store_name_and_computed_sha256() -> TestResult {
     assert!(
         serde_json::from_value::<MultipartInitResponse>(serde_json::json!({
             "upload_id": id,
-            "file_id": id,
+            "version_id": id,
             "document_id": id,
             "store_name": "bad-hyphen",
             "filename": "scan.pdf",
@@ -820,7 +773,7 @@ fn multipart_responses_validate_store_name_and_computed_sha256() -> TestResult {
 
     let status: MultipartStatusResponse = serde_json::from_value(serde_json::json!({
         "upload_id": id,
-        "file_id": id,
+        "version_id": id,
         "document_id": id,
         "store_name": "primary_r2",
         "filename": "scan.pdf",
@@ -848,7 +801,7 @@ fn multipart_responses_validate_store_name_and_computed_sha256() -> TestResult {
     assert!(
         serde_json::from_value::<MultipartStatusResponse>(serde_json::json!({
             "upload_id": id,
-            "file_id": id,
+            "version_id": id,
             "document_id": id,
             "store_name": "primary_r2",
             "filename": "scan.pdf",
@@ -872,8 +825,8 @@ fn multipart_responses_validate_store_name_and_computed_sha256() -> TestResult {
 
 #[test]
 fn wire_timestamps_and_dates_roundtrip_and_reject_invalid_values() -> TestResult {
+    use crate::Date;
     use crate::sources::{EmailFeedPayload, EmailSearchPayload};
-    use crate::{Date, Timestamp};
 
     let search: EmailSearchPayload = serde_json::from_value(serde_json::json!({
         "since": "2026-05-01",
@@ -910,36 +863,19 @@ fn wire_timestamps_and_dates_roundtrip_and_reject_invalid_values() -> TestResult
     );
 
     // Invalid RFC 3339 timestamps are rejected on wire views.
-    let id = DocumentUuid::now_v7();
-    assert!(
-        serde_json::from_value::<SecretRevealResponse>(serde_json::json!({
-            "document_id": id,
-            "space": "alice",
-            "version": 1,
-            "latest_version": 1,
-            "is_historical": false,
-            "updated_by": "alice",
-            "updated_at": "not-a-timestamp",
-            "data": {}
+    let read = |read_at: &str| {
+        serde_json::from_value::<RecordReadView>(serde_json::json!({
+            "read_at": read_at,
+            "person": "alice",
+            "version": 2,
+            "reader": { "agent": "Bot" }
         }))
-        .is_err()
-    );
-
-    let ts: Timestamp = "2026-12-20T12:34:56Z".parse()?;
-    let reveal = SecretRevealResponse {
-        document_id: id,
-        space: SpaceName::try_new("alice")?,
-        version: 1,
-        latest_version: 1,
-        is_historical: false,
-        updated_by: "alice".to_string(),
-        updated_at: ts,
-        data: serde_json::json!({}),
     };
-    let encoded = serde_json::to_value(&reveal)?;
-    assert_eq!(encoded["updated_at"], "2026-12-20T12:34:56Z");
-    let decoded: SecretRevealResponse = serde_json::from_value(encoded)?;
-    assert_eq!(decoded.updated_at, ts);
+    assert!(read("not-a-timestamp").is_err());
+    let view = read("2026-12-20T12:34:56Z")?;
+    let encoded = serde_json::to_value(&view)?;
+    assert_eq!(encoded["read_at"], "2026-12-20T12:34:56Z");
+    assert_eq!(serde_json::from_value::<RecordReadView>(encoded)?, view);
     Ok(())
 }
 
@@ -1042,7 +978,6 @@ fn auth_wire_views_validate_typed_oidc_and_display_fields() -> TestResult {
     let bad_me = serde_json::from_value::<MeResponse>(serde_json::json!({
         "authenticated": true,
         "sources_enabled": false,
-        "allow_secrets": false,
         "user_id": user_id,
         "user": "alice",
         "display_name": "Alice\nInjected",
@@ -1071,7 +1006,7 @@ fn entity_uuid_wire_fields_reject_nil_and_invalid_uuids() -> TestResult {
     let nil = Uuid::nil();
     let valid = Uuid::now_v7();
 
-    // DocumentUuid in bulk archive request
+    // RecordUuid in bulk archive request
     assert!(
         serde_json::from_value::<ContentBulkArchiveRequest>(serde_json::json!({
             "ids": [nil]
@@ -1079,24 +1014,24 @@ fn entity_uuid_wire_fields_reject_nil_and_invalid_uuids() -> TestResult {
         .is_err()
     );
 
-    // UploadUuid / FileUuid / DocumentUuid in MultipartInitResponse
+    // UploadUuid / VersionUuid / RecordUuid in MultipartInitResponse
     [
         serde_json::json!({
-            "upload_id": nil, "file_id": valid, "document_id": valid,
+            "upload_id": nil, "version_id": valid, "document_id": valid,
             "store_name": "primary_r2", "filename": "a.pdf",
             "total_size_bytes": 100, "part_size_bytes": 100, "total_parts": 1,
             "chunks_per_part": 1, "next_part_number": 1,
             "expires_at": "2026-12-21T00:00:00Z"
         }),
         serde_json::json!({
-            "upload_id": valid, "file_id": nil, "document_id": valid,
+            "upload_id": valid, "version_id": nil, "document_id": valid,
             "store_name": "primary_r2", "filename": "a.pdf",
             "total_size_bytes": 100, "part_size_bytes": 100, "total_parts": 1,
             "chunks_per_part": 1, "next_part_number": 1,
             "expires_at": "2026-12-21T00:00:00Z"
         }),
         serde_json::json!({
-            "upload_id": valid, "file_id": valid, "document_id": nil,
+            "upload_id": valid, "version_id": valid, "document_id": nil,
             "store_name": "primary_r2", "filename": "a.pdf",
             "total_size_bytes": 100, "part_size_bytes": 100, "total_parts": 1,
             "chunks_per_part": 1, "next_part_number": 1,
@@ -1135,14 +1070,8 @@ fn entity_uuid_wire_fields_reject_nil_and_invalid_uuids() -> TestResult {
         .is_err()
     );
 
-    // ApprovalUuid in ApprovalDecisionRequest
-    assert!(
-        serde_json::from_value::<ApprovalDecisionRequest>(serde_json::json!({
-            "action": "revoke_connection",
-            "expected_ids": [nil]
-        }))
-        .is_err()
-    );
+    // Links to a question
+    assert!(QuestionUuid::try_from(nil).is_err());
 
     Ok(())
 }
@@ -1164,14 +1093,14 @@ fn typed_handles_connector_ids_and_poll_interval_roundtrip() -> TestResult {
     let member: DocumentMemberView = serde_json::from_value(serde_json::json!({
         "member": "alice",
         "role": "write",
-        "from_version": 1
+        "added_at": "2026-12-20T00:00:00Z"
     }))?;
     assert_eq!(member.member, "alice");
     assert!(
         serde_json::from_value::<DocumentMemberView>(serde_json::json!({
             "member": "Alice",
             "role": "write",
-            "from_version": 1
+            "added_at": "2026-12-20T00:00:00Z"
         }))
         .is_err()
     );
@@ -1179,7 +1108,7 @@ fn typed_handles_connector_ids_and_poll_interval_roundtrip() -> TestResult {
     let doc_circle: DocumentCircleView = serde_json::from_value(serde_json::json!({
         "circle": " Family-Home ",
         "access": "read",
-        "from_version": 1
+        "added_at": "2026-12-20T00:00:00Z"
     }))?;
     assert_eq!(doc_circle.circle, "family-home");
 
@@ -1190,6 +1119,7 @@ fn typed_handles_connector_ids_and_poll_interval_roundtrip() -> TestResult {
             "auto_co_own": false,
             "my_role": "owner",
             "document_count": 2,
+            "file_count": 1,
             "members": [{
                 "member": "alice",
                 "role": "owner",
@@ -1209,6 +1139,7 @@ fn typed_handles_connector_ids_and_poll_interval_roundtrip() -> TestResult {
             "auto_co_own": false,
             "my_role": "owner",
             "document_count": 0,
+            "file_count": 0,
             "members": [],
             "created_at": "2026-12-20T00:00:00Z",
             "archived_at": null
@@ -1222,13 +1153,15 @@ fn typed_handles_connector_ids_and_poll_interval_roundtrip() -> TestResult {
         "auto_co_own": false,
         "description": "",
         "member_count": 2,
-        "document_count": 3
+        "document_count": 3,
+        "file_count": 0
     }))?;
     assert_eq!(circle_summary.circle, "family");
 
     let space_summary: SpaceSummary = serde_json::from_value(serde_json::json!({
         "space": "alice",
         "document_count": 4,
+        "file_count": 0,
         "latest_updated_at": null
     }))?;
     assert_eq!(space_summary.space, "alice");
@@ -1253,10 +1186,11 @@ fn typed_handles_connector_ids_and_poll_interval_roundtrip() -> TestResult {
         "created_at": "2026-12-20T00:00:00Z",
         "document": {
             "id": Uuid::now_v7(),
+            "kind": "document",
             "space": "family",
             "title": "Policy",
             "external_key": null,
-            "version": 1,
+            "revision": 1,
             "updated_at": "2026-12-20T00:00:00Z",
             "archived_at": null
         }
@@ -1343,6 +1277,7 @@ fn typed_handles_connector_ids_and_poll_interval_roundtrip() -> TestResult {
         "import_status": "new",
         "doc_id": 99
     }))?;
+    assert_eq!(paperless_hit.folder, None);
     assert_eq!(paperless_hit.uid, None);
     assert_eq!(paperless_hit.uidvalidity, None);
     assert_eq!(paperless_hit.doc_id, Some(PaperlessDocId::try_new(99)?));
@@ -1351,6 +1286,7 @@ fn typed_handles_connector_ids_and_poll_interval_roundtrip() -> TestResult {
         Some(ExternalKey::try_new("paperless:abc:99")?)
     );
     let serialized_hit = serde_json::to_value(&paperless_hit)?;
+    assert_eq!(serialized_hit["folder"], "");
     assert_eq!(serialized_hit["uid"], 0);
     assert_eq!(serialized_hit["uidvalidity"], 0);
     assert_eq!(serialized_hit["doc_id"], 99);
@@ -1403,8 +1339,12 @@ fn typed_handles_connector_ids_and_poll_interval_roundtrip() -> TestResult {
     assert!(
         serde_json::from_value::<UploadedFileView>(serde_json::json!({
             "file_id": Uuid::now_v7(),
-            "document_id": Uuid::now_v7(),
+            "version_id": Uuid::now_v7(),
+            "version": 1,
+            "revision": 1,
+            "document_id": null,
             "space": "alice",
+            "prefix": "",
             "filename": "scan.pdf",
             "mime_type": "application/pdf",
             "size_bytes": 1024,
@@ -1418,8 +1358,12 @@ fn typed_handles_connector_ids_and_poll_interval_roundtrip() -> TestResult {
     let valid_sha = "a".repeat(64);
     let uploaded: UploadedFileView = serde_json::from_value(serde_json::json!({
         "file_id": Uuid::now_v7(),
-        "document_id": Uuid::now_v7(),
+        "version_id": Uuid::now_v7(),
+        "version": 1,
+        "revision": 1,
+        "document_id": null,
         "space": "alice",
+        "prefix": "",
         "filename": "scan.pdf",
         "mime_type": "application/pdf",
         "size_bytes": 1024,
@@ -1450,8 +1394,9 @@ fn typed_handles_connector_ids_and_poll_interval_roundtrip() -> TestResult {
             "seen": "2026-12-20T00:00:00Z",
             "revision": 1,
             "selected": false,
-            "files": false,
-            "documents": [],
+            "documents": "edit",
+            "files": "edit",
+            "records": [],
             "circles": [],
             "tokens": []
         }))
@@ -1459,4 +1404,415 @@ fn typed_handles_connector_ids_and_poll_interval_roundtrip() -> TestResult {
     );
 
     Ok(())
+}
+
+#[test]
+fn tightened_wire_payloads_views_and_query_structs_roundtrip() -> TestResult {
+    use myctx_types::{
+        AuditReason, AuthScope, DocumentSortOrder, FileKind, ImapFolder, OidcProviderId,
+        OriginFilter, SourceName, SourcePrefix, Tag,
+    };
+
+    use crate::agents::AgentTokenView;
+    use crate::auth::{LoginQuery, WebSessionView};
+    use crate::circles::{CirclesListQuery, OptionalReasonRequest};
+    use crate::content::{
+        DocumentDetailQuery, DocumentsQuery, FileDownloadQuery, FilesQuery, OverviewQuery,
+        VersionDetailQuery,
+    };
+    use crate::sources::{
+        EmailFeedPayload, EmailFeedSourceStatusView, EmailImportPayload, EmailPreviewPayload,
+        EmailSearchPayload, EmailThreadImportPayload, PaperlessImportPayload,
+    };
+
+    // EmailFeedSourceStatusView.uidvalidity treats 0 and null/omitted as None.
+    let src_id = Uuid::now_v7();
+    let imap_status: EmailFeedSourceStatusView = serde_json::from_value(serde_json::json!({
+        "source_id": src_id,
+        "source_name": "Inbox",
+        "kind": "imap",
+        "folder": "INBOX",
+        "uidvalidity": 42,
+        "ok": true
+    }))?;
+    assert_eq!(imap_status.folder, Some(ImapFolder::try_new("INBOX")?));
+    assert_eq!(imap_status.uidvalidity, ImapUidValidity::new(42));
+    assert_eq!(serde_json::to_value(&imap_status)?["folder"], "INBOX");
+    assert_eq!(serde_json::to_value(&imap_status)?["uidvalidity"], 42);
+
+    let zero_status: EmailFeedSourceStatusView = serde_json::from_value(serde_json::json!({
+        "source_id": src_id,
+        "source_name": "Paperless",
+        "kind": "paperless",
+        "folder": "",
+        "uidvalidity": 0,
+        "ok": true
+    }))?;
+    assert_eq!(zero_status.folder, None);
+    assert_eq!(zero_status.uidvalidity, None);
+    assert_eq!(serde_json::to_value(&zero_status)?["folder"], "");
+    assert_eq!(serde_json::to_value(&zero_status)?["uidvalidity"], 0);
+
+    // SourcePayload validates SourceName, skips blanks in folders/tags, and rejects invalid items.
+    let src_payload: SourcePayload = serde_json::from_value(serde_json::json!({
+        "name": "  Family Inbox  ",
+        "folders": ["inbox", "  ", "Receipts"],
+        "default_tags": ["Email", "   ", "Family"],
+        "include_tags": ["", "Taxes"]
+    }))?;
+    assert_eq!(src_payload.name, SourceName::try_new("Family Inbox")?);
+    assert_eq!(
+        src_payload.folders,
+        vec![
+            ImapFolder::try_new("INBOX")?,
+            ImapFolder::try_new("Receipts")?
+        ]
+    );
+    assert_eq!(
+        src_payload.default_tags,
+        vec![Tag::try_new("email")?, Tag::try_new("family")?]
+    );
+    assert_eq!(src_payload.include_tags, vec![Tag::try_new("taxes")?]);
+    assert!(serde_json::from_value::<SourcePayload>(serde_json::json!({ "name": "   " })).is_err());
+    assert!(
+        serde_json::from_value::<SourcePayload>(serde_json::json!({
+            "name": "Inbox",
+            "folders": ["bad\nfolder"]
+        }))
+        .is_err()
+    );
+    assert!(
+        serde_json::from_value::<SourcePayload>(serde_json::json!({
+            "name": "Inbox",
+            "default_tags": ["bad\ttag"]
+        }))
+        .is_err()
+    );
+
+    // Source email/paperless folder, link_note, and AuditReason.
+    let search_blank: EmailSearchPayload =
+        serde_json::from_value(serde_json::json!({ "folder": "   " }))?;
+    assert_eq!(search_blank.folder, None);
+    let feed_folder: EmailFeedPayload =
+        serde_json::from_value(serde_json::json!({ "folder": "inbox" }))?;
+    assert_eq!(feed_folder.folder, Some(ImapFolder::try_new("INBOX")?));
+    assert!(
+        serde_json::from_value::<EmailPreviewPayload>(serde_json::json!({
+            "folder": "   ",
+            "uid": 1,
+            "uidvalidity": 1
+        }))
+        .is_err()
+    );
+
+    let import_ok: EmailImportPayload = serde_json::from_value(serde_json::json!({
+        "folder": "inbox",
+        "uid": 1,
+        "uidvalidity": 2,
+        "link_note": "  Receipt PDF  ",
+        "reason": "  Imported from feed  "
+    }))?;
+    assert_eq!(import_ok.folder, ImapFolder::try_new("INBOX")?);
+    assert_eq!(
+        import_ok.link_note,
+        Some(ShortDescription::try_new("Receipt PDF")?)
+    );
+    assert_eq!(
+        import_ok.reason,
+        Some(AuditReason::try_new("Imported from feed")?)
+    );
+
+    let pl_blank: PaperlessImportPayload = serde_json::from_value(serde_json::json!({
+        "doc_id": 5,
+        "link_note": "   ",
+        "reason": "  "
+    }))?;
+    assert_eq!(pl_blank.link_note, None);
+    assert_eq!(pl_blank.reason, None);
+    assert!(
+        serde_json::from_value::<EmailThreadImportPayload>(serde_json::json!({
+            "messages": [{ "folder": "INBOX", "uid": 1, "uidvalidity": 1 }],
+            "reason": "r".repeat(AuditReason::MAX_CHARS + 1)
+        }))
+        .is_err()
+    );
+
+    // UpdateContentDocumentRequest.title & AuditReason (<= 500 chars) + blank reason as None.
+    let patch: UpdateContentDocumentRequest = serde_json::from_value(serde_json::json!({
+        "expected_revision": 2,
+        "title": "  New Title  ",
+        "prefix": " Home / Lease ",
+        "ends_on": null,
+        "reason": "   "
+    }))?;
+    assert_eq!(patch.title, Some(RecordTitle::try_new("New Title")?));
+    assert_eq!(patch.prefix, Some(RecordPrefix::try_new("Home/Lease")?));
+    assert_eq!((patch.starts_on, patch.ends_on), (None, Some(None)));
+    assert_eq!(patch.reason, None);
+    assert!(
+        serde_json::from_value::<UpdateContentDocumentRequest>(serde_json::json!({
+            "expected_revision": 2,
+            "title": "   "
+        }))
+        .is_err()
+    );
+    let reason_req: OptionalReasonRequest =
+        serde_json::from_value(serde_json::json!({ "reason": "  Cleanup  " }))?;
+    assert_eq!(reason_req.reason, Some(AuditReason::try_new("Cleanup")?));
+    assert!(
+        serde_json::from_value::<OptionalReasonRequest>(serde_json::json!({
+            "reason": "r".repeat(501)
+        }))
+        .is_err()
+    );
+
+    // WebSessionView.provider_id accepts Some(OidcProviderId), null, and legacy empty string.
+    let session_typed: WebSessionView = serde_json::from_value(serde_json::json!({
+        "id": Uuid::now_v7(),
+        "provider_id": "dex",
+        "issuer": "https://idp.example.com",
+        "user_agent": "Chrome",
+        "created_at": "2026-12-20T00:00:00Z",
+        "last_seen_at": "2026-12-20T01:00:00Z",
+        "idle_expires_at": "2026-12-21T01:00:00Z",
+        "absolute_expires_at": "2026-12-27T00:00:00Z",
+        "is_current": true
+    }))?;
+    assert_eq!(
+        session_typed.provider_id,
+        Some(OidcProviderId::try_new("dex")?)
+    );
+    let session_legacy_blank: WebSessionView = serde_json::from_value(serde_json::json!({
+        "id": Uuid::now_v7(),
+        "provider_id": "",
+        "issuer": "https://idp.example.com",
+        "user_agent": "Chrome",
+        "created_at": "2026-12-20T00:00:00Z",
+        "last_seen_at": "2026-12-20T01:00:00Z",
+        "idle_expires_at": "2026-12-21T01:00:00Z",
+        "absolute_expires_at": "2026-12-27T00:00:00Z",
+        "is_current": false
+    }))?;
+    assert_eq!(session_legacy_blank.provider_id, None);
+
+    // AgentTokenView.scopes strictly parses known AuthScope values.
+    let token: AgentTokenView = serde_json::from_value(serde_json::json!({
+        "until": "2026-12-21T00:00:00Z",
+        "scopes": ["context:read", "vault:write"]
+    }))?;
+    assert_eq!(
+        token.scopes,
+        vec![AuthScope::ContextRead, AuthScope::VaultWrite]
+    );
+    assert!(
+        serde_json::from_value::<AgentTokenView>(serde_json::json!({
+            "until": "2026-12-21T00:00:00Z",
+            "scopes": ["unknown:scope"]
+        }))
+        .is_err()
+    );
+
+    // Query structs roundtrip both typed JSON and stringified query values.
+    let docs_q: DocumentsQuery = serde_json::from_value(serde_json::json!({
+        "space": " Family ",
+        "origin": " EMAIL ",
+        "source_prefix": "019A2B3C4D5E",
+        "expiring_days": "30",
+        "include_archived": "1",
+        "sort": " TITLE ",
+        "limit": 25,
+        "offset": "10"
+    }))?;
+    assert_eq!(docs_q.space, Some(SpaceName::try_new("family")?));
+    assert_eq!(docs_q.origin, Some(OriginFilter::Email));
+    assert_eq!(
+        docs_q.source_prefix,
+        Some(SourcePrefix::try_new("019a2b3c4d5e")?)
+    );
+    assert_eq!(docs_q.expiring_days, Some(30));
+    assert_eq!(docs_q.include_archived, Some(true));
+    assert_eq!(docs_q.sort, Some(DocumentSortOrder::Title));
+    assert_eq!(docs_q.limit, Some(25));
+    assert_eq!(docs_q.offset, Some(10));
+    let docs_q_roundtrip: DocumentsQuery = serde_json::from_value(serde_json::to_value(&docs_q)?)?;
+    assert_eq!(docs_q_roundtrip, docs_q);
+
+    let docs_blank: DocumentsQuery = serde_json::from_value(serde_json::json!({
+        "space": "",
+        "origin": " ",
+        "source_prefix": "",
+        "expiring_days": "",
+        "include_archived": "",
+        "sort": "  ",
+        "limit": "",
+        "offset": ""
+    }))?;
+    assert_eq!(docs_blank, DocumentsQuery::default());
+
+    let files_q: FilesQuery = serde_json::from_value(serde_json::json!({
+        "kind": " PDF ",
+        "space": "home",
+        "limit": "15"
+    }))?;
+    assert_eq!(files_q.kind, Some(FileKind::Pdf));
+    assert_eq!(files_q.space, Some(SpaceName::try_new("home")?));
+    assert_eq!(files_q.limit, Some(15));
+
+    let overview_q: OverviewQuery = serde_json::from_value(serde_json::json!({
+        "space": ""
+    }))?;
+    assert_eq!(overview_q.space, None);
+
+    let detail_q: DocumentDetailQuery = serde_json::from_value(serde_json::json!({
+        "body_offset": "-5",
+        "max_body_chars": 50000,
+        "include_archived": "yes"
+    }))?;
+    assert_eq!(detail_q.body_offset, Some(-5));
+    assert_eq!(detail_q.max_body_chars, Some(50000));
+    assert_eq!(detail_q.include_archived, Some(true));
+
+    let ver_q: VersionDetailQuery = serde_json::from_value(serde_json::json!({
+        "body_offset": "",
+        "max_body_chars": "2000"
+    }))?;
+    assert_eq!(ver_q.body_offset, None);
+    assert_eq!(ver_q.max_body_chars, Some(2000));
+
+    let dl_q: FileDownloadQuery = serde_json::from_value(serde_json::json!({
+        "version": "3",
+        "inline": "0"
+    }))?;
+    assert_eq!(dl_q.version, Some(3));
+    assert_eq!(dl_q.inline, Some(false));
+
+    let circles_q: CirclesListQuery =
+        serde_json::from_value(serde_json::json!({ "include_archived": "TrUe" }))?;
+    assert_eq!(circles_q.include_archived, Some(true));
+    assert!(
+        serde_json::from_value::<CirclesListQuery>(serde_json::json!({
+            "include_archived": "maybe"
+        }))
+        .is_err()
+    );
+
+    // LoginQuery stays permissive for unknown provider / non-truthy fresh query strings.
+    let login_q: LoginQuery = serde_json::from_value(serde_json::json!({
+        "provider": "BAD PROVIDER!",
+        "fresh": "maybe"
+    }))?;
+    assert_eq!(login_q.provider.as_deref(), Some("BAD PROVIDER!"));
+    assert_eq!(login_q.fresh.as_deref(), Some("maybe"));
+
+    Ok(())
+}
+
+#[test]
+fn console_flash_error_codes_roundtrip_and_reject_unknown_text() -> TestResult {
+    let mut seen = std::collections::HashSet::new();
+    ConsoleFlashError::VARIANTS
+        .iter()
+        .copied()
+        .try_for_each(|code| -> TestResult {
+            let token = code.as_str();
+            assert!(!token.is_empty());
+            assert_eq!(code.as_ref(), token);
+            assert!(
+                token
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'),
+                "unexpected non-snake-case code: {token}"
+            );
+            assert!(seen.insert(token), "duplicate flash code: {token}");
+            assert_eq!(code.to_string(), token);
+            assert_eq!(ConsoleFlashError::from_code(token), Some(code));
+            assert_eq!(token.parse::<ConsoleFlashError>(), Ok(code));
+            let json = serde_json::to_string(&code)?;
+            assert_eq!(json, format!("\"{token}\""));
+            assert_eq!(serde_json::from_str::<ConsoleFlashError>(&json)?, code);
+            Ok(())
+        })?;
+
+    [
+        "",
+        "   ",
+        "Your account is locked. Call 555-0100",
+        "Session expired",
+        "Denied",
+        "SIGN_IN_CANCELED",
+        "sign_in_canceled\n",
+        "unknown_code",
+    ]
+    .into_iter()
+    .for_each(|bad| {
+        assert_eq!(ConsoleFlashError::from_code(bad), None, "accepted {bad:?}");
+        assert!(bad.parse::<ConsoleFlashError>().is_err());
+    });
+    Ok(())
+}
+
+#[test]
+fn addresses_encode_the_values_in_the_path_and_query() -> TestResult {
+    let record = RecordUuid::try_new("019a2b3c-4d5e-7000-8000-000000000001")?;
+    assert_eq!(
+        endpoints::RESTORE_VERSION.url(&(record, 3), &()),
+        format!("/api/content/records/{record}/versions/3/restore")
+    );
+    assert_eq!(
+        endpoints::SET_CIRCLE_MEMBER_ROLE.url(
+            &(CircleName::try_new("family")?, Username::try_new("bob")?),
+            &()
+        ),
+        "/api/circles/family/members/bob"
+    );
+    // A value never adds another part, a query or a fragment, and never fills the name after it.
+    assert_eq!(
+        endpoints::UNLINK_IDENTITY.url(&"a/b c?d#e%2F+{id}é-._~".to_string(), &()),
+        "/api/auth/identities/a%2Fb%20c%3Fd%23e%252F%2B%7Bid%7D%C3%A9-._~"
+    );
+
+    let query = DocumentsQuery {
+        q: Some("a&b=c d+é".to_string()),
+        prefix: Some(RecordPrefix::try_new("house/boiler")?),
+        tag: Some(String::new()),
+        include_archived: Some(false),
+        ..DocumentsQuery::default()
+    };
+    assert_eq!(
+        endpoints::SEARCH_RECORDS.url(&(), &query),
+        "/api/content/search?q=a%26b%3Dc+d%2B%C3%A9&prefix=house%2Fboiler&include_archived=0"
+    );
+    assert_eq!(
+        endpoints::SEARCH_RECORDS.url(&(), &DocumentsQuery::default()),
+        "/api/content/search"
+    );
+    Ok(())
+}
+
+#[test]
+fn some_queries_also_send_empty_values() -> TestResult {
+    let upload = UploadFileQuery {
+        space: Some(SpaceName::try_new("family")?),
+        prefix: Some(RecordPrefix::default()),
+        ..UploadFileQuery::default()
+    };
+    assert_eq!(
+        endpoints::UPLOAD_FILE.url(&(), &upload),
+        "/api/content/files?space=family&prefix="
+    );
+
+    let agent = AgentId::try_new("0123456789abcdef".repeat(4))?;
+    assert_eq!(
+        endpoints::LIST_AGENT_RECORDS.url(&agent, &AgentRecordsQuery::default()),
+        format!("/api/agents/{agent}?q=&offset=0&edit=false")
+    );
+    Ok(())
+}
+
+#[test]
+fn no_endpoint_is_in_the_list_twice() {
+    let mut seen = HashSet::new();
+    endpoints::ALL.iter().for_each(|address| {
+        assert!(seen.insert(address), "{address:?} is there twice");
+    });
 }

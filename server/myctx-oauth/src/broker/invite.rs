@@ -1,12 +1,13 @@
+use myctx_types::{AuthTransactionPurpose, TokenHash};
+
 use super::OAuthState;
 use super::repo::InviteSummary;
-use super::session::{begin_oidc_browser_tx, hash_token};
-use crate::db::AuthTransactionPurpose;
+use super::session::{SignInStart, begin_oidc_browser_tx};
 
 pub struct PendingInvite<'a> {
     state: &'a OAuthState,
     summary: InviteSummary,
-    token_hash: [u8; 32],
+    token_hash: TokenHash,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -23,7 +24,7 @@ pub enum InviteError {
 
 impl OAuthState {
     pub async fn pending_invite(&self, token: &str) -> anyhow::Result<Option<PendingInvite<'_>>> {
-        let token_hash = hash_token(token);
+        let token_hash = TokenHash::of(token);
         let summary = self.repo.lookup_pending_invite_summary(&token_hash).await?;
         Ok(summary.map(|summary| PendingInvite {
             state: self,
@@ -53,7 +54,7 @@ impl PendingInvite<'_> {
             .map(|p| (p.config.id_str(), p.config.display_name.as_str()))
     }
 
-    pub async fn begin(self, requested: Option<&str>) -> Result<(String, String), InviteError> {
+    pub async fn begin(self, requested: Option<&str>) -> Result<SignInStart, InviteError> {
         let provider = match requested.map(str::trim).filter(|p| !p.is_empty()) {
             Some(id) => self
                 .state

@@ -7,28 +7,15 @@ use anyhow::Result;
 use myctx_blobs::test_helpers::TestTempDir;
 
 #[test]
-fn malformed_dotenv_allows_help_but_blocks_execution() -> Result<()> {
-    let dir = TestTempDir::new("cli-help")?;
-    fs::write(dir.join(".env"), "INVALID=\"unterminated\n")?;
-    [vec!["--help"], vec!["db", "migrate", "--help"]]
-        .into_iter()
-        .try_for_each(|args| {
-            let help = Command::new(env!("CARGO_BIN_EXE_myctx"))
-                .current_dir(dir.path())
-                .args(args)
-                .output()?;
-            assert!(help.status.success(), "{help:?}");
-            assert!(String::from_utf8(help.stdout)?.contains("Usage:"));
-            anyhow::Ok(())
-        })?;
-    let doctor = Command::new(env!("CARGO_BIN_EXE_myctx"))
-        .current_dir(dir.path())
-        .arg("doctor")
+fn version_prints_the_release() -> Result<()> {
+    let output = Command::new(env!("CARGO_BIN_EXE_myctx"))
+        .arg("--version")
         .output()?;
-    assert!(!doctor.status.success());
-    let stderr = String::from_utf8(doctor.stderr)?;
-    assert!(stderr.contains("could not load .env file"));
-    assert!(!stderr.contains("unterminated"));
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        String::from_utf8(output.stdout)?,
+        concat!("myctx ", env!("CARGO_PKG_VERSION"), "\n")
+    );
     Ok(())
 }
 
@@ -97,5 +84,48 @@ fn healthcheck_ignores_the_proxy_environment() -> Result<()> {
         .args(["healthcheck", "--addr", &addr])
         .output()?;
     assert!(output.status.success(), "{output:?}");
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_crash_cannot_dump_the_memory() -> Result<()> {
+    use std::os::unix::fs::MetadataExt as _;
+
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let addr = listener.local_addr()?.to_string();
+    let (sender, connected) = std::sync::mpsc::channel();
+    std::thread::spawn(move || sender.send(listener.accept()));
+    let dir = TestTempDir::new("cli-core-dump")?;
+    // The command waits for an answer that never comes, so it is still running below.
+    let mut child = Command::new(env!("CARGO_BIN_EXE_myctx"))
+        .current_dir(dir.path())
+        .args(["healthcheck", "--addr", &addr])
+        .spawn()?;
+    let connection = connected.recv_timeout(std::time::Duration::from_secs(30));
+    let process = format!("/proc/{}", child.id());
+    let user = fs::metadata(&process);
+    let memory = fs::metadata(format!("{process}/mem"));
+    child.kill()?;
+    child.wait()?;
+    let _open = connection??;
+    // Linux gives the files of a process that it must not dump to root.
+    assert_ne!(user?.uid(), 0, "run this test as an ordinary user");
+    assert_eq!(memory?.uid(), 0);
+    Ok(())
+}
+
+#[test]
+fn backup_manifest_needs_a_configuration_file() -> Result<()> {
+    let dir = TestTempDir::new("cli-manifest")?;
+    let output = Command::new(env!("CARGO_BIN_EXE_myctx"))
+        .env_clear()
+        .env("MYCTX_CONFIG_TOML", "[server]")
+        .current_dir(dir.path())
+        .arg("backup-manifest")
+        .output()?;
+    let stderr = String::from_utf8(output.stderr)?;
+    assert!(!output.status.success());
+    assert!(stderr.contains("--config"), "{stderr}");
     Ok(())
 }

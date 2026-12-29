@@ -344,7 +344,6 @@ impl Locator {
                     "steps": self.steps_json(),
                     "action": "click",
                     "strict": true,
-                    "domClick": false,
                 }))
                 .await
             {
@@ -360,10 +359,15 @@ impl Locator {
                             && (y - py).abs() < 1.0
                         {
                             self.page.mouse_click(x, y).await?;
-                            return Ok(());
+                            if self.click_landed().await? {
+                                return Ok(());
+                            }
+                            stable_xy = None;
+                            last_reason = "the click hit something else".to_string();
+                        } else {
+                            stable_xy = Some((x, y));
+                            last_reason = "layout shift".to_string();
                         }
-                        stable_xy = Some((x, y));
-                        last_reason = "layout shift".to_string();
                     } else {
                         stable_xy = None;
                         if let Some(reason) = res.get("reason").and_then(Value::as_str) {
@@ -384,6 +388,18 @@ impl Locator {
                 );
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    async fn click_landed(&self) -> Result<bool> {
+        match self
+            .run_spec(json!({ "steps": [], "action": "click_result" }))
+            .await
+        {
+            Ok(res) => Ok(res.get("hit").and_then(Value::as_bool) == Some(true)),
+            // The click opened another page.
+            Err(err) if is_transient_nav_error(&err) => Ok(true),
+            Err(err) => Err(err),
         }
     }
 

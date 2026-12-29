@@ -1,6 +1,5 @@
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Duration;
 
 use anyhow::{Context, Result};
 use axum::routing::{get, post};
@@ -9,22 +8,24 @@ use http::{StatusCode, header};
 use jiff::Timestamp;
 use jsonwebtoken::jwk::JwkSet;
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
-use myctx::config::Config;
-use myctx::files::{FilesState, run_gc_blobs};
-use myctx::oauth::{OAuthState, encode_identity_id, hash_token};
 use myctx::server::{ServerComponents, build_app};
-use myctx::{
+use myctx_admin::auth::revoke_user_sessions;
+use myctx_admin::blobs::run_gc_blobs;
+use myctx_admin::database::connect;
+use myctx_admin::users::{
     MergePersonalDocumentsPolicy, UsersAddArgs, UsersMergeArgs, add_user, merge_users,
-    revoke_user_sessions,
 };
 use myctx_blobs::{BlobStore, LocalPlaintextBlobStore};
+use myctx_config::Config;
 use myctx_core::RowTimestamp;
+use myctx_files::FilesState;
+use myctx_oauth::{OAuthState, encode_identity_id};
 use myctx_test_support::fixtures::{
     TestServer, default_test_runtime_secrets, extract_html_input_value, extract_location_url,
     extract_query_params, extract_set_cookie_pair, header_str,
 };
 use myctx_test_support::mocks::ed25519_test_key;
-use myctx_types::UserId;
+use myctx_types::{TokenHash, UserId};
 use reqwest::Client;
 use reqwest::redirect::Policy;
 use serde_json::{Value, json};
@@ -180,6 +181,18 @@ impl MockMultiIdp {
         groups: &[&str],
     ) -> Result<String> {
         let now = Timestamp::now().as_second();
+        self.sign_access_token_at(now, resource_mcp_url, sub, email, scope, groups)
+    }
+
+    fn sign_access_token_at(
+        &self,
+        now: i64,
+        resource_mcp_url: &str,
+        sub: &str,
+        email: &str,
+        scope: &str,
+        groups: &[&str],
+    ) -> Result<String> {
         sign_jwt(
             &self.kid,
             Some("at+jwt"),
@@ -242,7 +255,7 @@ struct MultiIdpServer {
 }
 
 impl MultiIdpServer {
-    async fn start(env: &TestServer, allow_secrets: bool) -> Result<Self> {
+    async fn start(env: &TestServer) -> Result<Self> {
         let idp = MockMultiIdp::start().await?;
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
@@ -253,7 +266,6 @@ impl MultiIdpServer {
 [server]
 bind_addr = "{addr}"
 public_base_url = "{server_url}"
-allow_secrets = {allow_secrets}
 
 [server.origins]
 base = "bundled"
@@ -419,7 +431,7 @@ impl Drop for MultiIdpServer {
 }
 
 pub async fn external_as(env: &TestServer) -> Result<()> {
-    let srv = MultiIdpServer::start(env, true).await?;
+    let srv = MultiIdpServer::start(env).await?;
 
     // 1. PRM advertises external AS and removed broker/admin routes return 404.
     let prm: Value = srv
@@ -483,18 +495,18 @@ pub async fn external_as(env: &TestServer) -> Result<()> {
     )?;
     let orient = srv.call_tool(&jit_read, "orient", json!({})).await?;
     assert!(!orient["is_error"].as_bool().unwrap_or(true));
-    assert_eq!(orient["payload"]["can_read_vault"], false);
-    assert_eq!(orient["payload"]["can_write_vault"], false);
-    let jit_username = orient["payload"]["db_user"]
+    assert_eq!(orient["payload"]["document_level"], "read");
+    assert_eq!(orient["payload"]["file_level"], "find");
+    let jit_username = orient["payload"]["username"]
         .as_str()
-        .context("missing db_user on JIT orient")?
+        .context("missing username on JIT orient")?
         .to_string();
 
-    // `save_document` requires `context:write` -> INSUFFICIENT_SCOPE.
+    // `save_record` requires `context:write` -> INSUFFICIENT_SCOPE.
     let save_denied = srv
         .call_tool(
             &jit_read,
-            "save_document",
+            "save_record",
             json!({ "title": "Denied", "body": "x", "reason": "test" }),
         )
         .await?;
@@ -504,7 +516,7 @@ pub async fn external_as(env: &TestServer) -> Result<()> {
         "INSUFFICIENT_SCOPE"
     );
 
-    // 5. A notes-only assistant can ask for one field without attachment access.
+    // 5. A notes-only assistant finds files by name, but does not get their contents.
     let jit_rw = srv.idp.sign_access_token(
         &srv.mcp_url(),
         jit_sub,
@@ -515,7 +527,7 @@ pub async fn external_as(env: &TestServer) -> Result<()> {
     let saved = srv
         .call_tool(
             &jit_rw,
-            "save_document",
+            "save_record",
             json!({ "title": "Passport Record", "body": "Main doc", "reason": "create" }),
         )
         .await?;
@@ -525,42 +537,20 @@ pub async fn external_as(env: &TestServer) -> Result<()> {
         .context("saved document id")?
         .to_string();
 
-    let ask = srv
-        .call_tool(
-            &jit_read,
-            "get_secret",
-            json!({"id":document_id,"key":"number"}),
-        )
-        .await?;
-    assert_eq!(ask["payload"]["status"], "pending");
-    assert!(ask["payload"].get("value").is_none());
-    let denied = srv.call_tool(&jit_read, "search_files", json!({})).await?;
-    assert_eq!(denied["payload"]["error"]["code"], "INSUFFICIENT_SCOPE");
-
-    // 6. `context:read vault:read vault:write` requests a missing key & uploads file via capability URL.
+    // 6. Uploads a file via capability URL. Attaching it also changes the document, so it needs `context:write`.
     let jit_vault = srv.idp.sign_access_token(
         &srv.mcp_url(),
         jit_sub,
         "jit@example.com",
-        "context:read vault:read vault:write",
+        "context:read context:write vault:read vault:write",
         &["myctx"],
     )?;
-    let pending = srv
-        .call_tool(
-            &jit_vault,
-            "get_secret",
-            json!({"id":document_id,"key":"number"}),
-        )
-        .await?;
-    assert_eq!(pending["payload"]["status"], "pending");
-    assert!(pending["payload"].get("value").is_none());
-
     // Upload a PDF via `/u/{tok}/raw` and download via `/f/raw`.
     let up_link = srv
         .call_tool(
             &jit_vault,
             "create_upload_link",
-            json!({ "document_id": document_id }),
+            json!({ "reason": "test", "document_id": document_id }),
         )
         .await?;
     let upload_url = up_link["payload"]["upload_url"]
@@ -579,19 +569,19 @@ pub async fn external_as(env: &TestServer) -> Result<()> {
     let uploaded: Value = put_resp.json().await?;
     let file_id = uploaded["file_id"].as_str().context("file_id")?.to_string();
 
-    let denied = srv.call_tool(&jit_read, "search_files", json!({})).await?;
-    assert_eq!(denied["is_error"], true);
+    let found = srv.call_tool(&jit_read, "search_files", json!({})).await?;
+    let found = &found["payload"]["files"][0];
+    assert_eq!(found["id"], file_id);
+    assert_eq!(found["filename"], "passport.pdf");
+    assert_eq!(found["needs_approval"], true);
+    assert!(found.get("mime_type").is_none() && found.get("size_bytes").is_none());
     let visible = srv
-        .call_tool(
-            &jit_vault,
-            "search_files",
-            json!({"query":"Passport Record"}),
-        )
+        .call_tool(&jit_vault, "search_files", json!({"query":"passport"}))
         .await?;
-    assert_eq!(visible["payload"]["files"][0]["file_id"], file_id);
+    assert_eq!(visible["payload"]["files"][0]["id"], file_id);
 
     let dl_link = srv
-        .call_tool(&jit_vault, "get_file", json!({ "file_id": file_id }))
+        .call_tool(&jit_vault, "get_file", json!({ "id": file_id }))
         .await?;
     let program_auth = dl_link["payload"]["raw_download_header"]
         .as_str()
@@ -610,7 +600,7 @@ pub async fn external_as(env: &TestServer) -> Result<()> {
     assert!(raw_bytes.starts_with(b"%PDF-1.7"));
 
     // 7. Revoking user sessions advances `tokens_valid_after` and invalidates both prior JWTs and capability links.
-    let owner = myctx::connect(&env.context_url).await?;
+    let owner = connect(&env.context_url).await?;
     let revoked = revoke_user_sessions(&owner, Some(&jit_username)).await?;
     assert_eq!(revoked.users_updated, 1);
 
@@ -628,10 +618,9 @@ pub async fn external_as(env: &TestServer) -> Result<()> {
     };
     assert_eq!(list_tools(&jit_read).await?, StatusCode::UNAUTHORIZED);
 
-    // Merging the account must not bring the revoked token back. A token from after the
-    // revocation keeps working on the new account.
-    tokio::time::sleep(Duration::from_millis(1100)).await;
-    let after_revocation = srv.idp.sign_access_token(
+    // Merging the account must not bring the revoked token back. A token from after the revocation keeps working.
+    let after_revocation = srv.idp.sign_access_token_at(
+        Timestamp::now().as_second() + 5,
         &srv.mcp_url(),
         jit_sub,
         "jit@example.com",
@@ -647,6 +636,13 @@ pub async fn external_as(env: &TestServer) -> Result<()> {
             oidc_sub: None,
         },
     )
+    .await?;
+    // The sign-in has an earlier date of its own.
+    sqlx::query(
+        "UPDATE mcp.user_identities SET tokens_valid_after = '2000-01-01Z' WHERE subject = $1",
+    )
+    .bind(jit_sub)
+    .execute(&owner)
     .await?;
     merge_users(
         &owner,
@@ -664,7 +660,7 @@ pub async fn external_as(env: &TestServer) -> Result<()> {
     let orient = srv
         .call_tool(&after_revocation, "orient", json!({}))
         .await?;
-    assert_eq!(orient["payload"]["db_user"], "merged_owner");
+    assert_eq!(orient["payload"]["username"], "merged_owner");
 
     // 8. `gc-blobs` preserves the referenced blob.
     let gc = run_gc_blobs(&srv.config, &env.context_url).await?;
@@ -675,7 +671,7 @@ pub async fn external_as(env: &TestServer) -> Result<()> {
 }
 
 pub async fn console_providers(env: &TestServer) -> Result<()> {
-    let srv = MultiIdpServer::start(env, false).await?;
+    let srv = MultiIdpServer::start(env).await?;
 
     // 1. Browser OIDC login under group gate creates durable `mcp.web_sessions` row.
     let now = Timestamp::now().as_second();
@@ -701,7 +697,6 @@ pub async fn console_providers(env: &TestServer) -> Result<()> {
         .json()
         .await?;
     assert_eq!(me["authenticated"], true);
-    assert_eq!(me["allow_secrets"], false);
     assert!(me.get("is_admin").is_none());
     assert!(me.get("can_access_vault").is_none());
     let csrf = me["csrf_token"].as_str().context("csrf_token")?.to_string();
@@ -876,17 +871,18 @@ pub async fn console_providers(env: &TestServer) -> Result<()> {
         .await?;
     assert_eq!(ids_resp["identities"].as_array().map(Vec::len), Some(2));
 
-    // Unlink second identity -> succeeds; attempting to unlink last identity -> 400!
+    // Unlink second identity -> succeeds, and again -> 404; attempting to unlink last identity -> 400!
     let p2_id = encode_identity_id(&srv.idp.issuer2, "sub-carol-p2");
-    let unlink_ok = srv
-        .http
-        .delete(format!("{}/api/auth/identities/{p2_id}", srv.server_url))
-        .header(header::ORIGIN, &srv.server_url)
-        .header(header::COOKIE, &fresh_cookie)
-        .header("x-csrf-token", &fresh_csrf)
-        .send()
-        .await?;
-    assert_eq!(unlink_ok.status(), StatusCode::OK);
+    let unlink_second = || {
+        srv.http
+            .delete(format!("{}/api/auth/identities/{p2_id}", srv.server_url))
+            .header(header::ORIGIN, &srv.server_url)
+            .header(header::COOKIE, &fresh_cookie)
+            .header("x-csrf-token", &fresh_csrf)
+            .send()
+    };
+    assert_eq!(unlink_second().await?.status(), StatusCode::OK);
+    assert_eq!(unlink_second().await?.status(), StatusCode::NOT_FOUND);
 
     let p1_id = encode_identity_id(&srv.idp.issuer1, "sub-carol");
     let unlink_last = srv
@@ -900,13 +896,25 @@ pub async fn console_providers(env: &TestServer) -> Result<()> {
     assert_eq!(unlink_last.status(), StatusCode::BAD_REQUEST);
 
     // 6. Back-Channel Logout revokes session + advances identity `tokens_valid_after`, and replays return 400.
-    let mcp_jwt_before_bcl = srv.idp.sign_access_token(
+    //    The clock of the provider is 20 seconds ahead, and it dates the token and the logout.
+    let provider_now = Timestamp::now().as_second() + 20;
+    let mcp_jwt_before_bcl = srv.idp.sign_access_token_at(
+        provider_now,
         &srv.mcp_url(),
         "sub-carol",
         "carol@example.com",
         "context:read",
         &["myctx"],
     )?;
+    let list_tools = || {
+        srv.http
+            .post(srv.mcp_url())
+            .bearer_auth(&mcp_jwt_before_bcl)
+            .header(header::ACCEPT, "application/json, text/event-stream")
+            .json(&json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}))
+            .send()
+    };
+    assert_eq!(list_tools().await?.status(), StatusCode::OK);
     let bcl_tok = sign_jwt(
         &srv.idp.kid,
         Some("logout+jwt"),
@@ -916,7 +924,7 @@ pub async fn console_providers(env: &TestServer) -> Result<()> {
             "sub": "sub-carol",
             "sid": "sid-carol-2",
             "aud": "lc-p1",
-            "iat": Timestamp::now().as_second(),
+            "iat": provider_now,
             "jti": "e2e-bcl-jti-1",
             "events": { "http://schemas.openid.net/event/backchannel-logout": {} }
         }),
@@ -976,18 +984,16 @@ pub async fn console_providers(env: &TestServer) -> Result<()> {
         .await?;
     assert_eq!(me_after_bcl["authenticated"], false);
 
-    let mcp_after_bcl = srv
-        .http
-        .post(srv.mcp_url())
-        .bearer_auth(&mcp_jwt_before_bcl)
-        .json(&json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}))
-        .send()
-        .await?;
-    assert_eq!(mcp_after_bcl.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(list_tools().await?.status(), StatusCode::UNAUTHORIZED);
 
     // 7. Sign-in after the BCL cutoff with a reused IdP session (auth_time older than the cutoff)
     //    must work; RP-Initiated Logout then returns `logout_url` on `POST /api/auth/logout`.
-    tokio::time::sleep(Duration::from_millis(1100)).await;
+    //    The cutoff is ahead of our clock, so set it back instead of waiting.
+    sqlx::query(
+        "UPDATE mcp.user_identities SET tokens_valid_after = now() WHERE subject = 'sub-carol'",
+    )
+    .execute(&env.ephemeral_admin_pool)
+    .await?;
     let logout_cookie = srv
         .complete_web_login(&WebLoginParams {
             provider_id: "rauthy",
@@ -1039,7 +1045,7 @@ pub async fn console_providers(env: &TestServer) -> Result<()> {
     // 8. Single-use invite flow with CSRF check + invite_only `second` provider + starter_circles
     let guest_username = format!("e2e_guest_{}", &Uuid::now_v7().simple().to_string()[22..]);
     let raw_invite_token = format!("inv_{}", Uuid::now_v7().simple());
-    let token_hash = hash_token(&raw_invite_token);
+    let token_hash = TokenHash::of(&raw_invite_token);
     let guest_user_id = UserId::from_non_nil(Uuid::now_v7())?;
     {
         let mut conn = env.ephemeral_admin_pool.acquire().await?;
@@ -1053,10 +1059,10 @@ pub async fn console_providers(env: &TestServer) -> Result<()> {
         .execute(&mut *conn)
         .await?;
         sqlx::query(
-            "INSERT INTO mcp.user_invites (token_hash, user_id, created_by, starter_circles, expires_at)
-             VALUES ($1, $2, 'context', ARRAY['family'], now() + interval '1 hour')",
+            "INSERT INTO mcp.user_invites (token_hash, user_id, starter_circles, expires_at)
+             VALUES ($1, $2, ARRAY['family'], now() + interval '1 hour')",
         )
-        .bind(token_hash.as_slice())
+        .bind(token_hash.to_bytes())
         .bind(guest_user_id.as_uuid())
         .execute(&mut *conn)
         .await?;
@@ -1145,8 +1151,8 @@ pub async fn console_providers(env: &TestServer) -> Result<()> {
         "INSERT INTO mcp.auth_transactions (tx_hash, purpose, provider_id, state_hash, nonce, pkce_verifier, expires_at)
          VALUES ($1, 'login', 'rauthy', $2, 'n', 'v', now() - interval '1 hour')",
     )
-    .bind(hash_token("expired-tx-cookie").as_slice())
-    .bind(hash_token("expired-tx-state").as_slice())
+    .bind(TokenHash::of("expired-tx-cookie").to_bytes())
+    .bind(TokenHash::of("expired-tx-state").to_bytes())
     .execute(&env.ephemeral_admin_pool)
     .await?;
     sqlx::query(
@@ -1161,10 +1167,10 @@ pub async fn console_providers(env: &TestServer) -> Result<()> {
          VALUES ($1, $2, $3, $4, 'sub-guest-p2', $5, 'e2e', now() - interval '2 days', now() - interval '2 days', now() - interval '1 day', now() - interval '1 day', now() - interval '2 days')",
     )
     .bind(Uuid::now_v7())
-    .bind(hash_token("expired-web-sess").as_slice())
+    .bind(TokenHash::of("expired-web-sess").to_bytes())
     .bind(guest_user_id.as_uuid())
     .bind(&srv.idp.issuer2)
-    .bind(hash_token("expired-web-csrf").as_slice())
+    .bind([7_u8; 32])
     .execute(&env.ephemeral_admin_pool)
     .await?;
 

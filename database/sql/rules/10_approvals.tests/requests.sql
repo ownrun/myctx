@@ -1,0 +1,165 @@
+-- What an assistant gets when it asks the person for a change, and what the person can answer.
+BEGIN;
+\ir ../../helpers/records.sql
+\ir ../../helpers/assistants.sql
+INSERT INTO context.users (username) VALUES ('r_mom'), ('r_dad');
+
+CREATE FUNCTION pg_temp.want(p_do text, p_records uuid[], p_circle text DEFAULT null) RETURNS text
+LANGUAGE sql AS $$
+  SELECT status FROM context.ask_action(
+    jsonb_build_object('do', p_do, 'ids', p_records, 'circle', p_circle), p_records, p_circle, 'To help')
+$$;
+CREATE FUNCTION pg_temp.request(p_do text) RETURNS uuid
+LANGUAGE sql SECURITY DEFINER AS $$
+  SELECT id FROM context.action_requests WHERE action ->> 'do' = p_do ORDER BY asked_at DESC LIMIT 1
+$$;
+
+DO $$
+DECLARE
+  mom uuid := context.resolve_user_id('r_mom');
+  dad uuid := context.resolve_user_id('r_dad');
+  bank uuid; visa uuid; dads uuid;
+  asked uuid;
+  sign_ins jsonb := '{"do":"list_sign_ins"}';
+  item record;
+BEGIN
+  SET LOCAL ROLE myctx_user;
+  PERFORM pg_temp.console(dad);
+  dads := context.add_record('document', 'r_dad', 'Hidden', p_sensitive => true, p_sealed => pg_temp.seal(''));
+  PERFORM pg_temp.console(mom);
+  INSERT INTO context.circles (name, created_by) VALUES ('family', mom);
+  bank := context.add_record('document', 'r_mom', 'Bank', p_sensitive => true, p_sealed => pg_temp.seal('5'));
+  visa := context.add_record('document', 'r_mom', 'Visa', p_sensitive => true, p_sealed => pg_temp.seal('6'));
+  PERFORM pg_temp.same('the console asks', pg_temp.refusal(format('SELECT pg_temp.want(''share'', ARRAY[%L::uuid])', bank)), '42501');
+
+  -- The sign-in, the settings and the person must allow the same with an ordinary record.
+  FOR item IN SELECT * FROM (VALUES
+      ('share', bank, 'home', 'context:read,context:write,sharing:write', 'allowed'),
+      ('share', bank, 'home', 'context:read,context:write', '42501'),
+      ('restore', bank, 'home', 'context:read,context:write', 'allowed'),
+      ('restore', bank, 'home', 'context:read,sharing:write', '42501'),
+      ('share', dads, 'home', 'context:read,context:write,sharing:write', '42501'),
+      ('mark_ordinary', bank, 'home', 'context:read,context:write', 'allowed'),
+      ('mark_ordinary', bank, 'external-as', 'context:read,context:write', '42501')
+    ) c (what, record, app, scopes, expected) LOOP
+    PERFORM pg_temp.assistant(mom, item.app, item.scopes);
+    PERFORM pg_temp.same(item::text, pg_temp.refusal(format('SELECT pg_temp.want(%L, ARRAY[%L::uuid])', item.what, item.record)), item.expected);
+  END LOOP;
+
+  -- The same request stays, and the assistant neither sees nor answers it.
+  PERFORM pg_temp.assistant(mom, 'home');
+  PERFORM pg_temp.same('looking first',
+    (SELECT status FROM context.ask_action('{"do":"leave"}', ARRAY[visa], NULL, NULL, false)), 'new');
+  PERFORM pg_temp.same('looking saves nothing', pg_temp.request('leave')::text, NULL);
+  asked := pg_temp.request('share');
+  PERFORM pg_temp.same('asking again', pg_temp.want('share', ARRAY[bank]), 'pending');
+  PERFORM pg_temp.same('one request', pg_temp.request('share')::text, asked::text);
+  PERFORM pg_temp.same('an assistant sees requests', (SELECT count(*)::text FROM context.action_requests), '0');
+  PERFORM set_config('myctx.scopes', 'console:full', true);
+  PERFORM pg_temp.same('an assistant answers', pg_temp.refusal(format('SELECT context.answer_request(%L, true)', asked)), '42501');
+  PERFORM pg_temp.console(dad);
+  PERFORM pg_temp.same('another person answers', context.answer_request(asked, true)::text, NULL);
+  PERFORM pg_temp.same('another person sees requests', (SELECT count(*)::text FROM context.action_requests), '0');
+
+  -- An answer works once, and only the same request is done.
+  PERFORM pg_temp.console(mom);
+  PERFORM pg_temp.same('the person sees requests', (SELECT count(*)::text FROM context.action_requests), '3');
+  PERFORM pg_temp.same('allow', context.answer_request(asked, true) ->> 'do', 'share');
+  PERFORM pg_temp.same('the history says who asked', (current_setting('myctx.reason') ~ '^Asked by .+: To help$')::text, 'true');
+  PERFORM pg_temp.same('allow twice', context.answer_request(asked, true)::text, NULL);
+  PERFORM pg_temp.assistant(mom, 'home');
+  PERFORM pg_temp.same('done', pg_temp.want('share', ARRAY[bank]), 'done');
+  PERFORM pg_temp.same('another record', pg_temp.want('share', ARRAY[visa]), 'pending');
+  PERFORM pg_temp.assistant(mom, 'work');
+  PERFORM pg_temp.same('another assistant', pg_temp.want('share', ARRAY[bank]), 'pending');
+
+  -- A denial covers everything about the same record or circle, for this assistant.
+  PERFORM pg_temp.console(mom);
+  PERFORM context.answer_request(pg_temp.request('restore'), false);
+  PERFORM pg_temp.assistant(mom, 'home');
+  PERFORM pg_temp.same('denied', pg_temp.want('move', ARRAY[visa, bank]), 'denied');
+  PERFORM pg_temp.same('another record after a denial', pg_temp.want('move', ARRAY[visa]), 'pending');
+  PERFORM pg_temp.same('a circle', pg_temp.want('restore_circle', '{}', 'family'), 'pending');
+  PERFORM pg_temp.console(mom);
+  PERFORM context.answer_request(pg_temp.request('restore_circle'), false);
+  PERFORM pg_temp.assistant(mom, 'home');
+  PERFORM pg_temp.same('the denied circle', pg_temp.want('add_circle_member', '{}', 'family'), 'denied');
+
+  -- About assistants and logs.
+  FOR item IN SELECT * FROM (VALUES
+      ('list_sign_ins', 'home', 'context:read', false, 'allowed'),
+      ('list_sign_ins', 'external-as', 'context:read', false, '42501'),
+      ('list_sign_ins', 'home', 'sources:read', false, '42501'),
+      ('list_sign_ins', 'chosen', 'context:read', true, '42501'),
+      ('set_assistant_access', 'chosen', 'context:read', true, '42501')
+    ) c (what, app, scopes, chosen, expected) LOOP
+    PERFORM pg_temp.assistant(mom, item.app, item.scopes);
+    RESET ROLE;
+    UPDATE context.agents SET selected_only = item.chosen WHERE user_id = mom AND agent_id = current_setting('myctx.agent_id');
+    SET LOCAL ROLE myctx_user;
+    PERFORM pg_temp.same(item::text, pg_temp.refusal(format(
+      'SELECT context.ask_action(jsonb_build_object(''do'', %L, ''assistant'', ''another''), ''{}'', NULL, NULL)', item.what)), item.expected);
+  END LOOP;
+  -- It gets the same answer for what it cannot find and for what does not exist.
+  FOR item IN SELECT * FROM (VALUES
+      ('home', false, 'circles', 'family', 'context:read', 'allowed'),
+      ('home', false, 'circles', 'family', 'vault:read', 'P0002'),
+      ('home', false, 'circles', 'nowhere', 'context:read', 'P0002'),
+      ('home', false, 'records', bank::text, 'context:read', 'allowed'),
+      ('home', false, 'records', dads::text, 'context:read', 'P0002'),
+      ('chosen', true, 'circles', 'family', 'context:read', 'P0002'),
+      ('chosen', true, 'circles', 'nowhere', 'context:read', 'P0002'),
+      ('chosen', true, 'records', bank::text, 'context:read', 'P0002')
+    ) c (app, chosen, field, name, scopes, expected) LOOP
+    PERFORM pg_temp.assistant(mom, item.app, item.scopes);
+    RESET ROLE;
+    UPDATE context.agents SET selected_only = item.chosen WHERE user_id = mom AND agent_id = current_setting('myctx.agent_id');
+    SET LOCAL ROLE myctx_user;
+    PERFORM pg_temp.same(item::text, pg_temp.refusal(format(
+      'SELECT context.ask_action(jsonb_build_object(''do'', ''set_assistant_access'', ''assistant'', current_setting(''myctx.agent_id''),
+        ''limits'', jsonb_build_object(''circles'', NULL, ''records'', NULL) || jsonb_build_object(%L, jsonb_build_array(%L))),
+        ''{}'', NULL, NULL, false)', item.field, item.name)), item.expected);
+  END LOOP;
+  -- What it may read then, it reads once.
+  PERFORM pg_temp.assistant(mom, 'home');
+  PERFORM context.ask_action(sign_ins, '{}', NULL, NULL);
+  asked := pg_temp.request('list_sign_ins');
+  PERFORM pg_temp.same('take before the answer', context.take_request(sign_ins)::text, 'false');
+  PERFORM pg_temp.console(mom);
+  PERFORM context.answer_request(asked, true);
+  PERFORM pg_temp.same('the console takes', context.take_request(sign_ins)::text, 'false');
+  PERFORM pg_temp.assistant(mom, 'work');
+  PERFORM pg_temp.same('another assistant takes', context.take_request(sign_ins)::text, 'false');
+  PERFORM pg_temp.assistant(mom, 'home');
+  PERFORM pg_temp.same('take', context.take_request(sign_ins)::text, 'true');
+  PERFORM pg_temp.same('take twice', context.take_request(sign_ins)::text, 'false');
+  -- A denial counts for the same kind.
+  PERFORM pg_temp.want('list_sign_ins', '{}');
+  PERFORM pg_temp.console(mom);
+  PERFORM context.answer_request(pg_temp.request('list_sign_ins'), false);
+  PERFORM pg_temp.assistant(mom, 'home');
+  PERFORM pg_temp.same('denied kind', pg_temp.want('list_sign_ins', '{}'), 'denied');
+  PERFORM pg_temp.same('another kind', pg_temp.want('list_assistants', '{}'), 'pending');
+
+  -- Only 5 wait at the same time.
+  PERFORM pg_temp.assistant(mom, 'many');
+  PERFORM pg_temp.same('many', (SELECT string_agg(pg_temp.want('restore_version_' || n, ARRAY[visa]), ' ') FROM generate_series(1, 6) n),
+    'pending pending pending pending pending rate_limited');
+
+  -- A change of what the assistant may do ends its requests, and so does time.
+  PERFORM pg_temp.console(mom);
+  asked := pg_temp.request('restore_version_1');
+  PERFORM pg_temp.same('new settings', context.set_agent_access(q.agent_id, q.access_revision, false, 'edit', 'find', '{}', '{}')::text, 'true')
+    FROM context.action_requests q WHERE q.id = asked;
+  PERFORM pg_temp.same('after new settings', context.answer_request(asked, true)::text, NULL);
+  asked := pg_temp.request('move');
+  RESET ROLE;
+  UPDATE context.action_requests SET answer_until = now() WHERE id = asked;
+  SET LOCAL ROLE myctx_user;
+  PERFORM pg_temp.same('after a day', context.answer_request(asked, true)::text, NULL);
+  RESET ROLE;
+  PERFORM pg_temp.same('the log', (
+    SELECT string_agg(DISTINCT action::text, ' ') FROM mcp.auth_audit_log WHERE user_id = mom AND action LIKE 'request.%'),
+    'request.allow request.ask request.deny');
+END $$;
+ROLLBACK;

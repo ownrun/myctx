@@ -1,39 +1,41 @@
-#![expect(clippy::disallowed_methods, reason = "setup drafts live in mcp.*")]
-
-use myctx_core::error::{AppError, McpErrorCode};
-use myctx_core::types::{AuthUser, MAX_QUERY_CHARS};
+use myctx_caller::{AuthUser, ErrorCode, ServiceError};
 use myctx_sources::store::{
     AuditEvent, CredentialUpdate, SourceAuditAction, SourceAuditActor, SourceAuditMeta,
     SourceChange, SourceConfig, SourceKind, SyncMode, TriageTarget, get_user_source,
     insert_audit_event, validate_paperless_doc_id,
 };
-use myctx_sources::sync::{ImportLink, ImportOptions, ThreadMessages};
+use myctx_sources::sync::{
+    ConnectionTest, ImportLink, ImportOptions, ThreadMessages, sanitize_feed_source_error,
+    sanitize_paperless_feed_error,
+};
 use myctx_sources::{
     EmailFeedHit, EmailFeedRequest, EmailImportStatus, EmailThreadMember, ImapMessageFetchRef,
     ImapSearchRequest, ImportEmailRequest, ImportEmailThreadRequest, ImportPaperlessRequest,
     SourceDraft, SourcesHandle, SyncAuditContext, validate_and_normalize_base_url,
 };
 use myctx_types::{
-    AuthScope, DocumentTitle, ImapFolder, McpAuditReason, SourceName, SpaceName, Tag,
+    AuditReason, AuthScope, DocumentTitle, ImapFolder, MAX_QUERY_CHARS, RecordPrefix, SourceName,
+    SpaceName, Tag,
 };
 use rmcp::model::CallToolResult;
 use serde_json::json;
 
-use super::{ToolDeps, json_success, require_scopes, ro_ctx, rw_ctx};
-use crate::schema::documents::MAX_GET_BODY_CHARS;
+use super::{ToolDeps, json_success, reject_if, require_field, require_scopes};
+use crate::schema::records::MAX_GET_BODY_CHARS;
 use crate::schema::sources::{
     EmailAttachmentSummary, EmailSearchThreadMember, GetSourceDocumentInput,
     GetSourceDocumentOutput, ImportSourceDocumentInput, ImportSourceDocumentOutput,
     ManageSourceAction, ManageSourceInput, ManageSourceSetupLinkOutput, ManageSourceSyncOutput,
-    ManageSourceTriageOutput, ManageSourceUpdateOutput, SearchSourceStatus, SearchSourcesInput,
-    SearchSourcesOutput, SourceSearchHit, parse_opt_imap_date_filter, validate_imap_search_term,
+    ManageSourceTestOutput, ManageSourceTriageOutput, ManageSourceUpdateOutput, SearchSourceStatus,
+    SearchSourcesInput, SearchSourcesOutput, SourceSearchHit, parse_opt_imap_date_filter,
+    validate_imap_search_term,
 };
 use crate::schema::{parse_opt_uuid, parse_uuid};
 
-fn require_sources(deps: &ToolDeps) -> Result<&SourcesHandle, AppError> {
+fn require_sources(deps: &ToolDeps) -> Result<&SourcesHandle, ServiceError> {
     deps.sources.as_ref().ok_or_else(|| {
-        AppError::tool(
-            McpErrorCode::InvalidInput,
+        ServiceError::tool(
+            ErrorCode::InvalidInput,
             "Data sources are not enabled on this server.",
         )
     })
@@ -68,9 +70,9 @@ fn map_feed_hit(h: EmailFeedHit) -> SourceSearchHit {
             existing_document_id: h.existing_document_id,
             existing_space: h.existing_space.map(SpaceName::into_inner),
             date,
-            folder: Some(h.folder),
-            uidvalidity: Some(h.uidvalidity),
-            uid: Some(h.uid),
+            folder: h.folder,
+            uidvalidity: h.uidvalidity,
+            uid: h.uid,
             from: Some(h.from),
             subject: Some(h.subject),
             message_id: h.message_id,
@@ -132,14 +134,12 @@ pub async fn search_sources(
     deps: &ToolDeps,
     auth: &AuthUser,
     input: SearchSourcesInput,
-) -> Result<CallToolResult, AppError> {
+) -> Result<CallToolResult, ServiceError> {
     let enabled = require_sources(deps)?;
     require_scopes(auth, &[AuthScope::SourcesRead])?;
     let source_id = parse_opt_uuid(input.source_id.as_deref(), "source_id")?;
     let kind = input.kind;
-    let folder = ImapFolder::try_optional(input.folder.as_deref())?
-        .map(ImapFolder::into_inner)
-        .unwrap_or_default();
+    let folder = ImapFolder::try_optional(input.folder.as_deref())?;
     let query = validate_imap_search_term(input.query.as_deref(), "query", MAX_QUERY_CHARS)?;
     let from = validate_imap_search_term(input.from.as_deref(), "from", 254)?;
     let since = parse_opt_imap_date_filter(input.since.as_deref(), "since")?;
@@ -147,41 +147,41 @@ pub async fn search_sources(
     if let (Some(s), Some(b)) = (since, before)
         && s >= b
     {
-        return Err(AppError::tool(
-            McpErrorCode::InvalidInput,
+        return Err(ServiceError::tool(
+            ErrorCode::InvalidInput,
             "`since` must be earlier than `before`.",
         ));
     }
     let status_filter = input
         .status
-        .and_then(myctx_core::types::SourceStatusFilter::into_status);
+        .and_then(myctx_types::SourceStatusFilter::into_status);
     let limit = input.limit.unwrap_or(15);
     if !(1..=30).contains(&limit) {
-        return Err(AppError::tool(
-            McpErrorCode::InvalidInput,
+        return Err(ServiceError::tool(
+            ErrorCode::InvalidInput,
             "`limit` must be between 1 and 30.",
         ));
     }
 
     let has_imap_only_filters =
-        !folder.is_empty() || from.is_some() || since.is_some() || before.is_some();
+        folder.is_some() || from.is_some() || since.is_some() || before.is_some();
     if has_imap_only_filters && kind == Some(SourceKind::Paperless) {
-        return Err(AppError::tool(
-            McpErrorCode::InvalidInput,
+        return Err(ServiceError::tool(
+            ErrorCode::InvalidInput,
             "`folder`, `from`, `since`, and `before` are only valid for IMAP sources.",
         ));
     }
 
     if let Some(sid) = source_id {
-        let src = get_user_source(&deps.pools, &ro_ctx(deps, auth), sid)
+        let src = get_user_source(&deps.pools, &auth.caller, sid)
             .await?
             .ok_or_else(|| {
-                AppError::tool(McpErrorCode::NotFound, "Source not found in your account.")
+                ServiceError::tool(ErrorCode::NotFound, "Source not found in your account.")
             })?;
 
         if has_imap_only_filters && src.kind == SourceKind::Paperless {
-            return Err(AppError::tool(
-                McpErrorCode::InvalidInput,
+            return Err(ServiceError::tool(
+                ErrorCode::InvalidInput,
                 "`folder`, `from`, `since`, and `before` are only valid for IMAP sources.",
             ));
         }
@@ -194,6 +194,8 @@ pub async fn search_sources(
                 uidvalidity: None,
                 total_matches: Some(0),
                 returned: 0,
+                has_more: false,
+                next_before_uid: None,
                 sources: Vec::new(),
                 documents: Vec::new(),
             });
@@ -207,6 +209,7 @@ pub async fn search_sources(
                 subject: None,
                 since,
                 before,
+                before_uid: input.before_uid,
                 unseen_only: false,
                 limit: limit as usize,
             };
@@ -232,7 +235,7 @@ pub async fn search_sources(
                     existing_space: h.existing_space.map(SpaceName::into_inner),
                     date: h.date,
                     folder: Some(outcome.folder.clone()),
-                    uidvalidity: Some(outcome.uidvalidity),
+                    uidvalidity: outcome.uidvalidity,
                     uid: Some(h.uid),
                     from: Some(h.from),
                     subject: Some(h.subject),
@@ -263,7 +266,7 @@ pub async fn search_sources(
                 source_id: outcome.source_id,
                 source_name: outcome.source_name.clone(),
                 kind: SourceKind::Imap,
-                folder: outcome.folder.clone(),
+                folder: Some(outcome.folder.clone()),
                 uidvalidity: outcome.uidvalidity,
                 ok: true,
                 error: None,
@@ -275,15 +278,21 @@ pub async fn search_sources(
                 source_id: Some(outcome.source_id),
                 source_name: Some(outcome.source_name),
                 folder: Some(outcome.folder),
-                uidvalidity: Some(outcome.uidvalidity),
+                uidvalidity: outcome.uidvalidity,
                 total_matches: Some(outcome.total_matches),
                 returned,
+                has_more: outcome.next_before_uid.is_some(),
+                next_before_uid: outcome.next_before_uid,
                 sources,
                 documents,
             });
         }
     }
 
+    reject_if(
+        input.before_uid.is_some(),
+        "`before_uid` is only valid with the `source_id` of a mailbox.",
+    )?;
     let effective_kind = if has_imap_only_filters {
         Some(SourceKind::Imap)
     } else {
@@ -292,7 +301,7 @@ pub async fn search_sources(
     let feed_req = EmailFeedRequest {
         source_id,
         kind: effective_kind,
-        folder: (!folder.is_empty()).then_some(folder),
+        folder,
         query,
         from,
         subject: None,
@@ -334,6 +343,8 @@ pub async fn search_sources(
         uidvalidity: None,
         total_matches: None,
         returned,
+        has_more: outcome.has_more,
+        next_before_uid: None,
         sources,
         documents,
     })
@@ -343,47 +354,47 @@ pub async fn get_source_document(
     deps: &ToolDeps,
     auth: &AuthUser,
     input: GetSourceDocumentInput,
-) -> Result<CallToolResult, AppError> {
+) -> Result<CallToolResult, ServiceError> {
     let enabled = require_sources(deps)?;
     require_scopes(auth, &[AuthScope::SourcesRead])?;
     let source_id = parse_uuid(&input.source_id, "source_id")?;
     let max_body_chars = input.max_body_chars.unwrap_or(8_000);
     if !(100..=MAX_GET_BODY_CHARS).contains(&max_body_chars) {
-        return Err(AppError::tool(
-            McpErrorCode::InvalidInput,
+        return Err(ServiceError::tool(
+            ErrorCode::InvalidInput,
             format!("`max_body_chars` must be between 100 and {MAX_GET_BODY_CHARS}."),
         ));
     }
 
-    let src = get_user_source(&deps.pools, &ro_ctx(deps, auth), source_id)
+    let src = get_user_source(&deps.pools, &auth.caller, source_id)
         .await?
         .ok_or_else(|| {
-            AppError::tool(McpErrorCode::NotFound, "Source not found in your account.")
+            ServiceError::tool(ErrorCode::NotFound, "Source not found in your account.")
         })?;
 
     match src.kind {
         SourceKind::Imap => {
             if input.paperless_document_id.is_some() {
-                return Err(AppError::tool(
-                    McpErrorCode::InvalidInput,
+                return Err(ServiceError::tool(
+                    ErrorCode::InvalidInput,
                     "`paperless_document_id` is only valid for Paperless sources; pass `folder`, `uid`, and `uidvalidity` for IMAP.",
                 ));
             }
             let raw_folder = input.folder.as_deref().ok_or_else(|| {
-                AppError::tool(
-                    McpErrorCode::InvalidInput,
+                ServiceError::tool(
+                    ErrorCode::InvalidInput,
                     "`folder` is required for IMAP sources.",
                 )
             })?;
             let uid = input.uid.ok_or_else(|| {
-                AppError::tool(
-                    McpErrorCode::InvalidInput,
+                ServiceError::tool(
+                    ErrorCode::InvalidInput,
                     "`uid` is required for IMAP sources.",
                 )
             })?;
             let uidvalidity = input.uidvalidity.ok_or_else(|| {
-                AppError::tool(
-                    McpErrorCode::InvalidInput,
+                ServiceError::tool(
+                    ErrorCode::InvalidInput,
                     "`uidvalidity` is required for IMAP sources.",
                 )
             })?;
@@ -397,7 +408,9 @@ pub async fn get_source_document(
             let attachments = outcome
                 .attachments
                 .into_iter()
-                .map(|a| EmailAttachmentSummary {
+                .enumerate()
+                .map(|(index, a)| EmailAttachmentSummary {
+                    index,
                     filename: a.filename,
                     mime_type: a.mime_type,
                     size_bytes: a.size_bytes,
@@ -439,14 +452,14 @@ pub async fn get_source_document(
         }
         SourceKind::Paperless => {
             if input.folder.is_some() || input.uid.is_some() || input.uidvalidity.is_some() {
-                return Err(AppError::tool(
-                    McpErrorCode::InvalidInput,
+                return Err(ServiceError::tool(
+                    ErrorCode::InvalidInput,
                     "`folder`, `uid`, and `uidvalidity` are only valid for IMAP sources; pass `paperless_document_id` for Paperless.",
                 ));
             }
             let doc_id = input.paperless_document_id.ok_or_else(|| {
-                AppError::tool(
-                    McpErrorCode::InvalidInput,
+                ServiceError::tool(
+                    ErrorCode::InvalidInput,
                     "`paperless_document_id` is required for Paperless sources.",
                 )
             })?;
@@ -496,7 +509,7 @@ pub async fn import_source_document(
     deps: &ToolDeps,
     auth: &AuthUser,
     input: ImportSourceDocumentInput,
-) -> Result<CallToolResult, AppError> {
+) -> Result<CallToolResult, ServiceError> {
     let enabled = require_sources(deps)?;
     require_scopes(
         auth,
@@ -520,43 +533,65 @@ pub async fn import_source_document(
         input.link_relation.as_deref(),
         input.link_note.as_deref(),
     )?;
-    let reason = McpAuditReason::try_new(input.reason)?;
+    let reason = AuditReason::try_new(input.reason)?;
     let options = ImportOptions {
         space,
+        prefix: input
+            .prefix
+            .map(RecordPrefix::try_new)
+            .transpose()?
+            .unwrap_or_default(),
         title,
         tags,
         link,
         reason,
     };
 
-    let src = get_user_source(&deps.pools, &ro_ctx(deps, auth), source_id)
+    let src = get_user_source(&deps.pools, &auth.caller, source_id)
         .await?
         .ok_or_else(|| {
-            AppError::tool(McpErrorCode::NotFound, "Source not found in your account.")
+            ServiceError::tool(ErrorCode::NotFound, "Source not found in your account.")
         })?;
 
     let audit_ctx = SyncAuditContext {
-        actor: SourceAuditActor::McpClient(auth.actor.as_str()),
-        auth_key_id: auth.credential_id.as_deref(),
+        actor: SourceAuditActor::McpClient(auth.caller.actor()),
+        auth_key_id: auth.caller.credential_id(),
         session_jti: None,
     };
 
+    reject_if(
+        input.attachment_indices.is_some()
+            && (src.kind != SourceKind::Imap
+                || input.thread_messages.is_some()
+                || input.save_attachments == Some(false)),
+        "`attachment_indices` is only valid for one email, and not with `save_attachments: false`.",
+    )?;
     match src.kind {
         SourceKind::Imap => {
             if input.paperless_document_id.is_some() {
-                return Err(AppError::tool(
-                    McpErrorCode::InvalidInput,
+                return Err(ServiceError::tool(
+                    ErrorCode::InvalidInput,
                     "`paperless_document_id` is only valid for Paperless sources.",
                 ));
             }
             if let Some(raw_messages) = input.thread_messages {
                 if input.folder.is_some() || input.uid.is_some() || input.uidvalidity.is_some() {
-                    return Err(AppError::tool(
-                        McpErrorCode::InvalidInput,
+                    return Err(ServiceError::tool(
+                        ErrorCode::InvalidInput,
                         "`thread_messages` is mutually exclusive with `folder`, `uid`, and `uidvalidity`.",
                     ));
                 }
-                let messages = ThreadMessages::parse(&raw_messages)?;
+                if !(1..=myctx_types::MAX_THREAD_IMPORT_MESSAGES).contains(&raw_messages.len()) {
+                    return Err(ServiceError::BadRequest(format!(
+                        "Provide between 1 and {} email references.",
+                        myctx_types::MAX_THREAD_IMPORT_MESSAGES
+                    )));
+                }
+                let refs: Vec<ImapMessageFetchRef> = raw_messages
+                    .iter()
+                    .map(|m| ImapMessageFetchRef::try_new(&m.folder, m.uid, m.uidvalidity))
+                    .collect::<Result<_, _>>()?;
+                let messages = ThreadMessages::from_refs(refs)?;
                 let outcome = enabled
                     .sync
                     .import_source_email_thread_with_audit(
@@ -574,32 +609,33 @@ pub async fn import_source_document(
                 json_success(&ImportSourceDocumentOutput {
                     kind: SourceKind::Imap,
                     outcome: outcome.outcome,
-                    document_id: outcome.document_id,
+                    id: outcome.document_id,
                     space: outcome.space.into_inner(),
                     title: outcome.title,
                     external_key: outcome.external_key,
                     external_uri: None,
                     pdf_saved: None,
-                    attachments_saved: outcome.attachments_saved,
+                    file_ids: outcome.file_ids,
+                    attachments_not_allowed: outcome.attachments_not_allowed,
                     link_added: outcome.link_added,
                     messages_imported: Some(outcome.messages_imported),
                 })
             } else {
                 let raw_folder = input.folder.as_deref().ok_or_else(|| {
-                    AppError::tool(
-                        McpErrorCode::InvalidInput,
+                    ServiceError::tool(
+                        ErrorCode::InvalidInput,
                         "Provide `folder`, `uid`, and `uidvalidity` (or `thread_messages`) for IMAP sources.",
                     )
                 })?;
                 let uid = input.uid.ok_or_else(|| {
-                    AppError::tool(
-                        McpErrorCode::InvalidInput,
+                    ServiceError::tool(
+                        ErrorCode::InvalidInput,
                         "`uid` is required for single IMAP email import.",
                     )
                 })?;
                 let uidvalidity = input.uidvalidity.ok_or_else(|| {
-                    AppError::tool(
-                        McpErrorCode::InvalidInput,
+                    ServiceError::tool(
+                        ErrorCode::InvalidInput,
                         "`uidvalidity` is required for single IMAP email import.",
                     )
                 })?;
@@ -614,7 +650,7 @@ pub async fn import_source_document(
                             message,
                             options,
                             save_attachments: input.save_attachments,
-                            attachment_indices: None,
+                            attachment_indices: input.attachment_indices,
                         },
                         audit_ctx,
                     )
@@ -623,13 +659,14 @@ pub async fn import_source_document(
                 json_success(&ImportSourceDocumentOutput {
                     kind: SourceKind::Imap,
                     outcome: outcome.outcome,
-                    document_id: outcome.document_id,
+                    id: outcome.document_id,
                     space: outcome.space.into_inner(),
                     title: outcome.title,
                     external_key: outcome.external_key,
                     external_uri: None,
                     pdf_saved: None,
-                    attachments_saved: outcome.attachments_saved,
+                    file_ids: outcome.file_ids,
+                    attachments_not_allowed: outcome.attachments_not_allowed,
                     link_added: outcome.link_added,
                     messages_imported: None,
                 })
@@ -641,14 +678,14 @@ pub async fn import_source_document(
                 || input.uidvalidity.is_some()
                 || input.thread_messages.is_some()
             {
-                return Err(AppError::tool(
-                    McpErrorCode::InvalidInput,
+                return Err(ServiceError::tool(
+                    ErrorCode::InvalidInput,
                     "`folder`, `uid`, `uidvalidity`, and `thread_messages` are only valid for IMAP sources; pass `paperless_document_id` for Paperless.",
                 ));
             }
             let doc_id = input.paperless_document_id.ok_or_else(|| {
-                AppError::tool(
-                    McpErrorCode::InvalidInput,
+                ServiceError::tool(
+                    ErrorCode::InvalidInput,
                     "`paperless_document_id` is required for Paperless sources.",
                 )
             })?;
@@ -671,13 +708,14 @@ pub async fn import_source_document(
             json_success(&ImportSourceDocumentOutput {
                 kind: SourceKind::Paperless,
                 outcome: outcome.outcome,
-                document_id: outcome.document_id,
+                id: outcome.document_id,
                 space: outcome.space.into_inner(),
                 title: outcome.title,
                 external_key: outcome.external_key,
                 external_uri: Some(outcome.external_uri),
                 pdf_saved: Some(outcome.pdf_saved),
-                attachments_saved: outcome.attachments_saved,
+                file_ids: outcome.file_ids,
+                attachments_not_allowed: outcome.attachments_not_allowed,
                 link_added: outcome.link_added,
                 messages_imported: None,
             })
@@ -689,13 +727,14 @@ pub async fn manage_source(
     deps: &ToolDeps,
     auth: &AuthUser,
     input: ManageSourceInput,
-) -> Result<CallToolResult, AppError> {
+) -> Result<CallToolResult, ServiceError> {
     let enabled = require_sources(deps)?;
     require_scopes(auth, &[AuthScope::SourcesRead, AuthScope::SourcesWrite])?;
 
     match input.action {
         ManageSourceAction::SetupLink => manage_source_setup_link(deps, enabled, auth, input).await,
         ManageSourceAction::Sync => manage_source_sync(deps, enabled, auth, input).await,
+        ManageSourceAction::Test => manage_source_test(deps, enabled, auth, input).await,
         ManageSourceAction::Update => manage_source_update(deps, enabled, auth, input).await,
         ManageSourceAction::Dismiss | ManageSourceAction::Undismiss => {
             manage_source_triage(enabled, auth, input).await
@@ -708,21 +747,21 @@ async fn manage_source_setup_link(
     _enabled: &SourcesHandle,
     auth: &AuthUser,
     input: ManageSourceInput,
-) -> Result<CallToolResult, AppError> {
+) -> Result<CallToolResult, ServiceError> {
     if input.external_key.is_some() {
-        return Err(AppError::tool(
-            McpErrorCode::InvalidInput,
+        return Err(ServiceError::tool(
+            ErrorCode::InvalidInput,
             "`external_key` is only valid for `dismiss` or `undismiss`.",
         ));
     }
     let source_id = parse_opt_uuid(input.source_id.as_deref(), "source_id")?;
     let existing = if let Some(id) = source_id {
-        let owned = get_user_source(&deps.pools, &ro_ctx(deps, auth), id).await?;
+        let owned = get_user_source(&deps.pools, &auth.caller, id).await?;
         match owned {
             Some(src) => Some(src),
             None => {
-                return Err(AppError::tool(
-                    McpErrorCode::NotFound,
+                return Err(ServiceError::tool(
+                    ErrorCode::NotFound,
                     "Source not found in your account.",
                 ));
             }
@@ -741,8 +780,8 @@ async fn manage_source_setup_link(
     // Guard against indirect prompt injection phishing: edit setup links must NEVER
     // swap an existing source's connector kind or endpoint.
     if source_id.is_some() && (explicit_kind.is_some() || raw_host_or_url.is_some()) {
-        return Err(AppError::tool(
-            McpErrorCode::InvalidInput,
+        return Err(ServiceError::tool(
+            ErrorCode::InvalidInput,
             "Edit setup links cannot modify `kind` or `host_or_url`; ask the user to edit endpoints directly in /?tab=sources.",
         ));
     }
@@ -771,8 +810,8 @@ async fn manage_source_setup_link(
                     .chars()
                     .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '/' | '\\' | '@'))
             {
-                return Err(AppError::tool(
-                    McpErrorCode::InvalidInput,
+                return Err(ServiceError::tool(
+                    ErrorCode::InvalidInput,
                     "Invalid `host_or_url`: for IMAP pass a hostname without scheme or path; for Paperless pass `kind: \"paperless\"` with an `http(s)://` URL.",
                 ));
             }
@@ -789,15 +828,15 @@ async fn manage_source_setup_link(
     let username = match input.username {
         Some(raw) if !raw.trim().is_empty() => {
             if is_paperless {
-                return Err(AppError::tool(
-                    McpErrorCode::InvalidInput,
+                return Err(ServiceError::tool(
+                    ErrorCode::InvalidInput,
                     "`username` is only valid for IMAP sources.",
                 ));
             }
             let trimmed = raw.trim().to_string();
             if trimmed.len() > 254 || trimmed.chars().any(char::is_control) {
-                return Err(AppError::tool(
-                    McpErrorCode::InvalidInput,
+                return Err(ServiceError::tool(
+                    ErrorCode::InvalidInput,
                     "`username` is invalid or too long.",
                 ));
             }
@@ -811,8 +850,8 @@ async fn manage_source_setup_link(
     let sync_mode = match input.sync_mode {
         Some(parsed) => {
             if is_paperless && parsed == SyncMode::Auto {
-                return Err(AppError::tool(
-                    McpErrorCode::InvalidInput,
+                return Err(ServiceError::tool(
+                    ErrorCode::InvalidInput,
                     "Paperless-ngx connectors operate on-demand (`manual`) only.",
                 ));
             }
@@ -842,17 +881,17 @@ async fn manage_source_setup_link(
         ..Default::default()
     };
 
-    let (token, expires_at) = draft.mint(deps.pools.main_pool(), auth.user_id).await?;
+    let (token, expires_at) = draft.mint(&deps.pools, auth.caller.user_id()).await?;
     insert_audit_event(
         &deps.pools,
-        &rw_ctx(deps, auth, "Create source setup link".into()),
+        &auth.caller.with_reason("Create source setup link"),
         &AuditEvent {
-            owner_user_id: Some(auth.user_id),
+            owner_user_id: Some(auth.caller.user_id()),
             owner_role: auth.db_role.as_str(),
             source_id,
             action: SourceAuditAction::SourceDraftCreated,
-            actor: SourceAuditActor::McpClient(auth.actor.as_str()),
-            auth_key_id: auth.credential_id.as_deref(),
+            actor: SourceAuditActor::McpClient(auth.caller.actor()),
+            auth_key_id: auth.caller.credential_id(),
             session_jti: None,
             enc_key_id: None,
             details: json!({
@@ -883,7 +922,7 @@ async fn manage_source_setup_link(
 }
 
 /// A sync creates documents, and files if the source saves attachments.
-fn require_sync_scopes(auth: &AuthUser, config: &SourceConfig) -> Result<(), AppError> {
+fn require_sync_scopes(auth: &AuthUser, config: &SourceConfig) -> Result<(), ServiceError> {
     let mut required = vec![
         AuthScope::SourcesRead,
         AuthScope::SourcesWrite,
@@ -901,7 +940,7 @@ async fn manage_source_sync(
     enabled: &SourcesHandle,
     auth: &AuthUser,
     input: ManageSourceInput,
-) -> Result<CallToolResult, AppError> {
+) -> Result<CallToolResult, ServiceError> {
     if input.kind.is_some()
         || input.name.is_some()
         || input.host_or_url.is_some()
@@ -910,28 +949,28 @@ async fn manage_source_sync(
         || input.enabled.is_some()
         || input.external_key.is_some()
     {
-        return Err(AppError::tool(
-            McpErrorCode::InvalidInput,
+        return Err(ServiceError::tool(
+            ErrorCode::InvalidInput,
             "`action: \"sync\"` only accepts `source_id`.",
         ));
     }
     let raw_id = input.source_id.as_deref().ok_or_else(|| {
-        AppError::tool(
-            McpErrorCode::InvalidInput,
+        ServiceError::tool(
+            ErrorCode::InvalidInput,
             "`source_id` is required for `action: \"sync\"`.",
         )
     })?;
     let source_id = parse_uuid(raw_id, "source_id")?;
 
-    let src = get_user_source(&deps.pools, &ro_ctx(deps, auth), source_id)
+    let src = get_user_source(&deps.pools, &auth.caller, source_id)
         .await?
         .ok_or_else(|| {
-            AppError::tool(McpErrorCode::NotFound, "Source not found in your account.")
+            ServiceError::tool(ErrorCode::NotFound, "Source not found in your account.")
         })?;
 
     if src.kind == SourceKind::Paperless {
-        return Err(AppError::tool(
-            McpErrorCode::InvalidInput,
+        return Err(ServiceError::tool(
+            ErrorCode::InvalidInput,
             format!(
                 "Source '{}' is a Paperless-ngx connector and operates on-demand. Use `search_sources`, `get_source_document`, and `import_source_document` instead.",
                 src.name
@@ -940,8 +979,8 @@ async fn manage_source_sync(
     }
 
     if src.config.sync_mode() == SyncMode::Manual {
-        return Err(AppError::tool(
-            McpErrorCode::InvalidInput,
+        return Err(ServiceError::tool(
+            ErrorCode::InvalidInput,
             format!(
                 "Source '{}' is configured for on-demand (manual) mode and does not bulk-sync. Use `search_sources`, `get_source_document`, and `import_source_document` (or switch to `auto` via `manage_source(action: \"update\", sync_mode: \"auto\")`).",
                 src.name
@@ -950,13 +989,14 @@ async fn manage_source_sync(
     }
 
     require_sync_scopes(auth, &src.config)?;
+    enabled.sync.check_may_sync(auth, &src.config).await?;
     let outcome = enabled
         .sync
         .sync_source_record_with_audit(
             &src,
             SyncAuditContext {
-                actor: SourceAuditActor::McpClient(auth.actor.as_str()),
-                auth_key_id: auth.credential_id.as_deref(),
+                actor: SourceAuditActor::McpClient(auth.caller.actor()),
+                auth_key_id: auth.caller.credential_id(),
                 session_jti: None,
             },
         )
@@ -968,8 +1008,8 @@ async fn manage_source_sync(
                 error = %format!("{err:#}"),
                 "MCP manage_source(sync) failed"
             );
-            AppError::tool(
-                McpErrorCode::InternalError,
+            ServiceError::tool(
+                ErrorCode::InternalError,
                 format!(
                     "Sync failed for {:?}. Check /?tab=sources for error details.",
                     src.name
@@ -990,52 +1030,104 @@ async fn manage_source_sync(
     })
 }
 
+async fn manage_source_test(
+    deps: &ToolDeps,
+    enabled: &SourcesHandle,
+    auth: &AuthUser,
+    input: ManageSourceInput,
+) -> Result<CallToolResult, ServiceError> {
+    reject_if(
+        input.kind.is_some()
+            || input.name.is_some()
+            || input.host_or_url.is_some()
+            || input.username.is_some()
+            || input.sync_mode.is_some()
+            || input.enabled.is_some()
+            || input.external_key.is_some(),
+        "`action: \"test\"` only accepts `source_id`.",
+    )?;
+    let raw_id = require_field(
+        input.source_id,
+        "`source_id` is required for `action: \"test\"`.",
+    )?;
+    let source_id = parse_uuid(&raw_id, "source_id")?;
+    let source = get_user_source(&deps.pools, &auth.caller, source_id)
+        .await?
+        .ok_or_else(|| {
+            ServiceError::tool(ErrorCode::NotFound, "Source not found in your account.")
+        })?;
+    let audit = SourceAuditMeta {
+        actor: SourceAuditActor::McpClient(auth.caller.actor()),
+        auth_key_id: auth.caller.credential_id(),
+        session_jti: None,
+        enc_key_id: None,
+    };
+    let tested = enabled
+        .sync
+        .test_source(auth, source_id, audit)
+        .await
+        // The answer of the other server does not belong in a chat.
+        .map_err(|err| {
+            tracing::warn!(%source_id, error = %format!("{err:#}"), "testing a source failed");
+            ServiceError::BadGateway(match source.kind {
+                SourceKind::Imap => sanitize_feed_source_error(&err),
+                SourceKind::Paperless => sanitize_paperless_feed_error(&err),
+            })
+        })?;
+    let (folders, document_count) = match tested {
+        ConnectionTest::Imap(folders) => (Some(folders), None),
+        ConnectionTest::Paperless(found) => (None, Some(found.document_count)),
+    };
+    json_success(&ManageSourceTestOutput {
+        action: input.action.as_str(),
+        source_id,
+        folders,
+        document_count,
+    })
+}
+
 async fn manage_source_update(
     deps: &ToolDeps,
     enabled: &SourcesHandle,
     auth: &AuthUser,
     input: ManageSourceInput,
-) -> Result<CallToolResult, AppError> {
+) -> Result<CallToolResult, ServiceError> {
     if input.kind.is_some()
         || input.host_or_url.is_some()
         || input.username.is_some()
         || input.external_key.is_some()
     {
-        return Err(AppError::tool(
-            McpErrorCode::InvalidInput,
+        return Err(ServiceError::tool(
+            ErrorCode::InvalidInput,
             "`action: \"update\"` only accepts `source_id`, `name`, `sync_mode`, and `enabled`.",
         ));
     }
     let raw_id = input.source_id.as_deref().ok_or_else(|| {
-        AppError::tool(
-            McpErrorCode::InvalidInput,
+        ServiceError::tool(
+            ErrorCode::InvalidInput,
             "`source_id` is required for `action: \"update\"`.",
         )
     })?;
     let source_id = parse_uuid(raw_id, "source_id")?;
 
-    let parsed_name = input
-        .name
-        .map(SourceName::try_new)
-        .transpose()?
-        .map(SourceName::into_inner);
+    let parsed_name = input.name.map(SourceName::try_new).transpose()?;
     let parsed_sync_mode = input.sync_mode;
     if parsed_name.is_none() && parsed_sync_mode.is_none() && input.enabled.is_none() {
-        return Err(AppError::tool(
-            McpErrorCode::InvalidInput,
+        return Err(ServiceError::tool(
+            ErrorCode::InvalidInput,
             "Provide at least one of `name`, `sync_mode`, or `enabled` for `action: \"update\"`.",
         ));
     }
 
-    let src = get_user_source(&deps.pools, &ro_ctx(deps, auth), source_id)
+    let src = get_user_source(&deps.pools, &auth.caller, source_id)
         .await?
         .ok_or_else(|| {
-            AppError::tool(McpErrorCode::NotFound, "Source not found in your account.")
+            ServiceError::tool(ErrorCode::NotFound, "Source not found in your account.")
         })?;
 
     if src.kind == SourceKind::Paperless && parsed_sync_mode == Some(SyncMode::Auto) {
-        return Err(AppError::tool(
-            McpErrorCode::InvalidInput,
+        return Err(ServiceError::tool(
+            ErrorCode::InvalidInput,
             "Paperless-ngx connectors operate on-demand (`manual`) only and do not support `sync_mode: \"auto\"`.",
         ));
     }
@@ -1049,14 +1141,15 @@ async fn manage_source_update(
     let starts_sync = parsed_sync_mode == Some(SyncMode::Auto) || input.enabled == Some(true);
     if starts_sync && new_enabled && new_config.sync_mode() == SyncMode::Auto {
         require_sync_scopes(auth, &new_config)?;
+        enabled.sync.check_may_sync(auth, &new_config).await?;
     }
 
     let cred_update = match &src.config {
         SourceConfig::Imap(_) => CredentialUpdate::KeepExisting {
             // `source_username` logs the cause.
             username: enabled.sync.source_username(&src).map_err(|_logged| {
-                AppError::tool(
-                    McpErrorCode::InternalError,
+                ServiceError::tool(
+                    ErrorCode::InternalError,
                     "Unable to unlock saved mailbox credentials; re-enter them in /?tab=sources.",
                 )
             })?,
@@ -1064,11 +1157,12 @@ async fn manage_source_update(
         SourceConfig::Paperless(_) => CredentialUpdate::KeepExistingPaperless,
     };
 
+    let key_id = enabled.sync.key_id();
     let audit_meta = SourceAuditMeta {
-        actor: SourceAuditActor::McpClient(auth.actor.as_str()),
-        auth_key_id: auth.credential_id.as_deref(),
+        actor: SourceAuditActor::McpClient(auth.caller.actor()),
+        auth_key_id: auth.caller.credential_id(),
         session_jti: None,
-        enc_key_id: Some(enabled.sync.cipher().key_id()),
+        enc_key_id: key_id.as_deref(),
     };
 
     let (updated, _) = enabled
@@ -1087,8 +1181,8 @@ async fn manage_source_update(
         )
         .await
         .map_err(|err| match err {
-            AppError::NotFound(_) => {
-                AppError::tool(McpErrorCode::NotFound, "Source not found in your account.")
+            ServiceError::NotFound(_) => {
+                ServiceError::tool(ErrorCode::NotFound, "Source not found in your account.")
             }
             other => other,
         })?;
@@ -1107,7 +1201,7 @@ async fn manage_source_triage(
     enabled: &SourcesHandle,
     auth: &AuthUser,
     input: ManageSourceInput,
-) -> Result<CallToolResult, AppError> {
+) -> Result<CallToolResult, ServiceError> {
     let action = input.action;
     if input.kind.is_some()
         || input.name.is_some()
@@ -1116,8 +1210,8 @@ async fn manage_source_triage(
         || input.sync_mode.is_some()
         || input.enabled.is_some()
     {
-        return Err(AppError::tool(
-            McpErrorCode::InvalidInput,
+        return Err(ServiceError::tool(
+            ErrorCode::InvalidInput,
             format!(
                 "`action: \"{}\"` only accepts `source_id` and `external_key`.",
                 action.as_str()
@@ -1125,8 +1219,8 @@ async fn manage_source_triage(
         ));
     }
     let raw_id = input.source_id.as_deref().ok_or_else(|| {
-        AppError::tool(
-            McpErrorCode::InvalidInput,
+        ServiceError::tool(
+            ErrorCode::InvalidInput,
             format!(
                 "`source_id` is required for `action: \"{}\"`.",
                 action.as_str()
@@ -1140,8 +1234,8 @@ async fn manage_source_triage(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| {
-            AppError::tool(
-                McpErrorCode::InvalidInput,
+            ServiceError::tool(
+                ErrorCode::InvalidInput,
                 format!(
                     "`external_key` is required for `action: \"{}\"`.",
                     action.as_str()
@@ -1150,8 +1244,8 @@ async fn manage_source_triage(
         })?;
 
     let audit_meta = SourceAuditMeta {
-        actor: SourceAuditActor::McpClient(auth.actor.as_str()),
-        auth_key_id: auth.credential_id.as_deref(),
+        actor: SourceAuditActor::McpClient(auth.caller.actor()),
+        auth_key_id: auth.caller.credential_id(),
         session_jti: None,
         enc_key_id: None,
     };

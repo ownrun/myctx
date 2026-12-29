@@ -7,16 +7,16 @@ description = "Leaf domain value types, validated newtypes, blob primitives, and
 
 [features]
 schemars = ["dep:schemars"]
-test-util = []
 
 [dependencies]
 anyhow = { workspace = true }
-bech32 = { workspace = true }
 hex = { workspace = true }
 nutype = { workspace = true }
 schemars = { workspace = true, optional = true }
 serde = { workspace = true }
+sha2 = { workspace = true }
 strum = { workspace = true }
+subtle = { workspace = true }
 thiserror = { workspace = true }
 url = { workspace = true }
 uuid = { workspace = true }
@@ -27,6 +27,7 @@ uuid = { workspace = true, features = ["js"] }
 [dev-dependencies]
 rstest = { workspace = true }
 serde_json = { workspace = true }
+toml = { workspace = true }
 
 [lints]
 workspace = true

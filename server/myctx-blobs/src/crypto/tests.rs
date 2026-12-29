@@ -1,20 +1,22 @@
 use std::collections::HashMap;
-use std::fs;
 use std::io::Cursor;
 
 use anyhow::{Context, Result};
-use myctx_config::{MAX_IDENTITIES_BYTES, RecipientPolicy};
-use myctx_types::blob::{LCB2_FULL_RECORD_BYTES, lcb2_ciphertext_len};
-use myctx_types::{
-    AgeRecipient, BlobId, StoreId, test_classical_age_recipient, test_encode_bech32,
+use myctx_keyfiles::{
+    AgeRecipient, ParsedIdentities, test_classical_age_recipient, test_encode_bech32,
 };
+use myctx_types::blob::{LCB2_FULL_RECORD_BYTES, lcb2_ciphertext_len};
+use myctx_types::{BlobId, StoreId};
 use rstest::rstest;
 use secrecy::ExposeSecret as _;
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
+use super::lcb2::{encrypt_lcb2_record_with_nonce, seal_lcb2_footer_with_nonce};
+use super::session::build_session_dek_aad;
 use super::*;
 use crate::blob_store::encode_hex_lower;
+use crate::options::RecipientPolicy;
 
 fn test_store_id() -> StoreId {
     StoreId::parse("01950a1b-0000-7000-8000-000000000001")
@@ -597,33 +599,6 @@ fn sha256_checkpoint_rejects_invalid_length_version_and_corrupt_state() {
     let mut corrupt = valid;
     corrupt[105] = 0xFF;
     assert!(deserialize_sha256_checkpoint(&corrupt).is_err());
-}
-
-#[cfg(unix)]
-#[test]
-fn read_secret_file_enforces_owner_only_mode_and_size_cap() -> Result<()> {
-    use std::os::unix::fs::PermissionsExt as _;
-
-    let dir = crate::test_helpers::TestTempDir::new("crypto-read-secret")?;
-    let key_path = dir.join("identities.key");
-    let pq_id = age::pq::Identity::generate();
-    let raw_key = pq_id.to_string().expose_secret().to_string();
-    fs::write(&key_path, &raw_key)?;
-
-    fs::set_permissions(&key_path, fs::Permissions::from_mode(0o644))?;
-    assert!(ParsedIdentities::read_secret_file(&key_path).is_err());
-
-    fs::set_permissions(&key_path, fs::Permissions::from_mode(0o600))?;
-    let secret = ParsedIdentities::read_secret_file(&key_path)?;
-    assert_eq!(secret.expose_secret(), raw_key);
-    let parsed = ParsedIdentities::from_file(&key_path, false)?;
-    assert_eq!(parsed.pq_count(), 1);
-
-    let oversized = dir.join("oversized.key");
-    fs::write(&oversized, vec![b'a'; MAX_IDENTITIES_BYTES + 1])?;
-    fs::set_permissions(&oversized, fs::Permissions::from_mode(0o600))?;
-    assert!(ParsedIdentities::read_secret_file(&oversized).is_err());
-    Ok(())
 }
 
 #[test]

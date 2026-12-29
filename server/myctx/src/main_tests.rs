@@ -1,11 +1,46 @@
-use myctx::{MergePersonalDocumentsPolicy, OwnershipCommand, UsersCommand};
+use myctx_admin::users::{MergePersonalDocumentsPolicy, OwnershipCommand, UsersCommand};
 
 use super::*;
+
+/// A signal in the middle of a pass must not cut it off.
+#[tokio::test]
+async fn gc_finishes_its_pass_before_it_stops() -> anyhow::Result<()> {
+    let started = Arc::new(Notify::new());
+    let finished = std::sync::atomic::AtomicU8::new(0);
+    let pass = async || {
+        started.notify_one();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        finished.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
+    };
+    repeat_daily(pass, started.clone().notified_owned()).await?;
+    assert_eq!(finished.into_inner(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_job_that_stops_ends_the_server() -> anyhow::Result<()> {
+    let mut jobs = JoinSet::new();
+    let quiet = until_stopped(std::future::pending(), &mut jobs);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), quiet)
+            .await
+            .is_err(),
+        "a server without jobs must keep running"
+    );
+    until_stopped(std::future::ready(()), &mut jobs).await?;
+    jobs.spawn(async {});
+    let stopped = until_stopped(std::future::pending(), &mut jobs).await;
+    assert!(stopped.is_err());
+    Ok(())
+}
 
 #[test]
 fn unified_cli_parses_all_server_users_and_ownership_subcommands() -> anyhow::Result<()> {
     [
         vec!["myctx", "serve"],
+        vec!["myctx", "serve", "--with-worker"],
+        vec!["myctx", "worker"],
         vec!["myctx", "doctor"],
         vec!["myctx", "healthcheck"],
         vec![
@@ -13,6 +48,17 @@ fn unified_cli_parses_all_server_users_and_ownership_subcommands() -> anyhow::Re
             "migrate",
             "--database-url",
             "postgres://context@localhost/context",
+            "--secrets-key-file",
+            "/run/secrets/secrets_key",
+        ],
+        vec![
+            "myctx",
+            "db",
+            "bootstrap",
+            "--host",
+            "db",
+            "--secrets-key-file",
+            "/run/secrets/secrets_key",
         ],
         vec![
             "myctx",
@@ -339,7 +385,7 @@ fn database_commands_are_grouped_and_legacy_forms_still_parse() -> Result<()> {
         "bootstrap",
         "migrate",
         "revert",
-        "roles-sql",
+        "setup-sql",
         "status",
         "check",
     ]
@@ -367,12 +413,13 @@ fn database_commands_are_grouped_and_legacy_forms_still_parse() -> Result<()> {
 }
 
 #[test]
-fn roles_sql_and_revert_cli_parsing() -> Result<()> {
-    let roles_cmd = Cli::try_parse_from(["myctx", "db", "roles-sql"])?;
-    assert!(matches!(
-        roles_cmd.command,
-        Command::Db(DbCommand::RolesSql)
-    ));
+fn setup_sql_and_revert_cli_parsing() -> Result<()> {
+    // Guides of older versions use the old name.
+    ["setup-sql", "roles-sql"].iter().try_for_each(|name| {
+        let setup = Cli::try_parse_from(["myctx", "db", name])?;
+        assert!(matches!(setup.command, Command::Db(DbCommand::SetupSql)));
+        anyhow::Ok(())
+    })?;
 
     let rev_default = Cli::try_parse_from(["myctx", "db", "revert", "--dry-run"])?;
     match rev_default.command {
@@ -569,6 +616,12 @@ fn phase3_s3_ops_cli_subcommands_parse_and_enforce_mutual_exclusion() -> anyhow:
             "--database-url",
             "postgres://context@localhost/context",
         ],
+        // gc
+        vec!["myctx", "gc"],
+        vec!["myctx", "gc", "--daily"],
+        vec!["myctx", "gc", "--daily", "--only", "trash"],
+        vec!["myctx", "gc", "--only", "contents", "--store", "myb2"],
+        vec!["myctx", "gc", "--dry-run", "--grace-hours", "48"],
         // gc-blobs
         vec!["myctx", "gc-blobs"],
         vec![
@@ -714,6 +767,15 @@ fn phase3_s3_ops_cli_subcommands_parse_and_enforce_mutual_exclusion() -> anyhow:
             "--gen",
             "1",
             "--all-gens",
+        ],
+        vec!["myctx", "gc", "--daily", "--dry-run"],
+        vec![
+            "myctx",
+            "gc",
+            "--daily",
+            "--grace-hours",
+            "0",
+            "--allow-short-grace",
         ],
         // gc-blobs rejects --store + --all-stores together
         vec!["myctx", "gc-blobs", "--store", "myb2", "--all-stores"],
@@ -932,7 +994,7 @@ fn rfc0008_local_encrypted_cli_subcommands_parse_and_enforce_conflicts() -> anyh
 
 #[test]
 fn gc_blobs_report_has_failures_detects_tmp_orphan_failures() -> anyhow::Result<()> {
-    use myctx::files::{GcStats, StoreGcReport};
+    use myctx_admin::blobs::{GcStats, StoreGcReport};
     use myctx_blobs::TmpSweepStats;
 
     let clean = GcBlobsReport {
@@ -940,7 +1002,7 @@ fn gc_blobs_report_has_failures_detects_tmp_orphan_failures() -> anyhow::Result<
         grace_period_secs: 86400,
         stores: vec![StoreGcReport {
             store: StoreName::parse_strict("local_enc")?,
-            store_type: myctx_core::types::StoreKind::LocalEncrypted,
+            store_type: myctx_types::StoreKind::LocalEncrypted,
             dry_run: false,
             scanned: 2,
             referenced: 2,
@@ -1002,11 +1064,11 @@ async fn database_wait_is_explicit_and_bounded() -> Result<()> {
     let Command::Serve(defaults) = Cli::try_parse_from(["myctx", "serve"])?.command else {
         anyhow::bail!("unexpected command")
     };
-    assert!(defaults.wait_for_database(connect).await.is_err());
+    assert!(defaults.startup.wait_for_database(connect).await.is_err());
     assert_eq!(attempts.get(), 1);
     attempts.set(0);
-    let Command::Serve(startup) =
-        Cli::try_parse_from(["myctx", "serve", "--wait-for-db-secs", "30"])?.command
+    let Command::Worker(startup) =
+        Cli::try_parse_from(["myctx", "worker", "--wait-for-db-secs", "30"])?.command
     else {
         anyhow::bail!("unexpected command")
     };

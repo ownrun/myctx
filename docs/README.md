@@ -25,14 +25,16 @@
 | I want to | Guide |
 | --- | --- |
 | Set up my own server | [Install myctx](setup.md) |
-| Try myctx with fictional data | [Run the local demo](../examples/integrations/rauthy-external-as/README.md) |
+| Try myctx with fictional data | [Run the local demo](../demo/README.md) |
 | Use an existing server | [Connect my agent](agent-setup.md) |
 | Save, find and share notes | [Use myctx across chats](using.md) |
-| See or limit what an assistant can access | [Agents](sharing.md#agent-access) |
-| Approve or revoke a secret read | [Secrets](sharing.md#vault-access-and-attachments) |
+| See or limit what an assistant can access | [Assistants](sharing.md#agent-access) |
+| Keep a password, and let an assistant ask for it | [Sensitive notes and files](using.md#keep-a-password) |
+| Delete something, or get it back | [Trash](using.md#delete-and-restore) |
 | Check who can do what, and what enforces it | [Permissions reference](permissions.md) |
+| Compare what the console and an assistant can do, and who confirms it | [List of actions](actions.md) |
 | Understand where my data goes | [Architecture and trust boundaries](architecture.md) |
 
-**Operators** &nbsp; [Operations](operations.md) | [Backups](operations/backup-and-restore.md) | [Secrets](operations/secrets.md) | [Security](../SECURITY.md)
+**Operators** &nbsp; [Operations](operations.md) | [Upgrade](operations.md#upgrade) | [Backups](operations/backup-and-restore.md) | [Security](../SECURITY.md)
 
 **Contributors** &nbsp; [Contributing](../CONTRIBUTING.md) | [Design decisions](decisions/) | [Search research](research/search-quality.md) | [Search review](research/search-review.md) | [Security review](research/security-review.md)

@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, HashMap};
+use std::io::Cursor;
 use std::ops::AsyncFnOnce;
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
@@ -12,21 +13,29 @@ use futures_util::FutureExt as _;
 use http::{StatusCode, header};
 use myctx_blobs::test_helpers::TestTempDir;
 use myctx_blobs::{BlobStore, LocalPlaintextBlobStore, encode_hex_lower};
-use myctx_core::config::{Config, EmbeddingBackend, RuntimeSecrets, StoreSecrets};
+use myctx_caller::Caller;
+use myctx_config::{Config, EmbeddingBackend, RuntimeSecrets, S3Credentials, StoreSecrets};
+use myctx_core::Keys;
 use myctx_core::db::DbPools;
-use myctx_core::types::BlobPutResult;
+use myctx_core::tx::UserTx;
+use myctx_database_tests::{TestDatabase, begin_role_tx, isolated};
 use myctx_files::FilesState;
+use myctx_keyfiles::ParsedIdentities;
 use myctx_oauth::db::{NewWebSession, create_web_session};
-use myctx_oauth::{OAuthState, generate_random_token, hash_token};
-use myctx_postgres_tests::{TestDatabase, begin_role_tx, isolated};
-use myctx_sources::{SourceCipher, SourceSyncEngine};
-use myctx_types::{StoreId, StoreName, UserId};
+use myctx_oauth::{OAuthState, generate_random_token};
+use myctx_options::stores::open_registry;
+use myctx_sealing::{SealedKey, new_identity};
+use myctx_sources::SourceSyncEngine;
+use myctx_types::{
+    BlobPutResult, EffectiveScopes, EmbeddingProfile, RecordUuid, SealedValue, StoreId, StoreName,
+    TokenHash, UserId,
+};
 use reqwest::redirect::Policy;
 use reqwest::{Client, Method, Response};
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
-use sqlx::{Executor, PgPool, Postgres, Transaction};
+use sqlx::{Executor, PgConnection, PgPool};
 use tokio::net::TcpListener;
 use tokio::sync::Mutex;
 use tower::ServiceExt as _;
@@ -45,7 +54,7 @@ pub const TEST_OIDC_ISSUER: &str = "https://id.ts.example.com/auth/v1";
 
 pub async fn with_fixture(
     config: &str,
-    profiles: BTreeMap<String, EmbeddingBackend>,
+    profiles: BTreeMap<EmbeddingProfile, EmbeddingBackend>,
     router: Option<fn(&TestServer) -> Result<Router>>,
     run: impl AsyncFnOnce(&TestServer) -> Result<()>,
 ) -> Result<()> {
@@ -195,7 +204,7 @@ pub async fn mint_web_cookie(
     sub: &str,
 ) -> Result<String> {
     let raw_tok = format!("lc_ws_{}", generate_random_token());
-    let token_hash = hash_token(&raw_tok);
+    let token_hash = TokenHash::of(&raw_tok);
     let now = jiff::Timestamp::now();
     create_web_session(
         pools,
@@ -206,7 +215,7 @@ pub async fn mint_web_cookie(
             identity_issuer: myctx_types::StoredOidcIssuer::try_new(issuer)?,
             identity_subject: myctx_types::OidcSubject::try_new(sub)?,
             upstream_sid: None,
-            csrf_secret: hash_token(&generate_random_token()),
+            csrf_secret: [7; 32],
             authenticated_at: now,
             eligibility_checked_at: now,
             last_seen_at: now,
@@ -250,7 +259,7 @@ impl TestServer {
     async fn setup(
         db: &TestDatabase,
         extra_config: &str,
-        profiles: BTreeMap<String, EmbeddingBackend>,
+        profiles: BTreeMap<EmbeddingProfile, EmbeddingBackend>,
     ) -> Result<(Self, TcpListener)> {
         let db_name = &db.name;
         let suffix = &db_name[db_name.len() - 12..];
@@ -283,7 +292,7 @@ impl TestServer {
             .context("failed seeding context.users and mcp.user_identities")?;
 
         {
-            let mut tx = begin_role_tx(&ephemeral_admin_pool, "myctx_vault", alice_id).await?;
+            let mut tx = begin_role_tx(&ephemeral_admin_pool, "myctx_user", alice_id).await?;
             sqlx::query(
                 "INSERT INTO context.circles (name, description, auto_co_own)
                  VALUES ('family', 'Shared family circle', FALSE)",
@@ -318,7 +327,6 @@ impl TestServer {
 [server]
 bind_addr = "{bind_addr}"
 public_base_url = "{base_url}"
-allow_secrets = true
 db_max_connections = 6
 db_file_pool_connections = 2
 
@@ -341,7 +349,6 @@ required_scopes = ["context:read"]
 
 [files]
 blob_dir = "{blob_dir}"
-inline_threshold_bytes = 0
 max_blob_bytes = 10485760
 download_ttl = "15m"
 upload_ttl = "10m"
@@ -361,31 +368,24 @@ max_initial_messages = 25
             blob_dir = blob_dir.display(),
         );
 
-        let sources_key_hex = "a5".repeat(32);
         let mut secrets = default_test_runtime_secrets(proxy_url.clone(), HashMap::new());
-        secrets.sources_key = Some(SecretString::from(sources_key_hex));
+        secrets.server_key = Some(add_database_key(&ephemeral_admin_pool).await?);
         secrets.embedding_profiles = profiles;
         let config = Arc::new(Config::from_toml_and_secrets(&toml, secrets)?);
         config.verify_runtime_prereqs()?;
         let pools = DbPools::connect(&config).await?;
-        let blobs: Arc<dyn BlobStore> = Arc::new(LocalPlaintextBlobStore::open(blob_dir.clone())?);
+        let registry = Arc::new(open_registry(&config).await?);
+        let blobs: Arc<dyn BlobStore> = registry.clone();
         let oauth = Arc::new(OAuthState::new(config.clone(), pools.clone())?);
-        let files = Arc::new(FilesState::new(
+        let files = Arc::new(FilesState::with_registry(
             config.clone(),
             pools.clone(),
-            blobs.clone(),
+            registry,
         ));
-        let cipher = Arc::new(SourceCipher::new(
-            &*config
-                .secrets
-                .parse_sources_key()?
-                .context("expected sources encryption key")?,
-        )?);
         let sync_engine = Arc::new(SourceSyncEngine::with_transports(
             config.clone(),
             pools.clone(),
             blobs.clone(),
-            cipher,
             Arc::new(MockImapTransport),
             Arc::new(MockPaperlessTransport),
         ));
@@ -507,8 +507,64 @@ max_initial_messages = 25
         Ok(self.web_session(self.kid_id, "rauthy-sub-kid").await?.0)
     }
 
-    pub async fn begin_vault_tx(&self, user_id: UserId) -> Result<Transaction<'_, Postgres>> {
-        begin_role_tx(&self.ephemeral_admin_pool, "myctx_vault", user_id).await
+    /// Work for a person on a connection of the administrator, so that a test can go back to it with `RESET ROLE`.
+    pub async fn begin_user_tx(&self, user_id: UserId) -> Result<UserTx> {
+        let timeout = Duration::from_secs(30);
+        let admin = &self.ephemeral_admin_pool;
+        let pools = DbPools::from_pools(admin.clone(), admin.clone(), timeout, timeout);
+        let scopes = EffectiveScopes::console_full().for_background();
+        #[expect(clippy::disallowed_methods, reason = "a caller of the tests")]
+        let caller = Caller::new(user_id, scopes, "test");
+        Ok(pools.begin_write_tx(&caller).await?)
+    }
+
+    /// Add a document through the function of the database, as the console does.
+    pub async fn add_document(
+        &self,
+        user: UserId,
+        space: &str,
+        title: &str,
+        sensitive: bool,
+    ) -> Result<RecordUuid> {
+        let mut tx = self.begin_user_tx(user).await?;
+        let id = RecordUuid::now_v7();
+        let (body, sealed) = protect(self.pools.keys(), id, title, sensitive)?;
+        sqlx::query(
+            "SELECT context.add_record('document', $1, $2, p_body => $3, p_sensitive => $4, p_id => $5, p_sealed => $6)",
+        )
+        .bind(space)
+        .bind(title)
+        .bind(body)
+        .bind(sensitive)
+        .bind(id.as_uuid())
+        .bind(sealed)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(id)
+    }
+
+    /// Store `bytes` and add them as a file.
+    pub async fn add_file(
+        &self,
+        user: UserId,
+        file: NewFile<'_>,
+        bytes: &[u8],
+    ) -> Result<RecordUuid> {
+        let max = u64::try_from(bytes.len())?;
+        let reader = Box::pin(Cursor::new(bytes.to_vec()));
+        let put = self.blobs.put(reader, max).await?;
+        let mut tx = self.begin_user_tx(user).await?;
+        let id = add_file(
+            &mut tx,
+            Uuid::now_v7(),
+            file,
+            StoredBlob::from(&put),
+            self.pools.keys(),
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(id)
     }
 
     pub async fn get(&self, path: &str) -> Result<Response> {
@@ -649,7 +705,7 @@ max_initial_messages = 25
     }
 
     pub async fn retry_on_replica(&self, jwt: &str, arguments: Value) -> Result<Value> {
-        self.tool_on_replica(self.config.clone(), jwt, "get_secret", arguments)
+        self.tool_on_replica(self.config.clone(), jwt, "create_approval_link", arguments)
             .await
     }
 
@@ -711,7 +767,7 @@ max_initial_messages = 25
 
     pub async fn download_raw(&self, jwt: &str, file_id: Uuid) -> Result<Response> {
         let gf = self
-            .tool_ok(jwt, "get_file", json!({ "file_id": file_id.to_string() }))
+            .tool_ok(jwt, "get_file", json!({ "id": file_id.to_string() }))
             .await?;
         let (name, value) = json_str(&gf, "raw_download_header")?
             .split_once(": ")
@@ -729,12 +785,22 @@ pub fn sha256_hex(data: &[u8]) -> String {
     encode_hex_lower(&Sha256::digest(data))
 }
 
+pub fn test_s3_credentials(access_key: &str, secret_key: &str) -> S3Credentials {
+    S3Credentials {
+        access_key_id: SecretString::from(access_key),
+        access_key_id_path: None,
+        secret_access_key: SecretString::from(secret_key),
+        secret_access_key_path: None,
+        session_token: None,
+        session_token_path: None,
+    }
+}
+
 pub fn default_test_runtime_secrets(
     db_url: String,
     store_secrets: HashMap<StoreName, StoreSecrets>,
 ) -> RuntimeSecrets {
     let mut secrets = RuntimeSecrets::empty_for_db_url(db_url);
-    secrets.secrets_key = Some(SecretString::from("5e".repeat(32)));
     secrets.store_secrets = store_secrets;
     secrets
 }
@@ -770,13 +836,14 @@ pub fn encryption_toml_block(
     )
 }
 
-pub struct VaultBlob<'a> {
+/// Contents of a file that are in a store already.
+pub struct StoredBlob<'a> {
     pub uri: String,
     pub size_bytes: u64,
     pub checksum: &'a str,
 }
 
-impl<'a> From<&'a BlobPutResult> for VaultBlob<'a> {
+impl<'a> From<&'a BlobPutResult> for StoredBlob<'a> {
     fn from(put: &'a BlobPutResult) -> Self {
         Self {
             uri: put.blob_ref.to_uri(),
@@ -786,41 +853,124 @@ impl<'a> From<&'a BlobPutResult> for VaultBlob<'a> {
     }
 }
 
-pub async fn insert_vault_file_owner(
+pub struct NewFile<'a> {
+    pub space: &'a str,
+    pub filename: &'a str,
+    pub mime_type: &'a str,
+    pub sensitive: bool,
+    /// The document that it belongs to, or none for a file alone.
+    pub attach_to: Option<Uuid>,
+}
+
+/// Give the database a key, and return the server key that opens it.
+pub async fn add_database_key(admin: &PgPool) -> Result<SecretString> {
+    let (private, server) = new_identity()?;
+    let (_, recovery) = new_identity()?;
+    let (key, _) = SealedKey::generate(
+        &[server, recovery],
+        &ParsedIdentities::parse(private.expose_secret(), false)?,
+    )?;
+    sqlx::query("INSERT INTO mcp.database_key (sealed, proof) VALUES ($1, $2)")
+        .bind(key.sealed)
+        .bind(key.proof)
+        .execute(admin)
+        .await?;
+    Ok(private)
+}
+
+/// What the database gets as the text and the encrypted text of a record.
+pub fn protect<'a>(
+    keys: &Keys,
+    record: RecordUuid,
+    text: &'a str,
+    sensitive: bool,
+) -> Result<(&'a str, Option<Vec<u8>>)> {
+    if !sensitive {
+        return Ok((text, None));
+    }
+    let sealed = keys
+        .seal_text(record, text)
+        .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+    Ok(("", Some(SealedValue::into_inner(sealed))))
+}
+
+/// Add a file through the functions of the database. `version` is the ID of its first version.
+pub async fn add_file(
+    conn: &mut PgConnection,
+    version: Uuid,
+    file: NewFile<'_>,
+    blob: StoredBlob<'_>,
+    keys: &Keys,
+) -> Result<RecordUuid> {
+    sqlx::query("SELECT context.add_blob($1, $2, $3)")
+        .bind(blob.checksum)
+        .bind(i64::try_from(blob.size_bytes)?)
+        .bind(blob.uri)
+        .execute(&mut *conn)
+        .await?;
+    let id = RecordUuid::now_v7();
+    let (_, sealed) = protect(keys, id, "", file.sensitive)?;
+    sqlx::query(
+        "SELECT context.add_record('file', $1, $2, p_sensitive => $3, p_mime => $4, p_checksum => $5,
+                                   p_version => $6, p_attach_to => $7, p_id => $8, p_sealed => $9)",
+    )
+    .bind(file.space)
+    .bind(file.filename)
+    .bind(file.sensitive)
+    .bind(file.mime_type)
+    .bind(blob.checksum)
+    .bind(version)
+    .bind(file.attach_to)
+    .bind(id.as_uuid())
+    .bind(sealed)
+    .execute(conn)
+    .await?;
+    Ok(id)
+}
+
+/// Attach a file to a document as the person who saved it last, and perhaps archive the file.
+pub async fn attach_stored_file(
     pool: &PgPool,
-    file_id: Uuid,
+    version: Uuid,
     document_id: Uuid,
     filename: &str,
     mime_type: &str,
-    blob: VaultBlob<'_>,
+    blob: StoredBlob<'_>,
     archived: bool,
 ) -> Result<()> {
+    let (space, user): (String, Uuid) =
+        sqlx::query_as("SELECT space, updated_by FROM context.records WHERE id = $1")
+            .bind(document_id)
+            .fetch_one(pool)
+            .await?;
+    // The pool can belong to the owner of the database, who cannot take another role.
     let mut tx = pool.begin().await?;
-    sqlx::query("SELECT pg_catalog.set_config('myctx.actor', 'e2e-owner-seed', true)")
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query("SELECT pg_catalog.set_config('myctx.reason', 'e2e test seed', true)")
-        .execute(&mut *tx)
-        .await?;
     sqlx::query(
-        "INSERT INTO vault.files (
-           id, document_id, filename, description, mime_type,
-           data, external_uri, external_size_bytes, checksum, archived_at
-         ) VALUES (
-           $1, $2, $3, 'e2e seeded file', $4,
-           NULL, $5, $6, $7, CASE WHEN $8 THEN now() ELSE NULL END
-         )",
+        "SELECT set_config('myctx.user_id', $1, true), set_config('myctx.scopes', 'console:full', true),
+                set_config('myctx.caller', 'background', true)",
     )
-    .bind(file_id)
-    .bind(document_id)
-    .bind(filename)
-    .bind(mime_type)
-    .bind(blob.uri)
-    .bind(i64::try_from(blob.size_bytes)?)
-    .bind(blob.checksum)
-    .bind(archived)
+    .bind(user.to_string())
     .execute(&mut *tx)
     .await?;
+    let file = NewFile {
+        space: &space,
+        filename,
+        mime_type,
+        sensitive: false,
+        attach_to: Some(document_id),
+    };
+    let id = add_file(&mut tx, version, file, blob, &Keys::default()).await?;
+    if archived {
+        archive_file(&mut tx, id).await?;
+    }
     tx.commit().await?;
+    Ok(())
+}
+
+pub async fn archive_file(conn: &mut PgConnection, file: RecordUuid) -> Result<()> {
+    sqlx::query("UPDATE context.records SET archived_at = now() WHERE id = $1")
+        .bind(file.into_uuid())
+        .execute(conn)
+        .await?;
     Ok(())
 }

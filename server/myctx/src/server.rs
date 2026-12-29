@@ -15,6 +15,14 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use myctx_blobs::{BlobStore, StoreRegistry};
+use myctx_config::Config;
+use myctx_core::db::DbPools;
+use myctx_files::FilesState;
+use myctx_http::ConsoleState;
+use myctx_http::file_links;
+use myctx_http::oauth;
+use myctx_oauth::OAuthState;
+use myctx_sources::SourcesHandle;
 use tower::limit::ConcurrencyLimitLayer;
 use tower_http::cors::{AllowOrigin, CorsLayer};
 use tower_http::request_id::{
@@ -24,16 +32,6 @@ use tower_http::set_header::SetResponseHeaderLayer;
 use tower_http::timeout::TimeoutLayer;
 use tower_http::trace::TraceLayer;
 use uuid::Uuid;
-
-use crate::config::{Config, LOCAL_STORE_MARKER_FILE};
-use crate::db::DbPools;
-use crate::files::FilesState;
-use crate::http::file_links;
-use crate::http::oauth;
-use crate::http::{self as myctx_http, ConsoleState};
-use crate::mcp;
-use crate::oauth::OAuthState;
-use crate::sources::SourcesHandle;
 
 const HEADER_REQUEST_ID: &str = "x-request-id";
 const HEADER_MCP_PROTOCOL_VERSION: HeaderName = HeaderName::from_static("mcp-protocol-version");
@@ -77,7 +75,7 @@ impl MakeRequestId for UuidV7RequestId {
 /// - `/.well-known/oauth-protected-resource{,/mcp}` (permissive CORS), `/oauth/callback`, and `/oauth/backchannel-logout/{provider_id}` (30s timeout)
 /// - `/invite/{token}` and `POST /invite/accept` (30s timeout, 4 KiB body cap)
 /// - `/mcp` (`rmcp 3.13` stateless Streamable HTTP + external-AS Bearer JWT + strict CORS + 30s timeout + concurrency limit)
-/// - `/f/raw`, `/f/{tok}/secret`, `/u/{tok}`, `/u/{tok}/raw` (120s timeout; route-scoped streaming body limit)
+/// - `/f/raw`, `/u/{tok}`, `/u/{tok}/raw` (120s timeout; route-scoped streaming body limit)
 /// - `/healthz` (unauthenticated liveness) & `/readyz` (rejects proxied requests via `X-Forwarded-*`)
 /// - Safe `TraceLayer` + `UUIDv7` `x-request-id` logging ONLY redacted `uri.path()` (never query strings or secrets).
 pub fn build_app(components: ServerComponents) -> Result<Router> {
@@ -115,11 +113,10 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
     let registry = files.transfers.registry().cloned();
 
     // 2. /mcp Streamable HTTP service (Bearer auth -> concurrency/timeout -> security headers -> strict CORS).
-    let mcp_service = mcp::streamable_http_service_with_registry(
+    let mcp_service = myctx_mcp::streamable_http_service(
         config.clone(),
         pools.clone(),
         blobs.clone(),
-        registry.clone(),
         sources.clone(),
     )?;
     let mcp_cors = build_mcp_cors(&config)?;
@@ -399,10 +396,8 @@ async fn readyz(State(state): State<HealthState>, headers: HeaderMap) -> Respons
     .and_then(|res| Ok(res?));
     let db_ok = ready_or_warn("database", db_check);
 
-    let blob_ok = if let Some(registry) = state.registry.clone() {
-        if state.config.files.stores.is_empty() {
-            false
-        } else {
+    let blob_ok = match state.registry.clone() {
+        Some(registry) if !state.config.files.stores.is_empty() => {
             let blob_check = tokio::time::timeout(
                 Duration::from_secs(2),
                 tokio::task::spawn_blocking(move || registry.verify_local_stores_health()),
@@ -412,36 +407,7 @@ async fn readyz(State(state): State<HealthState>, headers: HeaderMap) -> Respons
             .and_then(|joined| Ok(joined??));
             ready_or_warn("blob_store", blob_check)
         }
-    } else {
-        // Fallback when assembled without a `StoreRegistry` (e.g. unit tests): read-only check
-        // across all configured local roots; remote-only S3 stores avoid per-poll Class A requests.
-        let local_stores: Vec<(std::path::PathBuf, bool)> = state
-            .config
-            .files
-            .local_stores()
-            .map(|(_, path, is_enc)| (path.to_path_buf(), is_enc))
-            .collect();
-        if local_stores.is_empty() {
-            !state.config.files.stores.is_empty()
-        } else {
-            tokio::time::timeout(
-                Duration::from_secs(2),
-                tokio::task::spawn_blocking(move || {
-                    local_stores.into_iter().all(|(root, is_enc)| {
-                        let is_dir = std::fs::symlink_metadata(&root)
-                            .is_ok_and(|meta| meta.file_type().is_dir());
-                        let has_marker = || {
-                            std::fs::symlink_metadata(root.join(LOCAL_STORE_MARKER_FILE))
-                                .is_ok_and(|meta| meta.file_type().is_file())
-                        };
-                        is_dir && (!is_enc || has_marker())
-                    })
-                }),
-            )
-            .await
-            .map(|r| r.unwrap_or(false))
-            .unwrap_or(false)
-        }
+        _ => false,
     };
 
     let (status, overall) = if db_ok && blob_ok {
@@ -470,14 +436,14 @@ mod tests {
     use axum::body::{Body, to_bytes};
     use axum::http::{Method, Request, StatusCode, header};
     use myctx_blobs::LocalPlaintextBlobStore;
+    use myctx_config::{Config, RuntimeSecrets};
+    use myctx_core::db::DbPools;
+    use myctx_http::oauth::www_authenticate_header;
+    use myctx_oauth::OAuthState;
     use sqlx::postgres::PgPoolOptions;
     use tower::ServiceExt as _;
 
     use super::*;
-    use crate::config::{Config, RuntimeSecrets};
-    use crate::db::DbPools;
-    use crate::http::oauth::www_authenticate_header;
-    use crate::oauth::OAuthState;
 
     fn test_app() -> anyhow::Result<(Router, Arc<Config>, myctx_blobs::test_helpers::TestTempDir)> {
         test_app_with_provider("127.0.0.1:8085")
@@ -499,7 +465,6 @@ mod tests {
 [server]
 bind_addr = "127.0.0.1:8090"
 public_base_url = "https://ctx.example.com"
-allow_secrets = false
 public_tool_list = {public_tool_list}
 
 [server.origins]
@@ -969,7 +934,7 @@ blob_dir = "{}"
                 .to_vec(),
         )?;
         let wasm_start = app_js_body
-            .find("/assets/myctx-web_bg.")
+            .find("/assets/myctx-console_bg.")
             .context("versioned wasm path in app.js")?;
         let wasm_end = app_js_body[wasm_start..]
             .find('"')
@@ -1017,7 +982,6 @@ blob_dir = "{}"
             serde_json::from_slice(&to_bytes(me_resp.into_body(), 4096).await?)?;
         assert_eq!(me_body["authenticated"], false);
         assert_eq!(me_body["sources_enabled"], false);
-        assert_eq!(me_body["allow_secrets"], false);
         assert!(me_body.get("is_admin").is_none());
         assert!(me_body.get("can_access_vault").is_none());
         assert!(me_body.get("admin_ui_enabled").is_none());
@@ -1197,10 +1161,12 @@ blob_dir = "{}"
         use std::os::unix::fs::PermissionsExt as _;
 
         use age::secrecy::ExposeSecret as _;
-        use myctx_blobs::{GenKekEnvelope, encrypt_gen_kek_envelope, init_local_encrypted_store};
-        use myctx_types::{AgeRecipient, StoreId, StoreName};
-
-        use crate::config::{RecipientPolicy, StoreSecrets};
+        use myctx_blobs::{
+            GenKekEnvelope, RecipientPolicy, encrypt_gen_kek_envelope, init_local_encrypted_store,
+        };
+        use myctx_config::StoreSecrets;
+        use myctx_keyfiles::AgeRecipient;
+        use myctx_types::{StoreId, StoreName};
 
         let base = myctx_blobs::test_helpers::TestTempDir::new("readyz-multi")?;
         let cas_dir = base.join("cas");
@@ -1279,7 +1245,7 @@ recipients = ["{pub_rec}"]
             RuntimeSecrets::empty_for_db_url("postgres://myctx_mcp:pw@127.0.0.1:1/context");
         secrets.store_secrets = store_secrets;
         let config = Arc::new(Config::from_toml_and_secrets(&toml, secrets)?);
-        let registry = Arc::new(StoreRegistry::open_from_config(&config).await?);
+        let registry = Arc::new(myctx_options::stores::open_registry(&config).await?);
         let blobs: Arc<dyn BlobStore> = registry.clone();
 
         // Lazy pool pointing to unreachable port 1 so DB is deterministically "error",
@@ -1321,7 +1287,7 @@ recipients = ["{pub_rec}"]
         assert_eq!(v1["blob_store"], "ok", "expected healthy blob_store: {v1}");
 
         // 2. Tamper/remove `.myctx-store` -> blob_store == "error"
-        let marker_path = enc_dir.join(LOCAL_STORE_MARKER_FILE);
+        let marker_path = enc_dir.join(".myctx-store");
         let marker_backup = std::fs::read(&marker_path)?;
         std::fs::remove_file(&marker_path)?;
         let r2 = app

@@ -1,11 +1,10 @@
 use std::sync::Arc;
 
 use myctx_blobs::BlobStore;
-use myctx_core::config::{Config, RuntimeSecrets};
+use myctx_config::{Config, RuntimeSecrets};
 use myctx_core::db::DbPools;
 use myctx_files::FileTransfers;
 use myctx_oauth::OAuthState;
-use secrecy::SecretString;
 use sqlx::postgres::PgPoolOptions;
 
 use crate::ConsoleState;
@@ -51,7 +50,7 @@ blob_dir = "/tmp/myctx-routes-test-blobs"
 enabled = true
 "#;
     let mut secrets = RuntimeSecrets::empty_for_db_url("postgres://myctx_mcp:pw@127.0.0.1/context");
-    secrets.sources_key = Some(SecretString::from("0123456789abcdef".repeat(4)));
+    secrets.server_key = Some(myctx_sealing::new_identity()?.0);
     Config::from_toml_and_secrets(toml, secrets)
 }
 
@@ -60,56 +59,42 @@ pub struct TestBlobStore<F>(pub F);
 impl<F, Fut> BlobStore for TestBlobStore<F>
 where
     F: Fn() -> Fut + Send + Sync,
-    Fut: Future<Output = Option<myctx_core::types::BlobMeta>> + Send + 'static,
+    Fut: Future<Output = Option<myctx_types::BlobMeta>> + Send + 'static,
 {
     fn put(
         &self,
         _reader: std::pin::Pin<Box<dyn tokio::io::AsyncRead + Send>>,
         _max_bytes: u64,
-    ) -> myctx_core::types::BoxFuture<
-        '_,
-        Result<myctx_core::types::BlobPutResult, myctx_core::types::BlobError>,
-    > {
-        Box::pin(async {
-            Err(myctx_core::types::BlobError::Io(std::io::Error::other(
-                "noop",
-            )))
-        })
+    ) -> myctx_types::BoxFuture<'_, Result<myctx_types::BlobPutResult, myctx_types::BlobError>>
+    {
+        Box::pin(async { Err(myctx_types::BlobError::Io(std::io::Error::other("noop"))) })
     }
 
     fn open_range(
         &self,
-        _blob_ref: &myctx_core::types::BlobRef,
+        _blob_ref: &myctx_types::BlobRef,
         _start: u64,
         _end_inclusive: Option<u64>,
         _expected_external_size: Option<u64>,
         _expected_sha256: Option<&str>,
-    ) -> myctx_core::types::BoxFuture<
-        '_,
-        Result<myctx_blobs::BlobRangeStream, myctx_core::types::BlobError>,
-    > {
-        Box::pin(async {
-            Err(myctx_core::types::BlobError::Io(std::io::Error::other(
-                "noop",
-            )))
-        })
+    ) -> myctx_types::BoxFuture<'_, Result<myctx_blobs::BlobRangeStream, myctx_types::BlobError>>
+    {
+        Box::pin(async { Err(myctx_types::BlobError::Io(std::io::Error::other("noop"))) })
     }
 
     fn stat(
         &self,
-        _blob_ref: &myctx_core::types::BlobRef,
-    ) -> myctx_core::types::BoxFuture<
-        '_,
-        Result<Option<myctx_core::types::BlobMeta>, myctx_core::types::BlobError>,
-    > {
+        _blob_ref: &myctx_types::BlobRef,
+    ) -> myctx_types::BoxFuture<'_, Result<Option<myctx_types::BlobMeta>, myctx_types::BlobError>>
+    {
         let get = (self.0)();
         Box::pin(async move { Ok(get.await) })
     }
 
     fn delete(
         &self,
-        _blob_ref: &myctx_core::types::BlobRef,
-    ) -> myctx_core::types::BoxFuture<'_, Result<bool, myctx_core::types::BlobError>> {
+        _blob_ref: &myctx_types::BlobRef,
+    ) -> myctx_types::BoxFuture<'_, Result<bool, myctx_types::BlobError>> {
         Box::pin(async { Ok(false) })
     }
 }

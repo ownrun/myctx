@@ -4,7 +4,22 @@
 
 ## 1. System topology and components
 
-![Agents and browsers sign in through an identity provider and use one myctx server. PostgreSQL handles permissions and search. Files live on disk or in encrypted S3. Imports, PDF text extraction and embeddings are optional.](assets/overview.svg)
+```mermaid
+flowchart LR
+    accTitle: Parts of a myctx installation
+    accDescr: Assistants use MCP and people use the web console of one server. Both sign in through an identity provider. The server, the worker and the daily clean-up use PostgreSQL, which holds the records, permissions, search and the queue, and a store for files on disk or in encrypted S3. The server and the worker can also use optional services, an embedding encoder, mail and Paperless.
+    A["Assistants"] -->|MCP| S
+    B["People in<br/>a browser"] -->|web console| S
+    subgraph MYCTX["myctx, one program"]
+        S["Server:<br/>answers requests"]
+        W["Worker:<br/>vectors, text of files,<br/>syncs"]
+        G["Daily clean-up:<br/>empties the trash"]
+    end
+    S -.->|checks the sign-in| I["Identity provider"]
+    S & W -.-> O["Optional: encoder,<br/>mail, Paperless"]
+    MYCTX ==> D[("PostgreSQL: records,<br/>permissions, search, queue")]
+    MYCTX ==> F[("Files: disk or<br/>encrypted S3")]
+```
 
 One Rust binary serves:
 
@@ -12,11 +27,12 @@ One Rust binary serves:
 - **MCP endpoint** ([`server/myctx-mcp/`](../server/myctx-mcp/)): stateless Streamable HTTP `/mcp` tools.
 - **File services** ([`server/myctx-files/`](../server/myctx-files/)): file storage, transfer limits and redemption of short-lived capabilities.
 
+Background work runs in [its own process](operations.md#background-jobs), the worker, from the same program, or inside the server if you ask for it. [What a save does itself and what the worker does later](#save-and-worker) is a fixed line: nobody waits for the worker to save, open or find something by its words. A daily clean-up deletes for good what people put in the trash. It is the only one of these that works as the database owner. The code for this and all other owner commands is in [`server/myctx-admin/`](../server/myctx-admin/), separate from the code that answers requests.
+
 PostgreSQL 18 and blob storage [hold all data](#where-data-lives). Outside the server:
 
 - **Identity provider** (required): OIDC login and MCP OAuth 2.1 tokens ([Decision 0002](decisions/0002-external-authorization.md)).
 - **Source connectors** (optional): IMAP and Paperless-ngx.
-- **PDF extractor and OCR** (optional): [isolated local helper](operations/search.md#index-pdf-text-and-scans).
 - **Embedding encoder** (optional): model for [semantic search](operations/search.md#optional-semantic-search).
 
 Any replica can handle the next request. File links, multipart uploads
@@ -30,7 +46,7 @@ See [Decision 0007](decisions/0007-stateless-server.md) for recovery rules.
 
 ## 2. From sign-in to a database transaction
 
-PostgreSQL row-level security (RLS) enforces the [document permissions and client scopes](sharing.md#two-locks) on each request for documents, circles, files, secrets and mail or Paperless sources. The [permissions reference](permissions.md) lists the access rules, where each is enforced and [what only the server checks](permissions.md#checked-only-by-the-server).
+PostgreSQL row-level security (RLS) enforces the [document permissions and client scopes](sharing.md#two-locks) on each request for documents, files, circles and mail or Paperless sources. The [permissions reference](permissions.md) lists the access rules, where each is enforced and [what only the server checks](permissions.md#checked-only-by-the-server).
 
 ```mermaid
 sequenceDiagram
@@ -50,19 +66,21 @@ sequenceDiagram
     S-->>C: Result
 ```
 
-1. **Authenticate.** The console uses OpenID Connect; [`server/myctx-oauth/`](../server/myctx-oauth/) validates MCP bearer tokens and maps them to a linked local user. With [`public_tool_list`](../examples/config/config.toml), clients can list tools without a token. Tool calls still require one.
-2. **Bind.** [`with_user_tx`](../server/myctx-core/src/db.rs) sets the transaction-local user ID, scopes, assistant ID or background label, and `actor_app` (the name recorded in history).
-3. **Enforce.** The pool connects as `myctx_mcp`, which has no `USAGE` on the `context` or `vault` schemas. `with_user_tx` switches to `myctx_user` or `myctx_vault`; role and session state reset before reuse. No identity or no scopes means no access. An assistant without its ID is refused.
+1. **Authenticate.** The console uses OpenID Connect; [`server/myctx-oauth/`](../server/myctx-oauth/) validates MCP bearer tokens and maps them to a linked local user. With [`public_tool_list`](../self-hosting/config.toml), clients can list tools without a token. Tool calls still require one.
+2. **Bind.** Each service function takes a [`Caller`](../server/myctx-caller/src/lib.rs) and decides whether it only reads. [`with_read_tx` or `with_write_tx`](../server/myctx-core/src/db.rs) gives it a [`UserTx`](../server/myctx-core/src/db/tx.rs) and sets the transaction-local user ID, scopes, assistant ID or background label, and `actor_app` (the name recorded in history).
+3. **Enforce.** The pool connects as `myctx_mcp`, which has no `USAGE` on the `context` schema. The transaction switches to `myctx_user`; role and session state reset before reuse. No identity or no scopes means no access. An assistant without its ID is refused.
 
-Roles: [`server/myctx/sql/roles.sql`](../server/myctx/sql/roles.sql). Policies: [`postgres/migrations/`](../postgres/migrations/).
+Roles: [`database/sql/setup.sql`](../database/sql/setup.sql). Policies and grants: [`database/sql/rules/`](../database/sql/rules/), starting with [who is asking](../database/sql/rules/01_access.sql).
 
 <a name="oauth-scopes"></a>
 
 ### 2.1 OAuth scopes
 
-[Agents](sharing.md#agent-access) narrows the scopes granted at sign-in. The server binds an identifier derived from the account, verified issuer, subject and OAuth client ID to database transactions, including file capabilities. PostgreSQL intersects the selection with live document permissions. Stored scope observations inform the console only. Each request uses the permissions on its own token.
+[Assistants](sharing.md#agent-access) narrows the scopes granted at sign-in. The server binds an identifier derived from the account, verified issuer, subject and OAuth client ID to database transactions, including file capabilities. PostgreSQL intersects the selection with live document permissions. Stored scope observations inform the console only. Each request uses the permissions on its own token.
 
-An assistant with `context:read` can request a field on a readable document. Existing `vault:read` clients can request by ID. The [approval function](decisions/0005-secret-read-approvals.md) runs under the vault role with the original token scopes. A successful read requires a matching decision and an audit entry. The approval adds no file permissions. Write requires read in the same domain and sharing requires context read.
+`context:*` is for documents and `vault:*` for files. Write requires read in the same domain and sharing requires context read.
+
+On top of the scopes, the person sets per assistant what it may do [without asking](permissions.md#levels). Finding a record and reading it are two layers of tables with their own policies. So an assistant can find what it may not read, and ask for it. A read or change with [an approval](permissions.md#approvals) goes through a function that checks the approval and logs the read.
 
 See the [scope rules](../domain/myctx-types/src/auth/scopes.rs) and [advertised scopes](../server/myctx-config/src/auth.rs).
 
@@ -81,26 +99,26 @@ See [sharing and access](sharing.md) for direct grants, circle membership, overl
 
 ## 4. Optimistic concurrency and version history
 
-Document reads use the current PostgreSQL transaction. Updates by ID require `expected_version`. Each revision records `changed_by`, `actor_app`, and `change_reason`.
+Document reads use the current PostgreSQL transaction. Every change of a record counts up its `revision`, and updates by ID require the last one as `expected_revision`. Each saved version keeps who saved it, `actor_app` and the reason.
 
 ```mermaid
 sequenceDiagram
     participant A as Harvey's terminal agent (codex-cli)
     participant L as myctx
     participant B as Lee's chat assistant (claude-myctx)
-    L-->>A: EXP-42 v1
-    L-->>B: EXP-42 v1
-    B->>L: save_document(expected_version=1, importer dependency)
-    L-->>B: Saved v2 (actor_app=claude-myctx)
-    A->>L: save_document(expected_version=1, export decision)
-    L-->>A: Conflict (current version is v2)
-    A->>L: get_document(EXP-42)
-    L-->>A: v2 with Lee's importer note
-    A->>L: save_document(expected_version=2, merged decision)
-    L-->>A: Saved v3 (actor_app=codex-cli)
+    L-->>A: EXP-42, revision 1
+    L-->>B: EXP-42, revision 1
+    B->>L: save_record(expected_revision=1, importer dependency)
+    L-->>B: Saved, revision 2 (actor_app=claude-myctx)
+    A->>L: save_record(expected_revision=1, export decision)
+    L-->>A: Conflict (current revision is 2)
+    A->>L: get_record(EXP-42)
+    L-->>A: Revision 2 with Lee's importer note
+    A->>L: save_record(expected_revision=2, merged decision)
+    L-->>A: Saved, revision 3 (actor_app=codex-cli)
 ```
 
-A rejected write adds no revision. **History** in the console shows each revision's diff and `actor_app`.
+A rejected write changes nothing. Changes such as moving, archiving or marking as sensitive count up the revision too, but [add no version](permissions.md#48-history). The version history in the console shows what each version changed, and with which app.
 
 <a name="search-and-version-history"></a>
 
@@ -110,16 +128,59 @@ The [console and MCP](using.md#find-a-source) share a coordinator for
 document search. The [search entry points](decisions/0006-search-execution.md#11-which-search-to-use)
 include separate paths for the Files library and live connectors.
 
-The [keyword query](../server/myctx-store/src/search_documents.sql) groups
-files and fields by document before pagination. [Decision 0006](decisions/0006-search-execution.md)
+<a name="save-and-worker"></a>
+
+### 5.1 What a save does, and what the worker does later
+
+```mermaid
+flowchart LR
+    accTitle: From a save to a search result
+    accDescr: One transaction saves the record and its text, the words of its title, the words of its text in parts, and a job in the queue. From then on the record is found by its words. Later the worker takes the job from the queue, asks the encoder and saves vectors, and the record is found by meaning. The worker also reads text files that have no saved text yet. That saves the words of their pages and adds a job to the queue.
+    subgraph SAVE["The save, one transaction"]
+        R["Record, version, text"] --> T["Words of the title"]
+        R --> W["Words of the text,<br/>in parts"]
+        R --> J[("Queue:<br/>one job")]
+    end
+    subgraph WORKER["The worker, later"]
+        V["From the queue:<br/>vectors of the chunks"]
+        X["Without a queue:<br/>text out of text files"]
+    end
+    T --> K(["Found by words"])
+    W --> K
+    J --> V
+    V --> M(["Found by meaning"])
+    X --> K
+    X -->|adds a job| J
+```
+
+| | In the save | By the worker, from the queue | By the worker, on a timer |
+| --- | --- | --- | --- |
+| What | Everything for search by words, and the job for the worker | Vectors for [semantic search](#semantic-search), nothing else | Text out of files, syncs of sources, deleting of expired sessions, links and uploads |
+| When | At once. If it fails, nothing is saved | Seconds to minutes later, a long text in several steps | See [background jobs](operations.md#background-jobs) |
+| If no worker runs | Works | Vectors that exist are still used. New and changed texts are found by their words only | New files are found by name and description only |
+
+- **The queue is a table in PostgreSQL**, so it survives a restart, and any worker can take the next job. It
+  holds IDs and times, never a text. [Decision 0007](decisions/0007-stateless-server.md#23-how-does-indexing-recover)
+  explains what happens if a worker stops in the middle.
+- **A text can have any length.** It stays whole. Only what is derived from it is cut: its words into long
+  parts that overlap, and its chunks for the model. [Decision 0006](decisions/0006-search-execution.md#213-how-a-long-text-is-cut)
+  shows how the pieces fit together, and [the steps of the worker](decisions/0006-search-execution.md#25-when-changes-become-searchable).
+
+<a name="keyword-search"></a>
+
+### 5.2 Search by words
+
+The [keyword query](../server/myctx-store/src/search_documents.sql) returns
+documents and files as results of their own. An assistant finds each record by title,
+prefix and tags, and by its text only if it may read it. [Decision 0006](decisions/0006-search-execution.md)
 explains [what can match](decisions/0006-search-execution.md#21-what-can-match)
 and [whose permissions apply](decisions/0006-search-execution.md#22-who-can-search-each-source).
-The [MCP handler](../server/myctx-mcp/src/tools/documents.rs) applies
+The [MCP handler](../server/myctx-mcp/src/tools/records.rs) applies
 `expiring_within_days` as a document filter.
 
 <a name="semantic-search"></a>
 
-### 5.1 Semantic search
+### 5.3 Semantic search
 
 The [coordinator](../server/myctx-store/src/documents.rs) uses keyword search
 alone when semantic search is off or the [query and filters](decisions/0006-search-execution.md#211-query-syntax-and-filters)
@@ -135,7 +196,7 @@ flowchart TD
     F -->|Yes| K
     F -->|No| S["Try semantic search"]
     Q -->|Hybrid| H["Run both searches in parallel"]
-    H --> R["Merge by document and fuse ranks"]
+    H --> R["Merge by record and fuse ranks"]
     K --> P["Apply the requested limit"]
     S --> P
     R --> P
@@ -147,36 +208,35 @@ before scoring. The [indexing lifecycle](decisions/0006-search-execution.md#25-w
 explains why a title can match before its vectors are ready.
 
 In hybrid mode both clients use the same [candidate limit](../server/myctx-store/src/documents.rs).
-The application combines document rankings by
+The application combines the two rankings by
 [reciprocal rank fusion](../server/myctx-store/src/embeddings/mod.rs).
 An exact normalized title gets an extra first-place contribution so it
 can lead even while indexing is pending. For the same file, a numbered
 keyword page takes precedence. A semantic hit can supply a missing page.
 
 See [why search stays in PostgreSQL](decisions/0004-search-architecture.md),
-[how attachment search chooses a plan](decisions/0006-search-execution.md#26-how-to-keep-execution-efficient),
+[how search stays fast](decisions/0006-search-execution.md#26-how-to-keep-execution-efficient),
 [semantic search setup](operations/search.md#optional-semantic-search)
 and the [search quality research](research/search-quality.md).
 
 <a name="where-data-lives"></a>
 
-### 5.2 Where data lives
+### 5.4 Where data lives
 
-[`postgres/migrations/`](../postgres/migrations/) owns the schemas:
+[`database/sql/tables/`](../database/sql/tables/) shows the tables of each schema:
 
-- **`context`**: users, documents, revisions, circles, grants, links, audit events, vectors.
-- **`vault`**: encrypted secret values, file metadata, extracted PDF text.
+- **`context`**: users, circles, [records](decisions/0019-standalone-files.md#27-tables) (documents and files) with their versions, extracted text, sharing, links, the words and vectors for search, the queue of the worker, assistants with their approvals, and the change log.
 - **`mcp`**: identities, invites, sessions, auth audit.
 - **`ingest`**: sources, encrypted connector credentials, feed triage.
-- **Blob stores**: immutable files on local disk (plaintext or [encrypted](operations/storage.md#operate-encrypted-local-blob-stores)) or in [encrypted S3](operations/storage.md#operate-encrypted-s3-blob-stores).
+- **Blob stores**: immutable contents, [shared by all files that have them](decisions/0015-shared-contents.md), on local disk (plaintext or [encrypted](operations/storage.md#operate-encrypted-local-blob-stores)) or in [encrypted S3](operations/storage.md#operate-encrypted-s3-blob-stores).
 
-PostgreSQL tracks link and draft lifetimes, upload attempts and issuance limits. It stores digests of link tokens. Secret downloads spend the link and record the approved read together before streaming. If PostgreSQL is unavailable, the server returns HTTP 503. Retry after recovery.
+PostgreSQL tracks link and draft lifetimes, upload attempts and issuance limits. It stores digests of link tokens. Opening a sensitive file is logged before the download starts. If PostgreSQL is unavailable, the server returns HTTP 503. Retry after recovery.
 
 Uploads publish the blob first and commit the PostgreSQL reference second, so you can [back up PostgreSQL first and blobs second](operations/backup-and-restore.md#back-up-the-instance) without pausing uploads.
 
 <a name="blob-encryption"></a>
 
-### 5.3 Blob encryption
+### 5.5 Blob encryption
 
 The standalone [blob engine](../server/myctx-blobs/src/) encrypts local and S3 payloads in one authenticated streaming format (`LCB2`), with per-blob data keys wrapped by generation keys held in hybrid post-quantum `age` envelopes. See [Decision 0003](decisions/0003-blob-encryption.md) and [Storage operations](operations/storage.md).
 
@@ -187,11 +247,11 @@ The standalone [blob engine](../server/myctx-blobs/src/) encrypts local and S3 p
 | Boundary | Enforced | Outside server control |
 | --- | --- | --- |
 | Access and revocation | Every request re-checks RLS, scopes, and session. | Delivered copies cannot be recalled. |
-| AI model providers | Scopes separate notes (`context:*`), ordinary files (`vault:*`) and sources (`sources:*`). No scope opens a secret. Each field or file needs [an approval](permissions.md#files-and-secrets). | With secrets enabled, an assistant with `context:read` sees the names of secret fields and files and can ask for them. Providers may retain anything an MCP client receives. |
-| Encrypted blob storage | `LCB2` protects stolen disks, buckets, and backups if `age` identities are stored separately. | A running server, compromised host, or TLS-terminating proxy sees plaintext; inline DB attachments (`files.inline_threshold_bytes > 0`) skip blob encryption. |
-| Secret values | Encrypted before they reach PostgreSQL and bound to their document and field. A database copy does not reveal them if the [key](operations/secrets.md#enable-secrets) is stored separately. | [Who can still read them](operations/secrets.md#what-is-encrypted). Field names stay readable. |
-| PDF text and OCR | Isolated worker without DB credentials; results obey file RLS. | Extracted text is plaintext in PostgreSQL, even for encrypted blobs. |
-| Semantic search encoder | Enrollment and `no-embed` cover documents and their attachments. [Provider rules](setup.md#embeddings-and-semantic-search) govern file text and secret names. Field values are excluded. | Enrolled titles, passages, and queries go to the encoder. |
+| AI model providers | Scopes separate documents (`context:*`), files (`vault:*`) and sources (`sources:*`). No scope opens a [sensitive record](permissions.md#files-and-secrets). Each one needs an approval. | An assistant with `context:read` sees the titles, tags and prefixes of sensitive records and of files, and can ask for them. Providers may retain anything an MCP client receives. |
+| Encrypted blob storage | `LCB2` protects stolen disks, buckets, and backups if `age` identities are stored separately. | A running server, compromised host, or TLS-terminating proxy sees plaintext. Small files that older versions kept in PostgreSQL are not encrypted until you [move them](operations/storage.md#migrate-verify-and-collect-blobs). |
+| Sensitive notes and files | Assistants need the person's approval for each record, and each read is logged. | People with access read them without a question. [The text is encrypted](operations/secrets.md#what-is-encrypted) in PostgreSQL and its backups, but titles and tags are not. A compromised server can open every text. |
+| Text of files | Results obey file RLS. | Extracted text is plaintext in PostgreSQL, even for encrypted blobs. |
+| Semantic search encoder | Enrollment covers a space, and `no-embed` one document or file. Sensitive records go to no encoder. | Enrolled titles, passages, and queries go to the encoder. |
 | Capability and invite links | Single-purpose and short-lived. | Any holder can use one until expiry; keep URLs out of proxy logs. |
 
 Report vulnerabilities per [SECURITY.md](../SECURITY.md).

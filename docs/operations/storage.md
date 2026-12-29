@@ -10,7 +10,8 @@ Server-side `LCB2` file encryption for local and S3-compatible stores. To limit 
 
 - Generate separate server and offline recovery identities (`age-keygen -pq -o blobs-pq.key`); put both public recipients in `config.toml`. Never keep private keys in `blob_dir` or beside encrypted backups.
 - Deliver identities and S3 credentials as owner-only (`0400`/`0600`) `*_FILE` paths; keep `config.toml` read-only.
-- Set `default_store` to an encrypted store and leave `files.inline_threshold_bytes` unset or `0` so small uploads stay encrypted; check with `myctx doctor`.
+- The memory of a running myctx holds keys. myctx turns off its own core dumps, and the [systemd unit](../../self-hosting/systemd/myctx.service) keeps the service out of swap. Compose does not, so turn off swap on a Docker host or encrypt it.
+- Set `default_store` to an encrypted store; check with `myctx doctor`. If older versions kept small files in the database, [move them](#migrate-verify-and-collect-blobs) into the store.
 - `default_store` only directs new uploads; keep old stores configured until you [migrate and verify](#migrate-verify-and-collect-blobs).
 
 <a name="operate-encrypted-local-blob-stores"></a>
@@ -18,9 +19,9 @@ Server-side `LCB2` file encryption for local and S3-compatible stores. To limit 
 
 ## 2. Local stores
 
-Give each store its own absolute directory on a persistent local filesystem, never a network share, FUSE mount, or the plaintext directory (`/var/lib/myctx/blobs/sha256` in the [container image](../../examples/integrations/docker/Dockerfile)).
+Give each store its own absolute directory on a persistent local filesystem, never a network share, FUSE mount, or the plaintext directory (`/var/lib/myctx/blobs/sha256` in the [container image](../../self-hosting/docker/Dockerfile)).
 
-Uncomment `local_enc` in [`examples/config/config.toml`](../../examples/config/config.toml), set its directory and both public recipients, then:
+Uncomment `local_enc` in [`self-hosting/config.toml`](../../self-hosting/config.toml), set its directory and both public recipients, then:
 
 ```sh
 myctx local-qualify --store local_enc
@@ -40,8 +41,8 @@ After an interrupted `init` or a lost snippet:
 
 ## 3. S3 stores
 
-1. Uncomment `myb2` in [`examples/config/config.toml`](../../examples/config/config.toml); set `default_store = "myb2"`, the connection fields, a dedicated prefix, and both public recipients. Leave generated key metadata commented.
-2. **Docker Compose:** add [`compose.s3.yaml`](../../examples/integrations/docker/compose.s3.yaml) to `COMPOSE_FILE` in `examples/integrations/docker/.env`. Keep `secrets/s3_access_key_id`, `secrets/s3_secret_access_key`, and `secrets/blobs-pq.key` readable only by UID `65532`, checked on the actual mounts (Compose secrets can retain host permissions).
+1. Uncomment `myb2` in [`self-hosting/config.toml`](../../self-hosting/config.toml); set `default_store = "myb2"`, the connection fields, a dedicated prefix, and both public recipients. Leave generated key metadata commented.
+2. **Docker Compose:** add [`compose.s3.yaml`](../../self-hosting/docker/compose.s3.yaml) to `COMPOSE_FILE` in `self-hosting/docker/.env`. Keep `secrets/s3_access_key_id`, `secrets/s3_secret_access_key`, and `secrets/blobs-pq.key` readable only by UID `65532`, checked on the actual mounts (Compose secrets can retain host permissions).
 3. **systemd:** set the three `MYCTX_STORE_MYB2_*_FILE` paths in `/etc/myctx/env`, including for offline commands.
 4. Before first start (stop if qualification fails):
 
@@ -50,16 +51,16 @@ After an interrupted `init` or a lost snippet:
    myctx keys --store myb2 init
    ```
 
-   Docker Compose (from `examples/integrations/docker/`): run `docker compose config -q`, then prefix both with `docker compose run --rm --no-deps`.
+   Docker Compose (from `self-hosting/docker/`): run `docker compose config -q`, then prefix both with `docker compose run --rm --no-deps`.
 5. Replace the bootstrap encryption block with the printed snippet; archive a copy.
-6. Apply [`lifecycle-versioned.json`](../../examples/integrations/s3/lifecycle-versioned.json) (versioned buckets) or [`lifecycle-r2.json`](../../examples/integrations/s3/lifecycle-r2.json) (unversioned). Match `Prefix` to your store and keep `DaysAfterInitiation` strictly longer than `files.multipart_session_ttl`.
+6. Apply [`lifecycle-versioned.json`](../../self-hosting/s3/lifecycle-versioned.json) (versioned buckets) or [`lifecycle-r2.json`](../../self-hosting/s3/lifecycle-r2.json) (unversioned). Match `Prefix` to your store and keep `DaysAfterInitiation` strictly longer than `files.multipart_session_ttl`.
 7. Run `myctx doctor`, start the service, and test an upload and offline recovery before storing irreplaceable files.
 
 <a name="maintain-encrypted-stores"></a>
 
 ## 4. Maintenance
 
-Never overlap maintenance with [backups](backup-and-restore.md#back-up-the-instance) or garbage collection; local stores serialize writes through `.maintenance.lock`.
+Never overlap maintenance with [backups](backup-and-restore.md#back-up-the-instance) or garbage collection. The daily `myctx gc` collects garbage too, so stop [its service or timer](../operations.md#background-jobs) first. People can keep uploading files during garbage collection.
 
 <a name="change-recipients"></a>
 
@@ -120,7 +121,9 @@ Lost, with no evidence of disclosure:
 
 As the [database owner](../operations.md#run-administration-commands), outside backup and key-maintenance windows:
 
-- `myctx migrate-blobs` repoints database references; sources stay until garbage collection, so keep both stores configured. `--verify` reads back destinations. Roll back by migrating in reverse before collecting.
-- `myctx verify-blobs --all-stores` checks blobs against PostgreSQL references.
+- `myctx migrate-blobs` copies stored contents to another store, and the files then use the new copy. `--verify` reads it back. The old copies stay until the next `gc-blobs` or daily `gc`. Until then, you can still migrate back. Stop the daily one first if you want to keep that choice for longer. Keep both stores configured as long as files or copies are in them.
+- `myctx migrate-blobs --from database` moves small files that older versions kept in PostgreSQL. You cannot move them back.
+- `myctx verify-blobs --all-stores` reads the contents in all encrypted stores and checks them. It does not check unencrypted stores.
 - `myctx recover-blob --help`: decrypt one blob without PostgreSQL.
-- `myctx gc-blobs` deletes unreferenced objects. Keep the grace period while uploads may be active.
+- `myctx gc-blobs` deletes stored contents that no file uses. Archived files, earlier versions and files in the trash still use theirs. Keep the grace period while uploads may be active.
+- `myctx gc` does the same after it has removed what is overdue in the trash. It runs [once a day](../operations.md#background-jobs) and does not check the contents first. After a migration to another store, or an upgrade that names it, run `verify-blobs` before the next `gc`: an unused copy may be the only good one left, because files with the same contents [share one](../decisions/0015-shared-contents.md).

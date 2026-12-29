@@ -16,7 +16,7 @@ We aim to acknowledge reports within a few days. There is no bug bounty.
 
 Fixes land on `main` and ship in the next [myctx release](https://github.com/ownrun/myctx/releases). Older versions receive no backports. See the [upgrade guide](docs/operations.md#upgrade).
 
-[CI](.github/workflows/ci.yml) checks Rust advisories on dependency changes and on a schedule. The [image scan](.github/docker/scan.sh) checks both release archives for high and critical findings with available fixes. The [provider workflow](.github/workflows/providers.yml) reports third-party demo findings on changes to main and on a schedule. Scan errors fail that workflow. Findings appear in its summary and do not block releases. Review those images before using them outside a local demo.
+[CI](.github/workflows/ci.yml) checks Rust advisories on dependency changes and on a schedule. The [image scan](.github/workflows/package.yml) checks both release archives for high and critical findings with available fixes. CI does not scan the third-party images in the demos. Review them before using them outside a local demo.
 
 <a name="verify-a-linux-binary"></a>
 
@@ -30,13 +30,15 @@ grep -F "  $binary" SHA256SUMS | sha256sum --check -
 gh attestation verify "$binary" --repo ownrun/myctx
 ```
 
-If either check fails, do not install the binary. A checksum alone cannot authenticate it. If the [release workflow](.github/workflows/release.yml) skipped attestation, [build from reviewed source](CONTRIBUTING.md#build-and-test).
+If either check fails, do not install the binary. A checksum alone cannot authenticate it.
 
 <a name="what-the-server-protects"></a>
 
 ## 4. What the server protects
 
-myctx is not end-to-end encrypted. Whoever runs the server can read everything in it, so use only a server whose operator you trust. In the database, [secret values are encrypted](docs/operations/secrets.md#what-is-encrypted). Notes and extracted text are not.
+myctx is not end-to-end encrypted. Whoever runs the server can read everything in it, so use only a server whose operator you trust. The database holds ordinary notes and extracted text in readable form, so anyone with a copy of it or of a backup can read them. The texts of [sensitive records](docs/sharing.md#sensitive) and the logins of connected sources are encrypted, but not titles and tags. The key is on the server. Encrypt the disk and the backups. The [table of what is encrypted](docs/operations/secrets.md#what-is-encrypted) has the details.
+
+A sensitive mark keeps your assistants from opening a record without your approval. It does not hide the record from people you share it with, and it cannot take back what an assistant has read already.
 
 See [trust boundaries](docs/architecture.md#trust-boundaries), [who can do what](docs/permissions.md), [known weaknesses](docs/research/security-review.md), [backups](docs/operations/backup-and-restore.md#back-up-the-instance) and [credential storage](docs/operations/storage.md#protect-store-credentials).
 

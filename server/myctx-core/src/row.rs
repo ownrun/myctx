@@ -1,66 +1,67 @@
 //! Validated text and enum decoding helpers for PostgreSQL rows and queries.
 use std::str::FromStr;
 
+use myctx_caller::ServiceError;
 use sqlx::Row;
 use sqlx::postgres::PgRow;
 
-use crate::error::AppError;
+use crate::error::from_sqlx;
 
 /// Read `text` and `text[]` columns from PostgreSQL rows into validated domain newtypes or enums.
 pub trait RowValidated {
-    fn validated<T>(&self, column: &str) -> Result<T, AppError>
+    fn validated<T>(&self, column: &str) -> Result<T, ServiceError>
     where
         T: FromStr,
         T::Err: std::error::Error + Send + Sync + 'static;
 
-    fn opt_validated<T>(&self, column: &str) -> Result<Option<T>, AppError>
+    fn opt_validated<T>(&self, column: &str) -> Result<Option<T>, ServiceError>
     where
         T: FromStr,
         T::Err: std::error::Error + Send + Sync + 'static;
 
-    fn validated_vec<T>(&self, column: &str) -> Result<Vec<T>, AppError>
+    fn validated_vec<T>(&self, column: &str) -> Result<Vec<T>, ServiceError>
     where
         T: FromStr,
         T::Err: std::error::Error + Send + Sync + 'static;
 }
 
 impl RowValidated for PgRow {
-    fn validated<T>(&self, column: &str) -> Result<T, AppError>
+    fn validated<T>(&self, column: &str) -> Result<T, ServiceError>
     where
         T: FromStr,
         T::Err: std::error::Error + Send + Sync + 'static,
     {
-        let raw: &str = self.try_get(column)?;
+        let raw: &str = self.try_get(column).map_err(from_sqlx)?;
         raw.parse::<T>()
-            .map_err(|err| AppError::Internal(err.into()))
+            .map_err(|err| ServiceError::Internal(err.into()))
     }
 
-    fn opt_validated<T>(&self, column: &str) -> Result<Option<T>, AppError>
+    fn opt_validated<T>(&self, column: &str) -> Result<Option<T>, ServiceError>
     where
         T: FromStr,
         T::Err: std::error::Error + Send + Sync + 'static,
     {
-        let raw: Option<&str> = self.try_get(column)?;
+        let raw: Option<&str> = self.try_get(column).map_err(from_sqlx)?;
         raw.map(|value| {
             value
                 .parse::<T>()
-                .map_err(|err| AppError::Internal(err.into()))
+                .map_err(|err| ServiceError::Internal(err.into()))
         })
         .transpose()
     }
 
-    fn validated_vec<T>(&self, column: &str) -> Result<Vec<T>, AppError>
+    fn validated_vec<T>(&self, column: &str) -> Result<Vec<T>, ServiceError>
     where
         T: FromStr,
         T::Err: std::error::Error + Send + Sync + 'static,
     {
-        let raw: Vec<String> = self.try_get(column)?;
+        let raw: Vec<String> = self.try_get(column).map_err(from_sqlx)?;
         collect_validated(raw)
     }
 }
 
 /// Convert a `Vec<String>` returned by PostgreSQL into validated domain newtypes or enums.
-pub fn collect_validated<T>(raw: Vec<String>) -> Result<Vec<T>, AppError>
+pub fn collect_validated<T>(raw: Vec<String>) -> Result<Vec<T>, ServiceError>
 where
     T: FromStr,
     T::Err: std::error::Error + Send + Sync + 'static,
@@ -69,7 +70,7 @@ where
         .map(|value| {
             value
                 .parse::<T>()
-                .map_err(|err| AppError::Internal(err.into()))
+                .map_err(|err| ServiceError::Internal(err.into()))
         })
         .collect()
 }
@@ -77,8 +78,7 @@ where
 #[cfg(test)]
 mod tests {
     use myctx_types::{
-        AclRole, ApprovalDecision, CircleName, DocumentTitle, ExternalKey, SecretFieldKey,
-        SpaceName, Tag, Username,
+        AclRole, CircleName, DocumentTitle, ExternalKey, RecordLevel, SpaceName, Tag, Username,
     };
 
     use super::*;
@@ -97,38 +97,33 @@ mod tests {
         let roles = collect_validated::<AclRole>(vec!["read".into(), "owner".into()])?;
         assert_eq!(roles, vec![AclRole::Read, AclRole::Owner]);
 
-        let decisions =
-            collect_validated::<ApprovalDecision>(vec!["pending".into(), "always".into()])?;
-        assert_eq!(
-            decisions,
-            vec![ApprovalDecision::Pending, ApprovalDecision::Always]
-        );
+        let levels = collect_validated::<RecordLevel>(vec!["find".into(), "edit".into()])?;
+        assert_eq!(levels, vec![RecordLevel::Find, RecordLevel::Edit]);
         Ok(())
     }
 
     #[test]
     fn collect_validated_maps_invalid_row_values_to_internal_error() {
         let err = collect_validated::<SpaceName>(vec!["alice".into(), "1invalid".into()]);
-        assert!(matches!(err, Err(AppError::Internal(_))));
+        assert!(matches!(err, Err(ServiceError::Internal(_))));
 
         let enum_err = collect_validated::<AclRole>(vec!["admin".into()]);
-        assert!(matches!(enum_err, Err(AppError::Internal(_))));
+        assert!(matches!(enum_err, Err(ServiceError::Internal(_))));
     }
 
     #[test]
     fn pg_row_satisfies_row_validated_bounds() {
-        fn check_pg_row_calls(row: &PgRow) -> Result<(), AppError> {
+        fn check_pg_row_calls(row: &PgRow) -> Result<(), ServiceError> {
             let _space: SpaceName = row.validated("space")?;
             let _member: Username = row.validated("member")?;
             let _title: DocumentTitle = row.validated("title")?;
-            let _key: SecretFieldKey = row.validated("key")?;
             let _role: AclRole = row.validated("role")?;
-            let _decision: ApprovalDecision = row.validated("decision")?;
+            let _level: RecordLevel = row.validated("level")?;
             let _ext: Option<ExternalKey> = row.opt_validated("external_key")?;
             let _tags: Vec<Tag> = row.validated_vec("tags")?;
             let _circles: Vec<CircleName> = row.validated_vec("circles")?;
             Ok(())
         }
-        let _: fn(&PgRow) -> Result<(), AppError> = check_pg_row_calls;
+        let _: fn(&PgRow) -> Result<(), ServiceError> = check_pg_row_calls;
     }
 }

@@ -1,13 +1,13 @@
-use myctx_core::error::AppError;
-use myctx_core::types::AuthUser;
-use myctx_types::SourceUuid;
+use myctx_caller::{AuthUser, ServiceError};
+use myctx_core::from_sqlx;
+use myctx_types::{ExternalKey, SourceUuid};
 
 use super::{EmailImportStatus, SourceSyncEngine};
-use crate::crypto::{EndpointBinding, PaperlessEndpointBinding};
+use crate::crypto::{ImapCredentials, PaperlessCredentials};
 use crate::paperless::PaperlessTestResult;
 use crate::store::{
-    self, AuditEvent, CredentialUpdate, SourceAuditAction, SourceAuditMeta, SourceChange,
-    SourceConfig, SourceKind, SourceOwner, SourceRecord, SyncMode,
+    self, AuditEvent, SourceAuditAction, SourceAuditMeta, SourceChange, SourceConfig, SourceKind,
+    SourceOwner, SourceRecord, SyncMode,
 };
 
 pub enum ConnectionTest {
@@ -28,61 +28,21 @@ impl SourceSyncEngine {
         auth: &AuthUser,
         change: SourceChange,
         audit: SourceAuditMeta<'_>,
-    ) -> Result<(SourceRecord, String), AppError> {
-        let source_id = SourceUuid::now_v7();
-        let owner = auth.user_id.to_string();
-        let (encrypted, username) = match (&change.config, change.credentials) {
-            (SourceConfig::Imap(cfg), CredentialUpdate::Replace(creds)) => {
-                let binding = EndpointBinding {
-                    owner_role: &owner,
-                    source_id,
-                    host: &cfg.host,
-                    port: cfg.port,
-                    tls_mode: cfg.tls_mode,
-                };
-                (
-                    self.cipher.encrypt_for_endpoint(&binding, &creds)?,
-                    creds.username.clone(),
-                )
-            }
-            (SourceConfig::Paperless(cfg), CredentialUpdate::ReplacePaperless(creds)) => {
-                let binding = PaperlessEndpointBinding {
-                    owner_role: &owner,
-                    source_id,
-                    base_url: &cfg.base_url,
-                };
-                (
-                    self.cipher
-                        .encrypt_paperless_for_endpoint(&binding, &creds)?,
-                    String::new(),
-                )
-            }
-            _ => {
-                return Err(AppError::BadRequest(
-                    "New sources require credentials matching the connector kind.".into(),
-                ));
-            }
-        };
+    ) -> Result<(SourceRecord, String), ServiceError> {
         let created = store::create_source_with_limit(
             &self.pools,
-            &self.write_ctx(auth),
-            source_id,
+            &auth.caller,
             SourceOwner::from(auth),
             self.config.sources.max_sources_per_user,
-            SourceChange {
-                credentials: encrypted,
-                name: change.name,
-                config: change.config,
-                enabled: change.enabled,
-            },
+            change,
             SourceAuditMeta {
-                enc_key_id: Some(self.cipher.key_id()),
+                enc_key_id: self.key_id().as_deref(),
                 ..audit
             },
         )
         .await?;
-        self.after_save(&created);
-        Ok((created, username))
+        self.after_save(&created.0);
+        Ok(created)
     }
 
     pub async fn update_source(
@@ -92,30 +52,55 @@ impl SourceSyncEngine {
         change: SourceChange,
         preserve_sync_mode: bool,
         audit: SourceAuditMeta<'_>,
-    ) -> Result<(SourceRecord, String), AppError> {
+    ) -> Result<(SourceRecord, String), ServiceError> {
         let updated = store::update_source_tx(
-            self.pools.begin_user_tx(&self.write_ctx(auth)).await?,
-            &self.cipher,
+            self.pools.begin_write_tx(&auth.caller).await?,
+            self.pools.keys(),
             SourceOwner::from(auth),
             source_id,
             change,
             SourceAuditMeta {
-                enc_key_id: Some(self.cipher.key_id()),
+                enc_key_id: self.key_id().as_deref(),
                 ..audit
             },
             preserve_sync_mode,
         )
         .await?
-        .ok_or_else(|| AppError::NotFound("Source not found.".into()))?;
+        .ok_or_else(|| ServiceError::NotFound("Source not found.".into()))?;
         self.after_save(&updated.0);
         Ok(updated)
     }
 
-    pub fn source_username(&self, source: &SourceRecord) -> Result<String, AppError> {
+    /// Refuse an assistant that may not add itself what a sync adds. The sync has the rights of the person.
+    pub async fn check_may_sync(
+        &self,
+        auth: &AuthUser,
+        config: &SourceConfig,
+    ) -> Result<(), ServiceError> {
+        let files = matches!(config, SourceConfig::Imap(imap) if imap.save_attachments);
+        self.pools
+            .with_read_tx(&auth.caller, move |tx| {
+                Box::pin(async move {
+                    sqlx::query(
+                        "SELECT context.check_may_add(kind, context.acting_user(), kind = 'file')
+                         FROM unnest('{document,file}'::text[]) kind WHERE kind = 'document' OR $1",
+                    )
+                    .bind(files)
+                    .execute(&mut **tx)
+                    .await
+                    .map_err(from_sqlx)?;
+                    Ok(())
+                })
+            })
+            .await
+    }
+
+    pub fn source_username(&self, source: &SourceRecord) -> Result<String, ServiceError> {
         if source.imap_config().is_none() {
             return Ok(String::new());
         }
-        Ok(self.imap_credentials(source)?.username.clone())
+        let login: ImapCredentials = source.open_login(self.pools.keys())?;
+        Ok(login.username.clone())
     }
 
     /// A disabled source may still be tested before it is re-enabled.
@@ -124,26 +109,26 @@ impl SourceSyncEngine {
         auth: &AuthUser,
         source_id: SourceUuid,
         audit: SourceAuditMeta<'_>,
-    ) -> Result<ConnectionTest, AppError> {
-        let source = store::get_user_source(&self.pools, &self.read_ctx(auth), source_id)
+    ) -> Result<ConnectionTest, ServiceError> {
+        let source = store::get_user_source(&self.pools, &auth.caller, source_id)
             .await?
-            .ok_or_else(|| AppError::NotFound("Source not found.".into()))?;
+            .ok_or_else(|| ServiceError::NotFound("Source not found.".into()))?;
         let result = match &source.config {
             SourceConfig::Imap(cfg) => {
-                let creds = self.imap_credentials(&source)?;
+                let creds: ImapCredentials = source.open_login(self.pools.keys())?;
                 self.transport
                     .test_and_list_folders(cfg, &creds, &self.config.sources.allowed_private_hosts)
                     .await
                     .map(ConnectionTest::Imap)
                     .map_err(|err| {
-                        AppError::BadGateway(format!(
+                        ServiceError::BadGateway(format!(
                             "IMAP test failed for {:?}: {err}",
                             source.name
                         ))
                     })
             }
             SourceConfig::Paperless(cfg) => {
-                let creds = self.paperless_credentials(&source)?;
+                let creds: PaperlessCredentials = source.open_login(self.pools.keys())?;
                 self.paperless
                     .test_connection(cfg, &creds, &self.config.sources.allowed_private_hosts)
                     .await
@@ -161,16 +146,16 @@ impl SourceSyncEngine {
         };
         store::insert_audit_event(
             &self.pools,
-            &self.write_ctx(auth),
+            &auth.caller,
             &AuditEvent {
-                owner_user_id: Some(auth.user_id),
+                owner_user_id: Some(auth.caller.user_id()),
                 owner_role: auth.db_role.as_str(),
                 source_id: Some(source.id),
                 action: SourceAuditAction::SourceTested,
                 actor: audit.actor,
                 auth_key_id: audit.auth_key_id,
                 session_jti: audit.session_jti,
-                enc_key_id: Some(self.cipher.key_id()),
+                enc_key_id: self.key_id().as_deref(),
                 details,
             },
         )
@@ -185,10 +170,10 @@ impl SourceSyncEngine {
         target: store::TriageTarget,
         dismiss: bool,
         audit: SourceAuditMeta<'_>,
-    ) -> Result<(String, EmailImportStatus), AppError> {
+    ) -> Result<(ExternalKey, EmailImportStatus), ServiceError> {
         let external_key = store::set_triage_with_audit(
             &self.pools,
-            &self.write_ctx(auth),
+            &auth.caller,
             SourceOwner::from(auth),
             source_id,
             target,
@@ -197,7 +182,7 @@ impl SourceSyncEngine {
         )
         .await?;
         let status = self
-            .resolve_single_email_status(auth, &external_key)
+            .resolve_single_email_status(auth, external_key.as_str())
             .await?;
         Ok((external_key, status))
     }

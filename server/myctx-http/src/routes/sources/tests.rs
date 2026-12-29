@@ -4,10 +4,14 @@ use myctx_sources::store::{
     ImapSourceConfig, ImapTlsMode, PaperlessSourceConfig, SourceConfig, SourceKind, SourceRecord,
     SyncMode, parse_sender_rules_lines,
 };
-use myctx_types::{SourceUuid, UserId};
+use myctx_types::{ImapFolder, SealedValue, SourceName, SourceUuid, UserId};
 use uuid::Uuid;
 
 use super::*;
+
+fn sealed_login() -> anyhow::Result<SealedValue> {
+    Ok(SealedValue::try_new([&[2][..], &[0; 48]].concat())?)
+}
 
 #[test]
 fn source_view_serializes_expected_fields_without_credentials() -> anyhow::Result<()> {
@@ -15,14 +19,13 @@ fn source_view_serializes_expected_fields_without_credentials() -> anyhow::Resul
     let src = SourceRecord {
         id: SourceUuid::now_v7(),
         owner_user_id,
-        aad_owner: owner_user_id.to_string(),
         kind: SourceKind::Imap,
-        name: "Personal Gmail".to_string(),
+        name: SourceName::try_new("Personal Gmail")?,
         config: SourceConfig::Imap(ImapSourceConfig {
             host: "imap.gmail.com".to_string(),
             port: 993,
             tls_mode: ImapTlsMode::Implicit,
-            folders: vec!["INBOX".to_string()],
+            folders: vec![ImapFolder::try_new("INBOX")?],
             default_tags: vec!["email".to_string(), "personal".to_string()],
             sender_rules: parse_sender_rules_lines("school-portal.example=school")?,
             only_matching_rules: false,
@@ -31,9 +34,7 @@ fn source_view_serializes_expected_fields_without_credentials() -> anyhow::Resul
             poll_interval: std::time::Duration::from_secs(300),
             sync_mode: SyncMode::Manual,
         }),
-        credentials_enc: b"ciphertext".to_vec(),
-        credentials_nonce: b"123456789012".to_vec(),
-        key_version: myctx_sources::crypto::CredentialKeyVersion::V1Legacy,
+        login: sealed_login()?,
         enabled: true,
         last_sync_at: Some(Timestamp::now()),
         last_success_at: Some(Timestamp::now()),
@@ -84,7 +85,7 @@ fn source_view_serializes_expected_fields_without_credentials() -> anyhow::Resul
             .ends_with('Z')
     );
     assert!(json.get("password").is_none());
-    assert!(json.get("credentials_enc").is_none());
+    assert!(json.get("login").is_none());
     Ok(())
 }
 
@@ -95,9 +96,8 @@ fn paperless_source_view_hides_credentials() -> anyhow::Result<()> {
     let pl_src = SourceRecord {
         id: src_id,
         owner_user_id,
-        aad_owner: owner_user_id.to_string(),
         kind: SourceKind::Paperless,
-        name: "Home Paperless".to_string(),
+        name: SourceName::try_new("Home Paperless")?,
         config: SourceConfig::Paperless(PaperlessSourceConfig {
             base_url: "https://paperless.example.com".to_string(),
             default_tags: vec!["paperless".to_string(), "docs".to_string()],
@@ -105,9 +105,7 @@ fn paperless_source_view_hides_credentials() -> anyhow::Result<()> {
             save_pdf: true,
             sync_mode: SyncMode::Manual,
         }),
-        credentials_enc: b"ciphertext".to_vec(),
-        credentials_nonce: b"123456789012".to_vec(),
-        key_version: myctx_sources::crypto::CredentialKeyVersion::V2EndpointBound,
+        login: sealed_login()?,
         enabled: true,
         last_sync_at: None,
         last_success_at: None,

@@ -1,9 +1,10 @@
 # Search benchmark
 
-The [benchmark](search/main.rs) sends authenticated Console and MCP searches
+The [benchmark](search/main.rs) sends authenticated Console and MCP requests
 through the application over loopback HTTP to show whether a change made
-search slower. It needs a disposable PostgreSQL cluster using the
-[project image](../../../examples/compose.postgres.yaml) with
+them slower. It covers search, the document and file lists, related documents
+and saving a long note. It needs a disposable PostgreSQL cluster using the
+[project image](../../../self-hosting/docker/docker-compose.yml) with
 `shared_preload_libraries=pg_stat_statements`, and its administrator URL in
 `MYCTX_TEST_ADMIN_URL`.
 
@@ -15,19 +16,21 @@ Add `--docs 400 --samples 2` for a smoke test. To compare two checkouts, pass
 `--save /tmp/base.json` in the first and `--baseline /tmp/base.json` in the
 second. The [workflow](../../../.github/workflows/search-benchmarks.yml) does
 this for pull requests that change search code or migrations, copying the
-benchmark into the base checkout so both revisions answer the same requests.
+benchmark into the base revision so both revisions answer the same requests.
+If it does not compile there, the base revision runs its own benchmark.
 Start it manually after other changes or to try another size.
 
 The [fixture](search/fixture.sql) owns the data. Most documents have few
-files and a small tail holds most attachments and long extracted pages.
+files and a small tail holds most attached files and long extracted pages.
 The encoder is a local stub, so results exclude provider latency and say
 nothing about relevance.
 
 Before timing a case, the benchmark checks its hit count and best match type
 to confirm the query took the intended path. The table shows median latency,
-shared blocks touched and temporary blocks written. Only a slower median
-raises a warning, and it never fails the run. Block counts can vary between
-runs of the same code.
+shared blocks touched and temporary blocks written. A clearly slower median
+or more shared blocks raise a warning, which never fails the run. Block
+counts are the steadier signal, but can vary a little between runs of the
+same code.
 
 ## Where checks belong
 

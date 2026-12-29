@@ -4,9 +4,9 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Response};
 use jiff::{SignedDuration, Timestamp};
-use myctx_core::error::AppError;
-use myctx_files::capability::generate_nonce_128;
-use myctx_files::{UploadLinkTarget, UploadState, format_bytes};
+use myctx_caller::ServiceError;
+use myctx_files::{UploadPlace, UploadReaders, UploadState, format_bytes};
+use myctx_oauth::generate_random_token;
 use myctx_types::ShortDescription;
 
 use super::{FilesState, apply_interstitial_headers, html_error_page, upload_error_response};
@@ -19,7 +19,8 @@ pub struct UploadPageRenderParams<'a> {
     pub remaining: SignedDuration,
     pub max_label: &'a str,
     pub format_hint: &'a str,
-    pub replace_notice: &'a str,
+    pub place_notice: &'a str,
+    pub description_attr: &'a str,
     pub escaped_tok: &'a str,
     pub accept_attr: &'a str,
     pub script_nonce: &'a str,
@@ -35,7 +36,8 @@ pub fn render_upload_page(params: &UploadPageRenderParams<'_>) -> String {
         .replace("{{REMAINING_MINS}}", &remaining_mins.to_string())
         .replace("{{MAX_LABEL}}", params.max_label)
         .replace("{{FORMAT_HINT}}", params.format_hint)
-        .replace("{{REPLACE_NOTICE}}", params.replace_notice)
+        .replace("{{PLACE_NOTICE}}", params.place_notice)
+        .replace("{{DESCRIPTION_ATTR}}", params.description_attr)
         .replace("{{ESCAPED_TOK}}", params.escaped_tok)
         .replace("{{ACCEPT_ATTR}}", params.accept_attr)
         .replace(
@@ -52,6 +54,36 @@ pub fn render_upload_page(params: &UploadPageRenderParams<'_>) -> String {
             "{{UPLOAD_CUTOFF_BYTES}}",
             &params.upload_cutoff_bytes.to_string(),
         )
+}
+
+/// Whoever chooses the file did not choose its place, so say who can open it there.
+pub fn place_notice(replaces: bool, readers: &UploadReaders) -> String {
+    let what = if replaces {
+        "This adds a new version of an existing file. The previous one stays in its history."
+    } else {
+        "This adds a new file."
+    };
+    let others = match readers.others {
+        0 => None,
+        1 => Some("1 other person".to_owned()),
+        n => Some(format!("{n} other people")),
+    };
+    let people = readers
+        .people
+        .iter()
+        .map(|name| escape_html(name.as_str()))
+        .chain(others)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let sensitive = if readers.sensitive {
+        "<br>It is sensitive, so an assistant needs an approval to open it."
+    } else {
+        ""
+    };
+    format!(
+        r#"<div class="notice">{what}<br>Space: <strong>{}</strong><br>Who can open it now: <strong>{people}</strong>{sensitive}</div>"#,
+        escape_html(readers.space.as_str())
+    )
 }
 
 /// `GET /u/{tok}`: HTML-escaped 1-file mobile upload page with per-request nonce-CSP JS.
@@ -75,7 +107,7 @@ pub async fn get_upload_page(
             return html_error_page(
                 StatusCode::GONE,
                 "Already uploaded",
-                "This upload is complete. Ask your assistant for a new link to attach another file.",
+                "This upload is complete. Ask your assistant for a new link to add another file.",
             );
         }
         UploadState::Multipart => {
@@ -95,20 +127,24 @@ pub async fn get_upload_page(
         UploadState::Idle { .. } | UploadState::InFlight { .. } => {}
     }
 
-    // Check access again before rendering, without including document metadata in the page.
-    match state.preflight_upload_link(&cap).await {
-        Ok(_) => {}
-        Err(AppError::NotFound(_)) => {
+    // Check access again before rendering. The page says who can open the file, but does not name a document or file.
+    let readers = match cap.place.preflight(&state.pools, &cap.caller).await {
+        Ok(()) => cap.place.readers(&state.pools, &cap.caller).await,
+        Err(err) => Err(err),
+    };
+    let readers = match readers {
+        Ok(readers) => readers,
+        Err(ServiceError::NotFound(_)) => {
             return html_error_page(
                 StatusCode::NOT_FOUND,
-                "Document unavailable",
-                "The target document is archived or no longer accessible.",
+                "Upload no longer possible",
+                "The document or file for this upload is archived or no longer accessible.",
             );
         }
         Err(err) => return upload_error_response(err),
-    }
+    };
 
-    let script_nonce = generate_nonce_128();
+    let script_nonce = generate_random_token();
     let max_bytes = state.config.files.max_blob_bytes;
     let max_label = format_bytes(max_bytes);
     let remaining = cap.expires_at.duration_since(Timestamp::now());
@@ -118,12 +154,10 @@ pub async fn get_upload_page(
 
     let escaped_tok = escape_html(&tok);
 
-    let replace_notice = match cap.target {
-        UploadLinkTarget::ReplaceExisting { .. } => {
-            r#"<div class="notice">Replacing an existing attachment (the previous file stays archived).</div>"#
-        }
-        UploadLinkTarget::AttachNew => "",
-    };
+    // A new version keeps the description of the file.
+    let replaces = matches!(cap.place, UploadPlace::Replace { .. });
+    let place_notice = place_notice(replaces, &readers);
+    let description_attr = if replaces { " hidden" } else { "" };
 
     let (accept_attr, format_hint) = if multipart_enabled && !strict_mime {
         ("", "resumable chunked uploads enabled for large files")
@@ -138,7 +172,8 @@ pub async fn get_upload_page(
         remaining,
         max_label: &max_label,
         format_hint,
-        replace_notice,
+        place_notice: &place_notice,
+        description_attr,
         escaped_tok: &escaped_tok,
         accept_attr,
         script_nonce: &script_nonce,

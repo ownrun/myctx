@@ -1,5 +1,5 @@
-use myctx_core::config::Config;
-use myctx_core::error::AppError;
+use myctx_caller::ServiceError;
+use myctx_config::Config;
 use myctx_sources::ImapMessageFetchRef;
 use myctx_sources::crypto::{ImapCredentials, PaperlessCredentials};
 use myctx_sources::imap::ImapSearchRequest;
@@ -9,11 +9,10 @@ use myctx_sources::store::{
 };
 use myctx_sources::sync::{
     EmailFeedRequest, ImportEmailRequest, ImportEmailThreadRequest, ImportLink, ImportOptions,
-    ImportPaperlessRequest, ImportThreadMessageInput, ThreadMessages,
+    ImportPaperlessRequest, ThreadMessages,
 };
 use myctx_types::{
-    DocumentTitle, DocumentUuid, ImapFolder, LinkRelation, McpAuditReason, PaperlessDocId,
-    SourceName, SourceUuid, SpaceName, Tag,
+    AuditReason, DocumentTitle, PaperlessDocId, RecordPrefix, SourceUuid, SpaceName, Tag,
 };
 #[cfg(test)]
 pub use myctx_wire::sources::ThreadMessageInput;
@@ -38,7 +37,7 @@ const DEFAULT_EMAIL_THREAD_IMPORT_REASON: &str = "Email thread import via web co
 fn validate_email_search_term(
     raw: Option<&str>,
     field_name: &str,
-) -> Result<Option<String>, AppError> {
+) -> Result<Option<String>, ServiceError> {
     let Some(s) = raw else {
         return Ok(None);
     };
@@ -47,12 +46,12 @@ fn validate_email_search_term(
         return Ok(None);
     }
     if trimmed.chars().any(char::is_control) {
-        return Err(AppError::BadRequest(format!(
+        return Err(ServiceError::BadRequest(format!(
             "Invalid `{field_name}`: control characters (including CR/LF) are not allowed."
         )));
     }
     if trimmed.chars().count() > MAX_EMAIL_SEARCH_TERM_CHARS {
-        return Err(AppError::BadRequest(format!(
+        return Err(ServiceError::BadRequest(format!(
             "`{field_name}` exceeds maximum length of {MAX_EMAIL_SEARCH_TERM_CHARS} characters."
         )));
     }
@@ -61,10 +60,8 @@ fn validate_email_search_term(
 
 pub fn parse_email_search_payload(
     payload: &EmailSearchPayload,
-) -> Result<ImapSearchRequest, AppError> {
-    let folder = ImapFolder::try_optional(payload.folder.as_deref())?
-        .map(ImapFolder::into_inner)
-        .unwrap_or_default();
+) -> Result<ImapSearchRequest, ServiceError> {
+    let folder = payload.folder.clone();
     let query = validate_email_search_term(payload.query.as_deref(), "query")?;
     let from = validate_email_search_term(payload.from.as_deref(), "from")?;
     let subject = validate_email_search_term(payload.subject.as_deref(), "subject")?;
@@ -73,7 +70,7 @@ pub fn parse_email_search_payload(
     if let (Some(s), Some(b)) = (since, before)
         && s >= b
     {
-        return Err(AppError::BadRequest(
+        return Err(ServiceError::BadRequest(
             "`since` must be earlier than `before`.".to_string(),
         ));
     }
@@ -89,14 +86,17 @@ pub fn parse_email_search_payload(
         subject,
         since,
         before,
+        before_uid: None,
         unseen_only: payload.unseen_only,
         limit,
     })
 }
 
-pub fn parse_email_feed_payload(payload: &EmailFeedPayload) -> Result<EmailFeedRequest, AppError> {
+pub fn parse_email_feed_payload(
+    payload: &EmailFeedPayload,
+) -> Result<EmailFeedRequest, ServiceError> {
     let kind = payload.kind;
-    let folder = ImapFolder::try_optional(payload.folder.as_deref())?.map(ImapFolder::into_inner);
+    let folder = payload.folder.clone();
     let query = validate_email_search_term(payload.query.as_deref(), "query")?;
     let before = payload.before;
     let limit = payload
@@ -121,42 +121,49 @@ pub fn parse_email_feed_payload(payload: &EmailFeedPayload) -> Result<EmailFeedR
 
 pub fn parse_email_preview_payload(
     payload: &EmailPreviewPayload,
-) -> Result<(ImapMessageFetchRef, usize), AppError> {
-    let message =
-        ImapMessageFetchRef::try_from_typed(&payload.folder, payload.uid, payload.uidvalidity)?;
+) -> Result<(ImapMessageFetchRef, usize), ServiceError> {
+    let message = ImapMessageFetchRef {
+        folder: payload.folder.clone(),
+        uid: payload.uid,
+        uidvalidity: payload.uidvalidity,
+    };
     let max_body_chars = preview_limit(payload.max_body_chars);
     Ok((message, max_body_chars))
 }
 
-fn nonblank(value: Option<&str>) -> Option<&str> {
-    value.filter(|s| !s.trim().is_empty())
+fn resolve_import_reason(
+    reason: Option<&AuditReason>,
+    default_reason: &'static str,
+) -> Result<AuditReason, ServiceError> {
+    match reason {
+        Some(r) => Ok(r.clone()),
+        None => Ok(AuditReason::try_new(default_reason)?),
+    }
 }
 
 fn parse_import_options(
     space: Option<SpaceName>,
+    prefix: Option<RecordPrefix>,
     title: Option<DocumentTitle>,
     tags: &[String],
-    link_to_id: Option<DocumentUuid>,
-    link_relation: Option<&LinkRelation>,
-    link_note: Option<&str>,
-    reason: &str,
-) -> Result<ImportOptions, AppError> {
+    link: Option<ImportLink>,
+    reason: AuditReason,
+) -> Result<ImportOptions, ServiceError> {
     Ok(ImportOptions {
         space,
+        prefix: prefix.unwrap_or_default(),
         title,
         tags: Tag::normalize_document_tags(tags)?,
-        link: ImportLink::parse(
-            link_to_id,
-            link_relation.map(LinkRelation::as_str),
-            nonblank(link_note),
-        )?,
-        reason: McpAuditReason::try_new(reason)?,
+        link,
+        reason,
     })
 }
 
-fn normalize_email_import_attachment_indices(indices: &[usize]) -> Result<Vec<usize>, AppError> {
+fn normalize_email_import_attachment_indices(
+    indices: &[usize],
+) -> Result<Vec<usize>, ServiceError> {
     if indices.len() > MAX_EMAIL_IMPORT_ATTACHMENT_INDICES {
-        return Err(AppError::BadRequest(format!(
+        return Err(ServiceError::BadRequest(format!(
             "Too many `attachment_indices`: maximum is {MAX_EMAIL_IMPORT_ATTACHMENT_INDICES}."
         )));
     }
@@ -169,9 +176,12 @@ fn normalize_email_import_attachment_indices(indices: &[usize]) -> Result<Vec<us
 pub fn parse_email_import_payload(
     source_id: SourceUuid,
     payload: &EmailImportPayload,
-) -> Result<ImportEmailRequest, AppError> {
-    let message =
-        ImapMessageFetchRef::try_from_typed(&payload.folder, payload.uid, payload.uidvalidity)?;
+) -> Result<ImportEmailRequest, ServiceError> {
+    let message = ImapMessageFetchRef {
+        folder: payload.folder.clone(),
+        uid: payload.uid,
+        uidvalidity: payload.uidvalidity,
+    };
     let attachment_indices = payload
         .attachment_indices
         .as_deref()
@@ -180,12 +190,15 @@ pub fn parse_email_import_payload(
 
     let options = parse_import_options(
         payload.space.clone(),
+        payload.prefix.clone(),
         payload.title.clone(),
         &payload.tags,
-        payload.link_to_id,
-        payload.link_relation.as_ref(),
-        payload.link_note.as_deref(),
-        nonblank(payload.reason.as_deref()).unwrap_or(DEFAULT_EMAIL_IMPORT_REASON),
+        ImportLink::from_parts(
+            payload.link_to_id,
+            payload.link_relation.clone(),
+            payload.link_note.clone(),
+        )?,
+        resolve_import_reason(payload.reason.as_ref(), DEFAULT_EMAIL_IMPORT_REASON)?,
     )?;
 
     Ok(ImportEmailRequest {
@@ -200,26 +213,25 @@ pub fn parse_email_import_payload(
 pub fn parse_email_thread_import_payload(
     source_id: SourceUuid,
     payload: &EmailThreadImportPayload,
-) -> Result<ImportEmailThreadRequest, AppError> {
-    let message_inputs: Vec<ImportThreadMessageInput> = payload
-        .messages
-        .iter()
-        .map(|m| ImportThreadMessageInput {
+) -> Result<ImportEmailThreadRequest, ServiceError> {
+    let messages =
+        ThreadMessages::from_refs(payload.messages.iter().map(|m| ImapMessageFetchRef {
             folder: m.folder.clone(),
-            uid: m.uid.get(),
-            uidvalidity: m.uidvalidity.get(),
-        })
-        .collect();
-    let messages = ThreadMessages::parse(&message_inputs)?;
+            uid: m.uid,
+            uidvalidity: m.uidvalidity,
+        }))?;
 
     let options = parse_import_options(
         payload.space.clone(),
+        payload.prefix.clone(),
         payload.title.clone(),
         &payload.tags,
-        payload.link_to_id,
-        payload.link_relation.as_ref(),
-        payload.link_note.as_deref(),
-        nonblank(payload.reason.as_deref()).unwrap_or(DEFAULT_EMAIL_THREAD_IMPORT_REASON),
+        ImportLink::from_parts(
+            payload.link_to_id,
+            payload.link_relation.clone(),
+            payload.link_note.clone(),
+        )?,
+        resolve_import_reason(payload.reason.as_ref(), DEFAULT_EMAIL_THREAD_IMPORT_REASON)?,
     )?;
 
     Ok(ImportEmailThreadRequest {
@@ -233,15 +245,21 @@ pub fn parse_email_thread_import_payload(
 pub fn parse_paperless_import_payload(
     source_id: SourceUuid,
     payload: &PaperlessImportPayload,
-) -> Result<ImportPaperlessRequest, AppError> {
+) -> Result<ImportPaperlessRequest, ServiceError> {
     let options = parse_import_options(
         payload.space.clone(),
+        payload.prefix.clone(),
         payload.title.clone(),
         &payload.tags,
-        payload.link_to_id,
-        payload.link_relation.as_ref(),
-        payload.link_note.as_deref(),
-        nonblank(payload.reason.as_deref()).unwrap_or("Selective Paperless import via web console"),
+        ImportLink::from_parts(
+            payload.link_to_id,
+            payload.link_relation.clone(),
+            payload.link_note.clone(),
+        )?,
+        resolve_import_reason(
+            payload.reason.as_ref(),
+            "Selective Paperless import via web console",
+        )?,
     )?;
 
     Ok(ImportPaperlessRequest {
@@ -257,8 +275,8 @@ pub fn parse_source_payload(
     config: &Config,
     require_secret: bool,
     default_sync_mode: SyncMode,
-) -> Result<SourceChange, AppError> {
-    let name = SourceName::try_new(&payload.name)?.into_inner();
+) -> Result<SourceChange, ServiceError> {
+    let name = payload.name.clone();
     let kind = payload.kind.unwrap_or(SourceKind::Imap);
     let sync_mode = payload.sync_mode.unwrap_or(default_sync_mode);
 
@@ -279,7 +297,11 @@ pub fn parse_source_payload(
                 port: payload.port,
                 tls_mode,
                 folders: payload.folders.clone(),
-                default_tags: payload.default_tags.clone(),
+                default_tags: payload
+                    .default_tags
+                    .iter()
+                    .map(|t| t.as_str().to_string())
+                    .collect(),
                 sender_rules,
                 only_matching_rules: payload.only_matching_rules,
                 save_attachments: payload.save_attachments,
@@ -295,7 +317,7 @@ pub fn parse_source_payload(
                     password: payload.password.clone(),
                 };
                 c.validate()
-                    .map_err(|e| AppError::BadRequest(e.to_string()))?;
+                    .map_err(|e| ServiceError::BadRequest(e.to_string()))?;
                 CredentialUpdate::Replace(c)
             } else {
                 CredentialUpdate::KeepExisting {
@@ -313,8 +335,16 @@ pub fn parse_source_payload(
         SourceKind::Paperless => {
             let mut cfg = PaperlessSourceConfig {
                 base_url: payload.base_url.clone(),
-                default_tags: payload.default_tags.clone(),
-                include_tags: payload.include_tags.clone(),
+                default_tags: payload
+                    .default_tags
+                    .iter()
+                    .map(|t| t.as_str().to_string())
+                    .collect(),
+                include_tags: payload
+                    .include_tags
+                    .iter()
+                    .map(|t| t.as_str().to_string())
+                    .collect(),
                 save_pdf: payload.save_pdf,
                 sync_mode,
             };
@@ -325,7 +355,7 @@ pub fn parse_source_payload(
                     api_token: payload.api_token.trim().to_string(),
                 };
                 c.validate()
-                    .map_err(|e| AppError::BadRequest(e.to_string()))?;
+                    .map_err(|e| ServiceError::BadRequest(e.to_string()))?;
                 CredentialUpdate::ReplacePaperless(c)
             } else {
                 CredentialUpdate::KeepExistingPaperless
@@ -349,7 +379,7 @@ fn preview_limit(requested: Option<usize>) -> usize {
 
 pub fn parse_paperless_preview_payload(
     payload: PaperlessPreviewPayload,
-) -> Result<(PaperlessDocId, usize), AppError> {
+) -> Result<(PaperlessDocId, usize), ServiceError> {
     Ok((payload.doc_id, preview_limit(payload.max_body_chars)))
 }
 

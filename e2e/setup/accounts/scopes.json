@@ -1,0 +1,17 @@
+[
+  {
+    "name": "context:read"
+  },
+  {
+    "name": "context:write"
+  },
+  {
+    "name": "vault:read"
+  },
+  {
+    "name": "vault:write"
+  },
+  {
+    "name": "sharing:write"
+  }
+]

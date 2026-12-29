@@ -9,7 +9,10 @@ macro_rules! session_select_sql {
                user_id,
                actor,
                document_id,
-               replace_file_id, is_secret,
+               replace_file_id,
+               space,
+               prefix,
+               sensitive,
                capability_token_hash,
                store_name,
                store_id,
@@ -23,6 +26,7 @@ macro_rules! session_select_sql {
                encrypted_dek,
                filename,
                description,
+               sealed_description AS sealed,
                declared_mime_type,
                resolved_mime_type,
                reason,
@@ -47,7 +51,6 @@ macro_rules! session_select_sql {
     };
 }
 
-mod drain;
 mod session;
 mod sweeper;
 #[cfg(test)]
@@ -57,22 +60,19 @@ mod upload;
 
 use std::sync::{Arc, Weak};
 
-use myctx_blobs::crypto::verify_gen_kek_commitment;
-use myctx_blobs::s3_store::S3EncryptedBlobStore;
-use myctx_core::config::RecipientPolicy;
-use myctx_core::error::{AppError, UploadErrorCode};
-use myctx_types::{GenerationCommitment, UploadUuid};
+use myctx_blobs::S3EncryptedBlobStore;
+use myctx_blobs::uploads::{PartUpload, ResumeUploadError};
+use myctx_types::UploadUuid;
 use tokio::sync::OwnedMutexGuard;
-use zeroize::Zeroizing;
 
-pub use self::drain::{DrainUploadsReport, run_keys_drain_uploads};
+pub(crate) use self::types::acquire_upload_advisory_lock;
 pub use self::types::{
-    MultipartCaller, MultipartFraming, MultipartInitInput, MultipartInitResponse,
-    MultipartPartResponse, MultipartStatusResponse, MultipartSweepStats, compute_multipart_framing,
-    hash_capability_token,
+    MultipartCaller, MultipartInitInput, MultipartInitResponse, MultipartPartResponse,
+    MultipartStatusResponse, MultipartSweepStats,
 };
-use self::types::{UploadSessionRow, VerifiedSessionStore, release_fenced_lease_on_pool};
+use self::types::{UploadSessionRow, release_fenced_lease_on_pool};
 use crate::FileTransfers;
+use crate::error::{UploadError, UploadErrorCode};
 
 impl FileTransfers {
     /// Returns `true` when the active `default_store` is a writable S3 store capable of
@@ -84,9 +84,7 @@ impl FileTransfers {
     /// Effective single-shot upload cutoff in bytes for the current `default_store`.
     pub fn default_upload_cutoff_bytes(&self) -> u64 {
         match self.default_s3_store() {
-            Some(s3) => s3
-                .store_config()
-                .effective_upload_cutoff_bytes(&self.config.files),
+            Some(s3) => s3.options().upload_cutoff_bytes,
             None => self.config.files.upload_cutoff_bytes,
         }
     }
@@ -94,82 +92,44 @@ impl FileTransfers {
     fn default_s3_store(&self) -> Option<Arc<S3EncryptedBlobStore>> {
         let registry = self.registry.as_ref()?;
         let s3 = registry.s3_store(registry.default_store_name())?;
-        if s3.store_config().encryption.recipient_policy == RecipientPolicy::LegacyReadOnly {
-            return None;
-        }
-        Some(s3)
+        s3.accepts_uploads().then_some(s3)
     }
 
-    fn resolve_verified_session_store(
+    fn resume_session_upload(
         &self,
         session: &UploadSessionRow,
         require_writable_policy: bool,
-    ) -> Result<VerifiedSessionStore, AppError> {
+    ) -> Result<PartUpload, UploadError> {
         let Some(ref registry) = self.registry else {
-            return Err(AppError::upload(
+            return Err(UploadError::coded(
                 UploadErrorCode::GenerationRevoked,
                 "S3 store registry is not available for this upload session.",
             ));
         };
         let Some(s3_store) = registry.s3_store(&session.store_name) else {
-            return Err(AppError::upload(
+            return Err(UploadError::coded(
                 UploadErrorCode::GenerationRevoked,
                 "Upload store is no longer configured on this server.",
             ));
         };
-        if require_writable_policy
-            && s3_store.store_config().encryption.recipient_policy
-                == RecipientPolicy::LegacyReadOnly
-        {
-            return Err(AppError::upload(
+        if require_writable_policy && !s3_store.accepts_uploads() {
+            return Err(UploadError::coded(
                 UploadErrorCode::GenerationRevoked,
                 "Upload store is read-only and cannot accept multipart writes.",
             ));
         }
-
-        let runtime = s3_store.key_runtime();
-        let store_id = runtime.store_id();
-        if store_id.as_uuid() != session.store_id {
-            return Err(AppError::upload(
-                UploadErrorCode::GenerationRevoked,
-                "Upload store_id no longer matches live store configuration.",
-            ));
-        }
-        let gen_id = u32::try_from(session.gen_id).map_err(|_out_of_range| {
-            AppError::upload(
-                UploadErrorCode::GenerationRevoked,
-                "Upload generation id is invalid.",
-            )
-        })?;
-        let Some(gen_kek) = runtime.gen_kek(gen_id) else {
-            return Err(AppError::upload(
-                UploadErrorCode::GenerationRevoked,
-                "Upload encryption generation has been revoked.",
-            ));
-        };
-        let expected_commitment =
-            GenerationCommitment::try_new(&session.gen_commitment).map_err(|_invalid| {
-                AppError::upload(
-                    UploadErrorCode::GenerationRevoked,
-                    "Upload generation commitment is invalid.",
-                )
-            })?;
-        if !verify_gen_kek_commitment(store_id, gen_id, gen_kek, &expected_commitment)
-            .map_err(anyhow::Error::from)?
-        {
-            return Err(AppError::upload(
-                UploadErrorCode::GenerationRevoked,
-                "Upload encryption generation commitment no longer matches live runtime.",
-            ));
-        }
-
-        let gen_kek_copy = Zeroizing::new(*gen_kek);
-        Ok(VerifiedSessionStore {
-            s3_store,
-            store_id,
-            gen_id,
-            gen_kek: gen_kek_copy,
-        })
+        s3_store
+            .resume_upload(&session.upload)
+            .map_err(|err| match err {
+                ResumeUploadError::Internal(err) => err.into(),
+                ResumeUploadError::OtherStore
+                | ResumeUploadError::InvalidGeneration
+                | ResumeUploadError::GenerationNotLoaded
+                | ResumeUploadError::InvalidCommitment
+                | ResumeUploadError::OtherKey => {
+                    UploadError::coded(UploadErrorCode::GenerationRevoked, err.to_string())
+                }
+            })
     }
 
     fn try_acquire_in_process_lock(&self, upload_id: UploadUuid) -> Option<OwnedMutexGuard<()>> {

@@ -1,3 +1,5 @@
+//! Does the console work in a real browser?
+//!
 //! Pure-Rust Chrome DevTools Protocol (CDP) browser E2E test harness for the myctx WebAssembly console.
 
 #![warn(unreachable_pub)]
@@ -29,7 +31,7 @@ pub use crate::page::{
 
 static SHARED_ENV: OnceCell<Arc<WasmTestEnv>> = OnceCell::const_new();
 
-/// Shared headless Chrome instance + static file server serving `webapp/myctx-web/dist`.
+/// Shared headless Chrome instance + static file server serving `webapp/myctx-console/dist`.
 pub struct WasmTestEnv {
     pub browser: Arc<Browser>,
     pub base_url: String,
@@ -85,11 +87,11 @@ fn resolve_dist_dir() -> Result<PathBuf> {
     let dist = manifest_dir
         .parent()
         .context("myctx-browser-tests parent directory")?
-        .join("myctx-web")
+        .join("myctx-console")
         .join("dist");
     anyhow::ensure!(
         dist.join("index.html").is_file(),
-        "Wasm dist directory missing index.html at {} (run trunk build --locked --release in webapp/myctx-web first)",
+        "Wasm dist directory missing index.html at {} (run trunk build --locked --release in webapp/myctx-console first)",
         dist.display()
     );
     Ok(dist)

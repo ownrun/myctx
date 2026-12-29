@@ -10,7 +10,12 @@ description = "HTTP and MCP contract tests for myctx"
 anyhow = { workspace = true }
 axum = { workspace = true }
 myctx = { workspace = true }
+myctx-caller = { workspace = true }
+myctx-config = { workspace = true }
+myctx-core = { workspace = true }
+myctx-sources = { workspace = true }
 myctx-test-support = { workspace = true }
+myctx-types = { workspace = true }
 
 [dev-dependencies]
 age = { workspace = true }
@@ -20,11 +25,18 @@ futures-util = { workspace = true }
 http = { workspace = true }
 jiff = { workspace = true }
 jsonwebtoken = { workspace = true }
+myctx-admin = { workspace = true }
 myctx-blobs = { workspace = true, features = ["test-util"] }
-myctx-core = { workspace = true }
-myctx-postgres-tests = { workspace = true }
-myctx-types = { workspace = true }
+myctx-database-tests = { workspace = true }
+myctx-files = { workspace = true }
+myctx-http = { workspace = true }
+myctx-keyfiles = { workspace = true }
+myctx-oauth = { workspace = true }
+myctx-options = { workspace = true }
+myctx-store = { workspace = true }
+myctx-wire = { workspace = true }
 reqwest = { workspace = true }
+rmcp = { workspace = true, features = ["transport-streamable-http-client-reqwest"] }
 rstest = { workspace = true }
 secrecy = { workspace = true }
 serde_json = { workspace = true }

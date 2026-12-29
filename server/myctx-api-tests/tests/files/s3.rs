@@ -6,26 +6,27 @@ use anyhow::{Context, Result};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64_STD;
 use http::{StatusCode, header};
-use myctx::blobs_cli::{
-    RecoverBlobOfflineOptions, VerifyBlobsOptions, run_keys_init_encrypted,
-    run_keys_rewrap_encrypted, run_recover_blob_offline, run_verify_blobs_encrypted,
-};
-use myctx::config::{Config, S3Credentials, StoreSecrets};
+use myctx::blobs_cli::render_keys_init_snippet;
 use myctx::doctor::check_blob_stores;
-use myctx::files::FilesState;
-use myctx::oauth::OAuthState;
 use myctx::server::{ServerComponents, build_app};
-use myctx::types::BlobRef;
+use myctx_admin::blobs::{VerifyBlobsOptions, run_verify_blobs_encrypted};
 use myctx_blobs::MockS3Server;
-use myctx_blobs::test_helpers::TestTempDir;
-use myctx_blobs::{
-    BlobStore, EncryptedStore, ParsedIdentities, S3EncryptedBlobStore, StoreRegistry,
+use myctx_blobs::maintenance::{
+    RecoverBlobOfflineOptions, run_keys_init_encrypted, run_keys_rewrap_encrypted,
+    run_recover_blob_offline,
 };
+use myctx_blobs::test_helpers::TestTempDir;
+use myctx_blobs::{BlobStore, EncryptedStore, S3EncryptedBlobStore};
+use myctx_config::{Config, S3Credentials, StoreSecrets};
+use myctx_files::FilesState;
+use myctx_keyfiles::ParsedIdentities;
+use myctx_oauth::OAuthState;
+use myctx_options::stores;
 use myctx_test_support::fixtures::{
     FULL_MCP_SCOPES, TEST_OIDC_ISSUER, TestServer, build_multipart_body,
     default_test_runtime_secrets, mint_web_cookie,
 };
-use myctx_types::StoreName;
+use myctx_types::{BlobRef, StoreName};
 use secrecy::SecretString;
 use serde_json::{Value, json};
 use sqlx::Row as _;
@@ -39,8 +40,8 @@ use uuid::Uuid;
 /// - `StoreRegistry` permanent coexistence (`local` + `myb2` S3, `default_store = "myb2"`) and remote-only startup
 /// - Single-shot `PutObject` (MCP `upload_file` + `POST /u/{tok}`) AND multi-part encrypted upload
 ///   (`PUT /u/{tok}/raw`, 10.5 MiB with `upload_cutoff_bytes = 2 MiB`, `multipart_chunks_per_part = 5` -> R2 equal non-final parts)
-/// - `vault.files` / `vault.active_files` persist `store:myb2/v1/<uuidv7>` & exact `external_size_bytes`;
-///   Console `GET /api/content/documents/{id}` hides both `blob:sha256/*` and `store:*`
+/// - `context.record_versions` persists `store:myb2/v1/<uuidv7>` & exact `external_size_bytes`;
+///   Console `GET /api/content/records/{id}` hides both `blob:sha256/*` and `store:*`
 /// - Full `GET`, interior `Range 206`, full-span `206` (`bytes=0-`), Console `?inline=1`, and zero-call `HEAD`
 ///   (`mock_s3.request_count()` delta == 0) on BOTH `/f/raw` AND Console `/api/content/files/{id}`
 /// - Permanent coexistence: downloading pre-existing `blob:sha256/...` + new `store:myb2/v1/...` from same document
@@ -107,14 +108,17 @@ recipients = ["{pub1}", "{pub_recovery}"]
     )?;
 
     let parsed_id1 = ParsedIdentities::parse(id1.to_string().expose_secret(), false)?;
-    let init_outcome = run_keys_init_encrypted(&bootstrap_bundle, Some(&parsed_id1), false).await?;
+    let setup = stores::key_setup(&bootstrap_bundle);
+    let init_outcome = run_keys_init_encrypted(&setup, Some(&parsed_id1), false).await?;
     assert_eq!(init_outcome.gen_id, 1);
     assert_eq!(init_outcome.min_next_gen, 2);
     assert_eq!(init_outcome.object_key, "prod/keys/gen-1.age");
     assert!(init_outcome.roundtrip_verified);
     assert_eq!(init_outcome.commitment.as_str().len(), 64);
-    let snippet =
-        init_outcome.render_toml_snippet(&bootstrap_bundle.target.encryption().recipients);
+    let snippet = render_keys_init_snippet(
+        &init_outcome,
+        &bootstrap_bundle.target.encryption().recipients,
+    );
     assert!(snippet.contains(&format!("store_id = \"{}\"", init_outcome.store_id)));
     assert!(snippet.contains("active_gen = 1"));
     assert!(snippet.contains("min_next_gen = 2"));
@@ -122,7 +126,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
 
     // Second `keys init` MUST fail closed via `If-None-Match: *` (refusing overwrite of `gen-1.age`).
     assert!(
-        run_keys_init_encrypted(&bootstrap_bundle, Some(&parsed_id1), false)
+        run_keys_init_encrypted(&setup, Some(&parsed_id1), false)
             .await
             .is_err(),
         "second keys init must fail via If-None-Match: *"
@@ -135,7 +139,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     let (is_err, created_document, _) = env
         .call_tool(
             &alice_jwt_local,
-            "save_document",
+            "save_record",
             json!({
                 "space": env.alice_space,
                 "title": "S3 Phase 1 Coexistence Dossier",
@@ -145,7 +149,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
             }),
         )
         .await?;
-    assert!(!is_err, "save_document failed: {created_document}");
+    assert!(!is_err, "save_record failed: {created_document}");
     let document_id_str = created_document["id"]
         .as_str()
         .context("missing document id")?
@@ -170,7 +174,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     assert!(!is_err, "local upload_file failed: {local_up}");
     let local_file_id = Uuid::parse_str(local_up["id"].as_str().context("missing local file id")?)?;
     let local_uri: String =
-        sqlx::query_scalar("SELECT external_uri FROM vault.files WHERE id = $1")
+        sqlx::query_scalar("SELECT b.uri FROM context.record_versions f JOIN context.blobs b ON b.sha256 = f.checksum WHERE f.record_id = $1")
             .bind(local_file_id)
             .fetch_one(&env.ephemeral_admin_pool)
             .await?;
@@ -255,7 +259,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     let remote_only_cfg =
         Config::from_toml_and_secrets(&remote_only_toml, build_s3_secrets(&id1_raw))?;
     remote_only_cfg.verify_runtime_prereqs()?;
-    let remote_only_reg = StoreRegistry::open_from_config(&remote_only_cfg).await?;
+    let remote_only_reg = stores::open_registry(&remote_only_cfg).await?;
     assert!(remote_only_reg.local_store().is_none());
     assert!(remote_only_reg.s3_store(&store_name).is_some());
 
@@ -274,7 +278,6 @@ bind_addr = "{s3_addr}"
 public_base_url = "{s3_base_url}"
 db_max_connections = 8
 db_file_pool_connections = 2
-allow_secrets = true
 
 [auth.provider]
 id = "rauthy"
@@ -291,7 +294,6 @@ required_scopes = ["context:read"]
 
 [files]
 default_store = "myb2"
-inline_threshold_bytes = 0
 max_blob_bytes = 20971520
 max_direct_upload_bytes = 1048576
 upload_cutoff_bytes = 2097152
@@ -340,14 +342,14 @@ recipients = [{recipients_toml}]
     let mut s3_config_mut =
         Config::from_toml_and_secrets(&dual_toml_v1, build_s3_secrets(&id1_raw))?;
     s3_config_mut.verify_runtime_prereqs()?;
-    let registry = Arc::new(StoreRegistry::open_from_config(&s3_config_mut).await?);
+    let registry = Arc::new(stores::open_registry(&s3_config_mut).await?);
     assert!(
         s3_config_mut
             .secrets
             .store_identities(&store_name)
             .is_some()
     );
-    s3_config_mut.secrets.drop_store_identities();
+    s3_config_mut.secrets.drop_private_keys();
     assert!(
         s3_config_mut
             .secrets
@@ -358,10 +360,10 @@ recipients = [{recipients_toml}]
     let s3_config = Arc::new(s3_config_mut);
     let blobs: Arc<dyn BlobStore> = registry.clone();
     let s3_oauth = Arc::new(OAuthState::new(s3_config.clone(), env.pools.clone())?);
-    let s3_files = Arc::new(FilesState::new(
+    let s3_files = Arc::new(FilesState::with_registry(
         s3_config.clone(),
         env.pools.clone(),
-        blobs.clone(),
+        registry.clone(),
     ));
     let s3_app = build_app(ServerComponents {
         config: s3_config.clone(),
@@ -457,7 +459,7 @@ recipients = [{recipients_toml}]
     let (is_err, png_gf, png_raw_result) = mcp_call_s3(
         "get_file",
         json!({
-            "file_id": png_file_id.to_string(),
+            "id": png_file_id.to_string(),
             "inline_image": true
         }),
     )
@@ -562,18 +564,18 @@ recipients = [{recipients_toml}]
     );
 
     // ------------------------------------------------------------------------
-    // 6. Verify `vault.files` / `vault.active_files` persistence & Console JSON URI hiding
+    // 6. Verify `context.record_versions` persistence & Console JSON URI hiding
     // ------------------------------------------------------------------------
     let large_row = sqlx::query(
-        "SELECT external_uri, external_size_bytes, checksum
-         FROM vault.active_files
-         WHERE id = $1",
+        "SELECT b.uri, f.size_bytes, f.checksum
+         FROM context.record_versions f JOIN context.blobs b ON b.sha256 = f.checksum
+         WHERE f.record_id = $1",
     )
     .bind(large_file_id)
     .fetch_one(&env.ephemeral_admin_pool)
     .await?;
-    let large_uri: String = large_row.get("external_uri");
-    let large_ext_size: Option<i64> = large_row.get("external_size_bytes");
+    let large_uri: String = large_row.get("uri");
+    let large_ext_size: Option<i64> = large_row.get("size_bytes");
     let large_checksum: String = large_row.get("checksum");
     assert_eq!(large_ext_size, Some(large_len as i64));
     let large_blob_id = match BlobRef::parse(&large_uri) {
@@ -581,13 +583,13 @@ recipients = [{recipients_toml}]
         other => anyhow::bail!("expected store:myb2/v1/<uuidv7>, got {large_uri:?} ({other:?})"),
     };
 
-    // Console `GET /api/content/documents/{id}` MUST return exact `size_bytes` with 0 S3 calls
+    // Console `GET /api/content/records/{id}` MUST return exact `size_bytes` with 0 S3 calls
     // AND hide BOTH `blob:sha256/*` and `store:myb2/v1/*` (`external_uri == null`)!
     let reqs_before_list = mock_s3.request_count();
     let console_document_resp = env
         .http
         .get(format!(
-            "{s3_base_url}/api/content/documents/{document_id_str}"
+            "{s3_base_url}/api/content/records/{document_id_str}"
         ))
         .header(header::COOKIE, &alice_cookie)
         .send()
@@ -596,7 +598,7 @@ recipients = [{recipients_toml}]
     assert_eq!(
         mock_s3.request_count(),
         reqs_before_list,
-        "Console GET /api/content/documents/{{id}} must make 0 S3 calls when external_size_bytes is persisted"
+        "Console GET /api/content/records/{{id}} must make 0 S3 calls to list files"
     );
     let console_document_json: Value = console_document_resp.json().await?;
     let console_files = console_document_json["files"]
@@ -620,8 +622,7 @@ recipients = [{recipients_toml}]
     //    - Permanent coexistence: pre-existing `blob:sha256/...` + new `store:myb2/v1/...`
     // ------------------------------------------------------------------------
     let program_auth = |fid: Uuid| async move {
-        let (is_err, gf, _) =
-            mcp_call_s3("get_file", json!({ "file_id": fid.to_string() })).await?;
+        let (is_err, gf, _) = mcp_call_s3("get_file", json!({ "id": fid.to_string() })).await?;
         assert!(!is_err, "get_file failed: {gf}");
         gf["raw_download_header"]
             .as_str()
@@ -902,7 +903,14 @@ recipients = [{recipients_toml}]
         },
         |_p| Err(std::io::Error::new(std::io::ErrorKind::NotFound, "unused")),
     )?;
-    let rewrap_out = run_keys_rewrap_encrypted(&rewrap_bundle, None, None, None, false).await?;
+    let rewrap_out = run_keys_rewrap_encrypted(
+        &stores::maintenance(&rewrap_bundle)?,
+        None,
+        None,
+        None,
+        false,
+    )
+    .await?;
     assert_eq!(rewrap_out.rewrapped.len(), 1);
     assert_eq!(rewrap_out.rewrapped[0].gen_id, 1);
     assert_ne!(
@@ -912,21 +920,22 @@ recipients = [{recipients_toml}]
 
     // Reopen `S3EncryptedBlobStore` with ONLY `id2` -> reads existing blobs seamlessly!
     let s3_cfg_v2 = Config::from_toml_and_secrets(&dual_toml_v2, build_s3_secrets(&id2_raw))?;
-    let s3_store_v2 = S3EncryptedBlobStore::open(
-        store_name.clone(),
+    let options_v2 = stores::s3_store(
         s3_cfg_v2
             .files
             .s3_store(&store_name)
-            .context("missing myb2 s3 store")?
-            .clone(),
+            .context("missing myb2 s3 store")?,
         &s3_cfg_v2.files,
+    )?;
+    let creds_v2 = stores::s3_credentials(
         s3_cfg_v2
             .secrets
             .s3_credentials(&store_name)
             .context("missing myb2 creds")?,
-        &id2_raw,
-    )
-    .await?;
+    );
+    let s3_store_v2 =
+        S3EncryptedBlobStore::open(store_name.clone(), options_v2.clone(), &creds_v2, &id2_raw)
+            .await?;
     let mut reopened_stream = s3_store_v2
         .open_verified_full(
             &BlobRef::StoreV1 {
@@ -946,22 +955,9 @@ recipients = [{recipients_toml}]
 
     // Reopening with ONLY retired `id1` MUST fail closed!
     assert!(
-        S3EncryptedBlobStore::open(
-            store_name.clone(),
-            s3_cfg_v2
-                .files
-                .s3_store(&store_name)
-                .context("missing myb2 s3 store")?
-                .clone(),
-            &s3_cfg_v2.files,
-            s3_cfg_v2
-                .secrets
-                .s3_credentials(&store_name)
-                .context("missing myb2 creds")?,
-            &id1_raw,
-        )
-        .await
-        .is_err(),
+        S3EncryptedBlobStore::open(store_name.clone(), options_v2, &creds_v2, &id1_raw)
+            .await
+            .is_err(),
         "reopening with retired id1 after keys rewrap must fail closed"
     );
 
@@ -1007,7 +1003,10 @@ recipients = [{recipients_toml}]
 
     // Flip 1 ciphertext byte in the 10.5 MiB S3 object -> `verify-blobs` FAILS and
     // streaming full `GET` aborts strictly short of `Content-Length`!
-    let large_s3_key = s3_store_v2.store_config().blob_object_key(large_blob_id);
+    let large_s3_key = s3_store_v2
+        .options()
+        .connection
+        .blob_object_key(large_blob_id);
     assert!(mock_s3.mutate_object_bytes(&large_s3_key, false, |bytes| {
         // Flip a ciphertext byte inside the final record so earlier records may have streamed
         // while the final record AEAD/SHA-256 check aborts strictly short of Content-Length!
@@ -1051,6 +1050,50 @@ recipients = [{recipients_toml}]
         let idx = bytes.len() - 200;
         bytes[idx] ^= 0x01;
     }));
+
+    // A damaged copy of the PNG stops its file. A new upload of the same bytes repairs that file
+    // too: it goes to a new address, and both files use it.
+    let png_uri = || {
+        sqlx::query_scalar::<_, String>(
+            "SELECT b.uri FROM context.record_versions f JOIN context.blobs b ON b.sha256 = f.checksum WHERE f.record_id = $1",
+        )
+        .bind(png_file_id)
+        .fetch_one(&owner_pool)
+    };
+    let damaged_uri = png_uri().await?;
+    let Some(BlobRef::StoreV1 { blob_id, .. }) = BlobRef::parse(&damaged_uri) else {
+        anyhow::bail!("expected an encrypted store, got {damaged_uri}")
+    };
+    let damaged_key = s3_store_v2.options().connection.blob_object_key(blob_id);
+    assert!(mock_s3.mutate_object_bytes(&damaged_key, false, |bytes| {
+        let idx = bytes.len() - 200;
+        bytes[idx] ^= 0x01;
+    }));
+    let png_auth = program_auth(png_file_id).await?;
+    let open_png = async || {
+        let response = env
+            .http
+            .get(&raw_url)
+            .header(header::AUTHORIZATION, &png_auth)
+            .send()
+            .await?;
+        response.error_for_status()?.bytes().await
+    };
+    assert!(open_png().await.is_err());
+    let (is_err, again, _) = mcp_call_s3(
+        "upload_file",
+        json!({
+            "document_id": document_id_str,
+            "filename": "same bytes.png",
+            "mime_type": "image/png",
+            "content_base64": B64_STD.encode(&small_png),
+            "reason": "test"
+        }),
+    )
+    .await?;
+    assert!(!is_err, "{again}");
+    assert_ne!(png_uri().await?, damaged_uri);
+    assert_eq!(open_png().await?.as_ref(), small_png);
     owner_pool.close().await;
 
     // ------------------------------------------------------------------------

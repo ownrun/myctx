@@ -1,6 +1,5 @@
-#![expect(clippy::disallowed_methods, reason = "setup drafts live in mcp.*")]
-
 mod input;
+mod views;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -11,24 +10,23 @@ use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::Response;
-use axum::routing::{get, post, put};
-use myctx_core::error::AppError;
-use myctx_core::types::AuthUser;
+use axum::routing::post;
+use myctx_caller::AuthUser;
 use myctx_oauth::WebSessionUser;
 use myctx_sources::draft::SourceDraft;
 use myctx_sources::store::{
-    AUDIT_ACTOR_UI, ImapTlsMode, SourceAuditActor, SourceAuditMeta, SourceConfig, SourceKind,
-    SourceOwner, SourceRecord, SyncMode, TriageTarget, delete_source_with_audit, get_user_source,
+    ImapTlsMode, SourceAuditActor, SourceAuditMeta, SourceConfig, SourceKind, SourceOwner,
+    SourceRecord, SyncMode, TriageTarget, delete_source_with_audit, get_user_source,
     list_user_sources, toggle_source_enabled_with_audit,
 };
-use myctx_sources::sync::{
-    ConnectionTest, PaperlessTriageOutcome, SourceSyncEngine, SyncAuditContext, SyncOutcome,
-};
-use myctx_types::{EffectiveScopes, ExternalKey, UserId};
+use myctx_sources::sync::{ConnectionTest, SourceSyncEngine, SyncAuditContext, SyncOutcome};
+use myctx_types::UserId;
 use myctx_wire::DeletedResponse;
+use myctx_wire::endpoints;
 use myctx_wire::sources::{
-    DraftEnvelope, EmailTriageResponse, ImapTestResponse, PaperlessTestResponse, SourceDraftView,
-    SourceEnvelope, SourceToggleResponse, SourcesListEnvelope, SyncOutcomeView, SyncResponse,
+    DraftEnvelope, EmailTriageResponse, ImapTestResponse, PaperlessTestResponse,
+    PaperlessTriageResponse, SourceDraftView, SourceEnvelope, SourceToggleResponse,
+    SourcesListEnvelope, SyncOutcomeView, SyncResponse,
 };
 pub use myctx_wire::sources::{SourceDefaultsView, SourceView};
 
@@ -39,8 +37,13 @@ use self::input::{
     parse_email_preview_payload, parse_email_search_payload, parse_email_thread_import_payload,
     parse_paperless_import_payload, parse_paperless_preview_payload, parse_source_payload,
 };
+use self::views::{
+    email_view, feed_view, imported_email_view, imported_paperless_view, imported_thread_view,
+    paperless_view,
+};
 use crate::ConsoleState;
 use crate::http::ConsoleRouter;
+use crate::http::EndpointRouter as _;
 use crate::http::{ApiErr, ApiResult, api_error, api_json, parse_json, parse_uuid};
 use crate::session::Session;
 
@@ -53,60 +56,32 @@ pub fn router(state: &Arc<ConsoleState>) -> ConsoleRouter {
     use crate::session::protected;
 
     let slow = ConsoleRouter::new()
-        .route("/api/sources/feed", post(post_api_sources_feed))
-        .route("/api/sources/{id}/test", post(post_api_test_source))
-        .route("/api/sources/{id}/sync", post(post_api_sync_source))
+        .on(endpoints::BROWSE_EMAILS, post_api_sources_feed)
+        .on(endpoints::TEST_SOURCE, post_api_test_source)
+        .on(endpoints::SYNC_SOURCE, post_api_sync_source)
         .route(
             "/api/sources/{id}/emails/search",
             post(post_api_search_source_emails),
         )
-        .route(
-            "/api/sources/{id}/emails/preview",
-            post(post_api_preview_source_email),
+        .on(endpoints::PREVIEW_EMAIL, post_api_preview_source_email)
+        .on(endpoints::IMPORT_EMAIL, post_api_import_source_email)
+        .on(
+            endpoints::IMPORT_EMAIL_THREAD,
+            post_api_import_source_email_thread,
         )
-        .route(
-            "/api/sources/{id}/emails/import",
-            post(post_api_import_source_email),
-        )
-        .route(
-            "/api/sources/{id}/emails/import-thread",
-            post(post_api_import_source_email_thread),
-        )
-        .route(
-            "/api/sources/{id}/paperless/preview",
-            post(post_api_preview_paperless),
-        )
-        .route(
-            "/api/sources/{id}/paperless/import",
-            post(post_api_import_paperless),
-        );
+        .on(endpoints::PREVIEW_PAPERLESS, post_api_preview_paperless)
+        .on(endpoints::IMPORT_PAPERLESS, post_api_import_paperless);
     let management = ConsoleRouter::new()
-        .route("/api/draft/{tok}", get(get_api_draft))
-        .route(
-            "/api/sources",
-            get(get_api_sources).post(post_api_create_source),
-        )
-        .route(
-            "/api/sources/{id}",
-            put(put_api_update_source).delete(delete_api_source),
-        )
-        .route("/api/sources/{id}/toggle", post(post_api_toggle_source))
-        .route(
-            "/api/sources/{id}/emails/dismiss",
-            post(post_api_dismiss_source_email),
-        )
-        .route(
-            "/api/sources/{id}/emails/undismiss",
-            post(post_api_undismiss_source_email),
-        )
-        .route(
-            "/api/sources/{id}/paperless/dismiss",
-            post(post_api_dismiss_paperless),
-        )
-        .route(
-            "/api/sources/{id}/paperless/undismiss",
-            post(post_api_undismiss_paperless),
-        );
+        .on(endpoints::TAKE_SOURCE_DRAFT, get_api_draft)
+        .on(endpoints::LIST_SOURCES, get_api_sources)
+        .on(endpoints::CREATE_SOURCE, post_api_create_source)
+        .on(endpoints::UPDATE_SOURCE, put_api_update_source)
+        .on(endpoints::DELETE_SOURCE, delete_api_source)
+        .on(endpoints::TOGGLE_SOURCE, post_api_toggle_source)
+        .on(endpoints::DISMISS_EMAIL, post_api_dismiss_source_email)
+        .on(endpoints::UNDISMISS_EMAIL, post_api_undismiss_source_email)
+        .on(endpoints::DISMISS_PAPERLESS, post_api_dismiss_paperless)
+        .on(endpoints::UNDISMISS_PAPERLESS, post_api_undismiss_paperless);
     let guard = |routes: ConsoleRouter| {
         if state.sources.is_some() {
             protected(routes, state).layer(DefaultBodyLimit::max(64 * 1024))
@@ -135,12 +110,12 @@ fn source_view(src: &SourceRecord, username: String) -> SourceView {
         SourceConfig::Imap(cfg) => SourceView {
             id: src.id,
             kind: SourceKind::Imap,
-            name: src.name.clone(),
+            name: src.name.as_str().to_string(),
             host: cfg.host.clone(),
             port: cfg.port,
             tls_mode: cfg.tls_mode,
             username,
-            folders: cfg.folders.clone(),
+            folders: cfg.folders.iter().map(|f| f.as_str().to_string()).collect(),
             default_tags: cfg.default_tags.clone(),
             sender_rules_text: cfg.format_rules_lines(),
             only_matching_rules: cfg.only_matching_rules,
@@ -162,7 +137,7 @@ fn source_view(src: &SourceRecord, username: String) -> SourceView {
         SourceConfig::Paperless(cfg) => SourceView {
             id: src.id,
             kind: SourceKind::Paperless,
-            name: src.name.clone(),
+            name: src.name.as_str().to_string(),
             host: String::new(),
             port: 0,
             tls_mode: ImapTlsMode::Implicit,
@@ -215,7 +190,7 @@ fn source_draft_view(draft: SourceDraft) -> SourceDraftView {
 
 fn sync_outcome_view(o: &SyncOutcome) -> SyncOutcomeView {
     SyncOutcomeView {
-        source_name: o.source_name.clone(),
+        source_name: o.source_name.as_str().to_string(),
         owner_role: o.owner_role.clone(),
         fetched_messages: o.fetched_messages,
         imported_documents: o.imported_documents,
@@ -234,7 +209,7 @@ fn ui_sync_audit(auth: &AuthUser) -> SyncAuditContext<'_> {
     SyncAuditContext {
         actor: SourceAuditActor::Ui,
         auth_key_id: None,
-        session_jti: auth.credential_id.as_deref(),
+        session_jti: auth.caller.credential_id(),
     }
 }
 
@@ -242,7 +217,7 @@ fn ui_audit(auth: &AuthUser) -> SourceAuditMeta<'_> {
     SourceAuditMeta {
         actor: SourceAuditActor::Ui,
         auth_key_id: None,
-        session_jti: auth.credential_id.as_deref(),
+        session_jti: auth.caller.credential_id(),
         enc_key_id: None,
     }
 }
@@ -281,9 +256,7 @@ async fn get_api_draft(
         .sources
         .as_ref()
         .ok_or_else(sources_disabled_response)?;
-    match myctx_sources::SourceDraft::consume(state.pools.main_pool(), session.user_id, &tok)
-        .await?
-    {
+    match myctx_sources::SourceDraft::consume(&state.pools, session.user_id, &tok).await? {
         Some(draft) => Ok(api_json(
             StatusCode::OK,
             &DraftEnvelope {
@@ -303,7 +276,7 @@ pub async fn load_source_views(
     sync: &SourceSyncEngine,
     session: &WebSessionUser,
 ) -> Result<Vec<SourceView>, Response> {
-    let records = list_user_sources(&state.pools, &state.read_tx(session.user_id))
+    let records = list_user_sources(&state.pools, &session.caller())
         .await
         .map_err(|err| {
             tracing::error!(error = %err, db_role = %session.db_role, "failed listing user sources");
@@ -391,7 +364,7 @@ async fn post_api_toggle_source(
 
     let Some(enabled) = toggle_source_enabled_with_audit(
         &state.pools,
-        &state.write_tx(session.user_id, "Toggle source".into()),
+        &session.caller().with_reason("Toggle source"),
         SourceOwner::from(&auth),
         source_id,
         audit_meta,
@@ -438,7 +411,7 @@ async fn post_api_sync_source(
     let sync = require_sync(&state)?;
     let source_id = parse_uuid(&raw_id, "source")?;
 
-    let src = get_user_source(&state.pools, &state.read_tx(session.user_id), source_id)
+    let src = get_user_source(&state.pools, &session.caller(), source_id)
         .await?
         .ok_or_else(source_not_found)?;
 
@@ -453,7 +426,7 @@ async fn post_api_sync_source(
             )
         })?;
     sync.invalidate_feed_cache(session.user_id);
-    let refreshed = get_user_source(&state.pools, &state.read_tx(session.user_id), source_id)
+    let refreshed = get_user_source(&state.pools, &session.caller(), source_id)
         .await
         .ok()
         .flatten()
@@ -504,7 +477,7 @@ async fn post_api_preview_source_email(
     let outcome = sync
         .get_source_email(&auth, source_id, &message, max_body_chars)
         .await?;
-    Ok(api_json(StatusCode::OK, &outcome))
+    Ok(api_json(StatusCode::OK, &email_view(outcome)))
 }
 
 async fn post_api_import_source_email(
@@ -525,7 +498,7 @@ async fn post_api_import_source_email(
     let outcome = sync
         .import_source_email_with_audit(&auth, req, audit_ctx)
         .await?;
-    Ok(api_json(StatusCode::OK, &outcome))
+    Ok(api_json(StatusCode::OK, &imported_email_view(outcome)))
 }
 
 async fn post_api_import_source_email_thread(
@@ -546,7 +519,7 @@ async fn post_api_import_source_email_thread(
     let outcome = sync
         .import_source_email_thread_with_audit(&auth, req, audit_ctx)
         .await?;
-    Ok(api_json(StatusCode::OK, &outcome))
+    Ok(api_json(StatusCode::OK, &imported_thread_view(outcome)))
 }
 
 async fn post_api_sources_feed(
@@ -561,7 +534,7 @@ async fn post_api_sources_feed(
 
     let auth = web_session_auth_user(&session);
     let outcome = sync.fetch_sources_feed(&auth, &req).await?;
-    Ok(api_json(StatusCode::OK, &outcome))
+    Ok(api_json(StatusCode::OK, &feed_view(outcome)))
 }
 
 async fn post_api_preview_paperless(
@@ -580,7 +553,7 @@ async fn post_api_preview_paperless(
     let outcome = sync
         .preview_paperless_document(&auth, source_id, doc_id, max_body_chars)
         .await?;
-    Ok(api_json(StatusCode::OK, &outcome))
+    Ok(api_json(StatusCode::OK, &paperless_view(outcome)))
 }
 
 async fn post_api_import_paperless(
@@ -601,7 +574,7 @@ async fn post_api_import_paperless(
     let outcome = sync
         .import_paperless_document(&auth, req, audit_ctx)
         .await?;
-    Ok(api_json(StatusCode::OK, &outcome))
+    Ok(api_json(StatusCode::OK, &imported_paperless_view(outcome)))
 }
 
 async fn post_api_dismiss_paperless(
@@ -645,7 +618,7 @@ async fn handle_paperless_triage_mutation(
         .await?;
     Ok(api_json(
         StatusCode::OK,
-        &PaperlessTriageOutcome {
+        &PaperlessTriageResponse {
             source_id,
             doc_id: payload.doc_id,
             external_key,
@@ -688,13 +661,11 @@ async fn handle_email_triage_mutation(
         .set_dismissed(
             &auth,
             source_id,
-            TriageTarget::Email(payload.external_key.into_inner()),
+            TriageTarget::Email(payload.external_key),
             dismiss,
             ui_audit(&auth),
         )
         .await?;
-    let external_key =
-        ExternalKey::try_new(external_key).map_err(|err| AppError::Internal(err.into()))?;
     Ok(api_json(
         StatusCode::OK,
         &EmailTriageResponse {
@@ -717,7 +688,7 @@ async fn delete_api_source(
 
     let deleted = delete_source_with_audit(
         &state.pools,
-        &state.write_tx(session.user_id, "Delete source".into()),
+        &session.caller().with_reason("Delete source"),
         SourceOwner::from(&auth),
         source_id,
         audit_meta,
@@ -732,15 +703,10 @@ async fn delete_api_source(
 
 fn web_session_auth_user(session: &WebSessionUser) -> AuthUser {
     AuthUser {
-        user_id: session.user_id,
-        subject: session.subject.clone(),
-        issuer: session.oidc_issuer.clone(),
+        caller: session
+            .caller()
+            .with_credential_id(Some(session.session_id.to_string())),
         db_role: session.db_role.clone(),
-        client_id: AUDIT_ACTOR_UI.to_string(),
-        secret_client: None,
-        actor: AUDIT_ACTOR_UI.to_string(),
-        scopes: EffectiveScopes::console_full(),
-        credential_id: Some(session.session_id.to_string()),
     }
 }
 

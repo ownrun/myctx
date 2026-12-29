@@ -37,13 +37,13 @@ macro_rules! assert_entity_uuid_roundtrip {
 #[test]
 fn entity_uuid_types_validate_and_roundtrip_strictly() -> anyhow::Result<()> {
     assert_entity_uuid_roundtrip!(UserId, UserIdError);
-    assert_entity_uuid_roundtrip!(DocumentUuid, DocumentUuidError);
-    assert_entity_uuid_roundtrip!(FileUuid, FileUuidError);
+    assert_entity_uuid_roundtrip!(RecordUuid, RecordUuidError);
+    assert_entity_uuid_roundtrip!(VersionUuid, VersionUuidError);
     assert_entity_uuid_roundtrip!(UploadUuid, UploadUuidError);
     assert_entity_uuid_roundtrip!(SourceUuid, SourceUuidError);
     assert_entity_uuid_roundtrip!(SessionUuid, SessionUuidError);
-    assert_entity_uuid_roundtrip!(ApprovalUuid, ApprovalUuidError);
-    assert_entity_uuid_roundtrip!(SecretRequestUuid, SecretRequestUuidError);
+    assert_entity_uuid_roundtrip!(RecordOrVersionUuid, RecordOrVersionUuidError);
+    assert_entity_uuid_roundtrip!(QuestionUuid, QuestionUuidError);
     assert_entity_uuid_roundtrip!(AuthTxUuid, AuthTxUuidError);
 
     let ve: ValidationError = UserIdError::NilUuid.into();
@@ -55,19 +55,19 @@ fn entity_uuid_types_validate_and_roundtrip_strictly() -> anyhow::Result<()> {
 fn entity_uuid_types_are_distinct_types() {
     assert_ne!(
         std::any::TypeId::of::<UserId>(),
-        std::any::TypeId::of::<DocumentUuid>()
+        std::any::TypeId::of::<RecordUuid>()
     );
     assert_ne!(
-        std::any::TypeId::of::<DocumentUuid>(),
-        std::any::TypeId::of::<FileUuid>()
+        std::any::TypeId::of::<RecordUuid>(),
+        std::any::TypeId::of::<VersionUuid>()
     );
     assert_ne!(
-        std::any::TypeId::of::<ApprovalUuid>(),
-        std::any::TypeId::of::<SecretRequestUuid>()
+        std::any::TypeId::of::<RecordUuid>(),
+        std::any::TypeId::of::<RecordOrVersionUuid>()
     );
     assert_ne!(
         std::any::TypeId::of::<UploadUuid>(),
-        std::any::TypeId::of::<FileUuid>()
+        std::any::TypeId::of::<VersionUuid>()
     );
     assert_ne!(
         std::any::TypeId::of::<SourceUuid>(),

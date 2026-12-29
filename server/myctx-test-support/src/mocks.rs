@@ -8,8 +8,7 @@ use axum::{Form, Json, Router};
 use http::{HeaderMap, StatusCode, header};
 use jsonwebtoken::jwk::{Jwk, PublicKeyUse};
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
-use myctx_core::error::AppError;
-use myctx_core::types::BoxFuture;
+use myctx_caller::ServiceError;
 use myctx_sources::{
     FetchedMessage, FetchedSingleMessage, FolderFetchResult, ImapCredentials, ImapCursor,
     ImapMessageFetchRef, ImapSearchHit, ImapSearchRequest, ImapSearchResult, ImapSourceConfig,
@@ -17,7 +16,7 @@ use myctx_sources::{
     PaperlessDownloadedPdf, PaperlessListResult, PaperlessSourceConfig, PaperlessTestResult,
     PaperlessTransport,
 };
-use myctx_types::PaperlessDocId;
+use myctx_types::{BoxFuture, ImapFolder, ImapUid, ImapUidValidity, PaperlessDocId};
 use serde_json::json;
 use tokio::net::TcpListener;
 use tokio::sync::Mutex;
@@ -61,6 +60,29 @@ fn check_mock_imap_creds(creds: &ImapCredentials) -> bool {
     creds.username == "alice@gmail.com" && creds.password == "super-secret-app-pw"
 }
 
+/// What a sync of the folder finds.
+const MAIL_101: &str = concat!(
+    "From: Oakwood Elementary <notices@school-portal.example>\r\n",
+    "To: Alice <alice@gmail.com>\r\n",
+    "Subject: Field Trip Permission Slip\r\n",
+    "Date: Fri, 11 Dec 2026 14:30:00 +0000\r\n",
+    "Message-ID: <trip-e2e-101@school-portal.example>\r\n",
+    "MIME-Version: 1.0\r\n",
+    "Content-Type: multipart/mixed; boundary=\"E2EBOUND\"\r\n",
+    "\r\n",
+    "--E2EBOUND\r\n",
+    "Content-Type: text/plain; charset=utf-8\r\n",
+    "\r\n",
+    "Please sign the attached permission slip by Friday.\r\n",
+    "--E2EBOUND\r\n",
+    "Content-Type: application/pdf; name=\"permission.pdf\"\r\n",
+    "Content-Disposition: attachment; filename=\"permission.pdf\"\r\n",
+    "Content-Transfer-Encoding: base64\r\n",
+    "\r\n",
+    "JVBERi0xLjQKJSBlMmUgcGRmCg==\r\n",
+    "--E2EBOUND--\r\n"
+);
+
 impl ImapTransport for MockImapTransport {
     fn test_and_list_folders<'a>(
         &'a self,
@@ -81,7 +103,7 @@ impl ImapTransport for MockImapTransport {
         &'a self,
         _cfg: &'a ImapSourceConfig,
         creds: &'a ImapCredentials,
-        _folder: &'a str,
+        _folder: &'a ImapFolder,
         cursor: Option<&'a ImapCursor>,
         _max_message_bytes: usize,
         _allowed_private_hosts: &'a [String],
@@ -91,44 +113,24 @@ impl ImapTransport for MockImapTransport {
                 check_mock_imap_creds(creds),
                 "unexpected mock IMAP credentials"
             );
-            let uidvalidity = 9001u32;
-            let already_synced =
-                cursor.is_some_and(|c| c.uidvalidity == uidvalidity && c.last_uid >= 101);
+            let uidvalidity = ImapUidValidity::try_new(9001)?;
+            let uid_101 = ImapUid::try_new(101)?;
+            let already_synced = cursor
+                .is_some_and(|c| c.uidvalidity == Some(uidvalidity) && c.last_uid >= Some(uid_101));
             if already_synced {
                 return Ok(FolderFetchResult {
-                    uidvalidity,
-                    highest_seen_uid: 101,
+                    uidvalidity: Some(uidvalidity),
+                    highest_seen_uid: Some(uid_101),
                     messages: Vec::new(),
                     skipped_oversized: 0,
                 });
             }
-            let raw = concat!(
-                "From: Oakwood Elementary <notices@school-portal.example>\r\n",
-                "To: Alice <alice@gmail.com>\r\n",
-                "Subject: Field Trip Permission Slip\r\n",
-                "Date: Fri, 11 Dec 2026 14:30:00 +0000\r\n",
-                "Message-ID: <trip-e2e-101@school-portal.example>\r\n",
-                "MIME-Version: 1.0\r\n",
-                "Content-Type: multipart/mixed; boundary=\"E2EBOUND\"\r\n",
-                "\r\n",
-                "--E2EBOUND\r\n",
-                "Content-Type: text/plain; charset=utf-8\r\n",
-                "\r\n",
-                "Please sign the attached permission slip by Friday.\r\n",
-                "--E2EBOUND\r\n",
-                "Content-Type: application/pdf; name=\"permission.pdf\"\r\n",
-                "Content-Disposition: attachment; filename=\"permission.pdf\"\r\n",
-                "Content-Transfer-Encoding: base64\r\n",
-                "\r\n",
-                "JVBERi0xLjQKJSBlMmUgcGRmCg==\r\n",
-                "--E2EBOUND--\r\n"
-            );
             Ok(FolderFetchResult {
-                uidvalidity,
-                highest_seen_uid: 101,
+                uidvalidity: Some(uidvalidity),
+                highest_seen_uid: Some(uid_101),
                 messages: vec![FetchedMessage {
-                    uid: 101,
-                    raw_rfc822: raw.as_bytes().to_vec(),
+                    uid: uid_101,
+                    raw_rfc822: MAIL_101.as_bytes().to_vec(),
                 }],
                 skipped_oversized: 0,
             })
@@ -141,17 +143,16 @@ impl ImapTransport for MockImapTransport {
         creds: &'a ImapCredentials,
         req: &'a ImapSearchRequest,
         _allowed_private_hosts: &'a [String],
-    ) -> BoxFuture<'a, Result<ImapSearchResult, AppError>> {
+    ) -> BoxFuture<'a, Result<ImapSearchResult, ServiceError>> {
         Box::pin(async move {
             if !check_mock_imap_creds(creds) {
-                return Err(AppError::Internal(anyhow::anyhow!(
+                return Err(ServiceError::Internal(anyhow::anyhow!(
                     "unexpected mock IMAP credentials"
                 )));
             }
-            let folder = if req.folder.trim().is_empty() {
-                "INBOX".to_string()
-            } else {
-                req.folder.clone()
+            let folder = match &req.folder {
+                Some(folder) => folder.clone(),
+                None => ImapFolder::parse_or_inbox("")?,
             };
             let from = "USCIS <no-reply@uscis.dhs.gov>";
             let subject = "I-485 Receipt Notice";
@@ -175,7 +176,7 @@ impl ImapTransport for MockImapTransport {
             let mut messages = Vec::new();
             if matches_query && matches_from && matches_subject {
                 messages.push(ImapSearchHit {
-                    uid: 202,
+                    uid: ImapUid::try_new(202)?,
                     from: from.to_string(),
                     to: "Alice <alice@gmail.com>".to_string(),
                     subject: subject.to_string(),
@@ -188,13 +189,36 @@ impl ImapTransport for MockImapTransport {
                     has_attachments: true,
                 });
             }
+            // A newsletter, for a search with more than one page. The dates do not follow the UIDs.
+            messages.extend(
+                [(303, 10), (302, 12), (301, 10)]
+                    .into_iter()
+                    .filter(|_| req.query.as_deref() == Some("weekly"))
+                    .filter_map(|(uid, day)| {
+                        let uid = ImapUid::new(uid)?;
+                        Some(ImapSearchHit {
+                            uid,
+                            from: "News <news@letters.example>".to_string(),
+                            to: "Alice <alice@gmail.com>".to_string(),
+                            subject: format!("Weekly {uid}"),
+                            date: format!("2026-12-{day}T09:00:00Z").parse().ok(),
+                            message_id: Some(format!("<weekly-{uid}@letters.example>")),
+                            in_reply_to: None,
+                            references: Vec::new(),
+                            size_bytes: 640,
+                            unseen: true,
+                            has_attachments: false,
+                        })
+                    }),
+            );
+            messages.retain(|m| req.before_uid.is_none_or(|before| m.uid < before));
             let total_matches = messages.len();
             if req.limit > 0 && messages.len() > req.limit {
                 messages.truncate(req.limit);
             }
             Ok(ImapSearchResult {
                 folder,
-                uidvalidity: 9001,
+                uidvalidity: Some(ImapUidValidity::try_new(9001)?),
                 total_matches,
                 messages,
             })
@@ -208,23 +232,22 @@ impl ImapTransport for MockImapTransport {
         message: &'a ImapMessageFetchRef,
         _max_message_bytes: usize,
         _allowed_private_hosts: &'a [String],
-    ) -> BoxFuture<'a, Result<FetchedSingleMessage, AppError>> {
+    ) -> BoxFuture<'a, Result<FetchedSingleMessage, ServiceError>> {
         Box::pin(async move {
             if !check_mock_imap_creds(creds) {
-                return Err(AppError::Internal(anyhow::anyhow!(
+                return Err(ServiceError::Internal(anyhow::anyhow!(
                     "unexpected mock IMAP credentials"
                 )));
             }
-            let folder = message.folder.as_str();
-            let uid = message.uid.get();
-            let expected_uidvalidity = message.uidvalidity.get();
-            let server_uidvalidity = 9001u32;
-            if expected_uidvalidity != server_uidvalidity {
-                return Err(AppError::Conflict(format!(
-                    "IMAP mailbox UIDVALIDITY changed (expected {expected_uidvalidity}, server {server_uidvalidity}). Re-run search_emails."
+            let server_uidvalidity = ImapUidValidity::try_new(9001)?;
+            if message.uidvalidity != server_uidvalidity {
+                return Err(ServiceError::Conflict(format!(
+                    "IMAP mailbox UIDVALIDITY changed (expected {}, server {server_uidvalidity}). Re-run search_emails.",
+                    message.uidvalidity
                 )));
             }
-            let raw = match uid {
+            let raw = match message.uid.get() {
+                101 => MAIL_101,
                 202 => concat!(
                     "From: USCIS <no-reply@uscis.dhs.gov>\r\n",
                     "To: Alice <alice@gmail.com>\r\n",
@@ -269,6 +292,18 @@ impl ImapTransport for MockImapTransport {
                     "\r\n",
                     "REPLY-204\r\n"
                 ),
+                // Names only the message before it, not the first one.
+                206 => concat!(
+                    "From: Lee <lee@law.example>\r\n",
+                    "To: Alice <alice@gmail.com>\r\n",
+                    "Subject: Re: I-485 Receipt Notice\r\n",
+                    "Date: Tue, 15 Dec 2026 09:00:00 +0000\r\n",
+                    "Message-ID: <reply-206@law.example>\r\n",
+                    "In-Reply-To: <uscis-receipt-203@alice.example>\r\n",
+                    "Content-Type: text/plain; charset=utf-8\r\n",
+                    "\r\n",
+                    "PRIVATE-REPLY-206\r\n"
+                ),
                 205 => concat!(
                     "From: Lee <lee@law.example>\r\n",
                     "To: Alice <alice@gmail.com>\r\n",
@@ -280,13 +315,45 @@ impl ImapTransport for MockImapTransport {
                     "\r\n",
                     "PRIVATE-REPLY-205\r\n"
                 ),
-                _ => return Err(AppError::NotFound(format!("Message UID {uid} not found."))),
+                207 => concat!(
+                    "From: Lee <lee@law.example>\r\n",
+                    "To: Alice <alice@gmail.com>\r\n",
+                    "Subject: Two files\r\n",
+                    "Date: Tue, 15 Dec 2026 09:00:00 +0000\r\n",
+                    "Message-ID: <files-207@law.example>\r\n",
+                    "MIME-Version: 1.0\r\n",
+                    "Content-Type: multipart/mixed; boundary=\"TWOFILES\"\r\n",
+                    "\r\n",
+                    "--TWOFILES\r\n",
+                    "Content-Type: text/plain; charset=utf-8\r\n",
+                    "\r\n",
+                    "The offer and the plan.\r\n",
+                    "--TWOFILES\r\n",
+                    "Content-Type: application/pdf; name=\"offer.pdf\"\r\n",
+                    "Content-Disposition: attachment; filename=\"offer.pdf\"\r\n",
+                    "Content-Transfer-Encoding: base64\r\n",
+                    "\r\n",
+                    "JVBERi0xLjQKJSBvZmZlcgolJUVPRgo=\r\n",
+                    "--TWOFILES\r\n",
+                    "Content-Type: application/pdf; name=\"plan.pdf\"\r\n",
+                    "Content-Disposition: attachment; filename=\"plan.pdf\"\r\n",
+                    "Content-Transfer-Encoding: base64\r\n",
+                    "\r\n",
+                    "JVBERi0xLjQKJSBwbGFuCiUlRU9GCg==\r\n",
+                    "--TWOFILES--\r\n"
+                ),
+                _ => {
+                    return Err(ServiceError::NotFound(format!(
+                        "Message UID {} not found.",
+                        message.uid
+                    )));
+                }
             };
             let raw_bytes = raw.as_bytes().to_vec();
             let size_bytes = raw_bytes.len();
             Ok(FetchedSingleMessage {
-                folder: folder.to_string(),
-                uid,
+                folder: message.folder.clone(),
+                uid: message.uid,
                 uidvalidity: server_uidvalidity,
                 size_bytes,
                 raw_rfc822: raw_bytes,
@@ -297,26 +364,26 @@ impl ImapTransport for MockImapTransport {
 
 pub struct MockPaperlessTransport;
 
-fn check_paperless_token(creds: &PaperlessCredentials) -> Result<(), AppError> {
+fn check_paperless_token(creds: &PaperlessCredentials) -> Result<(), ServiceError> {
     if creds.api_token != "pl-test-token-secret" {
-        return Err(AppError::Unauthorized(
+        return Err(ServiceError::Unauthorized(
             "Invalid Paperless API token.".to_string(),
         ));
     }
     Ok(())
 }
 
-fn check_paperless_doc_id(doc_id: PaperlessDocId) -> Result<(), AppError> {
+fn check_paperless_doc_id(doc_id: PaperlessDocId) -> Result<(), ServiceError> {
     if doc_id.get() != 418 {
-        return Err(AppError::NotFound(format!(
+        return Err(ServiceError::NotFound(format!(
             "Paperless document {doc_id} not found."
         )));
     }
     Ok(())
 }
 
-fn mock_paperless_doc_id() -> Result<PaperlessDocId, AppError> {
-    PaperlessDocId::try_new(418).map_err(|err| AppError::Internal(err.into()))
+fn mock_paperless_doc_id() -> Result<PaperlessDocId, ServiceError> {
+    PaperlessDocId::try_new(418).map_err(|err| ServiceError::Internal(err.into()))
 }
 
 impl PaperlessTransport for MockPaperlessTransport {
@@ -325,7 +392,7 @@ impl PaperlessTransport for MockPaperlessTransport {
         _cfg: &'a PaperlessSourceConfig,
         creds: &'a PaperlessCredentials,
         _allowed_private_hosts: &'a [String],
-    ) -> BoxFuture<'a, Result<PaperlessTestResult, AppError>> {
+    ) -> BoxFuture<'a, Result<PaperlessTestResult, ServiceError>> {
         Box::pin(async move {
             check_paperless_token(creds)?;
             Ok(PaperlessTestResult {
@@ -342,7 +409,7 @@ impl PaperlessTransport for MockPaperlessTransport {
         query: Option<&'a str>,
         limit: usize,
         _allowed_private_hosts: &'a [String],
-    ) -> BoxFuture<'a, Result<PaperlessListResult, AppError>> {
+    ) -> BoxFuture<'a, Result<PaperlessListResult, ServiceError>> {
         Box::pin(async move {
             check_paperless_token(creds)?;
             let title = "2026 Lease Agreement";
@@ -380,7 +447,7 @@ impl PaperlessTransport for MockPaperlessTransport {
         creds: &'a PaperlessCredentials,
         doc_id: PaperlessDocId,
         _allowed_private_hosts: &'a [String],
-    ) -> BoxFuture<'a, Result<PaperlessDocumentDetail, AppError>> {
+    ) -> BoxFuture<'a, Result<PaperlessDocumentDetail, ServiceError>> {
         Box::pin(async move {
             check_paperless_token(creds)?;
             check_paperless_doc_id(doc_id)?;
@@ -405,7 +472,7 @@ impl PaperlessTransport for MockPaperlessTransport {
         creds: &'a PaperlessCredentials,
         doc_id: PaperlessDocId,
         _allowed_private_hosts: &'a [String],
-    ) -> BoxFuture<'a, Result<PaperlessDownloadedPdf, AppError>> {
+    ) -> BoxFuture<'a, Result<PaperlessDownloadedPdf, ServiceError>> {
         Box::pin(async move {
             check_paperless_token(creds)?;
             check_paperless_doc_id(doc_id)?;

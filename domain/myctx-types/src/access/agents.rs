@@ -65,114 +65,62 @@ impl AgentId {
     }
 }
 
-/// Strictly validated 64-character lowercase SHA-256 hex digest identifying a secret field or file target.
-#[nutype(
-    validate(with = Sha256Hex::validate, error = Sha256HexError),
-    derive(
-        Debug,
-        Clone,
-        PartialEq,
-        Eq,
-        PartialOrd,
-        Ord,
-        Hash,
-        Display,
-        AsRef,
-        Deref,
-        TryFrom,
-        FromStr,
-        Serialize,
-        Deserialize,
-    )
-)]
-pub struct SecretFieldId(String);
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("the secret value is not encrypted")]
+pub struct EncryptedValueError;
 
-impl SecretFieldId {
-    pub fn as_str(&self) -> &str {
-        self.as_ref()
+/// A stored value of a former secret field, which only the upgrade reads: `v1:<key ID>:<nonce and ciphertext>`. The check only keeps plain text out.
+#[nutype(
+    validate(with = EncryptedValue::validate, error = EncryptedValueError),
+    derive(Debug, Clone, PartialEq, Eq, AsRef, FromStr)
+)]
+pub struct EncryptedValue(String);
+
+impl EncryptedValue {
+    const MIN_CHARS: usize = 21;
+
+    fn validate(text: &str) -> Result<(), EncryptedValueError> {
+        if !text.starts_with("v1:")
+            || text.chars().count() < Self::MIN_CHARS
+            || !text
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ':'))
+        {
+            return Err(EncryptedValueError);
+        }
+        Ok(())
     }
-}
 
-/// Strictly validated 64-character lowercase SHA-256 hex digest identifying an agent token connection.
-#[nutype(
-    validate(with = Sha256Hex::validate, error = Sha256HexError),
-    derive(
-        Debug,
-        Clone,
-        PartialEq,
-        Eq,
-        PartialOrd,
-        Ord,
-        Hash,
-        Display,
-        AsRef,
-        Deref,
-        TryFrom,
-        FromStr,
-        Serialize,
-        Deserialize,
-    )
-)]
-pub struct ConnectionId(String);
-
-impl ConnectionId {
     pub fn as_str(&self) -> &str {
         self.as_ref()
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum SecretFieldKeyError {
-    #[error("Secret field keys must not be empty.")]
-    Empty,
-    #[error(
-        "Secret field key exceeds maximum length of {} characters.",
-        SecretFieldKey::MAX_CHARS
-    )]
-    TooLong,
-    #[error("Secret field keys must not contain control characters.")]
-    ControlCharacters,
-}
+#[error("the value is not encrypted")]
+pub struct SealedValueError;
 
-/// Exact JSON key. Trimming here could redirect a read or approval to another field.
+/// An encrypted text or login: one byte for the format, 8 for the ID of the key, 24 for the nonce, and the encrypted
+/// bytes with 16 more that show a change. The check only keeps readable text out.
 #[nutype(
-    validate(with = SecretFieldKey::validate, error = SecretFieldKeyError),
-    derive(
-        Debug,
-        Clone,
-        PartialEq,
-        Eq,
-        PartialOrd,
-        Ord,
-        Hash,
-        Display,
-        AsRef,
-        Deref,
-        TryFrom,
-        FromStr,
-        Serialize,
-        Deserialize,
-    )
+    validate(with = SealedValue::validate, error = SealedValueError),
+    derive(Debug, Clone, PartialEq, Eq, AsRef)
 )]
-pub struct SecretFieldKey(String);
+pub struct SealedValue(Vec<u8>);
 
-impl SecretFieldKey {
-    pub(super) const MAX_CHARS: usize = 128;
+impl SealedValue {
+    pub const FORMAT: u8 = 2;
+    /// How much longer it is than the readable value.
+    pub const EXTRA_BYTES: usize = 49;
 
-    fn validate(key: &str) -> Result<(), SecretFieldKeyError> {
-        if key.trim().is_empty() {
-            return Err(SecretFieldKeyError::Empty);
-        }
-        if key.chars().count() > Self::MAX_CHARS {
-            return Err(SecretFieldKeyError::TooLong);
-        }
-        if key.chars().any(char::is_control) {
-            return Err(SecretFieldKeyError::ControlCharacters);
+    fn validate(bytes: &[u8]) -> Result<(), SealedValueError> {
+        if bytes.len() < Self::EXTRA_BYTES || bytes.first() != Some(&Self::FORMAT) {
+            return Err(SealedValueError);
         }
         Ok(())
     }
 
-    pub fn as_str(&self) -> &str {
+    pub fn as_bytes(&self) -> &[u8] {
         self.as_ref()
     }
 }
@@ -189,16 +137,10 @@ pub struct AgentClientIdentity {
 impl_str_partial_eq! {
     AgentName,
     AgentId,
-    SecretFieldId,
-    ConnectionId,
-    SecretFieldKey,
 }
 
 #[cfg(feature = "schemars")]
 impl_json_schema_delegate! {
     AgentName => String,
     AgentId => String,
-    SecretFieldId => String,
-    ConnectionId => String,
-    SecretFieldKey => String,
 }

@@ -57,7 +57,7 @@ mod tests {
             "period='week'",
             "[per_user]\ndocuments=-1",
             "[server]\nfiles_bytes=1",
-            "[users.postgres]\nfile_bytes=0",
+            "[users.kid-1]\nfile_bytes=0",
         ]
         .into_iter()
         .for_each(|invalid| {

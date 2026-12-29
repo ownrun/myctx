@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::Cursor;
 #[cfg(unix)]
-use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};
+use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -10,33 +10,34 @@ use std::time::Duration;
 
 use age::secrecy::ExposeSecret as _;
 use anyhow::{Context, Result};
-use myctx::blobs_cli::{
-    KeysInitOutcome, RecoverBlobFromStoreOptions, VerifyBlobsOptions,
-    build_backup_manifest_with_env, run_keys_init_encrypted, run_keys_rotate_gen_init_encrypted,
-    run_recover_blob_from_store, run_verify_blobs_encrypted,
-    validate_all_referenced_encrypted_stores,
+use myctx_admin::blobs::{
+    GcBlobsOptions, MigrateBlobsOptions, RotateGenReencryptOptions, VerifyBlobsOptions,
+    run_gc_blobs_with_options, run_keys_rotate_gen_reencrypt_encrypted, run_migrate_blobs,
+    run_verify_blobs_encrypted, validate_all_referenced_encrypted_stores,
 };
-use myctx::config::{Config, StoreSecrets};
-use myctx::files::{
-    GcBlobsOptions, MigrateBlobsOptions, RotateGenReencryptOptions, run_gc_blobs_with_options,
-    run_keys_rotate_gen_reencrypt_encrypted, run_migrate_blobs,
-};
-use myctx::types::BlobRef;
 use myctx_blobs::MockS3Server;
-use myctx_blobs::test_helpers::{TestTempDir, test_s3_credentials};
-use myctx_blobs::{
-    BlobStore, EncryptedStore, LocalEncryptedBlobStore, ParsedIdentities, StoreRegistry,
+use myctx_blobs::maintenance::{
+    KeysInitOutcome, RecoverBlobFromStoreOptions, run_keys_init_encrypted,
+    run_keys_rotate_gen_init_encrypted, run_recover_blob_from_store,
 };
+use myctx_blobs::test_helpers::TestTempDir;
+use myctx_blobs::{BlobStore, EncryptedStore, StoreRegistry};
+use myctx_config::{Config, EncryptedStoreCliConfig, EncryptedStoreCliTarget, StoreSecrets};
+use myctx_database_tests::replace_db_and_creds;
+use myctx_keyfiles::ParsedIdentities;
+use myctx_options::stores;
 use myctx_test_support::fixtures::{
-    TEST_OIDC_ISSUER, TestServer, VaultBlob, default_test_runtime_secrets, encryption_toml_block,
-    insert_vault_file_owner, sha256_hex,
+    StoredBlob, TEST_OIDC_ISSUER, TestServer, attach_stored_file, default_test_runtime_secrets,
+    encryption_toml_block, sha256_hex, test_s3_credentials,
 };
-use myctx_types::{StoreId, StoreName};
+use myctx_types::{BlobRef, StoreId, StoreName};
 use secrecy::SecretString;
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
 use tokio::io::AsyncReadExt as _;
 use uuid::Uuid;
+
+use super::gc::file_size;
 
 struct LocalEncryptedE2eCtx {
     context_pool: PgPool,
@@ -198,7 +199,12 @@ recipients = ["{pub1}"]
         |_| None,
         |_| Err(std::io::Error::new(std::io::ErrorKind::NotFound, "unused")),
     )?;
-    let enc_g1 = Box::pin(run_keys_init_encrypted(&enc_boot, Some(parsed_id1), false)).await?;
+    let enc_g1 = Box::pin(run_keys_init_encrypted(
+        &stores::key_setup(&enc_boot),
+        Some(parsed_id1),
+        false,
+    ))
+    .await?;
 
     let s3_boot_toml = format!(
         r#"
@@ -232,7 +238,12 @@ recipients = ["{pub1}"]
         },
         |_| Err(std::io::Error::new(std::io::ErrorKind::NotFound, "unused")),
     )?;
-    let s3_g1 = Box::pin(run_keys_init_encrypted(&s3_boot, Some(parsed_id1), false)).await?;
+    let s3_g1 = Box::pin(run_keys_init_encrypted(
+        &stores::key_setup(&s3_boot),
+        Some(parsed_id1),
+        false,
+    ))
+    .await?;
 
     // Mint generation 2 on `local_enc` via `rotate-gen --init-only`
     let enc_g1_toml = build_local_enc_toml(
@@ -252,7 +263,7 @@ recipients = ["{pub1}"]
         |_| Err(std::io::Error::new(std::io::ErrorKind::NotFound, "unused")),
     )?;
     let enc_g2 = Box::pin(run_keys_rotate_gen_init_encrypted(
-        &enc_g1_cli,
+        &stores::maintenance(&enc_g1_cli)?,
         Some(parsed_id1),
     ))
     .await?;
@@ -332,27 +343,16 @@ async fn setup_local_encrypted_e2e(env: &TestServer) -> Result<Box<LocalEncrypte
         },
     );
     let full_cfg = build_full_config(env, "local_enc", &stores_toml, store_secrets)?;
-    let registry = Arc::new(Box::pin(StoreRegistry::open_from_config(&full_cfg)).await?);
+    let registry = Arc::new(Box::pin(stores::open_registry(&full_cfg)).await?);
 
     // Create a parent document in `alice` space
-    let document_id = Uuid::now_v7();
-    {
-        let mut tx = context_pool.begin().await?;
-        sqlx::query("SELECT pg_catalog.set_config('myctx.actor', 'e2e-local-enc', true)")
-            .execute(&mut *tx)
-            .await?;
-        sqlx::query("SELECT pg_catalog.set_config('myctx.reason', 'seed document', true)")
-            .execute(&mut *tx)
-            .await?;
-        sqlx::query(
-            "INSERT INTO context.documents (id, space, title, body, tags)
-             VALUES ($1, 'alice', 'Local Enc E2E Document', 'body', ARRAY['test'])",
-        )
-        .bind(document_id)
-        .execute(&mut *tx)
-        .await?;
-        tx.commit().await?;
-    }
+    let mut tx = env.begin_user_tx(env.alice_id).await?;
+    let document_id = sqlx::query_scalar(
+        "SELECT context.add_record('document', context.acting_user(), 'Local Enc E2E Document')",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
 
     let local_enc_store = registry
         .encrypted_store(&local_enc_name)
@@ -391,30 +391,36 @@ async fn phase_seed_rotate_and_verify_gen2(ctx: &LocalEncryptedE2eCtx) -> Result
         .local_enc_store
         .put_with_gen(Box::pin(Cursor::new(pt2)), 1024 * 1024, 1)
         .await?;
+    // The second one is from a version that did not record the size.
+    sqlx::query("INSERT INTO context.blobs (sha256, uri) VALUES ($1, $2)")
+        .bind(put2.sha256_hex.as_str())
+        .bind(put2.blob_ref.to_uri())
+        .execute(&ctx.context_pool)
+        .await?;
     let f_g1_active = Uuid::now_v7();
     let f_g1_arch = Uuid::now_v7();
-    insert_vault_file_owner(
+    attach_stored_file(
         &ctx.context_pool,
         f_g1_active,
         ctx.document_id,
         "g1-active.pdf",
         "application/pdf",
-        VaultBlob::from(&put1),
+        StoredBlob::from(&put1),
         false,
     )
     .await?;
-    insert_vault_file_owner(
+    attach_stored_file(
         &ctx.context_pool,
         f_g1_arch,
         ctx.document_id,
         "g1-archived.pdf",
         "application/pdf",
-        VaultBlob::from(&put2),
+        StoredBlob::from(&put2),
         true,
     )
     .await?;
 
-    // Rotate gen 1 -> 2 holding shared write lock via `EncryptedStore::acquire_write_lock`
+    // Rotate gen 1 -> 2
     let rotate = || {
         Box::pin(run_keys_rotate_gen_reencrypt_encrypted(
             &ctx.local_enc_store,
@@ -436,9 +442,9 @@ async fn phase_seed_rotate_and_verify_gen2(ctx: &LocalEncryptedE2eCtx) -> Result
         .await?;
     let moved_uri = moved.blob_ref.to_uri();
     let mut tx = ctx.context_pool.begin().await?;
-    sqlx::query("UPDATE vault.files SET external_uri = $1 WHERE id = $2")
+    sqlx::query("UPDATE context.blobs SET uri = $1 WHERE sha256 = $2")
         .bind(&moved_uri)
-        .bind(f_g1_active)
+        .bind(moved.sha256_hex.as_str())
         .execute(&mut *tx)
         .await?;
     let commit_once_rotation_waits = Box::pin(async {
@@ -464,11 +470,16 @@ async fn phase_seed_rotate_and_verify_gen2(ctx: &LocalEncryptedE2eCtx) -> Result
     assert_eq!(rot.reencrypted, 1);
     assert_eq!(rot.failed, 0);
     let uri_after: String =
-        sqlx::query_scalar("SELECT external_uri FROM vault.files WHERE id = $1")
+        sqlx::query_scalar("SELECT b.uri FROM context.record_versions f JOIN context.blobs b ON b.sha256 = f.checksum WHERE f.id = $1")
             .bind(f_g1_active)
             .fetch_one(&ctx.context_pool)
             .await?;
     assert_eq!(uri_after, moved_uri);
+
+    assert_eq!(
+        file_size(&ctx.context_pool, put2.sha256_hex.as_str()).await?,
+        Some(i64::try_from(put2.size_bytes)?)
+    );
 
     // A second run picks the moved file up.
     let rot = rotate().await?;
@@ -496,26 +507,23 @@ async fn phase_seed_rotate_and_verify_gen2(ctx: &LocalEncryptedE2eCtx) -> Result
 async fn phase_migrate_local_to_enc_and_recover(
     ctx: &LocalEncryptedE2eCtx,
 ) -> Result<(Uuid, Vec<u8>)> {
-    // 2. Seed a legacy `LocalPlaintext` row with EMPTY `checksum` -> migrate `local -> local_enc` with `verify: None`
+    // 2. Seed a `LocalPlaintext` row -> migrate `local -> local_enc` with `verify: None`
     let (_, cas_store) = ctx
         .registry
         .legacy_cas_store()
         .context("missing legacy LocalPlaintext store")?;
-    let pt_cas = b"%PDF-1.7\nlegacy plaintext payload with empty checksum\n%%EOF".to_vec();
+    let pt_cas = b"%PDF-1.7\nlegacy plaintext payload\n%%EOF".to_vec();
     let cas_put = cas_store
         .put(Box::pin(Cursor::new(pt_cas.clone())), 1024 * 1024)
         .await?;
     let f_cas = Uuid::now_v7();
-    insert_vault_file_owner(
+    attach_stored_file(
         &ctx.context_pool,
         f_cas,
         ctx.document_id,
-        "legacy-empty-sha.pdf",
+        "legacy-local.pdf",
         "application/pdf",
-        VaultBlob {
-            checksum: "",
-            ..VaultBlob::from(&cas_put)
-        },
+        StoredBlob::from(&cas_put),
         false,
     )
     .await?;
@@ -537,13 +545,15 @@ async fn phase_migrate_local_to_enc_and_recover(
     assert_eq!(mig_l2e.failed, 0);
     assert!(mig_l2e.verified);
 
-    let (migrated_uri, backfilled_sha): (String, String) =
-        sqlx::query_as("SELECT external_uri, checksum FROM vault.files WHERE id = $1")
-            .bind(f_cas)
-            .fetch_one(&ctx.context_pool)
-            .await?;
+    let (migrated_uri, kept_sha): (String, String) = sqlx::query_as(
+        "SELECT b.uri, f.checksum FROM context.record_versions f
+             JOIN context.blobs b ON b.sha256 = f.checksum WHERE f.id = $1",
+    )
+    .bind(f_cas)
+    .fetch_one(&ctx.context_pool)
+    .await?;
     assert!(migrated_uri.starts_with("store:local_enc/v1/"));
-    assert_eq!(backfilled_sha, sha256_hex(&pt_cas));
+    assert_eq!(kept_sha, sha256_hex(&pt_cas));
 
     // Direct `recover-blob --store local_enc` (zero PG) recovers the migrated blob identically
     let BlobRef::StoreV1 {
@@ -583,7 +593,7 @@ async fn phase_migrate_local_to_enc_and_recover(
         |_| Err(std::io::Error::new(std::io::ErrorKind::NotFound, "unused")),
     )?;
     let rec_info = Box::pin(run_recover_blob_from_store(
-        &enc_g2_cli,
+        &stores::maintenance(&enc_g2_cli)?,
         &RecoverBlobFromStoreOptions {
             blob_id: migrated_blob_id,
             output_path: rec_out.clone(),
@@ -630,27 +640,27 @@ async fn restore_snapshot(
                 .clone();
             local.blob_dir = restored(&local.blob_dir)?;
             let mut tmp = fs::DirBuilder::new();
-            let mut lock = fs::File::options();
             #[cfg(unix)]
             {
-                // The manifest archives the store contents, so tar creates their parent.
+                // The manifest archives the store contents, so restic creates their parent.
                 fs::set_permissions(&local.blob_dir, fs::Permissions::from_mode(0o700))?;
                 tmp.mode(0o700);
-                lock.mode(0o600);
             }
             tmp.create(local.blob_dir.join(".tmp"))?;
-            lock.write(true)
-                .create_new(true)
-                .open(local.blob_dir.join(".maintenance.lock"))?;
             let identities = ctx
                 .full_cfg
                 .secrets
                 .store_identities(name)
                 .context("missing recovery identity")?;
-            let reopened =
-                LocalEncryptedBlobStore::open(name.clone(), local, &files, identities).await?;
-            let store = EncryptedStore::Local(Arc::new(reopened));
-            let pool = myctx::connect(&db.owner_url).await?;
+            let bundle = EncryptedStoreCliConfig {
+                store_name: name.clone(),
+                files,
+                target: EncryptedStoreCliTarget::Local(Box::new(local)),
+                identities: None,
+                identities_path: None,
+            };
+            let store = stores::open_encrypted_store(&bundle, identities).await?;
+            let pool = myctx_admin::database::connect(&db.owner_url).await?;
             let report = Box::pin(run_verify_blobs_encrypted(
                 &store,
                 &pool,
@@ -671,51 +681,76 @@ async fn restore_snapshot(
         .await
 }
 
+/// Back up with the example script, then restore the files and the database.
 fn backup_and_restore(source: &str, target: &str, toml: &str) -> Result<TestTempDir> {
-    [source, target].into_iter().try_for_each(|name| {
-        let id = name
-            .strip_prefix("lc_e2e_")
-            .context("expected an E2E database")?;
-        anyhow::ensure!(
-            id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()),
-            "invalid database name"
-        );
-        anyhow::Ok(())
-    })?;
-    anyhow::ensure!(source != target, "restore requires a separate database");
     let root = TestTempDir::new("recovery")?;
     #[cfg(unix)]
     fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700))?;
     let config = root.join("config.toml");
     fs::write(&config, toml)?;
-    let manifest = build_backup_manifest_with_env(&config, &[])?;
-    manifest.write_null_delimited(fs::File::create(root.join("paths"))?)?;
+    let staging = root.join("staging");
+    let lock = root.join("backup.lock");
 
-    let run = |program: &str, args: &[&str]| -> Result<()> {
-        let status = Command::new(program)
-            .args(args)
-            .current_dir(root.path())
-            .status()?;
-        anyhow::ensure!(status.success(), "{program} {args:?} failed: {status}");
+    let project = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let script = project.join("self-hosting/restic/backup.sh");
+    let admin = std::env::var("MYCTX_TEST_ADMIN_URL").context("set MYCTX_TEST_ADMIN_URL")?;
+    let database = replace_db_and_creds(&admin, None, None, source)?;
+    let command = |program: &str| {
+        let mut command = Command::new(program);
+        command
+            .env_clear()
+            .envs(std::env::var_os("PATH").map(|path| ("PATH", path)))
+            .env("HOME", root.path())
+            .env("RESTIC_REPOSITORY", root.join("repository"))
+            .env("RESTIC_PASSWORD", "test")
+            .env("PGDATABASE", &database)
+            .env("BACKUP_STAGING_DIR", &staging)
+            .env("BACKUP_LOCK_FILE", &lock)
+            .env("CONFIG_FILE", &config)
+            .env("MYCTX_BIN", env!("CARGO_BIN_EXE_myctx"))
+            .current_dir(root.path());
+        command
+    };
+    let run = |command: &mut Command| -> Result<()> {
+        let status = command.status().with_context(|| format!("{command:?}"))?;
+        anyhow::ensure!(status.success(), "{command:?} failed: {status}");
         Ok(())
     };
-    // Exercise backup-manifest --null with real tar path handling.
-    run("tar", &["-cf", "store.tar", "--null", "-T", "paths"])?;
-    run(
-        "bash",
-        &[
-            concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../../.github/docker/restore_pg.sh"
-            ),
-            &std::env::var("MYCTX_TEST_POSTGRES_CONTAINER")
+    run(command("restic").arg("init"))?;
+
+    // The documented way to run maintenance holds the same lock, so there must be no backup.
+    let during_maintenance = command("flock")
+        .arg("-n")
+        .arg(&lock)
+        .arg("bash")
+        .arg(&script)
+        .output()?;
+    let error = String::from_utf8_lossy(&during_maintenance.stderr);
+    anyhow::ensure!(
+        !during_maintenance.status.success() && error.contains("refusing to run concurrently"),
+        "backed up during maintenance: {error}"
+    );
+    anyhow::ensure!(
+        !staging.join("context.dump").exists(),
+        "dumped during maintenance"
+    );
+
+    run(command("bash").arg(&script))?;
+    let restored = root.join("restored");
+    run(command("restic")
+        .args(["restore", "latest", "--target"])
+        .arg(&restored))?;
+    let dump = restored
+        .join(staging.strip_prefix("/")?)
+        .join("context.dump");
+    run(Command::new("bash")
+        .arg(project.join(".github/release/restore_pg.sh"))
+        .arg(
+            std::env::var_os("MYCTX_TEST_POSTGRES_CONTAINER")
                 .context("set MYCTX_TEST_POSTGRES_CONTAINER for encrypted restore")?,
-            source,
-            target,
-        ],
-    )?;
-    fs::create_dir(root.join("restored"))?;
-    run("tar", &["-C", "restored", "-xf", "store.tar"])?;
+        )
+        .arg(target)
+        .stdin(fs::File::open(dump)?))?;
     Ok(root)
 }
 
@@ -727,7 +762,9 @@ async fn check_attachment(
     expected: &[u8],
 ) -> Result<()> {
     let uri: String = sqlx::query_scalar(
-        "SELECT external_uri FROM vault.files WHERE id = $1 AND document_id = $2",
+        "SELECT b.uri FROM context.record_versions f JOIN context.blobs b ON b.sha256 = f.checksum
+         JOIN context.record_links l ON l.to_id = f.record_id AND l.relation = 'attachment'
+         WHERE f.id = $1 AND l.from_id = $2",
     )
     .bind(file)
     .bind(document)
@@ -808,23 +845,23 @@ async fn phase_identity_free_gc_local_enc(
         .local_enc_store
         .put(Box::pin(Cursor::new(pt_keep_arch)), 1024 * 1024)
         .await?;
-    insert_vault_file_owner(
+    attach_stored_file(
         &ctx.context_pool,
         Uuid::now_v7(),
         ctx.document_id,
         "keep-active.pdf",
         "application/pdf",
-        VaultBlob::from(&put_keep_active),
+        StoredBlob::from(&put_keep_active),
         false,
     )
     .await?;
-    insert_vault_file_owner(
+    attach_stored_file(
         &ctx.context_pool,
         Uuid::now_v7(),
         ctx.document_id,
         "keep-archived.pdf",
         "application/pdf",
-        VaultBlob::from(&put_keep_arch),
+        StoredBlob::from(&put_keep_arch),
         true,
     )
     .await?;
@@ -979,7 +1016,7 @@ async fn phase_gc_marker_name_mismatch_guard(
 
 /// Live PostgreSQL 18 E2E suite for RFC 0008 (`LocalEncrypted` stores):
 /// 1. `keys init` -> `keys rotate-gen --init-only` -> `keys rotate-gen --from 1 --to 2`
-///    (holding shared `.maintenance.lock` via `StoreRegistry`) -> `verify-blobs --forbid-gen 1`
+///    -> `verify-blobs --forbid-gen 1`
 /// 2. `migrate-blobs`: `local -> local_enc` with `verify: None` (default verify ON + empty
 ///    legacy checksum backfill) and `local_enc -> myb2`
 /// 3. `verify-blobs --all-stores` across both `local_enc` and `myb2`
@@ -1073,7 +1110,12 @@ fn local_encrypted_e2e_futures_stay_under_stack_budget() -> Result<()> {
                     |_| None,
                     |_| Err(std::io::Error::new(std::io::ErrorKind::NotFound, "unused")),
                 )?;
-                let g1 = Box::pin(run_keys_init_encrypted(&boot, Some(&parsed_id1), false)).await?;
+                let g1 = Box::pin(run_keys_init_encrypted(
+                    &stores::key_setup(&boot),
+                    Some(&parsed_id1),
+                    false,
+                ))
+                .await?;
                 let g1_toml = build_local_enc_toml(
                     "local_enc",
                     &root,
@@ -1094,7 +1136,7 @@ fn local_encrypted_e2e_futures_stay_under_stack_budget() -> Result<()> {
                     |_| Err(std::io::Error::new(std::io::ErrorKind::NotFound, "unused")),
                 )?;
                 let g2 = Box::pin(run_keys_rotate_gen_init_encrypted(
-                    &g1_cli,
+                    &stores::maintenance(&g1_cli)?,
                     Some(&parsed_id1),
                 ))
                 .await?;
@@ -1117,9 +1159,7 @@ fn local_encrypted_e2e_futures_stay_under_stack_budget() -> Result<()> {
                     },
                     |_| Err(std::io::Error::new(std::io::ErrorKind::NotFound, "unused")),
                 )?;
-                let store =
-                    myctx::blobs_cli::open_encrypted_store_from_cli_bundle(&g2_cli, &id1_secret)
-                        .await?;
+                let store = stores::open_encrypted_store(&g2_cli, &id1_secret).await?;
                 let put = store
                     .put(Box::pin(Cursor::new(b"stack probe payload".to_vec())), 4096)
                     .await?;

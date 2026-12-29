@@ -4,25 +4,27 @@ use std::sync::Arc;
 use anyhow::Context as _;
 use axum::body::Body;
 use http::{Method, Request, StatusCode, header};
-use myctx::config::DbRole;
-use myctx::db::DbPools;
-use myctx::files::{
-    ApprovedDownload, FilesState, MintUploadRequest, UploadLinkTarget, UploadState,
-    hash_capability_token,
-};
-use myctx::http::file_links::router;
 use myctx_api_tests::with_server;
 use myctx_blobs::LocalPlaintextBlobStore;
+use myctx_caller::Caller;
+use myctx_config::DbRole;
+use myctx_core::db::DbPools;
+use myctx_files::{FilesState, MintUploadRequest, UploadPlace, UploadState};
+use myctx_http::file_links::router;
 use myctx_test_support::fixtures::{TestServer, with_fixture};
-use myctx_types::{AgentId, AuthScope, EffectiveScopes};
+use myctx_types::{AgentId, AuthScope, EffectiveScopes, TokenHash};
 use rstest::rstest;
 use tower::ServiceExt as _;
 use uuid::Uuid;
 
+#[expect(clippy::disallowed_methods, reason = "a caller of the tests")]
+fn alice_with(env: &TestServer, scopes: EffectiveScopes) -> Caller {
+    Caller::new(env.alice_id, scopes, "claude-mcp")
+}
+
 async fn replica(env: &TestServer) -> anyhow::Result<Arc<FilesState>> {
     let mut cfg = (*env.config).clone();
     cfg.files.max_concurrent_transfers = 1;
-    cfg.server.allow_secrets = true;
     Ok(Arc::new(FilesState::new(
         Arc::new(cfg),
         DbPools::connect(&env.config).await?,
@@ -31,7 +33,6 @@ async fn replica(env: &TestServer) -> anyhow::Result<Arc<FilesState>> {
 }
 
 #[rstest]
-#[case::busy_download(busy_secret_download_keeps_one_redemption_available)]
 #[case::multipart_init(
     cap_multipart_init_route_enforces_csrf_schema_and_reverts_cap_on_local_store
 )]
@@ -52,51 +53,9 @@ where
 async fn file_links_survive_replica_and_connection_failures() -> anyhow::Result<()> {
     with_server(async |env| {
         let state = replica(env).await?;
-        shared_state(env, &state).await
+        Box::pin(shared_state(env, &state)).await
     })
     .await
-}
-
-async fn busy_secret_download_keeps_one_redemption_available(
-    env: &TestServer,
-    state: &Arc<FilesState>,
-) -> anyhow::Result<()> {
-    let caps = state.links();
-    let grant = myctx_types::ApprovalUuid::now_v7();
-    let (token, _) = caps
-        .mint_download(
-            myctx_types::FileUuid::now_v7(),
-            env.alice_id,
-            DbRole::parse("alice")?,
-            "test".into(),
-            EffectiveScopes::from_scopes([AuthScope::VaultRead])?,
-            Some(ApprovedDownload {
-                grant,
-                client: "test-client".to_string().into(),
-            }),
-        )
-        .await?;
-    let held = state.transfers.acquire().await?;
-    let app = router(state.clone());
-    for (tok, status) in [
-        ("missing", StatusCode::NOT_FOUND),
-        (token.as_str(), StatusCode::SERVICE_UNAVAILABLE),
-    ] {
-        let response = app
-            .clone()
-            .oneshot(Request::post(format!("/f/{tok}/secret")).body(Body::empty())?)
-            .await?;
-        assert_eq!(response.status(), status);
-    }
-    drop(held);
-    let stored: Option<Uuid> = sqlx::query_scalar(
-        "SELECT (payload->'approval'->>0)::uuid FROM mcp.file_links WHERE digest=$1",
-    )
-    .bind(hash_capability_token(&token).as_slice())
-    .fetch_optional(&env.ephemeral_admin_pool)
-    .await?;
-    assert_eq!(stored, Some(grant.into_uuid()));
-    Ok(())
 }
 
 async fn put_upload_raw_enforces_origin_headers_and_token_checks(
@@ -107,19 +66,22 @@ async fn put_upload_raw_enforces_origin_headers_and_token_checks(
     let caps = state.links();
 
     let request = MintUploadRequest {
-        document_id: myctx_types::DocumentUuid::now_v7(),
-        document_title: "Passport".to_string(),
-        space: "alice".to_string(),
-        user_id: env.alice_id,
+        place: UploadPlace::New {
+            space: None,
+            prefix: myctx_types::RecordPrefix::default(),
+            sensitive: false,
+            attach_to: Some(myctx_types::RecordUuid::now_v7()),
+        },
+        caller: alice_with(
+            env,
+            myctx_types::EffectiveScopes::from_scopes([
+                myctx_types::AuthScope::VaultRead,
+                myctx_types::AuthScope::VaultWrite,
+            ])?,
+        ),
         db_role: DbRole::parse("alice")?,
-        actor: "claude-mcp".to_string(),
-        scopes: myctx_types::EffectiveScopes::from_scopes([
-            myctx_types::AuthScope::VaultRead,
-            myctx_types::AuthScope::VaultWrite,
-        ])?,
-        description: "Scan".to_string(),
-        target: UploadLinkTarget::AttachNew,
-        reason: "Upload".to_string(),
+        description: myctx_types::ShortDescription::try_new("Scan")?,
+        reason: Some(myctx_types::AuditReason::try_new("Upload")?),
     };
     let (tok, _) = caps.mint_upload(request).await?;
 
@@ -276,19 +238,22 @@ async fn cap_multipart_init_route_enforces_csrf_schema_and_reverts_cap_on_local_
     let caps = state.links();
     let (tok, _) = caps
         .mint_upload(MintUploadRequest {
-            document_id: myctx_types::DocumentUuid::now_v7(),
-            document_title: "Video".to_string(),
-            space: "alice".to_string(),
-            user_id: env.alice_id,
+            place: UploadPlace::New {
+                space: None,
+                prefix: myctx_types::RecordPrefix::default(),
+                sensitive: false,
+                attach_to: Some(myctx_types::RecordUuid::now_v7()),
+            },
+            caller: alice_with(
+                env,
+                myctx_types::EffectiveScopes::from_scopes([
+                    myctx_types::AuthScope::VaultRead,
+                    myctx_types::AuthScope::VaultWrite,
+                ])?,
+            ),
             db_role: DbRole::parse("alice")?,
-            actor: "claude-mcp".to_string(),
-            scopes: myctx_types::EffectiveScopes::from_scopes([
-                myctx_types::AuthScope::VaultRead,
-                myctx_types::AuthScope::VaultWrite,
-            ])?,
-            description: "Clip".to_string(),
-            target: UploadLinkTarget::AttachNew,
-            reason: "Upload".to_string(),
+            description: myctx_types::ShortDescription::try_new("Clip")?,
+            reason: Some(myctx_types::AuditReason::try_new("Upload")?),
         })
         .await?;
 
@@ -386,7 +351,7 @@ async fn shared_state(env: &TestServer, peer: &Arc<FilesState>) -> anyhow::Resul
     let doc = env
         .tool_ok(
             &jwt,
-            "save_document",
+            "save_record",
             json!({"title":"Replica test","reason":"test links"}),
         )
         .await?;
@@ -406,17 +371,17 @@ async fn shared_state(env: &TestServer, peer: &Arc<FilesState>) -> anyhow::Resul
     let abandoned = issuer.reserve_upload(token).await?;
     assert!(peer.reserve_upload(token).await.is_err());
     sqlx::query("UPDATE mcp.file_links SET lease_until='-infinity' WHERE digest=$1")
-        .bind(hash_capability_token(token).as_slice())
+        .bind(TokenHash::of(token).to_bytes())
         .execute(&env.ephemeral_admin_pool)
         .await?;
     let successor = peer.reserve_upload(token).await?;
     let stale: Result<(), _> = abandoned
-        .run(async { Err(myctx::error::AppError::BadRequest("late error".into())) })
+        .run(async { Err(myctx_caller::ServiceError::BadRequest("late error".into())) })
         .await;
     assert!(stale.is_err());
     assert!(issuer.reserve_upload(token).await.is_err());
     let failed: Result<(), _> = successor
-        .run(async { Err(myctx::error::AppError::BadRequest("retry".into())) })
+        .run(async { Err(myctx_caller::ServiceError::BadRequest("retry".into())) })
         .await;
     assert!(failed.is_err());
     assert_eq!(
@@ -515,12 +480,14 @@ async fn shared_state(env: &TestServer, peer: &Arc<FilesState>) -> anyhow::Resul
             .state,
         UploadState::Consumed
     );
-    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM vault.files WHERE document_id=$1")
-        .bind(doc_id)
-        .fetch_one(&env.ephemeral_admin_pool)
-        .await?;
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM context.record_links WHERE from_id=$1 AND relation='attachment'",
+    )
+    .bind(doc_id)
+    .fetch_one(&env.ephemeral_admin_pool)
+    .await?;
     assert_eq!(count, 1);
-    let id: Uuid = sqlx::query_scalar("SELECT id FROM vault.files WHERE document_id=$1")
+    let id: Uuid = sqlx::query_scalar("SELECT v.id FROM context.record_versions v JOIN context.record_links l ON l.to_id=v.record_id WHERE l.from_id=$1")
         .bind(doc_id)
         .fetch_one(&env.ephemeral_admin_pool)
         .await?;
@@ -538,26 +505,29 @@ async fn shared_state(env: &TestServer, peer: &Arc<FilesState>) -> anyhow::Resul
         .context("token")?;
     let accepted = peer.reserve_upload(late_token).await?;
     sqlx::query("UPDATE mcp.file_links SET issued_at=now()-interval '2 minutes',expires_at=now()-interval '1 minute'
-        WHERE digest=$1").bind(hash_capability_token(late_token).as_slice()).execute(&env.ephemeral_admin_pool).await?;
+        WHERE digest=$1").bind(TokenHash::of(late_token).to_bytes()).execute(&env.ephemeral_admin_pool).await?;
     sqlx::query("SELECT mcp.prune_links()")
         .execute(env.pools.main_pool())
         .await?;
     assert!(issuer.reserve_upload(late_token).await.is_err());
     let bytes = b"%PDF-1.4\n%slow upload\n%%EOF\n".to_vec();
+    let staged = peer
+        .blobs
+        .put(Box::pin(std::io::Cursor::new(bytes)), 1024)
+        .await?;
     let published = accepted
         .run(accepted.publish(
             "late.pdf".into(),
             None,
             "application/pdf".into(),
-            false,
-            myctx::files::StagedUpload::Inline {
-                size_bytes: bytes.len() as u64,
-                bytes,
-            },
+            staged,
             "Slow upload",
         ))
         .await?;
-    assert_eq!(published.document_id.into_uuid(), doc_id);
+    assert_eq!(
+        published.document_id.context("document")?.into_uuid(),
+        doc_id
+    );
     assert!(issuer.reserve_upload(late_token).await.is_err());
 
     let retry = new_link().await?;
@@ -568,7 +538,11 @@ async fn shared_state(env: &TestServer, peer: &Arc<FilesState>) -> anyhow::Resul
     for _ in 0..5 {
         let reservation = issuer.reserve_upload(retry_token).await?;
         let err: Result<(), _> = reservation
-            .run(async { Err(myctx::error::AppError::BadRequest("invalid upload".into())) })
+            .run(async {
+                Err(myctx_caller::ServiceError::BadRequest(
+                    "invalid upload".into(),
+                ))
+            })
             .await;
         assert!(err.is_err());
     }
@@ -580,24 +554,24 @@ async fn shared_state(env: &TestServer, peer: &Arc<FilesState>) -> anyhow::Resul
     assert!(std::str::from_utf8(&text)?.contains("Upload retry limit reached"));
 
     let agent: String =
-        sqlx::query_scalar("SELECT agent_id FROM vault.agents WHERE user_id = $1 LIMIT 1")
+        sqlx::query_scalar("SELECT agent_id FROM context.agents WHERE user_id = $1 LIMIT 1")
             .bind(owner.as_uuid())
             .fetch_one(&env.ephemeral_admin_pool)
             .await?;
     let (download, _) = issuer
         .links()
         .mint_download(
-            myctx_types::FileUuid::from_non_nil(id)?,
-            owner,
+            myctx_types::VersionUuid::from_non_nil(id)?,
             DbRole::parse(&env.alice_space)?,
-            "e2e".into(),
-            EffectiveScopes::from_scopes([
-                AuthScope::ContextRead,
-                AuthScope::VaultRead,
-                AuthScope::VaultWrite,
-            ])?
-            .with_agent(Some(AgentId::try_new(agent)?)),
-            None,
+            &alice_with(
+                env,
+                EffectiveScopes::from_scopes([
+                    AuthScope::ContextRead,
+                    AuthScope::VaultRead,
+                    AuthScope::VaultWrite,
+                ])?
+                .with_agent(Some(AgentId::try_new(agent)?)),
+            ),
         )
         .await?;
     let stored = peer
@@ -605,7 +579,7 @@ async fn shared_state(env: &TestServer, peer: &Arc<FilesState>) -> anyhow::Resul
         .get_download(&download)
         .await?
         .context("download permission")?;
-    assert_eq!(stored.scopes.to_strings(), ["vault:read"]);
+    assert_eq!(stored.caller.scopes().to_strings(), ["vault:read"]);
     let fetch = || {
         Request::get("/f/raw")
             .header(header::AUTHORIZATION, format!("Bearer {download}"))
@@ -637,4 +611,38 @@ async fn shared_state(env: &TestServer, peer: &Arc<FilesState>) -> anyhow::Resul
         .await?;
     assert_eq!(app.oneshot(fetch()?).await?.status(), StatusCode::NOT_FOUND);
     Ok(())
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "tests the pool, not what a person can see"
+)]
+#[tokio::test]
+async fn a_connection_returns_to_the_pool_without_role_settings_and_locks() -> anyhow::Result<()> {
+    with_server(async |env| {
+        let mut config = env.config.as_ref().clone();
+        config.server.db_max_connections = 1;
+        let pools = DbPools::connect(&config).await?;
+        let mut conn = pools.main_pool().acquire().await?;
+        let before: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *conn)
+            .await?;
+        sqlx::raw_sql(
+            "SET ROLE myctx_user; SET myctx.scopes = 'console:full'; SELECT pg_advisory_lock(1)",
+        )
+        .execute(&mut *conn)
+        .await?;
+        drop(conn);
+        let after: (i32, String, String, i64) = sqlx::query_as(
+            "SELECT pg_backend_pid(), current_user::text,
+                    COALESCE(current_setting('myctx.scopes', true), ''),
+                    (SELECT count(*) FROM pg_locks
+                     WHERE locktype = 'advisory' AND pid = pg_backend_pid())",
+        )
+        .fetch_one(pools.main_pool())
+        .await?;
+        assert_eq!(after, (before, "myctx_mcp".into(), String::new(), 0));
+        Ok(())
+    })
+    .await
 }

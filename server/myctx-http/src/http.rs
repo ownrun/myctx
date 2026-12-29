@@ -1,13 +1,17 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::extract::Query;
 use axum::extract::rejection::{JsonRejection, QueryRejection};
+use axum::extract::{DefaultBodyLimit, Query};
+use axum::handler::Handler;
 use axum::http::{HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use axum::routing::{MethodFilter, on};
 use axum::{Json, Router};
-use myctx_core::error::{AppError, BlobError, McpErrorCode};
-use myctx_types::{AuditReason, DocumentUuid};
+use myctx_caller::{ErrorCode, ServiceError};
+use myctx_types::{BlobError, RecordUuid};
+use myctx_wire::auth::ConsoleFlashError;
+use myctx_wire::endpoint::{Endpoint, Method};
 use myctx_wire::{ApiErrorBody, ApiErrorEnvelope};
 use serde::Serialize;
 use tower::limit::GlobalConcurrencyLimitLayer;
@@ -19,6 +23,36 @@ use crate::error::HttpError as _;
 use crate::http_util::{apply_json_security_headers, redirect_with_status};
 
 pub type ConsoleRouter = Router<Arc<ConsoleState>>;
+
+/// Serve an endpoint of [`myctx_wire::endpoints`] at its method and path.
+///
+/// The compiler does not compare the types of the endpoint with the handler: handlers read some requests
+/// with types of their own, for better messages, and answer with a finished [`Response`].
+pub trait EndpointRouter: Sized {
+    fn on<Path, Query, Body, Answer, T: 'static>(
+        self,
+        endpoint: Endpoint<Path, Query, Body, Answer>,
+        handler: impl Handler<T, Arc<ConsoleState>>,
+    ) -> Self;
+}
+
+impl EndpointRouter for ConsoleRouter {
+    fn on<Path, Query, Body, Answer, T: 'static>(
+        self,
+        endpoint: Endpoint<Path, Query, Body, Answer>,
+        handler: impl Handler<T, Arc<ConsoleState>>,
+    ) -> Self {
+        let address = endpoint.address();
+        let method = match address.method {
+            Method::Get => MethodFilter::GET,
+            Method::Post => MethodFilter::POST,
+            Method::Put => MethodFilter::PUT,
+            Method::Patch => MethodFilter::PATCH,
+            Method::Delete => MethodFilter::DELETE,
+        };
+        self.route(address.path, on(method, handler))
+    }
+}
 
 // Axum clones each layer per route. Share one semaphore across the whole group.
 pub fn limited<S: Clone + Send + Sync + 'static>(
@@ -32,6 +66,11 @@ pub fn limited<S: Clone + Send + Sync + 'static>(
             StatusCode::REQUEST_TIMEOUT,
             timeout,
         ))
+}
+
+/// For a request that can name all files of a document.
+pub fn many_ids() -> DefaultBodyLimit {
+    DefaultBodyLimit::max(1024 * 1024)
 }
 
 pub fn browser_headers(routes: ConsoleRouter) -> ConsoleRouter {
@@ -71,15 +110,15 @@ impl From<Response> for ApiErr {
     }
 }
 
-impl From<AppError> for ApiErr {
-    fn from(err: AppError) -> Self {
+impl From<ServiceError> for ApiErr {
+    fn from(err: ServiceError) -> Self {
         Self(app_error_response(err))
     }
 }
 
 impl From<BlobError> for ApiErr {
     fn from(err: BlobError) -> Self {
-        Self::from(AppError::from(err))
+        Self::from(ServiceError::from(err))
     }
 }
 
@@ -124,13 +163,14 @@ pub fn parse_opt_bool(raw: Option<&str>, name: &'static str) -> Result<bool, Inv
     }
 }
 
-pub fn validate_reason(raw: Option<&str>, default: &'static str) -> Result<String, AppError> {
-    AuditReason::parse_or_default(raw, default)
-        .map(AuditReason::into_inner)
-        .map_err(AppError::from)
+#[cfg(test)]
+pub fn validate_reason(raw: Option<&str>, default: &'static str) -> Result<String, ServiceError> {
+    myctx_types::AuditReason::parse_or_default(raw, default)
+        .map(myctx_types::AuditReason::into_inner)
+        .map_err(ServiceError::from)
 }
 
-pub fn parse_document_id(raw: &str) -> Result<DocumentUuid, ApiErr> {
+pub fn parse_document_id(raw: &str) -> Result<RecordUuid, ApiErr> {
     parse_uuid(raw, "document")
 }
 
@@ -216,51 +256,18 @@ pub fn api_reauth_error(
     )
 }
 
-fn mcp_error_code_slug(code: McpErrorCode) -> &'static str {
-    match code {
-        McpErrorCode::NotFound => "not_found",
-        McpErrorCode::SpaceAccessDenied => "space_access_denied",
-        McpErrorCode::VaultAccessDenied => "vault_access_denied",
-        McpErrorCode::WriteAccessDenied => "write_access_denied",
-        McpErrorCode::OwnerAccessRequired => "owner_access_required",
-        McpErrorCode::CannotModifyCoOwner => "cannot_modify_co_owner",
-        McpErrorCode::LastOwnerProtected => "last_owner_protected",
-        McpErrorCode::UserDisabled => "user_disabled",
-        McpErrorCode::InsufficientScope => "insufficient_scope",
-        McpErrorCode::FreshAuthRequired => "fresh_auth_required",
-        McpErrorCode::EligibilityRecheckRequired => "eligibility_recheck_required",
-        McpErrorCode::InviteInvalidOrExpired => "invite_invalid_or_expired",
-        McpErrorCode::InviteIssuerMismatch => "invite_issuer_mismatch",
-        McpErrorCode::InviteEmailMismatch => "invite_email_mismatch",
-        McpErrorCode::InviteLimitExceeded => "invite_limit_exceeded",
-        McpErrorCode::IdentityAlreadyLinked => "identity_already_linked",
-        McpErrorCode::VerifiedEmailExists => "verified_email_exists",
-        McpErrorCode::LastIdentityProtected => "last_identity_protected",
-        McpErrorCode::VersionConflict => "version_conflict",
-        McpErrorCode::DocumentArchived => "document_archived",
-        McpErrorCode::ExternalKeyConflict => "external_key_conflict",
-        McpErrorCode::SecretShareConfirmationRequired => "secret_share_confirmation_required",
-        McpErrorCode::InvalidInput => "invalid_input",
-        McpErrorCode::QueryTimeout => "query_timeout",
-        McpErrorCode::LockTimeout => "lock_timeout",
-        McpErrorCode::QuotaExceeded => "quota_exceeded",
-        McpErrorCode::InternalError => "internal_error",
-    }
-}
-
-pub fn app_error_response(err: AppError) -> Response {
+pub fn app_error_response(err: ServiceError) -> Response {
     let status = err.status_code();
     let code = match &err {
-        AppError::Tool { code, .. } => Some(mcp_error_code_slug(*code).to_string()),
-        AppError::Validation(_) => {
-            Some(mcp_error_code_slug(McpErrorCode::InvalidInput).to_string())
-        }
+        ServiceError::Tool { code, .. } => Some(code.slug().to_string()),
+        ServiceError::Validation(_) => Some(ErrorCode::InvalidInput.slug().to_string()),
         _ => None,
     };
-    let payload = err.mcp_error_payload();
-    if matches!(err, AppError::BadGateway(_)) {
+    let message = err.public_message().into_owned();
+    let details = err.details().cloned();
+    if matches!(err, ServiceError::BadGateway(_)) {
         tracing::warn!(error = %err, "upstream connector request failed");
-    } else if matches!(err, AppError::Io(_) | AppError::Internal(_)) {
+    } else if matches!(err, ServiceError::Io(_) | ServiceError::Internal(_)) {
         err.log_hidden_cause();
     } else if status.is_server_error() {
         tracing::error!(error = %err, "console API internal error");
@@ -269,10 +276,10 @@ pub fn app_error_response(err: AppError) -> Response {
         status,
         &ApiErrorEnvelope {
             error: ApiErrorBody {
-                message: payload.error.message,
+                message,
                 code: code.clone(),
                 reauth_url: None,
-                details: payload.error.details,
+                details,
             },
             code,
         },
@@ -287,9 +294,9 @@ pub fn redirect_see_other(location: &str) -> Response {
     redirect_with_status(StatusCode::SEE_OTHER, location)
 }
 
-pub fn redirect_with_err(err: &str) -> Response {
+pub fn redirect_with_err(code: ConsoleFlashError) -> Response {
     let encoded = url::form_urlencoded::Serializer::new(String::new())
-        .append_pair("err", err)
+        .append_pair("err", code.as_str())
         .finish();
     redirect_see_other(&format!("/?{encoded}"))
 }
@@ -333,37 +340,37 @@ mod tests {
 
         let cases = [
             (
-                AppError::BadRequest("bad input".into()),
+                ServiceError::BadRequest("bad input".into()),
                 StatusCode::BAD_REQUEST,
                 "bad input",
             ),
             (
-                AppError::tool(McpErrorCode::NotFound, "Email source not found."),
+                ServiceError::tool(ErrorCode::NotFound, "Email source not found."),
                 StatusCode::NOT_FOUND,
                 "Email source not found.",
             ),
             (
-                AppError::Conflict("Mailbox UIDVALIDITY changed".into()),
+                ServiceError::Conflict("Mailbox UIDVALIDITY changed".into()),
                 StatusCode::CONFLICT,
                 "Mailbox UIDVALIDITY changed",
             ),
             (
-                AppError::tool(McpErrorCode::SpaceAccessDenied, "Space denied"),
+                ServiceError::tool(ErrorCode::SpaceAccessDenied, "Space denied"),
                 StatusCode::FORBIDDEN,
                 "Space denied",
             ),
             (
-                AppError::BadGateway("Remote connection timed out".into()),
+                ServiceError::BadGateway("Remote connection timed out".into()),
                 StatusCode::BAD_GATEWAY,
                 "Remote connection timed out",
             ),
             (
-                AppError::ServiceUnavailable("IMAP connection failed: timed out".into()),
+                ServiceError::ServiceUnavailable("IMAP connection failed: timed out".into()),
                 StatusCode::SERVICE_UNAVAILABLE,
                 "IMAP connection failed: timed out",
             ),
             (
-                AppError::Io(std::io::Error::other("secret internal stack detail")),
+                ServiceError::Io(std::io::Error::other("secret internal stack detail")),
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "An internal server error occurred.",
             ),
@@ -381,6 +388,19 @@ mod tests {
             assert!(!msg.contains("secret internal stack detail"));
         }
         Ok(())
+    }
+
+    #[test]
+    fn redirect_with_err_emits_typed_flash_code() {
+        let resp = redirect_with_err(ConsoleFlashError::SignInStartFailed);
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            resp.headers()
+                .get(header::LOCATION)
+                .and_then(|v| v.to_str().ok()),
+            Some("/?err=sign_in_start_failed")
+        );
+        assert_no_store_headers(resp.headers());
     }
 
     #[test]

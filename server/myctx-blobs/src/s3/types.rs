@@ -102,6 +102,14 @@ impl S3Error {
             || matches!(self, Self::HttpStatus { code, .. } if code == "NoSuchUpload")
     }
 
+    /// The status of an S3 error answer that has no variant of its own.
+    pub fn http_status(&self) -> Option<u16> {
+        match self {
+            Self::HttpStatus { status, .. } => Some(*status),
+            _ => None,
+        }
+    }
+
     pub fn is_precondition_failed(&self) -> bool {
         matches!(self, Self::PreconditionFailed { .. })
     }

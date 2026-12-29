@@ -1,3 +1,7 @@
+//! What is set, and is it valid?
+//!
+//! Never knows: What it is used for.
+
 mod auth;
 mod cli_loaders;
 mod defaults;
@@ -28,23 +32,20 @@ pub use files::{
     DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES, DEFAULT_S3_PROVIDER_MAX_PART_BYTES,
     DEFAULT_S3_REQUEST_TIMEOUT, DEFAULT_UPLOAD_CUTOFF_BYTES, EncryptedStoreBootstrapConfig,
     EncryptedStoreCliConfig, EncryptedStoreCliTarget, EncryptionMode, FilesConfig,
-    GenerationConfig, LOCAL_STORE_MARKER_FILE, LocalEncryptedConfig, LocalPlaintextConfig,
-    LocalStoreQualifyConfig, MAX_IDENTITIES_BYTES, MAX_MULTIPART_CHUNKS_PER_PART,
-    MAX_MULTIPART_SESSION_TTL, MAX_STORE_RECIPIENTS, MAX_UPLOAD_CUTOFF_BYTES,
+    GenerationConfig, LocalEncryptedConfig, LocalPlaintextConfig, LocalStoreQualifyConfig,
+    MAX_MULTIPART_CHUNKS_PER_PART, MAX_MULTIPART_SESSION_TTL, MAX_UPLOAD_CUTOFF_BYTES,
     MIN_MULTIPART_CHUNKS_PER_PART, MIN_MULTIPART_SESSION_TTL, RecipientPolicy, S3SseMode,
     S3StoreBootstrapConfig, S3StoreCliConfig, S3StoreConfig, StoreConfig, StoreEncryptionConfig,
 };
+use myctx_keyfiles::MAX_IDENTITIES_BYTES;
 use myctx_types::StoreName;
 pub use myctx_types::{DbRole, Username};
-pub use prereqs::{
-    check_local_encrypted_no_cas_artifacts, check_local_plaintext_no_encrypted_artifacts,
-    check_owner_only_file_mode, verify_s3_credentials_file_modes,
-};
+pub use prereqs::{check_owner_only_file_mode, verify_s3_credentials_file_modes};
 pub use quotas::{QuotaLimits, QuotaPeriod, QuotasConfig};
 use secrecy::ExposeSecret;
 pub use secrets::{
-    RuntimeSecrets, S3Credentials, StoreSecrets, load_secrets_key_from_env, normalize_database_url,
-    parse_32_byte_key,
+    RuntimeSecrets, S3Credentials, StoreSecrets, load_old_secrets_key, load_old_sources_key,
+    load_server_key, normalize_database_url, parse_32_byte_key,
 };
 use serde::Deserialize;
 pub use server::{
@@ -205,11 +206,6 @@ impl Config {
     /// Resolve the health check address without loading runtime credentials.
     pub fn configured_bind_addr() -> Result<std::net::SocketAddr> {
         Ok(resolve_raw_server(Self::read_raw()?.server)?.bind_addr)
-    }
-
-    /// Read the server's protected-input policy without loading unrelated credentials.
-    pub fn embedding_secrets_enabled() -> Result<bool> {
-        Ok(resolve_raw_server(Self::read_raw()?.server)?.allow_secrets)
     }
 
     pub fn load_from_env() -> Result<Self> {

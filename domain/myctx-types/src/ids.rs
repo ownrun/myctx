@@ -140,17 +140,37 @@ non_nil_uuid_type! {
 }
 
 non_nil_uuid_type! {
-    /// Validated non-nil document primary key (`context.documents.id`).
-    pub struct DocumentUuid,
-    error = DocumentUuidError,
-    field = "document_id"
+    /// Validated non-nil ID of a document or file (`context.records.id`).
+    pub struct RecordUuid,
+    error = RecordUuidError,
+    field = "record_id"
 }
 
 non_nil_uuid_type! {
-    /// Validated non-nil file primary key (`vault.files.id`).
-    pub struct FileUuid,
-    error = FileUuidError,
+    /// Validated non-nil ID of one version of a record (`context.record_versions.id`).
+    pub struct VersionUuid,
+    error = VersionUuidError,
+    field = "version_id"
+}
+
+non_nil_uuid_type! {
+    /// What a caller passes to open a file: its record, or one of its versions. Links from before files were
+    /// records hold the ID of a version. Only PostgreSQL knows which one it is.
+    pub struct RecordOrVersionUuid,
+    error = RecordOrVersionUuidError,
     field = "file_id"
+}
+
+impl From<RecordUuid> for RecordOrVersionUuid {
+    fn from(id: RecordUuid) -> Self {
+        Self(id.0)
+    }
+}
+
+impl From<VersionUuid> for RecordOrVersionUuid {
+    fn from(id: VersionUuid) -> Self {
+        Self(id.0)
+    }
 }
 
 non_nil_uuid_type! {
@@ -175,19 +195,10 @@ non_nil_uuid_type! {
 }
 
 non_nil_uuid_type! {
-    /// Validated non-nil secret approval / review / grant identifier (`vault.secret_approvals.id`).
-    pub struct ApprovalUuid,
-    error = ApprovalUuidError,
-    field = "approval_id"
-}
-
-non_nil_uuid_type! {
-    /// Validated non-nil private secret-request retry nonce (`vault.secret_approvals.request_id`).
-    /// Kept distinct from [`ApprovalUuid`] so the private caller nonce can never be confused
-    /// with the review/grant ID shown in Console approval URLs.
-    pub struct SecretRequestUuid,
-    error = SecretRequestUuidError,
-    field = "request_id"
+    /// Validated non-nil ID of a question about records (`context.record_grants.question_id`), as in `/a/{id}`.
+    pub struct QuestionUuid,
+    error = QuestionUuidError,
+    field = "question_id"
 }
 
 non_nil_uuid_type! {
@@ -200,13 +211,13 @@ non_nil_uuid_type! {
 #[cfg(feature = "schemars")]
 impl_json_schema_delegate! {
     UserId => String,
-    DocumentUuid => String,
-    FileUuid => String,
+    RecordUuid => String,
+    VersionUuid => String,
+    RecordOrVersionUuid => String,
     UploadUuid => String,
     SourceUuid => String,
     SessionUuid => String,
-    ApprovalUuid => String,
-    SecretRequestUuid => String,
+    QuestionUuid => String,
     AuthTxUuid => String,
 }
 

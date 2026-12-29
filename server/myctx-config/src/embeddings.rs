@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
+use myctx_types::EmbeddingProfile;
 use serde::Deserialize;
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
@@ -127,36 +128,31 @@ impl EmbeddingBackend {
         }
     }
 
-    pub fn profiles_from_env() -> Result<BTreeMap<String, Self>> {
+    pub fn profiles_from_env() -> Result<BTreeMap<EmbeddingProfile, Self>> {
         Self::profiles(&|key| std::env::var(key).ok())
     }
 
     pub(crate) fn profiles(
         lookup: &impl Fn(&str) -> Option<String>,
-    ) -> Result<BTreeMap<String, Self>> {
+    ) -> Result<BTreeMap<EmbeddingProfile, Self>> {
         let mut profiles = BTreeMap::new();
         if let Some(backend) = Self::load(lookup)? {
-            profiles.insert("default".into(), backend);
+            profiles.insert("default".parse()?, backend);
         }
         if let Some(names) = lookup("MYCTX_EMBEDDING_PROFILES") {
             names.split(',').map(str::trim).try_for_each(|name| {
+                let name = EmbeddingProfile::try_new(name)?;
                 anyhow::ensure!(
-                    name.len() <= 63
-                        && name.starts_with(|c: char| c.is_ascii_lowercase())
-                        && name
-                            .bytes()
-                            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
-                        && name != "default"
-                        && !profiles.contains_key(name),
+                    name.as_str() != "default" && !profiles.contains_key(&name),
                     "invalid or duplicate embedding profile"
                 );
-                let prefix = format!("MYCTX_PROFILE_{}_", name.to_ascii_uppercase());
+                let prefix = format!("MYCTX_PROFILE_{}_", name.as_str().to_ascii_uppercase());
                 let backend = Self::load(&|key| {
                     lookup(&format!("{prefix}{}", key.trim_start_matches("MYCTX_")))
                 })
                 .with_context(|| format!("invalid embedding profile {name}"))?
                 .with_context(|| format!("missing settings for embedding profile {name}"))?;
-                profiles.insert(name.into(), backend);
+                profiles.insert(name, backend);
                 anyhow::Ok(())
             })?;
         }

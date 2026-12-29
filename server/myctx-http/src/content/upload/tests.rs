@@ -8,14 +8,10 @@ use axum::extract::{Multipart, State};
 use axum::http::{Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use myctx_blobs::BlobStore;
-use myctx_blobs::registry::StoreRegistry;
-use myctx_core::audit::AUDIT_ACTOR_UI;
-use myctx_core::db::{DbPools, TxContext};
-use myctx_core::error::AppError;
-use myctx_core::types::BlobRef;
-use myctx_files::StagedUpload;
+use myctx_caller::{Caller, ServiceError};
+use myctx_core::db::DbPools;
 use myctx_files::security::resolve_and_enforce_upload_policy;
-use myctx_types::EffectiveScopes;
+use myctx_types::{AUDIT_ACTOR_UI, BlobRef, EffectiveScopes};
 use tokio::io::AsyncReadExt as _;
 use tokio_util::io::ReaderStream;
 use uuid::Uuid;
@@ -31,22 +27,30 @@ fn single_shot_body_limit_and_query_parsing() -> anyhow::Result<()> {
     assert_eq!(single_shot_body_limit(0), 256 * 1024);
     assert_eq!(single_shot_body_limit(u64::MAX), usize::MAX);
 
-    let empty_q = SingleShotUploadQuery::default();
-    assert_eq!(parse_single_shot_replace_file_id(&empty_q)?, None);
+    let place = parse_single_shot_place(SingleShotUploadQuery::default())?;
+    assert!(place.attach_to.is_none() && place.replace_file_id.is_none() && place.space.is_none());
+    // Without a prefix the file gets that of its document. An empty one is a choice.
+    assert_eq!(place.prefix, None);
 
-    let target = FileUuid::now_v7();
-    let valid_q = SingleShotUploadQuery {
-        is_secret: false,
-        replace_file_id: Some(format!("  {target}  ")),
-    };
-    assert_eq!(parse_single_shot_replace_file_id(&valid_q)?, Some(target));
+    let target = RecordUuid::now_v7();
+    let place = parse_single_shot_place(SingleShotUploadQuery {
+        space: Some(" Family ".into()),
+        prefix: Some("  ".into()),
+        attach_to: Some(format!("  {target}  ")),
+        sensitive: true,
+        ..Default::default()
+    })?;
+    assert_eq!(place.space.as_ref().map(SpaceName::as_str), Some("family"));
+    assert_eq!(place.prefix, Some(RecordPrefix::default()));
+    assert_eq!(place.attach_to, Some(target));
+    assert!(place.sensitive);
 
     ["", "   ", "not-a-uuid", &Uuid::nil().to_string()]
         .into_iter()
         .try_for_each(|bad| {
-            let Err(err) = parse_single_shot_replace_file_id(&SingleShotUploadQuery {
-                is_secret: false,
+            let Err(err) = parse_single_shot_place(SingleShotUploadQuery {
                 replace_file_id: Some(bad.to_string()),
+                ..Default::default()
             }) else {
                 anyhow::bail!("invalid replace_file_id `{bad}` must fail");
             };
@@ -167,7 +171,6 @@ fn build_multipart_body(boundary: &str, parts: &[MultipartPartSpec<'_>]) -> Vec<
 #[derive(Clone)]
 struct SingleShotTestHarness {
     blobs: Arc<dyn BlobStore>,
-    registry: Option<Arc<StoreRegistry>>,
     max_bytes: u64,
     strict_mime: bool,
     captured: Option<Arc<tokio::sync::Mutex<Option<ParsedSingleShotUpload>>>>,
@@ -190,7 +193,6 @@ fn single_shot_test_router(harness: SingleShotTestHarness) -> axum::Router {
         };
         match parse_and_stage_single_shot_multipart(
             st.blobs.as_ref(),
-            st.registry.as_deref(),
             st.strict_mime,
             multipart,
             Default::default(),
@@ -203,18 +205,12 @@ fn single_shot_test_router(harness: SingleShotTestHarness) -> axum::Router {
                     *slot.lock().await = Some(parsed);
                     return StatusCode::CREATED.into_response();
                 }
-                let (blob_ref_uri, sha256, size_bytes) = match parsed.staged {
-                    StagedUpload::Blob {
-                        blob_ref,
-                        sha256_hex,
-                        size_bytes,
-                    } => (blob_ref.to_uri(), sha256_hex, size_bytes),
-                    StagedUpload::Inline { .. } => {
-                        return console_multipart_err(AppError::Internal(anyhow::anyhow!(
-                            "single-shot upload must never stage inline"
-                        )));
-                    }
-                };
+                let staged = parsed.staged;
+                let (blob_ref_uri, sha256, size_bytes) = (
+                    staged.blob_ref.to_uri(),
+                    staged.sha256_hex,
+                    staged.size_bytes,
+                );
                 api_json(
                     StatusCode::CREATED,
                     &serde_json::json!({
@@ -271,7 +267,6 @@ async fn single_shot_multipart_hygiene_limits_and_fragmented_prefix_replay() -> 
     let max_bytes: u64 = 256;
     let app = single_shot_test_router(SingleShotTestHarness {
         blobs: blobs.clone(),
-        registry: None,
         max_bytes,
         strict_mime: false,
         captured: None,
@@ -551,52 +546,36 @@ async fn single_shot_multipart_hygiene_limits_and_fragmented_prefix_replay() -> 
 
 #[cfg(unix)]
 #[tokio::test]
-async fn single_shot_encrypted_local_store_write_lock_and_inline_bypass() -> anyhow::Result<()> {
+async fn single_shot_encrypted_local_store() -> anyhow::Result<()> {
     use std::collections::BTreeMap;
 
     use myctx_blobs::test_helpers::TestLocalEncFixture;
-    use myctx_blobs::{LocalEncryptedBlobStore, MAINTENANCE_LOCK_FILE, StoreRegistry};
-    use myctx_core::config::{Config, RecipientPolicy};
+    use myctx_blobs::{LocalEncryptedBlobStore, RecipientPolicy, StoreRegistry};
 
     let fix =
         TestLocalEncFixture::open_new("console-enc", "local_enc", RecipientPolicy::PqRequired)
             .await?;
-    let files_toml = format!(
-        "[files]\n\
-         default_store = \"local_enc\"\n\
-         inline_threshold_bytes = 65536\n\
-         max_blob_bytes = 1048576\n\
-         multipart_strict_mime_allowlist = true\n\n\
-         {}",
-        fix.toml_block()
-    );
-    let files_cfg = Config::from_toml_files_only(&files_toml)?;
-    assert_eq!(files_cfg.inline_threshold_bytes, 65_536);
-
     let store = Arc::new(
         LocalEncryptedBlobStore::open(
             fix.store_name.clone(),
-            fix.config.clone(),
-            &files_cfg,
+            fix.options.clone(),
             &fix.identities_raw,
         )
         .await?,
     );
     let mut local_enc_map = BTreeMap::new();
     local_enc_map.insert(fix.store_name.clone(), store);
-    let registry = Arc::new(StoreRegistry::from_all_parts(
+    let blobs: Arc<dyn BlobStore> = Arc::new(StoreRegistry::from_all_parts(
         fix.store_name.clone(),
         None,
         local_enc_map,
         BTreeMap::new(),
     )?);
-    let blobs: Arc<dyn BlobStore> = registry.clone();
 
     let captured: Arc<tokio::sync::Mutex<Option<ParsedSingleShotUpload>>> =
         Arc::new(tokio::sync::Mutex::new(None));
     let app = single_shot_test_router(SingleShotTestHarness {
         blobs: blobs.clone(),
-        registry: Some(registry),
         max_bytes: 1024 * 1024,
         strict_mime: true,
         captured: Some(captured.clone()),
@@ -609,8 +588,7 @@ async fn single_shot_encrypted_local_store_write_lock_and_inline_bypass() -> any
     pdf_bytes.extend_from_slice(secret_marker);
     pdf_bytes.extend_from_slice(b"\n%%EOF\n");
 
-    // 1. Valid encrypted upload succeeds, bypasses inline_threshold_bytes, holds shared lock,
-    //    writes ciphertext (never plaintext) to disk, and decrypts back identically.
+    // 1. Valid encrypted upload succeeds, writes ciphertext (never plaintext) to disk, and decrypts back identically.
     let body = build_multipart_body(
         boundary,
         &[(
@@ -632,34 +610,12 @@ async fn single_shot_encrypted_local_store_write_lock_and_inline_bypass() -> any
     assert_eq!(parsed.filename, "secret-doc.pdf");
     assert_eq!(parsed.mime_type, "application/pdf");
 
-    // Shared write lock MUST currently be held until dropped (exclusive try_lock fails).
-    let lock_file = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(fix.root.join(MAINTENANCE_LOCK_FILE))?;
-    assert!(
-        lock_file.try_lock().is_err(),
-        "exclusive lock must be blocked while single-shot shared write lock is held"
-    );
-
-    let (blob_ref, blob_id) = match &parsed.staged {
-        StagedUpload::Blob {
-            blob_ref: br @ BlobRef::StoreV1 { store, blob_id },
-            size_bytes,
-            ..
-        } => {
-            assert_eq!(store.as_str(), "local_enc");
-            assert_eq!(*size_bytes, pdf_bytes.len() as u64);
-            (br.clone(), *blob_id)
-        }
-        other => anyhow::bail!(
-            "expected encrypted StoreV1 blob bypassing inline_threshold_bytes, got {}",
-            match other {
-                StagedUpload::Inline { .. } => "Inline",
-                StagedUpload::Blob { .. } => "non-StoreV1 Blob",
-            }
-        ),
+    let BlobRef::StoreV1 { store, blob_id } = &parsed.staged.blob_ref else {
+        anyhow::bail!("expected an encrypted blob");
     };
+    assert_eq!(store.as_str(), "local_enc");
+    assert_eq!(parsed.staged.size_bytes, pdf_bytes.len() as u64);
+    let (blob_ref, blob_id) = (parsed.staged.blob_ref.clone(), *blob_id);
 
     // Ciphertext on disk must NOT contain plaintext marker.
     let (hh, jj) = blob_id.shard_components();
@@ -682,13 +638,6 @@ async fn single_shot_encrypted_local_store_write_lock_and_inline_bypass() -> any
     let mut decrypted = Vec::new();
     opened.reader.read_to_end(&mut decrypted).await?;
     assert_eq!(decrypted, pdf_bytes);
-
-    // Dropping parsed releases the shared write lock so exclusive maintenance lock succeeds.
-    drop(parsed);
-    lock_file
-        .try_lock()
-        .context("exclusive lock must succeed once shared write lock drops")?;
-    drop(lock_file);
 
     // 2. Reject bad metadata after staging and delete the uncommitted encrypted blob.
     for (name, value) in [
@@ -743,8 +692,8 @@ async fn single_shot_encrypted_local_store_write_lock_and_inline_bypass() -> any
         "uncommitted encrypted blob must be cleaned up"
     );
 
-    // 3. Failed `commit_staged_upload` (e.g. lost PG commit ACK or DB error) MUST NOT
-    //    delete the staged `StoreV1` ciphertext blob, while still releasing the shared lock.
+    // 3. Failed `commit_direct_upload` (e.g. lost PG commit ACK or DB error) MUST NOT
+    //    delete the staged `StoreV1` ciphertext blob.
     let commit_err_body = build_multipart_body(
         boundary,
         &[(
@@ -762,13 +711,7 @@ async fn single_shot_encrypted_local_store_write_lock_and_inline_bypass() -> any
         .await
         .take()
         .context("expected staged encrypted upload for commit-error test")?;
-    let commit_err_blob_ref = match &parsed_for_commit_err.staged {
-        StagedUpload::Blob {
-            blob_ref: br @ BlobRef::StoreV1 { .. },
-            ..
-        } => br.clone(),
-        _ => anyhow::bail!("expected StoreV1 staged blob"),
-    };
+    let commit_err_blob_ref = parsed_for_commit_err.staged.blob_ref.clone();
 
     let unreachable_pool = sqlx::postgres::PgPoolOptions::new()
         .acquire_timeout(Duration::from_millis(200))
@@ -779,20 +722,22 @@ async fn single_shot_encrypted_local_store_write_lock_and_inline_bypass() -> any
         Duration::from_secs(5),
         Duration::from_secs(30),
     );
-    let write_ctx = TxContext::read_write(
+    #[expect(clippy::disallowed_methods, reason = "a caller of the test")]
+    let caller = Caller::new(
         myctx_types::UserId::from_non_nil(Uuid::now_v7())?,
         EffectiveScopes::console_full(),
-        AUDIT_ACTOR_UI.to_string(),
-        Some(parsed_for_commit_err.reason.clone()),
-        Duration::from_secs(30),
+        AUDIT_ACTOR_UI,
     );
 
     let commit_err = commit_single_shot_upload(
         failing_pools,
-        write_ctx,
-        myctx_files::UploadDestination::Existing(myctx_types::DocumentUuid::now_v7()),
-        None,
-        false,
+        &caller,
+        UploadPlace::New {
+            space: None,
+            prefix: RecordPrefix::default(),
+            sensitive: false,
+            attach_to: None,
+        },
         parsed_for_commit_err,
     )
     .await;
@@ -805,22 +750,13 @@ async fn single_shot_encrypted_local_store_write_lock_and_inline_bypass() -> any
     let mut preserved_opened = blobs
         .open_range(&commit_err_blob_ref, 0, None, None, None)
         .await
-        .context("StoreV1 blob must NOT be deleted when commit_staged_upload fails")?;
+        .context("StoreV1 blob must NOT be deleted when commit_direct_upload fails")?;
     let mut preserved_plaintext = Vec::new();
     preserved_opened
         .reader
         .read_to_end(&mut preserved_plaintext)
         .await?;
     assert_eq!(preserved_plaintext, pdf_bytes);
-
-    // Shared write lock must be released once `commit_single_shot_upload` returns.
-    let lock_file_after_err = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(fix.root.join(MAINTENANCE_LOCK_FILE))?;
-    lock_file_after_err
-        .try_lock()
-        .context("exclusive lock must succeed after commit_single_shot_upload error")?;
 
     Ok(())
 }
@@ -832,7 +768,7 @@ async fn single_shot_streaming_pump_aborts_immediately_when_blob_store_fails() -
 
     use axum::body::to_bytes;
     use myctx_blobs::BlobRangeStream;
-    use myctx_core::types::{BlobError, BlobMeta, BlobPutResult};
+    use myctx_types::{BlobError, BlobMeta, BlobPutResult};
     use tokio::io::{AsyncRead, AsyncWriteExt as _};
 
     struct FailAfterPrefixBlobStore {
@@ -904,7 +840,6 @@ async fn single_shot_streaming_pump_aborts_immediately_when_blob_store_fails() -
         let blobs: Arc<dyn BlobStore> = Arc::new(FailAfterPrefixBlobStore { read_before_fail });
         let app = single_shot_test_router(SingleShotTestHarness {
             blobs,
-            registry: None,
             max_bytes: 1024 * 1024,
             strict_mime: false,
             captured: None,
@@ -944,31 +879,31 @@ async fn single_shot_error_payload_contracts() -> anyhow::Result<()> {
     // and carry strict security headers (plus Retry-After on 503).
     for (err, expected_status) in [
         (
-            AppError::BadRequest("bad field".into()),
+            ServiceError::BadRequest("bad field".into()),
             StatusCode::BAD_REQUEST,
         ),
         (
-            AppError::Forbidden("no write".into()),
+            ServiceError::Forbidden("no write".into()),
             StatusCode::FORBIDDEN,
         ),
         (
-            AppError::NotFound("no document".into()),
+            ServiceError::NotFound("no document".into()),
             StatusCode::NOT_FOUND,
         ),
         (
-            AppError::Conflict("replace gone".into()),
+            ServiceError::Conflict("replace gone".into()),
             StatusCode::CONFLICT,
         ),
         (
-            AppError::PayloadTooLarge("too big".into()),
+            ServiceError::PayloadTooLarge("too big".into()),
             StatusCode::PAYLOAD_TOO_LARGE,
         ),
         (
-            AppError::UnsupportedMediaType("bad mime".into()),
+            ServiceError::UnsupportedMediaType("bad mime".into()),
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
         ),
         (
-            AppError::ServiceUnavailable("busy".into()),
+            ServiceError::ServiceUnavailable("busy".into()),
             StatusCode::SERVICE_UNAVAILABLE,
         ),
     ] {
@@ -993,149 +928,10 @@ async fn single_shot_error_payload_contracts() -> anyhow::Result<()> {
     Ok(())
 }
 
-#[cfg(unix)]
-#[tokio::test]
-async fn single_shot_commit_timeout_retains_write_lock_until_inner_commit_completes()
--> anyhow::Result<()> {
-    use std::collections::BTreeMap;
-
-    use axum::Router;
-    use axum::middleware;
-    use axum::routing::post;
-    use myctx_blobs::test_helpers::TestLocalEncFixture;
-    use myctx_blobs::{LocalEncryptedBlobStore, MAINTENANCE_LOCK_FILE, StoreRegistry};
-    use myctx_core::config::{Config, RecipientPolicy};
-    use tower::ServiceExt as _;
-
-    let fix = TestLocalEncFixture::open_new(
-        "console-lock-handoff",
-        "local_enc",
-        RecipientPolicy::PqRequired,
-    )
-    .await?;
-    let files_toml = format!(
-        "[files]\n\
-         default_store = \"local_enc\"\n\
-         inline_threshold_bytes = 0\n\
-         max_blob_bytes = 1048576\n\n\
-         {}",
-        fix.toml_block()
-    );
-    let files_cfg = Config::from_toml_files_only(&files_toml)?;
-    let store = Arc::new(
-        LocalEncryptedBlobStore::open(
-            fix.store_name.clone(),
-            fix.config.clone(),
-            &files_cfg,
-            &fix.identities_raw,
-        )
-        .await?,
-    );
-    let mut local_enc_map = BTreeMap::new();
-    local_enc_map.insert(fix.store_name.clone(), store);
-    let registry = Arc::new(StoreRegistry::from_all_parts(
-        fix.store_name.clone(),
-        None,
-        local_enc_map,
-        BTreeMap::new(),
-    )?);
-
-    let (commit_started_tx, commit_started_rx) = tokio::sync::oneshot::channel::<()>();
-    let (release_commit_tx, release_commit_rx) = tokio::sync::oneshot::channel::<()>();
-    let (commit_done_tx, commit_done_rx) = tokio::sync::oneshot::channel::<()>();
-
-    let channels = Arc::new(tokio::sync::Mutex::new(Some((
-        commit_started_tx,
-        release_commit_rx,
-        commit_done_tx,
-    ))));
-
-    let app = Router::new()
-        .route(
-            "/commit",
-            post(move || {
-                let registry = registry.clone();
-                let channels = channels.clone();
-                async move {
-                    let Ok(write_lock) = registry.acquire_default_write_lock().await else {
-                        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-                    };
-                    let Some((started_tx, release_rx, done_tx)) = channels.lock().await.take()
-                    else {
-                        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-                    };
-                    if run_commit_holding_write_lock(write_lock, async move {
-                        assert!(started_tx.send(()).is_ok());
-                        assert!(release_rx.await.is_ok());
-                        assert!(done_tx.send(()).is_ok());
-                        Ok(())
-                    })
-                    .await
-                    .is_err()
-                    {
-                        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-                    }
-                    StatusCode::CREATED.into_response()
-                }
-            }),
-        )
-        .layer(middleware::from_fn_with_state(
-            Duration::from_millis(30),
-            single_shot_timeout_middleware,
-        ));
-
-    let resp_fut = app.oneshot(
-        axum::http::Request::builder()
-            .method(Method::POST)
-            .uri("/commit")
-            .body(Body::empty())?,
-    );
-
-    // Drive both the timed-out HTTP request and the inner commit-started signal together.
-    let (resp, started_res) = tokio::join!(resp_fut, commit_started_rx);
-    started_res.context("inner commit task must start before timeout")?;
-    let resp = resp?;
-    assert_eq!(resp.status(), StatusCode::REQUEST_TIMEOUT);
-
-    // Even after the outer HTTP future was dropped by `single_shot_timeout_middleware`,
-    // the spawned commit task MUST still hold the shared `.maintenance.lock`.
-    tokio::task::yield_now().await;
-    let lock_file = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(fix.root.join(MAINTENANCE_LOCK_FILE))?;
-    assert!(
-        lock_file.try_lock().is_err(),
-        "exclusive lock must remain blocked while detached commit task is unresolved"
-    );
-
-    // Allow the inner commit to finish; once it returns, `_write_lock` must be dropped.
-    release_commit_tx
-        .send(())
-        .map_err(|()| anyhow::anyhow!("release_commit_rx dropped unexpectedly"))?;
-    commit_done_rx
-        .await
-        .context("inner commit task must run to completion")?;
-
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-    loop {
-        if lock_file.try_lock().is_ok() {
-            break;
-        }
-        if tokio::time::Instant::now() >= deadline {
-            anyhow::bail!(
-                "exclusive lock must succeed once detached commit task completes and drops _write_lock"
-            );
-        }
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-
-    Ok(())
-}
-
 #[tokio::test]
 async fn single_shot_upload_timeout_returns_console_json_error_envelope() -> anyhow::Result<()> {
     use axum::body::{Body, to_bytes};
+    use axum::routing::post;
     use axum::{Router, middleware};
     use tower::ServiceExt as _;
 

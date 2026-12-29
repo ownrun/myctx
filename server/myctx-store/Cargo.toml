@@ -6,15 +6,14 @@ license = { workspace = true }
 description = "PostgreSQL RLS storage and search for myctx with optional hosted article embeddings"
 
 [dependencies]
-aes-gcm = { workspace = true }
 anyhow = { workspace = true }
-base64 = { workspace = true }
 hex = { workspace = true }
 jiff = { workspace = true }
 jiff-sqlx = { workspace = true }
+myctx-caller = { workspace = true }
+myctx-config = { workspace = true }
 myctx-core = { workspace = true }
 myctx-types = { workspace = true }
-rand = { workspace = true }
 reqwest = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -24,11 +23,11 @@ thiserror = { workspace = true }
 tokio = { workspace = true, features = ["time", "sync"] }
 tracing = { workspace = true }
 uuid = { workspace = true }
-zeroize = { workspace = true }
 
 [dev-dependencies]
+myctx-sealing = { workspace = true }
 axum = { workspace = true }
-myctx-postgres-tests = { workspace = true }
+myctx-database-tests = { workspace = true }
 rstest = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }

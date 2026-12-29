@@ -40,6 +40,9 @@ pub fn default_mcp_request_timeout() -> Duration {
 pub fn default_file_request_timeout() -> Duration {
     Duration::from_secs(120)
 }
+pub fn default_trash_days() -> u16 {
+    30
+}
 pub fn default_oidc_display_name() -> String {
     "SSO".to_string()
 }
@@ -86,8 +89,9 @@ pub fn default_download_ttl() -> Duration {
 pub fn default_upload_ttl() -> Duration {
     Duration::from_secs(600)
 }
+/// A phone photo. As base64 it is a third larger, and chat apps refuse images above 10 MB.
 pub fn default_max_inline_image_bytes() -> usize {
-    262_144
+    4_194_304
 }
 pub fn default_max_concurrent_transfers() -> usize {
     16

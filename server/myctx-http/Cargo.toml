@@ -17,6 +17,8 @@ http-body-util = { workspace = true }
 http-range-header = { workspace = true }
 jiff = { workspace = true }
 myctx-blobs = { workspace = true }
+myctx-caller = { workspace = true }
+myctx-config = { workspace = true }
 myctx-core = { workspace = true }
 myctx-files = { workspace = true }
 myctx-oauth = { workspace = true }
@@ -36,20 +38,22 @@ tower = { workspace = true }
 tower-http = { workspace = true }
 tracing = { workspace = true }
 url = { workspace = true }
-uuid = { workspace = true }
 
 [dev-dependencies]
+myctx-sealing = { workspace = true }
 age = { workspace = true }
 anyhow = { workspace = true }
 jsonwebtoken = { workspace = true }
 myctx-blobs = { workspace = true, features = ["test-util"] }
 myctx-files = { workspace = true, features = ["test-util"] }
+myctx-keyfiles = { workspace = true }
 myctx-oauth = { workspace = true, features = ["test-util"] }
 rstest = { workspace = true }
 secrecy = { workspace = true }
 sqlx = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 tracing-subscriber = { workspace = true }
+uuid = { workspace = true }
 
 [lints]
 workspace = true

@@ -3,13 +3,21 @@ name: Search benchmarks
 on:
   pull_request:
     paths:
-      - '.github/workflows/search-benchmarks.yml'
-      - 'postgres/migrations/**'
-      - 'domain/myctx-types/src/content/search.rs'
-      - 'server/myctx-store/src/documents.rs'
-      - 'server/myctx-store/src/search_*.sql'
-      - 'server/myctx-store/src/embeddings/**'
-      - 'server/myctx-api-tests/benches/**'
+      - ".github/workflows/search-benchmarks.yml"
+      - "database/sql/migrations/**"
+      - "database/sql/rules/**"
+      - "domain/myctx-types/src/content/search.rs"
+      - "server/myctx-store/src/documents.rs"
+      - "server/myctx-store/src/documents/**"
+      - "server/myctx-store/src/search_*.sql"
+      - "server/myctx-store/src/embeddings/**"
+      - "server/myctx-api-tests/benches/**"
+  # Pull requests can read caches from main but not from each other. This saves one with the dependencies.
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/search-benchmarks.yml"
+      - "Cargo.lock"
   workflow_dispatch:
     inputs:
       docs:
@@ -47,7 +55,7 @@ jobs:
       - name: Start PostgreSQL
         run: |
           set -euo pipefail
-          image=$(awk '/image:/ {print $2}' examples/compose.postgres.yaml)
+          image=$(docker compose -f self-hosting/docker/docker-compose.yml config --no-interpolate --images postgres)
           docker run -d --name search-db -p 127.0.0.1:5432:5432 -e POSTGRES_PASSWORD=postgres \
             "docker.io/$image" -c shared_preload_libraries=pg_stat_statements
           timeout 60 bash -c 'until docker exec search-db pg_isready -q -h 127.0.0.1 -U postgres; do sleep 1; done'
@@ -56,22 +64,24 @@ jobs:
           DOCS: ${{ inputs.docs || 2000 }}
         run: |
           set -euo pipefail
-          bench() { (cd "$1" && cargo bench -p myctx-api-tests --bench search -- --docs "$DOCS" "${@:2}"); }
-          # A PR merge commit's first parent is the base it was merged into.
-          rev=HEAD^1
-          [[ "$GITHUB_EVENT_NAME" == pull_request ]] || rev=$(git merge-base origin/main HEAD)
-          base="$RUNNER_TEMP/base"
-          git worktree add --detach "$base" "$rev"
-          # Keep separate target directories. Cargo hashes workspace crates by
-          # relative path and would reuse the base binary for this revision.
+          bench() { cargo bench -p myctx-api-tests --bench search -- --docs "$DOCS" "$@"; }
+          new=$(git rev-parse HEAD)
+          # The first parent of a pull request's merge commit is the base it was merged into.
+          base=HEAD^1
+          [[ "$GITHUB_EVENT_NAME" != workflow_dispatch ]] || base=$(git merge-base origin/main HEAD)
+          # Build both revisions in this folder, so the second build compiles only what changed.
+          git checkout --detach "$base"
           # Send the same requests to the same data on both sides.
           package=server/myctx-api-tests
-          rm -rf "$base/$package/benches"
-          cp -R "$package/benches" "$package/Cargo.toml" "$base/$package/"
+          rm -rf "$package/benches"
+          git checkout "$new" -- "$package/benches" "$package/Cargo.toml"
           args=()
-          if bench "$base" --save "$RUNNER_TEMP/base.json"; then
+          # The new benchmark may use code that the base does not have. Then the base runs its own.
+          if bench --save "$RUNNER_TEMP/base.json" ||
+            { git reset --hard && bench --save "$RUNNER_TEMP/base.json"; }; then
             args=(--baseline "$RUNNER_TEMP/base.json")
           else
             echo "::warning::The base revision failed. Results cover this revision only."
           fi
-          bench . "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+          git checkout --force --detach "$new"
+          bench "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"

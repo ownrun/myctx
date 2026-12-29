@@ -1,0 +1,316 @@
+use std::collections::BTreeSet;
+use std::sync::atomic::Ordering;
+
+use leptos::prelude::*;
+use leptos::task::spawn_local;
+use myctx_types::{RecordUuid, SpaceName, Username};
+use myctx_wire::content::ContentDocumentDetailResponse;
+
+use super::edit::EditorController;
+use super::email::ParsedEmailBody;
+use super::model::documents_at;
+use crate::api::{ApiClientError, ConsoleApi};
+use crate::components::RouteLink;
+use crate::editor::SaveBanner;
+use crate::routes::{ConsoleRoute, FlashMessage};
+use crate::ui::{
+    AliveGuard, CopyButton, CopyFeedback, GenCounter, Icon, IconName, IconSize, MarkdownBodyView,
+    format_email_date,
+};
+
+#[component]
+pub(super) fn ReaderDocActionBar(
+    edit: EditorController,
+    doc_state: ReadSignal<Option<Result<ContentDocumentDetailResponse, ApiClientError>>>,
+    username_store: StoredValue<Username>,
+    display_body: Signal<String>,
+    body_copy: CopyFeedback,
+    previous_doc: Option<Signal<Option<(RecordUuid, String)>>>,
+    on_pop_previous_doc: Option<Callback<()>>,
+    on_back: Callback<Option<SpaceName>>,
+    on_copy_body: Callback<()>,
+    on_navigate: Callback<ConsoleRoute>,
+) -> impl IntoView {
+    view! {
+        <div class="reader-doc-action-bar">
+            <div class="reader-doc-crumb-group">
+                {move || match previous_doc.and_then(|sig| sig.get()) {
+                    Some((_, prev_title)) => view! {
+                        <button
+                            type="button"
+                            class="toolbar-btn traversal-back-btn"
+                            on:click=move |_| {
+                                if let Some(cb) = on_pop_previous_doc {
+                                    let _ = cb.try_run(());
+                                }
+                            }
+                        >
+                            <Icon name=IconName::ArrowLeft size=IconSize::Sm />
+                            <span class="traversal-back-label">{format!("Back to {prev_title}")}</span>
+                        </button>
+                    }
+                    .into_any(),
+                    None => {
+                        let cur_space = doc_state.get().and_then(Result::ok).map(|d| d.space);
+                        let is_personal = cur_space.as_ref().is_some_and(|sp| {
+                            username_store.with_value(|u| sp.as_str() == u.as_str())
+                        });
+                        let sp_for_click = cur_space.clone();
+                        let prefix = doc_state
+                            .get()
+                            .and_then(Result::ok)
+                            .filter(|d| !d.prefix.as_str().is_empty())
+                            .map(|d| (d.prefix.to_string(), documents_at(&d)));
+                        let cur_space_label = cur_space
+                            .map(SpaceName::into_inner)
+                            .unwrap_or_default();
+                        view! {
+                            <nav class="topbar-breadcrumbs" aria-label="Document location">
+                                <button
+                                    type="button"
+                                    class="topbar-crumb-btn"
+                                    on:click=move |_| {
+                                        let _ = on_back.try_run(None);
+                                    }
+                                >
+                                    "Documents"
+                                </button>
+                                <span class="topbar-crumb-sep" aria-hidden="true">"/"</span>
+                                <button
+                                    type="button"
+                                    class="topbar-crumb-btn topbar-crumb-space"
+                                    on:click=move |_| {
+                                        let _ = on_back.try_run(sp_for_click.clone());
+                                    }
+                                >
+                                    <Icon name=if is_personal { IconName::User } else { IconName::Users } size=IconSize::Sm />
+                                    <span>{cur_space_label}</span>
+                                </button>
+                                {prefix.map(|(prefix, route)| view! {
+                                    <span class="topbar-crumb-sep" aria-hidden="true">"/"</span>
+                                    <RouteLink route=route on_navigate=on_navigate class="topbar-crumb-btn topbar-crumb-prefix">
+                                        {prefix}
+                                    </RouteLink>
+                                })}
+                            </nav>
+                        }
+                        .into_any()
+                    }
+                }}
+
+                <Show when=move || edit.is_editing.get()>
+                    {move || {
+                        let banner = edit.editor.get().map(|ed| ed.banner);
+                        let is_saved = matches!(banner, Some(SaveBanner::Saved));
+                        let lbl = banner.as_ref().map_or("", SaveBanner::label);
+                        let cls = match banner {
+                            Some(SaveBanner::Saved) => "reader-autosave-status reader-autosave-saved",
+                            Some(SaveBanner::Conflict { .. } | SaveBanner::Error { .. }) => "reader-autosave-status reader-autosave-error",
+                            Some(SaveBanner::ValidationError(_)) => "reader-autosave-status reader-autosave-warn",
+                            _ => "reader-autosave-status",
+                        };
+                        (!lbl.is_empty() && lbl != "Ready").then(|| view! {
+                            <span class=cls role="status">
+                                {is_saved.then(|| view! { <Icon name=IconName::Check size=IconSize::Sm /> })}
+                                <span>{lbl}</span>
+                            </span>
+                        })
+                    }}
+                </Show>
+            </div>
+
+            <div class="reader-doc-controls">
+                <Show when=move || {
+                    !edit.is_editing.get() && !display_body.get().trim().is_empty()
+                }>
+                    <CopyButton
+                        copied=body_copy.signal()
+                        class="reader-copy-body-btn"
+                        copied_class="reader-copy-body-btn-done"
+                        aria_label="Copy document body"
+                        title="Copy body"
+                        on_click=on_copy_body
+                    />
+                </Show>
+                <Show when=move || {
+                    doc_state.get().and_then(Result::ok).is_some_and(|d| {
+                        d.my_access.can_write() && d.archived_at.is_none()
+                    })
+                }>
+                    <Show
+                        when=move || edit.is_editing.get()
+                        fallback=move || view! {
+                            <button
+                                type="button"
+                                class="reader-mode-toggle"
+                                disabled=move || edit.loading_full.get() || edit.lifecycle_busy.get()
+                                title="Edit document (e)"
+                                on:click=move |_| edit.start_edit()
+                            >
+                                <Icon name=IconName::Edit size=IconSize::Sm />
+                                <span>{move || if edit.loading_full.get() { "Loading..." } else { "Edit" }}</span>
+                            </button>
+                        }
+                    >
+                        <button
+                            type="button"
+                            class="reader-mode-toggle reader-mode-toggle-editing"
+                            title="Finish editing (Esc)"
+                            on:click=move |_| edit.finish_edit_now()
+                        >
+                            <Icon name=IconName::Check size=IconSize::Sm />
+                            <span>{move || if edit.is_busy.get() { "Saving..." } else { "Done" }}</span>
+                        </button>
+                    </Show>
+                </Show>
+            </div>
+        </div>
+    }
+}
+
+#[component]
+pub(super) fn ReaderReadContent(
+    id: RecordUuid,
+    api_store: StoredValue<ConsoleApi>,
+    alive: AliveGuard,
+    load_gen: GenCounter,
+    is_editing: Memo<bool>,
+    doc_state: ReadSignal<Option<Result<ContentDocumentDetailResponse, ApiClientError>>>,
+    set_doc_state: WriteSignal<Option<Result<ContentDocumentDetailResponse, ApiClientError>>>,
+    parsed_email: Memo<Option<ParsedEmailBody>>,
+    display_body: Signal<String>,
+    collapsed_sections: ReadSignal<BTreeSet<String>>,
+    set_collapsed_sections: WriteSignal<BTreeSet<String>>,
+    loading_full: ReadSignal<bool>,
+    set_loading_full: WriteSignal<bool>,
+    on_navigate_href: Callback<String>,
+    on_flash: Callback<FlashMessage>,
+    on_auth_err: Callback<ApiClientError>,
+) -> impl IntoView {
+    view! {
+        <header class="reader-doc-header">
+            <div class="reader-title-row">
+                <h1>
+                    {move || doc_state.get().and_then(Result::ok).map(|d| d.title).unwrap_or_default()}
+                </h1>
+                <Show when=move || doc_state.with(|doc| matches!(doc, Some(Ok(doc)) if doc.sensitive))>
+                    <span class="reader-status-pill reader-status-pill-sensitive" title="Assistants have to ask before they read it">
+                        <Icon name=IconName::Lock size=IconSize::Sm />
+                        "Sensitive"
+                    </span>
+                </Show>
+                {move || {
+                    let d = doc_state.get().and_then(Result::ok)?.days_left?;
+                    if d < 0 {
+                        Some(view! {
+                            <span class="reader-status-pill tabular reader-status-pill-danger">
+                                {"Expired".to_string()}
+                            </span>
+                        })
+                    } else if d == 0 {
+                        Some(view! {
+                            <span class="reader-status-pill tabular reader-status-pill-warn">
+                                {"Expires today".to_string()}
+                            </span>
+                        })
+                    } else if d <= 30 {
+                        Some(view! {
+                            <span class="reader-status-pill tabular reader-status-pill-warn">
+                                {format!("Expires in {d}d")}
+                            </span>
+                        })
+                    } else {
+                        None
+                    }
+                }}
+            </div>
+
+            {move || parsed_email.get().and_then(|p| p.envelope).map(|env| {
+                let from_str = env.from.unwrap_or_default();
+                let raw_date = env.date.unwrap_or_default();
+                let date_str = format_email_date(&raw_date);
+                let has_from = !from_str.is_empty();
+                let has_date = !date_str.is_empty();
+                (has_from || has_date).then(|| view! {
+                    <div class="reader-email-byline">
+                        {has_from.then(|| view! {
+                            <span class="reader-email-from">{from_str}</span>
+                        })}
+                        {(has_from && has_date).then(|| view! {
+                            <span class="meta-sep" aria-hidden="true">"\u{00B7}"</span>
+                        })}
+                        {has_date.then(|| view! {
+                            <span class="tabular" title=raw_date>{date_str}</span>
+                        })}
+                    </div>
+                })
+            })}
+        </header>
+
+        <article class="reader-prose">
+            {move || if display_body.get().trim().is_empty() {
+                view! { <p class="hint">"No content."</p> }.into_any()
+            } else {
+                view! {
+                    <MarkdownBodyView
+                        source=display_body
+                        on_navigate_href=on_navigate_href
+                        canonicalize_internal=ConsoleRoute::canonicalize_search
+                        collapsible=true
+                        collapsed_sections=collapsed_sections.into()
+                        on_toggle_section=Callback::new(move |hid: String| {
+                            set_collapsed_sections.update(|set| {
+                                if !set.remove(&hid) {
+                                    set.insert(hid);
+                                }
+                            });
+                        })
+                    />
+                }
+                .into_any()
+            }}
+            <Show when=move || doc_state.get().and_then(Result::ok).is_some_and(|d| d.body_truncated)>
+                <div class="reader-more">
+                    <button
+                        type="button"
+                        class="btn"
+                        disabled=move || loading_full.get()
+                        on:click=move |_| {
+                            let Some(Ok(doc)) = doc_state.get_untracked() else { return };
+                            let Some(client) = api_store.try_get_value() else { return };
+                            let Some(alive_tok) = alive.token() else { return };
+                            let Some((req_gen, gen_arc)) = load_gen.next_token() else { return };
+                            let include_arch = doc.archived_at.is_some();
+                            set_loading_full.set(true);
+                            spawn_local(async move {
+                                let res = client.document_full(id, Some(doc), include_arch).await;
+                                if !alive_tok.load(Ordering::Acquire)
+                                    || gen_arc.load(Ordering::Acquire) != req_gen
+                                {
+                                    return;
+                                }
+                                match res {
+                                    Ok(full) => {
+                                        if !is_editing.try_get_untracked().unwrap_or(false) {
+                                            let _ = set_doc_state.try_set(Some(Ok(full)));
+                                        }
+                                    }
+                                    Err(err) => {
+                                        if err.requires_auth_redirect() {
+                                            let _ = on_auth_err.try_run(err);
+                                        } else {
+                                            let _ = on_flash.try_run(FlashMessage::err(err.message));
+                                        }
+                                    }
+                                }
+                                let _ = set_loading_full.try_set(false);
+                            });
+                        }
+                    >
+                        {move || if loading_full.get() { "Loading..." } else { "Load full document" }}
+                    </button>
+                </div>
+            </Show>
+        </article>
+    }
+}

@@ -2,16 +2,13 @@ use anyhow::{Context, Result};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64_STD;
 use http::{StatusCode, header};
-use myctx::sources::{
-    EndpointBinding, ImapCredentials, ImapTlsMode, PaperlessCredentials, PaperlessEndpointBinding,
-    SourceCipher,
-};
-use myctx::{UsersUpdateArgs, update_user};
+use myctx_admin::database::connect;
+use myctx_admin::users::{UsersUpdateArgs, update_user};
 use myctx_test_support::fixtures::{TestServer, json_arr, json_str, json_uuid};
 use serde_json::json;
 
 pub async fn user_rename(env: &TestServer) -> Result<()> {
-    let ctx_pool = myctx::connect(&env.context_url).await?;
+    let ctx_pool = connect(&env.context_url).await?;
     let alice = env.alice_web().await?;
     let alice_jwt = env.alice_jwt()?;
 
@@ -19,7 +16,7 @@ pub async fn user_rename(env: &TestServer) -> Result<()> {
     let created = env
         .tool_ok(
             &alice_jwt,
-            "save_document",
+            "save_record",
             json!({
                 "space": env.alice_space,
                 "title": "Alice Pre-Rename Note",
@@ -31,7 +28,7 @@ pub async fn user_rename(env: &TestServer) -> Result<()> {
         .await?;
     let document_id = json_str(&created, "id")?.to_string();
 
-    // 2. Create 1 UUID-AAD source via Console API + 2 legacy-username-AAD sources (IMAP + Paperless)
+    // 2. Create a source with a login
     let new_src_json = alice
         .post_json(
             "/api/sources",
@@ -57,85 +54,6 @@ pub async fn user_rename(env: &TestServer) -> Result<()> {
         .await?;
     let uuid_source_id = json_uuid(&new_src_json["source"], "id")?;
 
-    let cipher = SourceCipher::new(
-        &*env
-            .config
-            .secrets
-            .parse_sources_key()?
-            .context("missing sources key")?,
-    )?;
-
-    let legacy_source_id = myctx_types::SourceUuid::now_v7();
-    let legacy_enc = cipher.encrypt_for_endpoint(
-        &EndpointBinding {
-            owner_role: &env.alice_role,
-            source_id: legacy_source_id,
-            host: "imap.legacy.example.com",
-            port: 993,
-            tls_mode: ImapTlsMode::Implicit,
-        },
-        &ImapCredentials {
-            username: "alice-legacy@example.com".to_string(),
-            password: "app-password-legacy-5678".to_string(),
-        },
-    )?;
-    sqlx::query(
-        "INSERT INTO ingest.sources
-           (id, owner_user_id, aad_owner, name, kind, config, credentials_enc, credentials_nonce, key_version)
-         VALUES ($1, $2, $3, 'Legacy AAD Mail', 'imap', $4, $5, $6, 2)",
-    )
-    .bind(legacy_source_id.as_uuid())
-    .bind(env.alice_id.as_uuid())
-    .bind(&env.alice_role)
-    .bind(json!({
-        "host": "imap.legacy.example.com",
-        "port": 993,
-        "tls_mode": "implicit",
-        "folders": ["INBOX"],
-        "default_tags": ["email"],
-        "sender_rules": [],
-        "only_matching_rules": false,
-        "save_attachments": true,
-        "max_initial_messages": 50,
-        "poll_interval_secs": 300,
-        "sync_mode": "manual"
-    }))
-    .bind(legacy_enc.ciphertext.as_slice())
-    .bind(legacy_enc.nonce.as_slice())
-    .execute(&env.ephemeral_admin_pool)
-    .await?;
-
-    let legacy_pl_id = myctx_types::SourceUuid::now_v7();
-    let legacy_pl_enc = cipher.encrypt_paperless_for_endpoint(
-        &PaperlessEndpointBinding {
-            owner_role: &env.alice_role,
-            source_id: legacy_pl_id,
-            base_url: "https://paperless.legacy.example.com",
-        },
-        &PaperlessCredentials {
-            api_token: "legacy-paperless-secret-token-xyz".to_string(),
-        },
-    )?;
-    sqlx::query(
-        "INSERT INTO ingest.sources
-           (id, owner_user_id, aad_owner, name, kind, config, credentials_enc, credentials_nonce, key_version)
-         VALUES ($1, $2, $3, 'Legacy Paperless', 'paperless', $4, $5, $6, 2)",
-    )
-    .bind(legacy_pl_id.as_uuid())
-    .bind(env.alice_id.as_uuid())
-    .bind(&env.alice_role)
-    .bind(json!({
-        "base_url": "https://paperless.legacy.example.com",
-        "default_tags": ["paperless"],
-        "include_tags": [],
-        "save_pdf": true,
-        "sync_mode": "manual"
-    }))
-    .bind(legacy_pl_enc.ciphertext.as_slice())
-    .bind(legacy_pl_enc.nonce.as_slice())
-    .execute(&env.ephemeral_admin_pool)
-    .await?;
-
     // 3. Mint pre-rename download & upload capability links
     let pre_rename_file_bytes = b"%PDF-1.4\n%Pre-rename capability bytes\n%%EOF\n";
     let uploaded_pre = env
@@ -154,7 +72,7 @@ pub async fn user_rename(env: &TestServer) -> Result<()> {
         .await?;
     let pre_file_id = json_str(&uploaded_pre, "id")?.to_string();
     let got_pre_file = env
-        .tool_ok(&alice_jwt, "get_file", json!({ "file_id": pre_file_id }))
+        .tool_ok(&alice_jwt, "get_file", json!({ "id": pre_file_id }))
         .await?;
     let pre_download_auth = json_str(&got_pre_file, "raw_download_header")?
         .strip_prefix("Authorization: ")
@@ -186,14 +104,14 @@ pub async fn user_rename(env: &TestServer) -> Result<()> {
     )
     .await?;
 
-    // 5. Pre-rename BFF Web Session remains valid and decrypts ALL 3 sources!
+    // 5. Pre-rename BFF Web Session remains valid and opens the login of the source!
     let alice_me_after = alice.get_json("/api/me").await?;
     assert_eq!(alice_me_after["authenticated"], true);
     assert_eq!(alice_me_after["user_id"], env.alice_id.to_string());
     assert_eq!(alice_me_after["user"], alice_renamed);
     assert_eq!(alice_me_after["target_space"], alice_renamed);
     let sources = json_arr(&alice_me_after, "sources")?;
-    assert_eq!(sources.len(), 3);
+    assert_eq!(sources.len(), 1);
     assert_eq!(
         sources
             .iter()
@@ -201,20 +119,6 @@ pub async fn user_rename(env: &TestServer) -> Result<()> {
             .context("missing UUID AAD source after rename")?["username"],
         "alice@gmail.com"
     );
-    assert_eq!(
-        sources
-            .iter()
-            .find(|s| s["id"] == legacy_source_id.to_string())
-            .context("missing legacy AAD source after rename")?["username"],
-        "alice-legacy@example.com"
-    );
-    assert!(
-        sources
-            .iter()
-            .any(|s| s["id"] == legacy_pl_id.to_string() && s["kind"] == "paperless"),
-        "legacy Paperless source must remain visible after rename"
-    );
-
     // 5b. Pre-rename file capability URLs work after rename!
     let dl_after = env
         .http
@@ -237,7 +141,7 @@ pub async fn user_rename(env: &TestServer) -> Result<()> {
 
     // 6. Existing pre-rename external-AS MCP JWT remains valid immediately with renamed space & circles!
     let orient_after = env.tool_ok(&alice_jwt, "orient", json!({})).await?;
-    assert_eq!(orient_after["db_user"], alice_renamed);
+    assert_eq!(orient_after["username"], alice_renamed);
     let allowed_spaces: Vec<&str> = json_arr(&orient_after, "allowed_spaces")?
         .iter()
         .filter_map(|v| v.as_str())

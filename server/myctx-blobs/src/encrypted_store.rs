@@ -4,9 +4,9 @@ use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
 use bytes::Bytes;
-use myctx_config::{RecipientPolicy, S3StoreConfig, StoreEncryptionConfig};
 use myctx_types::blob::{BlobError, BlobMeta, BlobPutResult, BlobRef, BoxFuture};
 use myctx_types::{BlobId, StoreId, StoreName};
+use secrecy::SecretString;
 use tokio::io::AsyncRead;
 use zeroize::Zeroizing;
 
@@ -14,9 +14,9 @@ use crate::blob_store::{BlobRangeStream, BlobStore, BlobStoreGc};
 use crate::crypto::{MAX_GEN_ENVELOPE_BYTES, StoreKeyRuntime};
 use crate::lcb2_codec::VerifiedBlobReport;
 use crate::local_encrypted_store::LocalEncryptedBlobStore;
+use crate::options::{EncryptedStoreOptions, EncryptionOptions, RecipientPolicy, S3Connection};
 use crate::s3::{PutCondition, S3Client};
 use crate::s3_store::S3EncryptedBlobStore;
-use crate::safe_fs::StoreLockGuard;
 
 /// Maximum pagination iterations when listing `keys/gen-*.age` envelopes in S3.
 const MAX_KEY_LIST_PAGES: usize = 1000;
@@ -28,8 +28,7 @@ pub enum EnvelopeVersion {
     /// endpoint omitted the `ETag` response header on GET (permitted for runtime opens; CAS
     /// replacement requires `Some(etag)`).
     S3Etag(Option<String>),
-    /// Lowercase 64-hex SHA-256 of the local `keys/gen-<N>.age` file (verified under exclusive
-    /// `.maintenance.lock` before atomic `renameat`).
+    /// Lowercase 64-hex SHA-256 of the local `keys/gen-<N>.age` file.
     LocalSha256(String),
 }
 
@@ -173,31 +172,28 @@ pub(crate) fn resolve_write_gen_kek(
 #[derive(Clone)]
 pub struct S3KeyEnvelopeBackend {
     client: S3Client,
-    store_config: S3StoreConfig,
+    connection: S3Connection,
 }
 
 impl std::fmt::Debug for S3KeyEnvelopeBackend {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("S3KeyEnvelopeBackend")
-            .field("bucket", &self.store_config.bucket)
-            .field("prefix", &self.store_config.prefix)
+            .field("bucket", &self.connection.bucket)
+            .field("prefix", &self.connection.prefix)
             .finish()
     }
 }
 
 impl S3KeyEnvelopeBackend {
-    pub fn new(client: S3Client, store_config: S3StoreConfig) -> Self {
-        Self {
-            client,
-            store_config,
-        }
+    pub fn new(client: S3Client, connection: S3Connection) -> Self {
+        Self { client, connection }
     }
 }
 
 impl KeyEnvelopeBackend for S3KeyEnvelopeBackend {
     fn list_generations(&self) -> BoxFuture<'_, Result<ListedGenerations>> {
         Box::pin(async move {
-            let keys_dir = self.store_config.prefix.join_key("keys");
+            let keys_dir = self.connection.prefix.join_key("keys");
             let prefix = format!("{keys_dir}/");
             let mut canonical = Vec::new();
             let mut non_canonical = Vec::new();
@@ -210,7 +206,7 @@ impl KeyEnvelopeBackend for S3KeyEnvelopeBackend {
                 if pages > MAX_KEY_LIST_PAGES {
                     anyhow::bail!(
                         "S3 ListObjectsV2 on s3://{}/{prefix} exceeded {MAX_KEY_LIST_PAGES} pages",
-                        self.store_config.bucket
+                        self.connection.bucket
                     );
                 }
                 let page = self
@@ -220,7 +216,7 @@ impl KeyEnvelopeBackend for S3KeyEnvelopeBackend {
                     .with_context(|| {
                         format!(
                             "failed listing generation envelopes at s3://{}/{prefix}",
-                            self.store_config.bucket
+                            self.connection.bucket
                         )
                     })?;
                 page.objects.into_iter().for_each(|obj| {
@@ -232,13 +228,13 @@ impl KeyEnvelopeBackend for S3KeyEnvelopeBackend {
                     let Some(next) = page.next_continuation_token else {
                         anyhow::bail!(
                             "S3 ListObjectsV2 on s3://{}/{prefix} returned IsTruncated=true without NextContinuationToken",
-                            self.store_config.bucket
+                            self.connection.bucket
                         );
                     };
                     if next.is_empty() || !seen_tokens.insert(next.clone()) {
                         anyhow::bail!(
                             "S3 ListObjectsV2 on s3://{}/{prefix} returned empty or duplicate continuation token",
-                            self.store_config.bucket
+                            self.connection.bucket
                         );
                     }
                     cursor = Some(next);
@@ -260,7 +256,7 @@ impl KeyEnvelopeBackend for S3KeyEnvelopeBackend {
 
     fn read_envelope(&self, gen_id: u32) -> BoxFuture<'_, Result<VersionedEnvelope>> {
         Box::pin(async move {
-            let key = self.store_config.gen_key_object_key(gen_id);
+            let key = self.connection.gen_key_object_key(gen_id);
             let resp = self
                 .client
                 .get_object(&key, None, None)
@@ -268,7 +264,7 @@ impl KeyEnvelopeBackend for S3KeyEnvelopeBackend {
                 .with_context(|| {
                     format!(
                         "failed fetching generation {gen_id} KEK envelope at s3://{}/{key}",
-                        self.store_config.bucket
+                        self.connection.bucket
                     )
                 })?;
             let etag = resp.etag.clone();
@@ -278,7 +274,7 @@ impl KeyEnvelopeBackend for S3KeyEnvelopeBackend {
                 .with_context(|| {
                     format!(
                         "failed reading generation {gen_id} KEK envelope s3://{}/{key}",
-                        self.store_config.bucket
+                        self.connection.bucket
                     )
                 })?;
             Ok(VersionedEnvelope {
@@ -296,7 +292,7 @@ impl KeyEnvelopeBackend for S3KeyEnvelopeBackend {
     ) -> BoxFuture<'_, Result<EnvelopeVersion>> {
         let payload = Bytes::copy_from_slice(bytes);
         Box::pin(async move {
-            let key = self.store_config.gen_key_object_key(gen_id);
+            let key = self.connection.gen_key_object_key(gen_id);
             let out = match self
                 .client
                 .put_object(
@@ -323,14 +319,14 @@ impl KeyEnvelopeBackend for S3KeyEnvelopeBackend {
                         .with_context(|| {
                             format!(
                                 "failed checking existing generation {gen_id} KEK envelope s3://{}/{key} before upload",
-                                self.store_config.bucket
+                                self.connection.bucket
                             )
                         })?
                         .is_some()
                     {
                         anyhow::bail!(
                             "generation {gen_id} KEK envelope {key:?} already exists in s3://{} (refusing to overwrite existing key)",
-                            self.store_config.bucket
+                            self.connection.bucket
                         );
                     }
                     self.client
@@ -344,7 +340,7 @@ impl KeyEnvelopeBackend for S3KeyEnvelopeBackend {
                         .with_context(|| {
                             format!(
                                 "failed uploading generation {gen_id} KEK envelope at s3://{}/{key}",
-                                self.store_config.bucket
+                                self.connection.bucket
                             )
                         })?
                 }
@@ -352,7 +348,7 @@ impl KeyEnvelopeBackend for S3KeyEnvelopeBackend {
                     return Err(anyhow::Error::new(err)).with_context(|| {
                         format!(
                             "failed creating generation {gen_id} KEK envelope at s3://{}/{key} with If-None-Match: * (refusing to overwrite existing key)",
-                            self.store_config.bucket
+                            self.connection.bucket
                         )
                     });
                 }
@@ -375,7 +371,7 @@ impl KeyEnvelopeBackend for S3KeyEnvelopeBackend {
                     "S3KeyEnvelopeBackend::replace_envelope_cas requires EnvelopeVersion::S3Etag(Some(etag))"
                 );
             };
-            let key = self.store_config.gen_key_object_key(gen_id);
+            let key = self.connection.gen_key_object_key(gen_id);
             let out = match self
                 .client
                 .put_object(
@@ -426,7 +422,7 @@ impl KeyEnvelopeBackend for S3KeyEnvelopeBackend {
                         .with_context(|| {
                             format!(
                                 "failed uploading rewrapped generation {gen_id} at s3://{}/{key}",
-                                self.store_config.bucket
+                                self.connection.bucket
                             )
                         })?
                 }
@@ -434,7 +430,7 @@ impl KeyEnvelopeBackend for S3KeyEnvelopeBackend {
                     return Err(anyhow::Error::new(err)).with_context(|| {
                         format!(
                             "failed CAS-replacing generation {gen_id} KEK envelope at s3://{}/{key}",
-                            self.store_config.bucket
+                            self.connection.bucket
                         )
                     });
                 }
@@ -444,8 +440,8 @@ impl KeyEnvelopeBackend for S3KeyEnvelopeBackend {
     }
 
     fn envelope_location(&self, gen_id: u32) -> String {
-        let key = self.store_config.gen_key_object_key(gen_id);
-        format!("s3://{}/{key}", self.store_config.bucket)
+        let key = self.connection.gen_key_object_key(gen_id);
+        format!("s3://{}/{key}", self.connection.bucket)
     }
 }
 
@@ -458,6 +454,22 @@ pub enum EncryptedStore {
 }
 
 impl EncryptedStore {
+    /// Open the store and all its generations. `identities` are not kept.
+    pub async fn open(
+        store_name: StoreName,
+        options: EncryptedStoreOptions,
+        identities: &SecretString,
+    ) -> Result<Self> {
+        Ok(match options {
+            EncryptedStoreOptions::Local(local) => Self::Local(Arc::new(
+                LocalEncryptedBlobStore::open(store_name, *local, identities).await?,
+            )),
+            EncryptedStoreOptions::S3 { store, credentials } => Self::S3(Arc::new(
+                S3EncryptedBlobStore::open(store_name, *store, &credentials, identities).await?,
+            )),
+        })
+    }
+
     pub fn store_name(&self) -> &StoreName {
         match self {
             Self::S3(s) => s.store_name(),
@@ -465,10 +477,10 @@ impl EncryptedStore {
         }
     }
 
-    pub fn encryption_config(&self) -> &StoreEncryptionConfig {
+    pub fn encryption(&self) -> &EncryptionOptions {
         match self {
-            Self::S3(s) => &s.store_config().encryption,
-            Self::Local(l) => &l.store_config().encryption,
+            Self::S3(s) => &s.options().encryption,
+            Self::Local(l) => &l.options().encryption,
         }
     }
 
@@ -479,8 +491,8 @@ impl EncryptedStore {
         }
     }
 
-    pub fn store_id(&self) -> Result<StoreId> {
-        self.encryption_config().require_store_id()
+    pub fn store_id(&self) -> StoreId {
+        self.encryption().store_id
     }
 
     pub fn as_blob_store(&self) -> Arc<dyn BlobStore> {
@@ -494,15 +506,6 @@ impl EncryptedStore {
         match self {
             Self::S3(s) => s.clone(),
             Self::Local(l) => l.clone(),
-        }
-    }
-
-    /// Acquire a shared write lock on `.maintenance.lock` for `Local` encrypted stores;
-    /// returns `Ok(None)` for `S3` stores (which do not use a local maintenance lock).
-    pub async fn acquire_write_lock(&self) -> Result<Option<StoreLockGuard>, BlobError> {
-        match self {
-            Self::Local(l) => l.acquire_write_lock().await.map(Some),
-            Self::S3(_) => Ok(None),
         }
     }
 
@@ -629,8 +632,8 @@ mod tests {
         fx.mock
             .put_raw_object("keys/other.txt", b"ignored".to_vec());
 
-        let client = S3Client::new(&fx.config, &fx.credentials)?;
-        let backend = S3KeyEnvelopeBackend::new(client, fx.config);
+        let client = S3Client::new(&fx.options.connection, &fx.credentials)?;
+        let backend = S3KeyEnvelopeBackend::new(client, fx.options.connection);
         let listed = backend.list_generations().await?;
         assert_eq!(listed.canonical, vec![1, 2]);
         assert_eq!(

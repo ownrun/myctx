@@ -1,21 +1,56 @@
 use std::collections::HashSet;
 
-use myctx_core::types::{BlobRef, MAX_QUERY_CHARS, PreviewKind};
 use myctx_files::security::is_inline_preview_allowed;
 use myctx_store::documents::catalog::{ListingParams, OriginFilter};
 use myctx_store::documents::{DocumentSortOrder as SortOrder, MAX_EXPIRING_FILTER_DAYS};
-use myctx_types::FileUuid;
+use myctx_types::{
+    MAX_QUERY_CHARS, PreviewKind, RecordKind, RecordOrVersionUuid, RecordPrefix, SourcePrefix, Tag,
+};
+use serde::Deserialize;
 
 use super::dto::{
-    DocumentDetailQuery, DocumentsQuery, ParsedDetailParams, ParsedVersionDetailParams,
-    SnippetSegment, VersionDetailQuery,
+    DocumentDetailQuery, ParsedDetailParams, ParsedVersionDetailParams, SnippetSegment,
+    VersionDetailQuery,
 };
 use crate::http::{ApiErr, bad_request, parse_opt_bool};
 
+/// Raw query extractor for `GET /api/content/documents` so semantic validation preserves exact
+/// field-specific `QueryError` messages (such as `"Invalid sort parameter."`) and permissive
+/// space filtering.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct RawDocumentsQuery {
+    #[serde(default)]
+    pub q: Option<String>,
+    /// Only read by the search.
+    #[serde(default)]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub space: Option<String>,
+    #[serde(default)]
+    pub prefix: Option<String>,
+    #[serde(default)]
+    pub tag: Option<String>,
+    #[serde(default)]
+    pub tags: Option<String>,
+    #[serde(default)]
+    pub origin: Option<String>,
+    #[serde(default)]
+    pub source_prefix: Option<String>,
+    #[serde(default)]
+    pub expiring_days: Option<String>,
+    #[serde(default)]
+    pub include_archived: Option<String>,
+    #[serde(default)]
+    pub sort: Option<String>,
+    #[serde(default)]
+    pub limit: Option<String>,
+    #[serde(default)]
+    pub offset: Option<String>,
+}
+
 pub const DEFAULT_PAGE_SIZE: i64 = 30;
-const MAX_DOCUMENTS_PAGE_SIZE: i64 = 50;
+pub const MAX_DOCUMENTS_PAGE_SIZE: i64 = 50;
 pub const MAX_DOCUMENTS_OFFSET: i64 = 5_000;
-const MAX_FILTER_TAGS_COUNT: usize = 10;
 
 /// Strict allowlist for bounded JSON text attachment previews (`GET /api/content/files/{id}/text`).
 const TEXT_PREVIEW_MIMES: &[&str] = &[
@@ -49,14 +84,20 @@ pub enum QueryError {
         #[source]
         source: std::num::ParseIntError,
     },
-    #[error("Too many tag filters (maximum {MAX_FILTER_TAGS_COUNT}).")]
+    #[error("Too many tag filters (maximum {}).", Tag::MAX_PER_DOCUMENT)]
     TooManyTags,
     #[error("Invalid value for `origin`. Expected `email` or `note`.")]
     Origin,
     #[error("Invalid `source_prefix`: expected 8 to 32 hexadecimal characters.")]
     SourcePrefix,
+    #[error("Invalid `prefix`.")]
+    Prefix(#[source] <RecordPrefix as std::str::FromStr>::Err),
     #[error("Invalid sort parameter.")]
     Sort,
+    #[error("Invalid value for `kind`. Expected `document` or `file`.")]
+    Kind,
+    #[error("Missing search words in `q`.")]
+    NoWords,
     #[error("Search query exceeds maximum length of {MAX_QUERY_CHARS} characters.")]
     TooLong,
 }
@@ -81,9 +122,9 @@ pub fn parse_tags_filter(
         .chain(legacy_tag)
         .map(|part| part.trim().to_lowercase())
         .filter(|tag| !tag.is_empty() && seen.insert(tag.clone()))
-        .take(MAX_FILTER_TAGS_COUNT + 1)
+        .take(Tag::MAX_PER_DOCUMENT + 1)
         .collect();
-    if tags.len() > MAX_FILTER_TAGS_COUNT {
+    if tags.len() > Tag::MAX_PER_DOCUMENT {
         return Err(QueryError::TooManyTags);
     }
     Ok(tags)
@@ -98,13 +139,13 @@ fn parse_origin_filter(raw: Option<&str>) -> Result<Option<OriginFilter>, QueryE
         .ok_or(QueryError::Origin)
 }
 
-fn parse_source_prefix(raw: Option<&str>) -> Result<Option<String>, QueryError> {
+fn parse_source_prefix(raw: Option<&str>) -> Result<Option<SourcePrefix>, QueryError> {
     let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(None);
     };
-    let prefix =
-        myctx_types::SourcePrefix::try_new(s).map_err(|_invalid| QueryError::SourcePrefix)?;
-    Ok(Some(prefix.email_external_key_prefix()))
+    SourcePrefix::try_new(s)
+        .map(Some)
+        .map_err(|_invalid| QueryError::SourcePrefix)
 }
 
 fn parse_sort_param(raw: Option<&str>) -> Result<Option<SortOrder>, QueryError> {
@@ -116,7 +157,7 @@ fn parse_sort_param(raw: Option<&str>) -> Result<Option<SortOrder>, QueryError> 
         .ok_or(QueryError::Sort)
 }
 
-pub fn parse_documents_params(q: &DocumentsQuery) -> Result<ListingParams, QueryError> {
+pub fn parse_documents_params(q: &RawDocumentsQuery) -> Result<ListingParams, QueryError> {
     let query =
         q.q.as_deref()
             .map(str::trim)
@@ -129,6 +170,14 @@ pub fn parse_documents_params(q: &DocumentsQuery) -> Result<ListingParams, Query
     }
 
     let space = normalize_opt_filter(q.space.as_deref());
+    let prefix = q
+        .prefix
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::parse::<RecordPrefix>)
+        .transpose()
+        .map_err(QueryError::Prefix)?;
     let tags = parse_tags_filter(q.tags.as_deref(), q.tag.as_deref())?;
     let origin = parse_origin_filter(q.origin.as_deref())?;
     let source_prefix = parse_source_prefix(q.source_prefix.as_deref())?;
@@ -147,7 +196,9 @@ pub fn parse_documents_params(q: &DocumentsQuery) -> Result<ListingParams, Query
 
     Ok(ListingParams {
         query,
+        kind: Some(RecordKind::Document),
         space,
+        prefix,
         tags,
         origin,
         source_prefix,
@@ -159,38 +210,50 @@ pub fn parse_documents_params(q: &DocumentsQuery) -> Result<ListingParams, Query
     })
 }
 
-fn parse_body_page(offset: Option<&str>, size: Option<&str>) -> Result<(i32, i32), QueryError> {
-    let offset = parse_opt_i64(offset, "body_offset")?
-        .unwrap_or(0)
-        .clamp(0, i64::from(i32::MAX - 1));
-    let size = parse_opt_i64(size, "max_body_chars")?
-        .unwrap_or(50_000)
-        .clamp(1_000, 100_000);
-    Ok((offset as i32, size as i32))
+/// Documents and files together, or only one kind.
+pub fn parse_search_params(q: &RawDocumentsQuery) -> Result<ListingParams, QueryError> {
+    let params = parse_documents_params(q)?;
+    if params.query.is_none() {
+        return Err(QueryError::NoWords);
+    }
+    let kind = q
+        .kind
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::parse)
+        .transpose()
+        .map_err(|_unknown| QueryError::Kind)?
+        // A file comes from no mailbox, so these filters are only about documents.
+        .or((params.origin.is_some() || params.source_prefix.is_some())
+            .then_some(RecordKind::Document));
+    Ok(ListingParams { kind, ..params })
 }
 
-pub fn parse_detail_params(q: &DocumentDetailQuery) -> Result<ParsedDetailParams, QueryError> {
-    let (body_offset, max_body_chars) =
-        parse_body_page(q.body_offset.as_deref(), q.max_body_chars.as_deref())?;
-    let include_archived = parse_opt_bool(q.include_archived.as_deref(), "include_archived")?;
+fn clamp_body_page(offset: Option<i64>, size: Option<i64>) -> (i32, i32) {
+    let offset = offset.unwrap_or(0).clamp(0, i64::from(i32::MAX - 1));
+    let size = size.unwrap_or(50_000).clamp(1_000, 100_000);
+    (offset as i32, size as i32)
+}
 
-    Ok(ParsedDetailParams {
+pub fn parse_detail_params(q: &DocumentDetailQuery) -> ParsedDetailParams {
+    let (body_offset, max_body_chars) = clamp_body_page(q.body_offset, q.max_body_chars);
+    let include_archived = q.include_archived.unwrap_or(false);
+
+    ParsedDetailParams {
         body_offset,
         max_body_chars,
         include_archived,
-    })
+    }
 }
 
-pub fn parse_version_detail_params(
-    q: &VersionDetailQuery,
-) -> Result<ParsedVersionDetailParams, QueryError> {
-    let (body_offset, max_body_chars) =
-        parse_body_page(q.body_offset.as_deref(), q.max_body_chars.as_deref())?;
+pub fn parse_version_detail_params(q: &VersionDetailQuery) -> ParsedVersionDetailParams {
+    let (body_offset, max_body_chars) = clamp_body_page(q.body_offset, q.max_body_chars);
 
-    Ok(ParsedVersionDetailParams {
+    ParsedVersionDetailParams {
         body_offset,
         max_body_chars,
-    })
+    }
 }
 
 fn normalize_mime_essence(mime_type: &str) -> String {
@@ -223,35 +286,16 @@ pub fn classify_preview_kind(downloadable: bool, mime_type: &str) -> Option<Prev
     None
 }
 
-/// Parse `context.search`'s `ts_headline` highlight markers (`StartSel=**`, `StopSel=**`)
-/// into structured segments and a stripped plain-text snippet (never emitting raw HTML).
-pub fn parse_search_snippet(raw: &str) -> (String, Vec<SnippetSegment>) {
-    fn push_seg(segments: &mut Vec<SnippetSegment>, text: &str, highlight: bool) {
-        if text.is_empty() {
-            return;
-        }
-        if let Some(last) = segments.last_mut()
-            && last.highlight == highlight
-        {
-            last.text.push_str(text);
-            return;
-        }
-        segments.push(SnippetSegment {
-            text: text.to_string(),
-            highlight,
-        });
-    }
-
-    let mut segments = Vec::new();
-    let parts: Vec<_> = raw.split("**").collect();
-    parts.iter().enumerate().for_each(|(idx, text)| {
-        // An unmatched trailing `**` (e.g. truncated by `left(..., 260)`) does not highlight.
-        let highlight = idx % 2 == 1 && idx + 1 < parts.len();
-        push_seg(&mut segments, text, highlight);
-    });
-
-    let plain: String = segments.iter().map(|s| s.text.as_str()).collect();
-    (plain, segments)
+/// The console shows previews without Markdown bold.
+pub fn strip_bold(segments: Vec<SnippetSegment>) -> Vec<SnippetSegment> {
+    segments
+        .into_iter()
+        .map(|segment| SnippetSegment {
+            text: segment.text.replace("**", ""),
+            ..segment
+        })
+        .filter(|segment| !segment.text.is_empty())
+        .collect()
 }
 
 /// Strip Markdown table pipe/divider noise and heading `#` markers from browse/expiring
@@ -268,28 +312,9 @@ pub fn clean_browse_snippet(raw: &str) -> String {
         .join(" ")
 }
 
-/// Classify a file attachment for JSON presentation:
-/// - `downloadable = has_data || is_managed_blob_uri(external_uri)`
-/// - Hide server-internal `blob:sha256/*` and `store:<name>/v1/<uuidv7>` URIs from JSON
-///   (`external_uri: None`), keeping external references like `paperless:doc/142` or `immich:asset/...`.
-pub fn classify_file_for_ui(
-    has_data: bool,
-    external_uri: Option<&str>,
-) -> (bool, Option<BlobRef>, Option<String>) {
-    if let Some(blob_ref) = external_uri.and_then(BlobRef::parse) {
-        (true, Some(blob_ref), None)
-    } else if let Some(uri) = external_uri
-        && (uri.starts_with("blob:") || uri.starts_with("store:"))
-    {
-        // Defensively hide even malformed internal `blob:` / `store:` URIs from Console JSON.
-        (has_data, None, None)
-    } else {
-        (has_data, None, external_uri.map(str::to_string))
-    }
-}
-
-pub fn parse_file_id(raw: &str) -> Result<FileUuid, ApiErr> {
-    raw.parse::<FileUuid>()
+/// The ID of a file, or of one of its versions, as in links from before files had an ID of their own.
+pub fn parse_file_id(raw: &str) -> Result<RecordOrVersionUuid, ApiErr> {
+    raw.parse()
         .map_err(|_not_a_uuid| bad_request("Invalid file ID."))
 }
 

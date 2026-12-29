@@ -1,9 +1,8 @@
 use std::sync::Arc;
 
 use axum::http::{StatusCode, header};
-use myctx_core::config::Config;
-use myctx_core::error::AppError;
-use myctx_core::error::McpErrorCode;
+use myctx_caller::{ErrorCode, ServiceError};
+use myctx_config::Config;
 use myctx_sources::sync::SourceSyncEngine;
 use uuid::Uuid;
 
@@ -15,7 +14,6 @@ use crate::test_support::*;
 async fn email_routes_return_404_when_sources_disabled_and_401_when_signed_out()
 -> anyhow::Result<()> {
     use axum::body::Body;
-    use myctx_sources::crypto::SourceCipher;
     use tower::ServiceExt as _;
 
     let mut state = test_state(test_config()?)?;
@@ -56,15 +54,7 @@ async fn email_routes_return_404_when_sources_disabled_and_401_when_signed_out()
     }
 
     // 2. Enabled sources, unauthenticated -> fail-fast 401 before body parsing
-    let cipher = Arc::new(SourceCipher::new(&[0x42u8; 32])?);
-    state.sources = Some(myctx_sources::SourcesHandle {
-        sync: Arc::new(SourceSyncEngine::new(
-            state.config.clone(),
-            state.pools.clone(),
-            state.blobs.clone(),
-            cipher,
-        )),
-    });
+    state.sources = Some(sources_handle(&state));
     let enabled_app = router(Arc::new(state));
     for path in &paths {
         let resp = enabled_app
@@ -86,8 +76,74 @@ async fn email_routes_return_404_when_sources_disabled_and_401_when_signed_out()
     Ok(())
 }
 
+fn sources_handle(state: &ConsoleState) -> myctx_sources::SourcesHandle {
+    myctx_sources::SourcesHandle {
+        sync: Arc::new(SourceSyncEngine::new(
+            state.config.clone(),
+            state.pools.clone(),
+            state.blobs.clone(),
+        )),
+    }
+}
+
+/// `401` shows that the endpoint needs a session. The matched path shows that it is not another one with a value in
+/// its path, and the fallback that it is not another method of this path.
 #[tokio::test]
-async fn secret_and_space_routes_require_auth_and_error_details_serialize() -> anyhow::Result<()> {
+async fn serves_every_endpoint_of_the_console_only_with_a_session() -> anyhow::Result<()> {
+    use axum::body::Body;
+    use axum::extract::MatchedPath;
+    use axum::http::{Method, Request};
+    use axum::middleware::{Next, from_fn};
+    use myctx_wire::{endpoint, endpoints};
+    use tower::ServiceExt as _;
+
+    let mut state = test_state(test_config()?)?;
+    state.sources = Some(sources_handle(&state));
+    let app = router(Arc::new(state))
+        .method_not_allowed_fallback(|| async { StatusCode::METHOD_NOT_ALLOWED })
+        .layer(from_fn(|request: Request<Body>, next: Next| async move {
+            let matched = request.extensions().get::<MatchedPath>().cloned();
+            let mut response = next.run(request).await;
+            response.extensions_mut().insert(matched);
+            response
+        }));
+    let without_session = [
+        endpoints::GET_ME.address(),
+        endpoints::LIST_AUTH_PROVIDERS.address(),
+        endpoints::LOG_OUT.address(),
+    ];
+    for address in endpoints::ALL {
+        let method = match address.method {
+            endpoint::Method::Get => Method::GET,
+            endpoint::Method::Post => Method::POST,
+            endpoint::Method::Put => Method::PUT,
+            endpoint::Method::Patch => Method::PATCH,
+            endpoint::Method::Delete => Method::DELETE,
+        };
+        let request = Request::builder()
+            .method(method)
+            .uri(address.path.replace(['{', '}'], ""))
+            .header(header::ORIGIN, "https://ctx.example.com")
+            .body(Body::empty())?;
+        let expected = if without_session.contains(address) {
+            StatusCode::OK
+        } else {
+            StatusCode::UNAUTHORIZED
+        };
+        let response = app.clone().oneshot(request).await?;
+        assert_eq!(response.status(), expected, "{address:?}");
+        let matched = response.extensions().get::<Option<MatchedPath>>();
+        assert_eq!(
+            matched.and_then(Option::as_ref).map(MatchedPath::as_str),
+            Some(address.path),
+            "{address:?}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn write_routes_require_auth_and_error_details_serialize() -> anyhow::Result<()> {
     use axum::body::{Body, to_bytes};
     use tower::ServiceExt as _;
 
@@ -98,43 +154,43 @@ async fn secret_and_space_routes_require_auth_and_error_details_serialize() -> a
     for (method, path) in [
         (
             axum::http::Method::POST,
-            format!("/api/content/documents/{document_id}/files/multipart/init"),
+            "/api/content/files/multipart/init".to_string(),
         ),
         (
             axum::http::Method::PUT,
-            format!("/api/content/documents/{document_id}/files/multipart/{upload_id}/parts/1"),
+            format!("/api/content/files/multipart/{upload_id}/parts/1"),
         ),
         (
             axum::http::Method::GET,
-            format!("/api/content/documents/{document_id}/files/multipart/{upload_id}/status"),
+            format!("/api/content/files/multipart/{upload_id}/status"),
         ),
         (
             axum::http::Method::POST,
-            format!("/api/content/documents/{document_id}/files/multipart/{upload_id}/complete"),
+            format!("/api/content/files/multipart/{upload_id}/complete"),
         ),
         (
             axum::http::Method::DELETE,
-            format!("/api/content/documents/{document_id}/files/multipart/{upload_id}"),
-        ),
-        (
-            axum::http::Method::GET,
-            format!("/api/content/documents/{document_id}/secret/versions"),
-        ),
-        (
-            axum::http::Method::PUT,
-            format!("/api/content/documents/{document_id}/secret"),
-        ),
-        (
-            axum::http::Method::PUT,
-            format!("/api/content/documents/{document_id}/space"),
+            format!("/api/content/files/multipart/{upload_id}"),
         ),
         (
             axum::http::Method::POST,
-            format!("/api/content/documents/{document_id}/links"),
+            format!("/api/content/records/{document_id}/delete"),
+        ),
+        (
+            axum::http::Method::PUT,
+            format!("/api/content/records/{document_id}/sensitive"),
+        ),
+        (
+            axum::http::Method::PUT,
+            format!("/api/content/records/{document_id}/space"),
+        ),
+        (
+            axum::http::Method::POST,
+            format!("/api/content/records/{document_id}/links"),
         ),
         (
             axum::http::Method::DELETE,
-            format!("/api/content/documents/{document_id}/links"),
+            format!("/api/content/records/{document_id}/links"),
         ),
     ] {
         let resp = app
@@ -154,14 +210,14 @@ async fn secret_and_space_routes_require_auth_and_error_details_serialize() -> a
         );
     }
 
-    // Verify `app_error_response` preserves `details` (e.g. `has_secret: true`) on 409 confirmation errors.
-    let confirm_resp = app_error_response(AppError::tool_with_details(
-        McpErrorCode::SecretShareConfirmationRequired,
-        "Confirm sharing secret.",
+    // Verify `app_error_response` preserves `details` (e.g. `sensitive: true`) on 409 confirmation errors.
+    let confirm_resp = app_error_response(ServiceError::tool_with_details(
+        ErrorCode::SensitiveShareConfirmationRequired,
+        "Confirm sharing.",
         serde_json::json!({
             "document_id": document_id,
             "space": "family",
-            "has_secret": true,
+            "sensitive": true,
         }),
     ));
     assert_eq!(confirm_resp.status(), StatusCode::CONFLICT);
@@ -174,14 +230,17 @@ async fn secret_and_space_routes_require_auth_and_error_details_serialize() -> a
     );
     let bytes = to_bytes(confirm_resp.into_body(), 4096).await?;
     let json: serde_json::Value = serde_json::from_slice(&bytes)?;
-    assert_eq!(json["code"], "secret_share_confirmation_required");
-    assert_eq!(json["error"]["code"], "secret_share_confirmation_required");
-    assert_eq!(json["error"]["details"]["has_secret"], true);
+    assert_eq!(json["code"], "sensitive_share_confirmation_required");
+    assert_eq!(
+        json["error"]["code"],
+        "sensitive_share_confirmation_required"
+    );
+    assert_eq!(json["error"]["details"]["sensitive"], true);
 
     // Verify `VersionConflict` maps to 409 `version_conflict` without stray `details`.
-    let conflict_resp = app_error_response(AppError::tool(
-        McpErrorCode::VersionConflict,
-        "Secret was modified concurrently; refresh and try again.",
+    let conflict_resp = app_error_response(ServiceError::tool(
+        ErrorCode::VersionConflict,
+        "The document was modified concurrently; refresh and try again.",
     ));
     assert_eq!(conflict_resp.status(), StatusCode::CONFLICT);
     let c_bytes = to_bytes(conflict_resp.into_body(), 4096).await?;
@@ -293,7 +352,7 @@ async fn removed_admin_and_broker_routes_return_404_and_auth_routes_require_sess
         );
     }
 
-    // Signed-out /api/me exposes oidc_display_name and allow_secrets without removed admin/vault fields.
+    // Signed-out /api/me exposes oidc_display_name without removed admin/vault fields.
     let me_resp = app
         .clone()
         .oneshot(
@@ -306,7 +365,6 @@ async fn removed_admin_and_broker_routes_return_404_and_auth_routes_require_sess
     let me_bytes = to_bytes(me_resp.into_body(), 4096).await?;
     let me_json: serde_json::Value = serde_json::from_slice(&me_bytes)?;
     assert_eq!(me_json["authenticated"], false);
-    assert_eq!(me_json["allow_secrets"], false);
     assert_eq!(me_json["oidc_display_name"], "Pocket ID");
     assert!(me_json.get("is_admin").is_none());
     assert!(me_json.get("can_access_vault").is_none());
@@ -365,9 +423,8 @@ provider = "rauthy"
 [files]
 blob_dir = "/tmp/myctx-console-multi-test"
 "#;
-    let secrets = myctx_core::config::RuntimeSecrets::empty_for_db_url(
-        "postgres://myctx_mcp:pw@127.0.0.1/context",
-    );
+    let secrets =
+        myctx_config::RuntimeSecrets::empty_for_db_url("postgres://myctx_mcp:pw@127.0.0.1/context");
     let app = router(Arc::new(test_state(Config::from_toml_and_secrets(
         toml, secrets,
     )?)?));
@@ -448,7 +505,6 @@ blob_dir = "/tmp/myctx-console-multi-test"
     let me_json: serde_json::Value =
         serde_json::from_slice(&to_bytes(me_resp.into_body(), 16_384).await?)?;
     assert_eq!(me_json["authenticated"], false);
-    assert_eq!(me_json["allow_secrets"], false);
     assert_eq!(me_json["oidc_display_name"], "Rauthy");
 
     Ok(())
@@ -461,19 +517,19 @@ async fn patch_document_requires_session_before_reading_body() -> anyhow::Result
 
     let state = Arc::new(test_state(test_config()?)?);
 
-    // 1. Unauthenticated PATCH /api/content/documents/{id} fails fast with 401 + no-store + JSON envelope
+    // 1. Unauthenticated PATCH /api/content/records/{id} fails fast with 401 + no-store + JSON envelope
     //    even with a >64 KiB body (pre-body session middleware).
     let app = router(state.clone());
     let document_id = Uuid::now_v7();
     let large_body = format!(
-        r#"{{"expected_version":1,"body":"{}"}}"#,
+        r#"{{"expected_revision":1,"body":"{}"}}"#,
         "a".repeat(80 * 1024)
     );
     let unauth_resp = app
         .oneshot(
             axum::http::Request::builder()
                 .method(axum::http::Method::PATCH)
-                .uri(format!("/api/content/documents/{document_id}"))
+                .uri(format!("/api/content/records/{document_id}"))
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(large_body))?,
         )

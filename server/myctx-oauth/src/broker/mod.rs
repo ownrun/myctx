@@ -10,11 +10,13 @@ use std::sync::Arc;
 use std::time::Duration as StdDuration;
 
 use anyhow::{Context, Result};
-use myctx_core::config::Config;
+use myctx_config::Config;
 use myctx_core::db::DbPools;
 use tokio::sync::{Mutex, RwLock};
 
-pub use self::callback::{CallbackError, CallbackQuery, SignIn, complete_callback};
+pub use self::callback::{
+    CallbackError, CallbackQuery, CallbackRedirectError, SignIn, complete_callback,
+};
 pub use self::invite::{InviteError, PendingInvite};
 pub use self::logout::{Backchannel, LogoutError};
 pub use self::oidc::{AccessTokenVerifyError, verify_access_token_detailed};
@@ -33,11 +35,9 @@ pub use self::repo::InviteSummary;
 pub use self::repo::{TestAuthStore, TestInvite};
 pub use self::session::sanitize_web_return_to;
 pub use self::session::{
-    AUTH_TX_COOKIE_NAME, AuthCookie, AuthPruneCounts, ConsoleSessionError, WEB_SESSION_COOKIE_NAME,
-    WebSessionUser, compute_pkce_s256, decode_identity_id, encode_identity_id,
-    generate_random_token, hash_token,
+    AUTH_TX_TTL, AuthPruneCounts, ConsoleSessionError, SignInStart, WebSessionUser,
+    compute_pkce_s256, decode_identity_id, encode_identity_id, generate_random_token,
 };
-use self::session::{AUTH_TX_TTL, INVITE_CSRF_TTL};
 #[cfg(any(test, feature = "test-util"))]
 use crate::db::UserIdentity;
 
@@ -123,10 +123,14 @@ impl OAuthState {
     }
 
     #[cfg(any(test, feature = "test-util"))]
-    pub async fn clear_oidc_refresh_cooldowns_for_test(&self) {
+    pub async fn age_oidc_refreshes_for_test(&self, by: std::time::Duration) {
         for provider in &self.providers {
-            provider.discovery.write().await.last_refresh_attempt = None;
-            provider.jwks.write().await.last_refresh_attempt = None;
+            let mut discovery = provider.discovery.write().await;
+            discovery.last_refresh_attempt = discovery
+                .last_refresh_attempt
+                .and_then(|at| at.checked_sub(by));
+            let mut jwks = provider.jwks.write().await;
+            jwks.last_refresh_attempt = jwks.last_refresh_attempt.and_then(|at| at.checked_sub(by));
         }
     }
 
@@ -167,52 +171,5 @@ impl OAuthState {
 
     fn default_provider(&self) -> &OidcProviderRuntime {
         &self.providers[0]
-    }
-
-    pub fn is_https(&self) -> bool {
-        self.config
-            .server
-            .public_base_url_trimmed()
-            .starts_with("https://")
-    }
-
-    pub fn web_session_cookie_name(&self) -> &'static str {
-        AuthCookie::WebSession.name(self.is_https())
-    }
-
-    pub fn auth_tx_cookie_name(&self) -> &'static str {
-        AuthCookie::AuthTx.name(self.is_https())
-    }
-
-    pub fn invite_csrf_cookie_name(&self) -> &'static str {
-        AuthCookie::InviteCsrf.name(self.is_https())
-    }
-
-    pub fn build_web_session_cookie(&self, raw_token: &str) -> String {
-        AuthCookie::WebSession.build_set(
-            self.is_https(),
-            raw_token,
-            self.config.auth.sessions.absolute_ttl,
-        )
-    }
-
-    pub fn build_clear_web_session_cookie(&self) -> String {
-        AuthCookie::WebSession.build_clear(self.is_https())
-    }
-
-    pub fn build_auth_tx_cookie(&self, raw_tx: &str) -> String {
-        AuthCookie::AuthTx.build_set(self.is_https(), raw_tx, AUTH_TX_TTL)
-    }
-
-    pub fn build_clear_auth_tx_cookie(&self) -> String {
-        AuthCookie::AuthTx.build_clear(self.is_https())
-    }
-
-    pub fn build_invite_csrf_cookie(&self, csrf_token: &str) -> String {
-        AuthCookie::InviteCsrf.build_set(self.is_https(), csrf_token, INVITE_CSRF_TTL)
-    }
-
-    pub fn build_clear_invite_csrf_cookie(&self) -> String {
-        AuthCookie::InviteCsrf.build_clear(self.is_https())
     }
 }

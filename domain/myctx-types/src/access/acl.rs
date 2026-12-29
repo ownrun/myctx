@@ -112,7 +112,7 @@ impl CircleAccess {
     }
 }
 
-/// Persisted decision state of a secret approval row (`pending`, `once`, `always`).
+/// How long an approval lasts, as the person chooses it.
 #[derive(
     Debug,
     Clone,
@@ -128,65 +128,60 @@ impl CircleAccess {
     EnumString,
     VariantArray,
 )]
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 #[strum(serialize_all = "snake_case")]
-pub enum ApprovalDecision {
+pub enum ApprovalTime {
+    TenMinutes,
+    OneDay,
+    /// Until the person ends it.
+    UntilEnded,
+}
+
+impl ApprovalTime {
+    pub const VARIANTS: &'static [Self] = <Self as VariantArray>::VARIANTS;
+
+    pub fn as_str(self) -> &'static str {
+        self.into()
+    }
+}
+
+/// How far an assistant got when it asked for a record.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    AsRefStr,
+    IntoStaticStr,
+    Display,
+    EnumString,
+    VariantArray,
+)]
+#[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
+pub enum AskStatus {
+    /// It can go on.
+    Approved,
+    /// The person can answer the question.
     Pending,
-    Once,
-    Always,
+    /// The person said no. It cannot ask again for a day.
+    Denied,
+    /// The sign-in or the person has too few rights for this.
+    NotAllowed,
+    Archived,
+    NotFound,
+    RateLimited,
 }
 
-impl ApprovalDecision {
+impl AskStatus {
     pub const VARIANTS: &'static [Self] = <Self as VariantArray>::VARIANTS;
 
     pub fn as_str(self) -> &'static str {
         self.into()
-    }
-
-    pub const fn is_pending(self) -> bool {
-        matches!(self, Self::Pending)
-    }
-}
-
-/// Action submitted by the Console to decide or revoke secret approval rows.
-#[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    Hash,
-    Serialize,
-    Deserialize,
-    AsRefStr,
-    IntoStaticStr,
-    Display,
-    EnumString,
-    VariantArray,
-)]
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[serde(rename_all = "snake_case")]
-#[strum(serialize_all = "snake_case")]
-pub enum ApprovalAction {
-    Once,
-    Always,
-    Deny,
-    Revoke,
-    RevokeAgent,
-    RevokeConnection,
-    RevokeField,
-}
-
-impl ApprovalAction {
-    pub const VARIANTS: &'static [Self] = <Self as VariantArray>::VARIANTS;
-
-    pub fn as_str(self) -> &'static str {
-        self.into()
-    }
-
-    pub fn parse_exact(raw: &str) -> Option<Self> {
-        raw.parse().ok()
     }
 }
 

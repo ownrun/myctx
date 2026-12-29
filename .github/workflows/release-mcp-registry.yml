@@ -1,0 +1,35 @@
+name: Release to the MCP registry
+
+on:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  publish-mcp-registry:
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Require a stable workspace version
+        run: |
+          tag=$(python3 .github/release/release.py version)
+          if [[ "$tag" == *-* ]]; then
+            echo "::error::Refusing to publish a prerelease to the MCP Registry"
+            exit 1
+          fi
+      - uses: ./.github/actions/validate-mcp
+      - name: Publish to the Official MCP Registry with GitHub OIDC
+        run: |
+          cd "$RUNNER_TEMP/mcp-registry"
+          ./mcp-publisher login github-oidc
+          ./mcp-publisher publish --skip-existing server.json

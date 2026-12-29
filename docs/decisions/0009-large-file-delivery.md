@@ -36,10 +36,11 @@ useful that way.
 | Image or PDF in a browser | Up to 25 MiB | Download |
 | Text in the console | First part, existing limit | Download for the rest |
 | Image returned to an agent | Existing inline limit | Link |
+| Text returned to an agent | Page by page, up to a size limit | Link |
 | Anything else | Never | Download |
 
 Downloads have no limit of their own. The
-[upload limit](../../examples/config/config.toml) decides how large a file can be.
+[upload limit](../../self-hosting/config.toml) decides how large a file can be.
 
 A browser needs a whole image, and often most of a PDF, before the file is
 useful. PDFs saved for web viewing can show their first page early. At
@@ -82,7 +83,10 @@ curl -sSf -H "$RAW_DOWNLOAD_HEADER" -C - -o report.zip.part "$RAW_DOWNLOAD_URL" 
 Repeat the command to resume. Any HTTP client that can set a header works the
 same way. A download that is already running can finish after the header expires.
 
-The bytes never pass through the MCP connection or the model. The client needs
+An agent can also read the text of a text file, or the text that Paperless read
+from a scan, with `text_offset`. It needs the same access as for the download.
+Such text and small images are all that passes through the MCP connection. The
+bytes of a download never do. For a download, the client needs
 somewhere to run an HTTP request and permission to reach this server. If it
 has neither, it gives `download_url` to the person. Whoever opens it uses their
 own access, not the permissions of the agent.
@@ -236,7 +240,6 @@ No migration is needed. Steps 1 and 3 are implemented. Steps 2 and 4 are not.
    [console handler](../../server/myctx-http/src/content/files.rs), which checks
    both again. Without a session it redirects to the sign-in page and comes
    back. This replaces the confirmation page, its cookie and `/f/{tok}/raw`.
-   The database keeps `mcp.activate_download` until servers that call it are gone.
 2. **Resume.** Give `ManagedBlob` an optional `ETag`. On `/f/raw`, derive it
    from the file ID and checksum instead of exposing the checksum. Honor a range
    when `If-Range` matches it exactly. Otherwise send the whole file. Answer

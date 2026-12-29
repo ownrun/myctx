@@ -1,0 +1,29 @@
+[package]
+name = "myctx-database-tests"
+version = { workspace = true }
+edition = { workspace = true }
+license = { workspace = true }
+publish = false
+description = "PostgreSQL fixtures, migration checks and transactional SQL suites for myctx"
+
+[dependencies]
+anyhow = { workspace = true }
+futures-util = { workspace = true }
+myctx-config = { workspace = true }
+myctx-database = { workspace = true }
+sqlx = { workspace = true, features = ["migrate", "uuid"] }
+tokio = { workspace = true, features = ["sync", "time"] }
+url = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+age = { workspace = true }
+myctx-admin = { workspace = true }
+myctx-keyfiles = { workspace = true }
+myctx-sealing = { workspace = true }
+myctx-types = { workspace = true }
+percent-encoding = { workspace = true }
+rstest = { workspace = true }
+
+[lints]
+workspace = true

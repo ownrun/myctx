@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
 use myctx_types::blob::{LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES};
-use myctx_types::{AuthScope, BlobId, StoreId, StoreName};
+use myctx_types::{AuthScope, StoreId, StoreName};
 use rstest::rstest;
 use secrecy::{ExposeSecret, SecretString};
 
@@ -20,10 +20,8 @@ fn minimal_secrets() -> RuntimeSecrets {
         oidc_client_secret_paths: HashMap::new(),
         introspection_client_secret: None,
         introspection_client_secret_path: None,
-        sources_key: None,
-        sources_key_path: None,
-        secrets_key: None,
-        secrets_key_path: None,
+        server_key: None,
+        server_key_path: None,
         embedding_profiles: Default::default(),
         store_secrets: HashMap::new(),
     }
@@ -49,7 +47,6 @@ allowed_groups = ["myctx"]
         cfg.server.public_base_url_trimmed(),
         "https://ctx.example.com"
     );
-    assert!(!cfg.server.allow_secrets);
     assert!(!cfg.server.public_tool_list);
     assert_eq!(
         cfg.server.canonical_allowed_origins().len(),
@@ -95,7 +92,6 @@ fn server_origins_none_and_additional_work() -> Result<()> {
     let toml = r#"
 [server]
 public_base_url = "http://localhost:8090"
-allow_secrets = true
 
 [server.origins]
 base = "none"
@@ -108,7 +104,6 @@ internal_url = "http://rauthy:8085"
 forward_public_host = true
 "#;
     let cfg = Config::from_toml_and_secrets(toml, minimal_secrets())?;
-    assert!(cfg.server.allow_secrets);
     assert_eq!(
         cfg.server.canonical_allowed_origins(),
         &["https://app.example.com".to_string()]
@@ -497,7 +492,7 @@ required_scopes = ["context:read", "context:write"]
 fn inline_config_overrides_the_image_path_without_falling_back_on_invalid_input() -> Result<()> {
     let file = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../examples/config/config.toml"
+        "/../../self-hosting/config.toml"
     );
     let from_file = Config::read_config_from(Err(std::env::VarError::NotPresent), file.into())?;
     assert_eq!(from_file.source, file);
@@ -549,18 +544,49 @@ fn config_path_resolution_uses_only_myctx_config() {
     );
 }
 
-#[test]
-fn normalize_database_url_strips_sslrootcert_and_rewrites_unix_socket() {
-    assert_eq!(
-        normalize_database_url(
-            "postgres://u:p@127.0.0.1/db?sslrootcert=system&sslmode=verify-full"
-        ),
-        "postgres://u:p@127.0.0.1/db?sslmode=verify-full"
-    );
-    assert_eq!(
-        normalize_database_url("postgresql://context@/context?host=/var/run/postgresql"),
-        "postgresql:///context?user=context&host=/var/run/postgresql"
-    );
+#[rstest]
+#[case::no_query(
+    "postgresql://user:pass@db.example:5432/context",
+    "postgresql://user:pass@db.example:5432/context"
+)]
+#[case::only_sslrootcert_system(
+    "postgresql://user:pass@db.example:5432/context?sslrootcert=system",
+    "postgresql://user:pass@db.example:5432/context"
+)]
+#[case::strips_trailing_sslrootcert_system(
+    "postgresql://user:pass@db.example:5432/context?sslmode=verify-full&sslrootcert=system",
+    "postgresql://user:pass@db.example:5432/context?sslmode=verify-full"
+)]
+#[case::strips_leading_sslrootcert_system(
+    "postgresql://user:pass@db.example:5432/context?sslrootcert=system&connect_timeout=10",
+    "postgresql://user:pass@db.example:5432/context?connect_timeout=10"
+)]
+#[case::preserves_custom_sslrootcert_path(
+    "postgresql://user:pass@db.example:5432/context?sslmode=verify-full&sslrootcert=/etc/ssl/ca.pem",
+    "postgresql://user:pass@db.example:5432/context?sslmode=verify-full&sslrootcert=/etc/ssl/ca.pem"
+)]
+#[case::drops_empty_query_segments(
+    "postgresql://user:pass@db.example:5432/context?&&sslrootcert=system&&sslmode=require&",
+    "postgresql://user:pass@db.example:5432/context?sslmode=require"
+)]
+#[case::unix_socket_peer_dsn(
+    "postgresql://context@/context?host=/run/postgresql",
+    "postgresql:///context?user=context&host=/run/postgresql"
+)]
+#[case::unix_socket_peer_dsn_strips_sslrootcert(
+    "postgres://myctx_mcp@/context?host=/run/postgresql&sslrootcert=system",
+    "postgres:///context?user=myctx_mcp&host=/run/postgresql"
+)]
+#[case::unix_socket_peer_dsn_encoded_host(
+    "postgresql://alice@/context?host=%2Frun%2Fpostgresql",
+    "postgresql:///context?user=alice&host=%2Frun%2Fpostgresql"
+)]
+#[case::non_socket_empty_host_untouched(
+    "postgresql://context@/context",
+    "postgresql://context@/context"
+)]
+fn normalize_database_url_cases(#[case] raw: &str, #[case] expected: &str) {
+    assert_eq!(normalize_database_url(raw), expected);
 }
 
 #[test]
@@ -581,12 +607,11 @@ fn parse_32_byte_key_accepts_hex_and_base64() -> Result<()> {
 fn shipped_example_configs_and_rauthy_bootstrap_are_valid() -> Result<()> {
     let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
 
-    // 1. Primary example config (`examples/config/config.toml`) must parse unconditionally.
-    let main_example_path = repo_root.join("examples/config/config.toml");
+    // 1. Primary example config (`self-hosting/config.toml`) must parse unconditionally.
+    let main_example_path = repo_root.join("self-hosting/config.toml");
     let main_toml = fs::read_to_string(&main_example_path)
         .with_context(|| format!("missing {}", main_example_path.display()))?;
     let main_cfg = Config::from_toml_and_secrets(&main_toml, minimal_secrets())?;
-    assert!(!main_cfg.server.allow_secrets);
     assert_eq!(main_cfg.auth.external_as.provider_id.as_str(), "rauthy");
     assert_eq!(
         main_cfg.auth.external_as.required_scopes,
@@ -601,17 +626,12 @@ fn shipped_example_configs_and_rauthy_bootstrap_are_valid() -> Result<()> {
         vec!["myctx".to_string()]
     );
 
-    let demo_toml = fs::read_to_string(repo_root.join("examples/demo/demo.toml"))?;
-    let demo_cfg = Config::from_toml_and_secrets(&demo_toml, minimal_secrets())?;
-    assert!(demo_cfg.server.allow_secrets);
-
     // 2. Rauthy external-AS integration config + bootstrap JSON files must parse and cross-check.
-    let rauthy_dir = repo_root.join("examples/integrations/rauthy-external-as");
+    let rauthy_dir = repo_root.join("demo");
     let rauthy_toml_path = rauthy_dir.join("myctx.toml");
     let rauthy_toml = fs::read_to_string(&rauthy_toml_path)
         .with_context(|| format!("missing {}", rauthy_toml_path.display()))?;
     let rauthy_cfg = Config::from_toml_and_secrets(&rauthy_toml, minimal_secrets())?;
-    assert!(rauthy_cfg.server.allow_secrets);
     assert_eq!(
         rauthy_cfg.auth.external_as.required_scopes_param(),
         "context:read context:write"
@@ -870,8 +890,8 @@ blob_dir = "/tmp/b"
 
 #[test]
 fn multi_store_s3_config_parses_canonicalizes_and_computes_keys() -> anyhow::Result<()> {
-    let pq1 = myctx_types::test_pq_age_recipient(1)?;
-    let pq2 = myctx_types::test_pq_age_recipient(2)?;
+    let pq1 = myctx_keyfiles::test_pq_age_recipient(1)?;
+    let pq2 = myctx_keyfiles::test_pq_age_recipient(2)?;
     let id1 = StoreId::now_v7().to_string();
     let id2 = StoreId::now_v7().to_string();
     let toml = base_toml(&format!(
@@ -920,13 +940,6 @@ blob_dir = "/var/lib/myctx/blobs"
     assert_eq!(myb2.provider_max_chunks_per_part(), 5114);
     assert_eq!(myb2.effective_upload_cutoff_bytes(&cfg.files), 8_388_608);
     assert_eq!(myb2.effective_chunks_per_part(&cfg.files), 16);
-    assert_eq!(myb2.gen_key_object_key(1), "prod/keys/gen-1.age");
-
-    let bid = BlobId::parse("01950a1b-0000-7000-8000-00000000abef")?;
-    assert_eq!(
-        myb2.blob_object_key(bid),
-        "prod/blobs/ab/ef/01950a1b-0000-7000-8000-00000000abef"
-    );
 
     // AWS 5 GiB part cap -> 5119 chunks/part
     let mut aws = myb2.clone();
@@ -940,8 +953,8 @@ blob_dir = "/var/lib/myctx/blobs"
 #[test]
 fn s3_encryption_rejects_mixed_recipients_legacy_writer_and_bad_generations() -> anyhow::Result<()>
 {
-    let pq = myctx_types::test_pq_age_recipient(7)?;
-    let classical = myctx_types::test_classical_age_recipient(9)?;
+    let pq = myctx_keyfiles::test_pq_age_recipient(7)?;
+    let classical = myctx_keyfiles::test_classical_age_recipient(9)?;
     let sid = StoreId::now_v7().to_string();
     let commitment = "0123456789abcdef".repeat(4);
 
@@ -1207,7 +1220,7 @@ fn physical_namespace_overlap_cases(
     #[case] pfx_b: &str,
     #[case] allowed: bool,
 ) -> anyhow::Result<()> {
-    let pq = myctx_types::test_pq_age_recipient(11)?;
+    let pq = myctx_keyfiles::test_pq_age_recipient(11)?;
     let id_a = StoreId::now_v7().to_string();
     let id_b = StoreId::now_v7().to_string();
     let toml = base_toml(&format!(
@@ -1227,7 +1240,7 @@ default_store = "store_a"
 
 #[test]
 fn bootstrap_mode_loads_s3_store_before_keys_init_and_rejects_strict() -> anyhow::Result<()> {
-    let pq = myctx_types::test_pq_age_recipient(21)?;
+    let pq = myctx_keyfiles::test_pq_age_recipient(21)?;
     let pre_init_toml = base_toml(&format!(
         r#"
 [files]
@@ -1416,7 +1429,7 @@ fn remote_only_verify_runtime_prereqs_skips_local_blob_dir_and_checks_file_modes
     fs::set_permissions(&ak_file, fs::Permissions::from_mode(0o600))?;
     fs::set_permissions(&id_file, fs::Permissions::from_mode(0o644))?; // too permissive!
 
-    let pq = myctx_types::test_pq_age_recipient(33)?;
+    let pq = myctx_keyfiles::test_pq_age_recipient(33)?;
     let sid = StoreId::now_v7().to_string();
     let toml = base_toml(&format!(
         r#"
@@ -1540,7 +1553,7 @@ blob_dir = "/tmp/lc-blobs"
     });
 
     // Reject max_proxied_chunks_per_part exceeding S3 store provider_max_chunks_per_part (R2 = 5114)
-    let pq = myctx_types::test_pq_age_recipient(42)?;
+    let pq = myctx_keyfiles::test_pq_age_recipient(42)?;
     let sid = StoreId::now_v7().to_string();
     let over_r2 = base_toml(&format!(
         r#"
@@ -1616,9 +1629,9 @@ fn local_enc_test_secrets(stores: &[&str]) -> anyhow::Result<RuntimeSecrets> {
 
 #[test]
 fn local_encrypted_store_parses_capabilities_and_multiplicity() -> anyhow::Result<()> {
-    let pq1 = myctx_types::test_pq_age_recipient(51)?;
-    let pq2 = myctx_types::test_pq_age_recipient(52)?;
-    let classical = myctx_types::test_classical_age_recipient(53)?;
+    let pq1 = myctx_keyfiles::test_pq_age_recipient(51)?;
+    let pq2 = myctx_keyfiles::test_pq_age_recipient(52)?;
+    let classical = myctx_keyfiles::test_classical_age_recipient(53)?;
     let id1 = StoreId::now_v7().to_string();
     let id2 = StoreId::now_v7().to_string();
     let id3 = StoreId::now_v7().to_string();
@@ -1816,7 +1829,7 @@ fn local_enc_toml(
 
 #[test]
 fn local_encrypted_rejects_mode_none_relative_path_and_max_blob_overflow() -> anyhow::Result<()> {
-    let pq = myctx_types::test_pq_age_recipient(61)?;
+    let pq = myctx_keyfiles::test_pq_age_recipient(61)?;
     let sid = StoreId::now_v7().to_string();
     let commitment = "0123456789abcdef".repeat(4);
 
@@ -1899,7 +1912,7 @@ fn local_encrypted_rejects_mode_none_relative_path_and_max_blob_overflow() -> an
 
 #[test]
 fn stage1_namespace_overlap_and_global_store_id_uniqueness() -> anyhow::Result<()> {
-    let pq = myctx_types::test_pq_age_recipient(71)?;
+    let pq = myctx_keyfiles::test_pq_age_recipient(71)?;
     let id_a = StoreId::now_v7().to_string();
     let id_b = StoreId::now_v7().to_string();
 
@@ -2029,7 +2042,7 @@ fn secret_resolution_single_s3_fallback_preserved_with_local_encrypted_and_cli_l
 -> anyhow::Result<()> {
     let local_enc = StoreName::try_new("local_enc")?;
     let myb2 = StoreName::try_new("myb2")?;
-    let pq = myctx_types::test_pq_age_recipient(81)?;
+    let pq = myctx_keyfiles::test_pq_age_recipient(81)?;
     let id_local = StoreId::now_v7().to_string();
     let id_s3 = StoreId::now_v7().to_string();
 
@@ -2174,6 +2187,44 @@ fn secret_resolution_single_s3_fallback_preserved_with_local_encrypted_and_cli_l
     )?;
     assert!(local_cli_no_id.identities.is_none());
     assert!(local_cli_no_id.identities_path.is_none());
+    assert!(
+        Config::from_toml_for_encrypted_cli_with_env(
+            &strict_toml,
+            &local_enc,
+            true,
+            lookup,
+            deny_read,
+        )
+        .is_err(),
+        "a missing identity file must fail when a command needs the identities"
+    );
+
+    // Only the shared identity file is set, and it is missing
+    let shared_only =
+        |k: &str| (k == "MYCTX_BLOBS_IDENTITIES_FILE").then(|| "/sec/missing_id".to_string());
+    let reads = std::cell::Cell::new(0);
+    let load_shared_only = |load_identities| {
+        Config::from_toml_for_encrypted_cli_with_env(
+            &strict_toml,
+            &local_enc,
+            load_identities,
+            shared_only,
+            |path| {
+                reads.set(reads.get() + 1);
+                read_f(path)
+            },
+        )
+    };
+    assert!(load_shared_only(false)?.identities.is_none());
+    assert_eq!(
+        reads.get(),
+        0,
+        "no command reads keys that it does not need"
+    );
+    let err = load_shared_only(true)
+        .err()
+        .context("a missing shared identity file must fail")?;
+    assert!(format!("{err:#}").contains("/sec/missing_id"), "{err:#}");
 
     // Unified strict CLI loader for S3Encrypted (single-S3 fallback still works!)
     let s3_cli =
@@ -2225,211 +2276,12 @@ fn secret_resolution_single_s3_fallback_preserved_with_local_encrypted_and_cli_l
     Ok(())
 }
 
-#[cfg(unix)]
-#[test]
-fn verify_runtime_prereqs_pre_mutation_downgrade_and_local_encrypted_checks() -> anyhow::Result<()>
-{
-    use std::os::unix::fs::{PermissionsExt, symlink};
-
-    let base_dir = tempfile::Builder::new()
-        .prefix("lc-prereq-r007-")
-        .tempdir()?;
-    let base = base_dir.path();
-
-    let pq = myctx_types::test_pq_age_recipient(91)?;
-    let sid = StoreId::now_v7().to_string();
-
-    // 1. LocalPlaintext with real or dangling symlink `.myctx-store`, `keys`, or `blobs`
-    //    MUST fail closed BEFORE any directory creation or chmod!
-    [".myctx-store", "keys", "blobs"]
-        .into_iter()
-        .try_for_each(|sentinel| {
-            [false, true].into_iter().try_for_each(|dangling| {
-                let cas_dir = base.join(format!("cas-{sentinel}-{dangling}"));
-                fs::create_dir_all(&cas_dir)?;
-                // Intentionally set 0755 so we can verify verify_runtime_prereqs does NOT chmod it!
-                fs::set_permissions(&cas_dir, fs::Permissions::from_mode(0o755))?;
-                let entry = cas_dir.join(sentinel);
-                if dangling {
-                    symlink(base.join("does-not-exist-target"), &entry)?;
-                } else if sentinel == ".myctx-store" {
-                    fs::write(&entry, "{}")?;
-                } else {
-                    fs::create_dir_all(&entry)?;
-                }
-
-                let toml =
-                    wrap_files_toml(&format!("[files]\nblob_dir = \"{}\"", cas_dir.display()));
-                let cfg = Config::from_toml_and_secrets(&toml, minimal_secrets())?;
-                let err = cfg
-                    .verify_runtime_prereqs()
-                    .err()
-                    .context("LocalPlaintext downgrade sentinel must fail closed")?;
-                assert!(
-                    err.to_string().contains("encrypted-store entry"),
-                    "unexpected error for {sentinel} (dangling={dangling}): {err}"
-                );
-                // Verify ZERO mutations occurred: no sha256/, no .tmp/, mode still 0755!
-                assert!(!cas_dir.join("sha256").exists());
-                assert!(!cas_dir.join(".tmp").exists());
-                assert_eq!(
-                    fs::metadata(&cas_dir)?.permissions().mode() & 0o777,
-                    0o755,
-                    "pre-mutation check must fail BEFORE chmod"
-                );
-                anyhow::Ok(())
-            })?;
-            anyhow::Ok(())
-        })?;
-
-    // 2. LocalEncrypted pointing to nonexistent directory fails closed and never creates it
-    let missing_enc = base.join("missing-enc-root");
-    let cfg_missing = Config::from_toml_and_secrets(
-        &local_enc_toml(
-            "local_enc",
-            &missing_enc.display().to_string(),
-            &sid,
-            &pq,
-            "pq-required",
-        ),
-        local_enc_test_secrets(&["local_enc"])?,
-    )?;
-    assert!(
-        cfg_missing
-            .verify_runtime_prereqs()
-            .err()
-            .is_some_and(|e| e.to_string().contains("does not exist"))
-    );
-    assert!(
-        !missing_enc.exists(),
-        "serve must never auto-create LocalEncrypted root"
-    );
-
-    // 3. LocalEncrypted missing `.myctx-store` fails closed without creating marker
-    let uninit_enc = base.join("uninit-enc-root");
-    fs::create_dir_all(&uninit_enc)?;
-    fs::set_permissions(&uninit_enc, fs::Permissions::from_mode(0o700))?;
-    let cfg_uninit = Config::from_toml_and_secrets(
-        &local_enc_toml(
-            "local_enc",
-            &uninit_enc.display().to_string(),
-            &sid,
-            &pq,
-            "pq-required",
-        ),
-        local_enc_test_secrets(&["local_enc"])?,
-    )?;
-    assert!(
-        cfg_uninit
-            .verify_runtime_prereqs()
-            .err()
-            .is_some_and(|e| e.to_string().contains(".myctx-store"))
-    );
-    assert!(!uninit_enc.join(".myctx-store").exists());
-
-    // 4. LocalEncrypted containing `sha256` (both real dir and dangling symlink) fails closed
-    [false, true].into_iter().try_for_each(|dangling| {
-        let enc_with_sha = base.join(format!("enc-with-sha-{dangling}"));
-        fs::create_dir_all(&enc_with_sha)?;
-        fs::set_permissions(&enc_with_sha, fs::Permissions::from_mode(0o700))?;
-        let marker = enc_with_sha.join(".myctx-store");
-        fs::write(&marker, "{}")?;
-        fs::set_permissions(&marker, fs::Permissions::from_mode(0o600))?;
-        if dangling {
-            symlink(base.join("missing-sha-target"), enc_with_sha.join("sha256"))?;
-        } else {
-            fs::create_dir_all(enc_with_sha.join("sha256"))?;
-        }
-        let cfg = Config::from_toml_and_secrets(
-            &local_enc_toml(
-                "local_enc",
-                &enc_with_sha.display().to_string(),
-                &sid,
-                &pq,
-                "pq-required",
-            ),
-            local_enc_test_secrets(&["local_enc"])?,
-        )?;
-        assert!(
-            cfg.verify_runtime_prereqs()
-                .err()
-                .is_some_and(|e| e.to_string().contains("sha256")),
-            "LocalEncrypted with sha256 (dangling={dangling}) must fail closed"
-        );
-        anyhow::Ok(())
-    })?;
-
-    // 5. Properly initialized LocalEncrypted (0700 root, 0600 marker, 0400 identity file) passes,
-    //    and overly permissive identity file (0644) fails!
-    let valid_enc = base.join("valid-enc-root");
-    fs::create_dir_all(&valid_enc)?;
-    fs::set_permissions(&valid_enc, fs::Permissions::from_mode(0o700))?;
-    let marker = valid_enc.join(".myctx-store");
-    fs::write(&marker, "{}")?;
-    fs::set_permissions(&marker, fs::Permissions::from_mode(0o600))?;
-    let id_file = base.join("local-identities.key");
-    fs::write(&id_file, "AGE-SECRET-KEY-PQ-1TEST")?;
-    fs::set_permissions(&id_file, fs::Permissions::from_mode(0o644))?;
-
-    let valid_toml = local_enc_toml(
-        "local_enc",
-        &valid_enc.display().to_string(),
-        &sid,
-        &pq,
-        "pq-required",
-    );
-    let mut sec = minimal_secrets();
-    sec.store_secrets.insert(
-        StoreName::try_new("local_enc")?,
-        StoreSecrets {
-            s3: None,
-            identities: Some(SecretString::from("AGE-SECRET-KEY-PQ-1TEST".to_string())),
-            identities_path: Some(id_file.clone()),
-        },
-    );
-    let cfg_valid = Config::from_toml_and_secrets(&valid_toml, sec)?;
-    assert!(
-        cfg_valid
-            .verify_runtime_prereqs()
-            .err()
-            .is_some_and(|e| e.to_string().contains("age identities file"))
-    );
-
-    fs::set_permissions(&id_file, fs::Permissions::from_mode(0o400))?;
-    cfg_valid.verify_runtime_prereqs()?;
-    // Confirm verify_runtime_prereqs did NOT create sha256/ inside LocalEncrypted
-    assert!(!valid_enc.join("sha256").exists());
-
-    // 6. Symlinked LocalEncrypted root fails closed
-    let sym_root = base.join("sym-enc-root");
-    symlink(&valid_enc, &sym_root)?;
-    let cfg_sym = Config::from_toml_and_secrets(
-        &local_enc_toml(
-            "local_enc",
-            &sym_root.display().to_string(),
-            &sid,
-            &pq,
-            "pq-required",
-        ),
-        local_enc_test_secrets(&["local_enc"])?,
-    )?;
-    assert!(
-        cfg_sym
-            .verify_runtime_prereqs()
-            .err()
-            .is_some_and(|e| e.to_string().contains("must not be a symlink"))
-    );
-
-    Ok(())
-}
-
 #[test]
 fn external_as_default_scopes_validation() -> Result<()> {
     // Stock OIDC IdP mode: OIDC-only scopes_supported/required_scopes + canonical default_scopes.
     let valid_toml = r#"
 [server]
 public_base_url = "https://ctx.example.com"
-allow_secrets = true
 
 [auth.provider]
 id = "rauthy"
@@ -2575,6 +2427,7 @@ db_statement_timeout = "1500ms"
 db_file_statement_timeout = "45s"
 mcp_request_timeout = "PT45S"
 file_request_timeout = "3m"
+trash_days = 7
 
 [auth.provider]
 issuer = "https://auth.example.com/auth/v1"
@@ -2604,6 +2457,7 @@ default_poll_interval = "10m"
     );
     assert_eq!(cfg.server.mcp_request_timeout, Duration::from_secs(45));
     assert_eq!(cfg.server.file_request_timeout, Duration::from_secs(180));
+    assert_eq!(cfg.server.trash_days, 7);
     assert_eq!(cfg.auth.sessions.idle_ttl, Duration::from_secs(604_800));
     assert_eq!(
         cfg.auth.sessions.absolute_ttl,
@@ -2683,37 +2537,5 @@ required_scopes = ["openid"]
             .map(url::Url::as_str),
         Some("http://127.0.0.1:8080/oauth/introspect")
     );
-    Ok(())
-}
-
-#[test]
-fn a_malformed_secrets_key_is_refused() -> Result<()> {
-    let blob_dir = tempfile::tempdir()?;
-    let config = |allow_secrets: bool, key: Option<&str>| {
-        let toml = format!(
-            r#"
-[server]
-public_base_url = "https://ctx.example.com"
-allow_secrets = {allow_secrets}
-
-[auth.provider]
-issuer = "https://auth.example.com/auth/v1"
-client_id = "myctx-console"
-
-[files]
-blob_dir = "{}"
-"#,
-            blob_dir.path().display()
-        );
-        let mut secrets = minimal_secrets();
-        secrets.secrets_key = key.map(SecretString::from);
-        Config::from_toml_and_secrets(&toml, secrets)?.verify_runtime_prereqs()
-    };
-    config(false, None)?;
-    config(true, Some(&"a5".repeat(32)))?;
-    // Commands such as `sync-sources` do not need it. `serve` and `doctor` check for it.
-    config(true, None)?;
-    assert!(config(true, Some("too-short")).is_err());
-    assert!(config(false, Some("too-short")).is_err());
     Ok(())
 }

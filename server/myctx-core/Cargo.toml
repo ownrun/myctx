@@ -3,31 +3,27 @@ name = "myctx-core"
 version = { workspace = true }
 edition = { workspace = true }
 license = { workspace = true }
-description = "PostgreSQL pools/transactions, error mapping, runtime types, and audit logging for myctx"
-
-[features]
-schemars = ["myctx-types/schemars"]
+description = "PostgreSQL pools and transactions, the database key, row decoding and error mapping for myctx"
 
 [dependencies]
 anyhow = { workspace = true }
-base64 = { workspace = true }
-ipnet = { workspace = true }
 jiff = { workspace = true }
 jiff-sqlx = { workspace = true }
+myctx-caller = { workspace = true }
 myctx-config = { workspace = true }
+myctx-keyfiles = { workspace = true }
+myctx-sealing = { workspace = true }
 myctx-types = { workspace = true }
-rand = { workspace = true }
 secrecy = { workspace = true }
-serde = { workspace = true }
 serde_json = { workspace = true }
-sqlx = { workspace = true, features = ["uuid", "json"] }
-thiserror = { workspace = true }
+sqlx = { workspace = true, features = ["macros", "uuid", "json"] }
 tokio = { workspace = true, features = ["sync"] }
 tracing = { workspace = true }
 uuid = { workspace = true }
+zeroize = { workspace = true }
 
 [dev-dependencies]
-rstest = { workspace = true }
+myctx-database-tests = { workspace = true }
 
 [lints]
 workspace = true

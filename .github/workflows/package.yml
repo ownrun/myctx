@@ -1,4 +1,6 @@
 name: Package
+
+# CI calls this file. Release publishes what it built, without building again.
 on:
   workflow_call:
     inputs:
@@ -11,6 +13,7 @@ permissions:
 
 jobs:
   web:
+    name: Web console
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -19,7 +22,7 @@ jobs:
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Build the console bundle once for both architectures
         run: >-
-          docker buildx build --provenance=false --file examples/integrations/docker/Dockerfile
+          docker buildx build --provenance=false --file self-hosting/docker/Dockerfile
           --target web-dist --output type=local,dest=web-dist .
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -38,8 +41,10 @@ jobs:
         include:
           - arch: amd64
             runner: ubuntu-26.04
+            download: myctx-linux-x86_64
           - arch: arm64
             runner: ubuntu-26.04-arm
+            download: myctx-linux-arm64
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -52,24 +57,33 @@ jobs:
           path: web-dist
       - name: Read the workspace version
         run: |
-          tag=$(python3 .github/release.py version)
+          tag=$(python3 .github/release/release.py version)
           echo "TAG=$tag" >> "$GITHUB_ENV"
       - name: Build the production Dockerfile
-        run: bash .github/docker/package.sh "${{ matrix.arch }}" "$TAG"
-      - name: Test the archive and extract the standalone download
-        run: bash .github/docker/smoke.sh "${{ matrix.arch }}" "$TAG"
-      - name: Bootstrap a disposable PostgreSQL cluster and resume interrupted setup
-        run: bash .github/docker/verify_bootstrap.sh dist/myctx-linux-*
-      - name: Upgrade and restore with the standalone download and the image
+        run: |
+          mcp_name=$(jq -er .name server.json)
+          image="dist/myctx-image-linux-${{ matrix.arch }}.tar"
+          mkdir dist
+          docker buildx build --platform "linux/${{ matrix.arch }}" --provenance=false \
+            --file self-hosting/docker/Dockerfile \
+            --build-context web-dist=web-dist \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.version=$TAG" \
+            --label "io.modelcontextprotocol.server.name=$mcp_name" \
+            --label org.opencontainers.image.licenses=Apache-2.0 \
+            --tag "myctx:$TAG" --output "type=docker,dest=$image" .
+          gzip -n "$image"
+      - name: Load the image and copy the Linux download out of it
+        run: |
+          docker load --input "dist/myctx-image-linux-${{ matrix.arch }}.tar.gz"
+          container=$(docker create "myctx:$TAG")
+          docker cp "$container:/usr/local/bin/myctx" "dist/${{ matrix.download }}"
+          docker rm "$container"
+      - name: Upgrade the last release with the Linux download
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash .github/docker/verify_upgrade.sh "myctx:$TAG"
-      - name: Verify production Compose installation, storage and restart
-        run: bash .github/docker/verify_compose.sh "myctx:$TAG"
-      - name: Verify one-click bootstrap, TLS routing and restart
-        run: bash one-click-deploy/tests/verify_compose.sh "myctx:$TAG"
-      - name: Exercise Railway startup against disposable PostgreSQL
-        run: bash one-click-deploy/tests/verify_railway.sh dist/myctx-linux-*
+        run: bash .github/release/verify_upgrade.sh "dist/${{ matrix.download }}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-${{ matrix.arch }}
@@ -79,8 +93,58 @@ jobs:
           overwrite: true
           retention-days: 3
 
+  agent:
+    needs: linux
+    name: Use the image as an agent
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-amd64
+          path: dist
+      - name: Load the image
+        run: docker load --input dist/myctx-image-linux-amd64.tar.gz
+      - name: Sign in, save, share, search and restore a backup
+        run: |
+          tag=$(python3 .github/release/release.py version)
+          MYCTX_IMAGE="myctx:$tag" cargo test --locked -p myctx-e2e-tests
+
+  demo:
+    needs: linux
+    name: Start the demo
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-amd64
+          path: dist
+      - name: Load the image
+        run: |
+          docker load --input dist/myctx-image-linux-amd64.tar.gz
+          echo "MYCTX_IMAGE=myctx:$(python3 .github/release/release.py version)" >> "$GITHUB_ENV"
+      - name: Start the demo
+        working-directory: demo
+        run: docker compose up --wait
+      - name: Show the logs
+        if: failure()
+        working-directory: demo
+        run: docker compose logs --tail 60
+
   bundle:
     needs: linux
+    name: Bundle
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -91,24 +155,57 @@ jobs:
           pattern: linux-*
           merge-multiple: true
           path: dist
-      - uses: ./.github/actions/setup-grype
-      - name: Scan both release archives
-        run: bash .github/docker/scan.sh
-      - name: Ensure archive copy support
-        run: bash .github/docker/setup-skopeo.sh
+      - name: Install the vulnerability scanner
+        id: grype
+        uses: anchore/scan-action/download-grype@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+        with:
+          grype-version: v0.124.0
+      # Anchore publishes a new list during the day, so the cache is named after its checksum.
+      - name: Find the current vulnerability list
+        id: list
+        run: |
+          checksum=$(curl -fsSL --retry 3 https://grype.anchore.io/databases/v6/latest.json | jq -er .checksum)
+          echo "checksum=$checksum" >> "$GITHUB_OUTPUT"
+      - name: Load the vulnerability list from the cache
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/grype/db
+          key: grype-${{ runner.os }}-v0.124.0-${{ steps.list.outputs.checksum }}
+      # Downloads the list if it was not in the cache.
+      - name: Scan the amd64 image
+        env:
+          GRYPE: ${{ steps.grype.outputs.cmd }}
+        run: |
+          gunzip -c dist/myctx-image-linux-amd64.tar.gz > "$RUNNER_TEMP/amd64.tar"
+          "$GRYPE" "docker-archive:$RUNNER_TEMP/amd64.tar" --only-fixed --fail-on high
+      - name: Scan the arm64 image
+        # Also after a finding in the amd64 image, to show the findings of both.
+        if: ${{ !cancelled() }}
+        env:
+          GRYPE: ${{ steps.grype.outputs.cmd }}
+        run: |
+          gunzip -c dist/myctx-image-linux-arm64.tar.gz > "$RUNNER_TEMP/arm64.tar"
+          "$GRYPE" "docker-archive:$RUNNER_TEMP/arm64.tar" --only-fixed --fail-on high
+      - name: Save the vulnerability list to the cache
+        if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/grype/db
+          key: ${{ steps.cache.outputs.cache-primary-key }}
       - name: Rehearse publishing both platforms to a disposable registry
-        run: bash .github/docker/verify_registry.sh
+        run: bash .github/release/verify_registry.sh
       - name: Render demo and checksum the release
         run: |
-          bash examples/demo/preview/render.sh > dist/myctx-demo.html
+          bash demo/preview/render.sh > dist/myctx-demo.html
           cd dist
           sha256sum myctx-linux-x86_64 myctx-linux-arm64 myctx-image-linux-{amd64,arm64}.tar.gz myctx-demo.html > SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: inputs.candidate || github.event_name == 'pull_request'
+        if: inputs.candidate
         with:
-          name: ${{ inputs.candidate && format('release-{0}', github.sha) || 'myctx-demo' }}
-          path: ${{ inputs.candidate && 'dist/' || 'dist/myctx-demo.html' }}
+          name: release-${{ github.sha }}
+          path: dist/
           if-no-files-found: error
           compression-level: 0
           overwrite: true
-          retention-days: ${{ inputs.candidate && 14 || 3 }}
+          retention-days: 14

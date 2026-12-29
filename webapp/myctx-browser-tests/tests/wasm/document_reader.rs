@@ -4,24 +4,23 @@ use std::time::Duration;
 
 use anyhow::Result;
 use myctx_browser_tests::fixtures::{
-    ALICE_USER_UUID, api_error, api_error_with_code, content_file_view, document_detail,
+    ALICE_USER_UUID, api_error, api_error_with_code, body_page, content_file_view, document_detail,
     empty_circles_response, empty_documents_response, empty_overview, empty_relations_response,
-    empty_secret_approvals, owner_member, secret_reveal_response, signed_in_me,
-    signed_in_secrets_me, vault_overview,
+    owner_member, signed_in_me, version_conflict,
 };
-use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
-use myctx_types::{DocumentUuid, FileUuid};
+use myctx_browser_tests::{NameMatch, Page, RouteAction, RouteRequest, WasmTestEnv};
+use myctx_types::RecordUuid;
 use myctx_wire::DocumentMemberView;
 use myctx_wire::circles::DocumentAclMutationResponse;
 use myctx_wire::content::{
     ContentDocumentDetailResponse, ContentDocumentMutationRequest, ContentDocumentMutationResponse,
     ContentFileTextResponse, UpdateContentDocumentRequest,
 };
-use serde_json::{Map, Value, json};
+use serde_json::json;
 use tokio::sync::{Mutex, Notify, watch};
 use url::Url;
 
-fn router_setup_email_doc(doc_id: DocumentUuid) -> Result<ContentDocumentDetailResponse> {
+fn router_setup_email_doc(doc_id: RecordUuid) -> Result<ContentDocumentDetailResponse> {
     let body = [
         "Email from Lee <lee@example.com> - Router Setup",
         "",
@@ -45,18 +44,16 @@ fn router_setup_email_doc(doc_id: DocumentUuid) -> Result<ContentDocumentDetailR
     doc.tags = vec!["network".to_string()];
     doc.external_key = Some("email:abc:42".to_string());
     doc.version = 2;
+    doc.revision = 2;
     doc.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 9, 0, 0);
     doc.updated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 10, 0, 0);
-    doc.has_secret = true;
-    doc.secret_version = Some(1);
-    doc.can_reveal_secret = true;
-    doc.can_manage_secret = true;
+    doc.sensitive = true;
     Ok(doc)
 }
 
 fn travel_dossier_doc(
-    doc_id: DocumentUuid,
-    file_id: FileUuid,
+    doc_id: RecordUuid,
+    file_id: RecordUuid,
     members: Vec<DocumentMemberView>,
 ) -> Result<ContentDocumentDetailResponse> {
     let mut file = content_file_view(file_id, "camping-list.txt", "text/plain");
@@ -74,10 +71,7 @@ fn travel_dossier_doc(
     doc.external_key = Some("email:0194F0A01111:42".to_string());
     doc.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
     doc.updated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
-    doc.has_secret = true;
-    doc.secret_version = Some(1);
-    doc.can_reveal_secret = true;
-    doc.can_manage_secret = true;
+    doc.sensitive = true;
     doc.members = members;
     doc.files = vec![file];
     Ok(doc)
@@ -88,8 +82,8 @@ async fn repeated_e_on_truncated_document_triggers_one_full_load_and_file_previe
 -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let doc_id = DocumentUuid::parse("88888888-8888-4888-8888-888888888888")?;
-    let file_id = FileUuid::parse("99999999-9999-4999-8999-999999999999")?;
+    let doc_id = RecordUuid::parse("88888888-8888-4888-8888-888888888888")?;
+    let file_id = RecordUuid::parse("99999999-9999-4999-8999-999999999999")?;
     let chunk_calls = Arc::new(AtomicUsize::new(0));
     let chunk_started = Arc::new(Notify::new());
     let (release_tx, release_rx) = watch::channel(false);
@@ -101,6 +95,7 @@ async fn repeated_e_on_truncated_document_triggers_one_full_load_and_file_previe
         format!("**/api/content/files/{file_id}/text*"),
         ContentFileTextResponse {
             id: file_id,
+            version: 1,
             filename: "notes.txt".to_string(),
             mime_type: "text/plain".to_string(),
             text: "Previewable text file body".to_string(),
@@ -112,7 +107,7 @@ async fn repeated_e_on_truncated_document_triggers_one_full_load_and_file_previe
 
     let chunk_calls_route = Arc::clone(&chunk_calls);
     let chunk_started_route = Arc::clone(&chunk_started);
-    page.route(format!("**/api/content/documents/{doc_id}*"), move |req| {
+    page.route(format!("**/api/content/records/{doc_id}*"), move |req| {
         let chunk_calls_route = Arc::clone(&chunk_calls_route);
         let chunk_started_route = Arc::clone(&chunk_started_route);
         let mut rx = release_rx.clone();
@@ -200,14 +195,13 @@ async fn document_reader_renders_csp_safe_image_text_email_envelope_and_toggles_
 -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let doc_id = DocumentUuid::parse("01950000-0000-7000-8000-000000000921")?;
+    let doc_id = RecordUuid::parse("01950000-0000-7000-8000-000000000921")?;
 
-    page.route_json("**/api/me", signed_in_secrets_me()?)
-        .await?;
-    page.route_json("**/api/content/overview*", vault_overview()?)
+    page.route_json("**/api/me", signed_in_me()?).await?;
+    page.route_json("**/api/content/overview*", empty_overview()?)
         .await?;
     page.route_json(
-        format!("**/api/content/documents/{doc_id}*"),
+        format!("**/api/content/records/{doc_id}*"),
         router_setup_email_doc(doc_id)?,
     )
     .await?;
@@ -247,35 +241,27 @@ async fn document_reader_renders_csp_safe_image_text_email_envelope_and_toggles_
 }
 
 #[tokio::test]
-async fn document_reader_inline_secret_bar_reveals_hides_and_owner_only_archive_confirms_with_reason()
--> Result<()> {
+async fn document_reader_owner_only_archive_confirms_with_reason() -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let doc_id = DocumentUuid::parse("01950000-0000-7000-8000-000000000921")?;
+    let doc_id = RecordUuid::parse("01950000-0000-7000-8000-000000000921")?;
     let archive_payloads: Arc<Mutex<Vec<ContentDocumentMutationRequest>>> =
         Arc::new(Mutex::new(Vec::new()));
 
-    page.route_json("**/api/me", signed_in_secrets_me()?)
-        .await?;
-    page.route_json("**/api/content/overview*", vault_overview()?)
+    page.route_json("**/api/me", signed_in_me()?).await?;
+    page.route_json("**/api/content/overview*", empty_overview()?)
         .await?;
 
     // Register general document route before specific sub-routes (LIFO).
     page.route_json(
-        format!("**/api/content/documents/{doc_id}*"),
+        format!("**/api/content/records/{doc_id}*"),
         router_setup_email_doc(doc_id)?,
-    )
-    .await?;
-
-    page.route_json(
-        format!("**/api/content/documents/{doc_id}/secret/reveal"),
-        secret_reveal_response(doc_id, 1, json!({ "wifi_pin": "884422" }))?,
     )
     .await?;
 
     let archive_payloads_route = Arc::clone(&archive_payloads);
     page.route(
-        format!("**/api/content/documents/{doc_id}/archive"),
+        format!("**/api/content/records/{doc_id}/archive"),
         move |req| {
             let archive_payloads_route = Arc::clone(&archive_payloads_route);
             async move {
@@ -297,7 +283,7 @@ async fn document_reader_inline_secret_bar_reveals_hides_and_owner_only_archive_
                 archive_payloads_route.lock().await.push(payload);
                 RouteAction::json(ContentDocumentMutationResponse {
                     id: doc_id,
-                    version: 3,
+                    revision: 3,
                     archived_at: Some(myctx_browser_tests::fixtures::utc_ts(
                         2026, 12, 20, 11, 0, 0,
                     )),
@@ -313,32 +299,16 @@ async fn document_reader_inline_secret_bar_reveals_hides_and_owner_only_archive_
         .wait_for()
         .await?;
 
-    // Inline Vault secret bar reveals fields with countdown and hides cleanly.
-    page.get_by_role("button", Some(NameMatch::exact("Reveal")))
-        .click()
-        .await?;
-    page.get_by_text(NameMatch::exact("wifi_pin"))
-        .wait_for()
-        .await?;
-    page.get_by_text(NameMatch::regex(r"Hides in \d+s"))
-        .wait_for()
-        .await?;
-    page.get_by_role("button", Some(NameMatch::exact("Hide")))
-        .click()
-        .await?;
-    assert_eq!(
-        page.get_by_text(NameMatch::exact("wifi_pin"))
-            .count()
-            .await?,
-        0
-    );
-
     // Archive opens inline confirmation bar and sends optional audit reason.
     page.get_by_role("button", Some(NameMatch::exact("Archive document")))
         .click()
         .await?;
     let payloads_before = archive_payloads.lock().await.len();
     assert_eq!(payloads_before, 0);
+    page.get_by_text("This is not encrypted, also for sensitive documents.")
+        .wait_for()
+        .await?;
+    page.screenshots("reader-archive").await?;
     page.get_by_label("Audit reason (optional)")
         .fill("Replaced router")
         .await?;
@@ -350,8 +320,9 @@ async fn document_reader_inline_secret_bar_reveals_hides_and_owner_only_archive_
     assert_eq!(
         payloads_after,
         vec![ContentDocumentMutationRequest {
-            expected_version: 2,
-            reason: Some("Replaced router".to_string()),
+            expected_revision: 2,
+            also: Vec::new(),
+            reason: Some(myctx_types::AuditReason::try_new("Replaced router")?),
         }]
     );
 
@@ -365,12 +336,13 @@ struct PolicyNotesEditorFixture {
 
 async fn setup_policy_notes_editor(
     page: &Page,
-    doc_id: DocumentUuid,
+    doc_id: RecordUuid,
     simulate_conflicts: bool,
 ) -> Result<PolicyNotesEditorFixture> {
     let mut initial_doc = document_detail(doc_id, "alice", "Policy Notes", "Initial line")?;
     initial_doc.tags = vec!["home".to_string()];
     initial_doc.version = 2;
+    initial_doc.revision = 2;
     initial_doc.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
     initial_doc.updated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 21, 0, 0, 0);
     initial_doc.members = vec![owner_member("alice")?];
@@ -387,13 +359,11 @@ async fn setup_policy_notes_editor(
         .known_users
         .push(myctx_types::Username::try_new("bob")?);
     page.route_json("**/api/circles", circles).await?;
-    page.route_json("**/api/secret-approvals*", empty_secret_approvals())
-        .await?;
 
     // Register general document route before specific relations sub-route (LIFO).
     let server_doc_route = Arc::clone(&server_doc);
     let patches_route = Arc::clone(&patches);
-    page.route(format!("**/api/content/documents/{doc_id}*"), move |req| {
+    page.route(format!("**/api/content/records/{doc_id}*"), move |req| {
         let server_doc_route = Arc::clone(&server_doc_route);
         let patches_route = Arc::clone(&patches_route);
         let patch_attempt_route = Arc::clone(&patch_attempt);
@@ -416,21 +386,23 @@ async fn setup_policy_notes_editor(
                     patches_route.lock().await.push(body.clone());
                     let attempt = patch_attempt_route.fetch_add(1, Ordering::AcqRel) + 1;
                     if simulate_conflicts && attempt == 1 {
-                        let mut err = api_error_with_code("Stale version", "version_conflict");
-                        err.error.details =
-                            Some(json!({ "current_version": 7, "updated_by": "bob" }));
-                        return RouteAction::json_status(409, err);
+                        let conflict = version_conflict(body.expected_revision, 7, "bob");
+                        return RouteAction::json_status(409, conflict);
                     }
                     if simulate_conflicts && attempt == 2 {
                         return RouteAction::json_status(
                             409,
-                            api_error_with_code("Item archived", "item_archived"),
+                            api_error_with_code(
+                                "It is archived. Restore it first.",
+                                "document_archived",
+                            ),
                         );
                     }
                     let mut doc = server_doc_route.lock().await;
                     doc.version += 1;
+                    doc.revision += 1;
                     if let Some(title) = body.title {
-                        doc.title = title;
+                        doc.title = title.into_inner();
                     }
                     if let Some(tags) = body.tags {
                         doc.tags = tags;
@@ -445,7 +417,7 @@ async fn setup_policy_notes_editor(
 
     let server_doc_rel = Arc::clone(&server_doc);
     page.route(
-        format!("**/api/content/documents/{doc_id}/relations*"),
+        format!("**/api/content/records/{doc_id}/relations*"),
         move |_| {
             let server_doc_rel = Arc::clone(&server_doc_rel);
             async move {
@@ -469,7 +441,7 @@ async fn document_editor_enforces_local_draft_version_and_user_scope_and_normali
 -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let doc_id = DocumentUuid::parse("01950000-0000-7000-8000-00000000f101")?;
+    let doc_id = RecordUuid::parse("01950000-0000-7000-8000-00000000f101")?;
     let fixture = setup_policy_notes_editor(&page, doc_id, false).await?;
 
     // 1. Stale v1 draft (same user) and v2 draft belonging to another user must NOT be offered.
@@ -481,7 +453,7 @@ async fn document_editor_enforces_local_draft_version_and_user_scope_and_normali
                 window.sessionStorage.setItem(
                     key,
                     JSON.stringify({{
-                        version: 1,
+                        revision: 1,
                         title: "Stale v1 draft",
                         body: "Stale body",
                         tags: ["old"],
@@ -493,7 +465,7 @@ async fn document_editor_enforces_local_draft_version_and_user_scope_and_normali
             window.sessionStorage.setItem(
                 "lc_doc_draft:33333333-3333-4333-8333-333333333333:{doc_id}",
                 JSON.stringify({{
-                    version: 2,
+                    revision: 2,
                     title: "Other user draft",
                     body: "Private body",
                     tags: ["other"],
@@ -524,7 +496,7 @@ async fn document_editor_enforces_local_draft_version_and_user_scope_and_normali
                 window.sessionStorage.setItem(
                     "lc_doc_draft:{ALICE_USER_UUID}:{doc_id}",
                     JSON.stringify({{
-                        version: 2,
+                        revision: 2,
                         title: "Recovered v2 title",
                         body: "Recovered line",
                         tags: ["home"],
@@ -562,7 +534,7 @@ async fn document_editor_enforces_local_draft_version_and_user_scope_and_normali
         .await?;
     let recorded_patches = fixture.patches.lock().await.clone();
     assert_eq!(recorded_patches.len(), 1);
-    assert_eq!(recorded_patches[0].expected_version, 2);
+    assert_eq!(recorded_patches[0].expected_revision, 2);
     assert_eq!(
         recorded_patches[0].tags,
         Some(vec!["home".to_string(), "taxes".to_string()])
@@ -572,11 +544,123 @@ async fn document_editor_enforces_local_draft_version_and_user_scope_and_normali
 }
 
 #[tokio::test]
+async fn done_during_an_automatic_save_closes_the_editor_after_it() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let doc_id = RecordUuid::now_v7();
+    let fixture = setup_policy_notes_editor(&page, doc_id, false).await?;
+
+    page.goto(&env.url(&format!("/?document={doc_id}"))).await?;
+    page.get_by_role("button", Some(NameMatch::exact("Edit")))
+        .click()
+        .await?;
+    // The server does not answer the save before this is dropped.
+    let no_answer = fixture.server_doc.lock().await;
+    page.get_by_label("Document title")
+        .fill("Saved by itself")
+        .await?;
+    page.get_by_role("button", Some(NameMatch::exact("Saving...")))
+        .click()
+        .await?;
+    drop(no_answer);
+
+    page.get_by_role("heading", Some(NameMatch::exact("Saved by itself")))
+        .wait_for()
+        .await?;
+    assert_eq!(fixture.patches.lock().await.len(), 1);
+    page.close().await
+}
+
+/// Answers like the server: a long text in parts, and a change only for the current revision.
+async fn one_document(
+    server: Arc<Mutex<ContentDocumentDetailResponse>>,
+    req: &RouteRequest,
+) -> Result<RouteAction> {
+    let mut doc = server.lock().await;
+    if req.method == "GET" {
+        let offset = req.query_param("body_offset");
+        return Ok(RouteAction::json(body_page(&doc, offset.as_deref())?));
+    }
+    let change = req.post_data_as::<UpdateContentDocumentRequest>()?;
+    if change.expected_revision != doc.revision {
+        let conflict = version_conflict(change.expected_revision, doc.revision, "bob");
+        return Ok(RouteAction::json_status(409, conflict));
+    }
+    if let Some(body) = change.body {
+        doc.body = body.into_inner();
+    }
+    doc.revision += 1;
+    Ok(RouteAction::json(&*doc))
+}
+
+/// The page has only the first part of a long text. The rest can already belong to a newer one.
+#[tokio::test]
+async fn a_draft_is_not_saved_over_a_newer_text() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let mut doc = document_detail(
+        RecordUuid::now_v7(),
+        "alice",
+        "Long log",
+        "Day. ".repeat(11_000),
+    )?;
+    doc.revision = 2;
+    doc.members = vec![owner_member("alice")?];
+    let id = doc.id;
+    let newer = format!("Bob was here. {}", doc.body);
+    let shared = Arc::new(Mutex::new(doc));
+    page.route_json("**/api/me", signed_in_me()?).await?;
+    page.route_json("**/api/content/overview*", empty_overview()?)
+        .await?;
+    page.route_json("**/api/circles", empty_circles_response()?)
+        .await?;
+    let server = Arc::clone(&shared);
+    page.route(format!("**/api/content/records/{id}*"), move |req| {
+        let server = Arc::clone(&server);
+        async move { RouteAction::from_result(one_document(server, &req).await) }
+    })
+    .await?;
+    page.route_json(
+        format!("**/api/content/records/{id}/relations*"),
+        empty_relations_response(id),
+    )
+    .await?;
+    let draft = json!({
+        "revision": 2, "title": "Long log", "body": "My draft", "tags": [], "tags_modified": false,
+        "saved_at_ms": 1.0,
+    });
+    page.add_init_script(&format!(
+        "sessionStorage.setItem('lc_doc_draft:{ALICE_USER_UUID}:{id}', JSON.stringify({draft}))"
+    ))
+    .await?;
+    page.goto(&env.url(&format!("/?document={id}"))).await?;
+    let restore = page.get_by_role("button", Some(NameMatch::exact("Restore draft")));
+    restore.wait_for().await?;
+    {
+        let mut doc = shared.lock().await;
+        doc.body = newer.clone();
+        doc.revision = 3;
+    }
+    restore.click().await?;
+    page.get_by_text(NameMatch::regex("was changed by bob"))
+        .wait_for()
+        .await?;
+    // Alice can still copy her draft.
+    let editor = page.get_by_label("Document Markdown body");
+    assert_eq!(editor.input_value().await?, "My draft");
+    page.get_by_role("button", Some(NameMatch::exact("Copy draft")))
+        .wait_for()
+        .await?;
+    assert!(shared.lock().await.body == newer);
+    page.close().await
+}
+
+#[tokio::test]
 async fn document_editor_formats_409_conflicts_and_reloads_latest_via_confirm_modal() -> Result<()>
 {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let doc_id = DocumentUuid::parse("01950000-0000-7000-8000-00000000f101")?;
+    let doc_id = RecordUuid::parse("01950000-0000-7000-8000-00000000f101")?;
     let fixture = setup_policy_notes_editor(&page, doc_id, true).await?;
 
     page.goto(&env.url(&format!("/?document={doc_id}"))).await?;
@@ -588,11 +672,11 @@ async fn document_editor_formats_409_conflicts_and_reloads_latest_via_confirm_mo
     title_input.wait_for().await?;
     title_input.fill("Local draft edit").await?;
 
-    // 1. First Done -> 409 version_conflict formats current_version + updated_by with Copy draft & Reload latest.
+    // 1. First Done -> 409 version_conflict names who changed it with Copy draft & Reload latest.
     page.get_by_role("button", Some(NameMatch::exact("Done")))
         .click()
         .await?;
-    page.get_by_text(NameMatch::regex("updated to v7 by bob"))
+    page.get_by_text(NameMatch::regex("was changed by bob"))
         .wait_for()
         .await?;
     page.get_by_role("button", Some(NameMatch::exact("Copy draft")))
@@ -602,7 +686,7 @@ async fn document_editor_formats_409_conflicts_and_reloads_latest_via_confirm_mo
         .wait_for()
         .await?;
 
-    // 2. Second Done -> 409 item_archived renders conflict banner without generic Retry button.
+    // 2. Second Done -> 409 document_archived renders conflict banner without generic Retry button.
     title_input.fill("Edited again").await?;
     page.get_by_role("button", Some(NameMatch::exact("Done")))
         .click()
@@ -642,8 +726,8 @@ async fn reader_expands_parent_h2_on_h3_toc_click_copies_link_and_handles_narrow
 -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let doc_id = DocumentUuid::parse("01950000-0000-7000-8000-00000000f401")?;
-    let file_id = FileUuid::parse("01950000-0000-7000-8000-00000000f402")?;
+    let doc_id = RecordUuid::parse("01950000-0000-7000-8000-00000000f401")?;
+    let file_id = RecordUuid::parse("01950000-0000-7000-8000-00000000f402")?;
     let members = vec![owner_member("alice")?];
 
     page.add_init_script(
@@ -661,16 +745,13 @@ async fn reader_expands_parent_h2_on_h3_toc_click_copies_link_and_handles_narrow
     )
     .await?;
 
-    page.route_json("**/api/me", signed_in_secrets_me()?)
-        .await?;
-    page.route_json("**/api/content/overview*", vault_overview()?)
+    page.route_json("**/api/me", signed_in_me()?).await?;
+    page.route_json("**/api/content/overview*", empty_overview()?)
         .await?;
     page.route_json("**/api/circles", empty_circles_response()?)
         .await?;
-    page.route_json("**/api/secret-approvals*", empty_secret_approvals())
-        .await?;
     page.route_json(
-        format!("**/api/content/documents/{doc_id}*"),
+        format!("**/api/content/records/{doc_id}*"),
         travel_dossier_doc(doc_id, file_id, members.clone())?,
     )
     .await?;
@@ -678,7 +759,7 @@ async fn reader_expands_parent_h2_on_h3_toc_click_copies_link_and_handles_narrow
     let mut relations = empty_relations_response(doc_id);
     relations.access.members = members;
     page.route_json(
-        format!("**/api/content/documents/{doc_id}/relations*"),
+        format!("**/api/content/records/{doc_id}/relations*"),
         relations,
     )
     .await?;
@@ -734,41 +815,25 @@ async fn reader_expands_parent_h2_on_h3_toc_click_copies_link_and_handles_narrow
 }
 
 #[tokio::test]
-async fn reader_caps_inline_secret_fields_and_filters_synced_email_hex_prefix() -> Result<()> {
+async fn reader_filters_by_the_source_of_a_synced_email() -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let doc_id = DocumentUuid::parse("01950000-0000-7000-8000-00000000f401")?;
-    let file_id = FileUuid::parse("01950000-0000-7000-8000-00000000f402")?;
+    let doc_id = RecordUuid::parse("01950000-0000-7000-8000-00000000f401")?;
+    let file_id = RecordUuid::parse("01950000-0000-7000-8000-00000000f402")?;
     let members = vec![owner_member("alice")?];
     let doc_list_requests: Arc<Mutex<Vec<Option<String>>>> = Arc::new(Mutex::new(Vec::new()));
 
-    let secret_map: Map<String, Value> = (1..=10u32)
-        .map(|i| {
-            let key = format!("field_{i:02}");
-            let val = if i == 1 {
-                "line-a\nline-b".to_string()
-            } else {
-                format!("val-{i}")
-            };
-            (key, Value::String(val))
-        })
-        .collect();
-    let secret_data = Value::Object(secret_map);
-
-    page.route_json("**/api/me", signed_in_secrets_me()?)
-        .await?;
-    page.route_json("**/api/content/overview*", vault_overview()?)
+    page.route_json("**/api/me", signed_in_me()?).await?;
+    page.route_json("**/api/content/overview*", empty_overview()?)
         .await?;
     page.route_json("**/api/circles", empty_circles_response()?)
-        .await?;
-    page.route_json("**/api/secret-approvals*", empty_secret_approvals())
         .await?;
 
     // Register general documents route before specific sub-routes (LIFO).
     let doc = travel_dossier_doc(doc_id, file_id, members.clone())?;
-    let doc_path = format!("/api/content/documents/{doc_id}");
+    let doc_path = format!("/api/content/records/{doc_id}");
     let doc_list_requests_route = Arc::clone(&doc_list_requests);
-    page.route("**/api/content/documents*", move |req| {
+    page.route("**/api/content/{documents,records}*", move |req| {
         let doc = doc.clone();
         let doc_path = doc_path.clone();
         let doc_list_requests_route = Arc::clone(&doc_list_requests_route);
@@ -794,37 +859,14 @@ async fn reader_caps_inline_secret_fields_and_filters_synced_email_hex_prefix() 
     let mut relations = empty_relations_response(doc_id);
     relations.access.members = members;
     page.route_json(
-        format!("**/api/content/documents/{doc_id}/relations*"),
+        format!("**/api/content/records/{doc_id}/relations*"),
         relations,
-    )
-    .await?;
-
-    page.route_json(
-        format!("**/api/content/documents/{doc_id}/secret/reveal"),
-        secret_reveal_response(doc_id, 1, secret_data)?,
     )
     .await?;
 
     page.goto(&env.url(&format!("/?document={doc_id}"))).await?;
 
-    // 1. Inline revealed secret caps at 6 fields with Show all 10 fields + multiline class.
-    page.get_by_role("button", Some(NameMatch::exact("Reveal")))
-        .click()
-        .await?;
-    page.get_by_role("button", Some(NameMatch::exact("Show all 10 fields")))
-        .wait_for()
-        .await?;
-    assert_eq!(page.locator(".vault-v2-row").count().await?, 6);
-    page.get_by_role("button", Some(NameMatch::exact("Show all 10 fields")))
-        .click()
-        .await?;
-    assert_eq!(page.locator(".vault-v2-row").count().await?, 10);
-    page.get_by_role("button", Some(NameMatch::exact("Show field_01")))
-        .click()
-        .await?;
-    page.locator(".vault-v2-val-multi").wait_for().await?;
-
-    // 2. Clicking Synced email provenance navigates with normalized lowercase hex source_prefix.
+    // Clicking Synced email provenance navigates with normalized lowercase hex source_prefix.
     let wait_filtered_docs = page.watch_response(|url, _| url.path() == "/api/content/documents");
     page.get_by_role("button", Some(NameMatch::regex("Synced email")))
         .click()
@@ -851,25 +893,22 @@ async fn reader_caps_inline_secret_fields_and_filters_synced_email_hex_prefix() 
 async fn reader_matches_demo_browser_selectors_for_access_share_and_attachments() -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let doc_id = DocumentUuid::parse("01950000-0000-7000-8000-00000000f401")?;
-    let file_id = FileUuid::parse("01950000-0000-7000-8000-00000000f402")?;
+    let doc_id = RecordUuid::parse("01950000-0000-7000-8000-00000000f401")?;
+    let file_id = RecordUuid::parse("01950000-0000-7000-8000-00000000f402")?;
     let members = Arc::new(Mutex::new(vec![owner_member("alice")?]));
 
-    page.route_json("**/api/me", signed_in_secrets_me()?)
-        .await?;
-    page.route_json("**/api/content/overview*", vault_overview()?)
+    page.route_json("**/api/me", signed_in_me()?).await?;
+    page.route_json("**/api/content/overview*", empty_overview()?)
         .await?;
     let mut circles = empty_circles_response()?;
     circles
         .known_users
         .push(myctx_types::Username::try_new("demo_dad")?);
     page.route_json("**/api/circles", circles).await?;
-    page.route_json("**/api/secret-approvals*", empty_secret_approvals())
-        .await?;
 
     // Register general document route before specific sub-routes (LIFO).
     let members_doc = Arc::clone(&members);
-    page.route(format!("**/api/content/documents/{doc_id}*"), move |_| {
+    page.route(format!("**/api/content/records/{doc_id}*"), move |_| {
         let members_doc = Arc::clone(&members_doc);
         async move {
             let current_members = members_doc.lock().await.clone();
@@ -882,7 +921,7 @@ async fn reader_matches_demo_browser_selectors_for_access_share_and_attachments(
 
     let members_rel = Arc::clone(&members);
     page.route(
-        format!("**/api/content/documents/{doc_id}/relations*"),
+        format!("**/api/content/records/{doc_id}/relations*"),
         move |_| {
             let members_rel = Arc::clone(&members_rel);
             async move {
@@ -895,7 +934,7 @@ async fn reader_matches_demo_browser_selectors_for_access_share_and_attachments(
     .await?;
 
     page.route(
-        format!("**/api/content/documents/{doc_id}/members"),
+        format!("**/api/content/records/{doc_id}/members"),
         move |req| {
             let members_route = Arc::clone(&members);
             async move {
@@ -912,14 +951,16 @@ async fn reader_matches_demo_browser_selectors_for_access_share_and_attachments(
                 current.push(DocumentMemberView {
                     member,
                     role: myctx_types::AclRole::Read,
-                    from_version: 1,
+                    added_at: myctx_browser_tests::fixtures::DEFAULT_TIMESTAMP,
                 });
                 RouteAction::json(DocumentAclMutationResponse {
-                    document_id: doc_id,
+                    record_id: doc_id,
+                    revision: Some(2),
                     my_access: Some(myctx_types::AclRole::Owner),
                     members: current.clone(),
                     circles: Vec::new(),
-                    has_secret: true,
+                    sensitive: true,
+                    files_not_shared: Vec::new(),
                 })
             }
         },
@@ -944,7 +985,7 @@ async fn reader_matches_demo_browser_selectors_for_access_share_and_attachments(
         .get_by_role("button", Some(NameMatch::exact("Add")))
         .click()
         .await?;
-    page.get_by_role("button", Some(NameMatch::exact("Share secret")))
+    page.get_by_role("button", Some(NameMatch::exact("Share")))
         .click()
         .await?;
     people
@@ -969,5 +1010,48 @@ async fn reader_matches_demo_browser_selectors_for_access_share_and_attachments(
         .wait_for()
         .await?;
 
+    page.close().await
+}
+
+/// A text of two million characters, which is as long as a request can be.
+#[tokio::test]
+async fn a_very_long_text_can_be_read_and_edited_to_its_end() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let doc_id = RecordUuid::parse("01950000-0000-7000-8000-00000000f501")?;
+    let day = "The quiet garden path was dry again, and Lee found the blue kite. ".repeat(3);
+    let mut body: String = (0..9_500)
+        .map(|n| format!("## Day {n}\n\n{day}\n\n"))
+        .collect();
+    body.push_str("The very last line.");
+    let doc = document_detail(doc_id, "alice", "Diary", body)?;
+
+    page.route_json("**/api/me", signed_in_me()?).await?;
+    page.route_json("**/api/content/overview*", empty_overview()?)
+        .await?;
+    page.route(
+        format!("**/api/content/records/{doc_id}*"),
+        move |req: RouteRequest| {
+            let part = body_page(&doc, req.query_param("body_offset").as_deref());
+            async move { RouteAction::from_result(part.map(RouteAction::json)) }
+        },
+    )
+    .await?;
+    page.goto(&env.url(&format!("/?document={doc_id}"))).await?;
+
+    page.get_by_role("button", Some(NameMatch::exact("Load full document")))
+        .click()
+        .await?;
+    page.wait_for_function(
+        "() => document.querySelector('.reader-prose')?.textContent.includes('The very last line.')",
+        Duration::from_millis(100),
+        Some(Duration::from_secs(60)),
+    )
+    .await?;
+
+    page.keyboard().press("e").await?;
+    let editor = page.get_by_label("Document Markdown body");
+    editor.wait_for().await?;
+    assert!(editor.input_value().await?.ends_with("The very last line."));
     page.close().await
 }

@@ -1,48 +1,65 @@
+use std::borrow::Cow;
+
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use myctx_core::error::{AppError, McpErrorCode, UploadErrorKind};
+use myctx_caller::{ErrorCode, ServiceError};
+use myctx_files::{UploadError, UploadErrorKind};
+use serde::Serialize;
 use serde_json::Value;
 
 use crate::http_util::apply_json_security_headers;
+
+#[derive(Debug, Serialize)]
+struct HttpErrorEnvelope<'a> {
+    error: HttpErrorPayload<'a>,
+}
+
+#[derive(Debug, Serialize)]
+struct HttpErrorPayload<'a> {
+    code: ErrorCode,
+    message: Cow<'a, str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    details: Option<&'a Value>,
+}
 
 pub trait HttpError {
     fn status_code(&self) -> StatusCode;
     fn into_response(self) -> Response;
 }
 
-impl HttpError for AppError {
+impl HttpError for ServiceError {
     fn status_code(&self) -> StatusCode {
         match self {
             Self::Tool { code, .. } => match code {
-                McpErrorCode::NotFound => StatusCode::NOT_FOUND,
-                McpErrorCode::QuotaExceeded => StatusCode::TOO_MANY_REQUESTS,
-                McpErrorCode::EligibilityRecheckRequired => StatusCode::UNAUTHORIZED,
-                McpErrorCode::SpaceAccessDenied
-                | McpErrorCode::VaultAccessDenied
-                | McpErrorCode::WriteAccessDenied
-                | McpErrorCode::OwnerAccessRequired
-                | McpErrorCode::CannotModifyCoOwner
-                | McpErrorCode::InsufficientScope
-                | McpErrorCode::FreshAuthRequired
-                | McpErrorCode::InviteIssuerMismatch
-                | McpErrorCode::InviteEmailMismatch
-                | McpErrorCode::UserDisabled => StatusCode::FORBIDDEN,
-                McpErrorCode::VersionConflict
-                | McpErrorCode::DocumentArchived
-                | McpErrorCode::ExternalKeyConflict
-                | McpErrorCode::LastOwnerProtected
-                | McpErrorCode::InviteLimitExceeded
-                | McpErrorCode::IdentityAlreadyLinked
-                | McpErrorCode::VerifiedEmailExists
-                | McpErrorCode::SecretShareConfirmationRequired => StatusCode::CONFLICT,
-                McpErrorCode::InvalidInput
-                | McpErrorCode::InviteInvalidOrExpired
-                | McpErrorCode::LastIdentityProtected => StatusCode::BAD_REQUEST,
-                McpErrorCode::QueryTimeout | McpErrorCode::LockTimeout => {
-                    StatusCode::SERVICE_UNAVAILABLE
-                }
-                McpErrorCode::InternalError => StatusCode::INTERNAL_SERVER_ERROR,
+                ErrorCode::NotFound => StatusCode::NOT_FOUND,
+                ErrorCode::QuotaExceeded => StatusCode::TOO_MANY_REQUESTS,
+                ErrorCode::EligibilityRecheckRequired => StatusCode::UNAUTHORIZED,
+                ErrorCode::SpaceAccessDenied
+                | ErrorCode::VaultAccessDenied
+                | ErrorCode::WriteAccessDenied
+                | ErrorCode::OwnerAccessRequired
+                | ErrorCode::CannotModifyCoOwner
+                | ErrorCode::InsufficientScope
+                | ErrorCode::ApprovalRequired
+                | ErrorCode::PersonRequired
+                | ErrorCode::FreshAuthRequired
+                | ErrorCode::InviteIssuerMismatch
+                | ErrorCode::InviteEmailMismatch
+                | ErrorCode::UserDisabled => StatusCode::FORBIDDEN,
+                ErrorCode::VersionConflict
+                | ErrorCode::DocumentArchived
+                | ErrorCode::ExternalKeyConflict
+                | ErrorCode::LastOwnerProtected
+                | ErrorCode::InviteLimitExceeded
+                | ErrorCode::IdentityAlreadyLinked
+                | ErrorCode::VerifiedEmailExists
+                | ErrorCode::SensitiveShareConfirmationRequired => StatusCode::CONFLICT,
+                ErrorCode::InvalidInput
+                | ErrorCode::InviteInvalidOrExpired
+                | ErrorCode::LastIdentityProtected => StatusCode::BAD_REQUEST,
+                ErrorCode::QueryTimeout | ErrorCode::LockTimeout => StatusCode::SERVICE_UNAVAILABLE,
+                ErrorCode::InternalError => StatusCode::INTERNAL_SERVER_ERROR,
             },
             Self::Validation(_) | Self::BadRequest(_) => StatusCode::BAD_REQUEST,
             Self::Unauthorized(_) => StatusCode::UNAUTHORIZED,
@@ -50,12 +67,6 @@ impl HttpError for AppError {
             Self::NotFound(_) => StatusCode::NOT_FOUND,
             Self::Gone(_) => StatusCode::GONE,
             Self::Conflict(_) => StatusCode::CONFLICT,
-            Self::Upload { code, .. } => match code.kind() {
-                UploadErrorKind::InvalidInput => StatusCode::BAD_REQUEST,
-                UploadErrorKind::Conflict => StatusCode::CONFLICT,
-                UploadErrorKind::LimitExceeded => StatusCode::TOO_MANY_REQUESTS,
-                UploadErrorKind::ChecksumMismatch => StatusCode::UNPROCESSABLE_ENTITY,
-            },
             Self::PayloadTooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
             Self::UnsupportedMediaType(_) => StatusCode::UNSUPPORTED_MEDIA_TYPE,
             Self::UnprocessableEntity(_) => StatusCode::UNPROCESSABLE_ENTITY,
@@ -71,8 +82,36 @@ impl HttpError for AppError {
     fn into_response(self) -> Response {
         self.log_hidden_cause();
         let status = self.status_code();
-        let mut resp = match self {
-            Self::Upload {
+        let payload = HttpErrorEnvelope {
+            error: HttpErrorPayload {
+                code: self.code(),
+                message: self.public_message(),
+                details: self.details(),
+            },
+        };
+        let mut resp = (status, Json(payload)).into_response();
+        apply_json_security_headers(resp.headers_mut());
+        resp
+    }
+}
+
+impl HttpError for UploadError {
+    fn status_code(&self) -> StatusCode {
+        match self {
+            Self::Coded { code, .. } => match code.kind() {
+                UploadErrorKind::InvalidInput => StatusCode::BAD_REQUEST,
+                UploadErrorKind::Conflict => StatusCode::CONFLICT,
+                UploadErrorKind::LimitExceeded => StatusCode::TOO_MANY_REQUESTS,
+                UploadErrorKind::ChecksumMismatch => StatusCode::UNPROCESSABLE_ENTITY,
+            },
+            Self::App(err) => err.status_code(),
+        }
+    }
+
+    fn into_response(self) -> Response {
+        let status = self.status_code();
+        match self {
+            Self::Coded {
                 code,
                 message,
                 details,
@@ -91,23 +130,20 @@ impl HttpError for AppError {
                     body.extend(map.into_iter().filter(|(k, _)| k != "code" && k != "error"));
                 }
                 body.insert("error".to_string(), Value::Object(err_obj));
-                (status, Json(Value::Object(body))).into_response()
+                let mut resp = (status, Json(Value::Object(body))).into_response();
+                apply_json_security_headers(resp.headers_mut());
+                resp
             }
-            other => {
-                let payload = other.mcp_error_payload();
-                (status, Json(payload)).into_response()
-            }
-        };
-        apply_json_security_headers(resp.headers_mut());
-        resp
+            Self::App(err) => err.into_response(),
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use axum::http::{HeaderValue, StatusCode, header};
-    use myctx_core::error::{BlobError, UploadErrorCode};
-    use myctx_types::UsernameError;
+    use myctx_files::{UploadError, UploadErrorCode};
+    use myctx_types::{BlobError, UsernameError};
 
     use super::*;
 
@@ -118,7 +154,8 @@ mod tests {
         // With a single subscriber, a parallel test that logs first can disable the log line.
         let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::new());
         for respond in [
-            HttpError::into_response as fn(AppError) -> Response,
+            HttpError::into_response as fn(ServiceError) -> Response,
+            |err: ServiceError| UploadError::App(err).into_response(),
             crate::http::app_error_response,
         ] {
             let (mut logs, writer) = std::io::pipe()?;
@@ -126,8 +163,10 @@ mod tests {
                 .with_ansi(false)
                 .with_writer(std::sync::Arc::new(writer))
                 .finish();
-            let err = AppError::Internal(anyhow::anyhow!("disk 7 offline").context("blob write"));
+            let err =
+                ServiceError::Internal(anyhow::anyhow!("disk 7 offline").context("blob write"));
             let resp = tracing::subscriber::with_default(subscriber, || respond(err));
+            assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
             let mut logged = String::new();
             logs.read_to_string(&mut logged)?;
             assert_eq!(
@@ -145,36 +184,61 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn upload_details_flattening_never_overwrites_code_or_error() -> anyhow::Result<()> {
+        let err = UploadError::coded_with_details(
+            UploadErrorCode::PartAlreadyUploaded,
+            "Part has already been uploaded.",
+            serde_json::json!({
+                "code": "spoof",
+                "error": "spoof",
+                "next_part_number": 3,
+            }),
+        );
+        let resp = err.into_response();
+        assert_eq!(resp.status(), StatusCode::CONFLICT);
+        let bytes = axum::body::to_bytes(resp.into_body(), 4096).await?;
+        let json: Value = serde_json::from_slice(&bytes)?;
+        assert_eq!(json["code"].as_str(), Some("PART_ALREADY_UPLOADED"));
+        assert_eq!(json["next_part_number"].as_u64(), Some(3));
+        assert_eq!(
+            json["error"]["code"].as_str(),
+            Some("PART_ALREADY_UPLOADED")
+        );
+        assert_eq!(
+            json["error"]["message"].as_str(),
+            Some("Part has already been uploaded.")
+        );
+        assert_eq!(json["error"]["details"]["code"].as_str(), Some("spoof"));
+        assert_eq!(json["error"]["details"]["error"].as_str(), Some("spoof"));
+        assert_eq!(
+            json["error"]["details"]["next_part_number"].as_u64(),
+            Some(3)
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn upload_codes_preserve_the_wire_contract() -> anyhow::Result<()> {
         use UploadErrorCode::*;
-        for (code, name, status, mcp_code) in [
+        for (code, name, status) in [
             (
                 InvalidPartNumber,
                 "INVALID_PART_NUMBER",
                 StatusCode::BAD_REQUEST,
-                McpErrorCode::InvalidInput,
             ),
-            (
-                PartInFlight,
-                "PART_IN_FLIGHT",
-                StatusCode::CONFLICT,
-                McpErrorCode::ExternalKeyConflict,
-            ),
+            (PartInFlight, "PART_IN_FLIGHT", StatusCode::CONFLICT),
             (
                 ChecksumMismatch,
                 "CHECKSUM_MISMATCH",
                 StatusCode::UNPROCESSABLE_ENTITY,
-                McpErrorCode::InvalidInput,
             ),
             (
                 TooManyOpenUploads,
                 "TOO_MANY_OPEN_UPLOADS",
                 StatusCode::TOO_MANY_REQUESTS,
-                McpErrorCode::LockTimeout,
             ),
         ] {
-            let err = AppError::upload(code, "test");
-            assert_eq!(err.mcp_error_payload().error.code, mcp_code);
+            let err = UploadError::coded(code, "test");
             let response = err.into_response();
             assert_eq!(response.status(), status);
             let bytes = axum::body::to_bytes(response.into_body(), 4096).await?;
@@ -189,7 +253,7 @@ mod tests {
 
     #[tokio::test]
     async fn upload_and_gone_errors_serialize_status_headers_and_fields() -> anyhow::Result<()> {
-        let gone = AppError::Gone("Upload session has expired.".to_string());
+        let gone = ServiceError::Gone("Upload session has expired.".to_string());
         assert_eq!(gone.status_code(), StatusCode::GONE);
         let gone_resp = gone.into_response();
         assert_eq!(gone_resp.status(), StatusCode::GONE);
@@ -198,7 +262,7 @@ mod tests {
             Some(&HeaderValue::from_static("no-store"))
         );
 
-        let conflict = AppError::upload_with_details(
+        let conflict = UploadError::coded_with_details(
             UploadErrorCode::PartAlreadyUploaded,
             "Part has already been uploaded.",
             serde_json::json!({ "next_part_number": 3 }),
@@ -227,176 +291,155 @@ mod tests {
             Some(3)
         );
 
-        let unproc = AppError::upload(
+        let unproc = UploadError::coded(
             UploadErrorCode::ChecksumMismatch,
             "Uploaded content SHA-256 does not match expected_sha256.",
         );
         assert_eq!(unproc.status_code(), StatusCode::UNPROCESSABLE_ENTITY);
-        assert_eq!(
-            unproc.mcp_error_payload().error.code,
-            McpErrorCode::InvalidInput
-        );
         Ok(())
     }
 
-    #[test]
-    fn acl_error_codes_serialize_and_map_http_status_codes() -> anyhow::Result<()> {
+    #[tokio::test]
+    async fn acl_error_codes_serialize_and_map_http_status_codes() -> anyhow::Result<()> {
         let cases = [
             (
-                McpErrorCode::WriteAccessDenied,
+                ErrorCode::WriteAccessDenied,
                 "WRITE_ACCESS_DENIED",
                 StatusCode::FORBIDDEN,
             ),
             (
-                McpErrorCode::OwnerAccessRequired,
+                ErrorCode::OwnerAccessRequired,
                 "OWNER_ACCESS_REQUIRED",
                 StatusCode::FORBIDDEN,
             ),
             (
-                McpErrorCode::CannotModifyCoOwner,
+                ErrorCode::CannotModifyCoOwner,
                 "CANNOT_MODIFY_CO_OWNER",
                 StatusCode::FORBIDDEN,
             ),
             (
-                McpErrorCode::LastOwnerProtected,
+                ErrorCode::LastOwnerProtected,
                 "LAST_OWNER_PROTECTED",
                 StatusCode::CONFLICT,
             ),
             (
-                McpErrorCode::InsufficientScope,
+                ErrorCode::InsufficientScope,
                 "INSUFFICIENT_SCOPE",
                 StatusCode::FORBIDDEN,
             ),
             (
-                McpErrorCode::FreshAuthRequired,
+                ErrorCode::FreshAuthRequired,
                 "FRESH_AUTH_REQUIRED",
                 StatusCode::FORBIDDEN,
             ),
             (
-                McpErrorCode::EligibilityRecheckRequired,
+                ErrorCode::EligibilityRecheckRequired,
                 "ELIGIBILITY_RECHECK_REQUIRED",
                 StatusCode::UNAUTHORIZED,
             ),
             (
-                McpErrorCode::UserDisabled,
+                ErrorCode::UserDisabled,
                 "USER_DISABLED",
                 StatusCode::FORBIDDEN,
             ),
             (
-                McpErrorCode::InviteInvalidOrExpired,
+                ErrorCode::InviteInvalidOrExpired,
                 "INVITE_INVALID_OR_EXPIRED",
                 StatusCode::BAD_REQUEST,
             ),
             (
-                McpErrorCode::InviteIssuerMismatch,
+                ErrorCode::InviteIssuerMismatch,
                 "INVITE_ISSUER_MISMATCH",
                 StatusCode::FORBIDDEN,
             ),
             (
-                McpErrorCode::InviteEmailMismatch,
+                ErrorCode::InviteEmailMismatch,
                 "INVITE_EMAIL_MISMATCH",
                 StatusCode::FORBIDDEN,
             ),
             (
-                McpErrorCode::InviteLimitExceeded,
+                ErrorCode::InviteLimitExceeded,
                 "INVITE_LIMIT_EXCEEDED",
                 StatusCode::CONFLICT,
             ),
             (
-                McpErrorCode::IdentityAlreadyLinked,
+                ErrorCode::IdentityAlreadyLinked,
                 "IDENTITY_ALREADY_LINKED",
                 StatusCode::CONFLICT,
             ),
             (
-                McpErrorCode::VerifiedEmailExists,
+                ErrorCode::VerifiedEmailExists,
                 "VERIFIED_EMAIL_EXISTS",
                 StatusCode::CONFLICT,
             ),
             (
-                McpErrorCode::LastIdentityProtected,
+                ErrorCode::LastIdentityProtected,
                 "LAST_IDENTITY_PROTECTED",
                 StatusCode::BAD_REQUEST,
             ),
         ];
 
-        cases
-            .into_iter()
-            .try_for_each(|(code, wire_name, expected_status)| {
-                let err = AppError::tool(code, "test");
-                assert_eq!(err.status_code(), expected_status);
-                let json = serde_json::to_value(err.mcp_error_payload())?;
-                assert_eq!(json["error"]["code"].as_str(), Some(wire_name));
-                anyhow::Ok(())
-            })?;
+        for (code, wire_name, expected_status) in cases {
+            let err = ServiceError::tool(code, "test");
+            assert_eq!(err.status_code(), expected_status);
+            let resp = err.into_response();
+            assert_eq!(resp.status(), expected_status);
+            let bytes = axum::body::to_bytes(resp.into_body(), 4096).await?;
+            let json: Value = serde_json::from_slice(&bytes)?;
+            assert_eq!(json["error"]["code"].as_str(), Some(wire_name));
+        }
         Ok(())
     }
 
     #[test]
     fn validation_errors_map_to_bad_request_and_invalid_input() -> anyhow::Result<()> {
-        let err: AppError = UsernameError::Reserved("postgres".to_string()).into();
+        let err: ServiceError = UsernameError::InvalidCharacters.into();
         assert_eq!(err.status_code(), StatusCode::BAD_REQUEST);
-        let payload = err.mcp_error_payload();
-        assert_eq!(payload.error.code, McpErrorCode::InvalidInput);
-        assert!(payload.error.message.contains("postgres"));
+        assert_eq!(err.code(), ErrorCode::InvalidInput);
+        assert!(err.public_message().contains("username"));
         Ok(())
     }
 
     #[test]
-    fn blob_errors_convert_to_expected_app_error_status_and_mcp_code() -> anyhow::Result<()> {
-        let bad_req: AppError = BlobError::BadRequest("bad blob uri".to_string()).into();
-        assert!(matches!(bad_req, AppError::BadRequest(ref m) if m == "bad blob uri"));
+    fn blob_errors_convert_to_expected_app_error_status_and_error_code() -> anyhow::Result<()> {
+        let bad_req: ServiceError = BlobError::BadRequest("bad blob uri".to_string()).into();
+        assert!(matches!(bad_req, ServiceError::BadRequest(ref m) if m == "bad blob uri"));
         assert_eq!(bad_req.status_code(), StatusCode::BAD_REQUEST);
-        assert_eq!(
-            bad_req.mcp_error_payload().error.code,
-            McpErrorCode::InvalidInput
-        );
+        assert_eq!(bad_req.code(), ErrorCode::InvalidInput);
 
-        let forbidden: AppError = BlobError::Forbidden("store read-only".to_string()).into();
-        assert!(matches!(forbidden, AppError::Forbidden(ref m) if m == "store read-only"));
+        let forbidden: ServiceError = BlobError::Forbidden("store read-only".to_string()).into();
+        assert!(matches!(forbidden, ServiceError::Forbidden(ref m) if m == "store read-only"));
         assert_eq!(forbidden.status_code(), StatusCode::FORBIDDEN);
-        assert_eq!(
-            forbidden.mcp_error_payload().error.code,
-            McpErrorCode::SpaceAccessDenied
-        );
+        assert_eq!(forbidden.code(), ErrorCode::SpaceAccessDenied);
 
-        let not_found: AppError = BlobError::NotFound("blob missing".to_string()).into();
-        assert!(matches!(not_found, AppError::NotFound(ref m) if m == "blob missing"));
+        let not_found: ServiceError = BlobError::NotFound("blob missing".to_string()).into();
+        assert!(matches!(not_found, ServiceError::NotFound(ref m) if m == "blob missing"));
         assert_eq!(not_found.status_code(), StatusCode::NOT_FOUND);
-        assert_eq!(
-            not_found.mcp_error_payload().error.code,
-            McpErrorCode::NotFound
-        );
+        assert_eq!(not_found.code(), ErrorCode::NotFound);
 
-        let too_large: AppError = BlobError::PayloadTooLarge("exceeds limit".to_string()).into();
-        assert!(matches!(too_large, AppError::PayloadTooLarge(ref m) if m == "exceeds limit"));
+        let too_large: ServiceError =
+            BlobError::PayloadTooLarge("exceeds limit".to_string()).into();
+        assert!(matches!(too_large, ServiceError::PayloadTooLarge(ref m) if m == "exceeds limit"));
         assert_eq!(too_large.status_code(), StatusCode::PAYLOAD_TOO_LARGE);
-        assert_eq!(
-            too_large.mcp_error_payload().error.code,
-            McpErrorCode::InvalidInput
-        );
+        assert_eq!(too_large.code(), ErrorCode::InvalidInput);
 
-        let io_err: AppError = BlobError::Io(std::io::Error::other("disk error")).into();
-        assert!(matches!(io_err, AppError::Io(_)));
+        let io_err: ServiceError = BlobError::Io(std::io::Error::other("disk error")).into();
+        assert!(matches!(io_err, ServiceError::Io(_)));
         assert_eq!(io_err.status_code(), StatusCode::INTERNAL_SERVER_ERROR);
-        assert_eq!(
-            io_err.mcp_error_payload().error.code,
-            McpErrorCode::InternalError
-        );
+        assert_eq!(io_err.code(), ErrorCode::InternalError);
 
-        let internal: AppError = BlobError::Internal(anyhow::anyhow!("lcb2 auth failed")).into();
-        assert!(matches!(internal, AppError::Internal(_)));
+        let internal: ServiceError =
+            BlobError::Internal(anyhow::anyhow!("lcb2 auth failed")).into();
+        assert!(matches!(internal, ServiceError::Internal(_)));
         assert_eq!(internal.status_code(), StatusCode::INTERNAL_SERVER_ERROR);
-        assert_eq!(
-            internal.mcp_error_payload().error.code,
-            McpErrorCode::InternalError
-        );
+        assert_eq!(internal.code(), ErrorCode::InternalError);
 
-        let parse_err: AppError = "paperless:doc/42"
-            .parse::<myctx_core::types::BlobRef>()
+        let parse_err: ServiceError = "paperless:doc/42"
+            .parse::<myctx_types::BlobRef>()
             .err()
             .ok_or_else(|| anyhow::anyhow!("invalid blob URI must error"))?
             .into();
-        assert!(matches!(parse_err, AppError::BadRequest(_)));
+        assert!(matches!(parse_err, ServiceError::BadRequest(_)));
         assert_eq!(parse_err.status_code(), StatusCode::BAD_REQUEST);
         Ok(())
     }

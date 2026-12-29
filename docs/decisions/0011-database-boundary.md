@@ -35,7 +35,7 @@ Should the rules leave the database as well?
 - **New logic goes in Rust.** A function with owner rights needs one of these
   reasons: a policy depends on it, it protects ownership or sharing, it writes
   the audit log, or it must see something the caller may not. A
-  [test](../../postgres/tests/39_owner_functions.sql) keeps the list of allowed
+  [test](../../database/sql/rules/01_access.tests/owner_functions.sql) keeps the list of allowed
   functions. It also names the ones that have no such reason yet.
 - **Existing functions are removed or lose owner rights** where they add no
   protection. Others move only when their feature changes anyway.
@@ -49,13 +49,12 @@ Should the rules leave the database as well?
     its rules or for an approval.
   - Each value is bound to its document and field, so a copy elsewhere cannot be
     decrypted.
-  - Saving keeps the encrypted text of unchanged fields as it was. PostgreSQL
-    compares it to decide which approvals end. If Rust encrypted every field
-    again, all approvals on the document would end and people would have to
-    approve again.
-  - PostgreSQL refuses a value that is not encrypted, and the server does not
-    start while one remains. An owner command converts existing values. This
-    leaves one way to store and read them.
+  - Saving keeps the encrypted text of unchanged fields as it was, so their
+    approvals stay. PostgreSQL no longer compares it: a save names the fields
+    that it changes ([decision 0016](0016-vault-entries-and-versions.md)).
+  - PostgreSQL refuses a value that is not encrypted. An owner command of
+    v0.1.10 converts existing values, and the upgrade to a later version stops
+    while one remains. This leaves one way to store and read them.
   - Each value names its key, and the server does not start with a different
     one. Replacing the key is not possible yet.
 

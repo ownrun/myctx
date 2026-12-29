@@ -1,27 +1,33 @@
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result};
-use myctx::files::{GcBlobsOptions, run_gc_blobs, run_gc_blobs_with_options};
-use myctx::types::parse_blob_sha256_uri;
+use myctx_admin::blobs::{
+    GcBlobsOptions, MigrateBlobsOptions, run_gc_blobs, run_gc_blobs_with_options, run_migrate_blobs,
+};
+use myctx_database_tests::store_blob;
+use myctx_options::stores;
 use myctx_test_support::fixtures::{TestServer, json_arr, json_str};
+use myctx_types::StoreName;
 use serde_json::json;
+use sqlx::PgPool;
 
 pub async fn local_gc(env: &TestServer) -> Result<()> {
     let jwt = env.alice_jwt()?;
     let saved = env
         .tool_ok(
             &jwt,
-            "save_document",
+            "save_record",
             json!({"title":"Scans","reason":"test local collection"}),
         )
         .await?;
     let id = json_str(&saved, "id")?;
-    for name in ["active.txt", "archived.txt"] {
+    for name in ["active.txt", "archived.txt", "replaced.txt"] {
         env.tool_ok(&jwt, "upload_file", json!({
             "document_id":id, "filename":name, "content_text":name, "reason":"seed referenced file"
         })).await?;
     }
-    let doc = env.tool_ok(&jwt, "get_document", json!({"id":id})).await?;
+    let doc = env.tool_ok(&jwt, "get_record", json!({"id":id})).await?;
     let files = json_arr(&doc, "files")?;
     let find = |name: &str| {
         files
@@ -31,20 +37,30 @@ pub async fn local_gc(env: &TestServer) -> Result<()> {
     };
     let active = find("active.txt")?;
     let archived = find("archived.txt")?;
-    let active_blob_hex =
-        parse_blob_sha256_uri(json_str(active, "external_uri")?).context("active blob")?;
-    let archived_blob_hex =
-        parse_blob_sha256_uri(json_str(archived, "external_uri")?).context("archived blob")?;
+    let active_blob_hex = json_str(active, "checksum")?;
+    let archived_blob_hex = json_str(archived, "checksum")?;
     let result = env
         .tool_ok(
             &jwt,
-            "manage_document",
-            json!({"action":"archive","file_id":archived["id"],"reason":"retain archived file"}),
+            "manage_record",
+            json!({"action":"archive","id":archived["id"],"expected_revision":1,"reason":"retain archived file"}),
         )
         .await?;
     assert_eq!(result["id"], archived["id"]);
     assert_eq!(result["archived"], true);
     assert_eq!(result["changed"], true);
+
+    let replaced = find("replaced.txt")?;
+    let replaced_blob_hex = json_str(replaced, "checksum")?;
+    env.tool_ok(
+        &jwt,
+        "upload_file",
+        json!({
+            "filename":"new.txt", "content_text":"new",
+            "replace_file_id":replaced["id"], "expected_revision":1, "reason":"replace a file"
+        }),
+    )
+    .await?;
 
     // Plant an unreferenced orphan blob on disk with a backdated 48h-old mtime
     let orphan_hex = "deadbeef".repeat(8);
@@ -64,6 +80,20 @@ pub async fn local_gc(env: &TestServer) -> Result<()> {
         .open(&orphan_path)?
         .set_modified(old_time)?;
 
+    // A record of contents that no file uses goes too.
+    let owner = PgPool::connect(&env.context_url).await?;
+    sqlx::query(
+        "INSERT INTO context.blobs(sha256,size_bytes,uri) VALUES ($1,14,'blob:sha256/'||$1)",
+    )
+    .bind(&orphan_hex)
+    .execute(&owner)
+    .await?;
+    let records = || {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM context.blobs WHERE sha256 = $1")
+            .bind(&orphan_hex)
+            .fetch_one(&owner)
+    };
+
     // gc-blobs MUST refuse to run as myctx_mcp!
     assert!(
         run_gc_blobs(&env.config, &env.proxy_url).await.is_err(),
@@ -72,7 +102,9 @@ pub async fn local_gc(env: &TestServer) -> Result<()> {
 
     // Default 24h GC uses max(mtime, ctime) on Unix (RFC 0008), so a freshly created orphan
     // with backdated mtime is preserved while its ctime is still within the grace period.
+    assert_eq!(records().await?, 1);
     let default_gc_stats = run_gc_blobs(&env.config, &env.context_url).await?;
+    assert_eq!(records().await?, 0);
     assert_eq!(default_gc_stats.deleted, 0);
     assert_eq!(default_gc_stats.skipped_grace, 1);
     assert!(
@@ -105,6 +137,47 @@ pub async fn local_gc(env: &TestServer) -> Result<()> {
         blob_path(archived_blob_hex).exists(),
         "soft-archived referenced blob must be preserved"
     );
+    assert!(
+        blob_path(replaced_blob_hex).exists(),
+        "the contents of an earlier version must be preserved"
+    );
+
+    // Move contents that an older version kept in the database into the store. The size of the
+    // file was not known.
+    let old = store_blob(&env.ephemeral_admin_pool, "kept in the database").await?;
+    sqlx::query("UPDATE context.blobs SET size_bytes = NULL WHERE sha256 = $1")
+        .bind(&old)
+        .execute(&owner)
+        .await?;
+    let mut tx = env.begin_user_tx(env.alice_id).await?;
+    sqlx::query(
+        "SELECT context.add_record('file', context.acting_user(), 'old.txt', p_mime => 'text/plain', p_checksum => $1)",
+    )
+    .bind(&old)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    let registry = Arc::new(stores::open_registry(&env.config).await?);
+    let options = MigrateBlobsOptions::new(
+        StoreName::parse_strict("database")?,
+        env.config.files.default_store.clone(),
+    );
+    let report = run_migrate_blobs(&registry, &env.config, &owner, options.clone()).await?;
+    assert_eq!((report.migrated, report.failed), (1, 0));
+    assert_eq!(std::fs::read(blob_path(&old))?, b"kept in the database");
+    assert_eq!(file_size(&owner, &old).await?, Some(20));
+    let again = run_migrate_blobs(&registry, &env.config, &owner, options).await?;
+    assert_eq!(again.total_candidates, 0);
 
     Ok(())
+}
+
+/// The size recorded on the file with these contents.
+pub async fn file_size(owner: &PgPool, sha256: &str) -> Result<Option<i64>> {
+    Ok(
+        sqlx::query_scalar("SELECT size_bytes FROM context.record_versions WHERE checksum = $1")
+            .bind(sha256)
+            .fetch_one(owner)
+            .await?,
+    )
 }

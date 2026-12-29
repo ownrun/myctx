@@ -1,6 +1,5 @@
 use super::*;
 use crate::error::ValidationError;
-use crate::ids::FileUuid;
 use crate::macros::assert_enum_roundtrip;
 
 #[test]
@@ -36,7 +35,54 @@ fn content_enums_roundtrip_and_reject_unknown() -> anyhow::Result<()> {
 
     assert_enum_roundtrip(ListingMode::VARIANTS)?;
     assert!("recent".parse::<ListingMode>().is_err());
+
+    assert_enum_roundtrip(RecordKind::VARIANTS)?;
+    assert!("field".parse::<RecordKind>().is_err());
+
+    assert_enum_roundtrip(RecordLevel::VARIANTS)?;
+    assert!("write".parse::<RecordLevel>().is_err());
+    assert!(RecordLevel::Find < RecordLevel::Read && RecordLevel::Read < RecordLevel::Edit);
     Ok(())
+}
+
+#[test]
+fn a_prefix_has_no_empty_parts() -> Result<(), RecordPrefixError> {
+    [
+        ("", ""),
+        (" / ", ""),
+        ("Travel", "Travel"),
+        ("/Travel//2026/", "Travel/2026"),
+        (" Travel / Road trip \u{a0}/2026", "Travel/Road trip/2026"),
+    ]
+    .into_iter()
+    .try_for_each(|(raw, expected)| {
+        assert_eq!(RecordPrefix::try_new(raw)?.as_str(), expected);
+        Ok(())
+    })?;
+    assert!(RecordPrefix::try_new("a".repeat(RecordPrefix::MAX_CHARS)).is_ok());
+    assert_eq!(
+        RecordPrefix::try_new("a".repeat(RecordPrefix::MAX_CHARS + 1)),
+        Err(RecordPrefixError::TooLong {
+            max: RecordPrefix::MAX_CHARS,
+            actual: RecordPrefix::MAX_CHARS + 1
+        })
+    );
+    assert_eq!(
+        RecordPrefix::try_new("a\nb"),
+        Err(RecordPrefixError::ControlCharacters)
+    );
+    Ok(())
+}
+
+#[test]
+fn a_record_title_has_room_for_a_file_name() {
+    assert!(RecordTitle::try_new("a".repeat(RecordTitle::MAX_CHARS)).is_ok());
+    assert!(RecordTitle::try_new("a".repeat(RecordTitle::MAX_CHARS + 1)).is_err());
+    assert_eq!(RecordTitle::try_new(" "), Err(RecordTitleError::Empty));
+    assert_eq!(
+        RecordTitle::try_new("a\tb"),
+        Err(RecordTitleError::ControlCharacters)
+    );
 }
 
 #[test]
@@ -165,23 +211,24 @@ fn tag_external_key_link_relation_description_and_reasons_cover_all_variants()
         AuditReason::try_new("bad\nreason"),
         Err(AuditReasonError::ControlCharacters)
     );
+    Ok(())
+}
 
-    let mr = McpAuditReason::try_new("  updated hotel  ")?;
-    assert_eq!(mr.as_str(), "updated hotel");
+#[test]
+fn document_body_is_kept_as_written() -> Result<(), ValidationError> {
+    [
+        String::new(),
+        "  ## Plan\n\n- Passports\t(2)\n".to_string(),
+        "\u{e9}".repeat(1_000_000),
+    ]
+    .into_iter()
+    .try_for_each(|text| {
+        assert_eq!(DocumentBody::try_new(text.clone())?.as_str(), text);
+        Ok::<_, ValidationError>(())
+    })?;
     assert_eq!(
-        McpAuditReason::try_new("   "),
-        Err(McpAuditReasonError::Empty)
-    );
-    assert_eq!(
-        McpAuditReason::try_new("x".repeat(McpAuditReason::MAX_CHARS + 1)),
-        Err(McpAuditReasonError::TooLong {
-            max: McpAuditReason::MAX_CHARS,
-            actual: McpAuditReason::MAX_CHARS + 1
-        })
-    );
-    assert_eq!(
-        McpAuditReason::try_new("bad\rreason"),
-        Err(McpAuditReasonError::ControlCharacters)
+        DocumentBody::try_new("a\0b"),
+        Err(DocumentBodyError::NulByte)
     );
     Ok(())
 }
@@ -225,13 +272,11 @@ fn document_title_and_optional_text_rules() -> Result<(), ValidationError> {
 
     [None, Some(" \t ")].into_iter().try_for_each(|input| {
         assert!(AuditReason::try_optional(input)?.is_none());
-        assert!(McpAuditReason::try_optional(input)?.is_none());
         assert!(DocumentTitle::try_optional(input)?.is_none());
         Ok::<_, ValidationError>(())
     })?;
-    let long = "x".repeat(McpAuditReason::MAX_CHARS + 1);
-    assert!(AuditReason::try_optional(Some(&long))?.is_some());
-    assert!(McpAuditReason::try_optional(Some(&long)).is_err());
+    let long = "x".repeat(AuditReason::MAX_CHARS + 1);
+    assert!(AuditReason::try_optional(Some(&long)).is_err());
     Ok(())
 }
 
@@ -253,69 +298,5 @@ fn tag_limits_apply_before_normalization() -> Result<(), ValidationError> {
         Err(ValidationError::TooManyTags { max_count: 3 })
     );
     assert!(Tag::normalize_list(&["bad\ntag".into()], 1).is_err());
-    Ok(())
-}
-
-#[test]
-fn search_match_and_secret_file_ref_roundtrip() -> anyhow::Result<()> {
-    let file_id = FileUuid::now_v7();
-    let samples = vec![
-        SearchMatch::SecretField {
-            key: "policy_pin".to_string(),
-        },
-        SearchMatch::SecretFile {
-            file_id,
-            filename: "id-card.pdf".to_string(),
-            page: Some(2),
-        },
-        SearchMatch::File {
-            file_id,
-            filename: "policy.pdf".to_string(),
-            page: None,
-            excerpt: Some("Coverage until 2027".to_string()),
-        },
-    ];
-
-    assert!(samples[0].is_secret_field());
-    assert_eq!(samples[0].file_id(), None);
-    assert_eq!(samples[0].filename(), None);
-    assert_eq!(samples[0].page(), None);
-    assert_eq!(samples[0].label(), "Secret field: policy_pin");
-    assert_eq!(samples[0].unique_key(), "key:policy_pin");
-
-    assert_eq!(samples[1].file_id(), Some(file_id));
-    assert_eq!(samples[1].filename(), Some("id-card.pdf"));
-    assert_eq!(samples[1].page(), Some(2));
-    assert_eq!(samples[1].excerpt(), None);
-    assert_eq!(samples[1].label(), "Secret file: id-card.pdf (page 2)");
-    assert_eq!(samples[1].unique_key(), format!("sfile:{file_id}:2"));
-
-    assert_eq!(samples[2].file_id(), Some(file_id));
-    assert_eq!(samples[2].filename(), Some("policy.pdf"));
-    assert_eq!(samples[2].page(), None);
-    assert_eq!(samples[2].excerpt(), Some("Coverage until 2027"));
-    assert_eq!(samples[2].label(), "File: policy.pdf");
-    assert_eq!(samples[2].unique_key(), format!("file:{file_id}"));
-
-    let json = serde_json::to_string(&samples)?;
-    let back: Vec<SearchMatch> = serde_json::from_str(&json)?;
-    assert_eq!(back, samples);
-
-    let file_ref = SecretFileRef {
-        file_id,
-        filename: "passport.pdf".to_string(),
-    };
-    let file_json = serde_json::to_value(&file_ref)?;
-    assert_eq!(
-        file_json,
-        serde_json::json!({
-            "file_id": file_id,
-            "filename": "passport.pdf",
-        })
-    );
-    assert_eq!(
-        serde_json::from_value::<SecretFileRef>(file_json)?,
-        file_ref
-    );
     Ok(())
 }

@@ -35,29 +35,17 @@ fn username_covers_all_variants_sanitization_and_serde() -> Result<(), Box<dyn s
         Err(UsernameError::InvalidCharacters)
     );
 
-    [
-        "postgres",
-        "context",
-        "myctx_mcp",
-        "myctx_user",
-        "myctx_vault",
-        "myctx_app",
-        "public",
-        "space_family",
-        "pg_monitor",
-    ]
-    .into_iter()
-    .for_each(|reserved| {
-        let err = Username::try_new(reserved);
-        assert_eq!(err, Err(UsernameError::Reserved(reserved.to_string())));
-    });
+    // People are not database roles, so any other name is fine.
+    ["postgres", "context", "public", "space_family", "pgadmin"]
+        .into_iter()
+        .for_each(|name| assert!(Username::try_new(name).is_ok(), "{name}"));
 
     // Serde roundtrip + rejection
     let json = serde_json::to_string(&u)?;
     assert_eq!(json, "\"alice_1\"");
     let back: Username = serde_json::from_str(&json)?;
     assert_eq!(back, u);
-    assert!(serde_json::from_str::<Username>("\"postgres\"").is_err());
+    assert!(serde_json::from_str::<Username>("\"Postgres\"").is_err());
 
     // Unified ValidationError conversion
     let ve: ValidationError = UsernameError::Empty.into();
@@ -126,15 +114,15 @@ fn derive_username_handles_edge_cases() {
     );
     assert_eq!(
         Username::derive_candidate(Some("postgres"), None, None),
-        "u_postgres"
+        "postgres"
     );
     assert_eq!(
         Username::derive_candidate(Some("space_home"), None, None),
-        "u_space_home"
+        "space_home"
     );
     assert_eq!(
         Username::derive_candidate(Some("pg_stat"), None, None),
-        "u_pg_stat"
+        "pg_stat"
     );
     assert_eq!(
         Username::derive_candidate(Some("12345"), None, None),
@@ -288,11 +276,20 @@ fn oidc_issuer_covers_all_variants_and_serde() -> Result<(), Box<dyn std::error:
 
 #[test]
 fn oidc_subject_covers_all_variants_and_serde() -> Result<(), Box<dyn std::error::Error>> {
-    let sub = OidcSubject::try_new("  sub-12345  ")?;
+    let sub = OidcSubject::try_new("sub-12345")?;
     assert_eq!(sub.as_str(), "sub-12345");
     assert_eq!(sub.to_string(), "sub-12345");
+    assert_eq!(OidcSubject::try_new("alice smith")?.as_str(), "alice smith");
 
-    assert_eq!(OidcSubject::try_new("  "), Err(OidcSubjectError::Empty));
+    assert_eq!(OidcSubject::try_new(""), Err(OidcSubjectError::Empty));
+    ["  ", " alice", "alice ", "  sub-12345  ", "\u{00A0}alice"]
+        .into_iter()
+        .for_each(|padded| {
+            assert_eq!(
+                OidcSubject::try_new(padded),
+                Err(OidcSubjectError::SurroundingWhitespace)
+            );
+        });
     assert_eq!(
         OidcSubject::try_new("s".repeat(OidcSubject::MAX_CHARS + 1)),
         Err(OidcSubjectError::TooLong {
@@ -304,11 +301,17 @@ fn oidc_subject_covers_all_variants_and_serde() -> Result<(), Box<dyn std::error
         OidcSubject::try_new("sub\n1"),
         Err(OidcSubjectError::ControlCharacters)
     );
+    assert_eq!(
+        OidcSubject::try_new("\tsub"),
+        Err(OidcSubjectError::ControlCharacters)
+    );
 
     let json = serde_json::to_string(&sub)?;
     let back: OidcSubject = serde_json::from_str(&json)?;
     assert_eq!(back, sub);
     assert!(serde_json::from_str::<OidcSubject>("\"\"").is_err());
+    assert!(serde_json::from_str::<OidcSubject>("\"alice \"").is_err());
+    assert!(serde_json::from_str::<OidcSubject>("\" alice\"").is_err());
     Ok(())
 }
 
@@ -458,21 +461,17 @@ fn auth_scope_and_effective_scopes_enforce_lattice_and_forbid_console_full()
     assert!(ctx_rw.has(AuthScope::ContextRead));
     assert!(ctx_rw.has(AuthScope::ContextWrite));
     assert!(!ctx_rw.has(AuthScope::VaultRead));
-    assert!(!ctx_rw.needs_vault_role());
-    assert!(!ctx_rw.intersects_vault());
     assert_eq!(ctx_rw.to_guc_value(), "context:read,context:write");
     assert_eq!(ctx_rw.to_strings(), vec!["context:read", "context:write"]);
 
     let vault_ro = EffectiveScopes::from_external_scope_str("vault:read")?;
     assert!(vault_ro.has(AuthScope::VaultRead));
     assert!(!vault_ro.has(AuthScope::ContextRead));
-    assert!(vault_ro.needs_vault_role());
-    assert!(vault_ro.intersects_vault());
     assert_eq!(vault_ro.to_guc_value(), "vault:read");
 
-    assert!(ctx_rw.can_request_secrets());
-    assert!(vault_ro.can_request_secrets());
-    assert!(!EffectiveScopes::from_external_scope_str("sources:read")?.can_request_secrets());
+    assert!(ctx_rw.can_ask());
+    assert!(vault_ro.can_ask());
+    assert!(!EffectiveScopes::from_external_scope_str("sources:read")?.can_ask());
 
     let full = EffectiveScopes::console_full();
     assert!(full.is_console_full());
@@ -480,7 +479,6 @@ fn auth_scope_and_effective_scopes_enforce_lattice_and_forbid_console_full()
     assert!(full.has(AuthScope::SharingWrite));
     assert!(full.has(AuthScope::VaultWrite));
     assert!(full.has(AuthScope::SourcesWrite));
-    assert!(full.needs_vault_role());
     assert_eq!(full.to_guc_value(), "console:full");
     assert!(AuthScope::parse_external("console:full").is_none());
     assert_eq!(
@@ -516,7 +514,6 @@ fn auth_scope_and_effective_scopes_enforce_lattice_and_forbid_console_full()
         AuthScope::SourcesRead,
         AuthScope::SourcesWrite,
     ])?;
-    assert!(all_ext.needs_vault_role());
     assert!(!all_ext.is_console_full());
     assert_eq!(all_ext.to_strings().len(), 7);
     Ok(())

@@ -4,10 +4,16 @@ use std::time::Instant;
 use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
-use myctx_core::error::{AppError, McpErrorCode};
-use myctx_core::types::AuthUser;
-use myctx_core::{RowEntityUuid as _, RowValidated as _};
-use myctx_types::{AuthScope, DocumentUuid, SourceUuid, SpaceName, UserId};
+use myctx_caller::{AuthUser, ErrorCode, ServiceError};
+use myctx_core::{RowEntityUuid as _, RowValidated as _, from_sqlx};
+use myctx_email::{
+    normalize_message_id_token, normalize_thread_subject, parse_rfc5322_with_summary,
+    short_sender_name, subject_has_reply_or_forward_prefix,
+};
+use myctx_types::{
+    AuthScope, ExternalKey, ImapFolder, ImapUidValidity, RecordUuid, SourceName, SourceUuid,
+    SpaceName, UserId,
+};
 use sqlx::Row;
 
 use super::SourceSyncEngine;
@@ -15,17 +21,17 @@ use super::cache::{
     CachedFeedPayload, ExistingDocumentInfo, FeedCacheKey, RawFeedHit, RawFeedHitPayload,
     RawImapMember,
 };
+use super::import::require_original_in_tx;
 use super::types::{
     EmailFeedCounts, EmailFeedHit, EmailFeedOutcome, EmailFeedRequest, EmailFeedSourceStatus,
     EmailImportStatus, EmailThreadMember, GetEmailOutcome, SearchEmailHit, SearchEmailsOutcome,
 };
+use crate::crypto::{ImapCredentials, PaperlessCredentials};
 use crate::email::{
     ThreadIdMember, compute_external_key, compute_external_key_from_message_id,
-    compute_thread_id_for_sorted_members, normalize_message_id_token, normalize_thread_subject,
-    parse_rfc5322_with_summary, parse_thread_message_keys_from_header, short_sender_name,
-    subject_has_reply_or_forward_prefix,
+    compute_thread_id_for_sorted_members, keys_of_message, parse_thread_message_keys_from_header,
 };
-use crate::imap::{ImapMessageFetchRef, ImapSearchHit, ImapSearchRequest, normalize_imap_folder};
+use crate::imap::{ImapMessageFetchRef, ImapSearchHit, ImapSearchRequest};
 use crate::store::{
     PaperlessSourceConfig, SourceConfig, SourceKind, SourceRecord, format_paperless_external_key,
     format_paperless_external_uri, get_user_source, list_dismissed_keys, list_user_sources,
@@ -38,7 +44,7 @@ const MAX_FEED_PER_SOURCE_LIMIT: usize = 50;
 
 struct FeedFilterParams {
     limit: usize,
-    folder: Option<String>,
+    folder: Option<ImapFolder>,
     query: Option<String>,
     from: Option<String>,
     subject: Option<String>,
@@ -49,24 +55,21 @@ struct FeedFilterParams {
 }
 
 impl FeedFilterParams {
-    fn from_request(req: &EmailFeedRequest) -> Result<Self, AppError> {
+    fn from_request(req: &EmailFeedRequest) -> Result<Self, ServiceError> {
         let limit = if req.limit == 0 {
             DEFAULT_FEED_LIMIT
         } else {
             req.limit.clamp(1, MAX_FEED_LIMIT)
         };
-        let folder = trim_non_empty(req.folder.as_deref())
-            .as_deref()
-            .map(normalize_imap_folder)
-            .transpose()?;
+        let folder = req.folder.clone();
         let query = trim_non_empty(req.query.as_deref());
         let from = trim_non_empty(req.from.as_deref());
         let subject = trim_non_empty(req.subject.as_deref());
         if let (Some(s), Some(b)) = (req.since, req.before)
             && s >= b
         {
-            return Err(AppError::tool(
-                McpErrorCode::InvalidInput,
+            return Err(ServiceError::tool(
+                ErrorCode::InvalidInput,
                 "`since` must be earlier than `before`.",
             ));
         }
@@ -113,50 +116,50 @@ enum FeedSourceSelection {
     Sources(Vec<SourceRecord>),
 }
 
-/// Batch-lookup caller-visible `context.documents` (1 `with_user_tx`) and per-user
+/// Batch-lookup caller-visible `context.records` (1 transaction) and per-user
 /// `ingest.email_triage` (1 indexed query) for status annotation.
 pub async fn resolve_email_statuses(
     engine: &SourceSyncEngine,
     auth: &AuthUser,
     unique_keys: &[String],
-) -> Result<(HashMap<String, ExistingDocumentInfo>, HashSet<String>), AppError> {
+) -> Result<(HashMap<String, ExistingDocumentInfo>, HashSet<String>), ServiceError> {
     if unique_keys.is_empty() {
         return Ok((HashMap::new(), HashSet::new()));
     }
 
-    let tx_ctx = engine.read_ctx(auth);
-    let existing_map = if auth.scopes.has(AuthScope::ContextRead) {
+    let existing_map = if auth.caller.scopes().has(AuthScope::ContextRead) {
         let keys_for_tx = unique_keys.to_vec();
+        let keys = engine.pools.keys().clone();
         engine.pools
-            .with_user_tx(&tx_ctx, move |tx| {
+            .with_read_tx(&auth.caller, move |tx| {
                 Box::pin(async move {
                     // Not scoped by space on purpose: only the source owner can set these keys
-                    // (context.trg_documents_source_key_guard).
+                    // (context.trg_records_source_key_guard).
                     let rows = sqlx::query(
                         "SELECT
-                           id,
-                           space,
-                           external_key,
-                           (archived_at IS NOT NULL) AS archived,
-                           CASE WHEN external_key LIKE 'thread:%' THEN left(body, 4096) ELSE NULL END AS thread_header
-                         FROM context.documents
-                         WHERE external_key = ANY($1)
-                         ORDER BY archived_at NULLS FIRST, updated_at DESC",
+                           r.id,
+                           r.space,
+                           r.external_key,
+                           (r.archived_at IS NOT NULL) AS archived,
+                           CASE WHEN r.external_key LIKE 'thread:%' THEN left(t.body, 4096) END AS body,
+                           CASE WHEN r.external_key LIKE 'thread:%' THEN t.sealed END AS sealed
+                         FROM context.records r LEFT JOIN context.record_texts t ON t.record_id = r.id
+                         WHERE r.external_key = ANY($1)
+                         ORDER BY r.archived_at NULLS FIRST, r.updated_at DESC",
                     )
                     .bind(&keys_for_tx)
                     .fetch_all(&mut **tx)
                     .await
-                    .map_err(AppError::from_sqlx)?;
+                    .map_err(from_sqlx)?;
 
                     let mut map: HashMap<String, ExistingDocumentInfo> = HashMap::new();
-                    rows.into_iter().try_for_each(|row| -> Result<(), AppError> {
+                    rows.into_iter().try_for_each(|row| -> Result<(), ServiceError> {
                         let ek: String = row.get("external_key");
                         if let std::collections::hash_map::Entry::Vacant(e) = map.entry(ek) {
-                            let thread_header: Option<String> = row.get("thread_header");
+                            let thread_header = keys.text(row.entity_uuid("id")?, &row)?;
                             let covered_keys = thread_header
                                 .as_deref()
-                                .map(parse_thread_message_keys_from_header)
-                                .unwrap_or_default();
+                                .map(parse_thread_message_keys_from_header);
                             e.insert(ExistingDocumentInfo {
                                 id: row.entity_uuid("id")?,
                                 space: row.validated("space")?,
@@ -174,7 +177,7 @@ pub async fn resolve_email_statuses(
         HashMap::new()
     };
 
-    let dismissed_set = list_dismissed_keys(&engine.pools, &tx_ctx, unique_keys).await?;
+    let dismissed_set = list_dismissed_keys(&engine.pools, &auth.caller, unique_keys).await?;
 
     Ok((existing_map, dismissed_set))
 }
@@ -186,7 +189,7 @@ impl SourceSyncEngine {
         &self,
         auth: &AuthUser,
         external_key: &str,
-    ) -> Result<EmailImportStatus, AppError> {
+    ) -> Result<EmailImportStatus, ServiceError> {
         let keys = [external_key.to_string()];
         let (existing_map, dismissed_set) = resolve_email_statuses(self, auth, &keys).await?;
         let (status, _, _) =
@@ -199,15 +202,15 @@ impl SourceSyncEngine {
         &self,
         auth: &AuthUser,
         req: &EmailFeedRequest,
-    ) -> Result<EmailFeedOutcome, AppError> {
+    ) -> Result<EmailFeedOutcome, ServiceError> {
         self.fetch_email_feed(auth, req).await
     }
 
     fn build_grouped_imap_hits(
         source_id: SourceUuid,
-        source_name: &str,
-        folder: String,
-        uidvalidity: u32,
+        source_name: &SourceName,
+        folder: ImapFolder,
+        uidvalidity: ImapUidValidity,
         messages: Vec<ImapSearchHit>,
         query_opt: Option<&str>,
         has_search_filter: bool,
@@ -218,7 +221,8 @@ impl SourceSyncEngine {
                 let external_key = hit
                     .message_id
                     .as_deref()
-                    .and_then(|m| compute_external_key_from_message_id(source_id, m));
+                    .and_then(|m| compute_external_key_from_message_id(source_id, m))
+                    .and_then(|k| ExternalKey::try_new(k).ok());
                 RawImapMember {
                     folder: folder.clone(),
                     uidvalidity,
@@ -242,7 +246,7 @@ impl SourceSyncEngine {
     ///
     /// - Caches **raw headers/summaries only** in a bounded, tenant-isolated 45s TTL cache
     ///   (skipped on partial source failure; bypassed when `req.refresh == true`).
-    /// - Always runs fresh batch annotation from Postgres (`context.documents` + `ingest.email_triage`)
+    /// - Always runs fresh batch annotation from Postgres (`context.records` + `ingest.email_triage`)
     ///   on every call (cache hit or miss) so imports, archives, and dismiss/undismiss
     ///   are reflected with zero staleness.
     /// - Performs ZERO database writes.
@@ -250,14 +254,19 @@ impl SourceSyncEngine {
         &self,
         auth: &AuthUser,
         req: &EmailFeedRequest,
-    ) -> Result<EmailFeedOutcome, AppError> {
+    ) -> Result<EmailFeedOutcome, ServiceError> {
         let filters = FeedFilterParams::from_request(req)?;
         let selected_sources = match self.resolve_feed_sources(auth, req, &filters).await? {
             FeedSourceSelection::EarlyReturn(outcome) => return Ok(outcome),
             FeedSourceSelection::Sources(sources) => sources,
         };
 
-        let cache_key = filters.cache_key(auth.user_id, req.source_id, req.kind, &selected_sources);
+        let cache_key = filters.cache_key(
+            auth.caller.user_id(),
+            req.source_id,
+            req.kind,
+            &selected_sources,
+        );
         let cached_payload = if !filters.refresh {
             let mut cache = self.feed_cache.lock().unwrap_or_else(|e| e.into_inner());
             cache.get(&cache_key, Instant::now())
@@ -280,7 +289,7 @@ impl SourceSyncEngine {
             (fresh_payload, false)
         };
 
-        // ALWAYS annotate fresh status from Postgres (1 `with_user_tx` + 1 `ingest.email_triage`)
+        // ALWAYS annotate fresh status from Postgres (1 transaction + 1 `ingest.email_triage`)
         let unique_keys = collect_unique_lookup_keys(&payload.hits);
         let (existing_map, dismissed_set) =
             resolve_email_statuses(self, auth, &unique_keys).await?;
@@ -308,21 +317,20 @@ impl SourceSyncEngine {
         auth: &AuthUser,
         req: &EmailFeedRequest,
         filters: &FeedFilterParams,
-    ) -> Result<FeedSourceSelection, AppError> {
+    ) -> Result<FeedSourceSelection, ServiceError> {
         // Verify ownership BEFORE checking cache when `source_id` is provided (uniform 404).
         let selected_sources: Vec<SourceRecord> = if let Some(source_id) = req.source_id {
-            let Some(src) = get_user_source(&self.pools, &self.read_ctx(auth), source_id).await?
-            else {
-                return Err(AppError::tool(McpErrorCode::NotFound, "Source not found."));
+            let Some(src) = get_user_source(&self.pools, &auth.caller, source_id).await? else {
+                return Err(ServiceError::tool(ErrorCode::NotFound, "Source not found."));
             };
             if req.kind.is_some_and(|k| k != src.kind) {
                 Vec::new()
             } else if !src.enabled {
                 let folder = match &src.config {
                     SourceConfig::Imap(cfg) => {
-                        resolve_search_folder(filters.folder.as_deref().unwrap_or(""), &cfg.folders)
+                        resolve_search_folder(filters.folder.as_ref(), &cfg.folders)
                     }
-                    SourceConfig::Paperless(_) => String::new(),
+                    SourceConfig::Paperless(_) => None,
                 };
                 return Ok(FeedSourceSelection::EarlyReturn(EmailFeedOutcome::empty(
                     vec![EmailFeedSourceStatus::err(
@@ -337,7 +345,7 @@ impl SourceSyncEngine {
                 vec![src]
             }
         } else {
-            list_user_sources(&self.pools, &self.read_ctx(auth))
+            list_user_sources(&self.pools, &auth.caller)
                 .await?
                 .into_iter()
                 .filter(|s| s.enabled && req.kind.is_none_or(|k| s.kind == k))
@@ -437,19 +445,8 @@ impl SourceSyncEngine {
         filters: &FeedFilterParams,
         per_source_limit: usize,
     ) -> (EmailFeedSourceStatus, Vec<RawFeedHit>, bool) {
-        let folder =
-            resolve_search_folder(filters.folder.as_deref().unwrap_or(""), &imap_cfg.folders);
-        let creds = match src
-            .endpoint_binding()
-            .ok_or_else(|| anyhow::anyhow!("missing binding"))
-            .and_then(|binding| {
-                self.cipher.decrypt_for_endpoint(
-                    &binding,
-                    src.key_version,
-                    &src.credentials_enc,
-                    &src.credentials_nonce,
-                )
-            }) {
+        let folder = resolve_search_folder(filters.folder.as_ref(), &imap_cfg.folders);
+        let creds: ImapCredentials = match src.open_login(self.pools.keys()) {
             Ok(c) => c,
             Err(err) => {
                 tracing::warn!(
@@ -479,6 +476,7 @@ impl SourceSyncEngine {
             subject: filters.subject.clone(),
             since: filters.since,
             before: filters.before,
+            before_uid: None,
             unseen_only: filters.unseen_only,
             limit: per_source_limit,
         };
@@ -497,22 +495,25 @@ impl SourceSyncEngine {
                 let source_has_more = raw.total_matches > raw.messages.len();
                 let has_search_filter =
                     filters.query.is_some() || filters.from.is_some() || filters.subject.is_some();
-                let grouped_hits = Self::build_grouped_imap_hits(
-                    src.id,
-                    &src.name,
-                    raw.folder.clone(),
-                    raw.uidvalidity,
-                    raw.messages,
-                    filters.query.as_deref(),
-                    has_search_filter,
-                );
+                let grouped_hits = match raw.uidvalidity {
+                    Some(uidvalidity) => Self::build_grouped_imap_hits(
+                        src.id,
+                        &src.name,
+                        raw.folder.clone(),
+                        uidvalidity,
+                        raw.messages,
+                        filters.query.as_deref(),
+                        has_search_filter,
+                    ),
+                    None => Vec::new(),
+                };
                 let hit_count = grouped_hits.len();
                 (
                     EmailFeedSourceStatus::ok(
                         src.id,
                         src.name.clone(),
                         SourceKind::Imap,
-                        raw.folder,
+                        Some(raw.folder),
                         raw.uidvalidity,
                         hit_count,
                     ),
@@ -550,17 +551,7 @@ impl SourceSyncEngine {
         filters: &FeedFilterParams,
         per_source_limit: usize,
     ) -> (EmailFeedSourceStatus, Vec<RawFeedHit>, bool) {
-        let creds = match src
-            .paperless_endpoint_binding()
-            .ok_or_else(|| anyhow::anyhow!("missing binding"))
-            .and_then(|binding| {
-                self.cipher.decrypt_paperless_for_endpoint(
-                    &binding,
-                    src.key_version,
-                    &src.credentials_enc,
-                    &src.credentials_nonce,
-                )
-            }) {
+        let creds: PaperlessCredentials = match src.open_login(self.pools.keys()) {
             Ok(c) => c,
             Err(err) => {
                 tracing::warn!(
@@ -574,7 +565,7 @@ impl SourceSyncEngine {
                         src.id,
                         src.name.clone(),
                         SourceKind::Paperless,
-                        String::new(),
+                        None,
                         "Unable to unlock saved Paperless credentials.",
                     ),
                     Vec::new(),
@@ -595,34 +586,37 @@ impl SourceSyncEngine {
             .await
         {
             Ok(list) => {
-                let raw_hits: Vec<RawFeedHit> =
-                    list.documents
-                        .into_iter()
-                        .filter(|doc| {
-                            filters.since.is_none_or(|since| {
-                                doc.created.is_none_or(|dt| utc_date(dt) >= since)
-                            }) && filters.before.is_none_or(|before| {
+                let raw_hits: Vec<RawFeedHit> = list
+                    .documents
+                    .into_iter()
+                    .filter(|doc| {
+                        filters
+                            .since
+                            .is_none_or(|since| doc.created.is_none_or(|dt| utc_date(dt) >= since))
+                            && filters.before.is_none_or(|before| {
                                 doc.created.is_none_or(|dt| utc_date(dt) < before)
                             })
-                        })
-                        .map(|doc| {
-                            let external_key = format_paperless_external_key(src.id, doc.doc_id);
-                            RawFeedHit {
-                                source_id: src.id,
-                                source_name: src.name.clone(),
-                                payload: RawFeedHitPayload::Paperless(doc),
-                                external_key: Some(external_key),
-                            }
-                        })
-                        .collect();
+                    })
+                    .map(|doc| {
+                        let external_key =
+                            ExternalKey::try_new(format_paperless_external_key(src.id, doc.doc_id))
+                                .ok();
+                        RawFeedHit {
+                            source_id: src.id,
+                            source_name: src.name.clone(),
+                            payload: RawFeedHitPayload::Paperless(doc),
+                            external_key,
+                        }
+                    })
+                    .collect();
                 let hit_count = raw_hits.len();
                 (
                     EmailFeedSourceStatus::ok(
                         src.id,
                         src.name.clone(),
                         SourceKind::Paperless,
-                        String::new(),
-                        0,
+                        None,
+                        None,
                         hit_count,
                     ),
                     raw_hits,
@@ -641,7 +635,7 @@ impl SourceSyncEngine {
                         src.id,
                         src.name.clone(),
                         SourceKind::Paperless,
-                        String::new(),
+                        None,
                         sanitize_paperless_feed_error(&err),
                     ),
                     Vec::new(),
@@ -652,17 +646,17 @@ impl SourceSyncEngine {
     }
 
     /// Read-only on-demand IMAP search (`EXAMINE` + `BODY.PEEK[HEADER]`), cross-referenced against
-    /// caller-visible `context.documents` and per-user `ingest.email_triage` to annotate each hit with
+    /// caller-visible `context.records` and per-user `ingest.email_triage` to annotate each hit with
     /// `new` / `imported` / `archived` / `dismissed`.
     pub async fn search_source_emails(
         &self,
         auth: &AuthUser,
         source_id: SourceUuid,
         req: &ImapSearchRequest,
-    ) -> Result<SearchEmailsOutcome, AppError> {
+    ) -> Result<SearchEmailsOutcome, ServiceError> {
         let (source, imap_cfg, creds) = self.load_enabled_user_source(auth, source_id).await?;
         let mut effective_req = req.clone();
-        effective_req.folder = resolve_search_folder(&req.folder, &imap_cfg.folders);
+        effective_req.folder = resolve_search_folder(req.folder.as_ref(), &imap_cfg.folders);
         let raw_result = self
             .transport
             .search_messages(
@@ -688,15 +682,21 @@ impl SourceSyncEngine {
                 .as_deref()
                 .is_some_and(|s| !s.trim().is_empty());
 
-        let grouped_hits = Self::build_grouped_imap_hits(
-            source.id,
-            &source.name,
-            raw_result.folder.clone(),
-            raw_result.uidvalidity,
-            raw_result.messages,
-            query_opt,
-            has_search_filter,
-        );
+        let next_before_uid = (raw_result.total_matches > raw_result.messages.len())
+            .then(|| raw_result.messages.iter().map(|m| m.uid).min())
+            .flatten();
+        let grouped_hits = match raw_result.uidvalidity {
+            Some(uidvalidity) => Self::build_grouped_imap_hits(
+                source.id,
+                &source.name,
+                raw_result.folder.clone(),
+                uidvalidity,
+                raw_result.messages,
+                query_opt,
+                has_search_filter,
+            ),
+            None => Vec::new(),
+        };
 
         let unique_keys = collect_unique_lookup_keys(&grouped_hits);
         let (existing_map, dismissed_set) =
@@ -717,19 +717,35 @@ impl SourceSyncEngine {
             uidvalidity: raw_result.uidvalidity,
             total_matches: raw_result.total_matches,
             messages,
+            next_before_uid,
         })
+    }
+
+    /// Ask for an approval before an assistant sees the original of a sensitive record.
+    pub(super) async fn require_original(
+        &self,
+        auth: &AuthUser,
+        saved_keys: Vec<String>,
+        files: bool,
+    ) -> Result<(), ServiceError> {
+        let saved_keys = self.keys_to_ask_for(auth, saved_keys).await?;
+        self.pools
+            .with_write_tx(&auth.caller, move |tx| {
+                Box::pin(async move { require_original_in_tx(tx, &saved_keys, files, None).await })
+            })
+            .await
     }
 
     /// Read-only on-demand preview of a single IMAP message (`EXAMINE` + `BODY.PEEK[]`), verifying
     /// `uidvalidity` and returning clean truncated text, attachment metadata, and import status.
-    /// Performs ZERO database writes.
+    /// Writes only the log of an approved read.
     pub async fn get_source_email(
         &self,
         auth: &AuthUser,
         source_id: SourceUuid,
         message: &ImapMessageFetchRef,
         max_body_chars: usize,
-    ) -> Result<GetEmailOutcome, AppError> {
+    ) -> Result<GetEmailOutcome, ServiceError> {
         let (source, imap_cfg, creds) = self.load_enabled_user_source(auth, source_id).await?;
         let fetched = self
             .transport
@@ -748,19 +764,23 @@ impl SourceSyncEngine {
             parse_rfc5322_with_summary(&raw_bytes, false, max_attachment_bytes)
         })
         .await
-        .map_err(|e| AppError::Internal(anyhow::anyhow!("email parser task failed: {e}")))?;
+        .map_err(|e| ServiceError::Internal(anyhow::anyhow!("email parser task failed: {e}")))?;
 
         let Some((parsed, att_summaries)) = parsed_opt else {
-            return Err(AppError::UnprocessableEntity(
+            return Err(ServiceError::UnprocessableEntity(
                 "Unable to parse RFC 5322 email message.".to_string(),
             ));
         };
 
-        let external_key = compute_external_key(source.id, &parsed);
-        let keys = [external_key.clone()];
+        let external_key = ExternalKey::try_new(compute_external_key(source.id, &parsed))
+            .map_err(|err| ServiceError::Internal(err.into()))?;
+        let keys = [external_key.as_str().to_owned()];
+        // It only names the attachments.
+        self.require_original(auth, keys_of_message(source.id, &parsed), false)
+            .await?;
         let (existing_map, dismissed_set) = resolve_email_statuses(self, auth, &keys).await?;
         let (import_status, existing_document_id, existing_space) =
-            classify_email_status(Some(&external_key), &existing_map, &dismissed_set);
+            classify_email_status(Some(external_key.as_str()), &existing_map, &dismissed_set);
 
         let limit_chars = max_body_chars.clamp(100, 50_000);
         let (body, body_total_chars, body_truncated) =
@@ -818,25 +838,23 @@ pub fn cmp_opt_dates_oldest_first(
     }
 }
 
-pub fn resolve_search_folder(requested: &str, configured_folders: &[String]) -> String {
-    let trimmed = requested.trim();
-    if !trimmed.is_empty() {
-        return trimmed.to_string();
-    }
-    configured_folders
-        .iter()
-        .find(|f| !f.trim().is_empty())
-        .map(|f| f.trim().to_string())
-        .unwrap_or_else(|| "INBOX".to_string())
+pub fn resolve_search_folder(
+    requested: Option<&ImapFolder>,
+    configured_folders: &[ImapFolder],
+) -> Option<ImapFolder> {
+    requested
+        .cloned()
+        .or_else(|| configured_folders.first().cloned())
+        .or_else(|| ImapFolder::try_new("INBOX").ok())
 }
 
 /// Classify email import status with strict precedence:
-/// `context.documents` active -> `Imported` > archived -> `Archived` > `ingest.email_triage` -> `Dismissed` > `New`.
+/// `context.records` active -> `Imported` > archived -> `Archived` > `ingest.email_triage` -> `Dismissed` > `New`.
 pub fn classify_email_status(
     ext_key: Option<&str>,
     existing_map: &HashMap<String, ExistingDocumentInfo>,
     dismissed_set: &HashSet<String>,
-) -> (EmailImportStatus, Option<DocumentUuid>, Option<SpaceName>) {
+) -> (EmailImportStatus, Option<RecordUuid>, Option<SpaceName>) {
     let Some(key) = ext_key else {
         return (EmailImportStatus::New, None, None);
     };
@@ -930,7 +948,7 @@ fn header_matches_query(hit: &ImapSearchHit, query: &str) -> bool {
 /// live IMAP search), preserving all sibling context messages with `matched: false`.
 pub fn group_source_imap_members(
     source_id: SourceUuid,
-    source_name: &str,
+    source_name: &SourceName,
     mut members: Vec<RawImapMember>,
     query: Option<&str>,
     filter_to_matched: bool,
@@ -1038,7 +1056,7 @@ pub fn group_source_imap_members(
             if let Some(single) = group.into_iter().next() {
                 out.push(RawFeedHit {
                     source_id,
-                    source_name: source_name.to_string(),
+                    source_name: source_name.clone(),
                     payload: RawFeedHitPayload::Imap {
                         folder: single.folder,
                         uidvalidity: single.uidvalidity,
@@ -1056,7 +1074,7 @@ pub fn group_source_imap_members(
                 message_id: m.hit.message_id.as_deref(),
                 in_reply_to: m.hit.in_reply_to.as_deref(),
                 references: &m.hit.references,
-                external_key: m.external_key.as_deref(),
+                external_key: m.external_key.as_ref().map(ExternalKey::as_str),
                 subject: &m.hit.subject,
                 uid: m.hit.uid,
             })
@@ -1075,7 +1093,7 @@ pub fn group_source_imap_members(
         let lead_external_key = group.last().and_then(|m| m.external_key.clone());
         out.push(RawFeedHit {
             source_id,
-            source_name: source_name.to_string(),
+            source_name: source_name.clone(),
             payload: RawFeedHitPayload::ImapThread {
                 thread_id,
                 participants,
@@ -1099,7 +1117,7 @@ pub fn group_email_threads(hits: Vec<RawFeedHit>, query: Option<&str>) -> Vec<Ra
     let filter_to_matched = trimmed_query.is_some();
 
     let mut passthrough = Vec::new();
-    let mut imap_by_source: HashMap<SourceUuid, (String, Vec<RawImapMember>)> = HashMap::new();
+    let mut imap_by_source: HashMap<SourceUuid, (SourceName, Vec<RawImapMember>)> = HashMap::new();
 
     hits.into_iter().for_each(|raw| match raw.payload {
         RawFeedHitPayload::Imap {
@@ -1142,14 +1160,14 @@ pub fn group_email_threads(hits: Vec<RawFeedHit>, query: Option<&str>) -> Vec<Ra
 
 struct AnnotatedThread {
     import_status: EmailImportStatus,
-    existing_document_id: Option<DocumentUuid>,
+    existing_document_id: Option<RecordUuid>,
     existing_space: Option<SpaceName>,
     members: Vec<EmailThreadMember>,
 }
 
 /// Annotate every member of a thread and compute thread-aware aggregate `import_status`:
 /// - `New` if any member is `New` (new replies bubble back to `New`!),
-/// - else `Imported` if any member is `Imported` (or the thread's `thread_id` exists active in `context.documents`),
+/// - else `Imported` if any member is `Imported` (or the thread's `thread_id` exists active in `context.records`),
 /// - else `Dismissed` if all members are `Dismissed`,
 /// - else `Archived`.
 fn annotate_thread_members(
@@ -1162,18 +1180,25 @@ fn annotate_thread_members(
     let mut annotated_members = Vec::with_capacity(members.len());
 
     members.iter().for_each(|m| {
-        let (mut m_status, mut m_document_id, mut m_space) =
-            classify_email_status(m.external_key.as_deref(), existing_map, dismissed_set);
+        let (mut m_status, mut m_document_id, mut m_space) = classify_email_status(
+            m.external_key.as_ref().map(ExternalKey::as_str),
+            existing_map,
+            dismissed_set,
+        );
 
         if matches!(
             m_status,
             EmailImportStatus::New | EmailImportStatus::Dismissed
         ) && let Some(t_info) = thread_info
         {
-            let covered = t_info.covered_keys.is_empty()
-                || m.external_key
-                    .as_deref()
-                    .is_some_and(|k| t_info.covered_keys.contains(k));
+            // Someone may have removed the list from the text. Then no message counts as saved, or a new reply
+            // would never show up.
+            let covered = t_info.covered_keys.as_ref().is_none_or(|keys| {
+                (t_info.archived && keys.is_empty())
+                    || m.external_key
+                        .as_ref()
+                        .is_some_and(|k| keys.contains(k.as_str()))
+            });
             if covered {
                 m_status = if t_info.archived {
                     EmailImportStatus::Archived
@@ -1329,18 +1354,21 @@ pub fn merge_feed_hits_with_fair_quota(
 
 fn annotate_imap_hit(
     payload: RawFeedHitPayload,
-    external_key: Option<String>,
+    external_key: Option<ExternalKey>,
     existing_map: &HashMap<String, ExistingDocumentInfo>,
     dismissed_set: &HashSet<String>,
-) -> Option<(String, u32, SearchEmailHit)> {
+) -> Option<(ImapFolder, ImapUidValidity, SearchEmailHit)> {
     match payload {
         RawFeedHitPayload::Imap {
             folder,
             uidvalidity,
             hit,
         } => {
-            let (import_status, existing_document_id, existing_space) =
-                classify_email_status(external_key.as_deref(), existing_map, dismissed_set);
+            let (import_status, existing_document_id, existing_space) = classify_email_status(
+                external_key.as_ref().map(ExternalKey::as_str),
+                existing_map,
+                dismissed_set,
+            );
             Some((
                 folder,
                 uidvalidity,
@@ -1424,16 +1452,19 @@ pub fn annotate_feed_payload(
     hits.into_iter().for_each(|raw| {
         let hit = match raw.payload {
             RawFeedHitPayload::Paperless(doc) => {
-                let (import_status, existing_document_id, existing_space) =
-                    classify_email_status(raw.external_key.as_deref(), existing_map, dismissed_set);
+                let (import_status, existing_document_id, existing_space) = classify_email_status(
+                    raw.external_key.as_ref().map(ExternalKey::as_str),
+                    existing_map,
+                    dismissed_set,
+                );
                 let external_uri = format_paperless_external_uri(doc.doc_id);
                 EmailFeedHit {
                     source_id: raw.source_id,
                     source_name: raw.source_name,
                     kind: SourceKind::Paperless,
-                    folder: String::new(),
-                    uidvalidity: 0,
-                    uid: 0,
+                    folder: None,
+                    uidvalidity: None,
+                    uid: None,
                     from: doc.correspondent.clone().unwrap_or_default(),
                     to: String::new(),
                     subject: doc.title,
@@ -1469,9 +1500,9 @@ pub fn annotate_feed_payload(
                     source_id: raw.source_id,
                     source_name: raw.source_name,
                     kind: SourceKind::Imap,
-                    folder,
-                    uidvalidity,
-                    uid: hit.uid,
+                    folder: Some(folder),
+                    uidvalidity: Some(uidvalidity),
+                    uid: Some(hit.uid),
                     from: hit.from,
                     to: hit.to,
                     subject: hit.subject,
@@ -1557,9 +1588,9 @@ pub fn compute_feed_pagination(
 
 /// Map per-source IMAP errors to safe, non-leaky human-readable messages for `EmailFeedSourceStatus.error`.
 /// Never exposes credentials, private IP addresses, raw IMAP transcripts, or SQL errors.
-pub fn sanitize_feed_source_error(err: &AppError) -> String {
+pub fn sanitize_feed_source_error(err: &ServiceError) -> String {
     match err {
-        AppError::BadGateway(msg) => {
+        ServiceError::BadGateway(msg) => {
             let lower = msg.to_ascii_lowercase();
             if lower.contains("timed out") || lower.contains("timeout") {
                 "Connection timed out.".to_string()
@@ -1578,7 +1609,7 @@ pub fn sanitize_feed_source_error(err: &AppError) -> String {
                 "Unable to connect to IMAP server.".to_string()
             }
         }
-        AppError::BadRequest(msg) => {
+        ServiceError::BadRequest(msg) => {
             let lower = msg.to_ascii_lowercase();
             if lower.contains("folder") || lower.contains("mailbox") {
                 "Mailbox folder could not be opened.".to_string()
@@ -1586,16 +1617,16 @@ pub fn sanitize_feed_source_error(err: &AppError) -> String {
                 "Invalid search filter for this mailbox.".to_string()
             }
         }
-        AppError::NotFound(_) => "Mailbox folder not found.".to_string(),
-        AppError::Conflict(_) => "Mailbox state changed; retry refresh.".to_string(),
+        ServiceError::NotFound(_) => "Mailbox folder not found.".to_string(),
+        ServiceError::Conflict(_) => "Mailbox state changed; retry refresh.".to_string(),
         _ => "Temporarily unable to read this mailbox.".to_string(),
     }
 }
 
 /// Map per-source Paperless-ngx errors to safe, non-leaky messages for `EmailFeedSourceStatus.error`.
-fn sanitize_paperless_feed_error(err: &AppError) -> String {
+pub fn sanitize_paperless_feed_error(err: &ServiceError) -> String {
     match err {
-        AppError::BadGateway(msg) => {
+        ServiceError::BadGateway(msg) => {
             let lower = msg.to_ascii_lowercase();
             if lower.contains("timed out") || lower.contains("timeout") {
                 "Paperless-ngx connection timed out.".to_string()
@@ -1608,7 +1639,9 @@ fn sanitize_paperless_feed_error(err: &AppError) -> String {
                 "Unable to connect to Paperless-ngx server.".to_string()
             }
         }
-        AppError::PayloadTooLarge(_) => "Paperless-ngx response exceeded size limit.".to_string(),
+        ServiceError::PayloadTooLarge(_) => {
+            "Paperless-ngx response exceeded size limit.".to_string()
+        }
         _ => "Temporarily unable to read this Paperless-ngx server.".to_string(),
     }
 }

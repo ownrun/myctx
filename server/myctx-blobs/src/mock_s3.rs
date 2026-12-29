@@ -1125,57 +1125,27 @@ fn parse_delete_request_keys(xml: &str) -> Result<Vec<String>> {
 
 #[cfg(test)]
 mod tests {
-    use myctx_config::{
-        DEFAULT_S3_CONNECT_TIMEOUT, DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
-        DEFAULT_S3_PROVIDER_MAX_PART_BYTES, DEFAULT_S3_REQUEST_TIMEOUT, EncryptionMode,
-        RecipientPolicy, S3Credentials, S3SseMode, S3StoreConfig, StoreEncryptionConfig,
-    };
-    use myctx_types::{AgeRecipient, S3Bucket, S3Prefix, S3Region, StoreId};
     use secrecy::SecretString;
 
     use super::*;
+    use crate::options::{S3Connection, S3Credentials, S3SseMode};
     use crate::s3::{PutCondition, S3Client, S3Error, run_s3_provider_qualification};
+    use crate::test_helpers::{test_s3_connection, test_s3_credentials};
 
     fn make_client_for_mock(
         mock: &MockS3Server,
         sse: S3SseMode,
         session_token: Option<&str>,
     ) -> Result<S3Client> {
-        let pq_id = age::pq::Identity::generate();
-        let recipient = AgeRecipient::try_new(pq_id.to_public().to_string())?;
-        let cfg = S3StoreConfig {
-            endpoint: mock.endpoint().parse()?,
-            region: S3Region::try_new("auto")?,
-            bucket: S3Bucket::try_new(mock.bucket())?,
-            prefix: S3Prefix::try_new("prod")?,
-            path_style: true,
-            allow_insecure_http: true,
-            upload_cutoff_bytes: None,
-            chunks_per_part: None,
-            provider_max_part_bytes: DEFAULT_S3_PROVIDER_MAX_PART_BYTES,
-            provider_max_object_bytes: DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
+        let connection = S3Connection {
             sse,
-            request_timeout: DEFAULT_S3_REQUEST_TIMEOUT,
-            connect_timeout: DEFAULT_S3_CONNECT_TIMEOUT,
-            encryption: StoreEncryptionConfig {
-                mode: EncryptionMode::Encrypted,
-                store_id: Some(StoreId::now_v7()),
-                recipient_policy: RecipientPolicy::PqRequired,
-                active_gen: Some(1),
-                min_next_gen: Some(2),
-                generations: Vec::new(),
-                recipients: vec![recipient],
-            },
+            ..test_s3_connection(&mock.endpoint(), mock.bucket(), "prod")?
         };
-        let creds = S3Credentials {
-            access_key_id: SecretString::from("AKIAEXAMPLE".to_string()),
-            access_key_id_path: None,
-            secret_access_key: SecretString::from("secret-key-example".to_string()),
-            secret_access_key_path: None,
+        let credentials = S3Credentials {
             session_token: session_token.map(|t| SecretString::from(t.to_string())),
-            session_token_path: None,
+            ..test_s3_credentials("AKIAEXAMPLE", "secret-key-example")
         };
-        S3Client::new(&cfg, &creds)
+        S3Client::new(&connection, &credentials)
     }
 
     #[tokio::test]

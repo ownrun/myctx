@@ -4,12 +4,12 @@ use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use myctx_keyfiles::AgeRecipient;
 use myctx_types::blob::{
-    LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, lcb2_ciphertext_len,
+    LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, MAX_STORE_RECIPIENTS,
+    lcb2_ciphertext_len,
 };
-use myctx_types::{
-    AgeRecipient, BlobId, GenerationCommitment, S3Bucket, S3Prefix, S3Region, StoreId, StoreName,
-};
+use myctx_types::{GenerationCommitment, S3Bucket, S3Prefix, S3Region, StoreId, StoreName};
 use secrecy::SecretString;
 use serde::Deserialize;
 use url::Url;
@@ -28,15 +28,6 @@ use crate::secrets::S3Credentials;
 
 /// Default store name synthesized when legacy `[files].blob_dir` is used without `[files.stores]`.
 pub const DEFAULT_LOCAL_STORE_NAME: &str = "local";
-
-/// Immutable JSON marker file written inside every initialized `LocalEncrypted` store root (RFC 0008 Section 3.3).
-pub const LOCAL_STORE_MARKER_FILE: &str = ".myctx-store";
-
-/// Maximum number of `age` public recipients permitted on a single encrypted store (RFC 0006 Section 2.1).
-pub const MAX_STORE_RECIPIENTS: usize = 16;
-
-/// Maximum byte size of an `age` identities file or inline identities payload (`64 KiB`, RFC 0006 Section 2.1).
-pub const MAX_IDENTITIES_BYTES: usize = 64 * 1024;
 
 /// Default single-shot S3 upload cutoff (`8 MiB`, RFC 0006 Section 6.2).
 pub const DEFAULT_UPLOAD_CUTOFF_BYTES: u64 = 8 * 1024 * 1024;
@@ -164,11 +155,6 @@ impl StoreEncryptionConfig {
         self.min_next_gen
             .context("encrypted store encryption.min_next_gen is not configured")
     }
-
-    /// Look up a pinned generation entry by `id`.
-    pub fn generation(&self, id: u32) -> Option<&GenerationConfig> {
-        self.generations.iter().find(|g| g.id == id)
-    }
 }
 
 /// Named S3-compatible remote blob store configuration (`[files.stores.<name>]` with `type = "s3"`).
@@ -218,18 +204,6 @@ impl S3StoreConfig {
     pub fn effective_chunks_per_part(&self, files: &FilesConfig) -> u32 {
         self.chunks_per_part
             .unwrap_or(files.multipart_chunks_per_part)
-    }
-
-    /// S3 object key for a blob (`<prefix>/blobs/<hh>/<jj>/<uuidv7>`, sharded on random tail bytes `[14..16]`).
-    pub fn blob_object_key(&self, blob_id: BlobId) -> String {
-        let (hh, jj) = blob_id.shard_components();
-        let rel = format!("blobs/{hh}/{jj}/{blob_id}");
-        self.prefix.join_key(&rel)
-    }
-
-    /// S3 object key for generation KEK envelope `N` (`<prefix>/keys/gen-<N>.age`).
-    pub fn gen_key_object_key(&self, gen_id: u32) -> String {
-        self.prefix.join_key(&format!("keys/gen-{gen_id}.age"))
     }
 }
 
@@ -364,6 +338,7 @@ pub struct RawFilesConfig {
     default_store: Option<String>,
     #[serde(default)]
     stores: Option<BTreeMap<String, RawStoreConfig>>,
+    /// No longer used. Accepted so that an existing file still loads.
     #[serde(default)]
     inline_threshold_bytes: u64,
     #[serde(default = "default_max_blob_bytes")]
@@ -438,7 +413,6 @@ pub struct FilesConfig {
     pub default_store: StoreName,
     /// All configured named stores (`1..=N`), ordered deterministically by `StoreName`.
     pub stores: BTreeMap<StoreName, StoreConfig>,
-    pub inline_threshold_bytes: u64,
     pub max_blob_bytes: u64,
     pub max_direct_upload_bytes: usize,
     pub download_ttl: Duration,
@@ -1312,11 +1286,16 @@ pub fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Resu
         })
         .unwrap_or_else(default_blob_dir);
 
+    if raw.inline_threshold_bytes > 0 {
+        tracing::warn!(
+            "files.inline_threshold_bytes is ignored: every upload goes to the default store"
+        );
+    }
+
     Ok(FilesConfig {
         blob_dir: compat_blob_dir,
         default_store,
         stores,
-        inline_threshold_bytes: raw.inline_threshold_bytes,
         max_blob_bytes: raw.max_blob_bytes,
         max_direct_upload_bytes: raw.max_direct_upload_bytes,
         download_ttl,

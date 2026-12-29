@@ -1,6 +1,6 @@
 use axum::http::{HeaderMap, header};
 use http_range_header::{RangeInvalid, RangeRejected, RangeUnsatisfiableError};
-use myctx_files::sanitize_filename;
+use myctx_types::UploadFilename;
 use percent_encoding::{AsciiSet, CONTROLS, percent_decode_str, utf8_percent_encode};
 
 /// RFC 5987 `attr-char` complement (percent-encode everything except
@@ -41,7 +41,7 @@ pub fn decode_header_filename(raw: &str) -> String {
 /// `filename="..."` and UTF-8 `filename*=UTF-8''...` (supporting bilingual EN/RU filenames safely).
 pub fn build_content_disposition(filename: &str, inline: bool) -> String {
     let disposition = if inline { "inline" } else { "attachment" };
-    let clean = sanitize_filename(filename, "application/octet-stream");
+    let clean = UploadFilename::for_download(filename).unwrap_or_else(|| "upload.bin".to_owned());
 
     let ascii: String = clean
         .chars()
@@ -167,6 +167,13 @@ mod tests {
         assert_eq!(
             att,
             "attachment; filename=\"evil.html\"; filename*=UTF-8''evil.html"
+        );
+        assert_eq!(
+            build_content_disposition(&format!("{}.pdf", "a".repeat(1000)), false),
+            format!(
+                "attachment; filename=\"{0}.pdf\"; filename*=UTF-8''{0}.pdf",
+                "a".repeat(251)
+            )
         );
     }
 

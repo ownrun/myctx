@@ -1,4 +1,4 @@
-//! Time authenticated searches over loopback HTTP. fixture.sql owns the data.
+//! Time authenticated searches, lists and a save over loopback HTTP. fixture.sql owns the data.
 //! This file only lists requests and the hits that prove each took its path.
 use std::collections::BTreeMap;
 use std::fs;
@@ -9,12 +9,12 @@ use anyhow::{Context, Result};
 use axum::{Json, Router, routing::post};
 use clap::Parser;
 use http::StatusCode;
-use myctx::config::EmbeddingBackend;
-use myctx::store::embeddings::model_identity;
-use myctx::types::FILE_EXTRACTOR_VERSION;
 use myctx_api_tests::with_configured_server;
-use myctx_postgres_tests::{begin_role_tx, enroll_embeddings};
+use myctx_config::EmbeddingBackend;
+use myctx_database_tests::{begin_role_tx, enroll_embeddings};
+use myctx_store::embeddings::model_identity;
 use myctx_test_support::fixtures::{TestServer, WebClient, json_str};
+use myctx_types::FILE_EXTRACTOR_VERSION;
 use serde_json::{Value, json};
 use sqlx::{Executor as _, PgPool};
 use tokio::net::TcpListener;
@@ -26,12 +26,15 @@ const SCOPES: &str = "context:read vault:read";
 
 #[derive(Clone, Copy, Debug)]
 enum Client {
+    /// A Console page. The query is the end of its URL, where FIRST is the ID of the first document.
     Console,
     Mcp,
-    /// The owner's MCP client, limited to 16 documents.
+    /// The owner's MCP client, limited to 16 documents and their files.
     Selected,
     /// Another user with circle and direct grants.
     Shared,
+    /// Save a long note, which also updates the search indexes.
+    Save,
 }
 
 /// Client, query, hits on the first page and the best hit's match type.
@@ -41,25 +44,31 @@ const MODES: &[(&str, &[Case])] = &[
     (
         "off",
         &[
-            (Console, "repo review", 30, "fts"),
+            (Console, "documents?q=repo+review", 30, "fts"),
             (Mcp, "repo review", 10, "fts"),
             (Selected, "repo review", 6, "fts"),
-            (Console, "log", 5, "file"),
-            (Shared, "moonquartz", 1, "file"),
+            (Console, "files?q=log", 15, ""),
+            (Console, "files?q=safe", 30, ""),
+            (Console, "documents", 30, ""),
+            (Console, "records/FIRST/relations", 12, ""),
+            (Console, "files?q=moonquartz", 1, ""),
+            (Console, "overview", 7, ""),
+            (Shared, "moonquartz", 1, "page"),
             (Mcp, "xylophonicvoid", 0, ""),
+            (Save, "Long note", 0, ""),
         ],
     ),
     (
         "fallback",
         &[
             (Mcp, "nebula", 10, "semantic"),
-            (Mcp, "quasar", 1, "semantic"),
+            (Mcp, "quasar", 3, "semantic"),
         ],
     ),
     (
         "hybrid",
         &[
-            (Console, "repo review", 30, "fts"),
+            (Console, "documents?q=repo+review", 30, "fts"),
             (Mcp, "repo review", 10, "fts"),
         ],
     ),
@@ -86,11 +95,17 @@ struct Args {
 /// Median milliseconds, then mean shared blocks and temporary blocks per request.
 type Results = BTreeMap<String, [f64; 3]>;
 
-// Separate runs of the same code on one CI machine have differed by 18%.
-const fn slower(old: f64, new: f64) -> bool {
-    new - old > 5.0 && new > old * 1.25
+// Separate runs of the same code on one CI machine have differed by 18% in
+// time and 4% in blocks.
+const fn slower(old: [f64; 3], new: [f64; 3]) -> bool {
+    new[0] - old[0] > 5.0 && new[0] > old[0] * 1.25 || new[1] > old[1] * 1.1
 }
-const _: () = assert!(slower(100.0, 126.0) && !slower(100.0, 124.0) && !slower(10.0, 15.0));
+const _: () = assert!(
+    slower([100.0, 100.0, 0.0], [126.0, 100.0, 0.0])
+        && slower([100.0, 100.0, 0.0], [100.0, 111.0, 0.0])
+        && !slower([100.0, 100.0, 0.0], [124.0, 109.0, 0.0])
+        && !slower([10.0, 100.0, 0.0], [15.0, 100.0, 0.0])
+);
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
@@ -114,12 +129,12 @@ async fn main() -> Result<()> {
         None => Results::new(),
     };
     let backend = encoder().await?;
-    let model = model_identity(&backend).0;
+    let model = model_identity(&backend)?.0;
     let mut results = Results::new();
     for &(mode, cases) in MODES {
         with_configured_server(
             &format!("[embeddings]\nmode='{mode}'"),
-            [("default".into(), backend.clone())].into(),
+            [("default".parse()?, backend.clone())].into(),
             async |env| {
                 load(env, &model, args.docs).await?;
                 for case in cases {
@@ -163,11 +178,13 @@ fn report(baseline: &Results, results: &Results, args: &Args) {
             old[2],
             new[2]
         );
-        if slower(old[0], new[0]) {
+        if slower(*old, *new) {
             tracing::warn!(
-                "::warning::Search {name} went from {:.1} to {:.1} ms",
+                "::warning::Search {name} went from {:.1} to {:.1} ms and from {:.0} to {:.0} blocks",
                 old[0],
-                new[0]
+                new[0],
+                old[1],
+                new[1]
             );
         }
     });
@@ -176,7 +193,7 @@ fn report(baseline: &Results, results: &Results, args: &Args) {
 async fn load(env: &TestServer, model: &str, docs: i32) -> Result<()> {
     let pool = &env.ephemeral_admin_pool;
     enroll_embeddings(pool, env.alice_id.as_uuid()).await?;
-    let mut tx = begin_role_tx(pool, "myctx_vault", env.alice_id.as_uuid()).await?;
+    let mut tx = begin_role_tx(pool, "myctx_user", env.alice_id.as_uuid()).await?;
     sqlx::query(
         "SELECT set_config('bench.docs',$1,true),set_config('bench.reader',$2,true),
                 set_config('bench.other',$3,true),set_config('bench.model',$4,true),
@@ -200,26 +217,49 @@ async fn load(env: &TestServer, model: &str, docs: i32) -> Result<()> {
 async fn measure(env: &TestServer, mode: &str, case: &Case, samples: u32) -> Result<[f64; 3]> {
     let &(client, query, hits, kind) = case;
     let web = env.alice_web().await?;
+    let first: Uuid =
+        sqlx::query_scalar("SELECT id FROM context.records WHERE title='Field journal 1'")
+            .fetch_one(&env.ephemeral_admin_pool)
+            .await?;
+    let path = format!(
+        "/api/content/{}",
+        query.replace("FIRST", &first.to_string())
+    );
     let token = match client {
         Console => None,
         Mcp => Some(env.mint_jwt_with_scopes("rauthy-sub-alice", SCOPES)?),
         Selected => Some(selected_client(env, &web).await?),
         Shared => Some(env.mint_jwt_with_scopes("rauthy-sub-bob", SCOPES)?),
+        Save => Some(env.mint_jwt_with_scopes("rauthy-sub-alice", "context:read context:write")?),
     };
-    let search = async || match &token {
+    // Every save needs a new body, or there is nothing to index.
+    let mut edition = 0;
+    let mut request = async || match &token {
+        Some(jwt) if matches!(client, Save) => {
+            edition += 1;
+            let body = format!(
+                "Edition {edition}. {}",
+                "The team tested a change. ".repeat(700)
+            );
+            env.tool_ok(
+                jwt,
+                "save_record",
+                json!({"title":query,"external_key":"bench","body":body,"reason":"benchmark"}),
+            )
+            .await
+        }
         Some(jwt) => {
-            env.tool_ok(jwt, "search_documents", json!({"query":query}))
+            env.tool_ok(jwt, "search_records", json!({"query":query}))
                 .await
         }
-        None => {
-            let query = query.replace(' ', "+");
-            web.get_json(&format!("/api/content/documents?q={query}"))
-                .await
-        }
+        None => web.get_json(&path).await,
     };
     for _ in 0..3 {
-        let page = search().await?;
-        let docs = page["documents"].as_array().context("documents")?;
+        let page = request().await?;
+        let docs = ["records", "documents", "files", "related", "tags"]
+            .iter()
+            .find_map(|list| page[list].as_array())
+            .map_or(&[][..], Vec::as_slice);
         let best = docs
             .first()
             .map_or("", |d| d["match_type"].as_str().unwrap_or_default());
@@ -231,15 +271,15 @@ async fn measure(env: &TestServer, mode: &str, case: &Case, samples: u32) -> Res
         // Files never contain the hybrid query's terms. Without this, a failed
         // semantic branch would fall back to keywords and look like a speedup.
         anyhow::ensure!(
-            mode != "hybrid" || docs.iter().any(|d| d["matches"][0].is_object()),
-            "no semantic file match"
+            mode != "hybrid" || docs.iter().any(|d| d["match_type"] == "semantic"),
+            "no semantic match"
         );
     }
     let before = blocks(&env.ephemeral_admin_pool).await?;
     let mut times = Vec::new();
     for _ in 0..samples {
         let start = Instant::now();
-        search().await?;
+        request().await?;
         times.push(start.elapsed().as_secs_f64() * 1000.0);
     }
     let after = blocks(&env.ephemeral_admin_pool).await?;
@@ -272,22 +312,24 @@ async fn selected_client(env: &TestServer, web: &WebClient<'_>) -> Result<String
         SCOPES,
         "bench-selected",
     )?;
-    env.tool_ok(&jwt, "search_documents", json!({"query":"survey"}))
+    env.tool_ok(&jwt, "search_records", json!({"query":"survey"}))
         .await?;
     let agents = web.get_json("/api/agents").await?;
     let agent = agents
         .as_array()
         .and_then(|rows| rows.iter().find(|a| a["client"] == "bench-selected"))
         .context("missing MCP client")?;
-    let documents: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM context.documents WHERE title LIKE 'Field%' ORDER BY id LIMIT 16",
+    let records: Vec<Uuid> = sqlx::query_scalar(
+        "WITH documents AS (SELECT id FROM context.records WHERE title LIKE 'Field%' ORDER BY id LIMIT 16)
+         SELECT id FROM documents
+         UNION ALL SELECT to_id FROM context.record_links JOIN documents ON from_id = id",
     )
     .fetch_all(&env.ephemeral_admin_pool)
     .await?;
     web.put_status(
         &format!("/api/agents/{}", json_str(agent, "id")?),
-        json!({"revision":agent["revision"],"selected":true,"files":true,
-               "documents":documents,"circles":[]}),
+        json!({"revision":agent["revision"],"selected":true,"documents":"read","files":"read",
+               "records":records,"circles":[]}),
         StatusCode::OK,
     )
     .await?;

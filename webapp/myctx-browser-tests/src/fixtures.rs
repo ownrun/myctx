@@ -8,11 +8,14 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use jiff::{SignedDuration, Timestamp};
 use myctx_types::{
-    AclRole, AgentId, ApprovalUuid, CircleAccess, CircleName, ConnectionId, DocumentUuid, FileUuid,
-    OidcProviderId, ProviderRegistrationMode, SecretFieldId, SessionUuid, SourceUuid, SpaceName,
-    StoredOidcIssuer, UserId, Username,
+    AclRole, AgentId, CircleAccess, CircleName, OidcProviderId, ProviderRegistrationMode,
+    QuestionUuid, RecordKind, RecordLevel, RecordPrefix, RecordUuid, SessionUuid, Sha256Hex,
+    SourceUuid, SpaceName, StoredOidcIssuer, UserId, Username, VersionUuid,
 };
-use myctx_wire::agents::{ApprovalDecision, SecretApprovalView};
+use myctx_wire::agents::{
+    AgentApprovalView, AgentApprovalsResponse, AgentView, OpenQuestionView, QuestionRecordView,
+    QuestionView,
+};
 use myctx_wire::auth::{
     AuthInfoResponse, AuthProviderView, AuthProvidersResponse, MeResponse, UploadCapabilitiesView,
 };
@@ -20,21 +23,19 @@ use myctx_wire::circles::{CircleMemberView, CircleView, CirclesListResponse};
 use myctx_wire::content::{
     CircleSummary, ContentDocumentDetailResponse, ContentDocumentRelationsResponse,
     ContentDocumentSummary, ContentDocumentsResponse, ContentFileView, ContentOverviewResponse,
-    DocumentAccessSummary, DocumentSortOrder, FileListEntry, FilesResponse, ListingMode,
-    PreviewKind, SecretRevealResponse, SpaceSummary, TagSummary,
+    DocumentAccessSummary, DocumentSortOrder, FileListEntry, FileStorageKind, FilesResponse,
+    ListingMode, OverdueTrashView, PreviewKind, RecordRef, SpaceSummary, TagSummary,
+    TrashEntryView, TrashResponse, UploadedFileView,
 };
 use myctx_wire::sources::{
     ImapTlsModeWire, SourceDefaultsView, SourceKindWire, SourceView, SyncModeWire,
 };
 use myctx_wire::{ApiErrorBody, ApiErrorEnvelope, DocumentCircleView, DocumentMemberView};
-use serde_json::Value;
 use uuid::{Uuid, uuid};
 
 pub const ALICE_USER_UUID: Uuid = uuid!("22222222-2222-4222-8222-222222222222");
 pub const AGENT_1: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 pub const AGENT_2: &str = "1111111111111111111111111111111111111111111111111111111111111111";
-pub const FIELD_1: &str = "5555555555555555555555555555555555555555555555555555555555555555";
-pub const CONN_1: &str = "6666666666666666666666666666666666666666666666666666666666666666";
 pub const DEFAULT_TIMESTAMP: Timestamp = Timestamp::constant(1_797_768_000, 0);
 
 /// Construct a UTC [`Timestamp`] for deterministic test fixtures.
@@ -61,7 +62,6 @@ pub fn future_expiry_iso(secs_ahead: u64) -> String {
 #[derive(Debug, Clone)]
 pub struct SignedInMeBuilder {
     pub sources_enabled: bool,
-    pub allow_secrets: bool,
     pub user_id: Uuid,
     pub user: String,
     pub display_name: String,
@@ -74,12 +74,6 @@ pub struct SignedInMeBuilder {
 }
 
 impl SignedInMeBuilder {
-    #[must_use]
-    pub fn with_secrets(mut self) -> Self {
-        self.allow_secrets = true;
-        self
-    }
-
     #[must_use]
     pub fn with_sources_enabled(mut self, enabled: bool) -> Self {
         self.sources_enabled = enabled;
@@ -128,7 +122,6 @@ impl SignedInMeBuilder {
         Ok(MeResponse::SignedIn {
             authenticated: true,
             sources_enabled: self.sources_enabled,
-            allow_secrets: self.allow_secrets,
             user_id,
             user,
             display_name,
@@ -145,7 +138,6 @@ impl SignedInMeBuilder {
 pub fn signed_in_me_builder() -> SignedInMeBuilder {
     SignedInMeBuilder {
         sources_enabled: false,
-        allow_secrets: false,
         user_id: ALICE_USER_UUID,
         user: "alice".to_string(),
         display_name: "Alice".to_string(),
@@ -167,15 +159,10 @@ pub fn signed_in_me() -> Result<MeResponse> {
     signed_in_me_builder().build()
 }
 
-pub fn signed_in_secrets_me() -> Result<MeResponse> {
-    signed_in_me_builder().with_secrets().build()
-}
-
 pub fn signed_out_me() -> MeResponse {
     MeResponse::SignedOut {
         authenticated: false,
         sources_enabled: false,
-        allow_secrets: false,
         oidc_display_name: "Demo".to_string(),
     }
 }
@@ -203,21 +190,18 @@ pub fn empty_overview() -> Result<ContentOverviewResponse> {
             SpaceName::try_new("alice").context("build fixture SpaceName")?,
             SpaceName::try_new("family").context("build fixture SpaceName")?,
         ],
-        can_access_vault: false,
         total_documents: 0,
+        total_files: 0,
         email_count: 0,
         archived_count: 0,
+        archived_file_count: 0,
         expiring_soon_count: 0,
+        has_sensitive: false,
         circles: Vec::new(),
         spaces: Vec::new(),
+        prefixes: Vec::new(),
         tags: Vec::new(),
     })
-}
-
-pub fn vault_overview() -> Result<ContentOverviewResponse> {
-    let mut overview = empty_overview()?;
-    overview.can_access_vault = true;
-    Ok(overview)
 }
 
 pub fn circle_summary(
@@ -235,6 +219,7 @@ pub fn circle_summary(
         description: description.into(),
         member_count,
         document_count,
+        file_count: 0,
     })
 }
 
@@ -242,6 +227,7 @@ pub fn space_summary(space: impl Into<String>, document_count: i64) -> Result<Sp
     Ok(SpaceSummary {
         space: SpaceName::try_new(space.into()).context("build fixture SpaceName")?,
         document_count,
+        file_count: 0,
         latest_updated_at: Some(DEFAULT_TIMESTAMP),
     })
 }
@@ -265,13 +251,15 @@ pub fn empty_documents_response() -> ContentDocumentsResponse {
 }
 
 pub fn document_summary(
-    id: DocumentUuid,
+    id: RecordUuid,
     space: impl Into<String>,
     title: impl Into<String>,
 ) -> Result<ContentDocumentSummary> {
     Ok(ContentDocumentSummary {
         id,
+        kind: RecordKind::Document,
         space: SpaceName::try_new(space.into()).context("build fixture SpaceName")?,
+        prefix: RecordPrefix::default(),
         title: title.into(),
         snippet: String::new(),
         snippet_segments: None,
@@ -280,20 +268,21 @@ pub fn document_summary(
         starts_on: None,
         ends_on: None,
         days_left: None,
-        version: 1,
+        revision: 1,
         updated_at: DEFAULT_TIMESTAMP,
         archived_at: None,
         file_count: 0,
-        has_secret: false,
+        sensitive: false,
         my_access: AclRole::Owner,
         score: None,
-        matches: None,
         match_type: None,
+        page: None,
+        excerpt: None,
     })
 }
 
 pub fn document_detail(
-    id: DocumentUuid,
+    id: RecordUuid,
     space: impl Into<String>,
     title: impl Into<String>,
     body: impl Into<String>,
@@ -302,7 +291,9 @@ pub fn document_detail(
     let body_total_chars = i64::try_from(body_str.chars().count()).unwrap_or(0);
     Ok(ContentDocumentDetailResponse {
         id,
+        kind: RecordKind::Document,
         space: SpaceName::try_new(space.into()).context("build fixture SpaceName")?,
+        prefix: RecordPrefix::default(),
         title: title.into(),
         body: body_str,
         body_total_chars,
@@ -315,29 +306,79 @@ pub fn document_detail(
         ends_on: None,
         days_left: None,
         version: 1,
+        revision: 1,
         created_at: DEFAULT_TIMESTAMP,
         updated_at: DEFAULT_TIMESTAMP,
         archived_at: None,
-        has_secret: false,
-        secret_version: None,
-        can_reveal_secret: false,
-        can_manage_secret: false,
+        sensitive: false,
         my_access: AclRole::Owner,
         members: Vec::new(),
         circles: Vec::new(),
         files: Vec::new(),
+        contents: None,
+        attached_to: Vec::new(),
     })
 }
 
+/// The part of the text that the server sends at once, from `body_offset` on.
+pub fn body_page(
+    record: &ContentDocumentDetailResponse,
+    body_offset: Option<&str>,
+) -> Result<ContentDocumentDetailResponse> {
+    const PAGE: usize = 50_000;
+    let offset: usize = body_offset.unwrap_or("0").parse()?;
+    let total = record.body.chars().count();
+    let end = total.min(offset + PAGE);
+    Ok(ContentDocumentDetailResponse {
+        body: record.body.chars().skip(offset).take(PAGE).collect(),
+        body_total_chars: i64::try_from(total)?,
+        body_offset: i64::try_from(offset)?,
+        body_truncated: end < total,
+        next_body_offset: (end < total).then(|| i64::try_from(end)).transpose()?,
+        ..record.clone()
+    })
+}
+
+/// A document that assistants have to ask for before they read it.
+pub fn sensitive_document(id: RecordUuid) -> Result<ContentDocumentDetailResponse> {
+    let mut doc = document_detail(id, "alice", "Alarm code", "The code of the alarm is 4321.")?;
+    doc.sensitive = true;
+    Ok(doc)
+}
+
+/// The page of a file, with the documents that it is attached to.
+pub fn file_detail(
+    file: ContentFileView,
+    space: impl Into<String>,
+    attached_to: Vec<RecordRef>,
+) -> Result<ContentDocumentDetailResponse> {
+    let mut record = document_detail(
+        file.id,
+        space,
+        file.filename.clone(),
+        file.description.clone(),
+    )?;
+    record.kind = RecordKind::File;
+    record.version = file.version;
+    record.revision = file.revision;
+    record.sensitive = file.sensitive;
+    record.contents = Some(file);
+    record.attached_to = attached_to;
+    Ok(record)
+}
+
 pub fn content_file_view(
-    id: FileUuid,
+    id: RecordUuid,
     filename: impl Into<String>,
     mime_type: impl Into<String>,
 ) -> ContentFileView {
     ContentFileView {
-        revision: 1,
-        is_secret: false,
         id,
+        version_id: VersionUuid::now_v7(),
+        version: 1,
+        revision: 1,
+        sensitive: false,
+        my_access: AclRole::Owner,
         filename: filename.into(),
         description: String::new(),
         mime_type: mime_type.into(),
@@ -349,19 +390,55 @@ pub fn content_file_view(
     }
 }
 
+pub fn record_ref(id: RecordUuid, title: impl Into<String>) -> RecordRef {
+    RecordRef {
+        id,
+        title: title.into(),
+        sensitive: false,
+    }
+}
+
 pub fn file_list_entry(
     file: ContentFileView,
-    document_id: DocumentUuid,
-    title: impl Into<String>,
     space: impl Into<String>,
+    attached_to: Vec<RecordRef>,
 ) -> Result<FileListEntry> {
     Ok(FileListEntry {
         page: None,
         excerpt: None,
         file,
-        document_id,
-        title: title.into(),
         space: SpaceName::try_new(space.into()).context("build fixture SpaceName")?,
+        prefix: RecordPrefix::default(),
+        attached_to,
+    })
+}
+
+/// The answer to the upload of a new file.
+pub fn uploaded_file(
+    file_id: RecordUuid,
+    document_id: Option<RecordUuid>,
+    filename: impl Into<String>,
+    mime_type: impl Into<String>,
+    size_bytes: u64,
+) -> Result<UploadedFileView> {
+    Ok(UploadedFileView {
+        file_id,
+        version_id: VersionUuid::now_v7(),
+        version: Some(1),
+        revision: 1,
+        document_id,
+        space: SpaceName::try_new("alice").context("build fixture SpaceName")?,
+        prefix: RecordPrefix::default(),
+        filename: filename.into(),
+        description: String::new(),
+        mime_type: mime_type.into(),
+        size_bytes,
+        checksum: Sha256Hex::try_new("a".repeat(64)).context("build fixture Sha256Hex")?,
+        storage: FileStorageKind::Blob,
+        external_uri: None,
+        cannot_see: None,
+        created_by: "alice".to_string(),
+        created_at: DEFAULT_TIMESTAMP,
     })
 }
 
@@ -372,9 +449,9 @@ pub fn empty_files_response() -> FilesResponse {
     }
 }
 
-pub fn empty_relations_response(document_id: DocumentUuid) -> ContentDocumentRelationsResponse {
+pub fn empty_relations_response(record_id: RecordUuid) -> ContentDocumentRelationsResponse {
     ContentDocumentRelationsResponse {
-        document_id,
+        record_id,
         access: DocumentAccessSummary {
             members: Vec::new(),
             circles: Vec::new(),
@@ -412,6 +489,21 @@ pub fn api_error_with_code(
     }
 }
 
+/// The answer (409) to a change that names an older revision.
+pub fn version_conflict(expected: i32, current: i32, updated_by: &str) -> ApiErrorEnvelope {
+    let mut answer = api_error_with_code(
+        format!(
+            "It was changed in the meantime (expected revision {expected}, current revision {current}). Reload and try again."
+        ),
+        "version_conflict",
+    );
+    answer.error.details = Some(serde_json::json!({
+        "expected_revision": expected, "current_revision": current,
+        "updated_by": updated_by, "updated_at": DEFAULT_TIMESTAMP,
+    }));
+    answer
+}
+
 pub fn fresh_auth_required_error(
     message: impl Into<String>,
     reauth_url: impl Into<String>,
@@ -427,47 +519,127 @@ pub fn fresh_auth_required_error(
     }
 }
 
-pub fn empty_secret_approvals() -> Vec<SecretApprovalView> {
-    Vec::new()
-}
-
-pub fn secret_approval_view(
-    id: ApprovalUuid,
-    document_id: DocumentUuid,
-    title: impl Into<String>,
-    key: impl Into<String>,
-    decision: ApprovalDecision,
-) -> Result<SecretApprovalView> {
-    let agent_1 = AgentId::try_new(AGENT_1).context("build fixture AgentId")?;
-    let conn_1 = ConnectionId::try_new(CONN_1).context("build fixture ConnectionId")?;
-    let field_1 = SecretFieldId::try_new(FIELD_1).context("build fixture SecretFieldId")?;
-    let granted_at = (!decision.is_pending()).then_some(Timestamp::constant(1_797_768_060, 0));
-    Ok(SecretApprovalView {
-        id,
-        document_id,
-        title: Some(title.into()),
-        space: Some(SpaceName::try_new("alice").context("build fixture SpaceName")?),
-        key: key.into(),
-        file_id: None,
+pub fn agent_view(id: &str, name: impl Into<String>) -> Result<AgentView> {
+    Ok(AgentView {
+        id: AgentId::try_new(id).context("build fixture AgentId")?,
+        name: name.into(),
+        client: "dyn$bot".to_string(),
         issuer: StoredOidcIssuer::try_new("https://idp.example.com")
             .context("build fixture StoredOidcIssuer")?,
-        client_id: "dyn$bot".to_string(),
-        connection_id: conn_1,
-        agent_id: agent_1.clone(),
-        access_agent_id: Some(agent_1),
-        default_name: Some("Research Bot".to_string()),
-        custom_name: None,
-        reported_name: Some("Desktop Client".to_string()),
-        field_id: field_1,
-        can_remember: true,
-        decision,
-        requested_at: DEFAULT_TIMESTAMP,
-        granted_at,
-        expires_at: None,
-        available: true,
-        nested: None,
-        earlier_title: None,
+        seen: DEFAULT_TIMESTAMP,
+        revision: 1,
+        selected: false,
+        documents: RecordLevel::Edit,
+        files: RecordLevel::Read,
+        records: Vec::new(),
+        circles: Vec::new(),
+        tokens: Vec::new(),
     })
+}
+
+/// A question of an assistant for a document, a file and a sensitive document.
+pub fn question_view(id: QuestionUuid, record_ids: [RecordUuid; 3]) -> Result<QuestionView> {
+    let [document, file, sensitive] = record_ids;
+    let records = [
+        (document, RecordKind::Document, "Home insurance", false),
+        (file, RecordKind::File, "policy.pdf", false),
+        (sensitive, RecordKind::Document, "Alarm code", true),
+    ]
+    .into_iter()
+    .map(|(id, kind, title, sensitive)| {
+        Ok(QuestionRecordView {
+            id,
+            kind,
+            title: title.to_string(),
+            space: SpaceName::try_new("alice").context("build fixture SpaceName")?,
+            prefix: RecordPrefix::default(),
+            sensitive,
+            asked: RecordLevel::Read,
+            most: RecordLevel::Edit,
+            access: DocumentAccessSummary {
+                members: Vec::new(),
+                circles: Vec::new(),
+            },
+        })
+    })
+    .collect::<Result<_>>()?;
+    Ok(QuestionView {
+        id,
+        agent_id: AgentId::try_new(AGENT_1).context("build fixture AgentId")?,
+        agent_name: "Research Bot".to_string(),
+        reported_name: Some("Desktop Client".to_string()),
+        client: "dyn$bot".to_string(),
+        issuer: StoredOidcIssuer::try_new("https://idp.example.com")
+            .context("build fixture StoredOidcIssuer")?,
+        unidentified: false,
+        why: Some("To compare the insurance of the house.".to_string()),
+        asked_at: DEFAULT_TIMESTAMP,
+        answer_until: future_expiry(600),
+        records,
+        change: None,
+    })
+}
+
+/// The row of a question in the list of open ones.
+pub fn open_question(question: &QuestionView) -> OpenQuestionView {
+    OpenQuestionView {
+        id: question.id,
+        agent_id: question.agent_id.clone(),
+        agent_name: question.agent_name.clone(),
+        records: i64::try_from(question.records.len()).ok(),
+        asked_at: question.asked_at,
+        answer_until: question.answer_until,
+    }
+}
+
+/// An approval, or a denial, that ends in an hour.
+pub fn approval_view(
+    title: impl Into<String>,
+    kind: RecordKind,
+    level: RecordLevel,
+) -> Result<AgentApprovalView> {
+    Ok(AgentApprovalView {
+        record_id: RecordUuid::now_v7(),
+        kind,
+        title: title.into(),
+        space: SpaceName::try_new("alice").context("build fixture SpaceName")?,
+        sensitive: true,
+        level,
+        ends_at: Some(future_expiry(3_600)),
+        decided_at: DEFAULT_TIMESTAMP,
+        last_read_at: None,
+    })
+}
+
+pub fn approvals_response(approvals: Vec<AgentApprovalView>) -> AgentApprovalsResponse {
+    AgentApprovalsResponse {
+        total: i64::try_from(approvals.len()).unwrap_or(0),
+        approvals,
+        denied: Vec::new(),
+    }
+}
+
+pub fn trash_entry(id: RecordUuid, title: impl Into<String>) -> Result<TrashEntryView> {
+    Ok(TrashEntryView {
+        id,
+        version_id: None,
+        version: None,
+        kind: RecordKind::Document,
+        title: title.into(),
+        space: SpaceName::try_new("alice").context("build fixture SpaceName")?,
+        prefix: RecordPrefix::default(),
+        deleted_at: Some(DEFAULT_TIMESTAMP),
+        deleted_by: "alice".to_string(),
+        purge_at: future_expiry(20 * 24 * 60 * 60),
+        other_owners: false,
+    })
+}
+
+pub fn trash_response(entries: Vec<TrashEntryView>) -> TrashResponse {
+    TrashResponse {
+        entries,
+        overdue: OverdueTrashView::default(),
+    }
 }
 
 pub fn empty_circles_response() -> Result<CirclesListResponse> {
@@ -496,6 +668,7 @@ pub fn circle_view(
         auto_co_own: false,
         my_role: AclRole::Owner,
         document_count: 1,
+        file_count: 0,
         members,
         created_at: Timestamp::constant(1_797_724_800, 0),
         archived_at: None,
@@ -506,7 +679,7 @@ pub fn owner_member(member: impl Into<String>) -> Result<DocumentMemberView> {
     Ok(DocumentMemberView {
         member: Username::try_new(member.into()).context("build fixture Username")?,
         role: AclRole::Owner,
-        from_version: 1,
+        added_at: DEFAULT_TIMESTAMP,
     })
 }
 
@@ -525,27 +698,11 @@ pub fn auth_providers_response(providers: Vec<AuthProviderView>) -> AuthProvider
     AuthProvidersResponse { providers }
 }
 
-pub fn secret_reveal_response(
-    document_id: DocumentUuid,
-    version: i32,
-    data: Value,
-) -> Result<SecretRevealResponse> {
-    Ok(SecretRevealResponse {
-        document_id,
-        space: SpaceName::try_new("alice").context("build fixture SpaceName")?,
-        version,
-        latest_version: version,
-        is_historical: false,
-        updated_by: "alice".to_string(),
-        updated_at: DEFAULT_TIMESTAMP,
-        data,
-    })
-}
-
-pub fn household_vault_doc(
-    doc_id: DocumentUuid,
-    file1: FileUuid,
-    file2: FileUuid,
+/// A sensitive document with two files, shared with a person and a circle.
+pub fn shared_household_doc(
+    doc_id: RecordUuid,
+    file1: RecordUuid,
+    file2: RecordUuid,
 ) -> Result<ContentDocumentDetailResponse> {
     let mut f1 = content_file_view(file1, "one.txt", "text/plain");
     f1.size_bytes = Some(23);
@@ -559,31 +716,24 @@ pub fn household_vault_doc(
     f2.preview_kind = Some(PreviewKind::Text);
     f2.created_at = Timestamp::constant(1_797_760_860, 0);
 
-    let mut doc = document_detail(
-        doc_id,
-        "family",
-        "Shared Household Vault",
-        "Household notes",
-    )?;
+    let mut doc = document_detail(doc_id, "family", "Shared household", "Household notes")?;
     doc.version = 2;
+    doc.revision = 2;
     doc.created_at = Timestamp::constant(1_797_674_400, 0);
     doc.updated_at = Timestamp::constant(1_797_760_800, 0);
-    doc.has_secret = true;
-    doc.secret_version = Some(2);
-    doc.can_reveal_secret = true;
-    doc.can_manage_secret = true;
+    doc.sensitive = true;
     doc.members = vec![
         owner_member("alice")?,
         DocumentMemberView {
             member: Username::try_new("bob").context("build fixture Username")?,
             role: AclRole::Read,
-            from_version: 1,
+            added_at: DEFAULT_TIMESTAMP,
         },
     ];
     doc.circles = vec![DocumentCircleView {
         circle: CircleName::try_new("family").context("build fixture CircleName")?,
         access: CircleAccess::Write,
-        from_version: 1,
+        added_at: DEFAULT_TIMESTAMP,
     }];
     doc.files = vec![f1, f2];
     Ok(doc)
@@ -668,8 +818,7 @@ mod tests {
     #[test]
     fn typed_fixture_builders_round_trip_wire_contracts() -> Result<()> {
         let _ = myctx_types::AgentId::try_new(AGENT_1)?;
-        let _ = myctx_types::SecretFieldId::try_new(FIELD_1)?;
-        let _ = myctx_types::ConnectionId::try_new(CONN_1)?;
+        let _ = myctx_types::AgentId::try_new(AGENT_2)?;
 
         let me_json = serde_json::to_string(&signed_in_me()?)?;
         let me: MeResponse = serde_json::from_str(&me_json)?;
@@ -677,17 +826,6 @@ mod tests {
             me,
             MeResponse::SignedIn {
                 authenticated: true,
-                allow_secrets: false,
-                ..
-            }
-        ));
-
-        let sec_json = serde_json::to_string(&signed_in_secrets_me()?)?;
-        let sec: MeResponse = serde_json::from_str(&sec_json)?;
-        assert!(matches!(
-            sec,
-            MeResponse::SignedIn {
-                allow_secrets: true,
                 ..
             }
         ));
@@ -707,14 +845,14 @@ mod tests {
         )?)?)?;
         let _: AuthInfoResponse = serde_json::from_str(&auth_json)?;
 
-        let ov_json = serde_json::to_string(&vault_overview()?)?;
+        let ov_json = serde_json::to_string(&empty_overview()?)?;
         let ov: ContentOverviewResponse = serde_json::from_str(&ov_json)?;
-        assert!(ov.can_access_vault);
+        assert_eq!(ov.allowed_spaces.len(), 2);
 
         let docs_json = serde_json::to_string(&empty_documents_response())?;
         let _: ContentDocumentsResponse = serde_json::from_str(&docs_json)?;
 
-        let doc_id = DocumentUuid::from_non_nil(Uuid::from_u128(2))?;
+        let doc_id = RecordUuid::from_non_nil(Uuid::from_u128(2))?;
         let detail_json = serde_json::to_string(&document_detail(doc_id, "alice", "T", "Body")?)?;
         let detail: ContentDocumentDetailResponse = serde_json::from_str(&detail_json)?;
         assert_eq!(detail.body_total_chars, 4);
@@ -725,15 +863,27 @@ mod tests {
         let rel_json = serde_json::to_string(&empty_relations_response(doc_id))?;
         let _: ContentDocumentRelationsResponse = serde_json::from_str(&rel_json)?;
 
-        let approval_json = serde_json::to_string(&secret_approval_view(
-            ApprovalUuid::from_non_nil(Uuid::from_u128(3))?,
-            doc_id,
-            "Router",
-            "wifi",
-            ApprovalDecision::Pending,
-        )?)?;
-        let _: SecretApprovalView = serde_json::from_str(&approval_json)?;
-        assert!(empty_secret_approvals().is_empty());
+        let file = content_file_view(RecordUuid::now_v7(), "scan.pdf", "application/pdf");
+        let on_two = vec![
+            record_ref(doc_id, "Home insurance"),
+            record_ref(RecordUuid::now_v7(), "Claims"),
+        ];
+        let file_json = serde_json::to_string(&file_detail(file, "alice", on_two)?)?;
+        let on_two: ContentDocumentDetailResponse = serde_json::from_str(&file_json)?;
+        assert_eq!(on_two.attached_to.len(), 2);
+
+        let question = question_view(
+            QuestionUuid::now_v7(),
+            [doc_id, RecordUuid::now_v7(), RecordUuid::now_v7()],
+        )?;
+        assert_eq!(open_question(&question).records, Some(3));
+        let question_json = serde_json::to_string(&question)?;
+        let _: QuestionView = serde_json::from_str(&question_json)?;
+        let agent_json = serde_json::to_string(&agent_view(AGENT_1, "Research Bot")?)?;
+        let _: AgentView = serde_json::from_str(&agent_json)?;
+        let trash_json =
+            serde_json::to_string(&trash_response(vec![trash_entry(doc_id, "Old list")?]))?;
+        let _: TrashResponse = serde_json::from_str(&trash_json)?;
 
         let circles_json = serde_json::to_string(&empty_circles_response()?)?;
         let _: CirclesListResponse = serde_json::from_str(&circles_json)?;
@@ -750,20 +900,13 @@ mod tests {
             )?]))?;
         let _: AuthProvidersResponse = serde_json::from_str(&providers_json)?;
 
-        let reveal_json = serde_json::to_string(&secret_reveal_response(
-            doc_id,
-            1,
-            serde_json::json!({ "pin": "1234" }),
-        )?)?;
-        let _: SecretRevealResponse = serde_json::from_str(&reveal_json)?;
-
-        let vault_doc = household_vault_doc(
-            DocumentUuid::from_non_nil(Uuid::from_u128(10))?,
-            FileUuid::from_non_nil(Uuid::from_u128(11))?,
-            FileUuid::from_non_nil(Uuid::from_u128(12))?,
+        let household = shared_household_doc(
+            RecordUuid::from_non_nil(Uuid::from_u128(10))?,
+            RecordUuid::from_non_nil(Uuid::from_u128(11))?,
+            RecordUuid::from_non_nil(Uuid::from_u128(12))?,
         )?;
-        assert_eq!(vault_doc.files.len(), 2);
-        assert_eq!(vault_doc.members.len(), 2);
+        assert_eq!(household.files.len(), 2);
+        assert_eq!(household.members.len(), 2);
 
         let imap_json = serde_json::to_string(&imap_source_view(
             SourceUuid::from_non_nil(Uuid::from_u128(20))?,

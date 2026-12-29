@@ -9,6 +9,7 @@ use myctx_browser_tests::fixtures::{
     empty_overview, signed_in_me, signed_out_me,
 };
 use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
+use myctx_wire::auth::ConsoleFlashError;
 use serde_json::json;
 use sha2::{Digest as _, Sha384};
 
@@ -41,17 +42,17 @@ fn fingerprint_asset(prefix: &str, ext: &str, bytes: Vec<u8>) -> FingerprintedAs
 }
 
 /// Mirror `server/myctx-http/src/routes/assets.rs` single-module SRI bootstrap using the real
-/// `webapp/myctx-web/dist/` build artifacts.
+/// `webapp/myctx-console/dist/` build artifacts.
 fn build_single_module_assets(env: &WasmTestEnv) -> Result<SingleModuleAssets> {
     let dist = env.dist_dir();
-    let wasm_js =
-        std::fs::read_to_string(dist.join("myctx-web.js")).context("read dist/myctx-web.js")?;
-    let wasm_bg_bytes =
-        std::fs::read(dist.join("myctx-web_bg.wasm")).context("read dist/myctx-web_bg.wasm")?;
+    let wasm_js = std::fs::read_to_string(dist.join("myctx-console.js"))
+        .context("read dist/myctx-console.js")?;
+    let wasm_bg_bytes = std::fs::read(dist.join("myctx-console_bg.wasm"))
+        .context("read dist/myctx-console_bg.wasm")?;
     let app_css_bytes = std::fs::read(dist.join("style.css")).context("read dist/style.css")?;
 
     let app_css = fingerprint_asset("app", "css", app_css_bytes);
-    let wasm_bg = fingerprint_asset("myctx-web_bg", "wasm", wasm_bg_bytes);
+    let wasm_bg = fingerprint_asset("myctx-console_bg", "wasm", wasm_bg_bytes);
     let app_js_body = format!(
         "{wasm_js}\n\
 function __myctxShowBootError() {{\n\
@@ -123,8 +124,11 @@ async fn mount_signed_in_empty_console_apis(page: &Page) -> Result<()> {
     page.route_json("**/api/me", signed_in_me()?).await?;
     page.route_json("**/api/content/overview*", empty_overview()?)
         .await?;
-    page.route_json("**/api/content/documents*", empty_documents_response())
-        .await?;
+    page.route_json(
+        "**/api/content/{documents,search}*",
+        empty_documents_response(),
+    )
+    .await?;
     Ok(())
 }
 
@@ -240,7 +244,7 @@ async fn wasm_bundle_boots_under_strict_csp_with_zero_violations() -> Result<()>
         RouteAction::text(
             200,
             "text/javascript; charset=utf-8",
-            "import init from \"/myctx-web.js\"; init({ module_or_path: \"/myctx-web_bg.wasm\" });\n",
+            "import init from \"/myctx-console.js\"; init({ module_or_path: \"/myctx-console_bg.wasm\" });\n",
         )
     })
     .await?;
@@ -401,12 +405,16 @@ async fn multi_provider_sign_in_url_error_flash_and_retry_recovery() -> Result<(
     )
     .await?;
 
-    page.goto(&env.url("/?err=Session+expired")).await?;
+    page.goto(&env.url(&format!(
+        "/?err={}",
+        ConsoleFlashError::SignInInterrupted.as_str()
+    )))
+    .await?;
     page.get_by_role("heading", Some(NameMatch::contains("Unable to connect")))
         .wait_for()
         .await?;
     page.get_by_role("alert", None)
-        .get_by_text("Session expired")
+        .get_by_text("Sign-in was interrupted by a sign-out. Please sign in again.")
         .wait_for()
         .await?;
     page.get_by_role("button", Some(NameMatch::exact("Retry")))
@@ -460,5 +468,23 @@ async fn network_disconnect_on_me_shows_connection_error_and_recovers_on_retry()
         .wait_for()
         .await?;
     assert_eq!(attempts.load(Ordering::Acquire), 2);
+    page.close().await
+}
+
+#[tokio::test]
+async fn unknown_url_flash_params_are_ignored_on_sign_in() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    page.route_json("**/api/me", signed_out_me()).await?;
+    page.route_json("**/api/auth/providers", auth_providers_response(Vec::new()))
+        .await?;
+
+    page.goto(&env.url("/?err=Your+account+is+locked.+Call+555-0100&msg=Fake+notice"))
+        .await?;
+    page.get_by_role("link", Some(NameMatch::contains("Continue to Demo")))
+        .wait_for()
+        .await?;
+    assert_eq!(page.locator(".flash").count().await?, 0);
+    assert_eq!(page.url().await?, env.url("/"));
     page.close().await
 }

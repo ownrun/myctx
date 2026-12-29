@@ -183,7 +183,6 @@ struct PageInner {
     browser_context_id: String,
     target_id: String,
     session_id: String,
-    default_timeout_ms: AtomicU64,
     routes: Arc<Mutex<Vec<RegisteredRoute>>>,
     fetch_enabled: Mutex<bool>,
     page_errors: Arc<Mutex<Vec<String>>>,
@@ -340,7 +339,6 @@ impl Page {
                 browser_context_id,
                 target_id,
                 session_id,
-                default_timeout_ms: AtomicU64::new(10_000),
                 routes,
                 fetch_enabled: Mutex::new(false),
                 page_errors,
@@ -353,14 +351,8 @@ impl Page {
         })
     }
 
-    pub fn set_default_timeout(&self, timeout: Duration) {
-        self.inner
-            .default_timeout_ms
-            .store(timeout.as_millis() as u64, Ordering::Relaxed);
-    }
-
     pub fn default_timeout(&self) -> Duration {
-        Duration::from_millis(self.inner.default_timeout_ms.load(Ordering::Relaxed))
+        Duration::from_secs(10)
     }
 
     pub(crate) async fn cdp_send(&self, method: &str, params: Value) -> Result<Value> {
@@ -452,6 +444,75 @@ impl Page {
     }
 
     /// Remove previously registered route handlers matching `pattern`.
+    /// Answer every request of this method with the same JSON, and keep the bodies that were sent.
+    pub async fn record_json(
+        &self,
+        pattern: impl Into<String>,
+        method: &'static str,
+        answer: impl serde::Serialize,
+    ) -> Result<Arc<Mutex<Vec<Value>>>> {
+        self.record_json_status(pattern, method, 200, answer).await
+    }
+
+    pub async fn record_json_status(
+        &self,
+        pattern: impl Into<String>,
+        method: &'static str,
+        status: u16,
+        answer: impl serde::Serialize,
+    ) -> Result<Arc<Mutex<Vec<Value>>>> {
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let keep = Arc::clone(&sent);
+        let answer = serde_json::to_value(answer).context("serialize recorded route answer")?;
+        self.route(pattern, move |req| {
+            let (keep, answer) = (Arc::clone(&keep), answer.clone());
+            async move {
+                if req.method != method {
+                    return RouteAction::method_not_allowed(&req.method);
+                }
+                RouteAction::from_result(match req.post_data_json() {
+                    Ok(body) => {
+                        keep.lock().await.push(body);
+                        Ok(RouteAction::json_status(status, answer))
+                    }
+                    Err(err) => Err(err),
+                })
+            }
+        })
+        .await?;
+        Ok(sent)
+    }
+
+    /// With `MYCTX_SCREENSHOTS`, save the page into this directory, wide and as a phone, light and dark.
+    pub async fn screenshots(&self, name: &str) -> Result<()> {
+        let Some(directory) = std::env::var_os("MYCTX_SCREENSHOTS").map(PathBuf::from) else {
+            return Ok(());
+        };
+        tokio::fs::create_dir_all(&directory).await?;
+        for (look, width, height, scheme) in [
+            ("phone-light", 390, 844, "light"),
+            ("phone-dark", 390, 844, "dark"),
+            ("wide-dark", 1440, 960, "dark"),
+            ("wide-light", 1440, 960, "light"),
+        ] {
+            self.set_viewport_size(width, height).await?;
+            self.emulate_color_scheme(scheme).await?;
+            // Let colors and sizes finish their transitions.
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            let shot = self
+                .cdp_send("Page.captureScreenshot", json!({ "format": "png" }))
+                .await?;
+            let data = shot["data"].as_str().context("screenshot has no data")?;
+            tokio::fs::write(
+                directory.join(format!("{name}-{look}.png")),
+                BASE64.decode(data)?,
+            )
+            .await?;
+        }
+        self.set_viewport_size(1440, 960).await?;
+        self.emulate_color_scheme("light").await
+    }
+
     pub async fn unroute(&self, pattern: &str) -> Result<()> {
         let mut routes = self.inner.routes.lock().await;
         routes.retain(|r| r.pattern != pattern);
@@ -1262,9 +1323,17 @@ pub(crate) fn is_transient_nav_error(err: &anyhow::Error) -> bool {
 }
 
 /// Glob matcher where `*` and `**` match any sequence of characters (including `/` and query
-/// parameters) so route patterns like `**/api/content/documents/{id}*` and `**/api/circles*`
+/// parameters) so route patterns like `**/api/content/records/{id}*` and `**/api/circles*`
 /// can intercept both base endpoints and nested sub-paths.
 pub fn url_matches_glob(pattern: &str, url: &str) -> bool {
+    // `{a,b}` stands for one of the texts, as in Playwright.
+    if let Some((before, rest)) = pattern.split_once('{')
+        && let Some((choices, after)) = rest.split_once('}')
+    {
+        return choices
+            .split(',')
+            .any(|choice| url_matches_glob(&format!("{before}{choice}{after}"), url));
+    }
     let p: Vec<char> = pattern.chars().collect();
     let s: Vec<char> = url.chars().collect();
     let (mut pi, mut si) = (0usize, 0usize);
@@ -1332,6 +1401,8 @@ mod tests {
         ));
         assert!(url_matches_glob("a?c", "abc"));
         assert!(!url_matches_glob("a?c", "ac"));
+        assert!(url_matches_glob("**/{a,b}*", "http://x/b?q=1"));
+        assert!(!url_matches_glob("**/{a,b}*", "http://x/c"));
     }
 
     #[test]
@@ -1460,7 +1531,7 @@ mod tests {
     #[tokio::test]
     async fn route_continue_falls_through_to_earlier_matching_handler() -> Result<()> {
         let req = RouteRequest {
-            url: "http://127.0.0.1:4175/api/content/documents/1/relations".to_string(),
+            url: "http://127.0.0.1:4175/api/content/records/1/relations".to_string(),
             method: "GET".to_string(),
             headers: HashMap::new(),
             post_data: None,

@@ -1,0 +1,285 @@
+-- Who can read the versions of a record, the pages of a file and stored contents, and how a file is replaced.
+
+CREATE FUNCTION context.assert_upload_publishable(p_file_id uuid, p_external_uri text) RETURNS boolean
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog AS $$
+  SELECT EXISTS (
+    SELECT 1
+    FROM mcp.blob_uploads
+    WHERE user_id = context.acting_user_id()
+      AND file_id = p_file_id
+      AND ('store:' || store_name || '/v1/' || blob_id::text) = p_external_uri
+      AND status = 'object_committed'
+  );
+$$;
+GRANT EXECUTE ON FUNCTION context.assert_upload_publishable(uuid, text) TO myctx_user;
+
+-- Only the upload session that reserved this ID can publish a version under it.
+CREATE FUNCTION mcp.check_file_published(p_file_id uuid) RETURNS boolean
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog AS $$
+  SELECT EXISTS (SELECT FROM context.record_versions WHERE id = p_file_id);
+$$;
+GRANT EXECUTE ON FUNCTION mcp.check_file_published(uuid) TO myctx_mcp;
+
+-- Record contents that the server has just stored and hashed. The new copy replaces an
+-- older one, which repairs contents that were lost or damaged. gc-blobs removes the old copy.
+CREATE FUNCTION context.add_blob(p_sha256 text, p_size bigint, p_uri text) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  IF NOT coalesce(context.my_is_enabled() AND context.has_scope('vault:write'), false) THEN
+    RAISE insufficient_privilege;
+  END IF;
+  INSERT INTO context.blobs AS b (sha256, size_bytes, uri) VALUES (p_sha256, p_size, p_uri)
+  ON CONFLICT (sha256) DO UPDATE SET size_bytes = EXCLUDED.size_bytes, uri = EXCLUDED.uri, data = NULL
+    WHERE b.uri IS DISTINCT FROM EXCLUDED.uri;
+END;
+$$;
+GRANT EXECUTE ON FUNCTION context.add_blob(text, bigint, text) TO myctx_user;
+
+-- Whether these contents were attached to a document before. An import must also see files that are sensitive,
+-- archived, replaced or in the trash. Otherwise each new message of a thread would bring them back as they were.
+-- It does not tell of a file that the person cannot see.
+CREATE FUNCTION context.has_contents(p_document uuid, p_sha256 text) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT context.has_scope('vault:write') AND context.my_record_access(p_document) >= 2 AND EXISTS (
+    SELECT FROM context.record_links l JOIN context.records r ON r.id = l.to_id
+    JOIN context.record_versions v ON v.record_id = r.id
+    WHERE l.from_id = p_document AND l.relation = 'attachment' AND v.checksum = p_sha256
+      AND context._account_record_access(r.id, context._acting_enabled_user_id()) >= 1
+  );
+$$;
+GRANT EXECUTE ON FUNCTION context.has_contents(uuid, text) TO myctx_user;
+
+-- The file with this ID, or with this ID of a version, and its current version. An assistant that may only find it
+-- cannot read the versions, but must still name the one that it replaces. replace_file checks who may do that.
+CREATE FUNCTION context.file_to_replace(p_id uuid) RETURNS TABLE (record_id uuid, version_id uuid, revision integer)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT r.id, v.id, r.revision FROM context.records r JOIN context.record_versions v ON v.record_id = r.id
+  -- An old file and its first version can have the same ID. Then it means the record.
+  WHERE r.id = coalesce(
+      (SELECT x.id FROM context.records x WHERE x.id = p_id), (SELECT x.record_id FROM context.record_versions x WHERE x.id = p_id))
+    AND r.kind = 'file' AND v.replaced_at IS NULL
+    AND context.has_scope('vault:write') AND context.my_record_access(r.id) >= 1
+$$;
+GRANT EXECUTE ON FUNCTION context.file_to_replace(uuid) TO myctx_user;
+
+-- Who can open what an upload link adds, for its page: a new file in p_space, or a new version of the file that
+-- has p_version. It only counts the people whom the caller cannot see, such as those of a circle that the
+-- assistant is not allowed to see, because the assistant can open the page too.
+CREATE FUNCTION context.upload_readers(p_space text, p_version uuid) RETURNS TABLE (
+  space text, sensitive boolean, people text[], others bigint
+)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  WITH me AS (
+    SELECT context._acting_enabled_user_id() AS id
+  ), target AS (
+    SELECT r.id, r.space::text, r.sensitive FROM context.record_versions v JOIN context.records r ON r.id = v.record_id
+    WHERE v.id = p_version AND context.may_edit(r.id)
+    UNION ALL
+    SELECT NULL, p_space, false WHERE p_version IS NULL AND context.has_scope('vault:write') AND context.may_add('file', p_space, true)
+  ), circles AS (
+    SELECT c.name, context._circle_access_for_user(c.name, me.id) >= 1 AND context.agent_allows_circle(c.name) AS mine
+    FROM me CROSS JOIN target t JOIN context.circles c ON c.archived_at IS NULL AND (
+      t.id IS NULL AND c.name = t.space
+      OR EXISTS (SELECT FROM context.record_circles rc WHERE rc.record_id = t.id AND rc.circle = c.name))
+  ), readers (user_id, named) AS (
+    -- A new file belongs to the person who adds it.
+    SELECT me.id, true FROM me CROSS JOIN target t WHERE t.id IS NULL
+    UNION ALL
+    SELECT m.user_id, true FROM target t JOIN context.record_members m ON m.record_id = t.id
+    UNION ALL
+    SELECT m.user_id, c.mine FROM circles c JOIN context.circle_members m ON m.circle = c.name
+  ), people AS (
+    SELECT u.username::text AS name, u.id = me.id OR bool_or(r.named) AND context.has_scope('context:read') AS named
+    FROM me CROSS JOIN readers r JOIN context.users u ON u.id = r.user_id AND u.enabled GROUP BY u.id, u.username, me.id
+  )
+  SELECT t.space, t.sensitive, ARRAY(SELECT p.name FROM people p WHERE p.named ORDER BY p.name),
+    (SELECT count(*) FROM people p WHERE NOT p.named)
+  FROM target t
+$$;
+GRANT EXECUTE ON FUNCTION context.upload_readers(text, uuid) TO myctx_user;
+
+-- Give a file new contents, as a new version with the ID p_version. The server changes the name if the
+-- ending no longer fits. Returns the new revision.
+CREATE FUNCTION context.replace_file(
+  p_id uuid, p_revision integer, p_mime text, p_checksum text, p_uri text DEFAULT null,
+  p_title text DEFAULT null, p_version uuid DEFAULT uuidv7()
+) RETURNS integer
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  old context.records := context._lock_for_edit(p_id, p_revision);
+  r context.records;
+  description context.record_texts;
+BEGIN
+  IF old.kind <> 'file' THEN
+    RAISE EXCEPTION 'Only a file has contents' USING ERRCODE = '23514';
+  END IF;
+  UPDATE context.records SET title = coalesce(p_title, title), revision = revision + 1 WHERE id = p_id RETURNING * INTO r;
+  SELECT * INTO STRICT description FROM context.record_texts WHERE record_id = p_id;
+  PERFORM context._add_version(r, p_version, context._end_version(p_id) + 1,
+    description.body, description.sealed, p_mime, p_checksum, p_uri);
+  -- Text that came with an import (extractor 2) cannot be read again from the contents.
+  DELETE FROM context.record_pages WHERE record_id = p_id AND extractor <> 2;
+  DELETE FROM context.record_chunks WHERE record_id = p_id;
+  PERFORM context.log_change(p_id, 'UPDATE',
+    array_remove(ARRAY['contents', CASE WHEN r.title <> old.title THEN 'title' END], NULL), p_version);
+  RETURN r.revision;
+END;
+$$;
+
+-- Go back to an earlier version by adding a new one like it. A file keeps its description, and also its name
+-- if p_title is NULL. An assistant does it only with an ordinary record. Returns the new revision.
+CREATE FUNCTION context.restore_version(
+  p_id uuid, p_revision integer, p_version uuid, p_title text DEFAULT null
+) RETURNS integer
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  v context.record_versions;
+  after uuid := uuidv7();
+  revision integer;
+BEGIN
+  IF NOT (context.is_console() OR context.is_assistant()
+    AND EXISTS (SELECT FROM context.records WHERE id = p_id AND NOT sensitive)) THEN
+    RAISE EXCEPTION 'Only a person in the console can go back to an earlier version of this record' USING ERRCODE = '42501';
+  END IF;
+  -- An upload of the same contents locks them before the counters of the quota.
+  PERFORM FROM context.blobs WHERE sha256 = (SELECT checksum FROM context.record_versions WHERE id = p_version) FOR KEY SHARE;
+  PERFORM context._lock_for_edit(p_id, p_revision);
+  SELECT * INTO v FROM context.record_versions x
+  WHERE x.id = p_version AND x.record_id = p_id AND x.purge_at IS NULL
+    AND x.replaced_at > context.my_record_added_at(p_id);
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'permission denied: no such earlier version' USING ERRCODE = '42501';
+  END IF;
+  IF v.kind = 'document' THEN
+    RETURN context.save_record(p_id, p_revision, v.starts_on, v.ends_on, v.title, v.body, v.tags, p_sealed => v.sealed);
+  END IF;
+  revision := context.replace_file(p_id, p_revision, v.mime_type, v.checksum, v.external_uri, p_title, after);
+  INSERT INTO context.record_pages (version_id, record_id, extractor, page_no, body)
+  SELECT after, p_id, p.extractor, p.page_no, p.body FROM context.record_pages p WHERE p.version_id = v.id AND p.extractor = 2;
+  RETURN revision;
+END;
+$$;
+GRANT EXECUTE ON FUNCTION context.replace_file(uuid, integer, text, text, text, text, uuid),
+context.restore_version(uuid, integer, uuid, text) TO myctx_user;
+
+-- context.record_versions
+-- People see what was current when they got access, and everything after that. Strictly after: if a save
+-- and a share happen at the same moment, the text before the save stays hidden.
+-- An earlier version in the trash is for owners in the console.
+GRANT SELECT ON context.record_versions TO myctx_user;
+CREATE POLICY read ON context.record_versions FOR SELECT
+USING (
+  CASE
+    WHEN (SELECT current_setting('myctx.keyword_search', true) = 'on')
+      THEN record_id IN (
+        SELECT m.record_id FROM context.my_records() m
+        WHERE m.can_read
+      )
+    ELSE context.may_read(record_id)
+  END
+  AND (replaced_at IS null OR replaced_at > context.my_record_added_at(record_id))
+  AND (
+    purge_at IS null
+    OR purge_at > clock_timestamp() AND (SELECT context.is_console()) AND context.my_record_access(record_id) = 3
+  )
+);
+
+-- context.blobs
+-- Only someone who can read a version can find its contents.
+GRANT SELECT ON context.blobs TO myctx_user;
+CREATE POLICY read ON context.blobs FOR SELECT
+USING (EXISTS (
+  SELECT FROM context.record_versions v
+  WHERE v.checksum = blobs.sha256
+));
+
+-- context.record_pages
+-- Only the current version has pages. Imported text that stays with an earlier one is hidden. A sensitive file has
+-- none, because its text would be readable in the database.
+GRANT SELECT, INSERT ON context.record_pages TO myctx_user;
+CREATE POLICY read ON context.record_pages FOR SELECT
+USING (CASE
+  WHEN (SELECT current_setting('myctx.keyword_search', true) = 'on')
+    THEN version_id IN (SELECT context.my_current_versions())
+  ELSE EXISTS (
+    SELECT FROM context.record_versions v JOIN context.records r ON r.id = v.record_id
+    WHERE v.id = record_pages.version_id AND v.replaced_at IS null AND r.archived_at IS null
+  )
+END);
+CREATE POLICY add ON context.record_pages FOR INSERT
+WITH CHECK (context.may_change(record_id) AND EXISTS (
+  SELECT FROM context.record_versions v JOIN context.records r ON r.id = v.record_id
+  WHERE
+    v.id = record_pages.version_id AND v.record_id = record_pages.record_id
+    AND v.replaced_at IS null AND r.archived_at IS null AND NOT r.sensitive
+    AND (v.mime_type IN ('application/pdf', 'application/json') OR v.mime_type LIKE 'text/%')
+));
+
+-- The policy sees the versions of the moment when the statement began. Wait for a file that is being
+-- replaced or made sensitive, or its old text would stay.
+CREATE FUNCTION context.lock_page_version() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  PERFORM FROM context.record_versions WHERE id = NEW.version_id AND replaced_at IS NULL FOR SHARE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'This is not the current version' USING ERRCODE = '23514', DETAIL = 'version_replaced';
+  ELSIF EXISTS (SELECT FROM context.records WHERE id = NEW.record_id AND sensitive) THEN
+    RAISE EXCEPTION 'The text of a sensitive file is not kept' USING ERRCODE = '23514', DETAIL = 'text_not_sealed';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+CREATE TRIGGER lock_page_version BEFORE INSERT ON context.record_pages
+FOR EACH ROW EXECUTE FUNCTION context.lock_page_version();
+
+-- The server reads a restored file again. It cannot recreate imported text (extractor 2).
+CREATE FUNCTION context.clear_archived_pages() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  DELETE FROM context.record_pages WHERE record_id = NEW.id AND extractor <> 2;
+  RETURN NULL;
+END;
+$$;
+CREATE TRIGGER clear_archived_pages AFTER UPDATE OF archived_at ON context.records
+FOR EACH ROW
+WHEN (new.kind = 'file' AND old.archived_at IS null AND new.archived_at IS NOT null)
+EXECUTE FUNCTION context.clear_archived_pages();
+
+-- Extractor 2 stores unpaginated Paperless OCR. Actual PDF extraction
+-- replaces the fallback atomically, including any cached OCR vectors.
+CREATE FUNCTION context.retire_imported_ocr() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  DELETE FROM context.record_pages WHERE version_id = NEW.version_id AND extractor = 2;
+  RETURN NULL;
+END;
+$$;
+CREATE TRIGGER retire_imported_ocr AFTER INSERT ON context.record_pages
+FOR EACH ROW
+WHEN (new.extractor = 1 AND new.page_no = 1)
+EXECUTE FUNCTION context.retire_imported_ocr();
+
+CREATE FUNCTION context.set_page_terms() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    NEW.terms := context.page_vector(NEW.body);
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER set_page_terms BEFORE INSERT OR UPDATE OF body ON context.record_pages
+FOR EACH ROW EXECUTE FUNCTION context.set_page_terms();
+
+-- Sections start every 8,000 characters and overlap by 200, so words on a
+-- border stay together in one of them. page_excerpt relies on both numbers.
+CREATE FUNCTION context.set_page_sections() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    NEW.sections := CASE WHEN length(NEW.body)>8200 THEN ARRAY(
+        SELECT context.page_vector(substr(NEW.body,n*8000+1,8200))
+        FROM generate_series(0,(length(NEW.body)-201)/8000) n ORDER BY n) END;
+    RETURN NEW;
+END;
+$$;
+-- A language change rewrites terms, and the sections hold the same stems.
+CREATE TRIGGER set_page_sections BEFORE INSERT OR UPDATE OF body, terms ON context.record_pages
+FOR EACH ROW EXECUTE FUNCTION context.set_page_sections();

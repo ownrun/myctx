@@ -5,47 +5,63 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use clap::{ArgAction, ArgGroup, Args, Parser, Subcommand};
+use clap::{ArgAction, ArgGroup, Args, Parser, Subcommand, ValueEnum};
 use myctx::blobs_cli::{
-    RecoverBlobFromStoreOptions, RecoverBlobOfflineOptions, VerifyBlobsOptions,
-    build_backup_manifest, lookup_optional_identities_from_env,
-    open_encrypted_store_from_cli_bundle, run_keys_init_encrypted, run_keys_init_recover_existing,
-    run_keys_inspect, run_keys_rewrap_encrypted, run_keys_rotate_gen_init_encrypted,
-    run_recover_blob_from_store, run_recover_blob_offline, run_verify_blobs_encrypted,
+    build_backup_manifest, lookup_optional_identities_from_env, render_keys_init_snippet,
+    render_keys_inspect_snippet, render_keys_recover_existing_snippet, render_keys_update_hint,
+};
+use myctx::doctor::{format_zero_users_hint, run_doctor};
+use myctx::self_check::boot_self_check;
+use myctx::server::{ServerComponents, build_app};
+use myctx_admin::blobs::{
+    DEFAULT_MIGRATE_CONCURRENCY, DEFAULT_ROTATE_GEN_CONCURRENCY, GcBlobsOptions, GcBlobsReport,
+    MigrateBlobsOptions, RotateGenReencryptOptions, VerifyBlobsOptions,
+    open_registry_for_migrate_blobs, run_gc_blobs_with_options, run_keys_drain_uploads,
+    run_keys_rotate_gen_reencrypt_encrypted, run_migrate_blobs, run_verify_blobs_encrypted,
     validate_all_referenced_encrypted_stores,
 };
-use myctx::config::{Config, DbRole, resolve_config_path};
-use myctx::db::{DbPools, TxContext};
-use myctx::doctor::{format_zero_users_hint, run_doctor};
-use myctx::files::{
-    DEFAULT_MIGRATE_CONCURRENCY, DEFAULT_ROTATE_GEN_CONCURRENCY, FilesState, GcBlobsOptions,
-    GcBlobsReport, MigrateBlobsOptions, RotateGenReencryptOptions, open_registry_for_migrate_blobs,
-    run_gc_blobs_with_options, run_keys_drain_uploads, run_keys_rotate_gen_reencrypt_encrypted,
-    run_migrate_blobs,
+use myctx_admin::database::{
+    self, DatabaseUrlArg, MigrateArgs, RevertArgs, SearchLanguagesArgs, connect,
+    connect_same_version, resolve_owner_database_url,
 };
-use myctx::oauth::OAuthState;
-use myctx::self_check::{boot_self_check, verify_ingest_schema};
-use myctx::server::{ServerComponents, build_app};
-use myctx::sources::store::{
+use myctx_admin::database_key::{KeyArgs, cmd_key};
+use myctx_admin::embeddings::{EmbeddingsArgs, cmd_embeddings};
+use myctx_admin::provision::{BootstrapArgs, cmd_bootstrap};
+use myctx_admin::trash::{empty_trash, overdue};
+use myctx_admin::users::{OwnershipArgs, UsersArgs, run_ownership_cmd, run_users_cmd};
+use myctx_blobs::maintenance::{
+    RecoverBlobFromStoreOptions, RecoverBlobOfflineOptions, run_keys_init_encrypted,
+    run_keys_init_recover_existing, run_keys_inspect, run_keys_rewrap_encrypted,
+    run_keys_rotate_gen_init_encrypted, run_recover_blob_from_store, run_recover_blob_offline,
+};
+use myctx_blobs::{
+    BlobStore, S3Client, run_local_filesystem_qualification, run_s3_provider_qualification,
+};
+use myctx_caller::Caller;
+use myctx_config::{Config, DbRole, resolve_config_path};
+use myctx_core::db::DbPools;
+use myctx_files::FilesState;
+use myctx_keyfiles::ParsedIdentities;
+use myctx_oauth::OAuthState;
+use myctx_options::stores;
+use myctx_sources::store::{
     SourceChange, SourceOwner, create_source_with_limit, list_user_sources, update_source_tx,
 };
-use myctx::sources::{
-    CredentialUpdate, EndpointBinding, ImapCredentials, ImapSourceConfig, ImapTlsMode,
-    ImapTransport as _, LiveImapTransport, SourceAuditActor, SourceAuditMeta, SourceCipher,
-    SourceConfig, SourceSyncEngine, SourcesHandle, SyncMode,
-};
-use myctx::{DatabaseUrlArg, OwnershipArgs, RevertArgs, SearchLanguagesArgs, UsersArgs};
-use myctx_blobs::{
-    BlobStore, ParsedIdentities, S3Client, StoreRegistry, run_local_filesystem_qualification,
-    run_s3_provider_qualification,
+use myctx_sources::{
+    CredentialUpdate, ImapCredentials, ImapSourceConfig, ImapTlsMode, ImapTransport as _,
+    LiveImapTransport, SourceAuditActor, SourceAuditMeta, SourceConfig, SourceSyncEngine,
+    SourcesHandle, SyncMode,
 };
 use myctx_types::{BlobId, EffectiveScopes, S3Prefix, SourceName, StoreId, StoreName, UserId};
+use tokio::sync::{Notify, watch};
+use tokio::task::JoinSet;
 use tracing_subscriber::EnvFilter;
 use zeroize::Zeroizing;
 
 #[derive(Parser)]
 #[command(
     name = "myctx",
+    version,
     about = "Self-hosted MCP server for private and shared notes and files"
 )]
 struct Cli {
@@ -58,9 +74,15 @@ struct Cli {
 enum Command {
     /// Start the HTTP MCP resource server, Web Console BFF, and file gateway
     ///
+    /// Background jobs run in `myctx worker`, or here with --with-worker.
+    ///
     /// Set MYCTX_CONFIG_TOML for inline non-secret configuration. If present,
     /// it takes precedence over the configuration file selected by MYCTX_CONFIG.
-    Serve(StartupArgs),
+    Serve(ServeArgs),
+    /// Run the background jobs: index files and embeddings, sync sources and clean up expired data
+    ///
+    /// Uses the configuration and environment of the server. Opens no port.
+    Worker(StartupArgs),
     /// Initialize PostgreSQL, manage migrations and check the database
     #[command(subcommand)]
     Db(DbCommand),
@@ -70,18 +92,24 @@ enum Command {
     /// Show or set the search languages (must run as DB owner `context`; `--set` reindexes every document)
     SearchLanguages(SearchLanguagesArgs),
     /// Show or change user and circle enrollment for hosted embeddings (database owner only)
-    Embeddings(myctx::EmbeddingsArgs),
+    Embeddings(EmbeddingsArgs),
     /// Manage SQL user accounts, identities, invites, merges, and session revocations (must run as `context`)
     Users(UsersArgs),
     /// Inspect and transfer circle/document ownership and locate orphaned resources (must run as `context`)
     Ownership(OwnershipArgs),
+    /// Empty the trash of what is overdue, then delete stored contents that nothing uses (must run as DB owner `context`)
+    ///
+    /// Run it once a day, and never during a backup. Nobody can restore what it removes.
+    Gc(GcArgs),
     /// Reap unreferenced orphan blobs across local and S3 stores (must run as DB owner `context`)
+    ///
+    /// The second step of `myctx gc` alone. The trash stays as it is.
     GcBlobs(GcBlobsArgs),
     /// Copy blobs between configured stores (`local`, `local_enc`, S3) without deleting source blobs (must run as `context`)
     MigrateBlobs(MigrateBlobsArgs),
     /// Run S3 provider qualification probes (conditional CAS, Range+If-Match, multipart, ListV2, DeleteObjects)
     S3Qualify(S3QualifyArgs),
-    /// Run local POSIX filesystem qualification probes (0700 perms, O_NOFOLLOW, flock, atomic linkat, fsync)
+    /// Run local POSIX filesystem qualification probes (0700 perms, O_NOFOLLOW, atomic linkat, fsync)
     LocalQualify(LocalQualifyArgs),
     /// Validate local store roots/markers/keys and emit read-only backup paths (JSON or --null)
     BackupManifest(BackupManifestArgs),
@@ -95,7 +123,7 @@ enum Command {
     Doctor,
     /// Manage encrypted store generation keys (`init`, `inspect`, `rewrap`, `rotate-gen`, `drain-uploads`)
     Keys(KeysArgs),
-    /// Verify encrypted blobs referenced in vault.files (must run as DB owner `context`)
+    /// Read the contents in encrypted stores and check them against the database (must run as DB owner `context`)
     VerifyBlobs(VerifyBlobsArgs),
     /// Decrypt an LCB2 blob offline from disk or directly from an encrypted store (zero Postgres dependency)
     RecoverBlob(RecoverBlobArgs),
@@ -126,20 +154,21 @@ enum DbCommand {
     /// setup, POSTGRES_PASSWORD through the environment or matching _FILE variables.
     /// Use distinct random URL-safe values (at least 24 characters each).
     /// Never give the server the administrator or owner credentials.
-    Bootstrap(myctx::BootstrapArgs),
+    Bootstrap(BootstrapArgs),
     /// Apply all pending sqlx migrations (must run as DB owner `context`)
-    Migrate(DatabaseUrlArg),
+    ///
+    /// Take a backup first. The upgrade from a version with secret fields adds them to the text of
+    /// their documents, makes these sensitive and needs the key. Without it, nothing changes.
+    Migrate(MigrateArgs),
     /// Revert applied sqlx migrations (must run as DB owner `context`; requires --yes)
     Revert(RevertArgs),
-    /// Print the role initialization SQL for manual installation
-    RolesSql,
-    /// Encrypt secret values saved by versions without encryption (must run as DB owner `context`)
-    ///
-    /// Stop the server and back up the database and the key first. Supply the key through
-    /// MYCTX_SECRETS_KEY_FILE or MYCTX_SECRETS_KEY.
-    EncryptSecrets(DatabaseUrlArg),
+    /// Print the SQL that an administrator runs to prepare an empty database
+    #[command(alias = "roles-sql")]
+    SetupSql,
     /// Show applied and pending sqlx migrations
     Status(DatabaseUrlArg),
+    /// Make, show, test or reseal the key for sensitive records and logins
+    Key(KeyArgs),
     /// Check database setup and exit nonzero on missing roles, missing users table or identity issues
     Check(DatabaseUrlArg),
 }
@@ -147,26 +176,27 @@ enum DbCommand {
 impl DbCommand {
     async fn run(self) -> Result<()> {
         match self {
-            Self::Bootstrap(args) => myctx::cmd_bootstrap(args).await,
-            Self::RolesSql => {
-                print!("{}", myctx::ROLES_SQL);
+            Self::Bootstrap(args) => cmd_bootstrap(args).await,
+            Self::SetupSql => {
+                print!("{}", myctx_database::SETUP_SQL);
                 Ok(())
             }
-            Self::Migrate(arg) => {
-                with_owner_pool(arg.database_url.as_deref(), myctx::cmd_migrate).await
+            Self::Migrate(args) => {
+                with_owner_pool(args.database.database_url.as_deref(), async |pool| {
+                    database::cmd_migrate(pool, &args.keys).await
+                })
+                .await
             }
-            Self::EncryptSecrets(arg) => {
-                with_owner_pool(arg.database_url.as_deref(), myctx::cmd_encrypt_secrets).await
-            }
+            Self::Key(args) => cmd_key(args).await,
             Self::Status(arg) => {
-                with_owner_pool(arg.database_url.as_deref(), myctx::cmd_status).await
+                with_owner_pool(arg.database_url.as_deref(), database::cmd_status).await
             }
             Self::Check(arg) => {
-                with_owner_pool(arg.database_url.as_deref(), myctx::cmd_check).await
+                with_owner_pool(arg.database_url.as_deref(), database::cmd_check).await
             }
             Self::Revert(args) => {
                 with_owner_pool(args.database_url.as_deref(), async |pool| {
-                    myctx::cmd_revert(pool, &args).await
+                    database::cmd_revert(pool, &args).await
                 })
                 .await
             }
@@ -178,8 +208,8 @@ async fn with_owner_pool(
     database_url: Option<&str>,
     run: impl AsyncFnOnce(&sqlx::PgPool) -> Result<()>,
 ) -> Result<()> {
-    let url = myctx::resolve_owner_database_url(database_url)?;
-    let pool = myctx::connect(&url).await?;
+    let url = resolve_owner_database_url(database_url)?;
+    let pool = connect(&url).await?;
     let result = run(&pool).await;
     pool.close().await;
     result
@@ -278,6 +308,26 @@ struct KeysDrainUploadsTarget {
 }
 
 #[derive(Args)]
+struct GcArgs {
+    /// Run one of the two steps, where no service reaches both the database as owner and the stores
+    #[arg(long, value_enum)]
+    only: Option<GcStep>,
+    /// Keep running and repeat it every day. After a failure, try again in an hour
+    #[arg(long, conflicts_with_all = ["dry_run", "allow_short_grace"])]
+    daily: bool,
+    #[command(flatten)]
+    contents: GcBlobsArgs,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum GcStep {
+    /// Remove overdue records from the database. Needs no store or configuration
+    Trash,
+    /// Delete stored contents that nothing uses, as `gc-blobs` does
+    Contents,
+}
+
+#[derive(Args)]
 struct GcBlobsArgs {
     /// Sweep only this configured store name (mutually exclusive with `--all-stores`; defaults to all stores)
     #[arg(long, conflicts_with = "all_stores")]
@@ -300,7 +350,7 @@ struct GcBlobsArgs {
 
 #[derive(Args)]
 struct MigrateBlobsArgs {
-    /// Source configured store name (e.g. `local`, `local_enc`, `myb2`, `my_r2`)
+    /// Source configured store name (e.g. `local`, `local_enc`, `myb2`, `my_r2`), or `database` for small files that older versions kept in PostgreSQL
     #[arg(long)]
     from: String,
     /// Destination configured store name (e.g. `local_enc`, `myb2`, `my_r2`, `local`)
@@ -324,7 +374,7 @@ struct MigrateBlobsArgs {
 
 #[derive(Args)]
 struct S3QualifyArgs {
-    /// Configured S3 store name from `[files.stores.<name>]`
+    /// Name of an encrypted store from `[files.stores.<name>]`
     #[arg(long)]
     store: String,
     /// Optional probe key prefix inside the bucket (defaults to `<store.prefix>/_qualify`)
@@ -382,10 +432,10 @@ struct KeysRewrapTarget {
 struct VerifyBlobsArgs {
     #[command(flatten)]
     target: VerifyBlobsTarget,
-    /// Randomly sample N files in vault.files per targeted store
+    /// Check N random stored contents in each store
     #[arg(long, conflicts_with = "all")]
     sample: Option<u64>,
-    /// Verify all files in vault.files per targeted store (default)
+    /// Check all stored contents in each store (default)
     #[arg(long, conflicts_with = "sample")]
     all: bool,
     /// Authenticate only the 160-byte EOF footer without streaming full encrypted payload
@@ -401,10 +451,10 @@ struct VerifyBlobsArgs {
 #[derive(Args)]
 #[group(required = true, multiple = false)]
 struct VerifyBlobsTarget {
-    /// Configured S3 store name from `[files.stores.<name>]`
+    /// Name of an encrypted store from `[files.stores.<name>]`
     #[arg(long)]
     store: Option<String>,
-    /// Verify every configured S3 store in deterministic sorted order
+    /// Check every encrypted store
     #[arg(long)]
     all_stores: bool,
 }
@@ -484,7 +534,7 @@ struct UpsertSourceArgs {
     /// Sync mode: `manual` (default - on-demand search/read/import only) or `auto`
     #[arg(long, default_value = "manual")]
     sync_mode: String,
-    /// Whether to save safe PDF & image attachments into `vault.files`
+    /// Whether to save safe PDF & image attachments into `context.record_versions`
     #[arg(long, default_value_t = true, action = ArgAction::Set)]
     save_attachments: bool,
     /// Skip the pre-save live IMAP connectivity & login test
@@ -504,37 +554,37 @@ struct SyncSourcesArgs {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    // Clap reads environment defaults, but help must work even with a broken .env.
-    let dotenv = dotenvy::dotenv();
+    #[cfg(unix)]
+    disable_core_dumps()?;
     let cli = Cli::parse();
-    if let Err(err) = dotenv
-        && !err.not_found()
-    {
-        anyhow::bail!("could not load .env file");
-    }
-    if !matches!(cli.command, Command::Serve(_) | Command::SyncSources(_)) {
+    if !matches!(
+        cli.command,
+        Command::Serve(_) | Command::Worker(_) | Command::SyncSources(_)
+    ) {
         init_command_tracing();
     }
     match cli.command {
-        Command::Serve(startup) => cmd_serve(startup).await,
+        Command::Serve(args) => cmd_serve(args).await,
+        Command::Worker(startup) => cmd_worker(startup).await,
         Command::Db(command) | Command::LegacyDb(command) => command.run().await,
         Command::Embeddings(args) => {
-            let url = myctx::resolve_owner_database_url(args.database.database_url.as_deref())?;
-            let pool = myctx::connect(&url).await?;
-            let res = myctx::cmd_embeddings(&pool, &args).await;
-            pool.close().await;
-            res
+            with_owner_pool(args.database.database_url.as_deref(), async |pool| {
+                myctx_database::check_version(pool).await?;
+                cmd_embeddings(pool, &args).await
+            })
+            .await
         }
         Command::SearchLanguages(args) => {
-            let url = myctx::resolve_owner_database_url(args.database_url.as_deref())?;
-            let pool = myctx::connect(&url).await?;
-            let res = myctx::cmd_search_languages(&pool, &args).await;
-            pool.close().await;
-            res
+            with_owner_pool(args.database_url.as_deref(), async |pool| {
+                myctx_database::check_version(pool).await?;
+                database::cmd_search_languages(pool, &args).await
+            })
+            .await
         }
-        Command::Users(args) => myctx::run_users_cmd(args, None).await,
-        Command::Ownership(args) => myctx::run_ownership_cmd(args, None).await,
-        Command::GcBlobs(args) => cmd_gc_blobs(args).await,
+        Command::Users(args) => run_users_cmd(args).await,
+        Command::Ownership(args) => run_ownership_cmd(args).await,
+        Command::Gc(args) => cmd_gc(&args).await,
+        Command::GcBlobs(args) => cmd_gc_blobs(&args).await,
         Command::MigrateBlobs(args) => cmd_migrate_blobs(args).await,
         Command::S3Qualify(args) => cmd_s3_qualify(args).await,
         Command::LocalQualify(args) => cmd_local_qualify(args),
@@ -547,6 +597,23 @@ async fn main() -> Result<()> {
         Command::SyncSources(args) => cmd_sync_sources(args).await,
         Command::UpsertSource(args) => cmd_upsert_source(args).await,
     }
+}
+
+/// Memory holds private keys, which a crash must not write to disk.
+#[cfg(unix)]
+fn disable_core_dumps() -> Result<()> {
+    use rustix::process::{Resource, Rlimit, setrlimit};
+
+    let none = Rlimit {
+        current: Some(0),
+        maximum: Some(0),
+    };
+    setrlimit(Resource::Core, none).context("could not set the core dump limit to 0")?;
+    // Linux ignores that limit when a program such as systemd-coredump collects the dumps.
+    #[cfg(target_os = "linux")]
+    rustix::process::set_dumpable_behavior(rustix::process::DumpableBehavior::NotDumpable)
+        .context("could not turn off core dumps")?;
+    Ok(())
 }
 
 /// One-shot commands print results on stdout, so their warnings go to stderr.
@@ -580,6 +647,15 @@ fn init_tracing() {
             .json()
             .init();
     }
+}
+
+#[derive(Args)]
+struct ServeArgs {
+    #[command(flatten)]
+    startup: StartupArgs,
+    /// Also run the background jobs of `myctx worker` in this process
+    #[arg(long)]
+    with_worker: bool,
 }
 
 #[derive(Args)]
@@ -630,37 +706,143 @@ impl StartupArgs {
     clippy::disallowed_methods,
     reason = "the schema version belongs to no person"
 )]
-async fn connect_database(config: &Config) -> Result<(DbPools, Vec<myctx::db::DbUser>)> {
+async fn connect_database(config: &Config) -> Result<(DbPools, Vec<myctx_core::db::DbUser>)> {
     let pools = DbPools::connect(config).await?;
-    myctx::check_schema_version(pools.main_pool()).await?;
+    myctx_database::check_version(pools.main_pool()).await?;
     let enabled_users = boot_self_check(&pools).await?;
     Ok((pools, enabled_users))
 }
 
-#[expect(clippy::disallowed_methods, reason = "sign-in state lives in mcp.*")]
-async fn cmd_serve(startup: StartupArgs) -> Result<()> {
-    init_tracing();
+/// What the server and the worker both need.
+struct Runtime {
+    config: Arc<Config>,
+    pools: DbPools,
+    enabled_users: Vec<myctx_core::db::DbUser>,
+    blobs: Arc<dyn BlobStore>,
+    oauth: Arc<OAuthState>,
+    files: Arc<FilesState>,
+    sync: Option<Arc<SourceSyncEngine>>,
+}
 
-    let mut config = Config::load_from_env()?;
-    config.verify_runtime_prereqs()?;
-    let (pools, enabled_users) = startup
-        .wait_for_database(|| async {
-            let (pools, enabled_users) = connect_database(&config).await?;
-            myctx::check_secret_key(&config, pools.main_pool()).await?;
-            if config.sources.enabled {
-                verify_ingest_schema(&pools).await?;
-            }
-            Ok((pools, enabled_users))
+impl Runtime {
+    async fn start(startup: &StartupArgs) -> Result<Self> {
+        let mut config = Config::load_from_env()?;
+        config.verify_runtime_prereqs()?;
+        let (pools, enabled_users) = startup
+            .wait_for_database(|| connect_database(&config))
+            .await?;
+
+        let store_registry = Arc::new(stores::open_registry(&config).await?);
+        let blobs: Arc<dyn BlobStore> = store_registry.clone();
+        // Drop and zeroize all raw age private identities immediately after eager boot validation.
+        config.secrets.drop_private_keys();
+        if pools.keys().id().is_none() {
+            tracing::warn!(
+                "the database has no key, so sensitive records and new connected services are refused. `myctx db migrate` makes one"
+            );
+        }
+        let config = Arc::new(config);
+        let oauth = Arc::new(OAuthState::new(config.clone(), pools.clone())?);
+        let files = Arc::new(FilesState::with_registry(
+            config.clone(),
+            pools.clone(),
+            store_registry,
+        ));
+        let sync = if config.sources.enabled {
+            Some(Arc::new(SourceSyncEngine::new(
+                config.clone(),
+                pools.clone(),
+                blobs.clone(),
+            )))
+        } else {
+            None
+        };
+        Ok(Self {
+            config,
+            pools,
+            enabled_users,
+            blobs,
+            oauth,
+            files,
+            sync,
         })
-        .await?;
+    }
 
-    let store_registry = Arc::new(StoreRegistry::open_from_config(&config).await?);
-    let blobs: Arc<dyn BlobStore> = store_registry.clone();
-    // Drop and zeroize all raw age private identities immediately after eager boot validation.
-    config.secrets.drop_store_identities();
-    let config = Arc::new(config);
-    let oauth = Arc::new(OAuthState::new(config.clone(), pools.clone())?);
-    oauth
+    /// Start all work that no request waits for.
+    #[expect(clippy::disallowed_methods, reason = "sign-in state lives in mcp.*")]
+    fn spawn_jobs(&self, shutdown: &watch::Receiver<bool>) -> Result<JoinSet<()>> {
+        let Self { config, pools, .. } = self;
+        let embeddings_on = config.embeddings.mode != myctx_config::EmbeddingMode::Off;
+        let mut jobs = JoinSet::new();
+        let extractor = myctx_files::text::Extractor {
+            embeddings: embeddings_on,
+        };
+        jobs.spawn(extractor.run(pools.clone(), self.blobs.clone(), shutdown.clone()));
+        if embeddings_on {
+            jobs.spawn(myctx_store::embeddings::run_indexer(
+                config.secrets.embedding_profiles.clone(),
+                pools.clone(),
+                shutdown.clone(),
+            ));
+        }
+        jobs.spawn(run_prune_loop(
+            self.oauth.clone(),
+            pools.main_pool().clone(),
+            Duration::from_secs(60),
+            shutdown.clone(),
+        ));
+        jobs.spawn(
+            self.files
+                .transfers
+                .clone()
+                .run_background_sweeper(Duration::from_secs(3600), shutdown.clone()),
+        );
+        if let Some(sync) = &self.sync {
+            jobs.spawn(sync.clone().run_background_loop(shutdown.clone()));
+        }
+        Ok(jobs)
+    }
+}
+
+/// Wait for the signal to stop. The jobs only return after a shutdown. If one stops before, that is an error, so
+/// that the service restarts.
+async fn until_stopped(stop: impl Future<Output = ()>, jobs: &mut JoinSet<()>) -> Result<()> {
+    tokio::select! {
+        () = stop => Ok(()),
+        Some(result) = jobs.join_next() => Err(match result {
+            Err(error) => anyhow::Error::new(error).context("a background job failed"),
+            Ok(()) => anyhow::anyhow!("a background job stopped"),
+        }),
+    }
+}
+
+/// Let the jobs finish what they are doing.
+async fn finish_jobs(mut jobs: JoinSet<()>) {
+    while let Some(result) = jobs.join_next().await {
+        if let Err(error) = result {
+            tracing::error!(%error, "background job failed");
+        }
+    }
+}
+
+async fn cmd_worker(startup: StartupArgs) -> Result<()> {
+    init_tracing();
+    let runtime = Runtime::start(&startup).await?;
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let mut jobs = runtime.spawn_jobs(&shutdown_rx)?;
+    tracing::info!(jobs = jobs.len(), "myctx worker started");
+    let outcome = until_stopped(shutdown_signal(), &mut jobs).await;
+    shutdown_tx.send_replace(true);
+    finish_jobs(jobs).await;
+    runtime.pools.close().await;
+    outcome
+}
+
+async fn cmd_serve(args: ServeArgs) -> Result<()> {
+    init_tracing();
+    let runtime = Runtime::start(&args.startup).await?;
+    runtime
+        .oauth
         .discover_all_oidc_providers()
         .await
         .into_iter()
@@ -670,57 +852,28 @@ async fn cmd_serve(startup: StartupArgs) -> Result<()> {
                     provider_id = %provider_id,
                     error = format!("{err:#}"),
                     issuer = %issuer,
-                    "OIDC Discovery unavailable at startup; will retry on first request"
+                    "OIDC Discovery unavailable at startup; will retry when someone signs in"
                 );
             }
         });
-    let files = Arc::new(FilesState::with_registry(
-        config.clone(),
-        pools.clone(),
-        store_registry.clone(),
-    ));
-    let transfers = files.transfers.clone();
-    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
-    let pdf_handle = myctx::pdf::Extractor::configured(
-        config.server.allow_secrets,
-        config.embeddings.mode != myctx::config::EmbeddingMode::Off,
-    )?
-    .map(|extractor| {
-        tokio::spawn(extractor.run(pools.clone(), blobs.clone(), shutdown_rx.clone()))
-    });
-    let embeddings_handle = tokio::spawn(myctx_store::embeddings::run_indexer(
-        if config.embeddings.mode == myctx::config::EmbeddingMode::Off {
-            Default::default()
-        } else {
-            config.secrets.embedding_profiles.clone()
-        },
-        config.server.allow_secrets,
-        pools.clone(),
-        shutdown_rx.clone(),
-    ));
-    let auth_prune_handle = tokio::spawn(run_prune_loop(
-        oauth.clone(),
-        pools.main_pool().clone(),
-        Duration::from_secs(60),
-        shutdown_rx.clone(),
-    ));
-    let sweeper_handle = tokio::spawn(
-        transfers.run_background_sweeper(Duration::from_secs(3600), shutdown_rx.clone()),
-    );
-    let (sources, sync_handle) = if config.sources.enabled {
-        let key = config.secrets.parse_sources_key()?.context(
-            "sources.enabled = true requires MYCTX_SOURCES_KEY_FILE or MYCTX_SOURCES_KEY",
-        )?;
-        let cipher = Arc::new(SourceCipher::new(&key)?);
-        let sync_engine = Arc::new(
-            SourceSyncEngine::new(config.clone(), pools.clone(), blobs.clone(), cipher)
-                .with_registry(store_registry),
-        );
-        let handle = tokio::spawn(sync_engine.clone().run_background_loop(shutdown_rx));
-        (Some(SourcesHandle { sync: sync_engine }), Some(handle))
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let mut jobs = if args.with_worker {
+        runtime.spawn_jobs(&shutdown_rx)?
     } else {
-        (None, None)
+        tracing::info!(
+            "background jobs do not run in this process. Run `myctx worker` as well, or start with --with-worker"
+        );
+        JoinSet::new()
     };
+    let Runtime {
+        config,
+        pools,
+        enabled_users,
+        blobs,
+        oauth,
+        files,
+        sync,
+    } = runtime;
 
     let app = build_app(ServerComponents {
         config: config.clone(),
@@ -728,7 +881,7 @@ async fn cmd_serve(startup: StartupArgs) -> Result<()> {
         oauth,
         files,
         blobs,
-        sources,
+        sources: sync.map(|sync| SourcesHandle { sync }),
     })?;
 
     let bind_addr = config.server.bind_addr;
@@ -744,35 +897,26 @@ async fn cmd_serve(startup: StartupArgs) -> Result<()> {
         bind_addr = %bind_addr,
         public_base_url = %config.server.public_base_url_trimmed(),
         external_as_issuer = %config.auth.external_as.issuer,
-        allow_secrets = config.server.allow_secrets,
         enabled_users = enabled_users.len(),
         sources_enabled = config.sources.enabled,
         "myctx listening"
     );
 
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await
-        .context("HTTP server exited with error")?;
+    let drain = Arc::new(Notify::new());
+    let server = axum::serve(listener, app).with_graceful_shutdown(drain.clone().notified_owned());
+    let (served, outcome) = tokio::join!(server.into_future(), async {
+        let outcome = until_stopped(shutdown_signal(), &mut jobs).await;
+        drain.notify_one();
+        outcome
+    });
 
     shutdown_tx.send_replace(true);
-    for (name, task) in [
-        ("PDF extractor", pdf_handle),
-        ("embeddings", Some(embeddings_handle)),
-        ("auth pruning", Some(auth_prune_handle)),
-        ("sweeper", Some(sweeper_handle)),
-        ("source sync", sync_handle),
-    ] {
-        if let Some(handle) = task
-            && let Err(err) = handle.await
-        {
-            tracing::error!(name, error = %err, "background task failed during shutdown");
-        }
-    }
+    finish_jobs(jobs).await;
 
     tracing::info!("draining database pools");
     pools.close().await;
-    Ok(())
+    served.context("HTTP server exited with error")?;
+    outcome
 }
 
 fn gc_blobs_report_has_failures(report: &GcBlobsReport) -> bool {
@@ -787,7 +931,7 @@ async fn run_prune_loop(
     oauth: Arc<OAuthState>,
     pool: sqlx::PgPool,
     interval: Duration,
-    mut shutdown_rx: tokio::sync::watch::Receiver<bool>,
+    mut shutdown_rx: watch::Receiver<bool>,
 ) {
     let mut ticker = tokio::time::interval(interval);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -827,8 +971,66 @@ async fn run_prune_loop(
     }
 }
 
-async fn cmd_gc_blobs(args: GcBlobsArgs) -> Result<()> {
-    let url = myctx::resolve_owner_database_url(args.db.database_url.as_deref())?;
+async fn cmd_gc(args: &GcArgs) -> Result<()> {
+    if !args.daily {
+        return collect_garbage(args).await;
+    }
+    repeat_daily(async || collect_garbage(args).await, shutdown_signal()).await
+}
+
+/// A pass always ends before the program does. In the middle of one, a file can be away from its place.
+async fn repeat_daily(
+    pass: impl AsyncFn() -> Result<()>,
+    stop: impl Future<Output = ()> + Send + 'static,
+) -> Result<()> {
+    // It listens during a pass too, or the signal would end the program at once.
+    let mut stop = tokio::spawn(stop);
+    loop {
+        let hours = match pass().await {
+            Ok(()) => 24,
+            Err(error) => {
+                tracing::error!(error = %format_args!("{error:#}"), "gc failed, trying again in an hour");
+                1
+            }
+        };
+        tokio::select! {
+            stopped = &mut stop => return stopped.context("cannot wait for the signal to stop"),
+            () = tokio::time::sleep(Duration::from_secs(hours * 3600)) => {}
+        }
+    }
+}
+
+/// The trash goes first, because its files still use their contents. If that fails, the contents wait.
+async fn collect_garbage(args: &GcArgs) -> Result<()> {
+    if args.only != Some(GcStep::Contents) {
+        let url = resolve_owner_database_url(args.contents.db.database_url.as_deref())?;
+        let pool = connect_same_version(&url).await?;
+        let report = if args.contents.dry_run {
+            overdue(&pool).await.map(|due| {
+                format!(
+                    "Would remove from the trash: {} records and {} earlier versions of others. Nothing else uses {} of their stored contents ({} bytes).",
+                    due.records, due.versions, due.contents, due.bytes
+                )
+            })
+        } else {
+            empty_trash(&pool).await.map(|removed| {
+                format!(
+                    "Removed from the trash: {} records and {} earlier versions of others.",
+                    removed.records, removed.versions
+                )
+            })
+        };
+        pool.close().await;
+        println!("{}", report?);
+    }
+    if args.only != Some(GcStep::Trash) {
+        cmd_gc_blobs(&args.contents).await?;
+    }
+    Ok(())
+}
+
+async fn cmd_gc_blobs(args: &GcBlobsArgs) -> Result<()> {
+    let url = resolve_owner_database_url(args.db.database_url.as_deref())?;
     let store_filter = match args.store {
         Some(ref raw) => Some(
             StoreName::parse_strict(raw)
@@ -846,6 +1048,7 @@ async fn cmd_gc_blobs(args: GcBlobsArgs) -> Result<()> {
         None => None,
     };
 
+    connect_same_version(&url).await?.close().await;
     // Identity-free least-privilege config load: zero age identities required.
     let config = Config::load_for_blobs_cli(&url, false, store_filter.as_ref())?;
     let opts = GcBlobsOptions {
@@ -877,7 +1080,7 @@ async fn cmd_migrate_blobs(args: MigrateBlobsArgs) -> Result<()> {
         .map_err(|e| anyhow::anyhow!("invalid --from {:?}: {e}", args.from))?;
     let to_store = StoreName::parse_strict(&args.to)
         .map_err(|e| anyhow::anyhow!("invalid --to {:?}: {e}", args.to))?;
-    let url = myctx::resolve_owner_database_url(args.db.database_url.as_deref())?;
+    let url = resolve_owner_database_url(args.db.database_url.as_deref())?;
 
     let verify_opt = if args.verify {
         Some(true)
@@ -898,9 +1101,9 @@ async fn cmd_migrate_blobs(args: MigrateBlobsArgs) -> Result<()> {
     let mut config = Config::load_for_blobs_cli(&url, true, None)?;
     let registry = open_registry_for_migrate_blobs(&config, &opts).await?;
     // Drop and zeroize all raw age private identities immediately after opening stores.
-    config.secrets.drop_store_identities();
+    config.secrets.drop_private_keys();
 
-    let pool = myctx::connect(&url).await?;
+    let pool = connect_same_version(&url).await?;
     let report = run_migrate_blobs(&registry, &config, &pool, opts).await;
     pool.close().await;
 
@@ -927,7 +1130,11 @@ async fn cmd_s3_qualify(args: S3QualifyArgs) -> Result<()> {
             "`s3-qualify` only supports S3 stores (for local stores run `myctx local-qualify --store {store_name}`)"
         )
     })?;
-    let client = S3Client::new(&bundle.store, &bundle.credentials).with_context(|| {
+    let client = S3Client::new(
+        &stores::s3_connection(&bundle.store),
+        &stores::s3_credentials(&bundle.credentials),
+    )
+    .with_context(|| {
         format!(
             "failed initializing S3 client for store {:?}",
             bundle.store_name
@@ -1057,7 +1264,8 @@ async fn cmd_keys(args: KeysArgs) -> Result<()> {
                     .as_deref()
                     .context("--identity <path> is required with --recover-existing")?;
                 let bundle = Config::load_encrypted_store_for_inspect(&store_name)?;
-                let outcome = run_keys_init_recover_existing(&bundle, id_path).await?;
+                let outcome =
+                    run_keys_init_recover_existing(&stores::key_setup(&bundle), id_path).await?;
                 if outcome.marker_created {
                     eprintln!(
                         "Recovered interrupted init for store {:?}: committed missing .myctx-store (store_id={}).",
@@ -1074,7 +1282,10 @@ async fn cmd_keys(args: KeysArgs) -> Result<()> {
                 );
                 print!(
                     "{}",
-                    outcome.render_toml_snippet(&bundle.target.encryption().recipients)
+                    render_keys_recover_existing_snippet(
+                        &outcome,
+                        &bundle.target.encryption().recipients
+                    )
                 );
                 return Ok(());
             }
@@ -1087,8 +1298,12 @@ async fn cmd_keys(args: KeysArgs) -> Result<()> {
             } else {
                 lookup_optional_identities_from_env(&store_name)?
             };
-            let outcome =
-                run_keys_init_encrypted(&bundle, verify_identities.as_ref(), force).await?;
+            let outcome = run_keys_init_encrypted(
+                &stores::key_setup(&bundle),
+                verify_identities.as_ref(),
+                force,
+            )
+            .await?;
             drop(verify_identities);
             let verify_note = if outcome.roundtrip_verified {
                 "round-trip decryption verified"
@@ -1106,13 +1321,13 @@ async fn cmd_keys(args: KeysArgs) -> Result<()> {
             eprintln!("Add the following block to config.toml:\n");
             print!(
                 "{}",
-                outcome.render_toml_snippet(&bundle.target.encryption().recipients)
+                render_keys_init_snippet(&outcome, &bundle.target.encryption().recipients)
             );
             Ok(())
         }
         KeysAction::Inspect { gen_id, identity } => {
             let bundle = Config::load_encrypted_store_for_inspect(&store_name)?;
-            let outcome = run_keys_inspect(&bundle, gen_id, &identity).await?;
+            let outcome = run_keys_inspect(&stores::key_setup(&bundle), gen_id, &identity).await?;
             let marker_note = match outcome.marker_initial_store_name {
                 Some(ref init_name) => {
                     format!("marker verified (initial_store_name={init_name:?})")
@@ -1129,7 +1344,7 @@ async fn cmd_keys(args: KeysArgs) -> Result<()> {
             );
             print!(
                 "{}",
-                outcome.render_toml_snippet(&bundle.target.encryption().recipients)
+                render_keys_inspect_snippet(&outcome, &bundle.target.encryption().recipients)
             );
             Ok(())
         }
@@ -1142,7 +1357,7 @@ async fn cmd_keys(args: KeysArgs) -> Result<()> {
                 rewrap_args.target.gen_id
             };
             let outcome = run_keys_rewrap_encrypted(
-                &bundle,
+                &stores::maintenance(&bundle)?,
                 target_gen,
                 rewrap_args.identity.as_deref(),
                 rewrap_args.verify_identity.as_deref(),
@@ -1175,8 +1390,11 @@ async fn cmd_keys(args: KeysArgs) -> Result<()> {
                 };
                 // Drop raw identity secret immediately after parsing.
                 bundle.identities = None;
-                let outcome =
-                    run_keys_rotate_gen_init_encrypted(&bundle, verify_identities.as_ref()).await?;
+                let outcome = run_keys_rotate_gen_init_encrypted(
+                    &stores::maintenance(&bundle)?,
+                    verify_identities.as_ref(),
+                )
+                .await?;
                 drop(verify_identities);
                 let verify_note = if outcome.roundtrip_verified {
                     "round-trip decryption verified"
@@ -1192,7 +1410,7 @@ async fn cmd_keys(args: KeysArgs) -> Result<()> {
                     outcome.etag,
                     outcome.recipient_count
                 );
-                print!("{}", outcome.render_toml_update_hint());
+                print!("{}", render_keys_update_hint(&outcome));
                 return Ok(());
             }
 
@@ -1213,12 +1431,12 @@ async fn cmd_keys(args: KeysArgs) -> Result<()> {
                     bundle.store_name.env_suffix()
                 )
             })?;
-            let opened = open_encrypted_store_from_cli_bundle(&bundle, &identities).await?;
+            let opened = stores::open_encrypted_store(&bundle, &identities).await?;
             // Drop and zeroize raw age private identities immediately after opening store.
             drop(identities);
 
-            let db_url = myctx::resolve_owner_database_url(rotate_args.database_url.as_deref())?;
-            let pool = myctx::connect(&db_url).await?;
+            let db_url = resolve_owner_database_url(rotate_args.database_url.as_deref())?;
+            let pool = connect_same_version(&db_url).await?;
             let report = run_keys_rotate_gen_reencrypt_encrypted(
                 &opened,
                 &pool,
@@ -1258,8 +1476,8 @@ async fn cmd_keys(args: KeysArgs) -> Result<()> {
             } else {
                 drain_args.target.gen_id
             };
-            let db_url = myctx::resolve_owner_database_url(drain_args.db.database_url.as_deref())?;
-            let pool = myctx::connect(&db_url).await?;
+            let db_url = resolve_owner_database_url(drain_args.db.database_url.as_deref())?;
+            let pool = connect_same_version(&db_url).await?;
             let report = run_keys_drain_uploads(&bundle, &pool, gen_filter).await;
             pool.close().await;
 
@@ -1291,7 +1509,7 @@ async fn cmd_verify_blobs(args: VerifyBlobsArgs) -> Result<()> {
         headers_only: args.headers_only,
         forbid_gen: args.forbid_gen,
     };
-    let db_url = myctx::resolve_owner_database_url(args.db.database_url.as_deref())?;
+    let db_url = resolve_owner_database_url(args.db.database_url.as_deref())?;
 
     if let Some(ref raw_store) = args.target.store {
         let store_name = StoreName::parse_strict(raw_store)
@@ -1304,11 +1522,11 @@ async fn cmd_verify_blobs(args: VerifyBlobsArgs) -> Result<()> {
                 bundle.store_name.env_suffix()
             )
         })?;
-        let store = open_encrypted_store_from_cli_bundle(&bundle, &identities).await?;
+        let store = stores::open_encrypted_store(&bundle, &identities).await?;
         // Drop and zeroize raw age private identities immediately after opening store.
         drop(identities);
 
-        let pool = myctx::connect(&db_url).await?;
+        let pool = connect_same_version(&db_url).await?;
         let report = run_verify_blobs_encrypted(&store, &pool, opts).await;
         pool.close().await;
 
@@ -1328,10 +1546,10 @@ async fn cmd_verify_blobs(args: VerifyBlobsArgs) -> Result<()> {
     // `--all-stores`: verify every configured encrypted store (`LocalEncrypted` and `S3Encrypted`)
     // in deterministic sorted order.
     let mut config = Config::load_for_blobs_cli(&db_url, true, None)?;
-    let opened = StoreRegistry::open_encrypted_stores_from_config(&config).await?;
-    config.secrets.drop_store_identities();
+    let opened = stores::open_encrypted_stores(&config).await?;
+    config.secrets.drop_private_keys();
 
-    let pool = myctx::connect(&db_url).await?;
+    let pool = connect_same_version(&db_url).await?;
     if let Err(err) = validate_all_referenced_encrypted_stores(&config.files, &pool).await {
         pool.close().await;
         return Err(err);
@@ -1384,7 +1602,7 @@ async fn cmd_recover_blob(args: RecoverBlobArgs) -> Result<()> {
             .map_err(|e| anyhow::anyhow!("invalid --store {raw_store:?}: {e}"))?;
         let bundle = Config::load_encrypted_store_for_cli(&store_name, args.identity.is_none())?;
         run_recover_blob_from_store(
-            &bundle,
+            &stores::maintenance(&bundle)?,
             &RecoverBlobFromStoreOptions {
                 blob_id,
                 output_path: args.output,
@@ -1439,22 +1657,14 @@ async fn cmd_sync_sources(args: SyncSourcesArgs) -> Result<()> {
     init_tracing();
 
     let mut config = Config::load_from_env()?;
-    let key = config
-        .secrets
-        .parse_sources_key()?
-        .context("sync-sources requires MYCTX_SOURCES_KEY_FILE or MYCTX_SOURCES_KEY")?;
     config.verify_runtime_prereqs()?;
     let (pools, _enabled_users) = connect_database(&config).await?;
-    verify_ingest_schema(&pools).await?;
 
-    let store_registry = Arc::new(StoreRegistry::open_from_config(&config).await?);
-    let blobs: Arc<dyn BlobStore> = store_registry.clone();
+    let blobs: Arc<dyn BlobStore> = Arc::new(stores::open_registry(&config).await?);
     // Drop and zeroize all raw age private identities immediately after eager boot validation.
-    config.secrets.drop_store_identities();
+    config.secrets.drop_private_keys();
     let config = Arc::new(config);
-    let cipher = Arc::new(SourceCipher::new(&key)?);
-    let engine = SourceSyncEngine::new(config.clone(), pools.clone(), blobs, cipher)
-        .with_registry(store_registry);
+    let engine = SourceSyncEngine::new(config.clone(), pools.clone(), blobs);
 
     let mut failed = 0usize;
     if let Some(source_id) = args.source {
@@ -1534,7 +1744,7 @@ async fn cmd_upsert_source(args: UpsertSourceArgs) -> Result<()> {
     } else {
         None
     };
-    let name = SourceName::try_new(&args.name)?.into_inner();
+    let name = SourceName::try_new(&args.name)?;
     let tls_mode = args
         .tls_mode
         .trim()
@@ -1568,13 +1778,10 @@ async fn cmd_upsert_source(args: UpsertSourceArgs) -> Result<()> {
             "sources.enabled is false in config.toml; enable [sources] before adding sources"
         );
     }
-    let key = config
-        .secrets
-        .parse_sources_key()?
-        .context("upsert-source requires MYCTX_SOURCES_KEY_FILE or MYCTX_SOURCES_KEY")?;
     config.verify_runtime_prereqs()?;
     let (pools, enabled_users) = connect_database(&config).await?;
-    verify_ingest_schema(&pools).await?;
+    // Before the login goes to the other server.
+    pools.keys().require()?;
 
     let Some(owner_user) = enabled_users.iter().find(|u| {
         if let Some(uid) = parsed_uid {
@@ -1591,15 +1798,21 @@ async fn cmd_upsert_source(args: UpsertSourceArgs) -> Result<()> {
     let owner_user_id = owner_user.user_id;
     let owner_role = owner_user.username.clone();
 
+    let folders = if args.folders.is_empty() {
+        vec![myctx_types::ImapFolder::try_new("INBOX")?]
+    } else {
+        args.folders
+            .iter()
+            .filter(|raw| !raw.trim().is_empty())
+            .map(myctx_types::ImapFolder::try_new)
+            .collect::<Result<Vec<_>, _>>()?
+    };
+
     let mut imap_cfg = ImapSourceConfig {
         host: args.host,
         port: args.port,
         tls_mode,
-        folders: if args.folders.is_empty() {
-            vec!["INBOX".to_string()]
-        } else {
-            args.folders
-        },
+        folders,
         default_tags: if args.tags.is_empty() {
             vec!["email".to_string()]
         } else {
@@ -1623,30 +1836,29 @@ async fn cmd_upsert_source(args: UpsertSourceArgs) -> Result<()> {
             .context("IMAP connectivity test failed (pass --no-test to skip)")?;
     }
 
-    let cipher = SourceCipher::new(&key)?;
+    let key_id = pools.keys().id();
     let audit_meta = SourceAuditMeta {
         actor: SourceAuditActor::Cli,
         auth_key_id: None,
         session_jti: None,
-        enc_key_id: Some(cipher.key_id()),
+        enc_key_id: key_id.as_deref(),
     };
 
-    let ctx = TxContext::read_write(
-        owner_user_id,
-        EffectiveScopes::console_full(),
-        "sync-cli".into(),
-        Some("myctx upsert-source".into()),
-        pools.default_statement_timeout(),
-    );
-    let existing = list_user_sources(&pools, &ctx)
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the administrator acts for the owner"
+    )]
+    let caller = Caller::new(owner_user_id, EffectiveScopes::console_full(), "sync-cli")
+        .with_reason("myctx upsert-source");
+    let existing = list_user_sources(&pools, &caller)
         .await
         .map_err(|e| anyhow::anyhow!("{e}"))?
         .into_iter()
-        .find(|s| s.name.eq_ignore_ascii_case(&name));
+        .find(|s| s.name.eq_ignore_ascii_case(name.as_str()));
 
     let owner = SourceOwner {
         id: owner_user_id,
-        username: owner_role.as_str(),
+        username: &owner_role,
     };
     let (record, created) = if let Some(prev) = existing {
         let Some(prev_imap) = prev.imap_config() else {
@@ -1664,10 +1876,10 @@ async fn cmd_upsert_source(args: UpsertSourceArgs) -> Result<()> {
         let cfg_enum = SourceConfig::Imap(imap_cfg);
         let updated = update_source_tx(
             pools
-                .begin_user_tx(&ctx)
+                .begin_write_tx(&caller)
                 .await
                 .map_err(|e| anyhow::anyhow!("{e}"))?,
-            &cipher,
+            pools.keys(),
             owner,
             prev.id,
             SourceChange {
@@ -1685,33 +1897,22 @@ async fn cmd_upsert_source(args: UpsertSourceArgs) -> Result<()> {
         .0;
         (updated, false)
     } else {
-        let new_id = myctx_types::SourceUuid::now_v7();
-        let aad_owner = owner_user_id.to_string();
-        let binding = EndpointBinding {
-            owner_role: &aad_owner,
-            source_id: new_id,
-            host: &imap_cfg.host,
-            port: imap_cfg.port,
-            tls_mode: imap_cfg.tls_mode,
-        };
-        let enc = cipher.encrypt_for_endpoint(&binding, &creds)?;
-        let cfg_enum = SourceConfig::Imap(imap_cfg);
         let inserted = create_source_with_limit(
             &pools,
-            &ctx,
-            new_id,
+            &caller,
             owner,
             config.sources.max_sources_per_user,
             SourceChange {
                 name,
-                config: cfg_enum,
-                credentials: enc,
+                config: SourceConfig::Imap(imap_cfg),
+                credentials: CredentialUpdate::Replace(creds),
                 enabled: true,
             },
             audit_meta,
         )
         .await
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
+        .map_err(|e| anyhow::anyhow!("{e}"))?
+        .0;
         (inserted, true)
     };
 

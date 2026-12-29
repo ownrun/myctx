@@ -2,15 +2,14 @@
 
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
-use myctx_core::config::DbRole;
+use myctx_caller::{ErrorCode, ServiceError};
+use myctx_config::DbRole;
 use myctx_core::db::{DbPools, DbUser, parse_db_user_row};
-use myctx_core::error::{AppError, McpErrorCode};
-use myctx_core::{RowEntityUuid, RowTimestamp};
+use myctx_core::{RowEntityUuid, RowTimestamp, from_sqlx};
 use myctx_types::{
-    AuthTxUuid, CircleName, DisplayName, OidcProviderId, OidcSubject, SessionUuid,
-    StoredOidcIssuer, UserId,
+    AuthTransactionPurpose, AuthTxUuid, CircleName, DisplayName, OidcProviderId, OidcSubject,
+    SessionUuid, StoredOidcIssuer, TokenHash, UserId,
 };
-use serde::{Deserialize, Serialize};
 use sqlx::Row;
 use sqlx::postgres::PgRow;
 use uuid::Uuid;
@@ -79,7 +78,7 @@ pub struct RedeemedInvite {
 #[derive(Debug, Clone)]
 pub struct NewWebSession {
     pub id: SessionUuid,
-    pub token_hash: [u8; 32],
+    pub token_hash: TokenHash,
     pub user_id: UserId,
     pub identity_issuer: StoredOidcIssuer,
     pub identity_subject: OidcSubject,
@@ -112,37 +111,6 @@ pub struct WebSessionRecord {
     pub created_at: Timestamp,
 }
 
-/// Purpose of a durable OIDC browser transaction in `mcp.auth_transactions`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AuthTransactionPurpose {
-    Login,
-    Invite,
-    Link,
-    Reauth,
-}
-
-impl AuthTransactionPurpose {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Login => "login",
-            Self::Invite => "invite",
-            Self::Link => "link",
-            Self::Reauth => "reauth",
-        }
-    }
-
-    pub fn parse(raw: &str) -> Option<Self> {
-        match raw {
-            "login" => Some(Self::Login),
-            "invite" => Some(Self::Invite),
-            "link" => Some(Self::Link),
-            "reauth" => Some(Self::Reauth),
-            _ => None,
-        }
-    }
-}
-
 /// Durable OIDC PKCE / invite / link / reauth transaction stored in `mcp.auth_transactions`.
 #[derive(Debug, Clone)]
 pub struct AuthTransactionRecord {
@@ -152,7 +120,7 @@ pub struct AuthTransactionRecord {
     pub nonce: String,
     pub pkce_verifier: String,
     pub return_to: String,
-    pub invite_token_hash: Option<[u8; 32]>,
+    pub invite_token_hash: Option<TokenHash>,
     pub link_user_id: Option<UserId>,
     pub require_fresh_auth: bool,
     pub created_at: Timestamp,
@@ -164,14 +132,14 @@ pub struct AuthTransactionRecord {
 #[derive(Debug, Clone)]
 pub struct NewAuthTransaction {
     pub id: AuthTxUuid,
-    pub tx_hash: [u8; 32],
+    pub tx_hash: TokenHash,
     pub purpose: AuthTransactionPurpose,
     pub provider_id: OidcProviderId,
-    pub state_hash: [u8; 32],
+    pub state_hash: TokenHash,
     pub nonce: String,
     pub pkce_verifier: String,
     pub return_to: String,
-    pub invite_token_hash: Option<[u8; 32]>,
+    pub invite_token_hash: Option<TokenHash>,
     pub link_user_id: Option<UserId>,
     pub require_fresh_auth: bool,
     pub expires_at: Timestamp,
@@ -194,7 +162,7 @@ pub(crate) async fn lookup_identity_status(
     pools: &DbPools,
     issuer: &str,
     subject: &str,
-) -> Result<IdentityLookupStatus, AppError> {
+) -> Result<IdentityLookupStatus, ServiceError> {
     let row = sqlx::query(
         "SELECT
            ui.issuer,
@@ -217,7 +185,7 @@ pub(crate) async fn lookup_identity_status(
     .bind(subject)
     .fetch_optional(pools.main_pool())
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
 
     let Some(row) = row else {
         return Ok(IdentityLookupStatus::NotFound);
@@ -237,7 +205,7 @@ pub(crate) async fn lookup_user_identity(
     user_id: UserId,
     issuer: &str,
     subject: &str,
-) -> Result<Option<UserIdentity>, AppError> {
+) -> Result<Option<UserIdentity>, ServiceError> {
     let row = sqlx::query(
         "SELECT
            ui.issuer,
@@ -263,7 +231,7 @@ pub(crate) async fn lookup_user_identity(
     .bind(subject)
     .fetch_optional(pools.main_pool())
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
 
     row.map(parse_user_identity_row).transpose()
 }
@@ -272,7 +240,7 @@ pub(crate) async fn lookup_user_identity(
 pub async fn list_user_identities(
     pools: &DbPools,
     user_id: UserId,
-) -> Result<Vec<OidcIdentityRecord>, AppError> {
+) -> Result<Vec<OidcIdentityRecord>, ServiceError> {
     let rows = sqlx::query(
         "SELECT issuer, subject, email, email_verified, created_at, last_login_at
          FROM mcp.user_identities
@@ -282,7 +250,7 @@ pub async fn list_user_identities(
     .bind(user_id.as_uuid())
     .fetch_all(pools.main_pool())
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
 
     rows.into_iter()
         .map(|row| {
@@ -290,14 +258,16 @@ pub async fn list_user_identities(
             let raw_subject: String = row.get("subject");
             Ok(OidcIdentityRecord {
                 issuer: StoredOidcIssuer::try_new(raw_issuer).map_err(|err| {
-                    AppError::Internal(anyhow::anyhow!("invalid mcp.user_identities.issuer: {err}"))
+                    ServiceError::Internal(anyhow::anyhow!(
+                        "invalid mcp.user_identities.issuer: {err}"
+                    ))
                 })?,
                 subject: OidcSubject::try_new(raw_subject).map_err(|err| {
-                    AppError::Internal(anyhow::anyhow!(
+                    ServiceError::Internal(anyhow::anyhow!(
                         "invalid mcp.user_identities.subject: {err}"
                     ))
                 })?,
-                email: row.get("email"),
+                email: row.get::<Option<_>, _>("email").unwrap_or_default(),
                 email_verified: row.get("email_verified"),
                 created_at: row.timestamp("created_at"),
                 last_login_at: row.opt_timestamp("last_login_at"),
@@ -309,11 +279,11 @@ pub async fn list_user_identities(
 /// Atomically look up or auto-provision a flat peer OIDC user via `mcp.provision_oidc_user(...)`.
 /// Enforces verified-email duplicate protection atomically inside PostgreSQL advisory locks,
 /// joins existing active `starter_circles` as `write`, and fails closed with
-/// `McpErrorCode::UserDisabled` if `(issuer, subject)` belongs to a disabled user.
+/// `ErrorCode::UserDisabled` if `(issuer, subject)` belongs to a disabled user.
 pub(crate) async fn provision_oidc_user(
     pools: &DbPools,
     params: &ProvisionOidcUserParams<'_>,
-) -> Result<ProvisionedUser, AppError> {
+) -> Result<ProvisionedUser, ServiceError> {
     let starter_circles: Vec<&str> = params
         .starter_circles
         .iter()
@@ -333,7 +303,7 @@ pub(crate) async fn provision_oidc_user(
     .bind(&starter_circles)
     .fetch_one(pools.main_pool())
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
 
     let created: bool = row.get("created");
     let raw_user_id: Uuid = row.get("user_id");
@@ -342,7 +312,7 @@ pub(crate) async fn provision_oidc_user(
             user_id = %raw_user_id,
             "invalid user_id returned by mcp.provision_oidc_user"
         );
-        AppError::Internal(err.into())
+        ServiceError::Internal(err.into())
     })?;
     let raw_username: String = row.get("username");
     let username = DbRole::parse(&raw_username).map_err(|err| {
@@ -350,15 +320,15 @@ pub(crate) async fn provision_oidc_user(
             username = %raw_username,
             "invalid username returned by mcp.provision_oidc_user"
         );
-        AppError::Internal(err.into())
+        ServiceError::Internal(err.into())
     })?;
     let issuer = StoredOidcIssuer::try_new(params.issuer).map_err(|err| {
-        AppError::Internal(anyhow::anyhow!(
+        ServiceError::Internal(anyhow::anyhow!(
             "invalid issuer passed to mcp.provision_oidc_user: {err}"
         ))
     })?;
     let subject = OidcSubject::try_new(params.subject).map_err(|err| {
-        AppError::Internal(anyhow::anyhow!(
+        ServiceError::Internal(anyhow::anyhow!(
             "invalid subject passed to mcp.provision_oidc_user: {err}"
         ))
     })?;
@@ -372,8 +342,8 @@ pub(crate) async fn provision_oidc_user(
                 });
             }
             IdentityLookupStatus::Disabled => {
-                return Err(AppError::tool(
-                    McpErrorCode::UserDisabled,
+                return Err(ServiceError::tool(
+                    ErrorCode::UserDisabled,
                     "User account is disabled.",
                 ));
             }
@@ -389,7 +359,7 @@ pub(crate) async fn provision_oidc_user(
     let email_verified = params.email_verified && !stored_email.is_empty();
     let display_name =
         DisplayName::try_new(row.get::<String, _>("display_name")).map_err(|err| {
-            AppError::Internal(anyhow::anyhow!(
+            ServiceError::Internal(anyhow::anyhow!(
                 "invalid display_name returned by mcp.provision_oidc_user: {err}"
             ))
         })?;
@@ -418,33 +388,34 @@ pub(crate) async fn provision_oidc_user(
 /// Atomically redeem an invite token via `mcp.redeem_invite(...)`.
 pub(crate) async fn redeem_invite(
     pools: &DbPools,
-    token_hash: &[u8; 32],
+    token_hash: &TokenHash,
     issuer: &str,
     subject: &str,
     email: &str,
     email_verified: bool,
-) -> Result<RedeemedInvite, AppError> {
+) -> Result<RedeemedInvite, ServiceError> {
     let row = sqlx::query(
         "SELECT user_id, username, display_name
          FROM mcp.redeem_invite($1, $2, $3, $4, $5)",
     )
-    .bind(token_hash.as_slice())
+    .bind(token_hash.to_bytes())
     .bind(issuer)
     .bind(subject)
     .bind(email)
     .bind(email_verified)
     .fetch_one(pools.main_pool())
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
 
     let raw_user_id: Uuid = row.get("user_id");
     let user_id =
-        UserId::from_non_nil(raw_user_id).map_err(|err| AppError::Internal(err.into()))?;
+        UserId::from_non_nil(raw_user_id).map_err(|err| ServiceError::Internal(err.into()))?;
     let raw_username: String = row.get("username");
-    let username = DbRole::parse(&raw_username).map_err(|err| AppError::Internal(err.into()))?;
+    let username =
+        DbRole::parse(&raw_username).map_err(|err| ServiceError::Internal(err.into()))?;
     let display_name =
         DisplayName::try_new(row.get::<String, _>("display_name")).map_err(|err| {
-            AppError::Internal(anyhow::anyhow!(
+            ServiceError::Internal(anyhow::anyhow!(
                 "invalid display_name returned by mcp.redeem_invite: {err}"
             ))
         })?;
@@ -463,7 +434,7 @@ pub(crate) async fn link_oidc_identity(
     subject: &str,
     email: &str,
     email_verified: bool,
-) -> Result<(), AppError> {
+) -> Result<(), ServiceError> {
     sqlx::query("SELECT mcp.link_oidc_identity($1, $2, $3, $4, $5)")
         .bind(user_id.as_uuid())
         .bind(issuer)
@@ -472,7 +443,7 @@ pub(crate) async fn link_oidc_identity(
         .bind(email_verified)
         .execute(pools.main_pool())
         .await
-        .map_err(AppError::from_sqlx)?;
+        .map_err(from_sqlx)?;
     Ok(())
 }
 
@@ -483,14 +454,14 @@ pub(crate) async fn unlink_oidc_identity(
     user_id: UserId,
     issuer: &str,
     subject: &str,
-) -> Result<(), AppError> {
+) -> Result<(), ServiceError> {
     sqlx::query("SELECT mcp.unlink_oidc_identity($1, $2, $3)")
         .bind(user_id.as_uuid())
         .bind(issuer)
         .bind(subject)
         .execute(pools.main_pool())
         .await
-        .map_err(AppError::from_sqlx)?;
+        .map_err(from_sqlx)?;
     Ok(())
 }
 
@@ -499,13 +470,13 @@ pub(crate) async fn touch_identity_login(
     pools: &DbPools,
     issuer: &str,
     subject: &str,
-) -> Result<(), AppError> {
+) -> Result<(), ServiceError> {
     sqlx::query("SELECT mcp.touch_identity_login($1, $2)")
         .bind(issuer)
         .bind(subject)
         .execute(pools.main_pool())
         .await
-        .map_err(AppError::from_sqlx)?;
+        .map_err(from_sqlx)?;
     Ok(())
 }
 
@@ -516,7 +487,7 @@ pub(crate) async fn touch_identity_login(
 pub async fn create_web_session(
     pools: &DbPools,
     session: &NewWebSession,
-) -> Result<WebSessionRecord, AppError> {
+) -> Result<WebSessionRecord, ServiceError> {
     let row = sqlx::query(
         "INSERT INTO mcp.web_sessions (
            id, token_hash, user_id, identity_issuer, identity_subject, upstream_sid,
@@ -530,7 +501,7 @@ pub async fn create_web_session(
            absolute_expires_at, revoked_at, user_agent, created_at",
     )
     .bind(session.id.as_uuid())
-    .bind(session.token_hash.as_slice())
+    .bind(session.token_hash.to_bytes())
     .bind(session.user_id.as_uuid())
     .bind(session.identity_issuer.as_str())
     .bind(session.identity_subject.as_str())
@@ -544,15 +515,15 @@ pub async fn create_web_session(
     .bind(&session.user_agent)
     .fetch_one(pools.main_pool())
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
 
     parse_web_session_row(row)
 }
 
 pub(crate) async fn lookup_web_session_by_hash(
     pools: &DbPools,
-    token_hash: &[u8; 32],
-) -> Result<Option<WebSessionRecord>, AppError> {
+    token_hash: &TokenHash,
+) -> Result<Option<WebSessionRecord>, ServiceError> {
     let row = sqlx::query(
         "SELECT
            id, user_id, identity_issuer, identity_subject, upstream_sid, csrf_secret,
@@ -561,10 +532,10 @@ pub(crate) async fn lookup_web_session_by_hash(
          FROM mcp.web_sessions
          WHERE token_hash = $1",
     )
-    .bind(token_hash.as_slice())
+    .bind(token_hash.to_bytes())
     .fetch_optional(pools.main_pool())
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
 
     row.map(parse_web_session_row).transpose()
 }
@@ -574,7 +545,7 @@ pub(crate) async fn touch_web_session(
     session_id: SessionUuid,
     last_seen_at: Timestamp,
     idle_expires_at: Timestamp,
-) -> Result<(), AppError> {
+) -> Result<(), ServiceError> {
     sqlx::query(
         "UPDATE mcp.web_sessions
          SET last_seen_at = $2,
@@ -587,14 +558,14 @@ pub(crate) async fn touch_web_session(
     .bind(idle_expires_at.to_sqlx())
     .execute(pools.main_pool())
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
     Ok(())
 }
 
 pub async fn list_user_web_sessions(
     pools: &DbPools,
     user_id: UserId,
-) -> Result<Vec<WebSessionRecord>, AppError> {
+) -> Result<Vec<WebSessionRecord>, ServiceError> {
     let rows = sqlx::query(
         "SELECT
            id, user_id, identity_issuer, identity_subject, upstream_sid, csrf_secret,
@@ -610,7 +581,7 @@ pub async fn list_user_web_sessions(
     .bind(user_id.as_uuid())
     .fetch_all(pools.main_pool())
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
 
     rows.into_iter().map(parse_web_session_row).collect()
 }
@@ -619,7 +590,7 @@ pub(crate) async fn revoke_web_session(
     pools: &DbPools,
     session_id: SessionUuid,
     user_id: UserId,
-) -> Result<bool, AppError> {
+) -> Result<bool, ServiceError> {
     let res = sqlx::query(
         "UPDATE mcp.web_sessions
          SET revoked_at = now()
@@ -631,14 +602,14 @@ pub(crate) async fn revoke_web_session(
     .bind(user_id.as_uuid())
     .execute(pools.main_pool())
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
     Ok(res.rows_affected() > 0)
 }
 
 pub(crate) async fn revoke_web_session_by_id(
     pools: &DbPools,
     session_id: SessionUuid,
-) -> Result<bool, AppError> {
+) -> Result<bool, ServiceError> {
     let res = sqlx::query(
         "UPDATE mcp.web_sessions
          SET revoked_at = now()
@@ -648,11 +619,11 @@ pub(crate) async fn revoke_web_session_by_id(
     .bind(session_id.as_uuid())
     .execute(pools.main_pool())
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
     Ok(res.rows_affected() > 0)
 }
 
-pub(crate) async fn prune_expired_web_sessions(pools: &DbPools) -> Result<u64, AppError> {
+pub(crate) async fn prune_expired_web_sessions(pools: &DbPools) -> Result<u64, ServiceError> {
     let res = sqlx::query(
         "DELETE FROM mcp.web_sessions
          WHERE absolute_expires_at <= now()
@@ -660,7 +631,7 @@ pub(crate) async fn prune_expired_web_sessions(pools: &DbPools) -> Result<u64, A
     )
     .execute(pools.main_pool())
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
     Ok(res.rows_affected())
 }
 
@@ -671,7 +642,7 @@ pub(crate) async fn prune_expired_web_sessions(pools: &DbPools) -> Result<u64, A
 pub(crate) async fn create_auth_transaction(
     pools: &DbPools,
     tx: &NewAuthTransaction,
-) -> Result<AuthTransactionRecord, AppError> {
+) -> Result<AuthTransactionRecord, ServiceError> {
     let row = sqlx::query(
         "INSERT INTO mcp.auth_transactions (
            id, tx_hash, purpose, provider_id, state_hash, nonce, pkce_verifier,
@@ -684,20 +655,20 @@ pub(crate) async fn create_auth_transaction(
            expires_at, consumed_at",
     )
     .bind(tx.id.as_uuid())
-    .bind(tx.tx_hash.as_slice())
+    .bind(tx.tx_hash.to_bytes())
     .bind(tx.purpose.as_str())
     .bind(tx.provider_id.as_str())
-    .bind(tx.state_hash.as_slice())
+    .bind(tx.state_hash.to_bytes())
     .bind(&tx.nonce)
     .bind(&tx.pkce_verifier)
     .bind(&tx.return_to)
-    .bind(tx.invite_token_hash.as_ref().map(|h| h.as_slice()))
+    .bind(tx.invite_token_hash.map(TokenHash::to_bytes))
     .bind(tx.link_user_id.map(UserId::into_uuid))
     .bind(tx.require_fresh_auth)
     .bind(tx.expires_at.to_sqlx())
     .fetch_one(pools.main_pool())
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
 
     parse_auth_transaction_row(row)
 }
@@ -706,9 +677,9 @@ pub(crate) async fn create_auth_transaction(
 /// cookie) and `state_hash` (callback query parameter).
 pub(crate) async fn consume_auth_transaction(
     pools: &DbPools,
-    tx_hash: &[u8; 32],
-    state_hash: &[u8; 32],
-) -> Result<Option<AuthTransactionRecord>, AppError> {
+    tx_hash: &TokenHash,
+    state_hash: &TokenHash,
+) -> Result<Option<AuthTransactionRecord>, ServiceError> {
     let row = sqlx::query(
         "UPDATE mcp.auth_transactions
          SET consumed_at = now()
@@ -721,16 +692,16 @@ pub(crate) async fn consume_auth_transaction(
            invite_token_hash, link_user_id, require_fresh_auth, created_at,
            expires_at, consumed_at",
     )
-    .bind(tx_hash.as_slice())
-    .bind(state_hash.as_slice())
+    .bind(tx_hash.to_bytes())
+    .bind(state_hash.to_bytes())
     .fetch_optional(pools.main_pool())
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
 
     row.map(parse_auth_transaction_row).transpose()
 }
 
-pub(crate) async fn prune_expired_auth_transactions(pools: &DbPools) -> Result<u64, AppError> {
+pub(crate) async fn prune_expired_auth_transactions(pools: &DbPools) -> Result<u64, ServiceError> {
     let res = sqlx::query(
         "DELETE FROM mcp.auth_transactions
          WHERE expires_at <= now()
@@ -738,7 +709,7 @@ pub(crate) async fn prune_expired_auth_transactions(pools: &DbPools) -> Result<u
     )
     .execute(pools.main_pool())
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
     Ok(res.rows_affected())
 }
 
@@ -746,24 +717,24 @@ pub(crate) async fn prune_expired_auth_transactions(pools: &DbPools) -> Result<u
 // OIDC Back-Channel Logout JTI Replay Cache (`mcp.logout_token_jtis`)
 // ========================================================================
 
-pub(crate) async fn prune_expired_logout_token_jtis(pools: &DbPools) -> Result<u64, AppError> {
+pub(crate) async fn prune_expired_logout_token_jtis(pools: &DbPools) -> Result<u64, ServiceError> {
     let res = sqlx::query("DELETE FROM mcp.logout_token_jtis WHERE expires_at <= now()")
         .execute(pools.main_pool())
         .await
-        .map_err(AppError::from_sqlx)?;
+        .map_err(from_sqlx)?;
     Ok(res.rows_affected())
 }
 
-fn parse_user_identity_row(row: PgRow) -> Result<UserIdentity, AppError> {
+fn parse_user_identity_row(row: PgRow) -> Result<UserIdentity, ServiceError> {
     let issuer = StoredOidcIssuer::try_new(row.get::<String, _>("issuer")).map_err(|err| {
-        AppError::Internal(anyhow::anyhow!("invalid mcp.user_identities.issuer: {err}"))
+        ServiceError::Internal(anyhow::anyhow!("invalid mcp.user_identities.issuer: {err}"))
     })?;
     let subject = OidcSubject::try_new(row.get::<String, _>("subject")).map_err(|err| {
-        AppError::Internal(anyhow::anyhow!(
+        ServiceError::Internal(anyhow::anyhow!(
             "invalid mcp.user_identities.subject: {err}"
         ))
     })?;
-    let email: String = row.get("email");
+    let email = row.get::<Option<String>, _>("email").unwrap_or_default();
     let email_verified: bool = row.get("email_verified");
     let tokens_valid_after: Option<Timestamp> = row.opt_timestamp("identity_tokens_valid_after");
     let user = parse_db_user_row(row)?;
@@ -777,35 +748,28 @@ fn parse_user_identity_row(row: PgRow) -> Result<UserIdentity, AppError> {
     })
 }
 
-fn parse_bytes_32(raw: Vec<u8>, label: &str) -> Result<[u8; 32], AppError> {
-    raw.try_into().map_err(|_invalid| {
-        AppError::Internal(anyhow::anyhow!("invalid 32-byte column value for {label}"))
-    })
-}
-
-fn parse_web_session_row(row: PgRow) -> Result<WebSessionRecord, AppError> {
+fn parse_web_session_row(row: PgRow) -> Result<WebSessionRecord, ServiceError> {
     let raw_uid: Uuid = row.get("user_id");
-    let user_id = UserId::from_non_nil(raw_uid).map_err(|err| AppError::Internal(err.into()))?;
-    let csrf_bytes: Vec<u8> = row.get("csrf_secret");
-    let csrf_secret = parse_bytes_32(csrf_bytes, "mcp.web_sessions.csrf_secret")?;
+    let user_id =
+        UserId::from_non_nil(raw_uid).map_err(|err| ServiceError::Internal(err.into()))?;
     Ok(WebSessionRecord {
         id: row.entity_uuid("id")?,
         user_id,
         identity_issuer: StoredOidcIssuer::try_new(row.get::<String, _>("identity_issuer"))
             .map_err(|err| {
-                AppError::Internal(anyhow::anyhow!(
+                ServiceError::Internal(anyhow::anyhow!(
                     "invalid mcp.web_sessions.identity_issuer: {err}"
                 ))
             })?,
         identity_subject: OidcSubject::try_new(row.get::<String, _>("identity_subject")).map_err(
             |err| {
-                AppError::Internal(anyhow::anyhow!(
+                ServiceError::Internal(anyhow::anyhow!(
                     "invalid mcp.web_sessions.identity_subject: {err}"
                 ))
             },
         )?,
         upstream_sid: row.get("upstream_sid"),
-        csrf_secret,
+        csrf_secret: row.try_get("csrf_secret").map_err(from_sqlx)?,
         authenticated_at: row.timestamp("authenticated_at"),
         eligibility_checked_at: row.timestamp("eligibility_checked_at"),
         last_seen_at: row.timestamp("last_seen_at"),
@@ -817,27 +781,23 @@ fn parse_web_session_row(row: PgRow) -> Result<WebSessionRecord, AppError> {
     })
 }
 
-fn parse_auth_transaction_row(row: PgRow) -> Result<AuthTransactionRecord, AppError> {
+fn parse_auth_transaction_row(row: PgRow) -> Result<AuthTransactionRecord, ServiceError> {
     let raw_purpose: String = row.get("purpose");
     let purpose = AuthTransactionPurpose::parse(&raw_purpose).ok_or_else(|| {
-        AppError::Internal(anyhow::anyhow!(
+        ServiceError::Internal(anyhow::anyhow!(
             "invalid mcp.auth_transactions.purpose: {raw_purpose:?}"
         ))
     })?;
-    let raw_invite: Option<Vec<u8>> = row.get("invite_token_hash");
-    let invite_token_hash = raw_invite
-        .map(|b| parse_bytes_32(b, "mcp.auth_transactions.invite_token_hash"))
-        .transpose()?;
     let raw_link_uid: Option<Uuid> = row.get("link_user_id");
     let link_user_id = raw_link_uid
-        .map(|u| UserId::from_non_nil(u).map_err(|err| AppError::Internal(err.into())))
+        .map(|u| UserId::from_non_nil(u).map_err(|err| ServiceError::Internal(err.into())))
         .transpose()?;
     Ok(AuthTransactionRecord {
         id: row.entity_uuid("id")?,
         purpose,
         provider_id: OidcProviderId::try_new(row.get::<String, _>("provider_id")).map_err(
             |err| {
-                AppError::Internal(anyhow::anyhow!(
+                ServiceError::Internal(anyhow::anyhow!(
                     "invalid mcp.auth_transactions.provider_id: {err}"
                 ))
             },
@@ -845,7 +805,10 @@ fn parse_auth_transaction_row(row: PgRow) -> Result<AuthTransactionRecord, AppEr
         nonce: row.get("nonce"),
         pkce_verifier: row.get("pkce_verifier"),
         return_to: row.get("return_to"),
-        invite_token_hash,
+        invite_token_hash: row
+            .try_get::<Option<[u8; 32]>, _>("invite_token_hash")
+            .map_err(from_sqlx)?
+            .map(TokenHash::from),
         link_user_id,
         require_fresh_auth: row.get("require_fresh_auth"),
         created_at: row.timestamp("created_at"),

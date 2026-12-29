@@ -2,52 +2,45 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use jiff::Timestamp;
-use myctx_core::error::AppError;
-use myctx_core::types::AuthUser;
-pub use myctx_core::types::{ImapTlsMode, SourceKind, SyncMode};
-use myctx_types::{ImapFolder, SourceUuid, Tag, UserId};
+use myctx_caller::{AuthUser, ServiceError};
+use myctx_core::Keys;
+use myctx_types::{
+    ImapFolder, ImapUid, ImapUidValidity, SealedValue, SourceName, SourceUuid, Tag, UserId,
+    Username,
+};
+pub use myctx_types::{ImapTlsMode, SourceKind, SyncMode};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::crypto::{
-    CredentialKeyVersion, EndpointBinding, ImapCredentials, PaperlessCredentials,
-    PaperlessEndpointBinding, SourceCipher,
-};
+use crate::crypto::{ImapCredentials, LoginBinding, PaperlessCredentials};
 use crate::paperless::validate_and_normalize_base_url;
 
-pub const SOURCE_KIND_IMAP: &str = "imap";
-pub const SOURCE_KIND_PAPERLESS: &str = "paperless";
 pub const MAX_PAPERLESS_DOC_ID: u64 = 999_999_999_999;
 const MAX_FOLDERS: usize = 20;
 pub const MAX_TAGS: usize = 20;
 const MAX_SENDER_RULES: usize = 50;
 
-pub fn parse_db_source_kind(raw: &str) -> Result<SourceKind, AppError> {
-    raw.parse::<SourceKind>().map_err(|_err| {
-        AppError::Internal(anyhow::anyhow!("unsupported ingest source kind {raw:?}"))
-    })
-}
-
 /// A source belongs to an immutable user ID. Audit records also carry the current username.
 #[derive(Clone, Copy)]
 pub struct SourceOwner<'a> {
     pub id: UserId,
-    pub username: &'a str,
+    pub username: &'a Username,
 }
 
 impl<'a> From<&'a AuthUser> for SourceOwner<'a> {
     fn from(auth: &'a AuthUser) -> Self {
         Self {
-            id: auth.user_id,
-            username: auth.db_role.as_str(),
+            id: auth.caller.user_id(),
+            username: &auth.db_role,
         }
     }
 }
 
-/// The store accepts encrypted credentials on create and an explicit mutation on update.
-pub struct SourceChange<C = CredentialUpdate> {
-    pub name: String,
+/// A new source, or a change of one. A new source needs new credentials.
+pub struct SourceChange {
+    pub name: SourceName,
     pub config: SourceConfig,
-    pub credentials: C,
+    pub credentials: CredentialUpdate,
     pub enabled: bool,
 }
 
@@ -133,7 +126,7 @@ pub struct ImapSourceConfig {
     #[serde(default)]
     pub tls_mode: ImapTlsMode,
     #[serde(default = "default_folders")]
-    pub folders: Vec<String>,
+    pub folders: Vec<ImapFolder>,
     #[serde(default = "default_tags")]
     pub default_tags: Vec<String>,
     #[serde(default)]
@@ -158,8 +151,8 @@ pub struct ImapSourceConfig {
 fn default_imap_port() -> u16 {
     993
 }
-fn default_folders() -> Vec<String> {
-    vec!["INBOX".to_string()]
+fn default_folders() -> Vec<ImapFolder> {
+    ImapFolder::try_new("INBOX").into_iter().collect()
 }
 fn default_tags() -> Vec<String> {
     vec!["email".to_string()]
@@ -183,7 +176,7 @@ impl ImapSourceConfig {
         self.host != other.host || self.port != other.port || self.tls_mode != other.tls_mode
     }
 
-    pub fn validate_and_normalize(&mut self, max_initial_cap: u32) -> Result<(), AppError> {
+    pub fn validate_and_normalize(&mut self, max_initial_cap: u32) -> Result<(), ServiceError> {
         self.host = self.host.trim().to_ascii_lowercase();
         if self.host.is_empty()
             || self.host.len() > 253
@@ -192,35 +185,30 @@ impl ImapSourceConfig {
                 .chars()
                 .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '/' | '\\' | '@'))
         {
-            return Err(AppError::BadRequest(
+            return Err(ServiceError::BadRequest(
                 "IMAP host must be a valid hostname or IP address without scheme or path."
                     .to_string(),
             ));
         }
 
         if self.port == 0 {
-            return Err(AppError::BadRequest(
+            return Err(ServiceError::BadRequest(
                 "IMAP port must be between 1 and 65535.".to_string(),
             ));
         }
 
         let mut seen_folders = BTreeSet::new();
-        let mut clean_folders = Vec::new();
-        self.folders.iter().try_for_each(|raw| {
-            if raw.trim().is_empty() {
-                return Ok::<_, AppError>(());
-            }
-            let canonical = ImapFolder::try_new(raw)?.into_inner();
-            if seen_folders.insert(canonical.clone()) {
-                clean_folders.push(canonical);
-            }
-            Ok::<_, AppError>(())
-        })?;
+        let mut clean_folders: Vec<ImapFolder> = self
+            .folders
+            .iter()
+            .filter(|folder| seen_folders.insert((*folder).clone()))
+            .cloned()
+            .collect();
         if clean_folders.is_empty() {
-            clean_folders.push("INBOX".to_string());
+            clean_folders.push(ImapFolder::try_new("INBOX")?);
         }
         if clean_folders.len() > MAX_FOLDERS {
-            return Err(AppError::BadRequest(format!(
+            return Err(ServiceError::BadRequest(format!(
                 "At most {MAX_FOLDERS} IMAP folders may be configured per source."
             )));
         }
@@ -236,7 +224,7 @@ impl ImapSourceConfig {
         )?;
 
         if self.sender_rules.len() > MAX_SENDER_RULES {
-            return Err(AppError::BadRequest(format!(
+            return Err(ServiceError::BadRequest(format!(
                 "At most {MAX_SENDER_RULES} sender rules may be configured per source."
             )));
         }
@@ -249,17 +237,17 @@ impl ImapSourceConfig {
                 .map(|s| s.trim().to_lowercase())
                 .filter(|s| !s.is_empty());
             if from.is_empty() && subj.is_none() {
-                return Ok::<_, AppError>(());
+                return Ok::<_, ServiceError>(());
             }
             if from.chars().count() > 200 || from.chars().any(char::is_control) {
-                return Err(AppError::BadRequest(
+                return Err(ServiceError::BadRequest(
                     "Sender rule matcher is invalid or too long.".to_string(),
                 ));
             }
             if let Some(ref s) = subj
                 && (s.chars().count() > 200 || s.chars().any(char::is_control))
             {
-                return Err(AppError::BadRequest(
+                return Err(ServiceError::BadRequest(
                     "Subject rule matcher is invalid or too long.".to_string(),
                 ));
             }
@@ -269,12 +257,12 @@ impl ImapSourceConfig {
                 subject_contains: subj,
                 tags,
             });
-            Ok::<_, AppError>(())
+            Ok::<_, ServiceError>(())
         })?;
         self.sender_rules = clean_rules;
 
         if self.only_matching_rules && self.sender_rules.is_empty() {
-            return Err(AppError::BadRequest(
+            return Err(ServiceError::BadRequest(
                 "'Only import matching rules' requires at least one sender/subject rule."
                     .to_string(),
             ));
@@ -311,7 +299,7 @@ impl ImapSourceConfig {
 }
 
 /// Parse user-entered multi-line sender rules (`from_contains[|subject_contains]=tag1,tag2`).
-pub fn parse_sender_rules_lines(raw: &str) -> Result<Vec<SenderRule>, AppError> {
+pub fn parse_sender_rules_lines(raw: &str) -> Result<Vec<SenderRule>, ServiceError> {
     let mut rules = Vec::new();
     raw.lines().for_each(|line| {
         let trimmed = line.trim();
@@ -368,7 +356,7 @@ impl PaperlessSourceConfig {
         self.base_url != other.base_url
     }
 
-    pub fn validate_and_normalize(&mut self) -> Result<(), AppError> {
+    pub fn validate_and_normalize(&mut self) -> Result<(), ServiceError> {
         self.base_url = validate_and_normalize_base_url(&self.base_url)?;
 
         self.default_tags = Tag::merge_list(
@@ -441,6 +429,21 @@ impl SourceConfig {
         }
     }
 
+    /// The server that gets the login. Every stored login names it, so this text must stay the same.
+    pub fn login_endpoint(&self) -> String {
+        match self {
+            Self::Imap(cfg) => format!(
+                "imap:{}:{}:{}",
+                cfg.host.trim().to_ascii_lowercase(),
+                cfg.port,
+                cfg.tls_mode.as_str()
+            ),
+            Self::Paperless(cfg) => {
+                format!("paperless:{}", cfg.base_url.trim().trim_end_matches('/'))
+            }
+        }
+    }
+
     pub fn endpoint_changed(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Imap(a), Self::Imap(b)) => a.endpoint_changed(b),
@@ -449,19 +452,22 @@ impl SourceConfig {
         }
     }
 
-    pub fn to_json_value(&self) -> Result<serde_json::Value, AppError> {
+    pub fn to_json_value(&self) -> Result<serde_json::Value, ServiceError> {
         match self {
             Self::Imap(cfg) => serde_json::to_value(cfg),
             Self::Paperless(cfg) => serde_json::to_value(cfg),
         }
-        .map_err(|e| AppError::Internal(e.into()))
+        .map_err(|e| ServiceError::Internal(e.into()))
     }
 
-    pub fn from_kind_and_json(kind: SourceKind, val: serde_json::Value) -> Result<Self, AppError> {
+    pub fn from_kind_and_json(
+        kind: SourceKind,
+        val: serde_json::Value,
+    ) -> Result<Self, ServiceError> {
         match kind {
             SourceKind::Imap => {
                 let cfg: ImapSourceConfig = serde_json::from_value(val).map_err(|e| {
-                    AppError::Internal(anyhow::anyhow!(
+                    ServiceError::Internal(anyhow::anyhow!(
                         "invalid ingest.sources.config IMAP JSON: {e}"
                     ))
                 })?;
@@ -469,7 +475,7 @@ impl SourceConfig {
             }
             SourceKind::Paperless => {
                 let cfg: PaperlessSourceConfig = serde_json::from_value(val).map_err(|e| {
-                    AppError::Internal(anyhow::anyhow!(
+                    ServiceError::Internal(anyhow::anyhow!(
                         "invalid ingest.sources.config Paperless JSON: {e}"
                     ))
                 })?;
@@ -485,16 +491,10 @@ pub struct SourceRecord {
     pub id: SourceUuid,
     /// Immutable owner user UUID (`ingest.sources.owner_user_id -> context.users(id)`).
     pub owner_user_id: UserId,
-    /// Immutable AES-256-GCM AAD owner identifier (`ingest.sources.aad_owner`):
-    /// preserves legacy pre-migration username slugs (e.g. `'alice'`) or `owner_user_id.to_string()`
-    /// for newly created sources so ciphertexts decrypt seamlessly across username renames.
-    pub aad_owner: String,
-    pub name: String,
+    pub name: SourceName,
     pub kind: SourceKind,
     pub config: SourceConfig,
-    pub credentials_enc: Vec<u8>,
-    pub credentials_nonce: Vec<u8>,
-    pub key_version: CredentialKeyVersion,
+    pub login: SealedValue,
     pub enabled: bool,
     pub last_sync_at: Option<Timestamp>,
     pub last_success_at: Option<Timestamp>,
@@ -515,62 +515,13 @@ impl SourceRecord {
         self.config.as_paperless()
     }
 
-    /// Typed IMAP endpoint binding used for v2 AES-256-GCM AAD verification.
-    /// Uses `self.aad_owner` verbatim so legacy pre-migration rows decrypt seamlessly.
-    pub fn endpoint_binding(&self) -> Option<EndpointBinding<'_>> {
-        self.config.as_imap().map(|cfg| EndpointBinding {
-            owner_role: self.aad_owner.as_str(),
-            source_id: self.id,
-            host: &cfg.host,
-            port: cfg.port,
-            tls_mode: cfg.tls_mode,
-        })
+    pub fn login_binding(&self) -> LoginBinding {
+        LoginBinding::new(self.id, self.owner_user_id, &self.config)
     }
 
-    /// Typed Paperless endpoint binding used for v2 AES-256-GCM AAD verification.
-    /// Uses `self.aad_owner` verbatim so legacy pre-migration rows decrypt seamlessly.
-    pub fn paperless_endpoint_binding(&self) -> Option<PaperlessEndpointBinding<'_>> {
-        self.config
-            .as_paperless()
-            .map(|cfg| PaperlessEndpointBinding {
-                owner_role: self.aad_owner.as_str(),
-                source_id: self.id,
-                base_url: &cfg.base_url,
-            })
-    }
-
-    /// Verify that this source's stored AES-256-GCM credentials decrypt cleanly using `self.aad_owner`
-    /// without returning plaintext secrets (used by offline `users merge` preflight/verification).
-    pub fn verify_credentials_decryptable(&self, cipher: &SourceCipher) -> anyhow::Result<()> {
-        match self.kind {
-            SourceKind::Imap => {
-                let binding = self.endpoint_binding().ok_or_else(|| {
-                    anyhow::anyhow!("source {} has kind=imap but non-IMAP config", self.id)
-                })?;
-                let _creds = cipher.decrypt_for_endpoint(
-                    &binding,
-                    self.key_version,
-                    &self.credentials_enc,
-                    &self.credentials_nonce,
-                )?;
-                Ok(())
-            }
-            SourceKind::Paperless => {
-                let binding = self.paperless_endpoint_binding().ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "source {} has kind=paperless but non-Paperless config",
-                        self.id
-                    )
-                })?;
-                let _creds = cipher.decrypt_paperless_for_endpoint(
-                    &binding,
-                    self.key_version,
-                    &self.credentials_enc,
-                    &self.credentials_nonce,
-                )?;
-                Ok(())
-            }
-        }
+    /// Fails if the login was saved for another kind of service.
+    pub fn open_login<T: DeserializeOwned>(&self, keys: &Keys) -> Result<T, ServiceError> {
+        self.login_binding().open(keys, &self.login)
     }
 }
 
@@ -578,7 +529,7 @@ impl SourceRecord {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImapCursor {
     pub source_id: SourceUuid,
-    pub folder: String,
-    pub uidvalidity: u32,
-    pub last_uid: u32,
+    pub folder: ImapFolder,
+    pub uidvalidity: Option<ImapUidValidity>,
+    pub last_uid: Option<ImapUid>,
 }

@@ -1,55 +1,17 @@
-use std::time::Duration;
-
 use anyhow::{Context as _, Result};
-use myctx_blobs::s3::S3Error;
-use myctx_core::config::{
-    DEFAULT_S3_CONNECT_TIMEOUT, DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
-    DEFAULT_S3_PROVIDER_MAX_PART_BYTES, DEFAULT_S3_REQUEST_TIMEOUT, EncryptionMode, FilesConfig,
-    GenerationConfig, RecipientPolicy, S3SseMode, S3StoreConfig, StoreEncryptionConfig,
+use myctx_blobs::test_helpers::{
+    test_encryption_options, test_s3_connection, test_s3_store_options,
 };
-use myctx_core::error::{AppError, McpErrorCode, UploadErrorCode};
+use myctx_caller::{Caller, ErrorCode, ServiceError};
+use myctx_config::FilesConfig;
 use myctx_types::{
-    AgeRecipient, EffectiveScopes, S3Bucket, S3Prefix, S3Region, StoreId, UserId, Username,
+    EffectiveScopes, GenerationCommitment, RecordLevel, RecordUuid, StoreId, UserId, Username,
 };
 use uuid::Uuid;
 
-use super::types::{is_definite_business_rejection, is_definite_complete_rejection};
+use super::types::{compute_multipart_framing, is_definite_business_rejection};
 use super::*;
-
-fn test_s3_config(
-    max_part: u64,
-    max_obj: u64,
-    chunks_override: Option<u32>,
-) -> Result<S3StoreConfig> {
-    let pq_id = age::pq::Identity::generate();
-    let recipient = AgeRecipient::try_new(pq_id.to_public().to_string())?;
-    let store_id = StoreId::now_v7();
-    let (_, _, commitment) = myctx_blobs::crypto::GenKekEnvelope::generate(store_id, 1)?;
-    Ok(S3StoreConfig {
-        endpoint: "https://s3.example.test".parse()?,
-        region: S3Region::try_new("auto")?,
-        bucket: S3Bucket::try_new("test-bucket")?,
-        prefix: S3Prefix::try_new("prod")?,
-        path_style: true,
-        allow_insecure_http: false,
-        upload_cutoff_bytes: None,
-        chunks_per_part: chunks_override,
-        provider_max_part_bytes: max_part,
-        provider_max_object_bytes: max_obj,
-        sse: S3SseMode::None,
-        request_timeout: DEFAULT_S3_REQUEST_TIMEOUT,
-        connect_timeout: DEFAULT_S3_CONNECT_TIMEOUT,
-        encryption: StoreEncryptionConfig {
-            mode: EncryptionMode::Encrypted,
-            store_id: Some(store_id),
-            recipient_policy: RecipientPolicy::PqRequired,
-            active_gen: Some(1),
-            min_next_gen: Some(2),
-            generations: vec![GenerationConfig { id: 1, commitment }],
-            recipients: vec![recipient],
-        },
-    })
-}
+use crate::error::{UploadError, UploadErrorCode};
 
 #[test]
 fn framing_matches_rfc_0006_r2_table_and_enforces_ceilings() -> Result<()> {
@@ -60,18 +22,20 @@ fn framing_matches_rfc_0006_r2_table_and_enforces_ceilings() -> Result<()> {
         ..FilesConfig::try_default()?
     };
 
-    let s3_r2 = test_s3_config(
-        DEFAULT_S3_PROVIDER_MAX_PART_BYTES,
-        DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
-        None,
-    )?;
-    assert_eq!(s3_r2.provider_max_chunks_per_part(), 5114);
+    // Cloudflare R2, with the 16 chunks from above.
+    let commitment = GenerationCommitment::try_new("a".repeat(64))?;
+    let mut s3_r2 = test_s3_store_options(
+        test_s3_connection("https://s3.example.test", "test-bucket", "prod")?,
+        test_encryption_options(StoreId::now_v7(), &[&commitment], &[]),
+    );
+    s3_r2.chunks_per_part = files.multipart_chunks_per_part;
+    assert_eq!(s3_r2.provider_max_chunks_per_part, 5114);
 
     // 0-byte rejected with 400
     let err_empty = compute_multipart_framing(0, &files, &s3_r2)
         .err()
         .context("0-byte must fail")?;
-    assert!(matches!(err_empty, AppError::BadRequest(_)));
+    assert!(matches!(err_empty, ServiceError::BadRequest(_)));
 
     // Exact 16 MiB (single-part MPU M=1) -> 16_778_016 B ciphertext
     let f_16m = compute_multipart_framing(16 * 1_048_576, &files, &s3_r2)?;
@@ -119,20 +83,21 @@ fn framing_matches_rfc_0006_r2_table_and_enforces_ceilings() -> Result<()> {
     let err_k = compute_multipart_framing(size_625g + 1, &files, &s3_r2)
         .err()
         .context("exceeding max_proxied_chunks_per_part must fail")?;
-    assert!(matches!(err_k, AppError::PayloadTooLarge(_)));
+    assert!(matches!(err_k, ServiceError::PayloadTooLarge(_)));
 
     // Exceeding files.max_blob_bytes -> 413
     let err_max = compute_multipart_framing(files.max_blob_bytes + 1, &files, &s3_r2)
         .err()
         .context("exceeding max_blob_bytes must fail")?;
-    assert!(matches!(err_max, AppError::PayloadTooLarge(_)));
+    assert!(matches!(err_max, ServiceError::PayloadTooLarge(_)));
 
     // Exceeding provider_max_object_bytes -> 413
-    let small_obj_s3 = test_s3_config(DEFAULT_S3_PROVIDER_MAX_PART_BYTES, 1024 * 1024, None)?;
+    let mut small_obj_s3 = s3_r2;
+    small_obj_s3.provider_max_object_bytes = 1024 * 1024;
     let err_obj = compute_multipart_framing(1024 * 1024, &files, &small_obj_s3)
         .err()
         .context("ciphertext exceeding provider_max_object_bytes must fail")?;
-    assert!(matches!(err_obj, AppError::PayloadTooLarge(_)));
+    assert!(matches!(err_obj, ServiceError::PayloadTooLarge(_)));
     Ok(())
 }
 
@@ -163,30 +128,36 @@ async fn in_process_lock_prevents_concurrent_same_upload_and_releases_cleanly() 
 }
 
 #[tokio::test]
+#[expect(clippy::disallowed_methods, reason = "a caller of the test")]
 async fn init_upload_rejects_local_default_store_with_400_coded_error() -> Result<()> {
     let fixture = crate::test_support::local_files()?;
     let svc = &fixture.state.transfers;
     assert!(!svc.is_s3_default_store());
 
     let caller = MultipartCaller {
-        user_id: UserId::from_non_nil(Uuid::now_v7())?,
+        caller: Caller::new(
+            UserId::from_non_nil(Uuid::now_v7())?,
+            EffectiveScopes::console_full(),
+            "console-ui",
+        ),
         username: Username::parse("alice")?,
-        actor: "console-ui".to_string(),
-        scopes: EffectiveScopes::console_full(),
         capability_token_hash: None,
     };
     let err = svc
         .init_upload(
             &caller,
             MultipartInitInput {
-                is_secret: false,
-                document_id: myctx_types::DocumentUuid::now_v7(),
+                place: crate::UploadPlace::New {
+                    space: None,
+                    prefix: myctx_types::RecordPrefix::default(),
+                    sensitive: false,
+                    attach_to: None,
+                },
                 filename: "video.mp4".to_string(),
                 description: String::new(),
                 declared_mime_type: None,
                 total_size_bytes: 20 * 1_048_576,
                 expected_sha256: None,
-                replace_file_id: None,
                 reason: String::new(),
             },
         )
@@ -195,7 +166,7 @@ async fn init_upload_rejects_local_default_store_with_400_coded_error() -> Resul
         .context("local store must reject multipart init")?;
     assert!(matches!(
         err,
-        AppError::Upload {
+        UploadError::Coded {
             code: UploadErrorCode::MultipartUnsupportedStore,
             ..
         }
@@ -206,114 +177,49 @@ async fn init_upload_rejects_local_default_store_with_400_coded_error() -> Resul
 
 #[test]
 fn definite_business_rejection_never_treats_transient_db_errors_as_abortable() {
-    assert!(is_definite_business_rejection(&AppError::Forbidden(
-        "no".to_string()
+    assert!(is_definite_business_rejection(&UploadError::coded(
+        UploadErrorCode::UploadAborted,
+        "aborted"
     )));
-    assert!(is_definite_business_rejection(&AppError::Conflict(
-        "archived".to_string()
+    assert!(is_definite_business_rejection(&UploadError::App(
+        ServiceError::Forbidden("no".to_string())
     )));
-    assert!(is_definite_business_rejection(&AppError::tool(
-        McpErrorCode::DocumentArchived,
-        "archived"
+    assert!(is_definite_business_rejection(&UploadError::App(
+        ServiceError::Conflict("archived".to_string())
     )));
-    assert!(!is_definite_business_rejection(
-        &AppError::ServiceUnavailable("busy".to_string())
-    ));
-    assert!(!is_definite_business_rejection(&AppError::tool(
-        McpErrorCode::QueryTimeout,
-        "timeout"
+    assert!(is_definite_business_rejection(&UploadError::App(
+        ServiceError::tool(ErrorCode::DocumentArchived, "archived")
     )));
-    assert!(!is_definite_business_rejection(&AppError::tool(
-        McpErrorCode::LockTimeout,
-        "lock"
+    assert!(!is_definite_business_rejection(&UploadError::App(
+        ServiceError::ServiceUnavailable("busy".to_string())
     )));
-    assert!(!is_definite_business_rejection(&AppError::Internal(
-        anyhow::anyhow!("boom")
+    assert!(!is_definite_business_rejection(&UploadError::App(
+        ServiceError::tool(ErrorCode::QueryTimeout, "timeout")
+    )));
+    assert!(!is_definite_business_rejection(&UploadError::App(
+        ServiceError::tool(ErrorCode::LockTimeout, "lock")
+    )));
+    // The person can give another approval while the contents wait.
+    assert!(!is_definite_business_rejection(&UploadError::App(
+        ServiceError::approval_required(&[RecordUuid::now_v7()], RecordLevel::Edit)
+    )));
+    assert!(!is_definite_business_rejection(&UploadError::App(
+        ServiceError::Internal(anyhow::anyhow!("boom"))
     )));
 }
 
 #[test]
-fn definite_complete_rejection_classifies_only_non_404_429_4xx() {
-    // Definite S3 4xx rejections (must transition completing -> abort_requested + 409 UPLOAD_CONFLICT).
-    assert!(is_definite_complete_rejection(&S3Error::HttpStatus {
-        status: 400,
-        code: "InvalidPart".to_string(),
-        message: "ETag mismatch".to_string(),
-        retry_after: None,
-    }));
-    assert!(is_definite_complete_rejection(&S3Error::HttpStatus {
-        status: 400,
-        code: "EntityTooSmall".to_string(),
-        message: "too small".to_string(),
-        retry_after: None,
-    }));
-    assert!(is_definite_complete_rejection(&S3Error::HttpStatus {
-        status: 403,
-        code: "AccessDenied".to_string(),
-        message: "denied".to_string(),
-        retry_after: None,
-    }));
-
-    // Ambiguous or transient errors MUST preserve `completing` (return 503).
-    assert!(!is_definite_complete_rejection(&S3Error::HttpStatus {
-        status: 404,
-        code: "NoSuchUpload".to_string(),
-        message: "gone".to_string(),
-        retry_after: None,
-    }));
-    assert!(!is_definite_complete_rejection(&S3Error::HttpStatus {
-        status: 429,
-        code: "SlowDown".to_string(),
-        message: "rate limited".to_string(),
-        retry_after: Some(Duration::from_secs(5)),
-    }));
-    assert!(!is_definite_complete_rejection(&S3Error::HttpStatus {
-        status: 503,
-        code: "ServiceUnavailable".to_string(),
-        message: "busy".to_string(),
-        retry_after: None,
-    }));
-    assert!(!is_definite_complete_rejection(&S3Error::HttpStatus {
-        status: 200,
-        code: "AmbiguousPost200Error".to_string(),
-        message: "HTTP 200 error body".to_string(),
-        retry_after: None,
-    }));
-    assert!(!is_definite_complete_rejection(&S3Error::Protocol(
-        "malformed XML after HTTP 200".to_string()
-    )));
-    assert!(!is_definite_complete_rejection(&S3Error::Signing(
-        "clock skew".to_string()
-    )));
-    assert!(!is_definite_complete_rejection(&S3Error::NotFound {
-        key: "prod/blobs/aa/bb/id".to_string()
-    }));
-}
-
-#[test]
-fn parse_upload_status_accepts_all_sql_states_and_rejects_unknown() -> Result<()> {
-    use myctx_core::types::MultipartUploadStatus;
-
-    use super::types::parse_upload_status;
+fn upload_status_from_str_accepts_all_sql_states_and_rejects_unknown() -> Result<()> {
+    use myctx_types::MultipartUploadStatus;
 
     MultipartUploadStatus::VARIANTS
         .iter()
         .try_for_each(|&expected| {
-            let parsed = parse_upload_status(expected.as_str())?;
+            let parsed = expected.as_str().parse::<MultipartUploadStatus>()?;
             assert_eq!(parsed, expected);
             anyhow::Ok(())
         })?;
-    assert_eq!(
-        parse_upload_status(" object_committed ")?,
-        MultipartUploadStatus::ObjectCommitted
-    );
-    assert!(matches!(
-        parse_upload_status("cancelled"),
-        Err(AppError::Internal(_))
-    ));
-    assert!(matches!(
-        parse_upload_status(""),
-        Err(AppError::Internal(_))
-    ));
+    assert!("cancelled".parse::<MultipartUploadStatus>().is_err());
+    assert!("".parse::<MultipartUploadStatus>().is_err());
     Ok(())
 }

@@ -2,17 +2,19 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use myctx_blobs::{BlobStore, StoreRegistry};
-use myctx_core::config::Config;
-use myctx_core::db::{DbPools, TxContext};
-use myctx_core::error::AppError;
+use myctx_caller::ServiceError;
+use myctx_config::Config;
+use myctx_core::db::DbPools;
+use myctx_core::from_sqlx;
+use myctx_types::{BlobPutResult, TokenHash};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+use crate::error::UploadError;
 use crate::{
     CommitUploadParams, FileLinks, FileTransfers, MultipartCaller, MultipartInitInput,
-    MultipartInitResponse, ReplaceMissingBehavior, StagedUpload, UploadCap, UploadDestination,
-    UploadState, UploadedFileResult, hash_capability_token,
+    MultipartInitResponse, UploadCap, UploadState, UploadedFileResult,
 };
 
 /// File services shared by link redemption and uploads.
@@ -27,24 +29,6 @@ pub struct FilesState {
 impl FilesState {
     pub fn links(&self) -> FileLinks<'_> {
         FileLinks::new(&self.pools, &self.config.files)
-    }
-
-    pub async fn preflight_upload_link(&self, cap: &UploadCap) -> Result<TxContext, AppError> {
-        let ctx = TxContext::read_only(
-            cap.user_id,
-            cap.scopes.clone(),
-            cap.actor.clone(),
-            self.pools.default_statement_timeout(),
-        );
-        UploadDestination::Existing(cap.document_id)
-            .preflight(
-                &self.pools,
-                &ctx,
-                cap.target.replace_file_id(),
-                ReplaceMissingBehavior::Conflict,
-            )
-            .await?;
-        Ok(ctx)
     }
 
     pub fn new(config: Arc<Config>, pools: DbPools, blobs: Arc<dyn BlobStore>) -> Self {
@@ -100,12 +84,11 @@ pub struct ReservedUpload<'a> {
 }
 
 impl FilesState {
-    pub async fn reserve_upload(&self, token: &str) -> Result<ReservedUpload<'_>, AppError> {
-        let cap = self
-            .links()
-            .get_upload(token)
-            .await?
-            .ok_or_else(|| AppError::NotFound("Upload link is invalid or expired.".into()))?;
+    pub async fn reserve_upload(&self, token: &str) -> Result<ReservedUpload<'_>, ServiceError> {
+        let cap =
+            self.links().get_upload(token).await?.ok_or_else(|| {
+                ServiceError::NotFound("Upload link is invalid or expired.".into())
+            })?;
         self.claim_upload(token, cap).await
     }
 
@@ -114,33 +97,34 @@ impl FilesState {
         &self,
         token: &str,
         cap: UploadCap,
-    ) -> Result<ReservedUpload<'_>, AppError> {
+    ) -> Result<ReservedUpload<'_>, ServiceError> {
         match cap.state {
             UploadState::Consumed => {
-                return Err(AppError::Conflict(
+                return Err(ServiceError::Conflict(
                     "This upload was already published.".into(),
                 ));
             }
             UploadState::Multipart => {
-                return Err(AppError::Conflict(
+                return Err(ServiceError::Conflict(
                     "This link already started a multipart upload.".into(),
                 ));
             }
             UploadState::Exhausted => {
-                return Err(AppError::Conflict(
+                return Err(ServiceError::Conflict(
                     "Upload retry limit reached. Request a new link.".into(),
                 ));
             }
             UploadState::Idle { .. } | UploadState::InFlight { .. } => {}
         }
         let attempt: Option<Uuid> = sqlx::query_scalar("SELECT mcp.claim_upload($1)")
-            .bind(hash_capability_token(token).as_slice())
+            .bind(TokenHash::of(token).to_bytes())
             .fetch_one(self.pools.main_pool())
-            .await?;
+            .await
+            .map_err(from_sqlx)?;
         Ok(ReservedUpload {
             state: self,
             attempt: attempt.ok_or_else(|| {
-                AppError::Conflict("Upload link is in use or already spent.".into())
+                ServiceError::Conflict("Upload link is in use or already spent.".into())
             })?,
             cap,
         })
@@ -150,10 +134,13 @@ impl FilesState {
         &self,
         token: &str,
         req: LinkMultipartInput,
-    ) -> Result<MultipartInitResponse, AppError> {
-        let declaration: [u8; 32] =
-            Sha256::digest(serde_json::to_vec(&req).map_err(|e| AppError::Internal(e.into()))?)
-                .into();
+    ) -> Result<MultipartInitResponse, UploadError> {
+        // PostgreSQL keeps this. The token, which it does not know, keeps others from guessing a short description.
+        let declaration: [u8; 32] = Sha256::new()
+            .chain_update(token)
+            .chain_update(serde_json::to_vec(&req).map_err(|e| ServiceError::Internal(e.into()))?)
+            .finalize()
+            .into();
         let reservation = match self.links().get_upload(token).await? {
             None
             | Some(UploadCap {
@@ -166,26 +153,24 @@ impl FilesState {
         };
         let cap = reservation.cap();
         let caller = MultipartCaller {
-            user_id: cap.user_id,
+            caller: cap.caller.clone(),
             username: cap.db_role.clone(),
-            actor: cap.actor.clone(),
-            scopes: cap.scopes.clone(),
-            capability_token_hash: Some(hash_capability_token(token)),
+            capability_token_hash: Some(TokenHash::of(token)),
         };
         let reason = cap.reason_or("Multipart capability upload");
         let description = req
             .description
             .unwrap_or_else(|| cap.description.as_str().to_owned());
 
-        // Any failure after the claim must happen inside `run`, which releases the link.
+        // Any failure after the claim must happen inside `run_multipart`, which releases the link.
         reservation
-            .run(async {
+            .run_multipart(async {
                 let expected_sha256 = match req.expected_sha256.as_deref() {
                     Some(raw) if !raw.trim().is_empty() => {
                         let norm = raw.trim().to_ascii_lowercase();
                         let sha = myctx_types::Sha256Hex::try_new(&norm).map_err(
                             |_invalid| {
-                                AppError::BadRequest(
+                                ServiceError::BadRequest(
                                     "Invalid expected_sha256 (expected 64 lowercase hexadecimal characters)."
                                         .to_string(),
                                 )
@@ -199,14 +184,12 @@ impl FilesState {
                     .init_claimed_upload(
                         &caller,
                         MultipartInitInput {
-                            is_secret: false,
-                            document_id: cap.document_id,
+                            place: cap.place.clone(),
                             filename: req.filename,
                             description,
                             declared_mime_type: req.mime_type,
                             total_size_bytes: req.total_size_bytes,
                             expected_sha256,
-                            replace_file_id: cap.target.replace_file_id(),
                             reason,
                         },
                         Some((reservation.attempt, declaration)),
@@ -217,21 +200,58 @@ impl FilesState {
     }
 }
 
+fn is_chargeable_app_error(err: &ServiceError) -> bool {
+    matches!(
+        err,
+        ServiceError::BadRequest(_)
+            | ServiceError::Validation(_)
+            | ServiceError::PayloadTooLarge(_)
+            | ServiceError::UnsupportedMediaType(_)
+            | ServiceError::UnprocessableEntity(_)
+    )
+}
+
+fn is_chargeable_upload_error(err: &UploadError) -> bool {
+    match err {
+        UploadError::Coded { .. } => false,
+        UploadError::App(app_err) => is_chargeable_app_error(app_err),
+    }
+}
+
 impl ReservedUpload<'_> {
     /// Cancellation leaves a bounded database lease. No asynchronous work in Drop.
-    pub async fn run<T>(
+    pub fn run<T>(
         &self,
-        action: impl Future<Output = Result<T, AppError>>,
-    ) -> Result<T, AppError> {
-        self.run_with_progress(action, || false).await
+        action: impl Future<Output = Result<T, ServiceError>>,
+    ) -> impl Future<Output = Result<T, ServiceError>> {
+        self.run_with_progress(action, || false)
+    }
+
+    pub fn run_with_progress<T>(
+        &self,
+        action: impl Future<Output = Result<T, ServiceError>>,
+        made_progress: impl FnMut() -> bool,
+    ) -> impl Future<Output = Result<T, ServiceError>> {
+        self.run_with_progress_inner(action, made_progress, is_chargeable_app_error)
+    }
+
+    fn run_multipart<T>(
+        &self,
+        action: impl Future<Output = Result<T, UploadError>>,
+    ) -> impl Future<Output = Result<T, UploadError>> {
+        self.run_with_progress_inner(action, || false, is_chargeable_upload_error)
     }
 
     #[expect(clippy::disallowed_methods, reason = "upload claims live in mcp.*")]
-    pub async fn run_with_progress<T>(
+    async fn run_with_progress_inner<T, E>(
         &self,
-        action: impl Future<Output = Result<T, AppError>>,
+        action: impl Future<Output = Result<T, E>>,
         mut made_progress: impl FnMut() -> bool,
-    ) -> Result<T, AppError> {
+        is_chargeable: impl FnOnce(&E) -> bool,
+    ) -> Result<T, E>
+    where
+        E: From<ServiceError>,
+    {
         tokio::pin!(action);
         let pool = self.state.pools.main_pool();
         // A renewal can wait for the publication transaction to release the
@@ -245,9 +265,10 @@ impl ReservedUpload<'_> {
                 let renewed: Option<bool> = sqlx::query_scalar("SELECT mcp.renew_upload($1)")
                     .bind(self.attempt)
                     .fetch_one(pool)
-                    .await?;
+                    .await
+                    .map_err(from_sqlx)?;
                 if renewed != Some(true) {
-                    return Ok::<(), AppError>(());
+                    return Ok::<(), E>(());
                 }
             }
         };
@@ -261,14 +282,7 @@ impl ReservedUpload<'_> {
             }
         };
         if let Err(err) = &result {
-            let charge = matches!(
-                err,
-                AppError::BadRequest(_)
-                    | AppError::Validation(_)
-                    | AppError::PayloadTooLarge(_)
-                    | AppError::UnsupportedMediaType(_)
-                    | AppError::UnprocessableEntity(_)
-            );
+            let charge = is_chargeable(err);
             // Return the upload error, not the cleanup error.
             if let Err(release_err) = sqlx::query("SELECT mcp.release_upload($1,$2)")
                 .bind(self.attempt)
@@ -277,7 +291,7 @@ impl ReservedUpload<'_> {
                 .await
             {
                 tracing::warn!(
-                    document_id = %self.cap.document_id,
+                    place = ?self.cap.place,
                     error = %release_err,
                     "failed to release upload link claim; its lease will expire"
                 );
@@ -295,44 +309,75 @@ impl ReservedUpload<'_> {
         filename: String,
         description: Option<String>,
         mime_type: String,
-        allow_db_mime_autodetect: bool,
-        staged: StagedUpload,
+        staged: BlobPutResult,
         default_reason: &'static str,
-    ) -> Result<UploadedFileResult, AppError> {
+    ) -> Result<UploadedFileResult, ServiceError> {
         let state = self.state;
         let cap = &self.cap;
-        let write_ctx = TxContext::read_write(
-            cap.user_id,
-            cap.scopes.clone(),
-            cap.actor.clone(),
-            Some(cap.reason_or(default_reason)),
-            state.pools.file_statement_timeout(),
-        );
         let result = crate::upload::commit_upload(
             &state.pools,
-            &write_ctx,
+            &cap.caller.with_reason(cap.reason_or(default_reason)),
             CommitUploadParams {
-                is_secret: false,
-                destination: UploadDestination::Existing(cap.document_id),
+                place: cap.place.clone(),
                 filename,
                 description: description.unwrap_or_else(|| cap.description.as_str().to_owned()),
                 mime_type,
-                allow_db_mime_autodetect,
-                replace_file_id: cap.target.replace_file_id(),
             },
             staged,
-            crate::upload::UploadOrigin::Link(self.attempt),
+            crate::upload::UploadOrigin::Link {
+                attempt: self.attempt,
+                target: crate::capability::link_target(&cap.place),
+            },
         )
         .await?;
         tracing::info!(
             file_id = %result.file_id,
-            document_id = %result.document_id,
+            document_id = ?result.document_id,
             db_role = %cap.db_role,
             mime_type = %result.mime_type,
             size_bytes = result.size_bytes,
-            storage = ?result.storage,
             "uploaded file"
         );
         Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use myctx_caller::{ErrorCode, ServiceError};
+    use myctx_types::UsernameError;
+
+    use super::is_chargeable_upload_error;
+    use crate::error::{UploadError, UploadErrorCode};
+
+    #[test]
+    fn multipart_link_charging_excludes_coded_errors_and_charges_client_app_errors() {
+        let non_chargeable = [
+            UploadError::coded(UploadErrorCode::MultipartUnsupportedStore, "local"),
+            UploadError::coded(UploadErrorCode::TooManyOpenUploads, "limit"),
+            UploadError::coded(UploadErrorCode::UploadAborted, "aborted"),
+            UploadError::coded(UploadErrorCode::ChecksumMismatch, "mismatch"),
+            UploadError::App(ServiceError::Conflict("conflict".into())),
+            UploadError::App(ServiceError::Forbidden("forbidden".into())),
+            UploadError::App(ServiceError::NotFound("missing".into())),
+            UploadError::App(ServiceError::Gone("expired".into())),
+            UploadError::App(ServiceError::ServiceUnavailable("busy".into())),
+            UploadError::App(ServiceError::Internal(anyhow::anyhow!("boom"))),
+            UploadError::App(ServiceError::tool(ErrorCode::QuotaExceeded, "quota")),
+        ];
+        non_chargeable.into_iter().for_each(|err| {
+            assert!(!is_chargeable_upload_error(&err), "{err:?}");
+        });
+
+        let chargeable = [
+            UploadError::App(ServiceError::BadRequest("bad".into())),
+            UploadError::App(ServiceError::from(UsernameError::InvalidCharacters)),
+            UploadError::App(ServiceError::PayloadTooLarge("big".into())),
+            UploadError::App(ServiceError::UnsupportedMediaType("mime".into())),
+            UploadError::App(ServiceError::UnprocessableEntity("invalid".into())),
+        ];
+        chargeable.into_iter().for_each(|err| {
+            assert!(is_chargeable_upload_error(&err), "{err:?}");
+        });
     }
 }

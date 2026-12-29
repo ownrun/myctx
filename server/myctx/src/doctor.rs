@@ -4,22 +4,22 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use myctx_blobs::{
-    KeyEnvelopeBackend, LocalKeyEnvelopeBackend, MAINTENANCE_LOCK_FILE, ParsedIdentities, S3Client,
-    S3KeyEnvelopeBackend, SafeDir, check_local_encrypted_no_cas_artifacts,
-    check_local_plaintext_no_encrypted_artifacts, decrypt_gen_kek_envelope,
-    read_and_validate_marker, validate_local_store_dirfd_overlaps,
+    KeyEnvelopeBackend, LocalEncryptedDirs, LocalKeyEnvelopeBackend, LocalPlaintextBlobStore,
+    S3Client, S3KeyEnvelopeBackend, decrypt_gen_kek_envelope, validate_local_store_dirfd_overlaps,
 };
-use myctx_types::StoreName;
-use secrecy::ExposeSecret as _;
-
-use crate::config::{
+use myctx_config::{
     ClientAuthMethod, Config, LocalEncryptedConfig, LocalPlaintextConfig, ProviderRegistrationMode,
     RecipientPolicy, S3StoreConfig, StoreConfig, StoreEncryptionConfig,
     verify_s3_credentials_file_modes,
 };
-use crate::db::DbPools;
-use crate::oauth::probe_oidc_provider_discovery_and_jwks;
-use crate::self_check::{boot_self_check, verify_ingest_schema};
+use myctx_core::db::DbPools;
+use myctx_keyfiles::ParsedIdentities;
+use myctx_oauth::probe_oidc_provider_discovery_and_jwks;
+use myctx_options::stores;
+use myctx_types::StoreName;
+use secrecy::ExposeSecret as _;
+
+use crate::self_check::boot_self_check;
 
 /// Outcome of one diagnostic check in `myctx doctor`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -165,43 +165,18 @@ pub fn check_config_and_secrets(config: &Config) -> DoctorCheck {
             }
         }
 
-        // 3. Sources AEAD encryption key
-        if config.sources.enabled {
-            let key = config.secrets.parse_sources_key()?;
-            if key.is_none() {
-                anyhow::bail!(
-                    "sources.enabled = true requires MYCTX_SOURCES_KEY_FILE or MYCTX_SOURCES_KEY"
-                );
-            }
-            if let Some(ref path) = config.secrets.sources_key_path {
-                let s_perm = check_key_file_permissions(path, "sources encryption key file")?;
-                parts.push(format!("sources AEAD key ok ({s_perm})"));
-            } else {
-                parts.push("sources AEAD key ok (env var)".to_string());
-            }
-        } else if config.secrets.sources_key.is_some() || config.secrets.sources_key_path.is_some()
-        {
-            let _ = config.secrets.parse_sources_key()?;
-            if let Some(ref path) = config.secrets.sources_key_path {
-                let s_perm = check_key_file_permissions(path, "sources encryption key file")?;
-                parts.push(format!(
-                    "sources AEAD key ok ({s_perm}; sources.enabled = false)"
-                ));
-            } else {
-                parts.push("sources AEAD key ok (env var; sources.enabled = false)".to_string());
-            }
-        }
-
-        // 4. Key for secret field values
-        if config.secrets.parse_secrets_key()?.is_some() {
-            let source = match config.secrets.secrets_key_path {
-                Some(ref path) => check_key_file_permissions(path, "secrets encryption key file")?,
+        // 3. The key that opens the key of the database
+        if let Some(key) = &config.secrets.server_key {
+            ParsedIdentities::parse(key.expose_secret(), false)
+                .context("invalid MYCTX_SERVER_KEY_FILE or MYCTX_SERVER_KEY")?;
+            let source = match &config.secrets.server_key_path {
+                Some(path) => check_key_file_permissions(path, "server key file")?,
                 None => "env var".to_string(),
             };
-            parts.push(format!("secrets key ok ({source})"));
-        } else if config.server.allow_secrets {
+            parts.push(format!("server key ok ({source})"));
+        } else if config.sources.enabled {
             anyhow::bail!(
-                "server.allow_secrets = true requires MYCTX_SECRETS_KEY_FILE or MYCTX_SECRETS_KEY"
+                "sources.enabled = true requires MYCTX_SERVER_KEY_FILE or MYCTX_SERVER_KEY"
             );
         }
 
@@ -252,7 +227,7 @@ pub fn check_key_file_permissions(path: &Path, label: &str) -> Result<String> {
     }
 }
 
-/// `[2]` Connect PostgreSQL pools and run O(1) fail-closed `boot_self_check` (static roles + empty-GUC/empty-scope RLS + `mcp.*` tables).
+/// `[2]` Connect PostgreSQL pools and run `boot_self_check`.
 #[expect(
     clippy::disallowed_methods,
     reason = "the schema version belongs to no person"
@@ -261,13 +236,8 @@ async fn check_postgres_and_rls(config: &Config) -> DoctorCheck {
     let result = async {
         let pools = DbPools::connect(config).await?;
         let check_res = async {
-            crate::check_schema_version(pools.main_pool()).await?;
-            crate::check_secret_key(config, pools.main_pool()).await?;
-            let users = boot_self_check(&pools).await?;
-            if config.sources.enabled {
-                verify_ingest_schema(&pools).await?;
-            }
-            Ok::<_, anyhow::Error>(users)
+            myctx_database::check_version(pools.main_pool()).await?;
+            boot_self_check(&pools).await
         }
         .await;
         pools.close().await;
@@ -282,13 +252,8 @@ async fn check_postgres_and_rls(config: &Config) -> DoctorCheck {
                 usernames.join(", ")
             )
         };
-        let ingest_summary = if config.sources.enabled {
-            "; ingest schema rw + isolation ok"
-        } else {
-            ""
-        };
         Ok::<String, anyhow::Error>(format!(
-            "connected as myctx_mcp; zero context/vault grants; static roles + fail-closed scoped RLS ok; mcp.* tables ok{ingest_summary}; {users_summary}"
+            "connected as myctx_mcp; roles and rights ok, row-level security is on; {users_summary}"
         ))
     }
     .await;
@@ -315,15 +280,13 @@ async fn check_postgres_and_rls(config: &Config) -> DoctorCheck {
 ///   no encrypted store artifacts (`.myctx-store`, `keys`, `blobs`).
 /// - `LocalEncrypted`: verifies `root`, `keys/`, `blobs/`, `.tmp/` exist as non-symlink `0700`
 ///   dirs, no `sha256` artifact, valid `.myctx-store` (`store_id` match; warns on
-///   `initial_store_name` mismatch), `.maintenance.lock` exists (`0600`/`0400`), identity file
+///   `initial_store_name` mismatch), identity file
 ///   mode `0400`/`0600`, lists `keys/gen-*.age`, eagerly decrypts & commitment-verifies every
 ///   allowlisted generation (immediately zeroizing KEKs), and warns on unlisted/out-of-range
 ///   `gen-*.age`.
 /// - `S3Encrypted`: verifies secret file permissions, executes `ListObjectsV2` on `<prefix>/keys/`,
 ///   eagerly decrypts & verifies every generation against its SHA-256 commitment, and warns on
 ///   unlisted/retired or out-of-range `gen-<N>.age`.
-/// - Emits a prominent warning whenever `default_store` is encrypted (`LocalEncrypted` or
-///   `S3Encrypted`) and `files.inline_threshold_bytes > 0`.
 pub async fn check_blob_stores(config: &Config) -> DoctorCheck {
     if config.files.stores.is_empty() {
         return DoctorCheck {
@@ -383,21 +346,6 @@ pub async fn check_blob_stores(config: &Config) -> DoctorCheck {
         failures.push(format!("local store root overlap check failed: {err:#}"));
     }
 
-    if config.files.inline_threshold_bytes > 0
-        && config
-            .files
-            .stores
-            .get(&config.files.default_store)
-            .is_some_and(StoreConfig::is_encrypted)
-    {
-        details.push(format!(
-            "WARNING: files.inline_threshold_bytes={} > 0 while default_store {:?} is encrypted; \
-             small uploads may bypass blob encryption as plaintext PostgreSQL BYTEA \
-             (set inline_threshold_bytes = 0)",
-            config.files.inline_threshold_bytes, config.files.default_store
-        ));
-    }
-
     if failures.is_empty() {
         DoctorCheck {
             index: 3,
@@ -419,26 +367,7 @@ pub async fn check_blob_stores(config: &Config) -> DoctorCheck {
 
 fn check_local_plaintext_store(local: &LocalPlaintextConfig) -> Result<String> {
     let root = &local.blob_dir;
-    check_local_plaintext_no_encrypted_artifacts(root)?;
-    let root_dir = SafeDir::open_root(root, true).with_context(|| {
-        format!(
-            "directory {} missing, symlinked, or not mode 0700",
-            root.display()
-        )
-    })?;
-    let _sha_dir = root_dir.open_child_dir("sha256", true).with_context(|| {
-        format!(
-            "directory {} missing, symlinked, or not mode 0700",
-            root.join("sha256").display()
-        )
-    })?;
-    let _tmp_dir = root_dir.open_child_dir(".tmp", true).with_context(|| {
-        format!(
-            "directory {} missing, symlinked, or not mode 0700",
-            root.join(".tmp").display()
-        )
-    })?;
-
+    LocalPlaintextBlobStore::check_dirs(root)?;
     Ok(format!(
         "{} (0700, sha256/ + .tmp/ ok, read-only)",
         root.display()
@@ -533,46 +462,10 @@ async fn check_local_encrypted_store(
     store_cfg: &LocalEncryptedConfig,
 ) -> Result<String> {
     let root = &store_cfg.blob_dir;
-    check_local_encrypted_no_cas_artifacts(root)?;
-
-    let store_id = store_cfg.encryption.require_store_id()?;
-    let root_dir = SafeDir::open_root(root, true).with_context(|| {
-        format!(
-            "directory {} missing, symlinked, or not mode 0700",
-            root.display()
-        )
-    })?;
-    let marker = read_and_validate_marker(&root_dir, store_id, store_name, false)?;
-    let keys_dir = root_dir.open_child_dir("keys", true).with_context(|| {
-        format!(
-            "directory {} missing, symlinked, or not mode 0700",
-            root.join("keys").display()
-        )
-    })?;
-    let _blobs_dir = root_dir.open_child_dir("blobs", true).with_context(|| {
-        format!(
-            "directory {} missing, symlinked, or not mode 0700",
-            root.join("blobs").display()
-        )
-    })?;
-    let _tmp_dir = root_dir.open_child_dir(".tmp", true).with_context(|| {
-        format!(
-            "directory {} missing, symlinked, or not mode 0700 (if restoring from backup while stopped, recreate empty 0700 .tmp owned by the service account)",
-            root.join(".tmp").display()
-        )
-    })?;
-    let _lock_check = root_dir
-        .open_existing_lock_file(MAINTENANCE_LOCK_FILE, false)
-        .with_context(|| {
-            format!(
-                "missing or invalid {} in {} (expected regular file mode 0600/0400; if restoring from backup while stopped, recreate empty 0600 {} owned by the service account)",
-                MAINTENANCE_LOCK_FILE,
-                root.display(),
-                MAINTENANCE_LOCK_FILE
-            )
-        })?;
-
+    let dirs =
+        LocalEncryptedDirs::open(store_name, root, store_cfg.encryption.require_store_id()?)?;
     let mut warnings = Vec::new();
+    let marker = &dirs.marker;
     if &marker.initial_store_name != store_name {
         warnings.push(format!(
             "marker initial_store_name {:?} differs from configured store name {:?} \
@@ -581,7 +474,7 @@ async fn check_local_encrypted_store(
         ));
     }
 
-    let backend = LocalKeyEnvelopeBackend::new(keys_dir);
+    let backend = LocalKeyEnvelopeBackend::new(dirs.keys);
     let summary = verify_encrypted_store_keys(
         config,
         store_name,
@@ -605,9 +498,10 @@ async fn check_s3_store(
         .with_context(|| format!("missing S3 credentials for store {store_name:?}"))?;
     verify_s3_credentials_file_modes(store_name, creds)?;
 
-    let client = S3Client::new(store_cfg, creds)
+    let connection = stores::s3_connection(store_cfg);
+    let client = S3Client::new(&connection, &stores::s3_credentials(creds))
         .with_context(|| format!("failed initializing S3 client for store {store_name:?}"))?;
-    let backend = S3KeyEnvelopeBackend::new(client, store_cfg.clone());
+    let backend = S3KeyEnvelopeBackend::new(client, connection);
     let mut warnings = Vec::new();
     verify_encrypted_store_keys(
         config,
@@ -691,12 +585,11 @@ pub fn check_external_as_sanity(config: &Config) -> DoctorCheck {
             )
         };
         Ok(format!(
-            "provider={}, issuer={}, registration={reg_str}, required_scopes=[{}]{default_scopes_note}, introspect={}, allow_secrets={}, public_tool_list={}, host={host} ({https_note}), origins={}",
+            "provider={}, issuer={}, registration={reg_str}, required_scopes=[{}]{default_scopes_note}, introspect={}, public_tool_list={}, host={host} ({https_note}), origins={}",
             ext.provider_id,
             ext.issuer,
             ext.required_scopes.join(", "),
             ext.introspect,
-            config.server.allow_secrets,
             config.server.public_tool_list,
             rmcp_origins.len(),
         ))
@@ -725,12 +618,12 @@ mod tests {
     use axum::{Json, Router};
     use jsonwebtoken::jwk::{Jwk, PublicKeyUse};
     use jsonwebtoken::{Algorithm, EncodingKey};
+    use myctx_config::RuntimeSecrets;
+    use myctx_oauth::probe_oidc_discovery_and_jwks;
     use secrecy::SecretString;
     use tokio::net::TcpListener;
 
     use super::*;
-    use crate::config::RuntimeSecrets;
-    use crate::oauth::probe_oidc_discovery_and_jwks;
 
     const ED25519_PKCS8_PREFIX: [u8; 16] = [
         0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04,
@@ -790,10 +683,8 @@ blob_dir = "{}"
             oidc_client_secret_paths: Default::default(),
             introspection_client_secret: None,
             introspection_client_secret_path: None,
-            sources_key: None,
-            sources_key_path: None,
-            secrets_key: None,
-            secrets_key_path: None,
+            server_key: None,
+            server_key_path: None,
             embedding_profiles: Default::default(),
             store_secrets: Default::default(),
         };
@@ -1018,17 +909,18 @@ default_scopes = ["context:read", "context:write"]
 
     #[cfg(unix)]
     #[test]
-    fn check_1_validates_sources_key_and_secret_file_permissions() -> anyhow::Result<()> {
+    fn check_1_validates_the_server_key_and_its_file() -> anyhow::Result<()> {
         use std::os::unix::fs::PermissionsExt;
 
-        let dir = myctx_blobs::test_helpers::TestTempDir::new("doc-sources")?;
-        let src_key_file = dir.join("sources_key");
-        let valid_hex = "0123456789abcdef".repeat(4);
-        fs::write(&src_key_file, &valid_hex)?;
+        let dir = myctx_blobs::test_helpers::TestTempDir::new("doc-server-key")?;
+        let key_file = dir.join("server_key");
+        let (private, _public) = myctx_sealing::new_identity()?;
+        let private = private.expose_secret().to_owned();
+        fs::write(&key_file, &private)?;
 
         let make_cfg = |enabled: bool,
-                        sources_key: Option<String>,
-                        sources_key_path: Option<std::path::PathBuf>| {
+                        server_key: Option<String>,
+                        server_key_path: Option<std::path::PathBuf>| {
             let toml = format!(
                 r#"
 [server]
@@ -1061,10 +953,8 @@ enabled = {enabled}
                 oidc_client_secret_paths: Default::default(),
                 introspection_client_secret: None,
                 introspection_client_secret_path: None,
-                sources_key: sources_key.map(SecretString::from),
-                sources_key_path,
-                secrets_key: None,
-                secrets_key_path: None,
+                server_key: server_key.map(SecretString::from),
+                server_key_path,
                 embedding_profiles: Default::default(),
                 store_secrets: Default::default(),
             };
@@ -1074,59 +964,54 @@ enabled = {enabled}
         // 1. sources.enabled = true without key -> FAIL
         let c_missing = check_config_and_secrets(&make_cfg(true, None, None)?);
         assert!(!c_missing.passed);
-        assert!(c_missing.detail.contains("MYCTX_SOURCES_KEY"));
+        assert!(c_missing.detail.contains("MYCTX_SERVER_KEY"));
 
         // 2. sources.enabled = true with 0644 key file -> FAIL
-        fs::set_permissions(&src_key_file, fs::Permissions::from_mode(0o644))?;
+        fs::set_permissions(&key_file, fs::Permissions::from_mode(0o644))?;
         let c_bad_perm = check_config_and_secrets(&make_cfg(
             true,
-            Some(valid_hex.clone()),
-            Some(src_key_file.clone()),
+            Some(private.clone()),
+            Some(key_file.clone()),
         )?);
         assert!(!c_bad_perm.passed);
-        assert!(c_bad_perm.detail.contains("sources encryption key file"));
+        assert!(c_bad_perm.detail.contains("server key file"));
 
         // 3. sources.enabled = true with 0600 key file -> PASS
-        fs::set_permissions(&src_key_file, fs::Permissions::from_mode(0o600))?;
+        fs::set_permissions(&key_file, fs::Permissions::from_mode(0o600))?;
         let c_ok = check_config_and_secrets(&make_cfg(
             true,
-            Some(valid_hex.clone()),
-            Some(src_key_file.clone()),
+            Some(private.clone()),
+            Some(key_file.clone()),
         )?);
         assert!(c_ok.passed, "expected pass, got: {}", c_ok.detail);
-        assert!(c_ok.detail.contains("sources AEAD key ok"));
+        assert!(c_ok.detail.contains("server key ok"));
 
-        // 4. sources.enabled = false with INVALID sources_key -> FAIL
+        // 4. sources.enabled = false with an invalid server key -> FAIL
         let c_disabled_bad =
             check_config_and_secrets(&make_cfg(false, Some("not-a-valid-key".to_string()), None)?);
         assert!(!c_disabled_bad.passed);
 
-        // 5. sources.enabled = false with 0644 sources_key_path -> FAIL
-        fs::set_permissions(&src_key_file, fs::Permissions::from_mode(0o644))?;
+        // 5. sources.enabled = false with 0644 key file -> FAIL
+        fs::set_permissions(&key_file, fs::Permissions::from_mode(0o644))?;
         let c_disabled_perm =
-            check_config_and_secrets(&make_cfg(false, Some(valid_hex), Some(src_key_file))?);
+            check_config_and_secrets(&make_cfg(false, Some(private), Some(key_file))?);
         assert!(!c_disabled_perm.passed);
-        assert!(
-            c_disabled_perm
-                .detail
-                .contains("sources encryption key file")
-        );
+        assert!(c_disabled_perm.detail.contains("server key file"));
 
         Ok(())
     }
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn doctor_blob_stores_is_strictly_read_only_and_warns_on_inline_threshold_and_keys()
-    -> anyhow::Result<()> {
+    async fn doctor_blob_stores_is_strictly_read_only_and_warns_on_keys() -> anyhow::Result<()> {
         use std::collections::HashMap;
         use std::os::unix::fs::PermissionsExt as _;
 
         use age::secrecy::ExposeSecret as _;
         use myctx_blobs::{GenKekEnvelope, encrypt_gen_kek_envelope, init_local_encrypted_store};
-        use myctx_types::{AgeRecipient, StoreId};
-
-        use crate::config::{LOCAL_STORE_MARKER_FILE, StoreSecrets};
+        use myctx_config::StoreSecrets;
+        use myctx_keyfiles::AgeRecipient;
+        use myctx_types::StoreId;
 
         let base = myctx_blobs::test_helpers::TestTempDir::new("doc-ro")?;
         let cas_dir = base.join("cas");
@@ -1149,7 +1034,7 @@ enabled = {enabled}
         let env_ct = encrypt_gen_kek_envelope(
             &env,
             std::slice::from_ref(&rec),
-            RecipientPolicy::PqRequired,
+            myctx_blobs::RecipientPolicy::PqRequired,
         )?;
         let _marker =
             init_local_encrypted_store(&enc_dir, &init_name, store_id, &env_ct, &[]).await?;
@@ -1159,9 +1044,7 @@ enabled = {enabled}
         fs::write(&id_file, id.to_string().expose_secret())?;
         fs::set_permissions(&id_file, fs::Permissions::from_mode(0o400))?;
 
-        let build_multi_cfg = |enc_store_name: &str,
-                               inline_threshold: u64,
-                               id_path: Option<PathBuf>| {
+        let build_multi_cfg = |enc_store_name: &str, id_path: Option<PathBuf>| {
             let toml = format!(
                 r#"
 [server]
@@ -1181,7 +1064,6 @@ required_scopes = ["context:read"]
 
 [files]
 default_store = "{enc_store_name}"
-inline_threshold_bytes = {inline_threshold}
 
 [files.stores.local]
 type = "local"
@@ -1224,37 +1106,20 @@ recipients = ["{pub_rec}"]
             Config::from_toml_and_secrets(&toml, secrets)
         };
 
-        // 1. Clean check with `inline_threshold_bytes = 0` passes with ZERO writes in `.tmp/`
-        let cfg_clean = build_multi_cfg("orig_enc", 0, Some(id_file.clone()))?;
+        // 1. Clean check passes with ZERO writes in `.tmp/`
+        let cfg_clean = build_multi_cfg("orig_enc", Some(id_file.clone()))?;
         let c_clean = check_blob_stores(&cfg_clean).await;
         assert!(c_clean.passed, "expected pass, got: {}", c_clean.detail);
         assert!(c_clean.detail.contains("type=local"));
         assert!(c_clean.detail.contains("type=local(encrypted)"));
-        assert!(!c_clean.detail.contains("inline_threshold_bytes"));
         assert_eq!(fs::read_dir(cas_dir.join(".tmp"))?.count(), 0);
         assert_eq!(fs::read_dir(enc_dir.join(".tmp"))?.count(), 0);
 
-        // 2. `inline_threshold_bytes > 0` on encrypted default_store emits prominent WARNING
-        let cfg_inline = build_multi_cfg("orig_enc", 4096, Some(id_file.clone()))?;
-        let c_inline = check_blob_stores(&cfg_inline).await;
-        assert!(
-            c_inline.passed,
-            "expected pass with warning: {}",
-            c_inline.detail
-        );
-        assert!(
-            c_inline
-                .detail
-                .contains("WARNING: files.inline_threshold_bytes=4096"),
-            "missing inline_threshold_bytes warning: {}",
-            c_inline.detail
-        );
-
-        // 3. Renamed store + unlisted/out-of-range `gen-5.age` emits BOTH warnings
+        // 2. Renamed store + unlisted/out-of-range `gen-5.age` emits BOTH warnings
         let unlisted_key = enc_dir.join("keys").join("gen-5.age");
         fs::write(&unlisted_key, b"unlisted")?;
         fs::set_permissions(&unlisted_key, fs::Permissions::from_mode(0o600))?;
-        let cfg_renamed = build_multi_cfg("renamed_enc", 0, Some(id_file.clone()))?;
+        let cfg_renamed = build_multi_cfg("renamed_enc", Some(id_file.clone()))?;
         let c_renamed = check_blob_stores(&cfg_renamed).await;
         assert!(
             c_renamed.passed,
@@ -1288,13 +1153,13 @@ recipients = ["{pub_rec}"]
         fs::set_permissions(cas_dir.join(".tmp"), fs::Permissions::from_mode(0o700))?;
 
         // 5. Plaintext downgrade artifact (`.myctx-store` inside `LocalPlaintext`) fails closed
-        fs::write(cas_dir.join(LOCAL_STORE_MARKER_FILE), b"{}")?;
+        fs::write(cas_dir.join(".myctx-store"), b"{}")?;
         let c_downgrade = check_blob_stores(&cfg_clean).await;
         assert!(
             !c_downgrade.passed,
             "encrypted marker inside LocalPlaintext must fail closed"
         );
-        fs::remove_file(cas_dir.join(LOCAL_STORE_MARKER_FILE))?;
+        fs::remove_file(cas_dir.join(".myctx-store"))?;
 
         // 6. Permissive identity file mode (0644) fails closed
         fs::set_permissions(&id_file, fs::Permissions::from_mode(0o644))?;

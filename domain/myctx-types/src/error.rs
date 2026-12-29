@@ -1,25 +1,26 @@
-use crate::access::{AgentNameError, CircleNameError, SecretFieldKeyError, SpaceNameError};
+use crate::access::{AgentNameError, CircleNameError, SpaceNameError};
 use crate::auth::{
     AllowedEmailError, DisplayNameError, EmailDomainError, InvalidScopeCombination,
     InviteTtlHoursError, OidcIssuerError, OidcProviderIdError, OidcSubjectError,
     StoredOidcIssuerError, UsernameError,
 };
 use crate::content::{
-    AuditReasonError, DocumentTitleError, ExternalKeyError, LinkRelationError, McpAuditReasonError,
-    ShortDescriptionError, TagError,
+    AuditActionError, AuditReasonError, DocumentBodyError, DocumentTitleError, ExternalKeyError,
+    LinkRelationError, RecordPrefixError, RecordTitleError, ShortDescriptionError, TagError,
 };
+use crate::embeddings::EmbeddingProfileError;
 use crate::ids::{
-    ApprovalUuidError, AuthTxUuidError, DocumentUuidError, FileUuidError, SecretRequestUuidError,
-    SessionUuidError, SourceUuidError, UploadUuidError, UserIdError,
+    AuthTxUuidError, QuestionUuidError, RecordOrVersionUuidError, RecordUuidError,
+    SessionUuidError, SourceUuidError, UploadUuidError, UserIdError, VersionUuidError,
 };
+use crate::mime::MimeTypeError;
 use crate::sources::{
     ImapFolderError, ImapUidError, ImapUidValidityError, PaperlessDocIdError, SourceNameError,
     SourcePrefixError,
 };
 use crate::storage::{
-    AgeRecipientError, BlobIdError, GenerationCommitmentError, S3BucketError, S3PrefixError,
-    S3RegionError, Sha256HexError, StoreBlobUriError, StoreIdError, StoreNameError,
-    UploadFilenameError,
+    BlobIdError, GenerationCommitmentError, S3BucketError, S3PrefixError, S3RegionError,
+    Sha256HexError, StoreBlobUriError, StoreIdError, StoreNameError, UploadFilenameError,
 };
 
 /// Unified typed validation error across all validated domain primitives.
@@ -28,9 +29,11 @@ pub enum ValidationError {
     #[error(transparent)]
     UserId(#[from] UserIdError),
     #[error(transparent)]
-    DocumentUuid(#[from] DocumentUuidError),
+    RecordUuid(#[from] RecordUuidError),
     #[error(transparent)]
-    FileUuid(#[from] FileUuidError),
+    VersionUuid(#[from] VersionUuidError),
+    #[error(transparent)]
+    RecordOrVersionUuid(#[from] RecordOrVersionUuidError),
     #[error(transparent)]
     UploadUuid(#[from] UploadUuidError),
     #[error(transparent)]
@@ -38,9 +41,7 @@ pub enum ValidationError {
     #[error(transparent)]
     SessionUuid(#[from] SessionUuidError),
     #[error(transparent)]
-    ApprovalUuid(#[from] ApprovalUuidError),
-    #[error(transparent)]
-    SecretRequestUuid(#[from] SecretRequestUuidError),
+    QuestionUuid(#[from] QuestionUuidError),
     #[error(transparent)]
     AuthTxUuid(#[from] AuthTxUuidError),
     #[error(transparent)]
@@ -66,17 +67,25 @@ pub enum ValidationError {
     #[error(transparent)]
     DocumentTitle(#[from] DocumentTitleError),
     #[error(transparent)]
-    AgentName(#[from] AgentNameError),
+    RecordTitle(#[from] RecordTitleError),
     #[error(transparent)]
-    SecretFieldKey(#[from] SecretFieldKeyError),
+    RecordPrefix(#[from] RecordPrefixError),
+    #[error(transparent)]
+    DocumentBody(#[from] DocumentBodyError),
+    #[error(transparent)]
+    AgentName(#[from] AgentNameError),
     #[error(transparent)]
     ExternalKey(#[from] ExternalKeyError),
     #[error(transparent)]
     AuditReason(#[from] AuditReasonError),
     #[error(transparent)]
-    McpAuditReason(#[from] McpAuditReasonError),
-    #[error(transparent)]
     LinkRelation(#[from] LinkRelationError),
+    #[error(transparent)]
+    AuditAction(#[from] AuditActionError),
+    #[error(transparent)]
+    EmbeddingProfile(#[from] EmbeddingProfileError),
+    #[error(transparent)]
+    MimeType(#[from] MimeTypeError),
     #[error(transparent)]
     ImapFolder(#[from] ImapFolderError),
     #[error(transparent)]
@@ -117,8 +126,6 @@ pub enum ValidationError {
     S3Region(#[from] S3RegionError),
     #[error(transparent)]
     GenerationCommitment(#[from] GenerationCommitmentError),
-    #[error(transparent)]
-    AgeRecipient(#[from] AgeRecipientError),
     #[error(transparent)]
     Scope(#[from] InvalidScopeCombination),
 }

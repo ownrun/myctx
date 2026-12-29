@@ -1,0 +1,148 @@
+-- Only the person who connected a source can use it.
+
+CREATE FUNCTION context.lock_sync_source(
+  src uuid, revision timestamp with time zone, mailbox text, generation bigint, watermark bigint
+) RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    current_generation bigint;
+    current_uid bigint;
+BEGIN
+    PERFORM FROM ingest.sources s WHERE s.id=src AND s.enabled AND s.updated_at=revision
+        AND s.owner_user_id=context._acting_enabled_user_id()
+        AND current_setting('myctx.actor',true)='email-sync' AND context.has_scope('sources:write')
+        FOR UPDATE;
+    IF NOT FOUND THEN RETURN false; END IF;
+    SELECT uidvalidity,last_uid INTO current_generation,current_uid
+        FROM ingest.imap_cursors WHERE source_id=src AND folder=mailbox;
+    RETURN current_generation IS NOT DISTINCT FROM generation
+        AND current_uid IS NOT DISTINCT FROM watermark;
+END;
+$$;
+GRANT EXECUTE ON FUNCTION context.lock_sync_source(uuid, timestamp with time zone, text, bigint, bigint)
+TO myctx_user;
+
+-- The sensitive records of the caller with one of these import keys and, with p_files, the sensitive files on any
+-- record with one of them. A file has no key of its own.
+CREATE FUNCTION context._sensitive_with_keys(p_keys text[], p_files boolean) RETURNS SETOF context.records
+LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
+  SELECT s.* FROM context.records s
+  WHERE s.id IN (
+      SELECT r.id FROM context.records r WHERE r.external_key = ANY(p_keys)
+      UNION ALL
+      SELECT l.to_id FROM context.records r JOIN context.record_links l ON l.from_id = r.id
+      WHERE p_files AND l.relation = 'attachment' AND r.external_key = ANY(p_keys))
+    AND s.sensitive AND context._account_record_access(s.id, context._acting_enabled_user_id()) >= 1
+$$;
+
+-- Whether a mail was imported before. The background sync asks this, also about the trash, so that it does not
+-- bring back what a person deleted. An import that a person asks for may do that. The keys of the conversations
+-- that the mail names count only for sensitive ones, so that no ordinary copy appears beside them.
+CREATE FUNCTION context.mail_is_known(p_keys text[]) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT NOT context.is_assistant() AND context.has_scope('sources:write') AND (EXISTS (
+    SELECT FROM context.records r WHERE r.external_key = ANY(p_keys) AND r.external_key LIKE 'email:%'
+      AND context._account_record_access(r.id, context._acting_enabled_user_id()) >= 1)
+    OR EXISTS (SELECT FROM context._sensitive_with_keys(p_keys, true)))
+$$;
+GRANT EXECUTE ON FUNCTION context.mail_is_known(text[]) TO myctx_user;
+
+-- The saved conversations of a mailbox that are sensitive or have a sensitive file, also a deleted one. Row rules hide
+-- deleted files. The server looks in their texts for the messages that they hold.
+CREATE FUNCTION context.sensitive_conversations(p_source uuid) RETURNS SETOF uuid
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT r.id FROM context.records r
+  WHERE NOT context.is_assistant() AND context.has_scope('context:read') AND r.deleted_at IS NULL
+    AND starts_with(r.external_key, 'thread:' || replace(p_source::text, '-', '') || ':')
+    AND (r.sensitive OR EXISTS (
+      SELECT FROM context.record_links l JOIN context.records f ON f.id = l.to_id
+      WHERE l.from_id = r.id AND l.relation = 'attachment' AND f.sensitive))
+    AND context._account_record_access(r.id, context._acting_enabled_user_id()) >= 1
+$$;
+GRANT EXECUTE ON FUNCTION context.sensitive_conversations(uuid) TO myctx_user;
+
+-- Which of these imports are saved as sensitive records, also ones that the assistant cannot find. It needs an
+-- approval for them before it gets the original from the mailbox or from Paperless, with p_files also for the
+-- files. Nobody can approve one that is closed, because it is archived or in the trash. After its last day in the
+-- trash it no longer counts. p_checked is a record that the assistant adds replies to. It was checked before and keeps
+-- its files, also deleted ones, so neither counts.
+CREATE FUNCTION context.sensitive_imports(p_keys text[], p_files boolean, p_checked uuid DEFAULT null)
+RETURNS TABLE (record_id uuid, closed boolean)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT s.id, s.archived_at IS NOT NULL OR s.deleted_at IS NOT NULL FROM context._sensitive_with_keys(p_keys, p_files) s
+  WHERE context.is_assistant() AND context.has_scope('sources:read') AND (s.purge_at IS NULL OR s.purge_at > clock_timestamp())
+    AND s.id IS DISTINCT FROM p_checked AND NOT EXISTS (
+      SELECT FROM context.record_links l WHERE l.from_id = p_checked AND l.to_id = s.id AND l.relation = 'attachment')
+  ORDER BY s.id
+$$;
+GRANT EXECUTE ON FUNCTION context.sensitive_imports(text[], boolean, uuid) TO myctx_user;
+
+-- The scheduler has to find work before it knows the person. It gets no names, settings or
+-- passwords. The revision shows it whether a source changed before it was loaded.
+CREATE FUNCTION ingest.sources_to_sync() RETURNS TABLE (
+  source_id uuid, owner_user_id uuid, revision timestamp with time zone, due boolean
+)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT s.id, s.owner_user_id, s.updated_at,
+    s.kind = 'imap' AND coalesce(s.config->>'sync_mode', 'auto') <> 'manual'
+      AND (s.next_sync_at IS NULL OR s.next_sync_at <= now())
+  FROM ingest.sources s JOIN context.users u ON u.id = s.owner_user_id AND u.enabled
+  WHERE s.enabled
+  ORDER BY s.next_sync_at NULLS FIRST, s.created_at;
+$$;
+GRANT EXECUTE ON FUNCTION ingest.sources_to_sync() TO myctx_mcp;
+
+-- ingest.sources
+GRANT SELECT, INSERT, UPDATE, DELETE ON ingest.sources TO myctx_user;
+CREATE POLICY own_read ON ingest.sources FOR SELECT
+USING (owner_user_id = context.acting_user_id() AND context.has_scope('sources:read'));
+CREATE POLICY own_insert ON ingest.sources FOR INSERT
+WITH CHECK (owner_user_id = context.acting_user_id() AND context.has_scope('sources:write'));
+CREATE POLICY own_update ON ingest.sources FOR UPDATE
+USING (owner_user_id = context.acting_user_id() AND context.has_scope('sources:write'));
+CREATE POLICY own_delete ON ingest.sources FOR DELETE
+USING (owner_user_id = context.acting_user_id() AND context.has_scope('sources:write'));
+
+-- ingest.imap_cursors
+GRANT SELECT, INSERT, UPDATE, DELETE ON ingest.imap_cursors TO myctx_user;
+-- The subquery follows the rules of ingest.sources.
+CREATE POLICY own_source ON ingest.imap_cursors
+USING (
+  context.has_scope('sources:write')
+  AND EXISTS (
+    SELECT FROM ingest.sources s
+    WHERE s.id = imap_cursors.source_id
+  )
+);
+
+-- ingest.email_triage
+GRANT SELECT, INSERT, DELETE ON ingest.email_triage TO myctx_user;
+CREATE POLICY own_read ON ingest.email_triage FOR SELECT
+USING (owner_user_id = context.acting_user_id() AND context.has_scope('sources:read'));
+CREATE POLICY own_insert ON ingest.email_triage FOR INSERT
+WITH CHECK (
+  owner_user_id = context.acting_user_id()
+  AND context.has_scope('sources:write')
+  AND EXISTS (
+    SELECT FROM ingest.sources s
+    WHERE s.id = email_triage.source_id
+  )
+);
+CREATE POLICY own_delete ON ingest.email_triage FOR DELETE
+USING (owner_user_id = context.acting_user_id() AND context.has_scope('sources:write'));
+
+-- ingest.audit_log
+GRANT INSERT ON ingest.audit_log TO myctx_user;
+CREATE POLICY own_insert ON ingest.audit_log FOR INSERT
+WITH CHECK (owner_user_id = context.acting_user_id() AND context.has_scope('sources:write'));
+
+-- updated_at is the revision observed by both sync and the header cache.
+CREATE FUNCTION ingest.bump_source_revision() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    NEW.updated_at := greatest(clock_timestamp(), OLD.updated_at + interval '1 microsecond');
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER bump_source_revision BEFORE UPDATE ON ingest.sources
+FOR EACH ROW EXECUTE FUNCTION ingest.bump_source_revision();

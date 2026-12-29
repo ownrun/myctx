@@ -6,42 +6,45 @@ use axum::extract::{Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::Response;
 use axum::routing::{any, get, post};
-use myctx_core::audit::list_user_auth_audit_log;
-use myctx_core::config::Config;
-use myctx_core::error::AppError;
-use myctx_core::types::AuthAuditRow;
+use myctx_caller::ServiceError;
+use myctx_config::Config;
+use myctx_oauth::audit::{AuthAuditRow, list_user_auth_audit_log};
 use myctx_oauth::db::{
     OidcIdentityRecord, WebSessionRecord, list_user_identities, list_user_web_sessions,
 };
 use myctx_oauth::{ConsoleSessionError, WebSessionUser, encode_identity_id};
-use myctx_types::{SessionUuid, SpaceName};
+use myctx_store::approvals::activity_names;
+use myctx_types::{AgentId, RecordUuid, SessionUuid, SpaceName};
 use myctx_wire::auth::{
     AuthActivityResponse, AuthAuditEntryView, AuthIdentitiesResponse, AuthInfoResponse,
-    AuthProviderView, AuthProvidersResponse, AuthSessionsResponse, LinkIdentityPayload, LoginQuery,
-    LogoutResponse, MeResponse, UploadCapabilitiesView, UserIdentityView, WebSessionView,
+    AuthProviderView, AuthProvidersResponse, AuthSessionsResponse, ConsoleFlashError,
+    LinkIdentityPayload, LoginQuery, LogoutResponse, MeResponse, UploadCapabilitiesView,
+    UserIdentityView, WebSessionView,
 };
+use myctx_wire::endpoints;
 
 use super::sources::{SourceDefaultsView, invalidate_feed_cache, load_source_views};
 use crate::ConsoleState;
+use crate::cookies::AuthCookie;
 use crate::files::headers::verify_same_origin;
 use crate::http::ApiResult;
 use crate::http::ConsoleRouter;
+use crate::http::EndpointRouter as _;
 use crate::http::{api_error, api_json, api_reauth_error, redirect_found, redirect_with_err};
-use crate::http_util::extract_cookie;
 use crate::session::{Session, submitted_csrf_header, verify_csrf};
 
 pub fn router() -> ConsoleRouter {
     ConsoleRouter::new()
-        .route("/api/auth", get(get_api_auth))
+        .on(endpoints::GET_AUTH, get_api_auth)
         .merge(admin::router())
 }
 
 pub fn public_routes() -> ConsoleRouter {
     ConsoleRouter::new()
         .route("/login", get(get_console_login))
-        .route("/api/auth/providers", get(get_api_auth_providers))
-        .route("/api/me", get(get_api_me))
-        .route("/api/auth/logout", post(post_api_logout))
+        .on(endpoints::LIST_AUTH_PROVIDERS, get_api_auth_providers)
+        .on(endpoints::GET_ME, get_api_me)
+        .on(endpoints::LOG_OUT, post_api_logout)
         .route("/api/logout", post(post_api_logout))
         .route(
             "/api/auth/sessions/revoke-all",
@@ -57,8 +60,7 @@ fn web_session_view(
     let provider_id = config
         .auth
         .provider_by_issuer(&rec.identity_issuer)
-        .map(|p| p.id_str().to_string())
-        .unwrap_or_default();
+        .map(|p| p.id.clone());
     WebSessionView {
         id: rec.id,
         provider_id,
@@ -92,26 +94,70 @@ fn user_identity_view(rec: OidcIdentityRecord, config: &Config) -> UserIdentityV
 
 fn auth_audit_entry_view(mut r: AuthAuditRow) -> AuthAuditEntryView {
     // Present older events with today's keys without rewriting audit history.
-    let rename = match r.action.as_str() {
-        "agent.access" => Some(("items", "documents")),
-        action if action.starts_with("secret.") => Some(("item_id", "document_id")),
-        _ => None,
+    let (old, new): (&[_], _) = match r.action.as_str() {
+        "agent.access" => (&["items", "documents"], "records"),
+        action if action.starts_with("secret.") => (&["item_id", "document_id"], "record_id"),
+        _ => (&[], ""),
     };
-    if let Some((old, new)) = rename
-        && let Some(details) = r.details.as_object_mut()
-        && let Some(value) = details.remove(old)
-    {
-        details.entry(new).or_insert(value);
+    if let Some(details) = r.details.as_object_mut() {
+        old.iter().rev().for_each(|key| {
+            if let Some(value) = details.remove(*key) {
+                details.entry(new).or_insert(value);
+            }
+        });
     }
     AuthAuditEntryView {
         id: r.id,
         occurred_at: r.occurred_at,
-        action: r.action,
+        action: r.action.into_inner(),
         actor: r.actor,
         provider_id: r.provider_id,
         session_id: r.session_id,
         details: r.details,
     }
+}
+
+/// The last events of the person. The log has only IDs, so `details` gets `title` for `record_id` and `agent_name` for
+/// `agent_id`, as far as the person can still see them.
+async fn load_activity(
+    state: &ConsoleState,
+    session: &WebSessionUser,
+) -> Result<Vec<AuthAuditEntryView>, ServiceError> {
+    let mut entries: Vec<_> = list_user_auth_audit_log(&state.pools, session.user_id, 50)
+        .await?
+        .into_iter()
+        .map(auth_audit_entry_view)
+        .collect();
+    let ids = |key: &str| {
+        entries
+            .iter()
+            .filter_map(|entry| entry.details[key].as_str())
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let records: Vec<RecordUuid> = ids("record_id")
+        .iter()
+        .filter_map(|id| id.parse().ok())
+        .collect();
+    let agents: Vec<AgentId> = ids("agent_id")
+        .into_iter()
+        .filter_map(|id| AgentId::try_new(id).ok())
+        .collect();
+    let names = activity_names(&state.pools, &session.caller(), &records, &agents).await?;
+    entries
+        .iter_mut()
+        .filter_map(|entry| entry.details.as_object_mut())
+        .for_each(|details| {
+            [("record_id", "title"), ("agent_id", "agent_name")]
+                .into_iter()
+                .for_each(|(id, name)| {
+                    let found = details.get(id).and_then(|id| names.get(id.as_str()?));
+                    if let Some(found) = found.cloned() {
+                        details.insert(name.to_owned(), found.into());
+                    }
+                });
+        });
+    Ok(entries)
 }
 
 fn build_upload_capabilities(state: &ConsoleState) -> UploadCapabilitiesView {
@@ -154,7 +200,7 @@ fn parse_fresh_flag(raw: Option<&str>) -> bool {
 }
 
 fn attach_session_clear_headers(state: &ConsoleState, mut resp: Response) -> Response {
-    let clear_cookie = state.oauth.build_clear_web_session_cookie();
+    let clear_cookie = AuthCookie::WebSession.clear(&state.config);
     if let Ok(val) = HeaderValue::from_str(&clear_cookie) {
         resp.headers_mut().append(header::SET_COOKIE, val);
     }
@@ -202,8 +248,9 @@ async fn get_console_login(
     };
 
     match login_res {
-        Ok((url, set_cookie)) => {
-            let mut resp = redirect_found(&url);
+        Ok(start) => {
+            let mut resp = redirect_found(&start.authorize_url);
+            let set_cookie = AuthCookie::AuthTx.set(&state.config, &start.tx_token);
             if let Ok(val) = HeaderValue::from_str(&set_cookie) {
                 resp.headers_mut().append(header::SET_COOKIE, val);
             }
@@ -211,7 +258,7 @@ async fn get_console_login(
         }
         Err(err) => {
             tracing::error!(error = %err, "failed to start OIDC web login for /");
-            redirect_with_err("Unable to start sign-in. Please retry.")
+            redirect_with_err(ConsoleFlashError::SignInStartFailed)
         }
     }
 }
@@ -231,10 +278,6 @@ async fn get_api_auth_providers(State(state): State<Arc<ConsoleState>>) -> Respo
     api_json(StatusCode::OK, &AuthProvidersResponse { providers })
 }
 
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the sign-in audit log lives in mcp.*"
-)]
 async fn get_api_auth(
     State(state): State<Arc<ConsoleState>>,
     Session(session): Session,
@@ -259,7 +302,7 @@ async fn get_api_auth(
             )
         })?;
 
-    let audit_rows = list_user_auth_audit_log(state.pools.main_pool(), session.user_id, 50)
+    let audit_log = load_activity(&state, &session)
         .await
         .map_err(|err| {
             tracing::error!(error = %err, db_role = %session.db_role, "failed listing user auth audit log");
@@ -277,11 +320,9 @@ async fn get_api_auth(
         .into_iter()
         .map(|rec| user_identity_view(rec, &state.config))
         .collect();
-    let audit_log: Vec<AuthAuditEntryView> =
-        audit_rows.into_iter().map(auth_audit_entry_view).collect();
     let fresh_auth_until = session.fresh_auth_until(state.config.auth.sessions.fresh_auth_ttl);
     let target_space = SpaceName::try_new(session.db_role.as_str())
-        .map_err(|err| AppError::Internal(err.into()))?;
+        .map_err(|err| ServiceError::Internal(err.into()))?;
 
     Ok(api_json(
         StatusCode::OK,
@@ -303,17 +344,15 @@ async fn get_api_auth(
 
 async fn get_api_me(State(state): State<Arc<ConsoleState>>, headers: HeaderMap) -> Response {
     let sources_enabled = state.sources.is_some();
-    let allow_secrets = state.config.server.allow_secrets;
     let oidc_display_name = state.config.auth.default_provider().display_name.clone();
 
-    let session = match extract_cookie(&headers, state.oauth.web_session_cookie_name()) {
+    let session = match AuthCookie::WebSession.read(&state.config, &headers) {
         None => {
             return api_json(
                 StatusCode::OK,
                 &MeResponse::SignedOut {
                     authenticated: false,
                     sources_enabled,
-                    allow_secrets,
                     oidc_display_name,
                 },
             );
@@ -326,7 +365,6 @@ async fn get_api_me(State(state): State<Arc<ConsoleState>>, headers: HeaderMap) 
                     &MeResponse::SignedOut {
                         authenticated: false,
                         sources_enabled,
-                        allow_secrets,
                         oidc_display_name,
                     },
                 );
@@ -376,7 +414,6 @@ async fn get_api_me(State(state): State<Arc<ConsoleState>>, headers: HeaderMap) 
         &MeResponse::SignedIn {
             authenticated: true,
             sources_enabled,
-            allow_secrets,
             user_id: session.user_id,
             user: username,
             display_name: session.display_name,
@@ -396,7 +433,7 @@ async fn post_api_logout(State(state): State<Arc<ConsoleState>>, headers: Header
     }
 
     let mut logout_url: Option<String> = None;
-    if let Some(raw_token) = extract_cookie(&headers, state.oauth.web_session_cookie_name())
+    if let Some(raw_token) = AuthCookie::WebSession.read(&state.config, &headers)
         && let Ok(session) = state.oauth.verify_web_session(raw_token).await
     {
         if !verify_csrf(&session, submitted_csrf_header(&headers)) {

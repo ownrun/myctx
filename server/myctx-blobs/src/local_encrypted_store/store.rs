@@ -2,13 +2,12 @@ use std::io::{ErrorKind, Read as _, Seek as _, SeekFrom};
 use std::path::Path;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use anyhow::{Context as _, Result};
-use myctx_config::{FilesConfig, LocalEncryptedConfig};
 use myctx_types::blob::{
-    BlobDeleteBatchResult, BlobError, BlobListPage, BlobMeta, BlobPutResult, BlobRef, BoxFuture,
-    LCB2_FOOTER_BYTES,
+    BlobDeleteBatchResult, BlobError, BlobListEntry, BlobListPage, BlobMeta, BlobPutResult,
+    BlobRef, BoxFuture, LCB2_FOOTER_BYTES,
 };
 use myctx_types::{BlobId, StoreId, StoreName};
 use secrecy::SecretString;
@@ -24,38 +23,30 @@ use super::marker::{LocalStoreMarker, read_and_validate_marker};
 use crate::blob_store::{BlobRangeStream, BlobStore, BlobStoreGc};
 use crate::crypto::{AuthenticatedLcb2Footer, StoreKeyRuntime, plan_lcb2_range};
 use crate::encrypted_store::{extract_encrypted_blob_id, resolve_write_gen_kek};
+use crate::layout::check_local_encrypted_no_cas_artifacts;
 use crate::lcb2_codec::{
     VerifiedBlobReport, build_lcb2_decrypt_stream, decrypt_small_lcb2_to_range_stream,
     encrypt_lcb2_stream_to_writer, open_and_validate_lcb2_footer,
     open_runtime_from_envelope_backend, verify_lcb2_blob_with_footer,
 };
+use crate::options::LocalEncryptedOptions;
 use crate::safe_fs::{
-    DEFAULT_LOCK_TIMEOUT, DirIdentity, MAINTENANCE_LOCK_FILE, PublishMethod, SafeDir,
-    StoreLockGuard, StoreLockMode, acquire_store_lock, check_local_encrypted_no_cas_artifacts,
-    checked_stat_effective_timestamp, invalid_timestamp_sentinel, sync_fd,
-    try_acquire_shared_store_lock_sync,
+    DirIdentity, PublishMethod, SafeDir, checked_stat_effective_timestamp,
+    invalid_timestamp_sentinel, sync_fd,
 };
 
 /// Application-encrypted (`age 0.13` PQ + `LCB2`) local filesystem blob store (RFC 0008 Section 5).
 #[derive(Clone)]
 pub struct LocalEncryptedBlobStore {
     store_name: StoreName,
-    store_config: LocalEncryptedConfig,
+    options: LocalEncryptedOptions,
     root_dir: SafeDir,
     blobs_dir: SafeDir,
     tmp_dir: SafeDir,
     keys_dir: SafeDir,
     marker: LocalStoreMarker,
     runtime: Arc<StoreKeyRuntime>,
-    upload_cutoff_bytes: u64,
     loaded_identity_count: usize,
-}
-
-#[cfg(test)]
-#[derive(Default)]
-pub struct PutPublishTestHooks {
-    pub after_lock_before_publish: Option<Box<dyn FnOnce() + Send>>,
-    pub after_publish_before_unlock: Option<Box<dyn FnOnce() + Send>>,
 }
 
 impl std::fmt::Debug for LocalEncryptedBlobStore {
@@ -86,72 +77,89 @@ pub fn open_verified_local_root(
     Ok((root_dir, marker))
 }
 
+/// The checked folders of an initialized encrypted local store. Opening them changes nothing.
+pub struct LocalEncryptedDirs {
+    pub root: SafeDir,
+    pub marker: LocalStoreMarker,
+    pub keys: SafeDir,
+    pub blobs: SafeDir,
+    pub tmp: SafeDir,
+}
+
+impl LocalEncryptedDirs {
+    pub fn open(store_name: &StoreName, blob_dir: &Path, store_id: StoreId) -> Result<Self> {
+        let (root, marker) = open_verified_local_root(
+            blob_dir,
+            store_name,
+            store_id,
+            false,
+            &format!(
+                "encrypted local store {store_name:?} root {} is missing, symlinked, or not mode 0700 \
+                 (serve never auto-initializes encrypted stores; run `myctx keys --store {store_name} init`)",
+                blob_dir.display(),
+            ),
+        )?;
+        let keys = root.open_child_dir("keys", true).with_context(|| {
+            format!("encrypted local store {store_name:?} missing 0700 keys/ directory")
+        })?;
+        let blobs = root.open_child_dir("blobs", true).with_context(|| {
+            format!("encrypted local store {store_name:?} missing 0700 blobs/ directory")
+        })?;
+        // A backup does not contain this one.
+        let tmp = root.open_child_dir(".tmp", true).with_context(|| {
+            format!(
+                "encrypted local store {store_name:?} missing 0700 .tmp/ directory (after a restore, \
+                 recreate it empty while stopped, owned by the service account)"
+            )
+        })?;
+        Ok(Self {
+            root,
+            marker,
+            keys,
+            blobs,
+            tmp,
+        })
+    }
+}
+
 impl LocalEncryptedBlobStore {
     /// Open an already-initialized encrypted local store (NEVER auto-initializes or sweeps `.tmp/`).
     ///
     /// - Fails closed before any mutation if `sha256` exists, if `<blob_dir>` is missing/symlink/
     ///   permissive, or if `.myctx-store` is missing or has a mismatched `store_id`.
     /// - Eagerly decrypts and constant-time commitment-verifies every generation in
-    ///   `store_config.encryption.generations`, then immediately drops & zeroizes private identities.
+    ///   `options.encryption.generations`, then immediately drops & zeroizes private identities.
     pub async fn open(
         store_name: StoreName,
-        store_config: LocalEncryptedConfig,
-        files_config: &FilesConfig,
+        options: LocalEncryptedOptions,
         identities_raw: &SecretString,
     ) -> Result<Self> {
-        let expected_store_id = store_config.encryption.require_store_id()?;
-        let (root_dir, marker) = open_verified_local_root(
-            &store_config.blob_dir,
-            &store_name,
-            expected_store_id,
-            false,
-            &format!(
-                "encrypted local store {:?} root {} is missing, symlinked, or not mode 0700 \
-                 (serve never auto-initializes encrypted stores; run `myctx keys --store {} init`)",
-                store_name,
-                store_config.blob_dir.display(),
-                store_name
-            ),
-        )?;
-        let keys_dir = root_dir.open_child_dir("keys", true).with_context(|| {
-            format!("encrypted local store {store_name:?} missing 0700 keys/ directory")
-        })?;
-        let blobs_dir = root_dir.open_child_dir("blobs", true).with_context(|| {
-            format!("encrypted local store {store_name:?} missing 0700 blobs/ directory")
-        })?;
-        let tmp_dir = root_dir.open_child_dir(".tmp", true).with_context(|| {
-            format!("encrypted local store {store_name:?} missing 0700 .tmp/ directory")
-        })?;
-        // Verify permanent `.maintenance.lock` exists as regular 0600/0400 file without mutating.
-        let _lock_check = root_dir
-            .open_existing_lock_file(MAINTENANCE_LOCK_FILE, false)
-            .with_context(|| {
-                format!(
-                    "encrypted local store {store_name:?} missing or invalid {MAINTENANCE_LOCK_FILE} (recreate 0600 {MAINTENANCE_LOCK_FILE} while stopped)"
-                )
-            })?;
+        let LocalEncryptedDirs {
+            root: root_dir,
+            marker,
+            keys: keys_dir,
+            blobs: blobs_dir,
+            tmp: tmp_dir,
+        } = LocalEncryptedDirs::open(&store_name, &options.blob_dir, options.encryption.store_id)?;
 
         let env_backend = LocalKeyEnvelopeBackend::new(keys_dir.clone());
         let (runtime, loaded_identity_count) = open_runtime_from_envelope_backend(
             &store_name,
-            &store_config.encryption,
+            &options.encryption,
             &env_backend,
             identities_raw,
         )
         .await?;
 
-        let upload_cutoff_bytes = files_config.upload_cutoff_bytes;
-
         Ok(Self {
             store_name,
-            store_config,
+            options,
             root_dir,
             blobs_dir,
             tmp_dir,
             keys_dir,
             marker,
             runtime,
-            upload_cutoff_bytes,
             loaded_identity_count,
         })
     }
@@ -160,8 +168,8 @@ impl LocalEncryptedBlobStore {
         &self.store_name
     }
 
-    pub fn store_config(&self) -> &LocalEncryptedConfig {
-        &self.store_config
+    pub fn options(&self) -> &LocalEncryptedOptions {
+        &self.options
     }
 
     pub fn root(&self) -> &Path {
@@ -188,49 +196,6 @@ impl LocalEncryptedBlobStore {
         LocalKeyEnvelopeBackend::new(self.keys_dir.clone())
     }
 
-    /// Acquire a shared write lock on `<blob_dir>/.maintenance.lock` (held across staging through
-    /// PostgreSQL commit).
-    pub async fn acquire_write_lock(&self) -> Result<StoreLockGuard, BlobError> {
-        self.acquire_write_lock_with_timeout(DEFAULT_LOCK_TIMEOUT)
-            .await
-    }
-
-    /// Acquire a shared write lock with an explicit bounded timeout.
-    pub async fn acquire_write_lock_with_timeout(
-        &self,
-        timeout: Duration,
-    ) -> Result<StoreLockGuard, BlobError> {
-        acquire_store_lock(
-            &self.root_dir,
-            &self.store_name,
-            StoreLockMode::Shared,
-            timeout,
-            false,
-        )
-        .await
-    }
-
-    /// Acquire an exclusive maintenance lock on `<blob_dir>/.maintenance.lock`.
-    pub async fn acquire_exclusive_lock(&self) -> Result<StoreLockGuard, BlobError> {
-        self.acquire_exclusive_lock_with_timeout(DEFAULT_LOCK_TIMEOUT)
-            .await
-    }
-
-    /// Acquire an exclusive maintenance lock with an explicit bounded timeout.
-    pub async fn acquire_exclusive_lock_with_timeout(
-        &self,
-        timeout: Duration,
-    ) -> Result<StoreLockGuard, BlobError> {
-        acquire_store_lock(
-            &self.root_dir,
-            &self.store_name,
-            StoreLockMode::Exclusive,
-            timeout,
-            false,
-        )
-        .await
-    }
-
     /// Mount-aware readiness check for `/readyz` (RFC 0008 Section 6.3): re-stats `<blob_dir>` to assert
     /// `(st_dev, st_ino)` matches the pinned boot descriptor and confirms `.myctx-store` is
     /// still readable with matching `store_id`.
@@ -247,7 +212,11 @@ impl LocalEncryptedBlobStore {
 
     /// Construct an identity-free [`LocalEncryptedGcStore`] handle for this store.
     pub fn gc_store(&self) -> Result<LocalEncryptedGcStore> {
-        LocalEncryptedGcStore::open(self.store_name.clone(), self.store_config.clone())
+        LocalEncryptedGcStore::open(
+            self.store_name.clone(),
+            &self.options.blob_dir,
+            self.options.encryption.store_id,
+        )
     }
 
     fn extract_blob_id(&self, blob_ref: &BlobRef) -> Result<BlobId, BlobError> {
@@ -264,7 +233,7 @@ impl LocalEncryptedBlobStore {
     ) -> Result<BlobPutResult, BlobError> {
         let (gen_id, gen_kek) = resolve_write_gen_kek(
             &self.store_name,
-            self.store_config.encryption.recipient_policy,
+            self.options.encryption.recipient_policy,
             &self.runtime,
             Some(target_gen_id),
         )?;
@@ -278,25 +247,6 @@ impl LocalEncryptedBlobStore {
         max_bytes: u64,
         gen_id: u32,
         gen_kek: Zeroizing<[u8; 32]>,
-    ) -> Result<BlobPutResult, BlobError> {
-        self.put_with_resolved_gen_inner(
-            reader,
-            max_bytes,
-            gen_id,
-            gen_kek,
-            #[cfg(test)]
-            PutPublishTestHooks::default(),
-        )
-        .await
-    }
-
-    async fn put_with_resolved_gen_inner(
-        &self,
-        reader: Pin<Box<dyn AsyncRead + Send>>,
-        max_bytes: u64,
-        gen_id: u32,
-        gen_kek: Zeroizing<[u8; 32]>,
-        #[cfg(test)] hooks: PutPublishTestHooks,
     ) -> Result<BlobPutResult, BlobError> {
         let store_id = self.runtime.store_id();
         let blob_id = BlobId::now_v7();
@@ -345,25 +295,14 @@ impl LocalEncryptedBlobStore {
 
         // Ensure shard directories + concurrent shard durability barrier + atomic no-replace publish.
         // Keep `tmp_guard` owned on the outer async future (disarming ONLY after publish succeeds)
-        // so cancellation before publish unlinks the `.part` file via `Drop`, AND acquire a
-        // non-blocking shared flock on `.maintenance.lock` inside the blocking closure (failing
-        // closed if an exclusive maintenance lock is held and keeping that fd held until publish +
-        // sync + unlink finishes even if the outer future drops mid-publish).
+        // so cancellation before publish unlinks the `.part` file via `Drop`.
         let (hh, jj) = blob_id.shard_components();
-        let root_dir = self.root_dir.clone();
-        let store_name = self.store_name.clone();
         let blobs_dir = self.blobs_dir.clone();
         let tmp_dir = self.tmp_dir.clone();
         let part_name_pub = part_name.clone();
         let blob_name_pub = blob_name.clone();
 
         tokio::task::spawn_blocking(move || -> Result<(), BlobError> {
-            let _publish_lock = try_acquire_shared_store_lock_sync(&root_dir, &store_name)?;
-            #[cfg(test)]
-            if let Some(hook) = hooks.after_lock_before_publish {
-                hook();
-            }
-
             let hh_dir = blobs_dir
                 .ensure_child_dir_0700(&hh)
                 .map_err(BlobError::Internal)?;
@@ -392,10 +331,6 @@ impl LocalEncryptedBlobStore {
             };
             if method == PublishMethod::RenameNoReplace {
                 tmp_dir.sync().map_err(BlobError::Io)?;
-            }
-            #[cfg(test)]
-            if let Some(hook) = hooks.after_publish_before_unlock {
-                hook();
             }
             Ok(())
         })
@@ -534,7 +469,7 @@ impl BlobStore for LocalEncryptedBlobStore {
         Box::pin(async move {
             let (gen_id, gen_kek) = resolve_write_gen_kek(
                 &self.store_name,
-                self.store_config.encryption.recipient_policy,
+                self.options.encryption.recipient_policy,
                 &self.runtime,
                 None,
             )?;
@@ -570,7 +505,7 @@ impl BlobStore for LocalEncryptedBlobStore {
             // exact same pinned file descriptor before returning the stream.
             if plan.start == 0
                 && plan.content_length == footer.header.plaintext_len
-                && footer.header.plaintext_len <= self.upload_cutoff_bytes
+                && footer.header.plaintext_len <= self.options.upload_cutoff_bytes
                 && let Ok(ct_usize) = usize::try_from(total_ct_len)
             {
                 let runtime = self.runtime.clone();
@@ -670,11 +605,11 @@ impl BlobStoreGc for LocalEncryptedBlobStore {
 
     fn delete_batch(
         &self,
-        blobs: &[BlobRef],
+        blobs: &[BlobListEntry],
     ) -> BoxFuture<'_, Result<BlobDeleteBatchResult, BlobError>> {
         let blobs_dir = self.blobs_dir.clone();
         let store_name = self.store_name.clone();
-        let blobs = blobs.to_vec();
+        let blobs: Vec<BlobRef> = blobs.iter().map(|b| b.blob_ref.clone()).collect();
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
                 delete_local_encrypted_blobs_batch_sync(&blobs_dir, &store_name, &blobs)
@@ -683,18 +618,4 @@ impl BlobStoreGc for LocalEncryptedBlobStore {
             .map_err(|e| BlobError::Internal(anyhow::anyhow!("delete_batch task failed: {e}")))?
         })
     }
-}
-
-#[cfg(test)]
-pub async fn put_with_resolved_gen_for_test(
-    store: &LocalEncryptedBlobStore,
-    reader: Pin<Box<dyn AsyncRead + Send>>,
-    max_bytes: u64,
-    gen_id: u32,
-    gen_kek: Zeroizing<[u8; 32]>,
-    hooks: PutPublishTestHooks,
-) -> Result<BlobPutResult, BlobError> {
-    store
-        .put_with_resolved_gen_inner(reader, max_bytes, gen_id, gen_kek, hooks)
-        .await
 }

@@ -1,12 +1,12 @@
 use jiff::SignedDuration;
 use jiff::Timestamp;
-use myctx_core::types::AuthAuditAction;
 
 use super::OAuthState;
 use super::oidc::{
     JWT_CLOCK_SKEW, OidcProviderRuntime, discover_oidc_provider, verify_backchannel_logout_token,
 };
 use super::repo::LogoutRequest;
+use crate::audit::AuthAuditAction;
 
 const BCL_JTI_RETENTION: SignedDuration = SignedDuration::from_hours(24);
 
@@ -70,20 +70,20 @@ impl Backchannel<'_> {
             .and_then(|ts| Timestamp::from_second(ts).ok()?.checked_add(skew).ok())
             .unwrap_or_else(|| Timestamp::now() + BCL_JTI_RETENTION);
 
+        let Ok(issued_at) = Timestamp::from_second(claims.iat) else {
+            return Err(LogoutError::Invalid("Invalid logout_token."));
+        };
         let request = LogoutRequest {
             issuer: canonical_issuer,
             jti: claims.jti.trim(),
+            issued_at,
             expires_at: jti_expires_at,
             sid: claims
                 .sid
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty()),
-            subject: claims
-                .sub
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty()),
+            subject: claims.sub.as_deref(),
         };
         let outcome = match state.repo.apply_logout(&request).await {
             Ok(Some(outcome)) => outcome,

@@ -1,13 +1,13 @@
-use myctx_core::error::AppError;
-use myctx_types::UploadFilename;
+use myctx_caller::ServiceError;
 pub use myctx_types::mime::{
     INLINE_PREVIEW_MIMES, SniffedMime, default_extension_for_mime, is_inline_preview_allowed,
-    normalize_and_validate_mime_type, sanitize_filename, sniff_mime,
+    sniff_mime,
 };
+use myctx_types::{MimeType, UploadFilename};
 
 /// Resolve the stored `mime_type` for programmatic raw/direct uploads:
 /// - If `explicit_mime` is provided (and non-blank), normalize and validate it against the
-///   PostgreSQL `vault.files.mime_type` regex (rejecting malformed values with `400 Bad Request`).
+///   rules of [`MimeType`] (rejecting malformed values with `400 Bad Request`).
 ///   When a generic transport MIME (`application/octet-stream` or `application/x-www-form-urlencoded`,
 ///   e.g. `curl --data-binary`) is sent for bytes whose magic header matches a known binary format
 ///   (PDF/JPEG/PNG/GIF/WebP/HEIC), upgrade to the sniffed MIME type.
@@ -17,13 +17,13 @@ pub fn resolve_upload_mime(
     explicit_mime: Option<&str>,
     head: &[u8],
     is_text: bool,
-) -> Result<String, AppError> {
+) -> Result<String, ServiceError> {
     let sniffed = sniff_mime(head).map(|s| s.mime);
     if let Some(raw) = explicit_mime {
         let trimmed = raw.trim();
         if !trimmed.is_empty() {
-            let normalized = normalize_and_validate_mime_type(trimmed).ok_or_else(|| {
-                AppError::BadRequest(
+            let normalized = MimeType::from_header(trimmed).map_err(|_invalid| {
+                ServiceError::BadRequest(
                     "Invalid mime_type format (expected lowercase type/subtype such as application/pdf or text/plain)."
                         .to_string(),
                 )
@@ -36,7 +36,7 @@ pub fn resolve_upload_mime(
             {
                 return Ok(detected.to_string());
             }
-            return Ok(normalized);
+            return Ok(normalized.into_inner());
         }
     }
 
@@ -52,8 +52,8 @@ pub fn resolve_upload_mime(
 /// Sanitize a required caller-supplied filename (`X-Filename`, `?filename=`, or `upload_file`),
 /// rejecting empty or traversal/control-only inputs with `400 Bad Request` instead of silently
 /// fabricating `upload.<ext>`.
-pub fn extract_and_validate_filename(raw: &str) -> Result<String, AppError> {
-    Ok(UploadFilename::try_from_path(raw)?.into_inner())
+pub fn extract_and_validate_filename(raw: &str) -> Result<UploadFilename, ServiceError> {
+    Ok(UploadFilename::try_from_path(raw)?)
 }
 
 /// Apply upload MIME & canonical filename extension policy to an ALREADY-validated filename:
@@ -72,20 +72,19 @@ pub fn enforce_upload_mime_policy(
     declared_mime: Option<&str>,
     prefix: &[u8],
     strict_mime_allowlist: bool,
-) -> Result<(String, String), AppError> {
+) -> Result<(UploadFilename, String), ServiceError> {
     let resolved_mime = resolve_upload_mime(declared_mime, prefix, false)?;
     if strict_mime_allowlist {
         let sniff_ok = sniff_mime(prefix).is_some_and(|s| s.mime == resolved_mime)
             && is_inline_preview_allowed(&resolved_mime);
         if !sniff_ok {
-            return Err(AppError::UnsupportedMediaType(
+            return Err(ServiceError::UnsupportedMediaType(
                 "Unsupported file type. Allowed formats: PDF, JPEG, PNG, GIF, WebP, HEIC."
                     .to_string(),
             ));
         }
     }
-    let adjusted_filename =
-        UploadFilename::try_with_mime(sanitized_filename, &resolved_mime)?.into_inner();
+    let adjusted_filename = UploadFilename::try_with_mime(sanitized_filename, &resolved_mime)?;
     Ok((adjusted_filename, resolved_mime))
 }
 
@@ -99,10 +98,10 @@ pub fn resolve_and_enforce_upload_policy(
     declared_mime: Option<&str>,
     prefix: &[u8],
     strict_mime_allowlist: bool,
-) -> Result<(String, String), AppError> {
+) -> Result<(UploadFilename, String), ServiceError> {
     let validated_filename = extract_and_validate_filename(raw_filename)?;
     enforce_upload_mime_policy(
-        &validated_filename,
+        validated_filename.as_str(),
         declared_mime,
         prefix,
         strict_mime_allowlist,
@@ -158,7 +157,7 @@ mod tests {
         // Malformed explicit MIME rejected with BadRequest
         assert!(matches!(
             resolve_upload_mime(Some("not a mime"), plain, false),
-            Err(AppError::BadRequest(_))
+            Err(ServiceError::BadRequest(_))
         ));
         Ok(())
     }
@@ -180,7 +179,7 @@ mod tests {
             Some(name) => assert_eq!(extract_and_validate_filename(raw)?, name),
             None => assert!(matches!(
                 extract_and_validate_filename(raw),
-                Err(AppError::Validation(_))
+                Err(ServiceError::Validation(_))
             )),
         }
         Ok(())
@@ -202,7 +201,7 @@ mod tests {
         let plain_prefix = b"just plain text without magic";
         assert!(matches!(
             resolve_and_enforce_upload_policy("notes.txt", Some("text/plain"), plain_prefix, true),
-            Err(AppError::UnsupportedMediaType(_))
+            Err(ServiceError::UnsupportedMediaType(_))
         ));
         let (txt_name, txt_mime) = resolve_and_enforce_upload_policy(
             "notes.txt",
@@ -225,15 +224,20 @@ mod tests {
 
         // Part-1 MIME policy enforcement MUST preserve `.report.pdf` instead of stripping the
         // leading dot a second time into `report.pdf`.
-        let (part1_name, part1_mime) =
-            enforce_upload_mime_policy(&init_name, Some("application/pdf"), pdf_prefix, true)?;
+        let (part1_name, part1_mime) = enforce_upload_mime_policy(
+            init_name.as_str(),
+            Some("application/pdf"),
+            pdf_prefix,
+            true,
+        )?;
         assert_eq!(part1_name, ".report.pdf");
         assert_eq!(part1_mime, "application/pdf");
 
         // Similarly, `. .` -> `.` on init must NOT be rejected as empty on part-1 MIME enforcement.
         let dot_init = extract_and_validate_filename(". .")?;
         assert_eq!(dot_init, ".");
-        let (dot_name, dot_mime) = enforce_upload_mime_policy(&dot_init, None, pdf_prefix, true)?;
+        let (dot_name, dot_mime) =
+            enforce_upload_mime_policy(dot_init.as_str(), None, pdf_prefix, true)?;
         assert_eq!(dot_name, "..pdf");
         assert_eq!(dot_mime, "application/pdf");
         Ok(())

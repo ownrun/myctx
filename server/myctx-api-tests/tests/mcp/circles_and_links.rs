@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD as B64_STD, URL_SAFE_NO_PAD as B64_URL};
 use http::{StatusCode, header};
-use myctx_postgres_tests::begin_role_tx;
+use myctx_database_tests::begin_role_tx;
 use myctx_test_support::fixtures::{
     TestServer, build_multipart_body, count_disk_blobs, header_str, json_arr, json_str, json_uuid,
 };
@@ -107,7 +107,7 @@ pub async fn circles_and_acls(
             alice_jwt,
             "manage_circle",
             json!({
-                "action": "invite",
+                "action": "add_member",
                 "circle": "parents",
                 "member": env.bob_role,
                 "role": "owner",
@@ -122,7 +122,7 @@ pub async fn circles_and_acls(
             alice_jwt,
             "manage_circle",
             json!({
-                "action": "invite",
+                "action": "add_member",
                 "circle": "parents",
                 "member": env.kid_role,
                 "role": "read",
@@ -137,7 +137,7 @@ pub async fn circles_and_acls(
         alice_jwt,
         "manage_circle",
         json!({
-            "action": "set_role",
+            "action": "set_member_role",
             "circle": "parents",
             "member": env.bob_role,
             "role": "write",
@@ -150,7 +150,7 @@ pub async fn circles_and_acls(
         alice_jwt,
         "manage_circle",
         json!({
-            "action": "remove",
+            "action": "remove_member",
             "circle": "parents",
             "member": env.bob_role,
             "reason": "attempt co-owner remove"
@@ -158,11 +158,16 @@ pub async fn circles_and_acls(
         "CANNOT_MODIFY_CO_OWNER",
     )
     .await?;
+    // Her usual token has no rights for files, which is refused before the role counts.
+    let kid_with_files = env.mint_jwt_with_scopes(
+        "rauthy-sub-kid",
+        "context:read context:write vault:read vault:write sharing:write",
+    )?;
     env.tool_err(
-        kid_jwt,
+        &kid_with_files,
         "manage_circle",
         json!({
-            "action": "set_role",
+            "action": "set_member_role",
             "circle": "parents",
             "member": env.kid_role,
             "role": "owner",
@@ -177,7 +182,7 @@ pub async fn circles_and_acls(
             alice_jwt,
             "manage_circle",
             json!({
-                "action": "set_role",
+                "action": "set_member_role",
                 "circle": "parents",
                 "member": env.kid_role,
                 "role": "write",
@@ -196,7 +201,7 @@ pub async fn circles_and_acls(
             alice_jwt,
             "manage_circle",
             json!({
-                "action": "remove",
+                "action": "remove_member",
                 "circle": "parents",
                 "member": env.kid_role,
                 "reason": "remove kid from parents"
@@ -209,7 +214,7 @@ pub async fn circles_and_acls(
     let auto_co_document = env
         .tool_ok(
             alice_jwt,
-            "save_document",
+            "save_record",
             json!({
                 "space": "parents",
                 "title": "House Deed",
@@ -222,11 +227,7 @@ pub async fn circles_and_acls(
     let auto_co_document_id = json_str(&auto_co_document, "id")?.to_string();
 
     let auto_co_get = env
-        .tool_ok(
-            bob_jwt,
-            "get_document",
-            json!({ "id": auto_co_document_id }),
-        )
+        .tool_ok(bob_jwt, "get_record", json!({ "id": auto_co_document_id }))
         .await?;
     assert_eq!(auto_co_get["my_access"], "owner");
     assert!(
@@ -235,23 +236,27 @@ pub async fn circles_and_acls(
             .any(|m| m["member"] == env.bob_role && m["role"] == "owner")
     );
 
-    // Managing a circle needs only the documented scopes.
-    let sharing_jwt =
-        &env.mint_jwt_with_scopes("rauthy-sub-alice", "context:read sharing:write")?;
-    let parents_arch = env
-        .tool_ok(
-            sharing_jwt,
-            "manage_circle",
-            json!({ "action": "archive", "circle": "parents", "reason": "archive parents circle" }),
-        )
-        .await?;
+    // Managing a circle needs only the documented scopes, which include those for what it shares.
+    let archive =
+        json!({ "action": "archive", "circle": "parents", "reason": "archive parents circle" });
+    for missing in ["context:write", "vault:write"] {
+        let scopes = "context:read context:write vault:read vault:write sharing:write";
+        let jwt = env.mint_jwt_with_scopes("rauthy-sub-alice", &scopes.replace(missing, ""))?;
+        env.tool_err(&jwt, "manage_circle", archive.clone(), "INSUFFICIENT_SCOPE")
+            .await?;
+    }
+    let sharing_jwt = &env.mint_jwt_with_scopes(
+        "rauthy-sub-alice",
+        "context:read context:write vault:read vault:write sharing:write",
+    )?;
+    let parents_arch = env.tool_ok(sharing_jwt, "manage_circle", archive).await?;
     assert!(parents_arch["archived_at"].is_string());
 
     env.tool_err(
         alice_jwt,
         "manage_circle",
         json!({
-            "action": "invite",
+            "action": "add_member",
             "circle": "parents",
             "member": env.kid_role,
             "role": "read",
@@ -262,11 +267,7 @@ pub async fn circles_and_acls(
     .await?;
 
     let bob_still_owner = env
-        .tool_ok(
-            bob_jwt,
-            "get_document",
-            json!({ "id": auto_co_document_id }),
-        )
+        .tool_ok(bob_jwt, "get_record", json!({ "id": auto_co_document_id }))
         .await?;
     assert_eq!(bob_still_owner["my_access"], "owner");
 
@@ -295,7 +296,7 @@ pub async fn circles_and_acls(
         sharing_jwt,
         "manage_circle",
         json!({
-            "action": "invite",
+            "action": "add_member",
             "circle": "trip2027",
             "member": env.bob_role,
             "role": "owner",
@@ -312,11 +313,11 @@ pub async fn circles_and_acls(
         .await?;
     assert!(bob_left_trip["my_role"].is_null());
 
-    // 10.3 save_document with create-only `co_owners` + `circles`
+    // 10.3 save_record with create-only `co_owners` + `circles`
     let co_created = env
         .tool_ok(
             alice_jwt,
-            "save_document",
+            "save_record",
             json!({
                 "title": "Shared Itinerary",
                 "body": "Itinerary created with co_owners and read-capped circle.",
@@ -331,7 +332,7 @@ pub async fn circles_and_acls(
     let co_document_id = json_str(&co_created, "id")?.to_string();
 
     let co_document_got = env
-        .tool_ok(alice_jwt, "get_document", json!({ "id": co_document_id }))
+        .tool_ok(alice_jwt, "get_record", json!({ "id": co_document_id }))
         .await?;
     assert_eq!(co_document_got["my_access"], "owner");
     assert_eq!(json_arr(&co_document_got, "members")?.len(), 2);
@@ -341,10 +342,10 @@ pub async fn circles_and_acls(
 
     env.tool_err(
         alice_jwt,
-        "save_document",
+        "save_record",
         json!({
             "id": co_document_id,
-            "expected_version": 1,
+            "expected_revision": 1,
             "body": "updated",
             "co_owners": [env.kid_role],
             "reason": "must reject co_owners on update"
@@ -354,10 +355,10 @@ pub async fn circles_and_acls(
     .await?;
     env.tool_err(
         alice_jwt,
-        "save_document",
+        "save_record",
         json!({
             "id": co_document_id,
-            "expected_version": 1,
+            "expected_revision": 1,
             "body": "updated",
             "circles": [{ "circle": "parents", "access": "read" }],
             "reason": "must reject circles on update"
@@ -369,7 +370,7 @@ pub async fn circles_and_acls(
     // Joint document ownership rules
     env.tool_err(
         alice_jwt,
-        "manage_document_access",
+        "manage_record_access",
         json!({
             "id": co_document_id,
             "action": "remove_member",
@@ -382,7 +383,7 @@ pub async fn circles_and_acls(
     let bob_left_document = env
         .tool_ok(
             bob_jwt,
-            "manage_document_access",
+            "manage_record_access",
             json!({ "id": co_document_id, "action": "leave", "reason": "bob leaves co-owned document" }),
         )
         .await?;
@@ -390,17 +391,17 @@ pub async fn circles_and_acls(
 
     env.tool_err(
         alice_jwt,
-        "manage_document_access",
+        "manage_record_access",
         json!({ "id": co_document_id, "action": "leave", "reason": "last owner cannot leave" }),
         "LAST_OWNER_PROTECTED",
     )
     .await?;
 
-    // 10.4 Fine-grained ACLs: secret gate, history hiding, read-only enforcement, post-mint demotion, circle read cap
+    // 10.4 Fine-grained ACLs: files on their own, history hiding, read-only enforcement, post-mint demotion, circle read cap
     let acl_v1 = env
         .tool_ok(
             alice_jwt,
-            "save_document",
+            "save_record",
             json!({
                 "title": "ACL Protected Doc",
                 "body": "Version 1 private draft that must stay hidden from later shares.",
@@ -410,15 +411,14 @@ pub async fn circles_and_acls(
         )
         .await?;
     let acl_document_id = json_str(&acl_v1, "id")?.to_string();
-    let acl_document_uuid = Uuid::parse_str(&acl_document_id)?;
 
     let acl_v2 = env
         .tool_ok(
             alice_jwt,
-            "save_document",
+            "save_record",
             json!({
                 "id": acl_document_id,
-                "expected_version": 1,
+                "expected_revision": 1,
                 "body": "Version 2 sanitized text ready to share.",
                 "reason": "acl v2 share-ready"
             }),
@@ -426,14 +426,7 @@ pub async fn circles_and_acls(
         .await?;
     assert_eq!(acl_v2["version"], 2);
 
-    let owner = env.alice_web().await?;
     let reader = env.bob_web().await?;
-    owner
-        .put_secret(&acl_document_id, 0, json!({"code":"PRE-SHARE-V1"}))
-        .await?;
-    owner
-        .put_secret(&acl_document_id, 1, json!({"code":"CURRENT-V2"}))
-        .await?;
 
     let boundary = "----lc-e2e-boundary";
     let acl_ul = env
@@ -457,115 +450,69 @@ pub async fn circles_and_acls(
     );
 
     let acl_document_after_ul = env
-        .tool_ok(alice_jwt, "get_document", json!({ "id": acl_document_id }))
+        .tool_ok(alice_jwt, "get_record", json!({ "id": acl_document_id }))
         .await?;
     let acl_file_id = json_str(&acl_document_after_ul["files"][0], "id")?.to_string();
     let acl_file_uuid = Uuid::parse_str(&acl_file_id)?;
 
-    // Pre-commit confirm_share_secret gate on add_member and link_circle
-    env.tool_err(
-        alice_jwt,
-        "manage_document_access",
-        json!({
-            "id": acl_document_id,
-            "action": "add_member",
-            "member": env.bob_role,
-            "role": "read",
-            "reason": "missing secret confirmation"
-        }),
-        "SECRET_SHARE_CONFIRMATION_REQUIRED",
-    )
-    .await?;
-    env.tool_err(
-        alice_jwt,
-        "manage_document_access",
-        json!({
-            "id": acl_document_id,
-            "action": "link_circle",
-            "circle": "family",
-            "access": "read",
-            "reason": "missing secret confirmation"
-        }),
-        "SECRET_SHARE_CONFIRMATION_REQUIRED",
-    )
-    .await?;
-    env.tool_err(
-        bob_jwt,
-        "get_document",
-        json!({ "id": acl_document_id }),
-        "NOT_FOUND",
-    )
-    .await?;
-
-    let shared_bob_read = env
+    let shared = env
         .tool_ok(
             alice_jwt,
-            "manage_document_access",
+            "manage_record_access",
             json!({
                 "id": acl_document_id,
                 "action": "add_member",
                 "member": env.bob_role,
                 "role": "read",
-                "confirm_share_secret": true,
                 "reason": "grant bob direct read"
             }),
         )
         .await?;
-    assert_eq!(shared_bob_read["has_attached_secret"], true);
+    assert_eq!(shared["sensitive"], false);
+    // The answer offers the attached file. Nobody sees it with the document alone.
+    assert_eq!(
+        shared["files_not_shared"],
+        json!({ "count": 1, "files": [{ "id": acl_file_id, "filename": "acl-scan.pdf", "revision": 1 }] })
+    );
 
     let bob_read_document = env
-        .tool_ok(bob_jwt, "get_document", json!({ "id": acl_document_id }))
+        .tool_ok(bob_jwt, "get_record", json!({ "id": acl_document_id }))
         .await?;
     assert_eq!(bob_read_document["my_access"], "read");
     assert_eq!(bob_read_document["version"], 2);
     env.tool_err(
         bob_jwt,
-        "get_document",
+        "get_record",
         json!({ "id": acl_document_id, "version": 1 }),
         "NOT_FOUND",
     )
     .await?;
 
-    let args = json!({"id":acl_document_id,"key":"code"});
-    let pending = env.tool_ok(bob_jwt, "get_secret", args.clone()).await?;
-    reader.decide_secret(&pending, "always").await?;
-    assert_eq!(
-        env.tool_ok(bob_jwt, "get_secret", args.clone()).await?["value"],
-        "CURRENT-V2"
-    );
-    let secret_path = format!("/api/content/documents/{acl_document_id}/secret");
-    reader
-        .post_status(
-            &format!("{secret_path}/reveal"),
-            json!({"version":1}),
-            StatusCode::NOT_FOUND,
+    assert_eq!(json_arr(&bob_read_document, "files")?.len(), 0);
+    env.tool_err(
+        bob_jwt,
+        "get_file",
+        json!({ "id": acl_file_id }),
+        "NOT_FOUND",
+    )
+    .await?;
+    let file_shared = env
+        .tool_ok(
+            alice_jwt,
+            "manage_record_access",
+            json!({
+                "id": acl_file_id,
+                "action": "add_member",
+                "member": env.bob_role,
+                "role": "read",
+                "reason": "share the scan too"
+            }),
         )
         .await?;
-
-    let bob_sec_read_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*)::bigint FROM context.audit_log
-         WHERE table_name = 'vault.secrets' AND action = 'READ'
-           AND document_id = $1 AND changed_by = $2",
-    )
-    .bind(acl_document_uuid)
-    .bind(&env.bob_role)
-    .fetch_one(&env.ephemeral_admin_pool)
-    .await?;
-    assert_eq!(
-        bob_sec_read_count, 1,
-        "read-only user get_secret must record READ via vault.log_secret_read"
+    assert!(
+        file_shared.get("files_not_shared").is_none(),
+        "{file_shared}"
     );
-
-    owner
-        .put_secret(&acl_document_id, 2, json!({"code":"POST-SHARE-V3"}))
-        .await?;
-    let pending = env.tool_ok(bob_jwt, "get_secret", args.clone()).await?;
-    reader.decide_secret(&pending, "always").await?;
-    assert_eq!(
-        env.tool_ok(bob_jwt, "get_secret", args).await?["value"],
-        "POST-SHARE-V3"
-    );
-
     let bob_dl_resp = env.download_raw(bob_jwt, acl_file_uuid).await?;
     assert_eq!(bob_dl_resp.status(), StatusCode::OK);
     assert_eq!(bob_dl_resp.bytes().await?.as_ref(), acl_pdf_bytes);
@@ -573,10 +520,10 @@ pub async fn circles_and_acls(
     // Read-only bob blocked from all mutations
     env.tool_err(
         bob_jwt,
-        "save_document",
+        "save_record",
         json!({
             "id": acl_document_id,
-            "expected_version": 2,
+            "expected_revision": 2,
             "body": "unauthorized edit",
             "reason": "should fail"
         }),
@@ -585,18 +532,18 @@ pub async fn circles_and_acls(
     .await?;
     reader
         .put_status(
-            &secret_path,
-            json!({"expected_version":3,"data":{"code":"blocked"}}),
+            &format!("/api/content/records/{acl_document_id}/sensitive"),
+            json!({ "expected_revision": 2, "sensitive": true }),
             StatusCode::FORBIDDEN,
         )
         .await?;
     env.tool_err(
         bob_jwt,
-        "manage_document",
+        "manage_record",
         json!({
             "action": "archive",
             "id": acl_document_id,
-            "expected_version": 2,
+            "expected_revision": 2,
             "reason": "should fail"
         }),
         "OWNER_ACCESS_REQUIRED",
@@ -604,24 +551,24 @@ pub async fn circles_and_acls(
     .await?;
     env.tool_err(
         bob_jwt,
-        "manage_document",
+        "manage_record",
         json!({
             "action": "archive",
-            "file_id": acl_file_id,
+            "id": acl_file_id,
+            "expected_revision": 1,
             "reason": "should fail"
         }),
-        "WRITE_ACCESS_DENIED",
+        "OWNER_ACCESS_REQUIRED",
     )
     .await?;
     env.tool_err(
         bob_jwt,
-        "manage_document",
+        "manage_record",
         json!({
             "action": "move_space",
             "id": acl_document_id,
-            "expected_version": 2,
+            "expected_revision": 2,
             "target_space": "family",
-            "confirm_share_secret": true,
             "reason": "should fail"
         }),
         "OWNER_ACCESS_REQUIRED",
@@ -630,19 +577,18 @@ pub async fn circles_and_acls(
     env.tool_err(
         bob_jwt,
         "create_upload_link",
-        json!({ "document_id": acl_document_id }),
+        json!({ "reason": "test", "document_id": acl_document_id }),
         "WRITE_ACCESS_DENIED",
     )
     .await?;
     env.tool_err(
         bob_jwt,
-        "manage_document_access",
+        "manage_record_access",
         json!({
             "id": acl_document_id,
             "action": "add_member",
             "member": env.kid_role,
             "role": "read",
-            "confirm_share_secret": true,
             "reason": "readonly cannot share"
         }),
         "OWNER_ACCESS_REQUIRED",
@@ -652,7 +598,7 @@ pub async fn circles_and_acls(
     // Post-mint demotion test on /u/{tok}
     env.tool_ok(
         alice_jwt,
-        "manage_document_access",
+        "manage_record_access",
         json!({
             "id": acl_document_id,
             "action": "set_member_role",
@@ -665,15 +611,15 @@ pub async fn circles_and_acls(
     // A writer's key on this document is the writer's own. The owner's save under the same key
     // stays private.
     let shared = env
-        .tool_ok(bob_jwt, "get_document", json!({ "id": acl_document_id }))
+        .tool_ok(bob_jwt, "get_record", json!({ "id": acl_document_id }))
         .await?;
     let keyed = env
         .tool_ok(
             bob_jwt,
-            "save_document",
+            "save_record",
             json!({
                 "id": acl_document_id,
-                "expected_version": shared["version"],
+                "expected_revision": shared["revision"],
                 "external_key": "journal",
                 "reason": "set my own key"
             }),
@@ -683,13 +629,13 @@ pub async fn circles_and_acls(
     assert_eq!(keyed["external_key"], "journal");
     assert_eq!(keyed["version"], shared["version"]);
     let seen = env
-        .tool_ok(alice_jwt, "get_document", json!({ "id": acl_document_id }))
+        .tool_ok(alice_jwt, "get_record", json!({ "id": acl_document_id }))
         .await?;
     assert!(seen.get("external_key").is_none(), "{seen}");
     let private = env
         .tool_ok(
             alice_jwt,
-            "save_document",
+            "save_record",
             json!({
                 "title": "Journal",
                 "body": "for my eyes only",
@@ -701,7 +647,7 @@ pub async fn circles_and_acls(
     assert_eq!(private["outcome"], "created");
     env.tool_err(
         bob_jwt,
-        "get_document",
+        "get_record",
         json!({ "id": private["id"] }),
         "NOT_FOUND",
     )
@@ -717,7 +663,7 @@ pub async fn circles_and_acls(
 
     env.tool_ok(
         alice_jwt,
-        "manage_document_access",
+        "manage_record_access",
         json!({
             "id": acl_document_id,
             "action": "set_member_role",
@@ -750,14 +696,14 @@ pub async fn circles_and_acls(
         "POST /u/{{tok}} must fail fast with 403 after demotion to read"
     );
     let acl_after_blocked_ul = env
-        .tool_ok(alice_jwt, "get_document", json!({ "id": acl_document_id }))
+        .tool_ok(alice_jwt, "get_record", json!({ "id": acl_document_id }))
         .await?;
     assert_eq!(json_arr(&acl_after_blocked_ul, "files")?.len(), 1);
 
     // Read-capped circle link
     env.tool_ok(
         alice_jwt,
-        "manage_document_access",
+        "manage_record_access",
         json!({
             "id": acl_document_id,
             "action": "remove_member",
@@ -768,28 +714,27 @@ pub async fn circles_and_acls(
     .await?;
     env.tool_ok(
         alice_jwt,
-        "manage_document_access",
+        "manage_record_access",
         json!({
             "id": acl_document_id,
             "action": "link_circle",
             "circle": "family",
             "access": "read",
-            "confirm_share_secret": true,
             "reason": "link family read-only"
         }),
     )
     .await?;
 
     let bob_capped_get = env
-        .tool_ok(bob_jwt, "get_document", json!({ "id": acl_document_id }))
+        .tool_ok(bob_jwt, "get_record", json!({ "id": acl_document_id }))
         .await?;
     assert_eq!(bob_capped_get["my_access"], "read");
     env.tool_err(
         bob_jwt,
-        "save_document",
+        "save_record",
         json!({
             "id": acl_document_id,
-            "expected_version": 2,
+            "expected_revision": 2,
             "body": "blocked by circle read cap",
             "reason": "should fail"
         }),
@@ -799,7 +744,7 @@ pub async fn circles_and_acls(
 
     env.tool_ok(
         alice_jwt,
-        "manage_document_access",
+        "manage_record_access",
         json!({
             "id": acl_document_id,
             "action": "set_circle_access",
@@ -812,10 +757,10 @@ pub async fn circles_and_acls(
     let bob_edited = env
         .tool_ok(
             bob_jwt,
-            "save_document",
+            "save_record",
             json!({
                 "id": acl_document_id,
-                "expected_version": 2,
+                "expected_revision": 2,
                 "body": "Version 3 edited by bob via write circle link.",
                 "reason": "bob edit via circle"
             }),
@@ -825,7 +770,7 @@ pub async fn circles_and_acls(
 
     env.tool_ok(
         alice_jwt,
-        "manage_document_access",
+        "manage_record_access",
         json!({
             "id": acl_document_id,
             "action": "unlink_circle",
@@ -836,7 +781,7 @@ pub async fn circles_and_acls(
     .await?;
     env.tool_err(
         bob_jwt,
-        "get_document",
+        "get_record",
         json!({ "id": acl_document_id }),
         "NOT_FOUND",
     )
@@ -845,7 +790,7 @@ pub async fn circles_and_acls(
     // 10.5 Archived documents cannot be shared
     env.tool_err(
         alice_jwt,
-        "manage_document_access",
+        "manage_record_access",
         json!({
             "id": priv_document_id,
             "action": "add_member",
@@ -858,7 +803,7 @@ pub async fn circles_and_acls(
     .await?;
     env.tool_err(
         alice_jwt,
-        "manage_document_access",
+        "manage_record_access",
         json!({
             "id": priv_document_id,
             "action": "link_circle",
@@ -887,7 +832,7 @@ pub async fn circles_and_acls(
         alice_jwt,
         "manage_circle",
         json!({
-            "action": "invite",
+            "action": "add_member",
             "circle": "collab",
             "member": env.bob_role,
             "role": "write",
@@ -899,7 +844,7 @@ pub async fn circles_and_acls(
     let bob_collab_doc = env
         .tool_ok(
             bob_jwt,
-            "save_document",
+            "save_record",
             json!({
                 "space": "collab",
                 "title": "Bob Collab Notes",
@@ -912,7 +857,7 @@ pub async fn circles_and_acls(
     let bob_collab_id = json_str(&bob_collab_doc, "id")?.to_string();
 
     let alice_sees_collab = env
-        .tool_ok(alice_jwt, "get_document", json!({ "id": bob_collab_id }))
+        .tool_ok(alice_jwt, "get_record", json!({ "id": bob_collab_id }))
         .await?;
     assert_eq!(alice_sees_collab["my_access"], "write");
 
@@ -921,7 +866,7 @@ pub async fn circles_and_acls(
             alice_jwt,
             "manage_circle",
             json!({
-                "action": "remove",
+                "action": "remove_member",
                 "circle": "collab",
                 "member": env.bob_role,
                 "reason": "remove bob from collab"
@@ -931,14 +876,14 @@ pub async fn circles_and_acls(
     assert_eq!(rm_bob_collab["detached_document_count"], 1);
 
     let bob_keeps_doc = env
-        .tool_ok(bob_jwt, "get_document", json!({ "id": bob_collab_id }))
+        .tool_ok(bob_jwt, "get_record", json!({ "id": bob_collab_id }))
         .await?;
     assert_eq!(bob_keeps_doc["my_access"], "owner");
     assert_eq!(bob_keeps_doc["space"], env.bob_role);
     assert_eq!(json_arr(&bob_keeps_doc, "circles")?.len(), 0);
     env.tool_err(
         alice_jwt,
-        "get_document",
+        "get_record",
         json!({ "id": bob_collab_id }),
         "NOT_FOUND",
     )
@@ -948,7 +893,7 @@ pub async fn circles_and_acls(
     let kid_doc = env
         .tool_ok(
             kid_jwt,
-            "save_document",
+            "save_record",
             json!({
                 "title": "Kid School Project",
                 "body": "Owned by kid, linked into family circle by a write (non-owner) circle member.",
@@ -961,7 +906,7 @@ pub async fn circles_and_acls(
 
     env.tool_ok(
         kid_jwt,
-        "manage_document_access",
+        "manage_record_access",
         json!({
             "id": kid_doc_id,
             "action": "link_circle",
@@ -997,7 +942,7 @@ pub async fn mcp_uploads(
     let up_document = env
         .tool_ok(
             alice_jwt,
-            "save_document",
+            "save_record",
             json!({
                 "title": "MCP Direct & Raw Upload Target",
                 "body": "Container for Flow 11 2-tier upload E2E checks.",
@@ -1010,7 +955,7 @@ pub async fn mcp_uploads(
 
     env.tool_ok(
         alice_jwt,
-        "manage_document_access",
+        "manage_record_access",
         json!({
             "id": up_document_id,
             "action": "add_member",
@@ -1024,18 +969,16 @@ pub async fn mcp_uploads(
     // Count distinct prepared statements on the same connection. Full read scope
     // must not add a document title lookup to the privilege and parent checks.
     {
-        use myctx::files::upload::{ReplaceMissingBehavior, verify_upload_preflight};
+        use myctx_files::PlaceRequest;
         use sqlx::Connection as _;
 
-        let mut tx = env.begin_vault_tx(env.alice_id).await?;
+        let mut tx = env.begin_user_tx(env.alice_id).await?;
         tx.clear_cached_statements().await?;
-        verify_upload_preflight(
-            &mut tx,
-            myctx_types::DocumentUuid::parse(&up_document_id)?,
-            None,
-            ReplaceMissingBehavior::NotFound,
-        )
-        .await?;
+        let place = PlaceRequest {
+            attach_to: Some(myctx_types::RecordUuid::parse(&up_document_id)?),
+            ..PlaceRequest::default()
+        };
+        place.resolve_in_tx(&mut tx).await?;
         let statements = tx.cached_statements_size();
         assert!(
             (1..=2).contains(&statements),
@@ -1065,13 +1008,11 @@ pub async fn mcp_uploads(
     assert_eq!(up_txt["mime_type"], "text/plain");
     assert_eq!(up_txt["storage"], "blob");
     assert_eq!(up_txt["size_bytes"], text_payload.len() as u64);
-    assert!(up_txt["replaced_file_id"].is_null());
+    assert_eq!(up_txt["version"], 1);
+    assert_eq!(up_txt["sensitive"], false);
     let txt_checksum = json_str(&up_txt, "checksum")?;
     assert_eq!(txt_checksum.len(), 64);
-    assert_eq!(
-        up_txt["external_uri"],
-        format!("blob:sha256/{txt_checksum}")
-    );
+    assert!(up_txt.get("external_uri").is_none());
     let txt_dl = env
         .download_raw(alice_jwt, json_uuid(&up_txt, "id")?)
         .await?;
@@ -1119,24 +1060,24 @@ pub async fn mcp_uploads(
             alice_jwt,
             "upload_file",
             json!({
-                "document_id": up_document_id,
                 "filename": "scan-v2.pdf",
                 "content_base64": B64_STD.encode(pdf_v2_bytes),
-                "description": "Replaced PDF scan",
                 "replace_file_id": pdf_v1_id,
+                "expected_revision": up_pdf1["revision"],
                 "reason": "replace scan v1 with v2"
             }),
         )
         .await?;
-    assert_eq!(up_pdf2["replaced_file_id"], pdf_v1_id);
+    // It is the same file with the same name and description, and a new version.
+    assert_eq!(up_pdf2["id"], pdf_v1_id);
+    assert_eq!(up_pdf2["version"], 2);
+    assert_eq!(up_pdf2["filename"], "scan-v1.pdf");
+    assert_eq!(up_pdf2["description"], "Initial PDF scan");
     assert_eq!(up_pdf2["mime_type"], "application/pdf");
     assert_eq!(up_pdf2["size_bytes"], pdf_v2_bytes.len() as u64);
-    let pdf_v2_uuid = json_uuid(&up_pdf2, "id")?;
-    let pdf_v2_sha = json_str(&up_pdf2, "checksum")?;
-    assert_eq!(up_pdf2["external_uri"], format!("blob:sha256/{pdf_v2_sha}"));
 
     let up_document_got = env
-        .tool_ok(alice_jwt, "get_document", json!({ "id": up_document_id }))
+        .tool_ok(alice_jwt, "get_record", json!({ "id": up_document_id }))
         .await?;
     let active_names: Vec<&str> = json_arr(&up_document_got, "files")?
         .iter()
@@ -1145,22 +1086,18 @@ pub async fn mcp_uploads(
     assert_eq!(active_names.len(), 3);
     assert!(active_names.contains(&"notes.txt"));
     assert!(active_names.contains(&"tiny.png"));
-    assert!(active_names.contains(&"scan-v2.pdf"));
-    assert!(!active_names.contains(&"scan-v1.pdf"));
+    assert!(active_names.contains(&"scan-v1.pdf"));
 
-    let v1_archived: bool =
-        sqlx::query_scalar("SELECT archived_at IS NOT NULL FROM vault.files WHERE id = $1")
-            .bind(pdf_v1_uuid)
-            .fetch_one(&env.ephemeral_admin_pool)
-            .await?;
-    assert!(
-        v1_archived,
-        "replaced file must be soft-archived in vault.files"
-    );
-
-    let pdf_v2_dl = env.download_raw(alice_jwt, pdf_v2_uuid).await?;
-    assert_eq!(pdf_v2_dl.status(), StatusCode::OK);
-    assert_eq!(pdf_v2_dl.bytes().await?.as_ref(), pdf_v2_bytes);
+    // The file opens with its current contents, and the earlier version stays.
+    let v1_version = json_uuid(&up_pdf1, "version_id")?;
+    for (id, bytes) in [
+        (pdf_v1_uuid, pdf_v2_bytes.as_slice()),
+        (v1_version, pdf_v1_bytes),
+    ] {
+        let dl = env.download_raw(alice_jwt, id).await?;
+        assert_eq!(dl.status(), StatusCode::OK);
+        assert_eq!(dl.bytes().await?.as_ref(), bytes);
+    }
 
     // 11.3 `upload_file` rejection cases - ALL must leave zero new blobs on disk!
     let blobs_before_rejects = count_disk_blobs(&env.blob_dir);
@@ -1187,15 +1124,44 @@ pub async fn mcp_uploads(
         alice_jwt,
         "upload_file",
         json!({
-            "document_id": up_document_id,
             "filename": "missing-repl.txt",
             "content_text": "unique-never-stored-missing-repl",
             "replace_file_id": Uuid::now_v7().to_string(),
+            "expected_revision": 1,
             "reason": "missing replace_file_id must fail"
         }),
         "NOT_FOUND",
     )
     .await?;
+    // It needs the revision that the assistant saw, and keeps its place and description.
+    for (extra, revision, code) in [
+        (json!({}), json!(null), "INVALID_INPUT"),
+        (json!({}), up_pdf1["revision"].clone(), "VERSION_CONFLICT"),
+        (
+            json!({"document_id": up_document_id}),
+            up_pdf2["revision"].clone(),
+            "INVALID_INPUT",
+        ),
+        (
+            json!({"description": "Other"}),
+            up_pdf2["revision"].clone(),
+            "INVALID_INPUT",
+        ),
+        (
+            json!({"sensitive": true}),
+            up_pdf2["revision"].clone(),
+            "INVALID_INPUT",
+        ),
+    ] {
+        let mut args = json!({
+            "filename": "refused.txt", "content_text": "unique-never-stored-refused",
+            "replace_file_id": pdf_v1_id, "expected_revision": revision, "reason": "must fail"
+        });
+        args.as_object_mut()
+            .context("arguments")?
+            .extend(extra.as_object().context("extra")?.clone());
+        env.tool_err(alice_jwt, "upload_file", args, code).await?;
+    }
     env.tool_err(
         bob_jwt,
         "upload_file",
@@ -1305,10 +1271,7 @@ pub async fn mcp_uploads(
     assert_eq!(raw_put_json["size_bytes"], raw_pdf_bytes.len() as u64);
     let raw_put_sha = json_str(&raw_put_json, "checksum")?;
     assert_eq!(raw_put_sha.len(), 64);
-    assert_eq!(
-        raw_put_json["external_uri"],
-        format!("blob:sha256/{raw_put_sha}")
-    );
+    assert!(raw_put_json.get("external_uri").is_none());
     let raw_put_file_uuid = json_uuid(&raw_put_json, "file_id")?;
 
     let replay_raw_put = env
@@ -1334,7 +1297,7 @@ pub async fn mcp_uploads(
     // Post-mint demotion on PUT /u/{tok}/raw
     env.tool_ok(
         alice_jwt,
-        "manage_document_access",
+        "manage_record_access",
         json!({
             "id": up_document_id,
             "action": "set_member_role",
@@ -1355,7 +1318,7 @@ pub async fn mcp_uploads(
 
     env.tool_ok(
         alice_jwt,
-        "manage_document_access",
+        "manage_record_access",
         json!({
             "id": up_document_id,
             "action": "set_member_role",
@@ -1392,7 +1355,7 @@ pub async fn family_documents(env: &TestServer, alice_jwt: &str) -> Result<(Stri
     let dossier_res = env
         .tool_ok(
             alice_jwt,
-            "save_document",
+            "save_record",
             json!({
                 "space": "family",
                 "title": "I-485 Dossier",
@@ -1408,7 +1371,7 @@ pub async fn family_documents(env: &TestServer, alice_jwt: &str) -> Result<(Stri
     let exhibit_res = env
         .tool_ok(
             alice_jwt,
-            "save_document",
+            "save_record",
             json!({
                 "space": "family",
                 "title": "Joint Lease 2026",
@@ -1438,14 +1401,14 @@ pub async fn keys_in_a_circle(env: &TestServer, alice_jwt: &str, bob_jwt: &str) 
     let refused = env
         .tool_err(
             bob_jwt,
-            "save_document",
+            "save_record",
             save.clone(),
             "EXTERNAL_KEY_CONFLICT",
         )
         .await?;
     let details = &refused["error"]["details"];
     assert_eq!(details["document_id"], dossier_id);
-    assert_eq!(details["version"], 1);
+    assert_eq!(details["revision"], 1);
     assert_eq!(details["readable_by"]["circles"], json!(["family"]));
     assert!(json_str(&refused["error"], "message")?.contains(&dossier_id));
 
@@ -1453,7 +1416,7 @@ pub async fn keys_in_a_circle(env: &TestServer, alice_jwt: &str, bob_jwt: &str) 
     let read = env
         .tool_ok(
             bob_jwt,
-            "get_document",
+            "get_record",
             json!({ "space": "family", "external_key": "e2e-dossier-i485" }),
         )
         .await?;
@@ -1463,16 +1426,16 @@ pub async fn keys_in_a_circle(env: &TestServer, alice_jwt: &str, bob_jwt: &str) 
     // Bob takes the key for himself, and then his saves update the document.
     env.tool_ok(
         bob_jwt,
-        "save_document",
+        "save_record",
         json!({
             "id": dossier_id,
-            "expected_version": 1,
+            "expected_revision": 1,
             "external_key": "e2e-dossier-i485",
             "reason": "use the same document"
         }),
     )
     .await?;
-    let updated = env.tool_ok(bob_jwt, "save_document", save.clone()).await?;
+    let updated = env.tool_ok(bob_jwt, "save_record", save.clone()).await?;
     assert_eq!(updated["id"], dossier_id);
     assert_eq!(updated["outcome"], "updated");
 
@@ -1480,10 +1443,10 @@ pub async fn keys_in_a_circle(env: &TestServer, alice_jwt: &str, bob_jwt: &str) 
     let cleared = env
         .tool_ok(
             bob_jwt,
-            "save_document",
+            "save_record",
             json!({
                 "id": dossier_id,
-                "expected_version": updated["version"],
+                "expected_revision": updated["revision"],
                 "clear_fields": ["external_key"],
                 "reason": "stop using the key"
             }),
@@ -1492,7 +1455,7 @@ pub async fn keys_in_a_circle(env: &TestServer, alice_jwt: &str, bob_jwt: &str) 
     assert!(cleared.get("external_key").is_none(), "{cleared}");
     env.tool_err(
         bob_jwt,
-        "save_document",
+        "save_record",
         save.clone(),
         "EXTERNAL_KEY_CONFLICT",
     )
@@ -1502,8 +1465,8 @@ pub async fn keys_in_a_circle(env: &TestServer, alice_jwt: &str, bob_jwt: &str) 
     save["external_key"] = json!("bob-first-save");
     save["space"] = json!(env.bob_role);
     let (one, two) = tokio::join!(
-        env.tool_ok(bob_jwt, "save_document", save.clone()),
-        env.tool_ok(bob_jwt, "save_document", save.clone())
+        env.tool_ok(bob_jwt, "save_record", save.clone()),
+        env.tool_ok(bob_jwt, "save_record", save.clone())
     );
     let (one, two) = (one?, two?);
     assert_eq!(one["id"], two["id"]);
@@ -1515,8 +1478,8 @@ pub async fn keys_in_a_circle(env: &TestServer, alice_jwt: &str, bob_jwt: &str) 
     save["external_key"] = json!("both-first-save");
     save["space"] = json!("family");
     let (one, two) = tokio::join!(
-        env.call_tool(alice_jwt, "save_document", save.clone()),
-        env.call_tool(bob_jwt, "save_document", save.clone())
+        env.call_tool(alice_jwt, "save_record", save.clone()),
+        env.call_tool(bob_jwt, "save_record", save.clone())
     );
     let ((one_failed, one, _), (two_failed, two, _)) = (one?, two?);
     assert_ne!(one_failed, two_failed, "{one} {two}");
@@ -1528,16 +1491,16 @@ pub async fn keys_in_a_circle(env: &TestServer, alice_jwt: &str, bob_jwt: &str) 
     let shared = env
         .tool_ok(
             alice_jwt,
-            "save_document",
+            "save_record",
             json!({ "space": "family", "title": "Trip", "body": "Alice's", "reason": "plan a trip" }),
         )
         .await?;
     env.tool_ok(
         bob_jwt,
-        "save_document",
+        "save_record",
         json!({
             "id": shared["id"],
-            "expected_version": 1,
+            "expected_revision": 1,
             "external_key": "trip",
             "reason": "use my own key"
         }),
@@ -1545,7 +1508,7 @@ pub async fn keys_in_a_circle(env: &TestServer, alice_jwt: &str, bob_jwt: &str) 
     .await?;
     env.tool_ok(
         alice_jwt,
-        "manage_document_access",
+        "manage_record_access",
         json!({
             "id": shared["id"],
             "action": "set_circle_access",
@@ -1556,10 +1519,10 @@ pub async fn keys_in_a_circle(env: &TestServer, alice_jwt: &str, bob_jwt: &str) 
     )
     .await?;
     save["external_key"] = json!("trip");
-    let own = env.tool_ok(bob_jwt, "save_document", save.clone()).await?;
+    let own = env.tool_ok(bob_jwt, "save_record", save.clone()).await?;
     assert_eq!(own["outcome"], "created");
     assert_ne!(own["id"], shared["id"]);
-    let again = env.tool_ok(bob_jwt, "save_document", save).await?;
+    let again = env.tool_ok(bob_jwt, "save_record", save).await?;
     assert_eq!(again["id"], own["id"]);
     Ok(())
 }
@@ -1569,7 +1532,7 @@ pub async fn document_links(env: &TestServer, alice_jwt: &str, bob_jwt: &str) ->
     let old_doc_res = env
         .tool_ok(
             alice_jwt,
-            "save_document",
+            "save_record",
             json!({
                 "space": "family",
                 "title": "Old Lease 2024",
@@ -1582,11 +1545,11 @@ pub async fn document_links(env: &TestServer, alice_jwt: &str, bob_jwt: &str) ->
     let old_doc_id = json_str(&old_doc_res, "id")?.to_string();
     env.tool_ok(
         alice_jwt,
-        "manage_document",
+        "manage_record",
         json!({
             "action": "archive",
             "id": old_doc_id,
-            "expected_version": 1,
+            "expected_revision": 1,
             "reason": "archive superseded lease"
         }),
     )
@@ -1595,7 +1558,7 @@ pub async fn document_links(env: &TestServer, alice_jwt: &str, bob_jwt: &str) ->
     let alice_priv_link_res = env
         .tool_ok(
             alice_jwt,
-            "save_document",
+            "save_record",
             json!({
                 "title": "Alice Private Immigration Notes",
                 "body": "Strictly private notes.",
@@ -1610,7 +1573,7 @@ pub async fn document_links(env: &TestServer, alice_jwt: &str, bob_jwt: &str) ->
     let ro_target_res = env
         .tool_ok(
             alice_jwt,
-            "save_document",
+            "save_record",
             json!({
                 "title": "Read-Only Reference Doc",
                 "body": "Shared read-only with Bob.",
@@ -1622,7 +1585,7 @@ pub async fn document_links(env: &TestServer, alice_jwt: &str, bob_jwt: &str) ->
     let ro_target_id = json_str(&ro_target_res, "id")?.to_string();
     env.tool_ok(
         alice_jwt,
-        "manage_document_access",
+        "manage_record_access",
         json!({
             "id": ro_target_id,
             "action": "add_member",
@@ -1636,7 +1599,7 @@ pub async fn document_links(env: &TestServer, alice_jwt: &str, bob_jwt: &str) ->
     let bob_priv_link_res = env
         .tool_ok(
             bob_jwt,
-            "save_document",
+            "save_record",
             json!({
                 "title": "Bob Checklist",
                 "body": "Bob private checklist referencing read-only doc.",
@@ -1647,9 +1610,9 @@ pub async fn document_links(env: &TestServer, alice_jwt: &str, bob_jwt: &str) ->
         .await?;
     let bob_priv_link_id = json_str(&bob_priv_link_res, "id")?.to_string();
 
-    // 12.1 Unlinked document omits `links` key completely on get_document
+    // 12.1 Unlinked document omits `links` key completely on get_record
     let unlinked_got = env
-        .tool_ok(alice_jwt, "get_document", json!({ "id": dossier_id }))
+        .tool_ok(alice_jwt, "get_record", json!({ "id": dossier_id }))
         .await?;
     assert!(
         unlinked_got.get("links").is_none(),
@@ -1660,7 +1623,7 @@ pub async fn document_links(env: &TestServer, alice_jwt: &str, bob_jwt: &str) ->
     let link1 = env
         .tool_ok(
             alice_jwt,
-            "manage_document_links",
+            "manage_record_links",
             json!({
                 "action": "link",
                 "from_id": exhibit_id,
@@ -1679,7 +1642,7 @@ pub async fn document_links(env: &TestServer, alice_jwt: &str, bob_jwt: &str) ->
     let link1_noop = env
         .tool_ok(
             alice_jwt,
-            "manage_document_links",
+            "manage_record_links",
             json!({
                 "action": "link",
                 "from_id": exhibit_id,
@@ -1695,7 +1658,7 @@ pub async fn document_links(env: &TestServer, alice_jwt: &str, bob_jwt: &str) ->
     let link1_upd = env
         .tool_ok(
             alice_jwt,
-            "manage_document_links",
+            "manage_record_links",
             json!({
                 "action": "link",
                 "from_id": exhibit_id,
@@ -1712,7 +1675,7 @@ pub async fn document_links(env: &TestServer, alice_jwt: &str, bob_jwt: &str) ->
     assert_eq!(
         env.tool_ok(
             alice_jwt,
-            "manage_document_links",
+            "manage_record_links",
             json!({
                 "action": "link",
                 "from_id": exhibit_id,
@@ -1727,7 +1690,7 @@ pub async fn document_links(env: &TestServer, alice_jwt: &str, bob_jwt: &str) ->
     assert_eq!(
         env.tool_ok(
             alice_jwt,
-            "manage_document_links",
+            "manage_record_links",
             json!({
                 "action": "link",
                 "from_id": exhibit_id,
@@ -1743,7 +1706,7 @@ pub async fn document_links(env: &TestServer, alice_jwt: &str, bob_jwt: &str) ->
     assert_eq!(
         env.tool_ok(
             alice_jwt,
-            "manage_document_links",
+            "manage_record_links",
             json!({
                 "action": "link",
                 "from_id": dossier_id,
@@ -1757,31 +1720,33 @@ pub async fn document_links(env: &TestServer, alice_jwt: &str, bob_jwt: &str) ->
     );
 
     let exhibit_got = env
-        .tool_ok(alice_jwt, "get_document", json!({ "id": exhibit_id }))
+        .tool_ok(alice_jwt, "get_record", json!({ "id": exhibit_id }))
         .await?;
     let ex_out = json_arr(&exhibit_got["links"], "outgoing")?;
     let ex_in = json_arr(&exhibit_got["links"], "incoming")?;
     assert_eq!(ex_out.len(), 3);
-    assert!(ex_out.iter().any(|l| l["document_id"] == dossier_id
+    assert!(ex_out.iter().any(|l| l["id"] == dossier_id
         && l["relation"] == "evidence_for"
         && l["note"] == "Exhibit A (certified copy)"
         && l["archived"] == false));
     assert!(
         ex_out
             .iter()
-            .any(|l| l["document_id"] == dossier_id && l["relation"] == "part_of")
+            .any(|l| l["id"] == dossier_id && l["relation"] == "part_of")
     );
-    assert!(ex_out.iter().any(|l| l["document_id"] == old_doc_id
-        && l["relation"] == "supersedes"
-        && l["archived"] == true));
+    assert!(
+        ex_out.iter().any(|l| l["id"] == old_doc_id
+            && l["relation"] == "supersedes"
+            && l["archived"] == true)
+    );
     assert_eq!(ex_in.len(), 1);
-    assert_eq!(ex_in[0]["document_id"], dossier_id);
+    assert_eq!(ex_in[0]["id"], dossier_id);
     assert_eq!(ex_in[0]["relation"], "related_to");
 
-    // 12.3 Two-sided privacy-safe RLS on get_document & context.audit_log
+    // 12.3 Two-sided privacy-safe RLS on get_record & context.audit_log
     env.tool_ok(
         alice_jwt,
-        "manage_document_links",
+        "manage_record_links",
         json!({
             "action": "link",
             "from_id": alice_priv_link_id,
@@ -1794,7 +1759,7 @@ pub async fn document_links(env: &TestServer, alice_jwt: &str, bob_jwt: &str) ->
     .await?;
     env.tool_ok(
         alice_jwt,
-        "manage_document_links",
+        "manage_record_links",
         json!({
             "action": "link",
             "from_id": dossier_id,
@@ -1807,21 +1772,21 @@ pub async fn document_links(env: &TestServer, alice_jwt: &str, bob_jwt: &str) ->
     .await?;
 
     let alice_dossier_got = env
-        .tool_ok(alice_jwt, "get_document", json!({ "id": dossier_id }))
+        .tool_ok(alice_jwt, "get_record", json!({ "id": dossier_id }))
         .await?;
     assert!(
         json_arr(&alice_dossier_got["links"], "outgoing")?
             .iter()
-            .any(|l| l["document_id"] == alice_priv_link_id)
+            .any(|l| l["id"] == alice_priv_link_id)
     );
     assert!(
         json_arr(&alice_dossier_got["links"], "incoming")?
             .iter()
-            .any(|l| l["document_id"] == alice_priv_link_id)
+            .any(|l| l["id"] == alice_priv_link_id)
     );
 
     let bob_dossier_got = env
-        .tool_ok(bob_jwt, "get_document", json!({ "id": dossier_id }))
+        .tool_ok(bob_jwt, "get_record", json!({ "id": dossier_id }))
         .await?;
     let bob_dossier_dump = bob_dossier_got.to_string();
     assert!(!bob_dossier_dump.contains(&alice_priv_link_id));
@@ -1838,7 +1803,7 @@ pub async fn document_links(env: &TestServer, alice_jwt: &str, bob_jwt: &str) ->
     // 12.4 Read-only enforcement, validation, and unlink
     env.tool_err(
         bob_jwt,
-        "manage_document_links",
+        "manage_record_links",
         json!({
             "action": "link",
             "from_id": ro_target_id,
@@ -1853,7 +1818,7 @@ pub async fn document_links(env: &TestServer, alice_jwt: &str, bob_jwt: &str) ->
     let bob_to_ro_ok = env
         .tool_ok(
             bob_jwt,
-            "manage_document_links",
+            "manage_record_links",
             json!({
                 "action": "link",
                 "from_id": bob_priv_link_id,
@@ -1868,7 +1833,7 @@ pub async fn document_links(env: &TestServer, alice_jwt: &str, bob_jwt: &str) ->
 
     env.tool_err(
         bob_jwt,
-        "manage_document_links",
+        "manage_record_links",
         json!({
             "action": "link",
             "from_id": bob_priv_link_id,
@@ -1881,7 +1846,7 @@ pub async fn document_links(env: &TestServer, alice_jwt: &str, bob_jwt: &str) ->
     .await?;
     env.tool_err(
         alice_jwt,
-        "manage_document_links",
+        "manage_record_links",
         json!({
             "action": "link",
             "from_id": dossier_id,
@@ -1894,7 +1859,7 @@ pub async fn document_links(env: &TestServer, alice_jwt: &str, bob_jwt: &str) ->
     .await?;
     env.tool_err(
         alice_jwt,
-        "manage_document_links",
+        "manage_record_links",
         json!({
             "action": "unlink",
             "from_id": exhibit_id,
@@ -1910,7 +1875,7 @@ pub async fn document_links(env: &TestServer, alice_jwt: &str, bob_jwt: &str) ->
     let unlinked_ok = env
         .tool_ok(
             alice_jwt,
-            "manage_document_links",
+            "manage_record_links",
             json!({
                 "action": "unlink",
                 "from_id": exhibit_id,
@@ -1925,7 +1890,7 @@ pub async fn document_links(env: &TestServer, alice_jwt: &str, bob_jwt: &str) ->
 
     env.tool_err(
         alice_jwt,
-        "manage_document_links",
+        "manage_record_links",
         json!({
             "action": "unlink",
             "from_id": exhibit_id,
@@ -1947,8 +1912,8 @@ async fn verify_private_link_audit_visibility(
     alice_priv_link_uuid: Uuid,
 ) -> Result<()> {
     let query = "SELECT COUNT(*)::bigint FROM context.audit_log
-         WHERE table_name = 'context.document_links'
-           AND (document_id = $1
+         WHERE table_name = 'context.record_links'
+           AND (record_id = $1
                 OR (new_data->>'to_id')::uuid = $1
                 OR (old_data->>'to_id')::uuid = $1)";
     for (uid, expected, msg) in [
@@ -1963,7 +1928,7 @@ async fn verify_private_link_audit_visibility(
             "Alice must see both audit_log rows for her private document links",
         ),
     ] {
-        let mut tx = begin_role_tx(pool, "myctx_vault", uid).await?;
+        let mut tx = begin_role_tx(pool, "myctx_user", uid).await?;
         let cnt: i64 = sqlx::query_scalar(query)
             .bind(alice_priv_link_uuid)
             .fetch_one(&mut *tx)

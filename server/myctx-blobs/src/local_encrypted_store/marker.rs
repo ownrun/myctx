@@ -1,10 +1,10 @@
 use anyhow::{Context as _, Result};
 use jiff::Timestamp;
-use myctx_config::LOCAL_STORE_MARKER_FILE;
 use myctx_types::{StoreId, StoreName};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::layout::LOCAL_STORE_MARKER_FILE;
 use crate::safe_fs::SafeDir;
 
 /// Current schema version of `<blob_dir>/.myctx-store`.

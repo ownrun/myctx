@@ -6,14 +6,13 @@ use axum::extract::{FromRequest, Multipart};
 use axum::http::{HeaderMap, HeaderValue, Request, StatusCode, header};
 use bytes::Bytes;
 use myctx_blobs::BlobStore;
-use myctx_core::error::AppError;
-use myctx_files::StagedUpload;
+use myctx_caller::ServiceError;
 use myctx_files::test_support::local_files;
-use myctx_types::{FileUuid, UploadFilename};
+use myctx_types::{SpaceName, UploadFilename, Username, VersionUuid};
 
 use super::download::gateway_download;
 use super::multipart::verify_capability_multipart_origin;
-use super::page::{UploadPageRenderParams, render_upload_page};
+use super::page::{UploadPageRenderParams, place_notice, render_upload_page};
 use super::upload::{parse_and_stage_gateway_multipart, stage_raw_body_stream};
 use super::*;
 use crate::error::HttpError as _;
@@ -23,7 +22,7 @@ use crate::files::form::{MAX_DESCRIPTION_BYTES, read_bounded_multipart_text_fiel
 async fn extract_first_field_text(
     body_value: &str,
     max_bytes: usize,
-) -> anyhow::Result<Result<String, AppError>> {
+) -> anyhow::Result<Result<String, ServiceError>> {
     let boundary = "BOUNDARY123";
     let payload = format!(
         "--{boundary}\r\nContent-Disposition: form-data; name=\"description\"\r\n\r\n{body_value}\r\n--{boundary}--\r\n"
@@ -56,13 +55,13 @@ async fn bounded_description_reads_empty_and_rejects_oversized() -> anyhow::Resu
         .await?
         .err()
         .context("oversized description must fail")?;
-    assert!(matches!(err, AppError::PayloadTooLarge(_)));
+    assert!(matches!(err, ServiceError::PayloadTooLarge(_)));
     Ok(())
 }
 
 #[tokio::test]
 async fn upload_error_response_maps_read_only_forbidden_to_403_html() -> anyhow::Result<()> {
-    let resp = upload_error_response(AppError::Forbidden(
+    let resp = upload_error_response(ServiceError::Forbidden(
         "You have read-only access to this document and cannot attach files.".to_string(),
     ));
     assert_eq!(resp.status(), StatusCode::FORBIDDEN);
@@ -84,11 +83,11 @@ async fn stage_raw_body_stream_rejects_empty_and_oversized_and_streams_blob() ->
     let blobs: Arc<dyn BlobStore> = local_blobs.clone();
 
     // 1. 0-byte body -> 400 BadRequest
-    let err_empty = stage_raw_body_stream(blobs.as_ref(), Body::empty(), "empty", None, 0, 1024)
+    let err_empty = stage_raw_body_stream(blobs.as_ref(), Body::empty(), "empty", None, 1024)
         .await
         .err()
         .context("empty body must fail")?;
-    assert!(matches!(err_empty, AppError::BadRequest(_)));
+    assert!(matches!(err_empty, ServiceError::BadRequest(_)));
 
     // 2. Oversized body -> 413 PayloadTooLarge and zero blobs written
     let err_big = stage_raw_body_stream(
@@ -96,13 +95,12 @@ async fn stage_raw_body_stream_rejects_empty_and_oversized_and_streams_blob() ->
         Body::from(vec![b'A'; 2048]),
         "big",
         None,
-        0,
         1024,
     )
     .await
     .err()
     .context("oversized body must fail")?;
-    assert!(matches!(err_big, AppError::PayloadTooLarge(_)));
+    assert!(matches!(err_big, ServiceError::PayloadTooLarge(_)));
     assert!(local_blobs.list_all_local().await?.is_empty());
 
     // 3. Valid PDF with curl default Content-Type -> upgrades MIME to application/pdf & stores blob
@@ -114,11 +112,10 @@ async fn stage_raw_body_stream_rejects_empty_and_oversized_and_streams_blob() ->
             Body::from(pdf_bytes.clone()),
             &too_long,
             None,
-            0,
             4096
         )
         .await,
-        Err(AppError::Validation(_))
+        Err(ServiceError::Validation(_))
     ));
     assert!(local_blobs.list_all_local().await?.is_empty());
     let (filename, mime, staged) = stage_raw_body_stream(
@@ -126,41 +123,13 @@ async fn stage_raw_body_stream_rejects_empty_and_oversized_and_streams_blob() ->
         Body::from(pdf_bytes.clone()),
         "scan",
         Some("application/x-www-form-urlencoded"),
-        0,
         4096,
     )
     .await?;
     assert_eq!(filename, "scan.pdf");
     assert_eq!(mime, "application/pdf");
-    match staged {
-        StagedUpload::Blob {
-            blob_ref,
-            size_bytes,
-            ..
-        } => {
-            assert_eq!(size_bytes, pdf_bytes.len() as u64);
-            assert!(blobs.stat(&blob_ref).await?.is_some());
-        }
-        StagedUpload::Inline { .. } => {
-            anyhow::bail!("expected Blob storage when inline_threshold=0")
-        }
-    }
-
-    // 4. Inline threshold active -> keeps small text payload inline
-    let (_, mime_txt, staged_inline) = stage_raw_body_stream(
-        blobs.as_ref(),
-        Body::from("hello raw inline"),
-        "hello.txt",
-        Some("text/plain"),
-        1024,
-        4096,
-    )
-    .await?;
-    assert_eq!(mime_txt, "text/plain");
-    assert!(matches!(
-        staged_inline,
-        StagedUpload::Inline { size_bytes: 16, .. }
-    ));
+    assert_eq!(staged.size_bytes, pdf_bytes.len() as u64);
+    assert!(blobs.stat(&staged.blob_ref).await?.is_some());
 
     Ok(())
 }
@@ -181,8 +150,7 @@ async fn raw_put_oversized_and_broken_stream_return_413_400_with_zero_orphan_blo
     let handler = move |body: Body| {
         let blobs = blobs.clone();
         async move {
-            match stage_raw_body_stream(blobs.as_ref(), body, "sample", None, 0, max_blob_bytes)
-                .await
+            match stage_raw_body_stream(blobs.as_ref(), body, "sample", None, max_blob_bytes).await
             {
                 Ok(_) => StatusCode::CREATED.into_response(),
                 Err(err) => err.into_response(),
@@ -262,16 +230,15 @@ async fn raw_put_oversized_and_broken_stream_return_413_400_with_zero_orphan_blo
 async fn managed_blob_head_ignores_range_with_zero_s3_calls_and_handles_zero_byte_suffix()
 -> anyhow::Result<()> {
     use age::secrecy::ExposeSecret as _;
+    use myctx_blobs::RecipientPolicy;
     use myctx_blobs::crypto::{GenKekEnvelope, encrypt_gen_kek_envelope};
     use myctx_blobs::mock_s3::MockS3Server;
     use myctx_blobs::s3_store::S3EncryptedBlobStore;
-    use myctx_core::config::{
-        DEFAULT_S3_CONNECT_TIMEOUT, DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
-        DEFAULT_S3_PROVIDER_MAX_PART_BYTES, DEFAULT_S3_REQUEST_TIMEOUT, EncryptionMode,
-        FilesConfig, GenerationConfig, RecipientPolicy, S3Credentials, S3SseMode, S3StoreConfig,
-        StoreEncryptionConfig,
+    use myctx_blobs::test_helpers::{
+        test_encryption_options, test_s3_connection, test_s3_credentials, test_s3_store_options,
     };
-    use myctx_types::{AgeRecipient, S3Bucket, S3Prefix, S3Region, StoreId, StoreName};
+    use myctx_keyfiles::AgeRecipient;
+    use myctx_types::{StoreId, StoreName};
     use secrecy::SecretString;
 
     let mock = MockS3Server::start("head-test").await?;
@@ -286,44 +253,15 @@ async fn managed_blob_head_ignores_range_with_zero_s3_calls_and_handles_zero_byt
     )?;
     mock.put_raw_object("keys/gen-1.age", env_ct);
 
-    let store_cfg = S3StoreConfig {
-        endpoint: mock.endpoint().parse()?,
-        region: S3Region::try_new("auto")?,
-        bucket: S3Bucket::try_new("head-test")?,
-        prefix: S3Prefix::try_new("")?,
-        path_style: true,
-        allow_insecure_http: true,
-        upload_cutoff_bytes: None,
-        chunks_per_part: None,
-        provider_max_part_bytes: DEFAULT_S3_PROVIDER_MAX_PART_BYTES,
-        provider_max_object_bytes: DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
-        sse: S3SseMode::None,
-        request_timeout: DEFAULT_S3_REQUEST_TIMEOUT,
-        connect_timeout: DEFAULT_S3_CONNECT_TIMEOUT,
-        encryption: StoreEncryptionConfig {
-            mode: EncryptionMode::Encrypted,
-            store_id: Some(store_id),
-            recipient_policy: RecipientPolicy::PqRequired,
-            active_gen: Some(1),
-            min_next_gen: Some(2),
-            generations: vec![GenerationConfig { id: 1, commitment }],
-            recipients: vec![recipient],
-        },
-    };
-    let creds = S3Credentials {
-        access_key_id: SecretString::from("AKIA_HEAD".to_string()),
-        access_key_id_path: None,
-        secret_access_key: SecretString::from("SECRET_HEAD".to_string()),
-        secret_access_key_path: None,
-        session_token: None,
-        session_token_path: None,
-    };
+    let options = test_s3_store_options(
+        test_s3_connection(&mock.endpoint(), "head-test", "")?,
+        test_encryption_options(store_id, &[&commitment], &[&recipient]),
+    );
     let s3 = Arc::new(
         S3EncryptedBlobStore::open(
             StoreName::try_new("myb2")?,
-            store_cfg,
-            &FilesConfig::try_default()?,
-            &creds,
+            options,
+            &test_s3_credentials("AKIA_HEAD", "SECRET_HEAD"),
             &SecretString::from(pq_id.to_string().expose_secret().to_string()),
         )
         .await?,
@@ -355,7 +293,7 @@ async fn managed_blob_head_ignores_range_with_zero_s3_calls_and_handles_zero_byt
         request,
         "doc.pdf",
         "application/pdf",
-        FileUuid::now_v7(),
+        VersionUuid::now_v7(),
         "alice",
     )
     .await;
@@ -382,7 +320,7 @@ async fn managed_blob_head_ignores_range_with_zero_s3_calls_and_handles_zero_byt
         Download::get(transfers, &range_headers, false).await?,
         "doc.pdf",
         "application/pdf",
-        FileUuid::now_v7(),
+        VersionUuid::now_v7(),
         "alice",
     )
     .await;
@@ -444,7 +382,7 @@ async fn managed_blob_head_ignores_range_with_zero_s3_calls_and_handles_zero_byt
         Download::get(transfers, &suffix_hdrs, false).await?,
         "empty.bin",
         "application/octet-stream",
-        FileUuid::now_v7(),
+        VersionUuid::now_v7(),
         "alice",
     )
     .await;
@@ -466,7 +404,7 @@ async fn managed_blob_head_ignores_range_with_zero_s3_calls_and_handles_zero_byt
         Download::get(transfers, &zero_explicit, false).await?,
         "empty.bin",
         "application/octet-stream",
-        FileUuid::now_v7(),
+        VersionUuid::now_v7(),
         "alice",
     )
     .await;
@@ -532,11 +470,9 @@ async fn gateway_multipart_checks_framing_and_final_filename() -> anyhow::Result
                 async move {
                     match parse_and_stage_gateway_multipart(
                         blobs.as_ref(),
-                        None,
                         multipart,
                         Default::default(),
                         max_bytes,
-                        0,
                     )
                     .await
                     {
@@ -546,7 +482,7 @@ async fn gateway_multipart_checks_framing_and_final_filename() -> anyhow::Result
                 }
             }
         })
-        .layer(DefaultBodyLimit::max(512)),
+        .layer(DefaultBodyLimit::max(2048)),
     );
 
     let boundary = "----lc-gw-limit";
@@ -593,7 +529,7 @@ async fn gateway_multipart_checks_framing_and_final_filename() -> anyhow::Result
     //    `multipart.next_field()` and MUST map to 413 Payload Too Large (not 400).
     let oversized_preamble = format!(
         "{}\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.pdf\"\r\n\r\n%PDF-1.4\n%%EOF\r\n--{boundary}--\r\n",
-        "x".repeat(512),
+        "x".repeat(2048),
     );
     let resp_413 = app
         .clone()
@@ -624,12 +560,30 @@ async fn gateway_multipart_checks_framing_and_final_filename() -> anyhow::Result
 }
 
 #[test]
+fn the_upload_page_names_who_can_open_the_file() -> anyhow::Result<()> {
+    let readers = |others| {
+        anyhow::Ok(myctx_files::UploadReaders {
+            space: SpaceName::try_new("family")?,
+            sensitive: others == 1,
+            people: vec![Username::try_new("alice")?, Username::try_new("bob")?],
+            others,
+        })
+    };
+    assert!(place_notice(false, &readers(0)?).contains("<strong>alice, bob</strong></div>"));
+    let one = place_notice(false, &readers(1)?);
+    assert!(one.contains("alice, bob, 1 other person") && one.contains("It is sensitive"));
+    assert!(place_notice(true, &readers(2)?).contains("alice, bob, 2 other people"));
+    Ok(())
+}
+
+#[test]
 fn render_upload_page_interpolates_all_placeholders_without_leftovers() {
     let html = render_upload_page(&UploadPageRenderParams {
         remaining: jiff::SignedDuration::from_mins(15),
         max_label: "25 MiB",
         format_hint: "PDF, JPEG, PNG, GIF, WebP, HEIC",
-        replace_notice: "",
+        place_notice: "",
+        description_attr: "",
         escaped_tok: "tok123",
         accept_attr: r#" accept="application/pdf,image/*""#,
         script_nonce: "nonceXYZ",

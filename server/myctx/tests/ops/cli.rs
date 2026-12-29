@@ -2,14 +2,25 @@ use std::env;
 use std::process::Command;
 
 use anyhow::{Context, Result};
-use myctx_postgres_tests::{TestDatabase, exclusive, irreversible};
+use myctx_database_tests::{TestDatabase, exclusive, irreversible};
 use sqlx::Executor;
 
 fn cli(db: &TestDatabase, args: &[&str], error: Option<&str>) -> Result<String> {
+    cli_with(db, &[], args, error)
+}
+
+/// Run a command with settings in its environment. With `error`, it must fail and say that.
+pub fn cli_with(
+    db: &TestDatabase,
+    settings: &[(&str, &str)],
+    args: &[&str],
+    error: Option<&str>,
+) -> Result<String> {
     let result = Command::new(env!("CARGO_BIN_EXE_myctx"))
         .env_clear()
         .env("PATH", env::var_os("PATH").context("PATH")?)
         .env("DATABASE_URL", &db.owner_url)
+        .envs(settings.iter().copied())
         .args(args)
         .output()?;
     let output = format!(
@@ -40,35 +51,59 @@ async fn cli_lifecycle() -> Result<()> {
             anyhow::ensure!(message.contains("Database check failed"), "{message}");
             Ok(())
         };
-        check_failure("missing table context.users")?;
-        run(&["db", "migrate"])?;
-        let status = run(&["db", "status"])?;
-        assert_eq!(status, run(&["status"])?);
-        assert_eq!(
-            status.lines().filter(|l| l.starts_with("applied ")).count(),
-            myctx::up_migrations().count()
-        );
-
-        let roles = run(&["db", "roles-sql"])?;
+        check_failure("Run `myctx db migrate`")?;
+        let roles = run(&["db", "setup-sql"])?;
         let mut tx = db.admin.begin().await?;
         tx.execute(sqlx::AssertSqlSafe(roles.as_str())).await?;
         tx.rollback().await?;
-        check_failure("MISSING [")?;
         for _ in 0..2 {
             db.admin
                 .execute(sqlx::AssertSqlSafe(roles.as_str()))
                 .await?;
         }
         run(&["db", "migrate"])?;
+        let status = run(&["db", "status"])?;
+        assert_eq!(status, run(&["status"])?);
+        assert_eq!(
+            status.lines().filter(|l| l.starts_with("applied ")).count(),
+            myctx_database::up_migrations().count()
+        );
         run(&["db", "check"])?;
         db.admin
             .execute("ALTER VIEW mcp.users_ro RENAME TO missing_users_ro")
             .await?;
-        check_failure("missing view mcp.users_ro")?;
+        check_failure("mcp.users_ro is missing")?;
         db.admin
             .execute("ALTER VIEW mcp.missing_users_ro RENAME TO users_ro")
             .await?;
         run(&["db", "check"])?;
+
+        // The rules are still the ones of this version, but someone changed a right by hand.
+        db.admin
+            .execute("GRANT DELETE ON context.records TO myctx_user")
+            .await?;
+        check_failure("on context.records instead of")?;
+        run(&["db", "migrate"])?;
+        run(&["db", "check"])?;
+
+        // With other tables, `gc-blobs` could miss files that are in use and delete them.
+        db.admin
+            .execute("COMMENT ON SCHEMA context IS 'access rules of another version'")
+            .await?;
+        let other_version = "not the ones of this myctx version";
+        check_failure(other_version)?;
+        [
+            &["gc-blobs", "--all-stores"][..],
+            &["gc"],
+            &["users", "list"],
+            &["ownership", "orphans"],
+            &["embeddings"],
+            &["search-languages"],
+        ]
+        .into_iter()
+        .try_for_each(|command| cli(db, command, Some(other_version)).map(drop))?;
+        run(&["db", "migrate"])?;
+        run(&["users", "list"])?;
 
         run(&["db", "revert", "--dry-run"])?;
         cli(
@@ -77,13 +112,13 @@ async fn cli_lifecycle() -> Result<()> {
             Some("Refusing to revert without --yes"),
         )?;
         assert_eq!(run(&["db", "status"])?, status);
-        let barrier = myctx::MIGRATOR
+        let barrier = myctx_database::MIGRATOR
             .iter()
             .filter(|m| irreversible(m))
             .map(|m| m.version)
             .max()
             .unwrap_or(0);
-        if myctx::up_migrations().any(|m| m.version > barrier) {
+        if myctx_database::up_migrations().any(|m| m.version > barrier) {
             run(&["db", "revert", "--to", &barrier.to_string(), "--yes"])?;
             assert_ne!(run(&["db", "status"])?, status);
             run(&["db", "migrate"])?;

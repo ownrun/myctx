@@ -8,19 +8,19 @@
 
 ### 1.1 Check the service
 
-`healthcheck` probes local HTTP; `doctor` validates live config, secrets, database roles, blob stores, and OIDC.
+`healthcheck` probes local HTTP; `doctor` validates live config, keys, database roles, blob stores, and OIDC.
 
-Docker Compose (from `examples/integrations/docker/`):
+Docker Compose (from `self-hosting/docker/`):
 
 ```sh
 docker compose exec myctx myctx healthcheck
 docker compose exec myctx myctx doctor
 ```
 
-Host ([systemd unit](../examples/integrations/systemd/myctx.service)):
+Host ([systemd unit](../self-hosting/systemd/myctx.service)):
 
 ```sh
-sudo systemctl status myctx
+sudo systemctl status myctx myctx-worker myctx-gc.timer
 sudo -u myctx_mcp /usr/local/bin/myctx healthcheck
 sudo systemd-run --quiet --pipe --wait \
   -p User=myctx_mcp -p EnvironmentFile=-/etc/myctx/env \
@@ -28,6 +28,8 @@ sudo systemd-run --quiet --pipe --wait \
   -E MYCTX_DB_URL='postgresql:///context?host=/run/postgresql' \
   /usr/local/bin/myctx doctor
 ```
+
+The [background jobs](#background-jobs) open no port, so `healthcheck` says nothing about them.
 
 This `doctor` command always reads `/etc/myctx/env`. The service reads it only if `EnvironmentFile` is uncommented in its unit.
 
@@ -39,7 +41,7 @@ Probes skip DNS, TLS, and the proxy; also [verify an MCP connection](agent-setup
 
 Run these commands as the database owner (`context`). See `myctx db --help` for database operations. Existing scripts using the older top-level spellings still work.
 
-With Compose, run `docker compose run --rm admin users list` to list accounts. Commands that also need `config.toml` or store credentials use a one-off service container. For example, to check encrypted file headers, run
+With Compose, run `docker compose run --rm admin users list` to list accounts. The [standalone stack](../self-hosting/installer/README.md) has no `admin`. Use `bootstrap` instead, also in the other guides. Commands that also need `config.toml` or store credentials use a one-off service container. For example, to check encrypted file headers, run
 
 ```sh
 docker compose run --rm \
@@ -55,9 +57,50 @@ sudo -u context env DATABASE_URL='postgresql:///context?host=/run/postgresql' \
   /usr/local/bin/myctx users list
 ```
 
+<a name="background-jobs"></a>
+
+### 1.3 Background jobs
+
+Two programs work in the background: the worker and the daily clean-up.
+
+**The worker.** `myctx worker` does the work that no request waits for:
+
+| Work | How it starts |
+| --- | --- |
+| Make vectors for [semantic search](operations/search.md#optional-semantic-search) | From a queue in PostgreSQL. A save that changes a title or text puts a job there, if somebody is [enrolled](operations/search.md#manage-enrollment) |
+| Read the text out of [text files](operations/search.md#index-pdf-text-and-scans) | It looks for files without saved text |
+| Sync sources | By their schedule |
+| Delete expired sessions, links, drafts and unfinished uploads | On a timer |
+
+Search by words is not on this list, because [the save itself](architecture.md#save-and-worker) prepares it. The worker needs the same configuration, secrets and file stores as the server. `myctx serve` does none of this.
+
+- **Compose and systemd:** the worker is its own service, `worker` or `myctx-worker.service`.
+- **One process for server and worker:** run `myctx serve --with-worker`. The image does this unless you give it another command, so the one-click installations have no `worker` service.
+
+Without a worker, people can still sign in, save, open files and use keyword search. New documents are found by every word, but do not reach semantic search. New files are not searchable by content, and sources sync only on request.
+
+You can run several workers. They share the work through PostgreSQL. Together, all servers and workers must stay within the connection limit of the `myctx_mcp` role. Each can open `db_max_connections` plus `db_file_pool_connections`. With the defaults, one server and one worker fit. For more, lower these settings or [raise the limit](decisions/0010-database-setup.md#4-consequences).
+
+<a name="daily-clean-up"></a>
+
+**The daily clean-up.** `myctx gc` removes for good what is overdue in the [trash](using.md#delete-and-restore), and then the stored files that nothing uses any more. It logs in as the [database owner](#run-administration-commands), because the server may not delete anything. So it is a service of its own and not part of the worker.
+
+- **Compose, also one-click:** the service `gc` runs `myctx gc --daily`. It repeats after a day, and an hour after an error.
+- **systemd:** `myctx-gc.timer` starts it once a day. [Install both units](setup.md#systemd-gc).
+- **Railway:** see [deleted records](../self-hosting/installer/providers/railway/README.md#1-how-the-native-template-works).
+
+Without it, nobody can open what was deleted, but it stays on your disk and counts against the quotas. The **Trash** page then tells people that their deleted records wait for the operator. Set the number of days with `trash_days` in [`config.toml`](../self-hosting/config.toml). A change is for what people delete from then on.
+
+```sh
+myctx gc --dry-run     # Say what would go
+myctx gc --only trash  # Leave the stored files alone
+```
+
+It must not run [during a backup](operations/backup-and-restore.md#back-up-the-instance). What it removes stays in your backups until those are gone, and in WAL archives.
+
 <a name="manage-people-and-sessions"></a>
 
-### 1.3 Manage people and sessions
+### 1.4 Manage people and sessions
 
 Your IdP owns passwords, MFA, and groups ([Decision 0002](decisions/0002-external-authorization.md)). For `registration = "invite_only"`:
 
@@ -66,7 +109,7 @@ myctx users add bob --display-name "Bob"
 myctx users invite bob --public-base-url https://ctx.example.com
 ```
 
-More: `myctx users --help`, `myctx ownership --help`, [`config.toml`](../examples/config/config.toml) (JIT provisioning).
+More: `myctx users --help`, `myctx ownership --help`, [`config.toml`](../self-hosting/config.toml) (JIT provisioning).
 
 - In **Settings > Account > Sessions**, use **Sign out** for one browser. With multiple sessions, select **Sign out all** and confirm **Sign out all browsers** to invalidate issued tokens too. If the option is hidden, use the account-wide command below.
 - AI client: revoke at the Authorization Server; issued tokens last until expiry.
@@ -78,7 +121,7 @@ More: `myctx users --help`, `myctx ownership --help`, [`config.toml`](../example
 ### 1.4 Enable IMAP or Paperless-ngx
 
 1. Set `enabled = true` under `[sources]` in `config.toml`.
-2. Set `MYCTX_SOURCES_KEY_FILE` to a `0600` file holding a random 32-byte key (hex or base64), backed up separately.
+2. [Make the keys](operations/secrets.md#turn-on-encryption) that encrypt the passwords of the sources, unless your server has them already.
 3. If a mail or Paperless server has a private address, for example on your local network or Tailscale, add its host to `allowed_private_hosts` under `[sources]`, exactly as users enter it. Every user can then connect to any port on that host.
 4. Restart, run `doctor`, and [verify one import](using.md#import) before automatic sync.
 
@@ -90,18 +133,21 @@ Read the last error in the log.
 
 ```sh
 # Docker Compose:
-docker compose logs --tail 30 myctx
+docker compose logs --tail 30 myctx worker
 
 # Host:
-sudo journalctl -u myctx -n 30 --no-pager
+sudo journalctl -u myctx -u myctx-worker -n 30 --no-pager
 ```
 
 | Message | What to do |
 | --- | --- |
 | `unknown field` | `config.toml` has a setting that this version does not know. The [changelog](../CHANGELOG.md) lists renamed settings. |
 | `migration ... is missing, failed or differs in the database` | Run `myctx db migrate` as the [database owner](#run-administration-commands). |
+| `the access rules in the database are not the ones of this myctx version` | Run `myctx db migrate` of the version that you want to start. |
 | `the database has migration ..., which this myctx version does not know` | Start the newer version, or use it to [undo the upgrade](#undo-an-upgrade). |
-| Anything about secrets | See [secret values](operations/secrets.md#if-the-server-does-not-start). |
+| `myctx db migrate` stops at a secret field, a source or a key | See [if the upgrade stops](operations/secrets.md#if-the-server-does-not-start). |
+| `MYCTX_SERVER_KEY_FILE and MYCTX_SERVER_KEY are missing` | Give the server its [key](operations/secrets.md#keys). If it is lost, use the [recovery key](operations/secrets.md#lost-server-key). |
+| `the database key was not sealed by a server with this server key` | This is another server key, or somebody changed the key in the database. Find the right one, or use the [recovery key](operations/secrets.md#lost-server-key). |
 
 `docker compose exec` does not work while the container restarts. Run `docker compose run --rm myctx doctor` instead.
 
@@ -114,7 +160,7 @@ sudo journalctl -u myctx -n 30 --no-pager
 
 ## 2. Feature and recovery runbooks
 
-[Search](operations/search.md) | [Secrets](operations/secrets.md) | [Storage](operations/storage.md) | [Usage quotas](operations/quotas.md) | [Backup and restore](operations/backup-and-restore.md)
+[Search](operations/search.md) | [Keys for sensitive records](operations/secrets.md) | [Storage](operations/storage.md) | [Usage quotas](operations/quotas.md) | [Backup and restore](operations/backup-and-restore.md)
 
 <a name="upgrade"></a>
 
@@ -123,44 +169,43 @@ sudo journalctl -u myctx -n 30 --no-pager
 Check [`CHANGELOG.md`](../CHANGELOG.md) and [releases](https://github.com/ownrun/myctx/releases) for migration notes first.
 
 1. [Back up](operations/backup-and-restore.md#back-up-the-instance); record the current tag and checksum or image digest.
-2. Stop `myctx`, not PostgreSQL. On a host, install the [verified binary](../SECURITY.md#verify-a-linux-binary). With Compose, update the checkout too, because `docker-compose.yml` can change between versions.
+2. Stop `myctx` with its worker and clean-up, not PostgreSQL. On a host, run `sudo systemctl stop myctx myctx-worker myctx-gc.timer myctx-gc.service` and install the [verified binary](../SECURITY.md#verify-a-linux-binary). With Compose, update the checkout too, because `docker-compose.yml` can change between versions.
 
    ```sh
-   docker compose stop myctx
+   docker compose stop myctx worker gc # From v0.1.10 or earlier: docker compose stop myctx
    git stash # puts your edits aside
    git fetch --depth 1 origin tag vX.Y.Z
    git checkout vX.Y.Z
    ```
 
    `git stash show -p` lists your edits. Make them again in the new files. Then set `MYCTX_IMAGE` in `.env` to the new version.
-3. For an [image-only installation initialized by bootstrap](setup.md#database-bootstrap), run the same setup job with the new image and the saved secrets. It checks the installation and applies pending migrations. Keep the app stopped until the job succeeds, then continue at step 5. Bootstrap does not pause existing clients or reset roles. Follow any release-specific role changes first.
+3. For an [image-only installation initialized by bootstrap](setup.md#database-bootstrap), run the same setup job with the new image and the saved secrets. It checks the installation and applies pending migrations. Get the new Compose file first, because it can have new services. Keep the app stopped until the job succeeds, then continue at step 5. Bootstrap does not pause existing clients or reset roles. Follow any release-specific role changes first.
 
-   For manual installations, re-apply roles as PostgreSQL superuser.
+   For manual installations, re-apply roles as PostgreSQL superuser, or as the [administrator that ran the setup](setup.md#prepare-postgresql).
 
    ```sh
    # Docker Compose:
-   docker compose run --rm -T myctx db roles-sql | \
+   docker compose run --rm -T myctx db setup-sql | \
      docker compose exec -T postgres psql -U postgres -d context -v ON_ERROR_STOP=1
 
    # Host:
-   /usr/local/bin/myctx db roles-sql | sudo -u postgres psql -d context -v ON_ERROR_STOP=1
+   /usr/local/bin/myctx db setup-sql | sudo -u postgres psql -d context -v ON_ERROR_STOP=1
    ```
 
-4. As [database owner](#run-administration-commands), run `myctx db status`, `myctx db migrate`, `myctx db check`.
+4. As [database owner](#run-administration-commands), run `myctx db status`, `myctx db migrate`, `myctx db check`. If your server still has secret fields, or connected sources from v0.1.10 or earlier, `db migrate` needs [their keys](operations/secrets.md#give-the-key-to-the-upgrade).
 5. Follow the steps in the [changelog](../CHANGELOG.md) that come after the migration, if there are any.
-6. Start `myctx`; repeat the [checks](#check-the-service). It starts only if the applied migrations are exactly the ones of its version.
+6. Start `myctx`, its [worker](#background-jobs) and the [daily clean-up](#daily-clean-up); repeat the [checks](#check-the-service). It starts only if the migrations and access rules in the database are exactly the ones of its version.
 
 <a name="undo-an-upgrade"></a>
 
 ### 3.1 Undo an upgrade
 
-Keep writes paused and use the new version, because the old one cannot undo newer migrations.
+Going back to v0.1.9 or earlier only works from [the backup](operations/backup-and-restore.md#go-back-to-a-backup). Going back from a newer version to v0.1.10 works without it only right after the upgrade: once somebody has saved something, or if the upgrade turned secret fields into documents, `myctx db revert` refuses and changes nothing. In all other cases keep writes paused and:
 
-1. Find the last migration that `myctx db status` showed as applied before the upgrade. For v0.1.9 it is `20261225000001`, and for v0.1.8 `20261224000002`.
-2. As the database owner, run `myctx db revert --to VERSION --dry-run`. Without `--to`, only the newest migration is reverted.
+1. Find the last migration that `myctx db status` showed as applied before the upgrade. If the upgrade added none, continue at step 4.
+2. As the database owner, run `myctx db revert --to VERSION --dry-run` with the new version, because the old one cannot undo newer migrations. Without `--to`, only the newest migration is reverted.
 3. Repeat it with `--yes` instead of `--dry-run`.
 4. Install the old version and restore the `config.toml` that it used. Older versions do not know newer settings.
+5. Run `myctx db migrate` with the old version. It loads its own access rules. Until then only the database owner has access.
 
-If a migration cannot be undone, [go back to the backup](operations/backup-and-restore.md#go-back-to-a-backup) from before the upgrade. This is always the case once secret values are encrypted, although `--dry-run` does not say so.
-
-Going back from v0.1.9 to v0.1.8 loses the **Limit new agents** setting and the start and end dates that the upgrade cleared. Each document keeps at most one key, and in a personal space only its owner's key. Restore the backup if you need the exact earlier state.
+If a migration cannot be undone, go back to the backup from before the upgrade.

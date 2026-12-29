@@ -6,13 +6,13 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use base64::Engine as _;
-use myctx_types::StoreName;
+use myctx_keyfiles::MAX_IDENTITIES_BYTES;
+use myctx_types::{EmbeddingProfile, StoreName};
 use secrecy::{ExposeSecret, SecretString};
 use zeroize::Zeroizing;
 
 use crate::auth::{AuthConfig, ClientAuthMethod};
 use crate::embeddings::EmbeddingBackend;
-use crate::files::MAX_IDENTITIES_BYTES;
 
 /// S3 credentials loaded strictly from environment variables or `*_FILE` paths for a single store.
 #[derive(Clone)]
@@ -65,7 +65,7 @@ impl fmt::Debug for StoreSecrets {
 /// Runtime secrets loaded strictly from environment variables or `*_FILE` paths (never in TOML).
 #[derive(Clone)]
 pub struct RuntimeSecrets {
-    pub embedding_profiles: BTreeMap<String, EmbeddingBackend>,
+    pub embedding_profiles: BTreeMap<EmbeddingProfile, EmbeddingBackend>,
     pub db_url: SecretString,
     /// Per-provider confidential OIDC client secrets keyed by `OidcProviderId` string.
     pub oidc_client_secrets: HashMap<String, SecretString>,
@@ -74,12 +74,9 @@ pub struct RuntimeSecrets {
     /// Optional RFC 7662 token introspection client secret.
     pub introspection_client_secret: Option<SecretString>,
     pub introspection_client_secret_path: Option<PathBuf>,
-    /// Optional 32-byte AES-256-GCM key for `ingest.sources` credentials.
-    pub sources_key: Option<SecretString>,
-    pub sources_key_path: Option<PathBuf>,
-    /// 32-byte AES-256-GCM key for secret field values. Required when `server.allow_secrets` is on.
-    pub secrets_key: Option<SecretString>,
-    pub secrets_key_path: Option<PathBuf>,
+    /// The private `age` key that opens the key for sensitive texts and logins in the database.
+    pub server_key: Option<SecretString>,
+    pub server_key_path: Option<PathBuf>,
     /// Per-store S3 credentials and `age` private identities keyed by `StoreName`.
     pub store_secrets: HashMap<StoreName, StoreSecrets>,
 }
@@ -118,15 +115,10 @@ impl fmt::Debug for RuntimeSecrets {
                 &self.introspection_client_secret_path,
             )
             .field(
-                "sources_key",
-                &self.sources_key.as_ref().map(|_| "[REDACTED]"),
+                "server_key",
+                &self.server_key.as_ref().map(|_| "[REDACTED]"),
             )
-            .field("sources_key_path", &self.sources_key_path)
-            .field(
-                "secrets_key",
-                &self.secrets_key.as_ref().map(|_| "[REDACTED]"),
-            )
-            .field("secrets_key_path", &self.secrets_key_path)
+            .field("server_key_path", &self.server_key_path)
             .field("store_secrets", &store_entries)
             .finish()
     }
@@ -141,10 +133,8 @@ impl RuntimeSecrets {
             oidc_client_secret_paths: HashMap::new(),
             introspection_client_secret: None,
             introspection_client_secret_path: None,
-            sources_key: None,
-            sources_key_path: None,
-            secrets_key: None,
-            secrets_key_path: None,
+            server_key: None,
+            server_key_path: None,
             embedding_profiles: Default::default(),
             store_secrets: HashMap::new(),
         }
@@ -187,7 +177,9 @@ impl RuntimeSecrets {
             .and_then(|s| s.identities_path.as_ref())
     }
 
-    pub fn drop_store_identities(&mut self) {
+    /// Forget the private keys that opened the other keys at the start.
+    pub fn drop_private_keys(&mut self) {
+        self.server_key = None;
         self.store_secrets.values_mut().for_each(|entry| {
             entry.identities = None;
         });
@@ -204,36 +196,50 @@ impl RuntimeSecrets {
     pub fn introspection_client_secret(&self) -> Option<&SecretString> {
         self.introspection_client_secret.as_ref()
     }
-
-    pub fn parse_sources_key(&self) -> Result<Option<Zeroizing<[u8; 32]>>> {
-        let Some(ref secret) = self.sources_key else {
-            return Ok(None);
-        };
-        let key = parse_32_byte_key(secret.expose_secret())
-            .context("invalid MYCTX_SOURCES_KEY / MYCTX_SOURCES_KEY_FILE (expected 64 hex chars or base64-encoded 32 bytes)")?;
-        Ok(Some(key))
-    }
-
-    pub fn parse_secrets_key(&self) -> Result<Option<Zeroizing<[u8; 32]>>> {
-        self.secrets_key.as_ref().map(parse_secrets_key).transpose()
-    }
 }
 
-fn parse_secrets_key(secret: &SecretString) -> Result<Zeroizing<[u8; 32]>> {
-    parse_32_byte_key(secret.expose_secret()).context(
-        "invalid MYCTX_SECRETS_KEY / MYCTX_SECRETS_KEY_FILE (expected 64 hex chars or base64-encoded 32 bytes)",
-    )
-}
-
-/// Load the key for secret field values without the rest of the configuration.
-pub fn load_secrets_key_from_env() -> Result<Zeroizing<[u8; 32]>> {
-    let (key, _) = load_optional_var_or_file_with(
-        "MYCTX_SECRETS_KEY",
-        "MYCTX_SECRETS_KEY_FILE",
-        &|k: &str| std::env::var(k).ok(),
-        &|p: &str| fs::read_to_string(p),
+/// The key that `myctx db migrate` and the other commands of the database owner use.
+pub fn load_server_key() -> Result<Option<SecretString>> {
+    let (key, _path) = load_optional_var_or_file_with(
+        "MYCTX_SERVER_KEY",
+        "MYCTX_SERVER_KEY_FILE",
+        &|name: &str| std::env::var(name).ok(),
+        &|path: &str| fs::read_to_string(path),
     )?;
-    parse_secrets_key(&key.context("missing MYCTX_SECRETS_KEY_FILE or MYCTX_SECRETS_KEY")?)
+    Ok(key)
+}
+
+/// The key of former logins of connected services. Only `myctx db migrate` needs it, to encrypt them with the database
+/// key.
+pub fn load_old_sources_key(file: Option<&str>) -> Result<Option<Zeroizing<[u8; 32]>>> {
+    load_old_key("MYCTX_SOURCES_KEY", "MYCTX_SOURCES_KEY_FILE", file)
+}
+
+/// The key of former secret fields. Only `myctx db migrate` needs it, to add the fields to their documents.
+/// A file named on the command line counts before the environment.
+pub fn load_old_secrets_key(file: Option<&str>) -> Result<Option<Zeroizing<[u8; 32]>>> {
+    load_old_key("MYCTX_SECRETS_KEY", "MYCTX_SECRETS_KEY_FILE", file)
+}
+
+fn load_old_key(
+    var: &str,
+    file_var: &str,
+    file: Option<&str>,
+) -> Result<Option<Zeroizing<[u8; 32]>>> {
+    let (key, _path) = load_optional_var_or_file_with(
+        var,
+        file_var,
+        &|name: &str| match file {
+            Some(file) if name == file_var => Some(file.to_owned()),
+            _ => std::env::var(name).ok(),
+        },
+        &|path: &str| fs::read_to_string(path),
+    )?;
+    key.map(|key| parse_32_byte_key(key.expose_secret()))
+        .transpose()
+        .with_context(|| {
+            format!("invalid {var} / {file_var} (expected 64 hex chars or base64-encoded 32 bytes)")
+        })
 }
 
 pub fn load_runtime_secrets_with<F, R>(
@@ -307,16 +313,9 @@ where
         (None, None)
     };
 
-    let (sources_key, sources_key_path) = load_optional_var_or_file_with(
-        "MYCTX_SOURCES_KEY",
-        "MYCTX_SOURCES_KEY_FILE",
-        &lookup_var,
-        &read_file,
-    )?;
-
-    let (secrets_key, secrets_key_path) = load_optional_var_or_file_with(
-        "MYCTX_SECRETS_KEY",
-        "MYCTX_SECRETS_KEY_FILE",
+    let (server_key, server_key_path) = load_optional_var_or_file_with(
+        "MYCTX_SERVER_KEY",
+        "MYCTX_SERVER_KEY_FILE",
         &lookup_var,
         &read_file,
     )?;
@@ -331,10 +330,8 @@ where
         oidc_client_secret_paths,
         introspection_client_secret,
         introspection_client_secret_path,
-        sources_key,
-        sources_key_path,
-        secrets_key,
-        secrets_key_path,
+        server_key,
+        server_key_path,
         store_secrets,
     })
 }

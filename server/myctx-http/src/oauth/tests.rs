@@ -12,15 +12,15 @@ use jiff::SignedDuration;
 use jiff::Timestamp;
 use jsonwebtoken::jwk::{Jwk, JwkSet, KeyOperations, PublicKeyUse};
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
-use myctx_core::config::{Config, DbRole, RuntimeSecrets};
+use myctx_caller::{AuthUser, ErrorCode, ServiceError};
+use myctx_config::{Config, DbRole, RuntimeSecrets};
 use myctx_core::db::{DbPools, DbUser};
-use myctx_core::error::{AppError, McpErrorCode};
-use myctx_core::types::{AuthAuditAction, AuthUser};
 use myctx_oauth::ConsoleSessionError;
+use myctx_oauth::audit::AuthAuditAction;
 use myctx_oauth::broker::{self, TestInvite};
 use myctx_oauth::db::UserIdentity;
-use myctx_oauth::{encode_identity_id, hash_token, probe_oidc_discovery_and_jwks};
-use myctx_types::{AuthScope, UserId};
+use myctx_oauth::{encode_identity_id, probe_oidc_discovery_and_jwks};
+use myctx_types::{AuthScope, TokenHash, UserId};
 use secrecy::SecretString;
 use sqlx::postgres::PgPoolOptions;
 use tokio::net::TcpListener;
@@ -94,10 +94,8 @@ fn minimal_secrets() -> RuntimeSecrets {
         oidc_client_secret_paths: HashMap::new(),
         introspection_client_secret: None,
         introspection_client_secret_path: None,
-        sources_key: None,
-        sources_key_path: None,
-        secrets_key: None,
-        secrets_key_path: None,
+        server_key: None,
+        server_key_path: None,
         embedding_profiles: Default::default(),
         store_secrets: HashMap::new(),
     }
@@ -415,12 +413,11 @@ introspection_client_secret_env = "MYCTX_INTROSPECT_SECRET"
             "/mcp",
             get(|Extension(u): Extension<AuthUser>| async move {
                 format!(
-                    "{}|{}|{}|{}|{}",
+                    "{}|{}|{}|{}",
                     u.db_role,
-                    u.client_id,
-                    u.actor,
-                    u.scopes.to_guc_value(),
-                    u.credential_id.as_deref().unwrap_or("-")
+                    u.caller.actor(),
+                    u.caller.scopes().to_guc_value(),
+                    u.caller.credential_id().unwrap_or("-")
                 )
             }),
         )
@@ -460,8 +457,42 @@ introspection_client_secret_env = "MYCTX_INTROSPECT_SECRET"
     let body_ed = String::from_utf8(to_bytes(resp_ed.into_body(), 1024).await?.to_vec())?;
     assert_eq!(
         body_ed,
-        "alice|https://pi.dev/oauth/client.json|cimd-pi.dev|context:read,context:write|jwt-1"
+        "alice|cimd-pi.dev|context:read,context:write|jwt-1"
     );
+
+    // 1b. Leading or trailing whitespace in sub is rejected (never trimmed onto an existing user).
+    for padded_sub in ["rauthy-sub-alice ", " rauthy-sub-alice", "  "] {
+        let tok_padded = sign_jwt(
+            Algorithm::EdDSA,
+            "rauthy-ed-1",
+            Some("at+jwt"),
+            &ed_enc,
+            &serde_json::json!({
+                "iss": public_issuer,
+                "sub": padded_sub,
+                "aud": "http://localhost:8090/mcp",
+                "exp": now + 300,
+                "iat": now,
+                "jti": "jwt-padded",
+                "scope": "openid context:read",
+                "typ": "Bearer"
+            }),
+        )?;
+        let resp_padded = protected
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/mcp")
+                    .header(header::AUTHORIZATION, format!("Bearer {tok_padded}"))
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(
+            resp_padded.status(),
+            StatusCode::UNAUTHORIZED,
+            "expected padded sub {padded_sub:?} to be rejected"
+        );
+    }
 
     // 2. ES256 with array aud & scp array succeeds.
     let tok_es = sign_jwt(
@@ -843,7 +874,7 @@ required_scopes = ["context:read"]
         .route(
             "/mcp",
             get(|Extension(u): Extension<AuthUser>| async move {
-                format!("{}:{}", u.user_id, u.db_role)
+                format!("{}:{}", u.caller.user_id(), u.db_role)
             }),
         )
         .layer(middleware::from_fn_with_state(
@@ -1056,7 +1087,9 @@ default_scopes = ["context:read", "context:write", "vault:read", "vault:write", 
     let protected = Router::new()
         .route(
             "/mcp",
-            get(|Extension(u): Extension<AuthUser>| async move { u.scopes.to_guc_value() }),
+            get(
+                |Extension(u): Extension<AuthUser>| async move { u.caller.scopes().to_guc_value() },
+            ),
         )
         .layer(middleware::from_fn_with_state(
             state.clone(),
@@ -1315,8 +1348,9 @@ fresh_auth_ttl = "5m"
     let app = router(state.clone()).merge(invite_router(state.clone()));
 
     // 1. Login with group membership -> creates durable session cookie `lc_session=lc_ws_...`.
-    let (auth_url, tx_cookie) = state.begin_web_login("/", false).await?;
-    let tx_pair = tx_cookie.split(';').next().context("tx pair")?.to_string();
+    let start = state.begin_web_login("/", false).await?;
+    let auth_url = start.authorize_url;
+    let tx_pair = format!("lc_tx={}", start.tx_token);
     let params: HashMap<_, _> = url::Url::parse(&auth_url)?
         .query_pairs()
         .into_owned()
@@ -1383,9 +1417,10 @@ fresh_auth_ttl = "5m"
     assert!(!sess.verify_csrf("wrong-csrf"));
 
     // 2. Fresh re-auth fails closed when auth_time is missing!
-    let (fresh_url, fresh_tx) = state.begin_web_login("/settings", true).await?;
+    let start = state.begin_web_login("/settings", true).await?;
+    let fresh_url = start.authorize_url;
     assert!(fresh_url.contains("max_age=300"));
-    let fresh_pair = fresh_tx.split(';').next().context("fresh tx")?.to_string();
+    let fresh_pair = format!("lc_tx={}", start.tx_token);
     let f_params: HashMap<_, _> = url::Url::parse(&fresh_url)?
         .query_pairs()
         .into_owned()
@@ -1527,8 +1562,9 @@ fresh_auth_ttl = "5m"
         ),
     ];
     for (name, kid, enc, patch, accepted) in id_token_cases {
-        let (url, tx_cookie) = state.begin_web_login("/", false).await?;
-        let tx_pair = tx_cookie.split(';').next().context("tx pair")?.to_string();
+        let start = state.begin_web_login("/", false).await?;
+        let url = start.authorize_url;
+        let tx_pair = format!("lc_tx={}", start.tx_token);
         let q: HashMap<_, _> = url::Url::parse(&url)?.query_pairs().into_owned().collect();
         let cb_uri = format!(
             "/oauth/callback?code=neg&state={}",
@@ -1578,7 +1614,7 @@ fresh_auth_ttl = "5m"
             resp.headers()
                 .get(header::LOCATION)
                 .and_then(|v| v.to_str().ok()),
-            Some("/?err=Identity+token+verification+failed."),
+            Some("/?err=id_token_invalid"),
             "{name}"
         );
         assert!(minted.is_none(), "{name}: must not set lc_session");
@@ -1626,11 +1662,11 @@ fresh_auth_ttl = "5m"
         .await;
 
     // 4. Link second identity via begin_identity_link -> /oauth/callback, then unlink it; refuse last unlink.
-    let (link_url, link_tx) = state
+    let link = state
         .begin_identity_link(sess.user_id, "second", "/?tab=account")
         .await?;
-    let link_pair = link_tx.split(';').next().context("link tx")?.to_string();
-    let l_params: HashMap<_, _> = url::Url::parse(&link_url)?
+    let link_pair = format!("lc_tx={}", link.tx_token);
+    let l_params: HashMap<_, _> = url::Url::parse(&link.authorize_url)?
         .query_pairs()
         .into_owned()
         .collect();
@@ -1672,13 +1708,93 @@ fresh_auth_ttl = "5m"
         .context("expected last-identity error")?;
     assert!(matches!(
         last_err,
-        AppError::Tool {
-            code: McpErrorCode::LastIdentityProtected,
+        ServiceError::Tool {
+            code: ErrorCode::LastIdentityProtected,
             ..
         }
     ));
 
-    // 5. Back-Channel Logout revokes session by sid/sub, advances identity tokens_valid_after, blocks JTI replay.
+    // 5. Back-Channel Logout refuses stale/future iat and padded sub, then revokes session by sid/sub, advances identity tokens_valid_after, blocks JTI replay.
+    let bcl_now = Timestamp::now().as_second();
+    for (bad_jti, bad_iat, bad_sub) in [
+        ("bcl-jti-old-year", bcl_now - 365 * 86_400, "sub-demo"),
+        ("bcl-jti-old-edge", bcl_now - 360, "sub-demo"),
+        ("bcl-jti-future", bcl_now + 60, "sub-demo"),
+        ("bcl-jti-padded-tail", bcl_now, "sub-demo "),
+        ("bcl-jti-padded-head", bcl_now, " sub-demo"),
+    ] {
+        let bad_bcl = sign_jwt(
+            Algorithm::EdDSA,
+            "web-ed-1",
+            Some("logout+jwt"),
+            &ed_enc,
+            &serde_json::json!({
+                "iss": issuer1, "sub": bad_sub, "aud": "lc-p1",
+                "iat": bad_iat, "jti": bad_jti,
+                "events": { "http://schemas.openid.net/event/backchannel-logout": {} }
+            }),
+        )?;
+        let bad_body = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("logout_token", &bad_bcl)
+            .finish();
+        let bad_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/oauth/backchannel-logout/rauthy")
+                    .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                    .body(Body::from(bad_body))?,
+            )
+            .await?;
+        assert_eq!(
+            bad_resp.status(),
+            StatusCode::BAD_REQUEST,
+            "expected BCL token {bad_jti} (iat={bad_iat}, sub={bad_sub:?}) to be rejected"
+        );
+        // Existing session must remain valid after rejected logout notifications.
+        assert!(state.verify_web_session(&raw_session).await.is_ok());
+    }
+
+    // Browser callback ID token with leading or trailing whitespace in sub is rejected.
+    for padded_sub in ["sub-demo ", " sub-demo"] {
+        let start = state.begin_web_login("/", false).await?;
+        let pad_url = start.authorize_url;
+        let pad_pair = format!("lc_tx={}", start.tx_token);
+        let pad_params: HashMap<_, _> = url::Url::parse(&pad_url)?
+            .query_pairs()
+            .into_owned()
+            .collect();
+        *next_id_token.lock().await = sign_jwt(
+            Algorithm::EdDSA,
+            "web-ed-1",
+            Some("JWT"),
+            &ed_enc,
+            &serde_json::json!({
+                "iss": issuer1, "sub": padded_sub, "aud": "lc-p1",
+                "exp": now + 300, "iat": now,
+                "nonce": pad_params.get("nonce").context("nonce")?,
+                "groups": ["myctx"]
+            }),
+        )?;
+        let pad_cb = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!(
+                        "/oauth/callback?code=c-pad&state={}",
+                        pad_params.get("state").context("state")?
+                    ))
+                    .header(header::COOKIE, &pad_pair)
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert!(
+            lc_session_cookie(pad_cb.headers()).is_none(),
+            "expected padded id_token sub {padded_sub:?} to be rejected"
+        );
+    }
+
     let bcl_jwt = sign_jwt(
         Algorithm::EdDSA,
         "web-ed-1",
@@ -1717,8 +1833,9 @@ fresh_auth_ttl = "5m"
             });
         })
         .await;
-    let (sso_url, sso_tx) = state.begin_web_login("/", false).await?;
-    let sso_pair = sso_tx.split(';').next().context("sso tx")?.to_string();
+    let start = state.begin_web_login("/", false).await?;
+    let sso_url = start.authorize_url;
+    let sso_pair = format!("lc_tx={}", start.tx_token);
     let s_params: HashMap<_, _> = url::Url::parse(&sso_url)?
         .query_pairs()
         .into_owned()
@@ -1773,8 +1890,9 @@ fresh_auth_ttl = "5m"
         Err(ConsoleSessionError::Unauthorized)
     ));
     // A sign-in started before the cutoff is refused at the callback.
-    let (late_url, late_tx) = state.begin_web_login("/", false).await?;
-    let late_pair = late_tx.split(';').next().context("late tx")?.to_string();
+    let start = state.begin_web_login("/", false).await?;
+    let late_url = start.authorize_url;
+    let late_pair = format!("lc_tx={}", start.tx_token);
     let late_params: HashMap<_, _> = url::Url::parse(&late_url)?
         .query_pairs()
         .into_owned()
@@ -1817,7 +1935,7 @@ fresh_auth_ttl = "5m"
             .headers()
             .get(header::LOCATION)
             .and_then(|v| v.to_str().ok()),
-        Some("/?err=Sign-in+was+interrupted+by+a+sign-out.+Please+sign+in+again.")
+        Some("/?err=sign_in_interrupted")
     );
     assert!(lc_session_cookie(late_cb.headers()).is_none());
 
@@ -1862,7 +1980,7 @@ fresh_auth_ttl = "5m"
     let inv_tok = "invite-secret-token-123";
     state
         .set_test_invites(vec![TestInvite {
-            token_hash: hash_token(inv_tok),
+            token_hash: TokenHash::of(inv_tok),
             user_id: test_alice_id()?,
             username: DbRole::parse("alice")?,
             display_name: "Alice".to_string(),
@@ -2204,7 +2322,9 @@ required_scopes = ["context:read"]
 
     // Simulate cooldown expiry so an unknown kid triggers a live JWKS refresh while
     // `cached-ed-1` remains cached and valid.
-    state.clear_oidc_refresh_cooldowns_for_test().await;
+    state
+        .age_oidc_refreshes_for_test(StdDuration::from_secs(60))
+        .await;
 
     // 2. Spawn an unknown-kid request that enters the blocked JWKS HTTP fetch.
     let app_for_slow = protected.clone();
@@ -2274,5 +2394,64 @@ async fn slow_anonymous_mcp_body_is_dropped() -> anyhow::Result<()> {
     let started = tokio::time::Instant::now();
     assert!(public_mcp_request(Request::new(body)).await.is_none());
     assert_eq!(started.elapsed(), PUBLIC_MCP_BODY_TIMEOUT);
+    Ok(())
+}
+
+#[tokio::test]
+async fn sign_in_works_soon_after_a_late_start_of_the_provider() -> anyhow::Result<()> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration as StdDuration;
+
+    use axum::response::IntoResponse as _;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let issuer = format!("http://{}/auth/v1", listener.local_addr()?);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let discovery = serde_json::json!({
+        "issuer": issuer,
+        "authorization_endpoint": format!("{issuer}/oidc/authorize"),
+        "token_endpoint": format!("{issuer}/oidc/token"),
+        "jwks_uri": format!("{issuer}/oidc/certs"),
+    });
+    let provider = Router::new().route(
+        "/auth/v1/.well-known/openid-configuration",
+        get({
+            let calls = calls.clone();
+            move || async move {
+                if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                    return StatusCode::BAD_GATEWAY.into_response();
+                }
+                Json(discovery).into_response()
+            }
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, provider).await });
+    let toml = format!(
+        r#"
+[server]
+public_base_url = "http://localhost:8090"
+
+[auth.provider]
+id = "rauthy"
+issuer = "{issuer}"
+client_id = "myctx-console"
+
+[auth.external_as]
+provider = "rauthy"
+"#
+    );
+    let config = Arc::new(Config::from_toml_and_secrets(&toml, minimal_secrets())?);
+    let state = OAuthState::with_test_users(config, lazy_pools()?, Vec::new())?;
+
+    assert!(state.authorization_server_issuer().await.is_err());
+    // Requests that anyone can send must not reach the provider each time.
+    assert!(state.authorization_server_issuer().await.is_err());
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    state
+        .age_oidc_refreshes_for_test(StdDuration::from_secs(5))
+        .await;
+    assert_eq!(state.authorization_server_issuer().await?, Some(issuer));
+    server.abort();
     Ok(())
 }

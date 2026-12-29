@@ -1,20 +1,22 @@
 //! Exercise the publication race without sleeping for a production lease.
+use std::collections::HashSet;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
 use axum::{Json, Router, routing::post};
-use myctx_core::config::EmbeddingBackend;
-use myctx_core::types::{FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION};
-use myctx_postgres_tests::enroll_embeddings;
+use myctx_config::EmbeddingBackend;
+use myctx_database_tests::enroll_embeddings;
 use myctx_store::embeddings::{model_identity, run_indexer};
+use myctx_types::{EffectiveScopes, FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION, UserId};
 use serde_json::{Value, json};
-use sqlx::Executor as _;
+use sqlx::{Executor as _, PgPool};
 use tokio::net::TcpListener;
-use tokio::sync::{Notify, watch};
+use tokio::sync::{Mutex, Notify, watch};
 use uuid::Uuid;
 
-use super::StoreFixture;
+use super::{StoreFixture, begin_as, protect};
 
 #[expect(
     clippy::disallowed_methods,
@@ -30,7 +32,7 @@ pub async fn publication(env: &StoreFixture) -> Result<()> {
         dimensions: 3,
         token_file: None,
     };
-    let (model, _) = model_identity(&backend);
+    let (model, _) = model_identity(&backend)?;
     let started = Arc::new(Notify::new());
     let resume = Arc::new(Notify::new());
     let app = Router::new().route(
@@ -52,11 +54,10 @@ pub async fn publication(env: &StoreFixture) -> Result<()> {
         }),
     );
 
-    let original = insert_document(env, "Original").await?;
+    let original = env.add_document("Original", "").await?;
     let (_shutdown, stop) = watch::channel(false);
     let worker = run_indexer(
-        [("default".into(), backend)].into(),
-        true,
+        [("default".parse()?, backend)].into(),
         env.pools.clone(),
         stop,
     );
@@ -66,7 +67,7 @@ pub async fn publication(env: &StoreFixture) -> Result<()> {
         // unchanged so only the lease distinguishes these two attempts.
         let db = &env.ephemeral_admin_pool;
         let old: Uuid = sqlx::query_scalar(
-            "UPDATE context.embedding_work SET ready_at='-infinity' WHERE document_id=$1 RETURNING lease",
+            "UPDATE context.embedding_work SET ready_at='-infinity' WHERE record_id=$1 RETURNING lease",
         )
         .bind(original)
         .fetch_one(db)
@@ -74,28 +75,38 @@ pub async fn publication(env: &StoreFixture) -> Result<()> {
         let next: Uuid = sqlx::query_scalar(
             "SELECT ticket FROM mcp.claim_embedding_work('default',$1,true,true,$2)",
         )
-        .bind(&model)
+        .bind(model.as_str())
         .bind([FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION])
         .fetch_one(env.pools.main_pool())
         .await?;
         assert_ne!(old, next);
 
+        let mut link_tx = env.begin_vault_tx().await?;
         // The same worker must finish its first pass before it can publish
         // a second document. This prevents a premature negative assertion.
-        let marker = insert_document(env, "Marker").await?;
+        let marker = env.add_document("Marker", "").await?;
+        // A link to another system has no contents, only a name.
+        let link: Uuid = sqlx::query_scalar(
+            "SELECT context.add_record('file',context.acting_user(),'lease.pdf',p_mime=>'application/pdf',p_uri=>'paperless:doc/1')",
+        )
+        .fetch_one(&mut *link_tx)
+        .await?;
+        link_tx.commit().await?;
         resume.notify_one();
         while !sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS (SELECT FROM context.document_embeddings WHERE document_id=$1)",
+            "SELECT EXISTS (SELECT FROM context.record_chunks WHERE record_id=$1)
+                AND EXISTS (SELECT FROM context.record_chunks WHERE record_id=$2)",
         )
         .bind(marker)
+        .bind(link)
         .fetch_one(db)
         .await?
         {
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
         let (lease, published): (Uuid, bool) = sqlx::query_as(
-            "SELECT lease, EXISTS (SELECT FROM context.document_embeddings WHERE document_id=$1)
-             FROM context.embedding_work WHERE document_id=$1",
+            "SELECT lease, EXISTS (SELECT FROM context.record_chunks WHERE record_id=$1)
+             FROM context.embedding_work WHERE record_id=$1",
         )
         .bind(original)
         .fetch_one(db)
@@ -116,16 +127,222 @@ pub async fn publication(env: &StoreFixture) -> Result<()> {
     }
 }
 
-async fn insert_document(env: &StoreFixture, title: &str) -> Result<Uuid> {
-    let mut tx = env.begin_vault_tx().await?;
-    let doc = sqlx::query_scalar(
-        "INSERT INTO context.documents(space,title) VALUES (context.acting_user(),$1) RETURNING id",
+/// Not even a model on the same server gets a sensitive text, also if a record becomes sensitive while it works.
+pub async fn sensitive_records(env: &StoreFixture, local: bool) -> Result<()> {
+    let db = &env.ephemeral_admin_pool;
+    enroll_embeddings(db, env.alice_id.as_uuid()).await?;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let backend = EmbeddingBackend::OpenAiCompatible {
+        endpoint: format!("http://{}/embeddings", listener.local_addr()?).parse()?,
+        trusted_local: local,
+        model: "fixture".into(),
+        dimensions: 3,
+        token_file: None,
+    };
+    env.add_document("Diary", "hidden").await?;
+    env.add_file("diary.pdf", &["hidden page"]).await?;
+    set_sensitive(db, env.alice_id, "Diary").await?;
+    set_sensitive(db, env.alice_id, "diary.pdf").await?;
+    // Ten chunks need two requests. The text becomes sensitive during the first one.
+    env.add_document("Late", &format!("{:14000} the end", "text"))
+        .await?;
+    env.add_file("Late.pdf", &["late page"]).await?;
+    let plain = env.add_document("Plain", "text").await?;
+    let plain_file = env.add_file("plain.pdf", &["plain page"]).await?;
+
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let app = Router::new().route(
+        "/embeddings",
+        post({
+            let (sent, db, alice) = (sent.clone(), db.clone(), env.alice_id);
+            move |Json(body): Json<Value>| async move {
+                let texts: Vec<String> = serde_json::from_value(body["input"].clone())
+                    .map_err(|error| error.to_string())?;
+                let text = texts.join("\n");
+                if let Some(title) = text.lines().next().filter(|t| t.starts_with("Late")) {
+                    set_sensitive(&db, alice, title)
+                        .await
+                        .map_err(|error| error.to_string())?;
+                }
+                sent.lock().await.push(text);
+                let data: Vec<_> = (0..texts.len())
+                    .map(|index| json!({"index": index, "embedding": [1, 0, 0]}))
+                    .collect();
+                Ok::<_, String>(Json(json!({ "data": data })))
+            }
+        }),
+    );
+    let (_shutdown, stop) = watch::channel(false);
+    let worker = run_indexer(
+        [("default".parse()?, backend)].into(),
+        env.pools.clone(),
+        stop,
+    );
+    let finished = async {
+        // The queue is empty before the worker starts too, but then nothing is indexed yet.
+        while !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT FROM context.record_chunks) AND NOT EXISTS (SELECT FROM context.embedding_work)",
+        )
+        .fetch_one(db)
+        .await?
+        {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        anyhow::Ok(())
+    };
+    tokio::select! {
+        result = tokio::time::timeout(Duration::from_secs(60), finished) => {
+            result.context("the queue did not become empty")??;
+        }
+        () = worker => anyhow::bail!("indexer stopped early"),
+        result = axum::serve(listener, app).into_future() => {
+            result?;
+            anyhow::bail!("fixture encoder stopped")
+        }
+    }
+
+    let indexed: Vec<(Uuid, i32)> = sqlx::query_as(
+        "SELECT DISTINCT record_id, page_no FROM context.record_chunks ORDER BY record_id, page_no",
+    )
+    .fetch_all(db)
+    .await?;
+    let expected = [(plain, 0), (plain_file, 0), (plain_file, 1)];
+    assert_eq!(indexed, expected);
+    let sent = sent.lock().await;
+    assert!(
+        !sent
+            .iter()
+            .any(|text| ["hidden", "iary", "late page", "the end"]
+                .iter()
+                .any(|secret| text.contains(secret))),
+        "{sent:?}"
+    );
+    Ok(())
+}
+
+/// A long text would outlast the claim of the worker. So each step is saved, and the next one goes on from there.
+pub async fn long_text(env: &StoreFixture) -> Result<()> {
+    const CHUNKS: usize = 130;
+    let db = &env.ephemeral_admin_pool;
+    enroll_embeddings(db, env.alice_id.as_uuid()).await?;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let backend = EmbeddingBackend::OpenAiCompatible {
+        endpoint: format!("http://{}/embeddings", listener.local_addr()?).parse()?,
+        trusted_local: true,
+        model: "fixture".into(),
+        dimensions: 3,
+        token_file: None,
+    };
+    // Every chunk is different, and the last one has 1,600 characters too.
+    let body: String = (0..(CHUNKS * 1440 + 160) / 10)
+        .map(|n| format!("{n:09} "))
+        .collect();
+    let doc = env.add_document("Diary", &body).await?;
+
+    // For each request, its texts and how many chunks were saved before.
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    // The encoder never answers the second request of the second step, until the worker is stopped.
+    let (stuck, stopped) = (Arc::new(Notify::new()), Arc::new(AtomicBool::new(false)));
+    let app = Router::new().route(
+        "/embeddings",
+        post({
+            let (requests, db) = (requests.clone(), db.clone());
+            let (stuck, stopped) = (stuck.clone(), stopped.clone());
+            move |Json(body): Json<Value>| async move {
+                let texts: Vec<String> =
+                    serde_json::from_value(body["input"].clone()).map_err(|e| e.to_string())?;
+                let saved: i64 = sqlx::query_scalar("SELECT count(*) FROM context.record_chunks")
+                    .fetch_one(&db)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                let data: Vec<_> = (0..texts.len())
+                    .map(|index| json!({"index": index, "embedding": [1, 0, 0]}))
+                    .collect();
+                if stopped.load(Ordering::SeqCst) || requests.lock().await.len() < 9 {
+                    requests.lock().await.push((saved, texts));
+                } else {
+                    stuck.notify_one();
+                    std::future::pending::<()>().await;
+                }
+                Ok::<_, String>(Json(json!({ "data": data })))
+            }
+        }),
+    );
+    let (_shutdown, stop) = watch::channel(false);
+    let run = || {
+        anyhow::Ok(run_indexer(
+            [("default".parse()?, backend.clone())].into(),
+            env.pools.clone(),
+            stop.clone(),
+        ))
+    };
+    let done = async || {
+        while !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT FROM context.record_chunks) AND NOT EXISTS (SELECT FROM context.embedding_work)",
+        )
+        .fetch_one(db)
+        .await?
+        {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        anyhow::Ok(())
+    };
+    let finished = async {
+        tokio::select! {
+            () = stuck.notified() => {}
+            () = run()? => anyhow::bail!("indexer stopped early"),
+        }
+        // That worker is gone. Another one takes over when its claim ends.
+        stopped.store(true, Ordering::SeqCst);
+        db.execute("UPDATE context.embedding_work SET ready_at='-infinity'")
+            .await?;
+        tokio::select! {
+            result = done() => result,
+            () = run()? => anyhow::bail!("indexer stopped early"),
+        }
+    };
+    tokio::select! {
+        result = tokio::time::timeout(Duration::from_secs(60), finished) => {
+            result.context("the text was not finished")??;
+        }
+        result = axum::serve(listener, app).into_future() => {
+            result?;
+            anyhow::bail!("fixture encoder stopped")
+        }
+    }
+
+    let requests = requests.lock().await;
+    let saved: Vec<i64> = requests.iter().map(|(saved, _)| *saved).collect();
+    // The saved step is not sent again, the interrupted one is.
+    assert_eq!(saved, [[0; 8].as_slice(), &[64; 9], &[128]].concat());
+    let sent: HashSet<&String> = requests.iter().flat_map(|(_, texts)| texts).collect();
+    assert_eq!(sent.len(), CHUNKS, "a chunk was not sent");
+    let chunks: Vec<(i32, i32, i32)> = sqlx::query_as(
+        "SELECT chunk_no, start_char, end_char FROM context.record_chunks WHERE record_id = $1 ORDER BY chunk_no",
+    )
+    .bind(doc)
+    .fetch_all(db)
+    .await?;
+    let expected: Vec<_> = (0..i32::try_from(CHUNKS)?)
+        .map(|n| (n, n * 1440, n * 1440 + 1600))
+        .collect();
+    assert_eq!(chunks, expected);
+    assert_eq!(body.len(), CHUNKS * 1440 + 160);
+    Ok(())
+}
+
+async fn set_sensitive(db: &PgPool, user: UserId, title: &str) -> Result<()> {
+    let mut tx = begin_as(db, user, EffectiveScopes::console_full().for_background()).await?;
+    let found: Option<(Uuid, i32)> = sqlx::query_as(
+        "SELECT id, revision FROM context.records WHERE title = $1 AND NOT sensitive",
     )
     .bind(title)
-    .fetch_one(&mut *tx)
+    .fetch_optional(&mut *tx)
     .await?;
-    tx.commit().await?;
-    Ok(doc)
+    if let Some((id, revision)) = found {
+        protect(&mut tx, id, revision).await?;
+    }
+    Ok(tx.commit().await?)
 }
 
 // Hold the replacement's publication transaction open. A competing poll
@@ -151,7 +368,7 @@ async fn check_publication_lock(
     assert!(locked);
     let poll = || {
         sqlx::query_scalar::<_, Uuid>(
-            "SELECT lease FROM context.embedding_work WHERE document_id=$1 FOR UPDATE SKIP LOCKED",
+            "SELECT lease FROM context.embedding_work WHERE record_id=$1 FOR UPDATE SKIP LOCKED",
         )
         .bind(doc)
     };

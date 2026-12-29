@@ -1,5 +1,6 @@
 use anyhow::{Context, Result};
 use http::{StatusCode, header};
+use myctx_types::ApprovalTime;
 use reqwest::{Method, Response};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -14,13 +15,14 @@ pub struct WebClient<'a> {
 }
 
 impl<'a> WebClient<'a> {
-    pub async fn put_secret(&self, document: &str, version: i32, data: Value) -> Result<Value> {
-        self.put_json(
-            &format!("/api/content/documents/{document}/secret"),
-            json!({"data":data, "expected_version":version}),
-            StatusCode::OK,
-        )
-        .await
+    /// Mark a record as sensitive, or no longer, like the switch in the console.
+    pub async fn set_sensitive(&self, record: &str, sensitive: bool) -> Result<()> {
+        let path = format!("/api/content/records/{record}");
+        let revision = &self.get_json(&path).await?["revision"];
+        let body = json!({ "expected_revision": revision, "sensitive": sensitive });
+        self.put_json(&format!("{path}/sensitive"), body, StatusCode::OK)
+            .await?;
+        Ok(())
     }
 
     pub fn approval_id_from_url(url: &str) -> Result<&str> {
@@ -33,13 +35,35 @@ impl<'a> WebClient<'a> {
         Ok(id)
     }
 
-    pub async fn decide_secret(&self, pending: &Value, action: &str) -> Result<()> {
-        assert_eq!(pending["status"], "pending");
-        let id = Self::approval_id_from_url(json_str(pending, "approval_url")?)?;
-        let path = format!("/api/secret-approvals/{id}");
-        self.post_json(&path, json!({"action":action}), StatusCode::OK)
-            .await?;
-        Ok(())
+    /// Allow or deny a change that an assistant asked for, and get what the person saw.
+    pub async fn answer_change(&self, refused: &Value, allow: bool) -> Result<Value> {
+        let url = json_str(&refused["error"]["details"], "approval_url")?;
+        let path = format!("/api/questions/{}", Self::approval_id_from_url(url)?);
+        let change = self.get_json(&path).await?["change"].clone();
+        let answer = if allow {
+            json!({ "seen": change["seen"] })
+        } else {
+            json!({})
+        };
+        self.post_json(&path, answer, StatusCode::OK).await?;
+        Ok(change)
+    }
+
+    /// Answer the result of `create_approval_link`: allow all that the assistant asked for, or deny it.
+    pub async fn answer(&self, asked: &Value, time: Option<ApprovalTime>) -> Result<Value> {
+        let id = Self::approval_id_from_url(json_str(asked, "approval_url")?)?;
+        let path = format!("/api/questions/{id}");
+        let question = self.get_json(&path).await?;
+        let allow: Vec<_> =
+            time.iter()
+                .flat_map(|time| {
+                    question["records"].as_array().into_iter().flatten().map(
+                        move |row| json!({ "id": row["id"], "level": row["asked"], "time": time }),
+                    )
+                })
+                .collect();
+        self.post_json(&path, json!({ "allow": allow }), StatusCode::OK)
+            .await
     }
 
     pub async fn get(&self, path: &str) -> Result<Response> {
@@ -179,7 +203,7 @@ mod tests {
             id
         );
         [
-            "https://ctx.example.com/?tab=secrets#approval-01960000-0000-7000-8000-000000000001",
+            "https://ctx.example.com/?question=01960000-0000-7000-8000-000000000001",
             "https://ctx.example.com/a/not-a-uuid",
             "https://ctx.example.com/a/01960000-0000-7000-8000-000000000001/",
             "https://ctx.example.com/a/01960000-0000-7000-8000-000000000001?x=1",

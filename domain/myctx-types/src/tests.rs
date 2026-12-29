@@ -52,13 +52,13 @@ fn multibyte_utf8_ascii_slug_inputs_report_char_errors_not_byte_length() {
 
 #[rstest]
 #[case::user_id(ValidationError::from(UserIdError::NilUuid))]
-#[case::document_uuid(ValidationError::from(DocumentUuidError::NilUuid))]
-#[case::file_uuid(ValidationError::from(FileUuidError::NilUuid))]
+#[case::record_uuid(ValidationError::from(RecordUuidError::NilUuid))]
+#[case::version_uuid(ValidationError::from(VersionUuidError::NilUuid))]
+#[case::record_or_version_uuid(ValidationError::from(RecordOrVersionUuidError::NilUuid))]
 #[case::upload_uuid(ValidationError::from(UploadUuidError::NilUuid))]
 #[case::source_uuid(ValidationError::from(SourceUuidError::NilUuid))]
 #[case::session_uuid(ValidationError::from(SessionUuidError::NilUuid))]
-#[case::approval_uuid(ValidationError::from(ApprovalUuidError::NilUuid))]
-#[case::secret_request_uuid(ValidationError::from(SecretRequestUuidError::NilUuid))]
+#[case::question_uuid(ValidationError::from(QuestionUuidError::NilUuid))]
 #[case::auth_tx_uuid(ValidationError::from(AuthTxUuidError::NilUuid))]
 #[case::username(ValidationError::from(UsernameError::Empty))]
 #[case::display_name(ValidationError::from(DisplayNameError::ControlCharacters))]
@@ -70,11 +70,12 @@ fn multibyte_utf8_ascii_slug_inputs_report_char_errors_not_byte_length() {
 #[case::space_name(ValidationError::from(SpaceNameError::Empty))]
 #[case::tag(ValidationError::from(TagError::Empty))]
 #[case::document_title(ValidationError::from(DocumentTitleError::Empty))]
+#[case::record_title(ValidationError::from(RecordTitleError::Empty))]
+#[case::record_prefix(ValidationError::from(RecordPrefixError::ControlCharacters))]
+#[case::document_body(ValidationError::from(DocumentBodyError::NulByte))]
 #[case::agent_name(ValidationError::from(AgentNameError::Empty))]
-#[case::secret_field_key(ValidationError::from(SecretFieldKeyError::Empty))]
 #[case::external_key(ValidationError::from(ExternalKeyError::Empty))]
 #[case::audit_reason(ValidationError::from(AuditReasonError::Empty))]
-#[case::mcp_audit_reason(ValidationError::from(McpAuditReasonError::Empty))]
 #[case::link_relation(ValidationError::from(LinkRelationError::Empty))]
 #[case::imap_folder(ValidationError::from(ImapFolderError::Empty))]
 #[case::imap_uid(ValidationError::from(ImapUidError::Zero))]
@@ -96,7 +97,9 @@ fn multibyte_utf8_ascii_slug_inputs_report_char_errors_not_byte_length() {
 #[case::s3_prefix(ValidationError::from(S3PrefixError::PathTraversal))]
 #[case::s3_region(ValidationError::from(S3RegionError::Empty))]
 #[case::generation_commitment(ValidationError::from(GenerationCommitmentError::InvalidHex))]
-#[case::age_recipient(ValidationError::from(AgeRecipientError::SecretKeyInConfig))]
+#[case::audit_action(ValidationError::from(AuditActionError::Empty))]
+#[case::embedding_profile(ValidationError::from(EmbeddingProfileError::Empty))]
+#[case::mime_type(ValidationError::from(MimeTypeError::InvalidFormat))]
 fn validation_error_display_is_non_empty(#[case] err: ValidationError) {
     assert!(!err.to_string().is_empty());
 }
@@ -151,7 +154,6 @@ fn validated_string_newtypes_support_direct_str_partial_eq_and_uniform_traits() 
     let member = Username::try_new("bob")?;
     let circle = CircleName::try_new("family")?;
     let title = DocumentTitle::try_new("Passport")?;
-    let secret_key = SecretFieldKey::try_new("api_token")?;
     let oidc_email = OidcEmail::try_new("Alice@example.com")?;
     let tag = Tag::try_new("travel")?;
     let hex64 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -190,7 +192,6 @@ fn validated_string_newtypes_support_direct_str_partial_eq_and_uniform_traits() 
     assert_string_newtype_ergonomics(tag, "travel");
     assert_string_newtype_ergonomics(ExternalKey::try_new("note:1")?, "note:1");
     assert_string_newtype_ergonomics(AuditReason::try_new("cleanup")?, "cleanup");
-    assert_string_newtype_ergonomics(McpAuditReason::try_new("update")?, "update");
     assert_string_newtype_ergonomics(LinkRelation::try_new("related_to")?, "related_to");
     assert_string_newtype_ergonomics(ImapFolder::try_new("INBOX")?, "INBOX");
     assert_string_newtype_ergonomics(SourceName::try_new("Main Mail")?, "Main Mail");
@@ -200,16 +201,11 @@ fn validated_string_newtypes_support_direct_str_partial_eq_and_uniform_traits() 
     assert_string_newtype_ergonomics(title, "Passport");
     assert_string_newtype_ergonomics(AgentName::try_new("Assistant")?, "Assistant");
     assert_string_newtype_ergonomics(AgentId::try_new(hex64)?, hex64);
-    assert_string_newtype_ergonomics(SecretFieldId::try_new(hex64)?, hex64);
-    assert_string_newtype_ergonomics(ConnectionId::try_new(hex64)?, hex64);
-    assert_string_newtype_ergonomics(secret_key, "api_token");
     assert_string_newtype_ergonomics(SourcePrefix::try_new("01234567")?, "01234567");
     assert_string_newtype_ergonomics(StoreName::try_new("primary")?, "primary");
     assert_string_newtype_ergonomics(S3Bucket::try_new("my-bucket")?, "my-bucket");
     assert_string_newtype_ergonomics(S3Prefix::try_new("prod/blobs")?, "prod/blobs");
     assert_string_newtype_ergonomics(S3Region::try_new("us-east-1")?, "us-east-1");
     assert_string_newtype_ergonomics(GenerationCommitment::try_new(hex64)?, hex64);
-    let recipient = test_pq_age_recipient(1)?;
-    assert_string_newtype_ergonomics(AgeRecipient::try_new(&recipient)?, &recipient);
     Ok(())
 }

@@ -1,0 +1,67 @@
+[package]
+name = "myctx-console"
+version = { workspace = true }
+edition = { workspace = true }
+license = { workspace = true }
+publish = false
+description = "Leptos CSR WebAssembly console application for myctx"
+
+[dependencies]
+console_error_panic_hook = { workspace = true }
+gloo-net = { workspace = true }
+js-sys = { workspace = true }
+leptos = { workspace = true }
+myctx-markdown = { workspace = true }
+myctx-types = { workspace = true }
+myctx-wire = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+strum = { workspace = true }
+url = { workspace = true }
+thiserror = { workspace = true }
+wasm-bindgen = { workspace = true }
+wasm-bindgen-futures = { workspace = true }
+web-sys = { workspace = true, features = [
+  "AbortController",
+  "AbortSignal",
+  "BeforeUnloadEvent",
+  "Blob",
+  "Clipboard",
+  "console",
+  "DataTransfer",
+  "Document",
+  "DomRect",
+  "DragEvent",
+  "Element",
+  "Event",
+  "EventTarget",
+  "File",
+  "FileList",
+  "FormData",
+  "History",
+  "HtmlButtonElement",
+  "HtmlElement",
+  "HtmlInputElement",
+  "HtmlSelectElement",
+  "HtmlTextAreaElement",
+  "KeyboardEvent",
+  "Location",
+  "MediaQueryList",
+  "MouseEvent",
+  "Navigator",
+  "Node",
+  "NodeList",
+  "RequestCredentials",
+  "RequestMode",
+  "ScrollIntoViewOptions",
+  "ScrollLogicalPosition",
+  "Storage",
+  "Window",
+] }
+
+[dev-dependencies]
+anyhow = { workspace = true }
+uuid = { workspace = true }
+
+[lints]
+workspace = true

@@ -1,135 +1,257 @@
-# Secret values
+# Keys for sensitive records
 
-[Operations hub](../operations.md) | [Who can read a secret](../sharing.md#vault-access-and-attachments) | [Trust boundaries](../architecture.md#trust-boundaries)
+<a name="secret-values"></a>
 
-Documents can hold secret fields, such as a password or a door code. The server encrypts their values with a key that you keep outside the database.
+[Operations hub](../operations.md) | [Sensitive notes and files](../sharing.md#vault-access-and-attachments) | [Upgrade](../operations.md#upgrade)
+
+The text of a [sensitive](../sharing.md#sensitive) record and the logins of connected sources are encrypted in the database. For that the server needs two keys, which you make once.
 
 <a name="what-is-encrypted"></a>
+<a name="1-what-is-encrypted"></a>
 
 ## 1. What is encrypted
 
 | Data | How it is stored |
 | --- | --- |
-| Values of secret fields, including earlier versions | Encrypted |
-| Names of secret fields | Readable, because search and approvals need them |
-| Notes, titles and text extracted from files | Readable, also for files marked as secret |
-| Uploaded files, also those marked as secret | **Readable in the default local store.** Encrypted only in an [encrypted store](storage.md) |
+| Texts of sensitive notes and descriptions of sensitive files, all versions | Encrypted |
+| Text inside sensitive files | Not saved in the database |
+| Passwords and tokens of [connected sources](../operations.md#enable-imap-or-paperless-ngx) | Encrypted |
+| Titles, tags, prefixes, dates, reasons for changes and notes on links, also of sensitive records | **Readable** in the database and its backups |
+| Texts of ordinary notes and files | **Readable** in the database and its backups |
+| Uploaded files, also sensitive ones | Readable in the default local store. Encrypted only in an [encrypted store](storage.md) |
 
-Marking a file as secret limits who can open it. It does not encrypt the file.
+This protects a copy of the database and its backups. It does not protect against somebody who controls the running server, because the server can open every text. Encrypt the disk and the backups too.
 
-| Who | Can read secret values |
+The same text always looks the same when it is encrypted for the same record. So somebody with a copy of the database can see that a record has its old text again, but not what it says.
+
+<a name="keys"></a>
+
+### 1.1 The keys
+
+| Key | What it does | Where to keep it |
+| --- | --- | --- |
+| Server key | Opens the key of the database when myctx starts | On the server, outside the database and its backups |
+| Recovery key | Opens the same key without the server | **Not on the server.** In a password manager and on paper |
+| Key of the database | Encrypts the texts and logins | In the database, sealed for the two keys above. myctx makes it |
+
+If you lose the server key, the recovery key replaces it. **If you lose both, nobody can open the sensitive texts and logins again.**
+
+Without these keys everything else works. Nobody can mark a record as sensitive or connect a source then.
+
+<a name="turn-on-encryption"></a>
+
+## 2. Make the keys
+
+1. Make the recovery key **on your own computer**, not on the server. Use the [Linux binary](../../SECURITY.md#verify-a-linux-binary) or the image:
+
+   ```sh
+   docker run --rm --network none ghcr.io/ownrun/myctx:latest db key new
+   ```
+
+   It prints a public key (`age1pq1...`) and a private key (`AGE-SECRET-KEY-PQ-1...`). Save both in your password manager and print them. The server gets only the public one. The terminal still shows the private key, so close it.
+
+2. On the server, make the server key and give it to myctx.
+
+   ```sh
+   # Docker Compose, from self-hosting/docker/
+   (umask 077; docker compose run --rm --no-deps -T myctx db key new > secrets/server_key)
+   sudo chown 65532:65532 secrets/server_key
+   # Put MYCTX_RECOVERY_RECIPIENT=age1pq1... into .env.
+   # In docker-compose.yml, uncomment every line with server_key or SERVER_KEY.
+
+   # Host
+   sudo sh -c 'umask 077; /usr/local/bin/myctx db key new > /etc/myctx/server_key'
+   sudo chown myctx_mcp: /etc/myctx/server_key
+   # Put MYCTX_SERVER_KEY_FILE=/etc/myctx/server_key into /etc/myctx/env.
+   ```
+
+   **Standalone stack:** run the command of step 1 on the server too. Put the private key into `.env` as `MYCTX_SERVER_KEY`, and the public part of the recovery key as `MYCTX_RECOVERY_RECIPIENT`. On other platforms, set them as secret variables.
+
+3. Run `myctx db migrate`. It makes the key of the database and seals it for both.
+
+   ```sh
+   # Docker Compose
+   docker compose run --rm admin db migrate
+   docker compose up -d
+
+   # Host. The database owner may not read the server key, so root passes it on.
+   sudo sh -c 'MYCTX_SERVER_KEY=$(cat /etc/myctx/server_key) \
+     DATABASE_URL="postgresql:///context?host=/run/postgresql" \
+     runuser -u context -- /usr/local/bin/myctx db migrate --recovery-recipient age1pq1...'
+   sudo systemctl restart myctx myctx-worker
+   ```
+
+   In the standalone stack, `docker compose up -d` does this.
+
+4. [Test the recovery key](#test-the-recovery-key) before you rely on it.
+
+<a name="test-the-recovery-key"></a>
+
+## 3. Look after the keys
+
+These commands need the [connection of the database owner](../operations.md#run-administration-commands). `show` and `reseal` also need the server key, and so does `myctx users merge` when people have connected sources.
+
+| Command | What it does |
 | --- | --- |
-| Someone with only a copy of the database or a backup | No |
-| Someone who can log in to the running database as `myctx_mcp` or `context`, and can reach the console | Yes. They can create a console session for another person, and the server decrypts the values for it |
-| Someone who controls the server | Yes. The server has the key |
+| `myctx db key show` | Shows which keys open the key of the database |
+| `myctx db key test --recovery-key-file FILE` | Checks that your saved recovery key works |
+| `myctx db key reseal` | Seals the key of the database again after you replaced one of the two |
+
+An encrypted file store has sealed keys of its own, also if it uses the same two keys. `reseal` does not change them. Do the steps for a [lost](storage.md#recover-a-lost-server-identity) or [leaked](storage.md#respond-to-a-key-compromise) key there too.
+
+**Test the recovery key** after you made it and once a year. Restore a backup on your own computer and run the test there, so that the recovery key never gets to the server. This also tests the backup. The file must belong to the user that runs the command and have mode `0600`.
+
+<a name="replace-the-server-key"></a>
+
+**Replace the server key.** Keep the old one until the end, because it opens the key of the database.
+
+1. Move the old key aside, and make a new one as in step 2 [above](#turn-on-encryption).
+
+   ```sh
+   # Docker Compose
+   sudo mv secrets/server_key secrets/server_key.old
+   # Host
+   sudo mv /etc/myctx/server_key /etc/myctx/server_key.old
+   ```
+
+2. Seal the key of the database for the new one.
+
+   ```sh
+   # Docker Compose
+   docker compose run --rm -v "$PWD/secrets/server_key.old:/old_key:ro" admin db key reseal --old-server-key-file /old_key
+
+   # Host. The database owner gets a copy of the old key for this command only.
+   sudo install -o context -m 0600 /etc/myctx/server_key.old /run/myctx_old_key
+   sudo sh -c 'MYCTX_SERVER_KEY=$(cat /etc/myctx/server_key) DATABASE_URL="postgresql:///context?host=/run/postgresql" \
+     runuser -u context -- /usr/local/bin/myctx db key reseal --recovery-recipient age1pq1... --old-server-key-file /run/myctx_old_key'
+   sudo rm /run/myctx_old_key
+   ```
+
+3. Restart the server. When it runs, delete the old key.
+
+<a name="lost-server-key"></a>
+
+**The server key is lost,** for example after a restore on a new server. Make a new one as above. Then run the same command, but with the file of the recovery key and `--recovery-key-file` instead of `--old-server-key-file`. On a host, that file needs the same owner and mode as the old key above. The recovery key opens everything, so use a computer that you trust, and delete the file afterwards.
+
+```sh
+# Docker Compose. In the standalone stack: bootstrap instead of admin
+docker compose run --rm -T admin db key reseal --recovery-key-file /dev/stdin < recovery_key
+```
+
+**The recovery key is lost.** Make a new one and set its public part as `MYCTX_RECOVERY_RECIPIENT`. Then [replace the server key](#replace-the-server-key) too, with the new public part, and make a new backup. With the old server key, somebody who can write to the database could put back the row for the old recovery key, and the server would not notice. Older backups open only with the server key of their time.
+
+**Somebody else has one of the keys.** **Making a new one does not lock them out.** Whoever opened the key of the database once can open every copy of the database, also a later one with the changed passwords in it. This version cannot replace that key. So keep every copy and backup away from them. If it was the recovery key, make a new one. [Replace the server key](#replace-the-server-key) in any case. Change the passwords that are in sensitive notes and connected sources. Then make a new backup, test it, and delete the old ones.
+
+<a name="secret-fields"></a>
+
+## 4. Upgrade from v0.1.10 or earlier
+
+Until v0.1.10 a document could have secret fields, encrypted with a key of their own. The upgrade adds them to the text of their document, makes it sensitive and encrypts the text with the key of the database. It also encrypts the logins of connected sources again. So it needs up to two old keys, once:
+
+| Your server has | The upgrade needs |
+| --- | --- |
+| Secret fields | The [new keys](#turn-on-encryption) and `MYCTX_SECRETS_KEY` |
+| Secret files | The new keys |
+| Connected sources, also paused ones | The new keys and `MYCTX_SOURCES_KEY` |
+| None of these | Nothing |
 
 <a name="enable-secrets"></a>
+<a name="give-the-key-to-the-upgrade"></a>
+<a name="2-enable-secrets"></a>
+<a name="21-docker-compose"></a>
+<a name="22-host"></a>
+<a name="23-standalone-stack"></a>
 
-## 2. Enable secrets
+### 4.1 Give the keys to the upgrade
 
-Secrets are off until you create a key and set `allow_secrets`. Each server has one key. **Never replace a key that is in use**, because the secrets saved with it would be lost. The commands below never overwrite a key. If one reports that the file exists, keep that key.
+`myctx db migrate`, or the setup job `myctx db bootstrap`, needs the keys that your server used until now. First do steps 1 and 2 of [make the keys](#turn-on-encryption) with the new version. Then follow the [upgrade guide](../operations.md#upgrade) and use the command for your setup instead of the plain one.
 
-### 2.1 Docker Compose
+```sh
+# Docker Compose, from self-hosting/docker/
+MYCTX_SECRETS_KEY=$(sudo cat secrets/secrets_key) MYCTX_SOURCES_KEY=$(sudo cat secrets/sources_key) \
+  docker compose run --rm admin db migrate
 
-Run this from `examples/integrations/docker/`.
+# Host. The database owner may not read the key files, so root passes the keys on.
+sudo sh -c 'MYCTX_SECRETS_KEY=$(cat /etc/myctx/secrets_key) MYCTX_SOURCES_KEY=$(cat /etc/myctx/sources_key) \
+  MYCTX_SERVER_KEY=$(cat /etc/myctx/server_key) DATABASE_URL="postgresql:///context?host=/run/postgresql" \
+  runuser -u context -- /usr/local/bin/myctx db migrate --recovery-recipient age1pq1...'
+```
 
-1. Create the key. The container runs as user `65532`, and only that user may read the file.
+Leave out a key that your server never had.
 
-   ```sh
-   sudo sh -c 'set -C; umask 077; openssl rand -hex 32 > secrets/secrets_key &&
-     chown 65532:65532 secrets/secrets_key'
-   ```
+**Standalone stack:** the new `compose.yaml` passes the keys from `.env` to the setup job. Leave the old ones in `.env` until the upgrade is done.
 
-2. [Back up the key](#back-up-the-key).
-3. In `docker-compose.yml`, uncomment `MYCTX_SECRETS_KEY_FILE` and both `secrets_key` entries.
-4. In `config.toml`, set `allow_secrets = true` under `[server]`.
-5. Restart and check.
+If a key is missing or wrong, the command says for which document or source and changes nothing. PostgreSQL never gets a readable field or login.
 
-   ```sh
-   docker compose up -d --wait myctx
-   docker compose exec myctx myctx doctor
-   ```
+The [changelog](../../CHANGELOG.md#secret-fields) says what becomes of the fields.
 
-### 2.2 Host
-
-1. Create the key. Only the service user may read the file.
-
-   ```sh
-   sudo sh -c 'set -C; umask 077; openssl rand -hex 32 > /etc/myctx/secrets_key &&
-     chown myctx_mcp:myctx_mcp /etc/myctx/secrets_key'
-   ```
-
-2. [Back up the key](#back-up-the-key).
-3. Add `MYCTX_SECRETS_KEY_FILE=/etc/myctx/secrets_key` to `/etc/myctx/env`, a file owned by `root` with mode `0600`. In `/etc/systemd/system/myctx.service`, remove the `#` before `EnvironmentFile`. Then run `sudo systemctl daemon-reload`.
-4. In `/etc/myctx/config.toml`, set `allow_secrets = true` under `[server]`.
-5. Restart with `sudo systemctl restart myctx`, then run [`doctor`](../operations.md#check-the-service).
-
-### 2.3 Standalone stack
-
-Run this from the directory that holds `compose.yaml` and `.env`.
-
-1. Create the key.
-
-   ```sh
-   grep -q '^MYCTX_SECRETS_KEY=' .env ||
-     printf '\nMYCTX_SECRETS_KEY=%s\n' "$(openssl rand -hex 32)" >> .env
-   ```
-
-2. [Back up the key](#back-up-the-key).
-3. In `compose.yaml`, add this line below `MYCTX_DB_URL` of the `myctx` service, with the same indentation:
-
-   ```yaml
-   MYCTX_SECRETS_KEY: ${MYCTX_SECRETS_KEY:?required}
-   ```
-
-4. In the same file, add `allow_secrets = true` below `[server]`, with the same indentation as the lines around it.
-5. Restart and check.
-
-   ```sh
-   docker compose up -d --wait
-   docker compose exec myctx myctx doctor
-   ```
+**Old copies on the disk.** Before the upgrade, texts of documents with secret fields, descriptions of secret files and texts that were read from them were readable. PostgreSQL can keep the old rows in its files. To remove them, run `VACUUM FULL` as the [database owner](../operations.md#run-administration-commands) while myctx is stopped. It needs as much free space as the largest table. Old backups and WAL archives keep them until you delete those.
 
 <a name="back-up-the-key"></a>
+<a name="3-back-up-the-key"></a>
 
-## 3. Back up the key
+### 4.2 When you can throw the old keys away
 
-**Without the key, the secrets are lost.** Nobody can recover them, not even from a database backup.
+The new version does not use the old keys. You still need them to go back: a backup from before the upgrade holds the fields and logins encrypted with them. Delete them when all of this is true:
 
-1. Show the key.
+1. The upgrade is done, and you have opened a document that had fields in the console, and your sources sync.
+2. You will not go back to the old version.
+3. You keep no backup from before the upgrade. Until then, keep the keys apart from the backups.
 
-   ```sh
-   # Compose
-   sudo cat secrets/secrets_key
-   # Host
-   sudo cat /etc/myctx/secrets_key
-   # Standalone stack
-   grep '^MYCTX_SECRETS_KEY=' .env
-   ```
-
-2. Save it in a password manager, or in another place apart from the server and the database backups. A backup that holds both the key and the database protects nothing.
-
-Keep it for as long as you keep the server or any of its backups. After you restore a backup, `myctx doctor` fails if the key does not match the stored values.
-
-If the key leaks together with a copy of the database, change the passwords and codes themselves. myctx cannot replace the key yet.
+Then remove `MYCTX_SECRETS_KEY`, `MYCTX_SOURCES_KEY` and their `_FILE` variants, the key files and their mounts from your setup.
 
 <a name="if-the-server-does-not-start"></a>
+<a name="4-if-the-server-does-not-start"></a>
 
-## 4. If the server does not start
+### 4.3 If the upgrade stops
 
-Find the message in the [log](../operations.md#if-the-server-does-not-start).
+Nothing was changed in any of these cases.
 
 | Message | What to do |
 | --- | --- |
-| `requires MYCTX_SECRETS_KEY_FILE or MYCTX_SECRETS_KEY` | If the key file exists, set the variable. If the file is missing, restore it from your copy. [Create a key](#enable-secrets) only if this server never had one. |
-| `failed to read MYCTX_SECRETS_KEY_FILE` | Check the path and that the service user owns the file. |
-| `invalid MYCTX_SECRETS_KEY` | The file must hold 32 bytes as 64 hex characters or base64. |
-| `overly permissive` | Set the mode of the key file to `0400` or `0600`. |
-| `secret values encrypted with key ..., but MYCTX_SECRETS_KEY is key ...` | Restore the earlier key. The two short codes identify the keys and are safe to share. |
-| `secret values that are not encrypted` | An older version saved them. [Encrypt them](../../CHANGELOG.md#encrypt-existing-secrets) once. |
+| `Upgrade with the server key and the recovery key` | [Make the new keys](#turn-on-encryption). |
+| `needs their key once`, `needs the old one once` | [Pass the old key](#enable-secrets). |
+| `failed to read MYCTX_SECRETS_KEY_FILE` or `MYCTX_SOURCES_KEY_FILE` | Check the path. The user that runs the command must be able to read the file. |
+| `invalid MYCTX_SECRETS_KEY` or `MYCTX_SOURCES_KEY` | The key is 32 bytes as 64 hex characters or base64. |
+| `the secret value was encrypted with key ..., but MYCTX_SECRETS_KEY is key ...` | This is another key. Find the one that your server used. The two short codes identify the keys and are safe to share. |
+| `secret values that are not encrypted` | A version before v0.1.10 saved them. [Encrypt them](../../CHANGELOG.md#encrypt-existing-secrets) with v0.1.10, then upgrade. |
 
-### 4.1 If the key is lost
+<a name="if-the-key-is-lost"></a>
 
-Search your password manager, backups and old servers first. Without the key, the secrets cannot be recovered.
+### 4.4 If the key for secret fields is lost
 
-To run without secrets, remove `MYCTX_SECRETS_KEY_FILE` and set `allow_secrets = false`. Everything else keeps working. You cannot turn secrets on again with a new key, because the database still holds values from the old one and myctx cannot remove them yet.
+Search your password manager, backups and old servers first. Without the key nobody can read the fields, and the upgrade refuses to start. The old version has no command to remove them, because its console needs the key too. The database owner can delete them. Everything else stays.
+
+**This deletes all secret fields and their earlier versions.** Stop myctx and [make a backup](backup-and-restore.md#back-up-the-instance) first. Keep it in case you find the key.
+
+1. While the database is still the one of v0.1.10, open it as the owner.
+
+   ```sh
+   # Docker Compose
+   docker compose exec postgres psql -U context -d context
+   # Host
+   sudo -u context psql -h /run/postgresql -d context
+   ```
+
+2. List the documents and the names of their fields, and save the list. It tells you which passwords to set again.
+
+   ```sql
+   SELECT d.space, d.title, d.id, array_agg(DISTINCT f.name) AS fields
+   FROM (SELECT document_id, data FROM vault.secrets UNION ALL SELECT document_id, data FROM vault.secret_versions) s
+   JOIN context.documents d ON d.id = s.document_id
+   CROSS JOIN LATERAL jsonb_object_keys(s.data) f (name)
+   GROUP BY d.id ORDER BY d.space, d.title;
+   ```
+
+3. Delete the fields.
+
+   ```sql
+   BEGIN;
+   DELETE FROM vault.secrets;
+   DELETE FROM vault.secret_versions;
+   COMMIT;
+   ```
+
+4. Continue the upgrade without that key.
+
+If only the key for connected sources is lost, note their settings, delete the sources in the old version and connect them again after the upgrade.

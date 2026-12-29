@@ -1,199 +1,238 @@
-use myctx_core::config::DbRole;
-use myctx_core::db::{DbPools, TxContext};
-use myctx_core::error::AppError;
-use myctx_types::FileUuid;
-use sqlx::Row;
+use std::io::Cursor;
+use std::pin::Pin;
+use std::sync::Arc;
 
-use crate::{FilesState, TransferSlot};
+use myctx_blobs::{BlobRangeStream, BlobStore};
+use myctx_caller::{Caller, ServiceError};
+use myctx_core::db::DbPools;
+use myctx_core::from_sqlx;
+use myctx_core::tx::UserTx;
+use myctx_types::{BlobError, BlobMeta, BlobPutResult, BlobRef, BoxFuture, Sha256Hex, VersionUuid};
+use tokio::io::{AsyncRead, AsyncReadExt as _};
 
-/// Read legacy inline `vault.files.data` bytes via the dedicated `file` pool under RLS.
-pub async fn load_legacy_inline_file_bytes(
-    pools: &DbPools,
-    tx_ctx: &TxContext,
-    file_id: FileUuid,
-) -> Result<Option<Vec<u8>>, AppError> {
-    pools
-        .with_file_user_tx(tx_ctx, move |tx| {
-            Box::pin(async move {
-                sqlx::query_scalar::<_, Vec<u8>>(
-                    "SELECT data FROM vault.files WHERE id = $1 AND archived_at IS NULL AND data IS NOT NULL",
-                )
-                .bind(file_id.as_uuid())
-                .fetch_optional(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)
-            })
-        })
-        .await
-}
-
-/// Only a superseded version of the given attachment may be read here.
-pub async fn load_inline_file_version(
-    pools: &DbPools,
-    tx_ctx: &TxContext,
-    file_id: FileUuid,
-    current: FileUuid,
-) -> Result<Option<Vec<u8>>, AppError> {
-    pools
-        .with_file_user_tx(tx_ctx, move |tx| {
-            Box::pin(async move {
-                sqlx::query_scalar::<_, Vec<u8>>(
-                    "SELECT f.data FROM vault.files f JOIN vault.files h
-                       ON coalesce(f.attachment_id,f.id)=coalesce(h.attachment_id,h.id)
-                     WHERE f.id=$1 AND h.id=$2 AND f.superseded AND h.archived_at IS NULL
-                       AND f.data IS NOT NULL AND context.has_scope('console:full')",
-                )
-                .bind(file_id.as_uuid())
-                .bind(current.as_uuid())
-                .fetch_optional(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)
-            })
-        })
-        .await
-}
-
-pub async fn load_inline_file_preview(
-    pools: &DbPools,
-    tx_ctx: &TxContext,
-    file_id: FileUuid,
-    limit: i32,
-) -> Result<Option<(Vec<u8>, u64)>, AppError> {
-    pools
-        .with_file_user_tx(tx_ctx, move |tx| {
-            Box::pin(async move {
-                let row = sqlx::query_as::<_, (Vec<u8>, i64)>(
-                    "SELECT substring(data FROM 1 FOR $2::integer) AS chunk,
-                            octet_length(data)::bigint AS total_bytes
-                     FROM vault.files
-                     WHERE id = $1::uuid AND archived_at IS NULL AND data IS NOT NULL",
-                )
-                .bind(file_id.as_uuid())
-                .bind(limit)
-                .fetch_optional(&mut **tx)
-                .await?;
-                Ok(row.map(|(chunk, total)| (chunk, total.max(0) as u64)))
-            })
-        })
-        .await
-}
-
-pub struct DownloadMetadata {
+/// The contents of one file, wherever they are.
+pub struct StoredFile {
     pub filename: String,
     pub mime_type: String,
-    pub external_uri: Option<String>,
-    pub has_data: bool,
+    pub archived: bool,
+    pub store: Arc<dyn BlobStore>,
+    pub blob: BlobRef,
     pub size_bytes: Option<i64>,
-    pub external_size_bytes: Option<i64>,
     pub checksum: String,
 }
 
-pub struct RedeemedFile {
-    pub file_id: FileUuid,
-    pub db_role: DbRole,
-    pub filename: String,
-    pub mime_type: String,
-    pub data: Option<Vec<u8>>,
-    pub external_uri: Option<String>,
-    pub external_size_bytes: Option<i64>,
-    pub checksum: String,
-    pub slot: TransferSlot,
+impl StoredFile {
+    /// Read all of it, or `None` if it is larger than `max_bytes`.
+    pub async fn read_all(&self, max_bytes: u64) -> Result<Option<Vec<u8>>, ServiceError> {
+        let size = self.size_bytes.and_then(|size| u64::try_from(size).ok());
+        if size.is_some_and(|size| size > max_bytes) {
+            return Ok(None);
+        }
+        let source = self
+            .store
+            .open_verified_full(&self.blob, size, Some(&self.checksum))
+            .await?;
+        if source.total_size > max_bytes {
+            return Ok(None);
+        }
+        let mut bytes = Vec::new();
+        source
+            .reader
+            .take(source.total_size + 1)
+            .read_to_end(&mut bytes)
+            .await?;
+        if bytes.len() as u64 != source.total_size {
+            return Err(ServiceError::Internal(anyhow::anyhow!("incomplete file")));
+        }
+        Ok(Some(bytes))
+    }
 }
 
-impl FilesState {
-    pub async fn download_metadata(
+#[derive(sqlx::FromRow)]
+struct FoundContents {
+    sha256: String,
+    size_bytes: Option<i64>,
+    uri: Option<String>,
+    filename: String,
+    mime_type: String,
+    archived: bool,
+}
+
+/// Find the contents of a version of a file that the caller can read, an assistant also with an approval, which is
+/// checked and logged each time. `None` means that the file is not visible or only links to another system.
+pub async fn find_contents(
+    pools: &DbPools,
+    blobs: &Arc<dyn BlobStore>,
+    caller: &Caller,
+    file_id: VersionUuid,
+) -> Result<Option<StoredFile>, ServiceError> {
+    let mut approved = false;
+    let mut found = query_contents(
+        pools.begin_read_tx(caller).await?,
+        "SELECT b.sha256, b.size_bytes, b.uri, v.mime_type, r.archived_at IS NOT NULL AS archived,
+                CASE WHEN v.replaced_at IS NULL THEN r.title ELSE v.title END AS filename
+         FROM context.record_versions v JOIN context.records r ON r.id = v.record_id
+         JOIN context.blobs b ON b.sha256 = v.checksum
+         WHERE v.id = $1",
+        file_id,
+    )
+    .await?;
+    if found.is_none() && caller.scopes().agent_id().is_some() {
+        approved = true;
+        found = query_contents(
+            // The read is logged.
+            pools.begin_write_tx(caller).await?,
+            // An approval rests while the record is archived.
+            "SELECT checksum AS sha256, size_bytes, uri, mime_type, false AS archived, title AS filename
+             FROM context.read_approved($1) WHERE checksum IS NOT NULL",
+            file_id,
+        )
+        .await?;
+    }
+    let Some(FoundContents {
+        sha256: checksum,
+        size_bytes,
+        uri,
+        filename,
+        mime_type,
+        archived,
+    }) = found
+    else {
+        return Ok(None);
+    };
+    let (store, blob): (Arc<dyn BlobStore>, _) = match uri {
+        Some(uri) => (
+            Arc::clone(blobs),
+            BlobRef::parse(&uri).ok_or_else(|| {
+                ServiceError::Internal(anyhow::anyhow!("invalid address of contents {checksum}"))
+            })?,
+        ),
+        None => {
+            let sha256 =
+                Sha256Hex::try_new(&checksum).map_err(|e| ServiceError::Internal(e.into()))?;
+            (
+                Arc::new(DatabaseContents {
+                    pools: pools.with_file_timeout(),
+                    caller: caller.clone(),
+                    file_id,
+                    approved,
+                }),
+                BlobRef::LocalSha256(sha256),
+            )
+        }
+    };
+    Ok(Some(StoredFile {
+        filename,
+        mime_type,
+        archived,
+        store,
+        blob,
+        size_bytes,
+        checksum,
+    }))
+}
+
+async fn query_contents(
+    mut tx: UserTx,
+    sql: &'static str,
+    file_id: VersionUuid,
+) -> Result<Option<FoundContents>, ServiceError> {
+    let found = sqlx::query_as(sql)
+        .bind(file_id.as_uuid())
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(from_sqlx)?;
+    tx.commit().await.map_err(from_sqlx)?;
+    Ok(found)
+}
+
+/// Older versions kept small files in the database. Read them like any other store, under the
+/// access rules of the caller. `migrate-blobs --from database` moves them out.
+struct DatabaseContents {
+    pools: DbPools,
+    caller: Caller,
+    file_id: VersionUuid,
+    /// Only an approval lets the caller read it.
+    approved: bool,
+}
+
+fn read_only<'a, T>() -> BoxFuture<'a, Result<T, BlobError>> {
+    Box::pin(async {
+        Err(BlobError::Forbidden(
+            "Contents in the database are read-only.".into(),
+        ))
+    })
+}
+
+impl BlobStore for DatabaseContents {
+    fn put(
         &self,
-        tx_ctx: &TxContext,
-        file_id: FileUuid,
-    ) -> Result<Option<DownloadMetadata>, AppError> {
-        self.pools
-            .with_user_tx(tx_ctx, move |tx| {
-                Box::pin(async move {
-                    let row = sqlx::query(
-                        "SELECT
-                       filename,
-                       mime_type,
-                       external_uri,
-                       (data IS NOT NULL) AS has_data,
-                       size_bytes::BIGINT AS size_bytes,
-                       external_size_bytes,
-                       checksum
-                     FROM vault.files
-                     WHERE id = $1 AND archived_at IS NULL",
-                    )
-                    .bind(file_id.as_uuid())
-                    .fetch_optional(&mut **tx)
-                    .await
-                    .map_err(AppError::from_sqlx)?;
-
-                    let Some(r) = row else {
-                        return Ok(None);
-                    };
-                    Ok(Some(DownloadMetadata {
-                        filename: r.try_get("filename")?,
-                        mime_type: r.try_get("mime_type")?,
-                        external_uri: r.try_get("external_uri")?,
-                        has_data: r.try_get("has_data")?,
-                        size_bytes: r.try_get("size_bytes")?,
-                        external_size_bytes: r.try_get("external_size_bytes")?,
-                        checksum: r.try_get("checksum")?,
-                    }))
-                })
-            })
-            .await
+        _reader: Pin<Box<dyn AsyncRead + Send>>,
+        _max_bytes: u64,
+    ) -> BoxFuture<'_, Result<BlobPutResult, BlobError>> {
+        read_only()
     }
 
-    pub async fn redeem_secret_download(&self, tok: &str) -> Result<RedeemedFile, AppError> {
-        let unavailable = || AppError::NotFound("Secret file unavailable.".into());
-        if !self.config.server.allow_secrets {
-            return Err(unavailable());
-        }
-        let cap = self
-            .links()
-            .secret_download(tok)
-            .await?
-            .ok_or_else(unavailable)?;
-        let approval = cap.approval.ok_or_else(unavailable)?;
-        let digest = crate::hash_capability_token(tok);
-        let slot = self.transfers.acquire().await?;
-        let mut ctx = TxContext::read_write(
-            cap.user_id,
-            cap.scopes,
-            cap.actor,
-            Some("Approved file download".into()),
-            self.pools.file_statement_timeout(),
-        );
-        ctx.secret_client = Some(approval.client);
-        let file_id = cap.file_id;
-        let row = self
-            .pools
-            .with_file_user_tx(&ctx, move |tx| {
-                Box::pin(async move {
-                    crate::capability::spend(tx, file_id.as_uuid(), None, Some(digest)).await?;
-                    sqlx::query(
-                        "SELECT filename, mime_type, data, external_uri, external_size_bytes, checksum
-                         FROM vault.redeem_secret_file($1,$2)",
-                    )
+    fn open_range(
+        &self,
+        _blob_ref: &BlobRef,
+        start: u64,
+        end_inclusive: Option<u64>,
+        _expected_external_size: Option<u64>,
+        _expected_sha256: Option<&str>,
+    ) -> BoxFuture<'_, Result<BlobRangeStream, BlobError>> {
+        let file_id = self.file_id;
+        let sql = if self.approved {
+            "SELECT octet_length(data)::bigint, substring(data FROM $2 + 1 FOR $3)
+             FROM context.read_approved($1) WHERE data IS NOT NULL"
+        } else {
+            "SELECT octet_length(b.data)::bigint, substring(b.data FROM $2 + 1 FOR $3)
+             FROM context.record_versions f JOIN context.blobs b ON b.sha256 = f.checksum
+             WHERE f.id = $1 AND b.data IS NOT NULL"
+        };
+        Box::pin(async move {
+            // The table limits these files to 25 MiB, so both numbers fit.
+            let first = i32::try_from(start).unwrap_or(i32::MAX - 1);
+            let length = end_inclusive
+                .and_then(|end| i32::try_from(end.saturating_sub(start) + 1).ok())
+                .unwrap_or(i32::MAX - 1 - first);
+            let found: Result<Option<(i64, Vec<u8>)>, ServiceError> = async {
+                let mut tx = if self.approved {
+                    // The read is logged.
+                    self.pools.begin_file_write_tx(&self.caller).await?
+                } else {
+                    self.pools.begin_file_read_tx(&self.caller).await?
+                };
+                let found = sqlx::query_as(sql)
                     .bind(file_id.as_uuid())
-                    .bind(approval.grant.as_uuid())
-                    .fetch_optional(&mut **tx)
+                    .bind(first)
+                    .bind(length)
+                    .fetch_optional(&mut *tx)
                     .await
-                    .map_err(AppError::from_sqlx)?
-                    .ok_or_else(unavailable)
-                })
+                    .map_err(from_sqlx)?;
+                tx.commit().await.map_err(from_sqlx)?;
+                Ok(found)
+            }
+            .await;
+            let (total, bytes) = found
+                .map_err(|err| BlobError::Internal(err.into()))?
+                .ok_or_else(|| BlobError::NotFound("File contents moved. Try again.".into()))?;
+            let content_length = bytes.len() as u64;
+            Ok(BlobRangeStream {
+                reader: Box::pin(Cursor::new(bytes)),
+                total_size: total.unsigned_abs(),
+                start,
+                end_inclusive: (start + content_length).saturating_sub(1),
+                content_length,
             })
-            .await?;
-
-        Ok(RedeemedFile {
-            file_id,
-            db_role: cap.db_role,
-            filename: row.try_get("filename")?,
-            mime_type: row.try_get("mime_type")?,
-            data: row.try_get("data")?,
-            external_uri: row.try_get("external_uri")?,
-            external_size_bytes: row.try_get("external_size_bytes")?,
-            checksum: row.try_get("checksum")?,
-            slot,
         })
+    }
+
+    fn stat(&self, _blob_ref: &BlobRef) -> BoxFuture<'_, Result<Option<BlobMeta>, BlobError>> {
+        read_only()
+    }
+
+    fn delete(&self, _blob_ref: &BlobRef) -> BoxFuture<'_, Result<bool, BlobError>> {
+        read_only()
     }
 }

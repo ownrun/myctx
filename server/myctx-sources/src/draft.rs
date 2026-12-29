@@ -1,14 +1,25 @@
+#![expect(clippy::disallowed_methods, reason = "setup drafts live in mcp.*")]
+
 use std::time::Duration;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use jiff::Timestamp;
-use myctx_core::error::AppError;
-use myctx_core::types::generate_random_token;
-use myctx_types::{SourceUuid, UserId};
+use myctx_caller::ServiceError;
+use myctx_core::db::DbPools;
+use myctx_core::from_sqlx;
+use myctx_types::{SourceUuid, TokenHash, UserId};
+use rand::Rng as _;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest as _, Sha256};
-use sqlx::{PgPool, types::Json};
+use sqlx::types::Json;
 
 use crate::store::{ImapTlsMode, SourceKind, SyncMode, serde_opt_duration_secs};
+
+fn generate_token_256() -> String {
+    let mut bytes = [0u8; 32];
+    rand::rng().fill_bytes(&mut bytes);
+    URL_SAFE_NO_PAD.encode(bytes)
+}
 
 /// Non-secret pre-filled source configuration created by an AI agent via `create_source_setup_link`.
 /// Passwords and API tokens are NEVER accepted or stored here - the user enters secrets in `/sources`.
@@ -60,43 +71,46 @@ pub struct SourceDraft {
 }
 
 impl SourceDraft {
-    pub async fn mint(self, pool: &PgPool, owner: UserId) -> Result<(String, Timestamp), AppError> {
-        let token = generate_random_token();
+    pub async fn mint(
+        self,
+        pools: &DbPools,
+        owner: UserId,
+    ) -> Result<(String, Timestamp), ServiceError> {
+        let token = generate_token_256();
         let expiry = sqlx::query_scalar::<_, Option<jiff_sqlx::Timestamp>>(
             "SELECT mcp.issue_setup_draft($1,$2,$3)",
         )
-        .bind(hash_draft_token(&token).as_slice())
+        .bind(hash_draft_token(&token).to_bytes())
         .bind(owner.as_uuid())
         .bind(Json(self))
-        .fetch_one(pool)
-        .await?
+        .fetch_one(pools.main_pool())
+        .await
+        .map_err(from_sqlx)?
         .ok_or_else(|| {
-            AppError::TooManyRequests("Too many setup links. Try again later.".into())
+            ServiceError::TooManyRequests("Too many setup links. Try again later.".into())
         })?;
         Ok((token, expiry.to_jiff()))
     }
 
     pub async fn consume(
-        pool: &PgPool,
+        pools: &DbPools,
         owner: UserId,
         token: &str,
-    ) -> Result<Option<Self>, AppError> {
+    ) -> Result<Option<Self>, ServiceError> {
         let token = token.trim();
         if token.len() != 43 {
             return Ok(None);
         }
         let draft: Option<Json<Self>> = sqlx::query_scalar("SELECT mcp.take_setup_draft($1,$2)")
-            .bind(hash_draft_token(token).as_slice())
+            .bind(hash_draft_token(token).to_bytes())
             .bind(owner.as_uuid())
-            .fetch_one(pool)
-            .await?;
+            .fetch_one(pools.main_pool())
+            .await
+            .map_err(from_sqlx)?;
         Ok(draft.map(|v| v.0))
     }
 }
 
-fn hash_draft_token(token: &str) -> [u8; 32] {
-    let mut hasher = Sha256::new();
-    hasher.update(b"myctx:source-draft:v1:");
-    hasher.update(token.as_bytes());
-    hasher.finalize().into()
+fn hash_draft_token(token: &str) -> TokenHash {
+    TokenHash::of(&format!("myctx:source-draft:v1:{token}"))
 }

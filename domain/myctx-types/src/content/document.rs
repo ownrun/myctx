@@ -5,6 +5,9 @@ use nutype::nutype;
 use crate::error::ValidationError;
 use crate::macros::{to_ascii_lowercase_string, truncate_single_line};
 
+/// Most documents that one request can archive.
+pub const MAX_BULK_ARCHIVE_IDS: usize = 100;
+
 single_line_validator!(DocumentTitle, DocumentTitleError, "Document title");
 
 /// A user-supplied title for a document or import override.
@@ -47,6 +50,139 @@ impl DocumentTitle {
             Some(slice) => Self::try_new(slice),
             None => Err(DocumentTitleError::ControlCharacters),
         }
+    }
+
+    pub fn as_str(&self) -> &str {
+        self.as_ref()
+    }
+}
+
+single_line_validator!(RecordTitle, RecordTitleError, "Title");
+
+/// The title of a document or the name of a file. For a document, use [`DocumentTitle`], which is shorter.
+#[nutype(
+    sanitize(trim),
+    validate(with = RecordTitle::validate, error = RecordTitleError),
+    derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        PartialOrd,
+        Ord,
+        Hash,
+        Display,
+        AsRef,
+        Deref,
+        TryFrom,
+        FromStr,
+        Serialize,
+        Deserialize,
+    )
+)]
+pub struct RecordTitle(String);
+
+impl RecordTitle {
+    pub const MAX_CHARS: usize = 1024;
+
+    pub fn as_str(&self) -> &str {
+        self.as_ref()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum RecordPrefixError {
+    #[error("prefix exceeds maximum length of {max} characters (got {actual})")]
+    TooLong { max: usize, actual: usize },
+    #[error("prefix must not contain control characters")]
+    ControlCharacters,
+    #[error("prefix must not have an empty part or a space beside a slash")]
+    EmptyPart,
+}
+
+/// The place of a record in its space, such as `Travel/2026`. Empty if it has none.
+#[nutype(
+    sanitize(with = without_empty_parts, trim),
+    validate(with = RecordPrefix::validate, error = RecordPrefixError),
+    default = "",
+    derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        PartialOrd,
+        Ord,
+        Hash,
+        Default,
+        Display,
+        AsRef,
+        Deref,
+        TryFrom,
+        FromStr,
+        Serialize,
+        Deserialize,
+    )
+)]
+pub struct RecordPrefix(String);
+
+fn without_empty_parts(raw: String) -> String {
+    raw.split('/')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+impl RecordPrefix {
+    pub const MAX_CHARS: usize = 500;
+
+    fn validate(s: &str) -> Result<(), RecordPrefixError> {
+        let actual = s.chars().count();
+        if actual > Self::MAX_CHARS {
+            return Err(RecordPrefixError::TooLong {
+                max: Self::MAX_CHARS,
+                actual,
+            });
+        }
+        if s.chars().any(char::is_control) {
+            return Err(RecordPrefixError::ControlCharacters);
+        }
+        // Never true after the clean-up. It tells dbtype-lint what the clean-up leaves.
+        if s.starts_with('/')
+            || s.ends_with('/')
+            || s.contains("//")
+            || s.contains(" /")
+            || s.contains("/ ")
+        {
+            return Err(RecordPrefixError::EmptyPart);
+        }
+        Ok(())
+    }
+
+    pub fn as_str(&self) -> &str {
+        self.as_ref()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum DocumentBodyError {
+    #[error("`body` must not contain NUL bytes.")]
+    NulByte,
+}
+
+/// The text of a document, of any length and kept as written.
+#[nutype(
+    validate(with = DocumentBody::validate, error = DocumentBodyError),
+    derive(Debug, Clone, PartialEq, Eq, AsRef, TryFrom, Serialize, Deserialize)
+)]
+pub struct DocumentBody(String);
+
+impl DocumentBody {
+    fn validate(s: &str) -> Result<(), DocumentBodyError> {
+        if s.contains('\0') {
+            return Err(DocumentBodyError::NulByte);
+        }
+        Ok(())
     }
 
     pub fn as_str(&self) -> &str {
@@ -155,7 +291,7 @@ impl ExternalKey {
     }
 
     /// `email|thread|paperless:<source id>:...` names a source record. Any other key is a
-    /// person's own. Keep in step with `documents_external_key_check`.
+    /// person's own. Keep in step with `records_import_key`.
     pub fn is_import(&self) -> bool {
         let mut parts = self.as_str().splitn(3, ':');
         matches!(parts.next(), Some("email" | "thread" | "paperless"))
@@ -297,9 +433,69 @@ impl ShortDescription {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum AuditActionError {
+    #[error("audit action must not be empty")]
+    Empty,
+    #[error("audit action exceeds maximum length of {max} characters (got {actual})")]
+    TooLong { max: usize, actual: usize },
+    #[error("audit action must match ^[a-z][a-z_.]*$")]
+    InvalidCharacters,
+}
+
+/// What a log records, such as `session.login`. The logs keep names that the server no longer writes.
+#[nutype(
+    validate(with = AuditAction::validate, error = AuditActionError),
+    derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        PartialOrd,
+        Ord,
+        Hash,
+        Display,
+        AsRef,
+        Deref,
+        TryFrom,
+        FromStr,
+        Serialize,
+        Deserialize,
+    )
+)]
+pub struct AuditAction(String);
+
+impl AuditAction {
+    const MAX_CHARS: usize = 64;
+
+    fn validate(s: &str) -> Result<(), AuditActionError> {
+        let mut chars = s.chars();
+        let Some(first) = chars.next() else {
+            return Err(AuditActionError::Empty);
+        };
+        if !first.is_ascii_lowercase()
+            || !chars.all(|c| c.is_ascii_lowercase() || matches!(c, '_' | '.'))
+        {
+            return Err(AuditActionError::InvalidCharacters);
+        }
+        let actual = s.chars().count();
+        if actual > Self::MAX_CHARS {
+            return Err(AuditActionError::TooLong {
+                max: Self::MAX_CHARS,
+                actual,
+            });
+        }
+        Ok(())
+    }
+
+    pub fn as_str(&self) -> &str {
+        self.as_ref()
+    }
+}
+
 single_line_validator!(AuditReason, AuditReasonError, "audit reason");
 
-/// Audit reason for console/admin/circle/content mutations (`1..=500` chars, trimmed, no control chars).
+/// Reason for a change, kept in the audit log (`1..=500` chars, trimmed, no control chars).
 #[nutype(
     sanitize(trim),
     validate(with = AuditReason::validate, error = AuditReasonError),
@@ -323,7 +519,7 @@ single_line_validator!(AuditReason, AuditReasonError, "audit reason");
 pub struct AuditReason(String);
 
 impl AuditReason {
-    pub(super) const MAX_CHARS: usize = 500;
+    pub const MAX_CHARS: usize = 500;
 
     pub fn as_str(&self) -> &str {
         self.as_ref()
@@ -345,63 +541,25 @@ impl AuditReason {
     }
 }
 
-single_line_validator!(McpAuditReason, McpAuditReasonError, "reason");
-
-/// Audit reason for MCP tool mutations (`1..=200` chars, trimmed, no control chars).
-#[nutype(
-    sanitize(trim),
-    validate(with = McpAuditReason::validate, error = McpAuditReasonError),
-    derive(
-        Debug,
-        Clone,
-        PartialEq,
-        Eq,
-        PartialOrd,
-        Ord,
-        Hash,
-        Display,
-        AsRef,
-        Deref,
-        TryFrom,
-        FromStr,
-        Serialize,
-        Deserialize,
-    )
-)]
-pub struct McpAuditReason(String);
-
-impl McpAuditReason {
-    pub(super) const MAX_CHARS: usize = 200;
-
-    /// Treat blank input as omitted. Apply normal validation to all other values.
-    pub fn try_optional(raw: Option<&str>) -> Result<Option<Self>, McpAuditReasonError> {
-        raw.filter(|s| !s.trim().is_empty())
-            .map(Self::try_new)
-            .transpose()
-    }
-
-    pub fn as_str(&self) -> &str {
-        self.as_ref()
-    }
-}
-
 impl_str_partial_eq! {
     DocumentTitle,
+    RecordTitle,
+    RecordPrefix,
     Tag,
     ExternalKey,
     LinkRelation,
     ShortDescription,
     AuditReason,
-    McpAuditReason,
 }
 
 #[cfg(feature = "schemars")]
 impl_json_schema_delegate! {
     DocumentTitle => String,
+    RecordTitle => String,
+    RecordPrefix => String,
     Tag => String,
     ExternalKey => String,
     LinkRelation => String,
     ShortDescription => String,
     AuditReason => String,
-    McpAuditReason => String,
 }

@@ -1,6 +1,7 @@
 # Approve secret reads per client and field or file
 
-**Proposed**
+**Replaced** by [decision 0019](0019-standalone-files.md#29-what-an-assistant-may-do). An approval is now for a
+whole record, with a level and a time. The text below describes v0.1.10 and earlier.
 
 > `home-agent` wants to read `wifi_password` from Home Wi-Fi.
 >
@@ -9,7 +10,7 @@
 ## 1. Context
 
 Before this change, enabling [secrets](../sharing.md#vault-access-and-attachments) let an existing PDF reader call
-[`get_secret`](../../server/myctx-mcp/src/tools/secrets.rs) for the entire secret on a readable record.
+`get_secret` for the entire secret on a readable record.
 Separate records can distinguish people. They cannot separate two agents acting for the same person.
 
 ## 2. Decision
@@ -67,12 +68,12 @@ On approval, return a short-lived, single-use download URL. The agent must keep 
 
 ## 5. Enforcement
 
-Extend [the transaction context](../../server/myctx-core/src/db.rs) with the verified identity and binding
+Extend [the caller](../../server/myctx-caller/src/lib.rs) with the verified identity and binding
 from authentication. Ignore client-supplied identity fields. Require `console:full` through restrictive
 [PostgreSQL policies](0001-access-model.md) for direct reads of current and historical secrets, secret writes
 and approval decisions. MCP may request access but cannot mint grants.
 
-Inside `with_user_tx`, use a narrow [security definer function](https://www.postgresql.org/docs/18/sql-createfunction.html#SQL-CREATEFUNCTION-SECURITY)
+Inside the transaction of the caller, use a narrow [security definer function](https://www.postgresql.org/docs/18/sql-createfunction.html#SQL-CREATEFUNCTION-SECURITY)
 with a trusted search path and no public execution. Recheck enabled user, scope, live record access,
 version visibility, identity, key, expiry and grant under lock. Return only the approved key. Consume
 one-time access and audit every read atomically. Release the value only after commit. Keep values,

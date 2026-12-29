@@ -3,10 +3,10 @@ use std::sync::Arc;
 use axum::http::StatusCode;
 use axum::http::header;
 use jiff::Timestamp;
-use myctx_core::config::DbRole;
-use myctx_core::types::AuthAuditRow;
+use myctx_config::DbRole;
 use myctx_oauth::WebSessionUser;
-use myctx_types::UserId;
+use myctx_oauth::audit::AuthAuditRow;
+use myctx_types::{AuditAction, UserId};
 use serde_json::json;
 use uuid::Uuid;
 
@@ -16,34 +16,44 @@ use crate::router;
 use crate::test_support::*;
 
 #[test]
-fn activity_uses_document_keys_for_old_and_current_events() {
+fn activity_uses_record_keys_for_old_and_current_events() -> anyhow::Result<()> {
     let details = |action: &str, details| {
-        auth_audit_entry_view(AuthAuditRow {
-            id: 1,
-            occurred_at: Timestamp::now(),
-            user_id: None,
-            action: action.into(),
-            actor: "console".into(),
-            provider_id: None,
-            session_id: None,
-            details,
-        })
-        .details
+        anyhow::Ok(
+            auth_audit_entry_view(AuthAuditRow {
+                id: 1,
+                occurred_at: Timestamp::now(),
+                user_id: None,
+                action: AuditAction::try_new(action)?,
+                actor: "console".into(),
+                provider_id: None,
+                session_id: None,
+                details,
+            })
+            .details,
+        )
     };
     let id = Uuid::now_v7();
     let old = json!({"item_id": id, "key": "item_id"});
-    let current = json!({"document_id": id, "key": "item_id"});
-    assert_eq!(details("secret.request", old.clone()), current);
-    assert_eq!(details("secret.read", current.clone()), current);
+    let documents = json!({"document_id": id, "key": "item_id"});
+    let current = json!({"record_id": id, "key": "item_id"});
+    assert_eq!(details("secret.request", old.clone())?, current);
+    assert_eq!(details("secret.read", documents)?, current);
+    assert_eq!(details("approval.ask", current.clone())?, current);
+    ["items", "documents", "records"]
+        .into_iter()
+        .try_for_each(|key| {
+            assert_eq!(
+                details("agent.access", json!({key: [id], "circles": []}))?,
+                json!({"records": [id], "circles": []})
+            );
+            anyhow::Ok(())
+        })?;
     assert_eq!(
-        details("agent.access", json!({"items": [id], "circles": []})),
-        json!({"documents": [id], "circles": []})
+        details("secret.deny", json!({"item_id": "old", "document_id": id}))?,
+        json!({"record_id": id})
     );
-    assert_eq!(
-        details("secret.deny", json!({"item_id": "old", "document_id": id})),
-        json!({"document_id": id})
-    );
-    assert_eq!(details("session.login", old.clone()), old);
+    assert_eq!(details("session.login", old.clone())?, old);
+    Ok(())
 }
 
 #[rstest::rstest]
@@ -118,7 +128,7 @@ async fn require_fresh_auth_returns_403_reauth_json_when_stale() -> anyhow::Resu
 #[tokio::test]
 async fn single_shot_upload_route_auth_and_capabilities() -> anyhow::Result<()> {
     use axum::body::{Body, to_bytes};
-    use myctx_core::config::{
+    use myctx_config::{
         EncryptionMode, LocalEncryptedConfig, RecipientPolicy, StoreConfig, StoreEncryptionConfig,
     };
     use myctx_types::{StoreId, StoreName};
@@ -159,14 +169,13 @@ async fn single_shot_upload_route_auth_and_capabilities() -> anyhow::Result<()> 
     assert!(!ro_caps.multipart_enabled);
     assert!(!ro_caps.single_shot_enabled);
 
-    // 2. Unauthenticated POST /api/content/documents/{id}/files (with and without ?replace_file_id)
+    // 2. Unauthenticated POST /api/content/files (with and without ?replace_file_id)
     //    fails fast with 401 + security headers + JSON error envelope.
     let app = router(state.clone());
-    let document_id = Uuid::now_v7();
     let replace_id = Uuid::now_v7();
     for uri in [
-        format!("/api/content/documents/{document_id}/files"),
-        format!("/api/content/documents/{document_id}/files?replace_file_id={replace_id}"),
+        "/api/content/files".to_string(),
+        format!("/api/content/files?replace_file_id={replace_id}"),
     ] {
         let resp = app
             .clone()

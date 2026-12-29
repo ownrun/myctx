@@ -34,7 +34,7 @@ pub enum BlobError {
     Internal(#[from] anyhow::Error),
 }
 
-/// Storage backend classification for a `vault.files` attachment.
+/// Whether a file has stored contents or only links to another system.
 #[derive(
     Debug,
     Clone,
@@ -54,7 +54,6 @@ pub enum BlobError {
 #[strum(serialize_all = "snake_case")]
 pub enum FileStorageKind {
     Blob,
-    Inline,
     External,
 }
 
@@ -83,6 +82,9 @@ pub const LCB2_MAX_CHUNKS: u64 = u32::MAX as u64;
 
 /// Maximum plaintext byte length representable in `LCB2` (`(2^32 - 1) * 1 MiB`).
 pub const LCB2_MAX_PLAINTEXT_BYTES: u64 = LCB2_MAX_CHUNKS * LCB2_CHUNK_BYTES;
+
+/// Maximum number of `age` public recipients of one encrypted store (RFC 0006 Section 2.1).
+pub const MAX_STORE_RECIPIENTS: usize = 16;
 
 /// Compute exact total `LCB2` ciphertext object length `L_c` for a plaintext byte length `L_p`.
 /// Returns `None` if `plaintext_len` exceeds `LCB2_MAX_PLAINTEXT_BYTES` or overflows `u64`.
@@ -129,7 +131,7 @@ impl BlobRef {
         Self::parse(uri)
     }
 
-    /// Format into the canonical `vault.files.external_uri` representation.
+    /// Format into the form of `context.record_versions.external_uri`.
     pub fn to_uri(&self) -> String {
         self.to_string()
     }
@@ -209,7 +211,7 @@ pub fn is_valid_sha256_hex(hex: &str) -> bool {
 pub struct BlobPutResult {
     pub blob_ref: BlobRef,
     pub sha256_hex: Sha256Hex,
-    /// Plaintext byte length `L_p` (persisted into `vault.files.external_size_bytes`).
+    /// Plaintext byte length `L_p` (persisted into `context.blobs.size_bytes`).
     pub size_bytes: u64,
     /// Backend stored/ciphertext byte size when tracked (e.g. `L_c` for `LCB2` S3 objects,
     /// or `None` for local filesystem blobs).

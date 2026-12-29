@@ -1,7 +1,9 @@
 use anyhow::Result;
 use http::{StatusCode, header};
-use myctx::db::{DbPools, TxContext};
-use myctx::error::AppError;
+use myctx_caller::{Caller, ServiceError};
+use myctx_core::db::DbPools;
+use myctx_core::from_sqlx;
+use myctx_core::tx::UserTx;
 use myctx_test_support::fixtures::{TestServer, build_multipart_body, count_disk_blobs, json_str};
 use myctx_types::EffectiveScopes;
 use serde_json::json;
@@ -22,8 +24,8 @@ pub async fn run(env: &TestServer) -> Result<()> {
     let alice = env.alice_jwt()?;
     let note = |title: &str| json!({"space":env.alice_space,"title":title,"body":"abc","reason":"quota test"});
     let (first, other) = tokio::join!(
-        env.call_tool(&alice, "save_document", note("First")),
-        env.call_tool(&alice, "save_document", note("Other"))
+        env.call_tool(&alice, "save_record", note("First")),
+        env.call_tool(&alice, "save_record", note("Other"))
     );
     let (failed, first, _) = first?;
     let (other_failed, other, _) = other?;
@@ -44,21 +46,13 @@ pub async fn run(env: &TestServer) -> Result<()> {
     env.tool_err(&alice, "upload_file", file("x"), "QUOTA_EXCEEDED")
         .await?;
 
-    let ctx = |user| {
-        TxContext::read_only(
-            user,
-            EffectiveScopes::console_full(),
-            "test".into(),
-            std::time::Duration::from_secs(5),
-        )
-    };
-    let a = ctx(env.alice_id);
-    let b = ctx(env.bob_id);
+    #[expect(clippy::disallowed_methods, reason = "a caller of the test")]
+    let caller = |user| Caller::new(user, EffectiveScopes::console_full(), "test");
+    let a = caller(env.alice_id);
+    let b = caller(env.bob_id);
     let second = DbPools::connect(&env.config).await?;
     // Both pools must reset write policy before ordinary reads.
-    fn read<'a>(
-        tx: &'a mut sqlx::Transaction<'_, sqlx::Postgres>,
-    ) -> myctx::types::BoxFuture<'a, Result<bool, AppError>> {
+    fn read<'a>(tx: &'a mut UserTx) -> myctx_types::BoxFuture<'a, Result<bool, ServiceError>> {
         Box::pin(async move {
             sqlx::query_scalar::<_, bool>(
                 "SELECT current_setting('myctx.quotas') = ''
@@ -66,20 +60,20 @@ pub async fn run(env: &TestServer) -> Result<()> {
             )
             .fetch_one(&mut **tx)
             .await
-            .map_err(AppError::from_sqlx)
+            .map_err(from_sqlx)
         })
     }
-    assert!(env.pools.with_user_tx(&a, read).await?);
-    assert!(env.pools.with_file_user_tx(&a, read).await?);
+    assert!(env.pools.with_read_tx(&a, read).await?);
+    assert!(read(&mut env.pools.begin_file_read_tx(&a).await?).await?);
 
     // Keep a document transaction open during the race. A shared lock across
     // resources would time out here. Rollback must free both storage counters.
-    let mut held = env.begin_vault_tx(env.bob_id).await?;
+    let mut held = env.begin_user_tx(env.bob_id).await?;
     sqlx::query("SELECT set_config('myctx.quotas', $1, true)")
         .bind(serde_json::to_string(&env.config.quotas)?)
         .execute(&mut *held)
         .await?;
-    sqlx::query("INSERT INTO context.documents(space,title) VALUES(context.acting_user(),'held')")
+    sqlx::query("SELECT context.add_record('document', context.acting_user(), 'held')")
         .execute(&mut *held)
         .await?;
     let (left, right) = tokio::join!(
@@ -93,8 +87,7 @@ pub async fn run(env: &TestServer) -> Result<()> {
     let third = DbPools::connect(&env.config).await?;
     assert!(third.reserve_embedding_bytes(&a, None, 2).await?);
     assert!(!second.reserve_embedding_bytes(&b, None, 1).await?);
-    // The normalized filename is the title. Reject before staging, even
-    // when there is still a positive text allowance and the file itself fits.
+    // A file counts by its contents only: neither as a document nor by its name. Reject before staging.
     let (bob, _) = env.web_session(env.bob_id, "rauthy-sub-bob").await?;
     let upload = |name: &str, data: &[u8]| {
         env.http
@@ -110,18 +103,14 @@ pub async fn run(env: &TestServer) -> Result<()> {
             ))
     };
     let before = count_disk_blobs(&env.blob_dir);
-    for (name, data) in [("receipt.txt", "data"), ("note.txt", "large")] {
+    for (name, data, status, stored) in [
+        ("note.txt", "large", StatusCode::TOO_MANY_REQUESTS, 0),
+        ("a long name.txt", "abcd", StatusCode::CREATED, 1),
+        ("note.txt", "x", StatusCode::TOO_MANY_REQUESTS, 1),
+    ] {
         let res = upload(name, data.as_bytes()).send().await?;
-        assert_eq!(
-            res.status(),
-            StatusCode::TOO_MANY_REQUESTS,
-            "{}",
-            res.text().await?
-        );
-        assert_eq!(count_disk_blobs(&env.blob_dir), before);
+        assert_eq!(res.status(), status, "{}", res.text().await?);
+        assert_eq!(count_disk_blobs(&env.blob_dir), before + stored);
     }
-    let res = upload("note.txt", b"data").send().await?;
-    assert_eq!(res.status(), StatusCode::CREATED, "{}", res.text().await?);
-    assert_eq!(count_disk_blobs(&env.blob_dir), before + 1);
     Ok(())
 }

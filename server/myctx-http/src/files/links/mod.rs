@@ -13,7 +13,7 @@ use axum::handler::Handler;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
-use myctx_core::error::AppError;
+use myctx_caller::ServiceError;
 use myctx_files::FilesState;
 
 use self::multipart::{
@@ -31,7 +31,6 @@ const MULTIPART_OVERHEAD_BYTES: usize = 1_048_576;
 /// Mount all server-owned mobile & programmatic file routes:
 /// - `GET` / `HEAD /f/raw`: streaming delivery for programs, with the link token in `Authorization` (no `Origin`;
 ///   `Range`/`206` for stored blobs, `200` no-`Range` for legacy `BYTEA`)
-/// - `POST /f/{tok}/secret`: single-use delivery of an approved protected file
 /// - `GET /u/{tok}`: HTML-escaped 1-file upload page with per-request nonce-CSP JS (progressive multipart for S3)
 /// - `POST /u/{tok}`: 2-phase locked streaming multipart upload (bounded `DefaultBodyLimit::max(max_blob_bytes + 1 MiB)`)
 /// - `PUT /u/{tok}/raw`: programmatic upload capped by the streaming reader (no `Origin`)
@@ -54,7 +53,6 @@ pub fn split_routers(state: Arc<FilesState>) -> (Router, Router) {
     // extractor needs a separate allowance for framing and text fields.
     let standard = Router::new()
         .route("/f/raw", get(download::program_download))
-        .route("/f/{tok}/secret", post(download::post_secret_download))
         .route("/u/{tok}", get(get_upload_page).post(upload_post))
         .route("/u/{tok}/raw", put(put_upload_raw))
         .route("/u/{tok}/multipart/init", post(post_cap_multipart_init))
@@ -138,7 +136,7 @@ p{{color:#4b5563;font-size:.95rem;line-height:1.45;margin:0}}
     resp
 }
 
-fn upload_error_response(err: AppError) -> Response {
+fn upload_error_response(err: ServiceError) -> Response {
     err.log_hidden_cause();
     let status = err.status_code();
     let title = match status {
@@ -151,7 +149,7 @@ fn upload_error_response(err: AppError) -> Response {
         _ => "Upload failed",
     };
     let msg = match &err {
-        AppError::Database(_) | AppError::Io(_) | AppError::Internal(_) => {
+        ServiceError::Database(_) | ServiceError::Io(_) | ServiceError::Internal(_) => {
             "An internal error occurred while saving your file. Please retry.".to_string()
         }
         other => other.to_string(),

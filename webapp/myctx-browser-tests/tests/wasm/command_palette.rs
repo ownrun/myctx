@@ -4,12 +4,12 @@ use std::time::Duration;
 
 use anyhow::Result;
 use myctx_browser_tests::fixtures::{
-    api_error, api_error_with_code, content_file_view, document_detail, document_summary,
-    empty_documents_response, empty_overview, signed_in_me, space_summary,
+    api_error, content_file_view, document_summary, empty_documents_response, empty_overview,
+    file_detail, signed_in_me, space_summary,
 };
 use myctx_browser_tests::{NameMatch, RouteAction, WasmTestEnv};
-use myctx_types::{DocumentUuid, FileUuid};
-use myctx_wire::content::{ContentDocumentsResponse, ListingMode, SearchMatch, SnippetSegment};
+use myctx_types::{PageNumber, RecordKind, RecordUuid};
+use myctx_wire::content::{ContentDocumentsResponse, ListingMode, SnippetSegment};
 use serde_json::json;
 use tokio::sync::{Mutex, watch};
 use url::Url;
@@ -31,13 +31,13 @@ async fn command_palette_live_search_hands_off_in_flight_preview_on_enter_reuses
     page.route_json("**/api/content/overview*", overview)
         .await?;
 
-    let recent_doc_id = DocumentUuid::parse("22222222-2222-4222-8222-222222222222")?;
-    let matched_doc_id = DocumentUuid::parse("33333333-3333-4333-8333-333333333333")?;
+    let recent_doc_id = RecordUuid::parse("22222222-2222-4222-8222-222222222222")?;
+    let matched_doc_id = RecordUuid::parse("33333333-3333-4333-8333-333333333333")?;
     let search_calls = Arc::new(Mutex::new(Vec::<(String, Option<String>)>::new()));
     let (first_search_tx, first_search_rx) = watch::channel(false);
 
     let search_calls_route = Arc::clone(&search_calls);
-    page.route("**/api/content/documents*", move |req| {
+    page.route("**/api/content/{documents,search}*", move |req| {
         let search_calls_route = Arc::clone(&search_calls_route);
         let mut gate_rx = first_search_rx.clone();
         async move {
@@ -120,7 +120,7 @@ async fn command_palette_live_search_hands_off_in_flight_preview_on_enter_reuses
     // Type query, wait for debounced preview to start, then press Enter while STILL IN-FLIGHT.
     let first_req = page.watch_request(|url, _| {
         let raw = url.as_str();
-        raw.contains("/api/content/documents") && raw.contains("q=repo+review")
+        raw.contains("/api/content/search") && raw.contains("q=repo+review")
     });
     input.fill("repo review").await?;
     page.clock().run_for(250).await?;
@@ -176,7 +176,7 @@ async fn command_palette_live_search_hands_off_in_flight_preview_on_enter_reuses
     page.get_by_role(
         "button",
         Some(NameMatch::contains(
-            "Filter documents by keyword, status, origin, or tag",
+            "Filter documents by keyword, status, origin, prefix, or tag",
         )),
     )
     .click()
@@ -195,52 +195,50 @@ async fn command_palette_live_search_hands_off_in_flight_preview_on_enter_reuses
 }
 
 #[tokio::test]
-async fn command_palette_invalidates_stale_results_on_query_extension_and_opens_search_match_hits_in_files_panel()
+async fn command_palette_invalidates_stale_results_on_query_extension_and_opens_a_found_file()
 -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let doc_id = DocumentUuid::parse("44444444-4444-4444-8444-444444444444")?;
-    let file_id = FileUuid::parse("55555555-5555-4555-8555-555555555555")?;
+    let file_id = RecordUuid::parse("55555555-5555-4555-8555-555555555555")?;
 
     page.route_json("**/api/me", signed_in_me()?).await?;
     page.route_json("**/api/content/overview*", empty_overview()?)
         .await?;
-    page.route("**/api/content/documents*", move |req| async move {
-        let q = req.query_param("q");
-        if q.as_deref().is_none_or(str::is_empty) {
-            return RouteAction::json(empty_documents_response());
-        }
-        let Ok(mut doc) = document_summary(doc_id, "alice", "Home Insurance") else {
-            return RouteAction::Abort;
-        };
-        doc.file_count = 1;
-        doc.score = Some(0.95);
-        doc.match_type = Some("semantic".to_string());
-        doc.matches = Some(vec![SearchMatch::File {
-            file_id,
-            filename: "policy-2026.pdf".to_string(),
-            page: Some(2),
-            excerpt: Some("Deductible schedule".to_string()),
-        }]);
-        RouteAction::json(ContentDocumentsResponse {
-            mode: ListingMode::Search,
-            sort: myctx_wire::content::DocumentSortOrder::Relevance,
-            documents: vec![doc],
-            related_tags: Vec::new(),
-            has_more: false,
-            next_offset: None,
-        })
-    })
+    page.route(
+        "**/api/content/{documents,search}*",
+        move |req| async move {
+            let q = req.query_param("q");
+            if q.as_deref().is_none_or(str::is_empty) {
+                return RouteAction::json(empty_documents_response());
+            }
+            let Ok(mut file) = document_summary(file_id, "alice", "policy-2026.pdf") else {
+                return RouteAction::Abort;
+            };
+            file.kind = RecordKind::File;
+            file.score = Some(0.95);
+            file.match_type = Some("semantic".to_string());
+            file.page = PageNumber::try_new(2).ok();
+            file.excerpt = Some("Deductible schedule".to_string());
+            RouteAction::json(ContentDocumentsResponse {
+                mode: ListingMode::Search,
+                sort: myctx_wire::content::DocumentSortOrder::Relevance,
+                documents: vec![file],
+                related_tags: Vec::new(),
+                has_more: false,
+                next_offset: None,
+            })
+        },
+    )
     .await?;
 
     let mut policy_file = content_file_view(file_id, "policy-2026.pdf", "application/pdf");
     policy_file.size_bytes = Some(2048);
     policy_file.preview_kind = Some(myctx_wire::content::PreviewKind::Pdf);
-    let mut detail = document_detail(doc_id, "alice", "Home Insurance", "Policy body text")?;
-    detail.tags = vec!["insurance".to_string()];
-    detail.files = vec![policy_file];
-    page.route_json(format!("**/api/content/documents/{doc_id}*"), detail)
-        .await?;
+    page.route_json(
+        format!("**/api/content/records/{file_id}*"),
+        file_detail(policy_file, "alice", Vec::new())?,
+    )
+    .await?;
 
     page.goto(&env.url("/")).await?;
     page.get_by_text("No documents saved yet")
@@ -256,7 +254,7 @@ async fn command_palette_invalidates_stale_results_on_query_extension_and_opens_
     input.fill("policy").await?;
     page.get_by_role(
         "option",
-        Some(NameMatch::regex(r"File: policy-2026\.pdf \(page 2\)")),
+        Some(NameMatch::regex(r"policy-2026\.pdf . p\. 2")),
     )
     .wait_for()
     .await?;
@@ -271,29 +269,28 @@ async fn command_palette_invalidates_stale_results_on_query_extension_and_opens_
         .await?,
     );
     let after_extend_url = Url::parse(&page.url().await?)?;
-    let after_extend_doc = after_extend_url
-        .query_pairs()
-        .find(|(k, _)| k == "document")
-        .map(|(_, v)| v.into_owned());
-    assert_eq!(after_extend_doc, None);
+    assert!(
+        !after_extend_url
+            .query_pairs()
+            .any(|(k, _)| k == "file" || k == "document")
+    );
 
-    // Clicking a file match hit navigates to the document and opens its Files panel automatically.
+    // A found file opens its page.
     page.get_by_role(
         "button",
-        Some(NameMatch::regex(r"File: policy-2026\.pdf \(page 2\)")),
+        Some(NameMatch::regex(r"policy-2026\.pdf . p\. 2")),
     )
     .click()
     .await?;
-    page.locator(".files-row-name")
-        .filter_has_text("policy-2026.pdf")
+    page.get_by_role("heading", Some(NameMatch::contains("policy-2026.pdf")))
         .wait_for()
         .await?;
     let after_hit_url = Url::parse(&page.url().await?)?;
-    let after_hit_doc = after_hit_url
-        .query_pairs()
-        .find(|(k, _)| k == "document")
-        .map(|(_, v)| v.into_owned());
-    assert_eq!(after_hit_doc.as_deref(), Some(doc_id.to_string().as_str()));
+    assert!(
+        after_hit_url
+            .query_pairs()
+            .any(|(k, v)| k == "file" && v == file_id.to_string())
+    );
 
     page.close().await
 }
@@ -308,12 +305,12 @@ async fn command_palette_transitions_to_sign_in_on_401_and_preserves_explicit_se
     page.route_json("**/api/content/overview*", empty_overview()?)
         .await?;
 
-    let guide_doc_id = DocumentUuid::parse("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")?;
+    let guide_doc_id = RecordUuid::parse("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")?;
     let unauth = Arc::new(AtomicBool::new(false));
     let (slow_tx, slow_rx) = watch::channel(false);
 
     let unauth_route = Arc::clone(&unauth);
-    page.route("**/api/content/documents*", move |req| {
+    page.route("**/api/content/{documents,search}*", move |req| {
         let unauth_route = Arc::clone(&unauth_route);
         let mut gate_rx = slow_rx.clone();
         async move {
@@ -322,10 +319,7 @@ async fn command_palette_transitions_to_sign_in_on_401_and_preserves_explicit_se
                 return RouteAction::json(empty_documents_response());
             }
             if unauth_route.load(Ordering::Acquire) {
-                return RouteAction::json_status(
-                    401,
-                    api_error_with_code("Session expired", "unauthorized"),
-                );
+                return RouteAction::json_status(401, api_error("Sign in required."));
             }
             drop(gate_rx.wait_for(|&released| released).await);
             let Ok(mut guide) = document_summary(guide_doc_id, "alice", "Account Guide") else {
@@ -399,11 +393,10 @@ async fn fake_clock_command_palette_and_inline_search_handle_gt_i32_timer_cancel
     let mut overview = empty_overview()?;
     overview.total_documents = 1;
     overview.allowed_spaces = vec![myctx_types::SpaceName::try_new("alice")?];
-    overview.can_access_vault = true;
     let overview_json = serde_json::to_string(&overview)?;
 
     let mut browse_doc = document_summary(
-        DocumentUuid::parse("22222222-2222-4222-8222-222222222222")?,
+        RecordUuid::parse("22222222-2222-4222-8222-222222222222")?,
         "alice",
         "Recent",
     )?;
@@ -547,7 +540,7 @@ async fn command_palette_overflowing_results_do_not_squish_or_overlap_snippets()
     let docs: Vec<_> = (1..=8u128)
         .map(|i| -> Result<_> {
             let mut doc = document_summary(
-                DocumentUuid::from_non_nil(Uuid::from_u128(0x2000_0000 + i))?,
+                RecordUuid::from_non_nil(Uuid::from_u128(0x2000_0000 + i))?,
                 "alice",
                 format!("Household Policy Checklist {i:02}"),
             )?;
@@ -569,30 +562,17 @@ async fn command_palette_overflowing_results_do_not_squish_or_overlap_snippets()
                 },
             ]);
             if i % 2 == 0 {
-                doc.matches = Some(vec![
-                    SearchMatch::File {
-                        file_id: FileUuid::from_non_nil(Uuid::from_u128(0x3000_0000 + i))?,
-                        filename: format!("policy-appendix-{i:02}a.pdf"),
-                        page: Some(1),
-                        excerpt: Some(format!(
-                            "Matched policy review excerpt on page 1 of appendix {i:02}a."
-                        )),
-                    },
-                    SearchMatch::File {
-                        file_id: FileUuid::from_non_nil(Uuid::from_u128(0x4000_0000 + i))?,
-                        filename: format!("policy-appendix-{i:02}b.pdf"),
-                        page: Some(1),
-                        excerpt: Some(format!(
-                            "Matched policy review excerpt on page 1 of appendix {i:02}b."
-                        )),
-                    },
-                ]);
+                doc.kind = RecordKind::File;
+                doc.page = PageNumber::try_new(1).ok();
+                doc.excerpt = Some(format!(
+                    "Matched policy review excerpt on page 1 of appendix {i:02}."
+                ));
             }
             Ok(doc)
         })
         .collect::<Result<Vec<_>>>()?;
 
-    page.route("**/api/content/documents*", move |req| {
+    page.route("**/api/content/{documents,search}*", move |req| {
         let docs = docs.clone();
         async move {
             let q = req.query_param("q").unwrap_or_default();
@@ -622,7 +602,7 @@ async fn command_palette_overflowing_results_do_not_squish_or_overlap_snippets()
         Some(NameMatch::contains("Search all spaces or jump to view")),
     );
     palette_input.fill("review").await?;
-    page.get_by_text("File: policy-appendix-02a.pdf (page 1)")
+    page.get_by_text("Household Policy Checklist 02 \u{00B7} p. 1")
         .wait_for()
         .await?;
 
@@ -661,7 +641,7 @@ async fn command_palette_overflowing_results_do_not_squish_or_overlap_snippets()
     assert_eq!(
         layout,
         json!({
-            "count": 16,
+            "count": 8,
             "overflows": true,
             "overlaps": 0,
             "clippedSnippets": 0,
@@ -678,7 +658,6 @@ async fn command_palette_mouse_hover_does_not_scroll_or_jump_selection() -> Resu
     let page = env.new_page().await?;
 
     let mut overview = empty_overview()?;
-    overview.can_access_vault = true;
     overview.total_documents = 5;
     overview.spaces = vec![space_summary("alice", 5)?];
 
@@ -686,7 +665,7 @@ async fn command_palette_mouse_hover_does_not_scroll_or_jump_selection() -> Resu
     browse.documents = (1..=5u128)
         .map(|i| -> Result<_> {
             let mut doc = document_summary(
-                DocumentUuid::from_non_nil(Uuid::from_u128(
+                RecordUuid::from_non_nil(Uuid::from_u128(
                     0x0195_0000_0000_7000_8000_0000_0000_f000 + i,
                 ))?,
                 "alice",
@@ -700,7 +679,8 @@ async fn command_palette_mouse_hover_does_not_scroll_or_jump_selection() -> Resu
     page.route_json("**/api/me", signed_in_me()?).await?;
     page.route_json("**/api/content/overview*", overview)
         .await?;
-    page.route_json("**/api/content/documents*", browse).await?;
+    page.route_json("**/api/content/{documents,search}*", browse)
+        .await?;
 
     page.goto(&env.url("/")).await?;
     page.get_by_text(NameMatch::exact("Household Note 5"))

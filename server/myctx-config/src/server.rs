@@ -11,6 +11,7 @@ use crate::defaults::{
     default_bind_addr, default_db_file_pool_connections, default_db_file_statement_timeout,
     default_db_max_connections, default_db_statement_timeout, default_file_request_timeout,
     default_mcp_max_concurrent, default_mcp_max_request_body_bytes, default_mcp_request_timeout,
+    default_trash_days,
 };
 use crate::duration::deserialize_duration;
 
@@ -53,8 +54,6 @@ pub struct RawServerConfig {
     bind_addr: SocketAddr,
     public_base_url: String,
     #[serde(default)]
-    allow_secrets: bool,
-    #[serde(default)]
     public_tool_list: bool,
     #[serde(default)]
     origins: ServerOriginsConfig,
@@ -86,14 +85,14 @@ pub struct RawServerConfig {
         deserialize_with = "deserialize_duration"
     )]
     file_request_timeout: Duration,
+    #[serde(default = "default_trash_days")]
+    trash_days: u16,
 }
 
 #[derive(Debug, Clone)]
 pub struct ServerConfig {
     pub bind_addr: SocketAddr,
     pub public_base_url: Url,
-    /// Enable Console secrets and approval-gated MCP reads.
-    pub allow_secrets: bool,
     /// Answer MCP `initialize` and `tools/list` without a token. Tool calls still require one.
     pub public_tool_list: bool,
     pub origins: ServerOriginsConfig,
@@ -107,6 +106,8 @@ pub struct ServerConfig {
     pub mcp_max_request_body_bytes: usize,
     pub mcp_request_timeout: Duration,
     pub file_request_timeout: Duration,
+    /// How long a deleted document, file or version can be restored. 0 deletes it for good at once.
+    pub trash_days: u16,
 }
 
 impl ServerConfig {
@@ -196,7 +197,6 @@ pub fn resolve_raw_server(raw: RawServerConfig) -> Result<ServerConfig> {
     Ok(ServerConfig {
         bind_addr: raw.bind_addr,
         public_base_url,
-        allow_secrets: raw.allow_secrets,
         public_tool_list: raw.public_tool_list,
         origins: raw.origins,
         allowed_origins,
@@ -208,6 +208,7 @@ pub fn resolve_raw_server(raw: RawServerConfig) -> Result<ServerConfig> {
         mcp_max_request_body_bytes: raw.mcp_max_request_body_bytes,
         mcp_request_timeout: raw.mcp_request_timeout,
         file_request_timeout: raw.file_request_timeout,
+        trash_days: raw.trash_days,
     })
 }
 

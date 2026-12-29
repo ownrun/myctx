@@ -7,7 +7,7 @@ use std::sync::Arc;
 use anyhow::{Context as _, Result};
 use bytes::Bytes;
 use futures_util::stream;
-use myctx_config::{RecipientPolicy, StoreEncryptionConfig};
+use myctx_keyfiles::ParsedIdentities;
 use myctx_types::blob::{
     BlobError, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, is_valid_sha256_hex,
     lcb2_ciphertext_len,
@@ -23,11 +23,12 @@ use zeroize::Zeroizing;
 
 use crate::blob_store::{BlobRangeStream, encode_hex_lower};
 use crate::crypto::{
-    AuthenticatedLcb2Footer, Lcb2RangePlan, ParsedIdentities, StoreKeyRuntime, build_record_aad,
+    AuthenticatedLcb2Footer, Lcb2RangePlan, StoreKeyRuntime, build_record_aad,
     decrypt_gen_kek_envelope, decrypt_lcb2_bytes, decrypt_lcb2_record, derive_lcb2_stream_key,
     encrypt_lcb2_record, open_lcb2_footer, plan_lcb2_range, seal_lcb2_footer,
 };
 use crate::encrypted_store::KeyEnvelopeBackend;
+use crate::options::{EncryptionOptions, RecipientPolicy};
 
 /// Read buffer size for streaming `LCB2` encryption (`64 KiB` keeps RAM O(1)).
 const STREAM_READ_CHUNK_BYTES: usize = 64 * 1024;
@@ -60,12 +61,11 @@ pub struct Lcb2EncryptedStreamSummary {
 /// Returns `(runtime, loaded_identity_count)`.
 pub async fn open_runtime_from_envelope_backend(
     store_name: &StoreName,
-    encryption: &StoreEncryptionConfig,
+    encryption: &EncryptionOptions,
     backend: &dyn KeyEnvelopeBackend,
     identities_raw: &SecretString,
 ) -> Result<(Arc<StoreKeyRuntime>, usize)> {
-    let store_id = encryption.require_store_id()?;
-    let active_gen = encryption.require_active_gen()?;
+    let store_id = encryption.store_id;
     if encryption.generations.is_empty() {
         anyhow::bail!("encrypted store {store_name:?} must configure at least one generation");
     }
@@ -106,7 +106,11 @@ pub async fn open_runtime_from_envelope_backend(
     // Drop and zeroize private age identities immediately after eager boot validation.
     drop(identities);
 
-    let runtime = Arc::new(StoreKeyRuntime::new(store_id, active_gen, gen_keks)?);
+    let runtime = Arc::new(StoreKeyRuntime::new(
+        store_id,
+        encryption.active_gen,
+        gen_keks,
+    )?);
     Ok((runtime, loaded_identity_count))
 }
 
@@ -336,8 +340,8 @@ where
 }
 
 /// Validate an authenticated `LCB2` EOF footer against observed ciphertext object length,
-/// expected plaintext length (`vault.files.external_size_bytes`), and expected plaintext SHA-256
-/// (`vault.files.checksum`) in constant time.
+/// expected plaintext length (as the caller recorded it), and expected plaintext SHA-256
+/// (`context.record_versions.checksum`) in constant time.
 pub fn validate_authenticated_footer(
     footer: &AuthenticatedLcb2Footer,
     total_ct_len: u64,
@@ -380,7 +384,7 @@ pub fn validate_authenticated_footer(
             blob_id = %blob_id,
             footer_pt_len = footer.header.plaintext_len,
             expected_pt_len = exp_pt_len,
-            "LCB2 footer plaintext_len mismatch against vault.files.external_size_bytes"
+            "LCB2 footer plaintext_len mismatch against the recorded size"
         );
         return Err(BlobError::Internal(anyhow::anyhow!(
             "LCB2 plaintext_len mismatch"
@@ -392,7 +396,7 @@ pub fn validate_authenticated_footer(
         tracing::error!(
             store = %store_name,
             blob_id = %blob_id,
-            "LCB2 footer plaintext_sha256 mismatch against vault.files.checksum"
+            "LCB2 footer plaintext_sha256 mismatch against the recorded checksum"
         );
         return Err(BlobError::Internal(anyhow::anyhow!(
             "LCB2 plaintext_sha256 mismatch against expected checksum"

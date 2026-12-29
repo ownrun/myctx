@@ -1,61 +1,68 @@
 use std::collections::BTreeSet;
-use std::fmt;
 
 use serde::{Deserialize, Serialize};
+use strum::{Display, EnumString, IntoStaticStr};
 
 use crate::access::AgentId;
 
 /// Canonical OAuth / RLS capability scopes enforced across Rust handlers and PostgreSQL 18
 /// `AS RESTRICTIVE` policies.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Serialize,
+    Deserialize,
+    IntoStaticStr,
+    Display,
+    EnumString,
+)]
 pub enum AuthScope {
     #[serde(rename = "context:read")]
+    #[strum(serialize = "context:read")]
     ContextRead,
     #[serde(rename = "context:write")]
+    #[strum(serialize = "context:write")]
     ContextWrite,
     #[serde(rename = "sharing:write")]
+    #[strum(serialize = "sharing:write")]
     SharingWrite,
     #[serde(rename = "vault:read")]
+    #[strum(serialize = "vault:read")]
     VaultRead,
     #[serde(rename = "vault:write")]
+    #[strum(serialize = "vault:write")]
     VaultWrite,
     #[serde(rename = "sources:read")]
+    #[strum(serialize = "sources:read")]
     SourcesRead,
     #[serde(rename = "sources:write")]
+    #[strum(serialize = "sources:write")]
     SourcesWrite,
     /// Internal-only scope minted exclusively for authenticated Web Console BFF sessions.
     /// NEVER accepted from external OAuth 2.1 JWTs or TOML `external_as` scope lists.
     #[serde(rename = "console:full")]
+    #[strum(serialize = "console:full")]
     ConsoleFull,
 }
 
 impl AuthScope {
     /// Canonical lowercase scope string.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::ContextRead => "context:read",
-            Self::ContextWrite => "context:write",
-            Self::SharingWrite => "sharing:write",
-            Self::VaultRead => "vault:read",
-            Self::VaultWrite => "vault:write",
-            Self::SourcesRead => "sources:read",
-            Self::SourcesWrite => "sources:write",
-            Self::ConsoleFull => "console:full",
-        }
+    pub fn as_str(self) -> &'static str {
+        self.into()
     }
 
     /// Parse a canonical external OAuth 2.1 scope token. NEVER accepts `"console:full"`.
     pub fn parse_external(raw: &str) -> Option<Self> {
-        match raw.trim() {
-            "context:read" => Some(Self::ContextRead),
-            "context:write" => Some(Self::ContextWrite),
-            "sharing:write" => Some(Self::SharingWrite),
-            "vault:read" => Some(Self::VaultRead),
-            "vault:write" => Some(Self::VaultWrite),
-            "sources:read" => Some(Self::SourcesRead),
-            "sources:write" => Some(Self::SourcesWrite),
-            _ => None,
-        }
+        raw.trim()
+            .parse::<Self>()
+            .ok()
+            .filter(|scope| *scope != Self::ConsoleFull)
     }
 
     /// Returns `true` for standard OIDC / OAuth protocol scopes permitted in `external_as`
@@ -65,12 +72,6 @@ impl AuthScope {
             raw.trim(),
             "openid" | "profile" | "email" | "groups" | "offline_access"
         )
-    }
-}
-
-impl fmt::Display for AuthScope {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
     }
 }
 
@@ -119,9 +120,8 @@ impl EffectiveScopes {
         self.agent_id.as_ref()
     }
 
-    /// Readers may ask. Only an approved, audited request returns a field.
-    /// Preserve access by ID for vault-only clients.
-    pub fn can_request_secrets(&self) -> bool {
+    /// Whoever may read one kind of record can ask for a record of that kind.
+    pub fn can_ask(&self) -> bool {
         self.has(AuthScope::ContextRead) || self.has(AuthScope::VaultRead)
     }
 
@@ -206,19 +206,6 @@ impl EffectiveScopes {
     /// Returns `true` when this scope set is an internal Console BFF session (`console:full`).
     pub fn is_console_full(&self) -> bool {
         self.grants.contains(&AuthScope::ConsoleFull)
-    }
-
-    /// Returns `true` when database transactions need `myctx_vault` (`vault:read`,
-    /// `vault:write`, or `console:full`).
-    pub fn needs_vault_role(&self) -> bool {
-        self.grants.contains(&AuthScope::ConsoleFull)
-            || self.grants.contains(&AuthScope::VaultRead)
-            || self.grants.contains(&AuthScope::VaultWrite)
-    }
-
-    /// Alias for `needs_vault_role()` checking whether scopes intersect vault capabilities.
-    pub fn intersects_vault(&self) -> bool {
-        self.needs_vault_role()
     }
 
     /// Comma-separated GUC value written into `myctx.scopes`.

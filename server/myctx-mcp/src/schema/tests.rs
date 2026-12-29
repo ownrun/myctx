@@ -1,27 +1,24 @@
-use myctx_store::secrets::SecretTarget;
 use myctx_types::{
-    DocumentUuid, ExternalKey, FileUuid, ImapFolder, LinkRelation, McpAuditReason, SourceUuid,
-    SpaceName, Tag, UploadFilename,
+    AuditReason, ExternalKey, ImapFolder, LinkRelation, SourceUuid, SpaceName, Tag, UploadFilename,
 };
 use rstest::rstest;
 use schemars::schema_for;
-use uuid::Uuid;
 
-use super::documents::{
-    MAX_BODY_CHARS, ManageDocumentAction, ManageDocumentInput, normalize_search_aliases,
-    validate_body_offset,
-};
-use super::files::{SearchFilesInput, UploadFileInput, decode_upload_content};
-use super::secrets::GetSecretInput;
+use super::approvals::CreateApprovalLinkInput;
+use super::files::SearchFilesInput;
+use super::manage::{ManageRecordAction, ManageRecordInput};
+use super::records::validate_body_offset;
+use super::save::normalize_search_aliases;
 use super::sharing::{
-    CircleLinkAccess, ManageCircleAction, ManageCircleInput, ManageDocumentAccessAction,
-    ManageDocumentAccessInput, ManageDocumentLinksAction, ManageDocumentLinksInput,
+    CircleLinkAccess, ManageCircleAction, ManageCircleInput, ManageRecordAccessAction,
+    ManageRecordAccessInput, ManageRecordLinksAction, ManageRecordLinksInput,
 };
 use super::sources::{
     EmailSearchThreadMember, GetSourceDocumentInput, ImportSourceDocumentInput, ManageSourceAction,
     ManageSourceInput, SearchSourcesInput, SourceSearchHit, parse_imap_date_filter,
     validate_imap_search_term,
 };
+use super::uploads::{UploadFileInput, decode_upload_content};
 use super::*;
 
 #[rstest]
@@ -92,11 +89,11 @@ fn normalize_tags_deduplicates_lowercases_and_sorts() -> anyhow::Result<()> {
 #[test]
 fn reason_and_external_key_validation() -> anyhow::Result<()> {
     assert_eq!(
-        McpAuditReason::try_new("  updated hotel  ")?.as_str(),
+        AuditReason::try_new("  updated hotel  ")?.as_str(),
         "updated hotel"
     );
-    assert!(McpAuditReason::try_new("   ").is_err());
-    assert!(McpAuditReason::try_new("x".repeat(201)).is_err());
+    assert!(AuditReason::try_new("   ").is_err());
+    assert!(AuditReason::try_new("x".repeat(AuditReason::MAX_CHARS + 1)).is_err());
 
     assert_eq!(
         ExternalKey::try_new(" google_doc:123 ")?.as_str(),
@@ -108,13 +105,13 @@ fn reason_and_external_key_validation() -> anyhow::Result<()> {
 
 #[rstest]
 #[case::zero(0, Ok(0))]
-#[case::max_allowed(MAX_BODY_CHARS as u32, Ok(MAX_BODY_CHARS as i32))]
-#[case::one_past_max(MAX_BODY_CHARS as u32 + 1, Err(McpErrorCode::InvalidInput))]
-#[case::i32_overflow(i32::MAX as u32 + 1, Err(McpErrorCode::InvalidInput))]
-#[case::u32_max(u32::MAX, Err(McpErrorCode::InvalidInput))]
+#[case::max_allowed(i32::MAX as u32 - 1, Ok(i32::MAX - 1))]
+#[case::one_past_max(i32::MAX as u32, Err(ErrorCode::InvalidInput))]
+#[case::i32_overflow(i32::MAX as u32 + 1, Err(ErrorCode::InvalidInput))]
+#[case::u32_max(u32::MAX, Err(ErrorCode::InvalidInput))]
 fn validate_body_offset_cases(
     #[case] offset: u32,
-    #[case] expected: Result<i32, McpErrorCode>,
+    #[case] expected: Result<i32, ErrorCode>,
 ) -> anyhow::Result<()> {
     match expected {
         Ok(v) => assert_eq!(validate_body_offset(offset)?, v),
@@ -122,7 +119,7 @@ fn validate_body_offset_cases(
             let Err(err) = validate_body_offset(offset) else {
                 anyhow::bail!("expected error for offset {offset}");
             };
-            assert_eq!(err.mcp_error_payload().error.code, code);
+            assert_eq!(err.code(), code);
         }
     }
     Ok(())
@@ -131,11 +128,15 @@ fn validate_body_offset_cases(
 #[test]
 fn registered_tool_inputs_are_flat_objects_that_reject_unknown_fields() {
     // Inspect the full router before configuration filters out optional tools.
-    let tools = crate::MyctxMcpServer::tool_router().list_all();
+    let tools = crate::MyctxMcpServer::tools().list_all();
     assert!(!tools.is_empty());
     tools.into_iter().for_each(|tool| {
         let name = tool.name;
         let schema = tool.input_schema;
+        assert!(!schema.contains_key("$schema"), "{name}");
+        // What is not in `required` can be left out, so the types do not say it again.
+        let text = serde_json::to_string(&schema).unwrap_or_default();
+        assert!(!text.contains("null"), "{name}: {text}");
         assert_eq!(
             schema.get("type").and_then(|v| v.as_str()),
             Some("object"),
@@ -168,14 +169,15 @@ fn search_files_rejects_misspelled_filters() -> anyhow::Result<()> {
 #[rstest]
 #[case::valid_user("  Alice ", Some("alice"))]
 #[case::valid_underscore("kid_1", Some("kid_1"))]
-#[case::rejects_system_postgres("postgres", None)]
-#[case::rejects_system_context("context", None)]
-#[case::rejects_proxy_role("myctx_mcp", None)]
-#[case::rejects_space_role("space_family", None)]
+#[case::like_a_database_role("postgres", Some("postgres"))]
+#[case::rejects_hyphen("kid-1", None)]
 #[case::rejects_empty(" ", None)]
 fn normalize_member_role_cases(#[case] raw: &str, #[case] expected: Option<&str>) {
     assert_eq!(
-        normalize_member_role(raw, "member").ok().as_deref(),
+        normalize_member_role(raw, "member")
+            .ok()
+            .as_ref()
+            .map(myctx_types::Username::as_str),
         expected
     );
 }
@@ -190,16 +192,7 @@ fn manage_circle_and_document_access_inputs_reject_unknown_fields() -> anyhow::R
         "reason": "create trips circle"
     }))?;
     assert_eq!(valid_circle.action, ManageCircleAction::Create);
-    assert_eq!(valid_circle.circle.as_deref(), Some("trips"));
-
-    let list_circles: ManageCircleInput = serde_json::from_value(serde_json::json!({
-        "action": "list",
-        "include_archived": false
-    }))?;
-    assert_eq!(list_circles.action, ManageCircleAction::List);
-    assert!(list_circles.circle.is_none());
-    assert!(list_circles.reason.is_none());
-    assert_eq!(list_circles.include_archived, Some(false));
+    assert_eq!(valid_circle.circle, "trips");
 
     assert!(
         serde_json::from_value::<ManageCircleInput>(serde_json::json!({
@@ -211,19 +204,18 @@ fn manage_circle_and_document_access_inputs_reject_unknown_fields() -> anyhow::R
         .is_err()
     );
 
-    let valid_acl: ManageDocumentAccessInput = serde_json::from_value(serde_json::json!({
+    let valid_acl: ManageRecordAccessInput = serde_json::from_value(serde_json::json!({
         "id": "00000000-0000-0000-0000-000000000001",
         "action": "link_circle",
         "circle": "family",
         "access": "read",
-        "confirm_share_secret": true,
         "reason": "share itinerary"
     }))?;
-    assert_eq!(valid_acl.action, ManageDocumentAccessAction::LinkCircle);
+    assert_eq!(valid_acl.action, ManageRecordAccessAction::LinkCircle);
     assert_eq!(valid_acl.access, Some(CircleLinkAccess::Read));
 
     assert!(
-        serde_json::from_value::<ManageDocumentAccessInput>(serde_json::json!({
+        serde_json::from_value::<ManageRecordAccessInput>(serde_json::json!({
             "id": "00000000-0000-0000-0000-000000000001",
             "action": "leave",
             "reason": "test",
@@ -293,8 +285,8 @@ fn decode_upload_content_validates_exclusivity_base64_variants_and_bounds() -> a
 fn validate_upload_filename_rejects_empty_and_overlong() -> anyhow::Result<()> {
     assert_eq!(UploadFilename::try_new("  scan.pdf ")?.as_str(), "scan.pdf");
     assert!(UploadFilename::try_new("   ").is_err());
-    assert!(UploadFilename::try_new("a".repeat(200)).is_ok());
-    assert!(UploadFilename::try_new("a".repeat(201)).is_err());
+    assert!(UploadFilename::try_new("a".repeat(1024)).is_ok());
+    assert!(UploadFilename::try_new("a".repeat(1025)).is_err());
     Ok(())
 }
 
@@ -322,8 +314,8 @@ fn normalize_link_relation_rejects_overlong() {
 }
 
 #[test]
-fn manage_document_links_input_rejects_unknown_fields() -> anyhow::Result<()> {
-    let valid: ManageDocumentLinksInput = serde_json::from_value(serde_json::json!({
+fn manage_record_links_input_rejects_unknown_fields() -> anyhow::Result<()> {
+    let valid: ManageRecordLinksInput = serde_json::from_value(serde_json::json!({
         "action": "link",
         "from_id": "00000000-0000-0000-0000-000000000001",
         "to_id": "00000000-0000-0000-0000-000000000002",
@@ -331,11 +323,11 @@ fn manage_document_links_input_rejects_unknown_fields() -> anyhow::Result<()> {
         "note": "Lease exhibit A",
         "reason": "link lease to dossier"
     }))?;
-    assert_eq!(valid.action, ManageDocumentLinksAction::Link);
+    assert_eq!(valid.action, ManageRecordLinksAction::Link);
     assert_eq!(valid.relation, "evidence_for");
 
     assert!(
-        serde_json::from_value::<ManageDocumentLinksInput>(serde_json::json!({
+        serde_json::from_value::<ManageRecordLinksInput>(serde_json::json!({
             "action": "unlink",
             "from_id": "00000000-0000-0000-0000-000000000001",
             "to_id": "00000000-0000-0000-0000-000000000002",
@@ -387,11 +379,8 @@ fn unified_source_tool_inputs_reject_unknown_fields_and_control_chars() -> anyho
         "limit": 10
     }))?;
     assert_eq!(search.limit, Some(10));
-    assert_eq!(
-        search.status,
-        Some(myctx_core::types::SourceStatusFilter::New)
-    );
-    assert_eq!(search.kind, Some(myctx_core::types::SourceKind::Imap));
+    assert_eq!(search.status, Some(myctx_types::SourceStatusFilter::New));
+    assert_eq!(search.kind, Some(myctx_types::SourceKind::Imap));
 
     // Unified cross-source search omits `source_id`
     let unified_search: SearchSourcesInput = serde_json::from_value(serde_json::json!({
@@ -403,38 +392,32 @@ fn unified_source_tool_inputs_reject_unknown_fields_and_control_chars() -> anyho
     assert!(unified_search.source_id.is_none());
     assert_eq!(
         unified_search.kind,
-        Some(myctx_core::types::SourceKind::Paperless)
+        Some(myctx_types::SourceKind::Paperless)
     );
 
     assert_eq!(
-        serde_json::from_value::<myctx_core::types::SourceStatusFilter>(serde_json::json!("all"))?
+        serde_json::from_value::<myctx_types::SourceStatusFilter>(serde_json::json!("all"))?
             .into_status(),
         None
     );
     assert_eq!(
-        serde_json::from_value::<myctx_core::types::SourceStatusFilter>(serde_json::json!("new"))?
+        serde_json::from_value::<myctx_types::SourceStatusFilter>(serde_json::json!("new"))?
             .into_status(),
         Some(myctx_sources::EmailImportStatus::New)
     );
     assert_eq!(
-        serde_json::from_value::<myctx_core::types::SourceStatusFilter>(serde_json::json!(
-            "imported"
-        ))?
-        .into_status(),
+        serde_json::from_value::<myctx_types::SourceStatusFilter>(serde_json::json!("imported"))?
+            .into_status(),
         Some(myctx_sources::EmailImportStatus::Imported)
     );
     assert_eq!(
-        serde_json::from_value::<myctx_core::types::SourceStatusFilter>(serde_json::json!(
-            "archived"
-        ))?
-        .into_status(),
+        serde_json::from_value::<myctx_types::SourceStatusFilter>(serde_json::json!("archived"))?
+            .into_status(),
         Some(myctx_sources::EmailImportStatus::Archived)
     );
     assert_eq!(
-        serde_json::from_value::<myctx_core::types::SourceStatusFilter>(serde_json::json!(
-            "dismissed"
-        ))?
-        .into_status(),
+        serde_json::from_value::<myctx_types::SourceStatusFilter>(serde_json::json!("dismissed"))?
+            .into_status(),
         Some(myctx_sources::EmailImportStatus::Dismissed)
     );
     assert!(
@@ -541,8 +524,8 @@ fn unified_source_tool_inputs_reject_unknown_fields_and_control_chars() -> anyho
 }
 
 #[test]
-fn manage_document_input_accepts_all_actions_and_rejects_unknown_fields() -> anyhow::Result<()> {
-    let bulk: ManageDocumentInput = serde_json::from_value(serde_json::json!({
+fn manage_record_input_accepts_all_actions_and_rejects_unknown_fields() -> anyhow::Result<()> {
+    let bulk: ManageRecordInput = serde_json::from_value(serde_json::json!({
         "action": "archive",
         "ids": [
             "00000000-0000-0000-0000-000000000001",
@@ -550,35 +533,34 @@ fn manage_document_input_accepts_all_actions_and_rejects_unknown_fields() -> any
         ],
         "reason": "clean up duplicates"
     }))?;
-    assert_eq!(bulk.action, ManageDocumentAction::Archive);
+    assert_eq!(bulk.action, ManageRecordAction::Archive);
     assert_eq!(bulk.ids.as_ref().map(Vec::len), Some(2));
     assert!(bulk.id.is_none());
 
-    let restore_document: ManageDocumentInput = serde_json::from_value(serde_json::json!({
+    let restore_document: ManageRecordInput = serde_json::from_value(serde_json::json!({
         "action": "restore",
         "id": "00000000-0000-0000-0000-000000000001",
-        "expected_version": 3,
+        "expected_revision": 3,
         "reason": "restore mistakenly archived note"
     }))?;
-    assert_eq!(restore_document.action, ManageDocumentAction::Restore);
-    assert_eq!(restore_document.expected_version, Some(3));
+    assert_eq!(restore_document.action, ManageRecordAction::Restore);
+    assert_eq!(restore_document.expected_revision, Some(3));
 
-    let move_space: ManageDocumentInput = serde_json::from_value(serde_json::json!({
+    let move_space: ManageRecordInput = serde_json::from_value(serde_json::json!({
         "action": "move_space",
         "id": "00000000-0000-0000-0000-000000000001",
-        "expected_version": 2,
+        "expected_revision": 2,
         "target_space": "family",
-        "confirm_share_secret": true,
         "reason": "promote to family"
     }))?;
-    assert_eq!(move_space.action, ManageDocumentAction::MoveSpace);
+    assert_eq!(move_space.action, ManageRecordAction::MoveSpace);
     assert_eq!(move_space.target_space.as_deref(), Some("family"));
 
     assert!(
-        serde_json::from_value::<ManageDocumentInput>(serde_json::json!({
+        serde_json::from_value::<ManageRecordInput>(serde_json::json!({
             "action": "restore",
             "id": "00000000-0000-0000-0000-000000000001",
-            "expected_version": 1,
+            "expected_revision": 1,
             "reason": "test",
             "extra": true
         }))
@@ -589,22 +571,26 @@ fn manage_document_input_accepts_all_actions_and_rejects_unknown_fields() -> any
 
 #[test]
 fn source_search_hit_serializes_imap_threaded_and_paperless_variants() -> anyhow::Result<()> {
+    use myctx_types::{ExternalKey, ImapFolder, ImapUid, ImapUidValidity, SourceName};
+
     let src_id = myctx_types::SourceUuid::now_v7();
+    let inbox = ImapFolder::try_new("INBOX")?;
+    let uv9001 = ImapUidValidity::try_new(9001)?;
     let standalone = SourceSearchHit {
         source_id: src_id,
-        source_name: "Gmail".to_string(),
-        kind: myctx_core::types::SourceKind::Imap,
-        external_key: Some(format!(
+        source_name: SourceName::try_new("Gmail")?,
+        kind: myctx_types::SourceKind::Imap,
+        external_key: Some(ExternalKey::try_new(format!(
             "email:{}:000000000000000000000001",
             src_id.as_uuid().simple()
-        )),
+        ))?),
         import_status: myctx_sources::EmailImportStatus::New,
         existing_document_id: None,
         existing_space: None,
         date: Some("2026-12-12T10:00:00Z".parse()?),
-        folder: Some("INBOX".to_string()),
-        uidvalidity: Some(9001),
-        uid: Some(10),
+        folder: Some(inbox.clone()),
+        uidvalidity: Some(uv9001),
+        uid: Some(ImapUid::try_new(10)?),
         from: Some("Alice <alice@example.com>".to_string()),
         subject: Some("Standalone".to_string()),
         message_id: Some("m1@example.com".to_string()),
@@ -639,34 +625,34 @@ fn source_search_hit_serializes_imap_threaded_and_paperless_variants() -> anyhow
         thread_participants: vec!["Dr. Elena Rossi".to_string(), "Lee".to_string()],
         thread_messages: vec![
             EmailSearchThreadMember {
-                uid: 9,
-                uidvalidity: 9001,
-                folder: "INBOX".to_string(),
+                uid: ImapUid::try_new(9)?,
+                uidvalidity: uv9001,
+                folder: inbox.clone(),
                 from: "Dr. Elena Rossi <elena@clinic.example>".to_string(),
                 subject: "Well-Visit".to_string(),
                 date: Some("2026-12-10T09:00:00Z".parse()?),
                 has_attachments: true,
-                external_key: Some(format!(
+                external_key: Some(ExternalKey::try_new(format!(
                     "email:{}:000000000000000000000001",
                     src_id.as_uuid().simple()
-                )),
+                ))?),
                 import_status: myctx_sources::EmailImportStatus::Imported,
-                existing_document_id: Some(myctx_types::DocumentUuid::now_v7()),
+                existing_document_id: Some(myctx_types::RecordUuid::now_v7()),
                 existing_space: Some("family".to_string()),
                 matched: false,
             },
             EmailSearchThreadMember {
-                uid: 10,
-                uidvalidity: 9001,
-                folder: "INBOX".to_string(),
+                uid: ImapUid::try_new(10)?,
+                uidvalidity: uv9001,
+                folder: inbox,
                 from: "Lee <lee@example.com>".to_string(),
                 subject: "Re: Well-Visit".to_string(),
                 date: Some("2026-12-12T10:00:00Z".parse()?),
                 has_attachments: false,
-                external_key: Some(format!(
+                external_key: Some(ExternalKey::try_new(format!(
                     "email:{}:000000000000000000000002",
                     src_id.as_uuid().simple()
-                )),
+                ))?),
                 import_status: myctx_sources::EmailImportStatus::New,
                 existing_document_id: None,
                 existing_space: None,
@@ -689,10 +675,10 @@ fn source_search_hit_serializes_imap_threaded_and_paperless_variants() -> anyhow
 #[test]
 fn validated_newtype_schemas_delegate_to_flat_primitives() -> anyhow::Result<()> {
     use myctx_types::{
-        ApprovalUuid, AuditReason, AuthTxUuid, CircleName, DisplayName, DocumentUuid, ExternalKey,
-        FileUuid, ImapFolder, InviteTtlHours, LinkRelation, McpAuditReason, OidcIssuer,
-        OidcSubject, SecretRequestUuid, SessionUuid, Sha256Hex, ShortDescription, SourceName,
-        SourceUuid, SpaceName, StoredOidcIssuer, Tag, UploadFilename, UploadUuid, Username,
+        AuditReason, AuthTxUuid, CircleName, DisplayName, ExternalKey, ImapFolder, InviteTtlHours,
+        LinkRelation, OidcIssuer, OidcSubject, QuestionUuid, RecordOrVersionUuid, RecordPrefix,
+        RecordUuid, SessionUuid, Sha256Hex, ShortDescription, SourceName, SourceUuid, SpaceName,
+        StoredOidcIssuer, Tag, UploadFilename, UploadUuid, Username, VersionUuid,
     };
 
     let string_schemas = [
@@ -704,22 +690,22 @@ fn validated_newtype_schemas_delegate_to_flat_primitives() -> anyhow::Result<()>
         serde_json::to_value(schema_for!(CircleName))?,
         serde_json::to_value(schema_for!(SpaceName))?,
         serde_json::to_value(schema_for!(Tag))?,
+        serde_json::to_value(schema_for!(RecordPrefix))?,
         serde_json::to_value(schema_for!(ExternalKey))?,
         serde_json::to_value(schema_for!(AuditReason))?,
-        serde_json::to_value(schema_for!(McpAuditReason))?,
         serde_json::to_value(schema_for!(LinkRelation))?,
         serde_json::to_value(schema_for!(ImapFolder))?,
         serde_json::to_value(schema_for!(SourceName))?,
         serde_json::to_value(schema_for!(UploadFilename))?,
         serde_json::to_value(schema_for!(ShortDescription))?,
         serde_json::to_value(schema_for!(Sha256Hex))?,
-        serde_json::to_value(schema_for!(DocumentUuid))?,
-        serde_json::to_value(schema_for!(FileUuid))?,
+        serde_json::to_value(schema_for!(RecordUuid))?,
+        serde_json::to_value(schema_for!(VersionUuid))?,
         serde_json::to_value(schema_for!(UploadUuid))?,
         serde_json::to_value(schema_for!(SourceUuid))?,
         serde_json::to_value(schema_for!(SessionUuid))?,
-        serde_json::to_value(schema_for!(ApprovalUuid))?,
-        serde_json::to_value(schema_for!(SecretRequestUuid))?,
+        serde_json::to_value(schema_for!(QuestionUuid))?,
+        serde_json::to_value(schema_for!(RecordOrVersionUuid))?,
         serde_json::to_value(schema_for!(AuthTxUuid))?,
     ];
     let expected_string = serde_json::to_value(schema_for!(String))?;
@@ -739,42 +725,22 @@ fn validated_newtype_schemas_delegate_to_flat_primitives() -> anyhow::Result<()>
 }
 
 #[test]
-fn get_secret_supports_files_and_rejects_legacy_fields() -> anyhow::Result<()> {
-    let mut input = serde_json::json!({"id":DocumentUuid::now_v7()});
-    let file_id = FileUuid::now_v7().to_string();
-    let file: GetSecretInput =
-        serde_json::from_value(serde_json::json!({"id":input["id"],"file_id":file_id}))?;
-    assert!(file.target().is_ok());
-    let field: GetSecretInput =
-        serde_json::from_value(serde_json::json!({"id":input["id"],"key":" pin "}))?;
-    assert!(matches!(field.target()?, SecretTarget::Field(key) if key.as_str() == " pin "));
-    [
-        input.clone(),
-        serde_json::json!({"id":input["id"],"file_id":file_id,"key":"pin"}),
-        serde_json::json!({"id":input["id"],"file_id":"invalid"}),
-        serde_json::json!({"id":input["id"],"file_id":Uuid::nil().to_string()}),
-        serde_json::json!({"id":input["id"],"key":" "}),
-    ]
-    .into_iter()
-    .try_for_each(|invalid| {
-        assert!(
-            serde_json::from_value::<GetSecretInput>(invalid)?
-                .target()
-                .is_err()
-        );
-        anyhow::Ok(())
-    })?;
-    assert_eq!(file.file_id, Some(file_id));
-    assert!(file.key.is_none());
-    input["key"] = "door_code".into();
-    let parsed: GetSecretInput = serde_json::from_value(input.clone())?;
-    assert_eq!(parsed.key.as_deref(), Some("door_code"));
-    ["version", "external_key", "client_id", "trusted", "secret"]
+fn create_approval_link_takes_two_lists_and_nothing_else() -> anyhow::Result<()> {
+    let input = serde_json::json!({
+        "read_ids": ["00000000-0000-0000-0000-000000000001"],
+        "edit_ids": ["00000000-0000-0000-0000-000000000002"],
+        "reason": "prepare the tax return"
+    });
+    let parsed: CreateApprovalLinkInput = serde_json::from_value(input.clone())?;
+    assert_eq!(parsed.read_ids.as_ref().map(Vec::len), Some(1));
+    assert_eq!(parsed.edit_ids.as_ref().map(Vec::len), Some(1));
+    ["level", "agent_id", "client_id", "until", "trusted"]
         .into_iter()
         .for_each(|name| {
             let mut invalid = input.clone();
             invalid[name] = "fake".into();
-            assert!(serde_json::from_value::<GetSecretInput>(invalid).is_err());
+            assert!(serde_json::from_value::<CreateApprovalLinkInput>(invalid).is_err());
         });
+    assert!(serde_json::from_value::<CreateApprovalLinkInput>(serde_json::json!({})).is_err());
     Ok(())
 }

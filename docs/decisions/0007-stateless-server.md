@@ -51,7 +51,7 @@ document and vault permissions inside the existing user transaction.
 | State held by the issuing process | Durable replacement |
 | --- | --- |
 | [Download links](../../server/myctx-files/src/capability.rs) | Store the token digest, file, caller, agent, original scopes, issue time and expiry. Check the token header and access on every read, including ranges. |
-| [Approved file links](../../server/myctx-mcp/src/tools/secrets.rs) | Store the approval ID and the verified agent identity and connection binding captured when MCP issued the link. |
+| Approved file links | Store the approval ID and the verified agent identity and connection binding captured when MCP issued the link. |
 | [Upload reservations](../../server/myctx-files/src/capability.rs) | Persist the caller, target document and replacement, description, audit reason, retry count, claim and expiry. Apply the same rules to forms, raw uploads and multipart initialization. |
 | [Issuance windows and capacity](../../server/myctx-files/src/capability.rs) | Serialize issuance per owner in a short transaction. Keep timestamped issuance records through the rate window even after redemption, eviction or expiry. Count active links across replicas. |
 | [Connector setup drafts](../../server/myctx-sources/src/draft.rs) | Store non-secret fields, owner, digest and expiry. Delete and return the draft in one owner-checked statement. A wrong account cannot consume it. |
@@ -141,9 +141,14 @@ bytes separately. A database rollback cannot undo an object-store write.
 
 ### 2.3 How does indexing recover?
 
+The server handles requests only. `myctx worker` runs all
+[background jobs](../operations.md#background-jobs), so indexing takes
+no memory or connections from requests, and each can restart alone. A small installation can run both in one
+process, but has to ask for it with `serve --with-worker`.
+
 Workers poll PostgreSQL for
 [embedding jobs](0006-search-execution.md#25-when-changes-become-searchable).
-A local wakeup shortens the wait. A lease reserves a job for one worker.
+In one process, a wakeup shortens the wait. A lease reserves a job for one worker.
 
 ```mermaid
 sequenceDiagram
@@ -170,10 +175,12 @@ sequenceDiagram
 ```
 
 The [indexer](../../server/myctx-store/src/embeddings/index.rs) holds no
-database locks while the encoder runs. Before saving document, file or
-field vectors, it rechecks the source and the writer's access. PostgreSQL
+database locks while the encoder runs. It encodes a long text in
+[steps that end well within a lease](0006-search-execution.md#25-when-changes-become-searchable)
+and saves each one, so the next claim goes on from there. Before saving
+vectors, it rechecks the source and the writer's access. PostgreSQL
 then locks the job and verifies that the lease is still live for that
-writer, document and model. An expired or replaced claim fails even if
+writer, record and model. An expired or replaced claim fails even if
 the source is unchanged.
 
 The lock prevents another worker from claiming the job until the write
@@ -182,7 +189,7 @@ job, the next worker can reuse any committed vectors after the lease
 expires. During a rolling upgrade, this guarantee applies to all writes
 once every indexer runs the new claim check.
 
-[PDF extraction](../../server/myctx/src/pdf.rs) already scans for missing
+[Text extraction](../../server/myctx-files/src/text.rs) already scans for missing
 text and rechecks the file revision before saving pages.
 
 ### 2.4 What changes for email search and sync?
@@ -219,10 +226,10 @@ work, the decision belongs in PostgreSQL.
 | Sign-in transactions, web sessions, logout replay records, grants, audit, source schedules and cursors | Already in PostgreSQL. Keep the existing authorities. |
 | [OIDC metadata and public keys](../../server/myctx-oauth/src/broker/oidc.rs) | Refresh locally with bounded lifetimes. A cold start reloads public data. Continue verifying each token. |
 | [Upload locks](../../server/myctx-files/src/multipart/upload.rs) and [sync locks](../../server/myctx-sources/src/sync/locks.rs) | Local guards reject redundant work early. Database claims or advisory locks coordinate processes. Local guards cannot be required for correctness. |
-| [Multipart cleanup](../../server/myctx-files/src/multipart/sweeper.rs) and [auth pruning](../../server/myctx-oauth/src/broker/session.rs) | Each replica may schedule cleanup. Coordinate destructive operations in PostgreSQL and tolerate repeated cleanup. |
+| [Multipart cleanup](../../server/myctx-files/src/multipart/sweeper.rs) and [auth pruning](../../server/myctx-oauth/src/broker/session.rs) | Each worker may schedule cleanup. Coordinate destructive operations in PostgreSQL and tolerate repeated cleanup. |
 | Pools, HTTP clients, stream buffers, transfer slots and inference limits | Recreate on restart. Each process protects its own resources. |
 | [S3 conditional write support](../../server/myctx-blobs/src/s3_store.rs) | A replica can rediscover provider capabilities on its first write. Every staging attempt still needs its own object key. |
-| [Blob storage](../operations/storage.md) and [maintenance locks](../../server/myctx-blobs/src/safe_fs/locks.rs) | Use shared S3 across hosts. Local stores require a common persistent root and operating-system locks on one host. Never put local encrypted stores on a network share. |
+| [Blob storage](../operations/storage.md) | Use shared S3 across hosts. Local stores require a common persistent root on one host. Never put local encrypted stores on a network share. |
 
 </details>
 
@@ -260,6 +267,6 @@ Restart the issuer and test recovery on another worker.
 | Change a source on A and search on B with a warm cache | Obsolete headers are absent. Thread membership for unchanged inputs matches a cold server. |
 | Drop the sync lock connection, reset the mailbox and let the old worker finish | No duplicate active import or stale cursor update. |
 | Save on A, disconnect B after it claims the embedding job and start C without a wakeup | C waits for lease expiry, indexes the current revision and clears the job. B cannot clear C's job or publish vectors, even for an unchanged document. |
-| Lose a PDF extraction wakeup and run competing scans | A later scan finds the file. Only current results are visible. |
+| Lose a text extraction wakeup and run competing scans | A later scan finds the file. Only current results are visible. |
 
 </details>

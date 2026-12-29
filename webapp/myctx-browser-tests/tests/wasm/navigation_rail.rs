@@ -4,12 +4,10 @@ use anyhow::{Context, Result};
 use myctx_browser_tests::fixtures::{
     auth_info_response, auth_provider_view, auth_providers_response, circle_summary,
     document_detail, empty_documents_response, empty_overview, empty_relations_response,
-    future_expiry, secret_approval_view, signed_in_me, signed_in_secrets_me, space_summary,
-    tag_summary, utc_ts,
+    open_question, question_view, signed_in_me, space_summary, tag_summary, utc_ts,
 };
 use myctx_browser_tests::{NameMatch, RouteAction, WasmTestEnv};
-use myctx_types::{ApprovalUuid, DocumentUuid, SessionUuid};
-use myctx_wire::agents::ApprovalDecision;
+use myctx_types::{QuestionUuid, RecordUuid, SessionUuid};
 use myctx_wire::auth::{AuthAuditEntryView, AuthProvidersResponse};
 use myctx_wire::content::ContentDocumentVersionsResponse;
 use serde_json::{Value, json};
@@ -39,15 +37,18 @@ async fn shortcuts_modal_sidebar_collapse_document_reader_shortcuts_and_mobile_n
 -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let doc_id = DocumentUuid::parse("77777777-7777-4777-8777-777777777777")?;
+    let doc_id = RecordUuid::parse("77777777-7777-4777-8777-777777777777")?;
 
     page.route_json("**/api/me", signed_in_me()?).await?;
     page.route_json("**/api/content/overview*", empty_overview()?)
         .await?;
-    page.route_json("**/api/content/documents*", empty_documents_response())
-        .await?;
     page.route_json(
-        format!("**/api/content/documents/{doc_id}*"),
+        "**/api/content/{documents,search}*",
+        empty_documents_response(),
+    )
+    .await?;
+    page.route_json(
+        format!("**/api/content/records/{doc_id}*"),
         document_detail(
             doc_id,
             "alice",
@@ -57,17 +58,18 @@ async fn shortcuts_modal_sidebar_collapse_document_reader_shortcuts_and_mobile_n
     )
     .await?;
     page.route_json(
-        format!("**/api/content/documents/{doc_id}/versions"),
+        format!("**/api/content/records/{doc_id}/versions"),
         ContentDocumentVersionsResponse {
-            document_id: doc_id,
+            record_id: doc_id,
             current_version: 1,
+            revision: 1,
             hidden_earlier_versions: false,
             versions: Vec::new(),
         },
     )
     .await?;
     page.route_json(
-        format!("**/api/content/documents/{doc_id}/relations"),
+        format!("**/api/content/records/{doc_id}/relations"),
         empty_relations_response(doc_id),
     )
     .await?;
@@ -176,8 +178,11 @@ async fn theme_preserves_myctx_console_theme_tracks_os_prefers_color_scheme_in_s
         .await?;
     page.route_json("**/api/auth/providers", demo_auth_providers()?)
         .await?;
-    page.route_json("**/api/content/documents*", empty_documents_response())
-        .await?;
+    page.route_json(
+        "**/api/content/{documents,search}*",
+        empty_documents_response(),
+    )
+    .await?;
 
     // 1. Existing myctx_console_theme="dark" preference is respected and dark .btn-primary has high contrast.
     page.add_init_script(
@@ -276,13 +281,11 @@ async fn rail_expands_space_tags_switches_to_settings_rail_with_back_return_and_
 -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let approval_id = ApprovalUuid::parse("01950000-0000-7000-8000-000000000777")?;
-    let doc_id = DocumentUuid::parse("01950000-0000-7000-8000-000000000888")?;
+    let question_id = QuestionUuid::parse("01950000-0000-7000-8000-000000000777")?;
+    let doc_id = RecordUuid::parse("01950000-0000-7000-8000-000000000888")?;
     let session_id = SessionUuid::parse("01950000-0000-7000-8000-000000000100")?;
-    let expiry = future_expiry(3_600);
 
-    page.route_json("**/api/me", signed_in_secrets_me()?)
-        .await?;
+    page.route_json("**/api/me", signed_in_me()?).await?;
     page.route("**/api/content/overview*", |req| async move {
         RouteAction::from_result((|| -> Result<RouteAction> {
             let mut overview = empty_overview()?;
@@ -302,24 +305,15 @@ async fn rail_expands_space_tags_switches_to_settings_rail_with_back_return_and_
         })())
     })
     .await?;
-    page.route_json("**/api/content/documents*", empty_documents_response())
-        .await?;
+    page.route_json(
+        "**/api/content/{documents,search}*",
+        empty_documents_response(),
+    )
+    .await?;
 
-    let mut approval = secret_approval_view(
-        approval_id,
-        doc_id,
-        "Router Config",
-        "wifi_password",
-        ApprovalDecision::Pending,
-    )?;
-    approval.space = Some(myctx_types::SpaceName::try_new("family")?);
-    approval.client_id = "dyn$claude".to_string();
-    approval.default_name = Some("Claude".to_string());
-    approval.reported_name = None;
-    approval.requested_at = utc_ts(2026, 12, 20, 10, 0, 0);
-    approval.expires_at = Some(expiry);
-    approval.nested = Some(false);
-    page.route_json("**/api/secret-approvals", vec![approval])
+    let records = [doc_id, RecordUuid::now_v7(), RecordUuid::now_v7()];
+    let question = question_view(question_id, records)?;
+    page.route_json("**/api/questions", vec![open_question(&question)])
         .await?;
     page.route_json("**/api/auth", demo_auth_info(session_id)?)
         .await?;
@@ -327,14 +321,14 @@ async fn rail_expands_space_tags_switches_to_settings_rail_with_back_return_and_
         .await?;
 
     page.goto(&env.url("/")).await?;
-    // Live pending approvals badge appears in the AI access rail section.
+    // The number of open questions is next to the agents.
     page.locator(".rail-badge")
         .get_by_text(NameMatch::exact("1"))
         .wait_for()
         .await?;
 
     // Expand the `family` space to reveal `#insurance` tag and click it.
-    page.get_by_role("button", Some(NameMatch::exact("Expand family topics")))
+    page.get_by_role("button", Some(NameMatch::exact("Expand family")))
         .click()
         .await?;
     page.get_by_role("button", Some(NameMatch::contains("#insurance")))

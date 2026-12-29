@@ -11,20 +11,24 @@ base64 = { workspace = true }
 http = { workspace = true }
 jiff = { workspace = true }
 myctx-blobs = { workspace = true }
-myctx-core = { workspace = true, features = ["schemars"] }
+myctx-caller = { workspace = true }
+myctx-config = { workspace = true }
+myctx-core = { workspace = true }
 myctx-files = { workspace = true }
-myctx-sources = { workspace = true, features = ["schemars"] }
+myctx-oauth = { workspace = true }
+myctx-sources = { workspace = true }
 myctx-store = { workspace = true }
 myctx-types = { workspace = true, features = ["schemars"] }
 rmcp = { workspace = true }
 schemars = { workspace = true }
-secrecy = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+strum = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "sync"] }
 tracing = { workspace = true }
 
 [dev-dependencies]
+myctx-sealing = { workspace = true }
 rstest = { workspace = true }
 sqlx = { workspace = true }
 tempfile = { workspace = true }
