@@ -72,6 +72,7 @@ pub struct SignedInMeBuilder {
     pub csrf_token: String,
     pub oidc_display_name: String,
     pub uploads: UploadCapabilitiesView,
+    pub trash_days: u16,
     pub defaults: Option<PluginDefaultsView>,
     pub plugins: Vec<PluginView>,
 }
@@ -99,6 +100,12 @@ impl SignedInMeBuilder {
     #[must_use]
     pub fn with_uploads(mut self, uploads: UploadCapabilitiesView) -> Self {
         self.uploads = uploads;
+        self
+    }
+
+    #[must_use]
+    pub fn with_trash_days(mut self, days: u16) -> Self {
+        self.trash_days = days;
         self
     }
 
@@ -132,6 +139,7 @@ impl SignedInMeBuilder {
             csrf_token: self.csrf_token,
             oidc_display_name: self.oidc_display_name,
             uploads: self.uploads,
+            trash_days: self.trash_days,
             defaults: self.defaults,
             plugins: self.plugins,
         })
@@ -153,6 +161,7 @@ pub fn signed_in_me_builder() -> SignedInMeBuilder {
             upload_cutoff_bytes: 0,
             max_blob_bytes: 0,
         },
+        trash_days: 30,
         defaults: None,
         plugins: Vec::new(),
     }

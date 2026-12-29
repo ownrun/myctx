@@ -648,8 +648,13 @@ async fn an_unfinished_upload_keeps_no_description_of_a_sensitive_file_in_the_br
         next_part_number: 1,
         expires_at: myctx_browser_tests::fixtures::utc_ts(2099, 1, 1, 0, 0, 0),
     };
-    let started = page
-        .record_json_status("**/api/content/files/multipart/init", "POST", 201, init)
+    let refused = page
+        .record_json_status(
+            "**/api/content/files/multipart/init",
+            "POST",
+            400,
+            api_error("The description is too long."),
+        )
         .await?;
     page.route_json(
         "**/api/content/files/multipart/*/status",
@@ -704,9 +709,23 @@ async fn an_unfinished_upload_keeps_no_description_of_a_sensitive_file_in_the_br
     page.get_by_role("checkbox", Some(NameMatch::exact("Sensitive")))
         .check()
         .await?;
-    page.get_by_role("button", Some(NameMatch::exact("Upload sensitive file")))
-        .click()
+    let send = page.get_by_role("button", Some(NameMatch::exact("Upload sensitive file")));
+    send.click().await?;
+    // A refusal keeps what the person typed, so they can send it again.
+    page.get_by_text("The description is too long.")
+        .wait_for()
         .await?;
+    send.wait_for().await?;
+    assert_eq!(refused.lock().await.len(), 1);
+    let started = page
+        .record_json_status(
+            "**/api/content/files/multipart/init",
+            "POST",
+            201,
+            init.clone(),
+        )
+        .await?;
+    send.click().await?;
     page.get_by_text("Part 1 / 1").wait_for().await?;
     let pause = page.get_by_role("button", Some(NameMatch::exact("Pause")));
     pause.click().await?;
@@ -751,5 +770,87 @@ async fn an_unfinished_upload_keeps_no_description_of_a_sensitive_file_in_the_br
         .await?;
     page.get_by_text("Part 1 / 1").wait_for().await?;
     assert_eq!(started.lock().await.len(), 2);
+
+    // The person chooses another file during the pause. The server does not know the first one any more and refuses it.
+    pause.click().await?;
+    page.get_by_text("Paused.").wait_for().await?;
+    page.get_by_label("Choose file to attach")
+        .set_input_files(&[FilePayload::new("other.txt", "text/plain", b"x".to_vec())])
+        .await?;
+    let review = page.locator("section[aria-label='Review upload'] strong");
+    review.wait_for().await?;
+    let answer = async |path: &str, status: u16, message: &'static str| {
+        page.route(
+            format!("**/api/content/files/multipart/{path}"),
+            move |_| async move { RouteAction::json_status(status, api_error(message)) },
+        )
+        .await
+    };
+    answer("*/status", 404, "Not found").await?;
+    answer("init", 400, "No room for it.").await?;
+    page.get_by_role("button", Some(NameMatch::exact("Resume")))
+        .click()
+        .await?;
+    page.get_by_text("No room for it.").wait_for().await?;
+    assert_eq!(review.text_content().await?, "other.txt");
+
+    // Nobody knows whether the server has it now, so nothing invites to send it again.
+    answer("init", 503, "Busy.").await?;
+    page.get_by_role("button", Some(NameMatch::exact("Confirm upload")))
+        .click()
+        .await?;
+    page.get_by_text("Busy.").wait_for().await?;
+    assert_eq!(review.count().await?, 0);
+
+    // The server accepts the upload, but not its part. The fields are not wrong then.
+    page.record_json_status("**/api/content/files/multipart/init", "POST", 201, init)
+        .await?;
+    answer("*/parts/*", 400, "The part is broken.").await?;
+    let choose = async |name: &str| {
+        let file = FilePayload::new(name, "text/plain", b"x".to_vec());
+        page.get_by_label("Choose file to attach")
+            .set_input_files(&[file])
+            .await?;
+        page.get_by_role("button", Some(NameMatch::exact("Confirm upload")))
+            .click()
+            .await
+    };
+    choose("second.txt").await?;
+    page.get_by_text("The part is broken.").wait_for().await?;
+    assert_eq!(review.count().await?, 0);
+
+    // The answer to a cancelled upload comes late, and changes nothing of the next one.
+    page.route("**/api/content/files/multipart/*/parts/*", |_| async {
+        std::future::pending::<RouteAction>().await
+    })
+    .await?;
+    let late = Arc::new(Notify::new());
+    let wait = Arc::clone(&late);
+    page.route(
+        format!("**/api/content/files/multipart/{upload_id}"),
+        move |_| {
+            let wait = Arc::clone(&wait);
+            async move {
+                wait.notified().await;
+                RouteAction::json_status(503, api_error("Try later."))
+            }
+        },
+    )
+    .await?;
+    choose("third.txt").await?;
+    page.get_by_text("Part 1 / 1").wait_for().await?;
+    pause.click().await?;
+    page.get_by_text("Paused.").wait_for().await?;
+    let cancelled = page.watch_request(move |url, _| url.path().ends_with(&upload_id.to_string()));
+    page.get_by_role("button", Some(NameMatch::exact("Cancel")))
+        .click()
+        .await?;
+    cancelled.await?;
+    let part = page.watch_request(|url, _| url.path().ends_with("/parts/1"));
+    choose("fourth.txt").await?;
+    part.await?;
+    late.notify_one();
+    page.get_by_text("Try later.").wait_for().await?;
+    assert!(pause.is_visible().await?);
     page.close().await
 }

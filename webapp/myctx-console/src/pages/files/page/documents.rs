@@ -1,11 +1,12 @@
 use leptos::prelude::*;
 use myctx_console_api::access::RecordRef;
-use myctx_console_api::records::{CreateDocumentLinkRequest, DeleteDocumentLinkRequest};
+use myctx_console_api::records::CreateDocumentLinkRequest;
 use myctx_types::{AclRole, LinkRelation, RecordKind, RecordUuid};
 
 use super::FilePage;
 use crate::components::{RecordPicker, RouteLink};
 use crate::pages::access::sharing::{SharingOffer, SharingOfferDialog};
+use crate::pages::records::attachments::{Detach, DetachDialog};
 use crate::routes::ConsoleRoute;
 use crate::ui::SectionHead;
 
@@ -14,6 +15,7 @@ use crate::ui::SectionHead;
 pub(super) fn DocumentsSection(file: FilePage) -> impl IntoView {
     let picking = RwSignal::new(false);
     let offer = RwSignal::new(Option::<SharingOffer>::None);
+    let detach = RwSignal::new(Option::<Detach>::None);
     let documents = Memo::new(move |_| file.record.with(|record| record.attached_to.clone()));
     let in_use = Memo::new(move |_| file.record.with(|record| record.archived_at.is_none()));
 
@@ -45,23 +47,6 @@ pub(super) fn DocumentsSection(file: FilePage) -> impl IntoView {
             },
         );
     };
-    let detach = move |document: RecordUuid| {
-        let Ok(relation) = LinkRelation::try_new("attachment") else {
-            return;
-        };
-        let req = DeleteDocumentLinkRequest {
-            to_id: file.record.with_untracked(|record| record.id),
-            relation,
-            direction: None,
-            reason: None,
-        };
-        file.run(
-            move |api| api.delete_document_link(document, &req),
-            "Detached. The file itself is still here.",
-            move |_| file.reload.run(()),
-        );
-    };
-
     view! {
         <section class="section-block" aria-label="On these documents">
             <SectionHead title="On these documents">
@@ -104,7 +89,8 @@ pub(super) fn DocumentsSection(file: FilePage) -> impl IntoView {
                     }
                     all.into_iter()
                         .map(|document| {
-                            let label = format!("Detach from {}", document.title);
+                            let what = format!("from {}", document.title);
+                            let label = format!("Detach {what}");
                             let archived = document.archived_at.is_some();
                             // The link belongs to the document.
                             let can_detach = !archived && document.my_access >= AclRole::Write;
@@ -126,7 +112,14 @@ pub(super) fn DocumentsSection(file: FilePage) -> impl IntoView {
                                         class="btn btn-sm"
                                         aria-label=label.clone()
                                         disabled=move || file.busy.get()
-                                        on:click=move |_| detach(document.id)
+                                        on:click={
+                                            let what = what.clone();
+                                            move |_| detach.set(Some(Detach {
+                                                document: document.id,
+                                                file: file.record.with_untracked(|record| record.id),
+                                                what: what.clone(),
+                                            }))
+                                        }
                                     >
                                         "Detach"
                                     </button>
@@ -139,6 +132,14 @@ pub(super) fn DocumentsSection(file: FilePage) -> impl IntoView {
                 }}
             </div>
         </section>
+        <DetachDialog
+            api_store=file.api
+            detach=detach
+            on_done=file.reload
+            on_changed=file.on_changed
+            on_flash=file.on_flash
+            on_auth_err=file.on_auth_err
+        />
         <SharingOfferDialog
             api_store=file.api
             offer=offer

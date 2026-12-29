@@ -5,7 +5,8 @@ use anyhow::Result;
 use myctx_browser_tests::fixtures::{
     DEFAULT_TIMESTAMP, api_error, attached_to, changed, content_file_view, document_summary,
     empty_circles_response, empty_overview, empty_records_response, file_detail, in_version,
-    owner_member, signed_in_me_builder, text_page, uploaded_file, utc_ts, version_conflict,
+    owner_member, signed_in_me_builder, text_page, trash_response, uploaded_file, utc_ts,
+    version_conflict,
 };
 use myctx_browser_tests::{FilePayload, NameMatch, Page, RouteAction, RouteRequest, WasmTestEnv};
 use myctx_console_api::OkResponse;
@@ -156,9 +157,12 @@ async fn answer(server: Shared, req: RouteRequest) -> Result<RouteAction> {
             version_conflict(i32::try_from(expected)?, server.file.revision, "bob"),
         ));
     }
-    if action == "/versions/2/delete" {
+    if let Some(number) = action
+        .strip_prefix("/versions/")
+        .and_then(|rest| rest.strip_suffix("/delete"))
+    {
         // This changes nothing about the file.
-        server.deleted = Some(2);
+        server.deleted = Some(number.parse()?);
         return Ok(RouteAction::json(gone_later()));
     }
     if action == "/versions/1/restore" && server.same {
@@ -666,6 +670,10 @@ async fn attaching_shares_nothing_until_the_person_ticks_somebody() -> Result<()
     page.get_by_role("button", button("Detach from Summer trip"))
         .click()
         .await?;
+    page.get_by_role("dialog", None)
+        .get_by_role("button", button("Detach"))
+        .click()
+        .await?;
     page.get_by_text("On no document.").wait_for().await?;
     assert_eq!(links.lock().await.len(), 2);
     page.close().await
@@ -676,12 +684,28 @@ async fn an_owner_archives_restores_and_deletes() -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
     let server = open(&page, lease()?).await?;
+    let dialog = page.get_by_role("dialog", None);
     page.get_by_role("button", button("Archive"))
         .click()
         .await?;
+    page.get_by_text("Archive \"lease.pdf\"?")
+        .wait_for()
+        .await?;
+    dialog
+        .get_by_label("Reason (optional)")
+        .fill("Moved out")
+        .await?;
+    page.screenshots("file-archive").await?;
+    assert!(server.lock().await.sent.is_empty());
+    dialog
+        .get_by_role("button", button("Archive"))
+        .click()
+        .await?;
+    dialog.wait_for_detached().await?;
     page.get_by_role("button", button("Restore"))
         .wait_for()
         .await?;
+    assert_eq!(server.lock().await.sent[0].1["reason"], "Moved out");
     // An archived file does not change until it is back.
     assert_eq!(
         page.get_by_role("button", button("Edit details"))
@@ -698,13 +722,20 @@ async fn an_owner_archives_restores_and_deletes() -> Result<()> {
     page.get_by_role("button", button("Restore"))
         .click()
         .await?;
+    dialog
+        .get_by_role("button", button("Restore"))
+        .click()
+        .await?;
     page.get_by_role("button", button("Edit details"))
         .wait_for()
         .await?;
 
     page.get_by_role("button", button("Delete")).click().await?;
-    let dialog = page.get_by_role("dialog", None);
     page.get_by_text("Delete \"lease.pdf\"?").wait_for().await?;
+    dialog
+        .get_by_text("You can restore it for 30 days.")
+        .wait_for()
+        .await?;
     page.screenshots("file-delete").await?;
     dialog
         .get_by_role("button", button("Delete"))
@@ -727,6 +758,51 @@ async fn an_owner_archives_restores_and_deletes() -> Result<()> {
             ("POST /delete", &json!([id]), &shown(9)),
         ]
     );
+    page.close().await
+}
+
+/// The server deletes at once, so the console promises no restore.
+#[tokio::test]
+async fn without_a_trash_a_deletion_is_final() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let server = open(&page, lease()?).await?;
+    page.route_json(
+        "**/api/me",
+        signed_in_me_builder().with_trash_days(0).build()?,
+    )
+    .await?;
+    page.route_json("**/api/trash", trash_response(Vec::new()))
+        .await?;
+    let id = server.lock().await.file.id;
+    page.goto(&env.url(&format!("/?file={id}&view=history")))
+        .await?;
+    let dialog = page.get_by_role("dialog", None);
+    let delete = dialog.get_by_role("button", button("Delete"));
+
+    page.get_by_role("button", button("Delete version 1"))
+        .click()
+        .await?;
+    page.get_by_text("Delete version 1 for good?")
+        .wait_for()
+        .await?;
+    delete.click().await?;
+    page.get_by_text("Deleted version 1 for good.")
+        .wait_for()
+        .await?;
+
+    page.get_by_role("button", button("Delete")).click().await?;
+    page.get_by_text("Delete \"lease.pdf\" for good?")
+        .wait_for()
+        .await?;
+    assert_eq!(dialog.get_by_text("You can restore").count().await?, 0);
+    page.screenshots("file-delete-for-good").await?;
+    delete.click().await?;
+    page.get_by_text("Deleted for good.").wait_for().await?;
+    page.goto(&env.url("/?tab=trash")).await?;
+    page.get_by_text("This server has no trash.")
+        .wait_for()
+        .await?;
     page.close().await
 }
 

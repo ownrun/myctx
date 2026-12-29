@@ -6,6 +6,7 @@ use myctx_console_api::records::VersionMutationRequest;
 use myctx_types::RecordUuid;
 
 use crate::api::{ApiClientError, ConsoleApi};
+use crate::pages::records::trash::kept_for;
 use crate::routes::FlashMessage;
 use crate::ui::{AliveGuard, ConfirmDialogSpec, ConfirmModal, format_short_date_ts};
 
@@ -32,6 +33,7 @@ pub(crate) fn VersionChangeDialog(
 ) -> impl IntoView {
     let alive = AliveGuard::new();
     let busy = RwSignal::new(false);
+    let kept_for = StoredValue::new(kept_for());
     let confirm = Callback::new(move |()| {
         let (Some(asked), Some(client), Some(alive_tok)) = (
             change.get_untracked(),
@@ -50,6 +52,10 @@ pub(crate) fn VersionChangeDialog(
             expected_revision: revision,
             reason: None,
         };
+        let kept = kept_for.with_value(Option::is_some);
+        if busy.get_untracked() {
+            return;
+        }
         busy.set(true);
         spawn_local(async move {
             let res = if delete {
@@ -57,10 +63,14 @@ pub(crate) fn VersionChangeDialog(
                     .delete_version(record_id, version, &req)
                     .await
                     .map(|deleted| {
-                        format!(
-                            "Version {version} is in the trash. You can restore it until {}.",
-                            format_short_date_ts(deleted.purge_at, None)
-                        )
+                        if kept {
+                            format!(
+                                "Version {version} is in the trash. You can restore it until {}.",
+                                format_short_date_ts(deleted.purge_at, None)
+                            )
+                        } else {
+                            format!("Deleted version {version} for good.")
+                        }
                     })
             } else {
                 client
@@ -104,16 +114,29 @@ pub(crate) fn VersionChangeDialog(
     move || {
         change.get().map(|asked| {
             let spec = if asked.delete {
+                let (title, gone) = match kept_for.get_value() {
+                    Some(time) => (
+                        format!("Delete version {}?", asked.version),
+                        format!("It goes to the trash, where you can restore it for {time}."),
+                    ),
+                    None => (
+                        format!("Delete version {} for good?", asked.version),
+                        "This server has no trash, so nobody can restore it.".to_string(),
+                    ),
+                };
                 ConfirmDialogSpec {
-                    title: format!("Delete version {}?", asked.version),
-                    body: "It goes to the trash, where you can restore it for some days. Backups and copies can keep it. The other versions stay.".to_string(),
+                    title,
+                    body: format!(
+                        "{gone} Backups and copies can keep it. The other versions stay."
+                    ),
                     confirm_label: "Delete".to_string(),
                     danger: true,
                 }
             } else {
                 ConfirmDialogSpec {
                     title: format!("Restore version {}?", asked.version),
-                    body: "It becomes a new version. The current one stays in the history.".to_string(),
+                    body: "It becomes a new version. The current one stays in the history."
+                        .to_string(),
                     confirm_label: "Restore".to_string(),
                     danger: false,
                 }

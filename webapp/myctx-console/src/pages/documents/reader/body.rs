@@ -141,7 +141,7 @@ pub(super) fn ReaderDocActionBar(
                             <button
                                 type="button"
                                 class="reader-mode-toggle"
-                                disabled=move || edit.loading_full.get() || edit.lifecycle_busy.get()
+                                disabled=move || edit.loading_full.get()
                                 title="Edit document (e)"
                                 on:click=move |_| edit.start_edit()
                             >

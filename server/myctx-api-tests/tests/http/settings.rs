@@ -42,6 +42,7 @@ pub async fn run(env: &TestServer) -> Result<()> {
     let me = alice.get_json("/api/me").await?;
     let defaults = json!({ "max_initial_messages": 40, "poll_interval_secs": 420 });
     assert_eq!(me["defaults"], defaults);
+    assert_eq!(me["trash_days"], 3);
 
     let auth = alice.get_json("/api/auth").await?;
     assert_eq!(auth["mcp_url"], env.url("/mcp"));

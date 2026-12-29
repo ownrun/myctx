@@ -57,7 +57,7 @@ What confirms an action depends on what can go wrong:
 | Change text, title, tags, dates, prefix or `external_key` | No, without `external_key` | No | Approval | `PATCH /api/content/records/{id}` | `save_record` |
 | Upload or replace a file | No | No | Approval to replace one, or to add one to a sensitive document | `POST /api/content/files`, `POST /api/content/files/multipart/init`, `PUT /api/content/files/multipart/{upload_id}/parts/{part_number}`, `GET /api/content/files/multipart/{upload_id}/status`, `POST /api/content/files/multipart/{upload_id}/complete`, `DELETE /api/content/files/multipart/{upload_id}` | `upload_file`, `create_upload_link` |
 | Link two documents, or attach a file | No | No | Approval | `POST /api/content/records/{id}/links` | `manage_record_links: link` |
-| Remove a link, or detach a file | Dialog, but not on the page of a file | No | Approval | `DELETE /api/content/records/{id}/links` | `manage_record_links: unlink` |
+| Remove a link, or detach a file | Dialog | No | Approval | `DELETE /api/content/records/{id}/links` | `manage_record_links: unlink` |
 | Go back to an earlier version | Dialog | No | Approval | `POST /api/content/records/{id}/versions/{version}/restore` | `manage_record: restore_version` |
 
 ### 2.3 Share and move
@@ -87,8 +87,8 @@ Sharing with a circle for writing, or moving a record into it, can add owners: i
 | --- | --- | --- | --- | --- | --- |
 | Make sensitive | Dialog | No | - | `PUT /api/content/records/sensitive` | `manage_record: mark_sensitive` |
 | Make ordinary | Dialog | - | One click | `PUT /api/content/records/sensitive` | `manage_record: mark_ordinary` |
-| Archive | Dialog, but not for one file | No | No | `POST /api/content/records/archive` | `manage_record: archive` |
-| Restore from the archive | Dialog, but not for a file or for **Restore all** in [what assistants did](sharing.md#what-assistants-did) | No | No | `POST /api/content/records/restore` | `manage_record: restore` |
+| Archive | Dialog | No | No | `POST /api/content/records/archive` | `manage_record: archive` |
+| Restore from the archive | Dialog, but not for **Restore all** in [what assistants did](sharing.md#what-assistants-did) | No | No | `POST /api/content/records/restore` | `manage_record: restore` |
 | Delete a record or an earlier version | Dialog | One click | One click | `POST /api/content/records/delete`, `POST /api/content/records/{id}/versions/{version}/delete` | `manage_record: delete` |
 | See the trash, or restore from it | No | It gives a link to the page | It gives a link to the page | `GET /api/trash`, `POST /api/trash/{id}/restore` | `orient` |
 | Delete for good now | Dialog | It gives a link to the page | It gives a link to the page | `POST /api/trash/{id}/delete-now` | `orient` |

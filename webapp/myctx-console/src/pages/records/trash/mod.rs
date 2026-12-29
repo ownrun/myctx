@@ -20,6 +20,19 @@ enum Action {
     DeleteNow,
 }
 
+/// For how many days the server keeps what is deleted. The console provides it to all pages.
+#[derive(Clone, Copy)]
+pub struct TrashDays(pub u16);
+
+/// How long an owner can restore what is deleted, such as "30 days". Nothing if that is final.
+pub(crate) fn kept_for() -> Option<String> {
+    match use_context::<TrashDays>() {
+        None | Some(TrashDays(0)) => None,
+        Some(TrashDays(1)) => Some("1 day".to_string()),
+        Some(TrashDays(days)) => Some(format!("{days} days")),
+    }
+}
+
 /// Deleted records and earlier versions that the person can still restore.
 #[component]
 pub fn TrashView(
@@ -30,6 +43,10 @@ pub fn TrashView(
     on_auth_err: Callback<ApiClientError>,
 ) -> impl IntoView {
     let api = StoredValue::new(api);
+    let empty_hint = StoredValue::new(match kept_for() {
+        Some(time) => format!("What you delete stays here for {time}, and you can restore it."),
+        None => "This server has no trash. What you delete is gone for good.".to_string(),
+    });
     let reload = RwSignal::new(0u32);
     let busy = RwSignal::new(false);
     let confirming = RwSignal::new(Option::<TrashEntryView>::None);
@@ -109,7 +126,7 @@ pub fn TrashView(
                                 <EmptyState
                                     scene=MascotScene::Empty
                                     title="The trash is empty"
-                                    description="What you delete stays here for some days, and you can restore it."
+                                    description=empty_hint.get_value()
                                 />
                             })}
                             {(!empty).then(|| view! {

@@ -38,6 +38,7 @@ pub(super) struct UploadPickerState {
     doc_picker_timer: TimerSlot,
     picking_upload: ReadSignal<bool>,
     set_picking_upload: WriteSignal<bool>,
+    reopen: Callback<()>,
     pending_meta: ReadSignal<Option<(String, u64)>>,
     set_pending_meta: WriteSignal<Option<(String, u64)>>,
     upload_mode: ReadSignal<UploadTargetMode>,
@@ -76,6 +77,7 @@ impl UploadPickerState {
             doc_picker_timer: TimerSlot::new(),
             picking_upload,
             set_picking_upload,
+            reopen: Callback::new(move |()| set_picking_upload.set(true)),
             pending_meta,
             set_pending_meta,
             upload_mode,
@@ -119,11 +121,8 @@ impl UploadPickerState {
     }
 
     fn toggle_picking(self) {
-        let next = !self.picking_upload.get_untracked();
-        if !next {
-            self.clear_staged();
-        }
-        self.set_picking_upload.set(next);
+        self.clear_staged();
+        self.set_picking_upload.update(|open| *open = !*open);
     }
 
     fn schedule_attach_doc_search(self, raw: String) {
@@ -199,6 +198,10 @@ impl UploadPickerState {
             let _ = self.upload.on_flash.try_run(FlashMessage::err(msg));
             return;
         }
+        // What was typed for the last file is still there.
+        if !self.picking_upload.get_untracked() {
+            self.clear_staged();
+        }
         let name = file.name();
         self.pending_file.set_value(Some(file));
         self.upload.new_file.reset(name.clone());
@@ -218,8 +221,8 @@ impl UploadPickerState {
         // The offer to share the file names it as sensitive.
         self.upload.set_choice_sensitive.set(sensitive);
         self.set_picking_upload.set(false);
-        self.clear_staged();
-        self.upload.start(file, target, None, description, None);
+        self.upload
+            .start(file, target, None, description, None, Some(self.reopen));
     }
 }
 

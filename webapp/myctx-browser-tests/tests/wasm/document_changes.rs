@@ -22,7 +22,7 @@ use myctx_types::{
     AclRole, CircleName, LinkRelation, RecordPrefix, RecordUuid, Username, VersionUuid,
 };
 use serde_json::{Value, json};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Notify};
 
 use super::document_access::{
     CODES, DOC, POLICY, attached, files, insurance, open_document, serve_document, shown_with,
@@ -208,8 +208,6 @@ async fn archiving_offers_the_files() -> Result<()> {
             changed(doc.id, doc.revision + 1),
         )
         .await?;
-    button(&page, "Archive document").click().await?;
-    let bar = page.get_by_role("region", Some(NameMatch::exact("Confirm archive")));
     // The quick search keeps what it loaded, until the archive.
     let recent = page.get_by_role("option", Some(NameMatch::contains(doc.title.as_str())));
     page.keyboard().press("Control+k").await?;
@@ -217,16 +215,20 @@ async fn archiving_offers_the_files() -> Result<()> {
     page.keyboard().press("Escape").await?;
     recent.wait_for_detached().await?;
     page.route_json(list, empty_records_response()).await?;
-    bar.get_by_label("policy.pdf").check().await?;
+    button(&page, "Archive document").click().await?;
+    let dialog = page.get_by_role("dialog", None);
+    dialog.get_by_label("policy.pdf").check().await?;
     page.screenshots("reader-archive").await?;
-    bar.get_by_role("button", Some(NameMatch::exact("Archive")))
+    dialog
+        .get_by_role("button", Some(NameMatch::exact("Archive")))
         .click()
         .await?;
-    page.get_by_text("Document archived.").wait_for().await?;
-    assert_eq!(
-        archived.lock().await[0]["expected_revisions"],
-        shown_with(&doc, POLICY)
-    );
+    page.get_by_text("Archived. The filter Archived shows it.")
+        .wait_for()
+        .await?;
+    let sent = archived.lock().await.clone();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["expected_revisions"], shown_with(&doc, POLICY));
     let reloaded = page.watch_response(|url, _| url.path() == "/api/content/records");
     page.keyboard().press("Control+k").await?;
     drop(reloaded.await?);
@@ -234,6 +236,41 @@ async fn archiving_offers_the_files() -> Result<()> {
         .wait_for()
         .await?;
     assert_eq!(recent.count().await?, 0);
+    page.close().await
+}
+
+/// The page can show no files and there still are some, such as one from another tab.
+#[tokio::test]
+async fn restoring_offers_a_file_that_the_page_does_not_show() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let mut doc = insurance()?;
+    doc.files.clear();
+    doc.archived_at = Some(DEFAULT_TIMESTAMP);
+    open_document(&env, &page, &doc, "reader").await?;
+    let mut files = attached()?;
+    files.retain(|file| file.record.title == "policy.pdf");
+    files.iter_mut().for_each(|file| file.archived = true);
+    page.route_json(format!("**/api/content/records/{DOC}/attached"), files)
+        .await?;
+    let restored = page
+        .record_json(
+            "**/api/content/records/restore",
+            "POST",
+            changed(doc.id, doc.revision + 1),
+        )
+        .await?;
+    button(&page, "Restore document").click().await?;
+    let dialog = page.get_by_role("dialog", None);
+    dialog.get_by_label("policy.pdf").check().await?;
+    dialog
+        .get_by_role("button", Some(NameMatch::exact("Restore")))
+        .click()
+        .await?;
+    page.get_by_text("Restored.").wait_for().await?;
+    let sent = restored.lock().await.clone();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["expected_revisions"], shown_with(&doc, POLICY));
     page.close().await
 }
 
@@ -523,6 +560,8 @@ async fn an_existing_file_is_attached_offered_and_detached() -> Result<()> {
     page.reload().await?;
     button(&page, "Detach codes.pdf").wait_for().await?;
     page.screenshots("files-panel").await?;
+    doc.files.retain(|file| file.filename != "codes.pdf");
+    serve_document(&page, &doc).await?;
     let detached = page
         .record_json(
             format!("**/api/content/records/{DOC}/links"),
@@ -531,16 +570,51 @@ async fn an_existing_file_is_attached_offered_and_detached() -> Result<()> {
         )
         .await?;
     button(&page, "Detach codes.pdf").click().await?;
-    page.get_by_role("dialog", None)
+    let dialog = page.get_by_role("dialog", None);
+    dialog
         .get_by_text("The file is not deleted.")
         .wait_for()
         .await?;
-    page.get_by_role("dialog", None)
-        .get_by_role("button", Some(NameMatch::exact("Detach")))
-        .click()
+    let confirm = dialog.get_by_role("button", Some(NameMatch::exact("Detach")));
+    // The counts of the library change with it.
+    let counted = page.watch_request(|url, _| url.path() == "/api/content/overview");
+    // Two quick clicks are one request.
+    confirm
+        .evaluate("(button) => { button.click(); button.click(); }")
         .await?;
     page.get_by_text("Detached codes.pdf.").wait_for().await?;
-    assert_eq!(detached.lock().await[0]["to_id"], CODES);
+    counted.await?;
+    button(&page, "Detach codes.pdf")
+        .wait_for_detached()
+        .await?;
+    let sent = detached.lock().await.clone();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["to_id"], CODES);
+
+    // The person leaves the page before the answer, and still hears that it did not work.
+    let answer = Arc::new(Notify::new());
+    let wait = Arc::clone(&answer);
+    page.route(format!("**/api/content/records/{DOC}/links"), move |_| {
+        let wait = Arc::clone(&wait);
+        async move {
+            wait.notified().await;
+            RouteAction::json_status(403, api_error("You cannot change it any more."))
+        }
+    })
+    .await?;
+    button(&page, "Detach policy.pdf").click().await?;
+    let asked = page.watch_request(|url, _| url.path().ends_with("/links"));
+    confirm.click().await?;
+    asked.await?;
+    // A click goes to the dialog, but the person can also leave with the back button.
+    button(&page, "Trash")
+        .evaluate("(button) => button.click()")
+        .await?;
+    dialog.wait_for_detached().await?;
+    answer.notify_one();
+    page.get_by_text("You cannot change it any more.")
+        .wait_for()
+        .await?;
     page.close().await
 }
 

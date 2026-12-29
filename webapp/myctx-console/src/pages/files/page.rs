@@ -2,13 +2,12 @@ mod details;
 mod documents;
 mod versions;
 
-use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_console_api::auth::UploadCapabilitiesView;
-use myctx_console_api::records::{ChangeRecordsRequest, ContentDocumentDetailResponse};
+use myctx_console_api::records::ContentDocumentDetailResponse;
 use myctx_types::{RecordKind, RecordUuid, SpaceName, UserId, Username};
 use wasm_bindgen::JsCast;
 
@@ -20,7 +19,7 @@ use crate::api::transfers::upload::UploadPhase;
 use crate::api::{ApiCall, ApiClientError, ConsoleApi};
 use crate::components::{Loaded, PageFrame, RouteLink};
 use crate::pages::access::sharing::AccessPanel;
-use crate::pages::records::delete::{DeleteRecordDialog, RecordToDelete};
+use crate::pages::records::change::{RecordChange, RecordChangeDialog};
 use crate::pages::transfers::ReplaceTarget;
 use crate::pages::transfers::engine::{UploadController, UploadInputs};
 use crate::pages::transfers::upload_ui::UploadStagingAndProgress;
@@ -214,7 +213,7 @@ fn FileDetails(
     let record = file.record;
     let id = record.with_untracked(|record| record.id);
     let editing = RwSignal::new(false);
-    let deleting = RwSignal::new(Option::<RecordToDelete>::None);
+    let change = RwSignal::new(Option::<RecordChange>::None);
     let (details_changed, uploading) = (RwSignal::new(false), RwSignal::new(false));
     Effect::new(move || {
         let _ = on_unsaved.try_run(details_changed.get() || uploading.get());
@@ -227,11 +226,6 @@ fn FileDetails(
     let can_change = Memo::new(move |_| file.can_change());
     let is_owner = Memo::new(move |_| record.with(|record| record.my_access.is_owner()));
     let archived = Memo::new(move |_| record.with(|record| record.archived_at.is_some()));
-    let mutation = move || ChangeRecordsRequest {
-        ids: vec![id],
-        expected_revisions: BTreeMap::from([(id, record.with_untracked(|record| record.revision))]),
-        reason: None,
-    };
 
     let upload = UploadController::new(UploadInputs {
         api_store: file.api,
@@ -292,22 +286,6 @@ fn FileDetails(
                 .try_run(FlashMessage::err("Could not copy the link."));
         });
     });
-    let archive = move |_| {
-        let req = mutation();
-        file.run(
-            move |api| api.archive_records(&req),
-            "Archived. You find it among the archived files.",
-            move |_| file.reload.run(()),
-        );
-    };
-    let restore = move |_| {
-        let req = mutation();
-        file.run(
-            move |api| api.restore_records(&req),
-            "Restored.",
-            move |_| file.reload.run(()),
-        );
-    };
     let shown = Memo::new(move |_| {
         record
             .with(|record| record.contents.clone())
@@ -385,35 +363,19 @@ fn FileDetails(
                     />
                 </Show>
                 <Show when=move || is_owner.get()>
-                    <Show
-                        when=move || archived.get()
-                        fallback=move || view! {
-                            <button type="button" class="btn" disabled=move || blocked.get() on:click=archive>
-                                "Archive"
-                            </button>
-                        }
+                    <button
+                        type="button"
+                        class="btn"
+                        disabled=move || blocked.get()
+                        on:click=move |_| change.set(Some(record.with_untracked(RecordChange::archive)))
                     >
-                        <button type="button" class="btn" disabled=move || blocked.get() on:click=restore>
-                            "Restore"
-                        </button>
-                    </Show>
+                        {move || if archived.get() { "Restore" } else { "Archive" }}
+                    </button>
                     <button
                         type="button"
                         class="btn btn-danger"
                         disabled=move || blocked.get()
-                        on:click=move |_| {
-                            deleting.set(Some(record.with_untracked(|record| RecordToDelete {
-                                id,
-                                kind: RecordKind::File,
-                                title: record.title.clone(),
-                                revision: record.revision,
-                                on_documents: record
-                                    .attached_to
-                                    .iter()
-                                    .map(|document| document.title.clone())
-                                    .collect(),
-                            })));
-                        }
+                        on:click=move |_| change.set(Some(record.with_untracked(RecordChange::delete)))
                     >
                         "Delete"
                     </button>
@@ -473,9 +435,9 @@ fn FileDetails(
                 on_auth_err=file.on_auth_err
             />
         })}
-        <DeleteRecordDialog
+        <RecordChangeDialog
             api_store=file.api
-            deleting
+            change
             on_deleted=Callback::new(move |()| {
                 let _ = file.on_navigate.try_run(ConsoleRoute::all_records());
             })

@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use myctx_console_api::search::ContentDocumentSummary;
 
 pub mod attachments;
-pub(crate) mod delete;
+pub(crate) mod change;
 pub mod history;
 pub mod list;
 pub mod relations;

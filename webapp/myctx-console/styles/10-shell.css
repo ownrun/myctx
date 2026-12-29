@@ -396,7 +396,6 @@
 .collection-menus,
 .menu-item-end,
 .bulk-actions-row,
-.reader-confirm-actions,
 .reader-confirm-error-actions {
   display: inline-flex;
   align-items: center;

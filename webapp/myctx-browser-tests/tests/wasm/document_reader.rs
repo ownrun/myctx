@@ -281,7 +281,7 @@ async fn document_reader_owner_only_archive_confirms_with_reason() -> Result<()>
         .wait_for()
         .await?;
 
-    // Archive opens inline confirmation bar and sends optional audit reason.
+    // The dialog asks first, and takes a reason.
     page.get_by_role("button", Some(NameMatch::exact("Archive document")))
         .click()
         .await?;
@@ -290,14 +290,13 @@ async fn document_reader_owner_only_archive_confirms_with_reason() -> Result<()>
     page.get_by_text("This is not encrypted, also for sensitive records.")
         .wait_for()
         .await?;
-    page.screenshots("reader-archive").await?;
-    page.get_by_label("Audit reason (optional)")
+    page.get_by_label("Reason (optional)")
         .fill("Replaced router")
         .await?;
-    page.get_by_role("button", Some(NameMatch::exact("Archive")))
-        .click()
+    page.keyboard().press("Enter").await?;
+    page.get_by_text("Archived. The filter Archived shows it.")
+        .wait_for()
         .await?;
-    page.get_by_text("Document archived.").wait_for().await?;
     let payloads_after = archive_payloads.lock().await.clone();
     assert_eq!(
         payloads_after,

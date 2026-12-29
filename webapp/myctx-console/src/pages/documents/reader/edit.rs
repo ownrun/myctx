@@ -53,7 +53,6 @@ pub(super) struct EditorController {
     backup_failed: StoredValue<bool>,
     pub active_panel: ReadSignal<DocPanel>,
     pub set_active_panel: WriteSignal<DocPanel>,
-    pub lifecycle_busy: ReadSignal<bool>,
     pub upload_busy: ReadSignal<bool>,
     pub on_sync_url: Callback<(DocPanel, HistoryMode, Option<i32>, Option<i32>)>,
     pub on_flash: Callback<FlashMessage>,
@@ -70,7 +69,6 @@ pub(super) struct EditorInputs {
     pub set_doc_state: WriteSignal<Option<Result<ContentDocumentDetailResponse, ApiClientError>>>,
     pub active_panel: ReadSignal<DocPanel>,
     pub set_active_panel: WriteSignal<DocPanel>,
-    pub lifecycle_busy: ReadSignal<bool>,
     pub upload_busy: ReadSignal<bool>,
     pub on_sync_url: Callback<(DocPanel, HistoryMode, Option<i32>, Option<i32>)>,
     pub on_flash: Callback<FlashMessage>,
@@ -89,7 +87,6 @@ impl EditorController {
             set_doc_state,
             active_panel,
             set_active_panel,
-            lifecycle_busy,
             upload_busy,
             on_sync_url,
             on_flash,
@@ -140,7 +137,6 @@ impl EditorController {
             backup_failed,
             active_panel,
             set_active_panel,
-            lifecycle_busy,
             upload_busy,
             on_sync_url,
             on_flash,
@@ -366,8 +362,7 @@ impl EditorController {
     }
 
     pub(super) fn start_edit_with_backup(self, pending_backup: Option<LocalDraftBackup>) {
-        if self.lifecycle_busy.get_untracked()
-            || self.loading_full.get_untracked()
+        if self.loading_full.get_untracked()
             || self.upload_busy.get_untracked()
             || self.editor.get_untracked().is_some_and(|ed| ed.editing)
         {
@@ -423,7 +418,6 @@ impl EditorController {
                         .try_get_untracked()
                         .flatten()
                         .is_some_and(|ed| ed.editing)
-                        || self.lifecycle_busy.try_get_untracked().unwrap_or(false)
                         || self.active_panel.try_get_untracked() != Some(DocPanel::Reader);
                     if !blocked {
                         self.load_gen.bump();

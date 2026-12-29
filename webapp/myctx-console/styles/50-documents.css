@@ -241,7 +241,7 @@
   gap: 8px;
 }
 
-.bulk-confirm-form, .reader-confirm-form {
+.bulk-confirm-form {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -255,7 +255,7 @@
   white-space: nowrap;
 }
 
-.bulk-reason-input, .reader-confirm-reason {
+.bulk-reason-input {
   flex: 1;
   min-width: 180px;
   height: 30px;
@@ -553,34 +553,6 @@
   flex-shrink: 0;
 }
 .feed-thread-cue-match { color: var(--fg); font-weight: 500; }
-
-/* Flush Archive / Restore Confirm Bar Directly Under 48px Toolbar */
-.reader-confirm-bar {
-  position: sticky;
-  top: 48px;
-  z-index: var(--z-sticky);
-  background: var(--list-bg);
-  border-bottom: 1px solid var(--border);
-}
-
-.reader-confirm-inner {
-  width: 100%;
-  max-width: 1040px;
-  padding: 10px 48px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.reader-confirm-files { flex: 1 0 100%; }
-.reader-confirm-files .tick-list { margin: 4px 0 6px; }
-
-.reader-confirm-label {
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--fg);
-  white-space: nowrap;
-}
 
 /* Seamless Editorial Document Canvas (Unified 1040px Frame) */
 

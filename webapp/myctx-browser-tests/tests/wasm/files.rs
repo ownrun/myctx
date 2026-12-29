@@ -436,6 +436,62 @@ async fn an_upload_shows_where_it_goes_and_attaching_moves_it_nowhere() -> Resul
     page.close().await
 }
 
+/// The server knows more rules than the console, so the person corrects the form instead of filling it in again.
+#[tokio::test]
+async fn a_refused_upload_keeps_what_the_person_typed() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    sign_in(&page, false).await?;
+    page.route_json("**/api/content/records?*", empty_records_response())
+        .await?;
+    let answers = Arc::new(Mutex::new(vec![
+        RouteAction::json_status(503, api_error("Busy.")),
+        RouteAction::json_status(
+            201,
+            uploaded_file(RecordUuid::now_v7(), None, "lease.txt", "text/plain", 5)?,
+        ),
+        RouteAction::json_status(400, api_error("A search alias is too long.")),
+    ]));
+    page.route("**/api/content/files?*", move |_| {
+        let answers = Arc::clone(&answers);
+        async move { answers.lock().await.pop().unwrap_or(RouteAction::Abort) }
+    })
+    .await?;
+    page.goto(&env.url("/?kind=file")).await?;
+    choose_file(&page, "lease.txt", "lease").await?;
+    let description = page.get_by_label("File description (optional)");
+    description.fill("Two years with Lee").await?;
+    page.get_by_label("Prefix").fill("House/Lease").await?;
+    let send = page.get_by_role("button", Some(NameMatch::exact("Upload file")));
+    send.click().await?;
+    page.get_by_text("A search alias is too long.")
+        .wait_for()
+        .await?;
+    send.wait_for().await?;
+    assert_eq!(description.input_value().await?, "Two years with Lee");
+    assert_eq!(
+        page.get_by_label("Prefix").input_value().await?,
+        "House/Lease"
+    );
+    page.screenshots("files-upload-refused").await?;
+    send.click().await?;
+    page.get_by_text("Uploaded lease.txt").wait_for().await?;
+    send.wait_for_detached().await?;
+
+    // Nothing of it stays for the next file.
+    choose_file(&page, "ticket.txt", "x").await?;
+    send.wait_for().await?;
+    assert_eq!(description.input_value().await?, "");
+
+    // Nobody knows whether the server has it now, so nothing invites to send it again.
+    send.click().await?;
+    page.get_by_text("Could not confirm upload.")
+        .wait_for()
+        .await?;
+    assert_eq!(send.count().await?, 0);
+    page.close().await
+}
+
 #[tokio::test]
 async fn a_large_file_goes_up_in_parts_and_old_unfinished_uploads_are_gone() -> Result<()> {
     let env = WasmTestEnv::shared().await?;

@@ -14,7 +14,7 @@ use super::model::{
 };
 use super::run_tracker::{
     LeasePollOutcome, RunTrackerInner, abort_run, defer_init_action, poll_status_until_idle,
-    sleep_abortable, start_run,
+    run_seq, sleep_abortable, start_run,
 };
 use crate::api::transfers::upload::{
     AttachmentUploadMode, COMPLETION_ABORT_CONFLICT_WARNING, MAX_PART_RETRIES, PendingInitAction,
@@ -72,6 +72,10 @@ pub(crate) struct UploadController {
     pub active_file_handle: StoredValue<Option<web_sys::File>, LocalStorage>,
     pub(super) run_tracker: StoredValue<Rc<RefCell<RunTrackerInner>>, LocalStorage>,
     pub pending_replace_target: StoredValue<Option<ReplaceTarget>>,
+    /// Shows the review of the last file again. Its fields keep what the person typed.
+    review_again: Callback<()>,
+    /// The same for the form that the running upload came from.
+    reopen: StoredValue<Option<Callback<()>>>,
     /// The file that was uploaded last, to offer sharing it with the people of its document.
     pub uploaded: RwSignal<Option<UploadedFileView>>,
     pub on_reload_doc: Callback<()>,
@@ -126,6 +130,19 @@ impl UploadController {
         let run_tracker = StoredValue::new_local(Rc::new(RefCell::new(RunTrackerInner::default())));
         let pending_replace_target = StoredValue::new(Option::<ReplaceTarget>::None);
 
+        let review_again = Callback::new(move |()| {
+            let Some(file) = upload_state.get_untracked().active_file else {
+                return;
+            };
+            pending_file_handle.set_value(active_file_handle.get_value());
+            set_pending_choice.set(Some(PendingChoiceMeta {
+                filename: file.filename,
+                size_bytes: file.size_bytes,
+                replaces: None,
+                resumes: None,
+            }));
+        });
+
         Effect::new(move || {
             let _ = on_upload_busy.try_run(upload_state.get().phase.is_busy());
         });
@@ -162,6 +179,8 @@ impl UploadController {
             active_file_handle,
             run_tracker,
             pending_replace_target,
+            review_again,
+            reopen: StoredValue::new(None),
             uploaded: RwSignal::new(None),
             on_reload_doc,
             on_flash,
@@ -328,7 +347,17 @@ impl UploadController {
         };
         self.pending_file_handle.set_value(None);
         self.set_pending_choice.set(None);
-        self.start(file, target, replace_filename, description, choice.resumes);
+        // Nothing was typed for a replacement or a resumed upload.
+        let typed = matches!(target, UploadTarget::New { .. }) && choice.resumes.is_none();
+        let reopen = typed.then_some(self.review_again);
+        self.start(
+            file,
+            target,
+            replace_filename,
+            description,
+            choice.resumes,
+            reopen,
+        );
     }
 
     /// A new file as the person described it, and its description.
@@ -359,6 +388,13 @@ impl UploadController {
         self.place.chosen().is_ok() && self.new_file.chosen(sensitive).is_ok()
     }
 
+    /// The server refused to begin the upload, so the person can correct what they typed.
+    fn refused(self) {
+        if let Some(reopen) = self.reopen.try_get_value().flatten() {
+            let _ = reopen.try_run(());
+        }
+    }
+
     /// Upload it in parts, or in one request if the server has no store for parts.
     pub(crate) fn start(
         self,
@@ -367,7 +403,9 @@ impl UploadController {
         replace_filename: Option<String>,
         description: String,
         resumes: Option<StoredMultipartSession>,
+        reopen: Option<Callback<()>>,
     ) {
+        self.reopen.set_value(reopen);
         let meta = ActiveFileMeta {
             filename: file.name(),
             size_bytes: file.size() as u64,
@@ -421,6 +459,8 @@ impl UploadController {
         let Some(file) = self.active_file_handle.try_get_value().flatten() else {
             return;
         };
+        // The form can hold another file since the pause.
+        self.reopen.set_value(None);
         self.run_multipart(file, meta, state.active_session);
     }
 
@@ -440,10 +480,11 @@ impl UploadController {
             return;
         }
 
-        let was_single_shot = self
-            .run_tracker
-            .try_get_value()
-            .is_some_and(|t| abort_run(&t, UploadAbortReason::Cancel));
+        let Some(tracker) = self.run_tracker.try_get_value() else {
+            return;
+        };
+        let was_single_shot = abort_run(&tracker, UploadAbortReason::Cancel);
+        let cancelled = run_seq(&tracker);
         let session_to_abort = st.active_session;
         self.active_file_handle.set_value(None);
 
@@ -466,30 +507,37 @@ impl UploadController {
                     if !alive_tok.load(Ordering::Acquire) {
                         return;
                     }
-                    match res {
-                        Ok(()) => {
-                            remove_stored_session(session.upload_id);
-                            let saved = list_stored_sessions_for_record(uid, page);
-                            let _ = set_upload_state.try_set(UploadUiState::idle(saved));
+                    // The page can show the next upload already.
+                    let newer = run_seq(&tracker) != cancelled;
+                    let set_idle = || {
+                        remove_stored_session(session.upload_id);
+                        if newer {
+                            self.refresh_saved_sessions();
+                            return;
                         }
+                        let saved = list_stored_sessions_for_record(uid, page);
+                        let _ = set_upload_state.try_set(UploadUiState::idle(saved));
+                    };
+                    match res {
+                        Ok(()) => set_idle(),
                         Err(err) => {
                             if err.requires_auth_redirect() {
                                 let _ = on_auth_err.try_run(err);
                                 return;
                             }
                             if is_completion_abort_conflict(err.status, err.code.as_deref()) {
-                                remove_stored_session(session.upload_id);
-                                let saved = list_stored_sessions_for_record(uid, page);
-                                let _ = set_upload_state.try_set(UploadUiState::idle(saved));
+                                set_idle();
                                 let _ = on_flash
                                     .try_run(FlashMessage::err(COMPLETION_ABORT_CONFLICT_WARNING));
                                 let _ = on_reload_doc.try_run(());
                                 return;
                             }
                             if err.status == 404 || err.status == 410 {
-                                remove_stored_session(session.upload_id);
-                                let saved = list_stored_sessions_for_record(uid, page);
-                                let _ = set_upload_state.try_set(UploadUiState::idle(saved));
+                                set_idle();
+                                return;
+                            }
+                            if newer {
+                                let _ = on_flash.try_run(FlashMessage::err(err.message));
                                 return;
                             }
                             let _ = set_upload_state.try_update(|s| {
@@ -597,6 +645,9 @@ impl UploadController {
                         s.error_text = Some(err.message);
                         s.status_note = note;
                     });
+                    if !err.ambiguous {
+                        self.refused();
+                    }
                 }
             }
         });
@@ -995,8 +1046,12 @@ impl UploadController {
                                 run.finish();
                                 return;
                             }
+                            let ambiguous = err.ambiguous;
                             fail_terminal(err.message, None);
                             run.finish();
+                            if !ambiguous {
+                                self.refused();
+                            }
                             return;
                         }
                     }
