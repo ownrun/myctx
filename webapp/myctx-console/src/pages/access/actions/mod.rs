@@ -111,7 +111,7 @@ pub fn ActionsView(
                 let query = StoredValue::new(ActionsQuery {
                     assistant: assistant.get(),
                     access_only: access_only.get().then_some(true),
-                    before: None,
+                    cursor: None,
                 });
                 view! {
                     <Loaded
@@ -140,7 +140,7 @@ fn ActionList(
     on_auth_err: Callback<ApiClientError>,
 ) -> impl IntoView {
     let rows = RwSignal::new(first.actions);
-    let next = RwSignal::new(first.next);
+    let next = RwSignal::new(first.next_cursor);
     let section = NodeRef::<leptos::html::Section>::new();
     Effect::new(move || {
         if let Some(section) = section.get()
@@ -168,12 +168,12 @@ fn ActionList(
             <LoadMore
                 more=Signal::derive(move || next.get().is_some())
                 load=move || {
-                    let query = ActionsQuery { before: next.get(), ..query.get_value() };
+                    let query = ActionsQuery { cursor: next.get(), ..query.get_value() };
                     api.with_value(|api| api.actions(&query))
                 }
                 on_page=move |page: ActionsResponse| {
                     rows.update(|rows| rows.extend(page.actions));
-                    next.set(page.next);
+                    next.set(page.next_cursor);
                 }
                 on_auth_err
             />

@@ -9,7 +9,7 @@ use myctx_browser_tests::fixtures::{
 use myctx_browser_tests::{NameMatch, RouteAction, WasmTestEnv};
 use myctx_console_api::access::{
     CircleEnvelope, CircleView, CirclesListResponse, ConfirmCircleRequest, CreateCircleRequest,
-    InviteCircleMemberRequest,
+    InviteCircleMemberRequest, RemoveCircleMemberResponse,
 };
 use tokio::sync::{Mutex, Notify, watch};
 
@@ -210,6 +210,69 @@ async fn stalled_circle_mutation_times_out_into_reconciliation_lock_and_unlocks_
     page.close().await
 }
 
+/// Somebody who only reads can still leave a circle that its owner archived.
+#[tokio::test]
+async fn a_member_leaves_an_archived_circle() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    page.route_json("**/api/me", signed_in_me()?).await?;
+    page.route_json("**/api/content/overview*", empty_overview()?)
+        .await?;
+    let mut attic = circle_view(
+        "attic",
+        "Old things",
+        vec![
+            circle_member_view("alice", myctx_types::AclRole::Read)?,
+            circle_member_view("bob", myctx_types::AclRole::Owner)?,
+        ],
+    )?;
+    attic.my_role = myctx_types::AclRole::Read;
+    attic.archived_at = Some(myctx_browser_tests::fixtures::utc_ts(
+        2026, 12, 20, 12, 0, 0,
+    ));
+    let mut response = empty_circles_response()?;
+    response.circles = vec![attic];
+    page.route_json("**/api/circles*", response).await?;
+    page.route("**/api/circles/attic/members/alice", |req| async move {
+        match req.post_data_as::<ConfirmCircleRequest>() {
+            Ok(sent) if req.method == "DELETE" && sent.seen.is_some() => {
+                RouteAction::json(RemoveCircleMemberResponse {
+                    removed: true,
+                    circle: None,
+                })
+            }
+            _ => asks_first(
+                &"a".repeat(64),
+                "Leave the circle attic",
+                "Everything stays in the circle.",
+                &[],
+            ),
+        }
+    })
+    .await?;
+
+    page.goto(&env.url("/?tab=circles&circle=attic")).await?;
+    let danger = page.get_by_role("region", Some(NameMatch::exact("Danger zone")));
+    danger
+        .get_by_role("button", Some(NameMatch::exact("Leave")))
+        .click()
+        .await?;
+    assert_eq!(danger.get_by_role("button", None).count().await?, 1);
+    let dialog = page.get_by_role("dialog", None);
+    dialog
+        .get_by_text("Everything stays in the circle.")
+        .wait_for()
+        .await?;
+    dialog
+        .get_by_role("button", Some(NameMatch::exact("Leave Circle")))
+        .click()
+        .await?;
+    page.get_by_text("Left circle \"attic\".")
+        .wait_for()
+        .await?;
+    page.close().await
+}
+
 #[tokio::test]
 async fn circles_crud_creates_circle_archives_toggles_archived_list_and_restores() -> Result<()> {
     let env = WasmTestEnv::shared().await?;
@@ -382,7 +445,12 @@ async fn circles_crud_creates_circle_archives_toggles_archived_list_and_restores
         .click()
         .await?;
     let archive_dialog = page.get_by_role("dialog", Some(NameMatch::contains("Archive circle")));
-    archive_dialog.wait_for().await?;
+    archive_dialog
+        .get_by_text(NameMatch::contains(
+            "Members lose access to what they can open only through it.",
+        ))
+        .wait_for()
+        .await?;
     archive_dialog
         .get_by_role("button", Some(NameMatch::exact("Archive Circle")))
         .click()
@@ -403,6 +471,9 @@ async fn circles_crud_creates_circle_archives_toggles_archived_list_and_restores
 
     // 4. Open archived circle and restore it. It holds a sensitive record, so the console asks first.
     archived_row.click().await?;
+    page.get_by_text("Restore the circle and add another owner before leaving.")
+        .wait_for()
+        .await?;
     page.get_by_role("button", Some(NameMatch::exact("Restore")))
         .click()
         .await?;

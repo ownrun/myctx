@@ -1022,14 +1022,7 @@ blob_dir = "{}"
         assert!(me_body.get("admin_ui_enabled").is_none());
 
         // 3. Content & auth API endpoints are mounted (401 when signed out).
-        for path in [
-            "/api/auth",
-            "/api/auth/sessions",
-            "/api/auth/identities",
-            "/api/auth/activity",
-            "/api/content/overview",
-            "/api/content/records",
-        ] {
+        for path in ["/api/auth", "/api/content/overview", "/api/content/records"] {
             let resp = app
                 .clone()
                 .oneshot(Request::builder().uri(path).body(Body::empty())?)
@@ -1054,6 +1047,9 @@ blob_dir = "{}"
             (Method::POST, "/api/admin/users"),
             (Method::GET, "/api/admin/invites"),
             (Method::POST, "/api/auth/sessions/revoke-all"),
+            (Method::GET, "/api/auth/sessions"),
+            (Method::GET, "/api/auth/identities"),
+            (Method::GET, "/api/auth/activity"),
             (
                 Method::POST,
                 "/api/auth/sessions/01950000-0000-7000-8000-000000000001/revoke",

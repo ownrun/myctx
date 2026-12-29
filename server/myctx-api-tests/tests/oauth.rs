@@ -874,7 +874,7 @@ pub async fn console_providers(env: &TestServer) -> Result<()> {
 
     let ids_resp: Value = srv
         .http
-        .get(format!("{}/api/auth/identities", srv.server_url))
+        .get(format!("{}/api/auth", srv.server_url))
         .header(header::COOKIE, &fresh_cookie)
         .send()
         .await?

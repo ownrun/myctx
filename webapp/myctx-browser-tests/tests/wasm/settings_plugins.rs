@@ -13,7 +13,7 @@ use myctx_console_api::DeletedResponse;
 use myctx_console_api::plugins::{
     DraftEnvelope, PaperlessTestResponse, PasswordAnswerView, PasswordListResponse,
     PasswordListView, PasswordRequestView, PluginDefaultsView, PluginDraftView, PluginEnvelope,
-    PluginKindWire, PluginPayload, PluginToggleResponse, PluginView,
+    PluginKindWire, PluginPayload, PluginToggleResponse, PluginView, SyncModeWire,
 };
 use myctx_types::PluginUuid;
 use serde_json::json;
@@ -319,6 +319,32 @@ async fn settings_plugins_fix_button_opens_edit_focuses_password_and_warns_on_se
         .wait_for()
         .await?;
 
+    page.close().await
+}
+
+/// The server refuses to sync a paused mailbox.
+#[tokio::test]
+async fn a_paused_mailbox_offers_no_sync() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let id = PluginUuid::parse("01950000-0000-7000-8000-00000000e102")?;
+    let mut plugin = imap_plugin_view(id, "Personal Mail", vec!["INBOX"]);
+    plugin.sync_mode = SyncModeWire::Auto;
+    let sync = page.get_by_role("button", Some(NameMatch::exact("Sync now")));
+    for (enabled, toggle, offers) in [(true, "Pause", 1), (false, "Resume", 0)] {
+        plugin.enabled = enabled;
+        setup_plugins_base_routes(&page, vec![plugin.clone()]).await?;
+        page.goto(&env.url("/?tab=plugins")).await?;
+        page.locator(".plugin-row-trigger")
+            .filter_has_text("Personal Mail")
+            .click()
+            .await?;
+        page.locator(".editor-actions")
+            .get_by_role("button", Some(NameMatch::exact(toggle)))
+            .wait_for()
+            .await?;
+        assert_eq!(sync.count().await?, offers, "{toggle}");
+    }
     page.close().await
 }
 

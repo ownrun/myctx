@@ -53,24 +53,15 @@ endpoints! {
     pub const GET_AUTH:
         Endpoint<(), (), NoBody, AuthInfoResponse> =
         Endpoint::get("/api/auth");
-    pub const LIST_SESSIONS:
-        Endpoint<(), (), NoBody, AuthSessionsResponse> =
-        Endpoint::get("/api/auth/sessions");
     pub const REVOKE_SESSION:
         Endpoint<SessionUuid, (), EmptyJson, OkResponse> =
         Endpoint::delete("/api/auth/sessions/{id}");
-    pub const LIST_IDENTITIES:
-        Endpoint<(), (), NoBody, AuthIdentitiesResponse> =
-        Endpoint::get("/api/auth/identities");
     pub const LINK_IDENTITY:
         Endpoint<(), (), LinkIdentityPayload, LinkIdentityResponse> =
         Endpoint::post("/api/auth/identities/link");
     pub const UNLINK_IDENTITY:
         Endpoint<String, (), EmptyJson, OkResponse> =
         Endpoint::delete("/api/auth/identities/{id}");
-    pub const LIST_AUTH_ACTIVITY:
-        Endpoint<(), (), NoBody, AuthActivityResponse> =
-        Endpoint::get("/api/auth/activity");
 
     // Assistants, their limits, questions and approvals
 

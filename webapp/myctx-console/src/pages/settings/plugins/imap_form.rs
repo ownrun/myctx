@@ -450,7 +450,7 @@ pub(super) fn ImapPluginEditor(
                             let is_enabled = src.enabled;
                             view! {
                                 <div class="editor-actions">
-                                    {is_auto.then(|| view! {
+                                    {(is_auto && is_enabled).then(|| view! {
                                         <button
                                             type="button"
                                             class="btn btn-sm"

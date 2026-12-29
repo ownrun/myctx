@@ -13,8 +13,8 @@ pub struct ActionsQuery {
     /// Only what changed who can open something.
     #[serde(deserialize_with = "deserialize_opt_query_bool")]
     pub access_only: Option<bool>,
-    /// `next` of the page before.
-    pub before: Option<CallUuid>,
+    /// `next_cursor` of the page before.
+    pub cursor: Option<CallUuid>,
 }
 
 /// What the assistants of the person changed, the latest first.
@@ -22,7 +22,7 @@ pub struct ActionsQuery {
 pub struct ActionsResponse {
     pub actions: Vec<ActionView>,
     /// Missing on the last page.
-    pub next: Option<CallUuid>,
+    pub next_cursor: Option<CallUuid>,
 }
 
 /// One call of an assistant, or one click that allowed what it asked for.

@@ -309,6 +309,12 @@ pub struct TrashEntryView {
     pub other_owners: bool,
 }
 
+/// The details of "not found" for an owner of a deleted record, who can restore it until then.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InTrashView {
+    pub purge_at: Timestamp,
+}
+
 /// What should be gone already, because the clean-up did not run.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OverdueTrashView {

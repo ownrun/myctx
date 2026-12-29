@@ -417,6 +417,29 @@ async fn a_writer_cannot_delete_and_gets_no_rights_on_files_of_others() -> Resul
 }
 
 #[tokio::test]
+async fn an_owner_reads_that_a_document_is_in_the_trash() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    open_document(&env, &page, &insurance()?, "reader").await?;
+    page.route(format!("**/api/content/records/{DOC}*"), |_| async {
+        let mut gone = api_error("This is in the trash. You can restore it there.");
+        gone.error.details = Some(json!({ "purge_at": "2027-03-04T12:00:00Z" }));
+        RouteAction::json_status(404, gone)
+    })
+    .await?;
+    page.reload().await?;
+    page.get_by_text("This document is in the trash. You can restore it until Mar 4, 2027.")
+        .wait_for()
+        .await?;
+    page.get_by_role("link", Some(NameMatch::exact("Open the trash")))
+        .click()
+        .await?;
+    page.wait_for_url(|url| url.query() == Some("tab=trash"))
+        .await?;
+    page.close().await
+}
+
+#[tokio::test]
 async fn a_document_that_is_gone_leaves_no_text_in_the_tab() -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;

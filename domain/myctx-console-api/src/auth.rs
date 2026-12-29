@@ -128,22 +128,6 @@ pub struct AuthInfoResponse {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AuthSessionsResponse {
-    pub current_session_id: SessionUuid,
-    pub sessions: Vec<WebSessionView>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AuthIdentitiesResponse {
-    pub identities: Vec<UserIdentityView>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct AuthActivityResponse {
-    pub entries: Vec<AuthAuditEntryView>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LinkIdentityPayload {
     pub provider_id: OidcProviderId,

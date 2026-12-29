@@ -365,6 +365,16 @@ pub async fn plugins_ui_and_sync(
         .await?;
     assert_eq!(test_body["folders"], json!(["INBOX", "School"]));
 
+    // A mailbox set to manual does not sync here either.
+    let refused = alice_web
+        .post_json(
+            &format!("/api/plugins/{plugin_id}/sync"),
+            json!({}),
+            StatusCode::BAD_REQUEST,
+        )
+        .await?;
+    assert!(refused.to_string().contains("automatic sync"), "{refused}");
+    sync_by_itself(&alice_web, &plugin_id.to_string()).await?;
     let queued = get_user_plugin(
         &Connections::new(env.pools.clone(), mock_plugins()),
         &alice(env),
@@ -474,11 +484,6 @@ pub async fn plugins_ui_and_sync(
         env.sync_engine.sync_due_plugins().await?.is_empty(),
         "a finished sync must set the next time"
     );
-    sqlx::query(set_mode)
-        .bind(plugin_id)
-        .bind("manual")
-        .execute(&env.ephemeral_admin_pool)
-        .await?;
 
     // Re-sync is incremental & idempotent
     let sync_again_body = alice_web
@@ -490,6 +495,11 @@ pub async fn plugins_ui_and_sync(
         .await?;
     assert_eq!(sync_again_body["outcome"]["imported_documents"], 0);
     assert_eq!(sync_again_body["outcome"]["fetched_messages"], 0);
+    sqlx::query(set_mode)
+        .bind(plugin_id)
+        .bind("manual")
+        .execute(&env.ephemeral_admin_pool)
+        .await?;
 
     // PUT leaving password blank MUST FAIL if host changes
     let host_swap_body = alice_web

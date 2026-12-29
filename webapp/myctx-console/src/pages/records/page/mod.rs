@@ -30,7 +30,7 @@ pub use self::model::*;
 use self::toolbar::ReaderTopbar;
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::app::AppOverlayState;
-use crate::components::Place;
+use crate::components::{Place, RouteLink};
 use crate::editor::EditorState;
 use crate::pages::access::sharing::AccessPanel;
 use crate::pages::records::attachments::{AttachmentsPanel, DocumentsPanel};
@@ -40,7 +40,7 @@ use crate::pages::records::relations::RelationsPanel;
 use crate::routes::{ConsoleRoute, FeedStatusFilter, FlashMessage};
 use crate::ui::{
     AliveGuard, CopyFeedback, FileDropTracker, FilePreviewModal, FlashError, GenCounter, Icon,
-    IconName, IconSize, PreviewTarget, has_blocking_dialog, is_typing_target,
+    IconName, IconSize, PreviewTarget, format_short_date_ts, has_blocking_dialog, is_typing_target,
 };
 
 /// The page of one document or file.
@@ -515,13 +515,22 @@ pub fn RecordPageView(
 
     let doc_load_phase = Memo::new(move |_| match doc_state.get() {
         None => DocLoadPhase::Loading,
-        Some(Err(err)) if err.status == 404 => DocLoadPhase::Error(format!(
-            "This {} does not exist, or you have no access to it.",
-            kind.as_str()
-        )),
+        Some(Err(err)) if err.status == 404 => {
+            let kind = kind.as_str();
+            DocLoadPhase::Error(match err.in_trash_until() {
+                Some(purge_at) => format!(
+                    "This {kind} is in the trash. You can restore it until {}.",
+                    format_short_date_ts(purge_at, None)
+                ),
+                None => format!("This {kind} does not exist, or you have no access to it."),
+            })
+        }
         Some(Err(err)) => DocLoadPhase::Error(err.message),
         Some(Ok(_)) => DocLoadPhase::Ready,
     });
+    let in_trash = move || {
+        doc_state.with(|state| matches!(state, Some(Err(err)) if err.in_trash_until().is_some()))
+    };
     // Only a document takes a file that is dropped anywhere on its page.
     let can_drop = move || {
         kind == RecordKind::Document
@@ -613,6 +622,11 @@ pub fn RecordPageView(
                                 })}
                                 <div class="reader-doc-sheet">
                                     <FlashError message=message extra_class="reader-inline-flash" />
+                                    {in_trash().then(|| view! {
+                                        <RouteLink route=ConsoleRoute::Trash on_navigate class="btn">
+                                            "Open the trash"
+                                        </RouteLink>
+                                    })}
                                     <button type="button" class="btn btn-primary" on:click=move |_| load_document()>
                                         <Icon name=IconName::Refresh size=IconSize::Sm />
                                         <span>"Retry"</span>

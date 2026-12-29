@@ -305,8 +305,10 @@ impl PluginSyncEngine {
         if audit.actor == PluginAuditActor::Scheduler && current.updated_at != listed.updated_at {
             return Ok(None);
         }
-        if matches!(audit.actor, PluginAuditActor::McpClient(_))
-            && current.settings.sync_mode == SyncMode::Manual
+        if matches!(
+            audit.actor,
+            PluginAuditActor::McpClient(_) | PluginAuditActor::Ui
+        ) && current.settings.sync_mode == SyncMode::Manual
         {
             return Err(anyhow::anyhow!("Plugin is configured for on-demand access"));
         }

@@ -419,6 +419,49 @@ async fn run_flow_15a_circles_api(
             .any(|c| c["name"] == CIRCLE_NAME && c["archived_at"].is_string()),
         "include_archived=true must include owner's archived circle"
     );
+    // Its other members see it too, but not somebody else.
+    let attic = json!({ "name": "flow15-attic" });
+    alice
+        .post_json("/api/circles", attic, StatusCode::CREATED)
+        .await?;
+    let member = json!({ "member": env.bob_role, "role": "read" });
+    alice
+        .post_status(
+            "/api/circles/flow15-attic/members",
+            member,
+            StatusCode::CREATED,
+        )
+        .await?;
+    alice
+        .post_json(
+            "/api/circles/flow15-attic/archive",
+            json!({}),
+            StatusCode::OK,
+        )
+        .await?;
+    let archived = async |web: &WebClient<'_>| {
+        let list = web.get_json("/api/circles?include_archived=true").await?;
+        let circles = json_arr(&list, "circles")?;
+        let attic = circles.iter().find(|c| c["name"] == "flow15-attic");
+        anyhow::Ok(attic.map(|c| (c["archived_at"].is_string(), c["my_role"].clone())))
+    };
+    assert_eq!(archived(bob).await?, Some((true, json!("read"))));
+    assert_eq!(archived(kid).await?, None);
+    // They can leave it. The last owner cannot.
+    let member = |name: &str| format!("/api/circles/flow15-attic/members/{name}");
+    bob.change(Method::DELETE, &member(&env.bob_role), json!({}))
+        .await?;
+    assert_eq!(archived(bob).await?, None);
+    alice
+        .expect_err(
+            Method::DELETE,
+            &member(&env.alice_role),
+            Some(json!({})),
+            StatusCode::CONFLICT,
+            "last_owner_protected",
+        )
+        .await?;
+    assert_eq!(archived(alice).await?, Some((true, json!("owner"))));
 
     // 15.3 `orient` names the archived circles of an owner, and everybody that a record can be shared with.
     let start = env.tool_ok(alice_jwt, "orient", json!({})).await?;

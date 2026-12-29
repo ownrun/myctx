@@ -286,6 +286,9 @@ async fn removed_admin_and_broker_routes_return_404_and_auth_routes_require_sess
             axum::http::Method::POST,
             format!("/api/auth/sessions/{sample_id}/revoke"),
         ),
+        (axum::http::Method::GET, "/api/auth/sessions".to_string()),
+        (axum::http::Method::GET, "/api/auth/identities".to_string()),
+        (axum::http::Method::GET, "/api/auth/activity".to_string()),
     ];
 
     for (method, path) in &removed_endpoints {
@@ -309,12 +312,10 @@ async fn removed_admin_and_broker_routes_return_404_and_auth_routes_require_sess
     let protected_auth_endpoints = [
         (axum::http::Method::GET, "/api/auth".to_string()),
         (axum::http::Method::POST, "/api/auth/logout-all".to_string()),
-        (axum::http::Method::GET, "/api/auth/sessions".to_string()),
         (
             axum::http::Method::DELETE,
             format!("/api/auth/sessions/{sample_id}"),
         ),
-        (axum::http::Method::GET, "/api/auth/identities".to_string()),
         (
             axum::http::Method::POST,
             "/api/auth/identities/link".to_string(),
@@ -323,7 +324,6 @@ async fn removed_admin_and_broker_routes_return_404_and_auth_routes_require_sess
             axum::http::Method::DELETE,
             "/api/auth/identities/abc".to_string(),
         ),
-        (axum::http::Method::GET, "/api/auth/activity".to_string()),
     ];
 
     for (method, path) in &protected_auth_endpoints {
