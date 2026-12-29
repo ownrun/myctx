@@ -10,10 +10,10 @@ use web_sys::Blob;
 
 use crate::api::error::{ApiClientError, Effect, parse_and_validate_uploaded_file_for_effect};
 
-/// Server route timeout groups (mirroring `server/myctx-routes/src/routes/`).
+/// Server route timeout groups (mirroring `server/myctx-routes/src/`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RouteGroup {
-    /// Standard console API routes (server timeout in `server/myctx-routes/src/routes/mod.rs`).
+    /// Standard console API routes (server timeout in `server/myctx-routes/src/console.rs`).
     Api,
     /// Slow external-plugin routes (server timeout in `server/myctx-routes/src/plugins.rs`).
     Slow,

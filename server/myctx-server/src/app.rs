@@ -403,11 +403,6 @@ blob_dir = "{}"
             www,
             r#"Bearer realm="myctx", resource_metadata="https://ctx.example.com/.well-known/oauth-protected-resource/mcp", scope="context:read""#
         );
-        assert!(www.contains(
-            r#"resource_metadata="https://ctx.example.com/.well-known/oauth-protected-resource/mcp""#
-        ));
-        assert!(www.contains(r#"scope="context:read""#));
-        assert!(!www.contains("vault:read"));
         assert_eq!(
             resp_mcp
                 .headers()

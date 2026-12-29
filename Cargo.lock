@@ -3593,7 +3593,6 @@ dependencies = [
  "age",
  "anyhow",
  "axum",
- "http",
  "jsonwebtoken",
  "myctx-access",
  "myctx-auth",
@@ -3623,7 +3622,6 @@ dependencies = [
  "tower",
  "tracing",
  "url",
- "uuid",
  "zeroize",
 ]
 

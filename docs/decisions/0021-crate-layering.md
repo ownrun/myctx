@@ -115,7 +115,7 @@ Some pairs are easy to confuse:
 | Pair | First | Second |
 | --- | --- | --- |
 | `myctx-console-api` and `myctx-routes` | The form: paths, requests and answers as plain types. Both the browser and the server use it | The work: checks the session, calls a service, answers. Also serves sign-in and file links, which are not part of the console. Only the server has it |
-| `myctx-routes` and `myctx-mcp` | Every web address with its limits. For `/mcp` it checks the token | What assistants can do there: the tools and their instructions |
+| `myctx-routes` and `myctx-mcp` | Every web address with its limits. For `/mcp` it also checks the token and which websites may call it | What assistants can do there: the tools and their instructions |
 | `myctx-routes` and `myctx-server` | What the server answers | Reads the settings, creates the services and starts everything. It adds no address and no limit |
 | `myctx-plugin-imap` and `myctx-plugins` | Everything special to IMAP. It gets one login, talks to the mailbox and returns messages | The same for every system: keeps the logins, runs the sync, creates the records |
 | `myctx-plugins` and `myctx-transfers` | Data between myctx and another system | Files between myctx and a person or an assistant. A plugin also saves its files with it |

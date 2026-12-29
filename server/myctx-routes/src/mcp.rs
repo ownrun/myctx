@@ -26,7 +26,7 @@ const HEADER_MCP_METHOD: HeaderName = HeaderName::from_static("mcp-method");
 const HEADER_MCP_NAME: HeaderName = HeaderName::from_static("mcp-name");
 const HEADER_LAST_EVENT_ID: HeaderName = HeaderName::from_static("last-event-id");
 
-/// Bearer auth -> concurrency/timeout -> security headers -> strict CORS.
+/// A request passes CORS, the headers, the time limit, the number of requests at once, and then the check of the token.
 pub fn router<M>(sign_in: SignInState, service: M) -> Result<Router>
 where
     M: Service<Request<Body>, Error = Infallible> + Clone + Send + Sync + 'static,

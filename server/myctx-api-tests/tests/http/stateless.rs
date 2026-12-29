@@ -25,10 +25,14 @@ fn alice_with(env: &TestServer, scopes: EffectiveScopes) -> Caller {
     Caller::new(env.alice_id, scopes, "claude-mcp")
 }
 
-fn replica_app(env: &TestServer, files: &Arc<FilesState>) -> anyhow::Result<Router> {
+fn replica_app(
+    env: &TestServer,
+    files: &Arc<FilesState>,
+    pools: &DbPools,
+) -> anyhow::Result<Router> {
     build_app(ServerComponents {
         config: env.config.clone(),
-        pools: env.pools.clone(),
+        pools: pools.clone(),
         oauth: env.oauth.clone(),
         files: files.clone(),
         plugins: None,
@@ -78,7 +82,7 @@ async fn put_upload_raw_enforces_origin_headers_and_token_checks(
     env: &TestServer,
     state: &Arc<FilesState>,
 ) -> anyhow::Result<()> {
-    let app = replica_app(env, state)?;
+    let app = replica_app(env, state, &env.pools)?;
     let caps = state.links();
 
     let request = MintUploadRequest {
@@ -230,7 +234,7 @@ async fn cap_multipart_init_route_enforces_csrf_schema_and_reverts_cap_on_local_
     env: &TestServer,
     state: &Arc<FilesState>,
 ) -> anyhow::Result<()> {
-    let app = replica_app(env, state)?;
+    let app = replica_app(env, state, &env.pools)?;
     let caps = state.links();
     let (tok, _) = caps
         .mint_upload(MintUploadRequest {
@@ -417,7 +421,9 @@ async fn shared_state(
     )
     .execute(&env.ephemeral_admin_pool)
     .await?;
-    let interrupted = replica_app(env, peer)?.oneshot(upload()?).await?;
+    let interrupted = replica_app(env, peer, peer_pools)?
+        .oneshot(upload()?)
+        .await?;
     sqlx::raw_sql(
         "DROP TRIGGER disconnect_test_claim ON mcp.file_links;
          DROP FUNCTION mcp.disconnect_test_claim()",
@@ -455,8 +461,8 @@ async fn shared_state(
             ),
         ))?;
     let (first, second) = tokio::try_join!(
-        replica_app(env, peer)?.oneshot(form),
-        replica_app(env, &Arc::new(issuer.clone()))?.oneshot(upload()?)
+        replica_app(env, peer, peer_pools)?.oneshot(form),
+        replica_app(env, &Arc::new(issuer.clone()), &env.pools)?.oneshot(upload()?)
     )?;
     assert!(
         matches!(
@@ -469,7 +475,10 @@ async fn shared_state(
     );
     drop((first, second));
     assert_eq!(
-        replica_app(env, peer)?.oneshot(upload()?).await?.status(),
+        replica_app(env, peer, peer_pools)?
+            .oneshot(upload()?)
+            .await?
+            .status(),
         StatusCode::CONFLICT
     );
     assert_eq!(
@@ -555,7 +564,7 @@ async fn shared_state(
             .await;
         assert!(err.is_err());
     }
-    let exhausted = replica_app(env, peer)?
+    let exhausted = replica_app(env, peer, peer_pools)?
         .oneshot(Request::get(format!("/u/{retry_token}")).body(Body::empty())?)
         .await?;
     assert_eq!(exhausted.status(), StatusCode::GONE);
@@ -594,12 +603,12 @@ async fn shared_state(
             .header(header::AUTHORIZATION, format!("Bearer {download}"))
             .body(Body::empty())
     };
-    let app = replica_app(env, &Arc::new(issuer))?;
+    let app = replica_app(env, &Arc::new(issuer), &env.pools)?;
     let mut range = fetch()?;
     range
         .headers_mut()
         .insert(header::RANGE, "bytes=0-2".parse()?);
-    let response = replica_app(env, peer)?.oneshot(range).await?;
+    let response = replica_app(env, peer, peer_pools)?.oneshot(range).await?;
     assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
     assert_eq!(
         &axum::body::to_bytes(response.into_body(), 3).await?[..],
@@ -611,7 +620,10 @@ async fn shared_state(
     );
     peer_pools.close().await;
     assert_eq!(
-        replica_app(env, peer)?.oneshot(upload()?).await?.status(),
+        replica_app(env, peer, peer_pools)?
+            .oneshot(upload()?)
+            .await?
+            .status(),
         StatusCode::SERVICE_UNAVAILABLE
     );
     sqlx::query("UPDATE context.users SET enabled=false WHERE id=$1")

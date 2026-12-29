@@ -52,7 +52,7 @@ pub struct WebServer<M> {
     pub files: Arc<FilesState>,
     /// Without it, plugins are off.
     pub plugins: Option<PluginsHandle>,
-    /// Answers assistants at `/mcp`, after their token was checked.
+    /// Answers assistants at `/mcp`. Requests without a token only get this far if the list of tools is public.
     pub mcp: M,
     pub ready: ReadyCheck,
 }
