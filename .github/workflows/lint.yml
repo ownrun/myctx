@@ -1,6 +1,6 @@
 name: Lint
 
-# Checks that do not run the product. CI calls this file for every pull request and commit on main.
+# Checks that do not run the product. Every CI run calls this file.
 on:
   workflow_call:
 

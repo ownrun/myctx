@@ -15,10 +15,12 @@ cargo bench --locked -p myctx-api-tests --bench search
 Add `--docs 400 --samples 2` for a smoke test. To compare two checkouts, pass
 `--save /tmp/base.json` in the first and `--baseline /tmp/base.json` in the
 second. The [workflow](../../../.github/workflows/search-benchmarks.yml) does
-this for pull requests that change search code or migrations, copying the
-benchmark into the base revision so both revisions answer the same requests.
-If it does not compile there, the base revision runs its own benchmark.
-Start it manually after other changes or to try another size.
+this for pull requests that change the code or the main rules behind the
+measured requests. It copies the benchmark into the base revision, so both
+revisions answer the same requests. If it does not compile there, the base revision runs
+its own benchmark.
+Start it manually after other changes, such as a migration that changes an
+index, or to try another size.
 
 The [fixture](search/fixture.sql) owns the data. Most documents have few
 files and a small tail holds most attached files and long extracted pages.

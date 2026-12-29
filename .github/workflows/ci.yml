@@ -12,10 +12,11 @@ on:
 permissions:
   contents: read
 
-# A new push to a pull request cancels its older run. Runs on main always finish.
+# A new push to a pull request cancels its older run. On main, a started run finishes. Of the commits
+# that wait meanwhile, only the newest runs. GitHub shows the others as cancelled.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: true
+  group: ci-${{ github.event.pull_request.number || (github.event_name == 'push' && 'main') || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # This file decides what runs and gives the final result. The checks are in the files it calls.
 # CONTRIBUTING.md says which ones match your change and what they need.
@@ -24,7 +25,8 @@ jobs:
     name: Choose what to run
     runs-on: ubuntu-26.04
     outputs:
-      # Outside of pull requests the package is always built.
+      # Outside of pull requests everything runs.
+      code: ${{ steps.changes.outputs.code || 'true' }}
       package: ${{ steps.changes.outputs.package || 'true' }}
       candidate: ${{ steps.release.outputs.candidate }}
       postgres_image: ${{ steps.database.outputs.image }}
@@ -36,25 +38,27 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # Building the package is slow. Every other job runs for each pull request.
-      - name: Check if the pull request needs a package
+      # Lint always runs. The other jobs run unless only Markdown changed. The package is slow to build, so a
+      # pull request builds it only for changes of the packaging, and for migrations: the package upgrades the
+      # last release, and a migration cannot be edited after the merge. Main always builds it.
+      - name: Check what the pull request changes
         id: changes
         if: github.event_name == 'pull_request'
         uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         with:
           token: "" # Compare the local checkout, which also lists the old path of a moved file.
           filters: |
+            code:
+              - "!**/*.md"
+              - docs/actions.md # A server test reads it.
             package:
               - .dockerignore
               - server.json
               - .github/workflows/package.yml
               - .github/workflows/release.yml
               - .github/release/**
-              - database/**
+              - database/sql/migrations/**
               - e2e/**
-              - server/myctx-admin/src/**
-              - server/myctx-config/src/**
-              - server/myctx-keyfiles/src/**
               - demo/**
               - self-hosting/**
 
@@ -79,6 +83,7 @@ jobs:
   database:
     name: Database
     needs: plan
+    if: needs.plan.outputs.code == 'true'
     uses: ./.github/workflows/database.yml
     with:
       postgres_image: ${{ needs.plan.outputs.postgres_image }}
@@ -86,6 +91,7 @@ jobs:
   server:
     name: Server
     needs: plan
+    if: needs.plan.outputs.code == 'true'
     uses: ./.github/workflows/server.yml
     with:
       postgres_image: ${{ needs.plan.outputs.postgres_image }}
@@ -93,6 +99,7 @@ jobs:
   frontend:
     name: Frontend
     needs: plan
+    if: needs.plan.outputs.code == 'true'
     uses: ./.github/workflows/frontend.yml
     with:
       postgres_image: ${{ needs.plan.outputs.postgres_image }}
@@ -100,7 +107,7 @@ jobs:
   package:
     name: Package
     needs: plan
-    if: needs.plan.outputs.package == 'true'
+    if: needs.plan.outputs.code == 'true' && needs.plan.outputs.package == 'true'
     uses: ./.github/workflows/package.yml
     with:
       candidate: ${{ needs.plan.outputs.candidate == 'true' }}
