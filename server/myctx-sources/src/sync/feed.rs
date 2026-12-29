@@ -488,7 +488,7 @@ impl SourceSyncEngine {
                 imap_cfg,
                 &creds,
                 &search_req,
-                &self.config.sources.allowed_private_hosts,
+                &self.options.allowed_private_hosts,
             )
             .await
         {
@@ -582,7 +582,7 @@ impl SourceSyncEngine {
                 &creds,
                 filters.query.as_deref(),
                 per_source_limit,
-                &self.config.sources.allowed_private_hosts,
+                &self.options.allowed_private_hosts,
             )
             .await
         {
@@ -664,7 +664,7 @@ impl SourceSyncEngine {
                 &imap_cfg,
                 &creds,
                 &effective_req,
-                &self.config.sources.allowed_private_hosts,
+                &self.options.allowed_private_hosts,
             )
             .await?;
 
@@ -754,8 +754,8 @@ impl SourceSyncEngine {
                 &imap_cfg,
                 &creds,
                 message,
-                self.config.sources.max_message_bytes,
-                &self.config.sources.allowed_private_hosts,
+                self.options.max_message_bytes,
+                &self.options.allowed_private_hosts,
             )
             .await?;
 

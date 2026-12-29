@@ -41,9 +41,7 @@ tracing = { workspace = true }
 url = { workspace = true }
 
 [dev-dependencies]
-myctx-config = { workspace = true }
 myctx-db = { workspace = true }
-myctx-sealing = { workspace = true }
 age = { workspace = true }
 anyhow = { workspace = true }
 jsonwebtoken = { workspace = true }

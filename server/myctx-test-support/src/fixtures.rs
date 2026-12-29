@@ -31,7 +31,7 @@ use myctx_requests::Requests;
 use myctx_schema_tests::{TestDatabase, begin_role_tx, isolated};
 use myctx_sealing::{SealedKey, new_identity};
 use myctx_search::Search;
-use myctx_server::options::{file_options, http_options, mcp_options, oauth_options};
+use myctx_server::options::{file_options, http_options, mcp_options, oauth_options, sync_options};
 use myctx_sources::{Connections, SourceSyncEngine};
 use myctx_transfers::{FileTransfers, FilesState};
 use myctx_types::{
@@ -391,7 +391,7 @@ max_initial_messages = 25
             registry,
         ));
         let sync_engine = Arc::new(SourceSyncEngine::with_transports(
-            config.clone(),
+            sync_options(&config),
             pools.clone(),
             blobs.clone(),
             Arc::new(MockImapTransport),
