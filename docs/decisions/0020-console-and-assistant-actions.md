@@ -23,8 +23,8 @@ assistant could make somebody an owner without a question, although nobody can u
    | --- | --- | --- |
    | 1 | Work with ordinary records, archive anything or restore a record from the archive, stop sharing, and use mail and Paperless or find a login once the person has turned that on | It happens at once |
    | 2 | Read or edit something sensitive | **approval:** the person allows it for a time that they choose. A new sensitive record needs none |
-   | 3 | Give somebody more: share or move something sensitive, invite somebody to a circle that holds it, restore such a circle, make it ordinary, add an owner to a record or circle that exists, turn on joint ownership of a circle that exists. Or change the rights of the assistant, or show it one secret of a password manager | **click:** the page shows this one change, and the person allows or denies it |
-   | 4 | Lose something: delete, leave, step down as an owner, remove a member of a circle, or take a record that the person does not own out of a circle | **click** |
+   | 3 | Give somebody more: share or move something sensitive, invite somebody to a circle that holds it, restore such a circle, make it ordinary, add an owner to a record or circle that exists, turn on [joint ownership](../sharing.md#joint-ownership) of a circle that exists. Or change the rights of the assistant, or show it one secret of a password manager | **click:** the page shows this one change, and the person allows or denies it |
+   | 4 | Lose something: delete (only a link if the server has no trash), leave, step down as an owner, remove a member of a circle, or take a record that the person does not own out of a circle | **click** |
    | 5 | Enter a password for a plugin, settings of plugins, everything else about assistants, the trash, logs and the account | **link:** the person does it there |
 
 4. **Nothing else asks**, because people stop reading questions that come often.
@@ -95,11 +95,12 @@ The level and the selection are a choice of the person, so a call beyond them is
 
 1. **Archiving only hides a record from the everyday lists.** Nobody loses access, and everything about it can still be read. Who gets access later, for example
    as a new member of a circle, can open it too, no matter if it is a document or a file. So restoring it opens it for nobody new.
-2. **To change an archived record, restore it first.** Its owners can still end or change its shares, make it sensitive or ordinary, and delete it.
+2. **To change an archived record, restore it first.** Ending or changing its shares, leaving it, making it sensitive or ordinary, and deleting it still work, for
+   the same people as always.
 3. **Deleting hides a record from everybody.** Only its owners still see it, and only in the console. An assistant gets the same answer as for a record that
    never existed.
 4. **Restoring from the trash brings a record back as it was.** If it was archived, it is archived again. Approvals ended with the deletion and do not come back.
-5. **The import key of a document stays taken** while it is archived, and where it was before it moved. A save with it is refused. Deleting frees it.
+5. **The import key of a document (`external_key`) stays taken** while it is archived, and where it was before it moved. A save with it is refused. Deleting frees it.
 
 [The list of actions](../actions.md#archived-and-deleted) says where archived and deleted records appear.
 
@@ -113,7 +114,7 @@ title, text, tags, dates or contents makes a version. What stays different:
 - **Contents** are uploaded, replaced and downloaded, and a text is edited.
 - **`external_key`** is only for documents. No assistant has needed one for a file so far.
 - **Search by meaning** covers files only if the administrator turns that on, because their text goes to a model.
-- **The scopes** `context:*` and `vault:*` stay apart. With one pair, a sign-in from before would give an assistant more than the person agreed to.
+- **The scopes** `context:*` for documents and `vault:*` for files stay apart. With one pair, a sign-in from before would give an assistant more than the person agreed to.
 
 <a name="actions-list"></a>
 
@@ -146,19 +147,24 @@ sequenceDiagram
 ```
 
 - **The page shows what would really happen**, because the server tried it. It names what matters first, and what the person cannot take back.
+  Three things are not tried: making a record ordinary, because PostgreSQL may not get a readable text for a look, the rights of the assistant, and a secret.
 - **The server makes the change itself**, with the rights of the person. The assistant does not get the right, except when it asks for other rights of its own.
   If the change would not do exactly what the page showed, nothing happens, and the page has to be loaded again.
-- **What cannot work is refused at once**, and the person gets no question. Only for its own rights an assistant always gets a link. Otherwise a limited assistant
-  could find out what it may not see.
-- **A call with `request_id` only returns the result.** It never changes the record, so it can be repeated safely.
+- **What cannot work is refused at once**, and the person gets no question. Only when it asks for other rights of its own, it always
+  gets a link, also if it names a circle or record that does not exist. Otherwise a limited assistant could find out what there is.
+- **A call with `request_id` only returns the result.** It never changes a record, so it can be repeated safely. Only a [secret](#password-managers) is there
+  just once.
 - **If one of several records needs a click, the whole call does.** It is one request.
-- **After a denial**, the assistant cannot ask for anything about the same records for a day, no matter if for an approval or a click.
+- **After a denial**, the assistant cannot ask for anything about the same records for a day, no matter if for an approval or a click. After several
+  denied requests in one day it cannot ask for anything for a day. A request for several records counts there once, and only if the person allowed none of them.
 - **The console uses the same questions.** It gets the words from the server, and sends back what the page showed.
 
 [The list of actions](../actions.md#one-click) has the steps, and [permissions](../permissions.md#requests) all limits of a request.
 
 **MCP is the interface for other programs.** The web API belongs to the console and can change with every release. Before version 1.0 names can change. An old
-name is refused, not ignored. From 1.0 on, MCP only gets additions, and something is removed or gets another meaning only in a new major version.
+name is refused, not ignored. From 1.0 on, MCP only gets additions, and something is removed or gets another meaning only in a new major version,
+announced before. A program has to expect new fields, actions and values, and must not treat an unknown one as one that it knows. Some apps let a person allow a
+tool forever by its name. So the search and read tools change nothing, and no rule here depends on what the app asks.
 
 <a name="plugins"></a>
 <a name="plugins-and-mail"></a>
@@ -182,10 +188,11 @@ logins. An assistant with the switch on can find an item by its name, website or
 1. The assistant asks, and gets a link.
 2. The person opens the link in the console. The page names the assistant, the item and the kind of secret, and the person allows it.
 3. Only then the server asks the phone of the person. The page and the phone show the same five words, and the person approves there too.
-4. The assistant gets this one secret, once. The server does not keep it, and forgets the key of the vault right after.
+4. The assistant gets this one secret, once. The server does not keep it, and forgets the key of the vault right after. But the assistant and the service that runs
+   it have it from then on, and it can stay in the chat.
 
 Nothing about this can be allowed for a longer time or for several secrets. If the person marked an item so that the password manager asks for the master password
-again, no assistant ever gets a secret of it. The secret then is with the assistant and the service that runs it, and can stay in the chat.
+again, no assistant ever gets a secret of it. PostgreSQL has the list of items only encrypted, so the server searches it, and does not log the words or names.
 [Permissions](../permissions.md#use-passwords) has the details.
 
 <a name="limitations"></a>
@@ -213,7 +220,7 @@ again, no assistant ever gets a secret of it. The secret then is with the assist
   the console: check the address before you sign in or enter a password. Open requests are in the console too.
 - Everybody who can read a record can read the `reason` of each change, and for a circle all its members. It is not encrypted, also not for something
   sensitive, so an assistant must not write a password, a number or something private from the conversation there.
-- Over MCP only the calls that need `expected_revision` notice that a record changed since the assistant read it. Sharing and moving do not.
+- Over MCP only the calls that need `expected_revision`, the state that the assistant read, notice that a record changed since then. Sharing and moving do not.
 - When a record becomes ordinary, assistants can share it without asking, and the assistants of everybody who has access can read it, if their level allows
   reading, with the earlier versions that this person can see.
 - Whoever has an open console session can allow a request, as they can make the same change there. That includes an assistant that controls the browser of the
@@ -320,13 +327,14 @@ again, no assistant ever gets a secret of it. The secret then is with the assist
 | Removing a member of a circle | One click, if records leave with them | Always one click | Nobody could predict the question |
 | An assistant that lowers its own rights | At once | One click | It would need a rule for what is lower, for a rare case |
 | Levels of an assistant | One for documents, one for files | One for both | What matters is if something is sensitive |
-| Detaching a sensitive file, or changing an import key | Refused for assistants | An approval to edit | The server now [remembers what it imported](0021-crate-layering.md#28-the-text-belongs-to-the-person) |
+| Detaching a sensitive file, or changing an import key | Refused for assistants | An edit of the document like the others | The server now [remembers what it imported](0021-crate-layering.md#28-the-text-belongs-to-the-person) |
 | Passwords | Not covered | [One secret for a click and the phone](#password-managers) | Added on 2026-12-29 |
 
 **It replaces these parts of [decision 0019](0019-standalone-files.md):**
 
 - Only the console deletes.
-- An assistant cannot share, move or restore something sensitive, or make it ordinary.
+- An assistant needs a click to restore something sensitive from the archive, and to raise a role in a circle that holds it.
+- It can go back to an earlier version only of something ordinary.
 - An archived file stays hidden from people who got access later, and approvals rest while a record is archived.
 - Documents and files have separate levels.
 - Only new contents make a version of a file, and going back brings back only the contents.

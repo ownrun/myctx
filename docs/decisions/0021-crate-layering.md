@@ -256,13 +256,15 @@ Then the import key and the attached files are ordinary data, and
 
 **Sources are now called plugins.** A source only gives. A plugin can also send something to the
 other system, or show a password from it without saving it. [Decision 0020](0020-console-and-assistant-actions.md#plugins)
-has the new names and what assistants may do with plugins.
+says what assistants may do with plugins.
 
 - **Each system is one crate**, such as `myctx-plugin-imap`. It holds all that is special to it:
   the protocol, its settings, and how a message becomes a document.
 - **`myctx-plugins` does the rest once, for all of them.** It keeps the connections and their
   logins, decides when to sync, checks for duplicates and creates the records. It cannot use the
   crate of a system, only `myctx-plugin-api`. So the compiler refuses special cases there.
+- **A plugin saves nothing itself.** It returns what has to be kept, such as the list of a password manager, and
+  `myctx-plugins` saves it encrypted without knowing what is inside.
 - **`myctx-server` has the list of plugins** and hands it to `myctx-plugins`.
 
 For example, a message with a PDF arrives in Mom's mailbox:
@@ -289,8 +291,8 @@ For example, a message with a PDF arrives in Mom's mailbox:
 
 ### 2.10 What each crate offers
 
-A small public API shows that a border is right. Everything else is private. For example, `myctx-routes` and
-`myctx-mcp` offer one function each, which builds their router, and `myctx-caller` offers two types.
+A small public API shows that a border is right. Everything else is private. For example,
+`myctx-mcp` mainly offers its router, and `myctx-caller` says who asks and what went wrong.
 
 **A service has two kinds of functions.** Those for the surfaces take a `Caller` and open their own
 transaction. Only a sign-in and a file link start without one, because they find out who calls.
