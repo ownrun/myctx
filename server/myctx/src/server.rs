@@ -34,6 +34,8 @@ use tower_http::timeout::TimeoutLayer;
 use tower_http::trace::TraceLayer;
 use uuid::Uuid;
 
+use crate::options::mcp_options;
+
 const HEADER_REQUEST_ID: &str = "x-request-id";
 const HEADER_MCP_PROTOCOL_VERSION: HeaderName = HeaderName::from_static("mcp-protocol-version");
 const HEADER_MCP_SESSION_ID: HeaderName = HeaderName::from_static("mcp-session-id");
@@ -120,7 +122,7 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
 
     // 2. /mcp Streamable HTTP service (Bearer auth -> concurrency/timeout -> security headers -> strict CORS).
     let mcp_service = myctx_mcp::streamable_http_service(
-        config.clone(),
+        Arc::new(mcp_options(&config)?),
         files.transfers.options().clone(),
         search.clone(),
         pools.clone(),

@@ -15,7 +15,6 @@ use std::sync::Arc;
 
 use myctx_blobs::BlobStore;
 use myctx_caller::{AuthUser, ErrorCode, ServiceError};
-use myctx_config::Config;
 use myctx_core::db::DbPools;
 use myctx_files::options::FileOptions;
 use myctx_search::options::SearchOptions;
@@ -36,10 +35,11 @@ pub use self::sources::{
     get_source_document, import_source_document, manage_source, search_sources,
 };
 pub use self::uploads::{create_upload_link, upload_file};
+use crate::options::McpOptions;
 
 #[derive(Clone)]
 pub struct ToolDeps {
-    pub config: Arc<Config>,
+    pub options: Arc<McpOptions>,
     pub files: Arc<FileOptions>,
     pub search: Arc<SearchOptions>,
     pub pools: DbPools,
@@ -57,7 +57,7 @@ fn json_success<T: serde::Serialize>(val: &T) -> Result<CallToolResult, ServiceE
 
 /// The page of a document or file, for the person.
 fn console_url(deps: &ToolDeps, kind: RecordKind, id: RecordUuid) -> String {
-    let base = deps.config.server.public_base_url_trimmed();
+    let base = &deps.options.public_base_url;
     format!("{base}/?{kind}={id}")
 }
 
@@ -204,7 +204,7 @@ async fn ask_person(
             "Nothing happened yet, because only the person can allow this. Give them `approval_url`. When they allow it there, the server does it. Do not poll. Repeat this call after they answer to get the result."
         }
     };
-    let base = deps.config.server.public_base_url_trimmed();
+    let base = &deps.options.public_base_url;
     let url = (asked.status == RequestStatus::Pending)
         .then_some(asked.id)
         .flatten()

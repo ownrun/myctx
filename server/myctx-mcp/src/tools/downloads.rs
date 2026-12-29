@@ -52,7 +52,7 @@ pub(super) async fn download(
     file: &FileContents,
     inline_image: bool,
 ) -> Result<(DownloadInfo, Option<ContentBlock>), ServiceError> {
-    let base = deps.config.server.public_base_url_trimmed();
+    let base = &deps.options.public_base_url;
     let (token, download_expires_at) = match file.storage() {
         FileStorageKind::Blob => {
             let (tok, exp) = myctx_files::FileLinks::new(&deps.pools, &deps.files)
@@ -67,8 +67,8 @@ pub(super) async fn download(
     let mut skipped_reason: Option<&'static str> = None;
 
     if inline_image {
-        let max_bytes = deps.config.files.max_inline_image_bytes;
-        if !deps.config.files.allow_inline_images {
+        let max_bytes = deps.options.max_inline_image_bytes;
+        if !deps.options.allow_inline_images {
             skipped_reason = Some("disabled_by_config");
         } else if !INLINE_IMAGE_MIME_TYPES.contains(&file.mime_type.as_str()) {
             skipped_reason = Some("mime_not_inlineable");
