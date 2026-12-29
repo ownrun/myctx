@@ -2,7 +2,6 @@ mod callback;
 mod invite;
 mod logout;
 mod oidc;
-mod repo;
 mod session;
 
 use std::collections::HashMap;
@@ -10,6 +9,7 @@ use std::time::Duration as StdDuration;
 
 use anyhow::{Context, Result};
 use myctx_db::db::DbPools;
+use myctx_types::{SessionUuid, UserId};
 use tokio::sync::{Mutex, RwLock};
 
 pub use self::callback::{
@@ -20,21 +20,12 @@ pub use self::logout::{Backchannel, LogoutError};
 pub use self::oidc::{AccessTokenVerifyError, verify_access_token_detailed};
 use self::oidc::{DiscoveryCache, JwksCache, OidcProviderRuntime};
 pub use self::oidc::{OidcDiscoveryDoc, OidcProbeSummary, probe_oidc_provider_discovery_and_jwks};
-#[cfg(any(test, feature = "test-util"))]
-pub use self::oidc::{
-    find_matching_jwk_for_algorithm, validate_jwk_for_algorithm, validate_oidc_endpoint_url,
-};
-use self::repo::AuthRepo;
-pub use self::repo::InviteSummary;
-#[cfg(any(test, feature = "test-util"))]
-pub use self::repo::{TestAuthStore, TestInvite};
 pub use self::session::sanitize_web_return_to;
 pub use self::session::{
     AUTH_TX_TTL, AuthPruneCounts, ConsoleSessionError, SignInStart, WebSessionUser,
     compute_pkce_s256, decode_identity_id, encode_identity_id, generate_random_token,
 };
-#[cfg(any(test, feature = "test-util"))]
-use crate::db::UserIdentity;
+use crate::audit::{AuthAuditAction, NewAuthAuditEvent, insert_auth_audit_event};
 use crate::options::{ExternalAsOptions, OAuthOptions, SessionOptions};
 
 /// Shared external-AS Resource Server, OIDC RP BFF, Back-Channel Logout, and Invite state.
@@ -43,7 +34,7 @@ pub struct OAuthState {
     mcp_resource: String,
     external_as: ExternalAsOptions,
     sessions: SessionOptions,
-    repo: AuthRepo,
+    pools: DbPools,
     http_client: reqwest::Client,
     providers: Vec<OidcProviderRuntime>,
     providers_by_id: HashMap<String, usize>,
@@ -51,10 +42,6 @@ pub struct OAuthState {
 
 impl OAuthState {
     pub fn new(options: OAuthOptions, pools: DbPools) -> Result<Self> {
-        Self::with_repo(options, AuthRepo::pg(pools))
-    }
-
-    fn with_repo(options: OAuthOptions, repo: AuthRepo) -> Result<Self> {
         let http_client = reqwest::Client::builder()
             .timeout(StdDuration::from_secs(10))
             .redirect(reqwest::redirect::Policy::none())
@@ -87,50 +74,11 @@ impl OAuthState {
             mcp_resource: options.mcp_resource,
             external_as: options.external_as,
             sessions: options.sessions,
-            repo,
+            pools,
             http_client,
             providers,
             providers_by_id,
         })
-    }
-
-    #[cfg(any(test, feature = "test-util"))]
-    pub fn with_test_users(
-        options: OAuthOptions,
-        _pools: DbPools,
-        users: Vec<UserIdentity>,
-    ) -> Result<Self> {
-        Self::with_repo(options, AuthRepo::in_memory(users))
-    }
-
-    #[cfg(any(test, feature = "test-util"))]
-    pub async fn set_test_invites(&self, invites: Vec<TestInvite>) {
-        self.repo.set_test_invites(invites).await;
-    }
-
-    #[cfg(any(test, feature = "test-util"))]
-    pub async fn test_store_snapshot(&self) -> TestAuthStore {
-        self.repo.test_store_snapshot().await
-    }
-
-    #[cfg(any(test, feature = "test-util"))]
-    pub async fn mutate_test_store<F>(&self, f: F)
-    where
-        F: FnOnce(&mut TestAuthStore),
-    {
-        self.repo.mutate_test_store(f).await;
-    }
-
-    #[cfg(any(test, feature = "test-util"))]
-    pub async fn age_oidc_refreshes_for_test(&self, by: std::time::Duration) {
-        for provider in &self.providers {
-            let mut discovery = provider.discovery.write().await;
-            discovery.last_refresh_attempt = discovery
-                .last_refresh_attempt
-                .and_then(|at| at.checked_sub(by));
-            let mut jwks = provider.jwks.write().await;
-            jwks.last_refresh_attempt = jwks.last_refresh_attempt.and_then(|at| at.checked_sub(by));
-        }
     }
 
     /// RFC 8414 section 3.3 requires the exact issuer from discovery.
@@ -166,5 +114,25 @@ impl OAuthState {
 
     fn default_provider(&self) -> &OidcProviderRuntime {
         &self.providers[0]
+    }
+
+    async fn record_auth_audit(
+        &self,
+        user_id: Option<UserId>,
+        action: AuthAuditAction,
+        actor: &str,
+        provider_id: Option<&str>,
+        session_id: Option<SessionUuid>,
+        details: serde_json::Value,
+    ) {
+        let event = NewAuthAuditEvent {
+            user_id,
+            action,
+            actor,
+            provider_id,
+            session_id,
+            details,
+        };
+        insert_auth_audit_event(&self.pools, &event).await;
     }
 }

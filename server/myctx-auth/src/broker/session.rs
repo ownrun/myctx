@@ -18,8 +18,9 @@ use url::Url;
 
 use super::OAuthState;
 use super::oidc::{OidcProviderRuntime, discover_oidc_provider};
+use crate::SignIns;
 use crate::audit::AuthAuditAction;
-use crate::db::NewAuthTransaction;
+use crate::db::{self, NewAuthTransaction};
 use crate::options::ProviderOptions;
 
 const MAX_WEB_RETURN_TO_LEN: usize = 1024;
@@ -199,7 +200,9 @@ pub async fn begin_oidc_browser_tx(
         require_fresh_auth,
         expires_at,
     };
-    let _ = state.repo.create_auth_tx(&new_tx).await?;
+    let _ = db::create_auth_transaction(&state.pools, &new_tx)
+        .await
+        .context("failed creating mcp.auth_transactions row")?;
 
     let max_age = require_fresh_auth.then_some(state.sessions.fresh_auth_ttl);
     let url = build_oidc_authorize_url(
@@ -316,10 +319,9 @@ impl OAuthState {
             tracing::error!(error = %format!("{err:#}"), "web session lookup failed");
             ConsoleSessionError::Unauthorized
         };
-        let Some(session) = self
-            .repo
-            .lookup_web_session(&token_hash)
+        let Some(session) = db::lookup_web_session_by_hash(&self.pools, &token_hash)
             .await
+            .context("failed looking up mcp.web_sessions row")
             .map_err(lookup_failed)?
         else {
             return Err(ConsoleSessionError::Unauthorized);
@@ -333,15 +335,15 @@ impl OAuthState {
             return Err(ConsoleSessionError::Unauthorized);
         }
 
-        let Some(identity) = self
-            .repo
-            .lookup_user_identity(
-                session.user_id,
-                &session.identity_issuer,
-                &session.identity_subject,
-            )
-            .await
-            .map_err(lookup_failed)?
+        let Some(identity) = db::lookup_user_identity(
+            &self.pools,
+            session.user_id,
+            &session.identity_issuer,
+            &session.identity_subject,
+        )
+        .await
+        .context("failed querying mcp.user_identities by user_id")
+        .map_err(lookup_failed)?
         else {
             return Err(ConsoleSessionError::Unauthorized);
         };
@@ -380,9 +382,13 @@ impl OAuthState {
             let idle_ttl =
                 SignedDuration::try_from(self.sessions.idle_ttl).unwrap_or(SignedDuration::MAX);
             let next_idle = (now + idle_ttl).min(session.absolute_expires_at);
-            self.repo
-                .touch_web_session_row(session.id, now, next_idle)
-                .await;
+            if let Err(err) = db::touch_web_session(&self.pools, session.id, now, next_idle).await {
+                tracing::warn!(
+                    error = %err,
+                    session_id = %session.id,
+                    "failed sliding mcp.web_sessions expiry"
+                );
+            }
             last_seen_at = now;
             idle_expires_at = next_idle;
         }
@@ -412,23 +418,27 @@ impl OAuthState {
             return Ok(None);
         }
         let token_hash = TokenHash::of(trimmed);
-        let Some(session) = self.repo.lookup_web_session(&token_hash).await? else {
+        let Some(session) = db::lookup_web_session_by_hash(&self.pools, &token_hash)
+            .await
+            .context("failed looking up mcp.web_sessions row")?
+        else {
             return Ok(None);
         };
-        let _ = self.repo.revoke_web_session_by_id(session.id).await?;
+        let _ = db::revoke_web_session_by_id(&self.pools, session.id)
+            .await
+            .context("failed revoking web session")?;
         let provider = self.resolve_provider_by_issuer(&session.identity_issuer);
         let provider_id = provider.as_ref().map(|p| p.options.id.as_str());
 
-        self.repo
-            .record_auth_audit(
-                Some(session.user_id),
-                AuthAuditAction::SessionLogout,
-                "console-ui",
-                provider_id,
-                Some(session.id),
-                serde_json::json!({}),
-            )
-            .await;
+        self.record_auth_audit(
+            Some(session.user_id),
+            AuthAuditAction::SessionLogout,
+            "console-ui",
+            provider_id,
+            Some(session.id),
+            serde_json::json!({}),
+        )
+        .await;
 
         if let Some(prov) = provider
             && prov.options.rp_initiated_logout
@@ -449,18 +459,30 @@ impl OAuthState {
     /// Revoke all sessions and advance user `tokens_valid_after` via `context.revoke_my_sessions()`,
     /// recording `SessionRevokedAll` in `mcp.auth_audit_log`.
     pub async fn logout_all_sessions(&self, session: &WebSessionUser) -> Result<u64> {
-        let (count, cutoff) = self.repo.revoke_all_user_sessions(session).await?;
+        #[expect(clippy::disallowed_methods, reason = "the console, not a worker")]
+        let caller = session
+            .caller()
+            .with_actor("console-ui")
+            .with_credential_id(Some(session.session_id.to_string()))
+            .with_reason("user requested logout-all");
 
-        self.repo
-            .record_auth_audit(
-                Some(session.user_id),
-                AuthAuditAction::SessionRevokedAll,
-                "console-ui",
-                session.provider_id.as_ref().map(OidcProviderId::as_str),
-                Some(session.session_id),
-                serde_json::json!({ "tokens_valid_after": cutoff }),
-            )
-            .await;
+        let count = db::list_user_web_sessions(&SignIns::new(self.pools.clone()), session.user_id)
+            .await
+            .map(|v| v.len() as u64)
+            .unwrap_or(0);
+        let cutoff = db::revoke_my_sessions(&self.pools, &caller)
+            .await
+            .context("failed executing context.revoke_my_sessions()")?;
+
+        self.record_auth_audit(
+            Some(session.user_id),
+            AuthAuditAction::SessionRevokedAll,
+            "console-ui",
+            session.provider_id.as_ref().map(OidcProviderId::as_str),
+            Some(session.session_id),
+            serde_json::json!({ "tokens_valid_after": cutoff }),
+        )
+        .await;
 
         Ok(count)
     }
@@ -471,21 +493,19 @@ impl OAuthState {
         session: &WebSessionUser,
         target_session_id: SessionUuid,
     ) -> Result<bool> {
-        let revoked = self
-            .repo
-            .revoke_web_session_owned(target_session_id, session.user_id)
-            .await?;
+        let revoked = db::revoke_web_session(&self.pools, target_session_id, session.user_id)
+            .await
+            .context("failed revoking owned web session")?;
         if revoked {
-            self.repo
-                .record_auth_audit(
-                    Some(session.user_id),
-                    AuthAuditAction::SessionRevoked,
-                    "console-ui",
-                    session.provider_id.as_ref().map(OidcProviderId::as_str),
-                    Some(session.session_id),
-                    serde_json::json!({ "revoked_session_id": target_session_id.to_string() }),
-                )
-                .await;
+            self.record_auth_audit(
+                Some(session.user_id),
+                AuthAuditAction::SessionRevoked,
+                "console-ui",
+                session.provider_id.as_ref().map(OidcProviderId::as_str),
+                Some(session.session_id),
+                serde_json::json!({ "revoked_session_id": target_session_id.to_string() }),
+            )
+            .await;
         }
         Ok(revoked)
     }
@@ -501,22 +521,19 @@ impl OAuthState {
                 "Invalid identity identifier.".to_string(),
             ));
         };
-        self.repo
-            .unlink_identity_row(session.user_id, &issuer, &subject)
-            .await?;
+        db::unlink_oidc_identity(&self.pools, session.user_id, &issuer, &subject).await?;
         let provider_id = self
             .resolve_provider_by_issuer(&issuer)
             .map(|p| p.options.id.as_str().to_string());
-        self.repo
-            .record_auth_audit(
-                Some(session.user_id),
-                AuthAuditAction::IdentityUnlinked,
-                "console-ui",
-                provider_id.as_deref(),
-                Some(session.session_id),
-                serde_json::json!({ "issuer": issuer }),
-            )
-            .await;
+        self.record_auth_audit(
+            Some(session.user_id),
+            AuthAuditAction::IdentityUnlinked,
+            "console-ui",
+            provider_id.as_deref(),
+            Some(session.session_id),
+            serde_json::json!({ "issuer": issuer }),
+        )
+        .await;
         Ok(())
     }
 
@@ -524,6 +541,39 @@ impl OAuthState {
     /// Runs each prune independently so a failure on one table does not starve the others,
     /// logs any errors with `tracing::warn!`, and returns an error if any table failed.
     pub async fn run_prune_expired_auth_rows(&self) -> Result<AuthPruneCounts> {
-        self.repo.prune_expired_auth_rows().await
+        let mut counts = AuthPruneCounts::default();
+        let mut errors: Vec<String> = Vec::new();
+
+        match db::prune_expired_web_sessions(&self.pools).await {
+            Ok(n) => counts.web_sessions = n,
+            Err(e) => {
+                tracing::warn!(error = %e, "failed to prune expired mcp.web_sessions");
+                errors.push(format!("mcp.web_sessions: {e}"));
+            }
+        }
+        match db::prune_expired_auth_transactions(&self.pools).await {
+            Ok(n) => counts.auth_transactions = n,
+            Err(e) => {
+                tracing::warn!(error = %e, "failed to prune expired mcp.auth_transactions");
+                errors.push(format!("mcp.auth_transactions: {e}"));
+            }
+        }
+        match db::prune_expired_logout_token_jtis(&self.pools).await {
+            Ok(n) => counts.logout_token_jtis = n,
+            Err(e) => {
+                tracing::warn!(error = %e, "failed to prune expired mcp.logout_token_jtis");
+                errors.push(format!("mcp.logout_token_jtis: {e}"));
+            }
+        }
+
+        if errors.is_empty() {
+            Ok(counts)
+        } else {
+            anyhow::bail!(
+                "expired auth row pruning encountered {} error(s): {}",
+                errors.len(),
+                errors.join("; ")
+            )
+        }
     }
 }

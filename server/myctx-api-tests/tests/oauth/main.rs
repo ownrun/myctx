@@ -1,3 +1,6 @@
+mod access_tokens;
+mod sign_in;
+
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -22,7 +25,7 @@ use myctx_server::options::{file_options, oauth_options};
 use myctx_server::{ServerComponents, build_app};
 use myctx_test_support::fixtures::{
     TestServer, default_test_runtime_secrets, extract_html_input_value, extract_location_url,
-    extract_query_params, extract_set_cookie_pair, header_str,
+    extract_query_params, extract_set_cookie_pair, header_str, with_fixture,
 };
 use myctx_test_support::mocks::{ed25519_test_key, mock_plugins};
 use myctx_transfers::FilesState;
@@ -41,6 +44,20 @@ fn sign_jwt(kid: &str, typ: Option<&str>, enc: &EncodingKey, claims: &Value) -> 
     hdr.kid = Some(kid.to_string());
     hdr.typ = typ.map(str::to_string);
     Ok(encode(&hdr, claims, enc)?)
+}
+
+/// Runs a test that starts a server of its own.
+async fn with_database(run: impl AsyncFnOnce(&TestServer) -> Result<()>) -> Result<()> {
+    with_fixture("", Default::default(), None, run).await
+}
+
+/// `claims` with the changes of `patch`. A null removes a claim.
+fn patched(mut claims: Value, patch: &Value) -> Result<Value> {
+    let all = claims.as_object_mut().context("claims object")?;
+    let changes = patch.as_object().context("patch object")?;
+    all.extend(changes.clone());
+    all.retain(|_, value| !value.is_null());
+    Ok(claims)
 }
 
 struct IdTokenParams<'a> {
@@ -121,7 +138,8 @@ impl MockMultiIdp {
                     let tok = tok1.clone();
                     async move {
                         let id_token = tok.lock().await.clone();
-                        Json(json!({ "access_token": "idp-at", "id_token": id_token }))
+                        // An ID token is all that a sign-in needs.
+                        Json(json!({ "id_token": id_token }))
                     }
                 }),
             )
@@ -764,7 +782,7 @@ pub async fn console_providers(env: &TestServer) -> Result<()> {
 
     // 4. Stale `eligibility_checked_at` triggers `401 eligibility_recheck_required`.
     sqlx::query(
-        "UPDATE mcp.web_sessions SET eligibility_checked_at = now() - interval '20 minutes' WHERE id = $1",
+        "UPDATE mcp.web_sessions SET eligibility_checked_at = now() - interval '700 seconds' WHERE id = $1",
     )
     .bind(sess_id)
     .execute(&env.ephemeral_admin_pool)
@@ -903,6 +921,8 @@ pub async fn console_providers(env: &TestServer) -> Result<()> {
         .send()
         .await?;
     assert_eq!(unlink_last.status(), StatusCode::BAD_REQUEST);
+    let unlink_last: Value = unlink_last.json().await?;
+    assert_eq!(unlink_last["error"]["code"], "last_identity_protected");
 
     // 6. Back-Channel Logout revokes session + advances identity `tokens_valid_after`, and replays return 400.
     //    The clock of the provider is 20 seconds ahead, and it dates the token and the logout.

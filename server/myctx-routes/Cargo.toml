@@ -44,8 +44,6 @@ uuid = { workspace = true }
 [dev-dependencies]
 myctx-db = { workspace = true }
 age = { workspace = true }
-jsonwebtoken = { workspace = true }
-myctx-auth = { workspace = true, features = ["test-util"] }
 myctx-blobs = { workspace = true, features = ["test-util"] }
 myctx-keyfiles = { workspace = true }
 myctx-plugin-imap = { workspace = true }

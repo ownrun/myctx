@@ -11,6 +11,7 @@ use jsonwebtoken::jwk::{
     AlgorithmParameters, EllipticCurve, Jwk, JwkSet, KeyAlgorithm, KeyOperations, PublicKeyUse,
 };
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
+use myctx_access::agents::observe_agent;
 use myctx_caller::{AuthUser, Caller, ErrorCode, ServiceError};
 use myctx_outbound::is_non_public_ip;
 use myctx_types::{
@@ -29,7 +30,7 @@ use zeroize::Zeroizing;
 
 use super::OAuthState;
 use crate::audit::AuthAuditAction;
-use crate::db::{IdentityLookupStatus, ProvisionOidcUserParams};
+use crate::db::{self, IdentityLookupStatus, ProvisionOidcUserParams};
 use crate::options::{ClientAuthMethod, ExternalAsOptions, ProviderOptions};
 
 pub const BCL_EVENT_URI: &str = "http://schemas.openid.net/event/backchannel-logout";
@@ -410,10 +411,9 @@ pub async fn verify_access_token_detailed(
         true
     };
 
-    let identity = match state
-        .repo
-        .lookup_identity_status(issuer_no_slash, sub)
+    let identity = match db::lookup_identity_status(&state.pools, issuer_no_slash, sub)
         .await
+        .context("failed querying mcp.user_identities")
         .map_err(AccessTokenVerifyError::InvalidToken)?
     {
         IdentityLookupStatus::Enabled(identity) => {
@@ -482,7 +482,7 @@ pub async fn verify_access_token_detailed(
                 email_verified: email.is_some(),
                 starter_circles: &[],
             };
-            let provisioned = match state.repo.provision_oidc_user(&params).await {
+            let provisioned = match db::provision_oidc_user(&state.pools, &params).await {
                 Ok(p) => p,
                 Err(ServiceError::Tool {
                     code: ErrorCode::UserDisabled,
@@ -520,7 +520,6 @@ pub async fn verify_access_token_detailed(
             }
             if provisioned.created {
                 state
-                    .repo
                     .record_auth_audit(
                         Some(provisioned.identity.user.user_id),
                         AuthAuditAction::UserProvisioned,
@@ -574,21 +573,16 @@ pub async fn verify_access_token_detailed(
             "external-as".to_string()
         },
     };
-    let effective_scopes = state
-        .repo
-        .observe_agent(
-            identity.user.user_id,
-            effective_scopes,
-            verified.clone(),
-            token_expiry,
-        )
+    #[expect(clippy::disallowed_methods, reason = "sign-in of an assistant")]
+    let observer = Caller::new(identity.user.user_id, effective_scopes, "mcp");
+    let effective_scopes = observe_agent(&state.pools, &observer, verified.clone(), token_expiry)
         .await
         .map_err(AccessTokenVerifyError::InvalidToken)?;
     // Pending requests, retries and one-time grants always require this exact token.
     // Never turn an approval service outage into a bearer authentication
     // failure. Load the current deployment key, including after a restore.
     let binding = if effective_scopes.can_ask() {
-        match state.repo.approval_binding_key().await {
+        match db::approval_binding_key(&state.pools).await {
             Ok(key) => Hmac::<Sha256>::new_from_slice(&key).ok().map(|mut mac| {
                 mac.update(token.as_bytes());
                 hex::encode(mac.finalize().into_bytes())
@@ -1134,7 +1128,7 @@ fn oidc_alg_name(alg: Algorithm) -> &'static str {
     }
 }
 
-pub fn validate_jwk_for_algorithm(jwk: &Jwk, header_alg: Algorithm) -> Result<DecodingKey> {
+fn validate_jwk_for_algorithm(jwk: &Jwk, header_alg: Algorithm) -> Result<DecodingKey> {
     if !is_allowed_oidc_alg(header_alg) {
         anyhow::bail!("unsupported OIDC JWT algorithm {header_alg:?}");
     }
@@ -1167,7 +1161,7 @@ pub fn validate_jwk_for_algorithm(jwk: &Jwk, header_alg: Algorithm) -> Result<De
     DecodingKey::from_jwk(jwk).context("invalid JWK key material")
 }
 
-pub fn find_matching_jwk_for_algorithm(
+fn find_matching_jwk_for_algorithm(
     jwks: &JwkSet,
     kid: &str,
     header_alg: Algorithm,
@@ -1241,7 +1235,7 @@ fn same_origin(a: &Url, b: &Url) -> bool {
     }
 }
 
-pub fn validate_oidc_endpoint_url(
+fn validate_oidc_endpoint_url(
     raw: &str,
     label: &str,
     issuer_url: &Url,
@@ -1542,146 +1536,4 @@ pub async fn probe_oidc_provider_discovery_and_jwks(
 }
 
 #[cfg(test)]
-mod tests {
-    use myctx_types::{OidcIssuer, OidcProviderId};
-
-    use super::*;
-
-    /// The page for a click warns about changes of assistants, and it knows them by this name.
-    #[test]
-    fn no_app_has_the_name_of_the_server() {
-        SERVER_ACTORS.iter().for_each(|name| {
-            assert_eq!(
-                derive_external_as_actor(&name.to_ascii_uppercase()),
-                format!("mcp-{name}")
-            );
-        });
-        assert_eq!(derive_external_as_actor("Notes-App"), "notes-app");
-    }
-
-    #[test]
-    fn introspection_trusts_the_configured_url_but_checks_a_discovered_one() -> Result<()> {
-        let client = reqwest::Client::new();
-        let target = |configured: Option<&str>, discovered: Option<&str>| -> Result<String> {
-            let id = OidcProviderId::try_new("oidc")?;
-            let provider = ProviderOptions {
-                id: id.clone(),
-                display_name: "OIDC".into(),
-                issuer: OidcIssuer::try_new("https://id.example.com")?,
-                client_id: "myctx".into(),
-                client_auth: ClientAuthMethod::None,
-                client_secret: None,
-                scopes: vec!["openid".into()],
-                registration: ProviderRegistrationMode::InviteOnly,
-                groups_claim: "groups".into(),
-                allowed_groups: Vec::new(),
-                backchannel_logout: false,
-                rp_initiated_logout: false,
-                internal_url: Some(Url::parse("http://login:8080")?),
-                forward_public_host: false,
-            };
-            let ext = ExternalAsOptions {
-                provider_id: id,
-                required_scopes: vec!["context:read".into()],
-                default_scopes: EffectiveScopes::default(),
-                introspect: true,
-                introspection_url: configured.map(Url::parse).transpose()?,
-                introspection_client_id: Some("myctx-rs".into()),
-                introspection_client_secret: Some(SecretString::from("test")),
-            };
-            let request = build_introspection_request(&client, &provider, &ext, discovered)?;
-            Ok(request.build()?.url().to_string())
-        };
-
-        let private = "https://10.0.0.5/introspect";
-        let loopback = "http://127.0.0.1:8080/introspect";
-        assert_eq!(target(Some(private), None)?, private);
-        assert_eq!(target(Some(loopback), None)?, loopback);
-        assert_eq!(
-            target(Some("https://id.example.com/introspect"), Some(private))?,
-            "http://login:8080/introspect"
-        );
-        assert!(target(None, Some(private)).is_err());
-        assert!(target(None, None).is_err());
-        Ok(())
-    }
-
-    #[test]
-    fn verified_email_preserves_complete_addresses_and_requires_a_boolean_claim() -> Result<()> {
-        let yes = serde_json::json!(true);
-        let full = format!("{}@Example.com", "X".repeat(308));
-        let parsed = verified_email(Some(&full), Some(&yes))?.context("verified address")?;
-        assert_eq!(parsed.as_str(), full);
-        assert!(verified_email(Some("lee@localhost"), Some(&yes))?.is_some());
-        [
-            format!("x{full}"),
-            "lee\n@example.com".into(),
-            "lee@@example.com".into(),
-            " ".into(),
-        ]
-        .into_iter()
-        .try_for_each(|invalid| {
-            assert!(verified_email(Some(&invalid), Some(&yes)).is_err());
-            assert_eq!(
-                verified_email(Some(&invalid), Some(&serde_json::json!("true")))?,
-                None
-            );
-            assert_eq!(verified_email(Some(&invalid), None)?, None);
-            anyhow::Ok(())
-        })?;
-        assert_eq!(verified_email(None, Some(&yes))?, None);
-        Ok(())
-    }
-
-    #[test]
-    fn oidc_display_names_are_cleaned_before_shortening() -> Result<()> {
-        let derive = |name: &str| {
-            derive_jit_username_and_display(
-                "https://id.example.com",
-                "sub",
-                Some("alice"),
-                None,
-                Some(name),
-            )
-            .map(|(_, display)| display)
-        };
-        assert_eq!(derive("  Alice\n\tSmith\x07 ")?, "Alice Smith");
-        assert_eq!(derive("   ")?, "alice");
-        let long = "É".repeat(150);
-        assert_eq!(
-            derive(&format!("\n{long}"))?,
-            DisplayName::try_truncated(&long)?.as_str()
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn logout_token_iat_rejects_old_and_future_timestamps() -> Result<()> {
-        let now = Timestamp::from_second(1_800_000_000)?;
-        let max_age_secs = (BCL_TOKEN_MAX_AGE + JWT_CLOCK_SKEW).as_secs() as i64;
-        let skew_secs = JWT_CLOCK_SKEW.as_secs() as i64;
-
-        // Fresh, within max age + clock skew, and within future clock skew are accepted.
-        validate_logout_token_iat(now.as_second(), now)?;
-        validate_logout_token_iat(now.as_second() - BCL_TOKEN_MAX_AGE.as_secs() as i64, now)?;
-        validate_logout_token_iat(now.as_second() - max_age_secs, now)?;
-        validate_logout_token_iat(now.as_second() + skew_secs, now)?;
-
-        // Older than max_age + skew, a year old, past future skew, or out of range are rejected.
-        [
-            now.as_second() - max_age_secs - 1,
-            now.as_second() - 365 * 86_400,
-            now.as_second() + skew_secs + 1,
-            i64::MIN,
-            i64::MAX,
-        ]
-        .into_iter()
-        .for_each(|iat| {
-            assert!(
-                validate_logout_token_iat(iat, now).is_err(),
-                "expected logout_token iat {iat} to be rejected"
-            );
-        });
-        Ok(())
-    }
-}
+mod tests;

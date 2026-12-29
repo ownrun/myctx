@@ -1,3 +1,4 @@
+use anyhow::Context as _;
 use jiff::SignedDuration;
 use jiff::Timestamp;
 use myctx_caller::ServiceError;
@@ -20,7 +21,7 @@ use super::session::{
 };
 use crate::audit::AuthAuditAction;
 use crate::db::{
-    AuthTransactionRecord, IdentityLookupStatus, NewWebSession, ProvisionOidcUserParams,
+    self, AuthTransactionRecord, IdentityLookupStatus, NewWebSession, ProvisionOidcUserParams,
 };
 
 const MAX_USER_AGENT_CHARS: usize = 256;
@@ -154,7 +155,10 @@ async fn consume_and_validate_callback_tx<'a>(
 
     let tx_hash = TokenHash::of(raw_tx_cookie);
     let state_hash = TokenHash::of(upstream_state);
-    let tx = match state.repo.consume_auth_tx(&tx_hash, &state_hash).await {
+    let tx = match db::consume_auth_transaction(&state.pools, &tx_hash, &state_hash)
+        .await
+        .context("failed consuming mcp.auth_transactions row")
+    {
         Ok(Some(tx)) => tx,
         Ok(None) => {
             return Err(CallbackError::Invalid(
@@ -393,21 +397,19 @@ async fn complete_identity_link_callback(
         ));
     };
     let email = verified.verified_email()?;
-    if let Err(err) = state
-        .repo
-        .link_identity_row(
-            link_user_id,
-            canonical_issuer,
-            &verified.claims.sub,
-            email.as_ref().map_or("", OidcEmail::as_str),
-            email.is_some(),
-        )
-        .await
+    if let Err(err) = db::link_oidc_identity(
+        &state.pools,
+        link_user_id,
+        canonical_issuer,
+        &verified.claims.sub,
+        email.as_ref().map_or("", OidcEmail::as_str),
+        email.is_some(),
+    )
+    .await
     {
         return Err(CallbackError::Account("Unable to link identity", err));
     }
     state
-        .repo
         .record_auth_audit(
             Some(link_user_id),
             AuthAuditAction::IdentityLinked,
@@ -460,16 +462,15 @@ async fn resolve_callback_user(
             ));
         };
         let email = verified.verified_email()?;
-        let redeemed = match state
-            .repo
-            .redeem_invite_row(
-                &invite_hash,
-                canonical_issuer,
-                &verified.claims.sub,
-                email.as_ref().map_or("", OidcEmail::as_str),
-                email.is_some(),
-            )
-            .await
+        let redeemed = match db::redeem_invite(
+            &state.pools,
+            &invite_hash,
+            canonical_issuer,
+            &verified.claims.sub,
+            email.as_ref().map_or("", OidcEmail::as_str),
+            email.is_some(),
+        )
+        .await
         {
             Ok(u) => u,
             Err(err) => {
@@ -477,7 +478,6 @@ async fn resolve_callback_user(
             }
         };
         state
-            .repo
             .record_auth_audit(
                 Some(redeemed.user_id),
                 AuthAuditAction::InviteRedeemed,
@@ -490,10 +490,9 @@ async fn resolve_callback_user(
         return Ok((redeemed.user_id, "invite"));
     }
 
-    match state
-        .repo
-        .lookup_identity_status(canonical_issuer, &verified.claims.sub)
+    match db::lookup_identity_status(&state.pools, canonical_issuer, &verified.claims.sub)
         .await
+        .context("failed querying mcp.user_identities")
     {
         Ok(IdentityLookupStatus::Enabled(identity)) => {
             // A sign-in started before a revocation must not mint a session after it.
@@ -506,10 +505,11 @@ async fn resolve_callback_user(
                     CallbackRedirectError::SignInInterrupted,
                 ));
             }
-            state
-                .repo
-                .touch_identity_login(&identity.issuer, &identity.subject)
-                .await;
+            if let Err(err) =
+                db::touch_identity_login(&state.pools, &identity.issuer, &identity.subject).await
+            {
+                tracing::warn!(error = %err, "failed updating mcp.user_identities.last_login_at");
+            }
             Ok((identity.user.user_id, "login"))
         }
         Ok(IdentityLookupStatus::Disabled) => Err(CallbackError::Denied(
@@ -541,11 +541,10 @@ async fn resolve_callback_user(
                 email_verified: email.is_some(),
                 starter_circles: &[],
             };
-            match state.repo.provision_oidc_user(&params).await {
+            match db::provision_oidc_user(&state.pools, &params).await {
                 Ok(provisioned) => {
                     if provisioned.created {
                         state
-                            .repo
                             .record_auth_audit(
                                 Some(provisioned.identity.user.user_id),
                                 AuthAuditAction::UserProvisioned,
@@ -628,7 +627,10 @@ async fn mint_callback_web_session(
         absolute_expires_at,
         user_agent,
     };
-    if let Err(err) = state.repo.insert_web_session(&new_session).await {
+    if let Err(err) = db::create_web_session(&state.pools, &new_session)
+        .await
+        .context("failed creating mcp.web_sessions row")
+    {
         tracing::error!(error = %err, "failed persisting mcp.web_sessions row");
         return Err(retry(
             &ctx.tx.return_to,
@@ -637,7 +639,6 @@ async fn mint_callback_web_session(
     }
 
     state
-        .repo
         .record_auth_audit(
             Some(user_id),
             AuthAuditAction::SessionLogin,
