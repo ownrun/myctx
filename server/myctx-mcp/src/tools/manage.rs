@@ -66,13 +66,23 @@ async fn change_record(
     let only_files = !has(AuthScope::ContextWrite)
         && (has(AuthScope::VaultWrite)
             || has(AuthScope::VaultRead) && !has(AuthScope::ContextRead));
-    let [read, write] = if only_files {
-        [AuthScope::VaultRead, AuthScope::VaultWrite]
-    } else {
-        [AuthScope::ContextRead, AuthScope::ContextWrite]
+    // `sharing:write` does not work without `context:read`.
+    let scopes: &[AuthScope] = match (only_files, moving) {
+        (true, true) => &[
+            AuthScope::ContextRead,
+            AuthScope::VaultRead,
+            AuthScope::VaultWrite,
+            AuthScope::SharingWrite,
+        ],
+        (true, false) => &[AuthScope::VaultRead, AuthScope::VaultWrite],
+        (false, true) => &[
+            AuthScope::ContextRead,
+            AuthScope::ContextWrite,
+            AuthScope::SharingWrite,
+        ],
+        (false, false) => &[AuthScope::ContextRead, AuthScope::ContextWrite],
     };
-    let scopes = [read, write, AuthScope::SharingWrite];
-    require_scopes(auth, if moving { &scopes } else { &scopes[..2] })?;
+    require_scopes(auth, scopes)?;
     reject_if(
         !moving && input.target_space.is_some(),
         "`target_space` is only valid for `action: \"move_space\"`.",
