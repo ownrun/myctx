@@ -5,8 +5,7 @@ use myctx_plugin_api::{
     self as api, Accounts, Approval, Connection, Failure, Login as SavedLogin, PasswordList,
     Passwords, Plugin, PluginError, Reason, Revealed, Settings, Tested, WantedSecret, Wording,
 };
-use myctx_types::{BoxFuture, PluginKind, SyncMode};
-use serde::{Deserialize, Serialize};
+use myctx_types::{BitwardenSettings, BoxFuture, PluginKind, SyncMode};
 use serde_json::{Map, Value};
 
 use crate::client::normalize;
@@ -25,12 +24,6 @@ static WORDING: Wording = Wording {
 
 /// Bitwarden and Vaultwarden.
 pub struct BitwardenPlugin;
-
-/// The names of the fields must stay, because they are saved.
-#[derive(Serialize, Deserialize)]
-struct BitwardenSettings {
-    base_url: String,
-}
 
 fn settings_of(settings: &BitwardenSettings) -> Result<Settings, PluginError> {
     let mut found = Settings {

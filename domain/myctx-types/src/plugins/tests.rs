@@ -260,3 +260,70 @@ fn paperless_doc_id_validates_boundaries_and_serde() -> anyhow::Result<()> {
     assert_eq!(set.len(), 2);
     Ok(())
 }
+
+/// The database has settings and logins with these names, so a new name needs a migration. A login that did not change
+/// must also seal to the same value, so its fields keep their order.
+#[test]
+fn saved_settings_and_logins_keep_their_names() -> anyhow::Result<()> {
+    let mail = serde_json::json!({
+        "host": "imap.example.com",
+        "port": 143,
+        "tls_mode": "starttls",
+        "folders": ["INBOX", "School"],
+        "default_tags": ["email"],
+        "sender_rules": [
+            {"from_contains": "school.example", "subject_contains": "trip", "tags": ["school"]},
+            {"from_contains": "bank.example", "tags": []}
+        ],
+        "only_matching_rules": true,
+        "save_attachments": false,
+        "max_initial_messages": 20,
+        "poll_interval_secs": 600,
+        "sync_mode": "manual"
+    });
+    let read: MailSettings = serde_json::from_value(mail.clone())?;
+    assert_eq!(serde_json::to_value(read)?, mail);
+    let paperless = serde_json::json!({
+        "base_url": "https://paperless.example.com",
+        "default_tags": ["paperless"],
+        "include_tags": ["tax"],
+        "save_pdf": true,
+        "sync_mode": "manual"
+    });
+    let read: PaperlessSettings = serde_json::from_value(paperless.clone())?;
+    assert_eq!(serde_json::to_value(read)?, paperless);
+    let bitwarden = serde_json::json!({"base_url": "https://vault.example.com"});
+    let read: BitwardenSettings = serde_json::from_value(bitwarden.clone())?;
+    assert_eq!(serde_json::to_value(read)?, bitwarden);
+
+    let login = r#"{"username":"alice@example.com","password":"p"}"#;
+    assert_eq!(
+        serde_json::to_string(&serde_json::from_str::<MailLogin>(login)?)?,
+        login
+    );
+    let login = r#"{"api_token":"t"}"#;
+    assert_eq!(
+        serde_json::to_string(&serde_json::from_str::<PaperlessLogin>(login)?)?,
+        login
+    );
+    let login = r#"{"email":"alice@example.com","client_id":"i","client_secret":"s"}"#;
+    assert_eq!(
+        serde_json::to_string(&serde_json::from_str::<BitwardenLogin>(login)?)?,
+        login
+    );
+    Ok(())
+}
+
+/// Older settings do not have all fields. A mailbox from then syncs on its own, and a Paperless server never does.
+#[test]
+fn settings_without_optional_fields_can_be_read() -> anyhow::Result<()> {
+    let mail: MailSettings = serde_json::from_str(r#"{"host":"imap.example.com"}"#)?;
+    assert_eq!((mail.port, mail.sync_mode), (993, SyncMode::Auto));
+    assert_eq!(mail.folders, [ImapFolder::try_new("INBOX")?]);
+    assert!(mail.save_attachments);
+    let paperless: PaperlessSettings =
+        serde_json::from_str(r#"{"base_url":"https://paperless.example.com"}"#)?;
+    assert_eq!(paperless.sync_mode, SyncMode::Manual);
+    assert!(!paperless.save_pdf);
+    Ok(())
+}

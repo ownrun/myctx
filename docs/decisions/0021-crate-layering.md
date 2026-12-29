@@ -316,7 +316,7 @@ of `crates.toml` refuses a service with a public field or function that hands th
 | Upload a new version | `myctx-transfers` stores the bytes, `myctx-records` adds the version |
 | Limit an assistant to three documents | `myctx-access` |
 | Read the text of a PDF for search | `myctx-search` reads it, `myctx-records` keeps it |
-| Connect a calendar | A new crate `myctx-plugin-calendar`, one line in `myctx-server`, its kind in `myctx-types` and SQL, and its form in the console |
+| Connect a calendar | A new crate `myctx-plugin-calendar`, one line in `myctx-server`, its kind and settings in `myctx-types`, its kind in SQL, and its form in the console |
 | Show one password from Bitwarden | The protocol in `myctx-plugin-bitwarden`, the steps in `myctx-plugin-host`, the request in `myctx-access`, what the person reads and allows in `changes` of `myctx-records` |
 | Let an assistant ask for one more change with a click | `changes` in `myctx-records` tries it and makes it. `myctx-access` keeps the question and the answer, and says who can do more or less then |
 | Merge two people, clean up old files | `myctx-admin` |

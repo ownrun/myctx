@@ -1,3 +1,5 @@
+use myctx_types::{ImapTlsMode, SyncMode};
+
 use super::*;
 
 #[test]
@@ -7,7 +9,7 @@ fn checked_settings_have_one_form() -> anyhow::Result<()> {
         subject_contains: subject.map(str::to_string),
         tags: tags.iter().map(|tag| (*tag).to_string()).collect(),
     };
-    let mut cfg = ImapPluginConfig {
+    let mut cfg = MailSettings {
         host: "IMAP.GMAIL.COM".to_string(),
         port: 993,
         tls_mode: ImapTlsMode::Implicit,
@@ -26,7 +28,7 @@ fn checked_settings_have_one_form() -> anyhow::Result<()> {
         poll_interval: std::time::Duration::from_secs(10),
         sync_mode: SyncMode::Auto,
     };
-    cfg.validate_and_normalize()?;
+    validate_and_normalize(&mut cfg)?;
     assert_eq!(cfg.host, "imap.gmail.com");
     assert_eq!(cfg.folders, vec![ImapFolder::try_new("INBOX")?]);
     assert_eq!(cfg.default_tags, vec!["email", "personal"]);
@@ -41,7 +43,7 @@ fn checked_settings_have_one_form() -> anyhow::Result<()> {
 
 #[test]
 fn config_rejects_bad_host_and_empty_matching_rules() {
-    let mut bad_host = ImapPluginConfig {
+    let mut bad_host = MailSettings {
         host: "https://imap.gmail.com".to_string(),
         port: 993,
         tls_mode: ImapTlsMode::Implicit,
@@ -54,9 +56,9 @@ fn config_rejects_bad_host_and_empty_matching_rules() {
         poll_interval: std::time::Duration::from_secs(300),
         sync_mode: SyncMode::Auto,
     };
-    assert!(bad_host.validate_and_normalize().is_err());
+    assert!(validate_and_normalize(&mut bad_host).is_err());
 
-    let mut bad_only = ImapPluginConfig {
+    let mut bad_only = MailSettings {
         host: "imap.gmail.com".to_string(),
         port: 993,
         tls_mode: ImapTlsMode::Implicit,
@@ -69,14 +71,14 @@ fn config_rejects_bad_host_and_empty_matching_rules() {
         poll_interval: std::time::Duration::from_secs(300),
         sync_mode: SyncMode::Auto,
     };
-    assert!(bad_only.validate_and_normalize().is_err());
+    assert!(validate_and_normalize(&mut bad_only).is_err());
 }
 
 #[test]
 fn config_deduplicates_inbox_case_insensitively_enforces_max_tags_and_folds_unicode()
 -> anyhow::Result<()> {
     // 1. INBOX dedup + Cyrillic Unicode lowercasing
-    let mut cfg = ImapPluginConfig {
+    let mut cfg = MailSettings {
         host: "imap.example.com".to_string(),
         port: 993,
         tls_mode: ImapTlsMode::Implicit,
@@ -98,7 +100,7 @@ fn config_deduplicates_inbox_case_insensitively_enforces_max_tags_and_folds_unic
         poll_interval: std::time::Duration::from_secs(300),
         sync_mode: SyncMode::Auto,
     };
-    cfg.validate_and_normalize()?;
+    validate_and_normalize(&mut cfg)?;
     assert_eq!(
         cfg.folders,
         vec![
@@ -118,12 +120,12 @@ fn config_deduplicates_inbox_case_insensitively_enforces_max_tags_and_folds_unic
     //    20 distinct non-"email" tags + "email" = 21 -> rejected!
     let mut too_many = cfg.clone();
     too_many.default_tags = (0..MAX_TAGS).map(|i| format!("tag{i}")).collect();
-    assert!(too_many.validate_and_normalize().is_err());
+    assert!(validate_and_normalize(&mut too_many).is_err());
 
     //    19 distinct non-"email" tags + "email" = 20 -> accepted!
     let mut exact_max = cfg;
     exact_max.default_tags = (0..(MAX_TAGS - 1)).map(|i| format!("tag{i}")).collect();
-    exact_max.validate_and_normalize()?;
+    validate_and_normalize(&mut exact_max)?;
     assert_eq!(exact_max.default_tags.len(), MAX_TAGS);
     assert!(exact_max.default_tags.contains(&"email".to_string()));
     Ok(())
@@ -132,7 +134,7 @@ fn config_deduplicates_inbox_case_insensitively_enforces_max_tags_and_folds_unic
 #[test]
 fn sync_mode_defaults_to_auto_and_roundtrips_manual_json() -> anyhow::Result<()> {
     // Legacy persisted JSON without `sync_mode` deserializes cleanly as `Auto`
-    let legacy: ImapPluginConfig = serde_json::from_value(serde_json::json!({
+    let legacy: MailSettings = serde_json::from_value(serde_json::json!({
         "host": "imap.gmail.com"
     }))?;
     assert_eq!(legacy.sync_mode, SyncMode::Auto);
@@ -142,7 +144,7 @@ fn sync_mode_defaults_to_auto_and_roundtrips_manual_json() -> anyhow::Result<()>
         "host": "mail.example.net",
         "sync_mode": "manual"
     });
-    let manual: ImapPluginConfig = serde_json::from_value(manual_json)?;
+    let manual: MailSettings = serde_json::from_value(manual_json)?;
     assert_eq!(manual.sync_mode, SyncMode::Manual);
     assert_eq!(
         serde_json::to_value(&manual)?["sync_mode"],
@@ -163,9 +165,9 @@ fn only_the_server_changes_the_endpoint() -> anyhow::Result<()> {
         let mut settings = base.clone();
         let fields = settings.as_object_mut().context("not an object")?;
         fields.extend(changes.as_object().context("not an object")?.clone());
-        let mut config: ImapPluginConfig = serde_json::from_value(settings)?;
-        config.validate_and_normalize()?;
-        Ok(config.settings()?.endpoint)
+        let mut config: MailSettings = serde_json::from_value(settings)?;
+        validate_and_normalize(&mut config)?;
+        Ok(settings_of(&config)?.endpoint)
     };
     let same = endpoint(serde_json::json!({}))?;
     assert_eq!(same, "imap:imap.gmail.com:993:implicit");
