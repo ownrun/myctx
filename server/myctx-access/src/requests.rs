@@ -1,5 +1,5 @@
 //! Changes that an assistant asks the person for: the request, the answer, and the result for the assistant.
-//! `myctx-requests` shows what would change and makes the change.
+//! `changes` in `myctx-records` shows what would change and makes the change.
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use myctx_caller::{Caller, ServiceError};
@@ -8,7 +8,8 @@ use myctx_db::{
     RowEntityUuid, RowTimestamp, RowValidated, collect_entity_uuids, from_sqlx, to_raw_uuids,
 };
 use myctx_types::{
-    AssistantAction, AuditReason, CircleName, QuestionUuid, RecordKind, RecordUuid, RequestStatus,
+    AskedSecret, AssistantAction, AuditReason, CircleName, QuestionUuid, RecordKind, RecordUuid,
+    RequestStatus,
 };
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
@@ -93,22 +94,6 @@ pub async fn finish(
     Ok(())
 }
 
-/// What became of a request.
-#[derive(Debug, Clone)]
-pub struct RequestResult {
-    /// Pending, done or denied.
-    pub status: RequestStatus,
-    /// The end of the request, of the denial or of this result.
-    pub ends_at: Timestamp,
-    pub records: Vec<RequestedRecord>,
-    /// Records where somebody keeps a higher role.
-    pub kept: Vec<RecordUuid>,
-    /// Attached files that the call did not name.
-    pub files_left_out: Vec<FileLeftOut>,
-    /// After a deletion: the last day in the trash.
-    pub purge_at: Option<Timestamp>,
-}
-
 /// A record of a request. If the assistant cannot find it any more, it learns only the ID.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RequestedRecord {
@@ -142,28 +127,77 @@ pub struct FoundRecord {
     pub changed: bool,
 }
 
-/// The result of a request for the assistant that made it. `None` for everybody else, and if it ended or never existed.
-pub async fn result(
+/// What the assistant learns with the ID of its request.
+#[derive(Debug)]
+pub enum RequestAnswer {
+    /// The person can still answer until then.
+    Waits(Timestamp),
+    /// It cannot ask about the same before that.
+    Denied(Timestamp),
+    Done {
+        records: Vec<RequestedRecord>,
+        /// Records where somebody keeps a higher role.
+        kept: Vec<RecordUuid>,
+        /// Attached files that the call did not name.
+        files_left_out: Vec<FileLeftOut>,
+        /// After a deletion: the last day in the trash.
+        purge_at: Option<Timestamp>,
+    },
+}
+
+/// What became of a request, for the assistant that made it. `None` for everybody else, and if it ended or never
+/// existed. This changes nothing.
+pub async fn request_answer(
     Access { pools }: &Access,
     caller: &Caller,
     id: QuestionUuid,
-) -> Result<Option<RequestResult>, ServiceError> {
+) -> Result<Option<RequestAnswer>, ServiceError> {
     let tx = &mut pools.begin_read_tx(caller).await?;
-    let row = sqlx::query("SELECT * FROM context.request_result($1)")
+    let Some(row) = sqlx::query("SELECT * FROM context.request_result($1)")
         .bind(id.as_uuid())
         .fetch_optional(&mut **tx)
         .await
-        .map_err(from_sqlx)?;
-    row.map(|row| {
-        let (Json(records), Json(files_left_out)) = (row.get("records"), row.get("files_left_out"));
-        Ok(RequestResult {
-            status: row.validated("status")?,
-            ends_at: row.timestamp("ends_at"),
-            records,
-            kept: collect_entity_uuids(row.get("kept"))?,
-            files_left_out,
-            purge_at: row.opt_timestamp("purge_at"),
+        .map_err(from_sqlx)?
+    else {
+        return Ok(None);
+    };
+    let ends_at = row.timestamp("ends_at");
+    Ok(Some(match row.validated("status")? {
+        RequestStatus::Denied => RequestAnswer::Denied(ends_at),
+        RequestStatus::Done => {
+            let Json(records) = row.get("records");
+            let Json(files_left_out) = row.get("files_left_out");
+            RequestAnswer::Done {
+                records,
+                kept: collect_entity_uuids(row.get("kept"))?,
+                files_left_out,
+                purge_at: row.opt_timestamp("purge_at"),
+            }
+        }
+        _ => RequestAnswer::Waits(ends_at),
+    }))
+}
+
+/// Which secret this request of the caller is about, if it is about one. This crate cannot know if the password manager
+/// still has it.
+pub async fn asked_secret(
+    Access { pools }: &Access,
+    caller: &Caller,
+    id: QuestionUuid,
+) -> Result<Option<AskedSecret>, ServiceError> {
+    let action: Option<Json<AssistantAction>> = pools
+        .with_read_tx(caller, move |tx| {
+            Box::pin(async move {
+                sqlx::query_scalar("SELECT action FROM context.action_requests WHERE id = $1 AND action ->> 'do' = 'show_password'")
+                    .bind(id.as_uuid())
+                    .fetch_optional(&mut **tx)
+                    .await
+                    .map_err(from_sqlx)
+            })
         })
+        .await?;
+    Ok(match action {
+        Some(Json(AssistantAction::ShowPassword(secret))) => Some(secret),
+        _ => None,
     })
-    .transpose()
 }

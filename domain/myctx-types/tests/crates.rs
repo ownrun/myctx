@@ -31,6 +31,8 @@ struct PlannedCrate {
     owns: BTreeSet<String>,
     #[serde(default)]
     sql_exceptions: BTreeMap<String, String>,
+    #[serde(default)]
+    disallowed_methods: BTreeMap<String, String>,
 }
 
 /// From the lowest to the highest. The browser is apart from the others.
@@ -67,6 +69,8 @@ struct FoundCrate {
     changes: BTreeMap<String, PathBuf>,
     /// Its public items that hand out the database, each with its file.
     gives_database: Vec<(String, PathBuf)>,
+    /// Its files with an exception for `clippy::disallowed_methods`.
+    disallowed_methods: BTreeSet<String>,
 }
 
 /// Whoever holds one of these can use the database or its keys, also without a dependency on `myctx-db`. The file
@@ -248,7 +252,8 @@ fn without_tests(source: &str) -> String {
             let code = line.trim_start();
             let indentation = line.len() - code.len();
             if let Some(start) = test_item {
-                if !code.is_empty() && indentation <= start && line.ends_with(['}', ';', ',']) {
+                let code = code.split(" //").next().unwrap_or(code).trim_end();
+                if !code.is_empty() && indentation <= start && code.ends_with(['}', ';', ',']) {
                     test_item = None;
                 }
                 return false;
@@ -347,6 +352,61 @@ fn changes_of_crate(root: &Path, sql: &Sql) -> Result<BTreeMap<String, PathBuf>>
     Ok(changes.into_iter().flatten().collect())
 }
 
+/// Whether code outside tests has an exception for `clippy::disallowed_methods`. Clippy refuses such a method without
+/// one, whatever name it has here. An exception for a whole file, a module or a group of lints is an error, because the
+/// plan could not say what it covers.
+fn has_exception(code: &str) -> Result<bool> {
+    let code: Vec<_> = without_tests(code)
+        .lines()
+        .filter_map(|line| line.split("//").next().map(|line| line.trim().to_owned()))
+        .collect();
+    let code = code.join(" ");
+    let exceptions: Vec<_> = code
+        .split('#')
+        .filter_map(|part| part.split_once(")]"))
+        .filter(|(attribute, _)| {
+            attribute.starts_with(['[', '!'])
+                && ["expect(", "allow("]
+                    .iter()
+                    .any(|kind| attribute.contains(kind))
+        })
+        .collect();
+    anyhow::ensure!(
+        !exceptions.iter().any(|(attribute, _)| {
+            ["clippy::style", "clippy::all", "(warnings"]
+                .iter()
+                .any(|group| attribute.contains(group))
+        }),
+        "an exception for a group of lints also covers clippy::disallowed_methods"
+    );
+    let ours: Vec<_> = exceptions
+        .into_iter()
+        .filter(|(attribute, _)| attribute.contains("disallowed_methods"))
+        .collect();
+    anyhow::ensure!(
+        !ours.iter().any(|(attribute, item)| {
+            let item = item.split(['{', ';']).next().unwrap_or(item);
+            attribute.starts_with('!') || item.split_whitespace().any(|word| word == "mod")
+        }),
+        "an exception for clippy::disallowed_methods must be at one function or statement"
+    );
+    Ok(!ours.is_empty())
+}
+
+fn exceptions_of_crate(root: &Path) -> Result<BTreeSet<String>> {
+    let folder = root.parent().context("a crate has a folder")?;
+    let files: Vec<_> = files_in(folder)?
+        .into_iter()
+        .map(|path| {
+            let found = has_exception(&fs::read_to_string(&path)?)
+                .with_context(|| path.display().to_string())?;
+            let name = path.strip_prefix(folder)?.to_string_lossy().into_owned();
+            Ok(found.then_some(name))
+        })
+        .collect::<Result<_>>()?;
+    Ok(files.into_iter().flatten().collect())
+}
+
 fn given_by_crate(root: &Path) -> Result<Vec<(String, PathBuf)>> {
     let folder = root.parent().context("a crate has a folder")?;
     let given: Vec<_> = files_in(folder)?
@@ -404,6 +464,7 @@ fn found_crates(metadata: Metadata, sql: &Sql) -> Result<Vec<FoundCrate>> {
                     .with_context(|| format!("reading {}", root.display()))?,
                 changes: changes_of_crate(&root, sql)?,
                 gives_database: given_by_crate(&root)?,
+                disallowed_methods: exceptions_of_crate(&root)?,
                 root,
                 uses: package
                     .dependencies
@@ -440,6 +501,7 @@ fn problems(plan: &Plan, sql: &Sql, found: &[FoundCrate]) -> Vec<String> {
                 );
                 let mut problems = dependency_problems(plan, planned, c);
                 problems.extend(change_problems(plan, sql, planned, c));
+                problems.extend(method_problems(planned, c));
                 if planned.layer == Layer::Service {
                     problems.extend(c.gives_database.iter().map(|(item, file)| {
                         format!(
@@ -528,6 +590,28 @@ fn change_problems(
         }
     });
     unlisted.chain(exceptions).collect()
+}
+
+fn method_problems(planned: &PlannedCrate, found: &FoundCrate) -> Vec<String> {
+    let name = &found.name;
+    let listed = &planned.disallowed_methods;
+    let unlisted = found.disallowed_methods.iter().filter(|file| !listed.contains_key(*file)).map(|file| {
+        format!(
+            "{name} has an exception for clippy::disallowed_methods in {file}. Use what clippy.toml says instead, or add the file with a reason to `disallowed_methods` of {name} in crates.toml."
+        )
+    });
+    let wrong = listed.iter().filter_map(|(file, reason)| {
+        if !found.disallowed_methods.contains(file) {
+            Some(format!(
+                "{name} has no exception for clippy::disallowed_methods in {file}. Remove it from `disallowed_methods` of {name} in crates.toml."
+            ))
+        } else if reason.trim().is_empty() {
+            Some(format!("The file {file} of {name} has no reason. Add one in `disallowed_methods` in crates.toml."))
+        } else {
+            None
+        }
+    });
+    unlisted.chain(wrong).collect()
 }
 
 fn dependency_problems(plan: &Plan, planned: &PlannedCrate, found: &FoundCrate) -> Vec<String> {
@@ -623,6 +707,7 @@ uses = ["values"]
 exceptions.settings = "Old code"
 owns = ["01_files"]
 sql_exceptions."app.add_person" = "Old SQL"
+disallowed_methods."links.rs" = "A link"
 
 [crates.settings]
 layer = "assembly"
@@ -700,6 +785,10 @@ fn example_crates() -> Vec<FoundCrate> {
             .map(|&change| (change.to_owned(), format!("{name}/db.rs").into()))
             .collect(),
         gives_database: vec![("pub pools: DbPools,".to_owned(), "lib.rs".into())],
+        disallowed_methods: (name == "files")
+            .then(|| "links.rs".to_owned())
+            .into_iter()
+            .collect(),
         source: format!("//! {question}\n//!\n//! Never knows: {never_knows}.\n\nmod a;\n"),
     })
     .into()
@@ -800,6 +889,17 @@ fn a_correct_plan_has_no_problems() -> Result<()> {
     r#"" ""#,
     "The exception of files for app.add_person has no reason"
 )]
+#[case::new_file_with_an_exception(
+    r#"disallowed_methods."links.rs" = "A link""#,
+    "",
+    "files has an exception for clippy::disallowed_methods in links.rs"
+)]
+#[case::file_without_an_exception(
+    r#"disallowed_methods."links.rs" = "A link""#,
+    r#"disallowed_methods = { "links.rs" = "A link", "old.rs" = "Old code" }"#,
+    "files has no exception for clippy::disallowed_methods in old.rs"
+)]
+#[case::file_without_a_reason(r#""A link""#, r#"" ""#, "The file links.rs of files has no reason")]
 #[case::service_gives_database(
     r#""engine""#,
     r#""service""#,
@@ -856,6 +956,42 @@ fn a_wrong_plan_is_reported(
 fn changes_are_found(#[case] code: &str, #[case] expected: &[&str]) {
     let found = example_sql().changes_in(&without_tests(code));
     assert_eq!(found.iter().collect::<Vec<_>>(), expected);
+}
+
+#[rstest]
+#[case::one_line(
+    "#[expect(clippy::disallowed_methods, reason = \"a link\")]\nfn a() {}",
+    true
+)]
+#[case::several_lines(
+    "#[expect(\n    clippy::disallowed_methods,\n    reason = \"a link\"\n)]\nfn a() {}",
+    true
+)]
+#[case::in_tests(
+    "#[cfg(test)]\nmod tests {\n    #[expect(clippy::disallowed_methods, reason = \"a test\")]\n    fn a() {}\n}",
+    false
+)]
+#[case::after_tests_with_a_comment(
+    "#[cfg(test)]\nmod tests; // unit tests\n#[expect(clippy::disallowed_methods, reason = \"a link\")]\nfn a() {}",
+    true
+)]
+#[case::stricter("#[deny(clippy::disallowed_methods)]\nfn a() {}", false)]
+#[case::other_group("#[expect(clippy::pedantic, reason = \"old\")]\nfn a() {}", false)]
+#[case::comment("// clippy::disallowed_methods", false)]
+#[case::none("fn a(caller: &Caller) {}", false)]
+fn exceptions_for_methods_are_found(#[case] code: &str, #[case] expected: bool) -> Result<()> {
+    assert_eq!(has_exception(code)?, expected);
+    Ok(())
+}
+
+#[rstest]
+#[case::file("#![expect(clippy::disallowed_methods, reason = \"links\")]")]
+#[case::module("#[expect(clippy::disallowed_methods, reason = \"links\")]\npub(crate) mod links;")]
+#[case::group("#[expect(clippy::style, reason = \"links\")]\nfn a() {}")]
+#[case::all_of_clippy("#[expect(\n    clippy::all,\n    reason = \"links\"\n)]\nfn a() {}")]
+#[case::all_warnings("#[expect(warnings, reason = \"links\")]\nfn a() {}")]
+fn exceptions_that_cover_too_much_are_refused(#[case] code: &str) {
+    assert!(has_exception(code).is_err());
 }
 
 #[rstest]

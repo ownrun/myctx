@@ -12,10 +12,11 @@ use std::sync::Arc;
 use jiff::Timestamp;
 use myctx_access::Access;
 use myctx_access::only_selected;
+use myctx_access::requests::{RequestAnswer, request_answer};
 use myctx_caller::{AuthUser, ErrorCode, ServiceError};
 use myctx_plugins::{Connections, PluginsHandle};
 use myctx_records::Records;
-use myctx_requests::{RequestAnswer, Requests, ask_action, request_answer};
+use myctx_records::changes::{Changes, ask_action};
 use myctx_search::Search;
 use myctx_transfers::FileTransfers;
 use myctx_types::{
@@ -43,7 +44,7 @@ pub struct ToolDeps {
     pub options: Arc<McpOptions>,
     pub access: Access,
     pub records: Records,
-    pub requests: Requests,
+    pub changes: Changes,
     pub search: Search,
     pub connections: Connections,
     pub transfers: Arc<FileTransfers>,
@@ -140,7 +141,7 @@ async fn ask_person(
 ) -> Result<ServiceError, ServiceError> {
     let why = AuditReason::try_new(reason)?;
     let caller = auth.caller.with_reason(why.as_str().to_string());
-    let asked = ask_action(&deps.requests, &caller, action, &why).await?;
+    let asked = ask_action(&deps.changes, &caller, action, &why).await?;
     let base = &deps.options.public_base_url;
     Ok(match (asked.status, asked.id, asked.ends_at) {
         (RequestStatus::Pending, Some(id), Some(ends_at)) => waits(deps, id, ends_at),
@@ -217,7 +218,7 @@ async fn request_result(
     // PostgreSQL checks which of the two scopes the request needs.
     require_read(auth)?;
     let id = parse_uuid(id, "request_id")?;
-    let answer = request_answer(&deps.requests, &auth.caller, id)
+    let answer = request_answer(&deps.access, &auth.caller, id)
         .await?
         .ok_or_else(no_request)?;
     match answer {

@@ -11,7 +11,7 @@ use myctx_db::db::DbPools;
 use myctx_mcp::ToolDeps;
 use myctx_plugins::{Connections, PluginsHandle};
 use myctx_records::Records;
-use myctx_requests::Requests;
+use myctx_records::changes::Changes;
 use myctx_routes::{Readiness, WebServer};
 use myctx_search::Search;
 use myctx_transfers::{FileTransfers, FilesState};
@@ -39,7 +39,7 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
 
     let access = Access::new(pools.clone());
     let records = Records::new(pools.clone());
-    let requests = Requests::new(pools.clone(), config.server.trash_days);
+    let changes = Changes::new(pools.clone(), config.server.trash_days);
     let search = Search::new(Arc::new(search_options(&config)), pools.clone());
     let sign_ins = SignIns::new(pools.clone());
     let connections = Connections::new(pools.clone(), crate::plugins::plugins());
@@ -47,7 +47,7 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
         options: Arc::new(mcp_options(&config)?),
         access: access.clone(),
         records: records.clone(),
-        requests: requests.clone(),
+        changes: changes.clone(),
         search: search.clone(),
         connections: connections.clone(),
         transfers: files.transfers.clone(),
@@ -59,7 +59,7 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
         options: Arc::new(http_options(&config)),
         access,
         records,
-        requests,
+        changes,
         search,
         sign_ins,
         connections,

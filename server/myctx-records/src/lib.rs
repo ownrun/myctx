@@ -1,8 +1,9 @@
-//! What is there, and how does it change?
+//! What is there, and how is a change made, also one that an assistant asks for?
 //!
-//! Never knows: Stored bytes, other systems or lists.
+//! Never knows: Stored bytes, how other systems work, or lists.
 
 pub mod approved;
+pub mod changes;
 pub mod documents;
 pub mod files;
 pub mod imports;

@@ -1,7 +1,6 @@
 //! New settings of an assistant, and what they mean in words.
 use std::collections::{BTreeMap, BTreeSet};
 
-use myctx_access::agents::{self, AgentDirectoryEntry, AgentLimits};
 use myctx_caller::{ErrorCode, ServiceError};
 use myctx_db::tx::UserTx;
 use myctx_db::{from_sqlx, to_raw_uuids};
@@ -10,13 +9,14 @@ use myctx_types::{
     USE_PLUGINS_ALLOWS,
 };
 
-use crate::change::all;
+use super::{AgentDirectoryEntry, AgentLimits};
+use crate::readers::all;
 
-pub(crate) async fn assistant_now(
+pub async fn assistant_now(
     tx: &mut UserTx,
     id: &AgentId,
 ) -> Result<AgentDirectoryEntry, ServiceError> {
-    agents::all(tx)
+    super::all(tx)
         .await?
         .into_iter()
         .find(|agent| agent.id == *id)
@@ -24,10 +24,7 @@ pub(crate) async fn assistant_now(
 }
 
 /// The settings afterwards. Naming circles or records limits the assistant to them.
-pub(crate) fn merged(
-    now: &AgentDirectoryEntry,
-    new: &NewLimits,
-) -> Result<AgentLimits, ServiceError> {
+pub fn merged(now: &AgentDirectoryEntry, new: &NewLimits) -> Result<AgentLimits, ServiceError> {
     let named = new.circles.is_some() || new.records.is_some();
     let selected = new.selected.unwrap_or(now.selected || named);
     if named && !selected {
@@ -56,7 +53,7 @@ pub(crate) fn merged(
 }
 
 /// Old and new settings in words.
-pub(crate) async fn limit_changes(
+pub async fn limit_changes(
     tx: &mut UserTx,
     now: &AgentDirectoryEntry,
     next: &AgentLimits,

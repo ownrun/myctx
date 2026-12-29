@@ -1,30 +1,30 @@
 //! Make the change: every action asks the service that has it.
 use jiff::Timestamp;
 use myctx_access::agents;
+use myctx_access::agents::limits::{assistant_now, merged};
 use myctx_access::circles::{self, InviteCircleMemberParams};
 use myctx_access::rights::{RecordsToChange, lock_owned};
 use myctx_access::sharing::{AccessChange, FileLeftOut, change_access_in_tx};
 use myctx_caller::{ErrorCode, ServiceError};
 use myctx_db::tx::UserTx;
-use myctx_records::trash::{attached_in_tx, delete_in_tx, delete_version_in_tx};
 use myctx_types::{AssistantAction, RecordUuid, ShareWith, ShortDescription, UnshareWith, UserId};
 
-use crate::limits::{assistant_now, merged};
+use crate::trash::{attached_in_tx, delete_in_tx, delete_version_in_tx};
 
 /// What the assistant learns about the change, beside the records.
 #[derive(Debug, Default)]
-pub(crate) struct Outcome {
+pub(super) struct Outcome {
     /// Records that were like this already.
-    pub(crate) unchanged: Vec<RecordUuid>,
+    pub(super) unchanged: Vec<RecordUuid>,
     /// Those of them where somebody keeps a higher role.
-    pub(crate) kept: Vec<RecordUuid>,
+    pub(super) kept: Vec<RecordUuid>,
     /// Attached files that the call did not name.
-    pub(crate) files_left_out: Vec<FileLeftOut>,
+    pub(super) files_left_out: Vec<FileLeftOut>,
     /// After a deletion: the last day in the trash.
-    pub(crate) purge_at: Option<Timestamp>,
+    pub(super) purge_at: Option<Timestamp>,
 }
 
-pub(crate) async fn perform(
+pub(super) async fn perform(
     tx: &mut UserTx,
     user: UserId,
     action: &AssistantAction,

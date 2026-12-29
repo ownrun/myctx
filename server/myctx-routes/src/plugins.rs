@@ -32,6 +32,7 @@ use myctx_plugins::sync::{
     PasswordAnswer, PasswordRequest, PluginSyncEngine, SavedPasswordList, SyncAuditContext,
     SyncOutcome,
 };
+use myctx_records::changes::open_request;
 use myctx_types::{AssistantAction, ImapTlsMode, PluginKind, SyncMode, UserId};
 use serde::de::DeserializeOwned;
 
@@ -525,7 +526,7 @@ async fn post_api_ask_phone(
 ) -> ApiResult {
     let sync = require_sync(&state)?;
     let id = parse_uuid(&raw_id, "request")?;
-    let allowed = myctx_requests::open_request(&state.requests, &session.caller(), id)
+    let allowed = open_request(&state.changes, &session.caller(), id)
         .await?
         .filter(|request| request.allowed);
     let Some(AssistantAction::ShowPassword(asked)) = allowed.map(|request| request.action) else {

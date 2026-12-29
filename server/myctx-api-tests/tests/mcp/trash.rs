@@ -6,7 +6,9 @@ use anyhow::{Context, Result};
 use http::{Method, StatusCode};
 use myctx_access::rights::RecordsToChange;
 use myctx_caller::Caller;
-use myctx_requests::{ConsoleAnswer, Requests, answer_request, change_in_console, open_request};
+use myctx_records::changes::{
+    Changes, ConsoleAnswer, answer_request, change_in_console, open_request,
+};
 use myctx_test_support::fixtures::{NewFile, TestServer, WebClient, json_arr, json_str, shown};
 use myctx_types::{
     ApprovalTime, AssistantAction, EffectiveScopes, QuestionUuid, RecordKind, RecordUuid,
@@ -710,7 +712,7 @@ pub async fn an_assistant_never_deletes_for_good(env: &TestServer) -> Result<()>
         .fetch_one(&env.ephemeral_admin_pool)
         .await?;
     let open = QuestionUuid::from_non_nil(open)?;
-    let days = |days| Requests::new(env.pools.clone(), days);
+    let days = |days| Changes::new(env.pools.clone(), days);
     #[expect(
         clippy::disallowed_methods,
         reason = "the console of Alice, with other settings"

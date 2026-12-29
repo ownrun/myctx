@@ -1,7 +1,7 @@
 use myctx_access::circles::{CircleDetail, CircleDetailOptions, InviteCircleMemberParams};
 use myctx_access::{MemberOrder, circles as circles_domain};
 use myctx_caller::{AuthUser, ServiceError};
-use myctx_requests::change_access;
+use myctx_records::changes::change_access;
 use myctx_types::{
     AclRole, AssistantAction, AuditReason, AuthScope, CircleAccess, CircleName, ShareWith,
     ShortDescription, SpaceName, Username,
@@ -374,7 +374,7 @@ pub async fn manage_record_access(
     let reason = AuditReason::try_new(&input.reason)?.into_inner();
     let action = access_action(&auth.db_role, &input)?;
     let caller = auth.caller.with_reason(reason);
-    let result = change_access(&deps.requests, &caller, &action)
+    let result = change_access(&deps.changes, &caller, &action)
         .await
         .and_then(|done| json_success(&ChangeOutput::from(done)));
     or_ask(deps, auth, &input.reason, Some(action), result).await

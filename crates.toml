@@ -16,6 +16,9 @@
 # sql_exceptions
 #              What it changes or calls today although another crate owns it, and why. Remove entries, do not
 #              add new ones.
+# disallowed_methods
+#              Its files, below src/, with an exception for a method that clippy.toml refuses, and why. Above all these
+#              are the only places that make a `Caller`, so that something runs with the rights of a person.
 
 [crates.myctx-types]
 layer = "shared"
@@ -111,6 +114,8 @@ question = "Who is calling?"
 never_knows = "Records"
 uses = ["myctx-access", "myctx-caller", "myctx-db", "myctx-outbound", "myctx-types"]
 owns = ["02_users"]
+disallowed_methods."broker/oidc.rs" = "An assistant signed in"
+disallowed_methods."broker/session.rs" = "A person signed in, or signs out everywhere"
 
 [crates.myctx-access]
 layer = "service"
@@ -122,16 +127,11 @@ sql_exceptions."context.records" = "Moves a record to another space, because thi
 
 [crates.myctx-records]
 layer = "service"
-question = "What is there, and how does it change?"
-never_knows = "Stored bytes, other systems or lists"
+question = "What is there, and how is a change made, also one that an assistant asks for?"
+never_knows = "Stored bytes, how other systems work, or lists"
 uses = ["myctx-access", "myctx-caller", "myctx-db", "myctx-types"]
 owns = ["04_records", "06_links", "07_history", "08_files", "13_quotas", "16_trash"]
-
-[crates.myctx-requests]
-layer = "service"
-question = "How is a change made that the person allowed with one click?"
-never_knows = "How the change itself works: it asks the service"
-uses = ["myctx-access", "myctx-caller", "myctx-db", "myctx-records", "myctx-types"]
+disallowed_methods."changes/attempt.rs" = "Tries what an assistant asks for with the rights of the person, and always undoes it"
 
 [crates.myctx-search]
 layer = "service"
@@ -147,6 +147,8 @@ uses = [
   "myctx-types",
 ]
 owns = ["11_search", "12_embeddings"]
+disallowed_methods."embeddings/index.rs" = "A worker indexes for each person"
+disallowed_methods."text.rs" = "A worker reads files for each person"
 
 [crates.myctx-transfers]
 layer = "service"
@@ -154,6 +156,8 @@ question = "How do the bytes of a file get in and out?"
 never_knows = "How bytes are encrypted and stored, or where a file may go"
 uses = ["myctx-access", "myctx-blobs", "myctx-caller", "myctx-db", "myctx-records", "myctx-types"]
 owns = ["15_transfers"]
+disallowed_methods."capability.rs" = "A file link holds who asks"
+disallowed_methods."multipart/session.rs" = "An upload in parts holds who asks"
 
 [crates.myctx-plugins]
 layer = "service"
@@ -170,6 +174,8 @@ uses = [
   "myctx-types",
 ]
 owns = ["14_plugins"]
+disallowed_methods."sync/locks.rs" = "Makes no `Caller`. It locks a sync for a whole session"
+disallowed_methods."sync/scheduler.rs" = "A sync runs for the owner of the connection"
 
 [crates.myctx-routes]
 layer = "surface"
@@ -182,7 +188,6 @@ uses = [
   "myctx-console-api",
   "myctx-plugins",
   "myctx-records",
-  "myctx-requests",
   "myctx-search",
   "myctx-transfers",
   "myctx-types",
@@ -197,7 +202,6 @@ uses = [
   "myctx-caller",
   "myctx-plugins",
   "myctx-records",
-  "myctx-requests",
   "myctx-search",
   "myctx-transfers",
   "myctx-types",
@@ -246,7 +250,6 @@ uses = [
   "myctx-plugin-paperless",
   "myctx-plugins",
   "myctx-records",
-  "myctx-requests",
   "myctx-routes",
   "myctx-schema",
   "myctx-search",
@@ -255,6 +258,7 @@ uses = [
 ]
 sql_exceptions."context.add_record" = "Only tries it without a person, to see that the database refuses"
 sql_exceptions."context.circles" = "Only tries it without a person, to see that the database refuses"
+disallowed_methods."plugin_commands.rs" = "The administrator connects a system for a person"
 
 [crates.myctx]
 layer = "program"

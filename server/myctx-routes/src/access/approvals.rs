@@ -6,6 +6,7 @@ use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use myctx_access::approvals;
+use myctx_access::requests::asked_secret;
 use myctx_auth::WebSessionUser;
 use myctx_console_api::access::{
     AgentApprovalsQuery, AnswerQuestionRequest, AnswerQuestionResponse, AskedPasswordView,
@@ -13,6 +14,7 @@ use myctx_console_api::access::{
 };
 use myctx_console_api::endpoints;
 use myctx_plugins::sync::ITEM_CHANGED;
+use myctx_records::changes;
 use myctx_types::{AskedSecret, AssistantAction, QuestionUuid, RecordUuid};
 
 use super::agents::parse_agent_id;
@@ -67,7 +69,7 @@ async fn get_question(
         return Ok(no_cache_json(&question_view(question)));
     }
     let caller = session.caller().with_reason("Looked at a request");
-    let mut request = myctx_requests::open_request(&state.requests, &caller, id)
+    let mut request = changes::open_request(&state.changes, &caller, id)
         .await?
         .ok_or_else(no_question)?;
     let password = match &request.action {
@@ -122,12 +124,12 @@ async fn post_answer(
     }
     // PostgreSQL cannot read the list, so it cannot check this.
     if seen.is_some()
-        && let Some(asked) = myctx_requests::asked_secret(&state.requests, &caller, id).await?
+        && let Some(asked) = asked_secret(&state.access, &caller, id).await?
         && asked_password(&state, &session, &asked).await?.is_none()
     {
         return Err(api_error(StatusCode::CONFLICT, ITEM_CHANGED).into());
     }
-    if !myctx_requests::answer_request(&state.requests, &caller, id, seen).await? {
+    if !changes::answer_request(&state.changes, &caller, id, seen).await? {
         return Err(no_question());
     }
     let allowed = Vec::new();

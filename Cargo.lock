@@ -2957,7 +2957,6 @@ dependencies = [
  "myctx-plugin-api",
  "myctx-plugins",
  "myctx-records",
- "myctx-requests",
  "myctx-routes",
  "myctx-schema-tests",
  "myctx-search",
@@ -3255,7 +3254,6 @@ dependencies = [
  "myctx-db",
  "myctx-plugins",
  "myctx-records",
- "myctx-requests",
  "myctx-search",
  "myctx-transfers",
  "myctx-types",
@@ -3406,6 +3404,7 @@ name = "myctx-records"
 version = "0.2.0"
 dependencies = [
  "anyhow",
+ "hex",
  "jiff",
  "jiff-sqlx",
  "myctx-access",
@@ -3414,28 +3413,11 @@ dependencies = [
  "myctx-types",
  "serde",
  "serde_json",
- "sqlx",
- "thiserror 2.0.24",
- "uuid",
-]
-
-[[package]]
-name = "myctx-requests"
-version = "0.2.0"
-dependencies = [
- "anyhow",
- "hex",
- "jiff",
- "myctx-access",
- "myctx-caller",
- "myctx-db",
- "myctx-records",
- "myctx-types",
- "serde",
- "serde_json",
  "sha2 0.11.3",
  "sqlx",
+ "thiserror 2.0.24",
  "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -3465,7 +3447,6 @@ dependencies = [
  "myctx-plugin-paperless",
  "myctx-plugins",
  "myctx-records",
- "myctx-requests",
  "myctx-search",
  "myctx-transfers",
  "myctx-types",
@@ -3603,7 +3584,6 @@ dependencies = [
  "myctx-plugin-paperless",
  "myctx-plugins",
  "myctx-records",
- "myctx-requests",
  "myctx-routes",
  "myctx-schema",
  "myctx-sealing",

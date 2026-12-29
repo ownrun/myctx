@@ -2,12 +2,12 @@ use std::sync::Arc;
 
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
+use myctx_access::readers::who_reads_versions;
 use myctx_caller::ServiceError;
 use myctx_console_api::endpoints;
 use myctx_console_api::records::AttachedRecordView;
 use myctx_records::documents::history;
 use myctx_records::files::own_attached;
-use myctx_requests::who_reads_versions;
 
 use super::views::history_view;
 use crate::ConsoleState;
@@ -31,7 +31,7 @@ async fn get_api_content_document_versions(
     let caller = session.caller();
 
     let found = match history::list(&state.records, &caller, document_id).await {
-        Ok(Some(history)) => who_reads_versions(&state.requests, &caller, document_id)
+        Ok(Some(history)) => who_reads_versions(&state.access, &caller, document_id)
             .await?
             .map(|readers| (history, readers)),
         Ok(None) | Err(ServiceError::Tool { .. }) => None,

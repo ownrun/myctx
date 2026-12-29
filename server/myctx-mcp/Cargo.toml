@@ -14,7 +14,6 @@ myctx-access = { workspace = true }
 myctx-caller = { workspace = true }
 myctx-plugins = { workspace = true }
 myctx-records = { workspace = true }
-myctx-requests = { workspace = true }
 myctx-search = { workspace = true }
 myctx-transfers = { workspace = true }
 myctx-types = { workspace = true, features = ["schemars"] }

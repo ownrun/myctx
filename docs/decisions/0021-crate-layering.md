@@ -27,7 +27,7 @@ changed from layer to layer.
 ```mermaid
 flowchart TB
     accTitle: Layers of the crates
-    accDescr: Seven layers. The myctx program starts either the server or the owner commands. The server and the owner commands are separate. Both use one crate that reads the settings and turns them into options. The server uses the routes and MCP, which use the seven services. The services use the database layer. Engines know neither the database nor the settings. Shared values are at the bottom. The web app runs in the browser. It calls the routes over HTTP and shares only the types of layer 0 with the server.
+    accDescr: Seven layers. The myctx program starts either the server or the owner commands. The server and the owner commands are separate. Both use one crate that reads the settings and turns them into options. The server uses the routes and MCP, which use the six services. The services use the database layer. Engines know neither the database nor the settings. Shared values are at the bottom. The web app runs in the browser. It calls the routes over HTTP and shares only the types of layer 0 with the server.
 
     subgraph BR["In the browser: the web app"]
         WEB["myctx-console"] --> MD["myctx-markdown"]
@@ -46,7 +46,6 @@ flowchart TB
     end
     subgraph P3["3 Services"]
         PLG["myctx-plugins"] --> TRA["myctx-transfers"] --> REC["myctx-records"] --> ACC["myctx-access"]
-        REQ["myctx-requests"] --> REC
         SEA["myctx-search"] --> TRA
         AUTH["myctx-auth"] --> ACC
     end
@@ -92,7 +91,7 @@ flowchart TB
     class SRV,CFG assembly
     class ADM danger
     class ROU,MCP,WEB,MD surface
-    class REQ,PLG,TRA,REC,ACC,SEA,AUTH service
+    class PLG,TRA,REC,ACC,SEA,AUTH service
     class DB,SCH database
     class PIM,PPA,PBW,PAPI,EML,BLOBS,KF,SEAL,OUT,CALLER engine
     class API,TYPES shared
@@ -135,7 +134,7 @@ Each promise needs only the crates in the last column, not the whole code.
 | The server never works as the owner of the database | Only `myctx-admin` can, and `myctx-server` cannot use that crate | `myctx-admin`, `myctx-db` |
 | All that shares a record or moves it to another space is in one place | Only one service does it. PostgreSQL decides what that allows | `myctx-access`, `database/sql/rules/` |
 | All that takes a record out of sight or brings it back is in one place | Only one service archives, deletes and restores. PostgreSQL decides who sees it then | `myctx-records`, `database/sql/rules/` |
-| The server makes a change for an assistant with the rights of the person only if the person allowed that change | Only one service can, and it answers the request in the same transaction | `myctx-requests` |
+| The server makes a change for an assistant with the rights of the person only if the person allowed that change | One private function has these rights. It is alone in its file, and it always undoes what it tries. The click of the person makes the change, in the transaction that answers the request. PostgreSQL lets only the console answer. A file that makes a `Caller` needs an exception from Clippy, and the test of `crates.toml` refuses one that is not in its list, or that covers more than one function or statement | `changes/attempt.rs` in `myctx-records`, `context.answer_request` in `10_approvals.sql`, `disallowed_methods` in `crates.toml` |
 | Routes and tools cannot open a transaction | They cannot use `myctx-db`. They only know `myctx-caller` and the services | `crates.toml` |
 | An address that a person enters cannot reach our own network | Plugins open every connection through one crate | `myctx-outbound` |
 | All tools for assistants are in one place | One crate, without SQL | `myctx-mcp` |
@@ -169,15 +168,19 @@ signature with whose rights it runs:
 - **A single statement without a person** runs through `DbPools::system`. The database allows it the
   same as a `SystemTx`. The code gets no pool there, so it cannot begin a transaction without a type.
 - **Few places create a `Caller`:** `myctx-auth` after a sign-in, `myctx-transfers` for a file link,
-  `myctx-requests` for what a person allowed, and to try a change and undo it before it asks them,
-  and the jobs of the server, marked as background work. Clippy refuses it anywhere else.
+  one module of `myctx-records` to try what an assistant asks for and undo it before it asks the person,
+  the command of an administrator that connects a system for a person, and the jobs of the server,
+  marked as background work. Clippy refuses it anywhere else, and `crates.toml`
+  lists each file with an exception.
 - **A surface opens no transaction.** What must happen together is one function of one
   service. A request may call several services one after the other.
 - **Another service takes part with a borrowed `UserTx`.** For example, `myctx-transfers`
   stores an upload, and `myctx-records` adds the version in the same transaction.
-- **A click is one transaction too.** `myctx-requests` lets `myctx-access` mark the request as
-  answered, and the service of the topic make the change. It cannot be part of `myctx-access`, because
-  the change can be about a record, for example to delete it, and `myctx-access` may not use `myctx-records`.
+- **A click is one transaction too.** The module `changes` in `myctx-records` lets `myctx-access` mark the
+  request as answered, and makes the change. It is not in `myctx-access`, because the change can delete a record,
+  and `myctx-access` may not use `myctx-records`. Who can open a record before and after it, `myctx-access` says.
+  So `myctx-records` makes and shows every change that an assistant asks for, also of circles and of what the
+  assistant may do. The code that changes these stays in `myctx-access`.
 - **Nobody waits for a network while holding one**
   ([decision 0018](0018-locking.md#22-slow-work)).
 
@@ -199,8 +202,8 @@ and nobody has to search:
 that change something. Everyone may read. Only `myctx-admin` may change all of them, because
 its commands work across topics. It also owns `17_keys`. There are two exceptions: `myctx-access`
 changes the space of a record, because this changes who can see it, and `myctx-schema` prepares
-the key and the search in the transaction of an upgrade. `myctx-requests` owns no topic:
-questions, requests and answers belong to `access`.
+the key and the search in the transaction of an upgrade. Questions, requests and answers
+belong to `access`, although `myctx-records` makes the change.
 
 ### 2.6 The plan is a file that CI checks
 
@@ -313,8 +316,8 @@ of `crates.toml` refuses a service with a public field or function that hands th
 | Limit an assistant to three documents | `myctx-access` |
 | Read the text of a PDF for search | `myctx-search` reads it, `myctx-records` keeps it |
 | Connect a calendar | A new crate `myctx-plugin-calendar`, one line in `myctx-server`, its kind in `myctx-types` and SQL, and its form in the console |
-| Show one password from Bitwarden | The protocol in `myctx-plugin-bitwarden`, the steps in `myctx-plugins`, the approval in `myctx-access` |
-| Let an assistant ask for one more change with a click | `myctx-requests` tries it and makes it, `myctx-access` keeps the question and the answer, the service of its topic has the change |
+| Show one password from Bitwarden | The protocol in `myctx-plugin-bitwarden`, the steps in `myctx-plugins`, the request in `myctx-access`, what the person reads and allows in `changes` of `myctx-records` |
+| Let an assistant ask for one more change with a click | `changes` in `myctx-records` tries it and makes it. `myctx-access` keeps the question and the answer, and says who can do more or less then |
 | Merge two people, clean up old files | `myctx-admin` |
 | Give assistants a new tool | `myctx-mcp`, and one function of a service |
 | Change a limit in the settings | `myctx-config`, and the options of one crate |
@@ -337,6 +340,8 @@ of `crates.toml` refuses a service with a public field or function that hands th
   the access rules.
 - **Requests as a part of `myctx-access`**, which calls the other services through a trait. Then nobody
   sees in `crates.toml` that access can change records.
+- **Requests as a crate.** We had this and removed it. It also said who can open a record, so it answered
+  the question of `myctx-access` a second time.
 - **The name connector for the crates**, such as `myctx-connector-imap`. Contributors would have two words for
   one topic.
 - **One crate for all protocols and one for all plugins.** Then each system has code in both, and

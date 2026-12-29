@@ -31,7 +31,7 @@ use myctx_access::Access;
 use myctx_auth::{OAuthState, SignIns};
 use myctx_plugins::{Connections, PluginsHandle};
 use myctx_records::Records;
-use myctx_requests::Requests;
+use myctx_records::changes::Changes;
 use myctx_search::Search;
 use myctx_transfers::{FileTransfers, FilesState};
 
@@ -44,7 +44,7 @@ pub struct WebServer<M> {
     pub options: Arc<HttpOptions>,
     pub access: Access,
     pub records: Records,
-    pub requests: Requests,
+    pub changes: Changes,
     pub search: Search,
     pub sign_ins: SignIns,
     pub connections: Connections,
@@ -63,7 +63,7 @@ struct ConsoleState {
     options: Arc<HttpOptions>,
     access: Access,
     records: Records,
-    requests: Requests,
+    changes: Changes,
     search: Search,
     sign_ins: SignIns,
     connections: Connections,

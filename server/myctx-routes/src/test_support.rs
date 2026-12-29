@@ -13,7 +13,7 @@ use myctx_plugin_paperless::{LivePaperlessTransport, PaperlessPlugin};
 use myctx_plugins::options::SyncOptions;
 use myctx_plugins::{Connections, Plugins};
 use myctx_records::Records;
-use myctx_requests::Requests;
+use myctx_records::changes::Changes;
 use myctx_search::Search;
 use myctx_transfers::{FileStore, FileTransfers};
 use myctx_types::{EffectiveScopes, OidcIssuer, OidcProviderId, ProviderRegistrationMode};
@@ -148,7 +148,7 @@ pub fn test_state_with(oauth: OAuthOptions, db_url: &str) -> anyhow::Result<Cons
         oauth: Arc::new(OAuthState::new(oauth, pools.clone())?),
         access: Access::new(pools.clone()),
         records: Records::new(pools.clone()),
-        requests: Requests::new(pools.clone(), 3),
+        changes: Changes::new(pools.clone(), 3),
         search: Search::new(Arc::default(), pools.clone()),
         sign_ins: SignIns::new(pools.clone()),
         connections: Connections::new(pools.clone(), test_plugins()),

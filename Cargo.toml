@@ -24,7 +24,6 @@ members = [
   "server/myctx-plugin-paperless",
   "server/myctx-plugins",
   "server/myctx-records",
-  "server/myctx-requests",
   "server/myctx-routes",
   "server/myctx-sealing",
   "server/myctx-search",
@@ -105,7 +104,6 @@ myctx-plugin-imap = { path = "server/myctx-plugin-imap" }
 myctx-plugin-paperless = { path = "server/myctx-plugin-paperless" }
 myctx-plugins = { path = "server/myctx-plugins" }
 myctx-records = { path = "server/myctx-records" }
-myctx-requests = { path = "server/myctx-requests" }
 myctx-routes = { path = "server/myctx-routes" }
 myctx-schema = { path = "database/myctx-schema" }
 myctx-schema-tests = { path = "database/myctx-schema-tests" }
