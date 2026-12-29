@@ -1,7 +1,8 @@
 use jiff::Timestamp;
-use myctx_access::sharing::{CannotSee, FileToShare};
-use myctx_access::{DocumentCircleRow, DocumentMemberRow};
+use myctx_access::requests::RequestedRecord;
+use myctx_access::sharing::{CannotSee, FileLeftOut};
 use myctx_records::files::AttachedRecord;
+use myctx_requests::AccessChanged;
 pub use myctx_types::{AclRole, CircleAccess as CircleLinkAccess};
 use myctx_types::{CircleName, MAX_BULK_ARCHIVE_IDS, RecordUuid, Username};
 use schemars::JsonSchema;
@@ -50,34 +51,28 @@ pub struct ManageCircleInput {
 #[strum(serialize_all = "snake_case")]
 #[schemars(inline)]
 pub enum ManageRecordAccessAction {
-    AddMember,
-    SetMemberRole,
-    RemoveMember,
+    Share,
+    SetRole,
+    Unshare,
     Leave,
-    LinkCircle,
-    SetCircleAccess,
-    UnlinkCircle,
-}
-
-impl ManageRecordAccessAction {
-    pub fn as_str(self) -> &'static str {
-        self.into()
-    }
+    Move,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ManageRecordAccessInput {
-    pub id: Option<String>,
-    /// Instead of `id`: add, remove, link or unlink 1..=100, all or none.
-    pub ids: Option<Vec<String>>,
+    /// `share` gives at least `role`, `set_role` exactly it. `leave` is for the person.
     pub action: ManageRecordAccessAction,
+    /// All or none, 1..=100.
+    pub ids: Vec<String>,
     /// From `known_users` in `orient`.
     pub member: Option<String>,
-    pub role: Option<AclRole>,
+    /// Instead of `member`.
     pub circle: Option<String>,
-    /// Of `circle`. `link_circle` without it gives `write`.
-    pub access: Option<CircleLinkAccess>,
+    /// `read` or `write` for a circle.
+    pub role: Option<AclRole>,
+    /// Where to `move`.
+    pub space: Option<String>,
     pub reason: String,
     /// Only get the result.
     pub request_id: Option<String>,
@@ -116,37 +111,50 @@ pub struct ManageCircleOutput {
     pub members: Vec<CircleMemberSummary>,
 }
 
+/// What a change did.
 #[derive(Debug, Serialize)]
-pub struct ManageRecordAccessOutput {
-    pub id: RecordUuid,
-    pub action: &'static str,
+pub struct ChangeOutput {
+    pub records: Vec<RequestedRecord>,
+    /// Sentences for the person: who can do more or less now. Only with a change at once, because the page for a click
+    /// has shown them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub effects: Vec<String>,
+    /// Records where a higher role stays.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub kept: Vec<RecordUuid>,
+    /// Attached files that the call did not name, the first ones.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub files_left_out: Vec<FileLeftOut>,
+    /// How many more there are.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub my_access: Option<AclRole>,
-    pub members: Vec<DocumentMemberRow>,
-    pub circles: Vec<DocumentCircleRow>,
-    pub sensitive: bool,
-    /// Missing once the caller lost the record.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub revision: Option<i32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub files_not_shared: Option<AttachedFilesOutput>,
-    /// Those that the removed person or circle can still see.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub files_still_shared: Option<AttachedFilesOutput>,
+    pub more_files_left_out: Option<usize>,
 }
 
-/// The answer for `ids`.
-#[derive(Debug, Serialize)]
-pub struct ShareManyOutput {
-    pub action: &'static str,
-    pub ids: Vec<RecordUuid>,
-    /// Those that the person or circle had already. Their role did not change.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub already_shared_ids: Option<Vec<RecordUuid>>,
-    /// Those that were not shared with them directly.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub not_shared_ids: Option<Vec<RecordUuid>>,
-    pub note: &'static str,
+impl ChangeOutput {
+    /// As many as one call can change.
+    const FILES: usize = MAX_BULK_ARCHIVE_IDS;
+
+    pub fn new(records: Vec<RequestedRecord>, mut files_left_out: Vec<FileLeftOut>) -> Self {
+        let more = files_left_out.len().saturating_sub(Self::FILES);
+        files_left_out.truncate(Self::FILES);
+        Self {
+            records,
+            effects: Vec::new(),
+            kept: Vec::new(),
+            files_left_out,
+            more_files_left_out: (more > 0).then_some(more),
+        }
+    }
+}
+
+impl From<AccessChanged> for ChangeOutput {
+    fn from(done: AccessChanged) -> Self {
+        Self {
+            effects: done.effects,
+            kept: done.kept,
+            ..Self::new(done.records, done.files_left_out)
+        }
+    }
 }
 
 /// Files attached to a document.
@@ -166,12 +174,6 @@ pub struct AttachedFile {
     pub sensitive: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub archived_at: Option<Timestamp>,
-    /// It is not theirs. A sensitive one can be shared if the person allows it.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub cannot_share: bool,
-    /// They keep it when it is no longer shared with them, because they own it or a circle shows it too.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub cannot_stop: bool,
 }
 
 impl From<AttachedRecord> for AttachedFile {
@@ -182,22 +184,6 @@ impl From<AttachedRecord> for AttachedFile {
             revision: file.revision,
             sensitive: file.record.sensitive,
             archived_at: file.archived_at,
-            cannot_share: false,
-            cannot_stop: false,
-        }
-    }
-}
-
-impl From<FileToShare> for AttachedFile {
-    fn from(found: FileToShare) -> Self {
-        Self {
-            id: found.file.id,
-            filename: found.file.title,
-            revision: found.revision,
-            sensitive: found.file.sensitive,
-            archived_at: found.archived_at,
-            cannot_share: !found.can_share,
-            cannot_stop: found.shared && !found.can_stop,
         }
     }
 }

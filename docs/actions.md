@@ -64,15 +64,19 @@ What confirms an action depends on what can go wrong:
 
 | Action | Console | Assistant: ordinary | Assistant: sensitive | Server | MCP |
 | --- | --- | --- | --- | --- | --- |
-| Share with a person | Dialog for an owner or something sensitive | No. One click for a new owner | One click | `POST /api/content/records/{id}/members`, `POST /api/content/records/access` | `manage_record_access: add_member` |
-| Change what a person can do | Dialog to make an owner. Stepping down is not built | No. One click for a new owner, or to step down | No. One click for a new owner, or to step down | `PUT /api/content/records/{id}/members/{member}` | `manage_record_access: set_member_role` |
-| Stop sharing with a person | Dialog | No | No | `DELETE /api/content/records/{id}/members/{member}`, `DELETE /api/content/records/access` | `manage_record_access: remove_member` |
+| Share with a person | Dialog for an owner or something sensitive | No. One click for a new owner | One click | `POST /api/content/records/{id}/members`, `POST /api/content/records/access` | `manage_record_access: share` |
+| Change what a person can do | Dialog to make an owner. Stepping down is not built | No. One click for a new owner, or to step down | No. One click for a new owner, or to step down | `PUT /api/content/records/{id}/members/{member}` | `manage_record_access: set_role` |
+| Stop sharing with a person | Dialog | No | No | `DELETE /api/content/records/{id}/members/{member}`, `DELETE /api/content/records/access` | `manage_record_access: unshare` |
 | Give up your own access | Dialog, only for an owner beside another one | One click | One click | `DELETE /api/content/records/{id}/members/{member}` | `manage_record_access: leave` |
-| Share with a circle | Dialog for something sensitive | No. One click if it adds owners | One click | `POST /api/content/records/{id}/circles`, `POST /api/content/records/access` | `manage_record_access: link_circle` |
-| Change what a circle can do | No | No | No | `PUT /api/content/records/{id}/circles/{circle}` | `manage_record_access: set_circle_access` |
-| Stop sharing with a circle | Dialog | No. One click if the person does not own the record | No. One click if the person does not own the record | `DELETE /api/content/records/{id}/circles/{circle}`, `DELETE /api/content/records/access` | `manage_record_access: unlink_circle` |
-| See which attached files are not shared | No | No | No | `GET /api/content/records/{id}/unshared-files` | In the answer of `manage_record_access` for one document, or in the result after a click |
-| Move to another space | Dialog if it is sensitive or has files | No. One click if it adds owners | One click | `PUT /api/content/records/space` | `manage_record: move_space` |
+| Share with a circle | Dialog for something sensitive | No. One click if it adds owners | One click | `POST /api/content/records/{id}/circles`, `POST /api/content/records/access` | `manage_record_access: share` |
+| Change what a circle can do | No | No | No | `PUT /api/content/records/{id}/circles/{circle}` | `manage_record_access: set_role` |
+| Stop sharing with a circle | Dialog | No. One click if the person does not own the record | No. One click if the person does not own the record | `DELETE /api/content/records/{id}/circles/{circle}`, `DELETE /api/content/records/access` | `manage_record_access: unshare` |
+| See which attached files are not shared | No | No | No | `GET /api/content/records/{id}/unshared-files` | In the answer of `manage_record_access`, or in the result after a click |
+| Move to another space | Dialog if it is sensitive or has files | No. One click if it adds owners | One click | `PUT /api/content/records/space` | `manage_record_access: move` |
+
+Sharing gives at least the role that it names, in the console and over MCP. Who can do more already keeps that. To lower a role,
+change it with `set_role` or in the console. An assistant names up to 100 records in one call. If one of them cannot change, none
+does, and the error names all that cannot.
 
 Sharing with a circle for writing, or moving a record into it, can add owners: if the circle has
 [joint ownership](sharing.md#joint-ownership), its owners become owners of the record. The console does not ask about that yet.
@@ -229,6 +233,8 @@ The [limits of requests](permissions.md#requests) are listed with the permission
   the open requests. Making a record ordinary and deleting are stricter: if the record changed since the assistant asked, the request is over.
 - A request remembers people by their account, so a new username changes nothing and nobody can take over an old one.
 - The result holds IDs and revisions. Titles are looked up when the assistant asks, so it gets none that it cannot find now.
+  It names the records where a higher role stays (`kept`) and the files that the person could not change (`cannot_change`), as
+  a change at once does. `effects` only come with a change at once, because here the page told the person.
 - `APPROVAL_REQUIRED` means "ask with `create_approval_link`". `PERSON_REQUIRED` means "only the person can do this, here is
   the link". One code for both made assistants ask twice. After a denial it is `REQUEST_DENIED`, and with too many open
   requests `TOO_MANY_REQUESTS`. `PERSON_REQUIRED` has no link for what the server cannot do later, such as adding owners to a

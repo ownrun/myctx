@@ -105,7 +105,7 @@ async fn update_existing_document(
     if input.space.is_some() {
         return Err(ServiceError::tool(
             ErrorCode::InvalidInput,
-            "`space` cannot be changed via `save_record`; call `manage_record` with `action: \"move_space\"` instead.",
+            "`space` cannot be changed via `save_record`; call `manage_record_access` with `action: \"move\"` instead.",
         ));
     }
     if input.circles.is_some() || input.co_owners.is_some() {

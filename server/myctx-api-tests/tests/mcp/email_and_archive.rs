@@ -1193,8 +1193,8 @@ pub async fn on_demand_email(
         alice_jwt,
         "manage_record_access",
         json!({
-            "id": thread_id,
-            "action": "add_member",
+            "ids": [thread_id],
+            "action": "share",
             "member": env.bob_role,
             "role": "read",
             "reason": "share the thread with bob"
@@ -1222,8 +1222,8 @@ pub async fn on_demand_email(
         alice_jwt,
         "manage_record_access",
         json!({
-            "id": thread_id,
-            "action": "remove_member",
+            "ids": [thread_id],
+            "action": "unshare",
             "member": env.bob_role,
             "reason": "share the thread through the family circle only"
         }),
@@ -1231,11 +1231,11 @@ pub async fn on_demand_email(
     .await?;
     env.tool_ok(
         alice_jwt,
-        "manage_record",
+        "manage_record_access",
         json!({
-            "action": "move_space",
+            "action": "move",
             "ids": [thread_id],
-            "target_space": "family",
+            "space": "family",
             "reason": "keep the thread in the family circle"
         }),
     )
@@ -1269,11 +1269,11 @@ pub async fn on_demand_email(
     // Restore the thread to Alice's space for later flows.
     env.tool_ok(
         alice_jwt,
-        "manage_record",
+        "manage_record_access",
         json!({
-            "action": "move_space",
+            "action": "move",
             "ids": [thread_id],
-            "target_space": env.alice_space,
+            "space": env.alice_space,
             "reason": "restore the thread for later flows"
         }),
     )
@@ -1306,8 +1306,8 @@ pub async fn archive_restore(env: &TestServer, alice_jwt: &str, bob_jwt: &str) -
         alice_jwt,
         "manage_record_access",
         json!({
-            "id": web_document_id,
-            "action": "add_member",
+            "ids": [web_document_id],
+            "action": "share",
             "member": env.bob_role,
             "role": "read",
             "reason": "share web_document read-only with bob"
@@ -1344,8 +1344,8 @@ pub async fn archive_restore(env: &TestServer, alice_jwt: &str, bob_jwt: &str) -
         alice_jwt,
         "manage_record_access",
         json!({
-            "id": web_document_id,
-            "action": "set_member_role",
+            "ids": [web_document_id],
+            "action": "set_role",
             "member": env.bob_role,
             "role": "write",
             "reason": "test write non-owner archive block"
@@ -1391,8 +1391,8 @@ pub async fn archive_restore(env: &TestServer, alice_jwt: &str, bob_jwt: &str) -
         alice_jwt,
         "manage_record_access",
         json!({
-            "id": web_document_id,
-            "action": "set_member_role",
+            "ids": [web_document_id],
+            "action": "set_role",
             "member": env.bob_role,
             "role": "read",
             "reason": "test read non-owner restore block"
@@ -1432,9 +1432,10 @@ pub async fn archive_restore(env: &TestServer, alice_jwt: &str, bob_jwt: &str) -
         .tool_ok(alice_jwt, "save_record", again("f14-moved"))
         .await?;
     let to_family = json!({
-        "action": "move_space", "ids": [moved["id"]], "target_space": "family", "reason": "test"
+        "action": "move", "ids": [moved["id"]], "space": "family", "reason": "test"
     });
-    env.tool_ok(alice_jwt, "manage_record", to_family).await?;
+    env.tool_ok(alice_jwt, "manage_record_access", to_family)
+        .await?;
     let refused = env
         .tool_err(
             alice_jwt,
@@ -1532,8 +1533,8 @@ pub async fn archive_restore(env: &TestServer, alice_jwt: &str, bob_jwt: &str) -
         bob_jwt,
         "manage_record_access",
         json!({
-            "id": bob_shared_ro_id,
-            "action": "add_member",
+            "ids": [bob_shared_ro_id],
+            "action": "share",
             "member": env.alice_role,
             "role": "read",
             "reason": "share read-only with alice"
@@ -1642,8 +1643,8 @@ pub async fn archive_restore(env: &TestServer, alice_jwt: &str, bob_jwt: &str) -
         alice_jwt,
         "manage_record_access",
         json!({
-            "id": mcp_res_id,
-            "action": "add_member",
+            "ids": [mcp_res_id],
+            "action": "share",
             "member": env.bob_role,
             "role": "write",
             "reason": "share write with bob"
@@ -1654,8 +1655,8 @@ pub async fn archive_restore(env: &TestServer, alice_jwt: &str, bob_jwt: &str) -
         alice_jwt,
         "manage_record_access",
         json!({
-            "id": mcp_res_id,
-            "action": "add_member",
+            "ids": [mcp_res_id],
+            "action": "share",
             "member": env.kid_role,
             "role": "write",
             "reason": "share write with non-vault kid"
@@ -1709,8 +1710,8 @@ pub async fn archive_restore(env: &TestServer, alice_jwt: &str, bob_jwt: &str) -
         alice_jwt,
         "manage_record_access",
         json!({
-            "id": mcp_res_id,
-            "action": "set_member_role",
+            "ids": [mcp_res_id],
+            "action": "set_role",
             "member": env.bob_role,
             "role": "read",
             "reason": "demote bob to read"

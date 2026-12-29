@@ -5,17 +5,20 @@ use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_db::tx::UserTx;
 use myctx_db::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 use myctx_types::{
-    AclRole, CircleAccess, CircleName, RecordKind, RecordUuid, SpaceName, UserId, Username,
+    AclRole, CircleAccess, CircleName, RecordKind, RecordUuid, ShareWith, SpaceName, UserId,
+    Username,
 };
 use serde_json::{Value, json};
 use sqlx::Row;
 
 use crate::Access;
 use crate::rights::{
-    ChangedRecords, OwnedRecord, RecordChange, RecordsToChange, check_assistant,
-    check_assistant_all, check_seen, lock_owned, needs_level_edit,
+    ChangedRecords, Failed, OwnedRecord, RecordChange, RecordsToChange, check_assistant,
+    check_assistant_each, check_seen, lock_found, needs_level_edit,
 };
-use crate::sharing::{FileToShare, files_by_share, lock_approvals};
+use crate::sharing::{
+    AccessChange, FileToShare, change_one, files_by_share, lock_access, lock_approvals,
+};
 use crate::{
     DocumentCircleRow, DocumentMemberRow, MemberOrder, check_access_each, check_access_once,
     is_sensitive, load_document_acl_rows, resolve_enabled_user_id,
@@ -126,9 +129,9 @@ pub struct AddDocumentMemberParams {
 pub struct LinkDocumentCircleParams {
     pub document_id: RecordUuid,
     pub circle: CircleName,
-    pub access: CircleAccess,
+    /// Without it an existing link keeps its level, and a new one lets the circle edit.
+    pub access: Option<CircleAccess>,
     pub confirm_share_sensitive: bool,
-    pub archived_circle_code: ErrorCode,
     pub member_order: MemberOrder,
 }
 
@@ -1135,19 +1138,20 @@ async fn finish_document_acl(
     })
 }
 
-pub(crate) async fn document_circle_exists(
+/// What the members of a circle can do with a record that is shared with it.
+pub(crate) async fn shared_with_circle(
     tx: &mut UserTx,
-    document_id: RecordUuid,
+    record: RecordUuid,
     circle: &CircleName,
-) -> Result<bool, ServiceError> {
-    sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM context.record_circles WHERE record_id = $1::uuid AND circle = $2)",
-    )
-    .bind(document_id.as_uuid())
-    .bind(circle.as_str())
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(from_sqlx)
+) -> Result<Option<CircleAccess>, ServiceError> {
+    sqlx::query("SELECT access FROM context.record_circles WHERE record_id = $1 AND circle = $2")
+        .bind(record.as_uuid())
+        .bind(circle.as_str())
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(from_sqlx)?
+        .map(|row| row.validated("access"))
+        .transpose()
 }
 
 async fn circle_has_sensitive(tx: &mut UserTx, circle: &CircleName) -> Result<bool, ServiceError> {
@@ -1162,20 +1166,23 @@ pub(crate) fn sensitive_confirm_err(msg: String, details: Value) -> ServiceError
     ServiceError::tool_with_details(ErrorCode::SensitiveShareConfirmationRequired, msg, details)
 }
 
-pub(crate) async fn document_member_exists(
+/// The role that somebody has directly, not through a circle.
+pub(crate) async fn shared_with_member(
     tx: &mut UserTx,
-    document_id: RecordUuid,
+    record: RecordUuid,
     member: &Username,
-) -> Result<bool, ServiceError> {
-    sqlx::query_scalar(
-        "SELECT EXISTS (SELECT FROM context.record_members m JOIN context.user_directory u ON u.id = m.user_id
-                        WHERE m.record_id = $1 AND u.username = $2)",
+) -> Result<Option<AclRole>, ServiceError> {
+    sqlx::query(
+        "SELECT m.role FROM context.record_members m JOIN context.user_directory u ON u.id = m.user_id
+         WHERE m.record_id = $1 AND u.username = $2",
     )
-    .bind(document_id.as_uuid())
+    .bind(record.as_uuid())
     .bind(member.as_str())
-    .fetch_one(&mut **tx)
+    .fetch_optional(&mut **tx)
     .await
-    .map_err(from_sqlx)
+    .map_err(from_sqlx)?
+    .map(|row| row.validated("role"))
+    .transpose()
 }
 
 /// Returns whether the record is sensitive.
@@ -1226,16 +1233,33 @@ pub(crate) async fn add_member(
     Ok(sensitive)
 }
 
+/// Give at least this role, like a call for several records. Returns whether the record is sensitive.
+async fn share_one(
+    tx: &mut UserTx,
+    user: UserId,
+    id: RecordUuid,
+    with: ShareWith,
+    confirm_share_sensitive: bool,
+) -> Result<bool, ServiceError> {
+    let change = AccessChange::Share(with);
+    change.lock(tx, &[id]).await?;
+    change_one(tx, user, id, &change, confirm_share_sensitive).await?;
+    is_sensitive(tx, id).await
+}
+
 pub async fn add_document_member(
     Access { pools }: &Access,
     caller: &Caller,
     params: AddDocumentMemberParams,
 ) -> Result<DocumentAclResult, ServiceError> {
+    let user = caller.user_id();
     pools
         .with_write_tx(caller, move |tx| {
             Box::pin(async move {
                 let id = params.document_id;
-                let sensitive = add_member(tx, &params).await?;
+                let with = ShareWith::Member(params.member.clone(), params.role);
+                let sensitive =
+                    share_one(tx, user, id, with, params.confirm_share_sensitive).await?;
                 let files_not_shared =
                     files_by_share(tx, id, Some(&params.member), None, false).await?;
                 let acl = finish_document_acl(tx, id, params.member_order, sensitive).await?;
@@ -1249,7 +1273,7 @@ pub async fn add_document_member(
 }
 
 /// Returns whether they had another role.
-pub async fn change_member_role(
+pub(crate) async fn change_member_role(
     tx: &mut UserTx,
     caller_user_id: UserId,
     document_id: RecordUuid,
@@ -1287,6 +1311,7 @@ pub async fn set_document_member_role(
     pools
         .with_write_tx(caller, move |tx| {
             Box::pin(async move {
+                lock_approvals(tx, &[document_id], None).await?;
                 change_member_role(tx, caller_user_id, document_id, &member, new_role).await?;
                 let sensitive = is_sensitive(tx, document_id).await?;
                 finish_document_acl(tx, document_id, order, sensitive).await
@@ -1367,7 +1392,7 @@ pub async fn remove_document_member(
 }
 
 /// Returns whether the record is sensitive.
-pub async fn leave(tx: &mut UserTx, document_id: RecordUuid) -> Result<bool, ServiceError> {
+pub(crate) async fn leave(tx: &mut UserTx, document_id: RecordUuid) -> Result<bool, ServiceError> {
     fetch_document_access_meta(tx, document_id).await?;
     check_assistant(tx, document_id, true).await?;
     let sensitive = is_sensitive(tx, document_id).await?;
@@ -1399,6 +1424,7 @@ pub async fn leave_document(
     pools
         .with_write_tx(caller, move |tx| {
             Box::pin(async move {
+                lock_approvals(tx, &[document_id], None).await?;
                 let sensitive = leave(tx, document_id).await?;
                 finish_document_acl(tx, document_id, order, sensitive).await
             })
@@ -1406,67 +1432,69 @@ pub async fn leave_document(
         .await
 }
 
-/// Returns whether the record is sensitive.
-pub(crate) async fn link_circle(
+/// Whether the caller can share records with the circle, or give it more rights than before.
+pub(crate) async fn require_circle_to_share(
     tx: &mut UserTx,
-    params: &LinkDocumentCircleParams,
-) -> Result<bool, ServiceError> {
-    require_document_owner(
-        tx,
-        params.document_id,
-        "Only a document owner can link a document to a circle.",
-        Some("Archived documents cannot be linked to circles; restore the document first."),
-    )
-    .await?;
-
+    circle: &CircleName,
+) -> Result<(), ServiceError> {
     let circle_row = sqlx::query(
         "SELECT archived_at, context.my_circle_access(name) AS circle_access
          FROM context.circles WHERE name = $1",
     )
-    .bind(params.circle.as_str())
+    .bind(circle.as_str())
     .fetch_optional(&mut **tx)
     .await
     .map_err(from_sqlx)?
     .ok_or_else(|| {
         ServiceError::tool(
             ErrorCode::SpaceAccessDenied,
-            format!(
-                "Circle `{}` was not found or you are not a member of it.",
-                params.circle
-            ),
+            format!("Circle `{circle}` was not found or you are not a member of it."),
         )
     })?;
 
     if circle_row.opt_timestamp("archived_at").is_some() {
         return Err(ServiceError::tool(
-            params.archived_circle_code,
-            format!(
-                "Cannot link document to archived circle `{}`.",
-                params.circle
-            ),
+            ErrorCode::InvalidInput,
+            format!("Cannot link document to archived circle `{circle}`."),
         ));
     }
     if circle_row.get::<i16, _>("circle_access") < 2 {
         return Err(ServiceError::tool(
             ErrorCode::WriteAccessDenied,
-            format!(
-                "You need write or owner access in circle `{}` to link documents to it.",
-                params.circle
-            ),
+            format!("You need write or owner access in circle `{circle}` to link documents to it."),
         ));
     }
+    Ok(())
+}
 
-    let sensitive = is_sensitive(tx, params.document_id).await?;
-    if sensitive && !params.confirm_share_sensitive {
+/// Returns whether the record is sensitive.
+pub(crate) async fn link_circle(
+    tx: &mut UserTx,
+    document_id: RecordUuid,
+    circle: &CircleName,
+    access: CircleAccess,
+    confirm_share_sensitive: bool,
+) -> Result<bool, ServiceError> {
+    require_document_owner(
+        tx,
+        document_id,
+        "Only a document owner can link a document to a circle.",
+        Some("Archived documents cannot be linked to circles; restore the document first."),
+    )
+    .await?;
+
+    require_circle_to_share(tx, circle).await?;
+
+    let sensitive = is_sensitive(tx, document_id).await?;
+    if sensitive && !confirm_share_sensitive {
         return Err(sensitive_confirm_err(
             format!(
-                "It is sensitive. Linking it to circle `{}` (`{}`) lets the members of `{}` read it. Confirm with the user and retry with `confirm_share_sensitive: true`.",
-                params.circle, params.access, params.circle
+                "It is sensitive. Linking it to circle `{circle}` (`{access}`) lets the members of `{circle}` read it. Confirm with the user and retry with `confirm_share_sensitive: true`."
             ),
             json!({
-                "document_id": params.document_id,
-                "circle": params.circle,
-                "access": params.access,
+                "document_id": document_id,
+                "circle": circle,
+                "access": access,
                 "sensitive": true,
             }),
         ));
@@ -1475,9 +1503,9 @@ pub(crate) async fn link_circle(
     sqlx::query(
         "INSERT INTO context.record_circles (record_id, circle, access) VALUES ($1::uuid, $2, $3)",
     )
-    .bind(params.document_id.as_uuid())
-    .bind(params.circle.as_str())
-    .bind(params.access.as_str())
+    .bind(document_id.as_uuid())
+    .bind(circle.as_str())
+    .bind(access.as_str())
     .execute(&mut **tx)
     .await
     .map_err(from_sqlx)?;
@@ -1490,11 +1518,22 @@ pub async fn link_document_circle(
     caller: &Caller,
     params: LinkDocumentCircleParams,
 ) -> Result<DocumentAclResult, ServiceError> {
+    let user = caller.user_id();
     pools
         .with_write_tx(caller, move |tx| {
             Box::pin(async move {
                 let id = params.document_id;
-                let sensitive = link_circle(tx, &params).await?;
+                let access = match params.access {
+                    Some(access) => access,
+                    None => {
+                        lock_access(tx, &[id], Some(params.circle.as_str()), None).await?;
+                        let now = shared_with_circle(tx, id, &params.circle).await?;
+                        now.unwrap_or(CircleAccess::Write)
+                    }
+                };
+                let with = ShareWith::Circle(params.circle.clone(), access);
+                let sensitive =
+                    share_one(tx, user, id, with, params.confirm_share_sensitive).await?;
                 let files_not_shared =
                     files_by_share(tx, id, None, Some(&params.circle), false).await?;
                 let acl = finish_document_acl(tx, id, params.member_order, sensitive).await?;
@@ -1508,7 +1547,7 @@ pub async fn link_document_circle(
 }
 
 /// Returns whether the circle had another level.
-pub async fn change_circle_access(
+pub(crate) async fn change_circle_access(
     tx: &mut UserTx,
     document_id: RecordUuid,
     circle: &CircleName,
@@ -1534,7 +1573,7 @@ pub async fn change_circle_access(
     .map_err(from_sqlx)?;
 
     let Some(changed) = changed else {
-        return if document_circle_exists(tx, document_id, circle).await? {
+        return if shared_with_circle(tx, document_id, circle).await?.is_some() {
             Err(ServiceError::tool(
                 ErrorCode::OwnerAccessRequired,
                 "Only a document owner can update a circle link's access level.",
@@ -1561,6 +1600,7 @@ pub async fn set_document_circle_access(
     pools
         .with_write_tx(caller, move |tx| {
             Box::pin(async move {
+                lock_approvals(tx, &[document_id], None).await?;
                 change_circle_access(tx, document_id, &circle, access).await?;
                 let sensitive = is_sensitive(tx, document_id).await?;
                 finish_document_acl(tx, document_id, order, sensitive).await
@@ -1569,39 +1609,48 @@ pub async fn set_document_circle_access(
         .await
 }
 
+/// Whoever owns the record or the circle can take it out.
+pub(crate) async fn require_owner_of_either(
+    tx: &mut UserTx,
+    document_id: RecordUuid,
+    circle: &CircleName,
+) -> Result<(), ServiceError> {
+    let (_, my_access) = fetch_document_access_meta(tx, document_id).await?;
+    let circle_access: i16 = sqlx::query_scalar("SELECT context.my_circle_access($1)")
+        .bind(circle.as_str())
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(from_sqlx)?;
+    if my_access < 3 && circle_access < 3 {
+        return Err(not_yours_to_unlink(circle));
+    }
+    check_assistant(tx, document_id, true).await
+}
+
+fn not_yours_to_unlink(circle: &CircleName) -> ServiceError {
+    ServiceError::tool(
+        ErrorCode::OwnerAccessRequired,
+        format!(
+            "Only a document owner or an owner of circle `{circle}` can unlink this document from `{circle}`."
+        ),
+    )
+}
+
 /// Returns whether the record is sensitive. The caller has called [`lock_approvals`].
 pub(crate) async fn unlink_circle(
     tx: &mut UserTx,
     document_id: RecordUuid,
     circle: &CircleName,
 ) -> Result<bool, ServiceError> {
-    let (_, my_access) = fetch_document_access_meta(tx, document_id).await?;
+    require_owner_of_either(tx, document_id, circle).await?;
     let sensitive = is_sensitive(tx, document_id).await?;
 
-    if !document_circle_exists(tx, document_id, circle).await? {
+    if shared_with_circle(tx, document_id, circle).await?.is_none() {
         return Err(ServiceError::tool(
             ErrorCode::NotFound,
             format!("Document is not linked to circle `{circle}`."),
         ));
     }
-
-    let circle_access: i16 = sqlx::query_scalar("SELECT context.my_circle_access($1)")
-        .bind(circle.as_str())
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(from_sqlx)?;
-    let owner_err = || {
-        ServiceError::tool(
-            ErrorCode::OwnerAccessRequired,
-            format!(
-                "Only a document owner or an owner of circle `{circle}` can unlink this document from `{circle}`."
-            ),
-        )
-    };
-    if my_access < 3 && circle_access < 3 {
-        return Err(owner_err());
-    }
-    check_assistant(tx, document_id, true).await?;
 
     let del = sqlx::query(
         "DELETE FROM context.record_circles WHERE record_id = $1::uuid AND circle = $2",
@@ -1612,8 +1661,8 @@ pub(crate) async fn unlink_circle(
     .await
     .map_err(from_sqlx)?;
     if del.rows_affected() == 0 {
-        return if document_circle_exists(tx, document_id, circle).await? {
-            Err(owner_err())
+        return if shared_with_circle(tx, document_id, circle).await?.is_some() {
+            Err(not_yours_to_unlink(circle))
         } else {
             Err(ServiceError::tool(
                 ErrorCode::NotFound,
@@ -1671,53 +1720,69 @@ pub async fn move_records(
     Ok(out)
 }
 
+/// Lock the circle that records come into. It comes before them in the order of the locks.
+pub async fn lock_target(tx: &mut UserTx, circle: &str) -> Result<(), ServiceError> {
+    sqlx::query("SELECT context.lock_circle($1)")
+        .bind(circle)
+        .execute(&mut **tx)
+        .await
+        .map_err(from_sqlx)?;
+    Ok(())
+}
+
 pub async fn move_records_in_tx(
     tx: &mut UserTx,
     params: &MoveRecordsParams,
 ) -> Result<ChangedRecords<FileToShare>, ServiceError> {
     let target = &params.target_space;
-    // The circle comes before the records in the order of the locks.
-    sqlx::query("SELECT context.lock_circle($1)")
-        .bind(target.as_str())
-        .execute(&mut **tx)
-        .await
-        .map_err(from_sqlx)?;
-    let owned = lock_owned(tx, &params.records).await?;
-    if owned.iter().any(|record| record.archived) {
-        return Err(ServiceError::tool(
-            ErrorCode::DocumentArchived,
-            "Archived records cannot be moved. Restore them first.",
-        ));
-    }
+    lock_target(tx, target.as_str()).await?;
+    let (owned, mut failed) = lock_found(tx, &params.records).await?;
+    // What the assistant may not do comes first, also for a record that is there already.
+    let moves = |record: &OwnedRecord| record.space != *target;
+    check_assistant_each(tx, &owned, true, moves, &mut failed).await?;
+    owned
+        .iter()
+        .filter(|record| record.archived)
+        .for_each(|record| {
+            failed.push(
+                record.id,
+                ServiceError::tool(
+                    ErrorCode::DocumentArchived,
+                    "Archived records cannot be moved. Restore them first.",
+                ),
+            );
+        });
     let moving: Vec<_> = owned
         .iter()
-        .filter(|record| record.space != *target)
+        .filter(|record| moves(record))
         .map(|record| record.id)
         .collect();
-    if !moving.is_empty() {
+    if failed.is_empty() && !moving.is_empty() {
         check_seen(&owned)?;
     }
-    check_assistant_all(tx, &owned, true, |record| record.space != *target).await?;
     // Moving ends the approvals of those who lose a record.
     lock_approvals(tx, &moving, None).await?;
     let confirmed =
         params.confirm_share_sensitive || params.skip_confirm_space.as_ref() == Some(target);
     let mut records = Vec::with_capacity(owned.len());
     for record in owned {
-        let changed = record.space != *target;
+        let changed = moves(&record);
         let (id, mut revision) = (record.id, record.revision);
-        if changed {
-            if record.sensitive && !confirmed {
+        // The others are tried too, so that the error names all that cannot move.
+        if changed && !failed.has(id) {
+            if record.sensitive && !confirmed && failed.is_empty() {
                 return Err(confirm_move(tx, &record, target).await?);
             }
-            revision = sqlx::query_scalar(
+            Failed::try_one(tx).await?;
+            let moved = sqlx::query_scalar(
                 "UPDATE context.records SET space = $2 WHERE id = $1 RETURNING revision",
             )
             .bind(id.as_uuid())
             .bind(target.as_str())
             .fetch_one(&mut **tx)
             .await
-            .map_err(from_sqlx)?;
+            .map_err(from_sqlx);
+            revision = failed.keep(tx, id, moved).await?.unwrap_or(revision);
         }
         records.push(RecordChange {
             id,
@@ -1725,6 +1790,7 @@ pub async fn move_records_in_tx(
             changed,
         });
     }
+    failed.finish(params.records.len())?;
     let mut out = ChangedRecords {
         records,
         files_left_out: Vec::new(),
@@ -1745,7 +1811,7 @@ async fn files_not_in(
 ) -> Result<Vec<FileToShare>, ServiceError> {
     let mut files = BTreeMap::new();
     for id in records.keys() {
-        if document_circle_exists(tx, *id, circle).await? {
+        if shared_with_circle(tx, *id, circle).await?.is_some() {
             let left = files_by_share(tx, *id, None, Some(circle), false).await?;
             files.extend(left.into_iter().map(|found| (found.file.id, found)));
         }

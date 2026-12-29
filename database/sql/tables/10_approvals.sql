@@ -68,6 +68,9 @@ CREATE TABLE context.action_requests (
   files_left_out uuid[] DEFAULT '{}' NOT NULL,
   -- After a deletion: the last day in the trash.
   purge_at timestamptz,
+  -- Of the records those where somebody keeps a higher role, and of the files those that the person could not change.
+  kept uuid[] DEFAULT '{}' NOT NULL,
+  files_stuck uuid[] DEFAULT '{}' NOT NULL,
   CONSTRAINT action_requests_agent FOREIGN KEY (user_id, agent_id)
   REFERENCES context.agents (user_id, agent_id) ON UPDATE CASCADE ON DELETE CASCADE,
   CONSTRAINT action_requests_answer CHECK (num_nonnulls(denied_at, done_at) < 2)

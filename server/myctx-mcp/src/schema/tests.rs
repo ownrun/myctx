@@ -1,6 +1,8 @@
+use myctx_access::sharing::RecordName;
 use myctx_records::documents::save::normalize_search_aliases;
 use myctx_types::{
-    AuditReason, ExternalKey, ImapFolder, LinkRelation, RecordLevel, SpaceName, Tag, UploadFilename,
+    AuditReason, ExternalKey, ImapFolder, LinkRelation, RecordLevel, RecordUuid, SpaceName, Tag,
+    UploadFilename,
 };
 use rstest::rstest;
 use schemars::schema_for;
@@ -8,7 +10,7 @@ use schemars::schema_for;
 use super::access::approvals::CreateApprovalLinkInput;
 use super::access::assistants::ManageAssistantInput;
 use super::access::sharing::{
-    CircleLinkAccess, ManageCircleAction, ManageCircleInput, ManageRecordAccessAction,
+    AclRole, ChangeOutput, ManageCircleAction, ManageCircleInput, ManageRecordAccessAction,
     ManageRecordAccessInput,
 };
 use super::plugins::{
@@ -208,18 +210,18 @@ fn manage_circle_and_document_access_inputs_reject_unknown_fields() -> anyhow::R
     );
 
     let valid_acl: ManageRecordAccessInput = serde_json::from_value(serde_json::json!({
-        "id": "00000000-0000-0000-0000-000000000001",
-        "action": "link_circle",
+        "ids": ["00000000-0000-0000-0000-000000000001"],
+        "action": "share",
         "circle": "family",
-        "access": "read",
+        "role": "read",
         "reason": "share itinerary"
     }))?;
-    assert_eq!(valid_acl.action, ManageRecordAccessAction::LinkCircle);
-    assert_eq!(valid_acl.access, Some(CircleLinkAccess::Read));
+    assert_eq!(valid_acl.action, ManageRecordAccessAction::Share);
+    assert_eq!(valid_acl.role, Some(AclRole::Read));
 
     assert!(
         serde_json::from_value::<ManageRecordAccessInput>(serde_json::json!({
-            "id": "00000000-0000-0000-0000-000000000001",
+            "ids": ["00000000-0000-0000-0000-000000000001"],
             "action": "leave",
             "reason": "test",
             "extra_field": 1
@@ -563,15 +565,6 @@ fn manage_record_input_accepts_all_actions_and_rejects_unknown_fields() -> anyho
         (Some(3), Some(1))
     );
 
-    let move_space: ManageRecordInput = serde_json::from_value(serde_json::json!({
-        "action": "move_space",
-        "ids": ["00000000-0000-0000-0000-000000000001"],
-        "target_space": "family",
-        "reason": "promote to family"
-    }))?;
-    assert_eq!(move_space.action, ManageRecordAction::MoveSpace);
-    assert_eq!(move_space.target_space.as_deref(), Some("family"));
-
     assert!(
         serde_json::from_value::<ManageRecordInput>(serde_json::json!({
             "action": "restore",
@@ -736,5 +729,29 @@ fn create_approval_link_takes_two_lists_and_nothing_else() -> anyhow::Result<()>
             assert!(serde_json::from_value::<CreateApprovalLinkInput>(invalid).is_err());
         });
     assert!(serde_json::from_value::<CreateApprovalLinkInput>(serde_json::json!({})).is_err());
+    Ok(())
+}
+
+/// A document can have thousands of files.
+#[rstest]
+#[case(100, 100, None)]
+#[case(101, 100, Some(1))]
+fn an_answer_lists_the_first_files_and_counts_the_others(
+    #[case] files: usize,
+    #[case] listed: usize,
+    #[case] more: Option<u64>,
+) -> anyhow::Result<()> {
+    let one = || RecordName {
+        id: RecordUuid::now_v7(),
+        title: "scan.pdf".into(),
+        sensitive: false,
+    };
+    let left = std::iter::repeat_with(one).take(files).map(Into::into);
+    let answer = serde_json::to_value(ChangeOutput::new(Vec::new(), left.collect()))?;
+    assert_eq!(
+        answer["files_left_out"].as_array().map(Vec::len),
+        Some(listed)
+    );
+    assert_eq!(answer["more_files_left_out"].as_u64(), more);
     Ok(())
 }

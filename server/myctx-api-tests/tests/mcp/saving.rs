@@ -66,7 +66,7 @@ pub async fn set_level(alice: &WebClient<'_>, level: &str) -> Result<()> {
 }
 
 /// With `records`, the assistant finds only these.
-async fn set_limits(alice: &WebClient<'_>, level: &str, records: &[&str]) -> Result<()> {
+pub async fn set_limits(alice: &WebClient<'_>, level: &str, records: &[&str]) -> Result<()> {
     let agent = alice.get_json("/api/agents").await?;
     let path = format!("/api/agents/{}", json_str(&agent[0], "id")?);
     let revision = &alice.get_json(&path).await?["revision"];

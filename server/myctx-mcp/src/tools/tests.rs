@@ -12,8 +12,7 @@ use super::*;
 use crate::options::test_options;
 use crate::schema::access::approvals::CreateApprovalLinkInput;
 use crate::schema::access::sharing::{
-    AclRole, ManageCircleAction, ManageCircleInput, ManageRecordAccessAction,
-    ManageRecordAccessInput,
+    ManageCircleAction, ManageCircleInput, ManageRecordAccessAction, ManageRecordAccessInput,
 };
 use crate::schema::records::links::{ManageRecordLinksAction, ManageRecordLinksInput};
 use crate::schema::records::manage::{ManageRecordAction, ManageRecordInput};
@@ -87,6 +86,60 @@ fn assert_insufficient_scope(err: ServiceError, expected: &[&str]) -> anyhow::Re
         .filter_map(|v| v.as_str())
         .collect();
     assert_eq!(got, expected);
+    Ok(())
+}
+
+/// A call with only what each action takes.
+fn access(action: ManageRecordAccessAction) -> ManageRecordAccessInput {
+    ManageRecordAccessInput {
+        action,
+        ids: vec![Uuid::now_v7().to_string()],
+        member: None,
+        circle: None,
+        role: None,
+        space: None,
+        reason: "test".to_string(),
+        request_id: None,
+    }
+}
+
+/// Each action takes only its own inputs, and nothing asks for access without a role.
+#[tokio::test]
+async fn a_change_of_access_needs_its_inputs() -> anyhow::Result<()> {
+    let (deps, _dir) = test_deps()?;
+    let auth = auth_with_scopes(&[
+        AuthScope::ContextRead,
+        AuthScope::ContextWrite,
+        AuthScope::SharingWrite,
+    ])?;
+    let me = auth.db_role.to_string();
+    let wrong = [
+        json!({ "action": "share", "member": "bob" }),
+        json!({ "action": "share", "circle": "family" }),
+        json!({ "action": "share", "circle": "family", "role": "owner" }),
+        json!({ "action": "share", "role": "read" }),
+        json!({ "action": "share", "member": "bob", "circle": "family", "role": "read" }),
+        json!({ "action": "set_role", "circle": "family", "role": "owner" }),
+        json!({ "action": "set_role", "member": "bob" }),
+        json!({ "action": "unshare" }),
+        json!({ "action": "unshare", "member": "bob", "role": "read" }),
+        json!({ "action": "unshare", "member": me }),
+        json!({ "action": "leave", "member": "bob" }),
+        json!({ "action": "move" }),
+        json!({ "action": "move", "space": "family", "role": "read" }),
+        json!({ "action": "leave", "ids": [] }),
+    ];
+    for mut call in wrong {
+        call["reason"] = json!("test");
+        if call["ids"].is_null() {
+            call["ids"] = json!([Uuid::now_v7()]);
+        }
+        let err = manage_record_access(&deps, &auth, serde_json::from_value(call.clone())?)
+            .await
+            .err()
+            .with_context(|| call.to_string())?;
+        assert_eq!(err.code(), ErrorCode::InvalidInput, "{call}");
+    }
     Ok(())
 }
 
@@ -221,7 +274,10 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
         manage_record_access(
             &deps,
             &nothing,
-            serde_json::from_value(without("leave", "circle"))?,
+            ManageRecordAccessInput {
+                request_id: Some(Uuid::now_v7().to_string()),
+                ..access(ManageRecordAccessAction::Leave)
+            },
         )
         .await,
         manage_assistant(
@@ -248,7 +304,6 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
             id: None,
             expected_revision: None,
             version: None,
-            target_space: None,
             reason: "test".to_string(),
             request_id: None,
         },
@@ -257,54 +312,6 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
     .err()
     .context("manage_record must reject read-only token")?;
     assert_insufficient_scope(err, &["context:read", "context:write"])?;
-
-    // A token without a scope for documents works with files. To move one it needs `sharing:write` too,
-    // and that needs `context:read`.
-    for scopes in [
-        &[AuthScope::VaultRead][..],
-        &[AuthScope::VaultRead, AuthScope::VaultWrite],
-    ] {
-        let err = manage_record(
-            &deps,
-            &auth_with_scopes(scopes)?,
-            ManageRecordInput {
-                action: ManageRecordAction::MoveSpace,
-                ids: Some(vec![Uuid::now_v7().to_string()]),
-                id: None,
-                expected_revision: None,
-                version: None,
-                target_space: Some("family".to_string()),
-                reason: "test".to_string(),
-                request_id: None,
-            },
-        )
-        .await
-        .err()
-        .context("moving a file must require sharing:write")?;
-        assert_insufficient_scope(
-            err,
-            &["context:read", "vault:read", "vault:write", "sharing:write"],
-        )?;
-    }
-
-    let err = manage_record(
-        &deps,
-        &ctx_rw,
-        ManageRecordInput {
-            action: ManageRecordAction::MoveSpace,
-            ids: Some(vec![Uuid::now_v7().to_string()]),
-            id: None,
-            expected_revision: None,
-            version: None,
-            target_space: Some("family".to_string()),
-            reason: "test".to_string(),
-            request_id: None,
-        },
-    )
-    .await
-    .err()
-    .context("manage_record move_space must require sharing:write")?;
-    assert_insufficient_scope(err, &["context:read", "context:write", "sharing:write"])?;
 
     let err = manage_record_links(
         &deps,
@@ -378,25 +385,17 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
         )?;
     }
 
-    let err = manage_record_access(
-        &deps,
-        &ctx_rw,
-        ManageRecordAccessInput {
-            action: ManageRecordAccessAction::AddMember,
-            id: Some(Uuid::now_v7().to_string()),
-            ids: None,
-            member: Some("bob".to_string()),
-            role: Some(AclRole::Read),
-            circle: None,
-            access: None,
-            reason: "test".to_string(),
-            request_id: None,
-        },
-    )
-    .await
-    .err()
-    .context("manage_record_access must require sharing:write")?;
-    assert_insufficient_scope(err, &["context:read", "sharing:write"])?;
+    for (scopes, action) in [
+        (&ctx_rw, ManageRecordAccessAction::Share),
+        (&ctx_rw, ManageRecordAccessAction::Move),
+        (&vault_read, ManageRecordAccessAction::Leave),
+    ] {
+        let err = manage_record_access(&deps, scopes, access(action))
+            .await
+            .err()
+            .context("manage_record_access must require sharing:write")?;
+        assert_insufficient_scope(err, &["context:read", "sharing:write"])?;
+    }
 
     // 5. Files are found with either scope, and stored with the one for files
     let err = get_record(

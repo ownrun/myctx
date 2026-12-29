@@ -11,8 +11,6 @@ use std::sync::Arc;
 use jiff::Timestamp;
 use myctx_access::Access;
 use myctx_access::only_selected;
-use myctx_access::requests::RequestedRecord;
-use myctx_access::sharing::RecordName;
 use myctx_blobs::BlobStore;
 use myctx_caller::{AuthUser, ErrorCode, ServiceError};
 use myctx_plugins::{Connections, PluginsHandle};
@@ -35,6 +33,7 @@ pub use self::records::{get_record, manage_record, manage_record_links, save_rec
 pub use self::search::{orient, search_records};
 pub use self::transfers::{create_upload_link, upload_file};
 use crate::options::McpOptions;
+use crate::schema::access::sharing::ChangeOutput;
 use crate::schema::parse_uuid;
 
 /// All that the tools can use.
@@ -191,13 +190,12 @@ fn denied(deps: &ToolDeps, auth: &AuthUser, ends_at: Timestamp) -> ServiceError 
     )
 }
 
-/// Without `effects`, because they can name what the assistant may not see.
+/// Without `effects`: the person read them before they allowed it, and they can name what the assistant may not see.
 #[derive(serde::Serialize)]
 struct RequestDoneOutput {
     allowed: bool,
-    records: Vec<RequestedRecord>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    files_left_out: Vec<RecordName>,
+    #[serde(flatten)]
+    change: ChangeOutput,
     /// Until then an owner can restore what is deleted.
     #[serde(skip_serializing_if = "Option::is_none")]
     purge_at: Option<Timestamp>,
@@ -225,12 +223,15 @@ async fn request_result(
         RequestAnswer::Denied(ends_at) => Err(denied(deps, auth, ends_at)),
         RequestAnswer::Done {
             records,
+            kept,
             files_left_out,
             purge_at,
         } => json_success(&RequestDoneOutput {
             allowed: true,
-            records,
-            files_left_out,
+            change: ChangeOutput {
+                kept,
+                ..ChangeOutput::new(records, files_left_out)
+            },
             purge_at,
         }),
     }

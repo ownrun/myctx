@@ -407,11 +407,11 @@ pub async fn moving_a_sensitive_document(
     // An approval to edit is not one to share. The person allows the move, or makes it in the console and confirms it.
     env.tool_err(
         alice_jwt,
-        "manage_record",
+        "manage_record_access",
         json!({
-            "action": "move_space",
+            "action": "move",
             "ids": [document_id],
-            "target_space": "family",
+            "space": "family",
             "reason": "share passport with family"
         }),
         "PERSON_REQUIRED",

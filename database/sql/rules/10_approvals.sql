@@ -428,10 +428,12 @@ $$;
 -- Keep the result of a change that the person just allowed, in the same transaction. It holds only IDs and revisions.
 -- The titles come with the question for the result, because the assistant can have lost a record by then.
 CREATE FUNCTION context.finish_request(
-  p_request uuid, p_unchanged uuid[], p_files_left_out uuid[], p_purge_at timestamptz DEFAULT null
+  p_request uuid, p_unchanged uuid[], p_files_left_out uuid[], p_purge_at timestamptz DEFAULT null,
+  p_kept uuid[] DEFAULT '{}', p_files_stuck uuid[] DEFAULT '{}'
 ) RETURNS void
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   UPDATE context.action_requests q SET unchanged = p_unchanged, files_left_out = p_files_left_out, purge_at = p_purge_at,
+    kept = p_kept, files_stuck = p_files_stuck,
     revisions = ARRAY(SELECT r.revision FROM unnest(q.records) WITH ORDINALITY x (id, position)
       LEFT JOIN context.records r ON r.id = x.id ORDER BY x.position)
   WHERE q.id = p_request AND q.user_id = context._acting_enabled_user_id() AND context.is_console()
@@ -445,7 +447,7 @@ $$;
 --   denied: it cannot ask about the same before ends_at.
 --   done: the person allowed it. A record that the assistant cannot find any more has only its ID.
 CREATE FUNCTION context.request_result(p_request uuid) RETURNS TABLE (
-  status text, ends_at timestamp with time zone, records jsonb, files_left_out jsonb, purge_at timestamptz
+  status text, ends_at timestamp with time zone, records jsonb, files_left_out jsonb, purge_at timestamptz, kept uuid[]
 )
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   SELECT CASE WHEN q.denied_at IS NOT NULL THEN 'denied' WHEN q.done_at IS NOT NULL THEN 'done' ELSE 'pending' END,
@@ -456,8 +458,11 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
       FROM unnest(q.records, q.revisions) WITH ORDINALITY x (id, revision, position)
       LEFT JOIN context.records r ON r.id = x.id AND context.my_record_access(r.id) >= 1),
     (SELECT coalesce(jsonb_agg(jsonb_build_object('id', r.id, 'title', r.title, 'sensitive', r.sensitive)
+        || CASE WHEN r.id = ANY(q.files_stuck) THEN '{"cannot_change": true}' ELSE '{}' END::jsonb
         ORDER BY lower(r.title), r.id), '[]')
-      FROM context.records r WHERE r.id = ANY(q.files_left_out) AND context.my_record_access(r.id) >= 1), q.purge_at
+      FROM context.records r WHERE r.id = ANY(q.files_left_out) AND context.my_record_access(r.id) >= 1), q.purge_at,
+    ARRAY(SELECT k.id FROM unnest(q.kept) WITH ORDINALITY k (id, position)
+      WHERE context.my_record_access(k.id) >= 1 ORDER BY k.position)
   FROM context.action_requests q
   WHERE q.id = p_request AND q.user_id = context._acting_enabled_user_id()
     AND q.agent_id = nullif(current_setting('myctx.agent_id', true), '') AND q.answer_until > clock_timestamp()
@@ -482,17 +487,22 @@ END;
 $$;
 
 -- Lock the records of an owner that one transaction changes, and then all their approvals. The owner of p_circle can
--- take any record out of it that they can find, so those count too. The triggers below end the approvals record by
--- record, but everybody else locks them by ID. Without this, each could wait for the other.
+-- take any record out of it that they can find, so those count too. Whoever has a record directly can give that up,
+-- which ends only their own approvals. The triggers below end the approvals record by record, but everybody else locks
+-- them by ID. Without this, each could wait for the other.
 CREATE FUNCTION context.lock_approvals(p_records uuid[], p_circle text DEFAULT null) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   own uuid[] := ARRAY(SELECT x.id FROM unnest(p_records) x (id) WHERE context.my_record_access(x.id) = 3
     OR context.my_circle_access(p_circle) = 3 AND context.may_share(x.id)
       AND EXISTS (SELECT FROM context.record_circles l WHERE l.record_id = x.id AND l.circle = p_circle));
+  me uuid := context.acting_user_id();
+  mine uuid[] := ARRAY(SELECT m.record_id FROM context.record_members m
+    WHERE m.record_id = ANY(p_records) AND m.user_id = me AND context.may_share(m.record_id));
 BEGIN
-  PERFORM FROM context.records WHERE id = ANY(own) ORDER BY id FOR UPDATE;
-  PERFORM FROM context.record_grants WHERE record_id = ANY(own) ORDER BY id FOR UPDATE;
+  PERFORM FROM context.records WHERE id = ANY(own || mine) ORDER BY id FOR UPDATE;
+  PERFORM FROM context.record_grants WHERE record_id = ANY(own) OR record_id = ANY(mine) AND user_id = me
+    ORDER BY id FOR UPDATE;
 END;
 $$;
 
@@ -660,7 +670,7 @@ context.ask_action(jsonb, uuid[], text, text, boolean),
 context.request_open(context.action_requests), context.request_action(context.action_requests),
 context.agent_paused_until(context.agents),
 context.answer_request(uuid, boolean),
-context.finish_request(uuid, uuid[], uuid[], timestamptz), context.request_result(uuid),
+context.finish_request(uuid, uuid[], uuid[], timestamptz, uuid[], uuid[]), context.request_result(uuid),
 context.end_approvals(uuid[]), context.end_denials(text), context.lock_approvals(uuid[], text),
 context.read_approved(uuid, integer, boolean), context.read_approved_pages(uuid),
 context.log_opened(uuid), context.record_reads(uuid) TO myctx_user;

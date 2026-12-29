@@ -6,6 +6,7 @@ use myctx_caller::{ErrorCode, ServiceError, VersionConflictDetails};
 use myctx_db::tx::UserTx;
 use myctx_db::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx, to_raw_uuids};
 use myctx_types::{AuthScope, RecordKind, RecordUuid, SpaceName};
+use serde_json::json;
 use sqlx::Row;
 
 /// Say why an assistant may not change a record, or who can see it, although the person may. The rules in
@@ -65,16 +66,30 @@ pub async fn check_assistant_all(
     sharing: bool,
     changes: impl Fn(&OwnedRecord) -> bool,
 ) -> Result<(), ServiceError> {
-    let mut to_ask = None;
+    let mut to_ask = Failed::default();
+    check_assistant_each(tx, records, sharing, changes, &mut to_ask).await?;
+    to_ask.finish(records.len())
+}
+
+/// [`check_assistant_all`] that only notes for which records the person is needed, because others can still fail.
+pub(crate) async fn check_assistant_each(
+    tx: &mut UserTx,
+    records: &[OwnedRecord],
+    sharing: bool,
+    changes: impl Fn(&OwnedRecord) -> bool,
+    failed: &mut Failed,
+) -> Result<(), ServiceError> {
     for record in records {
         match check_assistant(tx, record.id, sharing).await {
             Err(err) if err.code() == ErrorCode::PersonRequired => {
-                to_ask = to_ask.or(changes(record).then_some(err));
+                if changes(record) {
+                    failed.push(record.id, err);
+                }
             }
             checked => checked?,
         }
     }
-    to_ask.map_or(Ok(()), Err)
+    Ok(())
 }
 
 /// The records that one call changes, each once and in the order of their locks, with the revision that the page
@@ -123,15 +138,31 @@ pub async fn lock_owned(
     tx: &mut UserTx,
     records: &RecordsToChange,
 ) -> Result<Vec<OwnedRecord>, ServiceError> {
+    let (owned, failed) = lock_found(tx, records).await?;
+    failed.finish(records.len())?;
+    Ok(owned)
+}
+
+/// Lock the records that the caller may change or archive. Returns which ones.
+pub async fn lock_records(
+    tx: &mut UserTx,
+    ids: &[RecordUuid],
+) -> Result<Vec<uuid::Uuid>, ServiceError> {
+    sqlx::query_scalar("SELECT id FROM context.records WHERE id = ANY($1) ORDER BY id FOR UPDATE")
+        .bind(to_raw_uuids(ids))
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(from_sqlx)
+}
+
+/// [`lock_owned`] for a change that can also fail in other ways, so that one error names all records.
+pub(crate) async fn lock_found(
+    tx: &mut UserTx,
+    records: &RecordsToChange,
+) -> Result<(Vec<OwnedRecord>, Failed), ServiceError> {
     let ids: Vec<_> = records.keys().copied().collect();
-    let locked: Vec<uuid::Uuid> = sqlx::query_scalar(
-        "SELECT id FROM context.records WHERE id = ANY($1) ORDER BY id FOR UPDATE",
-    )
-    .bind(to_raw_uuids(&ids))
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(from_sqlx)?;
-    let owned = read_owned(tx, records).await?;
+    let locked = lock_records(tx, &ids).await?;
+    let found = read_found(tx, records).await?;
     // Somebody who became an owner after the lock would change a record without one.
     let too_late: bool = locked.len() < ids.len()
         && sqlx::query_scalar(
@@ -149,7 +180,7 @@ pub async fn lock_owned(
             "Somebody just changed who owns this. Try again.",
         ));
     }
-    Ok(owned)
+    Ok(found)
 }
 
 /// [`lock_owned`] without the locks.
@@ -157,6 +188,15 @@ pub async fn read_owned(
     tx: &mut UserTx,
     records: &RecordsToChange,
 ) -> Result<Vec<OwnedRecord>, ServiceError> {
+    let (owned, failed) = read_found(tx, records).await?;
+    failed.finish(records.len())?;
+    Ok(owned)
+}
+
+async fn read_found(
+    tx: &mut UserTx,
+    records: &RecordsToChange,
+) -> Result<(Vec<OwnedRecord>, Failed), ServiceError> {
     let ids: Vec<_> = records.keys().copied().collect();
     let rows = sqlx::query(
         "SELECT id, space, revision, archived_at IS NOT NULL AS archived, sensitive, updated_at,
@@ -167,13 +207,14 @@ pub async fn read_owned(
     .fetch_all(&mut **tx)
     .await
     .map_err(from_sqlx)?;
-    let (mut found, mut not_owned) = (Vec::with_capacity(rows.len()), Vec::new());
+    let (mut owned, mut not_owned) = (Vec::with_capacity(rows.len()), Vec::new());
     rows.iter().try_for_each(|row| {
         let id: RecordUuid = row.entity_uuid("id")?;
         if !row.get::<bool, _>("owned") {
             not_owned.push(id);
+            return Ok(());
         }
-        found.push(OwnedRecord {
+        owned.push(OwnedRecord {
             id,
             space: row.validated("space")?,
             revision: row.get("revision"),
@@ -186,27 +227,120 @@ pub async fn read_owned(
         Ok::<_, ServiceError>(())
     })?;
     // The same answer for a record of somebody else and for one that does not exist.
-    let missing: Vec<_> = ids
-        .into_iter()
-        .filter(|id| found.iter().all(|record| record.id != *id))
-        .collect();
-    let (code, message, failed) = if !missing.is_empty() {
-        (ErrorCode::NotFound, "Not found.", missing)
-    } else if !not_owned.is_empty() {
+    let missing = ids
+        .iter()
+        .filter(|id| !not_owned.contains(id) && owned.iter().all(|record| record.id != **id))
+        .map(|id| (*id, ServiceError::tool(ErrorCode::NotFound, "Not found.")));
+    let others = not_owned.iter().map(|id| {
         let message = "Only an owner can do this.";
-        (ErrorCode::OwnerAccessRequired, message, not_owned)
-    } else {
-        return Ok(found);
-    };
-    if records.len() == 1 {
-        return Err(ServiceError::tool(code, message));
+        (
+            *id,
+            ServiceError::tool(ErrorCode::OwnerAccessRequired, message),
+        )
+    });
+    let failed = Failed(missing.chain(others).collect());
+    Ok((owned, failed))
+}
+
+/// The records of one call that cannot change. The call goes on after the first one, so that its error names all of
+/// them, and then it changes nothing.
+#[derive(Debug, Default)]
+pub(crate) struct Failed(Vec<(RecordUuid, ServiceError)>);
+
+impl Failed {
+    pub(crate) fn push(&mut self, id: RecordUuid, why: ServiceError) {
+        self.0.push((id, why));
     }
-    let failed: Vec<_> = failed.iter().map(ToString::to_string).collect();
-    let failed = failed.join(", ");
-    Err(ServiceError::tool(
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub(crate) fn has(&self, id: RecordUuid) -> bool {
+        self.0.iter().any(|(failed, _)| *failed == id)
+    }
+
+    /// Before the change of one record. The caller holds the locks already, because undoing it gives back those that it
+    /// took.
+    pub(crate) async fn try_one(tx: &mut UserTx) -> Result<(), ServiceError> {
+        run(tx, "SAVEPOINT one_record").await
+    }
+
+    /// After it. `None` if this record cannot change. What is wrong with the whole call is an error at once.
+    pub(crate) async fn keep<T>(
+        &mut self,
+        tx: &mut UserTx,
+        id: RecordUuid,
+        result: Result<T, ServiceError>,
+    ) -> Result<Option<T>, ServiceError> {
+        let kept = match result {
+            Ok(done) => Some(done),
+            Err(err) if is_about_one_record(err.code()) => {
+                run(tx, "ROLLBACK TO SAVEPOINT one_record").await?;
+                self.push(id, err);
+                None
+            }
+            Err(err) => return Err(err),
+        };
+        run(tx, "RELEASE SAVEPOINT one_record").await?;
+        Ok(kept)
+    }
+
+    /// One error for all of them. What the person can allow only counts if nothing else is in the way.
+    pub(crate) fn finish(self, records: usize) -> Result<(), ServiceError> {
+        let (to_ask, failed): (Vec<_>, Vec<_>) = self
+            .0
+            .into_iter()
+            .partition(|(_, err)| err.code() == ErrorCode::PersonRequired);
+        let failed = if failed.is_empty() { to_ask } else { failed };
+        let codes: Vec<_> = failed.iter().map(|(_, err)| err.code()).collect();
+        let Some(first) = codes.first().copied() else {
+            return Ok(());
+        };
+        if records == 1 || first == ErrorCode::PersonRequired {
+            return failed
+                .into_iter()
+                .next()
+                .map_or(Ok(()), |(_, err)| Err(err));
+        }
+        let mut reasons: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        failed.iter().for_each(|(id, err)| {
+            let reason = err.public_message().trim_end_matches('.').to_owned();
+            reasons.entry(reason).or_default().push(id.to_string());
+        });
+        let reasons: Vec<_> = reasons
+            .into_iter()
+            .map(|(reason, ids)| format!("{reason}: {}.", ids.join(", ")))
+            .collect();
+        let missing = codes.contains(&ErrorCode::NotFound);
+        let ids: Vec<_> = failed.iter().map(|(id, _)| id).collect();
+        Err(ServiceError::tool_with_details(
+            if missing { ErrorCode::NotFound } else { first },
+            format!("Nothing changed. {}", reasons.join(" ")),
+            json!({ "failed": ids }),
+        ))
+    }
+}
+
+fn is_about_one_record(code: ErrorCode) -> bool {
+    matches!(
         code,
-        format!("{message} Nothing changed, because of {failed}."),
-    ))
+        ErrorCode::NotFound
+            | ErrorCode::OwnerAccessRequired
+            | ErrorCode::CannotModifyCoOwner
+            | ErrorCode::LastOwnerProtected
+            | ErrorCode::DocumentArchived
+            | ErrorCode::ExternalKeyConflict
+            | ErrorCode::PersonRequired
+    )
+}
+
+async fn run(tx: &mut UserTx, sql: &'static str) -> Result<(), ServiceError> {
+    sqlx::query(sql)
+        .execute(&mut **tx)
+        .await
+        .map_err(from_sqlx)?;
+    Ok(())
 }
 
 /// Refuse if a record is no longer as the page showed it. A repeated call changes nothing and needs no check.

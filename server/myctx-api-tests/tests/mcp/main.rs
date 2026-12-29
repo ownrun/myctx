@@ -1,3 +1,4 @@
+mod access_changes;
 mod another_system;
 mod approvals;
 mod circles_and_links;
@@ -629,4 +630,97 @@ async fn an_answer_during_new_limits() -> Result<()> {
 #[tokio::test]
 async fn asking_during_an_answer() -> Result<()> {
     with_server(async |env| sharing::asking_during_an_answer(env).await).await
+}
+
+#[tokio::test]
+async fn sharing_only_adds() -> Result<()> {
+    with_server(async |env| access_changes::sharing_only_adds(env).await).await
+}
+
+#[tokio::test]
+async fn sharing_in_the_console_only_adds() -> Result<()> {
+    with_server(async |env| access_changes::sharing_in_the_console_only_adds(env).await).await
+}
+
+#[tokio::test]
+async fn the_higher_role_stays() -> Result<()> {
+    with_server(async |env| access_changes::the_higher_role_stays(env).await).await
+}
+
+#[tokio::test]
+async fn effects_name_only_the_own_change() -> Result<()> {
+    with_server(async |env| access_changes::effects_name_only_the_own_change(env).await).await
+}
+
+#[tokio::test]
+async fn a_click_does_not_share_a_newer_text() -> Result<()> {
+    with_server(async |env| access_changes::a_click_does_not_share_a_newer_text(env).await).await
+}
+
+#[tokio::test]
+async fn leaving_and_moving_lock_in_order() -> Result<()> {
+    with_server(async |env| access_changes::leaving_and_moving_lock_in_order(env).await).await
+}
+
+#[tokio::test]
+async fn effects_do_not_promise_too_much() -> Result<()> {
+    with_server(async |env| access_changes::effects_do_not_promise_too_much(env).await).await
+}
+
+#[tokio::test]
+async fn a_click_gives_the_same_answer() -> Result<()> {
+    with_server(async |env| access_changes::a_click_gives_the_same_answer(env).await).await
+}
+
+#[tokio::test]
+async fn nothing_to_do_is_no_way_around() -> Result<()> {
+    with_server(async |env| access_changes::nothing_to_do_is_no_way_around(env).await).await
+}
+
+#[tokio::test]
+async fn a_move_names_all_that_stay() -> Result<()> {
+    with_server(async |env| access_changes::a_move_names_all_that_stay(env).await).await
+}
+
+#[tokio::test]
+async fn a_click_takes_no_other_record_out_of_a_circle() -> Result<()> {
+    with_server(async |env| {
+        access_changes::a_click_takes_no_other_record_out_of_a_circle(env).await
+    })
+    .await
+}
+
+#[tokio::test]
+async fn raising_needs_the_same_as_sharing() -> Result<()> {
+    with_server(async |env| access_changes::raising_needs_the_same_as_sharing(env).await).await
+}
+
+#[tokio::test]
+async fn a_role_for_something_sensitive() -> Result<()> {
+    with_server(async |env| access_changes::a_role_for_something_sensitive(env).await).await
+}
+
+#[tokio::test]
+async fn an_error_names_all_records() -> Result<()> {
+    with_server(async |env| access_changes::an_error_names_all_records(env).await).await
+}
+
+#[tokio::test]
+async fn limited_assistants_cannot_ask() -> Result<()> {
+    with_server(async |env| access_changes::limited_assistants_cannot_ask(env).await).await
+}
+
+#[tokio::test]
+async fn moving_needs_write_there() -> Result<()> {
+    with_server(async |env| access_changes::moving_needs_write_there(env).await).await
+}
+
+#[tokio::test]
+async fn old_names_are_refused() -> Result<()> {
+    with_server(async |env| access_changes::old_names_are_refused(env).await).await
+}
+
+#[tokio::test]
+async fn open_requests_stay() -> Result<()> {
+    with_server(async |env| access_changes::open_requests_stay(env).await).await
 }

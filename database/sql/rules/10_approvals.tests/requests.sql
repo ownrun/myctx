@@ -112,7 +112,7 @@ BEGIN
   PERFORM pg_temp.same('one of them', pg_temp.want('leave', ARRAY[visa]), 'pending');
   PERFORM pg_temp.same('is another request', (pg_temp.request('leave') <> asked)::text, 'true');
 
-  -- Only an owner can lock the approvals of a record.
+  -- Only an owner can lock all approvals of a record.
   RESET ROLE;
   INSERT INTO context.record_grants (user_id, agent_id, record_id, asked)
     SELECT mom, agent_id, bank, 'read' FROM context.agents WHERE user_id = mom LIMIT 1;
@@ -124,6 +124,20 @@ BEGIN
     PERFORM pg_temp.same('locked by ' || item.person, (SELECT (xmax <> 0)::text FROM context.record_grants WHERE record_id = bank), item.expected);
   END LOOP;
   DELETE FROM context.record_grants WHERE record_id = bank;
+  -- Somebody who has the record directly can give that up, which ends only their own approvals.
+  INSERT INTO context.agents (user_id, agent_id, default_name) VALUES (dad, repeat('d', 64), 'Dad''s app');
+  INSERT INTO context.record_members (record_id, user_id, role) VALUES (visa, dad, 'read');
+  INSERT INTO context.record_grants (user_id, agent_id, record_id, asked)
+    SELECT DISTINCT ON (user_id) user_id, agent_id, visa, 'read' FROM context.agents WHERE user_id IN (mom, dad);
+  PERFORM pg_temp.console(dad);
+  SET LOCAL ROLE myctx_user;
+  PERFORM context.lock_approvals(ARRAY[visa, bank]);
+  RESET ROLE;
+  PERFORM pg_temp.same('only his own', (SELECT string_agg((user_id = dad)::text, ' ') FROM context.record_grants
+    WHERE record_id = visa AND xmax <> 0), 'true');
+  DELETE FROM context.record_grants WHERE record_id = visa;
+  DELETE FROM context.record_members WHERE record_id = visa AND user_id = dad;
+  DELETE FROM context.agents WHERE user_id = dad AND agent_id = repeat('d', 64);
   -- The owner of a circle can also lock what others have in it, archived or not.
   SET LOCAL ROLE myctx_user;
   PERFORM pg_temp.console(mom);

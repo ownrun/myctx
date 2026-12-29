@@ -39,7 +39,7 @@ async fn another_person_finds_a_note_only_while_it_is_shared(
     let bob = Agent::connect(BOB, &[]).await?;
     let id = save(&alice, "Tent", "The poles are in the attic.").await?;
     let access = async |change: Value| {
-        let mut arguments = json!({"id": id, "member": "bob", "reason": "test"});
+        let mut arguments = json!({"ids": [id], "member": "bob", "reason": "test"});
         arguments
             .as_object_mut()
             .context("arguments")?
@@ -48,9 +48,9 @@ async fn another_person_finds_a_note_only_while_it_is_shared(
     };
 
     assert_eq!(search(&bob, "attic").await?, [] as [Value; 0]);
-    access(json!({"action": "add_member", "role": "read"})).await?;
+    access(json!({"action": "share", "role": "read"})).await?;
     assert_eq!(search(&bob, "attic").await?, std::slice::from_ref(&id));
-    access(json!({"action": "remove_member"})).await?;
+    access(json!({"action": "unshare"})).await?;
     assert_eq!(search(&bob, "attic").await?, [] as [Value; 0]);
     Ok(())
 }
@@ -64,7 +64,7 @@ async fn an_agent_cannot_share_unless_the_person_allowed_it(
     let agent = Agent::connect(ALICE, &[]).await?;
     let id = save(&agent, "Boat", "The key is under the bench.").await?;
     let share = json!({
-        "id": id, "action": "add_member", "member": "bob", "role": "read", "reason": "test"
+        "ids": [id], "action": "share", "member": "bob", "role": "read", "reason": "test"
     });
     let refusal = agent.call_refused("manage_record_access", share).await?;
     assert_eq!(refusal, "INSUFFICIENT_SCOPE");
@@ -116,10 +116,10 @@ async fn a_file_on_a_shared_document_stays_private_until_it_is_shared_too(
     let id = save(&alice, "Route", "See the attached map.").await?;
     let contents = "Turn left at the lighthouse.";
     let file = upload(&alice, &id, "map.txt", contents).await?;
-    let share = |id: &Value| json!({"id": id, "action": "add_member", "member": "bob", "role": "read", "reason": "test"});
+    let share = |id: &Value| json!({"ids": [id], "action": "share", "member": "bob", "role": "read", "reason": "test"});
 
     let shared = alice.call("manage_record_access", share(&id)).await?;
-    assert_eq!(shared["files_not_shared"]["files"][0]["id"], file);
+    assert_eq!(shared["files_left_out"][0]["id"], file);
     let seen = bob.call("get_record", json!({"id": id})).await?;
     assert_eq!(seen["files"], json!([]));
     assert!(!seen.to_string().contains("map.txt"), "{seen}");

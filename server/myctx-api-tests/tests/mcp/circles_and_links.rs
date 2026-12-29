@@ -454,8 +454,8 @@ pub async fn circles_and_acls(
         alice_jwt,
         "manage_record_access",
         json!({
-            "id": co_document_id,
-            "action": "remove_member",
+            "ids": [co_document_id],
+            "action": "unshare",
             "member": env.bob_role,
             "reason": "attempt remove co-owner"
         }),
@@ -467,7 +467,7 @@ pub async fn circles_and_acls(
         .tool_err(
             bob_jwt,
             "manage_record_access",
-            json!({ "id": co_document_id, "action": "leave", "reason": "bob leaves co-owned document" }),
+            json!({ "ids": [co_document_id], "action": "leave", "reason": "bob leaves co-owned document" }),
             "PERSON_REQUIRED",
         )
         .await?;
@@ -481,7 +481,7 @@ pub async fn circles_and_acls(
     env.tool_err(
         alice_jwt,
         "manage_record_access",
-        json!({ "id": co_document_id, "action": "leave", "reason": "last owner cannot leave" }),
+        json!({ "ids": [co_document_id], "action": "leave", "reason": "last owner cannot leave" }),
         "LAST_OWNER_PROTECTED",
     )
     .await?;
@@ -549,19 +549,18 @@ pub async fn circles_and_acls(
             alice_jwt,
             "manage_record_access",
             json!({
-                "id": acl_document_id,
-                "action": "add_member",
+                "ids": [acl_document_id],
+                "action": "share",
                 "member": env.bob_role,
                 "role": "read",
                 "reason": "grant bob direct read"
             }),
         )
         .await?;
-    assert_eq!(shared["sensitive"], false);
     // The answer offers the attached file. Nobody sees it with the document alone.
     assert_eq!(
-        shared["files_not_shared"],
-        json!({ "count": 1, "files": [{ "id": acl_file_id, "filename": "acl-scan.pdf", "revision": 1 }] })
+        shared["files_left_out"],
+        json!([{ "id": acl_file_id, "title": "acl-scan.pdf", "sensitive": false }])
     );
 
     let bob_read_document = env
@@ -590,18 +589,15 @@ pub async fn circles_and_acls(
             alice_jwt,
             "manage_record_access",
             json!({
-                "id": acl_file_id,
-                "action": "add_member",
+                "ids": [acl_file_id],
+                "action": "share",
                 "member": env.bob_role,
                 "role": "read",
                 "reason": "share the scan too"
             }),
         )
         .await?;
-    assert!(
-        file_shared.get("files_not_shared").is_none(),
-        "{file_shared}"
-    );
+    assert!(file_shared.get("files_left_out").is_none(), "{file_shared}");
     let bob_dl_resp = env.download_raw(bob_jwt, acl_file_uuid).await?;
     assert_eq!(bob_dl_resp.status(), StatusCode::OK);
     assert_eq!(bob_dl_resp.bytes().await?.as_ref(), acl_pdf_bytes);
@@ -650,11 +646,11 @@ pub async fn circles_and_acls(
     .await?;
     env.tool_err(
         bob_jwt,
-        "manage_record",
+        "manage_record_access",
         json!({
-            "action": "move_space",
+            "action": "move",
             "ids": [acl_document_id],
-            "target_space": "family",
+            "space": "family",
             "reason": "should fail"
         }),
         "OWNER_ACCESS_REQUIRED",
@@ -671,8 +667,8 @@ pub async fn circles_and_acls(
         bob_jwt,
         "manage_record_access",
         json!({
-            "id": acl_document_id,
-            "action": "add_member",
+            "ids": [acl_document_id],
+            "action": "share",
             "member": env.kid_role,
             "role": "read",
             "reason": "readonly cannot share"
@@ -686,8 +682,8 @@ pub async fn circles_and_acls(
         alice_jwt,
         "manage_record_access",
         json!({
-            "id": acl_document_id,
-            "action": "set_member_role",
+            "ids": [acl_document_id],
+            "action": "set_role",
             "member": env.bob_role,
             "role": "write",
             "reason": "temporarily grant write"
@@ -751,8 +747,8 @@ pub async fn circles_and_acls(
         alice_jwt,
         "manage_record_access",
         json!({
-            "id": acl_document_id,
-            "action": "set_member_role",
+            "ids": [acl_document_id],
+            "action": "set_role",
             "member": env.bob_role,
             "role": "read",
             "reason": "demote back to read"
@@ -791,8 +787,8 @@ pub async fn circles_and_acls(
         alice_jwt,
         "manage_record_access",
         json!({
-            "id": acl_document_id,
-            "action": "remove_member",
+            "ids": [acl_document_id],
+            "action": "unshare",
             "member": env.bob_role,
             "reason": "remove direct share before testing circle read cap"
         }),
@@ -802,10 +798,10 @@ pub async fn circles_and_acls(
         alice_jwt,
         "manage_record_access",
         json!({
-            "id": acl_document_id,
-            "action": "link_circle",
+            "ids": [acl_document_id],
+            "action": "share",
             "circle": "family",
-            "access": "read",
+            "role": "read",
             "reason": "link family read-only"
         }),
     )
@@ -832,10 +828,10 @@ pub async fn circles_and_acls(
         alice_jwt,
         "manage_record_access",
         json!({
-            "id": acl_document_id,
-            "action": "set_circle_access",
+            "ids": [acl_document_id],
+            "action": "set_role",
             "circle": "family",
-            "access": "write",
+            "role": "write",
             "reason": "upgrade family link to write"
         }),
     )
@@ -858,8 +854,8 @@ pub async fn circles_and_acls(
         alice_jwt,
         "manage_record_access",
         json!({
-            "id": acl_document_id,
-            "action": "unlink_circle",
+            "ids": [acl_document_id],
+            "action": "unshare",
             "circle": "family",
             "reason": "revoke family link"
         }),
@@ -878,8 +874,8 @@ pub async fn circles_and_acls(
         alice_jwt,
         "manage_record_access",
         json!({
-            "id": priv_document_id,
-            "action": "add_member",
+            "ids": [priv_document_id],
+            "action": "share",
             "member": env.bob_role,
             "role": "read",
             "reason": "cannot share archived document"
@@ -891,10 +887,10 @@ pub async fn circles_and_acls(
         alice_jwt,
         "manage_record_access",
         json!({
-            "id": priv_document_id,
-            "action": "link_circle",
+            "ids": [priv_document_id],
+            "action": "share",
             "circle": "family",
-            "access": "read",
+            "role": "read",
             "reason": "cannot link archived document"
         }),
         "DOCUMENT_ARCHIVED",
@@ -981,7 +977,7 @@ pub async fn circles_and_acls(
     )
     .await?;
 
-    // 10.7 Write (non-owner) circle member can link_circle own doc & orient surfaces it
+    // 10.7 Write (non-owner) circle member can share an own doc with it & orient surfaces it
     let kid_doc = env
         .tool_ok(
             kid_jwt,
@@ -1000,10 +996,10 @@ pub async fn circles_and_acls(
         kid_jwt,
         "manage_record_access",
         json!({
-            "id": kid_doc_id,
-            "action": "link_circle",
+            "ids": [kid_doc_id],
+            "action": "share",
             "circle": "family",
-            "access": "write",
+            "role": "write",
             "reason": "write circle member links own doc to family"
         }),
     )
@@ -1049,8 +1045,8 @@ pub async fn mcp_uploads(
         alice_jwt,
         "manage_record_access",
         json!({
-            "id": up_document_id,
-            "action": "add_member",
+            "ids": [up_document_id],
+            "action": "share",
             "member": env.bob_role,
             "role": "read",
             "reason": "grant bob read access for upload checks"
@@ -1389,8 +1385,8 @@ pub async fn mcp_uploads(
         alice_jwt,
         "manage_record_access",
         json!({
-            "id": up_document_id,
-            "action": "set_member_role",
+            "ids": [up_document_id],
+            "action": "set_role",
             "member": env.bob_role,
             "role": "write",
             "reason": "grant bob write to mint raw upload link"
@@ -1410,8 +1406,8 @@ pub async fn mcp_uploads(
         alice_jwt,
         "manage_record_access",
         json!({
-            "id": up_document_id,
-            "action": "set_member_role",
+            "ids": [up_document_id],
+            "action": "set_role",
             "member": env.bob_role,
             "role": "read",
             "reason": "demote bob to read before PUT /u/{tok}/raw"
@@ -1553,13 +1549,11 @@ pub async fn keys_in_a_circle(env: &TestServer, alice_jwt: &str, bob_jwt: &str) 
 
     // The key also stays taken for Bob while the document is archived, and after it left the circle, because he can
     // still find it.
-    let manage = |action: &str, target: Option<&str>| {
-        let call = json!({
-            "ids": [dossier_id], "action": action, "target_space": target, "reason": "test"
-        });
+    let manage = |action: &str| {
+        let call = json!({ "ids": [dossier_id], "action": action, "reason": "test" });
         env.tool_ok(alice_jwt, "manage_record", call)
     };
-    manage("archive", None).await?;
+    manage("archive").await?;
     let refused = env
         .tool_err(
             bob_jwt,
@@ -1571,13 +1565,16 @@ pub async fn keys_in_a_circle(env: &TestServer, alice_jwt: &str, bob_jwt: &str) 
     let details = &refused["error"]["details"];
     assert_eq!(details["document_id"], dossier_id);
     assert_eq!(details["archived"], true);
-    manage("restore", None).await?;
+    manage("restore").await?;
     let share = json!({
-        "id": dossier_id, "action": "add_member", "member": env.bob_role, "role": "read", "reason": "test"
+        "ids": [dossier_id], "action": "share", "member": env.bob_role, "role": "read", "reason": "test"
     });
     env.tool_ok(alice_jwt, "manage_record_access", share)
         .await?;
-    manage("move_space", Some(&env.alice_role)).await?;
+    let home = json!({
+        "ids": [dossier_id], "action": "move", "space": env.alice_role, "reason": "test"
+    });
+    env.tool_ok(alice_jwt, "manage_record_access", home).await?;
     let refused = env
         .tool_err(
             bob_jwt,
@@ -1639,10 +1636,10 @@ pub async fn keys_in_a_circle(env: &TestServer, alice_jwt: &str, bob_jwt: &str) 
         alice_jwt,
         "manage_record_access",
         json!({
-            "id": shared["id"],
-            "action": "set_circle_access",
+            "ids": [shared["id"]],
+            "action": "set_role",
             "circle": "family",
-            "access": "read",
+            "role": "read",
             "reason": "final version"
         }),
     )
@@ -1715,8 +1712,8 @@ pub async fn document_links(env: &TestServer, alice_jwt: &str, bob_jwt: &str) ->
         alice_jwt,
         "manage_record_access",
         json!({
-            "id": ro_target_id,
-            "action": "add_member",
+            "ids": [ro_target_id],
+            "action": "share",
             "member": env.bob_role,
             "role": "read",
             "reason": "share read-only with bob"

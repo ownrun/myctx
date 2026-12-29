@@ -1,13 +1,12 @@
-//! `manage_record`: archive, restore, move, delete and mark documents and files as sensitive, and bring back earlier
+//! `manage_record`: archive, restore, delete and mark documents and files as sensitive, and bring back earlier
 //! versions.
-use myctx_access::circles::{MoveRecordsParams, move_records};
 use myctx_access::rights::{RecordChange, RecordsToChange};
 use myctx_caller::{AuthUser, ServiceError};
 use myctx_records::documents::archive::archive_records;
 use myctx_records::files::restore_version;
 use myctx_records::sensitive::set_sensitive;
 use myctx_records::trash::check_ask_to_delete;
-use myctx_types::{AssistantAction, AuditReason, AuthScope, SpaceName};
+use myctx_types::{AssistantAction, AuditReason, AuthScope};
 use rmcp::model::CallToolResult;
 
 use crate::schema::access::sharing::AttachedFilesOutput;
@@ -16,7 +15,6 @@ use crate::schema::records::manage::{
     RestoreVersionOutput,
 };
 use crate::schema::{parse_ids, parse_uuid};
-use crate::tools::access::sharing::SENSITIVE_IS_REFUSED;
 use crate::tools::{
     ToolDeps, invalid_input, json_success, or_ask, reject_if, request_result, require_field,
     require_scopes,
@@ -26,10 +24,6 @@ use crate::tools::{
 fn to_ask(input: &ManageRecordInput) -> Option<AssistantAction> {
     let ids = parse_ids(input.ids.as_deref()?).ok()?;
     match input.action {
-        ManageRecordAction::MoveSpace => Some(AssistantAction::Move {
-            ids,
-            space: SpaceName::try_new(input.target_space.as_deref()?).ok()?,
-        }),
         ManageRecordAction::MarkOrdinary => Some(AssistantAction::MarkOrdinary { ids }),
         ManageRecordAction::Delete => Some(AssistantAction::Delete {
             ids,
@@ -60,33 +54,17 @@ async fn change_record(
     auth: &AuthUser,
     input: ManageRecordInput,
 ) -> Result<CallToolResult, ServiceError> {
-    let moving = input.action == ManageRecordAction::MoveSpace;
     // The change itself asks for the right of the kind. Without the one for documents, only files are left.
     let has = |scope| auth.caller.scopes().has(scope);
     let only_files = !has(AuthScope::ContextWrite)
         && (has(AuthScope::VaultWrite)
             || has(AuthScope::VaultRead) && !has(AuthScope::ContextRead));
-    // `sharing:write` does not work without `context:read`.
-    let scopes: &[AuthScope] = match (only_files, moving) {
-        (true, true) => &[
-            AuthScope::ContextRead,
-            AuthScope::VaultRead,
-            AuthScope::VaultWrite,
-            AuthScope::SharingWrite,
-        ],
-        (true, false) => &[AuthScope::VaultRead, AuthScope::VaultWrite],
-        (false, true) => &[
-            AuthScope::ContextRead,
-            AuthScope::ContextWrite,
-            AuthScope::SharingWrite,
-        ],
-        (false, false) => &[AuthScope::ContextRead, AuthScope::ContextWrite],
+    let scopes: &[AuthScope] = if only_files {
+        &[AuthScope::VaultRead, AuthScope::VaultWrite]
+    } else {
+        &[AuthScope::ContextRead, AuthScope::ContextWrite]
     };
     require_scopes(auth, scopes)?;
-    reject_if(
-        !moving && input.target_space.is_some(),
-        "`target_space` is only valid for `action: \"move_space\"`.",
-    )?;
     let caller = auth
         .caller
         .with_reason(AuditReason::try_new(&input.reason)?.into_inner());
@@ -125,24 +103,6 @@ async fn change_record(
     // The assistant names no revision, because these actions change no content.
     let records: RecordsToChange = parse_ids(&ids)?.into_iter().map(|id| (id, None)).collect();
     let output = match input.action {
-        ManageRecordAction::MoveSpace => {
-            let target_space = require_field(
-                input.target_space,
-                "`target_space` is required for `action: \"move_space\"`.",
-            )?;
-            let params = MoveRecordsParams {
-                records,
-                target_space: SpaceName::try_new(&target_space)?,
-                confirm_share_sensitive: SENSITIVE_IS_REFUSED,
-                skip_confirm_space: None,
-            };
-            let moved = move_records(&deps.access, &caller, params).await?;
-            ChangedRecordsOutput {
-                records: changed(moved.records),
-                files_not_shared: AttachedFilesOutput::new(moved.files_left_out),
-                ..Default::default()
-            }
-        }
         ManageRecordAction::MarkSensitive | ManageRecordAction::MarkOrdinary => {
             let sensitive = input.action == ManageRecordAction::MarkSensitive;
             let marked = set_sensitive(&deps.records, &caller, &records, sensitive).await?;

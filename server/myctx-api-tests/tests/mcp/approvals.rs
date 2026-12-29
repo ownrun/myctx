@@ -169,7 +169,7 @@ pub async fn questions_and_approvals(env: &TestServer) -> Result<()> {
     assert_eq!(json_arr(&list, "denied")?.len(), 3);
     // The same day counts for a change of the record.
     let share = json!({
-        "action": "link_circle", "id": records.alone, "circle": "family", "reason": "test"
+        "action": "share", "ids": [records.alone], "circle": "family", "role": "write", "reason": "test"
     });
     let access = "manage_record_access";
     env.tool_err(&jwt, access, share.clone(), "REQUEST_DENIED")
@@ -367,7 +367,7 @@ pub async fn unidentified_apps(env: &TestServer) -> Result<()> {
     assert_eq!(kept["sensitive"], true);
     // Everything else about something sensitive is a click for it too.
     let share = json!({
-        "action": "link_circle", "id": document, "circle": "family", "reason": "test"
+        "action": "share", "ids": [document], "circle": "family", "role": "write", "reason": "test"
     });
     let refused = env
         .tool_err(&first, "manage_record_access", share, "PERSON_REQUIRED")
@@ -726,7 +726,7 @@ pub async fn editing_below_its_level(env: &TestServer) -> Result<()> {
         };
         let refused = async || -> Result<()> {
             let share = json!({
-                "action": "add_member", "id": document, "member": env.bob_role, "role": "read", "reason": "test"
+                "action": "share", "ids": [document], "member": env.bob_role, "role": "read", "reason": "test"
             });
             env.tool_err(&jwt, "manage_record_access", share, "WRITE_ACCESS_DENIED")
                 .await?;
@@ -735,13 +735,16 @@ pub async fn editing_below_its_level(env: &TestServer) -> Result<()> {
             });
             env.tool_err(&jwt, "upload_file", upload, "WRITE_ACCESS_DENIED")
                 .await?;
-            for action in ["archive", "mark_sensitive", "move_space"] {
+            for action in ["archive", "mark_sensitive", "move"] {
                 let mut change =
                     json!({ "action": action, "ids": [document, file], "reason": "test" });
-                if action == "move_space" {
-                    change["target_space"] = json!("family");
-                }
-                env.tool_err(&jwt, "manage_record", change, "WRITE_ACCESS_DENIED")
+                let tool = if action == "move" {
+                    change["space"] = json!("family");
+                    "manage_record_access"
+                } else {
+                    "manage_record"
+                };
+                env.tool_err(&jwt, tool, change, "WRITE_ACCESS_DENIED")
                     .await?;
             }
             Ok(())
@@ -897,7 +900,7 @@ pub async fn pages_for_the_person(env: &TestServer) -> Result<()> {
 
     // Somebody who only reads it cannot see the log, so they get no address.
     let share = json!({
-        "action": "add_member", "id": ordinary, "member": env.bob_role, "role": "read", "reason": "test"
+        "action": "share", "ids": [ordinary], "member": env.bob_role, "role": "read", "reason": "test"
     });
     env.tool_ok(&jwt, "manage_record_access", share).await?;
     alice.set_sensitive(&ordinary.to_string(), true).await?;
@@ -918,7 +921,7 @@ pub async fn what_assistants_did(env: &TestServer) -> Result<()> {
         .add_document(env.alice_id, &env.alice_space, "Bill", false)
         .await?;
     let share = json!({
-        "action": "add_member", "ids": [trip, bill], "member": env.bob_role, "role": "read", "reason": "He asked"
+        "action": "share", "ids": [trip, bill], "member": env.bob_role, "role": "read", "reason": "He asked"
     });
     env.tool_ok(&jwt, "manage_record_access", share).await?;
     let delete = json!({ "action": "delete", "ids": [bill], "reason": "It is paid" });
@@ -1144,18 +1147,18 @@ pub async fn working_on_a_selection(env: &TestServer) -> Result<()> {
         env.tool_ok(&jwt, "manage_record", change(action)).await?;
     }
 
-    let mut moving = change("move_space");
-    moving["target_space"] = json!("family");
+    let mut moving = change("move");
+    moving["space"] = json!("family");
     for (tool, args) in [
         ("save_record", json!({ "title": "New", "reason": "test" })),
         (
             "upload_file",
             json!({ "filename": "new.txt", "content_text": "x", "reason": "test" }),
         ),
-        ("manage_record", moving),
+        ("manage_record_access", moving),
         (
             "manage_record_access",
-            json!({ "action": "add_member", "id": second, "member": env.bob_role, "role": "read", "reason": "test" }),
+            json!({ "action": "share", "ids": [second], "member": env.bob_role, "role": "read", "reason": "test" }),
         ),
         (
             "manage_circle",
@@ -1544,9 +1547,9 @@ pub async fn agent_names_and_limits(env: &TestServer) -> Result<()> {
     assert_eq!(limited["selected_only"], true);
     env.tool_err(
         &jwt,
-        "manage_record",
+        "manage_record_access",
         json!({
-            "action": "move_space", "ids": [document], "target_space": "family",
+            "action": "move", "ids": [document], "space": "family",
             "reason": "limited agent cannot change sharing"
         }),
         "WRITE_ACCESS_DENIED",
