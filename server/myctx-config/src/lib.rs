@@ -40,6 +40,7 @@ pub use files::{
     S3StoreBootstrapConfig, S3StoreCliConfig, S3StoreConfig, StoreConfig, StoreEncryptionConfig,
 };
 use myctx_age_keys::MAX_IDENTITIES_BYTES;
+use myctx_net_guard::Host;
 use myctx_types::StoreName;
 pub use myctx_types::{DbRole, Username};
 pub use prereqs::verify_s3_credentials_file_modes;
@@ -136,7 +137,7 @@ pub struct PluginsConfig {
     )]
     pub max_plugins_per_user: usize,
     #[serde(default)]
-    pub allowed_private_hosts: Vec<String>,
+    pub allowed_private_hosts: Vec<Host>,
 }
 
 impl PluginsConfig {
@@ -265,7 +266,7 @@ impl Config {
         let auth = resolve_raw_auth(raw.auth)?;
         let files = resolve_raw_files(raw.files, files_mode)?;
         let secrets = load_secrets(&auth, &files)?;
-        let mut cfg = Self {
+        let cfg = Self {
             server,
             auth,
             files,
@@ -274,7 +275,7 @@ impl Config {
             quotas: raw.quotas,
             secrets,
         };
-        cfg.validate_and_normalize_with_store_policy(
+        cfg.validate_with_store_policy(
             files_mode,
             files_mode == FilesValidationMode::Strict,
             None,
@@ -282,8 +283,8 @@ impl Config {
         Ok(cfg)
     }
 
-    fn validate_and_normalize_with_store_policy(
-        &mut self,
+    fn validate_with_store_policy(
+        &self,
         files_mode: FilesValidationMode,
         require_identities: bool,
         target_store: Option<&StoreName>,
@@ -360,13 +361,6 @@ impl Config {
         if self.plugins.max_plugins_per_user == 0 || self.plugins.max_plugins_per_user > 100 {
             anyhow::bail!("plugins.max_plugins_per_user must be between 1 and 100");
         }
-        self.plugins.allowed_private_hosts = self
-            .plugins
-            .allowed_private_hosts
-            .iter()
-            .map(|h| h.trim().to_ascii_lowercase())
-            .filter(|h| !h.is_empty())
-            .collect();
 
         Ok(())
     }

@@ -64,7 +64,7 @@ struct State {
 
 struct Fake {
     login: Login,
-    allowed: Vec<String>,
+    allowed: Vec<myctx_net_guard::Host>,
     state: Arc<Mutex<State>>,
 }
 

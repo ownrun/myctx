@@ -66,7 +66,7 @@ uses = []
 layer = "engine"
 question = "What does every plugin have to offer?"
 never_knows = "Any single system"
-uses = ["myctx-types"]
+uses = ["myctx-net-guard", "myctx-types"]
 
 [crates.myctx-plugin-bitwarden]
 layer = "engine"
@@ -167,6 +167,7 @@ uses = [
   "myctx-access",
   "myctx-caller",
   "myctx-db",
+  "myctx-net-guard",
   "myctx-plugin-api",
   "myctx-records",
   "myctx-sealing",
@@ -211,7 +212,7 @@ uses = [
 layer = "assembly"
 question = "What is set, is it valid, and which stores and models does it name?"
 never_knows = "Requests, the database and the rights of its owner"
-uses = ["myctx-age-keys", "myctx-blobs", "myctx-search", "myctx-types"]
+uses = ["myctx-age-keys", "myctx-blobs", "myctx-net-guard", "myctx-search", "myctx-types"]
 
 [crates.myctx-admin]
 layer = "assembly"

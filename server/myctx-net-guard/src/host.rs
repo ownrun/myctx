@@ -2,8 +2,11 @@ use std::fmt;
 use std::net::IpAddr;
 use std::num::NonZeroU16;
 
+use serde::Deserialize;
+
 /// Where a person wants to connect. Two spellings of the same host are equal.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(from = "String")]
 pub enum Host {
     /// IPv4 or IPv6. It needs no lookup.
     Ip(IpAddr),
@@ -26,6 +29,12 @@ impl From<&str> for Host {
             |_a_name| Self::Name(HostName(entered.to_ascii_lowercase())),
             Self::Ip,
         )
+    }
+}
+
+impl From<String> for Host {
+    fn from(entered: String) -> Self {
+        entered.as_str().into()
     }
 }
 

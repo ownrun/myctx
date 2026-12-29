@@ -58,7 +58,7 @@ flowchart TB
         PIM & PPA["myctx-plugin-paperless"] & PBW["myctx-plugin-bitwarden"] --> PAPI["myctx-plugin-api"]
         BLOBS["myctx-blobs"] --> AGE["myctx-age-keys"]
         SEAL["myctx-sealing"] --> AGE
-        PIM & PPA & PBW --> GUARD["myctx-net-guard"]
+        PIM & PPA & PBW & PAPI --> GUARD["myctx-net-guard"]
         CALLER["myctx-caller"]
     end
     subgraph P0["0 Shared with the browser"]

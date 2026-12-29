@@ -7,6 +7,7 @@ description = "Checks for myctx that a host is public, or a private one that is 
 
 [dependencies]
 ipnet = { workspace = true }
+serde = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["net", "time"] }
 tracing = { workspace = true }

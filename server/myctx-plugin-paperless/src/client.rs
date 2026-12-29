@@ -92,7 +92,7 @@ pub trait PaperlessTransport: Send + Sync {
         &'a self,
         cfg: &'a PaperlessSettings,
         creds: &'a PaperlessLogin,
-        allowed_private_hosts: &'a [String],
+        allowed_private_hosts: &'a [Host],
     ) -> BoxFuture<'a, Result<PaperlessTestResult, PluginError>>;
 
     fn list_documents<'a>(
@@ -101,7 +101,7 @@ pub trait PaperlessTransport: Send + Sync {
         creds: &'a PaperlessLogin,
         query: Option<&'a str>,
         place: PaperlessPlace,
-        allowed_private_hosts: &'a [String],
+        allowed_private_hosts: &'a [Host],
     ) -> BoxFuture<'a, Result<PaperlessListResult, PluginError>>;
 
     fn get_document<'a>(
@@ -109,7 +109,7 @@ pub trait PaperlessTransport: Send + Sync {
         cfg: &'a PaperlessSettings,
         creds: &'a PaperlessLogin,
         doc_id: PaperlessDocId,
-        allowed_private_hosts: &'a [String],
+        allowed_private_hosts: &'a [Host],
     ) -> BoxFuture<'a, Result<PaperlessDocumentDetail, PluginError>>;
 
     fn download_document_pdf<'a>(
@@ -117,7 +117,7 @@ pub trait PaperlessTransport: Send + Sync {
         cfg: &'a PaperlessSettings,
         creds: &'a PaperlessLogin,
         doc_id: PaperlessDocId,
-        allowed_private_hosts: &'a [String],
+        allowed_private_hosts: &'a [Host],
     ) -> BoxFuture<'a, Result<PaperlessDownloadedPdf, PluginError>>;
 }
 
@@ -128,7 +128,7 @@ pub struct LivePaperlessTransport;
 async fn build_paperless_session(
     cfg: &PaperlessSettings,
     creds: &PaperlessLogin,
-    allowed_private_hosts: &[String],
+    allowed_private_hosts: &[Host],
 ) -> Result<(String, reqwest::Client, HeaderValue), PluginError> {
     let base = validate_and_normalize_base_url(&cfg.base_url)?;
     let client = build_pinned_client(&base, allowed_private_hosts).await?;
@@ -141,7 +141,7 @@ impl PaperlessTransport for LivePaperlessTransport {
         &'a self,
         cfg: &'a PaperlessSettings,
         creds: &'a PaperlessLogin,
-        allowed_private_hosts: &'a [String],
+        allowed_private_hosts: &'a [Host],
     ) -> BoxFuture<'a, Result<PaperlessTestResult, PluginError>> {
         Box::pin(async move {
             let (base, client, auth) =
@@ -175,7 +175,7 @@ impl PaperlessTransport for LivePaperlessTransport {
         creds: &'a PaperlessLogin,
         query: Option<&'a str>,
         place: PaperlessPlace,
-        allowed_private_hosts: &'a [String],
+        allowed_private_hosts: &'a [Host],
     ) -> BoxFuture<'a, Result<PaperlessListResult, PluginError>> {
         Box::pin(async move {
             let (base, client, auth) =
@@ -294,7 +294,7 @@ impl PaperlessTransport for LivePaperlessTransport {
         cfg: &'a PaperlessSettings,
         creds: &'a PaperlessLogin,
         doc_id: PaperlessDocId,
-        allowed_private_hosts: &'a [String],
+        allowed_private_hosts: &'a [Host],
     ) -> BoxFuture<'a, Result<PaperlessDocumentDetail, PluginError>> {
         Box::pin(async move {
             let (base, client, auth) =
@@ -330,7 +330,7 @@ impl PaperlessTransport for LivePaperlessTransport {
         cfg: &'a PaperlessSettings,
         creds: &'a PaperlessLogin,
         doc_id: PaperlessDocId,
-        allowed_private_hosts: &'a [String],
+        allowed_private_hosts: &'a [Host],
     ) -> BoxFuture<'a, Result<PaperlessDownloadedPdf, PluginError>> {
         Box::pin(async move {
             let (base, client, auth) =
@@ -428,7 +428,7 @@ pub fn validate_and_normalize_base_url(raw: &str) -> Result<String, PluginError>
 /// Resolve `base_url`'s host under the shared private-address guard and pin the client to the result.
 async fn build_pinned_client(
     base_url: &str,
-    allowed_private_hosts: &[String],
+    allowed_private_hosts: &[Host],
 ) -> Result<reqwest::Client, PluginError> {
     let parsed = Url::parse(base_url).map_err(|_not_a_url| {
         PluginError::Invalid("Paperless server URL must be a valid URL.".to_string())
@@ -441,14 +441,10 @@ async fn build_pinned_client(
         .port_or_known_default()
         .and_then(Port::new)
         .ok_or_else(|| PluginError::Invalid("Paperless server URL has no valid port.".into()))?;
-    let allowed_private_hosts: Vec<_> = allowed_private_hosts
-        .iter()
-        .map(|allowed| Host::from(allowed.as_str()))
-        .collect();
     let addrs = resolve_public_host(
         &host.into(),
         port,
-        &allowed_private_hosts,
+        allowed_private_hosts,
         PAPERLESS_CONNECT_TIMEOUT,
     )
     .await
@@ -1209,7 +1205,7 @@ mod tests {
         let creds = PaperlessLogin {
             api_token: "example-token".into(),
         };
-        let allow = ["127.0.0.1".to_string()];
+        let allow = [Host::from("127.0.0.1")];
         let second = PaperlessPlace {
             page: NonZeroU32::MIN.saturating_add(1),
             ..FIRST
@@ -1261,7 +1257,7 @@ mod tests {
         let creds = PaperlessLogin {
             api_token: "example-token".into(),
         };
-        let allow = ["127.0.0.1".to_string()];
+        let allow = [Host::from("127.0.0.1")];
         let transport = LivePaperlessTransport;
         let untagged = transport
             .list_documents(&cfg, &creds, Some("untagged"), FIRST, &allow)
@@ -1293,7 +1289,7 @@ mod tests {
             let creds = PaperlessLogin {
                 api_token: "example-token".into(),
             };
-            let allow = ["127.0.0.1".to_string()];
+            let allow = [Host::from("127.0.0.1")];
             assert!(matches!(
                 LivePaperlessTransport
                     .list_documents(&cfg, &creds, None, FIRST, &allow)
@@ -1329,7 +1325,7 @@ mod tests {
         let creds = PaperlessLogin {
             api_token: "example-token".into(),
         };
-        let allow = ["127.0.0.1".to_string()];
+        let allow = [Host::from("127.0.0.1")];
         let transport = LivePaperlessTransport;
         let doc = transport
             .get_document(&cfg, &creds, PaperlessDocId::try_new(1)?, &allow)
@@ -1438,7 +1434,7 @@ mod tests {
         let creds = PaperlessLogin {
             api_token: "secret-paperless-tok".to_string(),
         };
-        let allow = vec!["127.0.0.1".to_string()];
+        let allow = vec![Host::from("127.0.0.1")];
 
         // 1. test_connection
         let test_res = transport.test_connection(&cfg, &creds, &allow).await?;

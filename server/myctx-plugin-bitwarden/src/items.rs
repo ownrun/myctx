@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use myctx_net_guard::Host;
 use myctx_plugin_api::{PasswordItem, PasswordItemKind, PasswordList, SecretInfo};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
@@ -27,7 +28,7 @@ pub async fn list_items(
     login: &Login,
     sign_in: SignIn,
     key: ApprovedKey,
-    allowed_private_hosts: &[String],
+    allowed_private_hosts: &[Host],
 ) -> Result<PasswordList, Error> {
     if sign_in.target().is_some() {
         return Err(Error::OtherApproval);

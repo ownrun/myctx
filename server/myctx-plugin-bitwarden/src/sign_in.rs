@@ -3,6 +3,7 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use jiff::{SignedDuration, Timestamp};
+use myctx_net_guard::Host;
 use rand::distr::{Alphanumeric, SampleString as _};
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
@@ -27,7 +28,7 @@ const REQUEST_TYPE: u8 = 1;
 const SAVED_BYTES: usize = 8 * 1024;
 
 /// Asks the server if it takes the API key, and if the email address belongs to it.
-pub async fn check_login(login: &Login, allowed_private_hosts: &[String]) -> Result<(), Error> {
+pub async fn check_login(login: &Login, allowed_private_hosts: &[Host]) -> Result<(), Error> {
     sign_in_as_owner(login, allowed_private_hosts)
         .await
         .map(|_session| ())
@@ -35,10 +36,7 @@ pub async fn check_login(login: &Login, allowed_private_hosts: &[String]) -> Res
 
 /// The API key works without the email address. With the one of somebody else, a server that does not check the device
 /// would ask that person for approval.
-async fn sign_in_as_owner(
-    login: &Login,
-    allowed_private_hosts: &[String],
-) -> Result<Session, Error> {
+async fn sign_in_as_owner(login: &Login, allowed_private_hosts: &[Host]) -> Result<Session, Error> {
     #[derive(Deserialize)]
     struct Owner {
         email: String,
@@ -71,7 +69,7 @@ pub struct Started {
 pub async fn start(
     login: &Login,
     target: Option<Target>,
-    allowed_private_hosts: &[String],
+    allowed_private_hosts: &[Host],
 ) -> Result<Started, Error> {
     #[derive(Deserialize)]
     struct Created {
@@ -179,7 +177,7 @@ impl SignIn {
     }
 
     /// Asks once. The servers limit how often one address may ask, so wait some seconds in between.
-    pub async fn poll(&self, allowed_private_hosts: &[String]) -> Result<Answer, Error> {
+    pub async fn poll(&self, allowed_private_hosts: &[Host]) -> Result<Answer, Error> {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Request {
@@ -223,7 +221,7 @@ impl SignIn {
     pub(crate) async fn open_session(
         &self,
         login: &Login,
-        allowed_private_hosts: &[String],
+        allowed_private_hosts: &[Host],
     ) -> Result<Session, Error> {
         if self.is_expired() {
             return Err(Error::Expired);

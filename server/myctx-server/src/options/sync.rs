@@ -60,7 +60,10 @@ allowed_private_hosts = ["mail.example.com", "10.0.0.7"]
         assert_eq!(max_message_bytes, 1_000_002);
         assert_eq!(max_blob_bytes, 9_000_001);
         assert_eq!(max_plugins_per_user, 22);
-        assert_eq!(allowed_private_hosts, ["mail.example.com", "10.0.0.7"]);
+        assert_eq!(
+            allowed_private_hosts,
+            ["mail.example.com", "10.0.0.7"].map(Into::into)
+        );
         Ok(())
     }
 }

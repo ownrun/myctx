@@ -117,7 +117,7 @@ pub trait ImapTransport: Send + Sync {
         &'a self,
         cfg: &'a MailSettings,
         creds: &'a MailLogin,
-        allowed_private_hosts: &'a [String],
+        allowed_private_hosts: &'a [Host],
     ) -> BoxFuture<'a, Result<Vec<String>, PluginError>>;
 
     fn fetch_folder<'a>(
@@ -127,7 +127,7 @@ pub trait ImapTransport: Send + Sync {
         folder: &'a ImapFolder,
         cursor: Option<&'a ImapCursor>,
         max_message_bytes: usize,
-        allowed_private_hosts: &'a [String],
+        allowed_private_hosts: &'a [Host],
     ) -> BoxFuture<'a, Result<FolderFetchResult, PluginError>>;
 
     fn search_messages<'a>(
@@ -135,7 +135,7 @@ pub trait ImapTransport: Send + Sync {
         _cfg: &'a MailSettings,
         _creds: &'a MailLogin,
         _req: &'a ImapSearchRequest,
-        _allowed_private_hosts: &'a [String],
+        _allowed_private_hosts: &'a [Host],
     ) -> BoxFuture<'a, Result<ImapSearchResult, PluginError>> {
         Box::pin(async {
             Err(PluginError::Other(anyhow::anyhow!(
@@ -150,7 +150,7 @@ pub trait ImapTransport: Send + Sync {
         _creds: &'a MailLogin,
         _message: &'a ImapMessageFetchRef,
         _max_message_bytes: usize,
-        _allowed_private_hosts: &'a [String],
+        _allowed_private_hosts: &'a [Host],
     ) -> BoxFuture<'a, Result<FetchedSingleMessage, PluginError>> {
         Box::pin(async {
             Err(PluginError::Other(anyhow::anyhow!(
@@ -167,7 +167,7 @@ pub trait ImapTransport: Send + Sync {
         creds: &'a MailLogin,
         refs: &'a [ImapMessageFetchRef],
         max_message_bytes: usize,
-        allowed_private_hosts: &'a [String],
+        allowed_private_hosts: &'a [Host],
     ) -> BoxFuture<'a, Result<Vec<FetchedSingleMessage>, PluginError>> {
         Box::pin(async move {
             let mut out = Vec::with_capacity(refs.len());
@@ -198,7 +198,7 @@ impl ImapTransport for LiveImapTransport {
         &'a self,
         cfg: &'a MailSettings,
         creds: &'a MailLogin,
-        allowed_private_hosts: &'a [String],
+        allowed_private_hosts: &'a [Host],
     ) -> BoxFuture<'a, Result<Vec<String>, PluginError>> {
         Box::pin(async move {
             let mut session = connect_and_login(cfg, creds, allowed_private_hosts)
@@ -254,7 +254,7 @@ impl ImapTransport for LiveImapTransport {
         folder: &'a ImapFolder,
         cursor: Option<&'a ImapCursor>,
         max_message_bytes: usize,
-        allowed_private_hosts: &'a [String],
+        allowed_private_hosts: &'a [Host],
     ) -> BoxFuture<'a, Result<FolderFetchResult, PluginError>> {
         Box::pin(async move {
             let session_deadline = TokioInstant::now() + IMAP_SESSION_TIMEOUT;
@@ -286,7 +286,7 @@ impl ImapTransport for LiveImapTransport {
         cfg: &'a MailSettings,
         creds: &'a MailLogin,
         req: &'a ImapSearchRequest,
-        allowed_private_hosts: &'a [String],
+        allowed_private_hosts: &'a [Host],
     ) -> BoxFuture<'a, Result<ImapSearchResult, PluginError>> {
         Box::pin(async move {
             let folder = match &req.folder {
@@ -398,7 +398,7 @@ impl ImapTransport for LiveImapTransport {
         creds: &'a MailLogin,
         message: &'a ImapMessageFetchRef,
         max_message_bytes: usize,
-        allowed_private_hosts: &'a [String],
+        allowed_private_hosts: &'a [Host],
     ) -> BoxFuture<'a, Result<FetchedSingleMessage, PluginError>> {
         Box::pin(async move {
             let uid = message.uid;
@@ -424,7 +424,7 @@ impl ImapTransport for LiveImapTransport {
         creds: &'a MailLogin,
         refs: &'a [ImapMessageFetchRef],
         max_message_bytes: usize,
-        allowed_private_hosts: &'a [String],
+        allowed_private_hosts: &'a [Host],
     ) -> BoxFuture<'a, Result<Vec<FetchedSingleMessage>, PluginError>> {
         Box::pin(async move {
             fetch_messages_by_uid_inner(
@@ -499,7 +499,7 @@ async fn logout_best_effort<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debu
 async fn connect_and_login_app(
     cfg: &MailSettings,
     creds: &MailLogin,
-    allowed_private_hosts: &[String],
+    allowed_private_hosts: &[Host],
 ) -> Result<ImapSession, PluginError> {
     connect_and_login(cfg, creds, allowed_private_hosts)
         .await
@@ -840,7 +840,7 @@ async fn fetch_messages_by_uid_inner(
     creds: &MailLogin,
     refs: &[ImapMessageFetchRef],
     max_message_bytes: usize,
-    allowed_private_hosts: &[String],
+    allowed_private_hosts: &[Host],
     enforce_batch_budget: bool,
 ) -> Result<Vec<FetchedSingleMessage>, PluginError> {
     if refs.is_empty() {
@@ -1299,19 +1299,15 @@ async fn step<T, E: Into<anyhow::Error>>(
 async fn connect_and_login(
     cfg: &MailSettings,
     creds: &MailLogin,
-    allowed_private_hosts: &[String],
+    allowed_private_hosts: &[Host],
 ) -> Result<ImapSession, Failure> {
     let port = Port::new(cfg.port)
         .context("the IMAP port is 0")
         .map_err(|error| failure(Reason::Other, error))?;
-    let allowed_private_hosts: Vec<_> = allowed_private_hosts
-        .iter()
-        .map(|allowed| Host::from(allowed.as_str()))
-        .collect();
     let addrs = resolve_public_host(
         &cfg.host.as_str().into(),
         port,
-        &allowed_private_hosts,
+        allowed_private_hosts,
         IMAP_CONNECT_TIMEOUT,
     )
     .await

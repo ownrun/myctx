@@ -316,6 +316,7 @@ fn listed(
 
 #[cfg(test)]
 mod tests {
+    use myctx_net_guard::Host;
     use myctx_plugin_api::Limits;
     use myctx_types::{PluginName, SyncMode};
 
@@ -413,7 +414,7 @@ mod tests {
             &'a self,
             _cfg: &'a PaperlessSettings,
             _creds: &'a PaperlessLogin,
-            _allowed_private_hosts: &'a [String],
+            _allowed_private_hosts: &'a [Host],
         ) -> BoxFuture<'a, Result<PaperlessTestResult, PluginError>> {
             Box::pin(async { Err(PluginError::NotFound) })
         }
@@ -424,7 +425,7 @@ mod tests {
             _creds: &'a PaperlessLogin,
             _query: Option<&'a str>,
             _place: PaperlessPlace,
-            _allowed_private_hosts: &'a [String],
+            _allowed_private_hosts: &'a [Host],
         ) -> BoxFuture<'a, Result<PaperlessListResult, PluginError>> {
             Box::pin(async { Err(PluginError::NotFound) })
         }
@@ -434,7 +435,7 @@ mod tests {
             _cfg: &'a PaperlessSettings,
             _creds: &'a PaperlessLogin,
             _doc_id: PaperlessDocId,
-            _allowed_private_hosts: &'a [String],
+            _allowed_private_hosts: &'a [Host],
         ) -> BoxFuture<'a, Result<PaperlessDocumentDetail, PluginError>> {
             Box::pin(async {
                 Ok(PaperlessDocumentDetail {
@@ -456,7 +457,7 @@ mod tests {
             _cfg: &'a PaperlessSettings,
             _creds: &'a PaperlessLogin,
             _doc_id: PaperlessDocId,
-            _allowed_private_hosts: &'a [String],
+            _allowed_private_hosts: &'a [Host],
         ) -> BoxFuture<'a, Result<PaperlessDownloadedPdf, PluginError>> {
             Box::pin(async { Err(PluginError::NotFound) })
         }

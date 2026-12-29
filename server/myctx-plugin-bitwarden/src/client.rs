@@ -109,7 +109,7 @@ pub(crate) struct Connection {
 impl Connection {
     pub(crate) async fn open(
         server: &str,
-        allowed_private_hosts: &[String],
+        allowed_private_hosts: &[myctx_net_guard::Host],
     ) -> Result<Self, Error> {
         // Again, because it can come from saved data.
         let server = normalize(server)?;
@@ -120,20 +120,12 @@ impl Connection {
             .port_or_known_default()
             .and_then(Port::new)
             .ok_or(Error::InvalidAddress)?;
-        let is_allowed_private = allowed_private_hosts.iter().any(|allowed| {
-            let allowed = allowed.trim().trim_matches(['[', ']']);
-            allowed.eq_ignore_ascii_case(host)
-        });
-        if url.scheme() != "https" && !is_allowed_private {
+        let asked = host.into();
+        if url.scheme() != "https" && !allowed_private_hosts.contains(&asked) {
             return Err(Error::NotHttps);
         }
-        let allowed_private_hosts: Vec<_> = allowed_private_hosts
-            .iter()
-            .map(|allowed| allowed.as_str().into())
-            .collect();
         let addresses =
-            resolve_public_host(&host.into(), port, &allowed_private_hosts, CONNECT_TIMEOUT)
-                .await?;
+            resolve_public_host(&asked, port, allowed_private_hosts, CONNECT_TIMEOUT).await?;
         let pinned_name = matches!(url.host(), Some(Host::Domain(_))).then_some(host);
         Ok(Self {
             server,
@@ -365,7 +357,7 @@ mod tests {
     #[case("https://169.254.169.254", &[])]
     #[tokio::test]
     async fn refuses_private_hosts(#[case] server: &str, #[case] allowed: &[&str]) {
-        let allowed: Vec<_> = allowed.iter().map(|&host| host.to_owned()).collect();
+        let allowed: Vec<_> = allowed.iter().map(|&host| host.into()).collect();
         let refused = Connection::open(server, &allowed).await;
         assert!(matches!(refused, Err(Error::Address(_))));
     }
@@ -385,6 +377,7 @@ mod tests {
         assert!(matches!(refused, Err(Error::NotHttps)));
         Connection::open("http://127.0.0.1:1", &["127.0.0.1".into()]).await?;
         Connection::open("http://[::1]:1", &["[::1]".into()]).await?;
+        Connection::open("http://[::1]:1", &["0:0:0:0:0:0:0:1".into()]).await?;
         Ok(())
     }
 }
