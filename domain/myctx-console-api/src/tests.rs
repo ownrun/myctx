@@ -65,11 +65,11 @@ fn request_structs_reject_unknown_fields() {
     let limits = serde_json::json!({ "revision": 1, "selected": false, "level": "edit" });
     assert!(serde_json::from_value::<AgentLimitsRequest>(limits.clone()).is_ok());
     // An open page of an older version still sends two levels.
-    for old in ["documents", "files"] {
+    assert!(["documents", "files"].into_iter().all(|old| {
         let mut limits = limits.clone();
         limits[old] = serde_json::json!("edit");
-        assert!(serde_json::from_value::<AgentLimitsRequest>(limits).is_err());
-    }
+        serde_json::from_value::<AgentLimitsRequest>(limits).is_err()
+    }));
 
     let bad_browse = serde_json::from_value::<AgentRecordsQuery>(serde_json::json!({
         "q": "tax",

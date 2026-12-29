@@ -38,6 +38,8 @@ BEGIN
       ('the owner of something sensitive', mom, NULL, NULL, true, '1 2')
     ) c (who, person, level, approved, sensitive, versions) LOOP
     PERFORM pg_temp.console(item.person);
+    -- First, because it ends the approvals.
+    IF item.sensitive THEN PERFORM pg_temp.sensitive(file); END IF;
     IF item.level IS NOT NULL THEN
       PERFORM pg_temp.assistant(item.person, 'app');
       UPDATE context.agents SET level = item.level;
@@ -46,7 +48,6 @@ BEGIN
         SELECT item.person, file, current_setting('myctx.agent_id'), item.approved, item.approved, now()
         WHERE item.approved IS NOT NULL;
     END IF;
-    IF item.sensitive THEN PERFORM pg_temp.sensitive(file); END IF;
     SET LOCAL ROLE myctx_user;
     PERFORM pg_temp.same(item.who, (SELECT string_agg(n::text, ' ' ORDER BY n)
       FROM generate_series(1, 5) n, context.earlier_version(file, n)), item.versions);
