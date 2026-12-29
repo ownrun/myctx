@@ -2,9 +2,9 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use myctx_types::{
-    AgentId, CircleName, DocumentBody, DocumentTitle, ExternalKey, ImapUid, ImapUidValidity,
-    LinkRelation, PaperlessDocId, QuestionUuid, RecordPrefix, RecordTitle, RecordUuid, Sha256Hex,
-    ShortDescription, SpaceName, UserId, Username,
+    AgentId, CircleName, DocumentBody, DocumentTitle, ExternalKey, LinkRelation, QuestionUuid,
+    RecordPrefix, RecordTitle, RecordUuid, Sha256Hex, ShortDescription, SpaceName, UserId,
+    Username,
 };
 use uuid::Uuid;
 
@@ -172,16 +172,16 @@ fn wire_nutype_fields_sanitize_and_reject_invalid_values() -> TestResult {
         .is_err()
     );
 
-    let triage: crate::plugins::EmailTriagePayload = serde_json::from_value(serde_json::json!({
-        "external_key": "  email:0194f0a01111:42  "
+    let hidden: crate::plugins::ItemsPayload = serde_json::from_value(serde_json::json!({
+        "items": ["  WyJhIl0  "]
     }))?;
-    assert_eq!(triage.external_key.as_str(), "email:0194f0a01111:42");
-    assert!(
-        serde_json::from_value::<crate::plugins::EmailTriagePayload>(serde_json::json!({
-            "external_key": "   "
-        }))
-        .is_err()
-    );
+    assert_eq!(hidden.items[0].as_str(), "WyJhIl0");
+    ["   ", "a b", "WyJhIl0=", "a/b"]
+        .into_iter()
+        .for_each(|bad| {
+            let bad = serde_json::json!({ "items": [bad] });
+            assert!(serde_json::from_value::<crate::plugins::ItemsPayload>(bad).is_err());
+        });
 
     let prefix = myctx_types::PluginPrefix::from_email_external_key("email:0194F0A01111:42");
     assert_eq!(prefix.as_ref().map(|p| p.as_str()), Some("0194f0a01111"));
@@ -351,8 +351,8 @@ fn wire_nutype_fields_sanitize_and_reject_invalid_values() -> TestResult {
 fn plugin_feed_preview_and_import_views_deserialize_cleanly()
 -> Result<(), Box<dyn std::error::Error>> {
     use crate::plugins::{
-        EmailFeedResponse, GetEmailOutcomeView, ImportEmailOutcomeView, ImportEmailStatusWire,
-        PaperlessPreviewOutcomeView, PaperlessTriageResponse, PluginTestResponse,
+        EmailFeedResponse, ImportEmailOutcomeView, ImportEmailStatusWire, ItemPreviewView,
+        ItemsStatusResponse, PluginTestResponse,
     };
 
     let src_id = Uuid::now_v7();
@@ -384,7 +384,6 @@ fn plugin_feed_preview_and_import_views_deserialize_cleanly()
             "plugin_name": "Personal Gmail",
             "kind": "imap",
             "folder": "INBOX",
-            "uidvalidity": 7,
             "ok": true,
             "error": null,
             "hit_count": 1,
@@ -395,9 +394,7 @@ fn plugin_feed_preview_and_import_views_deserialize_cleanly()
             "plugin_id": src_id,
             "plugin_name": "Personal Gmail",
             "kind": "imap",
-            "folder": "INBOX",
-            "uidvalidity": 7,
-            "uid": 42,
+            "item": "WyJhIl0",
             "from": "Lee <lee@example.com>",
             "to": "alice@example.com",
             "subject": "Quarterly receipt",
@@ -414,19 +411,17 @@ fn plugin_feed_preview_and_import_views_deserialize_cleanly()
             "thread_count": 1,
             "thread_participants": ["Lee"]
         }],
-        "next_before": "2026-12-19",
-        "has_more": true
+        "next_cursor": "WyJhIl0"
     }))?;
     assert_eq!(feed.messages.len(), 1);
     assert_eq!(feed.messages[0].import_status, EmailImportStatusWire::New);
-    assert!(feed.has_more);
+    assert_eq!(feed.next_cursor.as_deref(), Some("WyJhIl0"));
 
-    let email_prev: GetEmailOutcomeView = serde_json::from_value(serde_json::json!({
+    let email_prev: ItemPreviewView = serde_json::from_value(serde_json::json!({
+        "kind": "imap",
         "plugin_id": src_id,
         "plugin_name": "Personal Gmail",
         "folder": "INBOX",
-        "uid": 42,
-        "uidvalidity": 7,
         "from": "Lee <lee@example.com>",
         "subject": "Quarterly receipt",
         "external_key": "email:abc",
@@ -442,12 +437,12 @@ fn plugin_feed_preview_and_import_views_deserialize_cleanly()
             "is_inline": false
         }]
     }))?;
-    assert_eq!(email_prev.attachments.len(), 1);
+    assert!(matches!(email_prev, ItemPreviewView::Imap(mail) if mail.attachments.len() == 1));
 
-    let pl_prev: PaperlessPreviewOutcomeView = serde_json::from_value(serde_json::json!({
+    let pl_prev: ItemPreviewView = serde_json::from_value(serde_json::json!({
+        "kind": "paperless",
         "plugin_id": src_id,
         "plugin_name": "Home Paperless",
-        "doc_id": 99,
         "title": "Clinic Bill",
         "correspondent": "City Clinic",
         "document_type": "Invoice",
@@ -460,7 +455,7 @@ fn plugin_feed_preview_and_import_views_deserialize_cleanly()
         "content_total_chars": 8,
         "content_truncated": false
     }))?;
-    assert_eq!(pl_prev.doc_id, PaperlessDocId::try_new(99)?);
+    assert!(matches!(pl_prev, ItemPreviewView::Paperless(scan) if scan.title == "Clinic Bill"));
 
     let imp: ImportEmailOutcomeView = serde_json::from_value(serde_json::json!({
         "outcome": "created",
@@ -475,13 +470,9 @@ fn plugin_feed_preview_and_import_views_deserialize_cleanly()
     assert_eq!(imp.outcome, ImportEmailStatusWire::Created);
     assert_eq!(imp.messages_imported, Some(3));
 
-    let triage: PaperlessTriageResponse = serde_json::from_value(serde_json::json!({
-        "plugin_id": src_id,
-        "doc_id": 99,
-        "external_key": "paperless:99",
-        "import_status": "dismissed"
-    }))?;
-    assert_eq!(triage.import_status, EmailImportStatusWire::Dismissed);
+    let hidden: ItemsStatusResponse =
+        serde_json::from_value(serde_json::json!({ "import_statuses": ["dismissed"] }))?;
+    assert_eq!(hidden.import_statuses, [EmailImportStatusWire::Dismissed]);
     Ok(())
 }
 
@@ -817,44 +808,7 @@ fn multipart_responses_validate_store_name_and_computed_sha256() -> TestResult {
 }
 
 #[test]
-fn wire_timestamps_and_dates_roundtrip_and_reject_invalid_values() -> TestResult {
-    use crate::Date;
-    use crate::plugins::{EmailFeedPayload, EmailSearchPayload};
-
-    let search: EmailSearchPayload = serde_json::from_value(serde_json::json!({
-        "since": "2026-05-01",
-        "before": "  2026-06-15  "
-    }))?;
-    assert_eq!(search.since, Some(Date::constant(2026, 5, 1)));
-    assert_eq!(search.before, Some(Date::constant(2026, 6, 15)));
-
-    // Blank strings deserialize cleanly to None.
-    let blank_search: EmailSearchPayload = serde_json::from_value(serde_json::json!({
-        "since": "",
-        "before": "   "
-    }))?;
-    assert_eq!(blank_search.since, None);
-    assert_eq!(blank_search.before, None);
-
-    let blank_feed: EmailFeedPayload = serde_json::from_value(serde_json::json!({
-        "before": "   "
-    }))?;
-    assert_eq!(blank_feed.before, None);
-
-    // Invalid ISO dates are rejected at wire deserialization.
-    assert!(
-        serde_json::from_value::<EmailSearchPayload>(serde_json::json!({ "since": "2026/05/01" }))
-            .is_err()
-    );
-    assert!(
-        serde_json::from_value::<EmailSearchPayload>(serde_json::json!({ "before": "2026-02-30" }))
-            .is_err()
-    );
-    assert!(
-        serde_json::from_value::<EmailFeedPayload>(serde_json::json!({ "before": "not-a-date" }))
-            .is_err()
-    );
-
+fn wire_timestamps_roundtrip_and_reject_invalid_values() -> TestResult {
     // Invalid RFC 3339 timestamps are rejected on wire views.
     let read = |read_at: &str| {
         serde_json::from_value::<RecordReadView>(serde_json::json!({
@@ -993,7 +947,7 @@ fn auth_wire_views_validate_typed_oidc_and_display_fields() -> TestResult {
 #[test]
 fn entity_uuid_wire_fields_reject_nil_and_invalid_uuids() -> TestResult {
     use crate::auth::WebSessionView;
-    use crate::plugins::PaperlessTriageResponse;
+    use crate::plugins::ItemSearchPayload;
     use crate::records::ChangeRecordsRequest;
     use crate::transfers::MultipartInitResponse;
 
@@ -1053,15 +1007,10 @@ fn entity_uuid_wire_fields_reject_nil_and_invalid_uuids() -> TestResult {
         .is_err()
     );
 
-    // PluginUuid in PaperlessTriageResponse
+    // PluginUuid in ItemSearchPayload
     assert!(
-        serde_json::from_value::<PaperlessTriageResponse>(serde_json::json!({
-            "plugin_id": nil,
-            "doc_id": 99,
-            "external_key": "paperless:99",
-            "import_status": "dismissed"
-        }))
-        .is_err()
+        serde_json::from_value::<ItemSearchPayload>(serde_json::json!({ "plugin_id": nil }))
+            .is_err()
     );
 
     // Links to a question
@@ -1075,9 +1024,8 @@ fn typed_handles_plugin_ids_and_poll_interval_roundtrip() -> TestResult {
     use crate::access::{CircleView, CirclesListResponse};
     use crate::access::{DocumentCircleView, DocumentMemberView};
     use crate::plugins::{
-        EmailFeedHitView, EmailImportPayload, EmailPreviewPayload, EmailThreadImportPayload,
-        PaperlessImportPayload, PaperlessPreviewPayload, PluginDefaultsView, PluginDraftView,
-        PluginView, SyncOutcomeView,
+        EmailFeedHitView, ItemImportPayload, PluginDefaultsView, PluginDraftView, PluginView,
+        SyncOutcomeView,
     };
     use crate::records::ContentDocumentLinkMutationResponse;
     use crate::search::{CircleSummary, ContentDocumentLinkView, SpaceSummary};
@@ -1192,27 +1140,22 @@ fn typed_handles_plugin_ids_and_poll_interval_roundtrip() -> TestResult {
     assert_eq!(link_view.document.space, "family");
 
     // Blank optional handles/titles deserialize as None while invalid non-blank inputs fail.
-    let blank_import: EmailImportPayload = serde_json::from_value(serde_json::json!({
-        "folder": "INBOX",
-        "uid": 1,
-        "uidvalidity": 2,
+    let blank_import: ItemImportPayload = serde_json::from_value(serde_json::json!({
+        "items": ["WyJhIl0"],
         "space": "   ",
         "title": "   ",
         "link_relation": "  "
     }))?;
-    assert_eq!(blank_import.uid, ImapUid::try_new(1)?);
-    assert_eq!(blank_import.uidvalidity, ImapUidValidity::try_new(2)?);
     assert_eq!(blank_import.space, None);
     assert_eq!(blank_import.title, None);
     assert_eq!(blank_import.link_relation, None);
 
-    let typed_import: PaperlessImportPayload = serde_json::from_value(serde_json::json!({
-        "doc_id": 42,
+    let typed_import: ItemImportPayload = serde_json::from_value(serde_json::json!({
+        "items": ["WyJhIl0"],
         "space": " Family ",
         "title": "  Tax Form  ",
         "link_relation": " Evidence_For "
     }))?;
-    assert_eq!(typed_import.doc_id, PaperlessDocId::try_new(42)?);
     assert_eq!(typed_import.space, Some(SpaceName::try_new("family")?));
     assert_eq!(
         typed_import.title,
@@ -1223,70 +1166,31 @@ fn typed_handles_plugin_ids_and_poll_interval_roundtrip() -> TestResult {
         Some(LinkRelation::try_new("evidence_for")?)
     );
     assert!(
-        serde_json::from_value::<PaperlessImportPayload>(serde_json::json!({
-            "doc_id": 42,
+        serde_json::from_value::<ItemImportPayload>(serde_json::json!({
+            "items": ["WyJhIl0"],
             "space": "INVALID SPACE"
         }))
         .is_err()
     );
-    assert!(
-        serde_json::from_value::<EmailThreadImportPayload>(serde_json::json!({
-            "messages": [{ "folder": "INBOX", "uid": 0, "uidvalidity": 1 }]
-        }))
-        .is_err()
-    );
-    assert!(
-        serde_json::from_value::<EmailPreviewPayload>(serde_json::json!({
-            "folder": "INBOX",
-            "uid": 1,
-            "uidvalidity": 0
-        }))
-        .is_err()
-    );
-    assert!(
-        serde_json::from_value::<PaperlessPreviewPayload>(serde_json::json!({
-            "doc_id": 0
-        }))
-        .is_err()
-    );
-    assert!(
-        serde_json::from_value::<PaperlessPreviewPayload>(serde_json::json!({
-            "doc_id": 1_000_000_000_000_u64
-        }))
-        .is_err()
-    );
 
-    // A Paperless hit has no folder and no numbers of a message. Older servers sent "" and 0 for them.
     let src_id = Uuid::now_v7();
     let paperless_hit: EmailFeedHitView = serde_json::from_value(serde_json::json!({
         "plugin_id": src_id,
         "plugin_name": "Home Paperless",
         "kind": "paperless",
-        "folder": "",
-        "uidvalidity": 0,
-        "uid": 0,
+        "item": "WyJhIl0",
         "subject": "Clinic Bill",
         "external_key": "paperless:abc:99",
-        "import_status": "new",
-        "doc_id": 99
+        "import_status": "new"
     }))?;
-    assert_eq!(paperless_hit.folder, None);
-    assert_eq!(paperless_hit.uid, None);
-    assert_eq!(paperless_hit.uidvalidity, None);
-    assert_eq!(paperless_hit.doc_id, Some(PaperlessDocId::try_new(99)?));
     assert_eq!(
         paperless_hit.external_key,
         Some(ExternalKey::try_new("paperless:abc:99")?)
     );
-    let serialized_hit = serde_json::to_value(&paperless_hit)?;
-    assert_eq!(serialized_hit.get("folder"), None);
-    assert_eq!(serialized_hit.get("uid"), None);
-    assert_eq!(serialized_hit.get("uidvalidity"), None);
     assert_eq!(
-        serde_json::from_value::<EmailFeedHitView>(serialized_hit.clone())?,
+        serde_json::from_value::<EmailFeedHitView>(serde_json::to_value(&paperless_hit)?)?,
         paperless_hit
     );
-    assert_eq!(serialized_hit["doc_id"], 99);
 
     // Duration serialized as integer seconds under `poll_interval_secs`.
     let defaults: PluginDefaultsView = serde_json::from_value(serde_json::json!({
@@ -1413,41 +1317,33 @@ fn tightened_wire_payloads_views_and_query_structs_roundtrip() -> TestResult {
     use crate::access::AgentTokenView;
     use crate::access::{CirclesListQuery, OptionalReasonRequest};
     use crate::auth::{LoginQuery, WebSessionView};
-    use crate::plugins::{
-        EmailFeedPayload, EmailFeedPluginStatusView, EmailImportPayload, EmailPreviewPayload,
-        EmailSearchPayload, EmailThreadImportPayload, PaperlessImportPayload,
-    };
+    use crate::plugins::{EmailFeedPluginStatusView, ItemImportPayload, ItemSearchPayload};
     use crate::records::{DocumentDetailQuery, VersionDetailQuery};
     use crate::search::{DocumentsQuery, FilesQuery, OverviewQuery};
     use crate::transfers::FileDownloadQuery;
 
-    // EmailFeedPluginStatusView.uidvalidity treats 0 and null/omitted as None.
+    // Only a mailbox has a folder.
     let src_id = Uuid::now_v7();
     let imap_status: EmailFeedPluginStatusView = serde_json::from_value(serde_json::json!({
         "plugin_id": src_id,
         "plugin_name": "Inbox",
         "kind": "imap",
         "folder": "INBOX",
-        "uidvalidity": 42,
         "ok": true
     }))?;
     assert_eq!(imap_status.folder, Some(ImapFolder::try_new("INBOX")?));
-    assert_eq!(imap_status.uidvalidity, ImapUidValidity::new(42));
     assert_eq!(serde_json::to_value(&imap_status)?["folder"], "INBOX");
-    assert_eq!(serde_json::to_value(&imap_status)?["uidvalidity"], 42);
 
     let zero_status: EmailFeedPluginStatusView = serde_json::from_value(serde_json::json!({
         "plugin_id": src_id,
         "plugin_name": "Paperless",
         "kind": "paperless",
         "folder": "",
-        "uidvalidity": 0,
         "ok": true
     }))?;
     assert_eq!(zero_status.folder, None);
-    assert_eq!(zero_status.uidvalidity, None);
     let sent = serde_json::to_value(&zero_status)?;
-    assert_eq!((sent.get("folder"), sent.get("uidvalidity")), (None, None));
+    assert_eq!(sent.get("folder"), None);
     assert_eq!(
         serde_json::from_value::<EmailFeedPluginStatusView>(sent)?,
         zero_status
@@ -1489,53 +1385,30 @@ fn tightened_wire_payloads_views_and_query_structs_roundtrip() -> TestResult {
         .is_err()
     );
 
-    // Plugin email/paperless folder, link_note, and AuditReason.
-    let search_blank: EmailSearchPayload =
-        serde_json::from_value(serde_json::json!({ "folder": "   " }))?;
-    assert_eq!(search_blank.folder, None);
-    let feed_folder: EmailFeedPayload =
-        serde_json::from_value(serde_json::json!({ "folder": "inbox" }))?;
-    assert_eq!(feed_folder.folder, Some(ImapFolder::try_new("INBOX")?));
-    assert!(
-        serde_json::from_value::<EmailPreviewPayload>(serde_json::json!({
-            "folder": "   ",
-            "uid": 1,
-            "uidvalidity": 1
+    // Folder, link_note and AuditReason of plugins.
+    let folder = |folder: &str| {
+        serde_json::from_value::<ItemSearchPayload>(serde_json::json!({ "folder": folder }))
+            .map(|search| search.folder)
+    };
+    assert_eq!(folder("   ")?, None);
+    assert_eq!(folder("inbox")?, Some(ImapFolder::try_new("INBOX")?));
+    let import = |note: &str, reason: &str| {
+        serde_json::from_value::<ItemImportPayload>(serde_json::json!({
+            "items": ["WyJhIl0"], "link_note": note, "reason": reason
         }))
-        .is_err()
-    );
-
-    let import_ok: EmailImportPayload = serde_json::from_value(serde_json::json!({
-        "folder": "inbox",
-        "uid": 1,
-        "uidvalidity": 2,
-        "link_note": "  Receipt PDF  ",
-        "reason": "  Imported from feed  "
-    }))?;
-    assert_eq!(import_ok.folder, ImapFolder::try_new("INBOX")?);
+    };
+    let typed = import("  Receipt PDF  ", "  Imported from feed  ")?;
     assert_eq!(
-        import_ok.link_note,
+        typed.link_note,
         Some(ShortDescription::try_new("Receipt PDF")?)
     );
     assert_eq!(
-        import_ok.reason,
+        typed.reason,
         Some(AuditReason::try_new("Imported from feed")?)
     );
-
-    let pl_blank: PaperlessImportPayload = serde_json::from_value(serde_json::json!({
-        "doc_id": 5,
-        "link_note": "   ",
-        "reason": "  "
-    }))?;
-    assert_eq!(pl_blank.link_note, None);
-    assert_eq!(pl_blank.reason, None);
-    assert!(
-        serde_json::from_value::<EmailThreadImportPayload>(serde_json::json!({
-            "messages": [{ "folder": "INBOX", "uid": 1, "uidvalidity": 1 }],
-            "reason": "r".repeat(AuditReason::MAX_CHARS + 1)
-        }))
-        .is_err()
-    );
+    let blank = import("   ", "  ")?;
+    assert_eq!((blank.link_note, blank.reason), (None, None));
+    assert!(import("", &"r".repeat(AuditReason::MAX_CHARS + 1)).is_err());
 
     // UpdateContentDocumentRequest.title & AuditReason (<= 500 chars) + blank reason as None.
     let patch: UpdateContentDocumentRequest = serde_json::from_value(serde_json::json!({

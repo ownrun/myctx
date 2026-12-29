@@ -4,16 +4,14 @@ use myctx_plugins::store::{
     AuditEvent, LoginChange, PluginAuditAction, PluginAuditActor, PluginAuditMeta, PluginChange,
     get_user_plugin, insert_audit_event,
 };
-use myctx_plugins::sync::old_items::{ThreadMessages, mail_item, mail_of, scan_item, scan_of};
-use myctx_plugins::sync::{Asked, ImportOptions, ImportOutcome, ImportRequest, Query, TestFailure};
+use myctx_plugins::sync::{ImportOptions, ImportOutcome, ImportRequest, TestFailure};
 use myctx_plugins::{
-    EmailFeedHit, EmailFeedRequest, EmailImportStatus, EmailThreadMember, Named, PluginDraft,
-    PluginsHandle, SyncAuditContext,
+    EmailFeedHit, EmailFeedRequest, EmailThreadMember, PluginDraft, PluginsHandle, SyncAuditContext,
 };
 use myctx_records::imports::ImportLink;
 use myctx_types::{
-    AuditReason, AuthScope, DocumentTitle, ImapFolder, ImapMessageFetchRef, MAX_QUERY_CHARS,
-    PaperlessDocId, PluginKind, PluginName, RecordPrefix, SpaceName, SyncMode, Tag,
+    AuditReason, AuthScope, DocumentTitle, ImapFolder, MAX_QUERY_CHARS, PluginItem, PluginKind,
+    PluginName, RecordPrefix, SpaceName, SyncMode, Tag,
 };
 use rmcp::model::CallToolResult;
 use serde_json::json;
@@ -39,27 +37,25 @@ fn require_plugins(deps: &ToolDeps) -> Result<&PluginsHandle, ServiceError> {
     })
 }
 
-/// Every message of a mailbox has a folder and a number.
-fn map_thread_members(members: Vec<EmailThreadMember>) -> Vec<EmailSearchThreadMember> {
-    members
+fn map_thread_member(m: EmailThreadMember) -> EmailSearchThreadMember {
+    EmailSearchThreadMember {
+        item: m.item,
+        from: m.from,
+        subject: m.subject,
+        date: m.date,
+        has_attachments: m.has_attachments,
+        import_status: m.import_status,
+        existing_document_id: m.existing_document_id,
+        existing_space: m.existing_space.map(SpaceName::into_inner),
+        matched: m.matched,
+    }
+}
+
+fn parse_items(items: Vec<String>) -> Result<Vec<PluginItem>, ServiceError> {
+    Ok(items
         .into_iter()
-        .filter_map(|m| {
-            Some(EmailSearchThreadMember {
-                uid: m.uid?,
-                uidvalidity: m.uidvalidity?,
-                folder: m.folder?,
-                from: m.from,
-                subject: m.subject,
-                date: m.date,
-                has_attachments: m.has_attachments,
-                external_key: m.external_key,
-                import_status: m.import_status,
-                existing_document_id: m.existing_document_id,
-                existing_space: m.existing_space.map(SpaceName::into_inner),
-                matched: m.matched,
-            })
-        })
-        .collect()
+        .map(PluginItem::try_new)
+        .collect::<Result<_, _>>()?)
 }
 
 fn map_feed_hit(h: EmailFeedHit) -> PluginSearchHit {
@@ -69,14 +65,11 @@ fn map_feed_hit(h: EmailFeedHit) -> PluginSearchHit {
             plugin_id: h.plugin_id,
             plugin_name: h.plugin_name,
             kind: PluginKind::Imap,
-            external_key: h.external_key,
+            item: h.item,
             import_status: h.import_status,
             existing_document_id: h.existing_document_id,
             existing_space: h.existing_space.map(SpaceName::into_inner),
             date,
-            folder: h.folder,
-            uidvalidity: h.uidvalidity,
-            uid: h.uid,
             from: Some(h.from),
             subject: Some(h.subject),
             message_id: h.message_id,
@@ -86,8 +79,11 @@ fn map_feed_hit(h: EmailFeedHit) -> PluginSearchHit {
             thread_id: h.thread_id,
             thread_count: Some(h.thread_count),
             thread_participants: h.thread_participants,
-            thread_messages: map_thread_members(h.thread_messages),
-            paperless_document_id: None,
+            thread_messages: h
+                .thread_messages
+                .into_iter()
+                .map(map_thread_member)
+                .collect(),
             title: None,
             correspondent: None,
             document_type: None,
@@ -100,14 +96,11 @@ fn map_feed_hit(h: EmailFeedHit) -> PluginSearchHit {
             plugin_id: h.plugin_id,
             plugin_name: h.plugin_name,
             kind: PluginKind::Paperless,
-            external_key: h.external_key,
+            item: h.item,
             import_status: h.import_status,
             existing_document_id: h.existing_document_id,
             existing_space: h.existing_space.map(SpaceName::into_inner),
             date,
-            folder: None,
-            uidvalidity: None,
-            uid: None,
             from: None,
             subject: None,
             message_id: None,
@@ -118,7 +111,6 @@ fn map_feed_hit(h: EmailFeedHit) -> PluginSearchHit {
             thread_count: None,
             thread_participants: Vec::new(),
             thread_messages: Vec::new(),
-            paperless_document_id: h.doc_id.map(PaperlessDocId::get),
             title: Some(h.subject),
             correspondent: h.correspondent,
             document_type: h.document_type,
@@ -138,23 +130,11 @@ pub async fn search_plugin_items(
     let enabled = require_plugins(deps)?;
     require_scopes(auth, &[AuthScope::SourcesRead])?;
     let plugin_id = parse_opt_uuid(input.plugin_id.as_deref(), "plugin_id")?;
-    let kind = input.kind;
     let folder = ImapFolder::try_optional(input.folder.as_deref())?;
     let query = validate_imap_search_term(input.query.as_deref(), "query", MAX_QUERY_CHARS)?;
     let from = validate_imap_search_term(input.from.as_deref(), "from", 254)?;
     let since = parse_opt_imap_date_filter(input.since.as_deref(), "since")?;
     let before = parse_opt_imap_date_filter(input.before.as_deref(), "before")?;
-    if let (Some(s), Some(b)) = (since, before)
-        && s >= b
-    {
-        return Err(ServiceError::tool(
-            ErrorCode::InvalidInput,
-            "`since` must be earlier than `before`.",
-        ));
-    }
-    let status_filter = input
-        .status
-        .and_then(myctx_types::PluginStatusFilter::into_status);
     let limit = input.limit.unwrap_or(15);
     if !(1..=30).contains(&limit) {
         return Err(ServiceError::tool(
@@ -163,159 +143,40 @@ pub async fn search_plugin_items(
         ));
     }
 
-    let has_imap_only_filters =
-        folder.is_some() || from.is_some() || since.is_some() || before.is_some();
-    if has_imap_only_filters && kind == Some(PluginKind::Paperless) {
-        return Err(ServiceError::tool(
-            ErrorCode::InvalidInput,
-            "`folder`, `from`, `since`, and `before` are only valid for IMAP plugins.",
-        ));
-    }
-
-    if let Some(sid) = plugin_id {
-        let src = get_user_plugin(&deps.connections, &auth.caller, sid)
-            .await?
-            .ok_or_else(|| {
-                ServiceError::tool(ErrorCode::NotFound, "Plugin not found in your account.")
-            })?;
-
-        if has_imap_only_filters && src.kind == PluginKind::Paperless {
-            return Err(ServiceError::tool(
-                ErrorCode::InvalidInput,
-                "`folder`, `from`, `since`, and `before` are only valid for IMAP plugins.",
-            ));
-        }
-
-        if kind.is_some_and(|k| k != src.kind) {
-            return json_success(&SearchPluginItemsOutput {
-                plugin_id: Some(src.id),
-                plugin_name: Some(src.name),
-                folder: None,
-                uidvalidity: None,
-                total_matches: Some(0),
-                returned: 0,
-                has_more: false,
-                next_before_uid: None,
-                plugins: Vec::new(),
-                documents: Vec::new(),
-            });
-        }
-
-        if src.kind == PluginKind::Imap {
-            let req = Query {
-                folder,
-                text: query,
-                from,
-                subject: None,
-                since,
-                before,
-                before_uid: input.before_uid,
-                unseen_only: false,
-                limit: limit as usize,
-            };
-            let outcome = enabled
-                .sync
-                .search_plugin(auth, sid, PluginKind::Imap, req)
-                .await?;
-            let pre_filter_hit_count = outcome.messages.len();
-            let pre_filter_new_count = outcome
-                .messages
-                .iter()
-                .filter(|h| h.import_status == EmailImportStatus::New)
-                .count();
-
-            let documents: Vec<PluginSearchHit> = outcome
-                .messages
-                .into_iter()
-                .filter(|h| status_filter.is_none_or(|st| h.import_status == st))
-                .map(map_feed_hit)
-                .collect();
-            let returned = documents.len();
-            let plugins = vec![SearchPluginStatus {
-                plugin_id: outcome.plugin_id,
-                plugin_name: outcome.plugin_name.clone(),
-                kind: PluginKind::Imap,
-                folder: outcome.folder.clone(),
-                uidvalidity: outcome.uidvalidity,
-                ok: true,
-                error: None,
-                hit_count: pre_filter_hit_count,
-                new_count: pre_filter_new_count,
-            }];
-
-            return json_success(&SearchPluginItemsOutput {
-                plugin_id: Some(outcome.plugin_id),
-                plugin_name: Some(outcome.plugin_name),
-                folder: outcome.folder,
-                uidvalidity: outcome.uidvalidity,
-                total_matches: Some(outcome.total_matches),
-                returned,
-                has_more: outcome.next_before_uid.is_some(),
-                next_before_uid: outcome.next_before_uid,
-                plugins,
-                documents,
-            });
-        }
-    }
-
-    reject_if(
-        input.before_uid.is_some(),
-        "`before_uid` is only valid with the `plugin_id` of a mailbox.",
-    )?;
-    let effective_kind = if has_imap_only_filters {
-        Some(PluginKind::Imap)
-    } else {
-        kind
-    };
-    let feed_req = EmailFeedRequest {
+    let request = EmailFeedRequest {
         plugin_id,
-        kind: effective_kind,
+        kind: input.kind,
         folder,
         query,
         from,
-        subject: None,
         since,
         before,
-        unseen_only: false,
+        status: input
+            .status
+            .and_then(myctx_types::PluginStatusFilter::into_status),
+        cursor: input.cursor,
         limit: limit as usize,
-        refresh: false,
+        // Who asks for one mailbox wants to see what is new in it.
+        refresh: plugin_id.is_some(),
     };
-
-    let outcome = enabled.sync.fetch_plugins_feed(auth, &feed_req).await?;
-    let plugins: Vec<SearchPluginStatus> = outcome
-        .plugins
-        .into_iter()
-        .map(|s| SearchPluginStatus {
-            plugin_id: s.plugin_id,
-            plugin_name: s.plugin_name,
-            kind: s.kind,
-            folder: s.folder,
-            uidvalidity: s.uidvalidity,
-            ok: s.ok,
-            error: s.error,
-            hit_count: s.hit_count,
-            new_count: s.new_count,
-        })
-        .collect();
-    let documents: Vec<PluginSearchHit> = outcome
-        .messages
-        .into_iter()
-        .filter(|h| status_filter.is_none_or(|st| h.import_status == st))
-        .map(map_feed_hit)
-        .collect();
-    let returned = documents.len();
-
+    let outcome = enabled.sync.fetch_plugins_feed(auth, &request).await?;
     json_success(&SearchPluginItemsOutput {
-        plugin_id,
-        plugin_name: None,
-        folder: None,
-        uidvalidity: None,
-        total_matches: None,
-        returned,
-        has_more: outcome.has_more,
-        next_before_uid: None,
-        plugins,
-        documents,
+        plugins: outcome
+            .plugins
+            .into_iter()
+            .map(|s| SearchPluginStatus {
+                plugin_id: s.plugin_id,
+                plugin_name: s.plugin_name,
+                kind: s.kind,
+                folder: s.folder,
+                ok: s.ok,
+                error: s.error,
+                hit_count: s.hit_count,
+                new_count: s.new_count,
+            })
+            .collect(),
+        items: outcome.messages.into_iter().map(map_feed_hit).collect(),
+        next_cursor: outcome.next_cursor,
     })
 }
 
@@ -326,178 +187,86 @@ pub async fn get_plugin_item(
 ) -> Result<CallToolResult, ServiceError> {
     let enabled = require_plugins(deps)?;
     require_scopes(auth, &[AuthScope::SourcesRead])?;
-    let plugin_id = parse_uuid(&input.plugin_id, "plugin_id")?;
-    let max_body_chars = input.max_body_chars.unwrap_or(8_000);
-    if !(100..=MAX_GET_BODY_CHARS).contains(&max_body_chars) {
+    let item = PluginItem::try_new(input.item)?;
+    let max_text_chars = input.max_text_chars.unwrap_or(8_000);
+    if !(100..=MAX_GET_BODY_CHARS).contains(&max_text_chars) {
         return Err(ServiceError::tool(
             ErrorCode::InvalidInput,
-            format!("`max_body_chars` must be between 100 and {MAX_GET_BODY_CHARS}."),
+            format!("`max_text_chars` must be between 100 and {MAX_GET_BODY_CHARS}."),
         ));
     }
 
-    let src = get_user_plugin(&deps.connections, &auth.caller, plugin_id)
-        .await?
-        .ok_or_else(|| {
-            ServiceError::tool(ErrorCode::NotFound, "Plugin not found in your account.")
-        })?;
-
-    match src.kind {
-        PluginKind::Imap => {
-            if input.paperless_document_id.is_some() {
-                return Err(ServiceError::tool(
-                    ErrorCode::InvalidInput,
-                    "`paperless_document_id` is only valid for Paperless plugins; pass `folder`, `uid`, and `uidvalidity` for IMAP.",
-                ));
-            }
-            let raw_folder = input.folder.as_deref().ok_or_else(|| {
-                ServiceError::tool(
-                    ErrorCode::InvalidInput,
-                    "`folder` is required for IMAP plugins.",
-                )
-            })?;
-            let uid = input.uid.ok_or_else(|| {
-                ServiceError::tool(
-                    ErrorCode::InvalidInput,
-                    "`uid` is required for IMAP plugins.",
-                )
-            })?;
-            let uidvalidity = input.uidvalidity.ok_or_else(|| {
-                ServiceError::tool(
-                    ErrorCode::InvalidInput,
-                    "`uidvalidity` is required for IMAP plugins.",
-                )
-            })?;
-            let message = ImapMessageFetchRef::try_new(raw_folder, uid, uidvalidity)?;
-
-            let outcome = enabled
-                .sync
-                .preview_item(
-                    auth,
-                    plugin_id,
-                    PluginKind::Imap,
-                    &mail_item(&message)?,
-                    max_body_chars as usize,
-                )
-                .await?;
-            let mail = outcome.preview;
-            let place = mail_of(&mail.item)?;
-
-            let attachments = mail
-                .files
-                .into_iter()
-                .enumerate()
-                .map(|(index, a)| EmailAttachmentSummary {
-                    index,
-                    filename: a.filename,
-                    mime_type: a.mime_type,
-                    size_bytes: a.size_bytes,
-                    importable: a.importable,
-                })
-                .collect();
-
-            json_success(&GetPluginItemOutput {
-                plugin_id: outcome.plugin_id,
-                plugin_name: outcome.plugin_name,
-                kind: PluginKind::Imap,
-                external_key: mail.key,
-                body: mail.text,
-                body_total_chars: outcome.total_chars,
-                body_truncated: outcome.truncated,
-                import_status: outcome.import_status,
-                existing_document_id: outcome.existing_document_id,
-                existing_space: outcome.existing_space.map(SpaceName::into_inner),
-                folder: Some(place.folder),
-                uid: Some(place.uid),
-                uidvalidity: Some(place.uidvalidity),
-                from: Some(mail.from),
-                to: mail.to,
-                subject: Some(mail.title),
-                date: mail.date,
-                message_id: mail.message_id,
-                attachments: Some(attachments),
-                paperless_document_id: None,
-                title: None,
-                correspondent: None,
-                document_type: None,
-                tags: None,
-                created: None,
-                archive_serial_number: None,
-                original_file_name: None,
-                external_uri: None,
-                default_save_pdf: None,
-            })
-        }
+    let outcome = enabled
+        .sync
+        .preview_item(auth, &item, max_text_chars as usize)
+        .await?;
+    let preview = outcome.preview;
+    let shared = GetPluginItemOutput {
+        plugin_id: outcome.plugin_id,
+        plugin_name: outcome.plugin_name,
+        kind: outcome.kind,
+        text: preview.text,
+        text_total_chars: outcome.total_chars,
+        text_truncated: outcome.truncated,
+        import_status: outcome.import_status,
+        existing_document_id: outcome.existing_document_id,
+        existing_space: outcome.existing_space.map(SpaceName::into_inner),
+        folder: preview.folder,
+        from: None,
+        to: preview.to,
+        subject: None,
+        date: None,
+        message_id: preview.message_id,
+        attachments: None,
+        title: None,
+        correspondent: None,
+        document_type: None,
+        tags: None,
+        created: None,
+        archive_serial_number: None,
+        original_file_name: None,
+        external_uri: None,
+        default_save_files: None,
+    };
+    json_success(&match outcome.kind {
+        PluginKind::Imap => GetPluginItemOutput {
+            from: Some(preview.from),
+            subject: Some(preview.title),
+            date: preview.date,
+            attachments: Some(
+                preview
+                    .files
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, a)| EmailAttachmentSummary {
+                        index,
+                        filename: a.filename,
+                        mime_type: a.mime_type,
+                        size_bytes: a.size_bytes,
+                        importable: a.importable,
+                    })
+                    .collect(),
+            ),
+            ..shared
+        },
         PluginKind::Paperless => {
-            if input.folder.is_some() || input.uid.is_some() || input.uidvalidity.is_some() {
-                return Err(ServiceError::tool(
-                    ErrorCode::InvalidInput,
-                    "`folder`, `uid`, and `uidvalidity` are only valid for IMAP plugins; pass `paperless_document_id` for Paperless.",
-                ));
-            }
-            let doc_id = input.paperless_document_id.ok_or_else(|| {
-                ServiceError::tool(
-                    ErrorCode::InvalidInput,
-                    "`paperless_document_id` is required for Paperless plugins.",
-                )
-            })?;
-            let scan = scan_item(validate_paperless_doc_id(doc_id)?)?;
-
-            let outcome = enabled
-                .sync
-                .preview_item(
-                    auth,
-                    plugin_id,
-                    PluginKind::Paperless,
-                    &scan,
-                    max_body_chars as usize,
-                )
-                .await?;
-            let scan = outcome.preview;
-            let document = scan
+            let document = preview
                 .document
                 .context("a scan has no details of its document")
                 .map_err(ServiceError::Internal)?;
-
-            json_success(&GetPluginItemOutput {
-                plugin_id: outcome.plugin_id,
-                plugin_name: outcome.plugin_name,
-                kind: PluginKind::Paperless,
-                external_key: scan.key,
-                body: scan.text,
-                body_total_chars: outcome.total_chars,
-                body_truncated: outcome.truncated,
-                import_status: outcome.import_status,
-                existing_document_id: outcome.existing_document_id,
-                existing_space: outcome.existing_space.map(SpaceName::into_inner),
-                folder: None,
-                uid: None,
-                uidvalidity: None,
-                from: None,
-                to: None,
-                subject: None,
-                date: None,
-                message_id: None,
-                attachments: None,
-                paperless_document_id: Some(scan_of(&scan.item)?.get()),
-                title: Some(scan.title),
+            GetPluginItemOutput {
+                title: Some(preview.title),
                 correspondent: document.correspondent,
                 document_type: document.document_type,
                 tags: Some(document.tags),
-                created: scan.date,
+                created: preview.date,
                 archive_serial_number: document.archive_serial_number,
                 original_file_name: document.original_file_name,
                 external_uri: Some(document.external_uri),
-                default_save_pdf: Some(outcome.saves_files),
-            })
+                default_save_files: Some(outcome.saves_files),
+                ..shared
+            }
         }
-    }
-}
-
-fn validate_paperless_doc_id(doc_id: u64) -> Result<PaperlessDocId, ServiceError> {
-    PaperlessDocId::try_new(doc_id).map_err(|_only_reason| {
-        ServiceError::BadRequest(
-            "Invalid `doc_id`: must be between 1 and 999999999999.".to_string(),
-        )
     })
 }
 
@@ -516,7 +285,6 @@ pub async fn import_plugin_items(
             AuthScope::ContextWrite,
         ],
     )?;
-    let plugin_id = parse_uuid(&input.plugin_id, "plugin_id")?;
     let space = SpaceName::try_optional(input.space.as_deref())?;
     let title = input.title.map(DocumentTitle::try_new).transpose()?;
     let tags = match input.tags.as_deref() {
@@ -543,122 +311,38 @@ pub async fn import_plugin_items(
         reason,
     };
 
-    let src = get_user_plugin(&deps.connections, &auth.caller, plugin_id)
-        .await?
-        .ok_or_else(|| {
-            ServiceError::tool(ErrorCode::NotFound, "Plugin not found in your account.")
-        })?;
-
     let audit_ctx = SyncAuditContext {
         actor: PluginAuditActor::McpClient(auth.caller.actor()),
         auth_key_id: auth.caller.credential_id(),
         session_jti: None,
     };
-
     reject_if(
-        input.attachment_indices.is_some()
-            && (src.kind != PluginKind::Imap
-                || input.thread_messages.is_some()
-                || input.save_attachments == Some(false)),
-        "`attachment_indices` is only valid for one email, and not with `save_attachments: false`.",
+        input.attachment_indices.is_some() && input.save_files == Some(false),
+        "`attachment_indices` does not go with `save_files: false`.",
     )?;
-    let asked = match src.kind {
-        PluginKind::Imap => {
-            if input.paperless_document_id.is_some() {
-                return Err(ServiceError::tool(
-                    ErrorCode::InvalidInput,
-                    "`paperless_document_id` is only valid for Paperless plugins.",
-                ));
-            }
-            if let Some(raw_messages) = input.thread_messages {
-                if input.folder.is_some() || input.uid.is_some() || input.uidvalidity.is_some() {
-                    return Err(ServiceError::tool(
-                        ErrorCode::InvalidInput,
-                        "`thread_messages` is mutually exclusive with `folder`, `uid`, and `uidvalidity`.",
-                    ));
-                }
-                if !(1..=myctx_types::MAX_THREAD_IMPORT_MESSAGES).contains(&raw_messages.len()) {
-                    return Err(ServiceError::BadRequest(format!(
-                        "Provide between 1 and {} email references.",
-                        myctx_types::MAX_THREAD_IMPORT_MESSAGES
-                    )));
-                }
-                let refs: Vec<ImapMessageFetchRef> = raw_messages
-                    .iter()
-                    .map(|m| ImapMessageFetchRef::try_new(&m.folder, m.uid, m.uidvalidity))
-                    .collect::<Result<_, _>>()?;
-                ThreadMessages::from_refs(refs)?.asked()?
-            } else {
-                let raw_folder = input.folder.as_deref().ok_or_else(|| {
-                    ServiceError::tool(
-                        ErrorCode::InvalidInput,
-                        "Provide `folder`, `uid`, and `uidvalidity` (or `thread_messages`) for IMAP plugins.",
-                    )
-                })?;
-                let uid = input.uid.ok_or_else(|| {
-                    ServiceError::tool(
-                        ErrorCode::InvalidInput,
-                        "`uid` is required for single IMAP email import.",
-                    )
-                })?;
-                let uidvalidity = input.uidvalidity.ok_or_else(|| {
-                    ServiceError::tool(
-                        ErrorCode::InvalidInput,
-                        "`uidvalidity` is required for single IMAP email import.",
-                    )
-                })?;
-                Asked::One(mail_item(&ImapMessageFetchRef::try_new(
-                    raw_folder,
-                    uid,
-                    uidvalidity,
-                )?)?)
-            }
-        }
-        PluginKind::Paperless => {
-            if input.folder.is_some()
-                || input.uid.is_some()
-                || input.uidvalidity.is_some()
-                || input.thread_messages.is_some()
-            {
-                return Err(ServiceError::tool(
-                    ErrorCode::InvalidInput,
-                    "`folder`, `uid`, `uidvalidity`, and `thread_messages` are only valid for IMAP plugins; pass `paperless_document_id` for Paperless.",
-                ));
-            }
-            let doc_id = input.paperless_document_id.ok_or_else(|| {
-                ServiceError::tool(
-                    ErrorCode::InvalidInput,
-                    "`paperless_document_id` is required for Paperless plugins.",
-                )
-            })?;
-            Asked::One(scan_item(validate_paperless_doc_id(doc_id)?)?)
-        }
-    };
     let outcome = enabled
         .sync
         .import_item(
             auth,
             ImportRequest {
-                plugin_id,
-                kind: src.kind,
-                asked,
+                items: parse_items(input.items)?,
                 options,
-                files: input.save_attachments,
+                files: input.save_files,
                 only_files: input.attachment_indices,
             },
             audit_ctx,
         )
         .await?;
-    json_success(&map_import(src.kind, outcome))
+    json_success(&map_import(outcome))
 }
 
-fn map_import(kind: PluginKind, outcome: ImportOutcome) -> ImportPluginItemsOutput {
+fn map_import(outcome: ImportOutcome) -> ImportPluginItemsOutput {
     let (external_uri, pdf_saved) = outcome
         .original
         .map(|original| (original.external_uri, original.file_saved))
         .unzip();
     ImportPluginItemsOutput {
-        kind,
+        kind: outcome.kind,
         outcome: outcome.outcome,
         id: outcome.document_id,
         space: outcome.space.into_inner(),
@@ -698,10 +382,10 @@ async fn manage_plugin_setup_link(
     auth: &AuthUser,
     input: ManagePluginInput,
 ) -> Result<CallToolResult, ServiceError> {
-    if input.external_key.is_some() {
+    if input.items.is_some() {
         return Err(ServiceError::tool(
             ErrorCode::InvalidInput,
-            "`external_key` is only valid for `dismiss` or `undismiss`.",
+            "`items` is only valid for `dismiss` or `undismiss`.",
         ));
     }
     let plugin_id = parse_opt_uuid(input.plugin_id.as_deref(), "plugin_id")?;
@@ -902,7 +586,7 @@ async fn manage_plugin_sync(
         || input.username.is_some()
         || input.sync_mode.is_some()
         || input.enabled.is_some()
-        || input.external_key.is_some()
+        || input.items.is_some()
     {
         return Err(ServiceError::tool(
             ErrorCode::InvalidInput,
@@ -999,7 +683,7 @@ async fn manage_plugin_test(
             || input.username.is_some()
             || input.sync_mode.is_some()
             || input.enabled.is_some()
-            || input.external_key.is_some(),
+            || input.items.is_some(),
         "`action: \"test\"` only accepts `plugin_id`.",
     )?;
     let raw_id = require_field(
@@ -1044,7 +728,7 @@ async fn manage_plugin_update(
     if input.kind.is_some()
         || input.host_or_url.is_some()
         || input.username.is_some()
-        || input.external_key.is_some()
+        || input.items.is_some()
     {
         return Err(ServiceError::tool(
             ErrorCode::InvalidInput,
@@ -1150,70 +834,38 @@ async fn manage_plugin_triage(
     auth: &AuthUser,
     input: ManagePluginInput,
 ) -> Result<CallToolResult, ServiceError> {
-    let action = input.action;
-    if input.kind.is_some()
-        || input.name.is_some()
-        || input.host_or_url.is_some()
-        || input.username.is_some()
-        || input.sync_mode.is_some()
-        || input.enabled.is_some()
-    {
-        return Err(ServiceError::tool(
-            ErrorCode::InvalidInput,
-            format!(
-                "`action: \"{}\"` only accepts `plugin_id` and `external_key`.",
-                action.as_str()
-            ),
-        ));
-    }
-    let raw_id = input.plugin_id.as_deref().ok_or_else(|| {
-        ServiceError::tool(
-            ErrorCode::InvalidInput,
-            format!(
-                "`plugin_id` is required for `action: \"{}\"`.",
-                action.as_str()
-            ),
-        )
-    })?;
-    let plugin_id = parse_uuid(raw_id, "plugin_id")?;
-    let external_key = input
-        .external_key
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| {
-            ServiceError::tool(
-                ErrorCode::InvalidInput,
-                format!(
-                    "`external_key` is required for `action: \"{}\"`.",
-                    action.as_str()
-                ),
-            )
-        })?;
-
+    let action = input.action.as_str();
+    reject_if(
+        input.plugin_id.is_some()
+            || input.kind.is_some()
+            || input.name.is_some()
+            || input.host_or_url.is_some()
+            || input.username.is_some()
+            || input.sync_mode.is_some()
+            || input.enabled.is_some(),
+        format!("`action: \"{action}\"` only accepts `items`."),
+    )?;
+    let items = require_field(
+        input.items,
+        format!("`items` is required for `action: \"{action}\"`."),
+    )?;
     let audit_meta = PluginAuditMeta {
         actor: PluginAuditActor::McpClient(auth.caller.actor()),
         auth_key_id: auth.caller.credential_id(),
         session_jti: None,
         enc_key_id: None,
     };
-
-    let (external_key, status) = enabled
+    let import_statuses = enabled
         .sync
         .set_dismissed(
             auth,
-            plugin_id,
-            None,
-            &Named::Key(external_key.to_owned()),
-            action == ManagePluginAction::Dismiss,
+            &parse_items(items)?,
+            input.action == ManagePluginAction::Dismiss,
             audit_meta,
         )
         .await?;
-
     json_success(&ManagePluginTriageOutput {
-        action: action.as_str(),
-        plugin_id,
-        external_key,
-        import_status: status,
+        action,
+        import_statuses,
     })
 }

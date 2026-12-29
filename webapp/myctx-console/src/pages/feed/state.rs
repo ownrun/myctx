@@ -2,16 +2,14 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use leptos::prelude::*;
-use myctx_console_api::Date;
 use myctx_console_api::plugins::{
     EmailFeedCountsView, EmailFeedHitView, EmailFeedPluginStatusView, GetEmailOutcomeView,
-    PaperlessPreviewOutcomeView, PluginKindWire, PluginView,
+    ItemPreviewView, PaperlessPreviewOutcomeView, PluginKindWire, PluginView,
 };
-use myctx_types::{PluginUuid, RecordUuid, SpaceName};
+use myctx_types::{PluginItem, PluginUuid, RecordUuid, SpaceName};
 
 use super::model::{
-    FeedItemKey, FeedRouteParams, FeedToast, compute_status_counts, filter_visible_hits, hit_key,
-    is_batch_selectable,
+    FeedRouteParams, FeedToast, compute_status_counts, filter_visible_hits, is_batch_selectable,
 };
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::routes::{FeedStatusFilter, FlashMessage, LinkRelationPreset};
@@ -54,10 +52,8 @@ pub(super) struct FeedState {
     pub set_all_messages: WriteSignal<Vec<EmailFeedHitView>>,
     pub plugin_statuses: ReadSignal<Vec<EmailFeedPluginStatusView>>,
     pub set_plugin_statuses: WriteSignal<Vec<EmailFeedPluginStatusView>>,
-    pub next_before: ReadSignal<Option<Date>>,
-    pub set_next_before: WriteSignal<Option<Date>>,
-    pub has_more: ReadSignal<bool>,
-    pub set_has_more: WriteSignal<bool>,
+    pub next_cursor: ReadSignal<Option<String>>,
+    pub set_next_cursor: WriteSignal<Option<String>>,
     pub loading: ReadSignal<bool>,
     pub set_loading: WriteSignal<bool>,
     pub refreshing: ReadSignal<bool>,
@@ -66,8 +62,8 @@ pub(super) struct FeedState {
     pub set_loading_more: WriteSignal<bool>,
     pub feed_error: ReadSignal<Option<String>>,
     pub set_feed_error: WriteSignal<Option<String>>,
-    pub selected_key: ReadSignal<Option<FeedItemKey>>,
-    pub set_selected_key: WriteSignal<Option<FeedItemKey>>,
+    pub selected_key: ReadSignal<Option<PluginItem>>,
+    pub set_selected_key: WriteSignal<Option<PluginItem>>,
     pub email_preview: ReadSignal<Option<GetEmailOutcomeView>>,
     pub set_email_preview: WriteSignal<Option<GetEmailOutcomeView>>,
     pub paperless_preview: ReadSignal<Option<PaperlessPreviewOutcomeView>>,
@@ -76,18 +72,16 @@ pub(super) struct FeedState {
     pub set_preview_loading: WriteSignal<bool>,
     pub preview_error: ReadSignal<Option<String>>,
     pub set_preview_error: WriteSignal<Option<String>>,
-    pub email_cache: ReadSignal<HashMap<FeedItemKey, GetEmailOutcomeView>>,
-    pub set_email_cache: WriteSignal<HashMap<FeedItemKey, GetEmailOutcomeView>>,
-    pub paperless_cache: ReadSignal<HashMap<FeedItemKey, PaperlessPreviewOutcomeView>>,
-    pub set_paperless_cache: WriteSignal<HashMap<FeedItemKey, PaperlessPreviewOutcomeView>>,
-    pub expanded_members: ReadSignal<HashSet<FeedItemKey>>,
-    pub set_expanded_members: WriteSignal<HashSet<FeedItemKey>>,
-    pub thread_previews: ReadSignal<HashMap<FeedItemKey, GetEmailOutcomeView>>,
-    pub set_thread_previews: WriteSignal<HashMap<FeedItemKey, GetEmailOutcomeView>>,
-    pub thread_loading: ReadSignal<HashSet<FeedItemKey>>,
-    pub set_thread_loading: WriteSignal<HashSet<FeedItemKey>>,
-    pub thread_errors: ReadSignal<HashMap<FeedItemKey, String>>,
-    pub set_thread_errors: WriteSignal<HashMap<FeedItemKey, String>>,
+    pub preview_cache: ReadSignal<HashMap<PluginItem, ItemPreviewView>>,
+    pub set_preview_cache: WriteSignal<HashMap<PluginItem, ItemPreviewView>>,
+    pub expanded_members: ReadSignal<HashSet<PluginItem>>,
+    pub set_expanded_members: WriteSignal<HashSet<PluginItem>>,
+    pub thread_previews: ReadSignal<HashMap<PluginItem, GetEmailOutcomeView>>,
+    pub set_thread_previews: WriteSignal<HashMap<PluginItem, GetEmailOutcomeView>>,
+    pub thread_loading: ReadSignal<HashSet<PluginItem>>,
+    pub set_thread_loading: WriteSignal<HashSet<PluginItem>>,
+    pub thread_errors: ReadSignal<HashMap<PluginItem, String>>,
+    pub set_thread_errors: WriteSignal<HashMap<PluginItem, String>>,
     pub selected_attachments: ReadSignal<HashSet<usize>>,
     pub set_selected_attachments: WriteSignal<HashSet<usize>>,
     pub paperless_save_pdf: ReadSignal<bool>,
@@ -112,16 +106,16 @@ pub(super) struct FeedState {
     pub set_link_note: WriteSignal<String>,
     pub select_mode: ReadSignal<bool>,
     pub set_select_mode: WriteSignal<bool>,
-    pub batch_keys: ReadSignal<HashSet<FeedItemKey>>,
-    pub set_batch_keys: WriteSignal<HashSet<FeedItemKey>>,
+    pub batch_keys: ReadSignal<HashSet<PluginItem>>,
+    pub set_batch_keys: WriteSignal<HashSet<PluginItem>>,
     pub batch_busy: ReadSignal<bool>,
     pub set_batch_busy: WriteSignal<bool>,
     pub batch_progress: ReadSignal<String>,
     pub set_batch_progress: WriteSignal<String>,
     pub mutating: ReadSignal<bool>,
     pub set_mutating: WriteSignal<bool>,
-    pub row_busy_key: ReadSignal<Option<FeedItemKey>>,
-    pub set_row_busy_key: WriteSignal<Option<FeedItemKey>>,
+    pub row_busy_key: ReadSignal<Option<PluginItem>>,
+    pub set_row_busy_key: WriteSignal<Option<PluginItem>>,
     pub action_error: ReadSignal<Option<String>>,
     pub set_action_error: WriteSignal<Option<String>>,
     pub toast: ReadSignal<Option<FeedToast>>,
@@ -197,29 +191,26 @@ impl FeedState {
         let (all_messages, set_all_messages) = signal(Vec::<EmailFeedHitView>::new());
         let (plugin_statuses, set_plugin_statuses) =
             signal(Vec::<EmailFeedPluginStatusView>::new());
-        let (next_before, set_next_before) = signal(Option::<Date>::None);
-        let (has_more, set_has_more) = signal(false);
+        let (next_cursor, set_next_cursor) = signal(Option::<String>::None);
         let (loading, set_loading) = signal(false);
         let (refreshing, set_refreshing) = signal(false);
         let (loading_more, set_loading_more) = signal(false);
         let (feed_error, set_feed_error) = signal(Option::<String>::None);
 
-        let (selected_key, set_selected_key) = signal(Option::<FeedItemKey>::None);
+        let (selected_key, set_selected_key) = signal(Option::<PluginItem>::None);
         let (email_preview, set_email_preview) = signal(Option::<GetEmailOutcomeView>::None);
         let (paperless_preview, set_paperless_preview) =
             signal(Option::<PaperlessPreviewOutcomeView>::None);
         let (preview_loading, set_preview_loading) = signal(false);
         let (preview_error, set_preview_error) = signal(Option::<String>::None);
-        let (email_cache, set_email_cache) =
-            signal(HashMap::<FeedItemKey, GetEmailOutcomeView>::new());
-        let (paperless_cache, set_paperless_cache) =
-            signal(HashMap::<FeedItemKey, PaperlessPreviewOutcomeView>::new());
+        let (preview_cache, set_preview_cache) =
+            signal(HashMap::<PluginItem, ItemPreviewView>::new());
 
-        let (expanded_members, set_expanded_members) = signal(HashSet::<FeedItemKey>::new());
+        let (expanded_members, set_expanded_members) = signal(HashSet::<PluginItem>::new());
         let (thread_previews, set_thread_previews) =
-            signal(HashMap::<FeedItemKey, GetEmailOutcomeView>::new());
-        let (thread_loading, set_thread_loading) = signal(HashSet::<FeedItemKey>::new());
-        let (thread_errors, set_thread_errors) = signal(HashMap::<FeedItemKey, String>::new());
+            signal(HashMap::<PluginItem, GetEmailOutcomeView>::new());
+        let (thread_loading, set_thread_loading) = signal(HashSet::<PluginItem>::new());
+        let (thread_errors, set_thread_errors) = signal(HashMap::<PluginItem, String>::new());
 
         let (selected_attachments, set_selected_attachments) = signal(HashSet::<usize>::new());
         let (paperless_save_pdf, set_paperless_save_pdf) = signal(false);
@@ -234,11 +225,11 @@ impl FeedState {
         let (link_note, set_link_note) = signal(String::new());
 
         let (select_mode, set_select_mode) = signal(false);
-        let (batch_keys, set_batch_keys) = signal(HashSet::<FeedItemKey>::new());
+        let (batch_keys, set_batch_keys) = signal(HashSet::<PluginItem>::new());
         let (batch_busy, set_batch_busy) = signal(false);
         let (batch_progress, set_batch_progress) = signal(String::new());
         let (mutating, set_mutating) = signal(false);
-        let (row_busy_key, set_row_busy_key) = signal(Option::<FeedItemKey>::None);
+        let (row_busy_key, set_row_busy_key) = signal(Option::<PluginItem>::None);
         let (action_error, set_action_error) = signal(Option::<String>::None);
         let (toast, set_toast_raw) = signal(Option::<FeedToast>::None);
         let (toast_undoing, set_toast_undoing) = signal(false);
@@ -277,17 +268,17 @@ impl FeedState {
             visible_messages
                 .get()
                 .into_iter()
-                .filter(|m| is_batch_selectable(m) && keys.contains(&hit_key(m)))
+                .filter(|m| is_batch_selectable(m) && keys.contains(&m.item))
                 .collect::<Vec<_>>()
         });
 
         // Prune stale keys from `batch_keys` whenever visible/eligible rows change.
         Effect::new(move || {
-            let eligible: HashSet<FeedItemKey> = visible_messages
+            let eligible: HashSet<PluginItem> = visible_messages
                 .get()
                 .iter()
                 .filter(|m| is_batch_selectable(m))
-                .map(hit_key)
+                .map(|m| m.item.clone())
                 .collect();
             let cur = batch_keys.get_untracked();
             if cur.iter().any(|k| !eligible.contains(k)) {
@@ -299,7 +290,7 @@ impl FeedState {
 
         let selected_hit = Memo::new(move |_| {
             let key = selected_key.get()?;
-            all_messages.get().into_iter().find(|m| hit_key(m) == key)
+            all_messages.get().into_iter().find(|m| m.item == key)
         });
 
         let is_split_active = Signal::derive(move || {
@@ -340,10 +331,8 @@ impl FeedState {
             set_all_messages,
             plugin_statuses,
             set_plugin_statuses,
-            next_before,
-            set_next_before,
-            has_more,
-            set_has_more,
+            next_cursor,
+            set_next_cursor,
             loading,
             set_loading,
             refreshing,
@@ -362,10 +351,8 @@ impl FeedState {
             set_preview_loading,
             preview_error,
             set_preview_error,
-            email_cache,
-            set_email_cache,
-            paperless_cache,
-            set_paperless_cache,
+            preview_cache,
+            set_preview_cache,
             expanded_members,
             set_expanded_members,
             thread_previews,

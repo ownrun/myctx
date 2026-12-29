@@ -54,8 +54,8 @@ pub trait Plugin: Send + Sync {
         wish: &'a Wish,
     ) -> BoxFuture<'a, Result<Draft<'a>, PluginError>>;
 
-    /// The import key of something that a person wants to hide or see again. Refuse a key of another connection.
-    fn key(&self, plugin: PluginUuid, named: &Named) -> Result<ExternalKey, PluginError>;
+    /// The import key of something that a person wants to hide or see again. `None` if only a preview can say it.
+    fn key(&self, plugin: PluginUuid, item: &ItemRef) -> Result<Option<ExternalKey>, PluginError>;
 
     /// Short words for a person that never repeat a login, an address or an answer of the other system.
     fn explain(&self, err: &PluginError) -> &'static str;
@@ -133,13 +133,6 @@ pub struct Wish {
     pub only_files: Option<Vec<usize>>,
 }
 
-/// How a list or a tool names an item.
-#[derive(Debug, Clone)]
-pub enum Named {
-    Key(String),
-    Item(ItemRef),
-}
-
 /// What a test of a connection found.
 #[derive(Debug, Clone, Default)]
 pub struct Tested {
@@ -153,8 +146,6 @@ pub struct Tested {
 /// Sentences that name the system.
 #[derive(Debug)]
 pub struct Wording {
-    pub not_found: &'static str,
-    pub other_kind: &'static str,
     pub paused: &'static str,
     /// A list cannot open the saved login.
     pub login_locked: &'static str,

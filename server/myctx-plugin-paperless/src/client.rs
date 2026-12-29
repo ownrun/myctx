@@ -1,5 +1,6 @@
 use std::collections::{BTreeSet, HashMap};
 use std::net::{IpAddr, SocketAddr};
+use std::num::NonZeroU32;
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -54,9 +55,15 @@ pub struct PaperlessDocumentSummary {
 /// Paginated list result returned by `PaperlessTransport::list_documents`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PaperlessListResult {
-    pub total_count: u64,
     pub has_more: bool,
     pub documents: Vec<PaperlessDocumentSummary>,
+}
+
+/// Which part of a list to get. The size stays the same for all pages of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PaperlessPlace {
+    pub page: NonZeroU32,
+    pub size: usize,
 }
 
 /// Full Paperless-ngx document returned by `PaperlessTransport::get_document`.
@@ -94,7 +101,7 @@ pub trait PaperlessTransport: Send + Sync {
         cfg: &'a PaperlessPluginConfig,
         creds: &'a PaperlessCredentials,
         query: Option<&'a str>,
-        limit: usize,
+        place: PaperlessPlace,
         allowed_private_hosts: &'a [String],
     ) -> BoxFuture<'a, Result<PaperlessListResult, PluginError>>;
 
@@ -168,13 +175,13 @@ impl PaperlessTransport for LivePaperlessTransport {
         cfg: &'a PaperlessPluginConfig,
         creds: &'a PaperlessCredentials,
         query: Option<&'a str>,
-        limit: usize,
+        place: PaperlessPlace,
         allowed_private_hosts: &'a [String],
     ) -> BoxFuture<'a, Result<PaperlessListResult, PluginError>> {
         Box::pin(async move {
             let (base, client, auth) =
                 build_paperless_session(cfg, creds, allowed_private_hosts).await?;
-            let bounded_limit = limit.clamp(1, MAX_PAPERLESS_LIST_LIMIT);
+            let size = place.size.clamp(1, MAX_PAPERLESS_LIST_LIMIT);
 
             let wanted_tags: BTreeSet<String> = cfg
                 .include_tags
@@ -194,8 +201,10 @@ impl PaperlessTransport for LivePaperlessTransport {
             })?;
             {
                 let mut pairs = url.query_pairs_mut();
-                pairs.append_pair("ordering", "-created");
-                pairs.append_pair("page_size", &bounded_limit.to_string());
+                // Many documents have the same day, and pages need one order.
+                pairs.append_pair("ordering", "-created,-id");
+                pairs.append_pair("page_size", &size.to_string());
+                pairs.append_pair("page", &place.page.to_string());
                 if let Some(q) = query.map(str::trim).filter(|q| !q.is_empty()) {
                     pairs.append_pair("query", q);
                 }
@@ -208,7 +217,6 @@ impl PaperlessTransport for LivePaperlessTransport {
                     matching_ids.sort_unstable();
                     if matching_ids.is_empty() {
                         return Ok(PaperlessListResult {
-                            total_count: 0,
                             has_more: false,
                             documents: Vec::new(),
                         });
@@ -227,7 +235,16 @@ impl PaperlessTransport for LivePaperlessTransport {
                 fetch_named_map(&client, &base, "correspondents", &auth),
                 fetch_named_map(&client, &base, "document_types", &auth),
             );
-            let raw_bytes = raw_bytes?;
+            let raw_bytes = match raw_bytes {
+                // Documents were deleted since the page before.
+                Err(PluginError::NotFound) if place.page > NonZeroU32::MIN => {
+                    return Ok(PaperlessListResult {
+                        has_more: false,
+                        documents: Vec::new(),
+                    });
+                }
+                raw_bytes => raw_bytes?,
+            };
             let corr_map = names_or_empty("correspondents", corr_res);
             let types_map = names_or_empty("document_types", types_res);
             let page: PaperlessPage<RawPaperlessDoc> =
@@ -266,10 +283,8 @@ impl PaperlessTransport for LivePaperlessTransport {
                     Ok(())
                 })?;
 
-            let has_more = page.next.is_some() || page.count > documents.len() as u64;
             Ok(PaperlessListResult {
-                total_count: page.count,
-                has_more,
+                has_more: page.next.is_some(),
                 documents,
             })
         })
@@ -1160,6 +1175,56 @@ mod tests {
         Ok(format!("http://127.0.0.1:{}", addr.port()))
     }
 
+    const FIRST: PaperlessPlace = PaperlessPlace {
+        page: NonZeroU32::MIN,
+        size: 10,
+    };
+
+    #[tokio::test]
+    async fn a_list_goes_on_after_a_page() -> anyhow::Result<()> {
+        let base_url = spawn_mock_paperless_server(|path, _| {
+            if path.contains("page=3") {
+                let body = br#"{"detail":"Invalid page."}"#.to_vec();
+                return (404, "application/json", body);
+            }
+            let body = if !path.starts_with("/api/documents/") {
+                r#"{"results":[]}"#
+            } else if path.contains("ordering=-created%2C-id&page_size=10&page=2") {
+                r#"{"count":11,"next":null,"results":[{"id":8,"tags":[]}]}"#
+            } else {
+                r#"{"count":11,"next":"page2","results":[{"id":7,"tags":[]}]}"#
+            };
+            (200, "application/json", body.as_bytes().to_vec())
+        })
+        .await?;
+        let cfg: PaperlessPluginConfig =
+            serde_json::from_value(serde_json::json!({ "base_url": base_url }))?;
+        let creds = PaperlessCredentials {
+            api_token: "example-token".into(),
+        };
+        let allow = ["127.0.0.1".to_string()];
+        let second = PaperlessPlace {
+            page: NonZeroU32::MIN.saturating_add(1),
+            ..FIRST
+        };
+        for (place, doc_id, has_more) in [(FIRST, 7, true), (second, 8, false)] {
+            let found = LivePaperlessTransport
+                .list_documents(&cfg, &creds, None, place, &allow)
+                .await?;
+            assert_eq!(found.documents[0].doc_id.get(), doc_id);
+            assert_eq!(found.has_more, has_more);
+        }
+        let after_the_end = PaperlessPlace {
+            page: NonZeroU32::MIN.saturating_add(2),
+            ..FIRST
+        };
+        let found = LivePaperlessTransport
+            .list_documents(&cfg, &creds, None, after_the_end, &allow)
+            .await?;
+        assert!(found.documents.is_empty() && !found.has_more);
+        Ok(())
+    }
+
     #[tokio::test]
     async fn unfiltered_search_only_loads_tag_pages_referenced_by_results() -> anyhow::Result<()> {
         use std::sync::Arc;
@@ -1192,12 +1257,12 @@ mod tests {
         let allow = ["127.0.0.1".to_string()];
         let transport = LivePaperlessTransport;
         let untagged = transport
-            .list_documents(&cfg, &creds, Some("untagged"), 10, &allow)
+            .list_documents(&cfg, &creds, Some("untagged"), FIRST, &allow)
             .await?;
         assert_eq!(untagged.documents[0].doc_id.get(), 7);
         assert_eq!(requests.load(Ordering::Relaxed), 0);
         let tagged = transport
-            .list_documents(&cfg, &creds, None, 10, &allow)
+            .list_documents(&cfg, &creds, None, FIRST, &allow)
             .await?;
         assert_eq!(tagged.documents[0].tags, ["Trip"]);
         assert_eq!(requests.load(Ordering::Relaxed), 1);
@@ -1224,7 +1289,7 @@ mod tests {
             let allow = ["127.0.0.1".to_string()];
             assert!(matches!(
                 LivePaperlessTransport
-                    .list_documents(&cfg, &creds, None, 10, &allow)
+                    .list_documents(&cfg, &creds, None, FIRST, &allow)
                     .await,
                 Err(PluginError::Unavailable(_))
             ));
@@ -1267,7 +1332,7 @@ mod tests {
         assert_eq!(info.tags, ["Travel", "Trip"]);
         cfg.include_tags = vec!["trip".into()];
         let found = transport
-            .list_documents(&cfg, &creds, None, 10, &allow)
+            .list_documents(&cfg, &creds, None, FIRST, &allow)
             .await?;
         assert_eq!(found.documents.len(), 1);
         assert_eq!(found.documents[0].tags, ["Trip"]);
@@ -1294,12 +1359,12 @@ mod tests {
         })
         .await?;
         assert!(matches!(
-            transport.list_documents(&cfg, &creds, None, 10, &allow).await,
+            transport.list_documents(&cfg, &creds, None, FIRST, &allow).await,
             Err(PluginError::Unavailable(err)) if err.to_string().contains("503")
         ));
         cfg.include_tags.clear();
         assert!(matches!(
-            transport.list_documents(&cfg, &creds, None, 10, &allow).await,
+            transport.list_documents(&cfg, &creds, None, FIRST, &allow).await,
             Err(PluginError::Unavailable(err)) if err.to_string().contains("503")
         ));
         assert!(matches!(
@@ -1375,7 +1440,7 @@ mod tests {
 
         // 2. list_documents resolves correspondent/type/tags and filters by include_tags
         let list_res = transport
-            .list_documents(&cfg, &creds, Some("1040"), 10, &allow)
+            .list_documents(&cfg, &creds, Some("1040"), FIRST, &allow)
             .await?;
         assert_eq!(list_res.documents.len(), 1);
         let doc = &list_res.documents[0];

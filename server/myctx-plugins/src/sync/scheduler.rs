@@ -574,7 +574,13 @@ impl PluginSyncEngine {
 
         let label = draft.label;
         let staged = self
-            .stage(caller, draft, UploadTarget::NewDocument, can_add_files)
+            .stage(
+                caller,
+                plugin.kind,
+                draft,
+                UploadTarget::NewDocument,
+                can_add_files,
+            )
             .await
             .map_err(|e| anyhow::anyhow!("failed writing attachment blob: {e}"))?;
         let external_key = staged.external_key.clone();

@@ -18,5 +18,7 @@ pub use crud::{
     update_plugin_tx,
 };
 pub use places::{get_place, save_place};
-pub use triage::{list_dismissed_keys, set_triage_with_audit, undismiss_triage_key};
+pub use triage::{
+    KnownKeys, list_known_keys, refuse_deleted_in_tx, set_triage_with_audit, undismiss_triage_key,
+};
 pub use types::{LoginChange, PluginChange, PluginOwner, PluginRecord};

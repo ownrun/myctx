@@ -10,7 +10,9 @@ pub fn explain(err: &PluginError) -> &'static str {
             Reason::Redirected | Reason::Other => "Unable to connect to IMAP server.",
         },
         PluginError::Refused(_) => "Mailbox folder could not be opened.",
-        PluginError::Invalid(_) => "Invalid search filter for this mailbox.",
+        PluginError::Invalid(_) => {
+            "This mailbox cannot search for that. Use ASCII words, or only the sender and the dates."
+        }
         PluginError::NotFound => "Mailbox folder not found.",
         PluginError::Changed(_) => "Mailbox state changed; retry refresh.",
         PluginError::Validation(_)

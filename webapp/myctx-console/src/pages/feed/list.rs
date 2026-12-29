@@ -6,7 +6,7 @@ use myctx_console_api::plugins::{
 
 use super::model::{
     FeedListEntry, FeedRouteParams, MAX_BATCH_SELECT, build_feed_list_entries_with, chain_count,
-    feed_date_group_label, feed_table_group_label, hit_key, hit_sender_label, is_batch_selectable,
+    feed_date_group_label, feed_table_group_label, hit_sender_label, is_batch_selectable,
     is_email_chain,
 };
 use super::state::FeedState;
@@ -85,18 +85,7 @@ pub(super) fn FeedListPane(
                                         .into_any(),
                                     }
                                 />
-                                {move || (state.has_more.get() && state.next_before.get().is_some()).then(|| view! {
-                                    <div class="feed-load-more">
-                                        <button
-                                            type="button"
-                                            class="btn btn-sm"
-                                            disabled=move || state.loading_more.get()
-                                            on:click=move |_| state.fetch_feed(false, true)
-                                        >
-                                            {move || if state.loading_more.get() { "Loading..." } else { "Load more" }}
-                                        </button>
-                                    </div>
-                                })}
+                                <FeedLoadMore state=state />
                             </div>
                         }
                     >
@@ -133,23 +122,31 @@ pub(super) fn FeedListPane(
                                     .into_any(),
                                 }
                             />
-                            {move || (state.has_more.get() && state.next_before.get().is_some()).then(|| view! {
-                                <div class="feed-load-more">
-                                    <button
-                                        type="button"
-                                        class="btn btn-sm"
-                                        disabled=move || state.loading_more.get()
-                                        on:click=move |_| state.fetch_feed(false, true)
-                                    >
-                                        {move || if state.loading_more.get() { "Loading..." } else { "Load more" }}
-                                    </button>
-                                </div>
-                            })}
+                            <FeedLoadMore state=state />
                         </div>
                     </Show>
                 </Show>
             </Show>
         </section>
+    }
+}
+
+/// Also in an empty list, because the filters can hide everything that is loaded.
+#[component]
+fn FeedLoadMore(state: FeedState) -> impl IntoView {
+    view! {
+        <Show when=move || state.next_cursor.with(Option::is_some)>
+            <div class="feed-load-more">
+                <button
+                    type="button"
+                    class="btn btn-sm"
+                    disabled=move || state.loading_more.get()
+                    on:click=move |_| state.fetch_feed(false, true)
+                >
+                    {move || if state.loading_more.get() { "Loading..." } else { "Load more" }}
+                </button>
+            </div>
+        </Show>
     }
 }
 
@@ -187,7 +184,9 @@ fn FeedEmptyState(state: FeedState, menus: FeedToolbarMenus) -> impl IntoView {
                 .map(|s| s.name)
                 .collect();
             let has_auto = !active_auto_plugins.is_empty();
-            let (heading, body): (&str, Option<String>) = if !search_q.is_empty() {
+            let (heading, body): (&str, Option<String>) = if state.next_cursor.with(Option::is_some) {
+                ("Nothing among the newest items", None)
+            } else if !search_q.is_empty() {
                 ("No matches", None)
             } else if att_only {
                 ("No items with attachments", None)
@@ -261,6 +260,7 @@ fn FeedEmptyState(state: FeedState, menus: FeedToolbarMenus) -> impl IntoView {
                     } else {
                         ().into_any()
                     }}
+                    <FeedLoadMore state=state />
                 </div>
             }
         }}
@@ -269,7 +269,7 @@ fn FeedEmptyState(state: FeedState, menus: FeedToolbarMenus) -> impl IntoView {
 
 #[component]
 fn FeedTableRow(state: FeedState, hit: EmailFeedHitView) -> impl IntoView {
-    let key = hit_key(&hit);
+    let key = hit.item.clone();
     let key_check = key.clone();
     let key_row_chk = key.clone();
     let key_busy = key.clone();
@@ -466,7 +466,7 @@ fn FeedTableRow(state: FeedState, hit: EmailFeedHitView) -> impl IntoView {
                                         }
                                         on:click=move |ev: ev::MouseEvent| {
                                             ev.stop_propagation();
-                                            state.run_dismiss(h_skip_click.clone(), false);
+                                            state.run_dismiss(h_skip_click.clone(), true, false);
                                         }
                                     >
                                         "Skip"
@@ -483,7 +483,7 @@ fn FeedTableRow(state: FeedState, hit: EmailFeedHitView) -> impl IntoView {
 
 #[component]
 fn FeedSplitRow(state: FeedState, hit: EmailFeedHitView) -> impl IntoView {
-    let key = hit_key(&hit);
+    let key = hit.item.clone();
     let key_active = key.clone();
     let key_check = key.clone();
     let key_toggle = key;

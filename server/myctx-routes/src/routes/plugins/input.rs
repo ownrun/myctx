@@ -1,20 +1,11 @@
 use myctx_caller::ServiceError;
-#[cfg(test)]
-pub use myctx_console_api::plugins::ThreadMessageInput;
-pub use myctx_console_api::plugins::{
-    EmailFeedPayload, EmailImportPayload, EmailPreviewPayload, EmailSearchPayload,
-    EmailThreadImportPayload, EmailTriagePayload, PaperlessImportPayload, PaperlessPreviewPayload,
-    PaperlessTriagePayload, PluginPayload,
-};
+pub use myctx_console_api::plugins::PluginPayload;
+use myctx_console_api::plugins::{ItemImportPayload, ItemSearchPayload};
 use myctx_plugins::store::{LoginChange, PluginChange};
-use myctx_plugins::sync::old_items::{ThreadMessages, mail_item, scan_item};
-use myctx_plugins::sync::{Asked, EmailFeedRequest, ImportOptions, ImportRequest, ItemRef, Query};
+use myctx_plugins::sync::{EmailFeedRequest, ImportOptions, ImportRequest};
 use myctx_plugins::{Connections, Login, service_error};
 use myctx_records::imports::ImportLink;
-use myctx_types::{
-    AuditReason, DocumentTitle, ImapMessageFetchRef, PluginKind, PluginUuid, RecordPrefix,
-    SpaceName, SyncMode, Tag,
-};
+use myctx_types::{AuditReason, PluginKind, SyncMode, Tag};
 
 use super::settings::{
     MailLogin, MailSettings, PaperlessLogin, PaperlessSettings, parse_sender_rules,
@@ -22,16 +13,13 @@ use super::settings::{
 use crate::options::PluginDefaults;
 
 const MAX_EMAIL_SEARCH_TERM_CHARS: usize = 200;
-const DEFAULT_EMAIL_SEARCH_LIMIT: usize = 20;
-const MAX_EMAIL_SEARCH_LIMIT: usize = 50;
 const DEFAULT_EMAIL_FEED_LIMIT: usize = 30;
 const MAX_EMAIL_FEED_LIMIT: usize = 100;
 const DEFAULT_EMAIL_PREVIEW_BODY_CHARS: usize = 20_000;
 const MIN_EMAIL_PREVIEW_BODY_CHARS: usize = 100;
 const MAX_EMAIL_PREVIEW_BODY_CHARS: usize = 50_000;
 const MAX_EMAIL_IMPORT_ATTACHMENT_INDICES: usize = 64;
-const DEFAULT_EMAIL_IMPORT_REASON: &str = "Selective email import via web console";
-const DEFAULT_EMAIL_THREAD_IMPORT_REASON: &str = "Email thread import via web console";
+const DEFAULT_IMPORT_REASON: &str = "Import from a plugin in the console";
 
 fn validate_email_search_term(
     raw: Option<&str>,
@@ -57,218 +45,59 @@ fn validate_email_search_term(
     Ok(Some(trimmed.to_string()))
 }
 
-pub fn parse_email_search_payload(payload: &EmailSearchPayload) -> Result<Query, ServiceError> {
-    let folder = payload.folder.clone();
-    let query = validate_email_search_term(payload.query.as_deref(), "query")?;
-    let from = validate_email_search_term(payload.from.as_deref(), "from")?;
-    let subject = validate_email_search_term(payload.subject.as_deref(), "subject")?;
-    let since = payload.since;
-    let before = payload.before;
-    if let (Some(s), Some(b)) = (since, before)
-        && s >= b
-    {
-        return Err(ServiceError::BadRequest(
-            "`since` must be earlier than `before`.".to_string(),
-        ));
-    }
-    let limit = payload
-        .limit
-        .unwrap_or(DEFAULT_EMAIL_SEARCH_LIMIT)
-        .clamp(1, MAX_EMAIL_SEARCH_LIMIT);
-
-    Ok(Query {
-        folder,
-        text: query,
-        from,
-        subject,
-        since,
-        before,
-        before_uid: None,
-        unseen_only: payload.unseen_only,
-        limit,
-    })
-}
-
-pub fn parse_email_feed_payload(
-    payload: &EmailFeedPayload,
-) -> Result<EmailFeedRequest, ServiceError> {
-    let kind = payload.kind;
-    let folder = payload.folder.clone();
-    let query = validate_email_search_term(payload.query.as_deref(), "query")?;
-    let before = payload.before;
-    let limit = payload
-        .limit
-        .unwrap_or(DEFAULT_EMAIL_FEED_LIMIT)
-        .clamp(1, MAX_EMAIL_FEED_LIMIT);
-
+pub fn parse_item_search(payload: ItemSearchPayload) -> Result<EmailFeedRequest, ServiceError> {
     Ok(EmailFeedRequest {
         plugin_id: payload.plugin_id,
-        kind,
-        folder,
-        query,
-        from: None,
-        subject: None,
-        since: None,
-        before,
-        unseen_only: false,
-        limit,
+        kind: payload.kind,
+        folder: payload.folder,
+        query: validate_email_search_term(payload.query.as_deref(), "query")?,
+        from: validate_email_search_term(payload.from.as_deref(), "from")?,
+        since: payload.since,
+        before: payload.before,
+        status: payload.status,
+        cursor: payload.cursor,
+        limit: payload
+            .limit
+            .unwrap_or(DEFAULT_EMAIL_FEED_LIMIT)
+            .clamp(1, MAX_EMAIL_FEED_LIMIT),
         refresh: payload.refresh,
     })
 }
 
-pub fn parse_email_preview_payload(
-    payload: &EmailPreviewPayload,
-) -> Result<(ItemRef, usize), ServiceError> {
-    let message = mail_item(&ImapMessageFetchRef {
-        folder: payload.folder.clone(),
-        uid: payload.uid,
-        uidvalidity: payload.uidvalidity,
-    })?;
-    let max_body_chars = preview_limit(payload.max_body_chars);
-    Ok((message, max_body_chars))
-}
-
-fn resolve_import_reason(
-    reason: Option<&AuditReason>,
-    default_reason: &'static str,
-) -> Result<AuditReason, ServiceError> {
-    match reason {
-        Some(r) => Ok(r.clone()),
-        None => Ok(AuditReason::try_new(default_reason)?),
-    }
-}
-
-fn parse_import_options(
-    space: Option<SpaceName>,
-    prefix: Option<RecordPrefix>,
-    title: Option<DocumentTitle>,
-    tags: &[String],
-    link: Option<ImportLink>,
-    reason: AuditReason,
-) -> Result<ImportOptions, ServiceError> {
-    Ok(ImportOptions {
-        space,
-        prefix: prefix.unwrap_or_default(),
-        title,
-        tags: Tag::normalize_document_tags(tags)?,
-        link,
-        reason,
-    })
-}
-
-fn normalize_email_import_attachment_indices(
-    indices: &[usize],
-) -> Result<Vec<usize>, ServiceError> {
+fn normalize_attachment_indices(mut indices: Vec<usize>) -> Result<Vec<usize>, ServiceError> {
     if indices.len() > MAX_EMAIL_IMPORT_ATTACHMENT_INDICES {
         return Err(ServiceError::BadRequest(format!(
             "Too many `attachment_indices`: maximum is {MAX_EMAIL_IMPORT_ATTACHMENT_INDICES}."
         )));
     }
-    let mut out = indices.to_vec();
-    out.sort_unstable();
-    out.dedup();
-    Ok(out)
+    indices.sort_unstable();
+    indices.dedup();
+    Ok(indices)
 }
 
-pub fn parse_email_import_payload(
-    plugin_id: PluginUuid,
-    payload: &EmailImportPayload,
-) -> Result<ImportRequest, ServiceError> {
-    let message = mail_item(&ImapMessageFetchRef {
-        folder: payload.folder.clone(),
-        uid: payload.uid,
-        uidvalidity: payload.uidvalidity,
-    })?;
-    let attachment_indices = payload
-        .attachment_indices
-        .as_deref()
-        .map(normalize_email_import_attachment_indices)
-        .transpose()?;
-
-    let options = parse_import_options(
-        payload.space.clone(),
-        payload.prefix.clone(),
-        payload.title.clone(),
-        &payload.tags,
-        ImportLink::from_parts(
-            payload.link_to_id,
-            payload.link_relation.clone(),
-            payload.link_note.clone(),
-        )?,
-        resolve_import_reason(payload.reason.as_ref(), DEFAULT_EMAIL_IMPORT_REASON)?,
-    )?;
-
+pub fn parse_item_import(payload: ItemImportPayload) -> Result<ImportRequest, ServiceError> {
     Ok(ImportRequest {
-        plugin_id,
-        kind: PluginKind::Imap,
-        asked: Asked::One(message),
-        options,
-        files: payload.save_attachments,
-        only_files: attachment_indices,
-    })
-}
-
-pub fn parse_email_thread_import_payload(
-    plugin_id: PluginUuid,
-    payload: &EmailThreadImportPayload,
-) -> Result<ImportRequest, ServiceError> {
-    let messages =
-        ThreadMessages::from_refs(payload.messages.iter().map(|m| ImapMessageFetchRef {
-            folder: m.folder.clone(),
-            uid: m.uid,
-            uidvalidity: m.uidvalidity,
-        }))?;
-
-    let options = parse_import_options(
-        payload.space.clone(),
-        payload.prefix.clone(),
-        payload.title.clone(),
-        &payload.tags,
-        ImportLink::from_parts(
-            payload.link_to_id,
-            payload.link_relation.clone(),
-            payload.link_note.clone(),
-        )?,
-        resolve_import_reason(payload.reason.as_ref(), DEFAULT_EMAIL_THREAD_IMPORT_REASON)?,
-    )?;
-
-    Ok(ImportRequest {
-        plugin_id,
-        kind: PluginKind::Imap,
-        asked: messages.asked()?,
-        options,
-        files: payload.save_attachments,
-        only_files: None,
-    })
-}
-
-pub fn parse_paperless_import_payload(
-    plugin_id: PluginUuid,
-    payload: &PaperlessImportPayload,
-) -> Result<ImportRequest, ServiceError> {
-    let options = parse_import_options(
-        payload.space.clone(),
-        payload.prefix.clone(),
-        payload.title.clone(),
-        &payload.tags,
-        ImportLink::from_parts(
-            payload.link_to_id,
-            payload.link_relation.clone(),
-            payload.link_note.clone(),
-        )?,
-        resolve_import_reason(
-            payload.reason.as_ref(),
-            "Selective Paperless import via web console",
-        )?,
-    )?;
-
-    Ok(ImportRequest {
-        plugin_id,
-        kind: PluginKind::Paperless,
-        asked: Asked::One(scan_item(payload.doc_id)?),
-        options,
-        files: payload.save_pdf,
-        only_files: None,
+        items: payload.items,
+        options: ImportOptions {
+            space: payload.space,
+            prefix: payload.prefix.unwrap_or_default(),
+            title: payload.title,
+            tags: Tag::normalize_document_tags(&payload.tags)?,
+            link: ImportLink::from_parts(
+                payload.link_to_id,
+                payload.link_relation,
+                payload.link_note,
+            )?,
+            reason: match payload.reason {
+                Some(reason) => reason,
+                None => AuditReason::try_new(DEFAULT_IMPORT_REASON)?,
+            },
+        },
+        files: payload.save_files,
+        only_files: payload
+            .attachment_indices
+            .map(normalize_attachment_indices)
+            .transpose()?,
     })
 }
 
@@ -344,19 +173,10 @@ pub fn parse_plugin_payload(
     })
 }
 
-fn preview_limit(requested: Option<usize>) -> usize {
+pub fn preview_limit(requested: Option<usize>) -> usize {
     requested
         .unwrap_or(DEFAULT_EMAIL_PREVIEW_BODY_CHARS)
         .clamp(MIN_EMAIL_PREVIEW_BODY_CHARS, MAX_EMAIL_PREVIEW_BODY_CHARS)
-}
-
-pub fn parse_paperless_preview_payload(
-    payload: PaperlessPreviewPayload,
-) -> Result<(ItemRef, usize), ServiceError> {
-    Ok((
-        scan_item(payload.doc_id)?,
-        preview_limit(payload.max_body_chars),
-    ))
 }
 
 #[cfg(test)]

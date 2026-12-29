@@ -2,14 +2,12 @@ use myctx_console_api::access::{AgentRecordsQuery, CirclesListResponse};
 use myctx_console_api::endpoint::Method;
 use myctx_console_api::endpoints;
 use myctx_console_api::plugins::{
-    EmailFeedPayload, EmailImportPayload, EmailPreviewPayload, EmailThreadImportPayload,
-    EmailTriagePayload, PaperlessImportPayload, PaperlessPreviewPayload, PaperlessTriagePayload,
-    PluginPayload,
+    ItemImportPayload, ItemPreviewPayload, ItemSearchPayload, ItemsPayload, PluginPayload,
 };
 use myctx_console_api::records::DocumentDetailQuery;
 use myctx_console_api::search::{DocumentsQuery, FilesQuery};
 use myctx_types::{
-    AgentId, AuditReason, CircleName, DocumentSortOrder, FileKind, ImapFolder, OriginFilter,
+    AgentId, AuditReason, CircleName, DocumentSortOrder, FileKind, OriginFilter, PluginItem,
     PluginName, PluginPrefix, PluginUuid, RecordKind, RecordPrefix, RecordUuid, SpaceName,
     UploadUuid,
 };
@@ -256,13 +254,6 @@ fn console_api_builds_typed_calls_with_route_groups_and_effects() -> anyhow::Res
     assert_eq!(toggle_src.request().group(), RouteGroup::Api);
     assert!(toggle_src.request().requires_csrf());
 
-    let feed_call = api.plugins_feed(&EmailFeedPayload::default());
-    assert_eq!(feed_call.request().method(), Method::Post);
-    assert_eq!(feed_call.request().path(), "/api/plugins/feed");
-    assert_eq!(feed_call.request().group(), RouteGroup::Slow);
-    assert_eq!(feed_call.request().effect_kind(), Effect::Read);
-    assert!(feed_call.request().requires_csrf());
-
     let test_call = api.test_plugin(src_id);
     assert_eq!(
         test_call.request().path(),
@@ -279,143 +270,53 @@ fn console_api_builds_typed_calls_with_route_groups_and_effects() -> anyhow::Res
     assert_eq!(sync_call.request().group(), RouteGroup::Slow);
     assert_eq!(sync_call.request().effect_kind(), Effect::Mutation);
 
-    let email_prev = api.preview_plugin_email(
-        src_id,
-        &EmailPreviewPayload {
-            folder: ImapFolder::try_new("INBOX")?,
-            uid: myctx_types::ImapUid::try_new(1)?,
-            uidvalidity: myctx_types::ImapUidValidity::try_new(2)?,
-            max_body_chars: None,
-        },
+    let item = PluginItem::try_new("WyJhIl0")?;
+    let items = ItemsPayload {
+        items: vec![item.clone()],
+    };
+    let import = ItemImportPayload {
+        items: items.items.clone(),
+        space: None,
+        prefix: None,
+        title: None,
+        tags: Vec::new(),
+        save_files: None,
+        attachment_indices: None,
+        link_to_id: None,
+        link_relation: None,
+        link_note: None,
+        reason: None,
+    };
+    let preview = ItemPreviewPayload {
+        item,
+        max_body_chars: None,
+    };
+    fn check<T>(call: &ApiCall<T>, action: &str, effect: Effect) {
+        let request = call.request();
+        assert_eq!(request.path(), format!("/api/plugins/items/{action}"));
+        assert_eq!(request.method(), Method::Post);
+        assert_eq!(request.group(), RouteGroup::Slow, "{action}");
+        assert_eq!(request.effect_kind(), effect, "{action}");
+        assert!(request.requires_csrf(), "{action}");
+    }
+    let search = api.search_plugin_items(&ItemSearchPayload::default());
+    check(&search, "search", Effect::Read);
+    check(&api.preview_plugin_item(&preview), "preview", Effect::Read);
+    check(
+        &api.import_plugin_items(&import),
+        "import",
+        Effect::Mutation,
     );
-    assert_eq!(
-        email_prev.request().path(),
-        format!("/api/plugins/{src_id}/emails/preview")
+    check(
+        &api.dismiss_plugin_items(&items),
+        "dismiss",
+        Effect::Mutation,
     );
-    assert_eq!(email_prev.request().group(), RouteGroup::Slow);
-    assert_eq!(email_prev.request().effect_kind(), Effect::Read);
-
-    let email_imp = api.import_plugin_email(
-        src_id,
-        &EmailImportPayload {
-            folder: ImapFolder::try_new("INBOX")?,
-            uid: myctx_types::ImapUid::try_new(1)?,
-            uidvalidity: myctx_types::ImapUidValidity::try_new(2)?,
-            space: None,
-            prefix: None,
-            title: None,
-            tags: Vec::new(),
-            save_attachments: None,
-            attachment_indices: None,
-            link_to_id: None,
-            link_relation: None,
-            link_note: None,
-            reason: None,
-        },
+    check(
+        &api.undismiss_plugin_items(&items),
+        "undismiss",
+        Effect::Mutation,
     );
-    assert_eq!(
-        email_imp.request().path(),
-        format!("/api/plugins/{src_id}/emails/import")
-    );
-    assert_eq!(email_imp.request().group(), RouteGroup::Slow);
-    assert_eq!(email_imp.request().effect_kind(), Effect::Mutation);
-
-    let thread_imp = api.import_plugin_email_thread(
-        src_id,
-        &EmailThreadImportPayload {
-            messages: Vec::new(),
-            space: None,
-            prefix: None,
-            title: None,
-            tags: Vec::new(),
-            save_attachments: None,
-            link_to_id: None,
-            link_relation: None,
-            link_note: None,
-            reason: None,
-        },
-    );
-    assert_eq!(
-        thread_imp.request().path(),
-        format!("/api/plugins/{src_id}/emails/import-thread")
-    );
-    assert_eq!(thread_imp.request().group(), RouteGroup::Slow);
-
-    let email_dismiss = api.dismiss_plugin_email(
-        src_id,
-        &EmailTriagePayload {
-            external_key: myctx_types::ExternalKey::try_new("email:1")?,
-        },
-    );
-    assert_eq!(
-        email_dismiss.request().path(),
-        format!("/api/plugins/{src_id}/emails/dismiss")
-    );
-    assert_eq!(email_dismiss.request().group(), RouteGroup::Api);
-
-    let email_undismiss = api.undismiss_plugin_email(
-        src_id,
-        &EmailTriagePayload {
-            external_key: myctx_types::ExternalKey::try_new("email:1")?,
-        },
-    );
-    assert_eq!(
-        email_undismiss.request().path(),
-        format!("/api/plugins/{src_id}/emails/undismiss")
-    );
-    assert_eq!(email_undismiss.request().group(), RouteGroup::Api);
-
-    let pl_doc_id = myctx_types::PaperlessDocId::try_new(7)?;
-    let pl_prev = api.preview_paperless(
-        src_id,
-        &PaperlessPreviewPayload {
-            doc_id: pl_doc_id,
-            max_body_chars: None,
-        },
-    );
-    assert_eq!(
-        pl_prev.request().path(),
-        format!("/api/plugins/{src_id}/paperless/preview")
-    );
-    assert_eq!(pl_prev.request().group(), RouteGroup::Slow);
-    assert_eq!(pl_prev.request().effect_kind(), Effect::Read);
-
-    let pl_imp = api.import_paperless(
-        src_id,
-        &PaperlessImportPayload {
-            doc_id: pl_doc_id,
-            space: None,
-            prefix: None,
-            title: None,
-            tags: Vec::new(),
-            save_pdf: None,
-            link_to_id: None,
-            link_relation: None,
-            link_note: None,
-            reason: None,
-        },
-    );
-    assert_eq!(
-        pl_imp.request().path(),
-        format!("/api/plugins/{src_id}/paperless/import")
-    );
-    assert_eq!(pl_imp.request().group(), RouteGroup::Slow);
-
-    let pl_dismiss = api.dismiss_paperless(src_id, &PaperlessTriagePayload { doc_id: pl_doc_id });
-    assert_eq!(
-        pl_dismiss.request().path(),
-        format!("/api/plugins/{src_id}/paperless/dismiss")
-    );
-    assert_eq!(pl_dismiss.request().group(), RouteGroup::Api);
-    assert_eq!(pl_dismiss.request().effect_kind(), Effect::Mutation);
-
-    let pl_undismiss =
-        api.undismiss_paperless(src_id, &PaperlessTriagePayload { doc_id: pl_doc_id });
-    assert_eq!(
-        pl_undismiss.request().path(),
-        format!("/api/plugins/{src_id}/paperless/undismiss")
-    );
-    assert_eq!(pl_undismiss.request().group(), RouteGroup::Api);
     Ok(())
 }
 

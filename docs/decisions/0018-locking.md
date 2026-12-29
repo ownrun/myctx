@@ -51,8 +51,9 @@ A transaction takes only the locks it needs, and skips the rest:
 | 6 | Records | By ID |
 | 7 | Versions of a record | |
 | 8 | Approvals | By ID |
-| 9 | The counter for stored bytes. One lock for the whole server | |
-| 10 | Jobs for search by meaning | By model, then record |
+| 9 | The row of a plugin. The sync only adds new records while it holds it | |
+| 10 | The counter for stored bytes. One lock for the whole server | |
+| 11 | Jobs for search by meaning | By model, then record |
 
 - **After saving a record, a transaction does nothing slow.** From then on it holds the counter, and every
   other save on the server waits for it. So contents are written to the file store before.

@@ -67,16 +67,12 @@ pub struct ImapSearchRequest {
     pub query: Option<String>,
     /// Sender filter (`IMAP FROM`).
     pub from: Option<String>,
-    /// Subject filter (`IMAP SUBJECT`).
-    pub subject: Option<String>,
     /// Inclusive lower date bound (`IMAP SINCE DD-Mon-YYYY`).
     pub since: Option<Date>,
     /// Exclusive upper date bound (`IMAP BEFORE DD-Mon-YYYY`).
     pub before: Option<Date>,
     /// Only messages with a lower UID, to go on after a page. Pages are cut by UID, not by date.
     pub before_uid: Option<ImapUid>,
-    /// Restrict to unread messages (`IMAP UNSEEN`).
-    pub unseen_only: bool,
     /// Maximum newest matching messages to return (`1..=30`, default `15`).
     pub limit: usize,
 }
@@ -406,6 +402,7 @@ impl ImapTransport for LiveImapTransport {
         allowed_private_hosts: &'a [String],
     ) -> BoxFuture<'a, Result<FetchedSingleMessage, PluginError>> {
         Box::pin(async move {
+            let uid = message.uid;
             let mut fetched = fetch_messages_by_uid_inner(
                 cfg,
                 creds,
@@ -415,7 +412,10 @@ impl ImapTransport for LiveImapTransport {
                 false,
             )
             .await?;
-            fetched.pop().ok_or(PluginError::NotFound)
+            fetched.pop().ok_or_else(|| {
+                tracing::info!(%uid, "the mail server did not send the text of a mail");
+                PluginError::NotFound
+            })
         })
     }
 
@@ -1012,6 +1012,7 @@ async fn fetch_messages_by_uid_on_session<S: AsyncRead + AsyncWrite + Unpin + Se
                 for &uid in chunk {
                     if !seen_bodies.contains(&uid) {
                         logout_best_effort(session).await;
+                        tracing::info!(%uid, "the mail server did not send the text of a mail");
                         return Err(PluginError::NotFound);
                     }
                 }
@@ -1078,7 +1079,6 @@ fn request_has_non_ascii_term(req: &ImapSearchRequest) -> Result<bool, PluginErr
     [
         ("query", req.query.as_deref()),
         ("from", req.from.as_deref()),
-        ("subject", req.subject.as_deref()),
     ]
     .into_iter()
     .find_map(|(label, opt)| match validate_search_term(label, opt?) {
@@ -1128,7 +1128,6 @@ pub fn build_imap_search_query(
 
     [
         ("FROM", "from", req.from.as_deref()),
-        ("SUBJECT", "subject", req.subject.as_deref()),
         ("TEXT", "query", req.query.as_deref()),
     ]
     .into_iter()
@@ -1150,9 +1149,6 @@ pub fn build_imap_search_query(
     }
     if let Some(before) = req.before {
         parts.push(format!("BEFORE {}", format_imap_date(before)));
-    }
-    if req.unseen_only {
-        parts.push("UNSEEN".to_string());
     }
 
     if parts.is_empty() {
@@ -1537,35 +1533,30 @@ mod tests {
             "ALL"
         );
 
-        // 2. Full ASCII query with quotes, backslashes, dates, and UNSEEN
+        // 2. Full ASCII query with quotes, backslashes and dates
         let req = ImapSearchRequest {
             folder: Some(ImapFolder::try_new("INBOX")?),
             query: Some(r#"quote "here" \ slash"#.to_string()),
             from: Some("billing@irs.gov".to_string()),
-            subject: Some("Tax Notice".to_string()),
             since: Some(jiff::civil::date(2026, 1, 5)),
             before: Some(jiff::civil::date(2026, 12, 31)),
             before_uid: None,
-            unseen_only: true,
             limit: 15,
         };
         assert_eq!(
             build_imap_search_query(&req, false)?,
-            r#"FROM "billing@irs.gov" SUBJECT "Tax Notice" TEXT "quote \"here\" \\ slash" SINCE 05-Jan-2026 BEFORE 31-Dec-2026 UNSEEN"#
+            r#"FROM "billing@irs.gov" TEXT "quote \"here\" \\ slash" SINCE 05-Jan-2026 BEFORE 31-Dec-2026"#
         );
 
         // 3. UTF-8 non-ASCII query uses CHARSET UTF-8 + LITERAL+ when supported, errors when not
         let ru_req = ImapSearchRequest {
-            subject: Some("налоговая".to_string()),
+            query: Some("налоговая".to_string()),
             ..Default::default()
         };
         let ru_query = build_imap_search_query(&ru_req, true)?;
         assert_eq!(
             ru_query,
-            format!(
-                "CHARSET UTF-8 SUBJECT {{{}+}}\r\nналоговая",
-                "налоговая".len()
-            )
+            format!("CHARSET UTF-8 TEXT {{{}+}}\r\nналоговая", "налоговая".len())
         );
         assert!(build_imap_search_query(&ru_req, false).is_err());
 

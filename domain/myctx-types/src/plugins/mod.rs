@@ -9,7 +9,7 @@ use strum::{AsRefStr, Display, EnumString, IntoStaticStr, VariantArray};
 
 use crate::macros::to_ascii_lowercase_string;
 
-/// Most messages that one thread import takes.
+/// Most mails of one conversation that one import takes.
 pub const MAX_THREAD_IMPORT_MESSAGES: usize = 25;
 
 // ============================================================================
@@ -389,6 +389,49 @@ impl PluginName {
         raw.filter(|s| !s.trim().is_empty())
             .map(Self::try_new)
             .transpose()
+    }
+
+    pub fn as_str(&self) -> &str {
+        self.as_ref()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("This is not the `item` of a mail or Paperless document. Copy it from a search.")]
+pub struct PluginItemError;
+
+/// Names one mail or Paperless document with its plugin. Who gets it copies it and does not take it apart. It is not
+/// signed, so the server checks each time that the plugin belongs to the person.
+#[nutype(
+    sanitize(trim),
+    validate(with = PluginItem::validate, error = PluginItemError),
+    derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        Hash,
+        Display,
+        AsRef,
+        TryFrom,
+        FromStr,
+        Serialize,
+        Deserialize,
+    )
+)]
+pub struct PluginItem(String);
+
+impl PluginItem {
+    /// Longer than the longest name of a folder needs.
+    const MAX_CHARS: usize = 4000;
+
+    fn validate(s: &str) -> Result<(), PluginItemError> {
+        let is_base64url = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_');
+        if (1..=Self::MAX_CHARS).contains(&s.len()) && s.bytes().all(is_base64url) {
+            Ok(())
+        } else {
+            Err(PluginItemError)
+        }
     }
 
     pub fn as_str(&self) -> &str {

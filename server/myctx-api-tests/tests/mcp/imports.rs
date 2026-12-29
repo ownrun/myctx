@@ -1,5 +1,7 @@
 //! Mail and Paperless documents become records, and their attachments become files in the same place.
 use anyhow::{Context, Result};
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use http::StatusCode;
 use myctx_admin::database::{RevertArgs, cmd_migrate, cmd_revert, connect};
 use myctx_plugins::{LoginBinding, Plugins};
@@ -20,12 +22,60 @@ async fn mail_plugin(web: &WebClient<'_>, sync_mode: &str) -> Result<String> {
     Ok(json_str(&created["plugin"], "id")?.to_owned())
 }
 
-/// Messages of one conversation. Only number 202 has an attachment.
-fn messages(numbers: &[u32]) -> Value {
-    numbers
+/// An item as a search names it. The lists of the test systems do not show all of them.
+fn item(plugin: &str, inside: &Value) -> String {
+    URL_SAFE_NO_PAD.encode(json!([plugin, inside]).to_string())
+}
+
+pub fn mail(plugin: &str, uid: u32) -> String {
+    item(
+        plugin,
+        &json!({ "folder": "INBOX", "uid": uid, "uidvalidity": 9001 }),
+    )
+}
+
+/// The mailbox was built anew since the search.
+pub fn old_mail(plugin: &str, uid: u32) -> String {
+    item(
+        plugin,
+        &json!({ "folder": "INBOX", "uid": uid, "uidvalidity": 9999 }),
+    )
+}
+
+pub fn lease(plugin: &str) -> String {
+    item(plugin, &json!({ "doc_id": 418 }))
+}
+
+/// Mails of one conversation. Only number 202 has an attachment.
+pub fn mails(plugin: &str, uids: &[u32]) -> Vec<String> {
+    uids.iter().map(|uid| mail(plugin, *uid)).collect()
+}
+
+/// What an import in the console sends.
+const IMPORT: &str = "/api/plugins/items/import";
+
+/// Delete a record in the trash for good.
+async fn delete_now(web: &WebClient<'_>, record: &Value) -> Result<()> {
+    let id = json_str(record, "id")?;
+    let trash = web.get_json("/api/trash").await?;
+    let deleted = json_arr(&trash, "entries")?
         .iter()
-        .map(|uid| json!({ "folder": "INBOX", "uid": uid, "uidvalidity": 9001 }))
-        .collect()
+        .find(|entry| entry["id"] == id)
+        .context("the record in the trash")?;
+    let seen = json!({ "purge_at": deleted["purge_at"] });
+    web.post_json(&format!("/api/trash/{id}/delete-now"), seen, StatusCode::OK)
+        .await?;
+    Ok(())
+}
+
+/// What `myctx gc` does each day. Return how many records it removed.
+async fn clean_up(env: &TestServer) -> Result<i32> {
+    let owner = connect(&env.context_url).await?;
+    let removed = sqlx::query_scalar("SELECT records FROM context.purge_trash()")
+        .fetch_one(&owner)
+        .await?;
+    owner.close().await;
+    Ok(removed)
 }
 
 async fn record(web: &WebClient<'_>, id: &Value) -> Result<Value> {
@@ -98,19 +148,15 @@ pub async fn sync_after_deleting(env: &TestServer) -> Result<()> {
     delete(&alice, &record(&alice, id).await?).await?;
     delete(&alice, &file).await?;
     assert_eq!(sync().await?, (0, 0));
-    // Without the days in the trash too, until myctx gc has removed it.
-    let trash = alice.get_json("/api/trash").await?;
-    let deleted = json_arr(&trash, "entries")?
-        .iter()
-        .find(|entry| entry["id"] == document["id"])
-        .context("the document in the trash")?;
-    alice
-        .post_json(
-            &format!("/api/trash/{}/delete-now", json_str(&document, "id")?),
-            json!({ "purge_at": deleted["purge_at"] }),
-            StatusCode::OK,
-        )
-        .await?;
+    // Without the days in the trash too.
+    delete_now(&alice, &document).await?;
+    assert_eq!(sync().await?, (0, 0));
+    // Not after that either. Only the person can bring it back.
+    assert_eq!(clean_up(env).await?, 1);
+    assert_eq!(sync().await?, (0, 0));
+    let again = json!({ "items": [mail(&plugin, 101)] });
+    let again = alice.post_json(IMPORT, again, StatusCode::OK).await?;
+    assert_ne!(again["document_id"], document["id"]);
     assert_eq!(sync().await?, (0, 0));
     Ok(())
 }
@@ -131,36 +177,36 @@ pub async fn an_upgrade_from_sources(env: &TestServer) -> Result<()> {
     let feed = async || {
         let feed = alice
             .post_json(
-                "/api/plugins/feed",
+                "/api/plugins/items/search",
                 json!({ "refresh": true }),
                 StatusCode::OK,
             )
             .await?;
-        let mut statuses: Vec<(String, String)> = json_arr(&feed, "messages")?
+        let mut statuses: Vec<(String, String, String)> = json_arr(&feed, "messages")?
             .iter()
             .map(|mail| {
                 let text = |field| json_str(mail, field).map(ToOwned::to_owned);
-                Ok((text("external_key")?, text("import_status")?))
+                Ok((text("external_key")?, text("import_status")?, text("item")?))
             })
             .collect::<Result<_>>()?;
         statuses.sort();
         anyhow::Ok(statuses)
     };
     assert_eq!(sync().await?, [1]);
-    let new = feed()
+    let (new, item) = feed()
         .await?
         .into_iter()
-        .find_map(|(key, status)| (status == "new").then_some(key))
+        .find_map(|(key, status, item)| (status == "new").then_some((key, item)))
         .context("a mail that is not imported")?;
     alice
         .post_json(
-            &format!("/api/plugins/{mailbox}/emails/dismiss"),
-            json!({ "external_key": new }),
+            "/api/plugins/items/dismiss",
+            json!({ "items": [item] }),
             StatusCode::OK,
         )
         .await?;
     let shown = feed().await?;
-    assert_eq!(shown, [(new.clone(), "dismissed".to_owned())]);
+    assert_eq!(shown, [(new.clone(), "dismissed".to_owned(), item)]);
     let documents = async || -> Result<Value> {
         let overview = alice.get_json("/api/content/documents").await?;
         Ok(json_arr(&overview, "documents")?.clone().into())
@@ -254,9 +300,8 @@ pub async fn an_upgrade_from_sources(env: &TestServer) -> Result<()> {
 pub async fn known_conversations(env: &TestServer) -> Result<()> {
     let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
     let plugin = mail_plugin(&alice, "manual").await?;
-    let import = json!({ "messages": messages(&[203]), "prefix": "Visa/2026" });
-    let console = format!("/api/plugins/{plugin}/emails/import-thread");
-    let first = alice.post_json(&console, import, StatusCode::OK).await?;
+    let import = json!({ "items": mails(&plugin, &[203, 204]), "prefix": "Visa/2026" });
+    let first = alice.post_json(IMPORT, import, StatusCode::OK).await?;
     assert_eq!(first["outcome"], "created");
     assert_eq!(first["file_ids"], json!([]));
     let id = &first["document_id"];
@@ -275,17 +320,13 @@ pub async fn known_conversations(env: &TestServer) -> Result<()> {
         .await?;
 
     // An assistant cannot read which messages are in it, so it asks.
-    let more = |numbers: &[u32]| {
-        json!({
-            "plugin_id": plugin, "thread_messages": messages(numbers), "space": "family", "reason": "new reply"
-        })
-    };
+    let more = |numbers: &[u32]| json!({ "items": mails(&plugin, numbers), "space": "family", "reason": "new reply" });
     let stored = count_disk_blobs(&env.blob_dir);
     let refused = env
         .tool_err(
             &jwt,
             "import_plugin_items",
-            more(&[202, 203]),
+            more(&[202, 203, 204]),
             "APPROVAL_REQUIRED",
         )
         .await?;
@@ -299,10 +340,10 @@ pub async fn known_conversations(env: &TestServer) -> Result<()> {
     let asked = env.tool_ok(&jwt, "create_approval_link", ask).await?;
     alice.answer(&asked, Some(ApprovalTime::OneDay)).await?;
     let second = env
-        .tool_ok(&jwt, "import_plugin_items", more(&[202, 203]))
+        .tool_ok(&jwt, "import_plugin_items", more(&[202, 203, 204]))
         .await?;
     assert_eq!(second["id"], *id);
-    assert_eq!(second["messages_imported"], 2);
+    assert_eq!(second["messages_imported"], 3);
     let document = record(&alice, id).await?;
     assert!(json_str(&document, "body")?.contains("receipt notice is attached"));
     assert_eq!(document["space"], "family");
@@ -321,17 +362,17 @@ pub async fn known_conversations(env: &TestServer) -> Result<()> {
     // The attachment was deleted. The next reply does not bring it back.
     delete(&alice, &file).await?;
     let third = env
-        .tool_ok(&jwt, "import_plugin_items", more(&[202, 203, 204]))
+        .tool_ok(&jwt, "import_plugin_items", more(&[202, 203, 204, 205]))
         .await?;
     assert_eq!(third["id"], *id);
-    assert_eq!(third["messages_imported"], 3);
+    assert_eq!(third["messages_imported"], 4);
     assert_eq!(third["file_ids"], json!([]));
     assert_eq!(third["attachments_not_allowed"], json!([]));
 
     // A person who asks for a deleted conversation gets a new document.
     delete(&alice, &record(&alice, id).await?).await?;
-    let again = json!({ "messages": messages(&[202, 203]) });
-    let again = alice.post_json(&console, again, StatusCode::OK).await?;
+    let again = json!({ "items": mails(&plugin, &[202, 203]) });
+    let again = alice.post_json(IMPORT, again, StatusCode::OK).await?;
     assert_eq!(again["outcome"], "created");
     assert_ne!(again["document_id"], *id);
     assert_eq!(again["attachments_saved"], 1);
@@ -344,7 +385,7 @@ pub async fn known_conversations(env: &TestServer) -> Result<()> {
 /// The level of an assistant also limits what it imports, and nothing is left out without a word.
 pub async fn assistants_that_import(env: &TestServer) -> Result<()> {
     let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
-    let mail = mail_plugin(&alice, "manual").await?;
+    let mailbox = mail_plugin(&alice, "manual").await?;
     let paperless = json!({
         "kind": "paperless", "name": "Scans", "base_url": "https://paperless.example.com",
         "api_token": "pl-test-token-secret", "save_pdf": true, "sync_mode": "manual"
@@ -353,11 +394,9 @@ pub async fn assistants_that_import(env: &TestServer) -> Result<()> {
         .post_json("/api/plugins", paperless, StatusCode::CREATED)
         .await?;
     let paperless = json_str(&paperless["plugin"], "id")?;
-    let email = json!({
-        "plugin_id": mail, "folder": "INBOX", "uid": 202, "uidvalidity": 9001, "prefix": "Receipts",
-        "reason": "receipt"
-    });
-    let lease = json!({ "plugin_id": paperless, "paperless_document_id": 418, "reason": "lease" });
+    let email =
+        json!({ "items": [mail(&mailbox, 202)], "prefix": "Receipts", "reason": "receipt" });
+    let lease = json!({ "items": [lease(paperless)], "reason": "lease" });
     env.tool_ok(&jwt, "orient", json!({})).await?;
     let agents = alice.get_json("/api/agents").await?;
     let agent = format!("/api/agents/{}", json_str(&agents[0], "id")?);
@@ -372,7 +411,7 @@ pub async fn assistants_that_import(env: &TestServer) -> Result<()> {
     let auto = mail_plugin(&alice, "auto").await?;
     let sync = json!({ "action": "sync", "plugin_id": auto });
     let update = json!({ "action": "update", "plugin_id": auto, "enabled": true });
-    let on = json!({ "action": "update", "plugin_id": mail, "sync_mode": "auto" });
+    let on = json!({ "action": "update", "plugin_id": mailbox, "sync_mode": "auto" });
 
     limit(0, "read").await?;
     // A sync runs with the rights of the person, so it must not add what the assistant may not add itself.
@@ -417,8 +456,11 @@ pub async fn assistants_that_import(env: &TestServer) -> Result<()> {
         assert_eq!(done["outcome"], "created");
         assert_eq!(done["file_ids"], json!([]));
         left_out.push(done["attachments_not_allowed"].clone());
-        delete(&alice, &record(&alice, &done["id"]).await?).await?;
+        let document = record(&alice, &done["id"]).await?;
+        delete(&alice, &document).await?;
+        delete_now(&alice, &document).await?;
     }
+    assert_eq!(clean_up(env).await?, 2);
     assert_eq!(count_disk_blobs(&env.blob_dir), stored);
 
     env.tool_ok(&jwt, "manage_plugin", update).await?;
@@ -440,63 +482,94 @@ pub async fn assistants_that_import(env: &TestServer) -> Result<()> {
 pub async fn assistants_look_into_plugins(env: &TestServer) -> Result<()> {
     let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
     let plugin = mail_plugin(&alice, "manual").await?;
-    let mut args = json!({ "query": "weekly", "limit": 2 });
-    // Without a mailbox there is no next page.
-    let all = env
-        .tool_ok(&jwt, "search_plugin_items", args.clone())
-        .await?;
-    assert_eq!(all["has_more"], true, "{all}");
-    assert!(all.get("next_before_uid").is_none(), "{all}");
-    let mut wrong = args.clone();
-    wrong["before_uid"] = json!(302);
-    env.tool_err(&jwt, "search_plugin_items", wrong, "INVALID_INPUT")
-        .await?;
-    args["plugin_id"] = json!(plugin);
+    let search = async |inputs: Value| env.tool_ok(&jwt, "search_plugin_items", inputs).await;
+    let first = search(json!({ "query": "weekly", "limit": 2 })).await?;
+    assert_eq!(json_arr(&first, "items")?.len(), 2, "{first}");
+    let cursor = json_str(&first, "next_cursor")?;
+    let second = search(json!({ "query": "weekly", "limit": 2, "cursor": cursor })).await?;
+    assert_eq!(json_arr(&second, "items")?.len(), 1, "{second}");
+    assert_eq!(second["items"][0]["subject"], "Weekly 301", "{second}");
+    assert!(second.get("next_cursor").is_none(), "{second}");
+    // It goes on only with the search that it came from.
+    for wrong in [
+        json!({ "query": "daily", "limit": 2, "cursor": cursor }),
+        json!({ "query": "weekly", "limit": 1, "cursor": cursor }),
+        json!({ "query": "weekly", "limit": 2, "cursor": "next" }),
+    ] {
+        env.tool_err(&jwt, "search_plugin_items", wrong, "INVALID_INPUT")
+            .await?;
+    }
+    // Somebody else hears about it what they hear about a plugin that does not exist.
+    let bob = env.bob_jwt()?;
+    let nowhere = "01950000-0000-7000-8000-00000000c404";
+    let of_alice = search(json!({ "plugin_id": plugin, "query": "weekly", "limit": 2 })).await?;
+    let of_alice = json_str(&of_alice, "next_cursor")?;
+    let mut wrong: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(of_alice)?)?;
+    wrong["places"][0][1] = json!({ "page": "wrong" });
+    let wrong = URL_SAFE_NO_PAD.encode(wrong.to_string());
+    let mut answers = Vec::new();
+    for id in [&*plugin, nowhere] {
+        for inside in [
+            json!({ "folder": "INBOX", "uid": 202, "uidvalidity": 9001 }),
+            json!({ "doc_id": 418 }),
+            json!({ "wrong": true }),
+        ] {
+            let item = item(id, &inside);
+            for (tool, args) in [
+                ("get_plugin_item", json!({ "item": item })),
+                (
+                    "import_plugin_items",
+                    json!({ "items": [item], "reason": "test" }),
+                ),
+                (
+                    "manage_plugin",
+                    json!({ "action": "dismiss", "items": [item] }),
+                ),
+                (
+                    "manage_plugin",
+                    json!({ "action": "undismiss", "items": [item] }),
+                ),
+            ] {
+                answers.push(env.tool_err(&bob, tool, args, "NOT_FOUND").await?);
+            }
+        }
+    }
+    let (theirs, unknown) = answers.split_at(answers.len() / 2);
+    assert_eq!(theirs, unknown);
+    for cursor in [of_alice, &wrong] {
+        let args = json!({ "plugin_id": plugin, "query": "weekly", "limit": 2, "cursor": cursor });
+        env.tool_err(&bob, "search_plugin_items", args, "NOT_FOUND")
+            .await?;
+    }
+    let args = json!({ "query": "weekly", "limit": 2, "cursor": cursor });
+    let nothing = env.tool_ok(&bob, "search_plugin_items", args).await?;
+    assert_eq!(nothing["items"], json!([]), "{nothing}");
     // The filter applies to one page, so an empty page does not mean that there is nothing more.
-    let mut imported = args.clone();
-    imported["status"] = json!("imported");
-    let empty = env.tool_ok(&jwt, "search_plugin_items", imported).await?;
-    assert_eq!(empty["documents"], json!([]));
-    assert_eq!(empty["has_more"], true, "{empty}");
-    let first = env
-        .tool_ok(&jwt, "search_plugin_items", args.clone())
-        .await?;
-    assert_eq!(first["next_before_uid"], 302, "{first}");
-    args["before_uid"] = first["next_before_uid"].clone();
-    let second = env.tool_ok(&jwt, "search_plugin_items", args).await?;
-    assert_eq!(second["has_more"], false, "{second}");
-    assert_eq!(second["documents"][0]["uid"], 301, "{second}");
+    let empty = search(json!({ "query": "weekly", "limit": 2, "status": "imported" })).await?;
+    assert_eq!(empty["items"], json!([]));
+    assert!(empty["next_cursor"].is_string(), "{empty}");
 
-    let mail = json!({ "plugin_id": plugin, "folder": "INBOX", "uid": 202, "uidvalidity": 9001 });
-    let shown = env.tool_ok(&jwt, "get_plugin_item", mail.clone()).await?;
+    let read = json!({ "item": mail(&plugin, 202) });
+    let shown = env.tool_ok(&jwt, "get_plugin_item", read).await?;
     assert_eq!(shown["attachments"][0]["index"], 0);
-    let import = |indices: Value| {
-        let mut import = mail.clone();
-        import["attachment_indices"] = indices;
-        import["reason"] = json!("test");
-        import
-    };
-    let mut without = import(json!([0]));
-    without["save_attachments"] = json!(false);
+    let import = |uid: u32, indices: Value| json!({ "items": [mail(&plugin, uid)], "attachment_indices": indices, "reason": "test" });
+    let mut without = import(202, json!([0]));
+    without["save_files"] = json!(false);
     let thread = json!({
-        "plugin_id": plugin, "thread_messages": messages(&[202]), "attachment_indices": [0], "reason": "test"
+        "items": mails(&plugin, &[202, 203]), "attachment_indices": [0], "reason": "test"
     });
     for wrong in [without, thread] {
         env.tool_err(&jwt, "import_plugin_items", wrong, "INVALID_INPUT")
             .await?;
     }
     let imported = env
-        .tool_ok(&jwt, "import_plugin_items", import(json!([])))
+        .tool_ok(&jwt, "import_plugin_items", import(202, json!([])))
         .await?;
     assert_eq!(imported["outcome"], "created");
     assert_eq!(imported["file_ids"], json!([]));
 
     // One of two attachments. A number that the email does not have imports nothing.
-    let some = |index: usize| {
-        let mut some = import(json!([index]));
-        some["uid"] = json!(207);
-        some
-    };
+    let some = |index: usize| import(207, json!([index]));
     env.tool_err(&jwt, "import_plugin_items", some(2), "INVALID_INPUT")
         .await?;
     let imported = env.tool_ok(&jwt, "import_plugin_items", some(1)).await?;
@@ -539,7 +612,7 @@ pub async fn assistants_look_into_plugins(env: &TestServer) -> Result<()> {
 /// The approval for a sensitive record also counts for the mail or Paperless document that it came from.
 pub async fn originals_of_sensitive_records(env: &TestServer) -> Result<()> {
     let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
-    let mail = mail_plugin(&alice, "manual").await?;
+    let mailbox = mail_plugin(&alice, "manual").await?;
     let paperless = json!({
         "kind": "paperless", "name": "Scans", "base_url": "https://paperless.example.com",
         "api_token": "pl-test-token-secret", "save_pdf": true, "sync_mode": "manual"
@@ -548,13 +621,9 @@ pub async fn originals_of_sensitive_records(env: &TestServer) -> Result<()> {
         .post_json("/api/plugins", paperless, StatusCode::CREATED)
         .await?;
     let paperless = json_str(&paperless["plugin"], "id")?;
-    let email =
-        |uid: u32| json!({ "plugin_id": mail, "folder": "INBOX", "uid": uid, "uidvalidity": 9001 });
-    let import = |mut item: Value| {
-        item["reason"] = json!("test");
-        item
-    };
-    let lease = json!({ "plugin_id": paperless, "paperless_document_id": 418 });
+    let email = |uid: u32| json!({ "item": mail(&mailbox, uid) });
+    let import = |item: Value| json!({ "items": [item["item"]], "reason": "test" });
+    let lease = json!({ "item": lease(paperless) });
     let preview = "get_plugin_item";
     let save = "import_plugin_items";
 
@@ -562,9 +631,8 @@ pub async fn originals_of_sensitive_records(env: &TestServer) -> Result<()> {
     env.tool_ok(&jwt, preview, email(202)).await?;
     let scan = env.tool_ok(&jwt, save, import(lease.clone())).await?;
     env.tool_ok(&jwt, preview, lease.clone()).await?;
-    let console = format!("/api/plugins/{mail}/emails/import-thread");
-    let thread = json!({ "messages": messages(&[202, 203, 206]) });
-    let thread = alice.post_json(&console, thread, StatusCode::OK).await?;
+    let thread = json!({ "items": mails(&mailbox, &[202, 203, 206]) });
+    let thread = alice.post_json(IMPORT, thread, StatusCode::OK).await?;
     env.tool_ok(&jwt, preview, email(203)).await?;
     // Only its file is sensitive. The text of a mail stays open, but an import could bring the file back.
     let receipt = attached(&alice, &thread["document_id"]).await?;
@@ -629,7 +697,7 @@ pub async fn originals_of_sensitive_records(env: &TestServer) -> Result<()> {
         env.tool_ok(&jwt, "manage_record", call).await
     };
     manage("archive").await?;
-    let conversation = json!({ "plugin_id": mail, "thread_messages": messages(&[202, 203, 206]), "reason": "test" });
+    let conversation = json!({ "items": mails(&mailbox, &[202, 203, 206]), "reason": "test" });
     for (item, record) in [(conversation, thread), (import(lease.clone()), scan)] {
         let skipped = env.tool_ok(&jwt, save, item).await?;
         assert_eq!(skipped["outcome"], "archived_skip", "{skipped}");
@@ -668,7 +736,7 @@ pub async fn originals_of_sensitive_records(env: &TestServer) -> Result<()> {
     let asked = env.tool_ok(&jwt, "create_approval_link", ask).await?;
     alice.answer(&asked, Some(ApprovalTime::OneDay)).await?;
     env.tool_ok(&jwt, preview, email(202)).await?;
-    env.tool_ok(&jwt, preview, lease).await?;
+    env.tool_ok(&jwt, preview, lease.clone()).await?;
     // Each read is logged, as if the assistant had opened the record.
     for record in [thread, scan] {
         let reads = alice
@@ -687,7 +755,6 @@ pub async fn originals_of_sensitive_records(env: &TestServer) -> Result<()> {
     let file = attached(&alice, &json!(scan)).await?;
     let file = json_str(&file, "id")?;
     alice.set_sensitive(file, true).await?;
-    let lease = json!({ "plugin_id": paperless, "paperless_document_id": 418 });
     let refused = env
         .tool_err(&jwt, preview, lease.clone(), "APPROVAL_REQUIRED")
         .await?;
@@ -765,19 +832,18 @@ pub async fn originals_of_sensitive_records(env: &TestServer) -> Result<()> {
     // While it is in the trash, the assistant hears the same as for a scan that is not there.
     let archived = format!("/api/content/records/{file}?include_archived=true");
     delete(&alice, &alice.get_json(&archived).await?).await?;
-    let mut other = lease.clone();
-    other["paperless_document_id"] = json!(999);
+    let other = json!({ "item": item(paperless, &json!({ "doc_id": 999 })) });
     let missing = env.tool_err(&jwt, preview, other, "NOT_FOUND").await?;
     let deleted = env.tool_err(&jwt, preview, lease, "NOT_FOUND").await?;
     assert_eq!(deleted, missing);
 
-    // A sync runs for the person, also if an assistant starts it. It leaves the conversation alone.
-    let trip = json!({ "messages": messages(&[101]) });
-    let trip = alice.post_json(&console, trip, StatusCode::OK).await?;
+    // A sync runs for the person, also if an assistant starts it. It leaves the mail alone.
+    let trip = json!({ "items": mails(&mailbox, &[101]) });
+    let trip = alice.post_json(IMPORT, trip, StatusCode::OK).await?;
     alice
         .set_sensitive(json_str(&trip, "document_id")?, true)
         .await?;
-    let on = json!({ "action": "update", "plugin_id": mail, "sync_mode": "auto" });
+    let on = json!({ "action": "update", "plugin_id": mailbox, "sync_mode": "auto" });
     env.tool_ok(&jwt, "manage_plugin", on).await?;
     let done = env.sync_engine.sync_due_plugins().await?;
     assert_eq!(done.iter().map(|o| o.fetched_messages).sum::<u32>(), 1);
@@ -795,33 +861,188 @@ pub async fn originals_of_sensitive_records(env: &TestServer) -> Result<()> {
         env.tool_err(&jwt, tool, item, "NOT_FOUND").await?;
     }
     // Also if the person imported a reply meanwhile, which got the same key.
-    let reply = json!({ "messages": messages(&[204]) });
-    let reply = alice.post_json(&console, reply, StatusCode::OK).await?;
-    let whole = json!({ "plugin_id": mail, "thread_messages": messages(&[202, 203, 204]), "reason": "test" });
+    let reply = json!({ "items": mails(&mailbox, &[204, 205]) });
+    let reply = alice.post_json(IMPORT, reply, StatusCode::OK).await?;
+    let whole = json!({ "items": mails(&mailbox, &[202, 203, 204]), "reason": "test" });
     env.tool_err(&jwt, save, whole, "NOT_FOUND").await?;
     let reply = record(&alice, &reply["document_id"]).await?;
     delete(&alice, &reply).await?;
-    let trash = alice.get_json("/api/trash").await?;
-    let deleted = json_arr(&trash, "entries")?
-        .iter()
-        .find(|entry| entry["id"] == json!(thread))
-        .context("the conversation in the trash")?;
-    alice
-        .post_json(
-            &format!("/api/trash/{thread}/delete-now"),
-            json!({ "purge_at": deleted["purge_at"] }),
-            StatusCode::OK,
-        )
-        .await?;
+    for deleted in [json!({ "id": thread }), reply] {
+        delete_now(&alice, &deleted).await?;
+    }
+    env.tool_err(&jwt, preview, email(202), "NOT_FOUND").await?;
+    assert_eq!(clean_up(env).await?, 2);
 
     // A message saved on its own counts in a conversation too.
     let single = env.tool_ok(&jwt, save, import(email(203))).await?;
     let single = json_str(&single, "id")?;
     alice.set_sensitive(single, true).await?;
-    let both =
-        json!({ "plugin_id": mail, "thread_messages": messages(&[202, 203]), "reason": "test" });
+    let both = json!({ "items": mails(&mailbox, &[202, 203]), "reason": "test" });
     let refused = env.tool_err(&jwt, save, both, "APPROVAL_REQUIRED").await?;
     assert!(refused.to_string().contains(single), "{refused}");
     env.tool_ok(&jwt, preview, email(202)).await?;
+    Ok(())
+}
+
+/// For an assistant, what is in the trash was never in the mailbox or in Paperless. A person still sees it there.
+pub async fn items_of_deleted_records(env: &TestServer) -> Result<()> {
+    let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
+    let mailbox = mail_plugin(&alice, "manual").await?;
+    let paperless = json!({
+        "kind": "paperless", "name": "Scans", "base_url": "https://paperless.example.com",
+        "api_token": "pl-test-token-secret", "save_pdf": true, "sync_mode": "manual"
+    });
+    let paperless = alice
+        .post_json("/api/plugins", paperless, StatusCode::CREATED)
+        .await?;
+    let paperless = json_str(&paperless["plugin"], "id")?;
+    let (receipt, scan) = (mail(&mailbox, 202), lease(paperless));
+    let hide = |item: &str| json!({ "action": "dismiss", "items": [item] });
+    let import = |items: &[&str]| json!({ "items": items, "reason": "test" });
+    // The two items that the mailbox and Paperless list without a search.
+    let listed = async |status: &str| -> Result<Vec<Value>> {
+        let found = env
+            .tool_ok(&jwt, "search_plugin_items", json!({ "status": status }))
+            .await?;
+        let counted: u64 = json_arr(&found, "plugins")?
+            .iter()
+            .filter_map(|plugin| plugin["hit_count"].as_u64())
+            .sum();
+        let items = json_arr(&found, "items")?;
+        if status == "all" {
+            assert_eq!(items.len() as u64, counted, "{found}");
+        }
+        Ok(items.iter().map(|item| item["kind"].clone()).collect())
+    };
+    let saved = async |item: &str| -> Result<Value> {
+        let done = alice
+            .post_json(IMPORT, json!({ "items": [item] }), StatusCode::OK)
+            .await?;
+        record(&alice, &done["document_id"]).await
+    };
+    let restore = async |record: &Value| -> Result<()> {
+        let url = format!("/api/trash/{}/restore", json_str(record, "id")?);
+        alice.post_json(&url, json!({}), StatusCode::OK).await?;
+        Ok(())
+    };
+    let unknown = env
+        .tool_err(
+            &jwt,
+            "get_plugin_item",
+            json!({ "item": mail(&mailbox, 999) }),
+            "NOT_FOUND",
+        )
+        .await?;
+    let never_there = async |item: &str| -> Result<()> {
+        // Another error would say how many attachments the mail has.
+        let no_such_file = json!({ "items": [item], "attachment_indices": [99], "reason": "test" });
+        for (tool, args) in [
+            ("get_plugin_item", json!({ "item": item })),
+            ("import_plugin_items", import(&[item])),
+            ("import_plugin_items", no_such_file),
+        ] {
+            let refused = env.tool_err(&jwt, tool, args, "NOT_FOUND").await?;
+            assert_eq!(refused, unknown, "{tool}");
+        }
+        Ok(())
+    };
+    // To hide an item that a list named, the server does not look for it. So it answers the same for one in the trash
+    // and for one that is gone.
+    let same_as_gone = async |item: &str, gone: &str| -> Result<()> {
+        for (action, status) in [("dismiss", "dismissed"), ("undismiss", "new")] {
+            for item in [item, gone] {
+                let args = json!({ "action": action, "items": [item] });
+                let done = env.tool_ok(&jwt, "manage_plugin", args).await?;
+                assert_eq!(done["import_statuses"], json!([status]), "{done}");
+            }
+        }
+        Ok(())
+    };
+    let gone = item(
+        &mailbox,
+        &json!({
+            "folder": "INBOX", "uid": 999, "uidvalidity": 9001, "hash": "0".repeat(24)
+        }),
+    );
+    let all = env.tool_ok(&jwt, "search_plugin_items", json!({})).await?;
+    let named = json_arr(&all, "items")?
+        .iter()
+        .find(|hit| hit["kind"] == "imap")
+        .context("no mail")?;
+    let named = json_str(named, "item")?;
+    assert_eq!(listed("all").await?.len(), 2);
+
+    let document = saved(&receipt).await?;
+    assert_eq!(listed("imported").await?, ["imap"]);
+    delete(&alice, &document).await?;
+    assert_eq!(listed("all").await?, ["paperless"]);
+    assert_eq!(listed("dismissed").await?, [""; 0]);
+    never_there(&receipt).await?;
+    env.tool_err(&jwt, "manage_plugin", hide(&receipt), "NOT_FOUND")
+        .await?;
+    same_as_gone(named, &gone).await?;
+    // Also as one mail of a conversation, and then nothing is imported.
+    let refused = env
+        .tool_err(
+            &jwt,
+            "import_plugin_items",
+            import(&[&receipt, &mail(&mailbox, 203)]),
+            "NOT_FOUND",
+        )
+        .await?;
+    assert_eq!(refused, unknown);
+    // The person sees the mail as dismissed and can import it again.
+    let feed = alice
+        .post_json(
+            "/api/plugins/items/search",
+            json!({ "plugin_id": mailbox }),
+            StatusCode::OK,
+        )
+        .await?;
+    assert_eq!(feed["messages"][0]["import_status"], "dismissed", "{feed}");
+    alice
+        .post_json(
+            "/api/plugins/items/preview",
+            json!({ "item": receipt }),
+            StatusCode::OK,
+        )
+        .await?;
+    restore(&document).await?;
+    assert_eq!(listed("imported").await?, ["imap"]);
+
+    // Only the file of the document from Paperless is in the trash.
+    let document = saved(&scan).await?;
+    let file = attached(&alice, &document["id"]).await?;
+    delete(&alice, &file).await?;
+    assert_eq!(listed("all").await?, ["imap"]);
+    never_there(&scan).await?;
+    let gone = item(paperless, &json!({ "doc_id": 999 }));
+    same_as_gone(&scan, &gone).await?;
+    restore(&file).await?;
+    delete(&alice, &document).await?;
+    same_as_gone(&scan, &gone).await?;
+    restore(&document).await?;
+    assert_eq!(listed("imported").await?.len(), 2);
+
+    // Deleted for good, it is dismissed as soon as nothing is left of the record. Then an assistant can import it again.
+    let document = saved(&receipt).await?;
+    delete(&alice, &document).await?;
+    delete_now(&alice, &document).await?;
+    never_there(&receipt).await?;
+    assert_eq!(clean_up(env).await?, 1);
+    assert_eq!(listed("dismissed").await?, ["imap"]);
+    env.tool_ok(&jwt, "import_plugin_items", import(&[&receipt]))
+        .await?;
+    assert_eq!(listed("imported").await?.len(), 2);
+
+    // The items of somebody else are not there either.
+    let bob = env.bob_jwt()?;
+    for (tool, args) in [
+        ("get_plugin_item", json!({ "item": receipt })),
+        ("import_plugin_items", import(&[&receipt])),
+        ("manage_plugin", hide(&receipt)),
+    ] {
+        env.tool_err(&bob, tool, args, "NOT_FOUND").await?;
+    }
     Ok(())
 }

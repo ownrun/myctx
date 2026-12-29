@@ -1,9 +1,9 @@
 mod cache;
 mod feed;
 mod import;
+mod item;
 mod locks;
 mod management;
-pub mod old_items;
 mod scheduler;
 #[cfg(test)]
 mod tests;
@@ -18,8 +18,7 @@ pub use management::TestFailure;
 use myctx_blobs::BlobStore;
 use myctx_caller::{AuthUser, Caller, ErrorCode, ServiceError};
 use myctx_db::db::DbPools;
-pub use myctx_plugin_api::{Asked, ItemRef, Query};
-use myctx_plugin_api::{Connection, Limits, Login, Plugin};
+use myctx_plugin_api::{Connection, ItemRef, Limits, Login, Plugin, PluginError};
 use myctx_records::Records;
 use myctx_records::imports::ImportLink;
 use myctx_types::{ExternalKey, PluginKind, PluginUuid, RecordUuid, UserId};
@@ -28,7 +27,7 @@ pub use types::{
     EmailFeedCounts, EmailFeedHit, EmailFeedOutcome, EmailFeedPluginStatus, EmailFeedRequest,
     EmailImportStatus, EmailThreadMember, ImportEmailStatus, ImportOptions, ImportOutcome,
     ImportRequest, Original, PluginImportStats, PluginImportedEmailSummary, PluginsHandle,
-    PreviewOutcome, SearchOutcome, SyncAuditContext, SyncOutcome,
+    PreviewOutcome, SyncAuditContext, SyncOutcome,
 };
 
 use self::cache::{
@@ -39,7 +38,7 @@ use crate::store::{
     AuditEvent, PluginAuditAction, PluginRecord, get_user_plugin, insert_audit_event,
     undismiss_triage_key,
 };
-use crate::{Connections, Plugins};
+use crate::{Connections, Plugins, service_error};
 
 /// The app that the history shows for a sync.
 const SYNC_ACTOR: &str = "email-sync";
@@ -186,26 +185,30 @@ impl PluginSyncEngine {
         }
     }
 
+    /// Anybody can write the text of an item, so the plugin in it can belong to somebody else.
+    async fn plugin_of_item(
+        &self,
+        auth: &AuthUser,
+        plugin_id: PluginUuid,
+    ) -> Result<PluginRecord, ServiceError> {
+        get_user_plugin(&self.connections, &auth.caller, plugin_id)
+            .await?
+            .ok_or_else(|| service_error(PluginError::NotFound))
+    }
+
     /// The plugin, its system and its login, if the person may use it now.
     async fn open_plugin(
         &self,
         auth: &AuthUser,
         plugin_id: PluginUuid,
-        kind: PluginKind,
     ) -> Result<(PluginRecord, &dyn Plugin, Login), ServiceError> {
-        let system = self.system(kind)?;
-        let words = system.wording();
-        let plugin = get_user_plugin(&self.connections, &auth.caller, plugin_id)
-            .await?
-            .ok_or_else(|| ServiceError::tool(ErrorCode::NotFound, words.not_found))?;
-        if plugin.kind != kind {
+        let plugin = self.plugin_of_item(auth, plugin_id).await?;
+        let system = self.system(plugin.kind)?;
+        if !plugin.enabled {
             return Err(ServiceError::tool(
                 ErrorCode::InvalidInput,
-                words.other_kind,
+                system.wording().paused,
             ));
-        }
-        if !plugin.enabled {
-            return Err(ServiceError::tool(ErrorCode::InvalidInput, words.paused));
         }
         let login = plugin.open_login(self.pools.keys())?;
         Ok((plugin, system, login))

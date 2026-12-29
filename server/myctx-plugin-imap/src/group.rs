@@ -7,11 +7,22 @@ use myctx_email::{
 };
 use myctx_plugin_api::{Conversation, ItemRef, ListedItem, Member, PluginError};
 use myctx_types::{ExternalKey, ImapFolder, ImapMessageFetchRef, ImapUidValidity, PluginUuid};
+use serde::{Deserialize, Serialize};
 
 use crate::client::ImapSearchHit;
 use crate::email::{
     ThreadIdMember, compute_external_key_from_message_id, compute_thread_id_for_sorted_members,
 };
+
+/// How a list names a mail.
+#[derive(Serialize, Deserialize)]
+pub struct MailItem {
+    #[serde(flatten)]
+    place: ImapMessageFetchRef,
+    /// The end of its import key, to hide it without asking the server. Only a mail with a `Message-ID` has one here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hash: Option<String>,
+}
 
 /// One message of a list, before it is part of a conversation.
 pub struct Listed {
@@ -32,10 +43,16 @@ impl Listed {
             .as_deref()
             .and_then(|id| compute_external_key_from_message_id(plugin_id, id))
             .and_then(|key| ExternalKey::try_new(key).ok());
-        let item = ItemRef::of(&ImapMessageFetchRef {
-            folder: folder.clone(),
-            uid: hit.uid,
-            uidvalidity,
+        let item = ItemRef::of(&MailItem {
+            place: ImapMessageFetchRef {
+                folder: folder.clone(),
+                uid: hit.uid,
+                uidvalidity,
+            },
+            hash: key
+                .as_ref()
+                .and_then(|key| key.rsplit_once(':'))
+                .map(|(_, hash)| hash.to_owned()),
         })?;
         Ok(Self { item, hit, key })
     }

@@ -1,19 +1,19 @@
+use std::num::NonZeroU32;
 use std::sync::Arc;
 
-use jiff::Timestamp;
-use jiff::civil::Date;
-use jiff::tz::TimeZone;
+use anyhow::Context as _;
 use myctx_plugin_api::{
-    Asked, Connection, Content, DocumentDetails, Draft, ItemRef, ListedItem, Login, Named, Page,
-    Plugin, PluginError, Preview, Query, Reason, Settings, Tested, Wish, Wording,
+    Asked, Connection, Content, DocumentDetails, Draft, ItemRef, ListedItem, Login, Page, Plugin,
+    PluginError, Preview, Query, Reason, Settings, Tested, Wish, Wording,
 };
 use myctx_types::{
     BoxFuture, ExternalKey, PaperlessDocId, PaperlessDocumentRef, PluginKind, PluginUuid,
 };
+use serde::Deserialize as _;
 use serde_json::{Map, Value};
 
 use crate::client::{
-    PaperlessDocumentDetail, PaperlessDocumentSummary, PaperlessTransport,
+    PaperlessDocumentDetail, PaperlessDocumentSummary, PaperlessPlace, PaperlessTransport,
     format_paperless_external_key, format_paperless_external_uri,
     prepare_paperless_document_for_import,
 };
@@ -21,8 +21,6 @@ use crate::login::PaperlessCredentials;
 use crate::settings::PaperlessPluginConfig;
 
 static WORDING: Wording = Wording {
-    not_found: "Paperless plugin not found.",
-    other_kind: "This plugin is not a Paperless server.",
     paused: "Paperless plugin is paused; enable it in Settings before accessing documents.",
     login_locked: "Unable to unlock saved Paperless credentials.",
     login_lost: "Unable to decrypt existing Paperless credentials; please enter a new API token.",
@@ -116,13 +114,22 @@ impl Plugin for PaperlessPlugin {
     ) -> BoxFuture<'a, Result<Page, PluginError>> {
         Box::pin(async move {
             let (settings, login) = open(connection)?;
+            let place = match &query.after {
+                Some(after) => PaperlessPlace::deserialize(after).map_err(|err| {
+                    PluginError::Invalid(format!("This is no place in a list of documents: {err}."))
+                })?,
+                None => PaperlessPlace {
+                    page: NonZeroU32::MIN,
+                    size: query.limit,
+                },
+            };
             let found = self
                 .transport
                 .list_documents(
                     &settings,
                     &login,
                     query.text.as_deref(),
-                    query.limit,
+                    place,
                     &connection.limits.allowed_private_hosts,
                 )
                 .await?;
@@ -130,12 +137,19 @@ impl Plugin for PaperlessPlugin {
                 items: found
                     .documents
                     .into_iter()
-                    .filter(|document| in_time(document.created, query))
                     .map(|document| listed(connection.id, document))
                     .collect::<Result<_, _>>()?,
-                total: usize::try_from(found.total_count).unwrap_or(usize::MAX),
-                has_more: found.has_more,
-                ..Page::default()
+                next: found
+                    .has_more
+                    .then(|| {
+                        serde_json::to_value(PaperlessPlace {
+                            page: place.page.saturating_add(1),
+                            ..place
+                        })
+                    })
+                    .transpose()
+                    .context("a place has no JSON")?,
+                folder: None,
             })
         })
     }
@@ -149,9 +163,6 @@ impl Plugin for PaperlessPlugin {
             let (_, document) = self.document(connection, item).await?;
             let key = key(connection.id, document.doc_id)?;
             Ok(Preview {
-                item: ItemRef::of(&PaperlessDocumentRef {
-                    doc_id: document.doc_id,
-                })?,
                 saved_keys: vec![key.as_str().to_owned()],
                 in_conversations: false,
                 key,
@@ -162,6 +173,7 @@ impl Plugin for PaperlessPlugin {
                 reply_to: None,
                 date: document.created,
                 message_id: None,
+                folder: None,
                 text: document.content,
                 text_of_file: true,
                 files: Vec::new(),
@@ -189,6 +201,11 @@ impl Plugin for PaperlessPlugin {
                     "A Paperless-ngx server has no conversations.".to_owned(),
                 ));
             };
+            if wish.only_files.is_some() {
+                return Err(PluginError::Invalid(
+                    "`attachment_indices` is only for a mail.".to_owned(),
+                ));
+            }
             let (settings, document) = self.document(connection, item).await?;
             let doc_id = document.doc_id;
             let mut draft = prepare_paperless_document_for_import(
@@ -223,22 +240,9 @@ impl Plugin for PaperlessPlugin {
         })
     }
 
-    fn key(&self, plugin: PluginUuid, named: &Named) -> Result<ExternalKey, PluginError> {
-        match named {
-            Named::Item(item) => key(plugin, item.read::<PaperlessDocumentRef>()?.doc_id),
-            Named::Key(text) => text
-                .strip_prefix(&format!("paperless:{}:", plugin.as_uuid().simple()))
-                .filter(|number| !number.starts_with(['0', '+']))
-                .and_then(|number| number.parse().ok())
-                .and_then(PaperlessDocId::new)
-                .ok_or_else(|| {
-                    PluginError::Invalid(
-                        "Invalid `external_key`: expected plugin-bound `paperless:<plugin32>:<doc_id>` key."
-                            .to_owned(),
-                    )
-                })
-                .and_then(|doc_id| key(plugin, doc_id)),
-        }
+    fn key(&self, plugin: PluginUuid, item: &ItemRef) -> Result<Option<ExternalKey>, PluginError> {
+        let PaperlessDocumentRef { doc_id } = item.read()?;
+        key(plugin, doc_id).map(Some)
     }
 
     fn explain(&self, err: &PluginError) -> &'static str {
@@ -270,18 +274,6 @@ impl PaperlessPlugin {
         }
         Ok((settings, document))
     }
-}
-
-/// The server cannot filter by date, so this does. A document without a date always stays.
-fn in_time(created: Option<Timestamp>, query: &Query) -> bool {
-    let Some(day) = created.map(utc_date) else {
-        return true;
-    };
-    query.since.is_none_or(|since| day >= since) && query.before.is_none_or(|before| day < before)
-}
-
-fn utc_date(at: Timestamp) -> Date {
-    TimeZone::UTC.to_datetime(at).date()
 }
 
 fn listed(
@@ -329,21 +321,19 @@ mod tests {
     }
 
     #[test]
-    fn a_key_belongs_to_one_connection_and_document() -> anyhow::Result<()> {
-        let (server, other) = (PluginUuid::now_v7(), PluginUuid::now_v7());
-        let doc_id = PaperlessDocId::try_new(418)?;
-        let valid = format!("paperless:{}:418", server.as_uuid().simple());
-        let named = Named::Key(valid.clone());
-        assert_eq!(plugin().key(server, &named)?.as_str(), valid);
-        let item = Named::Item(ItemRef::of(&PaperlessDocumentRef { doc_id })?);
-        assert_eq!(plugin().key(server, &item)?.as_str(), valid);
-        assert!(plugin().key(other, &named).is_err());
-        ["0", "0418", "+418", "1234567890123", "418abc", "", " 418"]
-            .into_iter()
-            .for_each(|bad| {
-                let key = format!("paperless:{}:{bad}", server.as_uuid().simple());
-                assert!(plugin().key(server, &Named::Key(key)).is_err(), "{bad:?}");
-            });
+    fn a_key_names_the_connection_and_the_document() -> anyhow::Result<()> {
+        let server = PluginUuid::now_v7();
+        let key = |item: Value| plugin().key(server, &ItemRef::of(&item)?);
+        let expected = format!("paperless:{}:418", server.as_uuid().simple());
+        let found = key(serde_json::json!({ "doc_id": 418 }))?.context("no key")?;
+        assert_eq!(found.as_str(), expected);
+        [
+            serde_json::json!({ "doc_id": 0 }),
+            serde_json::json!({ "doc_id": 1_234_567_890_123_u64 }),
+            serde_json::json!({ "folder": "INBOX", "uid": 418, "uidvalidity": 9001 }),
+        ]
+        .into_iter()
+        .for_each(|bad| assert!(key(bad.clone()).is_err(), "{bad}"));
         Ok(())
     }
 
@@ -425,7 +415,7 @@ mod tests {
             _cfg: &'a PaperlessPluginConfig,
             _creds: &'a PaperlessCredentials,
             _query: Option<&'a str>,
-            _limit: usize,
+            _place: PaperlessPlace,
             _allowed_private_hosts: &'a [String],
         ) -> BoxFuture<'a, Result<PaperlessListResult, PluginError>> {
             Box::pin(async { Err(PluginError::NotFound) })

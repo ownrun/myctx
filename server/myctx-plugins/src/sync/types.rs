@@ -2,11 +2,11 @@ use std::sync::Arc;
 
 use jiff::Timestamp;
 use jiff::civil::Date;
-use myctx_plugin_api::{Asked, Preview};
+use myctx_plugin_api::Preview;
 use myctx_records::imports::ImportLink;
 use myctx_types::{
-    AuditReason, DocumentTitle, ExternalKey, ImapFolder, ImapUid, ImapUidValidity, PaperlessDocId,
-    PluginKind, PluginName, PluginUuid, RecordPrefix, RecordUuid, SpaceName, UserId, Username,
+    AuditReason, DocumentTitle, ExternalKey, ImapFolder, PluginItem, PluginKind, PluginName,
+    PluginUuid, RecordPrefix, RecordUuid, SpaceName, UserId, Username,
 };
 pub use myctx_types::{EmailImportStatus, ImportEmailStatus};
 use serde::Serialize;
@@ -45,9 +45,7 @@ pub struct SyncOutcome {
 /// One chronological member inside a grouped email conversation (`thread_count >= 2`).
 #[derive(Debug, Clone, Serialize)]
 pub struct EmailThreadMember {
-    pub uid: Option<ImapUid>,
-    pub uidvalidity: Option<ImapUidValidity>,
-    pub folder: Option<ImapFolder>,
+    pub item: PluginItem,
     pub from: String,
     pub subject: String,
     pub date: Option<Timestamp>,
@@ -59,20 +57,7 @@ pub struct EmailThreadMember {
     pub matched: bool,
 }
 
-/// One page of what a person looked for in one plugin.
-#[derive(Debug, Clone)]
-pub struct SearchOutcome {
-    pub plugin_id: PluginUuid,
-    pub plugin_name: PluginName,
-    pub folder: Option<ImapFolder>,
-    pub uidvalidity: Option<ImapUidValidity>,
-    pub total_matches: usize,
-    pub messages: Vec<EmailFeedHit>,
-    /// `before_uid` for the next page, if there is one.
-    pub next_before_uid: Option<ImapUid>,
-}
-
-/// Request parameters for `PluginSyncEngine::fetch_email_feed` / `fetch_plugins_feed`.
+/// What to look for in the plugins of a person.
 #[derive(Clone, Default)]
 pub struct EmailFeedRequest {
     pub plugin_id: Option<PluginUuid>,
@@ -80,10 +65,11 @@ pub struct EmailFeedRequest {
     pub folder: Option<ImapFolder>,
     pub query: Option<String>,
     pub from: Option<String>,
-    pub subject: Option<String>,
     pub since: Option<Date>,
     pub before: Option<Date>,
-    pub unseen_only: bool,
+    pub status: Option<EmailImportStatus>,
+    /// [`EmailFeedOutcome::next_cursor`] of the page before.
+    pub cursor: Option<String>,
     pub limit: usize,
     pub refresh: bool,
 }
@@ -96,10 +82,10 @@ impl std::fmt::Debug for EmailFeedRequest {
             .field("folder", &self.folder)
             .field("query", &self.query.as_ref().map(|_| "[REDACTED]"))
             .field("from", &self.from.as_ref().map(|_| "[REDACTED]"))
-            .field("subject", &self.subject.as_ref().map(|_| "[REDACTED]"))
             .field("since", &self.since)
             .field("before", &self.before)
-            .field("unseen_only", &self.unseen_only)
+            .field("status", &self.status)
+            .field("cursor", &self.cursor)
             .field("limit", &self.limit)
             .field("refresh", &self.refresh)
             .finish()
@@ -113,7 +99,6 @@ pub struct EmailFeedPluginStatus {
     pub plugin_name: PluginName,
     pub kind: PluginKind,
     pub folder: Option<ImapFolder>,
-    pub uidvalidity: Option<ImapUidValidity>,
     pub ok: bool,
     pub error: Option<String>,
     pub hit_count: usize,
@@ -126,7 +111,6 @@ impl EmailFeedPluginStatus {
         plugin_name: PluginName,
         kind: PluginKind,
         folder: Option<ImapFolder>,
-        uidvalidity: Option<ImapUidValidity>,
         hit_count: usize,
     ) -> Self {
         Self {
@@ -134,7 +118,6 @@ impl EmailFeedPluginStatus {
             plugin_name,
             kind,
             folder,
-            uidvalidity,
             ok: true,
             error: None,
             hit_count,
@@ -154,7 +137,6 @@ impl EmailFeedPluginStatus {
             plugin_name,
             kind,
             folder,
-            uidvalidity: None,
             ok: false,
             error: Some(error.into()),
             hit_count: 0,
@@ -179,9 +161,8 @@ pub struct EmailFeedHit {
     pub plugin_id: PluginUuid,
     pub plugin_name: PluginName,
     pub kind: PluginKind,
-    pub folder: Option<ImapFolder>,
-    pub uidvalidity: Option<ImapUidValidity>,
-    pub uid: Option<ImapUid>,
+    /// Of a conversation, the newest mail.
+    pub item: PluginItem,
     pub from: String,
     pub to: String,
     pub subject: String,
@@ -194,7 +175,6 @@ pub struct EmailFeedHit {
     pub import_status: EmailImportStatus,
     pub existing_document_id: Option<RecordUuid>,
     pub existing_space: Option<SpaceName>,
-    pub doc_id: Option<PaperlessDocId>,
     pub correspondent: Option<String>,
     pub document_type: Option<String>,
     pub paperless_tags: Option<Vec<String>>,
@@ -207,15 +187,15 @@ pub struct EmailFeedHit {
     pub thread_messages: Vec<EmailThreadMember>,
 }
 
-/// Unified multi-mailbox live email feed response returned by `PluginSyncEngine::fetch_email_feed`.
+/// One page of what a person looked for. It has a part of each plugin.
 #[derive(Debug, Clone)]
 pub struct EmailFeedOutcome {
     pub cached: bool,
     pub plugins: Vec<EmailFeedPluginStatus>,
     pub counts: EmailFeedCounts,
     pub messages: Vec<EmailFeedHit>,
-    pub next_before: Option<Date>,
-    pub has_more: bool,
+    /// Missing at the end. There can be more, although this page is empty.
+    pub next_cursor: Option<String>,
 }
 
 impl EmailFeedOutcome {
@@ -225,8 +205,7 @@ impl EmailFeedOutcome {
             plugins,
             counts: EmailFeedCounts::default(),
             messages: Vec::new(),
-            next_before: None,
-            has_more: false,
+            next_cursor: None,
         }
     }
 }
@@ -236,6 +215,7 @@ impl EmailFeedOutcome {
 pub struct PreviewOutcome {
     pub plugin_id: PluginUuid,
     pub plugin_name: PluginName,
+    pub kind: PluginKind,
     /// `text` is cut to the length that was asked for.
     pub preview: Preview,
     pub total_chars: usize,
@@ -264,10 +244,8 @@ pub struct ImportOptions {
 /// What to import as one document.
 #[derive(Debug, Clone)]
 pub struct ImportRequest {
-    pub plugin_id: PluginUuid,
-    /// Refuse a plugin of another kind.
-    pub kind: PluginKind,
-    pub asked: Asked,
+    /// One item, or the mails of one conversation.
+    pub items: Vec<PluginItem>,
     pub options: ImportOptions,
     /// Whether to save files, instead of what the plugin does.
     pub files: Option<bool>,
@@ -277,6 +255,7 @@ pub struct ImportRequest {
 
 #[derive(Debug, Clone)]
 pub struct ImportOutcome {
+    pub kind: PluginKind,
     pub outcome: ImportEmailStatus,
     pub document_id: RecordUuid,
     pub space: SpaceName,

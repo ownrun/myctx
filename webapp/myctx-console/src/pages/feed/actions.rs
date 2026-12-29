@@ -4,24 +4,21 @@ use std::sync::atomic::Ordering;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_console_api::plugins::{
-    EmailFeedHitView, EmailFeedPayload, EmailImportPayload, EmailImportStatusWire,
-    EmailPreviewPayload, EmailThreadImportPayload, EmailThreadMemberView, EmailTriagePayload,
-    ImportEmailOutcomeView, ImportEmailStatusWire, PaperlessImportPayload, PaperlessPreviewPayload,
-    PaperlessTriagePayload, PluginKindWire, ThreadMessageInput,
+    EmailFeedHitView, EmailImportStatusWire, EmailThreadMemberView, ImportEmailStatusWire,
+    ItemImportPayload, ItemPreviewPayload, ItemPreviewView, ItemSearchPayload, ItemsPayload,
+    PluginKindWire,
 };
-use myctx_types::{
-    AuditReason, ImapFolder, MAX_THREAD_IMPORT_MESSAGES, PluginUuid, RecordUuid, SpaceName,
-};
+use myctx_types::{ImapFolder, PluginItem, RecordUuid, SpaceName};
 
 use super::model::{
-    CustomImportInput, DEFAULT_PREVIEW_BODY_CHARS, FeedItemKey, FeedToast, FeedUndoEntry,
+    CustomImportFields, CustomImportInput, DEFAULT_PREVIEW_BODY_CHARS, FeedToast, apply_statuses,
     apply_thread_import_result, build_custom_import_fields, chain_count,
-    default_attachment_selection, dismiss_hit_on_server, email_preview_key, hit_doc_id, hit_key,
-    is_email_chain, left_out_note, member_preview_key, next_triage_candidate,
-    paperless_preview_key, recompute_thread_aggregate, resolve_cached_external_key,
+    default_attachment_selection, has_new, is_email_chain, items_to_import, items_with_status,
+    left_out_note, mails, merge_plugin_statuses, next_triage_candidate, recompute_thread_aggregate,
+    same_mails,
 };
 use super::state::FeedState;
-use crate::api::ApiClientError;
+use crate::api::{ApiClientError, ConsoleApi};
 use crate::routes::{FeedStatusFilter, FlashMessage, LinkRelationPreset, is_auth_redirect_error};
 
 impl FeedState {
@@ -30,12 +27,22 @@ impl FeedState {
         // Cancel any earlier in-flight feed read and clear its spinners so it cannot clobber the
         // mutated local state.
         let _ = self.feed_gen.next_token();
+        let refreshing = self.refreshing.try_get_untracked() == Some(true);
+        let first_page = refreshing || self.loading.try_get_untracked() == Some(true);
         let _ = self.set_loading.try_set(false);
         let _ = self.set_refreshing.try_set(false);
         let _ = self.set_loading_more.try_set(false);
+        if first_page {
+            // The list still has the rows of the search before, and no next page.
+            self.fetch_feed(refreshing, false);
+        }
     }
 
     pub(super) fn fetch_feed(self, refresh: bool, append: bool) {
+        let cursor = self.next_cursor.get_untracked().filter(|_| append);
+        if append && cursor.is_none() {
+            return;
+        }
         if self.plugins.get_untracked().is_empty() {
             let _ = self.feed_gen.next_token();
             self.set_loading.set(false);
@@ -43,8 +50,7 @@ impl FeedState {
             self.set_loading_more.set(false);
             self.set_all_messages.set(Vec::new());
             self.set_plugin_statuses.set(Vec::new());
-            self.set_has_more.set(false);
-            self.set_next_before.set(None);
+            self.set_next_cursor.set(None);
             return;
         }
         let Some(client) = self.api_store.try_get_value() else {
@@ -60,12 +66,16 @@ impl FeedState {
             return;
         };
         self.set_feed_error.set(None);
+        if !append {
+            // The selected rows and the next page belong to the old search.
+            self.set_batch_keys.set(HashSet::new());
+            self.set_next_cursor.set(None);
+        }
         if append {
             self.set_loading_more.set(true);
         } else if refresh {
             self.set_refreshing.set(true);
-            self.set_email_cache.set(HashMap::new());
-            self.set_paperless_cache.set(HashMap::new());
+            self.set_preview_cache.set(HashMap::new());
         } else {
             self.set_loading.set(true);
         }
@@ -74,13 +84,8 @@ impl FeedState {
         let folder = self.selected_folder.get_untracked();
         let kind = self.selected_kind.get_untracked();
         let q = self.route_query.get_untracked();
-        let before = if append {
-            self.next_before.get_untracked()
-        } else {
-            None
-        };
 
-        let payload = EmailFeedPayload {
+        let payload = ItemSearchPayload {
             plugin_id: src_id,
             kind: if src_id.is_none() { kind } else { None },
             folder: if src_id.is_some() {
@@ -89,13 +94,14 @@ impl FeedState {
                 None
             },
             query: q.filter(|s| !s.trim().is_empty()),
-            before,
+            cursor,
             limit: Some(30),
             refresh,
+            ..ItemSearchPayload::default()
         };
 
         spawn_local(async move {
-            let res = client.plugins_feed(&payload).await;
+            let res = client.search_plugin_items(&payload).await;
             if !alive_tok.load(Ordering::Acquire) {
                 return;
             }
@@ -108,29 +114,35 @@ impl FeedState {
             if !is_latest_fetch {
                 return;
             }
-            // Discard stale snapshot if a mutation succeeded while this feed request was in flight.
+            // Ask again if a mutation succeeded while this feed request was in flight.
             if mut_rev_arc.load(Ordering::Acquire) != mut_rev_start {
+                self.fetch_feed(refresh, append);
                 return;
             }
             match res {
                 Ok(data) => {
-                    let _ = self.set_plugin_statuses.try_set(data.plugins);
-                    let _ = self.set_next_before.try_set(data.next_before);
-                    let _ = self.set_has_more.try_set(data.has_more);
+                    let _ = self.set_next_cursor.try_set(data.next_cursor);
                     if append {
+                        let _ = self
+                            .set_plugin_statuses
+                            .try_update(|known| merge_plugin_statuses(known, data.plugins));
                         let _ = self.set_all_messages.try_update(|existing| {
-                            let seen: HashSet<FeedItemKey> = existing.iter().map(hit_key).collect();
-                            data.messages.into_iter().for_each(|msg| {
-                                if !seen.contains(&hit_key(&msg)) {
-                                    existing.push(msg);
-                                }
-                            });
+                            let seen: HashSet<PluginItem> =
+                                existing.iter().map(|m| m.item.clone()).collect();
+                            let more = data.messages.into_iter();
+                            existing.extend(more.filter(|m| !seen.contains(&m.item)));
+                            // Each plugin goes on from its own place, so the next page can have newer items.
+                            existing.sort_by_key(|m| std::cmp::Reverse(m.date));
                         });
                     } else {
-                        let still_selected = self
-                            .selected_key
-                            .get_untracked()
-                            .is_some_and(|sel| data.messages.iter().any(|m| hit_key(m) == sel));
+                        let _ = self.set_plugin_statuses.try_set(data.plugins);
+                        let still_selected = self.selected_key.get_untracked().is_some_and(|sel| {
+                            let shown = self.selected_hit.get_untracked();
+                            data.messages.iter().any(|new| {
+                                new.item == sel
+                                    && shown.as_ref().is_none_or(|old| same_mails(old, new))
+                            })
+                        });
                         let _ = self.set_all_messages.try_set(data.messages);
                         if !still_selected {
                             self.clear_preview();
@@ -148,13 +160,10 @@ impl FeedState {
         });
     }
 
-    pub(super) fn load_thread_member_preview(
-        self,
-        plugin_id: PluginUuid,
-        member: EmailThreadMemberView,
-    ) {
-        let m_key = member_preview_key(plugin_id, &member);
-        if let Some(cached) = self.email_cache.get_untracked().get(&m_key).cloned() {
+    pub(super) fn load_thread_member_preview(self, m_key: PluginItem) {
+        if let Some(ItemPreviewView::Imap(cached)) =
+            self.preview_cache.get_untracked().get(&m_key).cloned()
+        {
             self.set_thread_previews.update(|m| {
                 m.insert(m_key, cached);
             });
@@ -178,14 +187,12 @@ impl FeedState {
         self.set_thread_errors.update(|m| {
             m.remove(&m_key);
         });
-        let req = EmailPreviewPayload {
-            folder: member.folder,
-            uid: member.uid,
-            uidvalidity: member.uidvalidity,
+        let req = ItemPreviewPayload {
+            item: m_key.clone(),
             max_body_chars: Some(DEFAULT_PREVIEW_BODY_CHARS),
         };
         spawn_local(async move {
-            let res = client.preview_plugin_email(plugin_id, &req).await;
+            let res = client.preview_plugin_item(&req).await;
             if !alive_tok.load(Ordering::Acquire)
                 || preview_gen_arc.load(Ordering::Acquire) != expected_seq
             {
@@ -196,12 +203,14 @@ impl FeedState {
             });
             match res {
                 Ok(out) => {
-                    let _ = self.set_email_cache.try_update(|c| {
+                    let _ = self.set_preview_cache.try_update(|c| {
                         c.insert(m_key.clone(), out.clone());
                     });
-                    let _ = self.set_thread_previews.try_update(|m| {
-                        m.insert(m_key, out);
-                    });
+                    if let ItemPreviewView::Imap(mail) = out {
+                        let _ = self.set_thread_previews.try_update(|m| {
+                            m.insert(m_key, mail);
+                        });
+                    }
                 }
                 Err(err) => {
                     if is_auth_redirect_error(&err) {
@@ -216,8 +225,23 @@ impl FeedState {
         });
     }
 
+    fn show_preview(self, preview: ItemPreviewView) {
+        match preview {
+            ItemPreviewView::Imap(mail) => {
+                let _ = self
+                    .set_selected_attachments
+                    .try_set(default_attachment_selection(&mail.attachments));
+                let _ = self.set_email_preview.try_set(Some(mail));
+            }
+            ItemPreviewView::Paperless(scan) => {
+                let _ = self.set_paperless_save_pdf.try_set(scan.default_save_pdf);
+                let _ = self.set_paperless_preview.try_set(Some(scan));
+            }
+        }
+    }
+
     pub(super) fn select_hit(self, hit: EmailFeedHitView) {
-        let key = hit_key(&hit);
+        let key = hit.item.clone();
         let Some((seq, preview_gen_arc)) = self.preview_gen.next_token() else {
             return;
         };
@@ -236,60 +260,6 @@ impl FeedState {
         self.set_thread_previews.set(HashMap::new());
         self.set_thread_loading.set(HashSet::new());
         self.set_thread_errors.set(HashMap::new());
-
-        if hit.kind == PluginKindWire::Paperless {
-            if let Some(cached) = self.paperless_cache.get_untracked().get(&key).cloned() {
-                self.set_paperless_save_pdf.set(cached.default_save_pdf);
-                self.set_paperless_preview.set(Some(cached));
-                self.set_preview_loading.set(false);
-                return;
-            }
-            let Some(client) = self.api_store.try_get_value() else {
-                return;
-            };
-            let Some(alive_tok) = self.alive.token() else {
-                return;
-            };
-            let Some(doc_id) = hit_doc_id(&hit) else {
-                self.set_preview_loading.set(false);
-                self.set_preview_error.set(Some(
-                    "Missing Paperless document ID on feed item.".to_string(),
-                ));
-                return;
-            };
-            self.set_preview_loading.set(true);
-            let req = PaperlessPreviewPayload {
-                doc_id,
-                max_body_chars: Some(DEFAULT_PREVIEW_BODY_CHARS),
-            };
-            let plugin_id = hit.plugin_id;
-            spawn_local(async move {
-                let res = client.preview_paperless(plugin_id, &req).await;
-                if !alive_tok.load(Ordering::Acquire)
-                    || preview_gen_arc.load(Ordering::Acquire) != seq
-                {
-                    return;
-                }
-                let _ = self.set_preview_loading.try_set(false);
-                match res {
-                    Ok(out) => {
-                        let _ = self.set_paperless_save_pdf.try_set(out.default_save_pdf);
-                        let _ = self.set_paperless_cache.try_update(|c| {
-                            c.insert(key, out.clone());
-                        });
-                        let _ = self.set_paperless_preview.try_set(Some(out));
-                    }
-                    Err(err) => {
-                        if is_auth_redirect_error(&err) {
-                            let _ = self.on_auth_err.try_run(err);
-                        } else {
-                            let _ = self.set_preview_error.try_set(Some(err.message));
-                        }
-                    }
-                }
-            });
-            return;
-        }
 
         if is_email_chain(&hit) {
             self.set_preview_loading.set(false);
@@ -312,19 +282,16 @@ impl FeedState {
                 hit.thread_messages.last().cloned().into_iter().collect()
             };
             to_expand.into_iter().for_each(|member| {
-                let m_key = member_preview_key(hit.plugin_id, &member);
                 self.set_expanded_members.update(|s| {
-                    s.insert(m_key);
+                    s.insert(member.item.clone());
                 });
-                self.load_thread_member_preview(hit.plugin_id, member);
+                self.load_thread_member_preview(member.item);
             });
             return;
         }
 
-        if let Some(cached) = self.email_cache.get_untracked().get(&key).cloned() {
-            self.set_selected_attachments
-                .set(default_attachment_selection(&cached.attachments));
-            self.set_email_preview.set(Some(cached));
+        if let Some(cached) = self.preview_cache.get_untracked().get(&key).cloned() {
+            self.show_preview(cached);
             self.set_preview_loading.set(false);
             return;
         }
@@ -335,24 +302,13 @@ impl FeedState {
         let Some(alive_tok) = self.alive.token() else {
             return;
         };
-        let (Some(folder), Some(uid), Some(uidvalidity)) = (hit.folder, hit.uid, hit.uidvalidity)
-        else {
-            self.set_preview_loading.set(false);
-            self.set_preview_error.set(Some(
-                "Missing IMAP folder or message UID on feed item.".to_string(),
-            ));
-            return;
-        };
         self.set_preview_loading.set(true);
-        let req = EmailPreviewPayload {
-            folder,
-            uid,
-            uidvalidity,
+        let req = ItemPreviewPayload {
+            item: key.clone(),
             max_body_chars: Some(DEFAULT_PREVIEW_BODY_CHARS),
         };
-        let plugin_id = hit.plugin_id;
         spawn_local(async move {
-            let res = client.preview_plugin_email(plugin_id, &req).await;
+            let res = client.preview_plugin_item(&req).await;
             if !alive_tok.load(Ordering::Acquire) || preview_gen_arc.load(Ordering::Acquire) != seq
             {
                 return;
@@ -360,13 +316,10 @@ impl FeedState {
             let _ = self.set_preview_loading.try_set(false);
             match res {
                 Ok(out) => {
-                    let _ = self
-                        .set_selected_attachments
-                        .try_set(default_attachment_selection(&out.attachments));
-                    let _ = self.set_email_cache.try_update(|c| {
+                    let _ = self.set_preview_cache.try_update(|c| {
                         c.insert(key, out.clone());
                     });
-                    let _ = self.set_email_preview.try_set(Some(out));
+                    self.show_preview(out);
                 }
                 Err(err) => {
                     if is_auth_redirect_error(&err) {
@@ -379,75 +332,33 @@ impl FeedState {
         });
     }
 
-    fn update_hit_status(
-        self,
-        key: &FeedItemKey,
-        next_status: EmailImportStatusWire,
-        existing_doc: Option<RecordUuid>,
-        existing_space: Option<SpaceName>,
-    ) {
-        let key_owned = key.clone();
+    /// Change one row of the list.
+    fn update_hit(self, item: &PluginItem, change: impl Fn(&mut EmailFeedHitView)) {
+        // An answer that is still on its way does not know about the change.
+        let _ = self.feed_mutation_rev.next_token();
         let _ = self.set_all_messages.try_update(|list| {
-            list.iter_mut().for_each(|msg| {
-                if hit_key(msg) == key_owned {
-                    msg.import_status = next_status;
-                    if let Some(doc_id) = existing_doc {
-                        msg.existing_document_id = Some(doc_id);
-                    }
-                    if let Some(sp) = existing_space.clone() {
-                        msg.existing_space = Some(sp);
-                    }
-                }
-            });
+            list.iter_mut()
+                .filter(|hit| hit.item == *item)
+                .for_each(change);
         });
     }
 
-    fn update_thread_import(
+    fn update_imported(
         self,
-        key: &FeedItemKey,
-        covered: &HashSet<FeedItemKey>,
-        next_status: EmailImportStatusWire,
-        doc_id: RecordUuid,
+        hit: &PluginItem,
+        items: &[PluginItem],
+        status: EmailImportStatusWire,
+        document: RecordUuid,
         space: &SpaceName,
     ) {
-        let key_owned = key.clone();
-        let _ = self.set_all_messages.try_update(|list| {
-            list.iter_mut().for_each(|msg| {
-                if hit_key(msg) == key_owned {
-                    apply_thread_import_result(msg, covered, next_status, doc_id, space);
-                }
-            });
-        });
-    }
-
-    fn update_member_status(
-        self,
-        parent_key: &FeedItemKey,
-        m_key: &FeedItemKey,
-        next_status: EmailImportStatusWire,
-        existing_doc: Option<RecordUuid>,
-        existing_space: Option<SpaceName>,
-    ) {
-        let parent_owned = parent_key.clone();
-        let member_owned = m_key.clone();
-        let _ = self.set_all_messages.try_update(|list| {
-            list.iter_mut().for_each(|msg| {
-                if hit_key(msg) == parent_owned {
-                    let src_id = msg.plugin_id;
-                    msg.thread_messages.iter_mut().for_each(|m| {
-                        if member_preview_key(src_id, m) == member_owned {
-                            m.import_status = next_status;
-                            if let Some(doc_id) = existing_doc {
-                                m.existing_document_id = Some(doc_id);
-                            }
-                            if let Some(sp) = existing_space.clone() {
-                                m.existing_space = Some(sp);
-                            }
-                        }
-                    });
-                    recompute_thread_aggregate(msg);
-                }
-            });
+        self.update_hit(hit, |msg| {
+            if mails(msg).is_some() {
+                apply_thread_import_result(msg, items, status, document, space);
+            } else {
+                msg.import_status = status;
+                msg.existing_document_id = Some(document);
+                msg.existing_space = Some(space.clone());
+            }
         });
     }
 
@@ -463,15 +374,13 @@ impl FeedState {
         let Some(alive_tok) = self.alive.token() else {
             return;
         };
-        let key = hit_key(&hit);
-        let active_email_prev = self
-            .email_preview
-            .get_untracked()
-            .filter(|p| email_preview_key(p) == key);
+        let key = hit.item.clone();
+        let is_selected = self.selected_key.get_untracked().as_ref() == Some(&key);
+        let active_email_prev = self.email_preview.get_untracked().filter(|_| is_selected);
         let active_pl_prev = self
             .paperless_preview
             .get_untracked()
-            .filter(|p| paperless_preview_key(p) == key);
+            .filter(|_| is_selected);
 
         let base_title = if hit.kind == PluginKindWire::Paperless {
             active_pl_prev
@@ -509,7 +418,7 @@ impl FeedState {
         };
 
         let is_paperless = hit.kind == PluginKindWire::Paperless;
-        let is_chain = is_email_chain(&hit) && hit.thread_messages.len() >= 2;
+        let is_chain = mails(&hit).is_some();
         let c_count = chain_count(&hit);
         // Only apply preview-specific attachment/PDF overrides when the loaded preview matches
         // this exact hit; otherwise leave as None so server defaults apply safely.
@@ -531,15 +440,13 @@ impl FeedState {
             None
         };
 
-        let covered_thread_keys: HashSet<FeedItemKey> = if is_chain {
-            hit.thread_messages
-                .iter()
-                .take(MAX_THREAD_IMPORT_MESSAGES)
-                .map(|m| member_preview_key(hit.plugin_id, m))
-                .collect()
+        let items = items_to_import(&hit);
+        let save_files = if is_paperless {
+            pl_save_pdf
         } else {
-            HashSet::new()
+            Some(selected_att.as_ref().is_none_or(|v| !v.is_empty()))
         };
+        let req = import_payload(items.clone(), custom, save_files, selected_att);
 
         let next_after_triage =
             if use_preview_opts && self.selected_key.get_untracked().as_ref() == Some(&key) {
@@ -556,85 +463,7 @@ impl FeedState {
         }
 
         spawn_local(async move {
-            let res: Result<ImportEmailOutcomeView, ApiClientError> = if is_paperless {
-                match hit_doc_id(&hit) {
-                    Some(doc_id) => {
-                        let req = PaperlessImportPayload {
-                            doc_id,
-                            space: custom.space,
-                            prefix: custom.prefix,
-                            title: custom.title,
-                            tags: custom.tags,
-                            save_pdf: pl_save_pdf,
-                            link_to_id: custom.link_to_id,
-                            link_relation: custom.link_relation,
-                            link_note: custom.link_note,
-                            reason: AuditReason::try_new(
-                                "Selective Paperless import via web console",
-                            )
-                            .ok(),
-                        };
-                        client.import_paperless(hit.plugin_id, &req).await
-                    }
-                    None => Err(ApiClientError::local(
-                        "Missing Paperless document ID on feed item.",
-                    )),
-                }
-            } else if is_chain {
-                let messages: Vec<ThreadMessageInput> = hit
-                    .thread_messages
-                    .iter()
-                    .take(MAX_THREAD_IMPORT_MESSAGES)
-                    .map(|m| ThreadMessageInput {
-                        folder: m.folder.clone(),
-                        uid: m.uid,
-                        uidvalidity: m.uidvalidity,
-                    })
-                    .collect();
-                let req = EmailThreadImportPayload {
-                    messages,
-                    space: custom.space,
-                    prefix: custom.prefix,
-                    title: custom.title,
-                    tags: custom.tags,
-                    save_attachments: Some(true),
-                    link_to_id: custom.link_to_id,
-                    link_relation: custom.link_relation,
-                    link_note: custom.link_note,
-                    reason: AuditReason::try_new("Email chain import via web console").ok(),
-                };
-                client.import_plugin_email_thread(hit.plugin_id, &req).await
-            } else {
-                match (hit.folder.clone(), hit.uid, hit.uidvalidity) {
-                    (Some(folder), Some(uid), Some(uidvalidity)) => {
-                        let save_attachments = match &selected_att {
-                            Some(v) => Some(!v.is_empty()),
-                            None => Some(true),
-                        };
-                        let req = EmailImportPayload {
-                            folder,
-                            uid,
-                            uidvalidity,
-                            space: custom.space,
-                            prefix: custom.prefix,
-                            title: custom.title,
-                            tags: custom.tags,
-                            save_attachments,
-                            attachment_indices: selected_att,
-                            link_to_id: custom.link_to_id,
-                            link_relation: custom.link_relation,
-                            link_note: custom.link_note,
-                            reason: AuditReason::try_new("Selective email import via web console")
-                                .ok(),
-                        };
-                        client.import_plugin_email(hit.plugin_id, &req).await
-                    }
-                    _ => Err(ApiClientError::local(
-                        "Missing IMAP message UID on feed item.",
-                    )),
-                }
-            };
-
+            let res = client.import_plugin_items(&req).await;
             if !alive_tok.load(Ordering::Acquire) {
                 return;
             }
@@ -648,22 +477,7 @@ impl FeedState {
                     } else {
                         EmailImportStatusWire::Imported
                     };
-                    if is_chain {
-                        self.update_thread_import(
-                            &key,
-                            &covered_thread_keys,
-                            next_status,
-                            out.document_id,
-                            &out.space,
-                        );
-                    } else {
-                        self.update_hit_status(
-                            &key,
-                            next_status,
-                            Some(out.document_id),
-                            Some(out.space.clone()),
-                        );
-                    }
+                    self.update_imported(&key, &items, next_status, out.document_id, &out.space);
                     let _ = self.on_imported_doc.try_run(());
                     let msg_count = out.messages_imported.unwrap_or(c_count);
                     let label = match out.outcome {
@@ -723,31 +537,17 @@ impl FeedState {
         let Some(alive_tok) = self.alive.token() else {
             return;
         };
-        let p_key = hit_key(&hit);
-        let m_key = member_preview_key(hit.plugin_id, &member);
-        let space = Some(self.import_space.get_untracked());
-        let active_link = self.link_target_id.get_untracked();
-        let req = EmailImportPayload {
-            folder: member.folder,
-            uid: member.uid,
-            uidvalidity: member.uidvalidity,
-            space,
-            prefix: None,
-            title: None,
-            tags: Vec::new(),
-            save_attachments: Some(true),
-            attachment_indices: None,
-            link_to_id: active_link,
-            link_relation: active_link
-                .and_then(|_| LinkRelationPreset::EvidenceFor.to_link_relation().ok()),
-            link_note: None,
-            reason: AuditReason::try_new("Single message import from email chain via web console")
-                .ok(),
-        };
+        let space = self.import_space.get_untracked();
+        let req = import_payload(
+            vec![member.item.clone()],
+            self.without_questions(space),
+            Some(true),
+            None,
+        );
         self.set_mutating.set(true);
         self.set_action_error.set(None);
         spawn_local(async move {
-            let res = client.import_plugin_email(hit.plugin_id, &req).await;
+            let res = client.import_plugin_items(&req).await;
             if !alive_tok.load(Ordering::Acquire) {
                 return;
             }
@@ -760,13 +560,15 @@ impl FeedState {
                     } else {
                         EmailImportStatusWire::Imported
                     };
-                    self.update_member_status(
-                        &p_key,
-                        &m_key,
-                        next_status,
-                        Some(out.document_id),
-                        Some(out.space.clone()),
-                    );
+                    self.update_hit(&hit.item, |msg| {
+                        let members = msg.thread_messages.iter_mut();
+                        members.filter(|m| m.item == member.item).for_each(|m| {
+                            m.import_status = next_status;
+                            m.existing_document_id = Some(out.document_id);
+                            m.existing_space = Some(out.space.clone());
+                        });
+                        recompute_thread_aggregate(msg);
+                    });
                     let _ = self.on_imported_doc.try_run(());
                     let single_label = match out.outcome {
                         ImportEmailStatusWire::Created => {
@@ -794,22 +596,20 @@ impl FeedState {
         });
     }
 
-    pub(super) fn run_dismiss(self, hit: EmailFeedHitView, from_preview: bool) {
+    /// Hide a row, or show it again. For a conversation that means each of its mails that is not so yet.
+    pub(super) fn run_dismiss(self, hit: EmailFeedHitView, dismiss: bool, from_preview: bool) {
         let Some(client) = self.api_store.try_get_value() else {
             return;
         };
         let Some(alive_tok) = self.alive.token() else {
             return;
         };
-        let key = hit_key(&hit);
-        let active_prev = self.email_preview.get_untracked();
-        let cache_snapshot = self.email_cache.get_untracked();
-        let next_after_skip =
-            if from_preview && self.selected_key.get_untracked().as_ref() == Some(&key) {
-                next_triage_candidate(&self.visible_messages.get_untracked(), &key)
-            } else {
-                None
-            };
+        let key = hit.item.clone();
+        let next_hit = if from_preview && self.selected_key.get_untracked().as_ref() == Some(&key) {
+            next_triage_candidate(&self.visible_messages.get_untracked(), &key)
+        } else {
+            None
+        };
         if from_preview {
             self.set_mutating.set(true);
             self.set_action_error.set(None);
@@ -819,247 +619,14 @@ impl FeedState {
         }
 
         spawn_local(async move {
-            let out =
-                dismiss_hit_on_server(&client, &hit, active_prev.as_ref(), &cache_snapshot).await;
+            let res = self.set_dismissed(&client, &hit, dismiss).await;
             if !alive_tok.load(Ordering::Acquire) {
                 return;
             }
             let _ = self.set_mutating.try_set(false);
             let _ = self.set_row_busy_key.try_set(None);
-
-            out.fetched_previews.into_iter().for_each(|(k, prev)| {
-                let _ = self.set_email_cache.try_update(|c| {
-                    c.insert(k, prev);
-                });
-            });
-            let mut mutated = false;
-            if let Some(st) = out.whole_hit_status {
-                self.update_hit_status(&key, st, None, None);
-                mutated = true;
-            }
-            out.member_updates.into_iter().for_each(|(mk, st)| {
-                self.update_member_status(&key, &mk, st, None, None);
-                mutated = true;
-            });
-            if mutated {
-                self.mark_mutation_completed();
-            }
-
-            if let Some(err) = out.error {
-                if is_auth_redirect_error(&err) {
-                    let _ = self.on_auth_err.try_run(err);
-                    return;
-                }
-                if !out.undo_entries.is_empty() {
-                    self.set_toast(Some(FeedToast {
-                        text: format!("Partially skipped; failed: {}", err.message),
-                        undo_items: out.undo_entries,
-                        open_document_id: None,
-                    }));
-                } else if from_preview {
-                    let _ = self.set_action_error.try_set(Some(err.message));
-                } else {
-                    let _ = self.set_feed_error.try_set(Some(err.message));
-                }
-            } else if !out.undo_entries.is_empty() {
-                let skip_text = if hit.kind == PluginKindWire::Paperless {
-                    "Skipped document".to_string()
-                } else if is_email_chain(&hit) {
-                    format!("Skipped chain ({} messages)", chain_count(&hit))
-                } else {
-                    "Skipped message".to_string()
-                };
-                self.set_toast(Some(FeedToast {
-                    text: skip_text,
-                    undo_items: out.undo_entries,
-                    open_document_id: None,
-                }));
-                if from_preview
-                    && self.selected_key.get_untracked().as_ref() == Some(&key)
-                    && !matches!(
-                        self.status_filter.get_untracked(),
-                        FeedStatusFilter::All | FeedStatusFilter::Dismissed
-                    )
-                {
-                    if let Some(next_hit) = next_after_skip {
-                        self.select_hit(next_hit);
-                    } else {
-                        self.clear_preview();
-                    }
-                }
-            }
-        });
-    }
-
-    pub(super) fn run_undismiss(self, hit: EmailFeedHitView, from_preview: bool) {
-        let Some(client) = self.api_store.try_get_value() else {
-            return;
-        };
-        let Some(alive_tok) = self.alive.token() else {
-            return;
-        };
-        let key = hit_key(&hit);
-        let active_prev = self.email_preview.get_untracked();
-        let cache_snapshot = self.email_cache.get_untracked();
-        let next_after_restore =
-            if from_preview && self.selected_key.get_untracked().as_ref() == Some(&key) {
-                next_triage_candidate(&self.visible_messages.get_untracked(), &key)
-            } else {
-                None
-            };
-        if from_preview {
-            self.set_mutating.set(true);
-            self.set_action_error.set(None);
-        } else {
-            self.set_row_busy_key.set(Some(key.clone()));
-            self.set_feed_error.set(None);
-        }
-
-        spawn_local(async move {
-            let mut mutated = false;
-            let result: Result<(), ApiClientError> = if hit.kind == PluginKindWire::Paperless {
-                match hit_doc_id(&hit) {
-                    Some(doc_id) => client
-                        .undismiss_paperless(hit.plugin_id, &PaperlessTriagePayload { doc_id })
-                        .await
-                        .map(|resp| {
-                            self.update_hit_status(&key, resp.import_status, None, None);
-                            mutated = true;
-                        }),
-                    None => Err(ApiClientError::local(
-                        "Missing Paperless document ID on feed item.",
-                    )),
-                }
-            } else if is_email_chain(&hit) && hit.thread_messages.len() >= 2 {
-                let mut err_out = None;
-                for m in &hit.thread_messages {
-                    if m.import_status != EmailImportStatusWire::Dismissed {
-                        continue;
-                    }
-                    let m_key = member_preview_key(hit.plugin_id, m);
-                    let ext_key = match m.external_key.clone() {
-                        Some(k) => k,
-                        None => match cache_snapshot.get(&m_key).map(|p| p.external_key.clone()) {
-                            Some(k) => k,
-                            None => {
-                                let prev_req = EmailPreviewPayload {
-                                    folder: m.folder.clone(),
-                                    uid: m.uid,
-                                    uidvalidity: m.uidvalidity,
-                                    max_body_chars: Some(256),
-                                };
-                                match client.preview_plugin_email(hit.plugin_id, &prev_req).await {
-                                    Ok(prev) => {
-                                        let k = prev.external_key.clone();
-                                        let _ = self.set_email_cache.try_update(|c| {
-                                            c.insert(m_key.clone(), prev);
-                                        });
-                                        k
-                                    }
-                                    Err(err) => {
-                                        err_out = Some(err);
-                                        break;
-                                    }
-                                }
-                            }
-                        },
-                    };
-                    match client
-                        .undismiss_plugin_email(
-                            hit.plugin_id,
-                            &EmailTriagePayload {
-                                external_key: ext_key,
-                            },
-                        )
-                        .await
-                    {
-                        Ok(resp) => {
-                            self.update_member_status(&key, &m_key, resp.import_status, None, None);
-                            mutated = true;
-                        }
-                        Err(err) => {
-                            err_out = Some(err);
-                            break;
-                        }
-                    }
-                }
-                match err_out {
-                    Some(e) => Err(e),
-                    None => Ok(()),
-                }
-            } else {
-                let ext_res = match resolve_cached_external_key(
-                    &hit,
-                    active_prev.as_ref(),
-                    &cache_snapshot,
-                ) {
-                    Some(k) => Ok(k),
-                    None => match (hit.folder.clone(), hit.uid, hit.uidvalidity) {
-                        (Some(folder), Some(uid), Some(uidvalidity)) => {
-                            let prev_req = EmailPreviewPayload {
-                                folder,
-                                uid,
-                                uidvalidity,
-                                max_body_chars: Some(256),
-                            };
-                            client
-                                .preview_plugin_email(hit.plugin_id, &prev_req)
-                                .await
-                                .map(|prev| {
-                                    let k = prev.external_key.clone();
-                                    let _ = self.set_email_cache.try_update(|c| {
-                                        c.insert(key.clone(), prev);
-                                    });
-                                    k
-                                })
-                        }
-                        _ => Err(ApiClientError::local(
-                            "Missing IMAP message UID on feed item.",
-                        )),
-                    },
-                };
-                match ext_res {
-                    Ok(ext_key) => client
-                        .undismiss_plugin_email(
-                            hit.plugin_id,
-                            &EmailTriagePayload {
-                                external_key: ext_key,
-                            },
-                        )
-                        .await
-                        .map(|resp| {
-                            self.update_hit_status(&key, resp.import_status, None, None);
-                            mutated = true;
-                        }),
-                    Err(err) => Err(err),
-                }
-            };
-
-            if !alive_tok.load(Ordering::Acquire) {
-                return;
-            }
-            let _ = self.set_mutating.try_set(false);
-            let _ = self.set_row_busy_key.try_set(None);
-            if mutated {
-                self.mark_mutation_completed();
-            }
-            match result {
-                Ok(()) => {
-                    let _ = self.on_flash.try_run(FlashMessage::ok("Restored to New."));
-                    if from_preview
-                        && self.selected_key.get_untracked().as_ref() == Some(&key)
-                        && !matches!(
-                            self.status_filter.get_untracked(),
-                            FeedStatusFilter::All | FeedStatusFilter::New
-                        )
-                    {
-                        if let Some(next_hit) = next_after_restore {
-                            self.select_hit(next_hit);
-                        } else {
-                            self.clear_preview();
-                        }
-                    }
-                }
+            let hidden = match res {
+                Ok(items) => items,
                 Err(err) => {
                     if is_auth_redirect_error(&err) {
                         let _ = self.on_auth_err.try_run(err);
@@ -1068,12 +635,67 @@ impl FeedState {
                     } else {
                         let _ = self.set_feed_error.try_set(Some(err.message));
                     }
+                    return;
+                }
+            };
+            self.mark_mutation_completed();
+            let shown_after = if dismiss {
+                let text = if hit.kind == PluginKindWire::Paperless {
+                    "Skipped document".to_string()
+                } else if is_email_chain(&hit) {
+                    format!("Skipped chain ({} messages)", chain_count(&hit))
+                } else {
+                    "Skipped message".to_string()
+                };
+                self.set_toast(Some(FeedToast {
+                    text,
+                    undo_items: vec![(key.clone(), hidden)],
+                    open_document_id: None,
+                }));
+                FeedStatusFilter::Dismissed
+            } else {
+                let _ = self.on_flash.try_run(FlashMessage::ok("Restored to New."));
+                FeedStatusFilter::New
+            };
+            let filter = self.status_filter.get_untracked();
+            if from_preview
+                && self.selected_key.get_untracked().as_ref() == Some(&key)
+                && filter != FeedStatusFilter::All
+                && filter != shown_after
+            {
+                match next_hit {
+                    Some(next_hit) => self.select_hit(next_hit),
+                    None => self.clear_preview(),
                 }
             }
         });
     }
 
-    pub(super) fn run_undo_toast(self, entries: Vec<FeedUndoEntry>) {
+    /// One request for the row. Returns what changed.
+    async fn set_dismissed(
+        self,
+        client: &ConsoleApi,
+        hit: &EmailFeedHitView,
+        dismiss: bool,
+    ) -> Result<Vec<PluginItem>, ApiClientError> {
+        let items = if dismiss {
+            items_with_status(hit, EmailImportStatusWire::New)
+        } else {
+            items_with_status(hit, EmailImportStatusWire::Dismissed)
+        };
+        let payload = ItemsPayload { items };
+        let answer = if dismiss {
+            client.dismiss_plugin_items(&payload).await?
+        } else {
+            client.undismiss_plugin_items(&payload).await?
+        };
+        self.update_hit(&hit.item, |msg| {
+            apply_statuses(msg, &payload.items, &answer.import_statuses);
+        });
+        Ok(payload.items)
+    }
+
+    pub(super) fn run_undo_toast(self, rows: Vec<(PluginItem, Vec<PluginItem>)>) {
         let Some(client) = self.api_store.try_get_value() else {
             return;
         };
@@ -1086,90 +708,28 @@ impl FeedState {
             let mut failed = 0usize;
             let mut first_err: Option<String> = None;
 
-            for entry in entries {
-                match entry {
-                    FeedUndoEntry::Paperless {
-                        hit_key,
-                        plugin_id,
-                        doc_id,
-                    } => {
-                        match client
-                            .undismiss_paperless(plugin_id, &PaperlessTriagePayload { doc_id })
-                            .await
-                        {
-                            Ok(resp) => {
-                                if !alive_tok.load(Ordering::Acquire) {
-                                    return;
-                                }
-                                self.update_hit_status(&hit_key, resp.import_status, None, None);
-                                restored += 1;
-                            }
-                            Err(err) => {
-                                if !alive_tok.load(Ordering::Acquire) {
-                                    return;
-                                }
-                                if is_auth_redirect_error(&err) {
-                                    let _ = self.on_auth_err.try_run(err);
-                                    return;
-                                }
-                                failed += 1;
-                                if first_err.is_none() {
-                                    first_err = Some(err.message);
-                                }
-                            }
-                        }
+            for (hit, items) in rows {
+                let payload = ItemsPayload { items };
+                let res = client.undismiss_plugin_items(&payload).await;
+                if !alive_tok.load(Ordering::Acquire) {
+                    return;
+                }
+                match res {
+                    Ok(answer) => {
+                        self.update_hit(&hit, |msg| {
+                            apply_statuses(msg, &payload.items, &answer.import_statuses);
+                        });
+                        restored += 1;
                     }
-                    FeedUndoEntry::Imap {
-                        hit_key,
-                        member_key,
-                        plugin_id,
-                        external_key,
-                    } => {
-                        match client
-                            .undismiss_plugin_email(plugin_id, &EmailTriagePayload { external_key })
-                            .await
-                        {
-                            Ok(resp) => {
-                                if !alive_tok.load(Ordering::Acquire) {
-                                    return;
-                                }
-                                if let Some(mk) = member_key {
-                                    self.update_member_status(
-                                        &hit_key,
-                                        &mk,
-                                        resp.import_status,
-                                        None,
-                                        None,
-                                    );
-                                } else {
-                                    self.update_hit_status(
-                                        &hit_key,
-                                        resp.import_status,
-                                        None,
-                                        None,
-                                    );
-                                }
-                                restored += 1;
-                            }
-                            Err(err) => {
-                                if !alive_tok.load(Ordering::Acquire) {
-                                    return;
-                                }
-                                if is_auth_redirect_error(&err) {
-                                    let _ = self.on_auth_err.try_run(err);
-                                    return;
-                                }
-                                failed += 1;
-                                if first_err.is_none() {
-                                    first_err = Some(err.message);
-                                }
-                            }
+                    Err(err) => {
+                        if is_auth_redirect_error(&err) {
+                            let _ = self.on_auth_err.try_run(err);
+                            return;
                         }
+                        failed += 1;
+                        first_err.get_or_insert(err.message);
                     }
                 }
-            }
-            if !alive_tok.load(Ordering::Acquire) {
-                return;
             }
             if restored > 0 {
                 self.mark_mutation_completed();
@@ -1188,11 +748,30 @@ impl FeedState {
         });
     }
 
+    /// What an import takes that asks nothing: the space and the link of the page.
+    fn without_questions(self, space: SpaceName) -> CustomImportFields {
+        let link_to_id = self.link_target_id.get_untracked();
+        CustomImportFields {
+            space: Some(space),
+            prefix: None,
+            title: None,
+            tags: Vec::new(),
+            link_to_id,
+            link_relation: link_to_id
+                .and_then(|_| LinkRelationPreset::EvidenceFor.to_link_relation().ok()),
+            link_note: None,
+        }
+    }
+
     pub(super) fn run_batch_action(self, import_action: bool) {
         if self.batch_busy.get_untracked() {
             return;
         }
-        let hits = self.selected_visible_hits.get_untracked();
+        let mut hits = self.selected_visible_hits.get_untracked();
+        if !import_action {
+            // Undo must not bring back what was hidden before.
+            hits.retain(has_new);
+        }
         if hits.is_empty() {
             return;
         }
@@ -1202,10 +781,7 @@ impl FeedState {
         let Some(alive_tok) = self.alive.token() else {
             return;
         };
-        let target_sp = Some(self.import_space.get_untracked());
-        let active_link = self.link_target_id.get_untracked();
-        let active_prev = self.email_preview.get_untracked();
-        let cache_snapshot = self.email_cache.get_untracked();
+        let fields = self.without_questions(self.import_space.get_untracked());
 
         let total_hits = hits.len();
         self.set_batch_busy.set(true);
@@ -1233,107 +809,12 @@ impl FeedState {
                     },
                     idx + 1,
                 ));
-                let key = hit_key(&hit);
                 if import_action {
-                    let is_chain = is_email_chain(&hit) && hit.thread_messages.len() >= 2;
-                    let covered_keys: HashSet<FeedItemKey> = if is_chain {
-                        hit.thread_messages
-                            .iter()
-                            .take(MAX_THREAD_IMPORT_MESSAGES)
-                            .map(|m| member_preview_key(hit.plugin_id, m))
-                            .collect()
-                    } else {
-                        HashSet::new()
-                    };
-                    let link_relation = active_link
-                        .and_then(|_| LinkRelationPreset::EvidenceFor.to_link_relation().ok());
-                    let res = if hit.kind == PluginKindWire::Paperless {
-                        let Some(doc_id) = hit_doc_id(&hit) else {
-                            failed += 1;
-                            continue;
-                        };
-                        client
-                            .import_paperless(
-                                hit.plugin_id,
-                                &PaperlessImportPayload {
-                                    doc_id,
-                                    space: target_sp.clone(),
-                                    prefix: None,
-                                    title: None,
-                                    tags: Vec::new(),
-                                    save_pdf: None,
-                                    link_to_id: active_link,
-                                    link_relation,
-                                    link_note: None,
-                                    reason: AuditReason::try_new(
-                                        "Batch Paperless import via web console",
-                                    )
-                                    .ok(),
-                                },
-                            )
-                            .await
-                    } else if is_chain {
-                        let messages: Vec<ThreadMessageInput> = hit
-                            .thread_messages
-                            .iter()
-                            .take(MAX_THREAD_IMPORT_MESSAGES)
-                            .map(|m| ThreadMessageInput {
-                                folder: m.folder.clone(),
-                                uid: m.uid,
-                                uidvalidity: m.uidvalidity,
-                            })
-                            .collect();
-                        client
-                            .import_plugin_email_thread(
-                                hit.plugin_id,
-                                &EmailThreadImportPayload {
-                                    messages,
-                                    space: target_sp.clone(),
-                                    prefix: None,
-                                    title: None,
-                                    tags: Vec::new(),
-                                    save_attachments: Some(true),
-                                    link_to_id: active_link,
-                                    link_relation,
-                                    link_note: None,
-                                    reason: AuditReason::try_new(
-                                        "Batch email chain import via web console",
-                                    )
-                                    .ok(),
-                                },
-                            )
-                            .await
-                    } else {
-                        let (Some(folder), Some(uid), Some(uidvalidity)) =
-                            (hit.folder.clone(), hit.uid, hit.uidvalidity)
-                        else {
-                            failed += 1;
-                            continue;
-                        };
-                        client
-                            .import_plugin_email(
-                                hit.plugin_id,
-                                &EmailImportPayload {
-                                    folder,
-                                    uid,
-                                    uidvalidity,
-                                    space: target_sp.clone(),
-                                    prefix: None,
-                                    title: None,
-                                    tags: Vec::new(),
-                                    save_attachments: Some(true),
-                                    attachment_indices: None,
-                                    link_to_id: active_link,
-                                    link_relation,
-                                    link_note: None,
-                                    reason: AuditReason::try_new(
-                                        "Batch email import via web console",
-                                    )
-                                    .ok(),
-                                },
-                            )
-                            .await
-                    };
+                    let items = items_to_import(&hit);
+                    // Paperless saves a PDF as its settings say.
+                    let save_files = (hit.kind != PluginKindWire::Paperless).then_some(true);
+                    let req = import_payload(items.clone(), fields.clone(), save_files, None);
+                    let res = client.import_plugin_items(&req).await;
                     if !alive_tok.load(Ordering::Acquire) {
                         return;
                     }
@@ -1346,22 +827,13 @@ impl FeedState {
                             } else {
                                 EmailImportStatusWire::Imported
                             };
-                            if is_chain {
-                                self.update_thread_import(
-                                    &key,
-                                    &covered_keys,
-                                    st,
-                                    out.document_id,
-                                    &out.space,
-                                );
-                            } else {
-                                self.update_hit_status(
-                                    &key,
-                                    st,
-                                    Some(out.document_id),
-                                    Some(out.space),
-                                );
-                            }
+                            self.update_imported(
+                                &hit.item,
+                                &items,
+                                st,
+                                out.document_id,
+                                &out.space,
+                            );
                         }
                         Err(err) => {
                             if is_auth_redirect_error(&err) {
@@ -1373,36 +845,23 @@ impl FeedState {
                         }
                     }
                 } else {
-                    let out =
-                        dismiss_hit_on_server(&client, &hit, active_prev.as_ref(), &cache_snapshot)
-                            .await;
+                    let res = self.set_dismissed(&client, &hit, true).await;
                     if !alive_tok.load(Ordering::Acquire) {
                         return;
                     }
-                    out.fetched_previews.into_iter().for_each(|(k, prev)| {
-                        let _ = self.set_email_cache.try_update(|c| {
-                            c.insert(k, prev);
-                        });
-                    });
-                    let mut hit_mutated = false;
-                    if let Some(st) = out.whole_hit_status {
-                        self.update_hit_status(&key, st, None, None);
-                        hit_mutated = true;
-                    }
-                    out.member_updates.into_iter().for_each(|(mk, st)| {
-                        self.update_member_status(&key, &mk, st, None, None);
-                        hit_mutated = true;
-                    });
-                    all_undo.extend(out.undo_entries);
-                    if let Some(err) = out.error {
-                        if is_auth_redirect_error(&err) {
-                            let _ = self.set_batch_busy.try_set(false);
-                            let _ = self.on_auth_err.try_run(err);
-                            return;
+                    match res {
+                        Ok(items) => {
+                            done += 1;
+                            all_undo.push((hit.item, items));
                         }
-                        failed += 1;
-                    } else if hit_mutated {
-                        done += 1;
+                        Err(err) => {
+                            if is_auth_redirect_error(&err) {
+                                let _ = self.set_batch_busy.try_set(false);
+                                let _ = self.on_auth_err.try_run(err);
+                                return;
+                            }
+                            failed += 1;
+                        }
                     }
                 }
             }
@@ -1437,5 +896,26 @@ impl FeedState {
                 let _ = self.on_flash.try_run(flash);
             }
         });
+    }
+}
+
+fn import_payload(
+    items: Vec<PluginItem>,
+    fields: CustomImportFields,
+    save_files: Option<bool>,
+    attachment_indices: Option<Vec<usize>>,
+) -> ItemImportPayload {
+    ItemImportPayload {
+        items,
+        space: fields.space,
+        prefix: fields.prefix,
+        title: fields.title,
+        tags: fields.tags,
+        save_files,
+        attachment_indices,
+        link_to_id: fields.link_to_id,
+        link_relation: fields.link_relation,
+        link_note: fields.link_note,
+        reason: None,
     }
 }

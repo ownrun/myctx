@@ -68,7 +68,9 @@
   - **They are on as soon as the database has [its key](docs/operations/secrets.md#turn-on-encryption),** also if `config.toml` does not mention them. To keep them off, set `enabled = false` under `[plugins]`.
   - Rename `[sources]` to `[plugins]` and `max_sources_per_user` to `max_plugins_per_user` in `config.toml` when you like. The old names still work, but not both tables in one file. The commands are `myctx sync-plugins`, with `--plugin`, and `myctx upsert-plugin`. The old ones still work too.
   - For apps that use the MCP tools: `source_id` is `plugin_id`, and answers say `plugin` where they said `source`, such as `plugins` in `orient`. The scopes `sources:read` and `sources:write` keep their names.
+  - `search_plugin_items` gives each mail and Paperless document an `item`, a text to copy. `get_plugin_item` takes it instead of folder, numbers or document ID. `import_plugin_items` and the actions `dismiss` and `undismiss` take `items`. The list pages with `cursor` instead of a date.
   - The log of plugins, `ingest.audit_log`, says `plugin.created` instead of `source.created` in new entries. Old ones stay as they are.
+- **What you delete stays away from mail and Paperless too.** While a document is in the trash, an assistant no longer finds the mail or scan it came from, and to you the feed shows it as skipped. After that it stays skipped. Before, it looked new again, and the sync could import it again if the mailbox was read from the start. You can still import it yourself.
 
 ### Upgrade from v0.2.0
 

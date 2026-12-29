@@ -11,37 +11,31 @@ use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::Response;
-use axum::routing::post;
 use myctx_auth::WebSessionUser;
 use myctx_caller::{AuthUser, ServiceError};
 use myctx_console_api::DeletedResponse;
 use myctx_console_api::endpoints;
 use myctx_console_api::plugins::{
-    DraftEnvelope, EmailTriageResponse, ImapTestResponse, PaperlessTestResponse,
-    PaperlessTriageResponse, PluginDraftView, PluginEnvelope, PluginToggleResponse,
-    PluginsListEnvelope, SyncOutcomeView, SyncResponse,
+    DraftEnvelope, ImapTestResponse, ItemImportPayload, ItemPreviewPayload, ItemSearchPayload,
+    ItemsPayload, ItemsStatusResponse, PaperlessTestResponse, PluginDraftView, PluginEnvelope,
+    PluginToggleResponse, PluginsListEnvelope, SyncOutcomeView, SyncResponse,
 };
 pub use myctx_console_api::plugins::{PluginDefaultsView, PluginView};
+use myctx_plugins::Settings;
 use myctx_plugins::draft::PluginDraft;
 use myctx_plugins::store::{
     PluginAuditActor, PluginAuditMeta, PluginOwner, PluginRecord, delete_plugin_with_audit,
     get_user_plugin, list_user_plugins, toggle_plugin_enabled_with_audit,
 };
-use myctx_plugins::sync::old_items::scan_item;
 use myctx_plugins::sync::{PluginSyncEngine, SyncAuditContext, SyncOutcome};
-use myctx_plugins::{Named, Settings};
 use myctx_types::{ImapTlsMode, PluginKind, SyncMode, UserId};
 use serde::de::DeserializeOwned;
 
 use self::input::{
-    EmailFeedPayload, EmailImportPayload, EmailPreviewPayload, EmailSearchPayload,
-    EmailThreadImportPayload, EmailTriagePayload, PaperlessImportPayload, PaperlessPreviewPayload,
-    PaperlessTriagePayload, PluginPayload, parse_email_feed_payload, parse_email_import_payload,
-    parse_email_preview_payload, parse_email_search_payload, parse_email_thread_import_payload,
-    parse_paperless_import_payload, parse_paperless_preview_payload, parse_plugin_payload,
+    PluginPayload, parse_item_import, parse_item_search, parse_plugin_payload, preview_limit,
 };
 use self::settings::{MailSettings, PaperlessSettings, format_sender_rules};
-use self::views::{email_view, feed_view, imported_view, paperless_view, search_view};
+use self::views::{feed_view, imported_view, preview_view};
 use crate::ConsoleState;
 use crate::http::ConsoleRouter;
 use crate::http::EndpointRouter as _;
@@ -57,32 +51,21 @@ pub fn router(state: &Arc<ConsoleState>) -> ConsoleRouter {
     use crate::session::protected;
 
     let slow = ConsoleRouter::new()
-        .on(endpoints::BROWSE_EMAILS, post_api_plugins_feed)
+        .on(endpoints::SEARCH_PLUGIN_ITEMS, post_api_search_items)
         .on(endpoints::TEST_PLUGIN, post_api_test_plugin)
         .on(endpoints::SYNC_PLUGIN, post_api_sync_plugin)
-        .route(
-            "/api/plugins/{id}/emails/search",
-            post(post_api_search_plugin_emails),
-        )
-        .on(endpoints::PREVIEW_EMAIL, post_api_preview_plugin_email)
-        .on(endpoints::IMPORT_EMAIL, post_api_import_plugin_email)
-        .on(
-            endpoints::IMPORT_EMAIL_THREAD,
-            post_api_import_plugin_email_thread,
-        )
-        .on(endpoints::PREVIEW_PAPERLESS, post_api_preview_paperless)
-        .on(endpoints::IMPORT_PAPERLESS, post_api_import_paperless);
+        .on(endpoints::PREVIEW_PLUGIN_ITEM, post_api_preview_item)
+        .on(endpoints::IMPORT_PLUGIN_ITEMS, post_api_import_items)
+        // An item whose list did not know its import key is fetched.
+        .on(endpoints::DISMISS_PLUGIN_ITEMS, post_api_dismiss_items)
+        .on(endpoints::UNDISMISS_PLUGIN_ITEMS, post_api_undismiss_items);
     let management = ConsoleRouter::new()
         .on(endpoints::TAKE_PLUGIN_DRAFT, get_api_draft)
         .on(endpoints::LIST_PLUGINS, get_api_plugins)
         .on(endpoints::CREATE_PLUGIN, post_api_create_plugin)
         .on(endpoints::UPDATE_PLUGIN, put_api_update_plugin)
         .on(endpoints::DELETE_PLUGIN, delete_api_plugin)
-        .on(endpoints::TOGGLE_PLUGIN, post_api_toggle_plugin)
-        .on(endpoints::DISMISS_EMAIL, post_api_dismiss_plugin_email)
-        .on(endpoints::UNDISMISS_EMAIL, post_api_undismiss_plugin_email)
-        .on(endpoints::DISMISS_PAPERLESS, post_api_dismiss_paperless)
-        .on(endpoints::UNDISMISS_PAPERLESS, post_api_undismiss_paperless);
+        .on(endpoints::TOGGLE_PLUGIN, post_api_toggle_plugin);
     let guard = |routes: ConsoleRouter| {
         if state.plugins.is_some() {
             protected(routes, state).layer(DefaultBodyLimit::max(64 * 1024))
@@ -464,239 +447,77 @@ async fn post_api_sync_plugin(
     ))
 }
 
-async fn post_api_search_plugin_emails(
-    State(state): State<Arc<ConsoleState>>,
-    Path(raw_id): Path<String>,
-    Session(session): Session,
-    payload: Result<Json<EmailSearchPayload>, JsonRejection>,
-) -> ApiResult {
-    let sync = require_sync(&state)?;
-    let plugin_id = parse_uuid(&raw_id, "plugin")?;
-    let payload = parse_json(payload)?;
-
-    let criteria = parse_email_search_payload(&payload)?;
-
-    let auth = web_session_auth_user(&session);
-    let outcome = sync
-        .search_plugin(&auth, plugin_id, PluginKind::Imap, criteria)
-        .await?;
-    Ok(api_json(StatusCode::OK, &search_view(outcome)))
-}
-
-async fn post_api_preview_plugin_email(
-    State(state): State<Arc<ConsoleState>>,
-    Path(raw_id): Path<String>,
-    Session(session): Session,
-    payload: Result<Json<EmailPreviewPayload>, JsonRejection>,
-) -> ApiResult {
-    let sync = require_sync(&state)?;
-    let plugin_id = parse_uuid(&raw_id, "plugin")?;
-    let payload = parse_json(payload)?;
-
-    let (message, max_body_chars) = parse_email_preview_payload(&payload)?;
-
-    let auth = web_session_auth_user(&session);
-    let outcome = sync
-        .preview_item(&auth, plugin_id, PluginKind::Imap, &message, max_body_chars)
-        .await?;
-    Ok(api_json(StatusCode::OK, &email_view(outcome)?))
-}
-
-async fn post_api_import_plugin_email(
-    State(state): State<Arc<ConsoleState>>,
-    Path(raw_id): Path<String>,
-    Session(session): Session,
-    payload: Result<Json<EmailImportPayload>, JsonRejection>,
-) -> ApiResult {
-    let sync = require_sync(&state)?;
-    let plugin_id = parse_uuid(&raw_id, "plugin")?;
-    let payload = parse_json(payload)?;
-
-    let req = parse_email_import_payload(plugin_id, &payload)?;
-
-    let auth = web_session_auth_user(&session);
-    let audit_ctx = ui_sync_audit(&auth);
-
-    let outcome = sync.import_item(&auth, req, audit_ctx).await?;
-    Ok(api_json(StatusCode::OK, &imported_view(outcome)))
-}
-
-async fn post_api_import_plugin_email_thread(
-    State(state): State<Arc<ConsoleState>>,
-    Path(raw_id): Path<String>,
-    Session(session): Session,
-    payload: Result<Json<EmailThreadImportPayload>, JsonRejection>,
-) -> ApiResult {
-    let sync = require_sync(&state)?;
-    let plugin_id = parse_uuid(&raw_id, "plugin")?;
-    let payload = parse_json(payload)?;
-
-    let req = parse_email_thread_import_payload(plugin_id, &payload)?;
-
-    let auth = web_session_auth_user(&session);
-    let audit_ctx = ui_sync_audit(&auth);
-
-    let outcome = sync.import_item(&auth, req, audit_ctx).await?;
-    Ok(api_json(StatusCode::OK, &imported_view(outcome)))
-}
-
-async fn post_api_plugins_feed(
+async fn post_api_search_items(
     State(state): State<Arc<ConsoleState>>,
     Session(session): Session,
-    payload: Result<Json<EmailFeedPayload>, JsonRejection>,
+    payload: Result<Json<ItemSearchPayload>, JsonRejection>,
 ) -> ApiResult {
     let sync = require_sync(&state)?;
-    let payload = parse_json(payload)?;
-
-    let req = parse_email_feed_payload(&payload)?;
-
+    let request = parse_item_search(parse_json(payload)?)?;
     let auth = web_session_auth_user(&session);
-    let outcome = sync.fetch_plugins_feed(&auth, &req).await?;
+    let outcome = sync.fetch_plugins_feed(&auth, &request).await?;
     Ok(api_json(StatusCode::OK, &feed_view(outcome)))
 }
 
-async fn post_api_preview_paperless(
+async fn post_api_preview_item(
     State(state): State<Arc<ConsoleState>>,
-    Path(raw_id): Path<String>,
     Session(session): Session,
-    payload: Result<Json<PaperlessPreviewPayload>, JsonRejection>,
+    payload: Result<Json<ItemPreviewPayload>, JsonRejection>,
 ) -> ApiResult {
     let sync = require_sync(&state)?;
-    let plugin_id = parse_uuid(&raw_id, "plugin")?;
     let payload = parse_json(payload)?;
-
-    let (scan, max_body_chars) = parse_paperless_preview_payload(payload)?;
-
     let auth = web_session_auth_user(&session);
     let outcome = sync
-        .preview_item(
-            &auth,
-            plugin_id,
-            PluginKind::Paperless,
-            &scan,
-            max_body_chars,
-        )
+        .preview_item(&auth, &payload.item, preview_limit(payload.max_body_chars))
         .await?;
-    Ok(api_json(StatusCode::OK, &paperless_view(outcome)?))
+    Ok(api_json(StatusCode::OK, &preview_view(outcome)?))
 }
 
-async fn post_api_import_paperless(
+async fn post_api_import_items(
     State(state): State<Arc<ConsoleState>>,
-    Path(raw_id): Path<String>,
     Session(session): Session,
-    payload: Result<Json<PaperlessImportPayload>, JsonRejection>,
+    payload: Result<Json<ItemImportPayload>, JsonRejection>,
 ) -> ApiResult {
     let sync = require_sync(&state)?;
-    let plugin_id = parse_uuid(&raw_id, "plugin")?;
-    let payload = parse_json(payload)?;
-
-    let req = parse_paperless_import_payload(plugin_id, &payload)?;
-
+    let request = parse_item_import(parse_json(payload)?)?;
     let auth = web_session_auth_user(&session);
-    let audit_ctx = ui_sync_audit(&auth);
-
-    let outcome = sync.import_item(&auth, req, audit_ctx).await?;
+    let outcome = sync
+        .import_item(&auth, request, ui_sync_audit(&auth))
+        .await?;
     Ok(api_json(StatusCode::OK, &imported_view(outcome)))
 }
 
-async fn post_api_dismiss_paperless(
+async fn post_api_dismiss_items(
     State(state): State<Arc<ConsoleState>>,
-    Path(raw_id): Path<String>,
     Session(session): Session,
-    payload: Result<Json<PaperlessTriagePayload>, JsonRejection>,
+    payload: Result<Json<ItemsPayload>, JsonRejection>,
 ) -> ApiResult {
-    handle_paperless_triage_mutation(state, raw_id, session, payload, true).await
+    set_dismissed(&state, &session, payload, true).await
 }
 
-async fn post_api_undismiss_paperless(
+async fn post_api_undismiss_items(
     State(state): State<Arc<ConsoleState>>,
-    Path(raw_id): Path<String>,
     Session(session): Session,
-    payload: Result<Json<PaperlessTriagePayload>, JsonRejection>,
+    payload: Result<Json<ItemsPayload>, JsonRejection>,
 ) -> ApiResult {
-    handle_paperless_triage_mutation(state, raw_id, session, payload, false).await
+    set_dismissed(&state, &session, payload, false).await
 }
 
-async fn handle_paperless_triage_mutation(
-    state: Arc<ConsoleState>,
-    raw_id: String,
-    session: WebSessionUser,
-    payload: Result<Json<PaperlessTriagePayload>, JsonRejection>,
+async fn set_dismissed(
+    state: &ConsoleState,
+    session: &WebSessionUser,
+    payload: Result<Json<ItemsPayload>, JsonRejection>,
     dismiss: bool,
 ) -> ApiResult {
-    let sync = require_sync(&state)?;
-    let plugin_id = parse_uuid(&raw_id, "plugin")?;
-    let payload = parse_json(payload)?;
-
-    let auth = web_session_auth_user(&session);
-    let (external_key, import_status) = sync
-        .set_dismissed(
-            &auth,
-            plugin_id,
-            Some(PluginKind::Paperless),
-            &Named::Item(scan_item(payload.doc_id)?),
-            dismiss,
-            ui_audit(&auth),
-        )
+    let sync = require_sync(state)?;
+    let items = parse_json(payload)?.items;
+    let auth = web_session_auth_user(session);
+    let import_statuses = sync
+        .set_dismissed(&auth, &items, dismiss, ui_audit(&auth))
         .await?;
     Ok(api_json(
         StatusCode::OK,
-        &PaperlessTriageResponse {
-            plugin_id,
-            doc_id: payload.doc_id,
-            external_key,
-            import_status,
-        },
-    ))
-}
-
-async fn post_api_dismiss_plugin_email(
-    State(state): State<Arc<ConsoleState>>,
-    Path(raw_id): Path<String>,
-    Session(session): Session,
-    payload: Result<Json<EmailTriagePayload>, JsonRejection>,
-) -> ApiResult {
-    handle_email_triage_mutation(state, raw_id, session, payload, true).await
-}
-
-async fn post_api_undismiss_plugin_email(
-    State(state): State<Arc<ConsoleState>>,
-    Path(raw_id): Path<String>,
-    Session(session): Session,
-    payload: Result<Json<EmailTriagePayload>, JsonRejection>,
-) -> ApiResult {
-    handle_email_triage_mutation(state, raw_id, session, payload, false).await
-}
-
-async fn handle_email_triage_mutation(
-    state: Arc<ConsoleState>,
-    raw_id: String,
-    session: WebSessionUser,
-    payload: Result<Json<EmailTriagePayload>, JsonRejection>,
-    dismiss: bool,
-) -> ApiResult {
-    let sync = require_sync(&state)?;
-    let plugin_id = parse_uuid(&raw_id, "plugin")?;
-    let payload = parse_json(payload)?;
-
-    let auth = web_session_auth_user(&session);
-    let (external_key, import_status) = sync
-        .set_dismissed(
-            &auth,
-            plugin_id,
-            Some(PluginKind::Imap),
-            &Named::Key(payload.external_key.into_inner()),
-            dismiss,
-            ui_audit(&auth),
-        )
-        .await?;
-    Ok(api_json(
-        StatusCode::OK,
-        &EmailTriageResponse {
-            plugin_id,
-            external_key,
-            import_status,
-        },
+        &ItemsStatusResponse { import_statuses },
     ))
 }
 

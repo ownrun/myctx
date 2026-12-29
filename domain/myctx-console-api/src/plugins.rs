@@ -4,9 +4,8 @@ use std::time::Duration;
 use jiff::Timestamp;
 use jiff::civil::Date;
 use myctx_types::{
-    AuditReason, DocumentTitle, ExternalKey, ImapFolder, ImapUid, ImapUidValidity, LinkRelation,
-    PaperlessDocId, PluginName, PluginUuid, RecordPrefix, RecordUuid, ShortDescription, SpaceName,
-    Tag, Username,
+    AuditReason, DocumentTitle, ExternalKey, ImapFolder, LinkRelation, PluginItem, PluginName,
+    PluginUuid, RecordPrefix, RecordUuid, ShortDescription, SpaceName, Tag, Username,
 };
 pub use myctx_types::{
     EmailImportStatus as EmailImportStatusWire, ImapTlsMode as ImapTlsModeWire,
@@ -59,18 +58,6 @@ mod serde_opt_duration_secs {
     }
 }
 
-fn deserialize_opt_zero_as_none<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: TryFrom<u32>,
-    T::Error: fmt::Display,
-{
-    match Option::<u32>::deserialize(deserializer)? {
-        None | Some(0) => Ok(None),
-        Some(raw) => T::try_from(raw).map(Some).map_err(serde::de::Error::custom),
-    }
-}
-
 pub fn default_imap_port() -> u16 {
     993
 }
@@ -86,30 +73,6 @@ where
 {
     let opt = Option::deserialize(deserializer)?;
     Ok(opt.unwrap_or_default())
-}
-
-fn deserialize_opt_iso_date<'de, D>(deserializer: D) -> Result<Option<Date>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    let opt = Option::<String>::deserialize(deserializer)?;
-    let Some(raw) = opt else {
-        return Ok(None);
-    };
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Ok(None);
-    }
-    Date::strptime("%Y-%m-%d", trimmed)
-        .map(Some)
-        .map_err(|_not_a_date| serde::de::Error::custom("expected ISO date YYYY-MM-DD"))
-}
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ThreadMessageInput {
-    pub folder: ImapFolder,
-    pub uid: ImapUid,
-    pub uidvalidity: ImapUidValidity,
 }
 
 #[derive(Clone, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
@@ -223,7 +186,11 @@ impl fmt::Debug for PluginPayload {
 
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct EmailSearchPayload {
+pub struct ItemSearchPayload {
+    #[serde(default)]
+    pub plugin_id: Option<PluginUuid>,
+    #[serde(default)]
+    pub kind: Option<PluginKindWire>,
     #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
     pub folder: Option<ImapFolder>,
     #[serde(default)]
@@ -231,48 +198,52 @@ pub struct EmailSearchPayload {
     #[serde(default)]
     pub from: Option<String>,
     #[serde(default)]
-    pub subject: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_opt_iso_date")]
     pub since: Option<Date>,
-    #[serde(default, deserialize_with = "deserialize_opt_iso_date")]
+    #[serde(default)]
     pub before: Option<Date>,
-    #[serde(default, deserialize_with = "deserialize_null_default")]
-    pub unseen_only: bool,
+    /// The console filters what it has instead, so that it can count each status.
+    #[serde(default)]
+    pub status: Option<EmailImportStatusWire>,
+    /// [`EmailFeedResponse::next_cursor`] of the page before.
+    #[serde(default)]
+    pub cursor: Option<String>,
     #[serde(default)]
     pub limit: Option<usize>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub refresh: bool,
 }
 
-impl fmt::Debug for EmailSearchPayload {
+impl fmt::Debug for ItemSearchPayload {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("EmailSearchPayload")
+        f.debug_struct("ItemSearchPayload")
+            .field("plugin_id", &self.plugin_id)
+            .field("kind", &self.kind)
             .field("folder", &self.folder)
             .field("query", &self.query.as_ref().map(|_| "[REDACTED]"))
             .field("from", &self.from.as_ref().map(|_| "[REDACTED]"))
-            .field("subject", &self.subject.as_ref().map(|_| "[REDACTED]"))
             .field("since", &self.since)
             .field("before", &self.before)
-            .field("unseen_only", &self.unseen_only)
+            .field("status", &self.status)
+            .field("cursor", &self.cursor)
             .field("limit", &self.limit)
+            .field("refresh", &self.refresh)
             .finish()
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct EmailPreviewPayload {
-    pub folder: ImapFolder,
-    pub uid: ImapUid,
-    pub uidvalidity: ImapUidValidity,
+pub struct ItemPreviewPayload {
+    pub item: PluginItem,
     #[serde(default)]
     pub max_body_chars: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct EmailImportPayload {
-    pub folder: ImapFolder,
-    pub uid: ImapUid,
-    pub uidvalidity: ImapUidValidity,
+pub struct ItemImportPayload {
+    /// One item, or the mails of one conversation.
+    pub items: Vec<PluginItem>,
     #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
     pub space: Option<SpaceName>,
     #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
@@ -281,8 +252,9 @@ pub struct EmailImportPayload {
     pub title: Option<DocumentTitle>,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub tags: Vec<String>,
+    /// The attachments of a mail, or the PDF of Paperless. Without it, the settings of the plugin count.
     #[serde(default)]
-    pub save_attachments: Option<bool>,
+    pub save_files: Option<bool>,
     #[serde(default)]
     pub attachment_indices: Option<Vec<usize>>,
     #[serde(default)]
@@ -295,112 +267,17 @@ pub struct EmailImportPayload {
     pub reason: Option<AuditReason>,
 }
 
+/// Items of one plugin to hide or to show again.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct EmailThreadImportPayload {
-    pub messages: Vec<ThreadMessageInput>,
-    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
-    pub space: Option<SpaceName>,
-    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
-    pub prefix: Option<RecordPrefix>,
-    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
-    pub title: Option<DocumentTitle>,
-    #[serde(default, deserialize_with = "deserialize_null_default")]
-    pub tags: Vec<String>,
-    #[serde(default)]
-    pub save_attachments: Option<bool>,
-    #[serde(default)]
-    pub link_to_id: Option<RecordUuid>,
-    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
-    pub link_relation: Option<LinkRelation>,
-    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
-    pub link_note: Option<ShortDescription>,
-    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
-    pub reason: Option<AuditReason>,
-}
-
-#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct EmailFeedPayload {
-    #[serde(default)]
-    pub plugin_id: Option<PluginUuid>,
-    #[serde(default)]
-    pub kind: Option<PluginKindWire>,
-    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
-    pub folder: Option<ImapFolder>,
-    #[serde(default)]
-    pub query: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_opt_iso_date")]
-    pub before: Option<Date>,
-    #[serde(default)]
-    pub limit: Option<usize>,
-    #[serde(default, deserialize_with = "deserialize_null_default")]
-    pub refresh: bool,
-}
-
-impl fmt::Debug for EmailFeedPayload {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("EmailFeedPayload")
-            .field("plugin_id", &self.plugin_id)
-            .field("kind", &self.kind)
-            .field("folder", &self.folder)
-            .field("query", &self.query.as_ref().map(|_| "[REDACTED]"))
-            .field("before", &self.before)
-            .field("limit", &self.limit)
-            .field("refresh", &self.refresh)
-            .finish()
-    }
+pub struct ItemsPayload {
+    pub items: Vec<PluginItem>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PaperlessPreviewPayload {
-    pub doc_id: PaperlessDocId,
-    #[serde(default)]
-    pub max_body_chars: Option<usize>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PaperlessImportPayload {
-    pub doc_id: PaperlessDocId,
-    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
-    pub space: Option<SpaceName>,
-    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
-    pub prefix: Option<RecordPrefix>,
-    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
-    pub title: Option<DocumentTitle>,
-    #[serde(default, deserialize_with = "deserialize_null_default")]
-    pub tags: Vec<String>,
-    #[serde(default)]
-    pub save_pdf: Option<bool>,
-    #[serde(default)]
-    pub link_to_id: Option<RecordUuid>,
-    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
-    pub link_relation: Option<LinkRelation>,
-    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
-    pub link_note: Option<ShortDescription>,
-    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
-    pub reason: Option<AuditReason>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PaperlessTriagePayload {
-    pub doc_id: PaperlessDocId,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct EmailTriagePayload {
-    pub external_key: ExternalKey,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EmailTriageResponse {
-    pub plugin_id: PluginUuid,
-    pub external_key: ExternalKey,
-    pub import_status: EmailImportStatusWire,
+pub struct ItemsStatusResponse {
+    /// In the order of the items.
+    pub import_statuses: Vec<EmailImportStatusWire>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -585,12 +462,6 @@ pub struct EmailFeedPluginStatusView {
         deserialize_with = "deserialize_opt_blank_as_none"
     )]
     pub folder: Option<ImapFolder>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "deserialize_opt_zero_as_none"
-    )]
-    pub uidvalidity: Option<ImapUidValidity>,
     pub ok: bool,
     #[serde(default)]
     pub error: Option<String>,
@@ -616,9 +487,7 @@ pub struct EmailFeedCountsView {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EmailThreadMemberView {
-    pub uid: ImapUid,
-    pub uidvalidity: ImapUidValidity,
-    pub folder: ImapFolder,
+    pub item: PluginItem,
     pub from: String,
     pub subject: String,
     #[serde(default)]
@@ -642,24 +511,7 @@ pub struct EmailFeedHitView {
     pub plugin_name: String,
     #[serde(default)]
     pub kind: PluginKindWire,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "deserialize_opt_blank_as_none"
-    )]
-    pub folder: Option<ImapFolder>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "deserialize_opt_zero_as_none"
-    )]
-    pub uidvalidity: Option<ImapUidValidity>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "deserialize_opt_zero_as_none"
-    )]
-    pub uid: Option<ImapUid>,
+    pub item: PluginItem,
     #[serde(default)]
     pub from: String,
     #[serde(default)]
@@ -683,8 +535,6 @@ pub struct EmailFeedHitView {
     pub existing_document_id: Option<RecordUuid>,
     #[serde(default)]
     pub existing_space: Option<SpaceName>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub doc_id: Option<PaperlessDocId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub correspondent: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -713,9 +563,9 @@ pub struct EmailFeedResponse {
     pub plugins: Vec<EmailFeedPluginStatusView>,
     pub counts: EmailFeedCountsView,
     pub messages: Vec<EmailFeedHitView>,
+    /// Missing at the end.
     #[serde(default)]
-    pub next_before: Option<Date>,
-    pub has_more: bool,
+    pub next_cursor: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -732,9 +582,8 @@ pub struct EmailAttachmentMetaView {
 pub struct GetEmailOutcomeView {
     pub plugin_id: PluginUuid,
     pub plugin_name: String,
-    pub folder: ImapFolder,
-    pub uid: ImapUid,
-    pub uidvalidity: ImapUidValidity,
+    #[serde(default)]
+    pub folder: Option<ImapFolder>,
     pub from: String,
     #[serde(default)]
     pub to: Option<String>,
@@ -764,7 +613,6 @@ pub struct GetEmailOutcomeView {
 pub struct PaperlessPreviewOutcomeView {
     pub plugin_id: PluginUuid,
     pub plugin_name: String,
-    pub doc_id: PaperlessDocId,
     pub title: String,
     #[serde(default)]
     pub correspondent: Option<String>,
@@ -792,7 +640,15 @@ pub struct PaperlessPreviewOutcomeView {
     pub content_truncated: bool,
 }
 
-/// Unified import outcome returned by email, thread, and Paperless import endpoints.
+/// One item with its text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ItemPreviewView {
+    Imap(GetEmailOutcomeView),
+    Paperless(PaperlessPreviewOutcomeView),
+}
+
+/// The document of an import, new or saved before.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImportEmailOutcomeView {
     pub outcome: ImportEmailStatusWire,
@@ -816,12 +672,4 @@ pub struct ImportEmailOutcomeView {
     pub pdf_saved: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external_uri: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PaperlessTriageResponse {
-    pub plugin_id: PluginUuid,
-    pub doc_id: PaperlessDocId,
-    pub external_key: ExternalKey,
-    pub import_status: EmailImportStatusWire,
 }

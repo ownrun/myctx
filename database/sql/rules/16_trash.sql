@@ -252,6 +252,18 @@ BEGIN
   WHERE u.status <> 'published' AND (u.document_id = ANY(recs) OR u.replace_file_id = ANY(gone))
     AND u.published_version_id IS NULL AND NOT EXISTS (SELECT FROM context.record_versions v WHERE v.id = u.file_id);
 
+  -- What came from a mailbox or Paperless stays hidden there, as if the owner of the plugin had dismissed it. So neither
+  -- the sync nor an assistant that looks for new mail brings it back.
+  INSERT INTO ingest.email_triage (plugin_id, owner_user_id, external_key)
+  SELECT p.id, p.owner_user_id, i.key
+  FROM context.records r LEFT JOIN context.record_texts t ON t.record_id = r.id
+  JOIN ingest.plugins p ON replace(p.id::text, '-', '') = split_part(r.external_key, ':', 2)
+  CROSS JOIN LATERAL context._import_keys(r.external_key, t.body) i (key)
+  WHERE r.id = ANY(recs) AND i.key ~ '^(email:[0-9a-f]{32}:[0-9a-f]{24}|paperless:[0-9a-f]{32}:[0-9]{1,12})$'
+  ORDER BY p.id, i.key COLLATE "C" -- The order in which the server locks them too.
+  FOR KEY SHARE OF p -- Skips a plugin that is being removed.
+  ON CONFLICT DO NOTHING;
+
   -- Old reads name the field that was read, such as passport_number.
   UPDATE mcp.auth_audit_log SET details = details - 'key'
   WHERE details ? 'key'

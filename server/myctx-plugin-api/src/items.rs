@@ -1,15 +1,17 @@
 use anyhow::Context as _;
 use jiff::Timestamp;
 use jiff::civil::Date;
-use myctx_types::{ExternalKey, ImapFolder, ImapUid, ImapUidValidity};
-use serde::Serialize;
+use myctx_types::{ExternalKey, ImapFolder};
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::PluginError;
 
-/// Where to find one thing in the other system, such as a message. Only the plugin knows what is in it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Where to find one thing in the other system, such as a message. Only the plugin knows what is in it. Assistants and
+/// the console send it back, so anybody can change it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
 pub struct ItemRef(Value);
 
 impl ItemRef {
@@ -31,12 +33,10 @@ pub struct Query {
     pub folder: Option<ImapFolder>,
     pub text: Option<String>,
     pub from: Option<String>,
-    pub subject: Option<String>,
     pub since: Option<Date>,
     pub before: Option<Date>,
-    /// Go on after a page of one mailbox.
-    pub before_uid: Option<ImapUid>,
-    pub unseen_only: bool,
+    /// Go on after a page. This is its [`Page::next`], but anybody can change it on the way.
+    pub after: Option<Value>,
     pub limit: usize,
 }
 
@@ -44,11 +44,9 @@ pub struct Query {
 pub struct Page {
     /// Newest first.
     pub items: Vec<ListedItem>,
-    pub total: usize,
-    pub has_more: bool,
+    /// Where the next page starts. `None` at the end.
+    pub next: Option<Value>,
     pub folder: Option<ImapFolder>,
-    pub uidvalidity: Option<ImapUidValidity>,
-    pub next_before_uid: Option<ImapUid>,
 }
 
 /// One row of a list: a message, a conversation, or a scan. It has no text of the item.
@@ -107,7 +105,6 @@ pub struct DocumentDetails {
 /// One item with its text, before anybody imports it.
 #[derive(Debug, Clone)]
 pub struct Preview {
-    pub item: ItemRef,
     pub key: ExternalKey,
     /// See [`crate::Draft::saved_keys`].
     pub saved_keys: Vec<String>,
@@ -120,6 +117,7 @@ pub struct Preview {
     pub reply_to: Option<String>,
     pub date: Option<Timestamp>,
     pub message_id: Option<String>,
+    pub folder: Option<ImapFolder>,
     pub text: String,
     /// Whether the text is what the file says. Then it needs the same rights as the file.
     pub text_of_file: bool,

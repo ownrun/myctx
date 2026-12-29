@@ -19,8 +19,7 @@ pub use items::{
 };
 pub use login::Login;
 pub use plugin::{
-    Accounts, Asked, Connection, FIND_NEW_TIMEOUT, FindsNew, Limits, Named, Plugin, Tested, Wish,
-    Wording,
+    Accounts, Asked, Connection, FIND_NEW_TIMEOUT, FindsNew, Limits, Plugin, Tested, Wish, Wording,
 };
 pub use settings::Settings;
 

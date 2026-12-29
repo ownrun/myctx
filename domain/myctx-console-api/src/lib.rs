@@ -24,7 +24,6 @@ use std::fmt;
 use std::str::FromStr;
 
 pub use jiff::Timestamp;
-pub use jiff::civil::Date;
 pub use query::QueryValues;
 use serde::{Deserialize, Deserializer, Serialize};
 

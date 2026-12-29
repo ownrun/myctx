@@ -3,7 +3,7 @@ use std::fmt::Debug;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock};
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use http::StatusCode;
 use myctx_test_support::fixtures::{TestServer, json_str};
 use serde_json::{Value, json};
@@ -13,6 +13,8 @@ use tracing::level_filters::LevelFilter;
 use tracing::subscriber::set_default;
 use tracing::{Dispatch, Level};
 use tracing_subscriber::layer::{Context, Layer, SubscriberExt as _};
+
+use crate::imports::{lease, mail, mails};
 
 /// With a single subscriber, `tracing` only asks the thread that reaches a log statement first. If that is another test,
 /// nobody hears the statement again. So this one exists before the first counter and stays.
@@ -73,7 +75,7 @@ pub async fn work_for_plugins(env: &TestServer) -> Result<()> {
             .await?;
         Ok(json_str(&created["plugin"], "id")?.to_owned())
     };
-    let mail = plugin(json!({
+    let mailbox = plugin(json!({
         "name": "Mail", "host": "imap.gmail.com", "username": "alice@gmail.com",
         "password": "super-secret-app-pw", "folders": ["INBOX"], "sync_mode": "auto"
     }))
@@ -84,57 +86,50 @@ pub async fn work_for_plugins(env: &TestServer) -> Result<()> {
     }))
     .await?;
 
+    let search = "/api/plugins/items/search";
+    let listed = alice.post_json(search, json!({}), StatusCode::OK).await?;
+    let listed = listed["messages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|hit| hit["plugin_id"] == json!(mailbox))
+        .map(|hit| json!({ "items": [hit["item"]] }))
+        .context("a listed mail")?;
+
     let (work, _counting) = Work::of_this_thread();
-    let message = |uid: u32| json!({ "folder": "INBOX", "uid": uid, "uidvalidity": 9001 });
-    let thread = |uids: &[u32]| json!({ "messages": uids.iter().map(|uid| message(*uid)).collect::<Value>() });
-    let mails = format!("/api/plugins/{mail}/emails");
-    let documents = format!("/api/plugins/{scans}/paperless");
+    let item = |uid: u32| json!({ "item": mail(&mailbox, uid) });
+    let items = |uids: &[u32]| json!({ "items": mails(&mailbox, uids) });
+    let scan = lease(&scans);
     // The most connections and queries of each request. Raise a number only for work that people need.
     let requests = [
+        ("search", json!({ "refresh": true }), (2, 11)),
+        ("search", json!({}), (0, 11)),
         (
-            "/api/plugins/feed".to_owned(),
-            json!({ "refresh": true }),
-            (2, 11),
-        ),
-        ("/api/plugins/feed".to_owned(), json!({}), (0, 11)),
-        (
-            format!("{mails}/search"),
-            json!({ "query": "receipt" }),
+            "search",
+            json!({ "plugin_id": mailbox, "query": "receipt" }),
             (1, 11),
         ),
-        (format!("{mails}/preview"), message(207), (1, 14)),
-        (format!("{mails}/import"), message(207), (1, 25)),
-        (format!("{mails}/import"), message(207), (1, 11)),
-        (
-            format!("{mails}/import-thread"),
-            thread(&[202, 203]),
-            (1, 26),
-        ),
-        (
-            format!("{mails}/import-thread"),
-            thread(&[202, 203, 204]),
-            (1, 29),
-        ),
-        (
-            format!("{documents}/preview"),
-            json!({ "doc_id": 418 }),
-            (1, 14),
-        ),
-        (
-            format!("{documents}/import"),
-            json!({ "doc_id": 418 }),
-            (2, 24),
-        ),
-        (
-            format!("{documents}/import"),
-            json!({ "doc_id": 418 }),
-            (1, 11),
-        ),
+        ("preview", item(207), (1, 14)),
+        // A list knows the import key. Without it, the mail server has to send the mail.
+        ("dismiss", listed.clone(), (0, 15)),
+        ("undismiss", listed, (0, 15)),
+        ("dismiss", items(&[207]), (1, 27)),
+        ("undismiss", items(&[207]), (1, 27)),
+        ("dismiss", items(&[207, 207, 207]), (1, 27)),
+        ("import", items(&[207]), (1, 25)),
+        ("import", items(&[207]), (1, 11)),
+        ("import", items(&[202, 203]), (1, 26)),
+        ("import", items(&[202, 203, 204]), (1, 29)),
+        ("preview", json!({ "item": scan }), (1, 14)),
+        ("dismiss", json!({ "items": [scan] }), (0, 15)),
+        ("import", json!({ "items": [scan] }), (2, 24)),
+        ("import", json!({ "items": [scan] }), (1, 11)),
     ];
     for (path, body, limit) in requests {
         work.take();
-        alice.post_json(&path, body, StatusCode::OK).await?;
-        check(&path, work.take(), limit);
+        let url = format!("/api/plugins/items/{path}");
+        alice.post_json(&url, body, StatusCode::OK).await?;
+        check(path, work.take(), limit);
     }
     for (imported, limit) in [(1, (1, 41)), (0, (1, 19))] {
         sqlx::query("UPDATE ingest.plugins SET next_sync_at = NULL")

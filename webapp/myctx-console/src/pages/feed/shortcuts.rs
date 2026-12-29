@@ -4,7 +4,6 @@ use leptos::ev;
 use leptos::prelude::*;
 use myctx_console_api::plugins::{EmailImportStatusWire, PluginKindWire};
 
-use super::model::{email_preview_key, hit_key, paperless_preview_key};
 use super::state::{FeedState, check_wide_split};
 use crate::app::AppOverlayState;
 use crate::ui::focus_inline_filter_input;
@@ -42,7 +41,7 @@ pub(super) fn install_feed_listeners(state: FeedState) {
         let active_key = state.selected_key.get_untracked();
         let active_idx = active_key
             .as_ref()
-            .and_then(|k| visible.iter().position(|h| &hit_key(h) == k));
+            .and_then(|k| visible.iter().position(|h| &h.item == k));
         let any_mutation_busy = state.mutating.get_untracked()
             || state.batch_busy.get_untracked()
             || state.row_busy_key.get_untracked().is_some();
@@ -142,20 +141,8 @@ pub(super) fn install_feed_listeners(state: FeedState) {
                     } else if state.preview_loading.get_untracked() {
                         false
                     } else {
-                        let key = hit_key(&hit);
-                        if hit.kind == PluginKindWire::Paperless {
-                            state
-                                .paperless_preview
-                                .get_untracked()
-                                .as_ref()
-                                .is_some_and(|p| paperless_preview_key(p) == key)
-                        } else {
-                            state
-                                .email_preview
-                                .get_untracked()
-                                .as_ref()
-                                .is_some_and(|p| email_preview_key(p) == key)
-                        }
+                        state.email_preview.get_untracked().is_some()
+                            || state.paperless_preview.get_untracked().is_some()
                     };
                     if ready {
                         ev.prevent_default();
@@ -171,7 +158,7 @@ pub(super) fn install_feed_listeners(state: FeedState) {
                     && hit.import_status == EmailImportStatusWire::New
                 {
                     ev.prevent_default();
-                    state.run_dismiss(hit, true);
+                    state.run_dismiss(hit, true, true);
                 }
             }
             "u" => {
@@ -182,7 +169,7 @@ pub(super) fn install_feed_listeners(state: FeedState) {
                     && hit.import_status == EmailImportStatusWire::Dismissed
                 {
                     ev.prevent_default();
-                    state.run_undismiss(hit, true);
+                    state.run_dismiss(hit, false, true);
                 }
             }
             _ => {}
@@ -233,7 +220,7 @@ pub(super) fn install_feed_listeners(state: FeedState) {
         let cur = state.selected_key.get();
         let still_visible = cur
             .as_ref()
-            .is_some_and(|k| rows.iter().any(|r| &hit_key(r) == k));
+            .is_some_and(|k| rows.iter().any(|r| &r.item == k));
         if !still_visible && let Some(first) = rows.first().cloned() {
             state.select_hit(first);
         }
