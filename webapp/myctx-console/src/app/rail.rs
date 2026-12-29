@@ -776,10 +776,12 @@ pub(super) fn make_rail_logout_callback(
             let _ = state.set_signing_out.try_set(false);
             match res {
                 Ok(resp) => {
-                    if resp.logout_url.is_none() {
+                    let stays = resp.logout_url.is_none();
+                    // It clears the messages.
+                    let _ = on_signed_out.try_run(resp.logout_url);
+                    if stays {
                         state.show_flash(FlashKind::Ok, "Signed out.".to_string());
                     }
-                    let _ = on_signed_out.try_run(resp.logout_url);
                 }
                 Err(err) => {
                     if err.requires_auth_redirect() {

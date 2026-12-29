@@ -82,13 +82,26 @@ impl RecordFilter {
 
     /// The vectors know only the other filters.
     pub(crate) fn works_by_meaning(&self) -> bool {
-        self.expiring_within_days.is_none()
-            && self.file_type.is_none()
-            && self.document_id.is_none()
-            && self.attached.is_none()
-            && self.sensitive.is_none()
-            && self.origin.is_none()
-            && self.plugin_prefix.is_none()
+        let Self {
+            kind: _,
+            space: _,
+            prefix: _,
+            tags: _,
+            archived: _,
+            // A search with words refuses it.
+            shared_with: _,
+            expiring_within_days: None,
+            file_type: None,
+            document_id: None,
+            attached: None,
+            sensitive: None,
+            origin: None,
+            plugin_prefix: None,
+        } = self
+        else {
+            return false;
+        };
+        true
     }
 
     fn check(&self) -> Result<(), ServiceError> {

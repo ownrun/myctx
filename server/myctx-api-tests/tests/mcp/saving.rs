@@ -1078,7 +1078,7 @@ pub async fn console_edits(env: &TestServer) -> Result<()> {
             (json!([]), false)
         ]
     );
-    assert_eq!(versions[0]["changed_fields"], json!(["ends_on", "prefix"]));
+    assert_eq!(versions[0]["changed_fields"], json!(["prefix", "ends_on"]));
     assert_eq!(bob.get_json(&path).await?["title"], "front.png");
     Ok(())
 }

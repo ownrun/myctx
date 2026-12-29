@@ -1,5 +1,5 @@
 use myctx_caller::{AuthUser, ServiceError};
-use myctx_records::files::place::{NewFileDetails, PlaceRequest, UploadPlace};
+use myctx_records::files::place::{FileToReplace, NewFileDetails, PlaceRequest, UploadPlace};
 use myctx_transfers::{DirectUploadRequest, MintUploadRequest, store_direct_upload};
 use myctx_types::{
     AuditReason, AuthScope, DocumentBody, FileStorageKind, RecordPrefix, RecordTitle, SpaceName,
@@ -29,14 +29,13 @@ struct Place<'a> {
 
 fn upload_place(auth: &AuthUser, place: Place<'_>) -> Result<PlaceRequest, ServiceError> {
     require_scopes(auth, &[AuthScope::VaultRead, AuthScope::VaultWrite])?;
-    let replaces = place.replace_file_id.is_some();
     reject_if(
-        replaces && (place.has_text || place.sensitive.is_some()),
+        place.replace_file_id.is_some() && (place.has_text || place.sensitive.is_some()),
         "A new version keeps the description of the file and stays as sensitive as it is. Leave out `text` and `sensitive`.",
     )?;
-    reject_if(
-        replaces != place.expected_revision.is_some(),
-        "`replace_file_id` and `expected_revision` belong together.",
+    let replace = FileToReplace::parse(
+        parse_opt_uuid(place.replace_file_id, "replace_file_id")?,
+        place.expected_revision,
     )?;
     let attach_to = parse_opt_uuid(place.document_id, "document_id")?;
     if attach_to.is_some() {
@@ -57,8 +56,7 @@ fn upload_place(auth: &AuthUser, place: Place<'_>) -> Result<PlaceRequest, Servi
         sensitive: place.sensitive.unwrap_or(false),
         attach_to,
         details: place.details,
-        replace_file_id: parse_opt_uuid(place.replace_file_id, "replace_file_id")?,
-        expected_revision: place.expected_revision,
+        replace,
     })
 }
 
@@ -88,7 +86,7 @@ pub async fn create_upload_link(
     )?;
     let description = DocumentBody::try_new(input.text.unwrap_or_default().trim())?;
     let reason = AuditReason::try_new(&input.reason)?;
-    let replace_file_id = request.replace_file_id;
+    let replace_file_id = request.replace.map(|replace| replace.file);
 
     let (place, cannot_see) = request
         .resolve_for_link(&deps.records, &auth.caller, auth.db_role.as_str())

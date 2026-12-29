@@ -170,7 +170,17 @@ impl AssistantAction {
             | Self::RestoreCircle { circle }
             | Self::RemoveCircleMember { circle, .. }
             | Self::LeaveCircle { circle } => Some(circle),
-            _ => None,
+            Self::Move { .. }
+            | Self::MarkOrdinary { .. }
+            | Self::Delete { .. }
+            | Self::Share { .. }
+            | Self::Unshare { .. }
+            | Self::UnshareMember { .. }
+            | Self::SetMemberRole { .. }
+            | Self::SetCircleAccess { .. }
+            | Self::Leave { .. }
+            | Self::SetAssistantAccess { .. }
+            | Self::ShowPassword(_) => None,
         }
     }
 }

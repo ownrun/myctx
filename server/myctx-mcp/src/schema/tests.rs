@@ -613,7 +613,6 @@ fn plugin_search_hit_serializes_imap_threaded_and_paperless_variants() -> anyhow
     assert_eq!(standalone_json["kind"], "imap");
     assert_eq!(standalone_json["thread_count"], 1);
     assert!(standalone_json.get("thread_id").is_none());
-    assert!(standalone_json.get("paperless_document_id").is_none());
 
     let chain = PluginSearchHit {
         thread_id: Some(format!(

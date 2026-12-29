@@ -39,7 +39,7 @@ fn single_shot_body_limit_and_query_parsing() -> anyhow::Result<()> {
     assert_eq!(single_shot_body_limit(u64::MAX), usize::MAX);
 
     let place = parse_single_shot_place(SingleShotUploadQuery::default())?;
-    assert!(place.attach_to.is_none() && place.replace_file_id.is_none() && place.space.is_none());
+    assert!(place.attach_to.is_none() && place.replace.is_none() && place.space.is_none());
     // Without a prefix the file gets that of its document. An empty one is a choice.
     assert_eq!(place.prefix, None);
 
@@ -61,6 +61,7 @@ fn single_shot_body_limit_and_query_parsing() -> anyhow::Result<()> {
         .try_for_each(|bad| {
             let Err(err) = parse_single_shot_place(SingleShotUploadQuery {
                 replace_file_id: Some(bad.to_string()),
+                expected_revision: Some(1),
                 ..Default::default()
             }) else {
                 anyhow::bail!("invalid replace_file_id `{bad}` must fail");

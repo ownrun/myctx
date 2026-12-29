@@ -144,7 +144,12 @@ async fn lock(tx: &mut UserTx, action: &AssistantAction) -> Result<(), ServiceEr
         | AssistantAction::SetMemberRole { .. }
         | AssistantAction::SetCircleAccess { .. }
         | AssistantAction::Leave { .. } => (None, None),
-        _ => return Ok(()),
+        AssistantAction::MarkOrdinary { .. }
+        | AssistantAction::AddCircleMember { .. }
+        | AssistantAction::RemoveCircleMember { .. }
+        | AssistantAction::LeaveCircle { .. }
+        | AssistantAction::SetAssistantAccess { .. }
+        | AssistantAction::ShowPassword(_) => return Ok(()),
     };
     lock_access(tx, action.records(), into, out_of).await
 }

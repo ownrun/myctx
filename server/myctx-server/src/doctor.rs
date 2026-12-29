@@ -176,11 +176,10 @@ pub fn check_config_and_secrets(config: &Config) -> DoctorCheck {
                 None => "env var".to_string(),
             };
             parts.push(format!("server key ok ({source})"));
-        } else if config.plugins.enabled == Some(true) {
-            anyhow::bail!(
-                "plugins.enabled = true requires MYCTX_SERVER_KEY_FILE or MYCTX_SERVER_KEY"
-            );
         }
+
+        // All other settings and secrets that stop the server when it starts.
+        config.verify_runtime_prereqs()?;
 
         if parts.is_empty() {
             Ok("config valid (stateless RS mode; no local OAuth signing key required)".to_string())
@@ -999,6 +998,17 @@ enabled = {enabled}
             check_config_and_secrets(&make_cfg(false, Some(private), Some(key_file))?);
         assert!(!c_disabled_perm.passed);
         assert!(c_disabled_perm.detail.contains("server key file"));
+
+        // 6. What only the start of the server checks -> FAIL
+        let mut no_provider = make_cfg(false, None, None)?;
+        no_provider.embeddings.mode = myctx_config::EmbeddingMode::Hybrid;
+        let c_no_provider = check_config_and_secrets(&no_provider);
+        assert!(!c_no_provider.passed);
+        assert!(
+            c_no_provider
+                .detail
+                .contains("embeddings require a provider")
+        );
 
         Ok(())
     }

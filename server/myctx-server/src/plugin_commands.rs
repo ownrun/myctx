@@ -27,9 +27,17 @@ use crate::options::sync_options;
 use crate::plugins::plugins;
 use crate::run::connect_database;
 
-async fn start_engine() -> Result<(DbPools, PluginSyncEngine)> {
-    let mut config = Config::load_from_env()?;
+fn load_config() -> Result<Config> {
+    let config = Config::load_from_env()?;
+    if config.plugins.enabled == Some(false) {
+        anyhow::bail!("plugins are turned off: plugins.enabled is false");
+    }
     config.verify_runtime_prereqs()?;
+    Ok(config)
+}
+
+async fn start_engine() -> Result<(DbPools, PluginSyncEngine)> {
+    let mut config = load_config()?;
     let (pools, _enabled_users) = connect_database(&config).await?;
 
     let store = FileStore::new(Arc::new(stores::open_registry(&config).await?));
@@ -138,11 +146,7 @@ pub async fn upsert_plugin(args: ImapPlugin, password: impl Read) -> Result<Upse
     };
     check_login(&creds)?;
 
-    let config = Arc::new(Config::load_from_env()?);
-    if config.plugins.enabled == Some(false) {
-        anyhow::bail!("plugins.enabled is false in config.toml, so nobody can connect one");
-    }
-    config.verify_runtime_prereqs()?;
+    let config = Arc::new(load_config()?);
     let (pools, enabled_users) = connect_database(&config).await?;
     // Before the login goes to the other server.
     pools.keys().require()?;
@@ -232,11 +236,27 @@ pub async fn upsert_plugin(args: ImapPlugin, password: impl Read) -> Result<Upse
                 prev.kind.as_str()
             );
         }
-        let kept: MailSettings = serde_json::from_value(prev.settings.saved)?;
-        imap_cfg.sender_rules = kept.sender_rules;
-        imap_cfg.only_matching_rules = kept.only_matching_rules;
-        imap_cfg.max_initial_messages = kept.max_initial_messages;
-        imap_cfg.poll_interval = kept.poll_interval;
+        // Without `..`, so a new setting has to say if it is kept.
+        let MailSettings {
+            sender_rules,
+            only_matching_rules,
+            max_initial_messages,
+            poll_interval,
+            host: _,
+            port: _,
+            tls_mode: _,
+            folders: _,
+            default_tags: _,
+            save_attachments: _,
+            sync_mode: _,
+        } = serde_json::from_value(prev.settings.saved)?;
+        imap_cfg = MailSettings {
+            sender_rules,
+            only_matching_rules,
+            max_initial_messages,
+            poll_interval,
+            ..imap_cfg
+        };
         let updated = update_plugin_tx(
             &connections,
             &caller,

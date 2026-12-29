@@ -270,6 +270,11 @@ fn activity_says_what_happened_to_a_record_and_hides_what_is_gone() -> anyhow::R
             "join_ownership",
             "Allowed Research Bot to turn on joint ownership of the circle family",
         ),
+        (
+            "request.ask",
+            "set_circle_member_role",
+            "Research Bot asked to change a role in the circle family",
+        ),
     ]
     .into_iter()
     .try_for_each(|(action, what, expected)| {

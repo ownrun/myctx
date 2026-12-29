@@ -62,6 +62,28 @@ impl fmt::Debug for UploadPlace {
     }
 }
 
+/// A file that gets new contents, and the revision of it that the person saw.
+#[derive(Debug, Clone, Copy)]
+pub struct FileToReplace {
+    pub file: RecordUuid,
+    revision: i32,
+}
+
+impl FileToReplace {
+    pub fn parse(
+        file: Option<RecordUuid>,
+        revision: Option<i32>,
+    ) -> Result<Option<Self>, ServiceError> {
+        match (file, revision) {
+            (None, None) => Ok(None),
+            (Some(file), Some(revision)) => Ok(Some(Self { file, revision })),
+            _ => Err(ServiceError::Invalid(
+                "`replace_file_id` and `expected_revision` belong together.".into(),
+            )),
+        }
+    }
+}
+
 /// What a caller says about the place of an upload.
 #[derive(Debug, Clone, Default)]
 pub struct PlaceRequest {
@@ -70,8 +92,7 @@ pub struct PlaceRequest {
     pub sensitive: bool,
     pub attach_to: Option<RecordUuid>,
     pub details: NewFileDetails,
-    pub replace_file_id: Option<RecordUuid>,
-    pub expected_revision: Option<i32>,
+    pub replace: Option<FileToReplace>,
 }
 
 impl PlaceRequest {
@@ -114,23 +135,26 @@ impl PlaceRequest {
 
     pub async fn resolve_in_tx(self, tx: &mut UserTx) -> Result<UploadPlace, ServiceError> {
         let new_file = self
-            .replace_file_id
+            .replace
             .is_none()
             .then_some((self.space.as_ref(), self.attach_to.is_some()));
         let uploader = require_uploader(tx, new_file).await?;
-        if let Some(file) = self.replace_file_id {
+        if let Some(FileToReplace { file, revision }) = self.replace {
             if self.attach_to.is_some() || self.space.is_some() || self.prefix.is_some() {
                 return Err(ServiceError::Invalid(
                     "A new version stays where the file is. Leave out the document, space and prefix."
                         .into(),
                 ));
             }
+            if self.sensitive {
+                return Err(ServiceError::Invalid(
+                    "A new version stays as sensitive as the file is. Leave out `sensitive`."
+                        .into(),
+                ));
+            }
             require_edit(tx, file, RecordKind::File).await?;
             let current = current_file(tx, file.into_uuid()).await?;
-            if self
-                .expected_revision
-                .is_some_and(|expected| expected != current.revision)
-            {
+            if revision != current.revision {
                 return Err(file_replaced());
             }
             return UploadPlace::Replace {

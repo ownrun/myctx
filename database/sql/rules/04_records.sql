@@ -641,12 +641,12 @@ BEGIN
     -- The trigger counts it if anything changed. It cannot see the text and the contents.
     revision = revision + (new_text OR new_contents)::integer
   WHERE id = old.id RETURNING * INTO r;
-  changed := array_remove(ARRAY[
-    CASE WHEN new_contents THEN 'contents' END,
-    CASE WHEN new_text THEN 'body' END, CASE WHEN r.title <> old.title THEN 'title' END,
-    CASE WHEN r.tags <> old.tags THEN 'tags' END, CASE WHEN r.starts_on IS DISTINCT FROM old.starts_on THEN 'starts_on' END,
-    CASE WHEN r.ends_on IS DISTINCT FROM old.ends_on THEN 'ends_on' END, CASE WHEN r.prefix <> old.prefix THEN 'prefix' END
-  ], NULL);
+  -- Every column that changed, so nobody has to list a new one here.
+  changed := array_remove(ARRAY[CASE WHEN new_contents THEN 'contents' END, CASE WHEN new_text THEN 'body' END], NULL) || ARRAY(
+    SELECT o.key FROM json_each(to_json(old)) WITH ORDINALITY o (key, value, n)
+    WHERE o.key NOT IN ('revision', 'updated_by', 'updated_at') AND o.value::jsonb IS DISTINCT FROM to_jsonb(r) -> o.key
+    ORDER BY o.n
+  );
 
   -- The aliases stay until somebody saves others. Nobody can see that they changed.
   UPDATE context.record_texts SET body = v.body, sealed = v.sealed,

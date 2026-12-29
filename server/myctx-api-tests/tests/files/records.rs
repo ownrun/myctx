@@ -299,6 +299,7 @@ pub async fn new_files_have_details(env: &TestServer) -> Result<()> {
         json!({"sensitive": true, "search_aliases": ["Flat"]}),
         json!({"replace_file_id": id, "expected_revision": 1, "title": "Another"}),
         json!({"replace_file_id": id, "expected_revision": 1, "tags": ["x"]}),
+        json!({"replace_file_id": id, "expected_revision": 1, "sensitive": false}),
         json!({"tags": ["bad\ntag"]}),
     ] {
         let mut args = args;
@@ -316,10 +317,14 @@ pub async fn new_files_have_details(env: &TestServer) -> Result<()> {
         (place.as_str(), r#"{"tags": ["x"]}"#),
         ("sensitive=true", r#"{"search_aliases": ["flat"]}"#),
         ("", r#"{"colour": "red"}"#),
+        // It needs the revision that the person saw, and stays as sensitive as it is.
+        (&format!("replace_file_id={id}"), "{}"),
+        ("expected_revision=1", "{}"),
+        (&format!("{place}&sensitive=true"), "{}"),
     ] {
         let fields = [("details", details)];
         let refused = upload_with(&alice, place, &fields, "d.txt", "d").await?;
-        assert!(refused.status().is_client_error(), "{details}");
+        assert_eq!(refused.status(), StatusCode::BAD_REQUEST, "{place}");
     }
 
     // The same contents again change nothing.

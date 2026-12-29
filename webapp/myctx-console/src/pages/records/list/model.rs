@@ -157,20 +157,38 @@ pub(super) fn sort_in_use(now: &ListFilter) -> DocumentSortOrder {
 }
 
 pub(super) fn into_request(now: ListFilter, cursor: Option<String>) -> RecordsQuery {
+    let sort = Some(sort_in_use(&now));
+    let searching = is_searching(&now);
+    // Without `..`, so a new filter cannot be forgotten here.
+    let ListFilter {
+        kind,
+        file_type,
+        unattached,
+        sensitive,
+        space,
+        prefix,
+        query,
+        tags,
+        origin,
+        plugin_prefix,
+        sort: _,
+        expiring,
+        archived,
+    } = now;
     RecordsQuery {
-        sort: Some(sort_in_use(&now)),
-        expiring_within_days: (now.expiring && !is_searching(&now)).then_some(90),
-        kind: now.kind,
-        file_type: now.file_type,
-        attached: now.unattached.then_some(false),
-        sensitive: now.sensitive.then_some(true),
-        space: now.space,
-        prefix: now.prefix,
-        query: now.query,
-        tags: (!now.tags.is_empty()).then(|| now.tags.join("\n")),
-        origin: now.origin,
-        plugin_prefix: now.plugin_prefix,
-        archived: (now.archived != ArchivedFilter::Exclude).then_some(now.archived),
+        sort,
+        expiring_within_days: (expiring && !searching).then_some(90),
+        kind,
+        file_type,
+        attached: unattached.then_some(false),
+        sensitive: sensitive.then_some(true),
+        space,
+        prefix,
+        query,
+        tags: (!tags.is_empty()).then(|| tags.join("\n")),
+        origin,
+        plugin_prefix,
+        archived: (archived != ArchivedFilter::Exclude).then_some(archived),
         cursor,
         ..RecordsQuery::default()
     }

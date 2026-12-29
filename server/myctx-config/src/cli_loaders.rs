@@ -355,28 +355,6 @@ impl Config {
         into_s3_bootstrap(Self::load_encrypted_store(store_name, opts)?)
     }
 
-    /// Pure/testable loader for `s3-qualify --store <name>` (accepts pre-init, active, and
-    /// `legacy-read-only` S3 stores; never reads `age` identity files).
-    pub fn from_toml_for_s3_qualify_with_env<F, R>(
-        toml_str: &str,
-        store_name: &StoreName,
-        lookup_var: F,
-        read_file: R,
-    ) -> Result<S3StoreBootstrapConfig>
-    where
-        F: Fn(&str) -> Option<String>,
-        R: Fn(&str) -> io::Result<String>,
-    {
-        let opts = EncryptedStoreLoadOpts {
-            files_mode: FilesValidationMode::Bootstrap,
-            require_pq_writable: false,
-            load_identities: false,
-        };
-        into_s3_bootstrap(Self::from_toml_for_encrypted_store_with_env(
-            toml_str, store_name, opts, lookup_var, read_file,
-        )?)
-    }
-
     /// Load a strictly validated S3 store configuration + credentials WITHOUT reading any `age`
     /// private identity files (for identity-free S3 maintenance commands like `keys drain-uploads`).
     pub fn load_s3_store_for_cli_no_identities(store_name: &StoreName) -> Result<S3StoreCliConfig> {
