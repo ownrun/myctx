@@ -221,6 +221,15 @@ pub async fn read_approved(
     Ok(approved)
 }
 
+/// Whether an approval to read a record is in force. This counts as a read and is logged, but loads no text or file.
+pub async fn use_approval(tx: &mut UserTx, id: RecordUuid) -> Result<bool, ServiceError> {
+    sqlx::query_scalar("SELECT EXISTS (SELECT FROM context.read_approved($1))")
+        .bind(id.as_uuid())
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(from_sqlx)
+}
+
 /// Log that somebody opened a version of a sensitive record in the console.
 pub async fn log_opened(tx: &mut UserTx, version: VersionUuid) -> Result<(), ServiceError> {
     sqlx::query("SELECT context.log_opened($1)")

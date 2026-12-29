@@ -92,6 +92,39 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 $$;
 GRANT EXECUTE ON FUNCTION ingest.sources_to_sync() TO myctx_mcp;
 
+-- What an assistant filled in for a new source. The person finishes it in the console.
+CREATE FUNCTION mcp.issue_setup_draft(
+  token_hash bytea, uid uuid, details jsonb
+) RETURNS timestamp with time zone
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    issued timestamptz;
+    until_at timestamptz;
+BEGIN
+    PERFORM pg_advisory_xact_lock(hashtextextended('myctx:drafts:'||uid,0));
+    PERFORM pg_advisory_xact_lock(hashtextextended('myctx:drafts:capacity',0));
+    issued := clock_timestamp();
+    IF (SELECT count(*) FROM mcp.setup_drafts WHERE expires_at>issued AND owner_id=uid)>=20
+       OR (SELECT count(*) FROM mcp.setup_drafts WHERE expires_at>issued)>=200 THEN
+        DELETE FROM mcp.setup_drafts WHERE digest=(
+            SELECT digest FROM mcp.setup_drafts WHERE owner_id=uid AND expires_at>issued
+            ORDER BY issued_at,digest LIMIT 1 FOR UPDATE);
+        IF NOT FOUND THEN RETURN NULL; END IF;
+    END IF;
+    until_at := issued+interval '15 minutes';
+    INSERT INTO mcp.setup_drafts VALUES(token_hash,uid,details,issued,until_at);
+    RETURN until_at;
+END;
+$$;
+GRANT EXECUTE ON FUNCTION mcp.issue_setup_draft(bytea, uuid, jsonb) TO myctx_mcp;
+
+CREATE FUNCTION mcp.take_setup_draft(token_hash bytea, uid uuid) RETURNS jsonb
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    DELETE FROM mcp.setup_drafts WHERE digest=token_hash AND owner_id=uid
+        AND expires_at>clock_timestamp() RETURNING payload
+$$;
+GRANT EXECUTE ON FUNCTION mcp.take_setup_draft(bytea, uuid) TO myctx_mcp;
+
 -- ingest.sources
 GRANT SELECT, INSERT, UPDATE, DELETE ON ingest.sources TO myctx_user;
 CREATE POLICY own_read ON ingest.sources FOR SELECT

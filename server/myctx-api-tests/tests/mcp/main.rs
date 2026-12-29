@@ -10,6 +10,7 @@ mod protocol;
 mod reading;
 mod saving;
 mod sharing;
+mod source_costs;
 mod sources_and_preview;
 mod trash;
 
@@ -76,6 +77,11 @@ async fn assistants_mark_as_sensitive() -> Result<()> {
 #[tokio::test]
 async fn earlier_versions_come_back() -> Result<()> {
     with_server(async |env| saving::earlier_versions_come_back(env).await).await
+}
+
+#[tokio::test]
+async fn work_for_sources() -> Result<()> {
+    with_server(async |env| source_costs::work_for_sources(env).await).await
 }
 
 #[tokio::test]

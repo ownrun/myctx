@@ -22,13 +22,14 @@ use myctx_db::db::DbPools;
 use myctx_plugin_imap::{ImapCredentials, ImapTransport, LiveImapTransport};
 use myctx_plugin_paperless::{LivePaperlessTransport, PaperlessTransport};
 use myctx_records::Records;
+use myctx_records::imports::ImportLink;
 use myctx_types::{RecordUuid, SourceUuid, UserId};
 use tokio::sync::Notify;
 pub use types::{
     EmailFeedCounts, EmailFeedHit, EmailFeedOutcome, EmailFeedRequest, EmailFeedSourceStatus,
     EmailImportStatus, EmailThreadMember, GetEmailOutcome, ImportEmailOutcome, ImportEmailRequest,
-    ImportEmailStatus, ImportEmailThreadOutcome, ImportEmailThreadRequest, ImportLink,
-    ImportOptions, ImportPaperlessOutcome, ImportPaperlessRequest, ImportThreadMessageInput,
+    ImportEmailStatus, ImportEmailThreadOutcome, ImportEmailThreadRequest, ImportOptions,
+    ImportPaperlessOutcome, ImportPaperlessRequest, ImportThreadMessageInput,
     PaperlessPreviewOutcome, SearchEmailHit, SearchEmailsOutcome, SourceImportStats,
     SourceImportedEmailSummary, SourcesHandle, SyncAuditContext, SyncOutcome, ThreadMessages,
 };
@@ -36,7 +37,6 @@ pub use types::{
 use self::cache::{
     FEED_CACHE_MAX_GLOBAL, FEED_CACHE_MAX_PER_OWNER, FEED_CACHE_TTL, FeedHeaderCache,
 };
-use self::import::upsert_document_link_in_tx;
 use crate::Connections;
 use crate::options::SyncOptions;
 use crate::store::{
@@ -188,7 +188,7 @@ impl SourceSyncEngine {
         };
         self.pools
             .with_write_tx(&auth.caller.with_reason(reason), move |tx| {
-                Box::pin(async move { upsert_document_link_in_tx(tx, document_id, &link).await })
+                Box::pin(async move { link.save(tx, document_id).await })
             })
             .await
     }

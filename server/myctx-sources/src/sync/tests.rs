@@ -97,25 +97,6 @@ fn advisory_lock_key_is_deterministic_and_distinct_for_close_uuidv7s() {
 }
 
 #[test]
-fn import_links_validate_the_target_relation_and_note_together() -> anyhow::Result<()> {
-    assert!(super::ImportLink::parse(None, None, None)?.is_none());
-    let target = Some(RecordUuid::now_v7());
-    let link = super::ImportLink::parse(target, Some("Evidence_For"), Some("  note "))?
-        .context("missing link")?;
-    assert_eq!(link.relation.as_str(), "evidence_for");
-    assert_eq!(link.note.as_str(), "note");
-    assert!(super::ImportLink::parse(target, Some("bad-dash"), None).is_err());
-    assert!(super::ImportLink::parse(target, Some("1invalid"), None).is_err());
-    assert!(super::ImportLink::parse(target, None, Some("bad\nnote")).is_err());
-    assert!(super::ImportLink::parse(None, None, Some("orphan")).is_err());
-    let defaults =
-        super::ImportLink::parse(target, Some(" "), None)?.context("missing default link")?;
-    assert_eq!(defaults.relation.as_str(), "related_to");
-    assert_eq!(defaults.note.as_str(), "");
-    Ok(())
-}
-
-#[test]
 fn preview_body_truncation_and_search_folder_selection_work() -> anyhow::Result<()> {
     let (body, total, trunc) = truncate_preview_body("  hello world  ", 20);
     assert_eq!(body, "hello world");
