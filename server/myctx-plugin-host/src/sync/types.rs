@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use jiff::Timestamp;
 use jiff::civil::Date;
-use myctx_plugin_api::Preview;
+use myctx_plugin_api::{DocumentDetails, Preview};
 use myctx_records::imports::ImportLink;
 use myctx_types::{
     AuditReason, DocumentTitle, ExternalKey, PluginItem, PluginKind, PluginName, PluginUuid,
@@ -175,12 +175,8 @@ pub struct EmailFeedHit {
     pub import_status: EmailImportStatus,
     pub existing_document_id: Option<RecordUuid>,
     pub existing_space: Option<SpaceName>,
-    pub correspondent: Option<String>,
-    pub document_type: Option<String>,
-    pub tags: Option<Vec<String>>,
-    pub original_file_name: Option<String>,
-    pub external_uri: Option<String>,
-    pub archive_serial_number: Option<i64>,
+    /// If the item is a document in an archive.
+    pub document: Option<DocumentDetails>,
     pub thread_id: Option<String>,
     pub thread_count: usize,
     pub thread_participants: Vec<String>,

@@ -15,8 +15,8 @@ pub use draft::PluginDraft;
 pub use error::service_error;
 use myctx_caller::ServiceError;
 use myctx_db::db::DbPools;
+pub use myctx_plugin_api::{DocumentDetails, Login, PasswordItemKind, Preview, Settings};
 use myctx_plugin_api::{Items, Plugin};
-pub use myctx_plugin_api::{Login, PasswordItemKind, Settings};
 use myctx_types::PluginKind;
 pub use plugins::Plugins;
 use serde_json::Value;
@@ -39,6 +39,12 @@ pub struct Connections {
 impl Connections {
     pub fn new(pools: DbPools, systems: Plugins) -> Self {
         Self { pools, systems }
+    }
+
+    /// Whether a person can search and import what is in this system. A password manager has nothing for that.
+    pub fn has_items(&self, kind: PluginKind) -> bool {
+        let system = self.systems.get(kind).ok();
+        system.and_then(Plugin::items).is_some()
     }
 
     /// Whether a list of this system can be limited to a folder, a sender and dates.

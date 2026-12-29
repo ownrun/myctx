@@ -10,7 +10,7 @@ use myctx_search::documents::DocumentListRow;
 use myctx_search::lists::{ListQuery, RecordFilter, SharedWith, list_records};
 use myctx_search::orientation::orientation;
 use myctx_types::{
-    AuthScope, PluginKind, PluginUuid, RecordKind, RecordPrefix, SnippetSegment, SpaceName, Tag,
+    AuthScope, PluginUuid, RecordKind, RecordPrefix, SnippetSegment, SpaceName, Tag,
 };
 use rmcp::model::CallToolResult;
 
@@ -206,7 +206,7 @@ pub async fn orient(
         // Nobody can import from a password manager.
         let plugin_ids: Vec<PluginUuid> = records
             .iter()
-            .filter(|plugin| plugin.kind != PluginKind::Bitwarden)
+            .filter(|plugin| deps.connections.has_items(plugin.kind))
             .map(|plugin| plugin.id)
             .collect();
         let mut stats_by_plugin = if plugin_ids.is_empty() {

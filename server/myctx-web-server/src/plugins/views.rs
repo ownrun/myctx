@@ -41,7 +41,7 @@ fn plugin_status_view(row: EmailFeedPluginStatus) -> EmailFeedPluginStatusView {
 }
 
 fn feed_hit_view(row: EmailFeedHit) -> EmailFeedHitView {
-    EmailFeedHitView {
+    let mut view = EmailFeedHitView {
         plugin_id: row.plugin_id,
         plugin_name: row.plugin_name.into_inner(),
         kind: row.kind,
@@ -58,12 +58,12 @@ fn feed_hit_view(row: EmailFeedHit) -> EmailFeedHitView {
         import_status: row.import_status,
         existing_document_id: row.existing_document_id,
         existing_space: row.existing_space,
-        correspondent: row.correspondent,
-        document_type: row.document_type,
-        paperless_tags: row.tags,
-        original_file_name: row.original_file_name,
-        external_uri: row.external_uri,
-        archive_serial_number: row.archive_serial_number,
+        correspondent: None,
+        document_type: None,
+        paperless_tags: None,
+        original_file_name: None,
+        external_uri: None,
+        archive_serial_number: None,
         thread_id: row.thread_id,
         thread_count: row.thread_count,
         thread_participants: row.thread_participants,
@@ -72,7 +72,16 @@ fn feed_hit_view(row: EmailFeedHit) -> EmailFeedHitView {
             .into_iter()
             .map(thread_member_view)
             .collect(),
+    };
+    if let Some(document) = row.document {
+        view.correspondent = document.correspondent;
+        view.document_type = document.document_type;
+        view.paperless_tags = Some(document.tags);
+        view.original_file_name = document.original_file_name;
+        view.external_uri = Some(document.external_uri);
+        view.archive_serial_number = document.archive_serial_number;
     }
+    view
 }
 
 fn thread_member_view(row: EmailThreadMember) -> EmailThreadMemberView {

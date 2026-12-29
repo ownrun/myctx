@@ -790,7 +790,7 @@ fn annotate_item(
         .conversation
         .map(|conversation| (conversation.key, conversation.participants))
         .unzip();
-    let mut hit = EmailFeedHit {
+    Ok(EmailFeedHit {
         plugin_id,
         plugin_name,
         kind,
@@ -807,26 +807,12 @@ fn annotate_item(
         import_status: annotated.import_status,
         existing_document_id: annotated.existing_document_id,
         existing_space: annotated.existing_space,
-        correspondent: None,
-        document_type: None,
-        tags: None,
-        original_file_name: None,
-        external_uri: None,
-        archive_serial_number: None,
+        document: item.document,
         thread_id,
         thread_count: annotated.members.len().max(1),
         thread_participants: thread_participants.unwrap_or_default(),
         thread_messages: annotated.members,
-    };
-    if let Some(document) = item.document {
-        hit.correspondent = document.correspondent;
-        hit.document_type = document.document_type;
-        hit.tags = Some(document.tags);
-        hit.original_file_name = document.original_file_name;
-        hit.external_uri = Some(document.external_uri);
-        hit.archive_serial_number = document.archive_serial_number;
-    }
-    Ok(hit)
+    })
 }
 
 /// Annotate merged raw feed hits against live Postgres status maps and compute per-plugin

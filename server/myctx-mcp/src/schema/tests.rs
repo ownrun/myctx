@@ -14,9 +14,9 @@ use super::access::sharing::{
     ManageRecordAccessInput,
 };
 use super::plugins::{
-    EmailSearchThreadMember, GetPluginItemInput, ImportPluginItemsInput, ManagePluginAction,
-    ManagePluginInput, PluginSearchHit, SearchPluginItemsInput, parse_imap_date_filter,
-    validate_imap_search_term,
+    EmailSearchThreadMember, GetPluginItemInput, HitDetails, ImportPluginItemsInput, MailHit,
+    ManagePluginAction, ManagePluginInput, PluginSearchHit, ScanHit, SearchPluginItemsInput,
+    parse_imap_date_filter, validate_imap_search_term,
 };
 use super::records::links::{ManageRecordLinksAction, ManageRecordLinksInput};
 use super::records::manage::{ManageRecordAction, ManageRecordInput};
@@ -591,60 +591,61 @@ fn plugin_search_hit_serializes_imap_threaded_and_paperless_variants() -> anyhow
         existing_document_id: None,
         existing_space: None,
         date: Some("2026-12-12T10:00:00Z".parse()?),
-        from: Some("Alice <alice@example.com>".to_string()),
-        subject: Some("Standalone".to_string()),
-        message_id: Some("m1@example.com".to_string()),
-        size_bytes: Some(512),
-        unseen: Some(true),
-        has_attachments: Some(false),
-        thread_id: None,
-        thread_count: Some(1),
-        thread_participants: Vec::new(),
-        thread_messages: Vec::new(),
-        title: None,
-        correspondent: None,
-        document_type: None,
-        paperless_tags: None,
-        original_file_name: None,
-        external_uri: None,
-        archive_serial_number: None,
+        details: HitDetails::Mail(MailHit {
+            from: "Alice <alice@example.com>".to_string(),
+            subject: "Standalone".to_string(),
+            message_id: Some("m1@example.com".to_string()),
+            size_bytes: 512,
+            unseen: true,
+            has_attachments: false,
+            thread_id: None,
+            thread_count: 1,
+            thread_participants: Vec::new(),
+            thread_messages: Vec::new(),
+        }),
     };
     let standalone_json = serde_json::to_value(&standalone)?;
     assert_eq!(standalone_json["kind"], "imap");
     assert_eq!(standalone_json["thread_count"], 1);
     assert!(standalone_json.get("thread_id").is_none());
 
+    let HitDetails::Mail(mail) = standalone.details else {
+        anyhow::bail!("not a mail");
+    };
     let chain = PluginSearchHit {
-        thread_id: Some(format!(
-            "thread:{}:0123456789abcdef01234567",
-            src_id.as_uuid().simple()
-        )),
-        thread_count: Some(2),
-        thread_participants: vec!["Dr. Elena Rossi".to_string(), "Lee".to_string()],
-        thread_messages: vec![
-            EmailSearchThreadMember {
-                item: PluginItem::try_new("WyJhIl0")?,
-                from: "Dr. Elena Rossi <elena@clinic.example>".to_string(),
-                subject: "Well-Visit".to_string(),
-                date: Some("2026-12-10T09:00:00Z".parse()?),
-                has_attachments: true,
-                import_status: myctx_plugin_host::EmailImportStatus::Imported,
-                existing_document_id: Some(myctx_types::RecordUuid::now_v7()),
-                existing_space: Some("family".to_string()),
-                matched: false,
-            },
-            EmailSearchThreadMember {
-                item: PluginItem::try_new("WyJiIl0")?,
-                from: "Lee <lee@example.com>".to_string(),
-                subject: "Re: Well-Visit".to_string(),
-                date: Some("2026-12-12T10:00:00Z".parse()?),
-                has_attachments: false,
-                import_status: myctx_plugin_host::EmailImportStatus::New,
-                existing_document_id: None,
-                existing_space: None,
-                matched: true,
-            },
-        ],
+        details: HitDetails::Mail(MailHit {
+            thread_id: Some(format!(
+                "thread:{}:0123456789abcdef01234567",
+                src_id.as_uuid().simple()
+            )),
+            thread_count: 2,
+            thread_participants: vec!["Dr. Elena Rossi".to_string(), "Lee".to_string()],
+            thread_messages: vec![
+                EmailSearchThreadMember {
+                    item: PluginItem::try_new("WyJhIl0")?,
+                    from: "Dr. Elena Rossi <elena@clinic.example>".to_string(),
+                    subject: "Well-Visit".to_string(),
+                    date: Some("2026-12-10T09:00:00Z".parse()?),
+                    has_attachments: true,
+                    import_status: myctx_plugin_host::EmailImportStatus::Imported,
+                    existing_document_id: Some(myctx_types::RecordUuid::now_v7()),
+                    existing_space: Some("family".to_string()),
+                    matched: false,
+                },
+                EmailSearchThreadMember {
+                    item: PluginItem::try_new("WyJiIl0")?,
+                    from: "Lee <lee@example.com>".to_string(),
+                    subject: "Re: Well-Visit".to_string(),
+                    date: Some("2026-12-12T10:00:00Z".parse()?),
+                    has_attachments: false,
+                    import_status: myctx_plugin_host::EmailImportStatus::New,
+                    existing_document_id: None,
+                    existing_space: None,
+                    matched: true,
+                },
+            ],
+            ..mail
+        }),
         ..standalone
     };
     let chain_json = serde_json::to_value(&chain)?;
@@ -655,6 +656,23 @@ fn plugin_search_hit_serializes_imap_threaded_and_paperless_variants() -> anyhow
     );
     assert_eq!(chain_json["thread_messages"][0]["matched"], false);
     assert_eq!(chain_json["thread_messages"][1]["matched"], true);
+
+    let scan = PluginSearchHit {
+        details: HitDetails::Scan(ScanHit {
+            title: "Lease".to_string(),
+            correspondent: None,
+            document_type: None,
+            paperless_tags: vec!["home".to_string()],
+            original_file_name: None,
+            external_uri: "https://paperless.example.com/documents/418/".to_string(),
+            archive_serial_number: Some(7),
+        }),
+        ..chain
+    };
+    let scan_json = serde_json::to_value(&scan)?;
+    assert_eq!(scan_json["title"], "Lease");
+    assert_eq!(scan_json["paperless_tags"], serde_json::json!(["home"]));
+    assert!(scan_json.get("from").is_none() && scan_json.get("details").is_none());
     Ok(())
 }
 

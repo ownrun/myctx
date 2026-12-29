@@ -1,4 +1,6 @@
-use anyhow::Context as _;
+mod mail;
+mod paperless;
+
 use myctx_access::{NoPlugins, Switch, no_plugins};
 use myctx_caller::{AuthUser, ErrorCode, ServiceError};
 use myctx_plugin_host::store::{
@@ -7,8 +9,7 @@ use myctx_plugin_host::store::{
 };
 use myctx_plugin_host::sync::{ImportOptions, ImportOutcome, ImportRequest, TestFailure};
 use myctx_plugin_host::{
-    EmailFeedHit, EmailFeedRequest, EmailThreadMember, PluginDraft, PluginRecord, PluginsHandle,
-    SyncAuditContext,
+    EmailFeedHit, EmailFeedRequest, PluginDraft, PluginRecord, PluginsHandle, SyncAuditContext,
 };
 use myctx_records::imports::ImportLink;
 use myctx_types::{
@@ -20,8 +21,8 @@ use serde_json::json;
 
 use super::{ToolDeps, json_success, reject_if, require_field, require_scopes};
 use crate::schema::plugins::{
-    EmailAttachmentSummary, EmailSearchThreadMember, GetPluginItemInput, GetPluginItemOutput,
-    ImportPluginItemsInput, ImportPluginItemsOutput, ManagePluginAction, ManagePluginInput,
+    GetPluginItemInput, GetPluginItemOutput, HitDetails, ImportPluginItemsInput,
+    ImportPluginItemsOutput, ItemDetails, ManagePluginAction, ManagePluginInput,
     ManagePluginSetupLinkOutput, ManagePluginSyncOutput, ManagePluginTestOutput,
     ManagePluginTriageOutput, PluginSearchHit, SearchPluginItemsInput, SearchPluginItemsOutput,
     SearchPluginStatus, parse_opt_imap_date_filter, validate_imap_search_term,
@@ -78,20 +79,6 @@ pub(super) fn plugins_refused(why: NoPlugins, switch: Switch) -> ServiceError {
     ServiceError::tool(code, message)
 }
 
-fn map_thread_member(m: EmailThreadMember) -> EmailSearchThreadMember {
-    EmailSearchThreadMember {
-        item: m.item,
-        from: m.from,
-        subject: m.subject,
-        date: m.date,
-        has_attachments: m.has_attachments,
-        import_status: m.import_status,
-        existing_document_id: m.existing_document_id,
-        existing_space: m.existing_space.map(SpaceName::into_inner),
-        matched: m.matched,
-    }
-}
-
 fn parse_items(items: Vec<String>) -> Result<Vec<PluginItem>, ServiceError> {
     Ok(items
         .into_iter()
@@ -99,67 +86,20 @@ fn parse_items(items: Vec<String>) -> Result<Vec<PluginItem>, ServiceError> {
         .collect::<Result<_, _>>()?)
 }
 
-fn map_feed_hit(h: EmailFeedHit) -> PluginSearchHit {
-    let date = h.date;
-    match h.kind {
-        // Nothing is found in a password manager.
-        PluginKind::Imap | PluginKind::Bitwarden => PluginSearchHit {
-            plugin_id: h.plugin_id,
-            plugin_name: h.plugin_name,
-            kind: h.kind,
-            item: h.item,
-            import_status: h.import_status,
-            existing_document_id: h.existing_document_id,
-            existing_space: h.existing_space.map(SpaceName::into_inner),
-            date,
-            from: Some(h.from),
-            subject: Some(h.subject),
-            message_id: h.message_id,
-            size_bytes: Some(h.size_bytes),
-            unseen: Some(h.unseen),
-            has_attachments: Some(h.has_attachments),
-            thread_id: h.thread_id,
-            thread_count: Some(h.thread_count),
-            thread_participants: h.thread_participants,
-            thread_messages: h
-                .thread_messages
-                .into_iter()
-                .map(map_thread_member)
-                .collect(),
-            title: None,
-            correspondent: None,
-            document_type: None,
-            paperless_tags: None,
-            original_file_name: None,
-            external_uri: None,
-            archive_serial_number: None,
-        },
-        PluginKind::Paperless => PluginSearchHit {
-            plugin_id: h.plugin_id,
-            plugin_name: h.plugin_name,
-            kind: PluginKind::Paperless,
-            item: h.item,
-            import_status: h.import_status,
-            existing_document_id: h.existing_document_id,
-            existing_space: h.existing_space.map(SpaceName::into_inner),
-            date,
-            from: None,
-            subject: None,
-            message_id: None,
-            size_bytes: None,
-            unseen: None,
-            has_attachments: None,
-            thread_id: None,
-            thread_count: None,
-            thread_participants: Vec::new(),
-            thread_messages: Vec::new(),
-            title: Some(h.subject),
-            correspondent: h.correspondent,
-            document_type: h.document_type,
-            paperless_tags: h.tags,
-            original_file_name: h.original_file_name,
-            external_uri: h.external_uri,
-            archive_serial_number: h.archive_serial_number,
+fn map_feed_hit(mut h: EmailFeedHit) -> PluginSearchHit {
+    let document = h.document.take();
+    PluginSearchHit {
+        plugin_id: h.plugin_id,
+        plugin_name: h.plugin_name.clone(),
+        kind: h.kind,
+        item: h.item.clone(),
+        import_status: h.import_status,
+        existing_document_id: h.existing_document_id,
+        existing_space: h.existing_space.take().map(SpaceName::into_inner),
+        date: h.date,
+        details: match document {
+            Some(document) => HitDetails::Scan(paperless::hit(h.subject, document)),
+            None => HitDetails::Mail(mail::hit(h)),
         },
     }
 }
@@ -242,74 +182,25 @@ pub async fn get_plugin_item(
         .sync
         .preview_item(auth, &item, max_text_chars as usize)
         .await?;
-    let preview = outcome.preview;
-    let shared = GetPluginItemOutput {
+    let mut preview = outcome.preview;
+    json_success(&GetPluginItemOutput {
         plugin_id: outcome.plugin_id,
         plugin_name: outcome.plugin_name,
         kind: outcome.kind,
-        text: preview.text,
+        text: std::mem::take(&mut preview.text),
         text_total_chars: outcome.total_chars,
         text_truncated: outcome.truncated,
         import_status: outcome.import_status,
         existing_document_id: outcome.existing_document_id,
         existing_space: outcome.existing_space.map(SpaceName::into_inner),
-        folder: preview.folder,
-        from: None,
-        to: preview.to,
-        subject: None,
-        date: None,
-        message_id: preview.message_id,
-        attachments: None,
-        title: None,
-        correspondent: None,
-        document_type: None,
-        tags: None,
-        created: None,
-        archive_serial_number: None,
-        original_file_name: None,
-        external_uri: None,
-        default_save_files: None,
-    };
-    json_success(&match outcome.kind {
-        // Nothing opens in a password manager.
-        PluginKind::Imap | PluginKind::Bitwarden => GetPluginItemOutput {
-            from: Some(preview.from),
-            subject: Some(preview.title),
-            date: preview.date,
-            attachments: Some(
-                preview
-                    .files
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, a)| EmailAttachmentSummary {
-                        index,
-                        filename: a.filename,
-                        mime_type: a.mime_type,
-                        size_bytes: a.size_bytes,
-                        importable: a.importable,
-                    })
-                    .collect(),
-            ),
-            ..shared
-        },
-        PluginKind::Paperless => {
-            let document = preview
-                .document
-                .context("a scan has no details of its document")
-                .map_err(ServiceError::Internal)?;
-            GetPluginItemOutput {
-                title: Some(preview.title),
-                correspondent: document.correspondent,
-                document_type: document.document_type,
-                tags: Some(document.tags),
-                created: preview.date,
-                archive_serial_number: document.archive_serial_number,
-                original_file_name: document.original_file_name,
-                external_uri: Some(document.external_uri),
-                default_save_files: Some(outcome.saves_files),
-                ..shared
+        details: match preview.document.take() {
+            Some(document) => {
+                let created = preview.date;
+                let saves = outcome.saves_files;
+                ItemDetails::Scan(paperless::item(preview.title, created, document, saves))
             }
-        }
+            None => ItemDetails::Mail(mail::item(preview)),
+        },
     })
 }
 
@@ -408,6 +299,20 @@ pub async fn manage_plugin(
     }
 }
 
+/// What an assistant enters for a setup link.
+struct Entered<'a> {
+    address: Option<&'a str>,
+    username: Option<&'a str>,
+    sync_mode: Option<SyncMode>,
+}
+
+/// The checked address, in the field that the form of its system shows.
+#[derive(Default)]
+struct CheckedAddress {
+    host: Option<String>,
+    base_url: Option<String>,
+}
+
 async fn manage_plugin_setup_link(
     deps: &ToolDeps,
     _enabled: &PluginsHandle,
@@ -422,13 +327,13 @@ async fn manage_plugin_setup_link(
     }
     let plugin_id = parse_opt_uuid(input.plugin_id.as_deref(), "plugin_id")?;
     let existing = match plugin_id {
-        Some(id) => Some(mail_or_paperless(deps, auth, id).await?),
+        Some(id) => Some(with_items(deps, auth, id).await?),
         None => None,
     };
 
     let explicit_kind = input.kind;
     reject_if(
-        explicit_kind == Some(PluginKind::Bitwarden),
+        explicit_kind.is_some_and(|kind| !deps.connections.has_items(kind)),
         "The person connects a password manager on the page `plugins` of `orient.console_pages`.",
     )?;
     let raw_host_or_url = input
@@ -450,101 +355,44 @@ async fn manage_plugin_setup_link(
         "With `plugin_id`, `setup_link` takes nothing else. The person changes the settings on the page that it opens.",
     )?;
 
-    let effective_kind = match (explicit_kind, raw_host_or_url) {
-        (Some(k), _) => Some(k),
-        (None, Some(ep))
-            if ep.starts_with("https://")
-                || ep.starts_with("http://")
-                || ep.starts_with("HTTPS://")
-                || ep.starts_with("HTTP://") =>
-        {
-            Some(PluginKind::Paperless)
-        }
-        _ => None,
+    let looks_like_paperless = raw_host_or_url.is_some_and(paperless::is_address);
+    let kind = explicit_kind.or(looks_like_paperless.then_some(PluginKind::Paperless));
+    let username = input.username.as_deref().map(str::trim);
+    let entered = Entered {
+        address: raw_host_or_url,
+        username: username.filter(|username| !username.is_empty()),
+        sync_mode: input.sync_mode,
     };
-
-    let (host, base_url) = match (effective_kind, raw_host_or_url) {
-        (Some(PluginKind::Paperless), Some(ep)) => (
-            None,
-            deps.connections
-                .check_settings(PluginKind::Paperless, json!({ "base_url": ep }))?
-                .saved["base_url"]
-                .as_str()
-                .map(str::to_owned),
-        ),
-        (_, Some(ep)) => {
-            let norm = ep.to_ascii_lowercase();
-            if norm.len() > 253
-                || norm
-                    .chars()
-                    .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '/' | '\\' | '@'))
-            {
-                return Err(ServiceError::tool(
-                    ErrorCode::InvalidInput,
-                    "Invalid `host_or_url`: for IMAP pass a hostname without scheme or path; for Paperless pass `kind: \"paperless\"` with an `http(s)://` URL.",
-                ));
-            }
-            (Some(norm), None)
-        }
-        (_, None) => (None, None),
+    let checked = match kind {
+        Some(PluginKind::Paperless) => paperless::check(&deps.connections, &entered)?,
+        None | Some(PluginKind::Imap | PluginKind::Bitwarden) => mail::check(&entered)?,
     };
-
-    let is_paperless = effective_kind == Some(PluginKind::Paperless)
-        || existing
-            .as_ref()
-            .is_some_and(|s| s.kind == PluginKind::Paperless);
-
-    let username = match input.username {
-        Some(raw) if !raw.trim().is_empty() => {
-            if is_paperless {
-                return Err(ServiceError::tool(
-                    ErrorCode::InvalidInput,
-                    "`username` is only valid for IMAP plugins.",
-                ));
-            }
-            let trimmed = raw.trim().to_string();
-            if trimmed.len() > 254 || trimmed.chars().any(char::is_control) {
-                return Err(ServiceError::tool(
-                    ErrorCode::InvalidInput,
-                    "`username` is invalid or too long.",
-                ));
-            }
-            Some(trimmed)
-        }
-        _ => None,
+    let secret = match kind.or(existing.map(|plugin| plugin.kind)) {
+        Some(PluginKind::Paperless) => paperless::SECRET,
+        None | Some(PluginKind::Imap | PluginKind::Bitwarden) => mail::SECRET,
     };
 
     let name = PluginName::try_optional(input.name.as_deref())?.map(PluginName::into_inner);
 
-    let sync_mode = match input.sync_mode {
-        Some(parsed) => {
-            if is_paperless && parsed == SyncMode::Auto {
-                return Err(ServiceError::tool(
-                    ErrorCode::InvalidInput,
-                    "Paperless servers operate on-demand (`manual`) only.",
-                ));
-            }
-            Some(parsed)
-        }
-        None if plugin_id.is_none() => Some(SyncMode::Manual),
-        None => None,
-    };
+    let sync_mode = input
+        .sync_mode
+        .or(plugin_id.is_none().then_some(SyncMode::Manual));
 
     let mode = if plugin_id.is_some() {
         "edit"
     } else {
         "create"
     };
-    let audit_host = host.clone();
-    let audit_base_url = base_url.clone();
+    let audit_host = checked.host.clone();
+    let audit_base_url = checked.base_url.clone();
 
     let draft = PluginDraft {
         plugin_id,
-        kind: effective_kind,
+        kind,
         name,
-        base_url,
-        host,
-        username,
+        base_url: checked.base_url,
+        host: checked.host,
+        username: entered.username.map(str::to_owned),
         sync_mode,
         enabled: input.enabled,
     };
@@ -564,7 +412,7 @@ async fn manage_plugin_setup_link(
             enc_key_id: None,
             details: json!({
                 "mode": mode,
-                "kind": effective_kind.map(PluginKind::as_str),
+                "kind": kind.map(PluginKind::as_str),
                 "host": audit_host,
                 "base_url": audit_base_url,
             }),
@@ -573,25 +421,20 @@ async fn manage_plugin_setup_link(
     .await;
 
     let base = &deps.options.public_base_url;
-    let secret_label = if is_paperless {
-        "API token"
-    } else {
-        "password"
-    };
     json_success(&ManagePluginSetupLinkOutput {
         action: input.action.as_str(),
         url: format!("{base}/?draft={token}"),
         expires_at,
         mode,
         instructions: format!(
-            "Share this link with the user. It expires in 15 minutes, is single-use, and is bound to their account. They will sign in with their Passkey, review the pre-filled settings, and enter their {secret_label} directly in the browser."
+            "Share this link with the user. It expires in 15 minutes, is single-use, and is bound to their account. They will sign in with their Passkey, review the pre-filled settings, and enter their {secret} directly in the browser."
         ),
     })
 }
 
 /// With "Use passwords" an assistant finds a password manager too, but it only searches its list. Only the person
 /// changes one.
-async fn mail_or_paperless(
+async fn with_items(
     deps: &ToolDeps,
     auth: &AuthUser,
     plugin_id: PluginUuid,
@@ -602,7 +445,7 @@ async fn mail_or_paperless(
             ServiceError::tool(ErrorCode::NotFound, "Plugin not found in your account.")
         })?;
     reject_if(
-        plugin.kind == PluginKind::Bitwarden,
+        !deps.connections.has_items(plugin.kind),
         "This is a password manager. Use `search_passwords`.",
     )?;
     Ok(plugin)
@@ -635,16 +478,10 @@ async fn manage_plugin_sync(
     })?;
     let plugin_id = parse_uuid(raw_id, "plugin_id")?;
 
-    let src = mail_or_paperless(deps, auth, plugin_id).await?;
+    let src = with_items(deps, auth, plugin_id).await?;
 
     if src.kind == PluginKind::Paperless {
-        return Err(ServiceError::tool(
-            ErrorCode::InvalidInput,
-            format!(
-                "Plugin '{}' is a Paperless server and operates on-demand. Use `search_plugin_items`, `get_plugin_item`, and `import_plugin_items` instead.",
-                src.name
-            ),
-        ));
+        return Err(paperless::never_syncs(&src.name));
     }
 
     if src.settings.sync_mode == SyncMode::Manual {
@@ -728,7 +565,7 @@ async fn manage_plugin_test(
         "`plugin_id` is required for `action: \"test\"`.",
     )?;
     let plugin_id = parse_uuid(&raw_id, "plugin_id")?;
-    mail_or_paperless(deps, auth, plugin_id).await?;
+    with_items(deps, auth, plugin_id).await?;
     let audit = PluginAuditMeta {
         actor: PluginAuditActor::McpClient(auth.caller.actor()),
         auth_key_id: auth.caller.credential_id(),
