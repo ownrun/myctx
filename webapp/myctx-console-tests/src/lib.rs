@@ -1,6 +1,6 @@
 //! Does the console work in a real browser, whatever the server answers?
 //!
-//! Pure-Rust Chrome DevTools Protocol (CDP) browser E2E test harness for the myctx WebAssembly console.
+//! Pure-Rust Chrome DevTools Protocol (CDP) test harness for the myctx WebAssembly console.
 
 #![warn(unreachable_pub)]
 

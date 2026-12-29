@@ -484,13 +484,7 @@ impl AuthRepo {
         };
         #[expect(clippy::disallowed_methods, reason = "sign-in of an assistant")]
         let caller = Caller::new(uid, scopes, "mcp");
-        let (id, effective) = observe_agent(&pg.pools, &caller, client, expiry).await?;
-        let agent_id = myctx_types::AgentId::try_new(id)
-            .map_err(|err| anyhow::anyhow!("invalid agent_id from context.observe_agent: {err}"))?;
-        Ok(
-            EffectiveScopes::from_external_scope_str(&effective.join(" "))?
-                .with_agent(Some(agent_id)),
-        )
+        observe_agent(&pg.pools, &caller, client, expiry).await
     }
 
     pub async fn approval_binding_key(&self) -> Result<zeroize::Zeroizing<Vec<u8>>> {
