@@ -411,7 +411,7 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
     IF TG_TABLE_NAME='records' THEN
         PERFORM context.enqueue_parents(ARRAY[NEW.id]);
-    ELSIF TG_TABLE_NAME='record_pages' THEN
+    ELSIF TG_LEVEL='STATEMENT' THEN
         PERFORM context.enqueue_parents(ARRAY(SELECT DISTINCT record_id FROM changed_pages));
     ELSE
         PERFORM context.enqueue_parents(ARRAY[NEW.record_id]);
@@ -437,12 +437,15 @@ WHEN (old.body IS DISTINCT FROM new.body)
 EXECUTE FUNCTION context.queue_embedding();
 CREATE TRIGGER queue_new_version AFTER INSERT ON context.record_versions
 FOR EACH ROW
-WHEN (new.kind = 'file' OR new.version = 1)
+WHEN (new.version = 1)
 EXECUTE FUNCTION context.queue_embedding();
 CREATE TRIGGER queue_page AFTER INSERT ON context.record_pages
 REFERENCING NEW TABLE AS changed_pages FOR EACH STATEMENT EXECUTE FUNCTION context.queue_embedding();
-CREATE TRIGGER queue_page_update AFTER UPDATE ON context.record_pages
-REFERENCING NEW TABLE AS changed_pages FOR EACH STATEMENT EXECUTE FUNCTION context.queue_embedding();
+-- Not when pages only move to a new version.
+CREATE TRIGGER queue_page_update AFTER UPDATE OF body ON context.record_pages
+FOR EACH ROW
+WHEN (old.body IS DISTINCT FROM new.body)
+EXECUTE FUNCTION context.queue_embedding();
 CREATE TRIGGER queue_record_writer AFTER INSERT OR UPDATE ON context.record_members
 FOR EACH ROW EXECUTE FUNCTION context.queue_embedding();
 CREATE TRIGGER queue_record_circle AFTER INSERT OR UPDATE ON context.record_circles

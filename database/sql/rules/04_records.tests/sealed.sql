@@ -43,7 +43,7 @@ BEGIN
   PERFORM set_config('myctx.user_id', dad::text, true);
   before := pg_temp.used();
   PERFORM pg_temp.sensitive(doc), pg_temp.sensitive(file);
-  IF pg_temp.stored(doc) <> 's one | s one, s two, s one' OR pg_temp.stored(file) <> 's back | s front' THEN
+  IF pg_temp.stored(doc) <> 's one | s one, s two, s one' OR pg_temp.stored(file) <> 's back | s front, s back' THEN
     problems := problems || format(E'\nsensitive: %s; %s', pg_temp.stored(doc), pg_temp.stored(file));
   END IF;
   IF pg_temp.used() <> before THEN problems := problems || E'\nthe quota counts an encrypted text differently'; END IF;
@@ -65,7 +65,7 @@ BEGIN
   PERFORM set_config('myctx.user_id', mom::text, true);
   PERFORM context.restore_version(doc, now_at + 2, first);
   PERFORM pg_temp.replace_file(file, 'text/plain', pg_temp.blob('y'));
-  IF pg_temp.stored(doc) <> 's one | s one, s two, s one, s three, s three, s one' OR pg_temp.stored(file) <> 's back | s front, s back' THEN
+  IF pg_temp.stored(doc) <> 's one | s one, s two, s one, s three, s three, s one' OR pg_temp.stored(file) <> 's back | s front, s back, s back' THEN
     problems := problems || format(E'\nafter saves: %s; %s', pg_temp.stored(doc), pg_temp.stored(file));
   END IF;
   IF (SELECT string_agg(pg_temp.unseal(sealed) || body, ',' ORDER BY version) FROM context.record_history WHERE record_id = doc)
@@ -93,7 +93,7 @@ BEGIN
   END LOOP;
 
   PERFORM pg_temp.sensitive(doc, false), pg_temp.sensitive(file, false);
-  IF pg_temp.stored(doc) <> 'r one | r one, r two, r one, r three, r three, r one' OR pg_temp.stored(file) <> 'r back | r front, r back' THEN
+  IF pg_temp.stored(doc) <> 'r one | r one, r two, r one, r three, r three, r one' OR pg_temp.stored(file) <> 'r back | r front, r back, r back' THEN
     problems := problems || format(E'\nordinary: %s; %s', pg_temp.stored(doc), pg_temp.stored(file));
   END IF;
   IF problems <> '' THEN RAISE EXCEPTION 'FAIL:%', problems; END IF;

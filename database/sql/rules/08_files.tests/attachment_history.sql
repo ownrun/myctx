@@ -43,7 +43,7 @@ BEGIN
     PERFORM set_config('myctx.keyword_search', '', true);
   END LOOP;
 
-  -- Going back needs a version that the person can see, and room in their storage.
+  -- Going back needs a version that the person can see, but no room in their storage: its contents count already.
   PERFORM set_config('myctx.user_id',late_id::text,true);
   BEGIN
     PERFORM context.restore_version(file, 3, x) FROM unnest(ARRAY[NULL::uuid]) x;
@@ -54,11 +54,6 @@ BEGIN
   IF (SELECT file_bytes FROM context.upload_budget(false,NULL)) IS DISTINCT FROM 0 THEN
     RAISE EXCEPTION 'FAIL: earlier versions were not charged';
   END IF;
-  BEGIN
-    PERFORM context.restore_version(file, 3, (SELECT id FROM context.record_versions WHERE record_id = file AND version = 1));
-    RAISE EXCEPTION 'FAIL: going back bypassed the quota';
-  EXCEPTION WHEN SQLSTATE 'LC429' THEN NULL; END;
-  PERFORM set_config('myctx.quotas','',true);
   PERFORM context.restore_version(file, 3, (SELECT id FROM context.record_versions WHERE record_id = file AND version = 1));
   IF (SELECT (version, checksum = encode(sha256('original'),'hex'), change_reason IS NULL)::text FROM context.record_versions
       WHERE record_id = file AND replaced_at IS NULL) IS DISTINCT FROM '(4,t,t)' THEN

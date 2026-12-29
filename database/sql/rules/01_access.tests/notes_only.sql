@@ -131,7 +131,7 @@ BEGIN
       format('SELECT context.save_record(%L, 1, NULL, NULL, ''other.txt'')', file)),
     ('context.replace_file(uuid,integer,text,text,text,text,uuid)',
       format('SELECT context.replace_file(%L, 1, ''text/plain'', %L)', file, sha)),
-    ('context.restore_version(uuid,integer,uuid,text)',
+    ('context.restore_version(uuid,integer,uuid)',
       format('SELECT context.restore_version(%L, 2, %L)', secret, (SELECT id FROM context.record_versions WHERE record_id = secret AND version = 1))),
     ('context.texts_to_convert(uuid[],integer[],boolean)', format('SELECT context.texts_to_convert(ARRAY[%L]::uuid[], ARRAY[2], false)', secret)),
     ('context.set_sensitive(uuid,integer,boolean,uuid[],integer[],uuid[],text[],bytea[])', format('SELECT context.set_sensitive(%L, 2, false)', secret)),

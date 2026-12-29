@@ -12,7 +12,9 @@ CREATE TABLE context.blobs (
 );
 ALTER TABLE context.blobs ENABLE ROW LEVEL SECURITY;
 
--- One row is one version, and what it holds never changes. Pages and chunks use its ID.
+-- One row is one version, and what it holds never changes. Every saved change of a record adds one, except a change of
+-- only its prefix. If the contents of a file did not change, the new version points to the same ones. Pages and chunks
+-- use the ID of a version.
 -- The version without replaced_at is the current one.
 CREATE TABLE context.record_versions (
   id uuid DEFAULT uuidv7() PRIMARY KEY,
@@ -23,7 +25,7 @@ CREATE TABLE context.record_versions (
   -- can break rules that came later, so these have no type.
   title text NOT NULL,
   body text NOT NULL,
-  -- Only for a document.
+  -- Empty in old versions of a file, from the time when only new contents made a version.
   tags text[],
   starts_on timestamptz,
   ends_on timestamptz,
@@ -47,11 +49,12 @@ CREATE TABLE context.record_versions (
   CONSTRAINT record_versions_id_record UNIQUE (id, record_id),
   CONSTRAINT record_versions_contents CHECK (
     CASE kind
-      WHEN 'document' THEN tags IS NOT NULL AND num_nonnulls(checksum, external_uri, mime_type, size_bytes) = 0
-      ELSE
-        mime_type IS NOT NULL AND num_nonnulls(checksum, external_uri) > 0
-        AND num_nonnulls(tags, starts_on, ends_on) = 0
+      WHEN 'document' THEN num_nonnulls(checksum, external_uri, mime_type, size_bytes) = 0
+      ELSE mime_type IS NOT NULL AND num_nonnulls(checksum, external_uri) > 0
     END
+  ),
+  CONSTRAINT record_versions_details CHECK (
+    tags IS NOT NULL OR kind = 'file' AND replaced_at IS NOT NULL AND num_nonnulls(starts_on, ends_on) = 0
   ),
   -- The current version cannot go to the trash alone.
   CONSTRAINT record_versions_trash CHECK (purge_at IS NULL OR replaced_at IS NOT NULL),

@@ -1,4 +1,5 @@
 -- A version of a file never changes. A new one takes its place, and only if it replaces the current one.
+-- changes.sql has what makes a new version.
 BEGIN;
 \ir ../../helpers/records.sql
 \ir ../../helpers/files.sql
@@ -10,7 +11,8 @@ DECLARE
   doc uuid;
   file uuid;
   earlier uuid;
-  latest uuid := uuidv7();
+  second uuid := uuidv7();
+  latest uuid;
   person text;
   attempt record;
   state text;
@@ -29,7 +31,7 @@ BEGIN
     (file, context.resolve_user_id('v_writer'), 'write'), (file, context.resolve_user_id('v_reader'), 'read');
   earlier := (SELECT id FROM context.record_versions WHERE record_id = file);
   -- The name follows only if the caller gives a new one, and the description stays.
-  IF context.replace_file(file, 1, 'text/plain', repeat('b', 64), NULL, 'plan.txt', latest) <> 2 THEN
+  IF context.replace_file(file, 1, 'text/plain', repeat('b', 64), NULL, 'plan.txt', second) <> 2 THEN
     RAISE EXCEPTION 'FAIL: a replaced file must count one revision';
   END IF;
   IF (SELECT array_agg((version, filename, mime_type, size_bytes, archived_at IS NULL)::text ORDER BY version) FROM pg_temp.files)
@@ -38,19 +40,17 @@ BEGIN
       IS DISTINCT FROM '(plan.txt,"The way")' THEN
     RAISE EXCEPTION 'FAIL: wrong versions';
   END IF;
-  -- A name or description of its own makes no version.
-  IF context.save_record(file, 2, NULL, NULL, 'notes.txt', 'Better') <> 3
-    OR (SELECT count(*) FROM context.record_versions WHERE record_id = file) <> 2 THEN
-    RAISE EXCEPTION 'FAIL: a new name made a version';
-  END IF;
+  PERFORM context.save_record(file, 2, NULL, NULL, 'notes.txt', 'Better');
+  latest := pg_temp.current_version(file);
 
-  -- Who can see a file can name it by its own ID or by a version, and learns which one is current.
+  -- Who can see a file can name it by its own ID or by a version, and learns which one is current and whether that one
+  -- still has the same contents.
   FOREACH person IN ARRAY ARRAY['v_owner', 'v_writer', 'v_reader', 'v_stranger'] LOOP
     PERFORM set_config('myctx.user_id', context.resolve_user_id(person)::text, true);
-    IF (SELECT array_agg(n.name || (f.record_id = file AND f.version_id = latest AND f.revision = 3)::text ORDER BY n.name)
-        FROM (VALUES ('record ', file), ('current ', latest), ('document ', doc), ('earlier ', earlier)) n(name, id),
+    IF (SELECT array_agg(n.name || (f.record_id = file AND f.version_id = latest AND f.revision = 3)::text || ' ' || f.same_contents ORDER BY n.name)
+        FROM (VALUES ('record ', file), ('current ', latest), ('document ', doc), ('earlier ', earlier), ('second ', second)) n(name, id),
           context.file_to_replace(n.id) f)
-      IS DISTINCT FROM (CASE WHEN person <> 'v_stranger' THEN ARRAY['current true', 'earlier true', 'record true'] END) THEN
+      IS DISTINCT FROM (CASE WHEN person <> 'v_stranger' THEN ARRAY['current true true', 'earlier true false', 'record true true', 'second true true'] END) THEN
       RAISE EXCEPTION 'FAIL: wrong file to replace for %', person;
     END IF;
   END LOOP;
@@ -65,7 +65,7 @@ BEGIN
     ('replace with nothing', 'v_owner', 'console:full', '23514',
       $q$SELECT context.replace_file($2, 3, 'text/plain', NULL)$q$),
     ('use an ID twice', 'v_owner', 'console:full', '23505',
-      $q$SELECT context.replace_file($2, 3, 'text/plain', repeat('b', 64), NULL, NULL, $3)$q$),
+      $q$SELECT context.replace_file($2, 3, 'text/plain', repeat('a', 64), NULL, NULL, $3)$q$),
     ('go back to the current version', 'v_owner', 'console:full', '42501',
       $q$SELECT context.restore_version($2, 3, $3)$q$),
     ('go back to a version of another record', 'v_owner', 'console:full', '42501',
@@ -85,7 +85,7 @@ BEGIN
     ('replace without the scope', 'v_owner', 'vault:read,context:read,context:write', '42501',
       $q$SELECT context.replace_file($2, 3, 'text/plain', repeat('b', 64))$q$),
     ('replace as a writer', 'v_writer', 'vault:read,vault:write', 'none',
-      $q$SELECT context.replace_file($2, 3, 'text/plain', repeat('b', 64))$q$),
+      $q$SELECT context.replace_file($2, 3, 'text/plain', repeat('a', 64))$q$),
     ('replace a removed file', 'v_owner', 'console:full', '23514 record_archived',
       $q$WITH gone AS (UPDATE context.records SET archived_at = now() WHERE id = $2 RETURNING id, revision)
          SELECT context.replace_file(id, revision, 'text/plain', repeat('b', 64)) FROM gone$q$)
@@ -111,10 +111,12 @@ BEGIN
   -- The tables refuse it too, for code with owner rights.
   RESET ROLE;
   FOR attempt IN SELECT * FROM (VALUES
-    ('a second current version', 'INSERT INTO context.record_versions (record_id, kind, version, title, body, mime_type, checksum)
-      VALUES ($2, ''file'', 3, ''x'', '''', ''text/plain'', repeat(''b'', 64))'),
-    ('a file version of a document', 'INSERT INTO context.record_versions (record_id, kind, version, title, body, mime_type, checksum, replaced_at)
-      VALUES ($1, ''file'', 3, ''x'', '''', ''text/plain'', repeat(''b'', 64), now())'),
+    ('a second current version', 'INSERT INTO context.record_versions (record_id, kind, version, title, body, tags, mime_type, checksum)
+      VALUES ($2, ''file'', 4, ''x'', '''', ''{}'', ''text/plain'', repeat(''b'', 64))'),
+    ('a file version of a document', 'INSERT INTO context.record_versions (record_id, kind, version, title, body, tags, mime_type, checksum, replaced_at)
+      VALUES ($1, ''file'', 3, ''x'', '''', ''{}'', ''text/plain'', repeat(''b'', 64), now())'),
+    ('a current version without tags', 'UPDATE context.record_versions SET tags = NULL WHERE id = $3'),
+    ('dates without tags', 'UPDATE context.record_versions SET tags = NULL, ends_on = now() WHERE record_id = $2 AND version = 1'),
     ('contents in a document version', 'UPDATE context.record_versions SET checksum = repeat(''b'', 64) WHERE record_id = $1'),
     ('the current version in the trash', 'UPDATE context.record_versions SET purge_at = now() WHERE id = $3')
   ) t(name, query) LOOP

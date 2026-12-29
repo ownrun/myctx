@@ -248,7 +248,7 @@ BEGIN
   DELETE FROM mcp.blob_uploads u WHERE u.file_id = ANY(gone)
     OR u.status = 'aborted' AND (u.document_id = ANY(recs) OR u.replace_file_id = ANY(gone));
   UPDATE mcp.blob_uploads u SET status = 'abort_requested', filename = 'deleted', description = '',
-    sealed_description = NULL, reason = 'deleted', in_flight_part = NULL, in_flight_attempt_id = NULL, in_flight_until = NULL, updated_at = now()
+    sealed_description = NULL, details = '{}', reason = 'deleted', in_flight_part = NULL, in_flight_attempt_id = NULL, in_flight_until = NULL, updated_at = now()
   WHERE u.status <> 'published' AND (u.document_id = ANY(recs) OR u.replace_file_id = ANY(gone))
     AND NOT EXISTS (SELECT FROM context.record_versions v WHERE v.id = u.file_id);
 
@@ -257,6 +257,7 @@ BEGIN
   WHERE details ? 'key'
     AND coalesce(details ->> 'record_id', details ->> 'document_id', details ->> 'item_id') = ANY(recs::text[]);
 
+  PERFORM context._move_pages(ARRAY(SELECT v.record_id FROM context.record_versions v WHERE v.id = ANY(vers)), vers);
   -- Everything else goes with the record or the version by its key, and triggers give back the quota. That comes
   -- last, because from then on every save waits.
   DELETE FROM context.records WHERE id = ANY(recs);

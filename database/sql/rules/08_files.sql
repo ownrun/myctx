@@ -13,10 +13,13 @@ LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog AS $$
 $$;
 GRANT EXECUTE ON FUNCTION context.assert_upload_publishable(uuid, text) TO myctx_user;
 
--- Only the upload session that reserved this ID can publish a version under it.
+-- Only the upload session that reserved this ID can publish a version under it. If the file had the same contents
+-- before, there is no new version, but its contents are now those that the session has stored.
 CREATE FUNCTION mcp.check_file_published(p_file_id uuid) RETURNS boolean
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog AS $$
-  SELECT EXISTS (SELECT FROM context.record_versions WHERE id = p_file_id);
+  SELECT EXISTS (SELECT FROM context.record_versions WHERE id = p_file_id) OR EXISTS (
+    SELECT FROM mcp.blob_uploads u JOIN context.blobs b ON b.uri = 'store:' || u.store_name || '/v1/' || u.blob_id
+    WHERE u.file_id = p_file_id);
 $$;
 GRANT EXECUTE ON FUNCTION mcp.check_file_published(uuid) TO myctx_mcp;
 
@@ -34,11 +37,18 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 $$;
 GRANT EXECUTE ON FUNCTION context.has_contents(uuid, text) TO myctx_user;
 
--- The file with this ID, or with this ID of a version, and its current version. An assistant that may only find it
--- cannot read the versions, but must still name the one that it replaces. replace_file checks who may do that.
-CREATE FUNCTION context.file_to_replace(p_id uuid) RETURNS TABLE (record_id uuid, version_id uuid, revision integer)
+-- The file with this ID, or with this ID of a version, its current version, and whether that still has the contents of
+-- the version p_id. An assistant that may only find it cannot read the versions, but must still name the one that it
+-- replaces. replace_file checks who may do that.
+CREATE FUNCTION context.file_to_replace(p_id uuid) RETURNS TABLE (
+  record_id uuid, version_id uuid, revision integer, same_contents boolean
+)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-  SELECT r.id, v.id, r.revision FROM context.records r JOIN context.record_versions v ON v.record_id = r.id
+  SELECT r.id, v.id, r.revision, NOT EXISTS (
+    SELECT FROM context.record_versions x
+    WHERE x.id = p_id AND (x.checksum, x.external_uri, x.mime_type) IS DISTINCT FROM (v.checksum, v.external_uri, v.mime_type)
+  )
+  FROM context.records r JOIN context.record_versions v ON v.record_id = r.id
   -- An old file and its first version can have the same ID. Then it means the record.
   WHERE r.id = coalesce(
       (SELECT x.id FROM context.records x WHERE x.id = p_id), (SELECT x.record_id FROM context.record_versions x WHERE x.id = p_id))
@@ -83,8 +93,26 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 $$;
 GRANT EXECUTE ON FUNCTION context.upload_readers(text, uuid) TO myctx_user;
 
--- Give a file new contents, as a new version with the ID p_version. The server changes the name if the
--- ending no longer fits. Returns the new revision.
+-- The text that was read from the contents of a file belongs to the newest version that has these contents. Move it
+-- there after a new version was added, or before the versions p_gone are deleted.
+CREATE FUNCTION context._move_pages(p_records uuid[], p_gone uuid[] DEFAULT '{}') RETURNS void
+LANGUAGE sql SET search_path = pg_catalog, pg_temp AS $$
+  WITH found AS (
+    SELECT v.id, v.version, v.id = ANY(p_gone) AS gone, (v.record_id, coalesce(v.checksum, v.external_uri), v.mime_type) AS contents,
+      EXISTS (SELECT FROM context.record_pages p WHERE p.version_id = v.id) AS has_text
+    FROM context.record_versions v WHERE v.record_id = ANY(p_records) AND v.kind = 'file'
+  ), source AS (
+    SELECT DISTINCT ON (contents) id, contents FROM found WHERE has_text ORDER BY contents, gone, version DESC
+  ), target AS (
+    SELECT DISTINCT ON (contents) id, contents, has_text FROM found WHERE NOT gone ORDER BY contents, version DESC
+  )
+  UPDATE context.record_pages p SET version_id = t.id
+  FROM source s JOIN target t USING (contents) WHERE p.version_id = s.id AND NOT t.has_text
+$$;
+
+-- Give a file new contents, as a new version with the ID p_version. Title, text, tags and dates stay, but the server
+-- changes the title if its ending no longer fits. Returns the new revision, or the same one if the file has these
+-- contents already.
 CREATE FUNCTION context.replace_file(
   p_id uuid, p_revision integer, p_mime text, p_checksum text, p_uri text DEFAULT null,
   p_title text DEFAULT null, p_version uuid DEFAULT uuidv7()
@@ -92,33 +120,30 @@ CREATE FUNCTION context.replace_file(
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   old context.records := context._lock_for_edit(p_id, p_revision);
-  r context.records;
-  description context.record_texts;
+  v context.record_versions;
 BEGIN
   IF old.kind <> 'file' THEN
     RAISE EXCEPTION 'Only a file has contents' USING ERRCODE = '23514';
   END IF;
-  UPDATE context.records SET title = coalesce(p_title, title), revision = revision + 1 WHERE id = p_id RETURNING * INTO r;
-  SELECT * INTO STRICT description FROM context.record_texts WHERE record_id = p_id;
-  PERFORM context._add_version(r, p_version, context._end_version(p_id) + 1,
-    description.body, description.sealed, p_mime, p_checksum, p_uri);
-  DELETE FROM context.record_chunks WHERE record_id = p_id;
-  PERFORM context.log_change(p_id, 'UPDATE',
-    array_remove(ARRAY['contents', CASE WHEN r.title <> old.title THEN 'title' END], NULL), p_version);
-  RETURN r.revision;
+  SELECT * INTO STRICT v FROM context.record_versions WHERE record_id = p_id AND replaced_at IS NULL;
+  -- The same contents keep their link to another system.
+  v.external_uri := CASE WHEN p_uri IS NULL AND v.checksum = p_checksum THEN v.external_uri ELSE nullif(btrim(p_uri), '') END;
+  v.id := p_version;
+  v.title := coalesce(p_title, v.title);
+  v.checksum := p_checksum;
+  v.mime_type := p_mime;
+  -- Another ending of the title is no reason to lose the search aliases.
+  RETURN context._save(old, v, p_aliases => (SELECT search_aliases FROM context.record_texts WHERE record_id = p_id));
 END;
 $$;
 
--- Go back to an earlier version by adding a new one like it. A file keeps its description, and also its name
--- if p_title is NULL. An assistant does it only with an ordinary record. Returns the new revision.
-CREATE FUNCTION context.restore_version(
-  p_id uuid, p_revision integer, p_version uuid, p_title text DEFAULT null
-) RETURNS integer
+-- Go back to an earlier version by adding a new one like it: title, text, tags, dates and the contents of a file. An
+-- assistant does it only with an ordinary record. Returns the new revision, or the same one if nothing changed.
+CREATE FUNCTION context.restore_version(p_id uuid, p_revision integer, p_version uuid) RETURNS integer
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
+  old context.records;
   v context.record_versions;
-  after uuid := uuidv7();
-  revision integer;
 BEGIN
   IF NOT (context.is_console() OR context.is_assistant()
     AND EXISTS (SELECT FROM context.records WHERE id = p_id AND NOT sensitive)) THEN
@@ -126,28 +151,25 @@ BEGIN
   END IF;
   -- An upload of the same contents locks them before the counters of the quota.
   PERFORM FROM context.blobs WHERE sha256 = (SELECT checksum FROM context.record_versions WHERE id = p_version) FOR KEY SHARE;
-  PERFORM context._lock_for_edit(p_id, p_revision);
+  old := context._lock_for_edit(p_id, p_revision);
   SELECT * INTO v FROM context.record_versions x
   WHERE x.id = p_version AND x.record_id = p_id AND x.purge_at IS NULL
     AND x.replaced_at > context.my_record_added_at(p_id);
   IF NOT FOUND THEN
     RAISE EXCEPTION 'permission denied: no such earlier version' USING ERRCODE = '42501';
   END IF;
-  IF v.kind = 'document' THEN
-    RETURN context.save_record(p_id, p_revision, v.starts_on, v.ends_on, v.title, v.body, v.tags, p_sealed => v.sealed);
+  v.id := uuidv7();
+  -- An old version of a file does not know its tags and dates.
+  IF v.tags IS NULL THEN
+    v.tags := old.tags;
+    v.starts_on := old.starts_on;
+    v.ends_on := old.ends_on;
   END IF;
-  revision := context.replace_file(p_id, p_revision, v.mime_type, v.checksum, v.external_uri, p_title, after);
-  -- Imported text (extractor 2) needs a statement of its own, after the other one. When that ends,
-  -- retire_imported_ocr deletes the imported text of this version.
-  INSERT INTO context.record_pages (version_id, record_id, extractor, page_no, body)
-  SELECT after, p_id, p.extractor, p.page_no, p.body FROM context.record_pages p WHERE p.version_id = v.id AND p.extractor <> 2;
-  INSERT INTO context.record_pages (version_id, record_id, extractor, page_no, body)
-  SELECT after, p_id, p.extractor, p.page_no, p.body FROM context.record_pages p WHERE p.version_id = v.id AND p.extractor = 2;
-  RETURN revision;
+  RETURN context._save(old, v);
 END;
 $$;
 GRANT EXECUTE ON FUNCTION context.replace_file(uuid, integer, text, text, text, text, uuid),
-context.restore_version(uuid, integer, uuid, text) TO myctx_user;
+context.restore_version(uuid, integer, uuid) TO myctx_user;
 
 -- context.record_versions
 -- People see what was current when they got access, and everything after that. Strictly after: if a save
@@ -181,8 +203,9 @@ USING (EXISTS (
 ));
 
 -- context.record_pages
--- Only the pages of the current version of a file in use are visible. The others stay, because the server cannot
--- read every file again, such as a PDF. A sensitive file has none, because its text would be readable in the database.
+-- Only the pages of the current version of a file in use are visible. Those of other contents stay, because the server
+-- cannot read every file again, such as a PDF. A sensitive file has none, because its text would be readable in the
+-- database.
 GRANT SELECT, INSERT ON context.record_pages TO myctx_user;
 CREATE POLICY read ON context.record_pages FOR SELECT
 USING (CASE

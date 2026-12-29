@@ -65,7 +65,7 @@ BEGIN
   file := context.add_record('file','safe_owner','scan.pdf','sample',p_mime=>'application/pdf',p_checksum=>pg_temp.blob('a'));
   PERFORM pg_temp.page(file,1,'sample');
   PERFORM pg_temp.chunk(file,6,p,0,m,v) FROM generate_series(0,1) p,unnest(ARRAY['m1','m2']) m;
-  -- A new name or description leaves the pages, tags leave all, and a new content leaves nothing.
+  -- A new name or description leaves the pages, tags leave all, and new contents leave the name and description.
   PERFORM pg_temp.save(file,p_tags=>ARRAY['red']);
   IF pg_temp.models(file) IS DISTINCT FROM 'm1 0, m1 1, m2 0, m2 1' THEN RAISE EXCEPTION 'tags deleted chunks'; END IF;
   PERFORM pg_temp.save(file,p_title=>'letter.pdf');
@@ -76,12 +76,12 @@ BEGIN
   PERFORM pg_temp.sensitive(file);
   IF pg_temp.models(file) IS NOT NULL THEN RAISE EXCEPTION 'a model kept a sensitive page'; END IF;
 
-  PERFORM pg_temp.sensitive(file,false);
-  PERFORM pg_temp.chunk(file,6,0,0,'m1',v);
-  IF pg_temp.models(file) IS DISTINCT FROM 'm1 0' THEN RAISE EXCEPTION 'an ordinary file is not indexed again'; END IF;
+  PERFORM pg_temp.sensitive(file,false),pg_temp.page(file,1,'sample');
+  PERFORM pg_temp.chunk(file,6,p,0,'m1',v) FROM generate_series(0,1) p;
+  IF pg_temp.models(file) IS DISTINCT FROM 'm1 0, m1 1' THEN RAISE EXCEPTION 'an ordinary file is not indexed again'; END IF;
   PERFORM pg_temp.replace_file(file,'application/pdf',pg_temp.blob('b'));
   RESET ROLE;
-  IF EXISTS (SELECT FROM context.record_chunks WHERE record_id=file) THEN RAISE EXCEPTION 'chunks of the old content are left'; END IF;
+  IF pg_temp.models(file) IS DISTINCT FROM 'm1 0' THEN RAISE EXCEPTION 'new contents left the wrong chunks'; END IF;
 END;
 $$;
 ROLLBACK;

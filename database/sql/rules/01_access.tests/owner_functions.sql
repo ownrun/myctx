@@ -169,7 +169,7 @@ INSERT INTO allowed VALUES
   ('context.move_to_trash(uuid,integer,integer,uuid)'),
   ('context.replace_file(uuid,integer,text,text,text,text,uuid)'),
   ('context.restore_from_trash(uuid,uuid)'),
-  ('context.restore_version(uuid,integer,uuid,text)'),
+  ('context.restore_version(uuid,integer,uuid)'),
   (
     'context.save_record(uuid,integer,timestamp with time zone,timestamp with time zone,text,text,text[],text,text[],bytea)' -- noqa: LT05
   ),

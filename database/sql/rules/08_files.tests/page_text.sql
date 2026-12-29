@@ -36,7 +36,7 @@ BEGIN
     RAISE EXCEPTION 'FAIL: archiving the file lost its text';
   END IF;
 
-  -- With new contents the text stays with the earlier version, hidden, and comes back with it.
+  -- With new contents the text stays with the earlier one, hidden, and comes back with it.
   PERFORM pg_temp.replace_file(file, 'application/pdf', pg_temp.blob('better scan'));
   FOREACH form IN ARRAY ARRAY['', 'on'] LOOP
     PERFORM set_config('myctx.keyword_search', form, true);
@@ -78,7 +78,7 @@ BEGIN
   IF state IS NULL THEN RAISE EXCEPTION 'FAIL: a page names another record than its version'; END IF;
 
   -- A sensitive file keeps no text, also not hidden with an earlier version or while it is archived.
-  IF (SELECT count(DISTINCT version_id) FROM context.record_pages WHERE record_id = file) < 3 THEN
+  IF (SELECT count(DISTINCT version_id) FROM context.record_pages WHERE record_id = file) <> 2 THEN
     RAISE EXCEPTION 'FAIL: earlier versions have no text to delete';
   END IF;
   SET LOCAL ROLE myctx_user;

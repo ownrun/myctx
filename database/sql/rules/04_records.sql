@@ -386,11 +386,7 @@ LANGUAGE sql SET search_path = pg_catalog, pg_temp AS $$
     id, record_id, kind, version, title, body, sealed, tags, starts_on, ends_on,
     mime_type, checksum, external_uri, size_bytes, created_by, actor_app, change_reason
   )
-  SELECT p_id, r.id, r.kind, p_number, r.title, p_body, p_sealed,
-    CASE r.kind WHEN 'document' THEN r.tags END,
-    CASE r.kind WHEN 'document' THEN r.starts_on END,
-    CASE r.kind WHEN 'document' THEN r.ends_on END,
-    p_mime, p_checksum, nullif(btrim(p_uri), ''),
+  SELECT p_id, r.id, r.kind, p_number, r.title, p_body, p_sealed, r.tags, r.starts_on, r.ends_on, p_mime, p_checksum, nullif(btrim(p_uri), ''),
     (SELECT b.size_bytes FROM context.blobs b WHERE b.sha256 = p_checksum),
     context.acting_person(), context.acting_app(), nullif(btrim(current_setting('myctx.reason', true)), '')
 $$;
@@ -506,6 +502,70 @@ BEGIN
 END;
 $$;
 
+-- The only place that decides when a record gets a new version, for documents and files. v is the current version with
+-- the changes of the caller, and with the ID for the new version. Another title, text, tag, date or contents makes one
+-- version, another prefix makes none, and other search aliases are no change. The caller has locked the record.
+-- Returns the new revision, or the same one if nothing changed.
+CREATE FUNCTION context._save(
+  old context.records, v context.record_versions, p_prefix text DEFAULT null, p_aliases text[] DEFAULT null
+) RETURNS integer
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  r context.records;
+  before context.record_versions;
+  old_text context.record_texts;
+  new_text boolean;
+  new_contents boolean;
+  changed text[];
+BEGIN
+  SELECT * INTO STRICT before FROM context.record_versions WHERE record_id = old.id AND replaced_at IS NULL;
+  SELECT * INTO STRICT old_text FROM context.record_texts WHERE record_id = old.id;
+  new_text := v.body <> old_text.body OR v.sealed IS DISTINCT FROM old_text.sealed;
+  new_contents := (v.checksum, v.external_uri, v.mime_type) IS DISTINCT FROM (before.checksum, before.external_uri, before.mime_type);
+  -- The quota counts the title and the text one after the other. The one that gets shorter must be first.
+  IF octet_length(v.title) > octet_length(old.title)
+     AND context.text_bytes(v.body, v.sealed) < context.text_bytes(old_text.body, old_text.sealed) THEN
+    UPDATE context.record_texts SET body = v.body, sealed = v.sealed WHERE record_id = old.id;
+  END IF;
+  UPDATE context.records SET
+    title = v.title, tags = v.tags, starts_on = v.starts_on, ends_on = v.ends_on,
+    prefix = CASE WHEN p_prefix IS NULL THEN prefix ELSE context._known_prefix(space, p_prefix, old.id) END,
+    -- The trigger counts it if anything changed. It cannot see the text and the contents.
+    revision = revision + (new_text OR new_contents)::integer
+  WHERE id = old.id RETURNING * INTO r;
+  changed := array_remove(ARRAY[
+    CASE WHEN new_contents THEN 'contents' END,
+    CASE WHEN new_text THEN 'body' END, CASE WHEN r.title <> old.title THEN 'title' END,
+    CASE WHEN r.tags <> old.tags THEN 'tags' END, CASE WHEN r.starts_on IS DISTINCT FROM old.starts_on THEN 'starts_on' END,
+    CASE WHEN r.ends_on IS DISTINCT FROM old.ends_on THEN 'ends_on' END, CASE WHEN r.prefix <> old.prefix THEN 'prefix' END
+  ], NULL);
+
+  -- Aliases come from the title and text, so they go with them. Nobody can see that they changed.
+  UPDATE context.record_texts SET body = v.body, sealed = v.sealed, search_aliases = CASE
+    WHEN r.sensitive THEN '{}'
+    WHEN changed && '{title,body}' THEN coalesce(p_aliases, '{}')
+    ELSE coalesce(p_aliases, search_aliases) END
+  WHERE record_id = old.id AND (changed && '{title,body}' OR search_aliases IS DISTINCT FROM p_aliases AND p_aliases IS NOT NULL);
+  IF cardinality(changed) = 0 THEN
+    RETURN r.revision;
+  ELSIF changed = '{prefix}' THEN
+    PERFORM context.log_change(old.id, 'UPDATE', changed);
+    RETURN r.revision;
+  END IF;
+
+  PERFORM context._add_version(r, v.id, context._end_version(old.id) + 1, v.body, v.sealed, v.mime_type, v.checksum, v.external_uri);
+  IF new_contents THEN
+    DELETE FROM context.record_chunks WHERE version_id = before.id AND page_no > 0;
+    PERFORM context.enqueue_parents(ARRAY[old.id]);
+  END IF;
+  -- What is left are the chunks of a title, text and pages that did not change.
+  UPDATE context.record_chunks SET version_id = v.id WHERE version_id = before.id;
+  PERFORM context._move_pages(ARRAY[old.id]);
+  PERFORM context.log_change(old.id, 'UPDATE', changed, v.id);
+  RETURN r.revision;
+END;
+$$;
+
 -- Change the text, title, tags, dates and prefix of a record. NULL keeps the value. The dates have no
 -- default, because NULL removes them. A sensitive record gets its text in p_sealed. The same text looks the same when
 -- it is encrypted again, so this sees whether it changed. Returns the new revision, or the same one if nothing changed.
@@ -522,54 +582,17 @@ CREATE FUNCTION context.save_record(
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   old context.records := context._lock_for_edit(p_id, p_revision);
-  r context.records;
-  old_text context.record_texts;
-  new_body text;
-  new_sealed bytea;
-  new_text boolean;
-  changed text[];
-  before uuid;
-  after uuid;
+  v context.record_versions;
 BEGIN
-  SELECT * INTO STRICT old_text FROM context.record_texts WHERE record_id = p_id;
-  new_body := coalesce(p_body, old_text.body);
-  new_sealed := coalesce(p_sealed, old_text.sealed);
-  new_text := new_body <> old_text.body OR new_sealed IS DISTINCT FROM old_text.sealed;
-  -- The quota counts the title and the text one after the other. The one that gets shorter must be first.
-  IF octet_length(p_title) > octet_length(old.title)
-     AND context.text_bytes(new_body, new_sealed) < context.text_bytes(old_text.body, old_text.sealed) THEN
-    UPDATE context.record_texts SET body = new_body, sealed = new_sealed WHERE record_id = p_id;
-  END IF;
-  UPDATE context.records SET
-    title = coalesce(p_title, title), tags = coalesce(p_tags, tags), starts_on = p_starts, ends_on = p_ends,
-    prefix = CASE WHEN p_prefix IS NULL THEN prefix ELSE context._known_prefix(space, p_prefix, p_id) END,
-    -- The trigger counts it if anything changed. It cannot see the text.
-    revision = revision + new_text::integer
-  WHERE id = p_id RETURNING * INTO r;
-  changed := array_remove(ARRAY[
-    CASE WHEN new_text THEN 'body' END, CASE WHEN r.title <> old.title THEN 'title' END,
-    CASE WHEN r.tags <> old.tags THEN 'tags' END, CASE WHEN r.starts_on IS DISTINCT FROM old.starts_on THEN 'starts_on' END,
-    CASE WHEN r.ends_on IS DISTINCT FROM old.ends_on THEN 'ends_on' END, CASE WHEN r.prefix <> old.prefix THEN 'prefix' END
-  ], NULL);
-
-  -- Aliases come from the title and text, so they go with them. Nobody can see that they changed.
-  UPDATE context.record_texts SET body = new_body, sealed = new_sealed, search_aliases = CASE
-    WHEN r.sensitive THEN '{}'
-    WHEN changed && '{title,body}' THEN coalesce(p_aliases, '{}')
-    ELSE coalesce(p_aliases, search_aliases) END
-  WHERE record_id = p_id AND (changed && '{title,body}' OR search_aliases IS DISTINCT FROM p_aliases AND p_aliases IS NOT NULL);
-  IF cardinality(changed) = 0 THEN RETURN r.revision; END IF;
-
-  -- A file has one name, description and so on for all its versions.
-  IF r.kind = 'document' AND changed <> '{prefix}' THEN
-    after := uuidv7();
-    SELECT id INTO before FROM context.record_versions WHERE record_id = p_id AND replaced_at IS NULL;
-    PERFORM context._add_version(r, after, context._end_version(p_id) + 1, new_body, new_sealed, NULL, NULL, NULL);
-    -- What is left are the chunks of a text that did not change.
-    UPDATE context.record_chunks SET version_id = after WHERE version_id = before;
-  END IF;
-  PERFORM context.log_change(p_id, 'UPDATE', changed, after);
-  RETURN r.revision;
+  SELECT * INTO STRICT v FROM context.record_versions WHERE record_id = p_id AND replaced_at IS NULL;
+  v.id := uuidv7();
+  v.title := coalesce(p_title, v.title);
+  v.body := coalesce(p_body, v.body);
+  v.sealed := coalesce(p_sealed, v.sealed);
+  v.tags := coalesce(p_tags, v.tags);
+  v.starts_on := p_starts;
+  v.ends_on := p_ends;
+  RETURN context._save(old, v, p_prefix, p_aliases);
 END;
 $$;
 

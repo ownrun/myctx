@@ -578,7 +578,7 @@ async fn a_page_waits_for_an_open_replacement() -> Result<()> {
         let mut replace = begin_role_tx(&db.admin, "myctx_user", ana).await?;
         replace
             .execute(
-                "SELECT context.replace_file(id, 1, 'application/pdf', repeat('a', 64))
+                "SELECT context.replace_file(id, 1, 'text/plain', repeat('a', 64))
                  FROM context.records WHERE kind = 'file'",
             )
             .await?;
@@ -706,12 +706,12 @@ async fn two_uploads_do_not_deadlock_on_the_quota() -> Result<()> {
         )
         .fetch_all(&db.admin)
         .await?;
-        // "Of ana" and "New", "Of ben" and "Some text".
+        // "Of ana" and "New", "Of ben" and "Some text", and twice "scan.pdf".
         assert_eq!(
             used,
             [
-                ("content_bytes".to_string(), 24),
-                ("documents".to_string(), 2),
+                ("content_bytes".to_string(), 40),
+                ("documents".to_string(), 4),
                 ("file_bytes".to_string(), 10)
             ]
         );
