@@ -27,7 +27,7 @@ SELECT id AS agent FROM context.observe_agent(
     '{"client_id":"bench","issuer":"https://example.test","subject":"reader"}',
     extract(epoch FROM now())::bigint+600) \gset
 SET LOCAL myctx.scopes='console:full';
-SELECT context.set_agent_access(:'agent',0,true,'read','read',ARRAY(
+SELECT context.set_agent_access(:'agent',0,true,'read',ARRAY(
     SELECT id FROM context.records WHERE title='Project 256'
     OR title IN (SELECT 'Project '||n FROM generate_series(1,15) n)
 ),'{}');

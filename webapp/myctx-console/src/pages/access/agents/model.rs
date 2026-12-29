@@ -265,10 +265,6 @@ pub(super) fn format_record_access(
     if agent.selected && agent.records.is_empty() && agent.circles.is_empty() {
         return "No access";
     }
-    let level = match row.kind {
-        RecordKind::Document => agent.documents,
-        RecordKind::File => agent.files,
-    };
     let most = if row.sensitive {
         RecordLevel::Find
     } else if row.role.can_write() {
@@ -276,5 +272,5 @@ pub(super) fn format_record_access(
     } else {
         RecordLevel::Read
     };
-    allowed_level(row.kind, level.min(most), scopes).map_or("No access", record_level_label)
+    allowed_level(row.kind, agent.level.min(most), scopes).map_or("No access", record_level_label)
 }

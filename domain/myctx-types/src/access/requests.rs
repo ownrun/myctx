@@ -97,9 +97,9 @@ pub enum AssistantAction {
 
 /// What an assistant may do afterwards. What is missing stays as it is.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct NewLimits {
-    pub documents: Option<RecordLevel>,
-    pub files: Option<RecordLevel>,
+    pub level: Option<RecordLevel>,
     /// Whether it can use only the circles and records that the person selected.
     pub selected: Option<bool>,
     pub circles: Option<Vec<CircleName>>,
@@ -169,6 +169,8 @@ pub enum RequestStatus {
     Denied,
     /// Too many other requests wait for an answer.
     RateLimited,
+    /// An app that cannot be identified never gets this. The person does it on the page.
+    Link,
 }
 
 impl RequestStatus {

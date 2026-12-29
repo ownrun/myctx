@@ -30,14 +30,13 @@ pub async fn manage_assistant(
     if !auth.caller.scopes().has(AuthScope::VaultRead) {
         require_scopes(auth, &[AuthScope::ContextRead])?;
     }
-    let sets = input.document_level.is_some()
-        || input.file_level.is_some()
+    let sets = input.level.is_some()
         || input.selected_only.is_some()
         || input.circles.is_some()
         || input.record_ids.is_some();
     reject_if(
         sets != (input.action == ManageAssistantAction::SetAccess),
-        "`set_access` needs one of `document_level`, `file_level`, `selected_only`, `circles` and `record_ids`. No other action takes them.",
+        "`set_access` needs one of `level`, `selected_only`, `circles` and `record_ids`. No other action takes them.",
     )?;
     if input.action == ManageAssistantAction::SignOut {
         // This ends the session of the person too, and needs a new sign-in. So they do it there.
@@ -82,8 +81,7 @@ pub async fn manage_assistant(
         ManageAssistantAction::SetAccess => AssistantAction::SetAssistantAccess {
             assistant: target()?,
             limits: NewLimits {
-                documents: input.document_level,
-                files: input.file_level,
+                level: input.level,
                 selected: input.selected_only,
                 circles: input
                     .circles
@@ -116,8 +114,7 @@ pub async fn manage_assistant(
             .map(reads)
             .transpose()?,
         AssistantAction::ListAssistants => {
-            let only = selected_only.then_some(&own);
-            take_assistants(&deps.requests, &caller, only, SHOWN_APPROVALS)
+            take_assistants(&deps.requests, &caller, SHOWN_APPROVALS)
                 .await?
                 .map(|found| list(found, &own))
                 .transpose()?
@@ -152,8 +149,7 @@ fn list(
             id: agent.id,
             name: agent.name,
             last_seen: agent.seen,
-            document_level: agent.documents,
-            file_level: agent.files,
+            level: agent.level,
             selected_only: agent.selected,
             circles: agent.circles,
             record_ids: agent.records,

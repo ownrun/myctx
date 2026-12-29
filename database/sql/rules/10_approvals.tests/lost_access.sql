@@ -10,7 +10,7 @@ CREATE FUNCTION pg_temp.limit_all(p_user uuid, p_records uuid[], p_circles text[
 LANGUAGE plpgsql AS $$
 BEGIN
   PERFORM pg_temp.console(p_user);
-  IF NOT (SELECT bool_and(context.set_agent_access(agent_id, access_revision, true, 'find', 'find', p_records, p_circles))
+  IF NOT (SELECT bool_and(context.set_agent_access(agent_id, access_revision, true, 'find', p_records, p_circles))
           FROM context.agents WHERE user_id = p_user) THEN RAISE EXCEPTION 'FAIL: could not limit the assistants'; END IF;
 END $$;
 
@@ -42,7 +42,7 @@ BEGIN
   FOREACH aid IN ARRAY ARRAY['approved', 'denied', 'asking'] LOOP
     PERFORM pg_temp.assistant(reader_id, aid);
     RESET ROLE;
-    UPDATE context.agents SET documents_level = 'find', files_level = 'find' WHERE user_id = reader_id;
+    UPDATE context.agents SET level = 'find' WHERE user_id = reader_id;
     SET LOCAL ROLE myctx_user;
     SELECT DISTINCT question_id INTO STRICT question FROM context.ask_access(ids, NULL);
     PERFORM pg_temp.console(reader_id);

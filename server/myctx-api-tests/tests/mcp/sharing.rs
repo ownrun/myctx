@@ -9,7 +9,7 @@ use myctx_test_support::fixtures::{TestServer, WebClient, json_arr, json_str, sh
 use myctx_types::{AgentId, ApprovalTime, EffectiveScopes, RecordKind, RecordUuid};
 use serde_json::{Value, json};
 
-use crate::saving::set_levels;
+use crate::saving::set_level;
 use crate::trash::{add, add_scan};
 
 fn path(id: RecordUuid) -> String {
@@ -82,26 +82,13 @@ pub async fn owner_actions(env: &TestServer) -> Result<()> {
             assert!(needed.contains(&json!(write_scope(kind))), "{refused}");
         }
 
-        // The person can take away the right to change one kind.
-        let agents = alice.get_json("/api/agents").await?;
-        let agent = format!("/api/agents/{}", json_str(&agents[0], "id")?);
-        let set = async |documents: &str, files: &str| {
-            let now = alice.get_json("/api/agents").await?[0]["revision"].clone();
-            let limits = json!({
-                "revision": now, "selected": false, "documents": documents, "files": files,
-                "records": [], "circles": []
-            });
-            alice.put_status(&agent, limits, StatusCode::OK).await
-        };
-        match kind {
-            RecordKind::Document => set("read", "edit").await?,
-            RecordKind::File => set("edit", "read").await?,
-        };
+        // The person can take away the right to change something.
+        set_level(&alice, "read").await?;
         for (tool, args) in owner_calls(env, id) {
             env.tool_err(&alice_jwt, tool, args, "WRITE_ACCESS_DENIED")
                 .await?;
         }
-        set("edit", "edit").await?;
+        set_level(&alice, "edit").await?;
 
         for (tool, args) in owner_calls(env, id) {
             // The move adds the link to the circle by itself.
@@ -479,7 +466,7 @@ pub async fn asking_about_assistants(env: &TestServer) -> Result<()> {
         .find(|assistant| assistant["you"] == true)
         .context("its own entry")?
         .clone();
-    assert_eq!(own["document_level"], "edit", "{own}");
+    assert_eq!(own["level"], "edit", "{own}");
 
     // Whatever a tool does, the server reads this only once for each click.
     let agent = AgentId::try_new(json_str(&own, "id")?)?;
@@ -493,7 +480,7 @@ pub async fn asking_about_assistants(env: &TestServer) -> Result<()> {
         .answer_change(&ask(&call("list")).await?, true)
         .await?;
     for allowed in [true, false] {
-        let list = take_assistants(&requests, &caller, None, 1).await?;
+        let list = take_assistants(&requests, &caller, 1).await?;
         assert_eq!(list.is_some(), allowed);
     }
 
@@ -521,17 +508,16 @@ pub async fn asking_about_assistants(env: &TestServer) -> Result<()> {
     let mut limits = call("set_access");
     env.tool_err(&jwt, tool, limits.clone(), "INVALID_INPUT")
         .await?;
-    limits["document_level"] = json!("edit");
+    limits["level"] = json!("edit");
     env.tool_err(&jwt, tool, limits.clone(), "INVALID_INPUT")
         .await?;
-    limits["document_level"] = json!("read");
+    limits["level"] = json!("read");
     limits["record_ids"] = json!([id]);
     let change = alice.answer_change(&ask(&limits).await?, true).await?;
     assert_eq!(
         change["effects"],
         json!([
-            "It can find and read ordinary documents. Until now: find, read and change.",
-            "It can still find, read and change ordinary files.",
+            "It can find and read ordinary documents and files. Until now: find, read and change.",
             format!("It finds only \"Alarm\" in {}.", env.alice_space),
         ])
     );
@@ -539,12 +525,8 @@ pub async fn asking_about_assistants(env: &TestServer) -> Result<()> {
     assert_eq!(done["status"], "done");
     let now = env.tool_ok(&jwt, "orient", json!({})).await?;
     assert_eq!(
-        (
-            &now["document_level"],
-            &now["file_level"],
-            &now["selected_only"]
-        ),
-        (&json!("read"), &json!("edit"), &json!(true))
+        (&now["level"], &now["selected_only"]),
+        (&json!("read"), &json!(true))
     );
     // It cannot find out which circles and records there are by asking for them.
     let hidden = add(env, RecordKind::Document, "Hidden").await?;
@@ -574,7 +556,7 @@ pub async fn asking_about_assistants(env: &TestServer) -> Result<()> {
     // What it finds, it can name.
     let mut more = call("set_access");
     more["record_ids"] = json!([id]);
-    more["document_level"] = json!("edit");
+    more["level"] = json!("edit");
     ask(&more).await?;
 
     // It learns nothing about the others now.
@@ -602,7 +584,7 @@ pub async fn asking_about_another_assistant(env: &TestServer) -> Result<()> {
     let limit = async |selected: bool, records: Value| -> Result<()> {
         let limits = json!({
             "revision": alice.get_json(&agent).await?["revision"], "selected": selected,
-            "documents": "read", "files": "read", "records": records, "circles": []
+            "level": "read", "records": records, "circles": []
         });
         alice.put_status(&agent, limits, StatusCode::OK).await?;
         Ok(())
@@ -611,12 +593,12 @@ pub async fn asking_about_another_assistant(env: &TestServer) -> Result<()> {
         let agents = alice.get_json("/api/agents").await?;
         let mut agents = agents.as_array().into_iter().flatten();
         let agent = agents.find(|agent| agent["id"] == *other);
-        Ok(agent.context("the other assistant")?["documents"].clone())
+        Ok(agent.context("the other assistant")?["level"].clone())
     };
     limit(true, json!([id])).await?;
 
     let wanted = json!({
-        "action": "set_access", "assistant": other, "document_level": "edit", "reason": "test"
+        "action": "set_access", "assistant": other, "level": "edit", "reason": "test"
     });
     let ask = async || {
         env.tool_err(&jwt, "manage_assistant", wanted.clone(), "PERSON_REQUIRED")
@@ -626,12 +608,12 @@ pub async fn asking_about_another_assistant(env: &TestServer) -> Result<()> {
     let url = json_str(&refused["error"]["details"], "approval_url")?;
     let page = format!("/api/questions/{}", WebClient::approval_id_from_url(url)?);
     let old = alice.get_json(&page).await?["change"].clone();
-    let line = "It can find, read and change ordinary documents. Until now: find and read.";
+    let line =
+        "It can find, read and change ordinary documents and files. Until now: find and read.";
     assert_eq!(
         old["effects"],
         json!([
             line,
-            "It can still find and read ordinary files.",
             format!("It still finds only \"Alarm\" in {}.", env.alice_space)
         ])
     );
@@ -653,11 +635,7 @@ pub async fn asking_about_another_assistant(env: &TestServer) -> Result<()> {
     let change = alice.answer_change(&refused, true).await?;
     assert_eq!(
         change["effects"],
-        json!([
-            line,
-            "It can still find and read ordinary files.",
-            "It still finds everything you can."
-        ])
+        json!([line, "It still finds everything you can."])
     );
     assert_eq!(level().await?, "edit");
     Ok(())
@@ -1390,12 +1368,12 @@ pub async fn assistants_change_several(env: &TestServer) -> Result<()> {
         for wrong in [call(action, &[]), call(action, &too_many)] {
             refused(&jwt, wrong, "INVALID_INPUT").await?;
         }
-        // The right to change files is missing in the sign-in, and then in the settings. The document stays too.
+        // The right to change files is missing in the sign-in, and then every right to change in the settings. The document stays too.
         let both = call(action, &[document, engine]);
         refused(&documents_only, both.clone(), "INSUFFICIENT_SCOPE").await?;
-        set_levels(&alice, "edit", "read").await?;
+        set_level(&alice, "read").await?;
         refused(&jwt, both, "WRITE_ACCESS_DENIED").await?;
-        set_levels(&alice, "edit", "edit").await?;
+        set_level(&alice, "edit").await?;
     }
     // These actions name no revision, and only `restore_version` takes a single `id`.
     let mut revision = call("archive", &[document]);
@@ -1478,11 +1456,9 @@ pub async fn assistants_change_several(env: &TestServer) -> Result<()> {
         refused(jwt, call("restore", &both), "INSUFFICIENT_SCOPE").await?;
     }
     // The settings of the person count in the same way.
-    set_levels(&alice, "edit", "read").await?;
+    set_level(&alice, "read").await?;
     refused(&jwt, call("restore", &both), "WRITE_ACCESS_DENIED").await?;
-    set_levels(&alice, "read", "edit").await?;
-    refused(&jwt, call("restore", &both), "WRITE_ACCESS_DENIED").await?;
-    set_levels(&alice, "edit", "edit").await?;
+    set_level(&alice, "edit").await?;
     assert_eq!(questions().await?, json!([]));
     let back = json!({ "ids": [document, engine, loose] });
     alice

@@ -90,7 +90,7 @@ BEGIN
     '{"client_id":"app","issuer":"https://example.test","subject":"user"}',
     extract(epoch FROM now())::bigint+600);
   PERFORM set_config('myctx.scopes','console:full',true);
-  IF NOT context.set_agent_access(agent,0,true,'read','read',ARRAY[other_pdf],'{}') THEN
+  IF NOT context.set_agent_access(agent,0,true,'read',ARRAY[other_pdf],'{}') THEN
     RAISE EXCEPTION 'agent setup failed';
   END IF;
   PERFORM set_config('myctx.agent_id',agent,true);
@@ -101,7 +101,7 @@ BEGIN
   END IF;
   PERFORM set_config('myctx.agent_id','',true);
   PERFORM set_config('myctx.scopes','console:full',true);
-  IF NOT context.set_agent_access(agent,1,false,'read','read','{}','{}') THEN RAISE EXCEPTION 'agent setup failed'; END IF;
+  IF NOT context.set_agent_access(agent,1,false,'read','{}','{}') THEN RAISE EXCEPTION 'agent setup failed'; END IF;
   PERFORM pg_temp.sensitive(pdf);
   IF EXISTS (SELECT FROM pg_temp.hits('needle')) OR NOT EXISTS (SELECT FROM pg_temp.hits('"notes 1 pdf"') WHERE id=pdf) THEN
     RAISE EXCEPTION 'a person finds a sensitive file by its name only';

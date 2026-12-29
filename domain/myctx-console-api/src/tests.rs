@@ -62,16 +62,14 @@ fn request_structs_reject_unknown_fields() {
     }));
     assert!(bad.is_err());
 
-    let bad_limits = serde_json::from_value::<AgentLimitsRequest>(serde_json::json!({
-        "revision": 1,
-        "selected": false,
-        "documents": "edit",
-        "files": "edit",
-        "records": [],
-        "circles": [],
-        "extra": true
+    let limits = serde_json::json!({ "revision": 1, "selected": false, "level": "edit" });
+    assert!(serde_json::from_value::<AgentLimitsRequest>(limits.clone()).is_ok());
+    // An open page of an older version still sends two levels.
+    assert!(["documents", "files"].into_iter().all(|old| {
+        let mut limits = limits.clone();
+        limits[old] = serde_json::json!("edit");
+        serde_json::from_value::<AgentLimitsRequest>(limits).is_err()
     }));
-    assert!(bad_limits.is_err());
 
     let bad_browse = serde_json::from_value::<AgentRecordsQuery>(serde_json::json!({
         "q": "tax",
@@ -226,17 +224,13 @@ fn wire_nutype_fields_sanitize_and_reject_invalid_values() -> TestResult {
         "seen": "2026-12-20T00:00:00Z",
         "revision": 1,
         "selected": false,
-        "documents": "read",
-        "files": "find",
+        "level": "read",
         "records": [],
         "circles": ["family"],
         "tokens": []
     }))?;
     assert_eq!(agent.id, AgentId::try_new(&digest)?);
-    assert_eq!(
-        (agent.documents, agent.files),
-        (RecordLevel::Read, RecordLevel::Find)
-    );
+    assert_eq!(agent.level, RecordLevel::Read);
 
     let mut question = serde_json::json!({
         "id": Uuid::now_v7(),

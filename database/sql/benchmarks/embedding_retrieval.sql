@@ -17,7 +17,7 @@ SELECT id AS agent FROM context.observe_agent(
   '{"client_id":"bench","issuer":"https://example.test","subject":"user"}',
   extract(epoch FROM now())::bigint+600) \gset
 SET LOCAL myctx.scopes='console:full';
-SELECT context.set_agent_access(:'agent',0,true,'read','read',
+SELECT context.set_agent_access(:'agent',0,true,'read',
     ARRAY(SELECT id FROM context.records ORDER BY title LIMIT 24),'{}');
 RESET ROLE;
 INSERT INTO context.embedding_users(user_id,include_files)

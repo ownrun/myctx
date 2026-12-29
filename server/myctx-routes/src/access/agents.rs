@@ -99,10 +99,9 @@ async fn put_agent_access(
     let limits = AgentLimits {
         revision: req.revision,
         selected: req.selected,
-        documents: req.documents,
-        files: req.files,
-        records: Some(req.records),
-        circles: Some(req.circles),
+        level: req.level,
+        records: req.records,
+        circles: req.circles,
     };
     agents::save(&state.access, &caller, agent, limits).await?;
     Ok(no_cache_json(&OkResponse::OK))

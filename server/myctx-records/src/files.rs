@@ -381,16 +381,15 @@ pub async fn restore_version_in_tx(
         check_assistant(tx, id, false).await?;
     }
     let record = check_edit(tx, id, expected_revision).await?;
-    let earlier = sqlx::query(
-        "SELECT version_id, mime_type FROM context.record_history
-         WHERE record_id = $1 AND version = $2 AND replaced_at IS NOT NULL",
-    )
-    .bind(id.as_uuid())
-    .bind(version)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(from_sqlx)?
-    .ok_or_else(|| ServiceError::tool(ErrorCode::NotFound, "There is no such earlier version."))?;
+    let earlier = sqlx::query("SELECT version_id, mime_type FROM context.earlier_version($1, $2)")
+        .bind(id.as_uuid())
+        .bind(version)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(from_sqlx)?
+        .ok_or_else(|| {
+            ServiceError::tool(ErrorCode::NotFound, "There is no such earlier version.")
+        })?;
     let version_id: VersionUuid = earlier.entity_uuid("version_id")?;
     let name = earlier
         .get::<Option<&str>, _>("mime_type")

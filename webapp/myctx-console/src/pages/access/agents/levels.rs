@@ -34,10 +34,12 @@ pub(super) fn AgentLevels(
             .flatten()
     };
     let agent = Memo::new(move |_| agents.with(find));
-    let wanted = RwSignal::new((RecordLevel::Find, RecordLevel::Find));
+    let wanted = RwSignal::new(RecordLevel::Find);
+    // `saving` is also on while the page saves something else, such as a name.
+    let saving_level = RwSignal::new(false);
     let show_saved = move || {
         if let Some(agent) = agents.with_untracked(find) {
-            wanted.set((agent.documents, agent.files));
+            wanted.set(agent.level);
         }
     };
     Effect::new(move || {
@@ -47,54 +49,70 @@ pub(super) fn AgentLevels(
         }
     });
 
-    let pick = move |levels: (RecordLevel, RecordLevel)| {
-        wanted.set(levels);
+    let pick = move |level: RecordLevel| {
         // With the arrow keys one choice follows another. The save that runs takes the last one too.
+        if saving_level.get_untracked() {
+            wanted.set(level);
+            return;
+        }
         if saving.get_untracked() {
             return;
         }
+        wanted.set(level);
         let (Some(alive), Some(client)) =
             (alive.token(), store.try_with_value(|(api, _)| api.clone()))
         else {
             return;
         };
+        saving_level.set(true);
         set_saving.set(true);
         spawn_local(async move {
             let result = loop {
-                let (documents, files) = wanted.get_untracked();
+                let level = wanted.get_untracked();
                 let Some(now) = agents.with_untracked(find) else {
                     break Ok(());
                 };
-                if (now.documents, now.files) == (documents, files) {
+                if now.level == level {
                     break Ok(());
                 }
                 let limits = AgentLimitsRequest {
                     revision: now.revision,
                     selected: now.selected,
-                    documents,
-                    files,
-                    records: now.records,
-                    circles: now.circles,
+                    level,
+                    records: None,
+                    circles: None,
                 };
-                let saved = match client.update_agent_access(&now.id, &limits).await {
-                    Ok(_) => client.agents().await,
-                    Err(err) => Err(err),
-                };
-                let saved = saved.map(|list| {
-                    let _ = set_agents.try_set(list);
-                });
+                let saved = client.update_agent_access(&now.id, &limits).await;
+                if saved.is_ok() {
+                    // A file can have joined the selection since the page was loaded.
+                    match client.agents().await {
+                        Ok(list) => {
+                            let _ = set_agents.try_set(list);
+                        }
+                        Err(err) => {
+                            leptos::logging::warn!("Could not load the assistants: {err}");
+                            // The level is saved. The old revision stays, so the server refuses the old selection.
+                            let _ = set_agents.try_update(|list| {
+                                if let Some(agent) = list.iter_mut().find(|a| a.id == now.id) {
+                                    agent.level = level;
+                                }
+                            });
+                        }
+                    }
+                }
                 if !alive.load(Ordering::Acquire) {
                     let _ = set_saving.try_set(false);
                     return;
                 }
-                if saved.is_err() {
-                    break saved;
+                if let Err(err) = saved {
+                    break Err(err);
                 }
-                if wanted.get_untracked() == (documents, files) {
+                if wanted.get_untracked() == level {
                     break Ok(());
                 }
             };
             set_saving.set(false);
+            saving_level.set(false);
             show_saved();
             let _ = match result {
                 Ok(()) => on_saved.try_run(()),
@@ -103,21 +121,22 @@ pub(super) fn AgentLevels(
         });
     };
 
-    // What the sign-in leaves of a level. It can allow less than the person does here.
-    let limit = move |kind: RecordKind, level: RecordLevel| {
+    // What the sign-in leaves of the level. It can allow less than the person does here, and less for one kind.
+    let limit = move |kind: RecordKind, name: &str| {
         let agent = agent.get()?;
-        let now = now_ms.get();
+        let (level, now) = (wanted.get(), now_ms.get());
         if !is_agent_connected(&agent, now) {
             return None;
         }
         match allowed_level(kind, level, &active_agent_scopes(&agent, now)) {
-            None => Some("Its sign-in does not allow this.".to_string()),
+            None => Some(format!("Its sign-in does not allow {name}.")),
             Some(most) if most < level => Some(format!(
-                "Its sign-in allows only: {}.",
+                "Its sign-in allows for {name} only: {}.",
                 record_level_label(most)
             )),
             Some(_) => None,
         }
+        .map(|text| view! { <small>{text}</small> })
     };
     let sources = move || {
         let agent = agent.get().filter(|_| sources_enabled)?;
@@ -130,15 +149,10 @@ pub(super) fn AgentLevels(
             }
         })
     };
-    let options = || {
-        RecordLevel::VARIANTS
-            .iter()
-            .map(|level| (*level, record_level_label(*level)))
-            .collect::<Vec<_>>()
-    };
-    let note = move |text: Option<String>| text.map(|text| view! { <small>{text}</small> });
-    let documents = Signal::derive(move || wanted.get().0);
-    let files = Signal::derive(move || wanted.get().1);
+    let options = RecordLevel::VARIANTS
+        .iter()
+        .map(|level| (*level, record_level_label(*level)))
+        .collect::<Vec<_>>();
 
     view! {
         <section>
@@ -146,25 +160,17 @@ pub(super) fn AgentLevels(
             <div class="agent-levels">
                 <div>
                     <RadioLine
-                        legend="Ordinary documents"
-                        name="level-documents"
-                        options=options()
-                        value=documents
-                        disabled
-                        on_pick=Callback::new(move |level| pick((level, wanted.get_untracked().1)))
+                        legend="Ordinary documents and files"
+                        name="level"
+                        options
+                        value=wanted
+                        disabled=Signal::derive(move || {
+                            disabled.get() || saving.get() && !saving_level.get()
+                        })
+                        on_pick=Callback::new(pick)
                     />
-                    {move || note(limit(RecordKind::Document, documents.get()))}
-                </div>
-                <div>
-                    <RadioLine
-                        legend="Ordinary files"
-                        name="level-files"
-                        options=options()
-                        value=files
-                        disabled
-                        on_pick=Callback::new(move |level| pick((wanted.get_untracked().0, level)))
-                    />
-                    {move || note(limit(RecordKind::File, files.get()))}
+                    {move || limit(RecordKind::Document, "documents")}
+                    {move || limit(RecordKind::File, "files")}
                 </div>
                 <div class="agent-level-fixed">
                     <span>"Sensitive records"</span>
@@ -177,7 +183,7 @@ pub(super) fn AgentLevels(
                     </div>
                 })}
             </div>
-            <p>"Each level includes the one before it. For anything more, it asks you."</p>
+            <p>"Each level includes the one before it. Below Edit, it asks you before it reads or edits more, and it cannot add, archive or share anything."</p>
         </section>
     }
 }

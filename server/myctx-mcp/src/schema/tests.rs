@@ -1,10 +1,12 @@
 use myctx_types::{
-    AuditReason, ExternalKey, ImapFolder, LinkRelation, SourceUuid, SpaceName, Tag, UploadFilename,
+    AuditReason, ExternalKey, ImapFolder, LinkRelation, RecordLevel, SourceUuid, SpaceName, Tag,
+    UploadFilename,
 };
 use rstest::rstest;
 use schemars::schema_for;
 
 use super::access::approvals::CreateApprovalLinkInput;
+use super::access::assistants::ManageAssistantInput;
 use super::access::sharing::{
     CircleLinkAccess, ManageCircleAction, ManageCircleInput, ManageRecordAccessAction,
     ManageRecordAccessInput,
@@ -224,6 +226,19 @@ fn manage_circle_and_document_access_inputs_reject_unknown_fields() -> anyhow::R
         }))
         .is_err()
     );
+    Ok(())
+}
+
+#[test]
+fn an_assistant_has_one_level() -> anyhow::Result<()> {
+    let level = |name: &str| {
+        serde_json::from_value::<ManageAssistantInput>(serde_json::json!({
+            "action": "set_access", name: "read", "reason": "test"
+        }))
+    };
+    assert_eq!(level("level")?.level, Some(RecordLevel::Read));
+    // An old name is refused, so that nobody takes it for done.
+    assert!(level("document_level").is_err() && level("file_level").is_err());
     Ok(())
 }
 

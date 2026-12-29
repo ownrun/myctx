@@ -24,8 +24,7 @@ pub struct ManageAssistantInput {
     /// For `list_reads`, `end_approvals` (default: all).
     pub record_id: Option<String>,
     /// `set_access`: what is left out stays.
-    pub document_level: Option<RecordLevel>,
-    pub file_level: Option<RecordLevel>,
+    pub level: Option<RecordLevel>,
     /// Only `circles` and `record_ids`. Naming some turns it on and replaces the old ones.
     pub selected_only: Option<bool>,
     pub circles: Option<Vec<String>>,
@@ -47,8 +46,7 @@ pub struct AssistantOutput {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub you: bool,
     pub last_seen: Timestamp,
-    pub document_level: RecordLevel,
-    pub file_level: RecordLevel,
+    pub level: RecordLevel,
     pub selected_only: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub circles: Vec<CircleName>,

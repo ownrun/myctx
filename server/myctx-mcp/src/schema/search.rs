@@ -131,9 +131,8 @@ pub struct OrientOutput {
     pub effective_scopes: Vec<String>,
     /// The person lets the assistant use only some records and circles.
     pub selected_only: bool,
-    /// What the assistant may do without asking.
-    pub document_level: Option<RecordLevel>,
-    pub file_level: Option<RecordLevel>,
+    /// What the person lets the assistant do with ordinary records without asking, as far as its scopes allow it.
+    pub level: RecordLevel,
     pub prefixes: Vec<PrefixEntry>,
     pub prefixes_truncated: bool,
     pub tags: Vec<TagEntry>,

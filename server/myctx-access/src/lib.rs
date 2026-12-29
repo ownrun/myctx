@@ -153,21 +153,13 @@ pub async fn load_whoami(tx: &mut UserTx) -> Result<WhoamiRow, ServiceError> {
     })
 }
 
-/// What the caller may do with ordinary documents and files without asking. `None` hides them.
-pub async fn load_my_levels(
-    tx: &mut UserTx,
-) -> Result<(Option<RecordLevel>, Option<RecordLevel>), ServiceError> {
-    let (documents, files): (i16, i16) =
-        sqlx::query_as("SELECT context.my_level('document'), context.my_level('file')")
-            .fetch_one(&mut **tx)
-            .await
-            .map_err(from_sqlx)?;
-    let level = |rank: i16| {
-        usize::try_from(rank - 1)
-            .ok()
-            .and_then(|index| RecordLevel::VARIANTS.get(index).copied())
-    };
-    Ok((level(documents), level(files)))
+/// What the person lets this assistant do with ordinary records without asking. Its scopes can allow less.
+pub async fn load_my_level(tx: &mut UserTx) -> Result<RecordLevel, ServiceError> {
+    sqlx::query("SELECT ('{find,read,edit}'::text[])[context.agent_level()] AS level")
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(from_sqlx)?
+        .validated("level")
 }
 
 /// Whether the person lets this assistant use only a selection of records and circles.

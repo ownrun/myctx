@@ -149,6 +149,16 @@ async fn levels_without_asking() -> Result<()> {
 }
 
 #[tokio::test]
+async fn editing_below_its_level() -> Result<()> {
+    with_server(async |env| approvals::editing_below_its_level(env).await).await
+}
+
+#[tokio::test]
+async fn working_on_a_selection() -> Result<()> {
+    with_server(async |env| approvals::working_on_a_selection(env).await).await
+}
+
+#[tokio::test]
 async fn asking_needs_a_scope() -> Result<()> {
     with_server(async |env| approvals::asking_needs_a_scope(env).await).await
 }

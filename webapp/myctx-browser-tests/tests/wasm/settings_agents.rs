@@ -23,6 +23,7 @@ const DOC_EXCLUDED: &str = "77777777-7777-4777-8777-777777777777";
 type PutChecks = Arc<Mutex<Vec<(String, bool, Option<i64>, i64)>>>;
 
 struct AgentLimitsRoutes {
+    agent: Arc<Mutex<AgentView>>,
     family_circle: CircleName,
     saved_payload: Arc<Mutex<Option<AgentLimitsRequest>>>,
     put_checks: PutChecks,
@@ -50,8 +51,7 @@ async fn setup_agent_limits_routes(page: &Page) -> Result<AgentLimitsRoutes> {
         seen: utc_ts(2026, 12, 20, 12, 0, 0),
         revision: 3,
         selected: false,
-        files: RecordLevel::Read,
-        documents: RecordLevel::Edit,
+        level: RecordLevel::Edit,
         records: Vec::new(),
         circles: Vec::new(),
         tokens: vec![AgentTokenView {
@@ -153,10 +153,14 @@ async fn setup_agent_limits_routes(page: &Page) -> Result<AgentLimitsRoutes> {
             current.revision = expected_rev + 1;
             if let Some(limits) = payload {
                 current.selected = limits.selected;
-                current.files = limits.files;
-                current.documents = limits.documents;
-                current.records = limits.records;
-                current.circles = limits.circles;
+                current.level = limits.level;
+                // What is missing stays.
+                if let Some(records) = limits.records {
+                    current.records = records;
+                }
+                if let Some(circles) = limits.circles {
+                    current.circles = circles;
+                }
             }
             RouteAction::json(OkResponse::OK)
         }
@@ -167,6 +171,7 @@ async fn setup_agent_limits_routes(page: &Page) -> Result<AgentLimitsRoutes> {
         .await?;
 
     Ok(AgentLimitsRoutes {
+        agent,
         family_circle,
         saved_payload,
         put_checks,
@@ -223,8 +228,7 @@ async fn setup_two_agents_routes(page: &Page) -> Result<TwoAgentsRoutes> {
                         seen: utc_ts(2026, 12, 20, 12, 0, 0),
                         revision: if count >= 2 { 2 } else { 1 },
                         selected: false,
-                        files: RecordLevel::Read,
-                        documents: RecordLevel::Edit,
+                        level: RecordLevel::Edit,
                         records: Vec::new(),
                         circles: Vec::new(),
                         tokens: vec![AgentTokenView {
@@ -240,8 +244,7 @@ async fn setup_two_agents_routes(page: &Page) -> Result<TwoAgentsRoutes> {
                         seen: utc_ts(2026, 12, 19, 12, 0, 0),
                         revision: 1,
                         selected: false,
-                        files: RecordLevel::Read,
-                        documents: RecordLevel::Edit,
+                        level: RecordLevel::Edit,
                         records: Vec::new(),
                         circles: Vec::new(),
                         tokens: Vec::new(),
@@ -274,6 +277,49 @@ async fn setup_two_agents_routes(page: &Page) -> Result<TwoAgentsRoutes> {
         release_stalled_browse,
         release_delayed_refresh,
     })
+}
+
+#[tokio::test]
+async fn a_file_that_joined_the_selection_stays_in_it() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let routes = setup_agent_limits_routes(&page).await?;
+    let (first, joined) = (
+        RecordUuid::parse(DOC_IN_CIRCLE)?,
+        RecordUuid::parse(DOC_EXCLUDED)?,
+    );
+    {
+        let mut agent = routes.agent.lock().await;
+        agent.selected = true;
+        agent.records = vec![first];
+    }
+    page.goto(&env.url(&format!("/?tab=agents&agent={AGENT_1}")))
+        .await?;
+    page.get_by_role("link", Some(NameMatch::contains("Tax Return")))
+        .wait_for()
+        .await?;
+    // The assistant adds a file, which does not change the revision. Then the person changes the level and the circles.
+    routes.agent.lock().await.records.push(joined);
+    page.locator(".agent-levels fieldset")
+        .get_by_label("Read")
+        .click()
+        .await?;
+    page.get_by_text("Access updated.").wait_for().await?;
+    page.get_by_role("button", Some(NameMatch::contains("Edit access")))
+        .click()
+        .await?;
+    page.get_by_label("family").check().await?;
+    page.get_by_role("button", Some(NameMatch::contains("Save access")))
+        .click()
+        .await?;
+    page.get_by_role("button", Some(NameMatch::contains("Edit access")))
+        .wait_for()
+        .await?;
+    let agent = routes.agent.lock().await.clone();
+    assert_eq!(agent.records, [first, joined]);
+    assert_eq!(agent.circles, [routes.family_circle]);
+    assert_eq!(agent.level, RecordLevel::Read);
+    page.close().await
 }
 
 #[tokio::test]
@@ -378,10 +424,9 @@ async fn settings_agents_tab_saves_optimistic_revision_and_discards_edit_page_on
         Some(AgentLimitsRequest {
             revision: 3,
             selected: true,
-            files: RecordLevel::Read,
-            documents: RecordLevel::Edit,
-            records: vec![RecordUuid::parse(DOC_IN_CIRCLE)?],
-            circles: vec![routes.family_circle],
+            level: RecordLevel::Edit,
+            records: Some(vec![RecordUuid::parse(DOC_IN_CIRCLE)?]),
+            circles: Some(vec![routes.family_circle]),
         })
     );
 
@@ -484,8 +529,7 @@ async fn settings_agents_tab_shows_what_the_sign_in_leaves_of_a_level_and_connec
             seen: utc_ts(2026, 12, 20, 12, 0, 0),
             revision: 1,
             selected: false,
-            files: RecordLevel::Edit,
-            documents: RecordLevel::Edit,
+            level: RecordLevel::Edit,
             records: Vec::new(),
             circles: Vec::new(),
             tokens: vec![AgentTokenView {
@@ -526,9 +570,9 @@ async fn settings_agents_tab_shows_what_the_sign_in_leaves_of_a_level_and_connec
         .wait_for()
         .await?;
     let text = levels.inner_text().await?;
-    assert_eq!(
-        text.matches("Its sign-in allows only: Read.").count(),
-        1,
+    assert_eq!(text.matches("Its sign-in").count(), 1, "{text}");
+    assert!(
+        text.contains("Its sign-in allows for files only: Read."),
         "{text}"
     );
     assert!(

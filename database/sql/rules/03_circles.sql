@@ -46,8 +46,8 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 $$;
 GRANT EXECUTE ON FUNCTION context.circle_has_sensitive(text) TO myctx_user;
 
--- Who joins a circle can open all its documents and files, so an assistant needs the level Edit for both, and
--- the scopes for it. The triggers below also refuse an assistant that invites to a circle with a sensitive record,
+-- Who joins a circle can open all its documents and files, so an assistant needs the level Edit, and the
+-- scopes for both. The triggers below also refuse an assistant that invites to a circle with a sensitive record,
 -- gives a member more rights in it, or restores it.
 CREATE FUNCTION context.may_open_circles() RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -86,9 +86,12 @@ USING (
 );
 CREATE POLICY rls_circle_members_insert ON context.circle_members FOR INSERT
 WITH CHECK (context.my_circle_access(circle) = 3);
--- Leaving opens nothing, so it does not need the level Edit.
+-- Leaving opens nothing, so it does not need the scopes for documents and files.
 CREATE POLICY rls_circle_members_scope_delete ON context.circle_members AS RESTRICTIVE FOR DELETE
-USING (context.may_open_circles() OR user_id = context.acting_user_id() AND context.has_scope('sharing:write'));
+USING (
+  context.may_open_circles()
+  OR user_id = context.acting_user_id() AND context.has_scope('sharing:write') AND context.agent_level() >= 3
+);
 CREATE POLICY rls_circle_members_scope_insert ON context.circle_members AS RESTRICTIVE FOR INSERT
 WITH CHECK (context.may_open_circles());
 CREATE POLICY rls_circle_members_scope_select ON context.circle_members AS RESTRICTIVE FOR SELECT

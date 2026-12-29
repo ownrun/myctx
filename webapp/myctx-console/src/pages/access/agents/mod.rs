@@ -453,18 +453,9 @@ pub fn AgentsSettingsView(
         let req = AgentLimitsRequest {
             revision,
             selected: limits.selected,
-            documents: agent.documents,
-            files: agent.files,
-            records: if limits.selected {
-                limits.records
-            } else {
-                Vec::new()
-            },
-            circles: if limits.selected {
-                limits.circles
-            } else {
-                Vec::new()
-            },
+            level: agent.level,
+            records: limits.selected.then_some(limits.records),
+            circles: limits.selected.then_some(limits.circles),
         };
         set_saving.set(true);
         set_action_error.set(None);

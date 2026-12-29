@@ -46,10 +46,14 @@ pub async fn check_assistant(
     if row.get("only_sensitive") {
         return Err(ServiceError::person_required());
     }
-    Err(ServiceError::tool(
+    Err(needs_level_edit())
+}
+
+pub(crate) fn needs_level_edit() -> ServiceError {
+    ServiceError::tool(
         ErrorCode::WriteAccessDenied,
-        "The person does not let you change this kind of record. They can allow it in the console.",
-    ))
+        "The person did not give you the level `edit`. They can allow it in the console.",
+    )
 }
 
 /// [`check_assistant`] for each record that a call names, before it changes any. A right that the assistant lacks comes

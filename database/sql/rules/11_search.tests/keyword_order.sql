@@ -66,7 +66,7 @@ BEGIN
         '{"client_id":"rank","issuer":"https://example.test","subject":"reader"}',
         extract(epoch FROM now())::bigint+600);
     SET LOCAL myctx.scopes='console:full';
-    IF NOT context.set_agent_access(aid,0,true,'read','find',ARRAY[selected],'{}')
+    IF NOT context.set_agent_access(aid,0,true,'read',ARRAY[selected],'{}')
         THEN RAISE EXCEPTION 'Selection failed'; END IF;
     PERFORM set_config('myctx.agent_id',aid,true);
     SET LOCAL myctx.scopes='context:read';
