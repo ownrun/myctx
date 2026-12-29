@@ -5,7 +5,7 @@ use leptos::task::spawn_local;
 use myctx_types::{RecordKind, RecordUuid};
 use myctx_wire::content::{AttachedRecordView, SetSensitiveRequest};
 
-use super::offer::{AlsoFiles, as_shown};
+use super::offer::{AlsoFiles, change_shown};
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::routes::FlashMessage;
 use crate::ui::{AliveGuard, ConfirmDialogSpec, ConfirmModal};
@@ -42,15 +42,18 @@ pub(crate) fn SensitiveDialog(
         ) else {
             return;
         };
-        let req = SetSensitiveRequest {
-            expected_revision: record.revision,
-            sensitive: !record.sensitive,
-            also: as_shown(also),
-            reason: None,
-        };
+        let ticked = also.get_untracked();
         busy.set(true);
         spawn_local(async move {
-            let res = client.set_sensitive(record.id, &req).await;
+            let res = change_shown((record.id, record.revision), &ticked, |ids, shown| {
+                client.set_sensitive(&SetSensitiveRequest {
+                    ids,
+                    expected_revisions: shown,
+                    sensitive: !record.sensitive,
+                    reason: None,
+                })
+            })
+            .await;
             if !alive_tok.load(Ordering::Acquire) {
                 crate::ui::report_browser_error(res, "change whether a record is sensitive");
                 return;

@@ -246,8 +246,7 @@ async fn seed_preview_fixtures(env: &TestServer, alice_jwt: &str) -> Result<Prev
         "manage_record",
         json!({
             "action": "archive",
-            "id": archived_document_id.to_string(),
-            "expected_revision": 1,
+            "ids": [archived_document_id.to_string()],
             "reason": "Archive for preview test"
         }),
     )
@@ -1098,8 +1097,7 @@ async fn verify_preview_facets_versions_and_relations(
         "manage_record",
         json!({
             "action": "archive",
-            "id": pred_document_id.to_string(),
-            "expected_revision": 1,
+            "ids": [pred_document_id.to_string()],
             "reason": "Archive predecessor"
         }),
     )

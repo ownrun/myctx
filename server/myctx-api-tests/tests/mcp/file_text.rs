@@ -155,8 +155,7 @@ pub async fn details_of_files(env: &TestServer) -> Result<()> {
         "document_id": document, "filename": "badger-attached.txt", "content_text": "attached", "reason": "test"
     });
     let attached = env.tool_ok(&jwt, "upload_file", attached).await?;
-    let archive =
-        json!({ "id": archived, "action": "archive", "expected_revision": 1, "reason": "test" });
+    let archive = json!({ "ids": [archived], "action": "archive", "reason": "test" });
     env.tool_ok(&jwt, "manage_record", archive).await?;
     let names = async |filter: Value| -> Result<Vec<String>> {
         let found = env.tool_ok(&jwt, "search_files", filter).await?;

@@ -21,11 +21,12 @@ use myctx_wire::auth::{
 };
 use myctx_wire::circles::{CircleMemberView, CircleView, CirclesListResponse};
 use myctx_wire::content::{
-    CircleSummary, ContentDocumentDetailResponse, ContentDocumentRelationsResponse,
-    ContentDocumentSummary, ContentDocumentsResponse, ContentFileView, ContentOverviewResponse,
-    DocumentAccessSummary, DocumentSortOrder, FileListEntry, FileStorageKind, FilesResponse,
-    ListingMode, OverdueTrashView, PreviewKind, RecordRef, SpaceSummary, TagSummary,
-    TrashEntryView, TrashResponse, UploadedFileView,
+    ChangedRecordsResponse, CircleSummary, ContentDocumentDetailResponse,
+    ContentDocumentRelationsResponse, ContentDocumentSummary, ContentDocumentsResponse,
+    ContentFileView, ContentOverviewResponse, DocumentAccessSummary, DocumentSortOrder,
+    FileListEntry, FileStorageKind, FilesResponse, ListingMode, OverdueTrashView, PreviewKind,
+    RecordChangeView, RecordRef, SpaceSummary, TagSummary, TrashEntryView, TrashResponse,
+    UploadedFileView,
 };
 use myctx_wire::sources::{
     ImapTlsModeWire, SourceDefaultsView, SourceKindWire, SourceView, SyncModeWire,
@@ -387,6 +388,17 @@ pub fn content_file_view(
         downloadable: true,
         preview_kind: None,
         created_at: DEFAULT_TIMESTAMP,
+    }
+}
+
+/// The answer after one record was archived, restored, moved or marked.
+pub fn changed(id: RecordUuid, revision: i32) -> ChangedRecordsResponse {
+    ChangedRecordsResponse {
+        records: vec![RecordChangeView {
+            id,
+            revision,
+            changed: true,
+        }],
     }
 }
 

@@ -41,7 +41,7 @@ use tower::ServiceExt as _;
 use url::Url;
 use uuid::Uuid;
 
-pub use crate::client::WebClient;
+pub use crate::client::{WebClient, shown};
 use crate::mocks::{MockImapTransport, MockPaperlessTransport, MockRauthy};
 
 pub const FULL_MCP_SCOPES: &str =

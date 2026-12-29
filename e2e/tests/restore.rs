@@ -137,11 +137,9 @@ async fn save(agent: &Agent) -> Result<(String, String)> {
     // An agent can do neither of these.
     let console = sign_in_to_console(ALICE).await?;
     let sensitive = json!({
-        "expected_revision": 1, "sensitive": true, "also": [{"id": file, "expected_revision": 1}],
+        "ids": [note, file], "sensitive": true,
     });
-    let mark = console.put(format!(
-        "{CONSOLE_URL}/api/content/records/{note}/sensitive"
-    ));
+    let mark = console.put(format!("{CONSOLE_URL}/api/content/records/sensitive"));
     mark.json(&sensitive).send().await?.error_for_status()?;
     let mailbox = json!({
         "kind": "imap", "name": "Mail", "host": "mail.example.com",

@@ -1,15 +1,15 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::Ordering;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_types::{AclRole, CircleAccess, CircleName, MAX_BULK_ARCHIVE_IDS, RecordUuid, Username};
 use myctx_wire::content::{
-    AttachedRecordChange, AttachedRecordView, CannotSee, RecordRef, ShareRecordsRequest,
-    UnshareRecordsRequest, UnsharedFileView,
+    AttachedRecordView, CannotSee, RecordRef, ShareRecordsRequest, UnshareRecordsRequest,
+    UnsharedFileView,
 };
 
-use crate::api::{ApiClientError, ConsoleApi};
+use crate::api::{ApiCall, ApiClientError, ConsoleApi};
 use crate::components::Loaded;
 use crate::routes::FlashMessage;
 use crate::ui::{AliveGuard, ConfirmDialogSpec, ConfirmModal, TickList, TickRow};
@@ -312,20 +312,39 @@ async fn change_sharing(
     client.share_records(&req).await.map(|_| ())
 }
 
-/// The ticked files with the revisions that the person saw.
-pub(crate) fn as_shown(also: RwSignal<Vec<AttachedRecordView>>) -> Vec<AttachedRecordChange> {
-    also.with_untracked(|files| {
-        files
-            .iter()
-            .map(|file| AttachedRecordChange {
-                id: file.record.id,
-                expected_revision: file.revision,
-            })
-            .collect()
-    })
+/// Change the open record and the ticked files, as far as one call can name them together. The open one is in the last
+/// call, so the dialog still fits if an earlier one fails. Returns the last answer.
+pub(crate) async fn change_shown<T: 'static>(
+    open: (RecordUuid, i32),
+    ticked: &[AttachedRecordView],
+    send: impl Fn(Vec<RecordUuid>, BTreeMap<RecordUuid, i32>) -> ApiCall<T>,
+) -> Result<T, ApiClientError> {
+    let (last, before) = calls(open, ticked);
+    for shown in before {
+        send(shown.keys().copied().collect(), shown).await?;
+    }
+    send(last.keys().copied().collect(), last).await
 }
 
-/// The files that can change together with a document, none ticked at first. It names only what the person owns,
+type Shown = BTreeMap<RecordUuid, i32>;
+
+/// The call with the open record, and those that come before it.
+fn calls(open: (RecordUuid, i32), ticked: &[AttachedRecordView]) -> (Shown, Vec<Shown>) {
+    let mut files = ticked.iter().map(|file| (file.record.id, file.revision));
+    let last = files
+        .by_ref()
+        .take(MAX_BULK_ARCHIVE_IDS - 1)
+        .chain([open])
+        .collect();
+    let rest: Vec<_> = files.collect();
+    let before = rest
+        .chunks(MAX_BULK_ARCHIVE_IDS)
+        .map(|files| files.iter().copied().collect())
+        .collect();
+    (last, before)
+}
+
+/// The files on a document that the person can change too, none ticked at first. It names only what the person owns,
 /// and where else a file is used, because the others lose it too.
 #[component]
 pub(crate) fn AlsoFiles(
@@ -391,6 +410,32 @@ mod tests {
             title: format!("scan-{number}.pdf"),
             sensitive: false,
         })
+    }
+
+    #[test]
+    fn a_call_names_no_more_than_the_server_accepts() -> anyhow::Result<()> {
+        let attached = |number| -> anyhow::Result<_> {
+            Ok(AttachedRecordView {
+                record: file(number)?,
+                revision: 2,
+                archived: false,
+                also_on: Vec::new(),
+                shared_with: Vec::new(),
+            })
+        };
+        let open = file(1000)?.id;
+        let few: Vec<_> = (1..=99).map(attached).collect::<Result<_, _>>()?;
+        let (last, before) = calls((open, 7), &few);
+        assert_eq!((last.len(), last.get(&open)), (100, Some(&7)));
+        assert!(before.is_empty());
+        let many: Vec<_> = (1..=250).map(attached).collect::<Result<_, _>>()?;
+        let (last, before) = calls((open, 7), &many);
+        assert_eq!((last.len(), last.get(&open)), (100, Some(&7)));
+        assert_eq!(
+            before.iter().map(BTreeMap::len).collect::<Vec<_>>(),
+            [100, 51]
+        );
+        Ok(())
     }
 
     #[test]

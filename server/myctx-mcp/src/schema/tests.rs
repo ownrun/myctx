@@ -537,19 +537,22 @@ fn manage_record_input_accepts_all_actions_and_rejects_unknown_fields() -> anyho
     assert_eq!(bulk.ids.as_ref().map(Vec::len), Some(2));
     assert!(bulk.id.is_none());
 
-    let restore_document: ManageRecordInput = serde_json::from_value(serde_json::json!({
-        "action": "restore",
+    let go_back: ManageRecordInput = serde_json::from_value(serde_json::json!({
+        "action": "restore_version",
         "id": "00000000-0000-0000-0000-000000000001",
         "expected_revision": 3,
-        "reason": "restore mistakenly archived note"
+        "version": 1,
+        "reason": "go back to the first text"
     }))?;
-    assert_eq!(restore_document.action, ManageRecordAction::Restore);
-    assert_eq!(restore_document.expected_revision, Some(3));
+    assert_eq!(go_back.action, ManageRecordAction::RestoreVersion);
+    assert_eq!(
+        (go_back.expected_revision, go_back.version),
+        (Some(3), Some(1))
+    );
 
     let move_space: ManageRecordInput = serde_json::from_value(serde_json::json!({
         "action": "move_space",
-        "id": "00000000-0000-0000-0000-000000000001",
-        "expected_revision": 2,
+        "ids": ["00000000-0000-0000-0000-000000000001"],
         "target_space": "family",
         "reason": "promote to family"
     }))?;
@@ -559,10 +562,9 @@ fn manage_record_input_accepts_all_actions_and_rejects_unknown_fields() -> anyho
     assert!(
         serde_json::from_value::<ManageRecordInput>(serde_json::json!({
             "action": "restore",
-            "id": "00000000-0000-0000-0000-000000000001",
-            "expected_revision": 1,
-            "reason": "test",
-            "extra": true
+            "ids": ["00000000-0000-0000-0000-000000000001"],
+            "file_ids": ["00000000-0000-0000-0000-000000000002"],
+            "reason": "test"
         }))
         .is_err()
     );

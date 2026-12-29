@@ -1,10 +1,11 @@
 //! Share or change several records at once, all or none.
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
+use jiff::Timestamp;
 use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_core::db::DbPools;
 use myctx_core::tx::UserTx;
-use myctx_core::{RowEntityUuid, RowValidated, from_sqlx, to_raw_uuids};
+use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx, to_raw_uuids};
 use myctx_types::{
     AuthScope, CircleName, RecordKind, RecordUuid, ShareWith, SpaceName, UnshareWith, Username,
 };
@@ -13,7 +14,7 @@ use sqlx::Row;
 use crate::circles::{self, AddDocumentMemberParams, LinkDocumentCircleParams};
 use crate::documents::{DocumentListRow, load_file_counts, map_document_list_row};
 use crate::files::RecordName;
-use crate::{MemberOrder, check_access_once};
+use crate::{MemberOrder, VersionConflictDetails, check_access_once};
 
 /// Say why an assistant may not change a record, or who can see it, although the person may. The rules in
 /// PostgreSQL refuse it as well, but they only hide the record. An approval does not count here.
@@ -59,46 +60,134 @@ pub(crate) async fn check_assistant(
     ))
 }
 
-/// A document and the attached files that should change with it, in the order of the locks and with the
-/// revisions that the caller saw. The caller must own the files.
-pub(crate) async fn with_attached<R: From<i32>>(
-    tx: &mut UserTx,
-    document: RecordUuid,
-    revision: R,
-    files: &[(RecordUuid, i32)],
-) -> Result<Vec<(RecordUuid, R)>, ServiceError> {
-    if files.is_empty() {
-        return Ok(vec![(document, revision)]);
+/// The records that one call changes, each once and in the order of their locks, with the revision that the page
+/// showed. An assistant names no revision here.
+pub type RecordsToChange = BTreeMap<RecordUuid, Option<i32>>;
+
+/// What a call did to one of its records.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RecordChange {
+    pub id: RecordUuid,
+    /// The current one, for the next change.
+    pub revision: i32,
+    /// False if it was like this already.
+    pub changed: bool,
+}
+
+/// What a call did, and the attached files `F` that it left as they were because it did not name them.
+#[derive(Debug, Clone)]
+pub struct ChangedRecords<F> {
+    pub records: Vec<RecordChange>,
+    pub files_left_out: Vec<F>,
+}
+
+impl<F> ChangedRecords<F> {
+    pub fn changed(&self) -> bool {
+        self.records.iter().any(|record| record.changed)
     }
-    let (ids, _): (Vec<_>, Vec<_>) = files.iter().copied().unzip();
-    let found = sqlx::query(
-        "SELECT r.id FROM context.records r
-         WHERE r.id = ANY($2) AND context.my_record_access(r.id) = 3 AND EXISTS (
-           SELECT FROM context.record_links l
-           WHERE l.from_id = $1 AND l.to_id = r.id AND l.relation = 'attachment')",
+}
+
+/// A record of the caller as it is now.
+#[derive(Debug)]
+pub(crate) struct OwnedRecord {
+    pub id: RecordUuid,
+    pub space: SpaceName,
+    pub revision: i32,
+    pub archived: bool,
+    pub sensitive: bool,
+    seen: Option<i32>,
+    updated_by: String,
+    updated_at: Timestamp,
+}
+
+/// Lock the records and read them, if the caller owns all of them. An assistant that may not change one gets no lock
+/// for it, and [`check_assistant`] says why.
+pub(crate) async fn lock_owned(
+    tx: &mut UserTx,
+    records: &RecordsToChange,
+) -> Result<Vec<OwnedRecord>, ServiceError> {
+    let ids: Vec<_> = records.keys().copied().collect();
+    sqlx::query("SELECT FROM context.records WHERE id = ANY($1) ORDER BY id FOR UPDATE")
+        .bind(to_raw_uuids(&ids))
+        .execute(&mut **tx)
+        .await
+        .map_err(from_sqlx)?;
+    read_owned(tx, records).await
+}
+
+/// [`lock_owned`] without the locks.
+pub(crate) async fn read_owned(
+    tx: &mut UserTx,
+    records: &RecordsToChange,
+) -> Result<Vec<OwnedRecord>, ServiceError> {
+    let ids: Vec<_> = records.keys().copied().collect();
+    let rows = sqlx::query(
+        "SELECT id, space, revision, archived_at IS NOT NULL AS archived, sensitive, updated_at,
+                context.person_name(updated_by) AS updated_by, context.my_record_access(id) = 3 AS owned
+         FROM context.records WHERE id = ANY($1) ORDER BY id",
     )
-    .bind(document.as_uuid())
     .bind(to_raw_uuids(&ids))
     .fetch_all(&mut **tx)
     .await
-    .map_err(from_sqlx)?
-    .iter()
-    .map(|row| row.entity_uuid("id"))
-    .collect::<Result<Vec<RecordUuid>, _>>()?;
-    if ids.iter().any(|id| !found.contains(id)) {
-        return Err(ServiceError::tool(
-            ErrorCode::InvalidInput,
-            "Only attached files that you own can change together with the document.",
-        ));
-    }
-    let mut records: Vec<_> = files
-        .iter()
-        .map(|&(id, seen)| (id, R::from(seen)))
-        .chain([(document, revision)])
+    .map_err(from_sqlx)?;
+    let (mut found, mut not_owned) = (Vec::with_capacity(rows.len()), Vec::new());
+    rows.iter().try_for_each(|row| {
+        let id: RecordUuid = row.entity_uuid("id")?;
+        if !row.get::<bool, _>("owned") {
+            not_owned.push(id);
+        }
+        found.push(OwnedRecord {
+            id,
+            space: row.validated("space")?,
+            revision: row.get("revision"),
+            archived: row.get("archived"),
+            sensitive: row.get("sensitive"),
+            seen: records.get(&id).copied().flatten(),
+            updated_by: row.get("updated_by"),
+            updated_at: row.timestamp("updated_at"),
+        });
+        Ok::<_, ServiceError>(())
+    })?;
+    // The same answer for a record of somebody else and for one that does not exist.
+    let missing: Vec<_> = ids
+        .into_iter()
+        .filter(|id| found.iter().all(|record| record.id != *id))
         .collect();
-    records.sort_unstable_by_key(|(id, _)| *id);
-    records.dedup_by_key(|(id, _)| *id);
-    Ok(records)
+    let (code, message, failed) = if !missing.is_empty() {
+        (ErrorCode::NotFound, "Not found.", missing)
+    } else if !not_owned.is_empty() {
+        let message = "Only an owner can do this.";
+        (ErrorCode::OwnerAccessRequired, message, not_owned)
+    } else {
+        return Ok(found);
+    };
+    if records.len() == 1 {
+        return Err(ServiceError::tool(code, message));
+    }
+    let failed: Vec<_> = failed.iter().map(ToString::to_string).collect();
+    let failed = failed.join(", ");
+    Err(ServiceError::tool(
+        code,
+        format!("{message} Nothing changed, because of {failed}."),
+    ))
+}
+
+/// Refuse if a record is no longer as the page showed it. A repeated call changes nothing and needs no check.
+pub(crate) fn check_seen(records: &[OwnedRecord]) -> Result<(), ServiceError> {
+    let newer = records.iter().find_map(|record| {
+        let seen = record.seen.filter(|seen| *seen != record.revision)?;
+        Some((record, seen))
+    });
+    let Some((record, expected_revision)) = newer else {
+        return Ok(());
+    };
+    Err(VersionConflictDetails {
+        expected_revision,
+        current_revision: record.revision,
+        updated_by: record.updated_by.clone(),
+        updated_at: record.updated_at,
+    }
+    .into_app_error(None))
 }
 
 /// An attached file that the caller can find.
@@ -153,7 +242,7 @@ pub(crate) async fn files_to_share(
     .collect()
 }
 
-/// A file of a document, which can change together with it.
+/// A file on a document.
 #[derive(Debug, Clone)]
 pub struct AttachedRecord {
     pub record: RecordName,
@@ -165,23 +254,24 @@ pub struct AttachedRecord {
     pub shared_with: Vec<String>,
 }
 
-/// The files on a document that the caller owns, as [`with_attached`] accepts them.
+/// The files on a document that the caller owns. The console offers to change them too.
 pub async fn own_attached(
     pools: &DbPools,
     caller: &Caller,
     document: RecordUuid,
 ) -> Result<Vec<AttachedRecord>, ServiceError> {
-    own_attached_in_tx(&mut pools.begin_read_tx(caller).await?, document).await
+    own_attached_in_tx(&mut pools.begin_read_tx(caller).await?, &[document]).await
 }
 
+/// The files on any of the documents that the caller owns.
 pub(crate) async fn own_attached_in_tx(
     tx: &mut UserTx,
-    document: RecordUuid,
+    documents: &[RecordUuid],
 ) -> Result<Vec<AttachedRecord>, ServiceError> {
     sqlx::query(
         "SELECT r.id, r.title, r.sensitive, r.revision, r.archived_at IS NOT NULL AS archived,
                 ARRAY(SELECT d.title::text FROM context.record_links o JOIN context.records d ON d.id = o.from_id
-                      WHERE o.to_id = r.id AND o.relation = 'attachment' AND d.id <> $1
+                      WHERE o.to_id = r.id AND o.relation = 'attachment' AND d.id <> ALL($1)
                       ORDER BY lower(d.title), d.id) AS also_on,
                 ARRAY(SELECT u.username::text FROM context.record_members m
                       JOIN context.user_directory u ON u.id = m.user_id
@@ -191,10 +281,10 @@ pub(crate) async fn own_attached_in_tx(
          FROM context.records r
          WHERE context.my_record_access(r.id) = 3 AND r.id IN (
            SELECT l.to_id FROM context.record_links l
-           WHERE l.from_id = $1 AND l.relation = 'attachment')
+           WHERE l.from_id = ANY($1) AND l.relation = 'attachment')
          ORDER BY lower(r.title), r.id",
     )
-    .bind(document.as_uuid())
+    .bind(to_raw_uuids(documents))
     .fetch_all(&mut **tx)
     .await
     .map_err(from_sqlx)?

@@ -13,14 +13,14 @@ use leptos::task::spawn_local;
 use myctx_types::{CircleName, RecordKind, RecordUuid, SpaceName, Username};
 use myctx_wire::circles::{
     AclRole, AddDocumentMemberRequest, CircleAccess, CircleView, LinkDocumentCircleRequest,
-    MoveDocumentSpaceRequest, OptionalReasonRequest, SetCircleAccessRequest, SetRoleRequest,
+    MoveRecordsRequest, OptionalReasonRequest, SetCircleAccessRequest, SetRoleRequest,
 };
 use myctx_wire::content::{AttachedRecordView, ContentDocumentDetailResponse, UnsharedFilesQuery};
 
 use self::assistants::AssistantAccess;
 use self::model::{PendingAccessAction, merge_effective_people};
 use self::offer::ShareTarget;
-pub(crate) use self::offer::{AlsoFiles, SharingOffer, SharingOfferDialog, as_shown};
+pub(crate) use self::offer::{AlsoFiles, SharingOffer, SharingOfferDialog, change_shown};
 pub(crate) use self::sensitive::{SensitiveChange, SensitiveDialog};
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::routes::{ConsoleRoute, FlashMessage};
@@ -184,19 +184,21 @@ pub fn AccessPanel(
             return;
         };
         let doc_now = doc.get_untracked();
-        let sp_retry = sp.clone();
-        let req = MoveDocumentSpaceRequest {
-            space: sp,
-            expected_revision: revision,
-            confirm_share_sensitive: confirm_share_sensitive.then_some(true),
-            also: as_shown(also),
-            reason: None,
-        };
+        let ticked = also.get_untracked();
         set_busy.set(true);
         set_moving_space.set(true);
         set_panel_error.set(None);
         spawn_local(async move {
-            let res = client.move_document_space(doc_now.id, &req).await;
+            let res = change_shown((doc_now.id, revision), &ticked, |ids, shown| {
+                client.move_records(&MoveRecordsRequest {
+                    ids,
+                    expected_revisions: shown,
+                    space: sp.clone(),
+                    confirm_share_sensitive: confirm_share_sensitive.then_some(true),
+                    reason: None,
+                })
+            })
+            .await;
             if !alive_tok.load(Ordering::Acquire) {
                 return;
             }
@@ -218,7 +220,7 @@ pub fn AccessPanel(
                     } else if err.requires_sensitive_share_confirm() && !confirm_share_sensitive {
                         let _ = set_pending_action.try_set(Some(
                             PendingAccessAction::ConfirmMoveSpace {
-                                space: sp_retry,
+                                space: sp,
                                 revision,
                                 sensitive: true,
                             },

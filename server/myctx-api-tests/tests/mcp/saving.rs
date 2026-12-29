@@ -13,6 +13,7 @@ use http::{StatusCode, header};
 use myctx_blobs::LocalPlaintextBlobStore;
 use myctx_test_support::fixtures::{
     FULL_MCP_SCOPES, NewFile, TestServer, WebClient, assert_no_store_headers, json_arr, json_str,
+    shown,
 };
 use myctx_types::{ApprovalTime, RecordUuid};
 use reqwest::Method;
@@ -326,13 +327,10 @@ pub async fn assistants_mark_as_sensitive(env: &TestServer) -> Result<()> {
     });
     env.tool_ok(&jwt, "manage_record_links", link).await?;
     share(&alice, document, &env.bob_role, "write").await?;
-    let revision = alice
-        .get_json(&format!("/api/content/records/{document}"))
-        .await?["revision"]
-        .clone();
-    let mark = |id: RecordUuid, revision: &Value| json!({ "action": "mark_sensitive", "id": id, "expected_revision": revision, "reason": "test" });
+    let mark =
+        |id: RecordUuid| json!({ "action": "mark_sensitive", "ids": [id], "reason": "test" });
     let refused = async |jwt: &str, code: &str| {
-        env.tool_err(jwt, "manage_record", mark(document, &revision), code)
+        env.tool_err(jwt, "manage_record", mark(document), code)
             .await
     };
     refused(&env.bob_jwt()?, "OWNER_ACCESS_REQUIRED").await?;
@@ -349,30 +347,21 @@ pub async fn assistants_mark_as_sensitive(env: &TestServer) -> Result<()> {
             .all(|table| readable.iter().any(|found| found == table)),
         "{readable:?}"
     );
-    env.tool_err(
-        &jwt,
-        "manage_record",
-        mark(document, &json!(99)),
-        "VERSION_CONFLICT",
-    )
-    .await?;
-    let marked = env
-        .tool_ok(&jwt, "manage_record", mark(document, &revision))
-        .await?;
+    let marked = env.tool_ok(&jwt, "manage_record", mark(document)).await?;
     assert_eq!(
         marked["files_not_sensitive"]["files"][0]["id"],
         json!(file),
         "{marked}"
     );
     // A retry changes nothing.
-    let again = env
-        .tool_ok(&jwt, "manage_record", mark(document, &revision))
-        .await?;
+    let again = env.tool_ok(&jwt, "manage_record", mark(document)).await?;
+    let (again, marked) = (&again["records"][0], &marked["records"][0]);
     assert_eq!(again["revision"], marked["revision"]);
+    assert_eq!(again["changed"], false);
     let marked = env
-        .tool_ok(&files_only, "manage_record", mark(file, &json!(1)))
+        .tool_ok(&files_only, "manage_record", mark(file))
         .await?;
-    assert_eq!(marked["sensitive"], true);
+    assert_eq!(marked["records"][0]["changed"], true);
     // PostgreSQL has neither the text nor an earlier version of it any more.
     assert_eq!(tables_with(env, "marigold").await?, [""; 0]);
     let found = env
@@ -405,12 +394,13 @@ pub async fn assistants_mark_as_sensitive(env: &TestServer) -> Result<()> {
             mark(json!([ids[0], document, ids[1]])),
         )
         .await?;
-    assert_eq!(marked["marked_ids"], json!(ids), "{marked}");
-    assert_eq!(marked["already_sensitive_ids"], json!([document]));
-    let mut restore = mark(json!(ids));
-    restore["action"] = json!("restore");
-    env.tool_err(&jwt, "manage_record", restore, "INVALID_INPUT")
-        .await?;
+    let changed: Vec<_> = json_arr(&marked, "records")?
+        .iter()
+        .filter(|record| record["changed"] == true)
+        .map(|record| record["id"].clone())
+        .collect();
+    assert_eq!(json!(changed), json!(ids), "{marked}");
+    assert_eq!(json_arr(&marked, "records")?.len(), 3);
     Ok(())
 }
 
@@ -463,6 +453,22 @@ pub async fn earlier_versions_come_back(env: &TestServer) -> Result<()> {
         )
         .await?;
     assert_eq!(alice.get_json(&path).await?, before);
+    // The person is not asked about a record that the assistant does not know as it is now.
+    env.tool_err(
+        &jwt,
+        "manage_record",
+        go_back(revision - 1, Some(1)),
+        "VERSION_CONFLICT",
+    )
+    .await?;
+    assert_eq!(
+        alice
+            .get_json("/api/questions")
+            .await?
+            .as_array()
+            .map(Vec::len),
+        Some(1)
+    );
     let change = alice.answer_change(&refused, true).await?;
     assert_eq!(change["title"], "Go back to version 2 of \"Recipe\"");
     let shown = alice.get_json(&path).await?;
@@ -578,8 +584,8 @@ pub async fn sensitive_records_need_an_approval(env: &TestServer) -> Result<()> 
     // An approval does not work while the record is archived, so asking again would not help.
     alice
         .post_json(
-            &format!("/api/content/records/{file}/archive"),
-            json!({ "expected_revision": 3 }),
+            "/api/content/records/archive",
+            shown([(file, 3)], json!({})),
             StatusCode::OK,
         )
         .await?;
@@ -638,13 +644,12 @@ pub async fn import_keys(env: &TestServer) -> Result<()> {
         .await?;
     assert_eq!(owner_keyed["outcome"], "created");
     // Import keys stay on the document, so an archived one cannot come back beside its replacement.
-    let archived = env
-        .tool_ok(
-            &alice_jwt,
-            "manage_record",
-            json!({ "action": "archive", "id": owner_keyed["id"], "expected_revision": 1, "reason": "replace" }),
-        )
-        .await?;
+    env.tool_ok(
+        &alice_jwt,
+        "manage_record",
+        json!({ "action": "archive", "ids": [owner_keyed["id"]], "reason": "replace" }),
+    )
+    .await?;
     let mut again = json!({
         "title": "Replacement",
         "external_key": thread_key,
@@ -659,8 +664,7 @@ pub async fn import_keys(env: &TestServer) -> Result<()> {
         "manage_record",
         json!({
             "action": "restore",
-            "id": owner_keyed["id"],
-            "expected_revision": archived["revision"],
+            "ids": [owner_keyed["id"]],
             "reason": "importer key is taken"
         }),
         "EXTERNAL_KEY_CONFLICT",
@@ -765,8 +769,8 @@ pub async fn console_edits(env: &TestServer) -> Result<()> {
     let file = add_file(env, "scan.png", "image/png", false).await?;
     alice
         .post_json(
-            &format!("/api/content/records/{archived}/archive"),
-            json!({ "expected_revision": 1 }),
+            "/api/content/records/archive",
+            shown([(archived, 1)], json!({})),
             StatusCode::OK,
         )
         .await?;

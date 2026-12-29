@@ -65,17 +65,17 @@ What confirms an action depends on what can go wrong:
 | Change what a circle can do | No | No | One click | `PUT /api/content/records/{id}/circles/{circle}` | `manage_record_access: set_circle_access` |
 | Stop sharing with a circle | Dialog | No | One click | `DELETE /api/content/records/{id}/circles/{circle}`, `DELETE /api/content/records/access` | `manage_record_access: unlink_circle` |
 | See which attached files are not shared | No | No | No | `GET /api/content/records/{id}/unshared-files` | In the answer of `manage_record_access` for one document, if no click was needed |
-| Move to another space | Dialog if it is sensitive or has files | No | One click | `PUT /api/content/records/{id}/space` | `manage_record: move_space` |
+| Move to another space | Dialog if it is sensitive or has files | No | One click | `PUT /api/content/records/space` | `manage_record: move_space` |
 
 ### 2.4 Sensitive, archive and trash
 
 | Action | Console | Assistant: ordinary | Assistant: sensitive | Server | MCP |
 | --- | --- | --- | --- | --- | --- |
-| Make sensitive | Dialog | No | - | `PUT /api/content/records/{id}/sensitive` | `manage_record: mark_sensitive` |
-| Make ordinary | Dialog | - | One click | `PUT /api/content/records/{id}/sensitive` | `manage_record: mark_ordinary` |
-| Archive | Dialog | No | No | `POST /api/content/records/{id}/archive`, `POST /api/content/records/bulk-archive` | `manage_record: archive` |
-| Restore from the archive | Dialog | No | One click | `POST /api/content/records/{id}/restore` | `manage_record: restore` |
-| Delete a record or an earlier version | Dialog | Only the person | Only the person | `POST /api/content/records/{id}/delete`, `POST /api/content/records/{id}/versions/{version}/delete` | - |
+| Make sensitive | Dialog | No | - | `PUT /api/content/records/sensitive` | `manage_record: mark_sensitive` |
+| Make ordinary | Dialog | - | One click | `PUT /api/content/records/sensitive` | `manage_record: mark_ordinary` |
+| Archive | Dialog | No | No | `POST /api/content/records/archive` | `manage_record: archive` |
+| Restore from the archive | Dialog | No | One click | `POST /api/content/records/restore` | `manage_record: restore` |
+| Delete a record or an earlier version | Dialog | Only the person | Only the person | `POST /api/content/records/delete`, `POST /api/content/records/{id}/versions/{version}/delete` | - |
 | See the trash, or restore from it | No | Only the person | Only the person | `GET /api/trash`, `POST /api/trash/{id}/restore` | - |
 | Delete for good now | Dialog | Only the person | Only the person | `POST /api/trash/{id}/delete-now` | - |
 

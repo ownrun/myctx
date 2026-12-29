@@ -1,9 +1,10 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::Result;
 use myctx_browser_tests::fixtures::{
-    DEFAULT_TIMESTAMP, api_error, api_error_with_code, content_file_view, document_detail,
+    DEFAULT_TIMESTAMP, api_error, api_error_with_code, changed, content_file_view, document_detail,
     empty_circles_response, empty_overview, empty_relations_response, owner_member,
     shared_household_doc, signed_in_me, signed_in_me_builder, uploaded_file,
 };
@@ -11,9 +12,8 @@ use myctx_browser_tests::{FilePayload, NameMatch, RouteAction, WasmTestEnv};
 use myctx_types::{RecordUuid, StoreName, UploadUuid, VersionUuid};
 use myctx_wire::auth::UploadCapabilitiesView;
 use myctx_wire::content::{
-    ContentDocumentDetailResponse, ContentDocumentMutationResponse, ContentFileTextResponse,
-    ContentFileView, MultipartInitResponse, MultipartPartResponse, MultipartStatusResponse,
-    MultipartUploadStatus, SetSensitiveRequest,
+    ContentDocumentDetailResponse, ContentFileTextResponse, ContentFileView, MultipartInitResponse,
+    MultipartPartResponse, MultipartStatusResponse, MultipartUploadStatus, SetSensitiveRequest,
 };
 use tokio::sync::{Mutex, Notify, watch};
 
@@ -315,37 +315,29 @@ async fn attachments_panel_changes_whether_a_file_is_sensitive() -> Result<()> {
     .await?;
 
     let saved_route = Arc::clone(&saved);
-    page.route(
-        format!("**/api/content/records/{file0_id}/sensitive"),
-        move |req| {
-            let files = Arc::clone(&files);
-            let saved_route = Arc::clone(&saved_route);
-            async move {
-                if req.method != "PUT" {
-                    return RouteAction::method_not_allowed(&req.method);
-                }
-                if !req.has_csrf("fixture") {
-                    return RouteAction::json_status(403, api_error("Missing CSRF token"));
-                }
-                let payload = match req.post_data_as::<SetSensitiveRequest>() {
-                    Ok(payload) => payload,
-                    Err(err) => {
-                        return RouteAction::json_status(400, api_error(err.to_string()));
-                    }
-                };
-                if let Some(first) = files.lock().await.first_mut() {
-                    first.sensitive = payload.sensitive;
-                }
-                *saved_route.lock().await = Some(payload);
-                RouteAction::json(ContentDocumentMutationResponse {
-                    id: file0_id,
-                    revision: 3,
-                    archived_at: None,
-                    changed: true,
-                })
+    page.route("**/api/content/records/sensitive", move |req| {
+        let files = Arc::clone(&files);
+        let saved_route = Arc::clone(&saved_route);
+        async move {
+            if req.method != "PUT" {
+                return RouteAction::method_not_allowed(&req.method);
             }
-        },
-    )
+            if !req.has_csrf("fixture") {
+                return RouteAction::json_status(403, api_error("Missing CSRF token"));
+            }
+            let payload = match req.post_data_as::<SetSensitiveRequest>() {
+                Ok(payload) => payload,
+                Err(err) => {
+                    return RouteAction::json_status(400, api_error(err.to_string()));
+                }
+            };
+            if let Some(first) = files.lock().await.first_mut() {
+                first.sensitive = payload.sensitive;
+            }
+            *saved_route.lock().await = Some(payload);
+            RouteAction::json(changed(file0_id, 3))
+        }
+    })
     .await?;
 
     page.goto(&env.url(&format!("/?document={doc_id}&view=files")))
@@ -370,9 +362,9 @@ async fn attachments_panel_changes_whether_a_file_is_sensitive() -> Result<()> {
     assert_eq!(
         saved.lock().await.clone(),
         Some(SetSensitiveRequest {
-            expected_revision: 2,
+            ids: vec![file0_id],
+            expected_revisions: BTreeMap::from([(file0_id, 2)]),
             sensitive: false,
-            also: Vec::new(),
             reason: None,
         })
     );

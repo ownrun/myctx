@@ -16,8 +16,10 @@ use axum::routing::get;
 use myctx_store::files::{FileRow, RecordName};
 use myctx_types::FileStorageKind;
 
+pub(crate) use self::document::reload_first;
 use self::dto::{ContentFileView, RecordRef};
-pub use self::dto::{document_circle_view, document_member_view, seen_by_caller};
+pub use self::dto::{document_circle_view, document_member_view};
+pub(crate) use self::mutations::{changed_records, records_to_change};
 use self::parsing::classify_preview_kind;
 use crate::ConsoleState;
 use crate::http::{ConsoleRouter, limited};

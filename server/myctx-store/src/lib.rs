@@ -26,7 +26,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::Row;
 
-use crate::sharing::{AttachedRecord, own_attached_in_tx};
+use crate::sharing::{
+    AttachedRecord, ChangedRecords, RecordChange, RecordsToChange, lock_owned, own_attached_in_tx,
+};
 
 /// Ordering strategy for member lists (`circle_members` and `document_members`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -203,168 +205,69 @@ pub async fn is_sensitive(tx: &mut UserTx, record_id: RecordUuid) -> Result<bool
     .map_err(from_sqlx)
 }
 
-/// Make a document or file sensitive or ordinary, as one of its owners, and attached files with it. An assistant can
-/// only make it sensitive. Returns the new revision.
+/// Make records sensitive or ordinary, all or none, as an owner of each. An assistant can only make them sensitive.
+/// The files that are left out are those on the records that stay ordinary.
 pub async fn set_sensitive(
     pools: &DbPools,
     caller: &Caller,
-    record_id: RecordUuid,
-    expected_revision: i32,
+    records: &RecordsToChange,
     sensitive: bool,
-    also: &[(RecordUuid, i32)],
-) -> Result<i32, ServiceError> {
+) -> Result<ChangedRecords<AttachedRecord>, ServiceError> {
     let mut tx = pools.begin_write_tx(caller).await?;
-    let keys = pools.keys();
-    let revision =
-        set_sensitive_in_tx(&mut tx, record_id, expected_revision, sensitive, also, keys).await?;
+    let changes = set_sensitive_in_tx(&mut tx, records, sensitive, pools.keys()).await?;
+    let mut files_left_out = Vec::new();
+    if sensitive {
+        let ids: Vec<_> = records.keys().copied().collect();
+        files_left_out = own_attached_in_tx(&mut tx, &ids).await?;
+        files_left_out.retain(|file| !file.record.sensitive);
+    }
     tx.commit().await.map_err(from_sqlx)?;
     if !sensitive {
         pools.wake_file_indexing();
     }
-    Ok(revision)
-}
-
-/// [`set_sensitive`] that also returns the attached files that the caller owns.
-pub async fn set_sensitive_and_list_files(
-    pools: &DbPools,
-    caller: &Caller,
-    record_id: RecordUuid,
-    expected_revision: i32,
-    sensitive: bool,
-    also: &[(RecordUuid, i32)],
-) -> Result<(i32, Vec<AttachedRecord>), ServiceError> {
-    let mut tx = pools.begin_write_tx(caller).await?;
-    let keys = pools.keys();
-    let revision =
-        set_sensitive_in_tx(&mut tx, record_id, expected_revision, sensitive, also, keys).await?;
-    let attached = own_attached_in_tx(&mut tx, record_id).await?;
-    tx.commit().await.map_err(from_sqlx)?;
-    if !sensitive {
-        pools.wake_file_indexing();
-    }
-    Ok((revision, attached))
+    Ok(ChangedRecords {
+        records: changes,
+        files_left_out,
+    })
 }
 
 /// [`set_sensitive`] in the transaction of the caller.
 pub async fn set_sensitive_in_tx(
     tx: &mut UserTx,
-    record_id: RecordUuid,
-    expected_revision: i32,
+    records: &RecordsToChange,
     sensitive: bool,
-    also: &[(RecordUuid, i32)],
     keys: &Keys,
-) -> Result<i32, ServiceError> {
-    let records = records_to_mark(tx, record_id, expected_revision, also).await?;
-    let document = Some((record_id, expected_revision));
-    change_sensitive(tx, document, records, sensitive, keys).await?;
-    sqlx::query_scalar("SELECT revision FROM context.records WHERE id = $1")
-        .bind(record_id.as_uuid())
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(from_sqlx)
-}
-
-/// The record and its attached files, if the caller may mark them.
-pub(crate) async fn records_to_mark(
-    tx: &mut UserTx,
-    record_id: RecordUuid,
-    expected_revision: i32,
-    also: &[(RecordUuid, i32)],
-) -> Result<Vec<(RecordUuid, i32)>, ServiceError> {
-    circles::require_owner(tx, record_id, "Only an owner can do this.", None).await?;
-    // This also checks that they are attached.
-    sharing::with_attached(tx, record_id, expected_revision, also).await
-}
-
-/// Make many documents and files sensitive as they are now, all or none. Returns those that changed, and those that were
-/// sensitive already.
-pub async fn mark_many_sensitive(
-    pools: &DbPools,
-    caller: &Caller,
-    ids: Vec<RecordUuid>,
-) -> Result<(Vec<RecordUuid>, Vec<RecordUuid>), ServiceError> {
-    let mut tx = pools.begin_write_tx(caller).await?;
-    for id in &ids {
-        circles::require_owner(&mut tx, *id, "Only an owner can do this.", None).await?;
+) -> Result<Vec<RecordChange>, ServiceError> {
+    let records = lock_owned(tx, records).await?;
+    // The others are like this already, and an assistant may not change what is sensitive.
+    let (ids, revisions): (Vec<_>, Vec<_>) = records
+        .iter()
+        .filter(|record| record.sensitive != sensitive)
+        .map(|record| (record.id, record.revision))
+        .unzip();
+    if let (Some(id), Some(revision)) = (ids.first(), revisions.first()) {
+        sharing::check_seen(&records)?;
+        for id in &ids {
+            sharing::check_assistant(tx, *id, false).await?;
+        }
+        convert_texts(tx, (*id, *revision), sensitive, (&ids, &revisions), keys).await?;
     }
-    let records = sqlx::query("SELECT id, revision FROM context.records WHERE id = ANY($1)")
-        .bind(to_raw_uuids(&ids))
-        .fetch_all(&mut *tx)
+    let all: Vec<_> = records.iter().map(|record| record.id).collect();
+    sqlx::query("SELECT id, revision FROM context.records WHERE id = ANY($1) ORDER BY id")
+        .bind(to_raw_uuids(&all))
+        .fetch_all(&mut **tx)
         .await
         .map_err(from_sqlx)?
         .iter()
-        .map(|row| Ok((row.entity_uuid("id")?, row.get("revision"))))
-        .collect::<Result<Vec<_>, ServiceError>>()?;
-    let changed = change_sensitive(&mut tx, None, records, true, pools.keys()).await?;
-    tx.commit().await.map_err(from_sqlx)?;
-    Ok(ids.into_iter().partition(|id| changed.contains(id)))
-}
-
-/// Returns the records that changed. `document` is the one that the others are attached to, if they are.
-async fn change_sensitive(
-    tx: &mut UserTx,
-    document: Option<(RecordUuid, i32)>,
-    records: Vec<(RecordUuid, i32)>,
-    sensitive: bool,
-    keys: &Keys,
-) -> Result<Vec<RecordUuid>, ServiceError> {
-    let (ids, _): (Vec<_>, Vec<_>) = records.iter().copied().unzip();
-    // The others are like this already, and an assistant may not change what is sensitive.
-    let changing =
-        sqlx::query("SELECT id FROM context.records WHERE id = ANY($1) AND sensitive <> $2")
-            .bind(to_raw_uuids(&ids))
-            .bind(sensitive)
-            .fetch_all(&mut **tx)
-            .await
-            .map_err(from_sqlx)?
-            .iter()
-            .map(|row| row.entity_uuid("id"))
-            .collect::<Result<Vec<RecordUuid>, _>>()?;
-    let (ids, revisions): (Vec<_>, Vec<_>) = records
-        .into_iter()
-        .filter(|(id, _)| changing.contains(id))
-        .unzip();
-    for id in &ids {
-        sharing::check_assistant(tx, *id, false).await?;
-    }
-    if let Some((id, expected)) = document
-        && !ids.is_empty()
-        && !ids.contains(&id)
-    {
-        check_revision(tx, id, expected).await?;
-    }
-    if let (Some(id), Some(revision)) = (ids.first(), revisions.first()) {
-        convert_texts(tx, (*id, *revision), sensitive, (&ids, &revisions), keys).await?;
-    }
-    Ok(changing)
-}
-
-/// For a document that stays as it is while its files change. The caller must know it as it is now. A retry finds
-/// everything done and needs no check.
-pub(crate) async fn check_revision(
-    tx: &mut UserTx,
-    record_id: RecordUuid,
-    expected_revision: i32,
-) -> Result<(), ServiceError> {
-    let row = sqlx::query(
-        "SELECT revision, updated_at, context.person_name(updated_by) AS updated_by
-         FROM context.records WHERE id = $1",
-    )
-    .bind(record_id.as_uuid())
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(from_sqlx)?;
-    let current_revision = row.get("revision");
-    if current_revision == expected_revision {
-        return Ok(());
-    }
-    Err(VersionConflictDetails {
-        expected_revision,
-        current_revision,
-        updated_by: row.get("updated_by"),
-        updated_at: row.timestamp("updated_at"),
-    }
-    .into_app_error(None))
+        .map(|row| {
+            let id = row.entity_uuid("id")?;
+            Ok(RecordChange {
+                id,
+                revision: row.get("revision"),
+                changed: ids.contains(&id),
+            })
+        })
+        .collect()
 }
 
 /// Change the records together with their texts.

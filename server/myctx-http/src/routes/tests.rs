@@ -114,15 +114,15 @@ async fn write_routes_require_auth_and_error_details_serialize() -> anyhow::Resu
         ),
         (
             axum::http::Method::POST,
-            format!("/api/content/records/{document_id}/delete"),
+            "/api/content/records/delete".to_string(),
         ),
         (
             axum::http::Method::PUT,
-            format!("/api/content/records/{document_id}/sensitive"),
+            "/api/content/records/sensitive".to_string(),
         ),
         (
             axum::http::Method::PUT,
-            format!("/api/content/records/{document_id}/space"),
+            "/api/content/records/space".to_string(),
         ),
         (
             axum::http::Method::POST,

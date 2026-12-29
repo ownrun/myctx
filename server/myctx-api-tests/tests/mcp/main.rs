@@ -33,7 +33,7 @@ async fn archived_document(env: &TestServer, token: &str) -> Result<String> {
         token,
         "manage_record",
         json!({
-            "id":id, "action":"archive", "expected_revision":1, "reason":"archive fixture"
+            "ids": [id], "action":"archive", "reason":"archive fixture"
         }),
     )
     .await?;
@@ -378,8 +378,8 @@ async fn sharing_a_document_with_its_files() -> Result<()> {
 }
 
 #[tokio::test]
-async fn changing_a_document_with_its_files() -> Result<()> {
-    with_server(async |env| sharing::changes_with_files(env).await).await
+async fn changing_several_records() -> Result<()> {
+    with_server(async |env| sharing::changing_several(env).await).await
 }
 
 #[tokio::test]
@@ -388,8 +388,8 @@ async fn records_in_the_trash() -> Result<()> {
 }
 
 #[tokio::test]
-async fn a_document_in_the_trash_with_its_files() -> Result<()> {
-    with_server(async |env| trash::a_document_with_its_files(env).await).await
+async fn several_records_in_the_trash() -> Result<()> {
+    with_server(async |env| trash::several_at_once(env).await).await
 }
 
 #[tokio::test]
@@ -433,8 +433,8 @@ async fn many_at_once() -> Result<()> {
 }
 
 #[tokio::test]
-async fn assistants_change_files_too() -> Result<()> {
-    with_server(async |env| sharing::assistants_change_files_too(env).await).await
+async fn assistants_change_several_records() -> Result<()> {
+    with_server(async |env| sharing::assistants_change_several(env).await).await
 }
 
 #[tokio::test]

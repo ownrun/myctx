@@ -5,6 +5,7 @@ use http::{StatusCode, header};
 use myctx_database_tests::begin_role_tx;
 use myctx_test_support::fixtures::{
     TestServer, build_multipart_body, count_disk_blobs, header_str, json_arr, json_str, json_uuid,
+    shown,
 };
 use myctx_test_support::mocks::TINY_PNG;
 use myctx_types::{ShortDescription, UserId};
@@ -532,8 +533,8 @@ pub async fn circles_and_acls(
     .await?;
     reader
         .put_status(
-            &format!("/api/content/records/{acl_document_id}/sensitive"),
-            json!({ "expected_revision": 2, "sensitive": true }),
+            "/api/content/records/sensitive",
+            shown([(&acl_document_id, 2)], json!({ "sensitive": true })),
             StatusCode::FORBIDDEN,
         )
         .await?;
@@ -542,8 +543,7 @@ pub async fn circles_and_acls(
         "manage_record",
         json!({
             "action": "archive",
-            "id": acl_document_id,
-            "expected_revision": 2,
+            "ids": [acl_document_id],
             "reason": "should fail"
         }),
         "OWNER_ACCESS_REQUIRED",
@@ -554,8 +554,7 @@ pub async fn circles_and_acls(
         "manage_record",
         json!({
             "action": "archive",
-            "id": acl_file_id,
-            "expected_revision": 1,
+            "ids": [acl_file_id],
             "reason": "should fail"
         }),
         "OWNER_ACCESS_REQUIRED",
@@ -566,8 +565,7 @@ pub async fn circles_and_acls(
         "manage_record",
         json!({
             "action": "move_space",
-            "id": acl_document_id,
-            "expected_revision": 2,
+            "ids": [acl_document_id],
             "target_space": "family",
             "reason": "should fail"
         }),
@@ -1548,8 +1546,7 @@ pub async fn document_links(env: &TestServer, alice_jwt: &str, bob_jwt: &str) ->
         "manage_record",
         json!({
             "action": "archive",
-            "id": old_doc_id,
-            "expected_revision": 1,
+            "ids": [old_doc_id],
             "reason": "archive superseded lease"
         }),
     )

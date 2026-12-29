@@ -26,24 +26,22 @@ use myctx_wire::auth::{
 use myctx_wire::circles::{
     AddDocumentMemberRequest, CircleEnvelope, CirclesListResponse, CreateCircleRequest,
     DocumentAclMutationResponse, InviteCircleMemberRequest, LinkDocumentCircleRequest,
-    MoveDocumentSpaceRequest, MoveDocumentSpaceResponse, OptionalReasonRequest,
-    RemoveCircleMemberResponse, RestoreCircleRequest, SetCircleAccessRequest, SetRoleRequest,
-    UpdateCircleRequest,
+    MoveRecordsRequest, OptionalReasonRequest, RemoveCircleMemberResponse, RestoreCircleRequest,
+    SetCircleAccessRequest, SetRoleRequest, UpdateCircleRequest,
 };
 use myctx_wire::content::{
-    AgentNameRequest, AttachedRecordView, ContentBulkArchiveRequest, ContentBulkArchiveResponse,
+    AgentNameRequest, AttachedRecordView, ChangeRecordsRequest, ChangedRecordsResponse,
     ContentDocumentDetailResponse, ContentDocumentLinkMutationResponse,
-    ContentDocumentMutationRequest, ContentDocumentMutationResponse,
-    ContentDocumentRelationsResponse, ContentDocumentVersionsResponse, ContentDocumentsResponse,
-    ContentFileTextResponse, ContentOverviewResponse, ContentVersionDetailResponse,
-    CreateDocumentLinkRequest, DeleteDocumentLinkRequest, DeleteDocumentLinkResponse,
-    DeleteNowRequest, DeleteRecordRequest, DeleteRecordResponse, DocumentDetailQuery,
-    DocumentsQuery, FilesQuery, FilesResponse, MultipartInitRequest, MultipartInitResponse,
-    MultipartPartResponse, MultipartStatusResponse, PrefixesResponse, RecordAgentView,
-    RecordReadView, RestoreFromTrashRequest, SetSensitiveRequest, ShareRecordsRequest,
-    SharedRecordsQuery, SharedRecordsResponse, TrashResponse, UnshareRecordsRequest,
-    UnsharedFilesQuery, UnsharedFilesResponse, UpdateContentDocumentRequest, UploadedFileView,
-    VersionDetailQuery, VersionMutationRequest,
+    ContentDocumentMutationResponse, ContentDocumentRelationsResponse,
+    ContentDocumentVersionsResponse, ContentDocumentsResponse, ContentFileTextResponse,
+    ContentOverviewResponse, ContentVersionDetailResponse, CreateDocumentLinkRequest,
+    DeleteDocumentLinkRequest, DeleteDocumentLinkResponse, DeleteNowRequest, DeleteRecordResponse,
+    DocumentDetailQuery, DocumentsQuery, FilesQuery, FilesResponse, MultipartInitRequest,
+    MultipartInitResponse, MultipartPartResponse, MultipartStatusResponse, PrefixesResponse,
+    RecordAgentView, RecordReadView, RestoreFromTrashRequest, SetSensitiveRequest,
+    ShareRecordsRequest, SharedRecordsQuery, SharedRecordsResponse, TrashResponse,
+    UnshareRecordsRequest, UnsharedFilesQuery, UnsharedFilesResponse, UpdateContentDocumentRequest,
+    UploadedFileView, VersionDetailQuery, VersionMutationRequest,
 };
 use myctx_wire::sources::{
     DraftEnvelope, EmailFeedPayload, EmailFeedResponse, EmailImportPayload, EmailPreviewPayload,
@@ -277,7 +275,7 @@ impl ConsoleApi {
         )))
     }
 
-    /// What the person owns of a document and can change together with it.
+    /// The files on a document that the person owns.
     pub fn attached(&self, id: RecordUuid) -> ApiCall<Vec<AttachedRecordView>> {
         self.call(ApiRequest::get(format!(
             "/api/content/records/{id}/attached"
@@ -294,21 +292,13 @@ impl ConsoleApi {
         self.call(ApiRequest::get(format!("/api/content/records/{id}/agents")))
     }
 
-    pub fn set_sensitive(
-        &self,
-        id: RecordUuid,
-        req: &SetSensitiveRequest,
-    ) -> ApiCall<ContentDocumentMutationResponse> {
-        self.call(ApiRequest::put(format!("/api/content/records/{id}/sensitive")).json(req))
+    pub fn set_sensitive(&self, req: &SetSensitiveRequest) -> ApiCall<ChangedRecordsResponse> {
+        self.call(ApiRequest::put("/api/content/records/sensitive").json(req))
     }
 
-    /// Move a record to the trash.
-    pub fn delete_record(
-        &self,
-        id: RecordUuid,
-        req: &DeleteRecordRequest,
-    ) -> ApiCall<DeleteRecordResponse> {
-        self.call(ApiRequest::post(format!("/api/content/records/{id}/delete")).json(req))
+    /// Move records to the trash.
+    pub fn delete_records(&self, req: &ChangeRecordsRequest) -> ApiCall<DeleteRecordResponse> {
+        self.call(ApiRequest::post("/api/content/records/delete").json(req))
     }
 
     pub fn restore_version(
@@ -481,27 +471,12 @@ impl ConsoleApi {
         self.call(ApiRequest::patch(format!("/api/content/records/{id}")).json(req))
     }
 
-    pub fn archive_document(
-        &self,
-        id: RecordUuid,
-        req: &ContentDocumentMutationRequest,
-    ) -> ApiCall<ContentDocumentMutationResponse> {
-        self.call(ApiRequest::post(format!("/api/content/records/{id}/archive")).json(req))
+    pub fn archive_records(&self, req: &ChangeRecordsRequest) -> ApiCall<ChangedRecordsResponse> {
+        self.call(ApiRequest::post("/api/content/records/archive").json(req))
     }
 
-    pub fn restore_document(
-        &self,
-        id: RecordUuid,
-        req: &ContentDocumentMutationRequest,
-    ) -> ApiCall<ContentDocumentMutationResponse> {
-        self.call(ApiRequest::post(format!("/api/content/records/{id}/restore")).json(req))
-    }
-
-    pub fn bulk_archive_documents(
-        &self,
-        req: &ContentBulkArchiveRequest,
-    ) -> ApiCall<ContentBulkArchiveResponse> {
-        self.call(ApiRequest::post("/api/content/records/bulk-archive").json(req))
+    pub fn restore_records(&self, req: &ChangeRecordsRequest) -> ApiCall<ChangedRecordsResponse> {
+        self.call(ApiRequest::post("/api/content/records/restore").json(req))
     }
 
     pub fn document_versions(&self, id: RecordUuid) -> ApiCall<ContentDocumentVersionsResponse> {
@@ -593,12 +568,8 @@ impl ConsoleApi {
         self.call(ApiRequest::delete(format!("/api/content/records/{id}/links")).json(req))
     }
 
-    pub fn move_document_space(
-        &self,
-        id: RecordUuid,
-        req: &MoveDocumentSpaceRequest,
-    ) -> ApiCall<MoveDocumentSpaceResponse> {
-        self.call(ApiRequest::put(format!("/api/content/records/{id}/space")).json(req))
+    pub fn move_records(&self, req: &MoveRecordsRequest) -> ApiCall<ChangedRecordsResponse> {
+        self.call(ApiRequest::put("/api/content/records/space").json(req))
     }
 
     pub fn add_document_member(

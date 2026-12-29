@@ -6,7 +6,7 @@ use anyhow::{Context, Result};
 use http::{Method, StatusCode, header};
 use myctx_database_tests::begin_role_tx;
 use myctx_test_support::fixtures::{
-    TestServer, build_multipart_body, count_disk_blobs, header_str, json_arr, json_str,
+    TestServer, build_multipart_body, count_disk_blobs, header_str, json_arr, json_str, shown,
 };
 use myctx_test_support::mocks::TINY_PNG;
 use myctx_types::{ApprovalTime, RecordLevel, UserId};
@@ -395,8 +395,7 @@ pub async fn moving_a_sensitive_document(
         "manage_record",
         json!({
             "action": "move_space",
-            "id": document_id,
-            "expected_revision": 1,
+            "ids": [document_id],
             "target_space": "family",
             "reason": "share passport with family"
         }),
@@ -406,26 +405,30 @@ pub async fn moving_a_sensitive_document(
     let path = format!("/api/content/records/{document_id}");
     assert_eq!(alice.get_json(&path).await?["space"], env.alice_space);
 
-    let space = format!("{path}/space");
+    let space = "/api/content/records/space";
     alice
         .expect_err(
             Method::PUT,
-            &space,
-            Some(json!({ "space": "family", "expected_revision": 1 })),
+            space,
+            Some(shown([(&document_id, 1)], json!({ "space": "family" }))),
             StatusCode::CONFLICT,
             "sensitive_share_confirmation_required",
         )
         .await?;
     let moved = alice
         .put_json(
-            &space,
-            json!({ "space": "family", "expected_revision": 1, "confirm_share_sensitive": true }),
+            space,
+            shown(
+                [(&document_id, 1)],
+                json!({ "space": "family", "confirm_share_sensitive": true }),
+            ),
             StatusCode::OK,
         )
         .await?;
-    assert_eq!(moved["space"], "family");
-    assert_eq!(moved["sensitive"], true);
-    assert_eq!(moved["revision"], 2);
+    assert_eq!(
+        moved["records"],
+        json!([{ "id": document_id, "revision": 2, "changed": true }])
+    );
 
     // Bob and Kid can open it. Their assistants need an approval.
     let bob = env.bob_web().await?;
@@ -748,11 +751,10 @@ pub async fn file_transfers(
         .tool_ok(
             alice_jwt,
             "manage_record",
-            json!({ "action": "archive", "id": archived_file_id, "expected_revision": 1, "reason": "superseded scan" }),
+            json!({ "action": "archive", "ids": [archived_file_id], "reason": "superseded scan" }),
         )
         .await?;
-    assert_eq!(arch_f["archived"], true);
-    assert_eq!(arch_f["changed"], true);
+    assert_eq!(arch_f["records"][0]["changed"], true);
 
     assert_eq!(count_disk_blobs(&env.blob_dir), before + 2);
     Ok((priv_document_id, priv_document_uuid))
@@ -842,21 +844,19 @@ pub async fn inline_files_and_archive(
         .tool_ok(
             alice_jwt,
             "manage_record",
-            json!({ "action": "archive", "id": priv_document_id, "expected_revision": 1, "reason": "done testing" }),
+            json!({ "action": "archive", "ids": [priv_document_id], "reason": "done testing" }),
         )
         .await?;
-    assert_eq!(arch_document["archived"], true);
-    assert_eq!(arch_document["changed"], true);
+    assert_eq!(arch_document["records"][0]["changed"], true);
 
     let arch_again = env
         .tool_ok(
             alice_jwt,
             "manage_record",
-            json!({ "action": "archive", "id": priv_document_id, "expected_revision": 1, "reason": "idempotent archive" }),
+            json!({ "action": "archive", "ids": [priv_document_id], "reason": "idempotent archive" }),
         )
         .await?;
-    assert_eq!(arch_again["archived"], true);
-    assert_eq!(arch_again["changed"], false);
+    assert_eq!(arch_again["records"][0]["changed"], false);
 
     Ok(())
 }

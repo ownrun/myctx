@@ -1,9 +1,11 @@
+use std::collections::BTreeMap;
+
 use jiff::Timestamp;
 pub use myctx_types::{AclRole, CircleAccess};
 use myctx_types::{AuditReason, CircleName, RecordUuid, ShortDescription, SpaceName, Username};
 use serde::{Deserialize, Serialize};
 
-use crate::content::{AttachedRecordChange, RecordRef};
+use crate::content::RecordRef;
 use crate::{
     DocumentCircleView, DocumentMemberView, deserialize_opt_blank_as_none,
     deserialize_opt_query_bool,
@@ -160,29 +162,14 @@ pub struct DocumentAclMutationResponse {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct MoveDocumentSpaceRequest {
-    pub space: SpaceName,
-    pub expected_revision: i32,
-    /// Attached files that move with the document.
+pub struct MoveRecordsRequest {
+    pub ids: Vec<RecordUuid>,
+    /// As in [`ChangeRecordsRequest`](crate::content::ChangeRecordsRequest).
     #[serde(default)]
-    pub also: Vec<AttachedRecordChange>,
+    pub expected_revisions: BTreeMap<RecordUuid, i32>,
+    pub space: SpaceName,
     #[serde(default)]
     pub confirm_share_sensitive: Option<bool>,
     #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
     pub reason: Option<AuditReason>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MoveDocumentSpaceResponse {
-    pub record_id: RecordUuid,
-    pub space: SpaceName,
-    pub revision: i32,
-    pub updated_at: Timestamp,
-    pub my_access: Option<AclRole>,
-    pub members: Vec<DocumentMemberView>,
-    pub circles: Vec<DocumentCircleView>,
-    pub sensitive: bool,
-    /// Attached files that the caller may share and the new person or circle cannot see.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub files_not_shared: Vec<RecordRef>,
 }

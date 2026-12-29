@@ -1,11 +1,11 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::Ordering;
 
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_types::{MAX_BULK_ARCHIVE_IDS, RecordUuid};
-use myctx_wire::content::{ContentBulkArchiveRequest, ContentDocumentSummary};
+use myctx_wire::content::{ChangeRecordsRequest, ContentDocumentSummary};
 
 use super::model::is_archivable_row;
 use crate::api::{ApiClientError, ConsoleApi};
@@ -162,9 +162,13 @@ pub(super) fn BulkActionBar(
         };
         bulk.set_bulk_busy.set(true);
         spawn_local(async move {
-            let res = client
-                .bulk_archive_documents(&ContentBulkArchiveRequest { ids, reason })
-                .await;
+            // The list shows no revisions.
+            let req = ChangeRecordsRequest {
+                ids,
+                expected_revisions: BTreeMap::new(),
+                reason,
+            };
+            let res = client.archive_records(&req).await;
             if !alive_tok.load(Ordering::Acquire) {
                 if let Err(err) = res {
                     if err.requires_auth_redirect() {
@@ -180,28 +184,19 @@ pub(super) fn BulkActionBar(
             }
             match res {
                 Ok(resp) => {
-                    let archived_n = resp.archived_ids.len();
-                    let already_n = resp.already_archived_ids.len();
-                    let skipped_n = resp.skipped_ids.len();
-                    let mut parts = vec![format!(
-                        "Archived {archived_n} {}",
-                        if archived_n == 1 {
-                            "document"
-                        } else {
-                            "documents"
-                        }
-                    )];
-                    if already_n > 0 {
-                        parts.push(format!("{already_n} already archived"));
-                    }
-                    if skipped_n > 0 {
-                        parts.push(format!("{skipped_n} skipped"));
-                    }
-                    let msg = if parts.len() == 1 {
-                        format!("{}.", parts[0])
+                    let archived_n = resp.records.iter().filter(|done| done.changed).count();
+                    let already_n = resp.records.len() - archived_n;
+                    let noun = if archived_n == 1 {
+                        "document"
                     } else {
-                        format!("{} ({}).", parts[0], parts[1..].join(", "))
+                        "documents"
                     };
+                    let already = if already_n > 0 {
+                        format!(" ({already_n} already archived)")
+                    } else {
+                        String::new()
+                    };
+                    let msg = format!("Archived {archived_n} {noun}{already}.");
                     let _ = on_flash.try_run(FlashMessage::ok(msg));
                     let _ = bulk.set_select_mode.try_set(false);
                     let _ = bulk.set_confirming_bulk.try_set(false);
@@ -213,7 +208,12 @@ pub(super) fn BulkActionBar(
                     if err.requires_auth_redirect() {
                         let _ = on_auth_err.try_run(err);
                     } else {
+                        // Nothing was archived. The new list no longer has what is gone.
+                        let out_of_date = err.is_out_of_date();
                         let _ = bulk.set_bulk_error.try_set(Some(err.message));
+                        if out_of_date {
+                            let _ = on_reload.try_run(());
+                        }
                     }
                 }
             }

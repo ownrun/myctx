@@ -1,40 +1,17 @@
 //! Archive and restore documents, and explain why a version-checked change was refused.
-use std::collections::HashSet;
-
-use jiff::Timestamp;
 use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_core::db::DbPools;
 use myctx_core::tx::UserTx;
-use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx, to_raw_uuids};
-use myctx_types::{AuthScope, RecordKind, RecordLevel, RecordUuid, SpaceName};
+use myctx_core::{RowTimestamp, RowValidated, from_sqlx};
+use myctx_types::{AuthScope, RecordKind, RecordLevel, RecordUuid};
 use sqlx::Row;
 use sqlx::postgres::PgRow;
 
-use crate::sharing::{AttachedRecord, check_assistant, own_attached_in_tx, with_attached};
-use crate::{VersionConflictDetails, VersionedMutationError, check_revision};
-
-/// Outcome of `archive_document` or `restore_document`.
-#[derive(Debug, Clone)]
-pub struct DocumentArchiveStateResult {
-    pub id: RecordUuid,
-    pub space: SpaceName,
-    pub title: String,
-    pub revision: i32,
-    pub archived_at: Option<Timestamp>,
-    pub changed: bool,
-    /// Attached files that the caller could restore too, after a document was restored.
-    pub files_archived: Vec<AttachedRecord>,
-    /// Attached files that stay after an archive.
-    pub files_not_archived: Vec<AttachedRecord>,
-}
-
-/// Outcome of `bulk_archive_documents`.
-#[derive(Debug, Clone)]
-pub struct BulkArchiveResult {
-    pub archived_ids: Vec<RecordUuid>,
-    pub already_archived_ids: Vec<RecordUuid>,
-    pub skipped_ids: Vec<RecordUuid>,
-}
+use crate::VersionConflictDetails;
+use crate::sharing::{
+    AttachedRecord, ChangedRecords, RecordChange, RecordsToChange, check_assistant, check_seen,
+    lock_owned, own_attached_in_tx,
+};
 
 /// Check that the caller may edit an active record at the revision they have seen, and return what it holds now.
 /// The change itself checks again under its lock.
@@ -114,60 +91,20 @@ fn version_conflict_err(expected_revision: i32, row: &PgRow) -> ServiceError {
     .into_app_error(None)
 }
 
-fn map_archive_row(row: &PgRow, changed: bool) -> Result<DocumentArchiveStateResult, ServiceError> {
-    Ok(DocumentArchiveStateResult {
-        id: row.entity_uuid("id")?,
-        space: row.validated("space")?,
-        title: row.get("title"),
-        revision: row.get("revision"),
-        archived_at: row.opt_timestamp("archived_at"),
-        changed,
-        files_archived: Vec::new(),
-        files_not_archived: Vec::new(),
-    })
-}
-
-fn check_archive_diag(
-    row: &PgRow,
-    archive: bool,
-    expected_revision: i32,
-    owner_msg: &'static str,
-) -> Result<Option<DocumentArchiveStateResult>, ServiceError> {
-    if row.get::<i16, _>("my_access") < 3 {
-        return Err(ServiceError::tool(
-            ErrorCode::OwnerAccessRequired,
-            owner_msg,
-        ));
-    }
-    let archived_at: Option<Timestamp> = row.opt_timestamp("archived_at");
-    if archive == archived_at.is_some() {
-        return Ok(Some(map_archive_row(row, false)?));
-    }
-    if row.get::<i32, _>("revision") != expected_revision {
-        return Err(version_conflict_err(expected_revision, row));
-    }
-    Ok(None)
-}
-
-/// Archive (`archive = true`) or restore (`archive = false`) one document or file with owner check,
-/// idempotency, and optimistic version lock. Attached files can change with their document.
-pub async fn set_document_archived(
+/// Archive or restore records, all or none, as an owner of each. The files that are left out are those on the records
+/// that could follow.
+pub async fn archive_records(
     pools: &DbPools,
     caller: &Caller,
-    document_id: RecordUuid,
-    expected_revision: i32,
+    records: RecordsToChange,
     archive: bool,
-    also: Vec<(RecordUuid, i32)>,
-) -> Result<DocumentArchiveStateResult, VersionedMutationError> {
+) -> Result<ChangedRecords<AttachedRecord>, ServiceError> {
     let out = pools
         .with_write_tx(caller, move |tx| {
-            Box::pin(async move {
-                archive_records(tx, document_id, expected_revision, archive, &also).await
-            })
+            Box::pin(async move { archive_records_in_tx(tx, &records, archive).await })
         })
-        .await
-        .map_err(VersionedMutationError::from_tx_error)?;
-    if out.changed {
+        .await?;
+    if out.changed() {
         if archive {
             pools.wake_embeddings();
         } else {
@@ -177,207 +114,56 @@ pub async fn set_document_archived(
     Ok(out)
 }
 
-pub(crate) async fn archive_records(
+pub(crate) async fn archive_records_in_tx(
     tx: &mut UserTx,
-    document_id: RecordUuid,
-    expected_revision: i32,
+    records: &RecordsToChange,
     archive: bool,
-    also: &[(RecordUuid, i32)],
-) -> Result<DocumentArchiveStateResult, ServiceError> {
-    let records = with_attached(tx, document_id, expected_revision, also).await?;
-    let (mut out, mut changed) = (None, false);
-    for (id, revision) in records {
-        let result = archive_record(tx, id, revision, archive).await?;
-        changed |= result.changed;
-        if id == document_id {
-            out = Some(result);
-        }
+) -> Result<ChangedRecords<AttachedRecord>, ServiceError> {
+    let owned = lock_owned(tx, records).await?;
+    if owned.iter().any(|record| record.archived != archive) {
+        check_seen(&owned)?;
     }
-    let mut out = out.ok_or_else(|| ServiceError::tool(ErrorCode::NotFound, "Not found."))?;
-    if changed && !out.changed {
-        check_revision(tx, document_id, expected_revision).await?;
+    let mut changes = Vec::with_capacity(owned.len());
+    // One after the other, because of two restored records with the same key only one can keep it.
+    for record in &owned {
+        let changed = record.archived != archive;
+        let revision = if changed {
+            archive_record(tx, record.id, archive).await?
+        } else {
+            record.revision
+        };
+        changes.push(RecordChange {
+            id: record.id,
+            revision,
+            changed,
+        });
     }
-    let mut left = own_attached_in_tx(tx, document_id).await?;
-    left.retain(|file| file.archived != archive);
-    if archive {
-        out.files_not_archived = left;
-    } else {
-        out.files_archived = left;
-    }
-    out.changed = changed;
-    Ok(out)
+    let ids: Vec<_> = records.keys().copied().collect();
+    let mut files_left_out = own_attached_in_tx(tx, &ids).await?;
+    files_left_out.retain(|file| file.archived != archive);
+    Ok(ChangedRecords {
+        records: changes,
+        files_left_out,
+    })
 }
 
+/// Returns the new revision.
 async fn archive_record(
     tx: &mut UserTx,
-    document_id: RecordUuid,
-    expected_revision: i32,
+    id: RecordUuid,
     archive: bool,
-) -> Result<DocumentArchiveStateResult, ServiceError> {
-    let (owner_msg, update_sql) = if archive {
-        (
-            "Only an owner can archive it.",
-            "UPDATE context.records SET archived_at = now()
-             WHERE id = $1::uuid AND revision = $2::integer AND archived_at IS NULL
-             RETURNING id, space, title, revision, archived_at",
-        )
-    } else {
-        (
-            "Only an owner can restore it.",
-            "UPDATE context.records SET archived_at = NULL
-             WHERE id = $1::uuid AND revision = $2::integer AND archived_at IS NOT NULL
-             RETURNING id, space, title, revision, archived_at",
-        )
-    };
-
-    // Plain SELECT first so read-only / non-owner callers get OwnerAccessRequired (403).
-    let existing = fetch_document_diag(tx, document_id).await?;
-    if let Some(noop) = check_archive_diag(&existing, archive, expected_revision, owner_msg)? {
-        return Ok(noop);
-    }
-    match check_assistant(tx, document_id, false).await {
+) -> Result<i32, ServiceError> {
+    match check_assistant(tx, id, false).await {
         // Archiving only takes a record away, so an assistant may do it with a sensitive one too.
         Err(err) if archive && err.code() == ErrorCode::PersonRequired => {}
         checked => checked?,
     }
-
-    let updated = sqlx::query(update_sql)
-        .bind(document_id.as_uuid())
-        .bind(expected_revision)
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(from_sqlx)?;
-
-    if let Some(row) = updated {
-        return map_archive_row(&row, true);
-    }
-
-    // Diagnostic re-check on concurrent modification
-    let recheck = fetch_document_diag(tx, document_id).await?;
-    if let Some(noop) = check_archive_diag(&recheck, archive, expected_revision, owner_msg)? {
-        return Ok(noop);
-    }
-    Err(version_conflict_err(expected_revision, &recheck))
-}
-
-/// Bulk-archive caller-owned documents in canonical `ORDER BY id ASC` lock order without leaking
-/// non-owned or hidden document existence, and without locking already-archived rows.
-pub async fn bulk_archive_documents(
-    pools: &DbPools,
-    caller: &Caller,
-    dedup_ids: Vec<RecordUuid>,
-    sort_output: bool,
-) -> Result<BulkArchiveResult, ServiceError> {
-    let out = pools
-        .with_write_tx(caller, move |tx| {
-            Box::pin(async move {
-                // Plain SELECT first so already-archived rows are classified without acquiring
-                // row locks and non-owned/invisible rows remain indistinguishable.
-                let owned_rows = sqlx::query(
-                    "SELECT id, archived_at IS NOT NULL AS is_archived
-                     FROM context.records
-                     WHERE id = ANY($1::uuid[]) AND context.my_record_access(id) = 3
-                     ORDER BY id ASC",
-                )
-                .bind(to_raw_uuids(&dedup_ids))
-                .fetch_all(&mut **tx)
-                .await
-                .map_err(from_sqlx)?;
-
-                let (archived_rows, active_rows): (Vec<_>, Vec<_>) = owned_rows
-                    .iter()
-                    .partition(|row| row.get::<bool, _>("is_archived"));
-                let to_archive: Vec<RecordUuid> = active_rows
-                    .iter()
-                    .map(|row| row.entity_uuid("id"))
-                    .collect::<Result<Vec<_>, ServiceError>>()?;
-                let mut already_archived_set: HashSet<RecordUuid> = archived_rows
-                    .iter()
-                    .map(|row| row.entity_uuid("id"))
-                    .collect::<Result<HashSet<_>, ServiceError>>()?;
-
-                let archived_set: HashSet<RecordUuid> = if !to_archive.is_empty() {
-                    // Lock and archive strictly active caller-owned candidates in canonical `id ASC` order.
-                    let updated: HashSet<RecordUuid> = sqlx::query(
-                        "WITH locked AS (
-                           SELECT id
-                           FROM context.records
-                           WHERE id = ANY($1::uuid[])
-                             AND archived_at IS NULL
-                             AND context.my_record_access(id) = 3
-                           ORDER BY id ASC
-                           FOR UPDATE
-                         )
-                         UPDATE context.records i
-                         SET archived_at = now()
-                         FROM locked
-                         WHERE i.id = locked.id
-                         RETURNING i.id",
-                    )
-                    .bind(to_raw_uuids(&to_archive))
-                    .fetch_all(&mut **tx)
-                    .await
-                    .map_err(from_sqlx)?
-                    .into_iter()
-                    .map(|r| r.entity_uuid("id"))
-                    .collect::<Result<HashSet<_>, ServiceError>>()?;
-
-                    // Re-classify any candidate missed due to a concurrent archive or ownership change.
-                    let missed: Vec<RecordUuid> = to_archive
-                        .into_iter()
-                        .filter(|id| !updated.contains(id))
-                        .collect();
-                    if !missed.is_empty() {
-                        let recheck = sqlx::query(
-                            "SELECT id
-                             FROM context.records
-                             WHERE id = ANY($1::uuid[])
-                               AND archived_at IS NOT NULL
-                               AND context.my_record_access(id) = 3",
-                        )
-                        .bind(to_raw_uuids(&missed))
-                        .fetch_all(&mut **tx)
-                        .await
-                        .map_err(from_sqlx)?
-                        .into_iter()
-                        .map(|r| r.entity_uuid::<RecordUuid>("id"))
-                        .collect::<Result<Vec<_>, ServiceError>>()?;
-                        already_archived_set.extend(recheck);
-                    }
-
-                    updated
-                } else {
-                    HashSet::new()
-                };
-
-                let mut archived_ids = Vec::with_capacity(archived_set.len());
-                let mut already_archived_ids = Vec::with_capacity(already_archived_set.len());
-                let mut skipped_ids = Vec::new();
-                dedup_ids.into_iter().for_each(|id| {
-                    if archived_set.contains(&id) {
-                        archived_ids.push(id);
-                    } else if already_archived_set.contains(&id) {
-                        already_archived_ids.push(id);
-                    } else {
-                        skipped_ids.push(id);
-                    }
-                });
-                if sort_output {
-                    archived_ids.sort();
-                    already_archived_ids.sort();
-                    skipped_ids.sort();
-                }
-
-                Ok(BulkArchiveResult {
-                    archived_ids,
-                    already_archived_ids,
-                    skipped_ids,
-                })
-            })
-        })
-        .await?;
-    if !out.archived_ids.is_empty() {
-        pools.wake_embeddings();
-    }
-    Ok(out)
+    sqlx::query_scalar(
+        "UPDATE context.records SET archived_at = CASE WHEN $2 THEN now() END WHERE id = $1 RETURNING revision",
+    )
+    .bind(id.as_uuid())
+    .bind(archive)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(from_sqlx)
 }

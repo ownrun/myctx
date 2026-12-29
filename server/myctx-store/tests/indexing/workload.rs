@@ -675,19 +675,12 @@ async fn circle_lists(env: &StoreFixture) -> Result<()> {
     .bind(document)
     .fetch_all(&mut *tx)
     .await?;
-    let files = files
+    let records = files
         .into_iter()
-        .map(|(id, revision)| Ok((RecordUuid::try_from(id)?, revision)))
-        .collect::<Result<Vec<_>>>()?;
-    set_sensitive_in_tx(
-        &mut tx,
-        document.try_into()?,
-        revision,
-        true,
-        &files,
-        &test_keys()?,
-    )
-    .await?;
+        .chain([(document, revision)])
+        .map(|(id, revision)| Ok((RecordUuid::try_from(id)?, Some(revision))))
+        .collect::<Result<_>>()?;
+    set_sensitive_in_tx(&mut tx, &records, true, &test_keys()?).await?;
     let (marked, rebuilt): (i64, i64) = sqlx::query_as(
         "SELECT (SELECT count(*) FROM context.records WHERE sensitive),
                 pg_stat_get_xact_function_calls('context.rebuild_vocabulary()'::regprocedure)",

@@ -1,20 +1,15 @@
 use anyhow::Result;
 use myctx_browser_tests::fixtures::{
-    AGENT_1, DEFAULT_TIMESTAMP, api_error_with_code, circle_member_view, circle_view,
+    AGENT_1, DEFAULT_TIMESTAMP, api_error_with_code, changed, circle_member_view, circle_view,
     content_file_view, document_detail, empty_overview, empty_relations_response, future_expiry,
     record_ref, shared_household_doc, signed_in_me,
 };
 use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
-use myctx_types::{
-    AclRole, AgentId, AgentName, RecordLevel, RecordPrefix, RecordUuid, SpaceName, Username,
-};
-use myctx_wire::circles::{
-    CirclesListResponse, DocumentAclMutationResponse, MoveDocumentSpaceResponse,
-};
+use myctx_types::{AclRole, AgentId, AgentName, RecordLevel, RecordPrefix, RecordUuid, Username};
+use myctx_wire::circles::{CirclesListResponse, DocumentAclMutationResponse};
 use myctx_wire::content::{
-    AttachedRecordView, ContentDocumentDetailResponse, ContentDocumentMutationResponse,
-    RecordAgentView, RecordReadView, RecordReader, RecordRef, UnsharedFileView,
-    UnsharedFilesResponse,
+    AttachedRecordView, ContentDocumentDetailResponse, RecordAgentView, RecordReadView,
+    RecordReader, RecordRef, UnsharedFileView, UnsharedFilesResponse,
 };
 use myctx_wire::{DocumentMemberView, OkResponse};
 use serde_json::{Value, json};
@@ -120,9 +115,9 @@ pub fn files() -> Result<[RecordRef; 2]> {
     ])
 }
 
-/// The codes and the policy with the revisions of [`attached`], as a request names them.
-pub fn also(id: &str) -> Value {
-    json!([{ "id": id, "expected_revision": if id == CODES { 2 } else { 5 } }])
+/// The document and one of its files with the revisions that the page shows, as a request names them.
+pub fn shown_with(doc: &ContentDocumentDetailResponse, file: &str) -> Value {
+    json!({ DOC: doc.revision, file: if file == CODES { 2 } else { 5 } })
 }
 
 /// Both files are owned by the person. The policy is on another document and shared with Dad.
@@ -457,14 +452,9 @@ async fn a_document_becomes_sensitive_and_shows_who_opened_it() -> Result<()> {
     .await?;
     let saved = page
         .record_json(
-            format!("**/api/content/records/{DOC}/sensitive"),
+            "**/api/content/records/sensitive",
             "PUT",
-            ContentDocumentMutationResponse {
-                id: doc.id,
-                revision: doc.revision + 1,
-                archived_at: None,
-                changed: true,
-            },
+            changed(doc.id, doc.revision + 1),
         )
         .await?;
     dialog.get_by_label("policy.pdf").check().await?;
@@ -485,7 +475,9 @@ async fn a_document_becomes_sensitive_and_shows_who_opened_it() -> Result<()> {
     page.screenshots("access-reads").await?;
     let sent = saved.lock().await.clone();
     assert_eq!(sent[0]["sensitive"], true);
-    assert_eq!(sent[0]["also"], also(POLICY));
+    // The server saw the document before the answer above changed it.
+    doc.revision -= 1;
+    assert_eq!(sent[0]["expected_revisions"], shown_with(&doc, POLICY));
     page.close().await
 }
 
@@ -531,19 +523,9 @@ async fn moving_a_document_takes_only_the_ticked_files() -> Result<()> {
     .await?;
     let moved = page
         .record_json(
-            format!("**/api/content/records/{DOC}/space"),
+            "**/api/content/records/space",
             "PUT",
-            MoveDocumentSpaceResponse {
-                record_id: doc.id,
-                space: SpaceName::try_new("family")?,
-                revision: doc.revision + 1,
-                updated_at: DEFAULT_TIMESTAMP,
-                my_access: Some(AclRole::Owner),
-                members: Vec::new(),
-                circles: Vec::new(),
-                sensitive: false,
-                files_not_shared: Vec::new(),
-            },
+            changed(doc.id, doc.revision + 1),
         )
         .await?;
     page.get_by_role("combobox", Some(NameMatch::exact("Move to space")))
@@ -567,8 +549,8 @@ async fn moving_a_document_takes_only_the_ticked_files() -> Result<()> {
         .wait_for()
         .await?;
     let sent = moved.lock().await.clone();
-    assert_eq!(sent[0]["also"], also(CODES));
-    assert_eq!(sent[0]["expected_revision"], doc.revision);
+    assert_eq!(sent[0]["expected_revisions"], shown_with(&doc, CODES));
+    assert_eq!(sent[0]["ids"].as_array().map(Vec::len), Some(2));
     // The codes are sensitive, and the dialog said so.
     assert_eq!(sent[0]["confirm_share_sensitive"], true);
     page.close().await

@@ -10,7 +10,7 @@ use sqlx::Row;
 use uuid::Uuid;
 
 use crate::circles::require_document_owner;
-use crate::sharing::with_attached;
+use crate::sharing::{RecordsToChange, check_seen, read_owned};
 
 #[derive(Debug, Clone)]
 pub struct TrashEntry {
@@ -75,21 +75,20 @@ pub async fn list(
     Ok((entries, overdue))
 }
 
-/// Delete a record and the attached files that the caller names. Returns when they will be gone for good.
+/// Delete records, all or none. Returns when they will be gone for good.
 pub async fn delete(
     pools: &DbPools,
     caller: &Caller,
-    id: RecordUuid,
-    expected_revision: i32,
+    records: &RecordsToChange,
     days: u16,
-    also: &[(RecordUuid, i32)],
 ) -> Result<Timestamp, ServiceError> {
     let mut tx = pools.begin_write_tx(caller).await?;
-    require_document_owner(&mut tx, id, "Only an owner can delete it.", None).await?;
-    let records = with_attached(&mut tx, id, expected_revision, also).await?;
+    // No locks yet, because each step first takes the links to the record.
+    let owned = read_owned(&mut tx, records).await?;
+    check_seen(&owned)?;
     let mut purge_at = Timestamp::now();
-    for (id, revision) in records {
-        purge_at = move_to_trash(&mut tx, id, revision, days, None).await?;
+    for record in owned {
+        purge_at = move_to_trash(&mut tx, record.id, record.revision, days, None).await?;
     }
     tx.commit().await.map_err(from_sqlx)?;
     Ok(purge_at)

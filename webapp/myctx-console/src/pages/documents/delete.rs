@@ -3,9 +3,9 @@ use std::sync::atomic::Ordering;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_types::{RecordKind, RecordUuid};
-use myctx_wire::content::{AttachedRecordView, DeleteRecordRequest};
+use myctx_wire::content::{AttachedRecordView, ChangeRecordsRequest};
 
-use super::access::{AlsoFiles, as_shown};
+use super::access::{AlsoFiles, change_shown};
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::routes::FlashMessage;
 use crate::ui::{AliveGuard, ConfirmDialogSpec, ConfirmModal, format_short_date_ts};
@@ -20,7 +20,7 @@ pub(crate) struct RecordToDelete {
     pub on_documents: Vec<String>,
 }
 
-/// Moves a document or file to the trash, a document with the files that the person ticks.
+/// Moves a document or file to the trash, and the files on it that the person ticks.
 #[component]
 pub(crate) fn DeleteRecordDialog(
     api_store: StoredValue<ConsoleApi>,
@@ -43,14 +43,17 @@ pub(crate) fn DeleteRecordDialog(
         ) else {
             return;
         };
-        let req = DeleteRecordRequest {
-            expected_revision: record.revision,
-            also: as_shown(also),
-            reason: None,
-        };
+        let ticked = also.get_untracked();
         busy.set(true);
         spawn_local(async move {
-            let res = client.delete_record(record.id, &req).await;
+            let res = change_shown((record.id, record.revision), &ticked, |ids, shown| {
+                client.delete_records(&ChangeRecordsRequest {
+                    ids,
+                    expected_revisions: shown,
+                    reason: None,
+                })
+            })
+            .await;
             let on_page = alive_tok.load(Ordering::Acquire);
             if on_page {
                 busy.set(false);
