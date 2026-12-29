@@ -69,6 +69,9 @@ lost: meaning Passport 0 (dad, dad-home, dad-unknown)
 # Approvals for fields end.
 lost: open with approval Passport (dad-home)
 
+# A later migration ends the others too, so that the person decides again.
+lost: open with approval front-sharp.pdf (dad-home, mom-selected)
+
 # A file is found itself, and not the document that it is on.
 lost: search House lease (harvey, mom, mom-home, mom-selected)
 lost: search House zqcopy (harvey, mom, mom-home, mom-selected)

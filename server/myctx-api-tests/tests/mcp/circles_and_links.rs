@@ -199,8 +199,9 @@ pub async fn circles_and_acls(
             .any(|m| m["member"] == env.kid_role && m["role"] == "write")
     );
 
-    let kid_removed = env
-        .tool_ok(
+    // Somebody loses access, so the person allows it.
+    let refused = env
+        .tool_err(
             alice_jwt,
             "manage_circle",
             json!({
@@ -209,9 +210,16 @@ pub async fn circles_and_acls(
                 "member": env.kid_role,
                 "reason": "remove kid from parents"
             }),
+            "PERSON_REQUIRED",
         )
         .await?;
-    assert_eq!(json_arr(&kid_removed, "members")?.len(), 2);
+    let change = env.alice_web().await?.answer_change(&refused, true).await?;
+    assert_eq!(change["records"], json!([]), "{change}");
+    let members: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM context.circle_members WHERE circle = 'parents'")
+            .fetch_one(&env.ephemeral_admin_pool)
+            .await?;
+    assert_eq!(members, 2);
 
     // auto_co_own = true: bob keeps owner access even when `parents` is archived
     let auto_co_document = env
@@ -307,14 +315,14 @@ pub async fn circles_and_acls(
         }),
     )
     .await?;
-    let bob_left_trip = env
-        .tool_ok(
-            bob_jwt,
-            "manage_circle",
-            json!({ "action": "leave", "circle": "trip2027", "reason": "bob leaves trip circle" }),
-        )
+    let leave =
+        json!({ "action": "leave", "circle": "trip2027", "reason": "bob leaves trip circle" });
+    let refused = env
+        .tool_err(bob_jwt, "manage_circle", leave.clone(), "PERSON_REQUIRED")
         .await?;
-    assert!(bob_left_trip["my_role"].is_null());
+    env.bob_web().await?.answer_change(&refused, true).await?;
+    env.tool_err(bob_jwt, "manage_circle", leave, "NOT_FOUND")
+        .await?;
 
     // 10.3 save_record with create-only `co_owners` + `circles`
     let co_created = env
@@ -928,8 +936,8 @@ pub async fn circles_and_acls(
         .await?;
     assert_eq!(alice_sees_collab["my_access"], "write");
 
-    let rm_bob_collab = env
-        .tool_ok(
+    let refused = env
+        .tool_err(
             alice_jwt,
             "manage_circle",
             json!({
@@ -938,9 +946,15 @@ pub async fn circles_and_acls(
                 "member": env.bob_role,
                 "reason": "remove bob from collab"
             }),
+            "PERSON_REQUIRED",
         )
         .await?;
-    assert_eq!(rm_bob_collab["detached_document_count"], 1);
+    // The page names what leaves the circle with him.
+    let change = env.alice_web().await?.answer_change(&refused, true).await?;
+    let leaving = json_arr(&change, "records")?;
+    assert_eq!(leaving.len(), 1, "{change}");
+    assert_eq!(leaving[0]["id"], bob_collab_id, "{change}");
+    assert_eq!(json_arr(&change, "lasting")?.len(), 1, "{change}");
 
     let bob_keeps_doc = env
         .tool_ok(bob_jwt, "get_record", json!({ "id": bob_collab_id }))

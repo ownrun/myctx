@@ -31,6 +31,8 @@ pub struct ManageAssistantInput {
     pub record_ids: Option<Vec<String>>,
     /// Why, shown to the person.
     pub reason: String,
+    /// Only get the result.
+    pub request_id: Option<String>,
 }
 
 #[derive(Debug, Serialize)]

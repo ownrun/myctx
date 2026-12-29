@@ -33,7 +33,9 @@ impl HttpError for ServiceError {
         match self {
             Self::Tool { code, .. } => match code {
                 ErrorCode::NotFound => StatusCode::NOT_FOUND,
-                ErrorCode::QuotaExceeded => StatusCode::TOO_MANY_REQUESTS,
+                ErrorCode::QuotaExceeded | ErrorCode::TooManyRequests => {
+                    StatusCode::TOO_MANY_REQUESTS
+                }
                 ErrorCode::EligibilityRecheckRequired => StatusCode::UNAUTHORIZED,
                 ErrorCode::SpaceAccessDenied
                 | ErrorCode::VaultAccessDenied
@@ -43,6 +45,7 @@ impl HttpError for ServiceError {
                 | ErrorCode::InsufficientScope
                 | ErrorCode::ApprovalRequired
                 | ErrorCode::PersonRequired
+                | ErrorCode::RequestDenied
                 | ErrorCode::FreshAuthRequired
                 | ErrorCode::InviteIssuerMismatch
                 | ErrorCode::InviteEmailMismatch

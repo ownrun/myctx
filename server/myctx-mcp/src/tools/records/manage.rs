@@ -16,7 +16,8 @@ use crate::schema::records::manage::{
 use crate::schema::{parse_ids, parse_uuid};
 use crate::tools::access::sharing::SENSITIVE_IS_REFUSED;
 use crate::tools::{
-    ToolDeps, invalid_input, json_success, or_ask, reject_if, require_field, require_scopes,
+    ToolDeps, invalid_input, json_success, or_ask, reject_if, request_result, require_field,
+    require_scopes,
 };
 
 /// What to ask the person for if a record is sensitive. Input that is not valid is refused before that.
@@ -46,6 +47,9 @@ pub async fn manage_record(
     auth: &AuthUser,
     input: ManageRecordInput,
 ) -> Result<CallToolResult, ServiceError> {
+    if let Some(id) = &input.request_id {
+        return request_result(deps, auth, id).await;
+    }
     let (action, reason, revision) = (
         to_ask(&input),
         input.reason.clone(),

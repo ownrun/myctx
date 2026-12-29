@@ -70,7 +70,7 @@ What confirms an action depends on what can go wrong:
 | Share with a circle | Dialog for something sensitive | No | One click | `POST /api/content/records/{id}/circles`, `POST /api/content/records/access` | `manage_record_access: link_circle` |
 | Change what a circle can do | No | No | One click | `PUT /api/content/records/{id}/circles/{circle}` | `manage_record_access: set_circle_access` |
 | Stop sharing with a circle | Dialog | No | One click | `DELETE /api/content/records/{id}/circles/{circle}`, `DELETE /api/content/records/access` | `manage_record_access: unlink_circle` |
-| See which attached files are not shared | No | No | No | `GET /api/content/records/{id}/unshared-files` | In the answer of `manage_record_access` for one document, if no click was needed |
+| See which attached files are not shared | No | No | No | `GET /api/content/records/{id}/unshared-files` | In the answer of `manage_record_access` for one document, or in the result after a click |
 | Move to another space | Dialog if it is sensitive or has files | No | One click | `PUT /api/content/records/space` | `manage_record: move_space` |
 
 Sharing with a circle for writing, or moving a record into it, can add owners: if the circle has
@@ -138,8 +138,8 @@ Here "sensitive" means that the circle shows something sensitive.
 | Change the description or joint ownership | No | No | No | `PUT /api/circles/{name}` | `manage_circle: update` |
 | Invite | Dialog for an owner or something sensitive | No | One click | `POST /api/circles/{name}/members` | `manage_circle: add_member` |
 | Change a role | Dialog to make an owner or step down | No | One click to raise it | `PUT /api/circles/{name}/members/{member}` | `manage_circle: set_member_role` |
-| Remove a member | Dialog | No | No | `DELETE /api/circles/{name}/members/{member}` | `manage_circle: remove_member` |
-| Leave | Dialog | No | No | `DELETE /api/circles/{name}/members/{member}` | `manage_circle: leave` |
+| Remove a member | Dialog | One click | One click | `DELETE /api/circles/{name}/members/{member}` | `manage_circle: remove_member` |
+| Leave | Dialog | One click | One click | `DELETE /api/circles/{name}/members/{member}` | `manage_circle: leave` |
 | Archive | Dialog | No | No | `POST /api/circles/{name}/archive` | `manage_circle: archive` |
 | Restore | Dialog for something sensitive | No | One click | `POST /api/circles/{name}/restore` | `manage_circle: restore` |
 
@@ -169,7 +169,7 @@ Here "sensitive" means that the circle shows something sensitive.
 | See assistants, their limits and approvals | No | One click | `GET /api/agents`, `GET /api/agents/{agent}`, `GET /api/agents/{agent}/approvals`, `GET /api/content/records/{id}/agents` | `manage_assistant: list` |
 | Change what an assistant may do | No | One click | `PUT /api/agents/{agent}` | `manage_assistant: set_access` |
 | End approvals | No | One click | `DELETE /api/agents/{agent}/approvals`, `DELETE /api/agents/{agent}/approvals/{record}` | `manage_assistant: end_approvals` |
-| Let it ask again after a denial | No | Only the person | `DELETE /api/agents/{agent}/denials/{record}` | - |
+| Let it ask again, for all denials at once | No | Only the person | `DELETE /api/agents/{agent}/denials` | - |
 | Rename an assistant | No | Only the person | `PUT /api/agents/{agent}/name` | - |
 | Forget an assistant | Dialog | Only the person | `GET /api/agents/inactive`, `POST /api/agents/{agent}/forget` | - |
 | Limit new assistants | No | Only the person | `GET /api/agent-defaults`, `PUT /api/agent-defaults` | - |
@@ -193,15 +193,20 @@ Here "sensitive" means that the circle shows something sensitive.
 
 ## 3. How one click works
 
-1. The assistant calls the tool as for an ordinary record. If only the person can allow it, the call fails with `PERSON_REQUIRED`
-   and a link.
+1. The assistant calls the tool as for an ordinary record. If only the person can allow it, the call fails with `PERSON_REQUIRED`,
+   a link and a `request_id`.
 2. Before that, the server tries the change with the person's rights and undoes it. What cannot work, or is based on an old
-   revision, is refused at once. Making a record ordinary is only checked, because trying it would decrypt the text.
-3. The page says who asks, why in the words of the assistant, what would change, and who gets or loses access. That
-   includes the person themselves, circles that they are not in, and a move to another space.
+   revision, is refused at once. Making a record ordinary is only checked, because trying it would decrypt the text. What an
+   assistant may do is not tried, because a refusal would tell a limited assistant which circles and records there are. It
+   always gets a link, and the page tells the person what is wrong.
+3. The page says who asks, and first which records need the click and why. If an assistant changed a title in the last 7 days,
+   the page shows the one from before too. Then it says who gets or loses access, and what the person cannot take back. That
+   includes the person themselves, circles that they are not in, and a move to another space. The words of the assistant come
+   last.
 4. When the person allows it, the server makes the change with the person's rights, in the transaction of the answer. If it would
    not do exactly what the page showed, everything is undone and the page has to be loaded again.
-5. The assistant repeats its call and learns once that it is done. After that the same call is a new request.
+5. The assistant repeats its call with `request_id` and gets the result, for one day after the answer. Lists and
+   logs it can read only for 10 minutes. Such a call never changes anything. The same call without the ID is a new request.
 
 The [limits of requests](permissions.md#requests) are listed with the permissions. The rules behind them:
 
@@ -209,10 +214,13 @@ The [limits of requests](permissions.md#requests) are listed with the permission
 - The text of a sensitive record is decrypted only after the person allowed it. PostgreSQL may not get a readable text for a
   look, not even in a transaction that is undone.
 - If the change is no longer possible, the page says so and the person can still deny it. Otherwise it would block a place among
-  the open requests.
+  the open requests. Making a record ordinary is stricter: if the record changed since the assistant asked, the request is over.
+- A request remembers people by their account, so a new username changes nothing and nobody can take over an old one.
+- The result holds IDs and revisions. Titles are looked up when the assistant asks, so it gets none that it cannot find now.
 - `APPROVAL_REQUIRED` means "ask with `create_approval_link`". `PERSON_REQUIRED` means "only the person can do this, here is
-  the link". One code for both made assistants ask twice. There is no link after a denial, with too many open requests, or for
-  what the server cannot do later, such as adding owners to a sensitive record that is not saved yet.
+  the link". One code for both made assistants ask twice. After a denial it is `REQUEST_DENIED`, and with too many open
+  requests `TOO_MANY_REQUESTS`. `PERSON_REQUIRED` has no link for what the server cannot do later, such as adding owners to a
+  sensitive record that is not saved yet.
 
 ## 4. What is left
 
@@ -221,4 +229,3 @@ The [limits of requests](permissions.md#requests) are listed with the permission
 - **Not built for assistants:** renaming or forgetting an assistant, letting it ask again, and limiting new assistants.
   [Decision 0020](decisions/0020-console-and-assistant-actions.md) plans a link to the console for these. For the folders and
   rules of a source it can already make one with `manage_source: setup_link`.
-- A denied request cannot be taken back before its day is over.

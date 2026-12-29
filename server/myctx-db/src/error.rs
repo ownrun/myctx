@@ -77,6 +77,8 @@ pub fn from_sqlx(err: sqlx::Error) -> ServiceError {
                         )
                     } else if detail == "sharing_scope_required" {
                         ServiceError::insufficient_scope(&[AuthScope::SharingWrite])
+                    } else if detail == "file_scope_required" {
+                        ServiceError::insufficient_scope(&[AuthScope::VaultRead])
                     } else {
                         ServiceError::tool(
                             ErrorCode::SpaceAccessDenied,

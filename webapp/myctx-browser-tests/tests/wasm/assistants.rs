@@ -4,15 +4,15 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use myctx_browser_tests::fixtures::{
     AGENT_1, agent_view, api_error, approval_view, approvals_response, empty_documents_response,
-    empty_overview, open_question, question_view, signed_in_me,
+    empty_overview, future_expiry, open_question, question_view, signed_in_me,
 };
 use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
 use myctx_console_api::OkResponse;
 use myctx_console_api::access::{
     AgentApprovalsResponse, AgentLimitsRequest, AgentRecordsView, AgentView, AllowedRecord,
     AnswerQuestionRequest, AnswerQuestionResponse, ChangeView, ChangedRecordView,
-    DocumentMemberView, EndedApprovalsResponse, InactiveAgentView, NewAgentDefaults,
-    OpenQuestionView, QuestionView,
+    DeniedRequestView, DocumentMemberView, EndedApprovalsResponse, InactiveAgentView,
+    NewAgentDefaults, OpenQuestionView, QuestionView,
 };
 use myctx_types::{
     AclRole, ApprovalTime, QuestionUuid, RecordKind, RecordLevel, RecordUuid, Sha256Hex, Username,
@@ -267,12 +267,29 @@ async fn a_change_is_allowed_with_what_the_person_saw() -> Result<()> {
     let seen = Sha256Hex::try_new("ab".repeat(32))?;
     question.change = Some(ChangeView {
         title: "Share \"Alarm\" with Dad (dad)".to_string(),
-        records: vec![ChangedRecordView {
-            id: RecordUuid::now_v7(),
-            kind: RecordKind::Document,
-            title: "Alarm".to_string(),
-        }],
+        reason: Some("It needs you, because it is about something sensitive.".to_string()),
+        records: vec![
+            ChangedRecordView {
+                id: RecordUuid::now_v7(),
+                kind: RecordKind::Document,
+                title: "Alarm".to_string(),
+                sensitive: true,
+                by_assistant: Some(future_expiry(0)),
+                title_before: Some("Safe code".to_string()),
+                version: Some(2),
+            },
+            ChangedRecordView {
+                id: RecordUuid::now_v7(),
+                kind: RecordKind::File,
+                title: "Lease.pdf".to_string(),
+                sensitive: false,
+                by_assistant: None,
+                title_before: None,
+                version: Some(3),
+            },
+        ],
         effects: vec!["Dad (dad) can only read it.".to_string()],
+        lasting: vec!["You cannot take it away from Dad (dad) again.".to_string()],
         seen: Some(seen.clone()),
     });
     let answers = serve_question(&page, &question, false, None).await?;
@@ -281,12 +298,41 @@ async fn a_change_is_allowed_with_what_the_person_saw() -> Result<()> {
     page.get_by_text(NameMatch::contains("Dad (dad) can only read it."))
         .wait_for()
         .await?;
-    // The words of the assistant come after what the server says.
+    // First what needs the click and why, then what changes and what stays. The words of the assistant come last.
     let text = page
         .eval_json("document.querySelector('.question').textContent")
         .await?;
     let text = text.as_str().context("text of the question")?;
-    assert!(text.find("can only read it.") < text.find("waters the plants"));
+    let places = [
+        "because it is about something sensitive",
+        "Sensitive",
+        "Earlier title: Safe code",
+        "Last changed by an assistant",
+        "can only read it.",
+        "You cannot take this back",
+        "away from Dad (dad) again.",
+        "waters the plants",
+    ]
+    .map(|part| text.find(part));
+    assert!(places.iter().all(Option::is_some), "{places:?} in {text}");
+    assert!(places.is_sorted(), "{places:?} in {text}");
+    let link = page
+        .eval_json("document.querySelector('.question-records a').getAttribute('href')")
+        .await?;
+    assert!(
+        link.as_str()
+            .is_some_and(|link| link.contains("view=history") && link.contains("v=2")),
+        "{link}"
+    );
+    // The page of a file lists all its versions there.
+    let link = page
+        .eval_json("document.querySelectorAll('.question-records a')[1].getAttribute('href')")
+        .await?;
+    assert!(
+        link.as_str()
+            .is_some_and(|link| link.contains("file=") && link.contains("view=history")),
+        "{link}"
+    );
     button(&page, "Allow").click().await?;
     page.get_by_text(NameMatch::contains("Go back to your assistant"))
         .wait_for()
@@ -318,8 +364,10 @@ async fn a_change_is_allowed_with_what_the_person_saw() -> Result<()> {
     question.id = QuestionUuid::now_v7();
     question.change = Some(ChangeView {
         title: "This cannot be done any more".to_string(),
+        reason: None,
         records: Vec::new(),
         effects: Vec::new(),
+        lasting: Vec::new(),
         seen: None,
     });
     let answers = serve_question(&page, &question, false, None).await?;
@@ -459,12 +507,14 @@ async fn serve_agent(
                     return RouteAction::json(shown);
                 }
                 let path = req.url.split('/').skip(6).collect::<Vec<_>>().join("/");
+                if path == "denials" {
+                    decided.denied.clear();
+                    decided.denied_requests.clear();
+                    decided.paused_until = None;
+                }
                 decided.approvals.retain(|row| {
                     path != "approvals" && !path.ends_with(&row.record_id.to_string())
                 });
-                decided
-                    .denied
-                    .retain(|row| !path.ends_with(&row.record_id.to_string()));
                 decided.total = i64::try_from(decided.approvals.len()).unwrap_or(0);
                 log.lock().await.push(path);
                 RouteAction::json(EndedApprovalsResponse { ended: 1 })
@@ -577,7 +627,7 @@ async fn a_level_waits_for_a_new_name_and_stays_when_the_list_does_not_load() ->
 }
 
 #[tokio::test]
-async fn approvals_end_and_a_denied_record_can_be_asked_for_again() -> Result<()> {
+async fn approvals_end_and_one_button_ends_all_denials() -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
     let rows = [
@@ -592,9 +642,18 @@ async fn approvals_end_and_a_denied_record_can_be_asked_for_again() -> Result<()
     let first = rows[0].record_id;
     let mut decided = approvals_response(rows);
     decided.approvals[3].ends_at = None;
-    let denied = approval_view("School login", RecordKind::Document, RecordLevel::Read)?;
-    let denied_id = denied.record_id;
-    decided.denied = vec![denied];
+    decided.denied = vec![approval_view(
+        "School login",
+        RecordKind::Document,
+        RecordLevel::Read,
+    )?];
+    decided.denied[0].ends_at = Some(future_expiry(1800));
+    decided.denied_requests = vec![DeniedRequestView {
+        about: "The circle household".into(),
+        ends_at: future_expiry(3600),
+    }];
+    // The pause ends later than both, so that is when it can ask again.
+    decided.paused_until = Some(future_expiry(7200));
     let (_, changes) = serve_agent(&page, decided).await?;
 
     page.goto(&env.url(&format!("/?tab=agents&agent={AGENT_1}")))
@@ -616,10 +675,18 @@ async fn approvals_end_and_a_denied_record_can_be_asked_for_again() -> Result<()
         "{recent}"
     );
 
-    button(&page, "Let it ask again for School login")
-        .click()
+    page.get_by_text("You denied 5 of its requests in one day")
+        .wait_for()
         .await?;
+    page.get_by_text("The circle household").wait_for().await?;
+    page.get_by_text("Asked you to allow it").wait_for().await?;
+    let times = page
+        .eval_json("new Set([...document.querySelectorAll('.approvals h2 ~ ul .approval-ends')].map(e => e.textContent).filter(t => t.startsWith('Can ask again'))).size")
+        .await?;
+    assert_eq!(times, 1, "both rows have the time of the pause");
+    button(&page, "Let it ask again").click().await?;
     page.get_by_text("School login").wait_for_detached().await?;
+    page.get_by_text("Not allowed").wait_for_detached().await?;
     button(&page, "End access to Alarm code").click().await?;
     page.get_by_text("Alarm code").wait_for_detached().await?;
 
@@ -635,7 +702,7 @@ async fn approvals_end_and_a_denied_record_can_be_asked_for_again() -> Result<()
     assert_eq!(
         *changes.lock().await,
         vec![
-            format!("denials/{denied_id}"),
+            "denials".to_string(),
             format!("approvals/{first}"),
             "approvals".to_string(),
         ]

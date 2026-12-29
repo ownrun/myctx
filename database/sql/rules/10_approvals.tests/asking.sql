@@ -104,7 +104,7 @@ BEGIN
     'Passport approved, Passport denied');
   -- The person can let it ask again. The new answer replaces the old approval.
   PERFORM pg_temp.console(mom);
-  PERFORM context.end_approvals(ARRAY(SELECT id FROM context.record_grants WHERE denied_at IS NOT NULL));
+  PERFORM context.end_denials((SELECT agent_id FROM context.agents WHERE user_id = mom AND client_id = 'home'));
   PERFORM pg_temp.assistant(mom, 'home');
   PERFORM pg_temp.same('asking again', pg_temp.ask(ARRAY[scan], ARRAY[passport]), 'Passport pending, Scan pending');
   SELECT DISTINCT a.question_id INTO STRICT question FROM context.ask_access(ARRAY[scan], ARRAY[passport]) a;
@@ -163,9 +163,9 @@ BEGIN
   PERFORM set_config('myctx.secret_client', '', true);
   PERFORM pg_temp.same('no token', pg_temp.refusal(format('SELECT context.ask_access(ARRAY[%L::uuid], NULL)', passport)), '42501');
 
-  -- 20 questions in 10 minutes for each assistant, however many records they have.
+  -- 20 questions in 10 minutes for each assistant, also if each takes over the records of the one before.
   PERFORM pg_temp.assistant(mom, 'busy');
-  PERFORM pg_temp.same('questions', (SELECT string_agg(DISTINCT split_part(pg_temp.ask(ARRAY[m.id, passport]), ' ', 3), ',') FROM unnest(many[:20]) m (id)), 'pending,');
+  PERFORM pg_temp.same('questions', (SELECT bool_or(pg_temp.ask(many[:n]) LIKE '%rate%') FROM generate_series(1, 20) n)::text, 'false');
   PERFORM pg_temp.same('one question too many', pg_temp.ask(ARRAY[many[21], many[1]]), 'Many 1 pending, Many 21 rate_limited');
   PERFORM pg_temp.assistant(mom, 'calm');
   PERFORM pg_temp.same('another assistant is not limited', (pg_temp.ask(many[:20]) LIKE '%rate%')::text, 'false');

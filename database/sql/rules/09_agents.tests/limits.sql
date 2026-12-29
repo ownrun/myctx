@@ -169,7 +169,7 @@ BEGIN
   PERFORM pg_temp.console(uid);
   PERFORM context.answer_question(question);
   PERFORM pg_temp.same('forget one with a denial', context.forget_agent(aid)::text, 'false');
-  PERFORM context.end_approvals(ARRAY(SELECT id FROM context.record_grants));
+  PERFORM context.end_denials(aid);
   -- A denied request keeps it too. One that nobody can answer any more does not.
   RESET ROLE;
   INSERT INTO context.action_requests (user_id, agent_id, access_revision, action, records, denied_at)

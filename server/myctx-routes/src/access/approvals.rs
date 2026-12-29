@@ -6,7 +6,6 @@ use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use myctx_access::approvals;
-use myctx_access::approvals::Decided;
 use myctx_auth::WebSessionUser;
 use myctx_console_api::access::{
     AgentApprovalsQuery, AnswerQuestionRequest, AnswerQuestionResponse, EndedApprovalsResponse,
@@ -34,7 +33,7 @@ pub fn router() -> ConsoleRouter {
         .on(endpoints::LIST_AGENT_APPROVALS, get_approvals)
         .on(endpoints::END_ALL_APPROVALS, end_all_approvals)
         .on(endpoints::END_APPROVAL, end_one_approval)
-        .on(endpoints::END_DENIAL, let_ask_again)
+        .on(endpoints::END_DENIALS, let_ask_again)
         .on(endpoints::LIST_RECORD_AGENTS, get_record_agents)
         .on(endpoints::LIST_RECORD_READS, get_record_reads)
 }
@@ -112,7 +111,7 @@ async fn end_all_approvals(
     Path(agent): Path<String>,
     Session(session): Session,
 ) -> ApiResult {
-    end_decisions(&state, &session, agent, Decided::Approvals, None).await
+    end_approvals(&state, &session, agent, None).await
 }
 
 async fn end_one_approval(
@@ -121,28 +120,31 @@ async fn end_one_approval(
     Session(session): Session,
 ) -> ApiResult {
     let record = parse_document_id(&record)?;
-    end_decisions(&state, &session, agent, Decided::Approvals, Some(record)).await
+    end_approvals(&state, &session, agent, Some(record)).await
 }
 
-async fn let_ask_again(
-    State(state): State<Arc<ConsoleState>>,
-    Path((agent, record)): Path<(String, String)>,
-    Session(session): Session,
-) -> ApiResult {
-    let record = parse_document_id(&record)?;
-    end_decisions(&state, &session, agent, Decided::Denials, Some(record)).await
-}
-
-async fn end_decisions(
+async fn end_approvals(
     state: &ConsoleState,
     session: &WebSessionUser,
     agent: String,
-    decided: Decided,
     record: Option<RecordUuid>,
 ) -> ApiResult {
     let agent = parse_agent_id(agent)?;
     let caller = session.caller().with_reason("Changed approvals");
-    let ended = approvals::end_decisions(&state.access, &caller, agent, decided, record).await?;
+    let ended = approvals::end_approvals(&state.access, &caller, agent, record).await?;
+    Ok(no_cache_json(&EndedApprovalsResponse {
+        ended: i64::from(ended),
+    }))
+}
+
+async fn let_ask_again(
+    State(state): State<Arc<ConsoleState>>,
+    Path(agent): Path<String>,
+    Session(session): Session,
+) -> ApiResult {
+    let agent = parse_agent_id(agent)?;
+    let caller = session.caller().with_reason("Let an assistant ask again");
+    let ended = approvals::end_denials(&state.access, &caller, agent).await?;
     Ok(no_cache_json(&EndedApprovalsResponse {
         ended: i64::from(ended),
     }))

@@ -1,5 +1,5 @@
 mod approvals;
-mod assistants;
+pub(super) mod assistants;
 pub(super) mod sharing;
 
 pub use self::approvals::create_approval_link;

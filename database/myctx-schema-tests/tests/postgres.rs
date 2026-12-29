@@ -1089,6 +1089,46 @@ async fn asking_again_locks_questions_in_order() -> Result<()> {
     .await
 }
 
+// Mom answers while she changes what the assistant may do. The request ends, so the answer finds none.
+#[tokio::test]
+async fn an_answer_waits_for_new_limits() -> Result<()> {
+    isolated(async |db| {
+        db.prepare().await?;
+        let mom = db.create_user("mom").await?;
+        db.admin
+            .execute(
+                "INSERT INTO context.agents (user_id, agent_id, default_name)
+                 SELECT id, repeat('a', 64), 'App' FROM context.users;
+                 INSERT INTO context.action_requests (user_id, agent_id, access_revision, action, records)
+                 SELECT user_id, agent_id, access_revision, '{\"do\": \"list_sign_ins\"}', '{}' FROM context.agents",
+            )
+            .await?;
+        let mut save = db.admin.begin().await?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::text, 507))")
+            .bind(mom)
+            .execute(&mut *save)
+            .await?;
+        save.execute("UPDATE context.agents SET access_revision = access_revision + 1")
+            .await?;
+        let mut answer = begin_role_tx(&db.admin, "myctx_user", mom).await?;
+        let (saved, answered) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(
+                commit_once_blocked(&db.admin, save),
+                sqlx::query_scalar::<_, bool>(
+                    "SELECT context.answer_request(id, true) IS NULL FROM context.action_requests"
+                )
+                .fetch_one(&mut *answer)
+            )
+        })
+        .await
+        .context("the answer did not wait")?;
+        saved?;
+        assert!(answered?, "the answer counts for the old limits");
+        Ok(())
+    })
+    .await
+}
+
 // Leaving a circle locks the records in the order of their IDs. Choosing records for an assistant locks them too.
 #[tokio::test]
 async fn choosing_records_for_an_assistant_locks_them_in_order() -> Result<()> {

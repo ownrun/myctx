@@ -28,6 +28,8 @@ pub struct ManageRecordInput {
     pub version: Option<i32>,
     pub target_space: Option<String>,
     pub reason: String,
+    /// Only get the result.
+    pub request_id: Option<String>,
 }
 
 /// The documents and files of one call. The files are on them, but the call did not name them.

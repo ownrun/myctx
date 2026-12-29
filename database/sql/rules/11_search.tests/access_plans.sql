@@ -93,7 +93,9 @@ BEGIN
     UPDATE context.circles SET archived_at=now() WHERE name='batch_small';
     PERFORM pg_temp.check_access(2);
     UPDATE context.circles SET archived_at=NULL WHERE name='batch_small';
+    SET LOCAL myctx.agent_id='';
     DELETE FROM context.circle_members WHERE user_id=reader AND circle='batch_small';
+    PERFORM set_config('myctx.agent_id',aid,true);
     PERFORM pg_temp.check_access(2);
     DELETE FROM context.record_members WHERE user_id=reader AND record_id=direct;
     PERFORM pg_temp.check_access(1);

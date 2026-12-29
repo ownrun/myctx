@@ -138,7 +138,7 @@ A file on a document is linked to it, not part of it. **Attaching a file gives n
 
 When you share, move or archive a document with files, the console asks about its files. Tick the ones that should follow, or choose **Not now**. If you archive several documents at once in the list, their files stay active. If you stop sharing a document with someone, it asks whether to stop sharing its files too. Someone who can read the document but not one of its files does not see that the file is there.
 
-An assistant that shares one document gets back a list of the files that were not shared, and which of them it cannot share itself. It can then share the others in one call. It does not get the list when it shares several records at once, or when the person had to allow the sharing.
+An assistant that shares one document gets back a list of the files that were not shared, and which of them it cannot share itself. It can then share the others in one call. If the person had to allow the sharing, the list comes with the result. Only for several records at once that needed no click there is no list.
 
 <a name="protect-an-attachment"></a>
 <a name="sensitive"></a>
@@ -171,7 +171,7 @@ Ask your assistant to use the record. It returns a link with a question, such as
 - **It may:** only read, or read and edit. You can allow editing only if you can edit the record yourself.
 - **For:** 10 minutes, one day, or until you end it.
 
-Untick a record to deny it. After a denial the assistant cannot ask for that record again for one day, unless you choose **Let it ask again** on its page. Then tell the assistant to go on. An approval covers the whole record, also after it changes. It never lets the assistant share, move or delete it.
+Untick a record to deny it. After a denial the assistant cannot ask about that record again for one day, also not to share or change it, unless you choose **Let it ask again** on its page. That ends everything you did not allow it. Then tell the assistant to go on. An approval covers the whole record, also after it changes. It never lets the assistant share, move or delete it.
 
 An approval ends when its time is over, when you end it, when you lose access to the record or limit the assistant to others, and when the record is deleted. While a record is archived, the approval rests. The [permissions reference](permissions.md#approvals) has every rule.
 
@@ -189,11 +189,11 @@ The console asks before you share a sensitive record, move it to a circle, invit
 
 <a name="allow-a-change"></a>
 
-You can also tell your assistant to do it. It cannot do any of these alone, and gives you a link instead. The page says what would change, such as **Share "Passport" with Dad (dad)**, and who can then read or change the record. **Allow** makes exactly this change. **Deny** stops the assistant from asking about that record again for one day.
+You can also tell your assistant to do it. It cannot do any of these alone, and gives you a link instead. The page says what would change, such as **Share "Passport" with Dad (dad)**, and who can then read or change the record. If an assistant changed the record in the last days, you see an earlier title too, and what you cannot take back has a box of its own. **Allow** makes exactly this change. **Deny** stops the assistant from asking about that record again for one day, also from asking to open it. Tell the assistant when you have answered, and it looks up the result.
 
-It asks in the same way before it raises a role in such a circle, makes a record ordinary, restores a sensitive one from the archive or goes back to an earlier version of it. It can archive a sensitive record of yours without asking, because that shows it to nobody. It can never delete anything, and cannot ask for that.
+It asks in the same way before it raises a role in such a circle, makes a record ordinary, restores a sensitive one from the archive or goes back to an earlier version of it. It also asks before it removes somebody from any circle or leaves one for you, and the page lists the documents and files that leave the circle too. It can archive a sensitive record of yours without asking, because that shows it to nobody. It can never delete anything, and cannot ask for that.
 
-Your assistant can also ask to change what an assistant may do, to end approvals, or to see your assistants, who opened a sensitive record or your latest sign-ins. For example: "Let Pi only read." You allow each of these on the same page.
+Your assistant can also ask to change what an assistant may do, to end approvals, or to see your assistants, who opened a sensitive record or your latest sign-ins. For example: "Let Pi only read." You allow each of these on the same page. If it names a circle or record that does not exist, only you see that there, and the assistant does not.
 
 <a name="7-links-and-visibility"></a>
 <a name="links-and-visibility"></a>

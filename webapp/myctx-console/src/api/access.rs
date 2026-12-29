@@ -311,15 +311,11 @@ impl ConsoleApi {
         ))
     }
 
-    /// Remove a denial, so that the assistant may ask for the record again.
-    pub fn let_ask_again(
-        &self,
-        agent_id: &AgentId,
-        record: RecordUuid,
-    ) -> ApiCall<EndedApprovalsResponse> {
+    /// End all denials, so that the assistant may ask again.
+    pub fn let_ask_again(&self, agent_id: &AgentId) -> ApiCall<EndedApprovalsResponse> {
         self.call(ApiRequest::send(
-            endpoints::END_DENIAL,
-            (agent_id.clone(), record),
+            endpoints::END_DENIALS,
+            agent_id.clone(),
             &EmptyJson {},
         ))
     }

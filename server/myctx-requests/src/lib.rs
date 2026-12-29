@@ -10,21 +10,23 @@ use jiff::Timestamp;
 use myctx_access::Access;
 use myctx_access::agents::{AgentDirectoryEntry, directory};
 use myctx_access::approvals::{Approvals, RecordRead, approvals_by_agent, record_reads};
-use myctx_access::requests::{AskedAction, answer, ask, take_request};
+use myctx_access::requests::{AskedAction, RequestedRecord, answer, ask, finish, result};
+use myctx_access::sharing::RecordName;
 use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_db::db::DbPools;
 use myctx_db::tx::UserTx;
-use myctx_db::{Keys, RowTimestamp, RowValidated, from_sqlx, to_raw_uuids};
+use myctx_db::{Keys, RowTimestamp, RowValidated, from_sqlx};
 use myctx_records::sensitive::set_sensitive_in_tx;
 use myctx_types::{
     AUDIT_ACTOR_UI, AgentId, AssistantAction, AuditReason, EffectiveScopes, QuestionUuid,
-    RecordUuid, RequestStatus, Sha256Hex, StoredOidcIssuer, UserId,
+    RequestStatus, Sha256Hex, StoredOidcIssuer, UserId,
 };
 use sqlx::Row;
 use sqlx::types::Json;
 
 use crate::change::run;
 pub use crate::change::{Change, ChangedRecord};
+use crate::perform::Outcome;
 
 /// What the person allows with one click.
 ///
@@ -45,7 +47,8 @@ impl Requests {
 }
 
 /// Ask the person to let the server do something. It tries that first and undoes it, so that the person gets no
-/// question about something that cannot work.
+/// question about something that cannot work. Only for what an assistant may do it always asks, because the answer would
+/// tell a limited one what it may not see. The page tells the person.
 pub async fn ask_action(
     Requests { pools, .. }: &Requests,
     caller: &Caller,
@@ -57,10 +60,13 @@ pub async fn ask_action(
     if seen.status != RequestStatus::New {
         return Ok(seen);
     }
+    if matches!(action, AssistantAction::SetAssistantAccess { .. }) {
+        return call_ask(pools, caller, action, why, true).await;
+    }
     let person = as_person(caller);
     // Nothing commits this transaction, so it is undone.
     let mut tx = pools.begin_write_tx(&person).await?;
-    let change = run(&mut tx, caller.user_id(), action).await?;
+    let (change, _) = run(&mut tx, caller.user_id(), action).await?;
     if let (Some(expected), Some(record)) = (expected_revision, change.records.first())
         && expected != record.revision
     {
@@ -101,31 +107,55 @@ fn as_person(caller: &Caller) -> Caller {
     )
 }
 
-/// The assistants of the person with their approvals, once after the person allowed [`AssistantAction::ListAssistants`].
-/// `None` if they did not, or if the assistant got the answer already.
-pub async fn take_assistants(
-    Requests { access, .. }: &Requests,
-    caller: &Caller,
-    approvals: u32,
-) -> Result<Option<Vec<(AgentDirectoryEntry, Approvals)>>, ServiceError> {
-    let person = as_person(caller);
-    let agents = directory(access, &person).await?;
-    let ids: Vec<AgentId> = agents.iter().map(|agent| agent.id.clone()).collect();
-    let allowed = approvals_by_agent(access, &person, &ids, Some(approvals)).await?;
-    // Last, so that a failed read does not use up the answer.
-    let taken = take_request(access, caller, &AssistantAction::ListAssistants).await?;
-    Ok(taken.then(|| agents.into_iter().zip(allowed).collect()))
+/// What the assistant learns with the ID of its request.
+#[derive(Debug)]
+pub enum RequestAnswer {
+    /// The person can still answer until then.
+    Waits(Timestamp),
+    /// It cannot ask about the same before that.
+    Denied(Timestamp),
+    Done {
+        records: Vec<RequestedRecord>,
+        files_left_out: Vec<RecordName>,
+    },
+    /// The assistants of the person with their approvals.
+    Assistants(Vec<(AgentDirectoryEntry, Approvals)>),
+    /// Who opened a record.
+    Reads(Vec<RecordRead>),
+    /// It may read the sign-ins now.
+    SignIns,
 }
 
-/// Who opened a record, once after the person allowed [`AssistantAction::ListReads`]. `None` as in [`take_assistants`].
-pub async fn take_reads(
+/// What became of a request, for the assistant that made it. `None` for everybody else, and if it ended or never
+/// existed. This changes nothing. `approvals` is the most for each assistant.
+pub async fn request_answer(
     Requests { access, .. }: &Requests,
     caller: &Caller,
-    id: RecordUuid,
-) -> Result<Option<Vec<RecordRead>>, ServiceError> {
-    let reads = record_reads(access, &as_person(caller), id).await?;
-    let taken = take_request(access, caller, &AssistantAction::ListReads { ids: [id] }).await?;
-    Ok(taken.then_some(reads))
+    id: QuestionUuid,
+    approvals: u32,
+) -> Result<Option<RequestAnswer>, ServiceError> {
+    let Some(found) = result(access, caller, id).await? else {
+        return Ok(None);
+    };
+    let person = as_person(caller);
+    Ok(Some(match (found.status, found.action) {
+        (RequestStatus::Denied, _) => RequestAnswer::Denied(found.ends_at),
+        (RequestStatus::Done, AssistantAction::ListAssistants) => {
+            let agents = directory(access, &person).await?;
+            let ids: Vec<AgentId> = agents.iter().map(|agent| agent.id.clone()).collect();
+            let allowed = approvals_by_agent(access, &person, &ids, Some(approvals)).await?;
+            RequestAnswer::Assistants(agents.into_iter().zip(allowed).collect())
+        }
+        (RequestStatus::Done, AssistantAction::ListReads { ids: [record] }) => {
+            RequestAnswer::Reads(record_reads(access, &person, record).await?)
+        }
+        (RequestStatus::Done, AssistantAction::ListSignIns) => RequestAnswer::SignIns,
+        (RequestStatus::Done, _) => RequestAnswer::Done {
+            records: found.records,
+            files_left_out: found.files_left_out,
+        },
+        _ => RequestAnswer::Waits(found.ends_at),
+    }))
 }
 
 /// A request that waits for the person.
@@ -143,6 +173,8 @@ pub struct Request {
     pub answer_until: Timestamp,
     /// Missing if it cannot be done any more, for example because the person did it already.
     pub change: Option<Change>,
+    /// Then why it cannot be done, if the assistant did not learn that.
+    pub problem: Option<String>,
 }
 
 /// A request with what it would change now. `None` once it is answered, its time is over, or it belongs to somebody
@@ -154,9 +186,10 @@ pub async fn open_request(
 ) -> Result<Option<Request>, ServiceError> {
     let mut tx = pools.begin_write_tx(caller).await?;
     let Some(row) = sqlx::query(
-        "SELECT q.action, g.agent_id, coalesce(g.custom_name, g.default_name, 'Unidentified app') AS agent_name,
+        "SELECT context.request_action(q) AS action, g.agent_id, coalesce(g.custom_name, g.default_name, 'Unidentified app') AS agent_name,
                 q.reported_name, g.client_id, g.issuer, g.client_id = 'external-as' AS unidentified, q.why, q.asked_at, q.answer_until
-         FROM context.action_requests q JOIN context.agents g USING (user_id, agent_id) WHERE q.id = $1",
+         FROM context.action_requests q JOIN context.agents g USING (user_id, agent_id)
+         WHERE q.id = $1 AND context.request_open(q)",
     )
     .bind(id.as_uuid())
     .fetch_optional(&mut *tx)
@@ -166,7 +199,13 @@ pub async fn open_request(
         return Ok(None);
     };
     let Json(action): Json<AssistantAction> = row.get("action");
-    let change = run_if_possible(&mut tx, caller.user_id(), id, &action).await?;
+    let (change, problem) = match run_if_possible(&mut tx, caller.user_id(), id, &action).await? {
+        Ok((change, _)) => (Some(change), None),
+        Err(err) => {
+            let untold = matches!(action, AssistantAction::SetAssistantAccess { .. });
+            (None, untold.then(|| err.public_message().into_owned()))
+        }
+    };
     tx.rollback().await.map_err(from_sqlx)?;
     Ok(Some(Request {
         id,
@@ -180,6 +219,7 @@ pub async fn open_request(
         asked_at: row.timestamp("asked_at"),
         answer_until: row.timestamp("answer_until"),
         change,
+        problem,
     }))
 }
 
@@ -201,27 +241,19 @@ pub async fn answer_request(
                 let Some(seen) = seen else {
                     return Ok(true);
                 };
-                let ordinary = matches!(action, AssistantAction::MarkOrdinary { .. });
-                if ordinary {
-                    // Editing and sharing them waits, so the look is still true when they change.
-                    sqlx::query("SELECT FROM context.records WHERE id = ANY($1) ORDER BY id FOR UPDATE")
-                        .bind(to_raw_uuids(action.records()))
-                        .execute(&mut **tx)
-                        .await
-                        .map_err(from_sqlx)?;
-                }
-                let now = run_if_possible(tx, user, id, &action).await?;
-                let digest = now.as_ref().map(Change::digest).transpose()?;
-                let Some(change) = now.filter(|_| digest == Some(seen)) else {
+                let now = run_if_possible(tx, user, id, &action).await?.ok();
+                let digest = now.as_ref().map(|(change, _)| change.digest()).transpose()?;
+                let Some((change, outcome)) = now.filter(|_| digest == Some(seen)) else {
                     // This also undoes the change and the answer.
                     return Err(ServiceError::tool(
                         ErrorCode::VersionConflict,
                         "Something changed since you opened this. Load the page again and look once more.",
                     ));
                 };
-                if ordinary {
+                if matches!(action, AssistantAction::MarkOrdinary { .. }) {
                     make_ordinary(tx, &change.records, &keys).await?;
                 }
+                finish(tx, id, &outcome.unchanged, &outcome.files_left_out).await?;
                 Ok(true)
             })
         })
@@ -233,20 +265,18 @@ pub async fn answer_request(
     Ok(answered)
 }
 
-/// `None` if it cannot be done any more. The log says why.
+/// The inner error is why it cannot be done any more. The log says it too.
 async fn run_if_possible(
     tx: &mut UserTx,
     user: UserId,
     id: QuestionUuid,
     action: &AssistantAction,
-) -> Result<Option<Change>, ServiceError> {
+) -> Result<Result<(Change, Outcome), ServiceError>, ServiceError> {
     match run(tx, user, action).await {
-        Ok(change) => Ok(Some(change)),
         Err(err) if may_pass(&err) => Err(err),
-        Err(err) => {
+        done => Ok(done.inspect_err(|err| {
             tracing::info!(request = %id, error = %err, "a request cannot be done any more");
-            Ok(None)
-        }
+        })),
     }
 }
 

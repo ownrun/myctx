@@ -198,6 +198,10 @@ fn format_agent_activity(action: &str, details: &serde_json::Value) -> Option<St
             request_verb(details, &record)
         ),
         "approval.ask_again" => format!("Let {agent} ask again for {record}"),
+        "request.ask_again" => format!(
+            "Let {agent} ask again to {}",
+            request_verb(details, &record)
+        ),
         "secret.read" => format!("{agent} read {record}"),
         "agent.access" => format!("Changed the access of {agent}"),
         "agent.default" => match details
@@ -235,6 +239,8 @@ fn request_verb(details: &serde_json::Value, record: &str) -> String {
         "unshare" => format!("stop sharing {what}"),
         "leave" => format!("give up access to {what}"),
         "add_circle_member" => format!("add someone to {what}"),
+        "remove_circle_member" => format!("remove someone from {what}"),
+        "leave_circle" => format!("leave {what}"),
         "list_assistants" => "see your assistants".to_string(),
         "set_assistant_access" => "change what an assistant may do".to_string(),
         "end_approvals" => "end approvals".to_string(),

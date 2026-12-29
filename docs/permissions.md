@@ -368,10 +368,10 @@ An assistant cannot confirm this. PostgreSQL refuses it: sharing or moving a sen
 | Archive or restore | Circle `owner` | `sharing:write`, `context:write` and `vault:write`, and the level [Edit](#levels) | Row rule |
 | Change settings | Circle `owner`, active circle | The same | Row rule. Active circle by server |
 | Invite or change a role | Circle `owner`, active circle | The same | Row rule and trigger. For a new role in an archived circle, server |
-| Remove a member | Circle `owner`, active circle | The same | Row rule and trigger |
+| Remove a member | Circle `owner`, active circle | The same, and a [click](#requests) of the person | Row rule and trigger |
 | Change or remove another owner | Nobody | - | Row rule and trigger |
-| Step down as owner | Yourself, if another owner remains, active circle | The same | Row rule and trigger |
-| Leave, also when archived | Any member, except the last owner | `sharing:write` and the level Edit | Row rule and trigger |
+| Step down as owner | Yourself, if another owner remains, active circle | `sharing:write`, `context:write` and `vault:write`, and the level [Edit](#levels) | Row rule and trigger |
+| Leave, also when archived | Any member, except the last owner | `sharing:write`, the level Edit and a [click](#requests) of the person | Row rule and trigger |
 | Rename or delete | Nobody | - | Trigger and grant |
 
 To manage a circle, an assistant needs the write scopes of documents and files, because someone who joins a circle can open all its documents and files.
@@ -510,7 +510,7 @@ sequenceDiagram
 | One question can name several records. The person answers for each one and only once, in the console. What they do not allow is denied. | Function |
 | The person chooses the time: 10 minutes, one day, or until they end it. | Function |
 | An app that [cannot be identified](#limits-set-by-the-person) gets 10 minutes at most, and only for the token that asked. | Function |
-| After a denial the same assistant cannot ask for that record again for one day, unless the person allows it. | Function |
+| After a denial the same assistant cannot ask about that record again for one day, not for an approval and not for a [change](#requests). The person can end all denials of an assistant at once. | Function |
 | A question stays open for one day. The number of new ones per assistant is limited. | Function |
 | Access, limits and approval are checked again at the answer and at each read or save. An answer cannot allow an archived record, or editing if the person or the assistant's sign-in may only read. | Function |
 | Each read is recorded. A file is recorded once in 10 minutes, because a program loads it with many requests. | Function |
@@ -534,22 +534,24 @@ Nothing starts a paused time again: one day stays one day.
 
 ### Changes that the person allows once
 
-Some changes of a sensitive record are not covered by an approval: sharing it or changing who can use it, moving it, making it ordinary, restoring it from the archive and going back to an earlier version. The same is true for inviting to a circle that holds one, raising a role in it and restoring it. An assistant that tries one of these gets a link. The person sees there what would change and who gets or loses access, and allows it or not. Then the server makes the change as the person.
+Some changes of a sensitive record are not covered by an approval: sharing it or changing who can use it, moving it, making it ordinary, restoring it from the archive and going back to an earlier version. The same is true for inviting to a circle that holds one, raising a role in it and restoring it, and for removing a member of any circle or leaving it. An assistant that tries one of these gets a link. The person sees there what would change and who gets or loses access, and allows it or not. Then the server makes the change as the person.
 
-In the same way an assistant can ask to change what an assistant may do, to end approvals, and to read the list of assistants, who opened a sensitive record, or the latest sign-ins. It can do that at every level.
+In the same way an assistant can ask to change what an assistant may do, to end approvals, and to read the list of assistants, who opened a sensitive record, or the latest sign-ins. It can do that at every level. To ask who opened a file, its sign-in needs `vault:read`.
 
 | Rule | Enforced by |
 | --- | --- |
 | About a record or circle, an assistant can only ask for what its scopes, level and limits allow with an ordinary one. Below the level Edit, everything but editing is refused, not asked. | Function |
 | An app that cannot be identified gets a link to the page in the console, and no request, for making a record ordinary and for everything about assistants or logs. The person makes the change there. | Function |
-| The server tries the change first and undoes it. What cannot work, or names an old revision, is refused at once, without a question. Making a record ordinary is only checked, because trying it would decrypt the text. | Server |
+| The server tries the change first and undoes it. What cannot work, or names an old revision, is refused at once, without a question. Making a record ordinary is only checked, because trying it would decrypt the text. What an assistant may do is not tried, and always gets a link. | Server |
 | Only the person answers, once, in the console. | Function |
-| The change is made in the same transaction as the answer, with the person's own rights. | Row rules and triggers |
+| The change is made in the same transaction as the answer, with the person's own rights. The people in it are those that the assistant named, also after somebody changes a username. | Row rules and triggers |
 | It is made only if it would still do what the page showed. Otherwise the question stays open and the page has to be loaded again. | Server |
-| After a denial the same assistant cannot ask for anything about that record or circle for one day. Without a record or circle, that counts for the same kind of request. | Function |
-| A question stays open for one day, or until the person changes what the assistant may do. The number of open ones per assistant is limited. | Function |
-| It learns once that a change is made, and what it was allowed to read, it reads once. Both only in the 10 minutes after the answer. The same call afterwards asks again. It never gets session IDs, addresses or the names of browsers. | Function. What it gets by server |
-| An assistant limited to a selection can ask only for its own rights, to end its own approvals, and to make its records ordinary, not for the list of assistants or the logs. Restoring a sensitive record in it, or going back to an earlier version of one, is a click too. For a selection, an assistant can name only circles and records that it finds, so it cannot guess what else there is. | Function |
+| A record that changed since the assistant asked, or that the person no longer owns, cannot be made ordinary any more. The request ends, and the assistant has to look at the record and ask again. | Function |
+| After a denial the same assistant cannot ask for anything about that record or circle for one day, also not for an [approval](#approvals). Without a record or circle, that counts for the same kind of request. After 5 denials within a day it cannot ask for anything for a day. The person can end this earlier. | Function |
+| A question stays open for one day, or until the person changes what the assistant may do. The number of open links per assistant is limited, for changes and approvals together. | Function |
+| Only the assistant that asked gets the result, with the ID of the request and for one day after the answer, also if its limits changed. It names no record that the assistant cannot find now. For everybody else, and for every other ID, there is no such request. Asking for the result changes nothing. | Function |
+| What it asked to read, it can read for 10 minutes after the answer, and only while its limits stay the same. It never gets session IDs, addresses or the names of browsers. | Function. What it gets by server |
+| An assistant limited to a selection can ask only for its own rights, to end its own approvals, and to make its records ordinary, not for the list of assistants or the logs. Restoring a sensitive record in it, or going back to an earlier version of one, is a click too. To change what an assistant may do, it can name any circle or record and always gets a link, so it cannot find out what else there is. Only the page says that one does not exist. | Function. The link by server |
 | No request deletes anything, renames or forgets an assistant, or signs anybody out. | Server: there is none |
 
 <a name="assistants"></a>

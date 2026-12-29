@@ -16,6 +16,8 @@ CREATE TABLE context.agents (
   selected_only boolean DEFAULT false NOT NULL,
   level context.record_level DEFAULT 'edit' NOT NULL,
   access_revision bigint DEFAULT 0 NOT NULL,
+  -- When the person denied its last 5 requests. With 5 in a day it cannot ask for a day.
+  denials timestamptz[] DEFAULT '{}' NOT NULL,
   CONSTRAINT agent_names_pkey PRIMARY KEY (user_id, agent_id),
   CONSTRAINT agent_names_user_id_fkey FOREIGN KEY (user_id) REFERENCES context.users (id) ON DELETE CASCADE,
   CONSTRAINT agent_identity CHECK (

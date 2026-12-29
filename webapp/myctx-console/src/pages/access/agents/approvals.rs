@@ -2,7 +2,10 @@ use std::sync::atomic::Ordering;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_console_api::access::{AgentApprovalView, AgentApprovalsQuery, EndedApprovalsResponse};
+use myctx_console_api::Timestamp;
+use myctx_console_api::access::{
+    AgentApprovalView, AgentApprovalsQuery, DeniedRequestView, EndedApprovalsResponse,
+};
 use myctx_types::{AgentId, RecordKind, RecordLevel};
 
 use crate::api::{ApiCall, ApiClientError, ConsoleApi};
@@ -48,7 +51,7 @@ pub(super) fn AgentApprovals(
             busy.set(false);
             match done {
                 Ok(_) => {
-                    // The button goes away with its row.
+                    // The button goes away with what it ended.
                     if let Some(section) = section.get_untracked() {
                         try_focus(&section);
                     }
@@ -61,70 +64,66 @@ pub(super) fn AgentApprovals(
             }
         });
     };
-    let row = move |approval: AgentApprovalView, denied: bool| {
+    let name = move |approval: &AgentApprovalView, used: String| {
+        let route = ConsoleRoute::record(approval.record_id, approval.kind);
         let title = approval.title.clone();
-        let (record, kind) = (approval.record_id, approval.kind);
-        let place = if approval.sensitive {
-            format!("{} \u{00B7} Sensitive", approval.space)
-        } else {
-            approval.space.to_string()
-        };
-        let used = if denied {
-            place
-        } else {
-            let read = approval.last_read_at.map_or_else(
-                || "Never read".to_string(),
-                |at| format!("Read {}", format_relative_past_ts(at)),
-            );
-            format!("{read} \u{00B7} {place}")
-        };
-        let (level, ends) = if denied {
-            let asked = format!(
-                "Asked to {}",
-                level_words(kind, approval.level).to_lowercase()
-            );
-            let ends = approval
-                .ends_at
-                .map(|at| format!("Can ask again {}", format_day_time_ts(at)));
-            (asked, ends.unwrap_or_default())
-        } else {
-            let ends = approval.ends_at.map_or_else(
-                || "Until you end it".to_string(),
-                |at| format!("Until {}", format_day_time_ts(at)),
-            );
-            (level_words(kind, approval.level).to_string(), ends)
-        };
-        let (button, label) = if denied {
-            ("Let it ask again", format!("Let it ask again for {title}"))
-        } else {
-            ("End", format!("End access to {title}"))
-        };
+        view! {
+            <span class="approval-name">
+                <RouteLink route on_navigate>
+                    <bdi>{title}</bdi>
+                </RouteLink>
+                <small title=approval.last_read_at.map(format_ts_iso)>{used}</small>
+            </span>
+        }
+    };
+    let row = move |approval: AgentApprovalView| {
+        let record = approval.record_id;
+        let read = approval.last_read_at.map_or_else(
+            || "Never read".to_string(),
+            |at| format!("Read {}", format_relative_past_ts(at)),
+        );
+        let ends = approval.ends_at.map_or_else(
+            || "Until you end it".to_string(),
+            |at| format!("Until {}", format_day_time_ts(at)),
+        );
         view! {
             <li>
-                <span class="approval-name">
-                    <RouteLink route=ConsoleRoute::record(record, kind) on_navigate>
-                        <bdi>{title}</bdi>
-                    </RouteLink>
-                    <small title=approval.last_read_at.map(format_ts_iso)>{used}</small>
-                </span>
-                <span class="approval-level">{level}</span>
+                {name(&approval, format!("{read} \u{00B7} {}", place(&approval)))}
+                <span class="approval-level">{level_words(approval.kind, approval.level)}</span>
                 <span class="approval-ends">{ends}</span>
                 <button
                     type="button"
-                    class="btn"
-                    class:btn-danger=!denied
-                    aria-label=label
+                    class="btn btn-danger"
+                    aria-label=format!("End access to {}", approval.title)
                     disabled=move || busy.get()
-                    on:click=move |_| {
-                        client.with_value(|(api, agent)| run(if denied {
-                            api.let_ask_again(agent, record)
-                        } else {
-                            api.end_approval(agent, record)
-                        }));
-                    }
+                    on:click=move |_| client.with_value(|(api, agent)| run(api.end_approval(agent, record)))
                 >
-                    {button}
+                    "End"
                 </button>
+            </li>
+        }
+    };
+    // During a pause no denial ends anything.
+    let ask_again = |at: Timestamp, paused: Option<Timestamp>| {
+        let at = paused.map_or(at, |until| until.max(at));
+        format!("Can ask again {}", format_day_time_ts(at))
+    };
+    let denied_row = move |denied: AgentApprovalView, paused: Option<Timestamp>| {
+        let asked = level_words(denied.kind, denied.level).to_lowercase();
+        view! {
+            <li>
+                {name(&denied, place(&denied))}
+                <span class="approval-level">{format!("Asked to {asked}")}</span>
+                <span class="approval-ends">{denied.ends_at.map(|at| ask_again(at, paused))}</span>
+            </li>
+        }
+    };
+    let denied_request = move |denied: DeniedRequestView, paused: Option<Timestamp>| {
+        view! {
+            <li>
+                <span class="approval-name"><bdi>{denied.about}</bdi></span>
+                <span class="approval-level">"Asked you to allow it"</span>
+                <span class="approval-ends">{ask_again(denied.ends_at, paused)}</span>
             </li>
         }
     };
@@ -156,14 +155,14 @@ pub(super) fn AgentApprovals(
                     let every = client.with_value(|(_, agent)| {
                         ConsoleRoute::Settings(SettingsRoute::agent_approvals(agent.clone()))
                     });
-                    let denied = if all { Vec::new() } else { list.denied };
+                    let can_ask = all || list.denied.is_empty() && list.denied_requests.is_empty() && list.paused_until.is_none();
                     view! {
                         {if empty {
                             view! { <p>"Nothing. It asks when it needs a record."</p> }.into_any()
                         } else {
                             view! {
                                 <ul class="approval-list">
-                                    {list.approvals.into_iter().map(|approval| row(approval, false)).collect_view()}
+                                    {list.approvals.into_iter().map(row).collect_view()}
                                 </ul>
                             }.into_any()
                         }}
@@ -190,16 +189,38 @@ pub(super) fn AgentApprovals(
                         } else {
                             ().into_any()
                         }}
-                        {(!denied.is_empty()).then(|| view! {
+                        {(!can_ask).then(|| view! {
                             <h2>"Not allowed"</h2>
+                            {list.paused_until.map(|until| view! {
+                                <p>
+                                    {format!("You denied 5 of its requests in one day, so it cannot ask for anything until {}.", format_day_time_ts(until))}
+                                </p>
+                            })}
                             <ul class="approval-list">
-                                {denied.into_iter().map(|approval| row(approval, true)).collect_view()}
+                                {list.denied.into_iter().map(|denied| denied_row(denied, list.paused_until)).collect_view()}
+                                {list.denied_requests.into_iter().map(|denied| denied_request(denied, list.paused_until)).collect_view()}
                             </ul>
+                            <button
+                                type="button"
+                                class="btn"
+                                disabled=move || busy.get()
+                                on:click=move |_| client.with_value(|(api, agent)| run(api.let_ask_again(agent)))
+                            >
+                                "Let it ask again"
+                            </button>
                         })}
                     }
                 }
             />
         </section>
+    }
+}
+
+fn place(approval: &AgentApprovalView) -> String {
+    if approval.sensitive {
+        format!("{} \u{00B7} Sensitive", approval.space)
+    } else {
+        approval.space.to_string()
     }
 }
 

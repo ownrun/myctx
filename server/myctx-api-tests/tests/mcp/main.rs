@@ -489,6 +489,56 @@ async fn assistants_change_several_records() -> Result<()> {
 }
 
 #[tokio::test]
+async fn the_page_names_what_matters_first() -> Result<()> {
+    with_server(async |env| sharing::the_page_names_what_matters_first(env).await).await
+}
+
+#[tokio::test]
+async fn the_earlier_title_is_the_one_of_the_person() -> Result<()> {
+    with_server(async |env| sharing::the_earlier_title_is_the_one_of_the_person(env).await).await
+}
+
+#[tokio::test]
+async fn who_gets_a_result() -> Result<()> {
+    with_server(async |env| sharing::who_gets_a_result(env).await).await
+}
+
+#[tokio::test]
+async fn sharing_during_a_restore() -> Result<()> {
+    with_server(async |env| sharing::sharing_during_a_restore(env).await).await
+}
+
+#[tokio::test]
+async fn what_leaves_a_circle_with_a_member() -> Result<()> {
+    with_server(async |env| sharing::what_leaves_a_circle_with_a_member(env).await).await
+}
+
+#[tokio::test]
+async fn nobody_is_renamed_during_an_answer() -> Result<()> {
+    with_server(async |env| sharing::nobody_is_renamed_during_an_answer(env).await).await
+}
+
+#[tokio::test]
+async fn a_new_role_is_a_change() -> Result<()> {
+    with_server(async |env| sharing::a_new_role_is_a_change(env).await).await
+}
+
+#[tokio::test]
+async fn two_answers_at_once() -> Result<()> {
+    with_server(async |env| sharing::two_answers_at_once(env).await).await
+}
+
+#[tokio::test]
+async fn an_answer_during_new_limits() -> Result<()> {
+    with_server(async |env| sharing::an_answer_during_new_limits(env).await).await
+}
+
+#[tokio::test]
+async fn asking_during_an_answer() -> Result<()> {
+    with_server(async |env| sharing::asking_during_an_answer(env).await).await
+}
+
+#[tokio::test]
 async fn assistants_look_into_sources() -> Result<()> {
     with_server(async |env| imports::assistants_look_into_sources(env).await).await
 }

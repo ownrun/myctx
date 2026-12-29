@@ -122,6 +122,15 @@ LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 $$;
 GRANT EXECUTE ON FUNCTION context.lock_circle(text) TO myctx_user;
 
+-- Lock a circle before a member leaves it, so that nobody shares one more record with it after the server has listed
+-- those that leave too. Only an owner could lock it with a plain FOR UPDATE.
+CREATE FUNCTION context.lock_circle_to_leave(p_name text) RETURNS void
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT FROM context.circles WHERE name = p_name AND context.my_circle_member_exists(p_name)
+    AND context.has_scope('sharing:write') AND context.agent_allows_circle(p_name) FOR UPDATE
+$$;
+GRANT EXECUTE ON FUNCTION context.lock_circle_to_leave(text) TO myctx_user;
+
 -- Take the records out of the circle that no owner is left for. They go home with the person who left.
 CREATE FUNCTION context.trg_circle_members_after_delete_detach() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, context AS $$
@@ -253,6 +262,11 @@ BEGIN
       RAISE EXCEPTION 'Cannot remove the last owner from circle %', OLD.circle
         USING ERRCODE = '23514', DETAIL = 'last_owner_protected';
     END IF;
+  END IF;
+  -- Somebody loses access, and records that nobody else owns leave the circle too.
+  IF context.is_assistant() THEN
+    RAISE EXCEPTION 'Only a person can remove a member of circle %', OLD.circle
+      USING ERRCODE = '42501', DETAIL = 'person_required';
   END IF;
 
   RETURN OLD;

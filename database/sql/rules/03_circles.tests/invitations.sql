@@ -40,8 +40,8 @@ BEGIN
     PERFORM pg_temp.same('invite with an ordinary ' || kind, pg_temp.refusal(invite), 'allowed');
     UPDATE context.circles SET archived_at = now() WHERE name = 'ci_home';
     PERFORM pg_temp.same('restore with an ordinary ' || kind, pg_temp.refusal(restore), 'allowed');
+    PERFORM pg_temp.console(mom);
     DELETE FROM context.circle_members WHERE circle = 'ci_home' AND user_id = lee;
-    PERFORM pg_temp.same('remove a member', FOUND::text, 'true');
 
     PERFORM pg_temp.console(dad);
     PERFORM pg_temp.sensitive(item);

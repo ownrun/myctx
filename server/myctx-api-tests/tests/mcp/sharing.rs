@@ -3,10 +3,8 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use http::{Method, StatusCode};
-use myctx_caller::Caller;
-use myctx_requests::{Requests, take_assistants, take_reads};
 use myctx_test_support::fixtures::{TestServer, WebClient, json_arr, json_str, shown};
-use myctx_types::{AgentId, ApprovalTime, EffectiveScopes, RecordKind, RecordUuid};
+use myctx_types::{ApprovalTime, RecordKind, RecordUuid};
 use serde_json::{Value, json};
 
 use crate::saving::set_level;
@@ -149,7 +147,8 @@ pub async fn owner_actions(env: &TestServer) -> Result<()> {
                 .await?;
             assert_eq!(revision().await?, before);
             alice.answer_change(&refused, true).await?;
-            env.tool_ok(&alice_jwt, tool, args).await?;
+            let done = result_of(env, &alice_jwt, tool, &refused).await?;
+            assert_eq!(done["records"][0]["changed"], true, "{done}");
         }
         let shown = record(&alice, id).await?;
         assert_eq!(shown["space"], json!(env.alice_space), "{shown}");
@@ -159,10 +158,9 @@ pub async fn owner_actions(env: &TestServer) -> Result<()> {
         env.tool_ok(&alice_jwt, tool, args.clone()).await?;
         args["action"] = json!("restore");
         let refused = env
-            .tool_err(&alice_jwt, tool, args.clone(), "PERSON_REQUIRED")
+            .tool_err(&alice_jwt, tool, args, "PERSON_REQUIRED")
             .await?;
         alice.answer_change(&refused, true).await?;
-        env.tool_ok(&alice_jwt, tool, args).await?;
         assert!(record(&alice, id).await?["archived_at"].is_null());
 
         let args = json!({
@@ -173,13 +171,44 @@ pub async fn owner_actions(env: &TestServer) -> Result<()> {
             .await?;
         alice.answer_change(&refused, true).await?;
         assert_eq!(record(&alice, id).await?["sensitive"], json!(false));
-        // Repeating the call uses up the answer, so making it ordinary once more needs a new one.
-        env.tool_ok(&alice_jwt, tool, args.clone()).await?;
+        // The answer is used up, so making it ordinary once more needs a new one.
         alice.set_sensitive(&id.to_string(), true).await?;
         env.tool_err(&alice_jwt, tool, args, "PERSON_REQUIRED")
             .await?;
     }
     Ok(())
+}
+
+/// The page of a `PERSON_REQUIRED`.
+fn question(refused: &Value) -> Result<String> {
+    let url = json_str(&refused["error"]["details"], "approval_url")?;
+    Ok(format!(
+        "/api/questions/{}",
+        WebClient::approval_id_from_url(url)?
+    ))
+}
+
+fn request_id(refused: &Value) -> Value {
+    refused["error"]["details"]["request_id"].clone()
+}
+
+/// What an assistant learns after the person allowed it.
+async fn result_of(env: &TestServer, jwt: &str, tool: &str, refused: &Value) -> Result<Value> {
+    env.tool_ok(jwt, tool, only_result(tool, refused)).await
+}
+
+/// The other arguments do not matter, but the schema wants some of them.
+fn only_result(tool: &str, refused: &Value) -> Value {
+    let action = match tool {
+        "manage_assistant" => "list",
+        "manage_record_access" => "leave",
+        _ => "archive",
+    };
+    let mut call = json!({ "action": action, "reason": "test", "request_id": request_id(refused) });
+    if tool == "manage_circle" {
+        call["circle"] = json!("vaults");
+    }
+    call
 }
 
 /// The person sees what the server would do, and allows exactly that or nothing.
@@ -193,13 +222,6 @@ pub async fn asking_for_a_change(env: &TestServer) -> Result<()> {
     alice.set_sensitive(&id.to_string(), true).await?;
     let share = |member: &str, role: &str| json!({ "id": id, "action": "add_member", "member": member, "role": role, "reason": "Bob waters the plants" });
     let access = "manage_record_access";
-    let question = |refused: &Value| -> Result<String> {
-        let url = json_str(&refused["error"]["details"], "approval_url")?;
-        Ok(format!(
-            "/api/questions/{}",
-            WebClient::approval_id_from_url(url)?
-        ))
-    };
 
     // What cannot work is refused at once, so the person gets no question about it.
     env.tool_err(&jwt, access, share("nobody", "read"), "NOT_FOUND")
@@ -239,6 +261,17 @@ pub async fn asking_for_a_change(env: &TestServer) -> Result<()> {
             .is_some_and(|line| line.ends_with(" can only read it.")),
         "{shown}"
     );
+    let reason = "It needs you, because it is about something sensitive.";
+    assert_eq!(shown["change"]["reason"], reason);
+    let listed = &shown["change"]["records"][0];
+    assert_eq!(
+        (
+            &listed["sensitive"],
+            &listed["by_assistant"],
+            &listed["title_before"]
+        ),
+        (&json!(true), &Value::Null, &Value::Null)
+    );
     // Looking changes nothing, and nobody else sees the question.
     bob.get_status(&path(id), StatusCode::NOT_FOUND).await?;
     bob.get_status(&path_of, StatusCode::NOT_FOUND).await?;
@@ -261,13 +294,20 @@ pub async fn asking_for_a_change(env: &TestServer) -> Result<()> {
     bob.get_status(&path(id), StatusCode::OK).await?;
     alice.get_status(&path_of, StatusCode::NOT_FOUND).await?;
 
-    // It is told once that this is done. If the person takes it back, the same call asks again.
-    let done = env
-        .tool_ok(&jwt, access, share(&env.bob_role, "read"))
-        .await?;
-    assert_eq!(done["status"], "done", "{done}");
+    // The ID returns the result as often as the assistant asks. If the person takes the access back, only a call
+    // without it asks again.
+    let revision = record(&alice, id).await?["revision"].clone();
+    let done = result_of(env, &jwt, access, &refused).await?;
+    assert_eq!(
+        done,
+        json!({ "allowed": true, "records": [
+            { "id": id, "kind": "document", "title": "Alarm", "revision": revision, "changed": true }
+        ] })
+    );
     let direct = format!("{}/members/{}", path(id), env.bob_role);
     alice.delete_json(&direct, None, StatusCode::OK).await?;
+    assert_eq!(result_of(env, &jwt, access, &refused).await?, done);
+    bob.get_status(&path(id), StatusCode::NOT_FOUND).await?;
     let again = env
         .tool_err(
             &jwt,
@@ -302,9 +342,17 @@ pub async fn asking_for_a_change(env: &TestServer) -> Result<()> {
     alice.answer_change(&refused, false).await?;
     let leave =
         json!({ "id": id, "action": "remove_member", "member": env.bob_role, "reason": "test" });
-    let denied = env.tool_err(&jwt, access, leave, "PERSON_REQUIRED").await?;
-    assert_eq!(denied["error"]["details"]["status"], "denied", "{denied}");
-    assert!(denied["error"]["details"]["approval_url"].is_null());
+    let denied = env.tool_err(&jwt, access, leave, "REQUEST_DENIED").await?;
+    let details = &denied["error"]["details"];
+    assert!(details["ends_at"].is_string(), "{denied}");
+    let agents = alice.get_json("/api/agents").await?;
+    let console = format!("/?tab=agents&agent={}", json_str(&agents[0], "id")?);
+    assert_eq!(details["console_url"], env.url(&console));
+    assert!(details["approval_url"].is_null() && details["request_id"].is_null());
+    let mut same = share(&env.kid_role, "read");
+    same["request_id"] = request_id(&refused);
+    let result = env.tool_err(&jwt, access, same, "REQUEST_DENIED").await?;
+    assert_eq!(result["error"]["details"], *details);
     bob.get_status(&path(id), StatusCode::OK).await?;
     assert_eq!(alice.get_json("/api/questions").await?, json!([]));
 
@@ -325,11 +373,15 @@ pub async fn asking_for_a_change(env: &TestServer) -> Result<()> {
         .await?;
     let change = alice.answer_change(&refused, true).await?;
     assert_eq!(change["effects"], json!(["You can no longer open it."]));
-    let done = env.tool_ok(&jwt, access, leave).await?;
-    assert_eq!(done["status"], "done", "{done}");
+    assert_eq!(
+        change["lasting"],
+        json!(["You cannot give yourself access again. Only an owner can."])
+    );
+    let done = result_of(env, &jwt, access, &refused).await?;
+    assert_eq!(done["records"], json!([{ "id": joint }]), "{done}");
 
-    // An old page to make something ordinary does not even send the new text to PostgreSQL. Without this function,
-    // that would be an internal error and not a conflict.
+    // A page that would not do what it showed does not even send the text to PostgreSQL. Without this function, that would
+    // be an internal error and not a conflict.
     let diary = add(env, RecordKind::Document, "Diary").await?;
     alice.set_sensitive(&diary.to_string(), true).await?;
     let mark = json!({ "ids": [diary], "action": "mark_ordinary", "reason": "test" });
@@ -338,9 +390,13 @@ pub async fn asking_for_a_change(env: &TestServer) -> Result<()> {
         .await?;
     let page = question(&refused)?;
     let old = alice.get_json(&page).await?["change"]["seen"].clone();
-    let edit = json!({ "body": "Written later", "expected_revision": record(&alice, diary).await?["revision"] });
+    let bobs = json!({ "member": env.bob_role, "role": "read", "confirm_share_sensitive": true });
     alice
-        .req_json(Method::PATCH, &path(diary), Some(edit), StatusCode::OK)
+        .post_status(
+            &format!("{}/members", path(diary)),
+            bobs,
+            StatusCode::CREATED,
+        )
         .await?;
     let rename = async |from: &str, to: &str| {
         let sql =
@@ -356,11 +412,7 @@ pub async fn asking_for_a_change(env: &TestServer) -> Result<()> {
     rename("texts_to_convert_later", "texts_to_convert").await?;
     assert_eq!(record(&alice, diary).await?["sensitive"], true);
     alice.answer_change(&refused, true).await?;
-    let shown = record(&alice, diary).await?;
-    assert_eq!(
-        (&shown["sensitive"], &shown["body"]),
-        (&json!(false), &json!("Written later"))
-    );
+    assert_eq!(record(&alice, diary).await?["sensitive"], false);
 
     // A circle that shows something sensitive opens to more people only if the person allows it.
     let safe = add(env, RecordKind::Document, "Safe").await?;
@@ -394,6 +446,7 @@ pub async fn asking_for_a_change(env: &TestServer) -> Result<()> {
             .is_some_and(|line| line.contains("also what is sensitive")),
         "{change}"
     );
+    assert_eq!(change["records"][0]["title"], "Safe", "{change}");
     bob.get_status(&path(safe), StatusCode::OK).await?;
     env.tool_ok(&jwt, "manage_circle", circle("archive"))
         .await?;
@@ -451,16 +504,17 @@ pub async fn asking_about_assistants(env: &TestServer) -> Result<()> {
         .await?;
     alice.set_sensitive(&id.to_string(), true).await?;
     alice.get_status(&path(id), StatusCode::OK).await?;
-    alice.answer_change(&ask(&reads).await?, true).await?;
-    let read = env.tool_ok(&jwt, tool, reads.clone()).await?;
+    let refused = ask(&reads).await?;
+    alice.answer_change(&refused, true).await?;
+    let read = result_of(env, &jwt, tool, &refused).await?;
     assert_eq!(read["reads"][0]["member"], json!(env.alice_role), "{read}");
-    // It gets this once.
+    // Without the ID it asks again.
     ask(&reads).await?;
 
     let refused = ask(&call("list")).await?;
     let change = alice.answer_change(&refused, true).await?;
     assert!(!change.to_string().contains("Alarm"), "{change}");
-    let list = env.tool_ok(&jwt, tool, call("list")).await?;
+    let list = result_of(env, &jwt, tool, &refused).await?;
     let own = json_arr(&list, "assistants")?
         .iter()
         .find(|assistant| assistant["you"] == true)
@@ -468,25 +522,19 @@ pub async fn asking_about_assistants(env: &TestServer) -> Result<()> {
         .clone();
     assert_eq!(own["level"], "edit", "{own}");
 
-    // Whatever a tool does, the server reads this only once for each click.
-    let agent = AgentId::try_new(json_str(&own, "id")?)?;
-    let scopes = EffectiveScopes::console_full().with_agent(Some(agent));
-    #[expect(clippy::disallowed_methods, reason = "a test")]
-    let caller = Caller::new(env.alice_id, scopes, "test");
-    let requests = Requests::new(env.pools.clone());
-    let unasked = take_reads(&requests, &caller, id).await?;
-    assert!(unasked.is_none(), "{unasked:?}");
-    alice
-        .answer_change(&ask(&call("list")).await?, true)
+    // It has 10 minutes to read this.
+    sqlx::query("UPDATE context.action_requests SET answer_until = now() WHERE id = $1::uuid")
+        .bind(request_id(&refused).as_str())
+        .execute(&env.ephemeral_admin_pool)
         .await?;
-    for allowed in [true, false] {
-        let list = take_assistants(&requests, &caller, 1).await?;
-        assert_eq!(list.is_some(), allowed);
-    }
+    env.tool_err(&jwt, tool, only_result(tool, &refused), "NOT_FOUND")
+        .await?;
 
-    let sign_ins = call("list_sign_ins");
-    alice.answer_change(&ask(&sign_ins).await?, true).await?;
-    env.tool_ok(&jwt, tool, sign_ins).await?;
+    let refused = ask(&call("list_sign_ins")).await?;
+    env.tool_err(&jwt, tool, only_result(tool, &refused), "PERSON_REQUIRED")
+        .await?;
+    alice.answer_change(&refused, true).await?;
+    result_of(env, &jwt, tool, &refused).await?;
     let link = env.tool_ok(&jwt, tool, call("sign_out")).await?;
     assert_eq!(link["console_url"], env.url("/?tab=auth"));
 
@@ -509,11 +557,13 @@ pub async fn asking_about_assistants(env: &TestServer) -> Result<()> {
     env.tool_err(&jwt, tool, limits.clone(), "INVALID_INPUT")
         .await?;
     limits["level"] = json!("edit");
-    env.tool_err(&jwt, tool, limits.clone(), "INVALID_INPUT")
-        .await?;
+    // It has that already. The person sees it, and can only deny it.
+    let same = alice.get_json(&question(&ask(&limits).await?)?).await?;
+    assert!(same["change"]["seen"].is_null(), "{same}");
     limits["level"] = json!("read");
     limits["record_ids"] = json!([id]);
-    let change = alice.answer_change(&ask(&limits).await?, true).await?;
+    let refused = ask(&limits).await?;
+    let change = alice.answer_change(&refused, true).await?;
     assert_eq!(
         change["effects"],
         json!([
@@ -521,8 +571,9 @@ pub async fn asking_about_assistants(env: &TestServer) -> Result<()> {
             format!("It finds only \"Alarm\" in {}.", env.alice_space),
         ])
     );
-    let done = env.tool_ok(&jwt, tool, limits).await?;
-    assert_eq!(done["status"], "done");
+    // It still gets the result with its new limits.
+    let done = result_of(env, &jwt, tool, &refused).await?;
+    assert_eq!(done, json!({ "allowed": true, "records": [] }));
     let now = env.tool_ok(&jwt, "orient", json!({})).await?;
     assert_eq!(
         (&now["level"], &now["selected_only"]),
@@ -537,27 +588,44 @@ pub async fn asking_about_assistants(env: &TestServer) -> Result<()> {
             StatusCode::CREATED,
         )
         .await?;
-    let mut answers = Vec::new();
-    for (field, name) in [
-        ("circles", json!("vaults")),
-        ("circles", json!("nothing-here")),
-        ("record_ids", json!(hidden)),
-        ("record_ids", json!(RecordUuid::now_v7())),
+    // It always gets a link. Only the person learns what is not there, and can only deny that.
+    let missing = RecordUuid::now_v7();
+    for (field, name, problem) in [
+        ("circles", json!("vaults"), None),
+        (
+            "circles",
+            json!("nothing-here"),
+            Some("nothing-here".into()),
+        ),
+        ("record_ids", json!(hidden), None),
+        ("record_ids", json!(missing), Some(missing.to_string())),
     ] {
         let mut limits = call("set_access");
         limits[field] = json!([name]);
-        answers.push(env.tool_err(&jwt, tool, limits, "NOT_FOUND").await?);
+        let refused = ask(&limits).await?;
+        let details = refused["error"]["details"].as_object().context("details")?;
+        assert_eq!(
+            details.keys().collect::<Vec<_>>(),
+            ["approval_url", "ends_at", "request_id"],
+            "{refused}"
+        );
+        let shown = alice.get_json(&question(&refused)?).await?["change"].clone();
+        assert_eq!(shown["seen"].is_null(), problem.is_some(), "{shown}");
+        if let Some(problem) = problem {
+            assert!(shown["effects"].to_string().contains(&problem), "{shown}");
+        }
     }
-    assert!(
-        answers.iter().all(|answer| *answer == answers[0]),
-        "{answers:?}"
-    );
-    assert_eq!(alice.get_json("/api/questions").await?, json!([]));
-    // What it finds, it can name.
-    let mut more = call("set_access");
-    more["record_ids"] = json!([id]);
-    more["level"] = json!("edit");
-    ask(&more).await?;
+    // Another order is the same request.
+    let mut several = call("set_access");
+    several["circles"] = json!(["vaults", "family"]);
+    let first = question(&ask(&several).await?)?;
+    several["circles"] = json!(["family", "vaults", "family"]);
+    assert_eq!(question(&ask(&several).await?)?, first);
+    // A selection does not go together with everything.
+    let mut both = call("set_access");
+    both["selected_only"] = json!(false);
+    both["circles"] = json!(["vaults"]);
+    env.tool_err(&jwt, tool, both, "INVALID_INPUT").await?;
 
     // It learns nothing about the others now.
     let mut other = call("end_approvals");
@@ -605,8 +673,7 @@ pub async fn asking_about_another_assistant(env: &TestServer) -> Result<()> {
             .await
     };
     let refused = ask().await?;
-    let url = json_str(&refused["error"]["details"], "approval_url")?;
-    let page = format!("/api/questions/{}", WebClient::approval_id_from_url(url)?);
+    let page = question(&refused)?;
     let old = alice.get_json(&page).await?["change"].clone();
     let line =
         "It can find, read and change ordinary documents and files. Until now: find and read.";
@@ -1492,31 +1559,597 @@ pub async fn assistants_change_several(env: &TestServer) -> Result<()> {
     for (id, sensitive) in [(document, true), (engine, false), (loose, false)] {
         assert_eq!(get(id).await?["sensitive"], sensitive);
     }
-    // The repeated call uses up the answer, also in another order than the stored one.
-    let answers = async || {
-        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM context.action_requests")
-            .fetch_one(&env.ephemeral_admin_pool)
-            .await
-    };
-    assert_eq!(answers().await?, 1);
-    env.tool_ok(&jwt, "manage_record", ordinary).await?;
-    assert_eq!(answers().await?, 0);
+    let done = result_of(env, &jwt, "manage_record", &asked).await?;
+    assert_eq!(changed(&done)?, [true; 2]);
     Ok(())
 }
 
 /// Wait until somebody waits for a lock of this transaction.
 async fn somebody_waits_for(env: &TestServer, holder: &mut sqlx::PgConnection) -> Result<()> {
+    waits_for(env, holder, 1).await
+}
+
+async fn waits_for(env: &TestServer, holder: &mut sqlx::PgConnection, count: i64) -> Result<()> {
     let holder: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
         .fetch_one(holder)
         .await?;
     while !sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted AND $1 = ANY(pg_blocking_pids(pid)))",
+        "SELECT count(DISTINCT pid) >= $2 FROM pg_locks WHERE NOT granted AND $1 = ANY(pg_blocking_pids(pid))",
     )
     .bind(holder)
+    .bind(count)
     .fetch_one(&env.ephemeral_admin_pool)
     .await?
     {
         tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    Ok(())
+}
+
+/// An assistant cannot hide what the person allows: the page has the title from before, and the sensitive records first.
+pub async fn the_page_names_what_matters_first(env: &TestServer) -> Result<()> {
+    let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
+    let plain = add(env, RecordKind::Document, "Aquarium").await?;
+    let codes = add(env, RecordKind::Document, "Safe code").await?;
+    let rename = async |title: &str| -> Result<()> {
+        let revision = &record(&alice, codes).await?["revision"];
+        let save =
+            json!({ "id": codes, "title": title, "expected_revision": revision, "reason": "test" });
+        env.tool_ok(&jwt, "save_record", save).await?;
+        Ok(())
+    };
+    // Also if it changes it twice.
+    rename("Draft").await?;
+    rename("Shopping").await?;
+    alice.set_sensitive(&codes.to_string(), true).await?;
+    let share = json!({
+        "ids": [plain, codes], "action": "add_member", "member": env.bob_role, "role": "owner", "reason": "test"
+    });
+    let access = "manage_record_access";
+    let refused = env.tool_err(&jwt, access, share, "PERSON_REQUIRED").await?;
+    let look = async || {
+        let shown = alice.get_json(&question(&refused)?).await?;
+        anyhow::Ok(shown["change"].clone())
+    };
+    let change = look().await?;
+    let named: Vec<_> = json_arr(&change, "records")?
+        .iter()
+        .map(|record| {
+            (
+                &record["title"],
+                &record["sensitive"],
+                &record["title_before"],
+            )
+        })
+        .collect();
+    assert_eq!(
+        named,
+        [
+            (&json!("Shopping"), &json!(true), &json!("Safe code")),
+            (&json!("Aquarium"), &json!(false), &Value::Null),
+        ]
+    );
+    assert!(change["records"][0]["by_assistant"].is_string(), "{change}");
+    let lasting = json!([format!(
+        "You cannot take them away from {} again.",
+        person_label(&change)?
+    )]);
+    assert_eq!(change["lasting"], lasting, "{change}");
+    // A change of the assistant from long ago is not worth it.
+    sqlx::query("UPDATE context.record_versions SET created_at = created_at - interval '8 days' WHERE record_id = $1")
+        .bind(codes.as_uuid())
+        .execute(&env.ephemeral_admin_pool)
+        .await?;
+    let later = look().await?;
+    assert!(later["records"][0]["title_before"].is_null(), "{later}");
+    assert!(later["records"][0]["by_assistant"].is_string(), "{later}");
+
+    // Going back shows the version itself.
+    let revision = &record(&alice, codes).await?["revision"];
+    let back = json!({
+        "id": codes, "action": "restore_version", "version": 1, "expected_revision": revision, "reason": "test"
+    });
+    let refused = env
+        .tool_err(&jwt, "manage_record", back, "PERSON_REQUIRED")
+        .await?;
+    let shown = alice.get_json(&question(&refused)?).await?;
+    assert_eq!(shown["change"]["records"][0]["version"], 1, "{shown}");
+
+    // Making it ordinary is about the record that the assistant asked for, not about a later one.
+    let mark = json!({ "ids": [codes], "action": "mark_ordinary", "reason": "test" });
+    let refused = env
+        .tool_err(&jwt, "manage_record", mark, "PERSON_REQUIRED")
+        .await?;
+    let page = question(&refused)?;
+    let change = alice.get_json(&page).await?["change"].clone();
+    assert!(
+        change["effects"][0]
+            .as_str()
+            .is_some_and(|line| line.contains("share it with anybody on this server")),
+        "{change}"
+    );
+    assert_eq!(json_arr(&change, "lasting")?.len(), 1, "{change}");
+    let edit = json!({ "body": "Written later", "expected_revision": revision });
+    alice
+        .req_json(Method::PATCH, &path(codes), Some(edit), StatusCode::OK)
+        .await?;
+    let seen = json!({ "seen": change["seen"] });
+    alice
+        .post_status(&page, seen, StatusCode::NOT_FOUND)
+        .await?;
+    env.tool_err(
+        &jwt,
+        "manage_record",
+        only_result("manage_record", &refused),
+        "NOT_FOUND",
+    )
+    .await?;
+    assert_eq!(record(&alice, codes).await?["sensitive"], true);
+    Ok(())
+}
+
+/// `Bob (bob)`, from the title of the change.
+fn person_label(change: &Value) -> Result<&str> {
+    json_str(change, "title")?
+        .strip_prefix("Make ")
+        .and_then(|rest| rest.split(" an owner of ").next())
+        .context("a name in the title")
+}
+
+/// Of two answers at once, one counts.
+pub async fn two_answers_at_once(env: &TestServer) -> Result<()> {
+    let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
+    let id = add(env, RecordKind::Document, "Alarm").await?;
+    alice.set_sensitive(&id.to_string(), true).await?;
+    let share = json!({
+        "action": "link_circle", "id": id, "circle": "family", "reason": "test"
+    });
+    let refused = env
+        .tool_err(&jwt, "manage_record_access", share, "PERSON_REQUIRED")
+        .await?;
+    let page = question(&refused)?;
+    let seen = json!({ "seen": alice.get_json(&page).await?["change"]["seen"] });
+    // Both wait for the lock of the person, so each has seen the request open.
+    let mut held = env.ephemeral_admin_pool.begin().await?;
+    sqlx::query(LOCK_PERSON)
+        .bind(env.alice_id.as_uuid())
+        .execute(&mut *held)
+        .await?;
+    let answer = async || {
+        let response = alice.api(Method::POST, &page, Some(seen.clone())).await?;
+        anyhow::Ok(response.status())
+    };
+    let release = async {
+        waits_for(env, &mut held, 2).await?;
+        held.rollback().await?;
+        anyhow::Ok(())
+    };
+    let (first, second, ()) = tokio::time::timeout(Duration::from_secs(20), async {
+        tokio::try_join!(answer(), answer(), release)
+    })
+    .await??;
+    let mut both = [first, second];
+    both.sort_unstable();
+    assert_eq!(both, [StatusCode::OK, StatusCode::NOT_FOUND]);
+    let allowed: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM mcp.auth_audit_log WHERE action = 'request.allow'",
+    )
+    .fetch_one(&env.ephemeral_admin_pool)
+    .await?;
+    assert_eq!(allowed, 1);
+    Ok(())
+}
+
+/// A click that waits while the person changes the limits allows nothing afterwards.
+pub async fn an_answer_during_new_limits(env: &TestServer) -> Result<()> {
+    let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
+    let id = add(env, RecordKind::Document, "Alarm").await?;
+    alice.set_sensitive(&id.to_string(), true).await?;
+    let share = json!({
+        "action": "link_circle", "id": id, "circle": "family", "reason": "test"
+    });
+    let refused = env
+        .tool_err(&jwt, "manage_record_access", share, "PERSON_REQUIRED")
+        .await?;
+    let page = question(&refused)?;
+    let seen = json!({ "seen": alice.get_json(&page).await?["change"]["seen"] });
+    // What saving new limits does: the lock of the person, and then the settings.
+    let mut saving = env.ephemeral_admin_pool.begin().await?;
+    sqlx::query(LOCK_PERSON)
+        .bind(env.alice_id.as_uuid())
+        .execute(&mut *saving)
+        .await?;
+    sqlx::query("UPDATE context.agents SET access_revision = access_revision + 1")
+        .execute(&mut *saving)
+        .await?;
+    let save = async {
+        waits_for(env, &mut saving, 1).await?;
+        saving.commit().await?;
+        anyhow::Ok(())
+    };
+    let answer = alice.post_status(&page, seen, StatusCode::NOT_FOUND);
+    tokio::time::timeout(Duration::from_secs(20), async {
+        tokio::try_join!(save, answer)
+    })
+    .await??;
+    let linked: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM context.record_circles WHERE record_id = $1")
+            .bind(id.as_uuid())
+            .fetch_one(&env.ephemeral_admin_pool)
+            .await?;
+    assert_eq!(linked, 0);
+    let result = only_result("manage_record_access", &refused);
+    env.tool_err(&jwt, "manage_record_access", result, "NOT_FOUND")
+        .await?;
+    Ok(())
+}
+
+/// The assistant asks while the person denies the same. It does not get a second link.
+pub async fn asking_during_an_answer(env: &TestServer) -> Result<()> {
+    let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
+    let id = add(env, RecordKind::Document, "Alarm").await?;
+    alice.set_sensitive(&id.to_string(), true).await?;
+    let share = json!({
+        "action": "link_circle", "id": id, "circle": "family", "reason": "test"
+    });
+    let access = "manage_record_access";
+    let refused = env
+        .tool_err(&jwt, access, share.clone(), "PERSON_REQUIRED")
+        .await?;
+    let mut denying = env.ephemeral_admin_pool.begin().await?;
+    sqlx::query(LOCK_PERSON)
+        .bind(env.alice_id.as_uuid())
+        .execute(&mut *denying)
+        .await?;
+    sqlx::query(
+        "UPDATE context.action_requests SET denied_at = now(), answer_until = now() + interval '1 day' WHERE id = $1::uuid",
+    )
+    .bind(request_id(&refused).as_str())
+    .execute(&mut *denying)
+    .await?;
+    let deny = async {
+        waits_for(env, &mut denying, 1).await?;
+        denying.commit().await?;
+        anyhow::Ok(())
+    };
+    let ask = env.tool_err(&jwt, access, share, "REQUEST_DENIED");
+    tokio::time::timeout(Duration::from_secs(20), async {
+        tokio::try_join!(deny, ask)
+    })
+    .await??;
+    let requests: i64 = sqlx::query_scalar("SELECT count(*) FROM context.action_requests")
+        .fetch_one(&env.ephemeral_admin_pool)
+        .await?;
+    assert_eq!(requests, 1);
+    Ok(())
+}
+
+/// The earlier title is the last one that a person has saved, whatever assistants did in between.
+pub async fn the_earlier_title_is_the_one_of_the_person(env: &TestServer) -> Result<()> {
+    let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
+    let (person, assistant) = (false, true);
+    let cases = [
+        (
+            add(env, RecordKind::Document, "Shopping").await?,
+            vec![
+                (assistant, json!({ "body": "Milk" })),
+                (person, json!({ "title": "Safe code" })),
+                (assistant, json!({ "title": "Shopping" })),
+            ],
+            json!("Safe code"),
+        ),
+        (
+            add(env, RecordKind::File, "safe-code.txt").await?,
+            vec![(assistant, json!({ "title": "shopping.txt" }))],
+            json!("safe-code.txt"),
+        ),
+        (
+            {
+                let new = json!({ "title": "Bank account", "body": "1", "reason": "test" });
+                let added = env.tool_ok(&jwt, "save_record", new).await?;
+                RecordUuid::parse(json_str(&added, "id")?)?
+            },
+            vec![
+                (person, json!({ "body": "2" })),
+                (assistant, json!({ "title": "Shopping" })),
+            ],
+            json!("Bank account"),
+        ),
+        // Alice knows about her own new title.
+        (
+            add(env, RecordKind::Document, "Tax return").await?,
+            vec![
+                (assistant, json!({ "body": "Paid" })),
+                (person, json!({ "title": "Taxes" })),
+            ],
+            Value::Null,
+        ),
+    ];
+    for (id, changes, before) in cases {
+        for (by_assistant, mut change) in changes {
+            change["expected_revision"] = record(&alice, id).await?["revision"].clone();
+            if by_assistant {
+                change["id"] = json!(id);
+                change["reason"] = json!("test");
+                env.tool_ok(&jwt, "save_record", change).await?;
+            } else {
+                alice
+                    .req_json(Method::PATCH, &path(id), Some(change), StatusCode::OK)
+                    .await?;
+            }
+        }
+        alice.set_sensitive(&id.to_string(), true).await?;
+        let share = json!({ "action": "add_member", "id": id, "member": env.bob_role, "role": "read", "reason": "test" });
+        let refused = env
+            .tool_err(&jwt, "manage_record_access", share, "PERSON_REQUIRED")
+            .await?;
+        let shown = alice.get_json(&question(&refused)?).await?;
+        assert_eq!(
+            shown["change"]["records"][0]["title_before"], before,
+            "{shown}"
+        );
+    }
+    Ok(())
+}
+
+/// Nobody but the assistant that asked gets a result. With 5 open links there is no 6th.
+pub async fn who_gets_a_result(env: &TestServer) -> Result<()> {
+    let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
+    let access = "manage_record_access";
+    let share = async |title: &str| -> Result<(RecordUuid, Value)> {
+        let id = add(env, RecordKind::Document, title).await?;
+        alice.set_sensitive(&id.to_string(), true).await?;
+        let call = json!({ "action": "add_member", "id": id, "member": env.bob_role, "role": "read", "reason": "test" });
+        Ok((id, call))
+    };
+    let (document, call) = share("Passport").await?;
+    let file = add_scan(env, "scan.txt", Some(document)).await?;
+    let refused = env.tool_err(&jwt, access, call, "PERSON_REQUIRED").await?;
+    for title in ["Visa", "Alarm", "Diary", "Lease"] {
+        let (_, call) = share(title).await?;
+        env.tool_err(&jwt, access, call, "PERSON_REQUIRED").await?;
+    }
+    let (_, call) = share("Bank").await?;
+    let many = env
+        .tool_err(&jwt, access, call, "TOO_MANY_REQUESTS")
+        .await?;
+    assert_eq!(
+        many["error"]["details"],
+        json!({ "console_url": env.url("/?tab=agents") })
+    );
+
+    alice.answer_change(&refused, true).await?;
+    let done = result_of(env, &jwt, access, &refused).await?;
+    assert_eq!(
+        done["files_left_out"],
+        json!([{ "id": file, "title": "scan.txt", "sensitive": false }])
+    );
+    let other = env.rauthy.sign_client_token(
+        &env.url("/mcp"),
+        "rauthy-sub-alice",
+        "context:read context:write vault:read vault:write sharing:write",
+        "another-app",
+    )?;
+    for jwt in [other, env.bob_jwt()?] {
+        env.tool_err(
+            &jwt,
+            "manage_assistant",
+            only_result("manage_assistant", &refused),
+            "NOT_FOUND",
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// Alice restores something while she shares it in another tab. The page did not show the new person.
+pub async fn sharing_during_a_restore(env: &TestServer) -> Result<()> {
+    let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
+    let id = add(env, RecordKind::Document, "Alarm").await?;
+    alice.set_sensitive(&id.to_string(), true).await?;
+    let archive = json!({ "ids": [id], "action": "archive", "reason": "test" });
+    env.tool_ok(&jwt, "manage_record", archive).await?;
+    let archived = record(&alice, id).await?;
+    let restore = json!({ "ids": [id], "action": "restore", "reason": "test" });
+    let refused = env
+        .tool_err(&jwt, "manage_record", restore, "PERSON_REQUIRED")
+        .await?;
+    let page = question(&refused)?;
+    let seen = json!({ "seen": alice.get_json(&page).await?["change"]["seen"] });
+    let mut sharing = env.begin_user_tx(env.alice_id).await?;
+    sqlx::query(
+        "INSERT INTO context.record_members (record_id, user_id, role) VALUES ($1, $2, 'read')",
+    )
+    .bind(id.as_uuid())
+    .bind(env.bob_id.as_uuid())
+    .execute(&mut *sharing)
+    .await?;
+    let share = async {
+        somebody_waits_for(env, &mut sharing).await?;
+        sharing.commit().await?;
+        anyhow::Ok(())
+    };
+    let answer = alice.post_status(&page, seen, StatusCode::CONFLICT);
+    tokio::time::timeout(Duration::from_secs(20), async {
+        tokio::try_join!(share, answer)
+    })
+    .await??;
+    let now = record(&alice, id).await?;
+    assert!(now["archived_at"].is_string(), "{now}");
+    assert_eq!(now["revision"], archived["revision"]);
+    Ok(())
+}
+
+/// Bob takes home what only he owns. The page shows the sensitive ones first, and counts what it does not show.
+pub async fn what_leaves_a_circle_with_a_member(env: &TestServer) -> Result<()> {
+    let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
+    let member = format!("/api/circles/family/members/{}", env.bob_role);
+    let write = Some(json!({ "role": "write" }));
+    // Both own the circle, so only Bob can change his role.
+    env.bob_web()
+        .await?
+        .req_status(Method::PUT, &member, write, StatusCode::OK)
+        .await?;
+    env.add_document(env.alice_id, "family", "Alarm", false)
+        .await?;
+    env.add_document(env.bob_id, "family", "Zoo code", true)
+        .await?;
+    let add = "SELECT context.add_record('document', 'family', 'Note ' || n, p_body => 'x') FROM generate_series(1, $1) n";
+    let mut tx = env.begin_user_tx(env.bob_id).await?;
+    sqlx::query(add).bind(101).execute(&mut *tx).await?;
+    tx.commit().await?;
+
+    // Also if the account of the member is disabled.
+    sqlx::query("UPDATE context.users SET enabled = false WHERE id = $1")
+        .bind(env.bob_id.as_uuid())
+        .execute(&env.ephemeral_admin_pool)
+        .await?;
+    let remove = json!({ "action": "remove_member", "circle": "family", "member": env.bob_role, "reason": "test" });
+    let refused = env
+        .tool_err(&jwt, "manage_circle", remove, "PERSON_REQUIRED")
+        .await?;
+    let page = question(&refused)?;
+    let look = async || anyhow::Ok(alice.get_json(&page).await?["change"].clone());
+    let change = look().await?;
+    let records = json_arr(&change, "records")?;
+    assert_eq!(records.len(), 100);
+    assert_eq!(records[0]["title"], "Zoo code", "{change}");
+    let more = |count: u8| format!("There are {count} more, which are not listed.");
+    assert!(
+        json_arr(&change, "effects")?.contains(&json!(more(2))),
+        "{change}"
+    );
+    sqlx::query("UPDATE context.users SET enabled = true WHERE id = $1")
+        .bind(env.bob_id.as_uuid())
+        .execute(&env.ephemeral_admin_pool)
+        .await?;
+
+    // Another record takes the place of one that the page does not list, so it looks the same.
+    let mut swap = env.begin_user_tx(env.bob_id).await?;
+    sqlx::query("DELETE FROM context.record_circles WHERE record_id = (SELECT id FROM context.records WHERE title = 'Note 99')")
+        .execute(&mut *swap)
+        .await?;
+    sqlx::query("SELECT context.add_record('document', 'family', 'Note 999', p_body => 'x')")
+        .execute(&mut *swap)
+        .await?;
+    swap.commit().await?;
+    let seen = json!({ "seen": change["seen"] });
+    alice.post_status(&page, seen, StatusCode::CONFLICT).await?;
+    let mut change = change;
+    let mut now = look().await?;
+    let old = [&mut change, &mut now].map(|page| page["seen"].take());
+    assert_eq!(now, change);
+    assert_ne!(old[0], old[1]);
+
+    // Bob adds one more while Alice allows it. Nothing leaves that the page did not show.
+    let mut adding = env.begin_user_tx(env.bob_id).await?;
+    sqlx::query(add).bind(1).execute(&mut *adding).await?;
+    let finish = async {
+        somebody_waits_for(env, &mut adding).await?;
+        adding.commit().await?;
+        anyhow::Ok(())
+    };
+    let seen = json!({ "seen": old[1] });
+    let answer = alice.post_status(&page, seen, StatusCode::CONFLICT);
+    tokio::time::timeout(Duration::from_secs(20), async {
+        tokio::try_join!(finish, answer)
+    })
+    .await??;
+
+    let change = alice.answer_change(&refused, true).await?;
+    assert!(
+        json_arr(&change, "effects")?.contains(&json!(more(3))),
+        "{change}"
+    );
+    let left: Vec<String> = sqlx::query_scalar(
+        "SELECT r.title::text FROM context.record_circles l JOIN context.records r ON r.id = l.record_id WHERE l.circle = 'family'",
+    )
+    .fetch_all(&env.ephemeral_admin_pool)
+    .await?;
+    assert_eq!(left, ["Alarm"]);
+    Ok(())
+}
+
+/// The server finds Bob by his name, so nobody can take that name before the change is made.
+pub async fn nobody_is_renamed_during_an_answer(env: &TestServer) -> Result<()> {
+    let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
+    let id = add(env, RecordKind::Document, "Alarm").await?;
+    alice.set_sensitive(&id.to_string(), true).await?;
+    let share = json!({
+        "action": "add_member", "id": id, "member": env.bob_role, "role": "read", "reason": "test"
+    });
+    let refused = env
+        .tool_err(&jwt, "manage_record_access", share, "PERSON_REQUIRED")
+        .await?;
+    let page = question(&refused)?;
+    let seen = json!({ "seen": alice.get_json(&page).await?["change"]["seen"] });
+    let mut held = env.ephemeral_admin_pool.begin().await?;
+    sqlx::query(LOCK_RECORD)
+        .bind(id.as_uuid())
+        .execute(&mut *held)
+        .await?;
+    let rename = async {
+        somebody_waits_for(env, &mut held).await?;
+        // The lock of a new username.
+        let renamed = sqlx::query("SELECT FROM context.users WHERE id = $1 FOR UPDATE NOWAIT")
+            .bind(env.bob_id.as_uuid())
+            .execute(&env.ephemeral_admin_pool)
+            .await;
+        held.rollback().await?;
+        let code = renamed
+            .as_ref()
+            .err()
+            .and_then(sqlx::Error::as_database_error);
+        assert_eq!(
+            code.and_then(|err| err.code()).as_deref(),
+            Some("55P03"),
+            "{renamed:?}"
+        );
+        anyhow::Ok(())
+    };
+    let answer = alice.post_status(&page, seen, StatusCode::OK);
+    tokio::time::timeout(Duration::from_secs(20), async {
+        tokio::try_join!(rename, answer)
+    })
+    .await??;
+    Ok(())
+}
+
+/// Bob can write through the circle already. His own new role still counts, because he keeps it if he leaves.
+pub async fn a_new_role_is_a_change(env: &TestServer) -> Result<()> {
+    let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
+    let member = format!("/api/circles/family/members/{}", env.bob_role);
+    let write = Some(json!({ "role": "write" }));
+    // Both own the circle, so only Bob can change his role.
+    env.bob_web()
+        .await?
+        .req_status(Method::PUT, &member, write, StatusCode::OK)
+        .await?;
+    let id = add(env, RecordKind::Document, "Alarm").await?;
+    let bobs = json!({ "member": env.bob_role, "role": "read" });
+    alice
+        .post_status(&format!("{}/members", path(id)), bobs, StatusCode::CREATED)
+        .await?;
+    let family = json!({ "circle": "family", "access": "write" });
+    alice
+        .post_status(
+            &format!("{}/circles", path(id)),
+            family,
+            StatusCode::CREATED,
+        )
+        .await?;
+    alice.set_sensitive(&id.to_string(), true).await?;
+    let access = "manage_record_access";
+    let role = json!({
+        "action": "set_member_role", "id": id, "member": env.bob_role, "role": "write", "reason": "test"
+    });
+    for changed in [true, false] {
+        let refused = env
+            .tool_err(&jwt, access, role.clone(), "PERSON_REQUIRED")
+            .await?;
+        alice.answer_change(&refused, true).await?;
+        let done = result_of(env, &jwt, access, &refused).await?;
+        assert_eq!(done["records"][0]["changed"], changed, "{done}");
     }
     Ok(())
 }
@@ -1542,6 +2175,8 @@ async fn share_with_alice(env: &TestServer, id: RecordUuid, role: &str) -> Resul
     Ok(())
 }
 
+/// The first lock of an answer, a question and new limits.
+const LOCK_PERSON: &str = "SELECT pg_advisory_xact_lock(hashtextextended($1::uuid::text, 507))";
 const LOCK_RECORD: &str = "SELECT FROM context.records WHERE id = $1 FOR UPDATE NOWAIT";
 
 /// Bob can write to the circle, but does not own it. Archiving it locks the circle and then the approvals.

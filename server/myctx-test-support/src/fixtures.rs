@@ -522,7 +522,7 @@ max_initial_messages = 25
         let pools = DbPools::from_pools(admin.clone(), admin.clone(), timeout, timeout);
         let scopes = EffectiveScopes::console_full().for_background();
         #[expect(clippy::disallowed_methods, reason = "a caller of the tests")]
-        let caller = Caller::new(user_id, scopes, "test");
+        let caller = Caller::new(user_id, scopes, "console-ui");
         Ok(pools.begin_write_tx(&caller).await?)
     }
 

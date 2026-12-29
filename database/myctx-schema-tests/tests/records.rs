@@ -307,8 +307,10 @@ async fn the_upgrade_can_be_undone_while_the_old_tables_can_hold_everything(
             "INSERT INTO context.audit_log (table_name, action, space, record_id) VALUES ('context.records', 'UPDATE', 'mom', uuidv7())",
             "UPDATE context.agents SET level = 'read'",
             "UPDATE context.agents SET level = 'find'",
-            "UPDATE context.record_grants SET level = 'edit'",
-            "UPDATE context.record_grants SET ends_at = now()",
+            "INSERT INTO context.record_grants (user_id, agent_id, record_id, asked, level, granted_at)
+             SELECT a.user_id, a.agent_id, r.id, 'edit', 'edit', now() FROM context.agents a, context.records r WHERE r.title = 'lease.pdf'",
+            "INSERT INTO context.record_grants (user_id, agent_id, record_id, asked, level, granted_at, ends_at)
+             SELECT a.user_id, a.agent_id, r.id, 'read', 'read', now(), now() FROM context.agents a, context.records r WHERE r.title = 'lease.pdf'",
             "UPDATE context.record_versions SET purge_at = now() WHERE replaced_at IS NOT NULL",
             "UPDATE context.records SET deleted_at = now(), purge_at = now()",
             "UPDATE context.records SET prefix = 'travel'",
@@ -350,6 +352,8 @@ async fn the_upgrade_can_be_undone_while_the_old_tables_can_hold_everything(
                 // The upgrade deletes the text of a sensitive file. The server reads it again from the file.
                 "lost: meaning front-sharp.pdf 1 (dad, dad-home)",
                 "lost: meaning lease.pdf 0 (mom, mom-home, mom-nofiles, mom-selected)",
+                // The upgrade ends all approvals.
+                "lost: open with approval front-sharp.pdf (dad-home, mom-selected)",
                 "lost: opened Passport dad (dad)",
                 "lost: page front-sharp.pdf 1 1 (bob, dad, lee, mom)",
                 "lost: search Passport zqfrontpage (bob, dad, dad-home, lee, mom, mom-selected)",

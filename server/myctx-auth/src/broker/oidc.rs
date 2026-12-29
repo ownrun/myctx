@@ -15,8 +15,8 @@ use myctx_caller::{AuthUser, Caller, ErrorCode, ServiceError};
 use myctx_outbound::is_non_public_ip;
 use myctx_types::{
     AllowedEmailError, AuthScope, DisplayName, DisplayNameError, EffectiveScopes,
-    InvalidScopeCombination, OidcEmail, OidcSubject, ProviderRegistrationMode, Username,
-    is_loopback_url,
+    InvalidScopeCombination, OidcEmail, OidcSubject, ProviderRegistrationMode, SERVER_ACTORS,
+    Username, is_loopback_url,
 };
 use reqwest::header;
 use secrecy::{ExposeSecret, SecretString};
@@ -1085,7 +1085,11 @@ fn derive_external_as_actor(client_id: &str) -> String {
     {
         return sanitize_actor(&format!("cimd-{host}"));
     }
-    sanitize_actor(client_id)
+    let actor = sanitize_actor(client_id);
+    if SERVER_ACTORS.contains(&actor.as_str()) {
+        return format!("mcp-{actor}");
+    }
+    actor
 }
 
 /// Sanitize an OAuth actor string to `[a-z0-9._-]`, max 48 chars, fallback `"mcp-remote"`.
@@ -1529,6 +1533,18 @@ mod tests {
     use myctx_types::{OidcIssuer, OidcProviderId};
 
     use super::*;
+
+    /// The page for a click warns about changes of assistants, and it knows them by this name.
+    #[test]
+    fn no_app_has_the_name_of_the_server() {
+        SERVER_ACTORS.iter().for_each(|name| {
+            assert_eq!(
+                derive_external_as_actor(&name.to_ascii_uppercase()),
+                format!("mcp-{name}")
+            );
+        });
+        assert_eq!(derive_external_as_actor("Notes-App"), "notes-app");
+    }
 
     #[test]
     fn introspection_trusts_the_configured_url_but_checks_a_discovered_one() -> Result<()> {

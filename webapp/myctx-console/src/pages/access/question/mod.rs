@@ -5,14 +5,15 @@ use std::sync::atomic::Ordering;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_console_api::access::{
-    AllowedRecord, AnswerQuestionRequest, ApprovalTime, ChangeView, QuestionRecordView,
+    AllowedRecord, AnswerQuestionRequest, ApprovalTime, ChangeView, ChangedRecordView,
+    QuestionRecordView,
 };
 use myctx_types::{QuestionUuid, RecordLevel, RecordUuid, Username};
 
 use self::model::{TIMES, allow_label, count_of_records, describe_record, level_choices};
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::components::{Loaded, PageFrame, RouteLink};
-use crate::routes::{ConsoleRoute, SettingsRoute};
+use crate::routes::{ConsoleRoute, DocPanel, HistoryMode, SettingsRoute};
 use crate::ui::{
     AliveGuard, EmptyState, FlashError, RadioLine, format_day_time, format_day_time_ts, try_focus,
 };
@@ -380,23 +381,23 @@ fn ChangeForm(
                     </div>
                     <h2><bdi>{change.title}</bdi></h2>
                     <p><bdi>{agent_name}</bdi>" asks for this. It happens as soon as you allow it."</p>
+                    {change.reason.map(|reason| view! { <p>{reason}</p> })}
+                    {(!change.records.is_empty()).then(|| view! {
+                        <ul class="question-records">
+                            {change.records.into_iter().map(changed_record).collect_view()}
+                        </ul>
+                    })}
                     <ul class="question-effects">
                         {change.effects.into_iter().map(|line| view! { <li><bdi>{line}</bdi></li> }).collect_view()}
                     </ul>
-                    <ul class="question-records">
-                        {change.records.into_iter().map(|record| view! {
-                            <li>
-                                <a
-                                    href=ConsoleRoute::record(record.id, record.kind).to_href()
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    aria-label=format!("Open {} in a new tab", record.title)
-                                >
-                                    <bdi>{record.title.clone()}</bdi>
-                                </a>
-                            </li>
-                        }).collect_view()}
-                    </ul>
+                    {(!change.lasting.is_empty()).then(|| view! {
+                        <div class="question-lasting">
+                            <strong>"You cannot take this back"</strong>
+                            <ul>
+                                {change.lasting.into_iter().map(|line| view! { <li><bdi>{line}</bdi></li> }).collect_view()}
+                            </ul>
+                        </div>
+                    })}
                     {move || error.get().map(|message| view! { <FlashError message /> })}
                     <div class="question-actions">
                         {change.seen.is_some().then(|| view! {
@@ -420,6 +421,46 @@ fn ChangeForm(
             .into_any()
         }
     }
+    }
+}
+
+/// A record of a change, with what the person may not know: that it is sensitive, and what an assistant did to it.
+fn changed_record(record: ChangedRecordView) -> impl IntoView {
+    let mut route = ConsoleRoute::record(record.id, record.kind);
+    if record.version.is_some() {
+        match &mut route {
+            ConsoleRoute::Document {
+                view,
+                hmode,
+                version,
+                ..
+            } => {
+                (*view, *hmode, *version) =
+                    (DocPanel::History, HistoryMode::Snapshot, record.version);
+            }
+            // Its page lists all versions with a preview.
+            ConsoleRoute::File { view, .. } => *view = DocPanel::History,
+            _ => {}
+        }
+    }
+    view! {
+        <li class="question-record">
+            <a
+                href=route.to_href()
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label=format!("Open {} in a new tab", record.title)
+            >
+                <bdi>{record.title.clone()}</bdi>
+            </a>
+            {record.sensitive.then(|| view! { <small>" \u{00B7} Sensitive"</small> })}
+            {record.title_before.map(|title| view! {
+                <p>"Earlier title: "<strong><bdi>{title}</bdi></strong></p>
+            })}
+            {record.by_assistant.map(|at| view! {
+                <p><small>{format!("Last changed by an assistant on {}", format_day_time_ts(at))}</small></p>
+            })}
+        </li>
     }
 }
 
