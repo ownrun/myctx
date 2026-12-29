@@ -757,7 +757,7 @@ async fn files_keep_their_ids_and_versions_after_an_upgrade() -> Result<()> {
 #[tokio::test]
 async fn the_present_state_of_each_file_becomes_a_version() -> Result<()> {
     const BEFORE: i64 = 20270104000001;
-    const AFTER: i64 = 20270105000001;
+    const AFTER: i64 = 20270105000003;
     const FILES: &str = "SELECT string_agg(concat_ws(' ', r.title, t.body, r.tags, r.revision), E'\\n' ORDER BY r.id)
         FROM context.records r JOIN context.record_texts t ON t.record_id = r.id";
     // Who pays for which files and how much, and what the server counts.
