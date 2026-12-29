@@ -190,6 +190,13 @@ BEGIN
     ) c (action, records), context.ask_action(c.action, c.records, NULL, NULL) a), 'link link link link link link');
   PERFORM pg_temp.same('unidentified, not its record',
     pg_temp.refusal(format('SELECT pg_temp.want(''mark_ordinary'', ARRAY[%L::uuid])', dads)), '42501');
+  -- With a selection, it gets no link either for what is beyond it.
+  RESET ROLE;
+  UPDATE context.agents SET selected_only = true WHERE user_id = mom AND client_id = 'external-as';
+  SET LOCAL ROLE myctx_user;
+  PERFORM pg_temp.same('unidentified with a selection, sign-ins',
+    pg_temp.refusal('SELECT pg_temp.want(''list_sign_ins'', ''{}'')'), '42501');
+  PERFORM pg_temp.same('unidentified with a selection, its rights', pg_temp.want('list_assistants', '{}'), 'link');
   RESET ROLE;
   PERFORM pg_temp.same('unidentified, saved', (SELECT count(*)::text FROM context.action_requests q
     JOIN context.agents g USING (user_id, agent_id) WHERE g.client_id = 'external-as'), '0');

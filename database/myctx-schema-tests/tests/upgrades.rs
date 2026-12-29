@@ -767,16 +767,25 @@ async fn an_assistant_never_gets_more_with_one_level() -> Result<()> {
             yes: true,
         };
         cmd_revert(&owner, &to_two_levels).await?;
-        // One assistant for each pair of levels. It asks for a change of documents, of files, of both or of neither.
+        // One assistant for each pair of levels. The requests name both levels, one or none, as null or not at all.
         sqlx::raw_sql(
             "INSERT INTO context.users (username) VALUES ('alice');
              INSERT INTO context.agents (user_id, agent_id, default_name, access_revision, documents_level, files_level)
                SELECT u.id, encode(sha256((d || f)::bytea), 'hex'), d || ' ' || f, 3, d, f
                FROM context.users u, unnest('{find,read,edit}'::text[]) d, unnest('{find,read,edit}'::text[]) f;
-             INSERT INTO context.action_requests (user_id, agent_id, access_revision, action, records)
-               SELECT a.user_id, a.agent_id, 3, jsonb_build_object('do', 'set_assistant_access', 'assistant', a.agent_id,
-                 'limits', jsonb_build_object('documents', w.documents, 'files', w.files, 'selected', true, 'circles', NULL, 'records', NULL)), '{}'
-               FROM context.agents a, (VALUES ('edit', NULL), (NULL, 'read'), ('read', 'edit'), (NULL, NULL)) w (documents, files);
+             INSERT INTO context.action_requests (id, user_id, agent_id, access_revision, action, records)
+               SELECT ('00000000-0000-7000-8000-00000000000' || w.id)::uuid, a.user_id, a.agent_id, 3,
+                 jsonb_build_object('do', 'set_assistant_access', 'assistant', a.agent_id, 'limits', w.limits::jsonb), '{}'
+               FROM (VALUES
+                 (1, 'edit edit', '{\"documents\":\"read\",\"files\":null,\"circles\":[\"family\"]}'),
+                 (2, 'edit edit', '{\"files\":\"edit\"}'),
+                 (3, 'edit find', '{\"documents\":\"edit\",\"files\":null}'),
+                 (4, 'edit find', '{\"files\":\"read\"}'),
+                 (5, 'edit find', '{\"documents\":null,\"files\":null,\"selected\":true}'),
+                 (6, 'read edit', '{\"files\":\"edit\"}'),
+                 (7, 'find find', '{\"documents\":\"read\",\"files\":\"edit\"}'),
+                 (8, 'find find', '{\"selected\":false}')
+               ) w (id, name, limits) JOIN context.agents a ON a.default_name = w.name;
              INSERT INTO context.action_requests (user_id, agent_id, access_revision, action, records)
                SELECT user_id, agent_id, 3, '{\"do\":\"list_sign_ins\"}', '{}' FROM context.agents WHERE default_name = 'edit edit';
              INSERT INTO context.records (id, kind, space, title) VALUES ('00000000-0000-7000-8000-000000000001', 'document', 'alice', 'Bank');
@@ -793,44 +802,58 @@ async fn an_assistant_never_gets_more_with_one_level() -> Result<()> {
                      find read: find, read edit: read, read find: find, read read: read";
         let after: String = sqlx::query_scalar(levels).fetch_one(&owner).await?;
         assert_eq!(after, lower);
-        // What the request leaves out stays, so the lower one of that counts.
-        let asked = "SELECT a.default_name || ': ' || string_agg(DISTINCT coalesce(q.action #>> '{limits,level}', 'as before'), ' ')
-                     FROM context.agents a JOIN context.action_requests q USING (user_id, agent_id)
-                     WHERE a.default_name IN ('edit edit', 'edit find', 'read edit') AND q.action ->> 'do' = 'set_assistant_access'
-                       AND q.action -> 'limits' ?& '{level,selected,circles,records}' AND NOT q.action -> 'limits' ?| '{documents,files}'
-                     GROUP BY a.default_name ORDER BY 1";
+        // Each request by its ID. A level that it does not name stays as it is, so the lower one of that counts.
+        let asked = "SELECT right(id::text, 1) || ' ' || (action -> 'limits')::text FROM context.action_requests
+                     WHERE action ->> 'do' = 'set_assistant_access' ORDER BY 1";
+        let one_level = [
+            r#"1 {"level": "read", "circles": ["family"]}"#,
+            r#"2 {"level": "edit"}"#,
+            r#"3 {"level": "find"}"#,
+            r#"4 {"level": "read"}"#,
+            r#"5 {"level": null, "selected": true}"#,
+            r#"6 {"level": "read"}"#,
+            r#"7 {"level": "read"}"#,
+            r#"8 {"level": null, "selected": false}"#,
+        ];
         let requests: Vec<String> = sqlx::query_scalar(asked).fetch_all(&owner).await?;
-        assert_eq!(
-            requests,
-            [
-                "edit edit: as before edit read",
-                "edit find: as before find read",
-                "read edit: as before edit read",
-            ]
-        );
+        assert_eq!(requests, one_level);
         // The requests and approvals still count.
         let open = "SELECT (SELECT count(*) FROM context.action_requests q JOIN context.agents a USING (user_id, agent_id, access_revision)),
                            (SELECT count(*) FROM context.record_grants WHERE level = 'edit')";
         let kept: (i64, i64) = sqlx::query_as(open).fetch_one(&owner).await?;
-        assert_eq!(kept, (37, 1));
+        assert_eq!(kept, (9, 1));
 
         cmd_revert(&owner, &to_two_levels).await?;
-        let more: Vec<String> = sqlx::query_scalar(
-            "SELECT default_name FROM context.agents WHERE array_position('{find,read,edit}', documents_level::text)
-                 > array_position('{find,read,edit}', split_part(default_name, ' ', 1))
-               OR array_position('{find,read,edit}', files_level::text) > array_position('{find,read,edit}', split_part(default_name, ' ', 2))
-             UNION ALL SELECT id::text FROM context.action_requests WHERE action ->> 'do' = 'set_assistant_access'
-               AND (action -> 'limits' ? 'level' OR action #> '{limits,documents}' IS DISTINCT FROM action #> '{limits,files}')",
-        )
-        .fetch_all(&owner)
-        .await?;
-        assert_eq!(more, [""; 0]);
+        let both = "SELECT string_agg(default_name || ': ' || documents_level || ' ' || files_level, ', ' ORDER BY default_name)
+                    FROM context.agents";
+        let back: String = sqlx::query_scalar(both).fetch_one(&owner).await?;
+        assert_eq!(
+            back,
+            "edit edit: edit edit, edit find: find find, edit read: read read, find edit: find find, find find: find find, \
+             find read: find find, read edit: read read, read find: find find, read read: read read"
+        );
+        let requests: Vec<String> = sqlx::query_scalar(asked).fetch_all(&owner).await?;
+        assert_eq!(
+            requests,
+            [
+                r#"1 {"files": "read", "circles": ["family"], "documents": "read"}"#,
+                r#"2 {"files": "edit", "documents": "edit"}"#,
+                r#"3 {"files": "find", "documents": "find"}"#,
+                r#"4 {"files": "read", "documents": "read"}"#,
+                r#"5 {"files": null, "selected": true, "documents": null}"#,
+                r#"6 {"files": "read", "documents": "read"}"#,
+                r#"7 {"files": "read", "documents": "read"}"#,
+                r#"8 {"files": null, "selected": false, "documents": null}"#,
+            ]
+        );
 
         cmd_migrate(&owner, &Default::default()).await?;
         let again: String = sqlx::query_scalar(levels).fetch_one(&owner).await?;
         assert_eq!(again, lower);
+        let requests: Vec<String> = sqlx::query_scalar(asked).fetch_all(&owner).await?;
+        assert_eq!(requests, one_level);
         let kept: (i64, i64) = sqlx::query_as(open).fetch_one(&owner).await?;
-        assert_eq!(kept, (37, 1));
+        assert_eq!(kept, (9, 1));
         owner.close().await;
         Ok(())
     })

@@ -631,7 +631,11 @@ pub async fn editing_below_its_level(env: &TestServer) -> Result<()> {
             };
             env.add_file(env.alice_id, file, filename.as_bytes()).await
         };
-        let (file, other) = (add("warranty.txt").await?, add("receipt.txt").await?);
+        let (file, other, attached) = (
+            add("warranty.txt").await?,
+            add("receipt.txt").await?,
+            add("manual.txt").await?,
+        );
         let revision = async |id: RecordUuid| {
             let shown = alice
                 .get_json(&format!("/api/content/records/{id}"))
@@ -658,9 +662,9 @@ pub async fn editing_below_its_level(env: &TestServer) -> Result<()> {
 
         // Each call in turn, because the next one needs the new revision.
         let edits = async |code: Option<&str>| -> Result<()> {
-            let link = |action: &str| {
+            let link = |action: &str, to: RecordUuid| {
                 json!({
-                    "action": action, "from_id": document, "to_id": other, "relation": "attachment", "reason": "test"
+                    "action": action, "from_id": document, "to_id": to, "relation": "attachment", "reason": "test"
                 })
             };
             for step in 0..6 {
@@ -676,8 +680,8 @@ pub async fn editing_below_its_level(env: &TestServer) -> Result<()> {
                             "filename": "warranty.txt", "content_text": "three years", "reason": "test"
                         }),
                     ),
-                    2 => ("manage_record_links", link("link")),
-                    3 => ("manage_record_links", link("unlink")),
+                    2 => ("manage_record_links", link("link", other)),
+                    3 => ("manage_record_links", link("unlink", attached)),
                     _ => {
                         let id = if step == 4 { document } else { file };
                         let args = json!({
@@ -716,8 +720,17 @@ pub async fn editing_below_its_level(env: &TestServer) -> Result<()> {
             }
             Ok(())
         };
-        // Unlinking what is not linked is no edit, so there is something to unlink.
-        let attach = json!({ "to_id": other, "relation": "attachment" });
+        let files = async || -> Result<Vec<Value>> {
+            let shown = alice
+                .get_json(&format!("/api/content/records/{document}"))
+                .await?;
+            Ok(json_arr(&shown, "files")?
+                .iter()
+                .map(|file| file["id"].clone())
+                .collect())
+        };
+        // One file to detach, and another one to attach.
+        let attach = json!({ "to_id": attached, "relation": "attachment" });
         alice
             .post_json(
                 &format!("/api/content/records/{document}/links"),
@@ -727,6 +740,7 @@ pub async fn editing_below_its_level(env: &TestServer) -> Result<()> {
             .await?;
         edits(Some("APPROVAL_REQUIRED")).await?;
         refused().await?;
+        assert_eq!(files().await?, [json!(attached)]);
         let asked = ask(env, &jwt, &[], &[document, file]).await?;
         assert_eq!(status(&asked, document)?, "pending");
         alice.answer(&asked, Some(ApprovalTime::OneDay)).await?;
@@ -737,7 +751,7 @@ pub async fn editing_below_its_level(env: &TestServer) -> Result<()> {
             .get_json(&format!("/api/content/records/{document}"))
             .await?;
         assert_ne!(shown["body"], "Third");
-        assert_eq!(shown["files"], json!([]));
+        assert_eq!(files().await?, [json!(other)]);
 
         // It can still ask for a higher level.
         let more = json!({ "action": "set_access", "level": "edit", "reason": "test" });
@@ -802,6 +816,11 @@ pub async fn working_on_a_selection(env: &TestServer) -> Result<()> {
     assert_eq!(selected().await?, sorted(&[document, second, ticket]));
     env.tool_ok(&jwt, "get_file", json!({ "id": ticket }))
         .await?;
+
+    // Only the level changes, so the file that joined stays selected.
+    let level = json!({ "revision": 1, "selected": true, "level": "edit" });
+    alice.put_status(&path, level, StatusCode::OK).await?;
+    assert_eq!(selected().await?, sorted(&[document, second, ticket]));
 
     // Linking neither finds nor adds what is outside.
     env.tool_err(&jwt, "manage_record_links", link(hidden), "NOT_FOUND")
@@ -882,11 +901,32 @@ pub async fn working_on_a_selection(env: &TestServer) -> Result<()> {
     outside["ids"] = json!([hidden]);
     env.tool_err(&jwt, "manage_record", outside, "NOT_FOUND")
         .await?;
-    let all = json!({ "action": "set_access", "selected_only": false, "reason": "test" });
+    let mut all = json!({
+        "action": "set_access", "selected_only": false, "level": "read", "reason": "test"
+    });
+    let read = env
+        .tool_err(&jwt, "manage_assistant", all.clone(), "PERSON_REQUIRED")
+        .await?;
+    let read = alice
+        .get_json(&question_path(&read["error"]["details"])?)
+        .await?;
+    assert_eq!(
+        read["change"]["effects"],
+        json!([
+            "It is no longer limited to a selection, and finds everything you can.",
+            "It can find and read ordinary documents and files.",
+            "It can also use your sources, as far as its sign-in allows."
+        ])
+    );
+    all["level"] = json!("edit");
     let asked = env
         .tool_err(&jwt, "manage_assistant", all, "PERSON_REQUIRED")
         .await?;
-    alice.answer_change(&asked, true).await?;
+    let change = alice.answer_change(&asked, true).await?;
+    assert_eq!(
+        change["effects"][2],
+        "It can also create and share records, as far as its sign-in allows."
+    );
     env.tool_ok(&jwt, "get_record", json!({ "id": hidden }))
         .await?;
     Ok(())
