@@ -104,6 +104,7 @@ fn me_response_distinguishes_signed_in_and_signed_out() -> TestResult {
             upload_cutoff_bytes: 1024,
             max_blob_bytes: 4096,
         },
+        trash_days: 30,
         defaults: None,
         plugins: Vec::new(),
     };
@@ -922,12 +923,12 @@ fn auth_wire_views_validate_typed_oidc_and_display_fields() -> TestResult {
     );
 
     // Control characters in MeResponse::SignedIn.display_name prevent SignedIn deserialization.
-    let bad_me = serde_json::from_value::<MeResponse>(serde_json::json!({
+    let mut me = serde_json::json!({
         "authenticated": true,
         "plugins_enabled": false,
         "user_id": user_id,
         "user": "alice",
-        "display_name": "Alice\nInjected",
+        "display_name": "Alice",
         "target_space": "alice",
         "csrf_token": "tok",
         "oidc_display_name": "Dex",
@@ -938,9 +939,13 @@ fn auth_wire_views_validate_typed_oidc_and_display_fields() -> TestResult {
             "max_blob_bytes": 0
         },
         "defaults": null,
-        "plugins": []
-    }));
-    assert!(!matches!(bad_me, Ok(MeResponse::SignedIn { .. })));
+        "plugins": [],
+        "trash_days": 30
+    });
+    let read = |me: &serde_json::Value| serde_json::from_value::<MeResponse>(me.clone());
+    assert!(matches!(read(&me), Ok(MeResponse::SignedIn { .. })));
+    me["display_name"] = "Alice\nInjected".into();
+    assert!(!matches!(read(&me), Ok(MeResponse::SignedIn { .. })));
     Ok(())
 }
 

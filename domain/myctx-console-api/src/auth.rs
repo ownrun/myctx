@@ -199,6 +199,8 @@ pub enum MeResponse {
         csrf_token: String,
         oidc_display_name: String,
         uploads: UploadCapabilitiesView,
+        /// How long something deleted can be restored. Zero deletes it for good at once.
+        trash_days: u16,
         defaults: Option<PluginDefaultsView>,
         plugins: Vec<PluginView>,
     },

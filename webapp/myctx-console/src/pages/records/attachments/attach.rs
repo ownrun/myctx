@@ -24,6 +24,8 @@ pub(super) fn AttachExisting(
     files: Signal<Vec<ContentFileView>>,
     offer: RwSignal<Option<SharingOffer>>,
     on_reload_doc: Callback<()>,
+    /// Lists show something else now, also if the person left the page before.
+    on_changed: Callback<()>,
     on_flash: Callback<FlashMessage>,
     on_auth_err: Callback<ApiClientError>,
 ) -> impl IntoView {
@@ -49,6 +51,9 @@ pub(super) fn AttachExisting(
                 reason: None,
             };
             let res = client.create_document_link(document_id, &req).await;
+            if res.is_ok() {
+                let _ = on_changed.try_run(());
+            }
             if !alive_tok.load(Ordering::Acquire) {
                 crate::ui::report_browser_error(res, "attach a file");
                 return;
@@ -113,20 +118,30 @@ pub(super) fn AttachExisting(
     }
 }
 
-/// Takes a file off the document. The file itself stays.
+/// A file that comes off a document. The link belongs to the document.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Detach {
+    pub document: RecordUuid,
+    pub file: RecordUuid,
+    /// As the page names it, such as "lease.pdf" or "from Summer trip".
+    pub what: String,
+}
+
+/// Takes a file off a document. The file itself stays.
 #[component]
-pub(super) fn DetachDialog(
+pub(crate) fn DetachDialog(
     api_store: StoredValue<ConsoleApi>,
-    document_id: RecordUuid,
-    detach: RwSignal<Option<RecordRef>>,
+    detach: RwSignal<Option<Detach>>,
     on_done: Callback<()>,
+    /// Lists show something else now, also if the person left the page before.
+    on_changed: Callback<()>,
     on_flash: Callback<FlashMessage>,
     on_auth_err: Callback<ApiClientError>,
 ) -> impl IntoView {
     let alive = AliveGuard::new();
     let busy = RwSignal::new(false);
     let confirm = Callback::new(move |()| {
-        let (Some(file), Some(client), Some(alive_tok), Ok(relation)) = (
+        let (Some(asked), Some(client), Some(alive_tok), Ok(relation)) = (
             detach.get_untracked(),
             api_store.try_get_value(),
             alive.token(),
@@ -134,24 +149,26 @@ pub(super) fn DetachDialog(
         ) else {
             return;
         };
+        if busy.get_untracked() {
+            return;
+        }
         busy.set(true);
         spawn_local(async move {
             let req = DeleteDocumentLinkRequest {
-                to_id: file.id,
+                to_id: asked.file,
                 relation,
                 direction: None,
                 reason: None,
             };
-            let res = client.delete_document_link(document_id, &req).await;
-            if !alive_tok.load(Ordering::Acquire) {
-                crate::ui::report_browser_error(res, "detach a file");
-                return;
+            let res = client.delete_document_link(asked.document, &req).await;
+            if alive_tok.load(Ordering::Acquire) {
+                busy.set(false);
+                detach.set(None);
             }
-            busy.set(false);
-            detach.set(None);
             match res {
                 Ok(_) => {
-                    let _ = on_flash.try_run(FlashMessage::ok(format!("Detached {}.", file.title)));
+                    let _ = on_flash.try_run(FlashMessage::ok(format!("Detached {}.", asked.what)));
+                    let _ = on_changed.try_run(());
                     let _ = on_done.try_run(());
                 }
                 Err(err) if err.requires_auth_redirect() => {
@@ -168,9 +185,9 @@ pub(super) fn DetachDialog(
         });
     });
     move || {
-        detach.get().map(|file| {
+        detach.get().map(|asked| {
             let spec = ConfirmDialogSpec {
-                title: format!("Detach {}?", file.title),
+                title: format!("Detach {}?", asked.what),
                 body: "The file is not deleted. It stays where it is, and everybody it is shared with still sees it.".to_string(),
                 confirm_label: "Detach".to_string(),
                 danger: false,

@@ -148,6 +148,11 @@ pub(super) fn defer_init_action<C>(
     }
 }
 
+/// Another number means that an upload began or was cancelled since.
+pub(super) fn run_seq<C>(tracker: &Rc<RefCell<RunTrackerCore<C>>>) -> u64 {
+    tracker.borrow().seq
+}
+
 /// Abort the active upload run. Returns `true` when an in-flight single-shot upload was cancelled.
 pub(super) fn abort_run<C: AbortHandle>(
     tracker: &Rc<RefCell<RunTrackerCore<C>>>,

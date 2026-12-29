@@ -45,7 +45,6 @@
     margin-bottom: 14px;
   }
 
-  .reader-confirm-inner { padding: 10px 24px; }
   .flash-inset { padding: 10px 24px 0; }
   .collection-canvas { padding: 20px 24px 56px; }
 
@@ -75,7 +74,6 @@
   .settings-back-btn { margin-left: -10px; }
   .settings-d2-frame, .collection-canvas { padding: 18px 16px 56px; }
 
-  .reader-confirm-inner { padding: 10px 16px; }
   .flash-inset { padding: 10px 16px 0; }
 
   .collection-search-wrap { max-width: none; }

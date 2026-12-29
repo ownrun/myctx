@@ -20,6 +20,7 @@ use self::state::{ActivePage, AppState, SignedInSession};
 pub use self::state::{AppOverlayState, ShellContext};
 use crate::api::ConsoleApi;
 use crate::components::KnownPrefixes;
+use crate::pages::records::trash::TrashDays;
 use crate::routes::{ConsoleRoute, ListFilter, SettingsRoute, SettingsTab};
 use crate::ui::{capture_active_element, has_blocking_dialog, restore_focus_deferred};
 
@@ -135,6 +136,7 @@ pub fn App() -> impl IntoView {
                 plugins_enabled,
                 oidc_display_name,
                 uploads,
+                trash_days,
                 defaults,
                 ..
             })) => {
@@ -161,6 +163,7 @@ pub fn App() -> impl IntoView {
                     plugins_enabled,
                     oidc_display_name,
                     uploads,
+                    trash_days: TrashDays(trash_days),
                     plugin_defaults: defaults.unwrap_or(PluginDefaultsView {
                         max_initial_messages: 50,
                         poll_interval: std::time::Duration::from_secs(300),
@@ -226,6 +229,7 @@ fn SignedInWorkspace(state: AppState, session: SignedInSession) -> impl IntoView
         .into(),
         reload: Callback::new(move |()| state.load_overview(prefix_token.clone())),
     });
+    provide_context(session.trash_days);
     provide_context(ShellContext {
         is_desktop_rail,
         show_rail_expand,

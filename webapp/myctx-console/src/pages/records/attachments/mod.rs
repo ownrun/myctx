@@ -13,7 +13,8 @@ use myctx_console_api::records::ContentFileView;
 use myctx_types::{RecordUuid, SpaceName, UserId};
 
 pub(crate) use self::also::{AlsoFiles, shown};
-use self::attach::{AttachExisting, DetachDialog};
+use self::attach::AttachExisting;
+pub(crate) use self::attach::{Detach, DetachDialog};
 use self::list::{AttachmentFilterToolbar, AttachmentsTable};
 use self::model::AttachmentKind;
 use crate::api::{ApiClientError, ConsoleApi};
@@ -45,6 +46,8 @@ pub fn AttachmentsPanel(
     on_upload_busy: Callback<bool>,
     on_preview: Callback<PreviewTarget>,
     on_reload_doc: Callback<()>,
+    /// Lists show something else now.
+    on_changed: Callback<()>,
     on_flash: Callback<FlashMessage>,
     on_auth_err: Callback<ApiClientError>,
 ) -> impl IntoView {
@@ -64,13 +67,16 @@ pub fn AttachmentsPanel(
         can_write,
         uploads,
         on_upload_busy,
-        on_reload_doc,
+        on_reload_doc: Callback::new(move |()| {
+            on_changed.run(());
+            on_reload_doc.run(());
+        }),
         on_flash,
         on_auth_err,
     });
 
     let change = RwSignal::new(None);
-    let detach = RwSignal::new(Option::<RecordRef>::None);
+    let detach = RwSignal::new(Option::<Detach>::None);
     let offer = RwSignal::new(Option::<SharingOffer>::None);
     Effect::new(move || upload.sensitive_by_default.set(sensitive.get()));
     Effect::new(move || {
@@ -124,6 +130,7 @@ pub fn AttachmentsPanel(
                     files=files
                     offer=offer
                     on_reload_doc=on_reload_doc
+                    on_changed=on_changed
                     on_flash=on_flash
                     on_auth_err=on_auth_err
                 />
@@ -144,7 +151,9 @@ pub fn AttachmentsPanel(
                 file_kind_filter=file_kind_filter
                 set_file_kind_filter=set_file_kind_filter
                 change=change
-                detach=detach
+                on_detach=Callback::new(move |(file, what)| {
+                    detach.set(Some(Detach { document: document_id, file, what }));
+                })
                 can_detach=can_write
                 upload=upload
                 upload_input_ref=upload_input_ref
@@ -162,9 +171,9 @@ pub fn AttachmentsPanel(
             />
             <DetachDialog
                 api_store=api_store
-                document_id=document_id
                 detach=detach
                 on_done=on_reload_doc
+                on_changed=on_changed
                 on_flash=on_flash
                 on_auth_err=on_auth_err
             />

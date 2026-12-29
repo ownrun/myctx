@@ -137,10 +137,21 @@ async fn an_archived_file_leaves_a_document_that_the_person_can_change() -> Resu
     assert_eq!(button("Detach from Claims").count().await?, 0);
     assert_eq!(button("Attach to a document").count().await?, 0);
     button("Detach from Home insurance").click().await?;
-    page.get_by_text("Detached. The file itself is still here.")
+    // The same question as on the page of the document.
+    page.get_by_text("Detach from Home insurance?")
         .wait_for()
         .await?;
-    assert_eq!(detached.lock().await[0]["to_id"], json!(file));
+    assert!(detached.lock().await.is_empty());
+    page.get_by_role("dialog", None)
+        .get_by_role("button", Some(NameMatch::exact("Detach")))
+        .click()
+        .await?;
+    page.get_by_text("Detached from Home insurance.")
+        .wait_for()
+        .await?;
+    let sent = detached.lock().await.clone();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["to_id"], json!(file));
     page.close().await
 }
 

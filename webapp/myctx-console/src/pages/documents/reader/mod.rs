@@ -25,14 +25,14 @@ use self::edit::{
 use self::email::extract_email_envelope;
 use self::inspector::{InspectorState, ReaderInspector};
 pub use self::model::*;
-use self::toolbar::ReaderTopbarAndConfirm;
+use self::toolbar::ReaderTopbar;
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::app::AppOverlayState;
 use crate::components::Place;
 use crate::editor::EditorState;
 use crate::pages::access::sharing::AccessPanel;
 use crate::pages::records::attachments::AttachmentsPanel;
-use crate::pages::records::delete::{DeleteRecordDialog, RecordToDelete};
+use crate::pages::records::change::{RecordChange, RecordChangeDialog};
 use crate::pages::records::history::{HistoryMode, HistoryPanel};
 use crate::pages::records::relations::RelationsPanel;
 use crate::routes::{ConsoleRoute, FeedStatusFilter, FlashMessage};
@@ -81,11 +81,8 @@ pub fn DocumentReaderView(
     let (history_cmp_state, set_history_cmp_state) = signal(initial_subview.compare_from);
     let (collapsed_sections, set_collapsed_sections) = signal(BTreeSet::<String>::new());
     let (preview_target, set_preview_target) = signal(Option::<PreviewTarget>::None);
-    let (lifecycle_busy, set_lifecycle_busy) = signal(false);
-    let (confirming_archive, set_confirming_archive) = signal(false);
-    let (archive_reason, set_archive_reason) = signal(String::new());
     let (upload_busy, set_upload_busy) = signal(false);
-    let deleting = RwSignal::new(Option::<RecordToDelete>::None);
+    let change = RwSignal::new(Option::<RecordChange>::None);
     let drop_tracker = FileDropTracker::new();
     let dragging_files = drop_tracker.signal();
     let body_copy = CopyFeedback::new();
@@ -149,7 +146,6 @@ pub fn DocumentReaderView(
         set_doc_state,
         active_panel,
         set_active_panel,
-        lifecycle_busy,
         upload_busy,
         on_sync_url,
         on_flash: on_flash_cb,
@@ -368,18 +364,6 @@ pub fn DocumentReaderView(
                 inspector.set_inspector_open.set(false);
                 return;
             }
-            if confirming_archive.get_untracked()
-                && ev.key() == "Escape"
-                && !ev.meta_key()
-                && !ev.ctrl_key()
-                && !ev.alt_key()
-            {
-                ev.prevent_default();
-                ev.stop_propagation();
-                set_confirming_archive.set(false);
-                set_archive_reason.set(String::new());
-                return;
-            }
             if edit.is_editing.get_untracked() {
                 let key = ev.key();
                 if (ev.meta_key() || ev.ctrl_key())
@@ -493,12 +477,8 @@ pub fn DocumentReaderView(
 
     view! {
         <div class="reader-view">
-            <ReaderTopbarAndConfirm
+            <ReaderTopbar
                 id=id
-                api_store=api_store
-                alive=alive
-                edit_load_gen=edit.edit_load_gen
-                set_loading_full=edit.set_loading_full
                 doc_state=doc_state
                 is_loaded_ok=is_loaded_ok
                 active_panel=active_panel
@@ -507,22 +487,14 @@ pub fn DocumentReaderView(
                 history_cmp_state=history_cmp_state
                 inspector_open=inspector.inspector_open
                 inspector_links=inspector.inspector_links
-                is_editing=edit.is_editing
-                upload_busy=upload_busy
-                confirming_archive=confirming_archive
-                set_confirming_archive=set_confirming_archive
-                archive_reason=archive_reason
-                set_archive_reason=set_archive_reason
-                lifecycle_busy=lifecycle_busy
-                set_lifecycle_busy=set_lifecycle_busy
-                deleting=deleting
+                blocked=Signal::derive(move || {
+                    edit.is_editing.get() || edit.loading_full.get() || upload_busy.get()
+                })
+                change=change
                 on_open_panel=on_open_panel
                 on_toggle_inspector=Callback::new(move |()| inspector.toggle())
                 on_back=on_back_cb
-                on_reload_doc=on_reload_doc
-                on_changed=on_changed
                 on_flash=on_flash_cb
-                on_auth_err=on_auth_err_cb
             />
 
             <div
@@ -665,8 +637,13 @@ pub fn DocumentReaderView(
                                                 <button
                                                     type="button"
                                                     class="btn btn-sm"
-                                                    disabled=move || lifecycle_busy.get()
-                                                    on:click=move |_| set_confirming_archive.set(true)
+                                                    on:click=move |_| change.set(
+                                                        doc_state
+                                                            .get_untracked()
+                                                            .and_then(Result::ok)
+                                                            .as_ref()
+                                                            .map(RecordChange::archive),
+                                                    )
                                                 >
                                                     <Icon name=IconName::Refresh size=IconSize::Sm />
                                                     <span>"Restore"</span>
@@ -772,6 +749,7 @@ pub fn DocumentReaderView(
                                                         on_upload_busy=Callback::new(move |busy| set_upload_busy.set(busy))
                                                         on_preview=Callback::new(move |t| set_preview_target.set(Some(t)))
                                                         on_reload_doc=on_reload_doc
+                                                        on_changed=on_changed
                                                         on_flash=on_flash_cb
                                                         on_auth_err=on_auth_err_cb
                                                     />
@@ -876,9 +854,9 @@ pub fn DocumentReaderView(
             </div>
 
             <DiscardConflictModal edit=edit />
-            <DeleteRecordDialog
+            <RecordChangeDialog
                 api_store=api_store
-                deleting=deleting
+                change=change
                 on_deleted=Callback::new(move |()| {
                     let space = doc_state.get_untracked().and_then(Result::ok).map(|d| d.space);
                     edit.clear_draft();

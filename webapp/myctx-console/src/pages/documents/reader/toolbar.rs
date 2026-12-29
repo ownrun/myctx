@@ -1,31 +1,18 @@
-use std::sync::atomic::Ordering;
-
-use leptos::ev;
 use leptos::prelude::*;
-use leptos::task::spawn_local;
-use myctx_console_api::records::{
-    AttachedRecordView, ChangeRecordsRequest, ContentDocumentDetailResponse,
-};
-use myctx_types::{RecordKind, RecordUuid, SpaceName};
+use myctx_console_api::records::ContentDocumentDetailResponse;
+use myctx_types::{RecordUuid, SpaceName};
 
 use super::model::DocPanel;
-use crate::api::{ApiClientError, ConsoleApi};
+use crate::api::ApiClientError;
 use crate::components::{ResolvedShellTopbar, SidebarExpandButton, TopbarSearchButton};
-use crate::pages::records::attachments::{AlsoFiles, shown};
-use crate::pages::records::delete::RecordToDelete;
+use crate::pages::records::change::RecordChange;
 use crate::pages::records::history::HistoryMode;
 use crate::routes::{ConsoleRoute, FlashMessage};
-use crate::ui::{
-    AliveGuard, CopyButton, CopyFeedback, GenCounter, Icon, IconName, IconSize, NotEncryptedHint,
-};
+use crate::ui::{CopyButton, CopyFeedback, Icon, IconName, IconSize};
 
 #[component]
-pub(super) fn ReaderTopbarAndConfirm(
+pub(super) fn ReaderTopbar(
     id: RecordUuid,
-    api_store: StoredValue<ConsoleApi>,
-    alive: AliveGuard,
-    edit_load_gen: GenCounter,
-    set_loading_full: WriteSignal<bool>,
     doc_state: ReadSignal<Option<Result<ContentDocumentDetailResponse, ApiClientError>>>,
     is_loaded_ok: Memo<bool>,
     active_panel: ReadSignal<DocPanel>,
@@ -34,22 +21,13 @@ pub(super) fn ReaderTopbarAndConfirm(
     history_cmp_state: ReadSignal<Option<i32>>,
     inspector_open: ReadSignal<bool>,
     inspector_links: ReadSignal<Vec<(RecordUuid, String, String)>>,
-    is_editing: Memo<bool>,
-    upload_busy: ReadSignal<bool>,
-    confirming_archive: ReadSignal<bool>,
-    set_confirming_archive: WriteSignal<bool>,
-    archive_reason: ReadSignal<String>,
-    set_archive_reason: WriteSignal<String>,
-    lifecycle_busy: ReadSignal<bool>,
-    set_lifecycle_busy: WriteSignal<bool>,
-    deleting: RwSignal<Option<RecordToDelete>>,
+    /// The text is being edited or loaded for that, or a file is on its way.
+    blocked: Signal<bool>,
+    change: RwSignal<Option<RecordChange>>,
     on_open_panel: Callback<DocPanel>,
     on_toggle_inspector: Callback<()>,
     on_back: Callback<Option<SpaceName>>,
-    on_reload_doc: Callback<()>,
-    on_changed: Callback<()>,
     on_flash: Callback<FlashMessage>,
-    on_auth_err: Callback<ApiClientError>,
 ) -> impl IntoView {
     let shell = ResolvedShellTopbar::from_context();
     let is_desktop_rail = shell.is_desktop_rail;
@@ -59,8 +37,7 @@ pub(super) fn ReaderTopbarAndConfirm(
     let on_open_palette = shell.on_open_palette;
 
     let link_copy = CopyFeedback::new();
-    // The files that the person archives or restores too.
-    let also = RwSignal::new(Vec::<AttachedRecordView>::new());
+    let loaded = move || doc_state.get_untracked().and_then(Result::ok);
 
     let copy_permalink = Callback::new(move |()| {
         let Some(window) = web_sys::window() else {
@@ -95,95 +72,6 @@ pub(super) fn ReaderTopbarAndConfirm(
             let _ = on_flash.try_run(FlashMessage::err("Unable to copy to clipboard."));
         });
     });
-
-    // The offer sets this again. A document without files has no offer.
-    Effect::new(move || {
-        confirming_archive.track();
-        also.set(Vec::new());
-    });
-
-    let execute_archive_toggle = move |reason: Option<myctx_types::AuditReason>| {
-        if is_editing.get_untracked()
-            || upload_busy.get_untracked()
-            || lifecycle_busy.get_untracked()
-        {
-            return;
-        }
-        edit_load_gen.bump();
-        set_loading_full.set(false);
-        let Some(Ok(doc)) = doc_state.get_untracked() else {
-            return;
-        };
-        if !doc.my_access.is_owner() {
-            let _ = on_flash.try_run(FlashMessage::err(
-                "Only document owners can archive or restore.",
-            ));
-            return;
-        }
-        let Some(client) = api_store.try_get_value() else {
-            return;
-        };
-        let Some(alive_tok) = alive.token() else {
-            return;
-        };
-        let is_archived = doc.archived_at.is_some();
-        let ticked = also.get_untracked();
-        set_lifecycle_busy.set(true);
-        spawn_local(async move {
-            let (ids, expected_revisions) = shown((id, doc.revision), &ticked);
-            let req = ChangeRecordsRequest {
-                ids,
-                expected_revisions,
-                reason,
-            };
-            let res = if is_archived {
-                client.restore_records(&req)
-            } else {
-                client.archive_records(&req)
-            }
-            .await;
-            if res.is_ok() {
-                let _ = on_changed.try_run(());
-            }
-            if !alive_tok.load(Ordering::Acquire) {
-                if let Err(err) = res {
-                    if err.requires_auth_redirect() {
-                        let _ = on_auth_err.try_run(err);
-                    } else {
-                        let _ = on_flash.try_run(FlashMessage::err(format!(
-                            "Could not archive or restore the document: {}",
-                            err.message
-                        )));
-                    }
-                }
-                return;
-            }
-            let _ = set_confirming_archive.try_set(false);
-            let _ = set_archive_reason.try_set(String::new());
-            match res {
-                Ok(_) => {
-                    let _ = on_flash.try_run(FlashMessage::ok(if is_archived {
-                        "Document restored."
-                    } else {
-                        "Document archived."
-                    }));
-                    let _ = on_reload_doc.try_run(());
-                }
-                Err(err) => {
-                    let out_of_date = err.is_out_of_date();
-                    if err.requires_auth_redirect() {
-                        let _ = on_auth_err.try_run(err);
-                    } else {
-                        let _ = on_flash.try_run(FlashMessage::err(err.message));
-                        if out_of_date {
-                            let _ = on_reload_doc.try_run(());
-                        }
-                    }
-                }
-            }
-            let _ = set_lifecycle_busy.try_set(false);
-        });
-    };
 
     view! {
         <div class="canvas-topbar reader-toolbar">
@@ -365,7 +253,6 @@ pub(super) fn ReaderTopbarAndConfirm(
                             <button
                                 type="button"
                                 class="rail-icon-btn"
-                                class:rail-icon-btn-active=move || confirming_archive.get()
                                 aria-label=move || {
                                     if doc_state.get().and_then(Result::ok).is_some_and(|d| d.archived_at.is_some()) {
                                         "Restore document"
@@ -380,12 +267,8 @@ pub(super) fn ReaderTopbarAndConfirm(
                                         "Archive document"
                                     }
                                 }
-                                disabled=move || {
-                                    lifecycle_busy.get()
-                                        || is_editing.get()
-                                        || upload_busy.get()
-                                }
-                                on:click=move |_| set_confirming_archive.update(|v| *v = !*v)
+                                disabled=move || blocked.get()
+                                on:click=move |_| change.set(loaded().as_ref().map(RecordChange::archive))
                             >
                                 {move || {
                                     if doc_state.get().and_then(Result::ok).is_some_and(|d| d.archived_at.is_some()) {
@@ -400,21 +283,8 @@ pub(super) fn ReaderTopbarAndConfirm(
                                 class="rail-icon-btn"
                                 aria-label="Delete document"
                                 title="Delete document"
-                                disabled=move || {
-                                    lifecycle_busy.get()
-                                        || is_editing.get()
-                                        || upload_busy.get()
-                                }
-                                on:click=move |_| {
-                                    set_confirming_archive.set(false);
-                                    deleting.set(doc_state.get_untracked().and_then(Result::ok).map(|d| RecordToDelete {
-                                        id: d.id,
-                                        kind: RecordKind::Document,
-                                        title: d.title,
-                                        revision: d.revision,
-                                        on_documents: Vec::new(),
-                                    }));
-                                }
+                                disabled=move || blocked.get()
+                                on:click=move |_| change.set(loaded().as_ref().map(RecordChange::delete))
                             >
                                 <Icon name=IconName::Trash size=IconSize::Sm />
                             </button>
@@ -526,113 +396,5 @@ pub(super) fn ReaderTopbarAndConfirm(
             </nav>
         </Show>
 
-        <Show when=move || confirming_archive.get()>
-            <div
-                class="reader-confirm-bar"
-                role="region"
-                aria-label=move || {
-                    if doc_state.get().and_then(Result::ok).is_some_and(|d| d.archived_at.is_some()) {
-                        "Confirm restore"
-                    } else {
-                        "Confirm archive"
-                    }
-                }
-            >
-                <div class="reader-confirm-inner">
-                    <form
-                        class="reader-confirm-form"
-                        on:submit=move |ev: ev::SubmitEvent| {
-                            ev.prevent_default();
-                            let r = archive_reason.get_untracked();
-                            let reason = match myctx_types::AuditReason::try_optional(Some(&r)) {
-                                Ok(reason) => reason,
-                                Err(err) => {
-                                    let _ = on_flash.try_run(FlashMessage::err(err.to_string()));
-                                    return;
-                                }
-                            };
-                            execute_archive_toggle(reason);
-                        }
-                    >
-                        <span class="reader-confirm-label">
-                            {move || {
-                                if doc_state.get().and_then(Result::ok).is_some_and(|d| d.archived_at.is_some()) {
-                                    "Restore document?"
-                                } else {
-                                    "Archive document?"
-                                }
-                            }}
-                        </span>
-                        <input
-                            type="text"
-                            class="reader-confirm-reason"
-                            maxlength="500"
-                            placeholder="Reason (optional)"
-                            aria-label="Audit reason (optional)"
-                            aria-describedby="archive-reason-note"
-                            disabled=move || lifecycle_busy.get()
-                            prop:value=move || archive_reason.get()
-                            on:input=move |ev| set_archive_reason.set(event_target_value(&ev))
-                        />
-                        <NotEncryptedHint id="archive-reason-note" />
-                        {move || {
-                            let doc = doc_state.get_untracked().and_then(Result::ok)?;
-                            let archived = doc.archived_at.is_some();
-                            (!doc.files.is_empty()).then(|| view! {
-                                <div class="reader-confirm-files">
-                                    <AlsoFiles
-                                        api_store=api_store
-                                        document_id=id
-                                        legend=if archived { "Restore its files too" } else { "Archive its files too" }
-                                        keep=if archived { |found| found.archived } else { |found| !found.archived }
-                                        also=also
-                                        busy=lifecycle_busy
-                                        on_auth_err=on_auth_err
-                                    />
-                                </div>
-                            })
-                        }}
-                        <div class="reader-confirm-actions">
-                            <button
-                                type="button"
-                                class="btn btn-sm"
-                                disabled=move || lifecycle_busy.get()
-                                on:click=move |_| {
-                                    set_confirming_archive.set(false);
-                                    set_archive_reason.set(String::new());
-                                }
-                            >
-                                "Cancel"
-                            </button>
-                            <button
-                                type="submit"
-                                class=move || {
-                                    if doc_state.get().and_then(Result::ok).is_some_and(|d| d.archived_at.is_some()) {
-                                        "btn btn-sm btn-primary"
-                                    } else {
-                                        "btn btn-sm btn-danger"
-                                    }
-                                }
-                                disabled=move || lifecycle_busy.get()
-                            >
-                                {move || {
-                                    let arch = doc_state
-                                        .get()
-                                        .and_then(Result::ok)
-                                        .is_some_and(|d| d.archived_at.is_some());
-                                    if lifecycle_busy.get() {
-                                        if arch { "Restoring..." } else { "Archiving..." }
-                                    } else if arch {
-                                        "Restore"
-                                    } else {
-                                        "Archive"
-                                    }
-                                }}
-                            </button>
-                        </div>
-                    </form>
-                </div>
-            </div>
-        </Show>
     }
 }

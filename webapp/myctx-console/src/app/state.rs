@@ -19,6 +19,7 @@ use super::browser::{
 };
 use crate::api::transfers::upload::clear_stored_sessions;
 use crate::api::{ApiClientError, ConsoleApi};
+use crate::pages::records::trash::TrashDays;
 use crate::pages::settings::plugins::{BoundPluginDraft, bind_plugin_draft};
 use crate::routes::{
     ConsoleRoute, FlashKind, FlashMessage, SettingsRoute, SettingsTab, ThemeMode,
@@ -88,6 +89,7 @@ pub(super) struct SignedInSession {
     pub plugins_enabled: bool,
     pub oidc_display_name: String,
     pub uploads: UploadCapabilitiesView,
+    pub trash_days: TrashDays,
     pub plugin_defaults: PluginDefaultsView,
     pub api: ConsoleApi,
 }

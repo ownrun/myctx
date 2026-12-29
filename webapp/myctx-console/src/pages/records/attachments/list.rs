@@ -1,7 +1,6 @@
 use leptos::prelude::*;
-use myctx_console_api::access::RecordRef;
 use myctx_console_api::records::{ContentFileView, PreviewKind};
-use myctx_types::RecordKind;
+use myctx_types::{RecordKind, RecordUuid};
 
 use super::model::{AttachmentKind, count_attachment_kinds, filter_attachments};
 use crate::api::transfers::build_file_download_url;
@@ -105,7 +104,7 @@ pub(super) fn AttachmentsTable(
     file_kind_filter: ReadSignal<Option<AttachmentKind>>,
     set_file_kind_filter: WriteSignal<Option<AttachmentKind>>,
     change: RwSignal<Option<SensitiveChange>>,
-    detach: RwSignal<Option<RecordRef>>,
+    on_detach: Callback<(RecordUuid, String)>,
     can_detach: Signal<bool>,
     upload: UploadController,
     upload_input_ref: NodeRef<leptos::html::Input>,
@@ -198,7 +197,7 @@ pub(super) fn AttachmentsTable(
                             <AttachmentRow
                                 file=file
                                 change=change
-                                detach=detach
+                                on_detach=on_detach
                                 can_detach=can_detach
                                 upload=upload
                                 upload_input_ref=upload_input_ref
@@ -217,7 +216,7 @@ pub(super) fn AttachmentsTable(
 fn AttachmentRow(
     file: ContentFileView,
     change: RwSignal<Option<SensitiveChange>>,
-    detach: RwSignal<Option<RecordRef>>,
+    on_detach: Callback<(RecordUuid, String)>,
     can_detach: Signal<bool>,
     upload: UploadController,
     upload_input_ref: NodeRef<leptos::html::Input>,
@@ -400,11 +399,9 @@ fn AttachmentRow(
                                 type="button"
                                 class="files-subaction-btn"
                                 aria-label=detach_label.clone()
-                                on:click=move |_| detach.set(Some(file_store.with_value(|file| RecordRef {
-                                    id: file.id,
-                                    title: file.filename.clone(),
-                                    sensitive: file.sensitive,
-                                })))
+                                on:click=move |_| on_detach.run(
+                                    file_store.with_value(|file| (file.id, file.filename.clone())),
+                                )
                             >
                                 "Detach"
                             </button>

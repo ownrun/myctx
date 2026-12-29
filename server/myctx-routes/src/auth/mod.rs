@@ -417,6 +417,7 @@ async fn get_api_me(State(state): State<Arc<ConsoleState>>, headers: HeaderMap) 
             csrf_token: session.csrf_token,
             oidc_display_name,
             uploads: build_upload_capabilities(&state),
+            trash_days: state.options.trash_days,
             defaults,
             plugins,
         },
