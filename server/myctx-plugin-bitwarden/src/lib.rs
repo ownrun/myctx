@@ -1,6 +1,6 @@
 //! How does this one system work?
 //!
-//! Never knows: Our database, records, settings or other plugins.
+//! Never knows: Our database, records, settings, other plugins.
 //!
 //! Reads a vault of Bitwarden or Vaultwarden. Whoever uses this crate saves nothing that opens the vault:
 //!

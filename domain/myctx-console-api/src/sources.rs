@@ -41,20 +41,14 @@ mod serde_duration_secs {
 mod serde_opt_duration_secs {
     use std::time::Duration;
 
-    use serde::{Deserialize, Deserializer, Serializer};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-    #[expect(
-        clippy::ref_option,
-        reason = "serde `with` attribute passes &Option<T> to serialize"
-    )]
-    pub fn serialize<S>(value: &Option<Duration>, serializer: S) -> Result<S::Ok, S::Error>
+    pub fn serialize<S, T>(value: &T, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: Serializer,
+        T: Copy + Into<Option<Duration>>,
     {
-        match value {
-            Some(duration) => serializer.serialize_some(&duration.as_secs()),
-            None => serializer.serialize_none(),
-        }
+        (*value).into().map(|d| d.as_secs()).serialize(serializer)
     }
 
     pub fn deserialize<'de, D>(deserializer: D) -> Result<Option<Duration>, D::Error>
@@ -65,64 +59,15 @@ mod serde_opt_duration_secs {
     }
 }
 
-mod serde_opt_zero_as_none {
-    use std::fmt;
-
-    use serde::{Deserialize, Deserializer, Serializer};
-
-    #[expect(
-        clippy::ref_option,
-        reason = "serde `with` attribute passes &Option<T> to serialize"
-    )]
-    pub fn serialize<S, T>(value: &Option<T>, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-        T: Copy + Into<u32>,
-    {
-        serializer.serialize_u32(value.map_or(0, Into::into))
-    }
-
-    pub fn deserialize<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
-    where
-        D: Deserializer<'de>,
-        T: TryFrom<u32>,
-        T::Error: fmt::Display,
-    {
-        let Some(raw) = Option::<u32>::deserialize(deserializer)? else {
-            return Ok(None);
-        };
-        if raw == 0 {
-            return Ok(None);
-        }
-        T::try_from(raw).map(Some).map_err(serde::de::Error::custom)
-    }
-}
-
-mod serde_opt_blank_as_none {
-    use std::fmt;
-    use std::str::FromStr;
-
-    use serde::{Deserializer, Serializer};
-
-    #[expect(
-        clippy::ref_option,
-        reason = "serde `with` attribute passes &Option<T> to serialize"
-    )]
-    pub fn serialize<S, T>(value: &Option<T>, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-        T: AsRef<str>,
-    {
-        serializer.serialize_str(value.as_ref().map_or("", AsRef::as_ref))
-    }
-
-    pub fn deserialize<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
-    where
-        D: Deserializer<'de>,
-        T: FromStr,
-        T::Err: fmt::Display,
-    {
-        crate::deserialize_opt_blank_as_none(deserializer)
+fn deserialize_opt_zero_as_none<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: TryFrom<u32>,
+    T::Error: fmt::Display,
+{
+    match Option::<u32>::deserialize(deserializer)? {
+        None | Some(0) => Ok(None),
+        Some(raw) => T::try_from(raw).map(Some).map_err(serde::de::Error::custom),
     }
 }
 
@@ -634,9 +579,17 @@ pub struct EmailFeedSourceStatusView {
     pub source_name: String,
     #[serde(default)]
     pub kind: SourceKindWire,
-    #[serde(default, with = "serde_opt_blank_as_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_blank_as_none"
+    )]
     pub folder: Option<ImapFolder>,
-    #[serde(default, with = "serde_opt_zero_as_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_zero_as_none"
+    )]
     pub uidvalidity: Option<ImapUidValidity>,
     pub ok: bool,
     #[serde(default)]
@@ -689,11 +642,23 @@ pub struct EmailFeedHitView {
     pub source_name: String,
     #[serde(default)]
     pub kind: SourceKindWire,
-    #[serde(default, with = "serde_opt_blank_as_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_blank_as_none"
+    )]
     pub folder: Option<ImapFolder>,
-    #[serde(default, with = "serde_opt_zero_as_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_zero_as_none"
+    )]
     pub uidvalidity: Option<ImapUidValidity>,
-    #[serde(default, with = "serde_opt_zero_as_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_zero_as_none"
+    )]
     pub uid: Option<ImapUid>,
     #[serde(default)]
     pub from: String,
