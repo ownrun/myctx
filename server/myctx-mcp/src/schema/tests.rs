@@ -419,22 +419,22 @@ fn unified_source_tool_inputs_reject_unknown_fields_and_control_chars() -> anyho
     assert_eq!(
         serde_json::from_value::<myctx_types::SourceStatusFilter>(serde_json::json!("new"))?
             .into_status(),
-        Some(myctx_sources::EmailImportStatus::New)
+        Some(myctx_plugins::EmailImportStatus::New)
     );
     assert_eq!(
         serde_json::from_value::<myctx_types::SourceStatusFilter>(serde_json::json!("imported"))?
             .into_status(),
-        Some(myctx_sources::EmailImportStatus::Imported)
+        Some(myctx_plugins::EmailImportStatus::Imported)
     );
     assert_eq!(
         serde_json::from_value::<myctx_types::SourceStatusFilter>(serde_json::json!("archived"))?
             .into_status(),
-        Some(myctx_sources::EmailImportStatus::Archived)
+        Some(myctx_plugins::EmailImportStatus::Archived)
     );
     assert_eq!(
         serde_json::from_value::<myctx_types::SourceStatusFilter>(serde_json::json!("dismissed"))?
             .into_status(),
-        Some(myctx_sources::EmailImportStatus::Dismissed)
+        Some(myctx_plugins::EmailImportStatus::Dismissed)
     );
     assert!(
         serde_json::from_value::<SearchSourcesInput>(serde_json::json!({
@@ -602,7 +602,7 @@ fn source_search_hit_serializes_imap_threaded_and_paperless_variants() -> anyhow
             "email:{}:000000000000000000000001",
             src_id.as_uuid().simple()
         ))?),
-        import_status: myctx_sources::EmailImportStatus::New,
+        import_status: myctx_plugins::EmailImportStatus::New,
         existing_document_id: None,
         existing_space: None,
         date: Some("2026-12-12T10:00:00Z".parse()?),
@@ -654,7 +654,7 @@ fn source_search_hit_serializes_imap_threaded_and_paperless_variants() -> anyhow
                     "email:{}:000000000000000000000001",
                     src_id.as_uuid().simple()
                 ))?),
-                import_status: myctx_sources::EmailImportStatus::Imported,
+                import_status: myctx_plugins::EmailImportStatus::Imported,
                 existing_document_id: Some(myctx_types::RecordUuid::now_v7()),
                 existing_space: Some("family".to_string()),
                 matched: false,
@@ -671,7 +671,7 @@ fn source_search_hit_serializes_imap_threaded_and_paperless_variants() -> anyhow
                     "email:{}:000000000000000000000002",
                     src_id.as_uuid().simple()
                 ))?),
-                import_status: myctx_sources::EmailImportStatus::New,
+                import_status: myctx_plugins::EmailImportStatus::New,
                 existing_document_id: None,
                 existing_space: None,
                 matched: true,

@@ -1,9 +1,9 @@
 [package]
-name = "myctx-sources"
+name = "myctx-plugins"
 version = { workspace = true }
 edition = { workspace = true }
 license = { workspace = true }
-description = "Per-user encrypted IMAP and Paperless-ngx ingestion sources and sync engine for myctx"
+description = "Connections of people to other systems for myctx: lists, imports and sync"
 
 [dependencies]
 anyhow = { workspace = true }

@@ -31,11 +31,11 @@ myctx-caller = { workspace = true }
 myctx-config = { workspace = true }
 myctx-keyfiles = { workspace = true }
 myctx-options = { workspace = true }
+myctx-plugins = { workspace = true }
 myctx-schema = { workspace = true }
 myctx-schema-tests = { workspace = true }
 myctx-sealing = { workspace = true }
 myctx-search = { workspace = true }
-myctx-sources = { workspace = true }
 myctx-test-support = { workspace = true }
 secrecy = { workspace = true }
 sqlx = { workspace = true, features = ["macros", "uuid", "json"] }

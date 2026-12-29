@@ -22,14 +22,14 @@ use myctx_console_api::sources::{
     SourcesListEnvelope, SyncOutcomeView, SyncResponse,
 };
 pub use myctx_console_api::sources::{SourceDefaultsView, SourceView};
-use myctx_sources::draft::SourceDraft;
-use myctx_sources::store::{
+use myctx_plugins::draft::SourceDraft;
+use myctx_plugins::store::{
     SourceAuditActor, SourceAuditMeta, SourceOwner, SourceRecord, delete_source_with_audit,
     get_user_source, list_user_sources, toggle_source_enabled_with_audit,
 };
-use myctx_sources::sync::old_items::scan_item;
-use myctx_sources::sync::{SourceSyncEngine, SyncAuditContext, SyncOutcome};
-use myctx_sources::{Named, Settings};
+use myctx_plugins::sync::old_items::scan_item;
+use myctx_plugins::sync::{SourceSyncEngine, SyncAuditContext, SyncOutcome};
+use myctx_plugins::{Named, Settings};
 use myctx_types::{ImapTlsMode, SourceKind, SyncMode, UserId};
 use serde::de::DeserializeOwned;
 
@@ -259,7 +259,7 @@ async fn get_api_draft(
         .sources
         .as_ref()
         .ok_or_else(sources_disabled_response)?;
-    match myctx_sources::SourceDraft::consume(&state.connections, session.user_id, &tok).await? {
+    match myctx_plugins::SourceDraft::consume(&state.connections, session.user_id, &tok).await? {
         Some(draft) => Ok(api_json(
             StatusCode::OK,
             &DraftEnvelope {

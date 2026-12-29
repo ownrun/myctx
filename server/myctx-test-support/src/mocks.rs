@@ -19,7 +19,7 @@ use myctx_plugin_paperless::{
     PaperlessDownloadedPdf, PaperlessListResult, PaperlessPlugin, PaperlessSourceConfig,
     PaperlessTestResult, PaperlessTransport,
 };
-use myctx_sources::Plugins;
+use myctx_plugins::Plugins;
 use myctx_types::{
     BoxFuture, ImapFolder, ImapMessageFetchRef, ImapUid, ImapUidValidity, PaperlessDocId,
     ValidationError,

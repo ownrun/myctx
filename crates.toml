@@ -158,10 +158,10 @@ never_knows = "How bytes are encrypted and stored, or where a file may go"
 uses = ["myctx-access", "myctx-blobs", "myctx-caller", "myctx-db", "myctx-records", "myctx-types"]
 owns = ["15_transfers"]
 
-[crates.myctx-sources]
+[crates.myctx-plugins]
 layer = "service"
-question = "Which systems is a person connected to, and what comes in?"
-never_knows = "The web addresses and tools of the server"
+question = "Which systems is a person connected to, and what goes in and out?"
+never_knows = "Any single system"
 uses = [
   "myctx-access",
   "myctx-blobs",
@@ -185,10 +185,10 @@ uses = [
   "myctx-blobs",
   "myctx-caller",
   "myctx-console-api",
+  "myctx-plugins",
   "myctx-records",
   "myctx-requests",
   "myctx-search",
-  "myctx-sources",
   "myctx-transfers",
   "myctx-types",
 ]
@@ -202,10 +202,10 @@ uses = [
   "myctx-auth",
   "myctx-blobs",
   "myctx-caller",
+  "myctx-plugins",
   "myctx-records",
   "myctx-requests",
   "myctx-search",
-  "myctx-sources",
   "myctx-transfers",
   "myctx-types",
 ]
@@ -234,10 +234,10 @@ uses = [
   "myctx-db",
   "myctx-keyfiles",
   "myctx-options",
+  "myctx-plugins",
   "myctx-schema",
   "myctx-sealing",
   "myctx-search",
-  "myctx-sources",
   "myctx-types",
 ]
 owns = ["17_keys"]
@@ -258,12 +258,12 @@ uses = [
   "myctx-options",
   "myctx-plugin-imap",
   "myctx-plugin-paperless",
+  "myctx-plugins",
   "myctx-records",
   "myctx-requests",
   "myctx-routes",
   "myctx-schema",
   "myctx-search",
-  "myctx-sources",
   "myctx-transfers",
   "myctx-types",
 ]

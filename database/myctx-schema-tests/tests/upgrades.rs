@@ -2,9 +2,9 @@ use anyhow::{Context, Result};
 use myctx_admin::database::{
     RevertArgs, SearchLanguagesArgs, cmd_migrate, cmd_revert, cmd_search_languages, connect,
 };
+use myctx_plugins::Plugins;
 use myctx_schema::{MIGRATOR, check_version};
 use myctx_schema_tests::{TestDatabase, begin_role_tx, describe, exclusive, isolated};
-use myctx_sources::Plugins;
 use sqlx::{Connection, Executor, PgConnection, PgPool};
 
 /// No login of these tests has to be encrypted again, so they need no system that it opens.

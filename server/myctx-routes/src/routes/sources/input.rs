@@ -6,11 +6,11 @@ pub use myctx_console_api::sources::{
     EmailThreadImportPayload, EmailTriagePayload, PaperlessImportPayload, PaperlessPreviewPayload,
     PaperlessTriagePayload, SourcePayload,
 };
+use myctx_plugins::store::{LoginChange, SourceChange};
+use myctx_plugins::sync::old_items::{ThreadMessages, mail_item, scan_item};
+use myctx_plugins::sync::{Asked, EmailFeedRequest, ImportOptions, ImportRequest, ItemRef, Query};
+use myctx_plugins::{Connections, Login, service_error};
 use myctx_records::imports::ImportLink;
-use myctx_sources::store::{LoginChange, SourceChange};
-use myctx_sources::sync::old_items::{ThreadMessages, mail_item, scan_item};
-use myctx_sources::sync::{Asked, EmailFeedRequest, ImportOptions, ImportRequest, ItemRef, Query};
-use myctx_sources::{Connections, Login, service_error};
 use myctx_types::{
     AuditReason, DocumentTitle, ImapMessageFetchRef, RecordPrefix, SourceKind, SourceUuid,
     SpaceName, SyncMode, Tag,

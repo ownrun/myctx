@@ -3,7 +3,7 @@ use std::time::Duration;
 use anyhow::Context as _;
 use axum::http::StatusCode;
 use jiff::civil::date;
-use myctx_sources::sync::old_items::{mail_of, scan_of};
+use myctx_plugins::sync::old_items::{mail_of, scan_of};
 use myctx_types::{
     AuditReason, DocumentTitle, ImapFolder, ImapTlsMode, ImapUid, ImapUidValidity, LinkRelation,
     RecordUuid, ShortDescription, SourceName, SpaceName, Tag,

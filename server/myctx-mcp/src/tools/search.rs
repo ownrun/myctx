@@ -3,6 +3,8 @@ use std::collections::HashMap;
 use myctx_access::MemberOrder;
 use myctx_access::circles::{list_circles, list_known_users};
 use myctx_caller::{AuthUser, ErrorCode, ServiceError};
+use myctx_plugins::query_source_import_stats;
+use myctx_plugins::store::list_user_sources;
 use myctx_search::documents::{
     DEFAULT_EXPIRING_DAYS, DocumentSortOrder, ExpiringDocumentsQuery, ExpiringSearchFilter,
     MAX_EXPIRING_FILTER_DAYS, SEARCH_CANDIDATES, SearchDocumentsQuery, query_expiring_documents,
@@ -11,8 +13,6 @@ use myctx_search::documents::{
 use myctx_search::files::{FileFilter, FileSearch, browse_files};
 use myctx_search::orientation::orientation;
 use myctx_search::shared::shared_with_person;
-use myctx_sources::query_source_import_stats;
-use myctx_sources::store::list_user_sources;
 use myctx_types::{
     AuthScope, ImapFolder, MAX_QUERY_CHARS, RecordKind, RecordPrefix, SnippetSegment, SourceKind,
     SourceUuid, SpaceName, Tag,

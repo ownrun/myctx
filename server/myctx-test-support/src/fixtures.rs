@@ -26,13 +26,13 @@ use myctx_mcp::ToolDeps;
 use myctx_options::pools::pool_options;
 use myctx_options::search::search_options;
 use myctx_options::stores::open_registry;
+use myctx_plugins::{Connections, SourceSyncEngine};
 use myctx_records::Records;
 use myctx_requests::Requests;
 use myctx_schema_tests::{TestDatabase, begin_role_tx, isolated};
 use myctx_sealing::{SealedKey, new_identity};
 use myctx_search::Search;
 use myctx_server::options::{file_options, http_options, mcp_options, oauth_options, sync_options};
-use myctx_sources::{Connections, SourceSyncEngine};
 use myctx_transfers::{FileTransfers, FilesState};
 use myctx_types::{
     BlobPutResult, EffectiveScopes, EmbeddingProfile, RecordUuid, SealedValue, StoreId, StoreName,

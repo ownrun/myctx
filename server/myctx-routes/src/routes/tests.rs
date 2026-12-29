@@ -3,7 +3,7 @@ use std::sync::Arc;
 use axum::http::{StatusCode, header};
 use myctx_auth::options::ProviderOptions;
 use myctx_caller::{ErrorCode, ServiceError};
-use myctx_sources::sync::SourceSyncEngine;
+use myctx_plugins::sync::SourceSyncEngine;
 use myctx_types::ProviderRegistrationMode;
 use uuid::Uuid;
 
@@ -77,8 +77,8 @@ async fn email_routes_return_404_when_sources_disabled_and_401_when_signed_out()
     Ok(())
 }
 
-fn sources_handle(state: &ConsoleState) -> anyhow::Result<myctx_sources::SourcesHandle> {
-    Ok(myctx_sources::SourcesHandle {
+fn sources_handle(state: &ConsoleState) -> anyhow::Result<myctx_plugins::SourcesHandle> {
+    Ok(myctx_plugins::SourcesHandle {
         sync: Arc::new(SourceSyncEngine::new(
             test_sync_options(),
             lazy_pools(TEST_DB_URL)?,

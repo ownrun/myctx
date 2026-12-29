@@ -1,5 +1,5 @@
 use myctx_config::Config;
-use myctx_sources::options::SyncOptions;
+use myctx_plugins::options::SyncOptions;
 
 pub fn sync_options(config: &Config) -> SyncOptions {
     let sources = &config.sources;

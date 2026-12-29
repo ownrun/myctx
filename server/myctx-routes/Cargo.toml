@@ -22,10 +22,10 @@ myctx-auth = { workspace = true }
 myctx-blobs = { workspace = true }
 myctx-caller = { workspace = true }
 myctx-console-api = { workspace = true }
+myctx-plugins = { workspace = true }
 myctx-records = { workspace = true }
 myctx-requests = { workspace = true }
 myctx-search = { workspace = true }
-myctx-sources = { workspace = true }
 myctx-transfers = { workspace = true }
 myctx-types = { workspace = true }
 percent-encoding = { workspace = true }

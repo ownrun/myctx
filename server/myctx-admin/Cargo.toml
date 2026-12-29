@@ -22,10 +22,10 @@ myctx-config = { workspace = true }
 myctx-db = { workspace = true }
 myctx-keyfiles = { workspace = true }
 myctx-options = { workspace = true }
+myctx-plugins = { workspace = true }
 myctx-schema = { workspace = true }
 myctx-sealing = { workspace = true }
 myctx-search = { workspace = true }
-myctx-sources = { workspace = true }
 myctx-types = { workspace = true }
 pbkdf2 = { workspace = true }
 rand = { workspace = true }

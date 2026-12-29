@@ -1,16 +1,16 @@
 use anyhow::Context as _;
 use myctx_caller::{AuthUser, ErrorCode, ServiceError};
-use myctx_records::imports::ImportLink;
-use myctx_sources::store::{
+use myctx_plugins::store::{
     AuditEvent, LoginChange, SourceAuditAction, SourceAuditActor, SourceAuditMeta, SourceChange,
     get_user_source, insert_audit_event,
 };
-use myctx_sources::sync::old_items::{ThreadMessages, mail_item, mail_of, scan_item, scan_of};
-use myctx_sources::sync::{Asked, ImportOptions, ImportOutcome, ImportRequest, Query, TestFailure};
-use myctx_sources::{
+use myctx_plugins::sync::old_items::{ThreadMessages, mail_item, mail_of, scan_item, scan_of};
+use myctx_plugins::sync::{Asked, ImportOptions, ImportOutcome, ImportRequest, Query, TestFailure};
+use myctx_plugins::{
     EmailFeedHit, EmailFeedRequest, EmailImportStatus, EmailThreadMember, Named, SourceDraft,
     SourcesHandle, SyncAuditContext,
 };
+use myctx_records::imports::ImportLink;
 use myctx_types::{
     AuditReason, AuthScope, DocumentTitle, ImapFolder, ImapMessageFetchRef, MAX_QUERY_CHARS,
     PaperlessDocId, RecordPrefix, SourceKind, SourceName, SpaceName, SyncMode, Tag,
