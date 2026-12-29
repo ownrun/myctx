@@ -1,6 +1,6 @@
 use leptos::prelude::*;
 use myctx_console_api::records::ContentDocumentDetailResponse;
-use myctx_types::{RecordUuid, SpaceName};
+use myctx_types::{RecordKind, RecordUuid, SpaceName};
 
 use super::model::DocPanel;
 use crate::api::ApiClientError;
@@ -48,8 +48,9 @@ pub(super) fn ReaderTopbar(
         };
         let panel = active_panel.get_untracked();
         let hmode = history_mode_state.get_untracked();
-        let cur_route = ConsoleRoute::Document {
+        let cur_route = ConsoleRoute::Record {
             id,
+            kind: RecordKind::Document,
             view: panel,
             hmode: if panel == DocPanel::History {
                 hmode

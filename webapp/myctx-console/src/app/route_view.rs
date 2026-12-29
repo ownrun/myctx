@@ -1,7 +1,7 @@
 use leptos::prelude::*;
 use myctx_console_api::plugins::PluginView;
 use myctx_console_api::search::ContentOverviewResponse;
-use myctx_types::{PluginUuid, RecordUuid, SpaceName};
+use myctx_types::{PluginUuid, RecordKind, RecordUuid, SpaceName};
 
 use super::auth_views::FlashBanner;
 use super::state::{ActivePage, AppState, SignedInSession};
@@ -9,10 +9,10 @@ use crate::components::{CommandPalette, ShortcutsModal};
 use crate::pages::access::actions::ActionsView;
 use crate::pages::access::circles::{CirclesCoordinator, CirclesView};
 use crate::pages::access::question::QuestionView;
-use crate::pages::documents::DocumentReaderView;
 use crate::pages::feed::{FeedRouteParams, FeedView};
 use crate::pages::files::FilePageView;
 use crate::pages::records::list::RecordsView;
+use crate::pages::records::page::RecordPageView;
 use crate::pages::records::trash::TrashView;
 use crate::pages::settings::SettingsView;
 use crate::pages::shared::SharedView;
@@ -94,7 +94,7 @@ pub(super) fn SignedInRouteView(
     .into();
 
     let file_view = Signal::derive(move || match state.route.get() {
-        ConsoleRoute::File { view, .. } => view,
+        ConsoleRoute::Record { view, .. } => view,
         _ => DocPanel::Reader,
     });
     let shared_with = Signal::derive(move || match state.route.get() {
@@ -164,21 +164,25 @@ pub(super) fn SignedInRouteView(
                     />
                 }
                 .into_any(),
-                ActivePage::Document { id } => {
+                ActivePage::Record {
+                    id,
+                    kind: RecordKind::Document,
+                } => {
                     let doc_subview = Signal::derive(move || match state.route.get() {
-                        ConsoleRoute::Document {
+                        ConsoleRoute::Record {
                             id: route_id,
                             view,
                             hmode,
                             version,
                             compare_from,
-                        } if route_id == id => crate::pages::documents::reader::DocSubviewRoute {
+                            ..
+                        } if route_id == id => crate::pages::records::page::DocSubviewRoute {
                             view,
                             hmode,
                             version,
                             compare_from,
                         },
-                        _ => crate::pages::documents::reader::DocSubviewRoute {
+                        _ => crate::pages::records::page::DocSubviewRoute {
                             view: DocPanel::Reader,
                             hmode: HistoryMode::Diff,
                             version: None,
@@ -188,7 +192,7 @@ pub(super) fn SignedInRouteView(
                     let prev_doc_sig =
                         Signal::derive(move || state.doc_traversal_stack.get().last().cloned());
                     view! {
-                        <DocumentReaderView
+                        <RecordPageView
                             api=api
                             id=id
                             user_id=session.user_id
@@ -237,7 +241,10 @@ pub(super) fn SignedInRouteView(
                     }
                     .into_any()
                 }
-                ActivePage::File { id } => view! {
+                ActivePage::Record {
+                    id,
+                    kind: RecordKind::File,
+                } => view! {
                     <FilePageView
                         api
                         id

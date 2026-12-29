@@ -427,21 +427,15 @@ fn ChangeForm(
 /// A record of a change, with what the person may not know: that it is sensitive, and what an assistant did to it.
 fn changed_record(record: ChangedRecordView) -> impl IntoView {
     let mut route = ConsoleRoute::record(record.id, record.kind);
-    if record.version.is_some() {
-        match &mut route {
-            ConsoleRoute::Document {
-                view,
-                hmode,
-                version,
-                ..
-            } => {
-                (*view, *hmode, *version) =
-                    (DocPanel::History, HistoryMode::Snapshot, record.version);
-            }
-            // Its page lists all versions with a preview.
-            ConsoleRoute::File { view, .. } => *view = DocPanel::History,
-            _ => {}
-        }
+    if let ConsoleRoute::Record {
+        view,
+        hmode,
+        version,
+        ..
+    } = &mut route
+        && record.version.is_some()
+    {
+        (*view, *hmode, *version) = (DocPanel::History, HistoryMode::Snapshot, record.version);
     }
     view! {
         <li class="question-record">

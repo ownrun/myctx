@@ -1,8 +1,10 @@
 use myctx_console_api::Timestamp;
 use myctx_console_api::records::ContentVersionSummary;
+use myctx_types::RecordKind;
 
 use super::model::{
-    HistoryMode, InitialVersionSelection, resolve_compare_base, resolve_initial_version_selection,
+    HistoryMode, InitialVersionSelection, changed_text, contents_change, knows_details,
+    resolve_compare_base, resolve_initial_version_selection,
 };
 
 fn ver_row(version: i32) -> anyhow::Result<ContentVersionSummary> {
@@ -79,5 +81,65 @@ fn multi_version_sorts_descending_and_resolves_explicit_or_previous_compare_base
     assert_eq!(resolve_compare_base(&rows, 4, Some(99)), Some(2));
     assert_eq!(resolve_compare_base(&rows, 2, None), Some(1));
     assert_eq!(resolve_compare_base(&rows, 1, None), None);
+    Ok(())
+}
+
+#[test]
+fn a_version_says_what_it_changed() -> anyhow::Result<()> {
+    let mut first = ver_row(1)?;
+    first.changed_fields = vec!["title".to_string()];
+    assert_eq!(changed_text(RecordKind::File, &first), None);
+    let mut second = ver_row(2)?;
+    assert_eq!(changed_text(RecordKind::File, &second), None);
+    second.changed_fields = ["tags", "prefix", "title", "body"]
+        .map(str::to_string)
+        .to_vec();
+    assert_eq!(
+        changed_text(RecordKind::File, &second).as_deref(),
+        Some("Changed name, description, prefix, tags")
+    );
+    assert_eq!(
+        changed_text(RecordKind::Document, &second).as_deref(),
+        Some("Changed title, text, prefix, tags")
+    );
+    Ok(())
+}
+
+#[test]
+fn an_old_version_of_a_file_does_not_know_its_tags_and_dates() -> anyhow::Result<()> {
+    let mut old = ver_row(1)?;
+    old.tags = None;
+    let rows = [ver_row(2)?, old];
+    assert!(knows_details(&rows, &[2]));
+    assert!(!knows_details(&rows, &[1]));
+    assert!(!knows_details(&rows, &[1, 2]));
+    Ok(())
+}
+
+#[test]
+fn a_comparison_names_the_contents_only_if_they_can_differ() -> anyhow::Result<()> {
+    let row = |version: i32, changed: &str| {
+        let mut row = ver_row(version)?;
+        row.changed_fields = vec![changed.to_string()];
+        anyhow::Ok(row)
+    };
+    // Version 5 is deleted, and the list does not reach back to version 1.
+    let rows = [
+        row(6, "tags")?,
+        row(4, "title")?,
+        row(3, "contents")?,
+        row(2, "tags")?,
+    ];
+    let change = |before, after| contents_change(&rows, (before, Some(1024)), (after, None));
+    let differs = |before, after| change(before, after).is_some();
+    assert!(!differs(1, 2));
+    assert!(differs(1, 4) && differs(4, 1));
+    assert!(!differs(3, 4));
+    assert!(differs(4, 6));
+    let named = change(1, 4).map(|change| (change.before, change.after));
+    assert_eq!(
+        named,
+        Some(("v1 \u{00B7} 1.0 KB".to_string(), "v4".to_string()))
+    );
     Ok(())
 }

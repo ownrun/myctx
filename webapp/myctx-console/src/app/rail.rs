@@ -89,9 +89,7 @@ pub(super) fn PrimaryRail(
         state.route.with(|route| {
             matches!(
                 route,
-                ConsoleRoute::Records(ListFilter { space: None, .. })
-                    | ConsoleRoute::Document { .. }
-                    | ConsoleRoute::File { .. }
+                ConsoleRoute::Records(ListFilter { space: None, .. }) | ConsoleRoute::Record { .. }
             )
         })
     };

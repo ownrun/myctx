@@ -404,7 +404,7 @@ fn FileDetails(
                 fallback=move || view! {
                     <p class="file-versions-link">
                         <RouteLink
-                            route=ConsoleRoute::File { id, view: DocPanel::History }
+                            route=ConsoleRoute::record_view(id, RecordKind::File, DocPanel::History)
                             on_navigate=file.on_navigate
                             class="inline-link"
                         >

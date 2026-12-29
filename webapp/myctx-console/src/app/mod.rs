@@ -273,7 +273,10 @@ fn SignedInWorkspace(state: AppState, session: SignedInSession) -> impl IntoView
                 Some(RecordKind::File) => "Files".to_string(),
             },
         },
-        ConsoleRoute::File { .. } => "File".to_string(),
+        ConsoleRoute::Record { kind, .. } => match kind {
+            RecordKind::Document => "Document".to_string(),
+            RecordKind::File => "File".to_string(),
+        },
         ConsoleRoute::Trash => "Trash".to_string(),
         ConsoleRoute::Shared { with: Some(name) } if name != home => {
             format!("What {name} can see")
@@ -288,14 +291,17 @@ fn SignedInWorkspace(state: AppState, session: SignedInSession) -> impl IntoView
             SettingsTab::Plugins => "Plugins".to_string(),
             SettingsTab::Agents => "Assistants".to_string(),
         },
-        ConsoleRoute::Document { .. } => "Document".to_string(),
     });
     let show_mobile_topbar = Signal::derive(move || {
         state.is_mobile.get()
             && !is_settings_rail.get()
             && !matches!(
                 active_page.get(),
-                ActivePage::Feed | ActivePage::Document { .. }
+                ActivePage::Feed
+                    | ActivePage::Record {
+                        kind: RecordKind::Document,
+                        ..
+                    }
             )
     });
     let show_mobile_settings_dir = Memo::new(move |_| {

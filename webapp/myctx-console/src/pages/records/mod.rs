@@ -6,6 +6,7 @@ pub mod attachments;
 pub(crate) mod change;
 pub mod history;
 pub mod list;
+pub mod page;
 pub mod relations;
 pub(crate) mod sensitive;
 pub mod trash;

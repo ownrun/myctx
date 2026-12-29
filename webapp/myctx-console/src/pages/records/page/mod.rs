@@ -42,7 +42,7 @@ use crate::ui::{
 };
 
 #[component]
-pub fn DocumentReaderView(
+pub fn RecordPageView(
     api: ConsoleApi,
     id: RecordUuid,
     user_id: UserId,
@@ -94,7 +94,11 @@ pub fn DocumentReaderView(
     let on_navigate_href = Callback::new(move |href: String| {
         let search = href.strip_prefix('/').unwrap_or(&href);
         let next = ConsoleRoute::from_search(search);
-        if let ConsoleRoute::Document { id: target_id, .. } = &next
+        if let ConsoleRoute::Record {
+            id: target_id,
+            kind: RecordKind::Document,
+            ..
+        } = &next
             && *target_id != id
             && let Some(cb) = on_open_related_doc
         {
@@ -111,8 +115,9 @@ pub fn DocumentReaderView(
 
     let sync_url_for_panel =
         move |panel: DocPanel, hmode: HistoryMode, ver: Option<i32>, cmp: Option<i32>| {
-            let next = ConsoleRoute::Document {
+            let next = ConsoleRoute::Record {
                 id,
+                kind: RecordKind::Document,
                 view: panel,
                 hmode: if panel == DocPanel::History {
                     hmode
@@ -564,7 +569,6 @@ pub fn DocumentReaderView(
                     }.into_any(),
                     (DocLoadPhase::Ready, true) => {
                         let cur = doc_state.get_untracked().and_then(Result::ok);
-                        let cur_v = cur.as_ref().map(|d| d.version).unwrap_or(1);
                         let can_restore = cur
                             .as_ref()
                             .is_some_and(|d| d.my_access.can_write() && d.archived_at.is_none());
@@ -573,7 +577,7 @@ pub fn DocumentReaderView(
                             <HistoryPanel
                                 api=api_store.get_value()
                                 document_id=id
-                                current_version=cur_v
+                                kind=RecordKind::Document
                                 can_restore=can_restore
                                 can_delete=can_delete
                                 initial_mode=history_mode_state.get_untracked()
@@ -591,6 +595,7 @@ pub fn DocumentReaderView(
                                     }
                                 })
                                 on_navigate_href=on_navigate_href
+                                on_preview=Callback::new(move |target| set_preview_target.set(Some(target)))
                                 on_close=Callback::new(move |()| {
                                     let _ = open_panel(DocPanel::Reader);
                                 })
@@ -598,6 +603,7 @@ pub fn DocumentReaderView(
                                     let _ = open_panel(DocPanel::Reader);
                                     load_document();
                                 })
+                                on_reload=on_reload_doc
                                 on_gone=Callback::new(move |err| edit.forget(err))
                                 on_flash=on_flash_cb
                                 on_auth_err=on_auth_err_cb

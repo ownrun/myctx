@@ -9,10 +9,14 @@ use std::sync::atomic::Ordering;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_console_api::records::{ContentDocumentDetailResponse, ContentDocumentVersionsResponse};
-use myctx_types::RecordUuid;
+use myctx_types::{RecordKind, RecordUuid};
 
+use self::actions::version_buttons;
 pub(crate) use self::actions::{VersionChange, VersionChangeDialog};
-use self::model::{BaseVersionState, resolve_compare_base, resolve_initial_version_selection};
+use self::model::{
+    BaseVersionState, changed_text, contents_change, knows_details, resolve_compare_base,
+    resolve_initial_version_selection,
+};
 pub use self::model::{HistoryMode, HistoryStateUpdate};
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::diff::{VersionMetaSnapshot, compute_line_diff, compute_metadata_changes};
@@ -20,14 +24,23 @@ use crate::routes::{ConsoleRoute, FlashMessage};
 use crate::ui::{
     AliveGuard, DiffView, DropdownAlign, DropdownMenu, DropdownOption, DropdownSize,
     DropdownVariant, FlashError, GenCounter, Icon, IconName, IconSize, InspectorDrawerShell,
-    LoadingBox, MarkdownBodyView, format_person, format_relative_past_ts, format_ts_iso,
+    LoadingBox, MarkdownBodyView, PreviewTarget, date_text, format_bytes, format_person,
+    format_relative_past_ts, format_ts_iso,
 };
+
+/// For a record or version without a text.
+pub(crate) const fn no_text(kind: RecordKind) -> &'static str {
+    match kind {
+        RecordKind::Document => "No content.",
+        RecordKind::File => "No description.",
+    }
+}
 
 #[component]
 pub fn HistoryPanel(
     api: ConsoleApi,
     document_id: RecordUuid,
-    current_version: i32,
+    kind: RecordKind,
     /// The person can make an earlier version the current one again.
     can_restore: bool,
     /// The person can move an earlier version to the trash.
@@ -40,9 +53,13 @@ pub fn HistoryPanel(
     #[prop(optional)] on_close_inspector: Option<Callback<()>>,
     #[prop(optional)] on_history_state: Option<Callback<HistoryStateUpdate>>,
     on_navigate_href: Callback<String>,
+    /// Opens the contents of a version of a file.
+    on_preview: Callback<PreviewTarget>,
     on_close: Callback<()>,
     /// After a version was restored, so that the page shows it.
     on_restored: Callback<()>,
+    /// Somebody else changed the record meanwhile.
+    on_reload: Callback<()>,
     /// The document was deleted, or the person lost it.
     on_gone: Callback<ApiClientError>,
     on_flash: Callback<FlashMessage>,
@@ -280,7 +297,7 @@ pub fn HistoryPanel(
                 resp.versions
                     .into_iter()
                     .map(|v| {
-                        let suffix = if v.version == current_version {
+                        let suffix = if v.version == resp.current_version {
                             " (current)"
                         } else {
                             ""
@@ -307,7 +324,7 @@ pub fn HistoryPanel(
                 resp.versions
                     .into_iter()
                     .map(|v| {
-                        let suffix = if v.version == current_version {
+                        let suffix = if v.version == resp.current_version {
                             " (current)"
                         } else {
                             ""
@@ -405,6 +422,7 @@ pub fn HistoryPanel(
                                 />
                             }.into_any(),
                             Some(Ok(list)) => {
+                                let current = list.current_version;
                                 let hidden_earlier = list.hidden_earlier_versions;
                                 let is_empty_list = list.versions.is_empty();
                                 view! {
@@ -418,7 +436,7 @@ pub fn HistoryPanel(
                                         {if is_empty_list {
                                             view! {
                                                 <p class="hint">
-                                                    {format!("At v{current_version}. No earlier revisions.")}
+                                                    {format!("At v{current}. No earlier revisions.")}
                                                 </p>
                                             }.into_any()
                                         } else {
@@ -436,13 +454,43 @@ pub fn HistoryPanel(
                                         retry_icon=true
                                     />
                                 }.into_any(),
-                                Some(Ok(detail)) => {
+                                Some(Ok(mut detail)) => {
+                                    let known = |numbers: &[i32]| {
+                                        versions_res.with_untracked(|list| {
+                                            matches!(list, Some(Ok(list)) if knows_details(&list.versions, numbers))
+                                        })
+                                    };
+                                    if !known(&[detail.version]) {
+                                        detail.tags.clear();
+                                        (detail.starts_on, detail.ends_on) = (None, None);
+                                    }
                                     let base = base_state.get();
                                     let mode = view_mode.get();
                                     let reason = detail.change.as_ref().and_then(|change| change.change_reason.clone());
-                                    let is_cur = detail.version == current_version;
+                                    let is_cur = detail.version == current;
                                     if mode == HistoryMode::Snapshot {
-                                        let body_sig = Signal::derive(move || detail.text.clone());
+                                        let empty = detail.text.trim().is_empty();
+                                        let body_sig = Signal::stored(detail.text.clone());
+                                        let facts: Vec<String> = [
+                                            detail
+                                                .contents
+                                                .as_ref()
+                                                .map(|contents| contents.mime_type.clone()),
+                                            detail
+                                                .contents
+                                                .as_ref()
+                                                .and_then(|contents| contents.size_bytes)
+                                                .map(format_bytes),
+                                            detail
+                                                .starts_on
+                                                .map(|day| format!("Starts on {}", date_text(Some(day)))),
+                                            detail
+                                                .ends_on
+                                                .map(|day| format!("Ends on {}", date_text(Some(day)))),
+                                        ]
+                                        .into_iter()
+                                        .flatten()
+                                        .collect();
                                         view! {
                                             <>
                                                 <div class="history-doc-bar">
@@ -464,15 +512,7 @@ pub fn HistoryPanel(
                                                             <span class="history-doc-bar-reason">{reason}</span>
                                                         })}
                                                     </div>
-                                                    <button
-                                                        type="button"
-                                                        class="btn btn-sm"
-                                                        on:click=move |_| {
-                                                            let _ = on_close.try_run(());
-                                                        }
-                                                    >
-                                                        "Back to document"
-                                                    </button>
+                                                    {version_buttons(kind, &detail, on_preview, on_close)}
                                                 </div>
 
                                                 <header class="reader-doc-header">
@@ -486,14 +526,24 @@ pub fn HistoryPanel(
                                                             }).collect_view()}
                                                         </div>
                                                     })}
+                                                    {(!facts.is_empty()).then(|| view! {
+                                                        <p class="hint tabular">{facts.join(" \u{00B7} ")}</p>
+                                                    })}
                                                 </header>
 
                                                 <article class="reader-prose">
-                                                    <MarkdownBodyView
-                                                        source=body_sig
-                                                        on_navigate_href=on_navigate_href
-                                                        canonicalize_internal=ConsoleRoute::canonicalize_search
-                                                    />
+                                                    {if empty {
+                                                        view! { <p class="hint">{no_text(kind)}</p> }.into_any()
+                                                    } else {
+                                                        view! {
+                                                            <MarkdownBodyView
+                                                                source=body_sig
+                                                                on_navigate_href=on_navigate_href
+                                                                canonicalize_internal=ConsoleRoute::canonicalize_search
+                                                            />
+                                                        }
+                                                        .into_any()
+                                                    }}
                                                 </article>
                                             </>
                                         }.into_any()
@@ -512,20 +562,31 @@ pub fn HistoryPanel(
                                                 </div>
                                             }.into_any(),
                                             BaseVersionState::Initial | BaseVersionState::Loaded(_) => {
-                                                let prev = match base {
+                                                let mut prev = match base {
                                                     BaseVersionState::Loaded(p) => Some(*p),
                                                     _ => None,
                                                 };
+                                                // What one of them does not know is not a difference.
+                                                if let Some(p) = &mut prev
+                                                    && !known(&[p.version, detail.version])
+                                                {
+                                                    p.tags.clone_from(&detail.tags);
+                                                    (p.starts_on, p.ends_on) = (detail.starts_on, detail.ends_on);
+                                                }
                                                 let before_body = prev.as_ref().map(|p| p.text.as_str()).unwrap_or("");
                                                 let diff = compute_line_diff(before_body, &detail.text);
                                                 let added = diff.added;
                                                 let removed = diff.removed;
-                                                let meta_changes = prev.as_ref().map(|p| {
+                                                let mut meta_changes = prev.as_ref().map(|p| {
                                                     let p_starts = p.starts_on.map(format_ts_iso);
                                                     let p_ends = p.ends_on.map(format_ts_iso);
                                                     let d_starts = detail.starts_on.map(format_ts_iso);
                                                     let d_ends = detail.ends_on.map(format_ts_iso);
                                                     compute_metadata_changes(
+                                                        match kind {
+                                                            RecordKind::Document => "Title",
+                                                            RecordKind::File => "Name",
+                                                        },
                                                         &VersionMetaSnapshot {
                                                             title: &p.title,
                                                             tags: &p.tags,
@@ -540,6 +601,15 @@ pub fn HistoryPanel(
                                                         },
                                                     )
                                                 }).unwrap_or_default();
+                                                if kind == RecordKind::File && let Some(p) = &prev {
+                                                    let sized = |of: &ContentDocumentDetailResponse| {
+                                                        (of.version, of.contents.as_ref().and_then(|contents| contents.size_bytes))
+                                                    };
+                                                    meta_changes.extend(versions_res.with_untracked(|list| {
+                                                        let list = list.as_ref()?.as_ref().ok()?;
+                                                        contents_change(&list.versions, sized(p), sized(&detail))
+                                                    }));
+                                                }
                                                 let heading_text = match prev.as_ref() {
                                                     Some(p) => format!("Comparing v{} \u{2192} v{}", p.version, detail.version),
                                                     None => format!("Initial revision v{}", detail.version),
@@ -568,15 +638,7 @@ pub fn HistoryPanel(
                                                                     <span class="history-doc-bar-reason">{reason}</span>
                                                                 })}
                                                             </div>
-                                                            <button
-                                                                type="button"
-                                                                class="btn btn-sm"
-                                                                on:click=move |_| {
-                                                                    let _ = on_close.try_run(());
-                                                                }
-                                                            >
-                                                                "Back to document"
-                                                            </button>
+                                                            {version_buttons(kind, &detail, on_preview, on_close)}
                                                         </div>
 
                                                         <header class="reader-doc-header">
@@ -687,7 +749,7 @@ pub fn HistoryPanel(
                         </Show>
                     </div>
 
-                    <div class="history-rail-list" role="list" aria-label="Document revisions">
+                    <div class="history-rail-list" role="list" aria-label="Versions">
                         {move || match versions_res.get() {
                             None => view! { <div class="history-rail-empty">"Loading..."</div> }.into_any(),
                             Some(Err(err)) => view! {
@@ -703,6 +765,7 @@ pub fn HistoryPanel(
                                 </div>
                             }.into_any(),
                             Some(Ok(resp)) => {
+                                let current = resp.current_version;
                                 let revision = resp.revision;
                                 let version_nums: Vec<i32> =
                                     resp.versions.iter().map(|v| v.version).collect();
@@ -711,9 +774,10 @@ pub fn HistoryPanel(
                                     {resp.versions.into_iter().enumerate().map(|(r_idx, ver)| {
                                         let vnum = ver.version;
                                         let prev_vnum = version_nums.get(r_idx + 1).copied();
-                                        let is_current = vnum == current_version;
+                                        let is_current = vnum == current;
                                         let when = format_relative_past_ts(ver.changed_at);
                                         let changed_iso = format_ts_iso(ver.changed_at);
+                                        let changed = changed_text(kind, &ver);
                                         let reason = ver.change_reason;
                                         let body_chars = ver.body_chars;
                                         let is_selected = move || {
@@ -771,6 +835,9 @@ pub fn HistoryPanel(
                                                             }
                                                         })}
                                                     </span>
+                                                    {changed.map(|changed| view! {
+                                                        <span class="history-rev-meta">{changed}</span>
+                                                    })}
                                                     {reason.map(|r| view! {
                                                         <span class="history-rev-reason">{r}</span>
                                                     })}
@@ -862,7 +929,10 @@ pub fn HistoryPanel(
                     set_selected_detail.set(None);
                     load_versions_list();
                 })
-                on_reload=Callback::new(move |()| load_versions_list())
+                on_reload=Callback::new(move |()| {
+                    load_versions_list();
+                    let _ = on_reload.try_run(());
+                })
                 on_flash=on_flash
                 on_auth_err=on_auth_err
             />
