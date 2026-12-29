@@ -215,7 +215,6 @@ non_nil_uuid_type! {
     field = "auth_tx_id"
 }
 
-#[cfg(feature = "schemars")]
 impl_json_schema_delegate! {
     UserId => String,
     RecordUuid => String,

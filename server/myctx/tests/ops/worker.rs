@@ -3,9 +3,9 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use myctx_blobs::test_helpers::TestTempDir;
 use myctx_blobs::{BlobStore as _, LocalPlaintextBlobStore};
 use myctx_schema_tests::{begin_role_tx, isolated};
+use myctx_test_basics::TestTempDir;
 use myctx_types::blob::BlobPutResult;
 use sqlx::{Executor as _, PgPool};
 use tokio::process::Command;

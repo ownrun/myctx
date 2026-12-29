@@ -278,11 +278,14 @@ question = "What does a person see?"
 never_knows = "How the server works"
 uses = ["myctx-console-api", "myctx-markdown", "myctx-types"]
 
-# Crates for tests may use any crate. No crate above may use them, except in its [dev-dependencies].
+# Crates for tests may use any crate, unless their question says "needs none of our crates". No crate above may use them,
+# except in its [dev-dependencies].
 [tests]
 myctx-api-tests = "Do the web addresses and tools of the server do what they promise?"
+myctx-blobs-test-support = "What do the tests of encrypted stores share?"
 myctx-browser-tests = "Does the console work with a real server?"
 myctx-console-tests = "Does the console work in a real browser, whatever the server answers?"
 myctx-e2e-tests = "Can an assistant use the published image?"
 myctx-schema-tests = "Do the access rules, migrations and upgrades of the database work?"
+myctx-test-basics = "What do tests share that needs none of our crates?"
 myctx-test-support = "What do the tests of a running server share?"

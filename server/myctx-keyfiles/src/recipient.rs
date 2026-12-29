@@ -123,29 +123,3 @@ impl AgeRecipient {
         Ok(recipient)
     }
 }
-
-#[cfg(any(test, feature = "test-util"))]
-pub fn test_encode_bech32(hrp: &str, payload: &[u8]) -> anyhow::Result<String> {
-    use anyhow::Context as _;
-
-    let hrp = bech32::Hrp::parse(hrp)
-        .map_err(anyhow::Error::msg)
-        .with_context(|| format!("invalid test bech32 HRP {hrp:?}"))?;
-    bech32::encode_lower::<Bech32Long>(hrp, payload)
-        .map_err(anyhow::Error::msg)
-        .context("failed to encode test bech32 payload")
-}
-
-#[cfg(any(test, feature = "test-util"))]
-pub fn test_pq_age_recipient(seed: u8) -> anyhow::Result<String> {
-    let payload: [u8; AgeRecipient::PQ_PUBLIC_KEY_BYTES] =
-        std::array::from_fn(|i| seed.wrapping_add((i % 251) as u8));
-    test_encode_bech32("age1pq", &payload)
-}
-
-#[cfg(any(test, feature = "test-util"))]
-pub fn test_classical_age_recipient(seed: u8) -> anyhow::Result<String> {
-    let payload: [u8; AgeRecipient::X25519_PUBLIC_KEY_BYTES] =
-        std::array::from_fn(|i| seed.wrapping_add(i as u8));
-    test_encode_bech32("age", &payload)
-}

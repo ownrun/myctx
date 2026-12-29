@@ -4,7 +4,7 @@ use std::net::TcpListener;
 use std::process::Command;
 
 use anyhow::Result;
-use myctx_blobs::test_helpers::TestTempDir;
+use myctx_test_basics::TestTempDir;
 
 #[test]
 fn version_prints_the_release() -> Result<()> {

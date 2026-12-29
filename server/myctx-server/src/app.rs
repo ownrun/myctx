@@ -125,21 +125,21 @@ mod tests {
     use super::*;
     use crate::options::{file_options, oauth_options};
 
-    fn test_app() -> anyhow::Result<(Router, Arc<Config>, myctx_blobs::test_helpers::TestTempDir)> {
+    fn test_app() -> anyhow::Result<(Router, Arc<Config>, myctx_test_basics::TestTempDir)> {
         test_app_with_provider("127.0.0.1:8085")
     }
 
     fn test_app_with_provider(
         addr: &str,
-    ) -> anyhow::Result<(Router, Arc<Config>, myctx_blobs::test_helpers::TestTempDir)> {
+    ) -> anyhow::Result<(Router, Arc<Config>, myctx_test_basics::TestTempDir)> {
         test_app_with(addr, false)
     }
 
     fn test_app_with(
         addr: &str,
         public_tool_list: bool,
-    ) -> anyhow::Result<(Router, Arc<Config>, myctx_blobs::test_helpers::TestTempDir)> {
-        let blob_dir = myctx_blobs::test_helpers::TestTempDir::uncreated("srv-test");
+    ) -> anyhow::Result<(Router, Arc<Config>, myctx_test_basics::TestTempDir)> {
+        let blob_dir = myctx_test_basics::TestTempDir::uncreated("srv-test");
         let toml = format!(
             r#"
 [server]
@@ -807,7 +807,7 @@ blob_dir = "{}"
         use myctx_keyfiles::AgeRecipient;
         use myctx_types::{StoreId, StoreName};
 
-        let base = myctx_blobs::test_helpers::TestTempDir::new("readyz-multi")?;
+        let base = myctx_test_basics::TestTempDir::new("readyz-multi")?;
         let cas_dir = base.join("cas");
         let enc_dir = base.join("enc");
 

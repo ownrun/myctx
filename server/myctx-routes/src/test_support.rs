@@ -1,12 +1,14 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use anyhow::Context as _;
 use myctx_access::Access;
 use myctx_auth::options::{
     ClientAuthMethod, ExternalAsOptions, OAuthOptions, ProviderOptions, SessionOptions,
 };
 use myctx_auth::{OAuthState, SignIns};
-use myctx_blobs::BlobStore;
+use myctx_blobs::{BlobStore, LocalPlaintextBlobStore};
+use myctx_caller::Caller;
 use myctx_db::db::DbPools;
 use myctx_plugin_imap::{LiveImapTransport, MailPlugin};
 use myctx_plugin_paperless::{LivePaperlessTransport, PaperlessPlugin};
@@ -14,9 +16,16 @@ use myctx_plugins::options::SyncOptions;
 use myctx_plugins::{Connections, Plugins};
 use myctx_records::Records;
 use myctx_records::changes::Changes;
+use myctx_schema_tests::{begin_role_tx, isolated};
 use myctx_search::Search;
+use myctx_test_basics::TestTempDir;
+use myctx_transfers::download::StoredFile;
+use myctx_transfers::options::FileOptions;
 use myctx_transfers::{FileStore, FileTransfers};
-use myctx_types::{EffectiveScopes, OidcIssuer, OidcProviderId, ProviderRegistrationMode};
+use myctx_types::{
+    BlobPutResult, EffectiveScopes, OidcIssuer, OidcProviderId, ProviderRegistrationMode, UserId,
+    VersionUuid,
+};
 use sqlx::postgres::PgPoolOptions;
 
 use crate::ConsoleState;
@@ -154,7 +163,7 @@ pub fn test_state_with(oauth: OAuthOptions, db_url: &str) -> anyhow::Result<Cons
         connections: Connections::new(pools.clone(), test_plugins()),
         plugins: None,
         transfers: Arc::new(FileTransfers::new(
-            Arc::new(myctx_transfers::test_support::test_options()),
+            Arc::new(test_file_options()),
             pools,
             FileStore::new(Arc::new(TestBlobStore)),
         )),
@@ -169,6 +178,96 @@ pub fn test_sync_options() -> SyncOptions {
         max_plugins_per_user: 2,
         allowed_private_hosts: Vec::new(),
     }
+}
+
+/// Small limits, each with another value.
+pub fn test_file_options() -> FileOptions {
+    FileOptions {
+        max_blob_bytes: 1_048_576,
+        max_direct_upload_bytes: 524_288,
+        download_ttl: Duration::from_mins(5),
+        upload_ttl: Duration::from_mins(10),
+        max_capabilities: 100,
+        max_concurrent_transfers: 1,
+        upload_cutoff_bytes: 262_144,
+        max_proxied_chunks_per_part: 64,
+        multipart_session_ttl: Duration::from_hours(24),
+        max_open_uploads_per_user: 8,
+        multipart_strict_mime_allowlist: false,
+    }
+}
+
+/// Transfers and a store in a temporary folder. They need no database.
+pub struct LocalFiles {
+    pub transfers: FileTransfers,
+    pub blobs: Arc<LocalPlaintextBlobStore>,
+    _root: TestTempDir,
+}
+
+pub fn local_files() -> anyhow::Result<LocalFiles> {
+    let root = TestTempDir::uncreated("routes-test");
+    let blobs = Arc::new(LocalPlaintextBlobStore::open(root.path().to_path_buf())?);
+    Ok(LocalFiles {
+        transfers: FileTransfers::new(
+            Arc::new(test_file_options()),
+            lazy_pools(TEST_DB_URL)?,
+            FileStore::new(blobs.clone()),
+        ),
+        blobs,
+        _root: root,
+    })
+}
+
+/// Saves files with contents that `store` already has, and finds them again. Only `myctx-transfers` makes a
+/// `StoredFile`, and only of what the database says, so this needs PostgreSQL. The result does not. The same contents
+/// can have another size in each file.
+pub async fn stored_files<const N: usize>(
+    store: Arc<dyn BlobStore>,
+    contents: [(&BlobPutResult, Option<i64>); N],
+) -> anyhow::Result<[StoredFile; N]> {
+    let mut found = Vec::new();
+    isolated(async |db| {
+        db.prepare().await?;
+        let alice = db.create_user("alice").await?;
+        let timeout = Duration::from_secs(30);
+        let pools = DbPools::from_pools(db.admin.clone(), db.admin.clone(), timeout, timeout);
+        #[expect(clippy::disallowed_methods, reason = "a caller of the test")]
+        let caller = Caller::new(
+            UserId::from_non_nil(alice)?,
+            EffectiveScopes::console_full(),
+            "test",
+        );
+        let transfers =
+            FileTransfers::new(Arc::new(test_file_options()), pools, FileStore::new(store));
+        for (put, size_bytes) in contents {
+            // Without the function for uploads, because only old rows lack a size.
+            sqlx::query(
+                "INSERT INTO context.blobs (sha256, size_bytes, uri) VALUES ($1, $2, $3)
+                 ON CONFLICT (sha256) DO UPDATE SET size_bytes = excluded.size_bytes",
+            )
+            .bind(put.sha256_hex.as_str())
+            .bind(size_bytes)
+            .bind(put.blob_ref.to_string())
+            .execute(&db.admin)
+            .await?;
+            let version = VersionUuid::now_v7();
+            let mut tx = begin_role_tx(&db.admin, "myctx_user", alice).await?;
+            sqlx::query(
+                "SELECT context.add_record('file', 'alice', 'scan.pdf', p_mime => 'application/pdf',
+                                           p_checksum => $1, p_version => $2)",
+            )
+            .bind(put.sha256_hex.as_str())
+            .bind(version.as_uuid())
+            .execute(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            let file = transfers.find_contents(&caller, version).await?;
+            found.push(file.context("the file was not found")?);
+        }
+        Ok(())
+    })
+    .await?;
+    found.try_into().ok().context("a file is missing")
 }
 
 /// Has no files and saves none.

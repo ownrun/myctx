@@ -23,8 +23,9 @@ use crate::macros::to_ascii_lowercase_string;
     Display,
     EnumString,
     VariantArray,
+    schemars::JsonSchema,
 )]
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema), schemars(inline))]
+#[schemars(inline)]
 #[serde(rename_all = "lowercase")]
 #[strum(serialize_all = "lowercase", ascii_case_insensitive)]
 pub enum AclRole {
@@ -91,8 +92,9 @@ impl AclRole {
     Display,
     EnumString,
     VariantArray,
+    schemars::JsonSchema,
 )]
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema), schemars(inline))]
+#[schemars(inline)]
 #[serde(rename_all = "lowercase")]
 #[strum(serialize_all = "lowercase", ascii_case_insensitive)]
 pub enum CircleAccess {
@@ -320,7 +322,6 @@ impl_str_partial_eq! {
     SpaceName,
 }
 
-#[cfg(feature = "schemars")]
 impl_json_schema_delegate! {
     CircleName => String,
     SpaceName => String,

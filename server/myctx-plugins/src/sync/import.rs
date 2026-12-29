@@ -895,13 +895,16 @@ impl StagedDraft {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
     use std::time::Duration;
 
     use anyhow::Context as _;
+    use myctx_blobs::LocalPlaintextBlobStore;
     use myctx_db::db::DbPools;
     use myctx_schema_tests::isolated;
-    use myctx_transfers::test_support::staged;
-    use myctx_types::{EffectiveScopes, Sha256Hex, UserId};
+    use myctx_test_basics::TestTempDir;
+    use myctx_transfers::FileStore;
+    use myctx_types::{EffectiveScopes, UserId};
     use sqlx::types::Uuid;
 
     use super::super::item::name_item;
@@ -958,9 +961,14 @@ mod tests {
             .bind(dad)
             .fetch_one(&db.admin)
             .await?;
-            let checksum = Sha256Hex::try_new("a".repeat(64))?;
+            let folder = TestTempDir::uncreated("same-contents");
+            let store = LocalPlaintextBlobStore::open(folder.path().to_path_buf())?;
+            let store = FileStore::new(Arc::new(store));
+            let stage = async || store.stage(Box::pin(&b"scan"[..]), 4).await;
+            let uploaded_scan = stage().await?;
+            let (scan, again_scan, reply_scan) = (stage().await?, stage().await?, stage().await?);
             let key = ExternalKey::try_new(format!("email:{}:{}", plugin.simple(), "0".repeat(24)))?;
-            let mail = |is_conversation| anyhow::Ok(NewDocument {
+            let mail = |is_conversation, scan| anyhow::Ok(NewDocument {
                 space: SpaceName::try_new("dad")?,
                 prefix: RecordPrefix::default(),
                 staged: StagedDraft {
@@ -984,7 +992,7 @@ mod tests {
                         description: "Email attachment",
                         messages: vec![0],
                         text: String::new(),
-                        blob: Some(staged(checksum.clone(), 5)),
+                        blob: Some(scan),
                     }],
                     not_allowed: Vec::new(),
                 },
@@ -1001,7 +1009,7 @@ mod tests {
                 Ok(pools.begin_write_tx(&caller).await?)
             };
             let mut upload = begin(mom).await?;
-            add_blob(&mut upload, &staged(checksum.clone(), 5)).await?;
+            add_blob(&mut upload, &uploaded_scan).await?;
             let mut import = begin(dad).await?;
             let (uploaded, imported) = tokio::time::timeout(Duration::from_secs(20), async {
                 tokio::join!(
@@ -1014,14 +1022,15 @@ mod tests {
                             tokio::time::sleep(Duration::from_millis(20)).await;
                         }
                         sqlx::query("SELECT context.add_record('file', 'mom', 'scan.pdf', p_mime => 'application/pdf',
-                                       p_checksum => repeat('a', 64))")
+                                       p_checksum => $1)")
+                            .bind(uploaded_scan.sha256_hex().as_str())
                             .execute(&mut *upload)
                             .await?;
                         upload.commit().await?;
                         anyhow::Ok(())
                     },
                     async {
-                        let done = insert_document_in_tx(&mut import, mail(false)?, Keys::default()).await?;
+                        let done = insert_document_in_tx(&mut import, mail(false, scan)?, Keys::default()).await?;
                         import.commit().await?;
                         anyhow::Ok(done.file_ids.len())
                     }
@@ -1033,9 +1042,9 @@ mod tests {
             assert_eq!(imported?, 1);
 
             // Nobody compared the messages of a conversation with a document that is new since the first look.
-            let again = insert_document_in_tx(&mut begin(dad).await?, mail(false)?, Keys::default()).await?;
+            let again = insert_document_in_tx(&mut begin(dad).await?, mail(false, again_scan)?, Keys::default()).await?;
             assert_eq!(again.outcome, ImportEmailStatus::Existing);
-            let replies = insert_document_in_tx(&mut begin(dad).await?, mail(true)?, Keys::default()).await;
+            let replies = insert_document_in_tx(&mut begin(dad).await?, mail(true, reply_scan)?, Keys::default()).await;
             assert!(matches!(replies, Err(ServiceError::Conflict(text)) if text == "Try again."));
             Ok(())
         })

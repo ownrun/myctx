@@ -5,10 +5,10 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use myctx_blobs::MAX_GEN_ENVELOPE_BYTES;
 use myctx_blobs::maintenance::{KeysInitOutcome, run_keys_init_encrypted};
-use myctx_blobs::test_helpers::TestTempDir;
 use myctx_config::Config;
 use myctx_config::options::stores;
 use myctx_keyfiles::ParsedIdentities;
+use myctx_test_basics::TestTempDir;
 use myctx_types::{StoreId, StoreName};
 use secrecy::ExposeSecret as _;
 

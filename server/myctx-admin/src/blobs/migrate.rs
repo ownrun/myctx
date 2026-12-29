@@ -643,9 +643,8 @@ mod tests {
 
     use myctx_blobs::RecipientPolicy;
     use myctx_blobs::blob_store::{BlobStore, LocalPlaintextBlobStore};
-    use myctx_blobs::mock_s3::{DEFAULT_MOCK_MIN_PART_BYTES, MockS3Server};
     use myctx_blobs::s3_store::S3EncryptedBlobStore;
-    use myctx_blobs::test_helpers::TestS3Fixture;
+    use myctx_blobs_test_support::{DEFAULT_MOCK_MIN_PART_BYTES, MockS3Server, TestS3Fixture};
     use myctx_config::{LocalPlaintextConfig, RuntimeSecrets, StoreSecrets};
     use myctx_types::{BlobError, StoreName};
 
@@ -673,7 +672,7 @@ mod tests {
 
     #[tokio::test]
     async fn copy_and_verify_supports_local_to_s3_s3_to_s3_s3_to_local() -> Result<()> {
-        let local_root = myctx_blobs::test_helpers::TestTempDir::uncreated("migrate-local");
+        let local_root = myctx_test_basics::TestTempDir::uncreated("migrate-local");
         let local = Arc::new(LocalPlaintextBlobStore::open(
             local_root.path().to_path_buf(),
         )?);
@@ -813,20 +812,20 @@ mod tests {
     #[tokio::test]
     async fn copy_and_verify_supports_all_local_encrypted_combinations_and_default_verify()
     -> Result<()> {
-        let local_root = myctx_blobs::test_helpers::TestTempDir::uncreated("mig-all-cas");
+        let local_root = myctx_test_basics::TestTempDir::uncreated("mig-all-cas");
         let local = Arc::new(LocalPlaintextBlobStore::open(
             local_root.path().to_path_buf(),
         )?);
         let (_mock_s3, s3_store) =
             make_s3_store("my_s3", "mig-all-s3", "prod", RecipientPolicy::PqRequired).await?;
 
-        let enc_a_fx = myctx_blobs::test_helpers::TestLocalEncFixture::open_new(
+        let enc_a_fx = myctx_blobs_test_support::TestLocalEncFixture::open_new(
             "mig-all-enca",
             "local_enc_a",
             RecipientPolicy::PqRequired,
         )
         .await?;
-        let enc_b_fx = myctx_blobs::test_helpers::TestLocalEncFixture::open_new(
+        let enc_b_fx = myctx_blobs_test_support::TestLocalEncFixture::open_new(
             "mig-all-encb",
             "local_enc_b",
             RecipientPolicy::PqRequired,
@@ -996,7 +995,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt as _;
         use std::time::{Duration, SystemTime};
 
-        let local_root = myctx_blobs::test_helpers::TestTempDir::uncreated("mig-ro-cas");
+        let local_root = myctx_test_basics::TestTempDir::uncreated("mig-ro-cas");
         let _local_writable = LocalPlaintextBlobStore::open(local_root.path().to_path_buf())?;
         let stale_part = local_root.join(".tmp/stale-mig.part");
         fs::write(&stale_part, b"do-not-sweep-on-dry-run")?;
@@ -1012,7 +1011,7 @@ mod tests {
         fs::set_permissions(&sha_dir, fs::Permissions::from_mode(0o500))?;
         fs::set_permissions(local_root.path(), fs::Permissions::from_mode(0o500))?;
 
-        let enc_fx = myctx_blobs::test_helpers::TestLocalEncFixture::open_new(
+        let enc_fx = myctx_blobs_test_support::TestLocalEncFixture::open_new(
             "mig-ro-enc",
             "local_enc",
             RecipientPolicy::PqRequired,

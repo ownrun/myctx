@@ -1,5 +1,5 @@
 use anyhow::{Context as _, Result};
-use myctx_blobs::test_helpers::{
+use myctx_blobs_test_support::{
     test_encryption_options, test_s3_connection, test_s3_store_options,
 };
 use myctx_caller::{Caller, ErrorCode, ServiceError};

@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use anyhow::Result;
-use myctx_blobs::test_helpers::local_enc_store_toml_block;
+use myctx_blobs_test_support::local_enc_store_toml_block;
 use myctx_config::{
     Config, DEFAULT_S3_CONNECT_TIMEOUT, DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
     DEFAULT_S3_PROVIDER_MAX_PART_BYTES, DEFAULT_S3_REQUEST_TIMEOUT, EncryptionMode,

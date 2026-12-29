@@ -95,7 +95,6 @@ macro_rules! impl_str_partial_eq {
     };
 }
 
-#[cfg(feature = "schemars")]
 macro_rules! impl_json_schema_delegate {
     ($($ty:ty => $inner:ty),* $(,)?) => {
         $(

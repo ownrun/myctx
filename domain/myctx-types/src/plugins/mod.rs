@@ -34,12 +34,9 @@ pub const MAX_THREAD_IMPORT_MESSAGES: usize = 25;
     Display,
     EnumString,
     VariantArray,
+    schemars::JsonSchema,
 )]
-#[cfg_attr(
-    feature = "schemars",
-    derive(schemars::JsonSchema),
-    schemars(inline, extend("enum" = ["imap", "paperless"]))
-)]
+#[schemars(inline, extend("enum" = ["imap", "paperless"]))]
 #[serde(rename_all = "lowercase")]
 #[strum(serialize_all = "lowercase", ascii_case_insensitive)]
 pub enum PluginKind {
@@ -73,8 +70,8 @@ impl PluginKind {
     Display,
     EnumString,
     VariantArray,
+    schemars::JsonSchema,
 )]
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 #[strum(serialize_all = "lowercase", ascii_case_insensitive)]
 pub enum ImapTlsMode {
@@ -108,8 +105,9 @@ impl ImapTlsMode {
     Display,
     EnumString,
     VariantArray,
+    schemars::JsonSchema,
 )]
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema), schemars(inline))]
+#[schemars(inline)]
 #[serde(rename_all = "snake_case")]
 #[strum(serialize_all = "snake_case", ascii_case_insensitive)]
 pub enum SyncMode {
@@ -141,8 +139,8 @@ impl SyncMode {
     Display,
     EnumString,
     VariantArray,
+    schemars::JsonSchema,
 )]
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 #[strum(serialize_all = "snake_case", ascii_case_insensitive)]
 pub enum EmailImportStatus {
@@ -176,8 +174,9 @@ impl EmailImportStatus {
     Display,
     EnumString,
     VariantArray,
+    schemars::JsonSchema,
 )]
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema), schemars(inline))]
+#[schemars(inline)]
 #[serde(rename_all = "snake_case")]
 #[strum(serialize_all = "snake_case", ascii_case_insensitive)]
 pub enum PluginStatusFilter {
@@ -221,8 +220,8 @@ impl PluginStatusFilter {
     Display,
     EnumString,
     VariantArray,
+    schemars::JsonSchema,
 )]
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 #[strum(serialize_all = "snake_case", ascii_case_insensitive)]
 pub enum ImportEmailStatus {
@@ -511,7 +510,6 @@ impl_str_partial_eq! {
     PluginPrefix,
 }
 
-#[cfg(feature = "schemars")]
 impl_json_schema_delegate! {
     ImapFolder => String,
     PluginName => String,

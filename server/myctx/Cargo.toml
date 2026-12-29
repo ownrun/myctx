@@ -23,12 +23,14 @@ rustix = { workspace = true, features = ["process"] }
 aes-gcm = { workspace = true }
 age = { workspace = true }
 http = { workspace = true }
-myctx-blobs = { workspace = true, features = ["test-util"] }
+myctx-blobs = { workspace = true }
+myctx-blobs-test-support = { workspace = true }
 myctx-config = { workspace = true }
 myctx-keyfiles = { workspace = true }
 myctx-schema = { workspace = true }
 myctx-schema-tests = { workspace = true }
 myctx-sealing = { workspace = true }
+myctx-test-basics = { workspace = true }
 myctx-test-support = { workspace = true }
 secrecy = { workspace = true }
 sqlx = { workspace = true, features = ["uuid"] }

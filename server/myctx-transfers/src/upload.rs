@@ -242,7 +242,7 @@ mod tests {
         FileTransfers,
         Arc<LocalPlaintextBlobStore>,
         AuthUser,
-        myctx_blobs::test_helpers::TestTempDir,
+        myctx_test_basics::TestTempDir,
     );
 
     #[expect(clippy::disallowed_methods, reason = "a caller of the test")]
@@ -257,7 +257,7 @@ mod tests {
             std::time::Duration::from_secs(10),
             std::time::Duration::from_secs(30),
         );
-        let root = myctx_blobs::test_helpers::TestTempDir::uncreated("upload-test");
+        let root = myctx_test_basics::TestTempDir::uncreated("upload-test");
         let blobs = Arc::new(LocalPlaintextBlobStore::open(root.path().to_path_buf())?);
         let options = FileOptions {
             max_direct_upload_bytes: 1024,

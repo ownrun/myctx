@@ -22,8 +22,9 @@ use strum::{AsRefStr, Display, EnumString, IntoStaticStr, VariantArray};
     Display,
     EnumString,
     VariantArray,
+    schemars::JsonSchema,
 )]
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema), schemars(inline))]
+#[schemars(inline)]
 #[serde(rename_all = "lowercase")]
 #[strum(serialize_all = "lowercase", ascii_case_insensitive)]
 pub enum FileKind {
@@ -60,8 +61,8 @@ impl FileKind {
     Display,
     EnumString,
     VariantArray,
+    schemars::JsonSchema,
 )]
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 #[strum(serialize_all = "lowercase", ascii_case_insensitive)]
 pub enum PreviewKind {
@@ -93,8 +94,8 @@ impl PreviewKind {
     Display,
     EnumString,
     VariantArray,
+    schemars::JsonSchema,
 )]
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 #[strum(serialize_all = "snake_case")]
 pub enum MultipartUploadStatus {
@@ -161,8 +162,8 @@ pub enum QuotaResource {
     Display,
     EnumString,
     VariantArray,
+    schemars::JsonSchema,
 )]
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 #[strum(serialize_all = "snake_case")]
 pub enum StoreKind {
@@ -329,7 +330,6 @@ impl_str_partial_eq! {
     Sha256Hex,
 }
 
-#[cfg(feature = "schemars")]
 impl_json_schema_delegate! {
     UploadFilename => String,
     Sha256Hex => String,

@@ -2,9 +2,9 @@ use std::sync::Arc;
 
 use futures_util::FutureExt as _;
 use myctx_blobs::BlobStore as _;
-use myctx_transfers::test_support::{local_files, stored_file};
 
 use super::*;
+use crate::test_support::{local_files, stored_files};
 
 fn just_before_timeout() -> anyhow::Result<Duration> {
     DOWNLOAD_IDLE_TIMEOUT
@@ -25,7 +25,7 @@ async fn pump_response(transfers: &FileTransfers, chunks: usize) -> anyhow::Resu
 #[tokio::test(start_paused = true)]
 async fn stalled_download_releases_permit_and_fails_body() -> anyhow::Result<()> {
     let fixture = local_files()?;
-    let transfers = &fixture.state.transfers;
+    let transfers = &fixture.transfers;
     let resp = pump_response(transfers, 3).await?;
 
     tokio::time::sleep(just_before_timeout()?).await;
@@ -47,7 +47,7 @@ async fn slow_but_progressing_download_completes() -> anyhow::Result<()> {
     use futures_util::StreamExt as _;
 
     let fixture = local_files()?;
-    let transfers = &fixture.state.transfers;
+    let transfers = &fixture.transfers;
     let started = tokio::time::Instant::now();
     let mut body = pump_response(transfers, 4)
         .await?
@@ -68,7 +68,7 @@ async fn slow_but_progressing_download_completes() -> anyhow::Result<()> {
 #[tokio::test(start_paused = true)]
 async fn dropped_download_body_releases_permit() -> anyhow::Result<()> {
     let fixture = local_files()?;
-    let transfers = &fixture.state.transfers;
+    let transfers = &fixture.transfers;
     // The blob read never yields, so only the disconnect arm of the pump can free the permit.
     let (reader, _writer) = tokio::io::duplex(1);
     let permit = transfers.acquire().await?;
@@ -104,9 +104,11 @@ async fn read_sniff_prefix_preserves_exact_stream_bytes_for_all_lengths() -> any
 }
 
 #[tokio::test]
+#[ignore = "requires disposable PostgreSQL 18"]
 async fn previews_read_the_file_prefix_and_return_exact_requested_bytes() -> anyhow::Result<()> {
     use anyhow::Context as _;
-    use myctx_blobs::{LocalPlaintextBlobStore, test_helpers::TestTempDir};
+    use myctx_blobs::LocalPlaintextBlobStore;
+    use myctx_test_basics::TestTempDir;
 
     let root = TestTempDir::uncreated("preview-ranges");
     let store = Arc::new(LocalPlaintextBlobStore::open(root.path().to_path_buf())?);
@@ -115,10 +117,10 @@ async fn previews_read_the_file_prefix_and_return_exact_requested_bytes() -> any
         .put(Box::pin(Cursor::new(payload.to_vec())), 4096)
         .await?;
     // A legacy row without a persisted size must fall back to the blob store.
-    let file = stored_file(store, &put, None);
+    let [file] = stored_files(store, [(&put, None)]).await?;
     let blob = ManagedBlob::of(&file);
     assert_eq!(blob.preview(4).await?, Some(b"%PDF".to_vec()));
-    let fixture = myctx_transfers::test_support::local_files()?;
+    let fixture = local_files()?;
     for (range, expected) in [
         (None, &payload[..]),
         (Some("bytes=0-17"), &payload[..18]),
@@ -131,7 +133,7 @@ async fn previews_read_the_file_prefix_and_return_exact_requested_bytes() -> any
         }
         let resp = blob
             .serve(
-                blob.request(&fixture.state.transfers, &headers, false, true)
+                blob.request(&fixture.transfers, &headers, false, true)
                     .await?,
                 |_, len, prefix| {
                     assert_eq!(prefix, Some(&payload[..16]));
@@ -148,17 +150,19 @@ async fn previews_read_the_file_prefix_and_return_exact_requested_bytes() -> any
     Ok(())
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL 18"]
 async fn only_head_with_a_known_size_can_skip_a_busy_transfer_queue() -> anyhow::Result<()> {
-    let fixture = myctx_transfers::test_support::local_files()?;
-    let transfers = &fixture.state.transfers;
+    let fixture = local_files()?;
+    let transfers = &fixture.transfers;
     let put = fixture
         .blobs
         .put(Box::pin(Cursor::new(vec![1u8; 32])), 128)
         .await?;
     let headers = HeaderMap::new();
-    let file = |size| stored_file(fixture.blobs.clone(), &put, size);
-    let (known, legacy) = (file(Some(32)), file(None));
+    let sizes = [(&put, Some(32)), (&put, None)];
+    let [known, legacy] = stored_files(fixture.blobs.clone(), sizes).await?;
+    tokio::time::pause();
     let held = transfers.acquire().await?;
     let (known, legacy) = (ManagedBlob::of(&known), ManagedBlob::of(&legacy));
     let request = known.request(transfers, &headers, true, false).await?;

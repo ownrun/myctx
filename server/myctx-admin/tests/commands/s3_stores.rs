@@ -13,19 +13,19 @@ use myctx_admin::blobs::{
     render_keys_update_hint, run_gc_blobs_with_options, run_keys_drain_uploads,
     run_keys_rotate_gen_reencrypt_encrypted, run_migrate_blobs, run_verify_blobs_encrypted,
 };
-use myctx_blobs::MockS3Server;
 use myctx_blobs::maintenance::{
     RecoverBlobFromStoreOptions, run_keys_init_encrypted, run_keys_rotate_gen_init_encrypted,
     run_recover_blob_from_store,
 };
-use myctx_blobs::test_helpers::TestTempDir;
 use myctx_blobs::{
     BlobStore as _, EncryptedStore, S3Client, S3EncryptedBlobStore, compute_gen_kek_commitment,
     run_s3_provider_qualification, wrap_session_dek,
 };
+use myctx_blobs_test_support::MockS3Server;
 use myctx_config::options::stores;
 use myctx_config::{Config, RuntimeSecrets, StoreSecrets};
 use myctx_keyfiles::ParsedIdentities;
+use myctx_test_basics::TestTempDir;
 use myctx_test_support::fixtures::{
     StoredBlob, TEST_OIDC_ISSUER, TestServer, attach_stored_file, encryption_toml_block,
     sha256_hex, test_s3_credentials,

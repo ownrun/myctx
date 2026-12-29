@@ -1,106 +1,30 @@
+//! What do the tests of encrypted stores share?
+//!
+//! The tests inside `myctx-blobs` can use only the fake S3 server. The other helpers have types of `myctx-blobs`, and those
+//! tests are compiled with a second, different copy of them. The tests in its `tests/` can use everything.
+
+mod mock_s3;
+
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use age::secrecy::ExposeSecret as _;
 use anyhow::Result;
-use myctx_keyfiles::AgeRecipient;
-use myctx_types::{GenerationCommitment, S3Bucket, S3Prefix, S3Region, StoreId, StoreName};
-use secrecy::SecretString;
-use uuid::Uuid;
-
-use crate::crypto::{GenKekEnvelope, encrypt_gen_kek_envelope};
+use myctx_blobs::crypto::{GenKekEnvelope, encrypt_gen_kek_envelope};
 #[cfg(unix)]
-use crate::local_encrypted_store::{LocalEncryptedBlobStore, init_local_encrypted_store};
-use crate::mock_s3::{DEFAULT_MOCK_MIN_PART_BYTES, MockS3Server};
-use crate::options::{
+use myctx_blobs::local_encrypted_store::{LocalEncryptedBlobStore, init_local_encrypted_store};
+use myctx_blobs::options::{
     EncryptedStoreOptions, EncryptionOptions, LocalEncryptedOptions, PinnedGeneration,
     RecipientPolicy, S3Connection, S3Credentials, S3SseMode, S3StoreOptions, StoreOptions,
 };
-use crate::s3_store::S3EncryptedBlobStore;
+use myctx_blobs::s3_store::S3EncryptedBlobStore;
+use myctx_keyfiles::AgeRecipient;
+#[cfg(unix)]
+use myctx_test_basics::TestTempDir;
+use myctx_types::{GenerationCommitment, S3Bucket, S3Prefix, S3Region, StoreId, StoreName};
+use secrecy::SecretString;
 
-/// RAII temporary directory backed by [`tempfile::TempDir`] and cleaned up automatically on drop
-/// (preventing `/tmp` leaks on panic).
-#[derive(Debug)]
-pub struct TestTempDir {
-    _guard: Option<tempfile::TempDir>,
-    path: PathBuf,
-    cleanup_fallback: bool,
-}
-
-impl TestTempDir {
-    /// Reserve a unique path in `std::env::temp_dir()` and create the directory.
-    pub fn new(label: &str) -> Result<Self> {
-        let guard = tempfile::Builder::new()
-            .prefix(&format!("myctx-{label}-"))
-            .tempdir()?;
-        let path = guard.path().to_path_buf();
-        Ok(Self {
-            _guard: Some(guard),
-            path,
-            cleanup_fallback: false,
-        })
-    }
-
-    /// Reserve a unique path inside a managed temporary directory without creating the target
-    /// subdirectory yet (still cleaned up automatically on drop).
-    pub fn uncreated(label: &str) -> Self {
-        match tempfile::Builder::new()
-            .prefix(&format!("myctx-{label}-"))
-            .tempdir()
-        {
-            Ok(guard) => {
-                let path = guard.path().join("root");
-                Self {
-                    _guard: Some(guard),
-                    path,
-                    cleanup_fallback: false,
-                }
-            }
-            Err(_) => {
-                let path = std::env::temp_dir().join(format!("myctx-{label}-{}", Uuid::now_v7()));
-                Self {
-                    _guard: None,
-                    path,
-                    cleanup_fallback: true,
-                }
-            }
-        }
-    }
-
-    /// Wrap an externally managed path without removing it on drop.
-    pub fn unmanaged(path: PathBuf) -> Self {
-        Self {
-            _guard: None,
-            path,
-            cleanup_fallback: false,
-        }
-    }
-
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-
-    pub fn join(&self, rel: impl AsRef<Path>) -> PathBuf {
-        self.path.join(rel)
-    }
-}
-
-impl AsRef<Path> for TestTempDir {
-    fn as_ref(&self) -> &Path {
-        &self.path
-    }
-}
-
-impl Drop for TestTempDir {
-    fn drop(&mut self) {
-        if self.cleanup_fallback
-            && let Err(err) = std::fs::remove_dir_all(&self.path)
-            && err.kind() != std::io::ErrorKind::NotFound
-        {
-            tracing::warn!(error = %err, "failed to clean up temporary path");
-        }
-    }
-}
+pub use crate::mock_s3::{DEFAULT_MOCK_MIN_PART_BYTES, MockS3Server};
 
 pub fn test_s3_credentials(access_key: &str, secret_key: &str) -> S3Credentials {
     S3Credentials {
@@ -188,7 +112,7 @@ pub fn local_enc_store_toml_block(
 /// Initialized `LocalEncryptedBlobStore` test fixture backed by an RAII [`TestTempDir`].
 #[cfg(unix)]
 pub struct TestLocalEncFixture {
-    pub temp_dir: TestTempDir,
+    _temp_dir: TestTempDir,
     pub root: PathBuf,
     pub store_name: StoreName,
     pub store_id: StoreId,
@@ -210,25 +134,6 @@ impl TestLocalEncFixture {
     ) -> Result<Self> {
         let temp_dir = TestTempDir::uncreated(label);
         let root = temp_dir.path().to_path_buf();
-        Self::open_inner(temp_dir, root, store_name_str, policy).await
-    }
-
-    /// Initialize and open a fresh `LocalEncryptedBlobStore` at an externally managed `root` path.
-    pub async fn open_at(
-        root: PathBuf,
-        store_name_str: &str,
-        policy: RecipientPolicy,
-    ) -> Result<Self> {
-        let temp_dir = TestTempDir::unmanaged(root.clone());
-        Self::open_inner(temp_dir, root, store_name_str, policy).await
-    }
-
-    async fn open_inner(
-        temp_dir: TestTempDir,
-        root: PathBuf,
-        store_name_str: &str,
-        policy: RecipientPolicy,
-    ) -> Result<Self> {
         let store_name = StoreName::try_new(store_name_str)?;
         let pq_id = age::pq::Identity::generate();
         let recipient = AgeRecipient::try_new(pq_id.to_public().to_string())?;
@@ -256,7 +161,7 @@ impl TestLocalEncFixture {
             LocalEncryptedBlobStore::open(store_name.clone(), options.clone(), &identities_raw)
                 .await?;
         Ok(Self {
-            temp_dir,
+            _temp_dir: temp_dir,
             root,
             store_name,
             store_id,
@@ -269,7 +174,7 @@ impl TestLocalEncFixture {
         })
     }
 
-    /// To open the same store again in a [`StoreRegistry`](crate::StoreRegistry).
+    /// To open the same store again in a [`StoreRegistry`](myctx_blobs::StoreRegistry).
     pub fn store_options(&self) -> StoreOptions {
         StoreOptions::Encrypted {
             store: EncryptedStoreOptions::Local(Box::new(self.options.clone())),
@@ -292,12 +197,8 @@ impl TestLocalEncFixture {
 pub struct TestS3Fixture {
     pub mock: MockS3Server,
     pub store_name: StoreName,
-    pub store_id: StoreId,
     pub options: S3StoreOptions,
     pub credentials: S3Credentials,
-    pub pq_id: age::pq::Identity,
-    pub recipient: AgeRecipient,
-    pub commitment: GenerationCommitment,
     pub identities_raw: SecretString,
     pub store: S3EncryptedBlobStore,
 }
@@ -373,12 +274,8 @@ impl TestS3Fixture {
         Ok(Self {
             mock,
             store_name,
-            store_id,
             options,
             credentials,
-            pq_id,
-            recipient,
-            commitment,
             identities_raw,
             store,
         })
@@ -397,7 +294,7 @@ impl TestS3Fixture {
         .await
     }
 
-    /// To open the same store again in a [`StoreRegistry`](crate::StoreRegistry).
+    /// To open the same store again in a [`StoreRegistry`](myctx_blobs::StoreRegistry).
     pub fn store_options(&self) -> StoreOptions {
         StoreOptions::Encrypted {
             store: EncryptedStoreOptions::S3 {

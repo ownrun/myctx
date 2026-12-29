@@ -41,13 +41,15 @@ url = { workspace = true }
 uuid = { workspace = true }
 
 [dev-dependencies]
-myctx-db = { workspace = true }
 age = { workspace = true }
-myctx-blobs = { workspace = true, features = ["test-util"] }
+myctx-blobs = { workspace = true }
+myctx-blobs-test-support = { workspace = true }
+myctx-db = { workspace = true }
 myctx-keyfiles = { workspace = true }
 myctx-plugin-imap = { workspace = true }
 myctx-plugin-paperless = { workspace = true }
-myctx-transfers = { workspace = true, features = ["test-util"] }
+myctx-schema-tests = { workspace = true }
+myctx-test-basics = { workspace = true }
 rstest = { workspace = true }
 secrecy = { workspace = true }
 sqlx = { workspace = true }

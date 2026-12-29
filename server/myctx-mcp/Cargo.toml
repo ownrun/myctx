@@ -16,7 +16,7 @@ myctx-plugins = { workspace = true }
 myctx-records = { workspace = true }
 myctx-search = { workspace = true }
 myctx-transfers = { workspace = true }
-myctx-types = { workspace = true, features = ["schemars"] }
+myctx-types = { workspace = true }
 rmcp = { workspace = true }
 schemars = { workspace = true }
 serde = { workspace = true }
@@ -29,7 +29,6 @@ uuid = { workspace = true }
 [dev-dependencies]
 myctx-blobs = { workspace = true }
 myctx-db = { workspace = true }
-myctx-transfers = { workspace = true, features = ["test-util"] }
 rstest = { workspace = true }
 sqlx = { workspace = true }
 tempfile = { workspace = true }

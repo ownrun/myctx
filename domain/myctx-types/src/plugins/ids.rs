@@ -428,7 +428,6 @@ impl<'de> Deserialize<'de> for PaperlessDocId {
     }
 }
 
-#[cfg(feature = "schemars")]
 impl_json_schema_delegate! {
     ImapUid => u32,
     ImapUidValidity => u32,

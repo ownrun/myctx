@@ -2,8 +2,6 @@
 
 mod keys;
 mod recover;
-#[cfg(test)]
-mod tests;
 
 pub use keys::{
     KeysInitOutcome, KeysInspectOutcome, KeysRecoverExistingOutcome, KeysRewrapOutcome,

@@ -277,7 +277,6 @@ impl_str_partial_eq! {
     DisplayName,
 }
 
-#[cfg(feature = "schemars")]
 impl_json_schema_delegate! {
     Username => String,
     DisplayName => String,

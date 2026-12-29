@@ -7,23 +7,22 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::{Context as _, Result};
 use axum::Router;
-use axum::body::Bytes;
+use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::middleware;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use jiff::Timestamp;
 use md5::{Digest as _, Md5};
+use myctx_blobs::normalize_etag;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
-
-use crate::blob_store::encode_hex_lower;
-use crate::s3::normalize_etag;
 
 /// Default minimum non-final S3 multipart part size (`5 MiB`, matching AWS S3 and Cloudflare R2).
 pub const DEFAULT_MOCK_MIN_PART_BYTES: usize = 5 * 1024 * 1024;
@@ -67,7 +66,7 @@ impl MockS3Inner {
     fn next_etag(&mut self, data: &[u8]) -> String {
         self.version_counter += 1;
         let digest = Sha256::digest(data);
-        let hex = encode_hex_lower(&digest[..12]);
+        let hex = hex::encode(&digest[..12]);
         format!("\"{hex}-v{}\"", self.version_counter)
     }
 }
@@ -80,11 +79,11 @@ struct MockS3State {
     request_count: Arc<AtomicUsize>,
     ignore_range_return_200: Arc<AtomicBool>,
     reject_conditional_put: Arc<AtomicBool>,
+    omit_etags: Arc<AtomicBool>,
+    drip_bodies: Arc<AtomicBool>,
 }
 
 /// Reusable in-process Mock S3 HTTP server enforcing strict Cloudflare R2 rules.
-///
-/// Exported for both `myctx-transfers` unit tests and `myctx-mcp` E2E tests.
 pub struct MockS3Server {
     addr: SocketAddr,
     state: MockS3State,
@@ -122,6 +121,8 @@ impl MockS3Server {
             request_count: Arc::new(AtomicUsize::new(0)),
             ignore_range_return_200: Arc::new(AtomicBool::new(false)),
             reject_conditional_put: Arc::new(AtomicBool::new(false)),
+            omit_etags: Arc::new(AtomicBool::new(false)),
+            drip_bodies: Arc::new(AtomicBool::new(false)),
         };
 
         let app = Router::new()
@@ -129,6 +130,10 @@ impl MockS3Server {
             .route("/{bucket}/", get(handle_bucket_op).post(handle_bucket_op))
             .route("/{bucket}/{*key}", any(handle_object_op))
             .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
+            .layer(middleware::map_response_with_state(
+                state.clone(),
+                change_response,
+            ))
             .with_state(state.clone());
 
         let task = tokio::spawn(async move {
@@ -263,6 +268,16 @@ impl MockS3Server {
             .store(reject, Ordering::Relaxed);
     }
 
+    /// Leave out the `ETag` header of every answer.
+    pub fn set_omit_etags(&self, omit: bool) {
+        self.state.omit_etags.store(omit, Ordering::SeqCst);
+    }
+
+    /// Replace the body of every answer, also of an error, with one that never ends and sends a byte every 30 ms.
+    pub fn set_drip_bodies(&self, drip: bool) {
+        self.state.drip_bodies.store(drip, Ordering::SeqCst);
+    }
+
     pub fn active_multipart_uploads(&self) -> usize {
         self.state
             .inner
@@ -344,6 +359,21 @@ impl MockS3Server {
         );
         Some(key)
     }
+}
+
+async fn change_response(State(state): State<MockS3State>, mut response: Response) -> Response {
+    if state.omit_etags.load(Ordering::SeqCst) {
+        response.headers_mut().remove(header::ETAG);
+    }
+    if state.drip_bodies.load(Ordering::SeqCst) {
+        response.headers_mut().remove(header::CONTENT_LENGTH);
+        let bytes = futures_util::stream::unfold((), |()| async {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            Some((Ok::<_, std::io::Error>(Bytes::from_static(b"x")), ()))
+        });
+        *response.body_mut() = Body::from_stream(bytes);
+    }
+    response
 }
 
 fn check_sigv4_and_injected_error(
@@ -1125,161 +1155,28 @@ fn parse_delete_request_keys(xml: &str) -> Result<Vec<String>> {
 
 #[cfg(test)]
 mod tests {
-    use secrecy::SecretString;
-
     use super::*;
-    use crate::options::{S3Connection, S3Credentials, S3SseMode};
-    use crate::s3::{PutCondition, S3Client, S3Error, run_s3_provider_qualification};
-    use crate::test_helpers::{test_s3_connection, test_s3_credentials};
-
-    fn make_client_for_mock(
-        mock: &MockS3Server,
-        sse: S3SseMode,
-        session_token: Option<&str>,
-    ) -> Result<S3Client> {
-        let connection = S3Connection {
-            sse,
-            ..test_s3_connection(&mock.endpoint(), mock.bucket(), "prod")?
-        };
-        let credentials = S3Credentials {
-            session_token: session_token.map(|t| SecretString::from(t.to_string())),
-            ..test_s3_credentials("AKIAEXAMPLE", "secret-key-example")
-        };
-        S3Client::new(&connection, &credentials)
-    }
 
     #[tokio::test]
-    async fn provider_qualification_suite_passes_against_strict_r2_mock() -> Result<()> {
-        let mock = MockS3Server::start("myctx-test").await?;
-        let client = make_client_for_mock(&mock, S3SseMode::Aes256, Some("temp-sts-token"))?;
-        let report = run_s3_provider_qualification(&client, "prod").await?;
-        assert!(report.conditional_put);
-
-        assert!(!mock.seen_session_tokens().is_empty());
-        assert!(
-            mock.seen_session_tokens()
-                .iter()
-                .all(|t| t == "temp-sts-token")
-        );
-        assert!(mock.seen_sse_headers().iter().any(|h| h == "AES256"));
-        assert_eq!(mock.active_multipart_uploads(), 0);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn provider_qualification_auto_falls_back_on_501_like_b2() -> Result<()> {
-        let mock = MockS3Server::start("myctx-b2-test").await?;
-        mock.set_reject_conditional_put(true);
-
-        // Zero-config: detects 501 NotImplemented on conditional PutObject, reports
-        // conditional_put = false, passes GetObject Range+If-Match, HeadObject, multipart,
-        // ListObjectsV2, and DeleteObjects probes, and leaves zero probe keys behind.
-        let client = make_client_for_mock(&mock, S3SseMode::None, None)?;
-        let report = run_s3_provider_qualification(&client, "prod").await?;
-        assert!(!report.conditional_put);
-        assert!(mock.list_keys().is_empty());
-        assert_eq!(mock.active_multipart_uploads(), 0);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn r2_mock_rejects_unequal_non_final_parts_and_detects_http200_error_and_retries()
-    -> Result<()> {
-        let mock = MockS3Server::start_with_min_part_bytes("myctx-r2", 16).await?;
-        let client = make_client_for_mock(&mock, S3SseMode::None, None)?;
-
-        // 1. Strict R2 rule: unequal non-final part sizes rejected with 400 InvalidPart
-        let uid = client.create_multipart_upload("r2/bad-parts", None).await?;
-        let p1 = client
-            .upload_part("r2/bad-parts", &uid, 1, Bytes::from(vec![1u8; 32]))
-            .await?;
-        let p2 = client
-            .upload_part("r2/bad-parts", &uid, 2, Bytes::from(vec![2u8; 40]))
-            .await?;
-        let p3 = client
-            .upload_part("r2/bad-parts", &uid, 3, Bytes::from(vec![3u8; 10]))
-            .await?;
-        let err = client
-            .complete_multipart_upload("r2/bad-parts", &uid, &[p1, p2, p3])
-            .await
-            .err()
-            .context("unequal non-final parts must fail under R2 rules")?;
-        assert!(matches!(
-            err,
-            S3Error::HttpStatus { status: 400, ref code, .. } if code == "InvalidPart"
-        ));
-        client.abort_multipart_upload("r2/bad-parts", &uid).await?;
-
-        // 2. HTTP 200 OK with <Error> XML on CompleteMultipartUpload detected as error
-        let uid2 = client
-            .create_multipart_upload("r2/http200-err", None)
-            .await?;
-        let p = client
-            .upload_part(
-                "r2/http200-err",
-                &uid2,
-                1,
-                Bytes::from_static(b"final-part"),
-            )
-            .await?;
-        mock.inject_complete_http200_error("InternalError", "Simulated async S3 error");
-        let err200 = client
-            .complete_multipart_upload("r2/http200-err", &uid2, &[p])
-            .await
-            .err()
-            .context("HTTP 200 <Error> XML must be rejected")?;
-        assert!(matches!(
-            err200,
-            S3Error::HttpStatus { status: 200, ref code, .. } if code == "InternalError"
-        ));
-        client
-            .abort_multipart_upload("r2/http200-err", &uid2)
-            .await?;
-
-        // 3. Transient 503 SlowDown retried automatically on buffered PutObject
-        mock.inject_next_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "SlowDown",
-            "Please reduce your request rate.",
-        );
-        mock.inject_next_error(StatusCode::TOO_MANY_REQUESTS, "SlowDown", "Rate limited");
-        let put = client
-            .put_object(
-                "r2/retry-ok",
-                Bytes::from_static(b"retried-payload"),
-                None,
-                PutCondition::IfNoneMatchStar,
-            )
-            .await?;
-        assert!(!put.etag.is_empty());
-
-        // 4. S3 returning 200 OK on Range GET rejected with Protocol error
-        mock.set_ignore_range_return_200(true);
-        let err_range200 = client
-            .get_object("r2/retry-ok", Some("bytes=0-3"), None)
-            .await
-            .err()
-            .context("200 OK on Range GET must be rejected")?;
-        assert!(matches!(err_range200, S3Error::Protocol(_)));
-        mock.set_ignore_range_return_200(false);
-
-        // 5. Partial failure reporting in DeleteObjects
-        client
-            .put_object(
-                "r2/fail-del",
-                Bytes::from_static(b"sticky"),
-                None,
-                PutCondition::None,
-            )
-            .await?;
-        mock.set_delete_error_keys(["r2/fail-del".to_string()]);
-        let del = client
-            .delete_objects(&["r2/retry-ok".to_string(), "r2/fail-del".to_string()])
-            .await?;
-        assert_eq!(del.deleted, vec!["r2/retry-ok".to_string()]);
-        assert_eq!(del.errors.len(), 1);
-        assert_eq!(del.errors[0].key, "r2/fail-del");
-        assert_eq!(del.errors[0].code, "AccessDenied");
+    async fn malformed_etags_are_refused() -> Result<()> {
+        let mock = MockS3Server::start("etags").await?;
+        mock.put_raw_object("key", b"old".to_vec());
+        [
+            ("\"other\"", StatusCode::PRECONDITION_FAILED),
+            ("", StatusCode::BAD_REQUEST),
+            ("\"\"", StatusCode::BAD_REQUEST),
+            ("W/\"other\"", StatusCode::BAD_REQUEST),
+            ("\"oth\ter\"", StatusCode::BAD_REQUEST),
+        ]
+        .into_iter()
+        .for_each(|(etag, status)| {
+            let headers =
+                HeaderMap::from_iter([(header::IF_MATCH, HeaderValue::from_static(etag))]);
+            let get = handle_get_object(&mock.state, "key", &headers);
+            let put = handle_put_object(&mock.state, "key", &headers, Bytes::from_static(b"new"));
+            assert_eq!((get.status(), put.status()), (status, status), "{etag:?}");
+        });
+        assert_eq!(mock.get_raw_object("key").as_deref(), Some(&b"old"[..]));
         Ok(())
     }
 }
