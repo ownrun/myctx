@@ -7,6 +7,9 @@ use myctx_caller::{Caller, ServiceError};
 use myctx_db::tx::UserTx;
 use myctx_db::{Keys, from_sqlx};
 use myctx_email::parse_rfc5322;
+use myctx_plugin_imap::{
+    EmailSource, ImapCredentials, PreparedEmailDocument, prepare_email_document,
+};
 use myctx_types::{
     AuthScope, EffectiveScopes, ExternalKey, ImapFolder, RecordUuid, SourceUuid, SpaceName, UserId,
     Username,
@@ -21,8 +24,6 @@ use super::import::{
 use super::locks::{InFlightGuard, PgAdvisoryLockGuard};
 use super::types::{SyncAuditContext, SyncOutcome};
 use super::{SYNC_ACTOR, SourceSyncEngine};
-use crate::crypto::ImapCredentials;
-use crate::email::{EmailSource, PreparedEmailDocument, prepare_email_document};
 use crate::store::{
     ImapCursor, SourceAuditAction, SourceAuditActor, SourceConfig, SourceRecord, SyncTarget,
     advance_imap_cursor, get_imap_cursor, get_user_source, list_sources_to_sync, record_sync_error,
@@ -85,7 +86,7 @@ impl SourceSyncEngine {
 
     /// Background polling loop spawned by `myctx worker` when `sources.enabled = true`.
     pub async fn run_background_loop(self: Arc<Self>, mut shutdown: watch::Receiver<bool>) {
-        let tick = self.config.sources.poll_tick;
+        let tick = self.options.poll_tick;
         tracing::info!(
             poll_tick_secs = tick.as_secs(),
             "email sources background sync loop started"
@@ -144,7 +145,7 @@ impl SourceSyncEngine {
         // Longer than one IMAP session, so a folder pass that runs to its own deadline still gets
         // its partial result committed.
         const PER_SOURCE_DEADLINE: Duration =
-            Duration::from_secs(crate::imap::IMAP_SESSION_TIMEOUT.as_secs() + 120);
+            Duration::from_secs(myctx_plugin_imap::IMAP_SESSION_TIMEOUT.as_secs() + 120);
         const MAX_CONCURRENT_SCHEDULED_SYNCS: usize = 4;
 
         let results: Vec<Option<SyncOutcome>> = futures_util::stream::iter(due)
@@ -463,8 +464,8 @@ impl SourceSyncEngine {
                     &creds,
                     folder,
                     cursor.as_ref(),
-                    self.config.sources.max_message_bytes,
-                    &self.config.sources.allowed_private_hosts,
+                    self.options.max_message_bytes,
+                    &self.options.allowed_private_hosts,
                 )
                 .await
                 .with_context(|| format!("IMAP fetch failed for folder {folder:?}"))?;

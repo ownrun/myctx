@@ -691,10 +691,6 @@ async fn circle_lists(env: &StoreFixture) -> Result<()> {
     Ok(())
 }
 
-#[expect(
-    clippy::print_stderr,
-    reason = "timings shown when the test fails, it has no log subscriber"
-)]
 async fn rank(
     env: &StoreFixture,
     chunks: i32,
@@ -780,7 +776,7 @@ async fn rank(
         i64::from(visible),
         "score each visible passage exactly once"
     );
-    eprintln!(
+    println!(
         "Space={space:?}, tag={tag:?}, chunks={chunks}, {} batches, {} single checks, {elapsed:?}",
         after.1 - before.1,
         after.0 - before.0

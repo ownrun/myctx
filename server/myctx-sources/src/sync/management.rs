@@ -1,10 +1,11 @@
 use myctx_caller::{AuthUser, ServiceError};
 use myctx_db::from_sqlx;
+use myctx_plugin_imap::ImapCredentials;
+use myctx_plugin_paperless::{PaperlessCredentials, PaperlessTestResult};
 use myctx_types::{ExternalKey, SourceUuid};
 
 use super::{EmailImportStatus, SourceSyncEngine};
-use crate::crypto::{ImapCredentials, PaperlessCredentials};
-use crate::paperless::PaperlessTestResult;
+use crate::error::service_error;
 use crate::store::{
     self, AuditEvent, SourceAuditAction, SourceAuditMeta, SourceChange, SourceConfig, SourceKind,
     SourceOwner, SourceRecord, SyncMode,
@@ -33,7 +34,7 @@ impl SourceSyncEngine {
             &self.pools,
             &auth.caller,
             SourceOwner::from(auth),
-            self.config.sources.max_sources_per_user,
+            self.options.max_sources_per_user,
             change,
             SourceAuditMeta {
                 enc_key_id: self.key_id().as_deref(),
@@ -117,7 +118,7 @@ impl SourceSyncEngine {
             SourceConfig::Imap(cfg) => {
                 let creds: ImapCredentials = source.open_login(self.pools.keys())?;
                 self.transport
-                    .test_and_list_folders(cfg, &creds, &self.config.sources.allowed_private_hosts)
+                    .test_and_list_folders(cfg, &creds, &self.options.allowed_private_hosts)
                     .await
                     .map(ConnectionTest::Imap)
                     .map_err(|err| {
@@ -130,8 +131,9 @@ impl SourceSyncEngine {
             SourceConfig::Paperless(cfg) => {
                 let creds: PaperlessCredentials = source.open_login(self.pools.keys())?;
                 self.paperless
-                    .test_connection(cfg, &creds, &self.config.sources.allowed_private_hosts)
+                    .test_connection(cfg, &creds, &self.options.allowed_private_hosts)
                     .await
+                    .map_err(service_error)
                     .map(ConnectionTest::Paperless)
             }
         };
