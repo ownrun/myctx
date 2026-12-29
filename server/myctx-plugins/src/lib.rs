@@ -1,6 +1,6 @@
-//! Which systems is a person connected to, and what comes in?
+//! Which systems is a person connected to, and what goes in and out?
 //!
-//! Never knows: The web addresses and tools of the server.
+//! Never knows: Any single system.
 
 pub mod crypto;
 pub mod draft;

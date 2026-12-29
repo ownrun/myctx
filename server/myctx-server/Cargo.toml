@@ -20,12 +20,12 @@ myctx-mcp = { workspace = true }
 myctx-options = { workspace = true }
 myctx-plugin-imap = { workspace = true }
 myctx-plugin-paperless = { workspace = true }
+myctx-plugins = { workspace = true }
 myctx-records = { workspace = true }
 myctx-requests = { workspace = true }
 myctx-routes = { workspace = true }
 myctx-schema = { workspace = true }
 myctx-search = { workspace = true }
-myctx-sources = { workspace = true }
 myctx-transfers = { workspace = true }
 myctx-types = { workspace = true }
 reqwest = { workspace = true }

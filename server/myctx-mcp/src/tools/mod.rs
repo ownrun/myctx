@@ -16,10 +16,10 @@ use myctx_access::sharing::RecordName;
 use myctx_auth::SignIns;
 use myctx_blobs::BlobStore;
 use myctx_caller::{AuthUser, ErrorCode, ServiceError};
+use myctx_plugins::{Connections, SourcesHandle};
 use myctx_records::Records;
 use myctx_requests::{RequestAnswer, Requests, ask_action, request_answer};
 use myctx_search::Search;
-use myctx_sources::{Connections, SourcesHandle};
 use myctx_transfers::FileTransfers;
 use myctx_types::{
     AgentId, AssistantAction, AuditReason, AuthScope, QuestionUuid, RecordKind, RecordUuid,

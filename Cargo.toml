@@ -23,13 +23,13 @@ members = [
   "server/myctx-plugin-bitwarden",
   "server/myctx-plugin-imap",
   "server/myctx-plugin-paperless",
+  "server/myctx-plugins",
   "server/myctx-records",
   "server/myctx-requests",
   "server/myctx-routes",
   "server/myctx-sealing",
   "server/myctx-search",
   "server/myctx-server",
-  "server/myctx-sources",
   "server/myctx-test-support",
   "server/myctx-transfers",
   "webapp/myctx-browser-tests",
@@ -102,6 +102,7 @@ myctx-outbound = { path = "server/myctx-outbound" }
 myctx-plugin-api = { path = "server/myctx-plugin-api" }
 myctx-plugin-imap = { path = "server/myctx-plugin-imap" }
 myctx-plugin-paperless = { path = "server/myctx-plugin-paperless" }
+myctx-plugins = { path = "server/myctx-plugins" }
 myctx-records = { path = "server/myctx-records" }
 myctx-requests = { path = "server/myctx-requests" }
 myctx-routes = { path = "server/myctx-routes" }
@@ -110,7 +111,6 @@ myctx-schema-tests = { path = "database/myctx-schema-tests" }
 myctx-sealing = { path = "server/myctx-sealing" }
 myctx-search = { path = "server/myctx-search" }
 myctx-server = { path = "server/myctx-server" }
-myctx-sources = { path = "server/myctx-sources" }
 myctx-test-support = { path = "server/myctx-test-support" }
 myctx-transfers = { path = "server/myctx-transfers" }
 myctx-types = { path = "domain/myctx-types" }

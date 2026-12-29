@@ -3,8 +3,8 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use http::{StatusCode, header};
 use myctx_caller::Caller;
-use myctx_sources::Connections;
-use myctx_sources::store::{get_user_source, list_sources_to_sync};
+use myctx_plugins::Connections;
+use myctx_plugins::store::{get_user_source, list_sources_to_sync};
 use myctx_test_support::fixtures::{
     TestServer, assert_no_store_headers, extract_location_url, extract_query_params,
     extract_set_cookie_pair, header_str, json_arr, json_str, json_uuid,
@@ -926,8 +926,8 @@ pub async fn sources_ui_and_sync(
         let details_text: String = sqlx::Row::get(row, "details_text");
 
         if [
-            myctx_sources::store::AUDIT_ACTOR_CLI,
-            myctx_sources::store::AUDIT_ACTOR_SCHEDULER,
+            myctx_plugins::store::AUDIT_ACTOR_CLI,
+            myctx_plugins::store::AUDIT_ACTOR_SCHEDULER,
         ]
         .contains(&actor.as_str())
         {
@@ -994,7 +994,7 @@ fn alice(env: &TestServer) -> Caller {
 }
 
 async fn check_cursor_conflicts(env: &TestServer, source_id: Uuid) -> Result<()> {
-    use myctx_sources::store::{get_place, save_place};
+    use myctx_plugins::store::{get_place, save_place};
     use myctx_types::SyncPart;
     let source_uuid = myctx_types::SourceUuid::from_non_nil(source_id)?;
     let (pools, ctx) = (&env.pools, &alice(env));

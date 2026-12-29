@@ -6,8 +6,8 @@ use myctx_console_api::sources::{
     EmailFeedSourceStatusView, EmailThreadMemberView, GetEmailOutcomeView, ImportEmailOutcomeView,
     PaperlessPreviewOutcomeView,
 };
-use myctx_sources::sync::old_items::{mail_of, scan_of};
-use myctx_sources::sync::{
+use myctx_plugins::sync::old_items::{mail_of, scan_of};
+use myctx_plugins::sync::{
     EmailFeedHit, EmailFeedOutcome, EmailFeedSourceStatus, EmailThreadMember, ImportOutcome,
     PreviewOutcome, SearchOutcome,
 };

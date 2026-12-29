@@ -11,14 +11,14 @@ use myctx_plugin_api::{
     ListedItem, Login, Named, NewItem, News, Page, Plugin, PluginError, Preview, Query, Settings,
     Tested, Wish, Wording,
 };
-use myctx_server::options::sync_options;
-use myctx_sources::store::{
+use myctx_plugins::store::{
     LoginChange, SourceAuditActor, SourceAuditMeta, SourceChange, SourceRecord, get_user_source,
 };
-use myctx_sources::sync::{ImportOptions, ImportRequest};
-use myctx_sources::{
+use myctx_plugins::sync::{ImportOptions, ImportRequest};
+use myctx_plugins::{
     Connections, EmailFeedRequest, EmailImportStatus, Plugins, SourceSyncEngine, SyncAuditContext,
 };
+use myctx_server::options::sync_options;
 use myctx_test_support::fixtures::TestServer;
 use myctx_types::{
     AuditReason, BoxFuture, EffectiveScopes, ExternalKey, ImportEmailStatus, RecordPrefix,

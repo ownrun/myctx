@@ -8,10 +8,10 @@ use myctx_config::{Config, DbRole};
 use myctx_db::db::DbPools;
 use myctx_options::stores;
 use myctx_plugin_imap::{ImapCredentials, ImapSourceConfig, ImapTransport as _, LiveImapTransport};
-use myctx_sources::store::{
+use myctx_plugins::store::{
     SourceChange, SourceOwner, create_source_with_limit, list_user_sources, update_source_tx,
 };
-use myctx_sources::{
+use myctx_plugins::{
     Connections, Login, LoginChange, SourceAuditActor, SourceAuditMeta, SourceRecord,
     SourceSyncEngine, SyncOutcome,
 };

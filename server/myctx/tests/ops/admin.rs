@@ -11,11 +11,11 @@ use myctx_admin::users::{
     ownership_transfer_circle, ownership_transfer_document, update_user,
 };
 use myctx_caller::{Caller, ServiceError};
-use myctx_schema_tests::begin_role_tx;
-use myctx_sources::store::{
+use myctx_plugins::store::{
     SourceChange, SourceOwner, create_source_with_limit, list_user_sources, update_source_tx,
 };
-use myctx_sources::{Connections, Login, LoginChange, SourceAuditActor, SourceAuditMeta};
+use myctx_plugins::{Connections, Login, LoginChange, SourceAuditActor, SourceAuditMeta};
+use myctx_schema_tests::begin_role_tx;
 use myctx_test_support::fixtures::TestServer;
 use myctx_test_support::mocks::mock_plugins;
 use myctx_types::{EffectiveScopes, RecordKind, SourceKind, TokenHash, UserId};

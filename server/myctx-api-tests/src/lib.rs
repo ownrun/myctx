@@ -8,8 +8,8 @@ use std::sync::Arc;
 use anyhow::Result;
 use axum::Router;
 use myctx_config::{Config, EmbeddingBackend};
+use myctx_plugins::SourcesHandle;
 use myctx_server::{ServerComponents, build_app};
-use myctx_sources::SourcesHandle;
 use myctx_test_support::fixtures::{TestServer, with_fixture};
 use myctx_types::EmbeddingProfile;
 

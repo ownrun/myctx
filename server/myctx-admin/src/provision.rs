@@ -6,7 +6,7 @@ use anyhow::{Context, Result};
 use base64::prelude::{BASE64_STANDARD, Engine as _};
 use clap::Args;
 use hmac::{Hmac, KeyInit as _, Mac as _};
-use myctx_sources::Plugins;
+use myctx_plugins::Plugins;
 use secrecy::{ExposeSecret, SecretString};
 use sha2::{Digest as _, Sha256};
 use sqlx::postgres::{PgConnectOptions, PgSslMode};
