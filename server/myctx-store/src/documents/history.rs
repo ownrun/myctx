@@ -1,10 +1,11 @@
 //! Version list metadata. Historical bodies are read separately.
 use jiff::Timestamp;
 use myctx_core::error::AppError;
+use myctx_core::tx::UserTx;
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
 use myctx_types::{RecordKind, RecordUuid, Sha256Hex, VersionUuid};
+use sqlx::Row;
 use sqlx::postgres::PgRow;
-use sqlx::{Postgres, Row, Transaction};
 
 #[derive(Debug)]
 pub struct DocumentHistory {
@@ -64,7 +65,7 @@ impl VersionContents {
 const MAX_VERSIONS_LIST_LIMIT: usize = 100;
 
 pub async fn list(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     document_id: RecordUuid,
 ) -> Result<Option<DocumentHistory>, AppError> {
     let current = sqlx::query(

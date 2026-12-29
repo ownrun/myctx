@@ -20,6 +20,7 @@ use myctx_blobs::BlobStore;
 use myctx_config::Config;
 use myctx_core::db::{DbPools, TxContext, TxMode};
 use myctx_core::error::{AppError, ErrorCode};
+use myctx_core::tx::UserTx;
 use myctx_core::types::AuthUser;
 use myctx_types::{BoxFuture, EffectiveScopes, RecordUuid, SourceUuid, UserId};
 use tokio::sync::Notify;
@@ -205,9 +206,7 @@ impl SourceSyncEngine {
         f: F,
     ) -> Result<T, AppError>
     where
-        F: for<'c> FnOnce(
-            &'c mut sqlx::Transaction<'_, sqlx::Postgres>,
-        ) -> BoxFuture<'c, Result<T, AppError>>,
+        F: for<'c> FnOnce(&'c mut UserTx) -> BoxFuture<'c, Result<T, AppError>>,
     {
         let ctx = match actor {
             SyncActor::User(auth) => TxContext {

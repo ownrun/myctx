@@ -5,15 +5,16 @@ use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::keys::sealed;
+use myctx_core::tx::UserTx;
 use myctx_core::{Keys, RowEntityUuid, RowTimestamp, RowValidated};
 use myctx_types::{
     AclRole, FILE_EXTRACTOR_VERSION, FileKind, FileStorageKind, PageNumber, RecordOrVersionUuid,
     RecordPrefix, RecordUuid, Sha256Hex, SpaceName, UploadFilename, VersionUuid,
 };
 use serde::Deserialize;
+use sqlx::Row;
 use sqlx::postgres::PgRow;
 use sqlx::types::Json;
-use sqlx::{Postgres, Row, Transaction};
 
 use crate::approvals::ApprovedRecord;
 use crate::documents::archive::check_edit;
@@ -158,7 +159,7 @@ fn map_file(row: &PgRow) -> Result<FileRow, AppError> {
 /// Load a file, also an archived one, by its own ID or by the ID of one of its versions. A version that is not there
 /// is `None`, like a file.
 pub async fn load_file(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     id: RecordOrVersionUuid,
     version: Option<i32>,
     keys: &Keys,
@@ -193,7 +194,7 @@ pub async fn load_file(
     Ok(Some(file))
 }
 
-async fn may_read(tx: &mut Transaction<'_, Postgres>, id: RecordUuid) -> Result<bool, AppError> {
+async fn may_read(tx: &mut UserTx, id: RecordUuid) -> Result<bool, AppError> {
     sqlx::query_scalar("SELECT context.may_read($1)")
         .bind(id.as_uuid())
         .fetch_one(&mut **tx)
@@ -204,7 +205,7 @@ async fn may_read(tx: &mut Transaction<'_, Postgres>, id: RecordUuid) -> Result<
 /// Load the files attached to a document, those attached last first, and whether there are more. Archived ones only if
 /// the document is archived too, because then they went with it.
 pub async fn load_document_files(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     document_id: RecordUuid,
 ) -> Result<(Vec<FileRow>, bool), AppError> {
     const MAX_DETAIL_FILES: usize = 50;
@@ -320,10 +321,7 @@ impl FileSearch {
 }
 
 /// List files, those changed last first, or those that match a search.
-pub async fn browse_files(
-    tx: &mut Transaction<'_, Postgres>,
-    search: FileSearch,
-) -> Result<FilePage, AppError> {
+pub async fn browse_files(tx: &mut UserTx, search: FileSearch) -> Result<FilePage, AppError> {
     check_access_once(tx).await?;
     let (updated_at, id) = search.before.unzip();
     let query = search
@@ -433,7 +431,7 @@ pub struct CannotSee {
 
 /// Call it in the transaction that attaches the file, so that a saved file never ends in an error.
 pub async fn cannot_see(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     document: RecordUuid,
     file: RecordUuid,
 ) -> Result<CannotSee, AppError> {
@@ -442,7 +440,7 @@ pub async fn cannot_see(
 
 /// The same for an ordinary file that a link will add to this space, because the link itself cannot tell.
 pub async fn cannot_see_new(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     document: RecordUuid,
     space: &str,
 ) -> Result<CannotSee, AppError> {
@@ -450,7 +448,7 @@ pub async fn cannot_see_new(
 }
 
 async fn load_cannot_see(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     document: RecordUuid,
     file: Option<RecordUuid>,
     space: Option<&str>,
@@ -493,7 +491,7 @@ async fn load_cannot_see(
 /// Make an earlier version the current one, as a new version. A file keeps its name and description, but the ending
 /// of the name follows the contents. Returns the new revision, or the same one if nothing changed.
 pub async fn restore_version(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     id: RecordUuid,
     expected_revision: i32,
     version: i32,

@@ -1,7 +1,7 @@
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
+use myctx_core::tx::UserTx;
 use myctx_types::{AUDIT_ACTOR_UI, SourceUuid, UserId};
-use sqlx::{Postgres, Transaction};
 
 pub const AUDIT_ACTOR_SCHEDULER: &str = "sync-scheduler";
 pub const AUDIT_ACTOR_CLI: &str = "sync-cli";
@@ -117,7 +117,7 @@ fn log_audit_event(event: &AuditEvent<'_>, details: &serde_json::Value) {
 }
 
 async fn insert_audit_row(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     event: &AuditEvent<'_>,
     details: serde_json::Value,
 ) -> Result<(), AppError> {
@@ -146,7 +146,7 @@ async fn insert_audit_row(
 /// Append a row to `ingest.audit_log` inside an existing PostgreSQL transaction so state
 /// mutations and security audit records commit or roll back atomically.
 pub async fn insert_audit_event_in_tx(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     event: &AuditEvent<'_>,
 ) -> Result<(), AppError> {
     let details = normalized_audit_details(&event.details);

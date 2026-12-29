@@ -1,3 +1,5 @@
+pub mod tx;
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -10,10 +12,11 @@ use myctx_types::{
 };
 use secrecy::ExposeSecret;
 use sqlx::postgres::{PgConnectOptions, PgConnection, PgPoolOptions, PgRow};
-use sqlx::{Executor, PgPool, Postgres, Row, Transaction};
+use sqlx::{Executor, PgPool, Row};
 use tokio::sync::{Notify, watch};
 use uuid::Uuid;
 
+use self::tx::{SystemTx, UserTx};
 use crate::RowTimestamp;
 use crate::error::{AppError, ErrorCode};
 use crate::keys::Keys;
@@ -272,6 +275,11 @@ impl DbPools {
         &self.main
     }
 
+    /// A transaction without a person, for sign-in, links, uploads and the queues of background work.
+    pub async fn begin_system_tx(&self) -> sqlx::Result<SystemTx> {
+        self.main.begin().await.map(SystemTx::new)
+    }
+
     pub fn default_statement_timeout(&self) -> Duration {
         self.default_statement_timeout
     }
@@ -287,7 +295,7 @@ impl DbPools {
         f: F,
     ) -> impl Future<Output = Result<T, AppError>>
     where
-        F: for<'c> FnOnce(&'c mut Transaction<'_, Postgres>) -> BoxFuture<'c, Result<T, AppError>>,
+        F: for<'c> FnOnce(&'c mut UserTx) -> BoxFuture<'c, Result<T, AppError>>,
     {
         self.with_user_tx_err(ctx, f)
     }
@@ -301,23 +309,20 @@ impl DbPools {
     ) -> impl Future<Output = Result<T, E>>
     where
         E: From<AppError>,
-        F: for<'c> FnOnce(&'c mut Transaction<'_, Postgres>) -> BoxFuture<'c, Result<T, E>>,
+        F: for<'c> FnOnce(&'c mut UserTx) -> BoxFuture<'c, Result<T, E>>,
     {
         run_user_tx_err(&self.main, ctx, self.write_policy(ctx), f)
     }
 
     /// Like `with_user_tx`, for work that borrows from its caller. Dropping the transaction rolls back.
-    pub async fn begin_user_tx(
-        &self,
-        ctx: &TxContext,
-    ) -> Result<Transaction<'static, Postgres>, AppError> {
+    pub async fn begin_user_tx(&self, ctx: &TxContext) -> Result<UserTx, AppError> {
         begin_user_tx(&self.main, ctx, self.write_policy(ctx)).await
     }
 
     /// Execute a closure inside an explicit RLS-isolated, scope-gated user transaction on the dedicated legacy `BYTEA` pool.
     pub async fn with_file_user_tx<T, F>(&self, ctx: &TxContext, f: F) -> Result<T, AppError>
     where
-        F: for<'c> FnOnce(&'c mut Transaction<'_, Postgres>) -> BoxFuture<'c, Result<T, AppError>>,
+        F: for<'c> FnOnce(&'c mut UserTx) -> BoxFuture<'c, Result<T, AppError>>,
     {
         run_user_tx(&self.file, ctx, self.write_policy(ctx), f).await
     }
@@ -483,10 +488,7 @@ impl DbPools {
 
 /// Record contents that a store has just written. Do this before anything that locks or saves a record, or two
 /// transactions can wait for each other. With several blobs, go in the order of their checksums.
-pub async fn add_blob(
-    tx: &mut Transaction<'_, Postgres>,
-    blob: &BlobPutResult,
-) -> Result<(), AppError> {
+pub async fn add_blob(tx: &mut UserTx, blob: &BlobPutResult) -> Result<(), AppError> {
     let size = i64::try_from(blob.size_bytes)
         .map_err(|_out_of_range| AppError::PayloadTooLarge("File is too large.".into()))?;
     sqlx::query("SELECT context.add_blob($1, $2, $3)")
@@ -531,18 +533,11 @@ pub fn parse_db_user_row(row: PgRow) -> Result<DbUser, AppError> {
     })
 }
 
-/// A failed rollback must not replace the caller's result. Dropping the connection also rolls back.
-pub async fn roll_back(tx: Transaction<'_, Postgres>) {
-    if let Err(err) = tx.rollback().await {
-        tracing::warn!(error = %err, "transaction rollback failed");
-    }
-}
-
 async fn begin_user_tx(
     pool: &PgPool,
     ctx: &TxContext,
     quota_policy: &str,
-) -> Result<Transaction<'static, Postgres>, AppError> {
+) -> Result<UserTx, AppError> {
     let begin_sql = match ctx.mode {
         TxMode::ReadOnly => "BEGIN TRANSACTION READ ONLY",
         TxMode::ReadWrite => "BEGIN TRANSACTION READ WRITE",
@@ -558,7 +553,7 @@ async fn begin_user_tx(
     // Atomically verify `mcp.users_ro.enabled = TRUE` and bind the static capability
     // PG role for this operation plus transaction-local `myctx.{user_id,scopes,credential_id,actor,reason}` GUCs in 1 RTT.
     // RLS inflates plan costs enough to trigger JIT, which can take longer to compile than these short queries take to run.
-    match sqlx::query(
+    let refused = match sqlx::query(
         "SELECT
            pg_catalog.set_config('role', 'myctx_user', true),
            pg_catalog.set_config('myctx.user_id', u.user_id::text, true),
@@ -601,18 +596,12 @@ async fn begin_user_tx(
     .fetch_optional(&mut *tx)
     .await
     {
-        Ok(Some(_)) => Ok(tx),
-        Ok(None) => {
-            roll_back(tx).await;
-            Err(AppError::Forbidden(
-                "User account is disabled or does not exist.".to_string(),
-            ))
-        }
-        Err(err) => {
-            roll_back(tx).await;
-            Err(AppError::from_sqlx(err))
-        }
-    }
+        Ok(Some(_)) => return Ok(UserTx::new(tx)),
+        Ok(None) => AppError::Forbidden("User account is disabled or does not exist.".to_string()),
+        Err(err) => AppError::from_sqlx(err),
+    };
+    tx::undo(tx).await;
+    Err(refused)
 }
 
 fn run_user_tx<T, F>(
@@ -622,7 +611,7 @@ fn run_user_tx<T, F>(
     f: F,
 ) -> impl Future<Output = Result<T, AppError>>
 where
-    F: for<'c> FnOnce(&'c mut Transaction<'_, Postgres>) -> BoxFuture<'c, Result<T, AppError>>,
+    F: for<'c> FnOnce(&'c mut UserTx) -> BoxFuture<'c, Result<T, AppError>>,
 {
     run_user_tx_err(pool, ctx, quota_policy, f)
 }
@@ -635,7 +624,7 @@ async fn run_user_tx_err<T, E, F>(
 ) -> Result<T, E>
 where
     E: From<AppError>,
-    F: for<'c> FnOnce(&'c mut Transaction<'_, Postgres>) -> BoxFuture<'c, Result<T, E>>,
+    F: for<'c> FnOnce(&'c mut UserTx) -> BoxFuture<'c, Result<T, E>>,
 {
     let mut tx = begin_user_tx(pool, ctx, quota_policy).await?;
     let result = f(&mut tx).await;
@@ -645,7 +634,7 @@ where
             Ok(val)
         }
         Err(err) => {
-            roll_back(tx).await;
+            tx.roll_back().await;
             Err(err)
         }
     }

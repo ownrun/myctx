@@ -6,6 +6,7 @@ use sqlx::PgPool;
 
 use super::database::DatabaseUrlArg;
 use super::embedding_models::{self, ModelAction};
+use crate::owner::OwnerTx;
 use crate::owner::assert_owner;
 
 #[derive(Debug, Clone, Args)]
@@ -90,7 +91,7 @@ pub async fn cmd_embeddings(pool: &PgPool, args: &EmbeddingsArgs) -> Result<()> 
         Some(Action::Disable(t)) => Some((false, t)),
         None => None,
     };
-    let mut tx = pool.begin().await?;
+    let mut tx = OwnerTx::begin(pool).await?;
     if let Some((enable, target)) = enrollment {
         let upgrade = matches!(args.action, Some(Action::Upgrade(_)));
         if target.all || target.user.is_some() {

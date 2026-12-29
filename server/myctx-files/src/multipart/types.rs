@@ -1,15 +1,18 @@
+use std::ops::DerefMut;
+
 use jiff::Timestamp;
 use myctx_blobs::CompletedPart;
 use myctx_blobs::uploads::{MultipartFraming, PartUpload, SavedUpload};
 use myctx_config::{FilesConfig, S3StoreConfig};
 use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::keys::sealed;
+use myctx_core::tx::{SystemTx, UserTx};
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
 use myctx_types::{
     EffectiveScopes, MultipartUploadStatus, RecordUuid, SealedValue, Sha256Hex, StoreName,
     TokenHash, UploadUuid, UserId, Username, VersionUuid,
 };
-use sqlx::Row as _;
+use sqlx::{PgConnection, Row as _};
 use uuid::Uuid;
 
 use crate::error::{UploadError, UploadErrorCode};
@@ -381,8 +384,15 @@ pub fn parse_place(row: &sqlx::postgres::PgRow) -> Result<UploadPlace, AppError>
     })
 }
 
+/// The server works on an upload while it runs, and the person publishes the file. On a connection without a
+/// transaction, the lock would end at once.
+pub trait UploadTx: DerefMut<Target = PgConnection> {}
+
+impl UploadTx for UserTx {}
+impl UploadTx for SystemTx {}
+
 pub async fn acquire_upload_advisory_lock(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tx: &mut impl UploadTx,
     file_id: VersionUuid,
 ) -> Result<(), AppError> {
     sqlx::query(

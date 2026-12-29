@@ -6,6 +6,7 @@ use jiff_sqlx::ToSqlx;
 use myctx_core::Keys;
 use myctx_core::db::TxContext;
 use myctx_core::error::AppError;
+use myctx_core::tx::UserTx;
 use myctx_email::parse_rfc5322;
 use myctx_types::{
     AuthScope, EffectiveScopes, ExternalKey, ImapFolder, RecordUuid, SourceUuid, SpaceName, UserId,
@@ -751,10 +752,7 @@ struct AtomicEmailInsert {
 
 /// Whether the person has this mail already, also archived, in another space or in the trash. A mail of a sensitive
 /// conversation counts too, so that no ordinary copy appears without the person.
-async fn is_known(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    saved_keys: &[String],
-) -> Result<bool, AppError> {
+async fn is_known(tx: &mut UserTx, saved_keys: &[String]) -> Result<bool, AppError> {
     sqlx::query_scalar("SELECT context.mail_is_known($1)")
         .bind(saved_keys)
         .fetch_one(&mut **tx)
@@ -763,7 +761,7 @@ async fn is_known(
 }
 
 async fn insert_email_and_attachments_in_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tx: &mut UserTx,
     payload: AtomicEmailInsert,
 ) -> Result<UpsertEmailResult, AppError> {
     // Ask again, because an import on demand may have been faster.

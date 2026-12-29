@@ -2,9 +2,10 @@
 use jiff::Timestamp;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, ErrorCode};
+use myctx_core::tx::UserTx;
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
 use myctx_types::{AuthScope, LinkRelation, RecordKind, RecordLevel, RecordUuid, SpaceName};
-use sqlx::{Postgres, Row, Transaction};
+use sqlx::Row;
 
 use crate::files::{CannotSee, cannot_see};
 use crate::lock_active_document_for_share;
@@ -43,7 +44,7 @@ pub struct DocumentLinkMutationResult {
 /// Load outgoing and incoming explicit links from `context.record_links` (two-sided RLS applies). The files of a
 /// document are listed on their own, or thousands of them would push out the other links.
 pub async fn load_document_links_by_dir(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     document_id: RecordUuid,
     order_by_created_desc: bool,
 ) -> Result<(Vec<DocumentLinkDetailRow>, Vec<DocumentLinkDetailRow>), AppError> {
@@ -132,7 +133,7 @@ pub async fn load_document_links_by_dir(
 }
 
 async fn require_document_visible(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     id: RecordUuid,
     err_msg: &'static str,
 ) -> Result<(), AppError> {
@@ -150,7 +151,7 @@ async fn require_document_visible(
 
 /// Say why an assistant may not change the links of a document that its person can write.
 async fn check_link_rights(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     from_id: RecordUuid,
     relation: &str,
 ) -> Result<(), AppError> {
@@ -271,7 +272,7 @@ pub async fn upsert_document_link(
 }
 
 async fn is_sensitive_attachment(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     document: RecordUuid,
     file: RecordUuid,
 ) -> Result<bool, AppError> {

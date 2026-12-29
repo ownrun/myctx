@@ -4,13 +4,13 @@ use jiff::Timestamp;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
 use myctx_core::to_raw_uuids;
+use myctx_core::tx::UserTx;
 use myctx_types::{
     AclRole, AgentId, AuthScope, CircleName, RecordKind, RecordLevel, RecordPrefix, RecordUuid,
     SpaceName, StoredOidcIssuer,
 };
 use serde::Deserialize;
 use sqlx::types::Json;
-use sqlx::{Postgres, Transaction};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentLimits {
@@ -88,7 +88,7 @@ pub async fn save(
 }
 
 pub(crate) async fn set_access(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     id: &AgentId,
     limits: AgentLimits,
 ) -> Result<(), AppError> {
@@ -122,9 +122,7 @@ pub async fn directory(
 }
 
 /// The assistants of the person that connected at least once, the last seen first.
-pub(crate) async fn all(
-    tx: &mut Transaction<'_, Postgres>,
-) -> Result<Vec<AgentDirectoryEntry>, AppError> {
+pub(crate) async fn all(tx: &mut UserTx) -> Result<Vec<AgentDirectoryEntry>, AppError> {
     crate::check_access_once(tx).await?;
     let rows: Vec<Json<AgentDirectoryEntry>> = sqlx::query_scalar(
             "SELECT jsonb_build_object(

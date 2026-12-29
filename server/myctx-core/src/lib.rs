@@ -10,6 +10,7 @@ pub mod time;
 pub mod types;
 pub mod uuids;
 
+pub use db::tx;
 pub use keys::Keys;
 pub use row::{RowValidated, collect_validated};
 pub use time::{RowTimestamp, format_ts};

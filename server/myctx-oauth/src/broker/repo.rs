@@ -261,10 +261,9 @@ impl AuthRepoBackend for PgAuthRepo {
             .context("failed revoking owned web session")
     }
 
-    #[expect(clippy::disallowed_methods, reason = "sign-in state lives in mcp.*")]
     async fn apply_logout(&self, request: &LogoutRequest<'_>) -> Result<Option<LogoutResult>> {
         // A failed revocation must leave the notification available for retry.
-        let mut tx = self.pools.main_pool().begin().await?;
+        let mut tx = self.pools.begin_system_tx().await?;
         let fresh = sqlx::query(
             "INSERT INTO mcp.logout_token_jtis (issuer, jti, expires_at)
              VALUES ($1, $2, $3) ON CONFLICT (issuer, jti) DO NOTHING",

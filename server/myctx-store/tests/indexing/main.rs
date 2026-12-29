@@ -8,24 +8,33 @@ use std::ops::AsyncFnOnce;
 
 use anyhow::Result;
 use myctx_core::Keys;
-use myctx_core::db::DbPools;
-use myctx_database_tests::{begin_role_tx, isolated, store_blob};
+use myctx_core::db::{DbPools, TxContext};
+use myctx_core::tx::UserTx;
+use myctx_database_tests::{isolated, store_blob};
 use myctx_sealing::DatabaseKey;
 use myctx_store::set_sensitive;
-use myctx_types::{FILE_EXTRACTOR_VERSION, UserId};
+use myctx_types::{EffectiveScopes, FILE_EXTRACTOR_VERSION, UserId};
 use rstest::rstest;
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::PgPool;
 use uuid::Uuid;
 
 fn test_keys() -> Result<Keys> {
     Ok(DatabaseKey::new(&[7; 32])?.into())
 }
 
-async fn protect(tx: &mut Transaction<'_, Postgres>, record: Uuid, revision: i32) -> Result<()> {
+async fn protect(tx: &mut UserTx, record: Uuid, revision: i32) -> Result<()> {
     set_sensitive(tx, record.try_into()?, revision, true, &[], &test_keys()?)
         .await
         .map_err(|e| anyhow::anyhow!("{e:?}"))?;
     Ok(())
+}
+
+/// Work for a person on a connection of the administrator, so that a test can go back to it with `RESET ROLE`.
+async fn begin_as(admin: &PgPool, user: UserId, scopes: EffectiveScopes) -> Result<UserTx> {
+    let timeout = std::time::Duration::from_secs(30);
+    let ctx = TxContext::read_write(user, scopes, "test".into(), None, timeout);
+    let pools = DbPools::from_pools(admin.clone(), admin.clone(), timeout, timeout);
+    Ok(pools.begin_user_tx(&ctx).await?)
 }
 
 struct StoreFixture {
@@ -36,8 +45,9 @@ struct StoreFixture {
 }
 
 impl StoreFixture {
-    async fn begin_vault_tx(&self) -> Result<Transaction<'_, Postgres>> {
-        begin_role_tx(&self.ephemeral_admin_pool, "myctx_user", self.alice_id).await
+    async fn begin_vault_tx(&self) -> Result<UserTx> {
+        let scopes = EffectiveScopes::console_full().for_background();
+        begin_as(&self.ephemeral_admin_pool, self.alice_id, scopes).await
     }
 
     async fn add_document(&self, title: &str, body: &str) -> Result<Uuid> {

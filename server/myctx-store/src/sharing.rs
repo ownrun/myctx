@@ -1,11 +1,12 @@
 //! Share or change several records at once, all or none.
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, ErrorCode};
+use myctx_core::tx::UserTx;
 use myctx_core::{RowEntityUuid, RowValidated, to_raw_uuids};
 use myctx_types::{
     AuthScope, CircleName, RecordKind, RecordUuid, ShareWith, SpaceName, UnshareWith, Username,
 };
-use sqlx::{Postgres, Row, Transaction};
+use sqlx::Row;
 
 use crate::circles::{self, AddDocumentMemberParams, LinkDocumentCircleParams};
 use crate::documents::{DocumentListRow, map_document_list_row};
@@ -15,7 +16,7 @@ use crate::{MemberOrder, check_access_once};
 /// Say why an assistant may not change a record, or who can see it, although the person may. The rules in
 /// PostgreSQL refuse it as well, but they only hide the record. An approval does not count here.
 pub(crate) async fn check_assistant(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     id: RecordUuid,
     sharing: bool,
 ) -> Result<(), AppError> {
@@ -59,7 +60,7 @@ pub(crate) async fn check_assistant(
 /// A document and the attached files that should change with it, in the order of the locks and with the
 /// revisions that the caller saw. The caller must own the files.
 pub(crate) async fn with_attached<R: From<i32>>(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     document: RecordUuid,
     revision: R,
     files: &[(RecordUuid, i32)],
@@ -114,7 +115,7 @@ pub struct FileToShare {
 }
 
 pub(crate) async fn files_to_share(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     document: RecordUuid,
     member: Option<&Username>,
     circle: Option<&CircleName>,
@@ -164,7 +165,7 @@ pub struct AttachedRecord {
 
 /// Only those that the caller owns, as [`with_attached`] accepts them.
 pub async fn own_attached(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     document: RecordUuid,
 ) -> Result<Vec<AttachedRecord>, AppError> {
     sqlx::query(
@@ -207,7 +208,7 @@ pub async fn own_attached(
 /// Those that the caller can share, for a dialog. It checks the access once, because a document can have thousands of
 /// files.
 pub async fn list_files_to_share(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     document: RecordUuid,
     member: Option<&Username>,
     circle: Option<&CircleName>,
@@ -220,7 +221,7 @@ pub async fn list_files_to_share(
 
 /// The files that the person or circle can still see (`shared`), or cannot.
 pub(crate) async fn files_by_share(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     document: RecordUuid,
     member: Option<&Username>,
     circle: Option<&CircleName>,
@@ -233,7 +234,7 @@ pub(crate) async fn files_by_share(
 
 /// [`shared_with`] for one person, or `None` for the caller.
 pub async fn shared_with_person(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     person: Option<&Username>,
     limit: i64,
     offset: i64,
@@ -262,7 +263,7 @@ pub async fn shared_with_person(
 /// The records of a person or circle that the caller can see too, also archived ones, newest first.
 /// Without a name, the records that others share with the caller from spaces that are not theirs.
 pub async fn shared_with(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     with: Option<&SpaceName>,
     limit: i64,
     offset: i64,
@@ -322,7 +323,7 @@ pub async fn share_records(
 }
 
 pub(crate) async fn share(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     ids: Vec<RecordUuid>,
     with: &ShareWith,
     confirm_share_sensitive: bool,
@@ -379,7 +380,7 @@ pub async fn unshare_records(
 }
 
 pub(crate) async fn unshare(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     ids: Vec<RecordUuid>,
     with: &UnshareWith,
 ) -> Result<Vec<RecordUuid>, AppError> {

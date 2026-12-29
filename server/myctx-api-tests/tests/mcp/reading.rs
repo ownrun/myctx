@@ -672,14 +672,7 @@ pub async fn many_files(env: &TestServer) -> Result<()> {
 
 /// A list checks the access once and reads the texts of one page, however many records there are.
 pub async fn lists_read_one_page(env: &TestServer) -> Result<()> {
-    let mut tx = env.ephemeral_admin_pool.begin().await?;
-    sqlx::query(
-        "SELECT set_config('myctx.user_id', $1, true), set_config('myctx.scopes', 'console:full', true)",
-    )
-    .bind(env.alice_id.as_uuid().to_string())
-    .execute(&mut *tx)
-    .await?;
-    tx.execute("SET LOCAL ROLE myctx_user").await?;
+    let mut tx = env.begin_user_tx(env.alice_id).await?;
     sqlx::query(
         "SELECT context.add_record('document', $1, 'Note ' || n) FROM generate_series(1, 300) n",
     )

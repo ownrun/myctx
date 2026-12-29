@@ -7,10 +7,10 @@ use anyhow::{Context, Result};
 use myctx_blobs::BlobStore;
 use myctx_core::db::{DbPools, TxContext, TxMode};
 use myctx_core::error::AppError;
+use myctx_core::tx::UserTx;
 use myctx_store::check_access_once;
 use myctx_store::files::FileContents;
 use myctx_types::{EffectiveScopes, FILE_EXTRACTOR_VERSION, Sha256Hex, UserId, VersionUuid};
-use sqlx::{Postgres, Transaction};
 use tokio::sync::watch;
 use uuid::Uuid;
 
@@ -107,7 +107,7 @@ pub async fn read_text(
 
 /// The next file after `after` that has no text yet.
 pub async fn next_candidate(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     embeddings: bool,
     after: Option<VersionUuid>,
     unreadable: &UnreadableFiles,

@@ -13,6 +13,7 @@ use jiff::Timestamp;
 use myctx_config::{Config, EmbeddingMode};
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, ErrorCode};
+use myctx_core::tx::UserTx;
 use myctx_core::{Keys, RowEntityUuid, RowTimestamp, RowValidated, to_raw_uuids};
 pub use myctx_types::DocumentSortOrder;
 use myctx_types::{
@@ -20,7 +21,7 @@ use myctx_types::{
     SourcePrefix, SpaceName, VersionUuid,
 };
 use serde::Serialize;
-use sqlx::{Postgres, Row, Transaction};
+use sqlx::Row;
 
 use self::history::VersionContents;
 use self::links::{DocumentLinkDetailRow, load_document_links_by_dir};
@@ -480,7 +481,7 @@ fn split_matches(marked: &str) -> Vec<SnippetSegment> {
 
 /// Fetch the snippets of the final page together. Access revoked or a change since ranking leaves the snippet absent.
 pub async fn load_search_previews(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     rows: &mut [DocumentListRow],
     query: Option<&str>,
 ) -> Result<(), AppError> {
@@ -537,14 +538,14 @@ pub(crate) fn shown_page(
 /// Execute the keyword branch in the caller's transaction. The grant
 /// lookup is shared only within this statement.
 pub async fn query_lexical_in_tx(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     q: &SearchDocumentsQuery,
 ) -> Result<Vec<DocumentListRow>, AppError> {
     lexical_with_timing(tx, q).await.map(|(rows, _)| rows)
 }
 
 async fn lexical_with_timing(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     q: &SearchDocumentsQuery,
 ) -> Result<(Vec<DocumentListRow>, Option<i64>), AppError> {
     let (expiring_days, include_overdue, console_window) = match q.expiring {
@@ -605,7 +606,7 @@ async fn lexical_with_timing(
 
 /// Records that expire soon, from `context.expiring_soon`.
 pub async fn query_expiring_documents(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     q: &ExpiringDocumentsQuery<'_>,
 ) -> Result<Vec<DocumentListRow>, AppError> {
     check_access_once(tx).await?;
@@ -697,7 +698,7 @@ pub async fn query_expiring_documents(
 
 /// Execute browse query on `context.records` with space/circle, tag, origin, and sort filters.
 pub async fn query_browse_documents(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     q: &BrowseDocumentsQuery<'_>,
 ) -> Result<Vec<DocumentListRow>, AppError> {
     check_access_once(tx).await?;
@@ -775,7 +776,7 @@ pub async fn query_browse_documents(
 
 /// Load one version of a document or file.
 pub async fn load_document_version_detail(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     document_id: RecordUuid,
     version: i32,
     body_offset: i32,
@@ -832,7 +833,7 @@ pub async fn load_document_version_detail(
 
 /// How many attached files of each document the caller can see.
 pub async fn load_file_counts(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     ids: &[RecordUuid],
 ) -> Result<HashMap<RecordUuid, i64>, AppError> {
     if ids.is_empty() {
@@ -870,7 +871,7 @@ pub async fn get_document_detail(
 
 /// Load the document while a caller still holds its write lock.
 pub async fn get_document_detail_in_tx(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     params: GetDocumentParams,
     keys: &Keys,
 ) -> Result<DocumentDetailRecord, AppError> {
@@ -1047,7 +1048,7 @@ pub async fn get_document_detail_in_tx(
 
 /// Load a record with its text for a person in the console. If it is sensitive, write down who opened it.
 pub async fn open_document(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     params: GetDocumentParams,
     keys: &Keys,
 ) -> Result<(DocumentDetailRecord, RecordText), AppError> {

@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use jiff::Timestamp;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, ErrorCode};
+use myctx_core::tx::UserTx;
 use myctx_core::{
     Keys, RowEntityUuid, RowTimestamp, RowValidated, collect_entity_uuids, to_raw_uuids,
 };
@@ -13,8 +14,8 @@ use myctx_types::{
     StoredOidcIssuer, Username, VersionUuid,
 };
 use serde::Deserialize;
+use sqlx::Row;
 use sqlx::types::Json;
-use sqlx::{Postgres, Row, Transaction};
 
 use crate::{DocumentCircleRow, DocumentMemberRow, MemberOrder, load_document_acl_rows};
 
@@ -80,10 +81,7 @@ pub async fn ask_access(
 }
 
 /// Tell the assistant which scopes it has to ask for first. The error also takes back the question for the others.
-async fn check_scopes(
-    tx: &mut Transaction<'_, Postgres>,
-    asked: &[AskedRecord],
-) -> Result<(), AppError> {
+async fn check_scopes(tx: &mut UserTx, asked: &[AskedRecord]) -> Result<(), AppError> {
     let (ids, levels): (Vec<_>, Vec<_>) = asked
         .iter()
         .filter(|record| record.status == AskStatus::NotAllowed)
@@ -147,7 +145,7 @@ pub struct ApprovedRecord {
 /// Read a record with an approval that is in force, and log it. It needs a transaction that can write, and locks the
 /// approval, so call it after a save. With an approval, a version that is not there is `NOT_FOUND`.
 pub async fn read_approved(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     id: RecordOrVersionUuid,
     version: Option<i32>,
     keys: &Keys,
@@ -201,10 +199,7 @@ pub async fn read_approved(
 }
 
 /// Log that somebody opened a version of a sensitive record in the console.
-pub async fn log_opened(
-    tx: &mut Transaction<'_, Postgres>,
-    version: VersionUuid,
-) -> Result<(), AppError> {
+pub async fn log_opened(tx: &mut UserTx, version: VersionUuid) -> Result<(), AppError> {
     sqlx::query("SELECT context.log_opened($1)")
         .bind(version.as_uuid())
         .execute(&mut **tx)
@@ -227,7 +222,7 @@ pub struct RecordRead {
 
 /// Who opened a sensitive record, for its owners in the console.
 pub async fn record_reads(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     record: RecordUuid,
 ) -> Result<Vec<RecordRead>, AppError> {
     sqlx::query("SELECT * FROM context.record_reads($1)")
@@ -293,9 +288,7 @@ pub struct OpenQuestion {
 }
 
 /// All questions that wait for the person, the newest first.
-pub async fn open_questions(
-    tx: &mut Transaction<'_, Postgres>,
-) -> Result<Vec<OpenQuestion>, AppError> {
+pub async fn open_questions(tx: &mut UserTx) -> Result<Vec<OpenQuestion>, AppError> {
     sqlx::query(
         "SELECT q.question_id, g.agent_id, coalesce(g.custom_name, g.default_name, 'Unidentified app') AS agent_name,
                 count(*) AS records, max(q.asked_at) AS asked_at, min(q.answer_until) AS answer_until
@@ -328,10 +321,7 @@ pub async fn open_questions(
 
 /// A question that waits for the person, with the records that they can still see. `None` once it is answered, its
 /// time is over, or it belongs to somebody else.
-pub async fn question(
-    tx: &mut Transaction<'_, Postgres>,
-    id: QuestionUuid,
-) -> Result<Option<Question>, AppError> {
+pub async fn question(tx: &mut UserTx, id: QuestionUuid) -> Result<Option<Question>, AppError> {
     let rows = sqlx::query(
         concat!(
             "SELECT g.agent_id, coalesce(g.custom_name, g.default_name, 'Unidentified app') AS agent_name,
@@ -442,7 +432,7 @@ pub struct Approvals {
 
 /// What the person decided about an assistant and still holds, last used first. `limit` cuts only the approvals.
 pub async fn approvals(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     agent: &AgentId,
     limit: Option<u32>,
 ) -> Result<Approvals, AppError> {
@@ -513,7 +503,7 @@ pub async fn end_decisions(
 }
 
 pub(crate) async fn end(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     agent: &AgentId,
     decided: Decided,
     record: Option<RecordUuid>,
@@ -548,7 +538,7 @@ pub struct RecordAgent {
 /// Which of the person's assistants can read or edit a record now, for the console. `None` if the person cannot see
 /// the record.
 pub async fn record_agents(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     record: RecordUuid,
 ) -> Result<Option<Vec<RecordAgent>>, AppError> {
     let visible: bool = sqlx::query_scalar("SELECT context.my_record_access($1) >= 1")
@@ -604,7 +594,7 @@ pub async fn record_agents(
 /// The titles of records and the names of assistants by ID, for the activity list of the person in the console.
 /// What the person cannot see is missing.
 pub async fn activity_names(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     records: &[RecordUuid],
     agents: &[AgentId],
 ) -> Result<HashMap<String, String>, AppError> {

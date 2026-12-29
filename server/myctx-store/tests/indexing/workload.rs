@@ -3,6 +3,7 @@ use anyhow::Result;
 use myctx_core::Keys;
 use myctx_core::db::TxContext;
 use myctx_core::error::AppError;
+use myctx_core::tx::UserTx;
 use myctx_database_tests::{enroll_embeddings, store_blob};
 use myctx_store::circles::{CircleDetailOptions, load_circle_detail};
 use myctx_store::documents::{
@@ -17,10 +18,11 @@ use myctx_types::{
     RecordUuid, SnippetSegment, SpaceName,
 };
 use serde_json::Value;
-use sqlx::{Connection as _, Executor as _};
+use sqlx::Executor as _;
+use sqlx::postgres::PgPoolOptions;
 use uuid::Uuid;
 
-use super::{StoreFixture, test_keys};
+use super::{StoreFixture, begin_as, test_keys};
 
 /// So many documents, and as many files.
 const DOCUMENTS: i32 = 2048;
@@ -287,10 +289,7 @@ async fn queue_work(env: &StoreFixture) -> Result<()> {
 
 // Use the worker query against a fully indexed collection. Count rows read
 // both by the outer query and by the visibility policy in the same transaction.
-async fn check_target_lookup(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    ticket: Uuid,
-) -> Result<()> {
+async fn check_target_lookup(tx: &mut UserTx, ticket: Uuid) -> Result<()> {
     tx.execute(
         "RESET ROLE;
          INSERT INTO context.record_chunks
@@ -493,17 +492,14 @@ async fn page_search(env: &StoreFixture) -> Result<()> {
 // Files checks access in one batch, never for each file or page.
 async fn files_list(env: &StoreFixture) -> Result<()> {
     // The batch mode must end with the transaction, not stay on the pooled connection. Only a commit can leak it.
-    let mut conn = env.ephemeral_admin_pool.acquire().await?;
-    let mut tx = conn.begin().await?;
-    tx.execute("SET LOCAL track_functions='all'").await?;
+    let one = PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with((*env.ephemeral_admin_pool.connect_options()).clone())
+        .await?;
+    let mut tx = begin_as(&one, env.alice_id, EffectiveScopes::console_full()).await?;
+    tx.execute("RESET ROLE; SET LOCAL track_functions='all'; SET LOCAL ROLE myctx_user")
+        .await?;
     let before = checks(&mut tx).await?;
-    sqlx::query(
-        "SELECT set_config('myctx.user_id',$1,true),set_config('myctx.scopes','console:full',true)",
-    )
-    .bind(env.alice_id.as_uuid().to_string())
-    .execute(&mut *tx)
-    .await?;
-    tx.execute("SET LOCAL ROLE myctx_user").await?;
     let search = |query: Option<&str>| {
         FileSearch::new(query.map(Into::into), FileFilter::default(), None, 20)
     };
@@ -525,12 +521,17 @@ async fn files_list(env: &StoreFixture) -> Result<()> {
         after.0 - before.0
     );
     assert!(after.1 - before.1 <= 8, "{} batches", after.1 - before.1);
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *tx)
+        .await?;
     tx.commit().await?;
-    let mode: Option<String> =
-        sqlx::query_scalar("SELECT nullif(current_setting('myctx.keyword_search',true),'')")
-            .fetch_one(&mut *conn)
-            .await?;
-    assert_eq!(mode, None);
+    let after: (i32, Option<String>) = sqlx::query_as(
+        "SELECT pg_backend_pid(), nullif(current_setting('myctx.keyword_search',true),'')",
+    )
+    .fetch_one(&one)
+    .await?;
+    assert_eq!(after, (pid, None));
+    one.close().await;
     Ok(())
 }
 

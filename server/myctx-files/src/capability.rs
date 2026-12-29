@@ -6,6 +6,7 @@ use jiff::Timestamp;
 use myctx_config::{DbRole, FilesConfig};
 use myctx_core::db::DbPools;
 use myctx_core::error::AppError;
+use myctx_core::tx::UserTx;
 use myctx_core::{Keys, RowEntityUuid, RowValidated};
 use myctx_types::{
     AgentId, AuditReason, AuthScope, EffectiveScopes, FileLinkKind, RecordUuid, SealedValue,
@@ -14,7 +15,7 @@ use myctx_types::{
 use rand::Rng;
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
-use sqlx::{PgPool, Postgres, Row, Transaction, postgres::PgRow, types::Json};
+use sqlx::{PgPool, Row, postgres::PgRow, types::Json};
 use uuid::Uuid;
 
 use crate::upload::UploadPlace;
@@ -365,7 +366,7 @@ impl<'a> FileLinks<'a> {
 
 /// Use up an upload link, in the transaction that saves the file.
 pub(crate) async fn spend(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     target: Option<Uuid>,
     attempt: Uuid,
 ) -> Result<(), AppError> {

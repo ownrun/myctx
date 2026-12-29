@@ -21,6 +21,7 @@ use super::auth::{
     list_user_identities, revoke_user_sessions, unlink_user_identity,
 };
 use super::database::{connect_same_version, resolve_owner_database_url};
+use crate::owner::OwnerTx;
 use crate::owner::{assert_owner, begin_owner_tx};
 
 pub const USERS_LOCK_KEY: i64 = 7104;
@@ -665,7 +666,7 @@ struct MergeMembershipPlan {
 }
 
 async fn lock_merge_users_pair(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tx: &mut OwnerTx,
     from_spec: &str,
     into_spec: &str,
 ) -> Result<(ResolvedUser, ResolvedUser)> {
@@ -743,7 +744,7 @@ async fn lock_merge_users_pair(
 }
 
 async fn preflight_merge_collisions(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tx: &mut OwnerTx,
     src: &ResolvedUser,
     dst: &ResolvedUser,
     personal_documents_policy: MergePersonalDocumentsPolicy,
@@ -830,7 +831,7 @@ async fn preflight_merge_collisions(
 }
 
 async fn load_merge_membership_plan(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tx: &mut OwnerTx,
     src: &ResolvedUser,
     dst: &ResolvedUser,
     personal_documents_policy: MergePersonalDocumentsPolicy,
@@ -993,7 +994,7 @@ async fn load_merge_membership_plan(
 }
 
 async fn reconcile_merge_memberships(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tx: &mut OwnerTx,
     src: &ResolvedUser,
     dst: &ResolvedUser,
     plan: &MergeMembershipPlan,
@@ -1113,7 +1114,7 @@ async fn reconcile_merge_memberships(
 /// Give `dst` the keys of `src`. Where both use a key for an active document, `dst` keeps its own.
 /// Runs before the documents move, because a document that changes its space ends its keys.
 async fn hand_over_document_keys(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tx: &mut OwnerTx,
     src: &ResolvedUser,
     dst: &ResolvedUser,
     personal_documents_policy: MergePersonalDocumentsPolicy,
@@ -1175,7 +1176,7 @@ async fn hand_over_document_keys(
 }
 
 async fn apply_merge_documents_sources_and_identities(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tx: &mut OwnerTx,
     src: &ResolvedUser,
     dst: &ResolvedUser,
     personal_documents_policy: MergePersonalDocumentsPolicy,
@@ -1235,7 +1236,7 @@ async fn apply_merge_documents_sources_and_identities(
 }
 
 async fn retire_merged_source_user_and_audit(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tx: &mut OwnerTx,
     src: &ResolvedUser,
     dst: &ResolvedUser,
     personal_documents_policy: MergePersonalDocumentsPolicy,

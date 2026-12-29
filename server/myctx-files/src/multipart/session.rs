@@ -302,8 +302,7 @@ impl FileTransfers {
         // Serialize per-user quota check + `initializing` row insert BEFORE calling S3.
         let mut init_tx = self
             .pools
-            .main_pool()
-            .begin()
+            .begin_system_tx()
             .await
             .map_err(AppError::from_sqlx)?;
         sqlx::query(
@@ -459,7 +458,7 @@ impl FileTransfers {
         // Stage outside SQL, then spend the claim and open the session atomically.
         // A lost COMMIT response must not abort an upload that actually opened.
         let opening = async {
-            let mut tx = self.pools.main_pool().begin().await?;
+            let mut tx = self.pools.begin_system_tx().await?;
             let owned = if let Some((ticket, _)) = claim {
                 sqlx::query_scalar::<_, Option<bool>>("SELECT mcp.spend_multipart_link($1,$2,$3)")
                     .bind(caller.capability_token_hash.map(TokenHash::to_bytes))
@@ -677,8 +676,7 @@ impl FileTransfers {
         let action = {
             let mut tx = self
                 .pools
-                .main_pool()
-                .begin()
+                .begin_system_tx()
                 .await
                 .map_err(AppError::from_sqlx)?;
             let row = sqlx::query(session_select_sql!("WHERE id = $1 FOR UPDATE"))
@@ -1017,8 +1015,7 @@ impl FileTransfers {
         {
             let mut tx = self
                 .pools
-                .main_pool()
-                .begin()
+                .begin_system_tx()
                 .await
                 .map_err(AppError::from_sqlx)?;
             acquire_upload_advisory_lock(&mut tx, session.file_id).await?;
@@ -1170,7 +1167,7 @@ impl FileTransfers {
                     let mut is_pub = false;
                     // Preserve the publish outcome even if recording it requires a later retry.
                     let recorded = async {
-                        let mut tx = self.pools.main_pool().begin().await?;
+                        let mut tx = self.pools.begin_system_tx().await?;
                         acquire_upload_advisory_lock(&mut tx, session.file_id).await?;
                         is_pub =
                             sqlx::query_scalar::<_, bool>("SELECT mcp.check_file_published($1)")
@@ -1266,8 +1263,7 @@ impl FileTransfers {
         let cleanup_target: Option<(StoreName, String, Option<String>)> = {
             let mut tx = self
                 .pools
-                .main_pool()
-                .begin()
+                .begin_system_tx()
                 .await
                 .map_err(AppError::from_sqlx)?;
             let row = sqlx::query(

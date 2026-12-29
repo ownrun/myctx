@@ -1,3 +1,7 @@
 disallowed-methods = [
   { path = "myctx_core::db::DbPools::main_pool", reason = "it carries no user identity: use with_user_tx for context.*" },
 ]
+disallowed-types = [
+  { path = "sqlx::Transaction", reason = "it does not say whose rights apply: use UserTx, SystemTx or OwnerTx" },
+  { path = "sqlx::PgTransaction", reason = "it does not say whose rights apply: use UserTx, SystemTx or OwnerTx" },
+]
