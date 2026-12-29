@@ -82,21 +82,30 @@ pub(super) fn AgentLevels(
                     records: None,
                     circles: None,
                 };
-                let saved = client.update_agent_access(&now.id, &limits).await.map(|_| {
-                    // Each save counts the revision up by one, so the page knows the result without loading it.
-                    let _ = set_agents.try_update(|list| {
-                        if let Some(agent) = list.iter_mut().find(|agent| agent.id == now.id) {
-                            agent.level = level;
-                            agent.revision = now.revision + 1;
+                let saved = client.update_agent_access(&now.id, &limits).await;
+                if saved.is_ok() {
+                    // A file can have joined the selection since the page was loaded.
+                    match client.agents().await {
+                        Ok(list) => {
+                            let _ = set_agents.try_set(list);
                         }
-                    });
-                });
+                        Err(err) => {
+                            leptos::logging::warn!("Could not load the assistants: {err}");
+                            // The level is saved. The old revision stays, so the server refuses the old selection.
+                            let _ = set_agents.try_update(|list| {
+                                if let Some(agent) = list.iter_mut().find(|a| a.id == now.id) {
+                                    agent.level = level;
+                                }
+                            });
+                        }
+                    }
+                }
                 if !alive.load(Ordering::Acquire) {
                     let _ = set_saving.try_set(false);
                     return;
                 }
-                if saved.is_err() {
-                    break saved;
+                if let Err(err) = saved {
+                    break Err(err);
                 }
                 if wanted.get_untracked() == level {
                     break Ok(());

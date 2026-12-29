@@ -23,6 +23,7 @@ const DOC_EXCLUDED: &str = "77777777-7777-4777-8777-777777777777";
 type PutChecks = Arc<Mutex<Vec<(String, bool, Option<i64>, i64)>>>;
 
 struct AgentLimitsRoutes {
+    agent: Arc<Mutex<AgentView>>,
     family_circle: CircleName,
     saved_payload: Arc<Mutex<Option<AgentLimitsRequest>>>,
     put_checks: PutChecks,
@@ -153,8 +154,13 @@ async fn setup_agent_limits_routes(page: &Page) -> Result<AgentLimitsRoutes> {
             if let Some(limits) = payload {
                 current.selected = limits.selected;
                 current.level = limits.level;
-                current.records = limits.records.unwrap_or_default();
-                current.circles = limits.circles.unwrap_or_default();
+                // What is missing stays.
+                if let Some(records) = limits.records {
+                    current.records = records;
+                }
+                if let Some(circles) = limits.circles {
+                    current.circles = circles;
+                }
             }
             RouteAction::json(OkResponse::OK)
         }
@@ -165,6 +171,7 @@ async fn setup_agent_limits_routes(page: &Page) -> Result<AgentLimitsRoutes> {
         .await?;
 
     Ok(AgentLimitsRoutes {
+        agent,
         family_circle,
         saved_payload,
         put_checks,
@@ -270,6 +277,49 @@ async fn setup_two_agents_routes(page: &Page) -> Result<TwoAgentsRoutes> {
         release_stalled_browse,
         release_delayed_refresh,
     })
+}
+
+#[tokio::test]
+async fn a_file_that_joined_the_selection_stays_in_it() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let routes = setup_agent_limits_routes(&page).await?;
+    let (first, joined) = (
+        RecordUuid::parse(DOC_IN_CIRCLE)?,
+        RecordUuid::parse(DOC_EXCLUDED)?,
+    );
+    {
+        let mut agent = routes.agent.lock().await;
+        agent.selected = true;
+        agent.records = vec![first];
+    }
+    page.goto(&env.url(&format!("/?tab=agents&agent={AGENT_1}")))
+        .await?;
+    page.get_by_role("link", Some(NameMatch::contains("Tax Return")))
+        .wait_for()
+        .await?;
+    // The assistant adds a file, which does not change the revision. Then the person changes the level and the circles.
+    routes.agent.lock().await.records.push(joined);
+    page.locator(".agent-levels fieldset")
+        .get_by_label("Read")
+        .click()
+        .await?;
+    page.get_by_text("Access updated.").wait_for().await?;
+    page.get_by_role("button", Some(NameMatch::contains("Edit access")))
+        .click()
+        .await?;
+    page.get_by_label("family").check().await?;
+    page.get_by_role("button", Some(NameMatch::contains("Save access")))
+        .click()
+        .await?;
+    page.get_by_role("button", Some(NameMatch::contains("Edit access")))
+        .wait_for()
+        .await?;
+    let agent = routes.agent.lock().await.clone();
+    assert_eq!(agent.records, [first, joined]);
+    assert_eq!(agent.circles, [routes.family_circle]);
+    assert_eq!(agent.level, RecordLevel::Read);
+    page.close().await
 }
 
 #[tokio::test]
