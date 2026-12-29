@@ -43,12 +43,17 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 $$;
 GRANT EXECUTE ON FUNCTION context.mail_is_known(text[]) TO myctx_user;
 
--- The saved conversations of a mailbox that are sensitive or have a sensitive file, also a deleted one. Row rules hide
--- deleted files. The server looks in their texts for the messages that they hold.
-CREATE FUNCTION context.sensitive_conversations(p_source uuid) RETURNS SETOF uuid
+-- The saved conversations of a mailbox that are sensitive or have a sensitive file, with their texts. The server looks
+-- there for the messages that they hold. Row rules hide what is in the trash, but it counts until its last day is over.
+-- So only the owner of the mailbox gets them, and nobody else who could read a conversation.
+CREATE FUNCTION context.sensitive_conversations(p_source uuid)
+RETURNS TABLE (id uuid, external_key text, body text, sealed context.sealed_value)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-  SELECT r.id FROM context.records r
-  WHERE NOT context.is_assistant() AND context.has_scope('context:read') AND r.deleted_at IS NULL
+  SELECT r.id, r.external_key, t.body, t.sealed
+  FROM context.records r JOIN context.record_texts t ON t.record_id = r.id
+  WHERE NOT context.is_assistant() AND context.has_scope('context:read')
+    AND EXISTS (SELECT FROM ingest.sources s WHERE s.id = p_source AND s.owner_user_id = context._acting_enabled_user_id())
+    AND (r.purge_at IS NULL OR r.purge_at > clock_timestamp())
     AND starts_with(r.external_key, 'thread:' || replace(p_source::text, '-', '') || ':')
     AND (r.sensitive OR EXISTS (
       SELECT FROM context.record_links l JOIN context.records f ON f.id = l.to_id
@@ -59,13 +64,13 @@ GRANT EXECUTE ON FUNCTION context.sensitive_conversations(uuid) TO myctx_user;
 
 -- Which of these imports are saved as sensitive records, also ones that the assistant cannot find. It needs an
 -- approval for them before it gets the original from the mailbox or from Paperless, with p_files also for the
--- files. Nobody can approve one that is closed, because it is archived or in the trash. After its last day in the
--- trash it no longer counts. p_checked is a record that the assistant adds replies to. It was checked before and keeps
--- its files, also deleted ones, so neither counts.
+-- files. Nobody can approve one in the trash, so there the server says that the original does not exist. After its last
+-- day in the trash it no longer counts. p_checked is a record that the assistant adds replies to. It was checked before
+-- and keeps its files, also deleted ones, so neither counts.
 CREATE FUNCTION context.sensitive_imports(p_keys text[], p_files boolean, p_checked uuid DEFAULT null)
-RETURNS TABLE (record_id uuid, closed boolean)
+RETURNS TABLE (record_id uuid, deleted boolean)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-  SELECT s.id, s.archived_at IS NOT NULL OR s.deleted_at IS NOT NULL FROM context._sensitive_with_keys(p_keys, p_files) s
+  SELECT s.id, s.deleted_at IS NOT NULL FROM context._sensitive_with_keys(p_keys, p_files) s
   WHERE context.is_assistant() AND context.has_scope('sources:read') AND (s.purge_at IS NULL OR s.purge_at > clock_timestamp())
     AND s.id IS DISTINCT FROM p_checked AND NOT EXISTS (
       SELECT FROM context.record_links l WHERE l.from_id = p_checked AND l.to_id = s.id AND l.relation = 'attachment')

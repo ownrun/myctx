@@ -415,6 +415,11 @@ async fn records_in_the_trash() -> Result<()> {
 }
 
 #[tokio::test]
+async fn a_deleted_record_is_like_none() -> Result<()> {
+    with_server(async |env| trash::an_assistant_cannot_tell(env).await).await
+}
+
+#[tokio::test]
 async fn several_records_in_the_trash() -> Result<()> {
     with_server(async |env| trash::several_at_once(env).await).await
 }
@@ -510,8 +515,8 @@ async fn who_gets_a_result() -> Result<()> {
 }
 
 #[tokio::test]
-async fn sharing_during_a_restore() -> Result<()> {
-    with_server(async |env| sharing::sharing_during_a_restore(env).await).await
+async fn sharing_during_an_answer() -> Result<()> {
+    with_server(async |env| sharing::sharing_during_an_answer(env).await).await
 }
 
 #[tokio::test]

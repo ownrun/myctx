@@ -84,16 +84,19 @@ impl SharingOffer {
             .into_iter()
             .filter(|found| found.shared)
             .map(|found| {
+                let mut notes = Vec::new();
+                if found.archived_at.is_some() {
+                    notes.push("Archived".to_string());
+                }
+                if !found.can_stop {
+                    notes.push(format!(
+                        "{0} is an owner, or sees it through a circle.",
+                        with.as_str()
+                    ));
+                }
                 let row = TickRow {
                     label: found.file.title,
-                    note: if found.can_stop {
-                        String::new()
-                    } else {
-                        format!(
-                            "{0} is an owner, or sees it through a circle.",
-                            with.as_str()
-                        )
-                    },
+                    note: notes.join(". "),
                     sensitive: found.file.sensitive,
                     disabled: !found.can_stop,
                 };
@@ -335,6 +338,7 @@ mod tests {
         );
         let unseen = UnsharedFileView {
             file: file(1)?,
+            archived_at: None,
             shared: false,
             can_stop: false,
         };
@@ -348,6 +352,7 @@ mod tests {
         let found = |number, can_stop| -> anyhow::Result<_> {
             Ok(UnsharedFileView {
                 file: file(number)?,
+                archived_at: None,
                 shared: true,
                 can_stop,
             })

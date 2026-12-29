@@ -47,16 +47,9 @@ pub async fn manage_record_links(
 
     let output = match action {
         ManageRecordLinksAction::Link => {
-            let saved = upsert_document_link(
-                &deps.records,
-                &caller,
-                from_id,
-                to_id,
-                relation,
-                note,
-                false,
-            )
-            .await?;
+            let saved =
+                upsert_document_link(&deps.records, &caller, from_id, to_id, relation, note)
+                    .await?;
             ManageRecordLinksOutput {
                 action: action.as_str(),
                 from_id: saved.from_id,

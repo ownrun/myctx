@@ -359,8 +359,9 @@ async fn ending_the_sharing_of_a_document_asks_about_its_files() -> Result<()> {
     .await?;
     let [policy, codes] = files()?;
     let scan = record_ref(RecordUuid::now_v7(), "scan.pdf");
-    let still = |file, can_stop| UnsharedFileView {
+    let still = |file, can_stop: bool| UnsharedFileView {
         file,
+        archived_at: (!can_stop).then_some(DEFAULT_TIMESTAMP),
         shared: true,
         can_stop,
     };
@@ -399,7 +400,7 @@ async fn ending_the_sharing_of_a_document_asks_about_its_files() -> Result<()> {
     let scan = offer.locator("input").first();
     assert!(scan.is_disabled().await?);
     offer
-        .get_by_text("bob is an owner, or sees it through a circle.")
+        .get_by_text("Archived. bob is an owner, or sees it through a circle.")
         .wait_for()
         .await?;
     offer.get_by_label("policy.pdf").check().await?;
@@ -428,11 +429,10 @@ async fn a_document_becomes_sensitive_and_shows_who_opened_it() -> Result<()> {
     let page = env.new_page().await?;
     let mut doc = insurance()?;
     open_access(&env, &page, &doc).await?;
-    page.route_json(
-        format!("**/api/content/records/{DOC}/attached"),
-        attached()?,
-    )
-    .await?;
+    let mut files = attached()?;
+    files.iter_mut().for_each(|file| file.archived = true);
+    page.route_json(format!("**/api/content/records/{DOC}/attached"), files)
+        .await?;
     page.get_by_role("link", Some(NameMatch::exact("Claude")))
         .wait_for()
         .await?;
@@ -444,7 +444,7 @@ async fn a_document_becomes_sensitive_and_shows_who_opened_it() -> Result<()> {
     let dialog = page.get_by_role("dialog", None);
     // The codes are sensitive already. The policy is also on another document, which changes with it.
     dialog
-        .get_by_text("Also on: Claims. Shared with: dad")
+        .get_by_text("Archived. Also on: Claims. Shared with: dad")
         .wait_for()
         .await?;
     assert_eq!(dialog.locator("input").count().await?, 1);
@@ -541,6 +541,87 @@ async fn a_person_who_is_not_an_owner_learns_nothing_more() -> Result<()> {
     ]
     .into_iter()
     .for_each(|hidden| assert!(!panel.contains(hidden), "{hidden} in {panel}"));
+    page.close().await
+}
+
+/// Archiving takes nothing from anybody, so its owner can still end that. Only new people need a restore.
+#[tokio::test]
+async fn an_archived_document_keeps_its_shares_until_they_end() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let mut doc = shared_household_doc(
+        RecordUuid::parse(DOC)?,
+        RecordUuid::parse(POLICY)?,
+        RecordUuid::parse(CODES)?,
+    )?;
+    doc.sensitive = false;
+    doc.archived_at = Some(DEFAULT_TIMESTAMP);
+    open_access(&env, &page, &doc).await?;
+    page.get_by_text("Restore this document to move it or share it with somebody new.")
+        .wait_for()
+        .await?;
+    for name in [
+        "Access role for bob",
+        "Remove",
+        "Access cap for circle family",
+        "Unlink",
+        "Mark as sensitive",
+    ] {
+        page.get_by_role("button", Some(NameMatch::exact(name)))
+            .wait_for()
+            .await?;
+    }
+    for name in ["Move", "Add", "Select circle to link"] {
+        let button = page.get_by_role("button", Some(NameMatch::exact(name)));
+        assert_eq!(button.count().await?, 0, "{name}");
+    }
+    page.screenshots("access-archived").await?;
+
+    let removed = page
+        .record_json(
+            format!("**/api/content/records/{DOC}/members/bob"),
+            "DELETE",
+            shared_with(&doc, Vec::new()),
+        )
+        .await?;
+    page.route_json(
+        format!("**/api/content/records/{DOC}/unshared-files*"),
+        UnsharedFilesResponse { files: Vec::new() },
+    )
+    .await?;
+    page.route_json(
+        format!("**/api/content/records/{DOC}/attached"),
+        Vec::<AttachedRecordView>::new(),
+    )
+    .await?;
+    let marked = page
+        .record_json(
+            "**/api/content/records/sensitive",
+            "PUT",
+            changed(doc.id, doc.revision + 1),
+        )
+        .await?;
+    page.get_by_role("button", Some(NameMatch::exact("Mark as sensitive")))
+        .click()
+        .await?;
+    let dialog = page.get_by_role("dialog", None);
+    dialog
+        .get_by_role("button", Some(NameMatch::exact("Mark as sensitive")))
+        .click()
+        .await?;
+    dialog.wait_for_detached().await?;
+    let sent = marked.lock().await.clone();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["sensitive"], true);
+    page.get_by_role("button", Some(NameMatch::exact("Remove")))
+        .click()
+        .await?;
+    dialog
+        .get_by_role("button", Some(NameMatch::contains("Remove")))
+        .click()
+        .await?;
+    dialog.wait_for_detached().await?;
+    assert_eq!(removed.lock().await.len(), 1);
     page.close().await
 }
 

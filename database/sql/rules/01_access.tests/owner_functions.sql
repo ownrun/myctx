@@ -50,6 +50,7 @@ INSERT INTO allowed VALUES
   ('context.trg_keep_sensitive_attached()'),
   ('context.trg_keep_sensitive_key()'),
   ('context.trg_record_links_before_write()'),
+  ('context.trg_record_links_from_archived()'),
   ('context.trg_record_members_before_write()'),
   ('context.trg_record_members_leave_space()'),
   ('context.trg_records_after_insert_acl()'),

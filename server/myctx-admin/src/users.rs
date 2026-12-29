@@ -1116,7 +1116,7 @@ async fn reconcile_merge_memberships(
     Ok(())
 }
 
-/// Give `dst` the keys of `src`. Where both use a key for an active document, `dst` keeps its own.
+/// Give `dst` the keys of `src`. Where both use a key, `dst` keeps its own.
 /// Runs before the documents move, because a document that changes its space ends its keys.
 async fn hand_over_document_keys(
     tx: &mut OwnerTx,
@@ -1141,14 +1141,13 @@ async fn hand_over_document_keys(
     .bind(personal_space)
     .execute(&mut **tx)
     .await?;
-    // A document of `dst` that is archived or in the trash gives the key up, as it would on the next save.
+    // A document of `dst` in the trash gives the key up, as it would on the next save.
     sqlx::query(
-        "UPDATE context.record_keys k SET current = false
-         FROM context.records d
-         WHERE d.id = k.record_id AND (d.archived_at IS NOT NULL OR d.deleted_at IS NOT NULL) AND k.user_id = $2 AND k.current
+        "DELETE FROM context.record_keys k USING context.records d
+         WHERE d.id = k.record_id AND d.deleted_at IS NOT NULL AND k.user_id = $2
            AND EXISTS (
              SELECT FROM context.record_keys s
-             JOIN context.records sd ON sd.id = s.record_id AND sd.archived_at IS NULL AND sd.deleted_at IS NULL
+             JOIN context.records sd ON sd.id = s.record_id AND sd.deleted_at IS NULL
              WHERE s.user_id = $1 AND s.current AND s.key = k.key
                AND CASE WHEN s.space = $3 THEN $4 ELSE s.space END = k.space)",
     )

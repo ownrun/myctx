@@ -66,7 +66,16 @@ pub struct ContentDocumentDetailResponse {
     /// The contents of a file.
     pub contents: Option<ContentFileView>,
     /// The documents that a file is attached to and that the person can see.
-    pub attached_to: Vec<RecordRef>,
+    pub attached_to: Vec<AttachedToView>,
+}
+
+/// A document that a file is on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttachedToView {
+    pub id: RecordUuid,
+    pub title: String,
+    pub archived_at: Option<Timestamp>,
+    pub my_access: AclRole,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -191,6 +200,7 @@ pub struct ContentFileView {
     pub downloadable: bool,
     pub preview_kind: Option<PreviewKind>,
     pub created_at: Timestamp,
+    pub archived_at: Option<Timestamp>,
 }
 
 /// A change of one version: restore it as a new one, or move it to the trash.

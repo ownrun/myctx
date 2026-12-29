@@ -144,7 +144,8 @@ pub fn AccessPanel(
 
     let is_archived = Memo::new(move |_| doc.get().archived_at.is_some());
     let is_owner = Memo::new(move |_| doc.get().my_access.is_owner());
-    let can_manage = Memo::new(move |_| is_owner.get() && !is_archived.get());
+    // Sharing it with somebody new and moving it need a restore first. Shares that are there can change.
+    let can_share = Memo::new(move |_| is_owner.get() && !is_archived.get());
     let owner_count = Memo::new(move |_| {
         doc.get()
             .members
@@ -237,7 +238,7 @@ pub fn AccessPanel(
 
     let move_space = move |ev: ev::SubmitEvent| {
         ev.prevent_default();
-        if !can_manage.get_untracked() {
+        if !can_share.get_untracked() {
             return;
         }
         let Some(sp) = target_space.get() else {
@@ -325,7 +326,7 @@ pub fn AccessPanel(
 
     let add_member = move |ev: ev::SubmitEvent| {
         ev.prevent_default();
-        if !can_manage.get_untracked() {
+        if !can_share.get_untracked() {
             return;
         }
         let member = match Username::parse_normalized(&member_name.get()) {
@@ -407,7 +408,7 @@ pub fn AccessPanel(
 
     let link_circle = move |ev: ev::SubmitEvent| {
         ev.prevent_default();
-        if !can_manage.get_untracked() {
+        if !can_share.get_untracked() {
             return;
         }
         let circle = match CircleName::try_new(circle_name.get()) {
@@ -843,7 +844,7 @@ pub fn AccessPanel(
 
             <Show when=move || is_archived.get()>
                 <p class="flush-note">
-                    {move || format!("Restore this {} to change access.", noun())}
+                    {move || format!("Restore this {} to move it or share it with somebody new.", noun())}
                 </p>
             </Show>
 
@@ -868,14 +869,14 @@ pub fn AccessPanel(
                                 </span>
                                 <span class="row-title"><code>{move || doc.get().space.into_inner()}</code></span>
                             </div>
-                            <Show when=move || can_manage.get()>
+                            <Show when=move || can_share.get()>
                                 <div class="access-space-desc">
                                     "If you move it, people in the new space see it only from its current version on. It keeps its prefix."
                                 </div>
                             </Show>
                         </div>
 
-                        <Show when=move || can_manage.get()>
+                        <Show when=move || can_share.get()>
                             <form on:submit=move_space class="access-space-controls">
                                 <DropdownMenu
                                     label=Signal::derive(move || {
@@ -929,7 +930,7 @@ pub fn AccessPanel(
 
                 <div class="flush-list">
                     {move || {
-                        let manage = can_manage.get();
+                        let manage = is_owner.get();
                         let cur_user = current_user_store.get_value();
                         let owners = owner_count.get();
                         let people = merged_people.get();
@@ -1033,7 +1034,7 @@ pub fn AccessPanel(
                     }}
                 </div>
 
-                <Show when=move || can_manage.get() && doc.with(|d| !d.prefix.as_str().is_empty())>
+                <Show when=move || can_share.get() && doc.with(|d| !d.prefix.as_str().is_empty())>
                     <div class="flush-inline-note">
                         {move || format!(
                             "Everybody you share it with also sees its prefix: {}",
@@ -1042,7 +1043,7 @@ pub fn AccessPanel(
                     </div>
                 </Show>
 
-                <Show when=move || can_manage.get()>
+                <Show when=move || can_share.get()>
                     <form on:submit=add_member class="flush-inline-bar">
                         {move || {
                             let candidates = available_users.get();
@@ -1118,7 +1119,7 @@ pub fn AccessPanel(
                     }
                     let doc_id = d.id;
                     let doc_space = d.space;
-                    let manage = can_manage.get();
+                    let manage = is_owner.get();
                     view! {
                         <div class="flush-list">
                             {d.circles.into_iter().map(|c| {
@@ -1231,7 +1232,7 @@ pub fn AccessPanel(
                     }.into_any()
                 }}
 
-                <Show when=move || can_manage.get()>
+                <Show when=move || can_share.get()>
                     <form on:submit=link_circle class="flush-inline-bar">
                         {move || {
                             let circles = available_circles.get();

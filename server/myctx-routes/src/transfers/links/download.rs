@@ -59,7 +59,7 @@ async fn serve_link(
         .find_contents(&state.blobs, &cap.caller, file_id)
         .await
     {
-        Ok(Some(contents)) if !contents.archived => contents,
+        Ok(Some(contents)) => contents,
         // Never leak cross-space existence or privilege details on download
         Ok(_) | Err(ServiceError::Tool { .. }) => {
             return ServiceError::NotFound("File not found.".to_string()).into_response();

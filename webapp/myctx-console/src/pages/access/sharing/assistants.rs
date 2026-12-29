@@ -23,8 +23,7 @@ pub(super) fn AssistantAccess(
 ) -> impl IntoView {
     let change = RwSignal::new(None);
     let sensitive = Memo::new(move |_| doc.with(|d| d.sensitive));
-    let may_change =
-        Memo::new(move |_| doc.with(|d| d.my_access.is_owner() && d.archived_at.is_none()));
+    let may_change = Memo::new(move |_| doc.with(|d| d.my_access.is_owner()));
     let shows_reads = Memo::new(move |_| doc.with(|d| d.my_access.is_owner() && d.sensitive));
     // Load again after each change, because it can end an approval.
     let current = Memo::new(move |_| doc.with(|d| (d.id, d.revision)));

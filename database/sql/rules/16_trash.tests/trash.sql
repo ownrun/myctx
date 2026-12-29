@@ -168,7 +168,7 @@ BEGIN
   ASSERT (SELECT array_agg(record_id) FROM context.record_grants) = ARRAY[file], 'approvals of the record';
   ASSERT (SELECT count(*) FROM mcp.file_links) = 2, 'links to the record';
 
-  -- Another record took the import key, so the restored one loses its own. It is in use, not archived.
+  -- Another record took the import key, so the restored one loses its own. It is archived again.
   PERFORM pg_temp.act('t_mom');
   SET LOCAL ROLE myctx_user;
   replacement := context.add_record('document', 't_home', 'Again');
@@ -178,8 +178,9 @@ BEGIN
   SET LOCAL ROLE myctx_user;
   rev := context.restore_from_trash(doc);
   PERFORM pg_temp.act('t_mom');
-  ASSERT (SELECT (revision, archived_at, deleted_at, purge_at, external_key) IS NOT DISTINCT FROM (rev, NULL::timestamptz, NULL::timestamptz, NULL::timestamptz, NULL::context.external_key)
+  ASSERT (SELECT (revision, archived_at IS NOT NULL, deleted_at, purge_at, external_key) IS NOT DISTINCT FROM (rev, true, NULL::timestamptz, NULL::timestamptz, NULL::context.external_key)
     FROM context.records WHERE id = doc), 'restored';
+  UPDATE context.records SET archived_at = NULL WHERE id = doc RETURNING revision INTO rev;
   ASSERT pg_temp.traces(doc) > 10 AND (SELECT body = 'New number' FROM context.record_texts WHERE record_id = doc), 'all of it is back';
   PERFORM pg_temp.act('t_mom', all_scopes, aid);
   ASSERT context.my_grant(doc) IS NULL, 'the approval came back';
@@ -187,14 +188,17 @@ BEGIN
   PERFORM pg_temp.act('t_mom');
   PERFORM context.move_to_trash(replacement, 2, 30), context.restore_from_trash(replacement);
   ASSERT (SELECT external_key = key FROM context.records WHERE id = replacement), 'the key is free';
-  -- An import finds its record in any space, so a record in another space takes the key too, unless it is archived.
+  -- An import finds its record in any space, so a record in another space takes the key too, archived or not.
   PERFORM context.move_to_trash(replacement, (SELECT revision FROM context.records WHERE id = replacement), 30);
   elsewhere := context.add_record('document', 't_mom', 'Elsewhere');
   RESET ROLE;
   UPDATE context.records SET external_key = key, archived_at = now() WHERE id = elsewhere;
   SET LOCAL ROLE myctx_user;
   PERFORM context.restore_from_trash(replacement);
-  ASSERT (SELECT external_key = key FROM context.records WHERE id = replacement), 'an archived record took the key';
+  ASSERT (SELECT external_key IS NULL FROM context.records WHERE id = replacement), 'an archived record lost the key';
+  RESET ROLE;
+  UPDATE context.records SET external_key = key WHERE id = replacement;
+  SET LOCAL ROLE myctx_user;
   PERFORM context.move_to_trash(replacement, (SELECT revision FROM context.records WHERE id = replacement), 30);
   RESET ROLE;
   UPDATE context.records SET archived_at = NULL WHERE id = elsewhere;

@@ -66,6 +66,9 @@ pub(crate) fn AlsoFiles(
 
 fn also_row(found: &AttachedRecordView) -> TickRow {
     let mut notes = Vec::new();
+    if found.archived {
+        notes.push("Archived".to_string());
+    }
     if !found.also_on.is_empty() {
         notes.push(format!("Also on: {}", found.also_on.join(", ")));
     }

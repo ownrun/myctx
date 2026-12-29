@@ -6,8 +6,15 @@
 - **A new file takes a title, description, tags, dates and search aliases right away**, in the console, in `upload_file` and in `create_upload_link`. The description can be long and have several lines, as it could when you edited it.
 - **Files count in the limits like documents.** `documents` in `[quotas]` counts both, and `content_bytes` also counts the names and descriptions of files. The same contents in several versions of a file count only once in `file_bytes`, so going back to an earlier version needs no more of `file_bytes`. The name and description that are current then count in `content_bytes`. [Check your limits](#upgrade-from-v020) before you upgrade.
 - Replacing a file with the same contents and the same type changes nothing, and makes no version.
+- **An archived file opens for everybody who has access to it, as an archived document does.** Before, people who got access after it was archived could not see it. If it is sensitive and would open for somebody new through a circle, the upgrade stops sharing it with that circle. [List these files](#upgrade-from-v020) before you upgrade.
+- **Archived files stay on their documents**, with a badge, and a file still shows its archived documents. Before, they disappeared there. With the filter **Archived**, search now also finds a file by the text of its pages. **Shared with me** now leaves out what is archived. The list of what a person or circle can open still has it.
+- **The `external_key` of a document stays taken while it is archived, and after it was moved to another space.** A save with it is refused, and names the document if you can still find it. Before, it started a second document without a word. Deleting the document frees the key.
+- **What you restore from the trash comes back as it was.** If it was archived, it is archived again. Before, it was in use.
+- **You can change or end the shares of an archived document or file in the console**, and mark it as sensitive or ordinary, without a restore. Only moving it and sharing it with somebody new need one. An assistant can no longer add or remove links that start from an archived record. Before, the console refused all of this, and an assistant could do it.
+- **An assistant does not learn that you deleted something sensitive that came from a mail or from Paperless.** While it is in the trash, opening or importing the original says that it was not found. If the record is archived, the assistant can ask for an approval to open the original.
+- **Approvals go on while a record is archived**, and an assistant can ask for a new one to read. Before, somebody had to restore the record first. The download link for programs works for an archived file too.
 - **An assistant can mark a document or file as sensitive** if it may edit it and you own it, and save a new one as sensitive right away. See [sensitive records](docs/sharing.md#sensitive).
-- **You no longer have to repeat in the console what you asked your assistant for.** When it wants to share or move something sensitive, make it ordinary, restore it or go back to an earlier version, it gives you a link. The page says first what is sensitive, then who gets access and what you cannot take back, and one click makes the change. It also shows an earlier title if an assistant changed the document or file a short time ago. The same counts for inviting to a circle that holds something sensitive, and for removing a member of any circle or leaving it. Then the page lists what leaves the circle with the member. See [allow a change](docs/sharing.md#allow-a-change). It can now archive something sensitive on its own, and can never delete anything.
+- **You no longer have to repeat in the console what you asked your assistant for.** When it wants to share or move something sensitive, make it ordinary or go back to an earlier version, it gives you a link. The page says first what is sensitive, then who gets access and what you cannot take back, and one click makes the change. It also shows an earlier title if an assistant changed the document or file a short time ago. The same counts for inviting to a circle that holds something sensitive, and for removing a member of any circle or leaving it. Then the page lists what leaves the circle with the member. See [allow a change](docs/sharing.md#allow-a-change). It can now archive something sensitive on its own and restore it from the archive, and can never delete anything.
 - **An assistant gets the result of what you allowed**, for one day after your click, also when several requests wait. The list of your assistants and the logs it can read only for 10 minutes. After a **no** it cannot ask about the same documents, files or circle for a day, neither to open nor to change them. **Let it ask again** on the page of the assistant now ends all of that with one click. After 5 denials within a day it cannot ask for anything for a day.
 
   **The upgrade ends everything you allowed your assistants to open, and all their open questions.** After it, an assistant asks again when it needs something sensitive, or more than its level. What you denied stays denied until its day is over. Your selections stay as they are.
@@ -35,7 +42,7 @@
   | `manage_document_access` | `manage_record_access` |
   | `manage_document_links` | `manage_record_links` |
 
-  `search_records` returns its list as `records`. `orient` returns shorter lists, with `username`, `tags`, `level`, `archived_circles` and `known_users`. `manage_circle` has the actions `add_member`, `set_member_role` and `remove_member`, and `orient` lists the circles. A link in `get_record` and the answer of `manage_record_access` name the record as `id`. `get_file` takes a file as `id` and `search_files` returns it as `id`, before `file_id`.
+  `search_records` returns its list as `records`. `orient` returns shorter lists, with `username`, `tags`, `level`, `archived_circles` and `known_users`. `manage_circle` has the actions `add_member`, `set_member_role` and `remove_member`, and `orient` lists the circles. A link in `get_record` and the answer of `manage_record_access` name the record as `id`, and a link has `archived_at` instead of `archived`. `get_file` takes a file as `id` and `search_files` returns it as `id`, before `file_id`.
 - For apps that use the MCP tools: `manage_record` takes the documents and files to change as `ids`, without `expected_revision`, and answers with `records`. If one of them cannot change, nothing changes. Before, archiving several skipped it. Only `restore_version` takes `id` and `expected_revision`. `create_upload_link` needs `expected_revision` together with `replace_file_id`, like `upload_file`. Its answer no longer has `accepted_types`, because the link takes every type of file. The answer of `manage_circle` no longer has `detached_document_count` and `detached_file_count`. A change that only the person can allow fails with the new error `PERSON_REQUIRED`, a link and a `request_id`. After the person answered, the same call with `request_id` returns the result and changes nothing. After a denial the error is `REQUEST_DENIED`, and with too many open links `TOO_MANY_REQUESTS`.
 - **A sign-out at your sign-in provider that names you now also ends access tokens from the last moment before it.** If the clock of the provider was ahead of the database, such a token kept working until it expired. A new sign-in right after the sign-out may have to wait about a second longer than the clocks differ.
 - **Search in the console no longer highlights bold text that does not match.** A match in a document with bold text is now always highlighted, also in a second search language.
@@ -80,7 +87,29 @@ GROUP BY 1, 2 ORDER BY 2, 1;
 
 Raise the limits that are too low before you start the new server. `file_bytes` can only go down.
 
-You can [go back](docs/operations.md#upgrade) with `myctx db revert` as long as no earlier version of a file has tags or dates. After that it refuses, and you need the backup. It also refuses while an upload in parts is open that has a title, tags, dates, search aliases, or a description that is long or has several lines. Finish or cancel these uploads and try again. Afterwards the server no longer knows whether an earlier version of a file had no tags or whether they were never saved.
+**If you have archived files that are sensitive:** the upgrade stops sharing such a file with a circle if somebody who joined later, or got the file later, could open it from now on. Nobody in that circle has the file any more, unless they have it in another way. Its owners keep it, and can share it again in the console after a restore. An ordinary file stays shared and opens for them. The audit log in the database has the change, but the console does not show it. To see which files these are and for whom they would open, run this before the upgrade:
+
+```sql
+SELECT r.id, r.title, l.circle, string_agg(u.username, ', ' ORDER BY u.username) AS would_open_for
+FROM context.records r
+JOIN context.record_circles l ON l.record_id = r.id
+JOIN context.circles c ON c.name = l.circle AND c.archived_at IS NULL
+JOIN context.circle_members m ON m.circle = l.circle
+JOIN context.users u ON u.id = m.user_id
+WHERE r.kind = 'file' AND r.sensitive AND r.archived_at IS NOT NULL AND r.deleted_at IS NULL
+  AND NOT EXISTS (SELECT FROM context.record_members d WHERE d.record_id = r.id AND d.user_id = m.user_id)
+  AND r.archived_at < (
+    SELECT min(greatest(o.added_at, p.joined_at))
+    FROM context.record_circles o
+    JOIN context.circles a ON a.name = o.circle AND a.archived_at IS NULL
+    JOIN context.circle_members p ON p.circle = o.circle AND p.user_id = m.user_id
+    WHERE o.record_id = r.id)
+GROUP BY r.id, l.circle ORDER BY r.title, l.circle;
+```
+
+To keep a file shared with the circle, and open it for these people too, restore it in the console before the upgrade. You can archive it again right away.
+
+You can [go back](docs/operations.md#upgrade) with `myctx db revert` as long as no earlier version of a file has tags or dates. After that it refuses, and you need the backup. It also refuses if the upgrade stopped sharing an archived file, and while an upload in parts is open that has a title, tags, dates, search aliases, or a description that is long or has several lines. Finish or cancel these uploads and try again. Afterwards the server no longer knows whether an earlier version of a file had no tags or whether they were never saved.
 
 ## v0.2.0
 

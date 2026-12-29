@@ -217,6 +217,30 @@ async fn archiving_offers_the_files() -> Result<()> {
     page.close().await
 }
 
+/// An archived file stays on its document. It can be detached, but not replaced before a restore.
+#[tokio::test]
+async fn an_archived_file_stays_on_its_document() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let mut doc = insurance()?;
+    doc.files.retain(|file| file.filename == "policy.pdf");
+    doc.files
+        .iter_mut()
+        .for_each(|file| file.archived_at = Some(DEFAULT_TIMESTAMP));
+    open_document(&env, &page, &doc, "files").await?;
+    let row = page.locator(".files-row");
+    row.get_by_text(NameMatch::exact("Archived"))
+        .wait_for()
+        .await?;
+    for present in ["Detach policy.pdf", "Mark as sensitive"] {
+        row.get_by_role("button", Some(NameMatch::exact(present)))
+            .wait_for()
+            .await?;
+    }
+    assert_eq!(button(&page, "Replace policy.pdf").count().await?, 0);
+    page.close().await
+}
+
 /// Bob may write in the document of Alice. The files are hers.
 #[tokio::test]
 async fn a_writer_cannot_delete_and_gets_no_rights_on_files_of_others() -> Result<()> {

@@ -52,6 +52,7 @@ async fn get_unshared_files(
             .into_iter()
             .map(|found| UnsharedFileView {
                 file: record_ref(found.file),
+                archived_at: found.archived_at,
                 shared: found.shared,
                 can_stop: found.can_stop,
             })

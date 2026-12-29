@@ -151,7 +151,7 @@ BEGIN
     RESET ROLE;
   END LOOP;
 
-  -- Other links between a document and a file are allowed. An archived document stays as it is.
+  -- Other links between a document and a file are allowed. An archived record stays as it is.
   PERFORM set_config('myctx.scopes', 'console:full', true), set_config('myctx.agent_id', '', true);
   SET LOCAL ROLE myctx_user;
   INSERT INTO context.record_links (from_id, to_id, relation) VALUES (secret, doc, 'evidence_for');
@@ -161,6 +161,23 @@ BEGIN
     problems := problems || E'\na file was attached to an archived document';
   EXCEPTION WHEN check_violation THEN NULL;
   END;
+  -- A record in use can link to it, and end that link.
+  INSERT INTO context.record_links (from_id, to_id, relation) VALUES (doc, other, 'related');
+  DELETE FROM context.record_links WHERE from_id = doc AND to_id = other;
+  IF NOT FOUND THEN problems := problems || E'\na link to an archived document stayed'; END IF;
+  -- Its own links wait for a restore.
+  UPDATE context.records SET archived_at = now() WHERE id = secret;
+  FOREACH got IN ARRAY ARRAY[
+    format('INSERT INTO context.record_links (from_id, to_id, relation) VALUES (%L, %L, ''related'')', secret, doc),
+    format('UPDATE context.record_links SET note = ''x'' WHERE from_id = %L', secret),
+    format('DELETE FROM context.record_links WHERE from_id = %L', secret)
+  ] LOOP
+    BEGIN
+      EXECUTE got;
+      problems := problems || E'\nchanged a link of an archived record: ' || got;
+    EXCEPTION WHEN check_violation THEN NULL;
+    END;
+  END LOOP;
   IF problems <> '' THEN RAISE EXCEPTION 'FAIL:%', problems; END IF;
 END $$;
 ROLLBACK;

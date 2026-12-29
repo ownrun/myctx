@@ -35,9 +35,6 @@ pub enum AssistantAction {
     MarkOrdinary {
         ids: Vec<RecordUuid>,
     },
-    Restore {
-        ids: Vec<RecordUuid>,
-    },
     RestoreVersion {
         ids: [RecordUuid; 1],
         version: i32,
@@ -118,7 +115,6 @@ impl AssistantAction {
         match self {
             Self::Move { ids, .. }
             | Self::MarkOrdinary { ids }
-            | Self::Restore { ids }
             | Self::Share { ids, .. }
             | Self::Unshare { ids, .. } => ids,
             Self::RestoreVersion { ids, .. }

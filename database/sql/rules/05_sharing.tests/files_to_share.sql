@@ -22,12 +22,12 @@ BEGIN
   INSERT INTO context.circles (name) VALUES ('of_home');
   INSERT INTO context.circle_members (circle, user_id, role) VALUES ('of_home', bob, 'read');
   doc := context.add_record('document', 'of_mom', 'Passport');
-  FOREACH got IN ARRAY ARRAY['alone', 'archived', 'bob', 'home', 'secret'] LOOP
+  FOREACH got IN ARRAY ARRAY['alone', 'archived', 'attic', 'bob', 'home', 'secret'] LOOP
     PERFORM context.add_record('file', 'of_mom', got, p_mime => 'text/plain', p_checksum => sha, p_attach_to => doc,
       p_sensitive => got = 'secret', p_sealed => CASE WHEN got = 'secret' THEN pg_temp.seal('') END);
   END LOOP;
-  UPDATE context.records SET archived_at = now() WHERE title = 'archived';
-  INSERT INTO context.record_members (record_id, user_id, role) SELECT id, bob, 'read' FROM context.records WHERE title = 'bob';
+  UPDATE context.records SET archived_at = now() WHERE title IN ('archived', 'attic');
+  INSERT INTO context.record_members (record_id, user_id, role) SELECT id, bob, 'read' FROM context.records WHERE title IN ('attic', 'bob');
   INSERT INTO context.record_circles (record_id, circle, access) SELECT id, 'of_home', 'read' FROM context.records WHERE title = 'home';
   INSERT INTO context.record_members (record_id, user_id, role) VALUES (doc, dad, 'owner'), (doc, bob, 'read');
   PERFORM set_config('myctx.user_id', dad::text, true);
@@ -35,16 +35,16 @@ BEGIN
   RESET ROLE;
 
   FOR attempt IN SELECT * FROM (VALUES
-    (mom, 'console:full', '', bob, NULL, 'alone:fft bob:ttt home:tft secret:fft'),
+    (mom, 'console:full', '', bob, NULL, 'alone:fft attic:ttt bob:ttt home:tft secret:fft'),
     (mom, 'console:full', '', dad, NULL, 'alone:fft bob:fft home:fft secret:fft'),
     (mom, 'console:full', '', NULL, 'of_home', 'alone:fft bob:fft home:ttt secret:fft'),
     (dad, 'console:full', '', bob, NULL, 'dads:fft'),
     -- He can read two of the files, but share none.
     (bob, 'console:full', '', dad, NULL, 'bob:fff home:fff'),
     -- An assistant can share no sensitive file, and none without the rights for files and for sharing.
-    (mom, every, repeat('a', 64), bob, NULL, 'alone:fft bob:ttt home:tft secret:fff'),
-    (mom, 'context:read,context:write,vault:read,sharing:write', '', bob, NULL, 'alone:fff bob:ttf home:tff secret:fff'),
-    (mom, 'context:read,context:write,vault:read,vault:write', '', bob, NULL, 'alone:fff bob:ttf home:tff secret:fff')
+    (mom, every, repeat('a', 64), bob, NULL, 'alone:fft attic:ttt bob:ttt home:tft secret:fff'),
+    (mom, 'context:read,context:write,vault:read,sharing:write', '', bob, NULL, 'alone:fff attic:ttf bob:ttf home:tff secret:fff'),
+    (mom, 'context:read,context:write,vault:read,vault:write', '', bob, NULL, 'alone:fff attic:ttf bob:ttf home:tff secret:fff')
   ) a (caller, scopes, agent, person, circle, expected) LOOP
     PERFORM set_config('myctx.user_id', attempt.caller::text, true), set_config('myctx.scopes', attempt.scopes, true),
       set_config('myctx.agent_id', attempt.agent, true);

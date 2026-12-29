@@ -11,7 +11,7 @@ pub fn explain(err: &PluginError) -> &'static str {
         },
         PluginError::Refused(_) => "Mailbox folder could not be opened.",
         PluginError::Invalid(_) => "Invalid search filter for this mailbox.",
-        PluginError::NotFound(_) => "Mailbox folder not found.",
+        PluginError::NotFound => "Mailbox folder not found.",
         PluginError::Changed(_) => "Mailbox state changed; retry refresh.",
         PluginError::Validation(_)
         | PluginError::TooLarge(_)

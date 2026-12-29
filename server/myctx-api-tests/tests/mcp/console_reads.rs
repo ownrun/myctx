@@ -556,6 +556,12 @@ async fn verify_preview_overview_documents_and_detail(
         .await?;
     assert_eq!(kid_detail["sensitive"], true);
     assert_eq!(json_arr(&kid_detail, "files")?.len(), 2);
+    // The page of a file offers to detach it only from a document that the person can change.
+    let file = format!("/api/content/records/{}", fx.inline_file_id);
+    for (viewer, role) in [(kid, "write"), (alice, "owner")] {
+        let detail = viewer.get_json(&file).await?;
+        assert_eq!(detail["attached_to"][0]["my_access"], role);
+    }
 
     // List through the same RLS boundary as document detail. Both PDFs have the
     // same updated_at, so paginating by timestamp alone would skip a row.

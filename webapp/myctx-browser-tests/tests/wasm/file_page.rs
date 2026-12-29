@@ -3,9 +3,9 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use myctx_browser_tests::fixtures::{
-    DEFAULT_TIMESTAMP, api_error, body_page, changed, content_file_view, document_summary,
-    empty_circles_response, empty_documents_response, empty_files_response, empty_overview,
-    file_detail, owner_member, record_ref, signed_in_me_builder, uploaded_file, utc_ts,
+    DEFAULT_TIMESTAMP, api_error, attached_to, body_page, changed, content_file_view,
+    document_summary, empty_circles_response, empty_documents_response, empty_files_response,
+    empty_overview, file_detail, owner_member, signed_in_me_builder, uploaded_file, utc_ts,
     version_conflict,
 };
 use myctx_browser_tests::{FilePayload, NameMatch, Page, RouteAction, RouteRequest, WasmTestEnv};
@@ -616,7 +616,7 @@ async fn attaching_shares_nothing_until_the_person_ticks_somebody() -> Result<()
                                 deleted: true,
                             }));
                         }
-                        server.file.attached_to = vec![record_ref(document, "Summer trip")];
+                        server.file.attached_to = vec![attached_to(document, "Summer trip")];
                         Ok(RouteAction::json(ContentDocumentLinkMutationResponse {
                             from_id: document,
                             to_id: id,
@@ -753,7 +753,7 @@ async fn somebody_who_only_reads_sees_no_change_no_hidden_document_and_no_count(
     file.space = myctx_types::SpaceName::try_new("mom")?;
     file.my_access = AclRole::Read;
     file.members = vec![owner_member("mom")?];
-    file.attached_to = vec![record_ref(RecordUuid::now_v7(), "Shared household")];
+    file.attached_to = vec![attached_to(RecordUuid::now_v7(), "Shared household")];
     let server = open(&page, file).await?;
 
     page.get_by_role("link", Some(NameMatch::exact("Shared household")))

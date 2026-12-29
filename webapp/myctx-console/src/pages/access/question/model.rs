@@ -40,11 +40,13 @@ pub(super) fn describe_record(record: &QuestionRecordView, me: &Username) -> Str
         (false, RecordKind::File) => "File",
     };
     let prefix = record.prefix.as_str();
-    let place = if prefix.is_empty() {
-        record.space.to_string()
-    } else {
-        format!("{}, {prefix}", record.space)
-    };
+    let mut place = record.space.to_string();
+    if !prefix.is_empty() {
+        place += &format!(", {prefix}");
+    }
+    if record.archived {
+        place += ". Archived";
+    }
     let people = record
         .access
         .members
@@ -96,6 +98,7 @@ mod tests {
             space: SpaceName::try_new("household")?,
             prefix: RecordPrefix::try_new("House")?,
             sensitive: true,
+            archived: false,
             asked: RecordLevel::Edit,
             most: RecordLevel::Edit,
             access: DocumentAccessSummary {
@@ -112,10 +115,12 @@ mod tests {
             "Sensitive document in household, House. Shared with dad, lee and the circle family"
         );
         record.access.members.truncate(1);
+        record.archived = true;
         assert_eq!(
             describe_record(&record, &mom),
-            "Sensitive document in household, House. Shared with the circle family"
+            "Sensitive document in household, House. Archived. Shared with the circle family"
         );
+        record.archived = false;
         record.access.circles.clear();
         record.prefix = RecordPrefix::default();
         record.kind = RecordKind::File;

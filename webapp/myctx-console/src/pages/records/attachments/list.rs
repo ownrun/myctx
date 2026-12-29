@@ -191,6 +191,7 @@ pub(super) fn AttachmentsTable(
                                 file.filename.clone(),
                                 file.description.clone(),
                                 file.size_bytes,
+                                file.archived_at,
                             )
                         }
                         children=move |file| view! {
@@ -226,6 +227,7 @@ fn AttachmentRow(
     let fid = file.id;
     let row_id = format!("attachment-row-{fid}");
     let sensitive = file.sensitive;
+    let archived = file.archived_at.is_some();
     let is_ref = !file.downloadable && file.external_uri.is_some();
     let version = file.version;
     let versions_href = ConsoleRoute::File {
@@ -267,7 +269,7 @@ fn AttachmentRow(
     let can_dl = file.downloadable;
     let is_image = file.mime_type.starts_with("image/");
 
-    let show_replace = move || upload.can_upload() && writes_file && can_dl && !is_ref;
+    let show_replace = move || upload.can_upload() && writes_file && !archived && can_dl && !is_ref;
 
     view! {
         <div id=row_id class="files-row">
@@ -331,6 +333,7 @@ fn AttachmentRow(
                                     <span>"Sensitive"</span>
                                 </span>
                             })}
+                            {archived.then(|| view! { <span class="archived-badge">"Archived"</span> })}
                         </span>
                         {if !file.description.is_empty() {
                             Some(view! {

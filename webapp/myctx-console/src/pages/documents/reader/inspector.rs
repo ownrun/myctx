@@ -313,7 +313,7 @@ pub(super) fn ReaderInspector(
                                     parts.join(" \u{00B7} ")
                                 }
                             };
-                            let access_btn_lbl = if doc.my_access.is_owner() && doc.archived_at.is_none() {
+                            let access_btn_lbl = if doc.my_access.is_owner() {
                                 "Manage"
                             } else {
                                 "View"
@@ -357,6 +357,11 @@ pub(super) fn ReaderInspector(
                                                             format!("Sensitive \u{00B7} {}", f.filename)
                                                         } else {
                                                             f.filename.clone()
+                                                        };
+                                                        let fname = if f.archived_at.is_some() {
+                                                            format!("Archived \u{00B7} {fname}")
+                                                        } else {
+                                                            fname
                                                         };
                                                         let fname_title = fname.clone();
                                                         let sz = f.size_bytes.map(format_bytes);

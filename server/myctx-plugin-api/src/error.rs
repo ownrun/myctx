@@ -17,8 +17,10 @@ pub enum PluginError {
     /// The other system answers, but it does not open what somebody asked for, such as a folder.
     #[error("{0}")]
     Refused(String),
-    #[error("{0}")]
-    NotFound(String),
+    /// The mail or document is not there. The server also says this to an assistant about one that the person deleted,
+    /// so a plugin cannot add anything to the text.
+    #[error("This mail or document was not found.")]
+    NotFound,
     /// The other system changed since it was asked before.
     #[error("{0}")]
     Changed(String),

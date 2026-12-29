@@ -107,15 +107,18 @@ BEGIN
     IF n > 0 THEN problems := problems || format(E'\nan approval to edit allowed %s', attempt); END IF;
   END LOOP;
 
-  -- An archived record cannot be read or changed with an approval.
+  -- An approval goes on while the record is archived, but nobody can change it before a restore.
   PERFORM set_config('myctx.agent_id', '', true), set_config('myctx.scopes', 'console:full', true);
   UPDATE context.records SET archived_at = now() WHERE id = doc;
   RESET ROLE;
-  INSERT INTO context.record_grants (user_id, record_id, agent_id, asked, level, granted_at)
-    VALUES (mom, doc, aid, 'edit', 'edit', now()) ON CONFLICT DO NOTHING;
   PERFORM set_config('myctx.agent_id', aid, true), set_config('myctx.scopes', every, true);
   SET LOCAL ROLE myctx_user;
-  IF context.my_grant(doc) IS NOT NULL OR context.may_edit(doc) THEN problems := problems || E'\nan approval opened an archived record'; END IF;
+  IF context.my_grant(doc) IS DISTINCT FROM 'edit' THEN problems := problems || E'\nan approval ended when its record was archived'; END IF;
+  BEGIN
+    PERFORM pg_temp.save(doc, p_body => 'archived');
+    problems := problems || E'\nan approval changed an archived record';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
   IF problems <> '' THEN RAISE EXCEPTION 'FAIL:%', problems; END IF;
 END $$;
 ROLLBACK;

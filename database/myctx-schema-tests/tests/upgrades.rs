@@ -919,9 +919,195 @@ async fn the_present_state_of_each_file_becomes_a_version() -> Result<()> {
         owner
             .execute("UPDATE context.record_versions SET tags = '{a}' WHERE version = 1 AND replaced_at IS NOT NULL")
             .await?;
-        let refused = MIGRATOR.undo(&owner, BEFORE).await;
+        let refused = undo_once(&db.owner_url, BEFORE).await;
         let kept = text("SELECT count(tags)::text FROM context.record_versions").await?;
         assert!(refused.is_err() && kept == "4", "{refused:?}, {kept}");
+        owner.close().await;
+        Ok(())
+    })
+    .await
+}
+
+/// Undo migrations on a connection of its own, because sqlx keeps its lock on the connection after an error.
+async fn undo_once(owner_url: &str, target: i64) -> Result<()> {
+    let mut conn = PgConnection::connect(owner_url).await?;
+    let undone = MIGRATOR.undo(&mut conn, target).await;
+    conn.close().await?;
+    undone?;
+    Ok(())
+}
+
+// Before, an archived file stayed hidden from people who got access later.
+#[tokio::test]
+async fn an_archived_sensitive_file_opens_for_nobody_new_after_an_upgrade() -> Result<()> {
+    const BEFORE: i64 = 20270107000001;
+    const AFTER: i64 = 20270107000002;
+    const SHARED: &str = "SELECT string_agg(concat_ws(' ', r.title, r.space, (
+            SELECT string_agg(l.circle, ',' ORDER BY l.circle) FROM context.record_circles l WHERE l.record_id = r.id)), ', ' ORDER BY r.title)
+        FROM context.records r";
+    isolated(async |db| {
+        db.prepare().await?;
+        let owner = connect(&db.owner_url).await?;
+        let to_before = RevertArgs {
+            database_url: None,
+            steps: None,
+            to: Some(BEFORE),
+            dry_run: false,
+            yes: true,
+        };
+        cmd_revert(&owner, &to_before).await?;
+        // Everything in home was archived in May. Lee joined home in June, and dad was there before. Lee was in trip
+        // before too. Nobody is in the circle old, because it is archived.
+        sqlx::raw_sql(
+            "INSERT INTO context.users (username) VALUES ('mom'), ('dad'), ('lee');
+             INSERT INTO context.circles (name, archived_at)
+               VALUES ('home', NULL), ('trip', NULL), ('work', NULL), ('old', '2026-06-02');
+             INSERT INTO context.circle_members (circle, user_id, role, joined_at)
+               SELECT circle, u.id, role, joined::timestamptz FROM (VALUES
+                 ('home', 'mom', 'owner', '2026-01-01'), ('home', 'dad', 'write', '2026-01-01'), ('home', 'lee', 'read', '2026-06-01'),
+                 ('trip', 'mom', 'owner', '2026-01-01'), ('trip', 'lee', 'read', '2026-01-01'),
+                 ('work', 'mom', 'owner', '2026-01-01'), ('work', 'dad', 'write', '2026-01-01'),
+                 ('old', 'mom', 'owner', '2026-01-01'), ('old', 'lee', 'read', '2026-06-01')
+               ) m (circle, name, role, joined) JOIN context.users u ON u.username = m.name;
+             INSERT INTO context.records (kind, sensitive, space, title, archived_at, deleted_at, purge_at, created_by, updated_by)
+               SELECT kind, title <> 'ordinary', circles[1], title, archived::timestamptz, deleted::timestamptz, deleted::timestamptz, u.id, u.id
+               FROM (VALUES
+                 ('file', '{home}'::text[], 'only home', '2026-05-01', NULL),
+                 ('file', '{home,old,work}', 'also work', '2026-05-01', NULL),
+                 ('file', '{home,trip}', 'also trip', '2026-05-01', NULL),
+                 ('file', '{home}', 'also directly', '2026-05-01', NULL),
+                 ('file', '{home}', 'archived later', '2026-07-01', NULL),
+                 ('file', '{home}', 'in use', NULL, NULL),
+                 ('file', '{home}', 'in the trash', '2026-05-01', '2099-01-01'),
+                 ('file', '{old}', 'old circle', '2026-05-01', NULL),
+                 ('file', '{home}', 'ordinary', '2026-05-01', NULL),
+                 ('document', '{home}', 'document', '2026-05-01', NULL)
+               ) f (kind, circles, title, archived, deleted), context.users u WHERE u.username = 'mom';
+             INSERT INTO context.record_circles (record_id, circle, added_at)
+               SELECT r.id, c.circle, '2026-01-01'::timestamptz FROM context.records r JOIN (VALUES
+                 ('also work', 'work'), ('also work', 'old'), ('also trip', 'trip'), ('old circle', 'old')) c (title, circle) USING (title)
+               UNION ALL SELECT id, 'home', '2026-01-01'::timestamptz FROM context.records WHERE space = 'home';
+             INSERT INTO context.record_members (record_id, user_id, role)
+               SELECT r.id, u.id, CASE u.username WHEN 'mom' THEN 'owner' ELSE 'read' END FROM context.records r, context.users u
+               WHERE u.username = 'mom' OR u.username = 'lee' AND r.title = 'also directly';
+             INSERT INTO context.agents (user_id, agent_id, default_name)
+               SELECT id, repeat('a', 64), 'Helper' FROM context.users WHERE username = 'mom';
+             INSERT INTO context.action_requests (user_id, agent_id, access_revision, action, records, denied_at)
+               SELECT user_id, agent_id, access_revision, action::jsonb, '{}', denied::timestamptz
+               FROM context.agents, (VALUES
+                 ('{\"do\":\"restore\",\"ids\":[]}', NULL), ('{\"do\":\"restore\",\"ids\":[]}', '2026-07-01'),
+                 ('{\"do\":\"list_sign_ins\"}', '2026-07-01')) q (action, denied)",
+        )
+        .execute(&owner)
+        .await?;
+        let text = async |query: &'static str| -> Result<String> {
+            Ok(sqlx::query_scalar(query).fetch_one(&owner).await?)
+        };
+
+        MIGRATOR.run_to(AFTER, &owner).await?;
+        assert_eq!(
+            text(SHARED).await?,
+            "also directly home home, also trip home home,trip, also work work old,work, archived later home home, document home home, \
+             in the trash home home, in use home home, old circle old old, only home mom, ordinary home home"
+        );
+        // The server cannot read a request to restore something any more, also a denied one.
+        assert_eq!(
+            text("SELECT string_agg(action ->> 'do', ', ') FROM context.action_requests").await?,
+            "list_sign_ins"
+        );
+        // What the history says.
+        let log = "SELECT string_agg(concat_ws(' ', r.title, a.table_name, a.action, a.space, a.revision, a.old_data ->> 'circle', a.new_data ->> 'space'),
+                     ', ' ORDER BY r.title, a.id) FROM context.audit_log a JOIN context.records r ON r.id = a.record_id";
+        assert_eq!(
+            text(log).await?,
+            "also work context.record_circles DELETE home home, also work context.records UPDATE work 2 work, \
+             only home context.record_circles DELETE home home, only home context.records UPDATE mom 2 mom"
+        );
+
+        // The old version would hide them again, but nobody knows any more who had them.
+        let refused = undo_once(&db.owner_url, BEFORE).await;
+        assert!(refused.is_err(), "{refused:?}");
+        owner
+            .execute("DELETE FROM context.audit_log WHERE change_reason LIKE 'Upgrade: %'")
+            .await?;
+        MIGRATOR.undo(&owner, BEFORE).await?;
+
+        migrate(&owner).await?;
+        // Who can open them now. The rules come with the last migration.
+        let access = "SELECT string_agg(r.title || ' ' || u.username || ' ' || context._account_record_access(r.id, u.id), ', '
+                        ORDER BY r.title, u.username)
+                      FROM context.records r, context.users u WHERE r.title IN ('also directly', 'also work', 'only home')";
+        assert_eq!(
+            text(access).await?,
+            "also directly dad 2, also directly lee 1, also directly mom 3, also work dad 2, also work lee 0, also work mom 3, \
+             only home dad 0, only home lee 0, only home mom 3"
+        );
+        owner.close().await;
+        Ok(())
+    })
+    .await
+}
+
+// Before, another document could take the key of one that was archived or moved, and the old row stayed.
+#[tokio::test]
+async fn an_old_row_of_a_key_does_not_block_it_after_an_upgrade() -> Result<()> {
+    isolated(async |db| {
+        db.prepare().await?;
+        let owner = connect(&db.owner_url).await?;
+        let to_before = RevertArgs {
+            database_url: None,
+            steps: None,
+            to: Some(20270107000002),
+            dry_run: false,
+            yes: true,
+        };
+        cmd_revert(&owner, &to_before).await?;
+        sqlx::raw_sql(
+            "INSERT INTO context.users (username) VALUES ('mom'), ('dad');
+             CREATE TEMP TABLE seeds ON COMMIT DROP AS SELECT * FROM (VALUES
+               -- The document in use has the key, also if the other one changed later or is in the trash.
+               ('taken old', 'mom', 'taken', false, '2026-05-01', false), ('taken now', 'mom', 'taken', true, '2026-01-01', false),
+               ('taken deleted', 'mom', 'taken', false, '2026-06-01', true),
+               -- Nobody took it, so the one that changed last keeps it.
+               ('left first', 'mom', 'left', false, '2026-01-01', false), ('left last', 'mom', 'left', false, '2026-05-01', false),
+               ('left deleted', 'mom', 'left', false, '2026-06-01', true),
+               -- A document in the trash takes nothing from one that is not.
+               ('back moved', 'mom', 'back', false, '2026-01-01', false), ('back deleted', 'mom', 'back', true, '2026-05-01', true),
+               -- Everybody has their own keys.
+               ('of dad', 'dad', 'taken', false, '2026-01-01', false)
+             ) s (title, person, key, current, changed, deleted);
+             INSERT INTO context.records (kind, space, title, updated_at, deleted_at, purge_at)
+               SELECT 'document', person, title, changed::timestamptz, CASE WHEN deleted THEN now() END,
+                 CASE WHEN deleted THEN now() + interval '1 day' END FROM seeds;
+             INSERT INTO context.record_members (record_id, user_id, role)
+               SELECT r.id, u.id, 'owner' FROM context.records r JOIN context.users u ON u.username = r.space;
+             INSERT INTO context.record_keys (record_id, user_id, space, key, current)
+               SELECT r.id, u.id, 'mom', s.key, s.current
+               FROM seeds s JOIN context.records r USING (title) JOIN context.users u ON u.username = s.person",
+        )
+        .execute(&owner)
+        .await?;
+
+        migrate(&owner).await?;
+        // It comes back without the key, because another document has it now.
+        // Mom finds nothing in the trash by its title, so the owner of the database looks up the ID.
+        let (mom, deleted): (uuid::Uuid, uuid::Uuid) = sqlx::query_as(
+            "SELECT u.id, r.id FROM context.users u, context.records r WHERE u.username = 'mom' AND r.title = 'back deleted'",
+        )
+        .fetch_one(&owner)
+        .await?;
+        let mut tx = begin_role_tx(&db.admin, "myctx_user", mom).await?;
+        sqlx::query("SELECT context.restore_from_trash($1)")
+            .bind(deleted)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        let kept: Vec<String> = sqlx::query_scalar(
+            "SELECT r.title::text FROM context.record_keys k JOIN context.records r ON r.id = k.record_id ORDER BY 1",
+        )
+        .fetch_all(&owner)
+        .await?;
+        assert_eq!(kept, ["back moved", "left last", "of dad", "taken now"]);
         owner.close().await;
         Ok(())
     })

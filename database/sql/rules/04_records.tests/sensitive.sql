@@ -1,5 +1,5 @@
 -- Only an owner makes a record sensitive, also with an assistant that may change it. Only the console makes it
--- ordinary. An assistant can archive a sensitive one, but never restores, moves or shares it.
+-- ordinary. An assistant can archive and restore a sensitive one, but never moves or shares it.
 BEGIN;
 \ir ../../helpers/records.sql
 \ir ../../helpers/blob.sql
@@ -79,14 +79,21 @@ BEGIN
   PERFORM pg_temp.sensitive(doc);
   PERFORM set_config('myctx.scopes', every, true), set_config('myctx.agent_id', aid, true);
   UPDATE context.records SET archived_at = now() WHERE id = doc;
-  BEGIN
-    UPDATE context.records SET archived_at = NULL WHERE id = doc;
-    problems := problems || E'\nan assistant restored a sensitive record';
-  EXCEPTION WHEN insufficient_privilege THEN NULL;
-  END;
-  PERFORM set_config('myctx.scopes', 'console:full', true), set_config('myctx.agent_id', '', true);
   UPDATE context.records SET archived_at = NULL WHERE id = doc;
-  PERFORM set_config('myctx.scopes', every, true), set_config('myctx.agent_id', aid, true);
+  IF NOT FOUND OR EXISTS (SELECT FROM context.records WHERE archived_at IS NOT NULL) THEN
+    problems := problems || E'\nan assistant did not restore a sensitive record';
+  END IF;
+  -- Not below the level Edit.
+  RESET ROLE;
+  UPDATE context.agents SET level = 'read' WHERE agent_id = aid;
+  UPDATE context.records SET archived_at = now() WHERE id = doc;
+  SET LOCAL ROLE myctx_user;
+  UPDATE context.records SET archived_at = NULL WHERE id = doc;
+  IF FOUND THEN problems := problems || E'\nan assistant that may only read restored a record'; END IF;
+  RESET ROLE;
+  UPDATE context.agents SET level = 'edit' WHERE agent_id = aid;
+  UPDATE context.records SET archived_at = NULL WHERE id = doc;
+  SET LOCAL ROLE myctx_user;
 
   -- It can add a sensitive record, and then only find it.
   n := pg_temp.sensitive(context.add_record('document', 'fp_owner', 'Mine'));

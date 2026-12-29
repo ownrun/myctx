@@ -100,11 +100,12 @@ BEGIN
   ASSERT NOT context.mail_is_known(ARRAY[key]), 'told someone else';
   PERFORM set_config('myctx.user_id',owner::text,true);
 
-  -- One import is sensitive, one is ordinary, and two sensitive ones were deleted, one of them for good. A person
+  -- One import is sensitive and archived, one is ordinary, and two sensitive ones were deleted, one of them for good. A person
   -- needs no approval.
   saved := left(key,-1) || '9';
   kept := context.add_record('document','src_owner','Contract',p_key => saved);
   PERFORM pg_temp.sensitive(kept);
+  UPDATE context.records SET archived_at = now() WHERE id = kept;
   PERFORM context.add_record('document','src_owner','Menu',p_key => left(key,-1) || 'a');
   doc := context.add_record('document','src_owner','Old contract',p_key => left(key,-1) || 'b');
   PERFORM pg_temp.sensitive(doc), context.move_to_trash(doc,2,30);
@@ -119,10 +120,26 @@ BEGIN
   scan := pg_temp.file(doc,'scan.pdf','application/pdf',pg_temp.blob('x'),true);
   ASSERT context.mail_is_known(ARRAY[left(key,-1) || 'c', talk]), 'a conversation with a sensitive file';
   PERFORM context.move_to_trash(scan,(SELECT revision FROM context.records WHERE id = scan),30);
-  ASSERT (SELECT array_agg(c) FROM context.sensitive_conversations(mail) c) = ARRAY[doc], 'a conversation with a deleted sensitive file';
+  ASSERT (SELECT array_agg(id) FROM context.sensitive_conversations(mail)) = ARRAY[doc], 'a conversation with a deleted sensitive file';
   PERFORM context.restore_from_trash(scan);
+  -- A deleted conversation counts until its last day is over, but only for the owner of the mailbox.
+  INSERT INTO context.record_members(record_id,user_id,role) VALUES (doc,other,'read');
+  PERFORM context.move_to_trash(doc,(SELECT revision FROM context.records WHERE id = doc),30);
+  ASSERT (SELECT array_agg(id) FROM context.sensitive_conversations(mail)) = ARRAY[doc], 'a deleted conversation';
+  PERFORM set_config('myctx.user_id',other::text,true);
+  ASSERT NOT EXISTS (SELECT FROM context.sensitive_conversations(mail)), 'told a reader about a deleted conversation';
+  PERFORM set_config('myctx.user_id',owner::text,true);
+  RESET ROLE;
+  UPDATE context.records SET purge_at = clock_timestamp() WHERE id = doc;
+  SET LOCAL ROLE myctx_user;
+  ASSERT NOT EXISTS (SELECT FROM context.sensitive_conversations(mail)), 'a conversation that is gone';
+  RESET ROLE;
+  UPDATE context.records SET purge_at = now() + interval '1 day' WHERE id = doc;
+  SET LOCAL ROLE myctx_user;
+  PERFORM context.restore_from_trash(doc);
   ASSERT NOT EXISTS (SELECT FROM context.sensitive_conversations(foreign_mail)), 'another mailbox';
   PERFORM set_config('myctx.user_id',other::text,true);
+  ASSERT EXISTS (SELECT FROM context.records WHERE id = doc), 'a reader finds the conversation';
   ASSERT NOT EXISTS (SELECT FROM context.sensitive_conversations(mail)), 'conversations of someone else';
   PERFORM set_config('myctx.user_id',owner::text,true);
   menu := (SELECT id FROM context.records WHERE title = 'Menu');
@@ -153,7 +170,7 @@ BEGIN
   ASSERT (SELECT count(*) FROM ingest.sources) = 1, 'sources:read';
   -- It reads the mailbox but finds no records, and still has to ask.
   ASSERT NOT EXISTS (SELECT FROM context.records), 'found records without context:read';
-  ASSERT (SELECT array_agg((record_id, closed) ORDER BY record_id) FROM context.sensitive_imports(
+  ASSERT (SELECT array_agg((record_id, deleted) ORDER BY record_id) FROM context.sensitive_imports(
       ARRAY[saved, key, left(key,-1) || 'a', left(key,-1) || 'b', left(key,-1) || 'd', talk], false))
     = ARRAY[(kept, false), (gone, true)], 'which imports are sensitive';
   ASSERT (SELECT array_agg(record_id) FROM context.sensitive_imports(ARRAY[talk], true)) = ARRAY[scan], 'which files are sensitive';

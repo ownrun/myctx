@@ -252,7 +252,6 @@ flowchart TD
 - Being the creator gives nothing by itself. The creator is added as a direct owner when the record is created.
 - The space a record lives in gives no access by itself. It decides where `external_key` applies and whether the record can be indexed for semantic search. Creating a record in a circle or moving it there also links it to that circle.
 - **Attaching a file to a document gives nobody access to the file.** Each of the two has its own shares.
-- A file that was archived before you got access to it stays hidden, unless you are an owner.
 
 One function answers this for a single record, `context.my_record_access`. Lists and search use a second copy of the same rules, `context.my_records`, which works on all records at once. A change to one must be made in both. [A test](../database/sql/rules/01_access.tests/layers.sql) compares them.
 
@@ -287,7 +286,7 @@ The **Assistant needs** column is about ordinary records. **Edit** there means t
 | Replace a file | `write` | Edit, or an approval to edit | Function |
 | Open an earlier version | `read`, [from the start of your access](#48-history) | Read, or an approval | Row rule. Function with an approval |
 | Restore an earlier version | `write` | Edit, or an approval to edit. For a sensitive one it [asks for that](#requests) | Function |
-| Archive or restore | `owner` | Edit. Restoring a sensitive one it [asks for](#requests) | Row rule and trigger |
+| Archive or restore | `owner` | Edit, also for a sensitive one | Row rule and trigger |
 | Move to another space | `owner`, plus `write` in the target circle | Edit and `sharing:write`. For a sensitive one it [asks for that](#requests) | Row rule and trigger |
 | Make it sensitive | `owner` | Edit | Function |
 | Make it ordinary again | `owner` | It [asks for that](#requests) | Function |
@@ -300,7 +299,7 @@ The **Assistant needs** column is about ordinary records. **Edit** there means t
 
 The console refuses a change if the record changed since the page showed it. That counts for the text, a replacement, an earlier version, moving, archiving, restoring, the sensitive mark and deleting, and for each file that you tick. Then nothing changes. Archiving several documents in the list skips this check. An assistant has to name the revision that it read to save by `id`, to replace a file and to go back to a version. It moves, archives, restores and marks records as they are at that moment, and so does saving again under your own `external_key`. If you allow a change that it asked for, it has to be as the page showed it to you.
 
-Only documents can have an `external_key`. Other people do not see one you set. In a circle there is one exception: if a member saves under the same key and can read your document, the save is refused and the answer names your document. A key stops working when the document leaves the space. Set it again by `id` if you still need it. Keys from mail and Paperless imports are different: everyone who can find the document sees them, and anyone with `write` can remove them, except an assistant if the document or a file on it is sensitive. See [document keys](decisions/0008-document-keys.md).
+Only documents can have an `external_key`. Other people do not see one you set. In a circle there is one exception: if a member saves under the same key and can read your document, the save is refused and the answer names your document. While the document is archived, and after it has left the space, the key stays taken: a save under it is refused and names the document, if you can still find it. The same counts for the key of another member of the circle and for the key of an import. Set the key again by `id` to use it in the new space. Deleting the document frees the key. Keys from mail and Paperless imports are different: everyone who can find the document sees them, and anyone with `write` can remove them, except an assistant if the document or a file on it is sensitive. See [document keys](decisions/0008-document-keys.md).
 
 Anyone who can edit an ordinary document can also change `search_aliases`, the extra words a document is found by. That leaves no version and no audit entry. A sensitive record cannot have them.
 
@@ -385,16 +384,16 @@ The last owner of a record or circle cannot leave. Disabled accounts still count
 
 ### 4.7 Archived documents and files
 
-Archiving does not take away access. Everyone with `read` can still open the record. Someone who gets access later can open an archived document, but does not see an archived file. Approvals rest until the record is restored.
+Archiving does not take away access. Everyone with `read` can still open the record. Someone who gets access later can open it too, so restoring a record opens it for nobody new. Approvals go on, and an assistant can ask for a new one to read.
 
 | Refused while archived | Enforced by |
 | --- | --- |
 | Changing the text, title, tags, dates or prefix, replacing a file, restoring a version | Function |
+| Adding, changing or removing a link that starts from it, also detaching a file from the document | Trigger |
 | Attaching a file to the document, or attaching an archived file | Trigger |
-| Reading or changing it with an approval | Function |
 | Moving it, sharing it with a new person or circle | Server |
 
-These still work: changing or removing existing shares, making it sensitive or ordinary, deleting it, and linking from it to another document as an assistant. Of these, the console offers only deleting. For the rest, restore the record there first.
+These still work: changing or ending the shares that are there, making it sensitive or ordinary, and deleting it. A record in use can link to an archived one and remove that link, and an archived file can be detached from a document in use.
 
 [The list of actions](actions.md#archived-and-deleted) says where archived and deleted records appear.
 
@@ -505,14 +504,14 @@ sequenceDiagram
 | --- | --- |
 | An approval is for one person, one assistant and one record. It gives `read`, or `edit`, which includes reading. | Function |
 | It gives no more than the person's role and the assistant's scopes. Reading a document needs `context:read` and a file `vault:read`. Editing also needs the write scope. | Function |
-| It does not allow restoring, moving, sharing or deleting. | Row rule and function |
+| It does not allow archiving, restoring, moving, sharing or deleting. | Row rule and function |
 | It also works for a record that is not sensitive, when the assistant's [level](#levels) is lower. | Function |
 | One question can name several records. The person answers for each one and only once, in the console. What they do not allow is denied. | Function |
 | The person chooses the time: 10 minutes, one day, or until they end it. | Function |
 | An app that [cannot be identified](#limits-set-by-the-person) gets 10 minutes at most, and only for the token that asked. | Function |
 | After a denial the same assistant cannot ask about that record again for one day, not for an approval and not for a [change](#requests). The person can end all denials of an assistant at once. | Function |
 | A question stays open for one day. The number of new ones per assistant is limited. | Function |
-| Access, limits and approval are checked again at the answer and at each read or save. An answer cannot allow an archived record, or editing if the person or the assistant's sign-in may only read. | Function |
+| Access, limits and approval are checked again at the answer and at each read or save. An answer cannot allow editing if the person or the assistant's sign-in may only read. | Function |
 | Each read is recorded. A file is recorded once in 10 minutes, because a program loads it with many requests. | Function |
 
 `read` is enough to approve reading. The record's owner is not asked, and cannot see or end another person's approvals. The owner can see [who opened it](#audit-logs) afterwards.
@@ -521,8 +520,8 @@ An approval covers the record, not one version. It also covers later versions, a
 
 | What ends an approval for good | What only pauses it |
 | --- | --- |
-| Its time is over | The record is archived |
-| The person ends it | The account is disabled |
+| Its time is over | The account is disabled |
+| The person ends it | |
 | The person or assistant loses the last way to the record, also through an archived circle | |
 | The person narrows the assistant's limits to exclude the record | |
 | An ordinary record is made sensitive | |
@@ -534,7 +533,7 @@ Nothing starts a paused time again: one day stays one day.
 
 ### Changes that the person allows once
 
-Some changes of a sensitive record are not covered by an approval: sharing it or changing who can use it, moving it, making it ordinary, restoring it from the archive and going back to an earlier version. The same is true for inviting to a circle that holds one, raising a role in it and restoring it, and for removing a member of any circle or leaving it. An assistant that tries one of these gets a link. The person sees there what would change and who gets or loses access, and allows it or not. Then the server makes the change as the person.
+Some changes of a sensitive record are not covered by an approval: sharing it or changing who can use it, moving it, making it ordinary and going back to an earlier version. The same is true for inviting to a circle that holds one, raising a role in it and restoring it, and for removing a member of any circle or leaving it. An assistant that tries one of these gets a link. The person sees there what would change and who gets or loses access, and allows it or not. Then the server makes the change as the person.
 
 In the same way an assistant can ask to change what an assistant may do, to end approvals, and to read the list of assistants, who opened a sensitive record, or the latest sign-ins. It can do that at every level. To ask who opened a file, its sign-in needs `vault:read`.
 
@@ -551,7 +550,7 @@ In the same way an assistant can ask to change what an assistant may do, to end 
 | A question stays open for one day, or until the person changes what the assistant may do. The number of open links per assistant is limited, for changes and approvals together. | Function |
 | Only the assistant that asked gets the result, with the ID of the request and for one day after the answer, also if its limits changed. It names no record that the assistant cannot find now. For everybody else, and for every other ID, there is no such request. Asking for the result changes nothing. | Function |
 | What it asked to read, it can read for 10 minutes after the answer, and only while its limits stay the same. It never gets session IDs, addresses or the names of browsers. | Function. What it gets by server |
-| An assistant limited to a selection can ask only for its own rights, to end its own approvals, and to make its records ordinary, not for the list of assistants or the logs. Restoring a sensitive record in it, or going back to an earlier version of one, is a click too. To change what an assistant may do, it can name any circle or record and always gets a link, so it cannot find out what else there is. Only the page says that one does not exist. | Function. The link by server |
+| An assistant limited to a selection can ask only for its own rights, to end its own approvals, and to make its records ordinary, not for the list of assistants or the logs. Going back to an earlier version of a sensitive record in it is a click too. To change what an assistant may do, it can name any circle or record and always gets a link, so it cannot find out what else there is. Only the page says that one does not exist. | Function. The link by server |
 | No request deletes anything, renames or forgets an assistant, or signs anybody out. | Server: there is none |
 
 <a name="assistants"></a>
@@ -653,7 +652,6 @@ Each write scope also needs its read scope, and `sharing:write` needs `context:r
 | Mark a record as sensitive | Only that record and the files you tick | A new file that it uploads or imports to a sensitive document becomes sensitive too. Attaching an existing file does not change it |
 | Version check when moving | No | Yes |
 | List archived circles | Only for their owners | For every member |
-| Link from an archived document | Refused | Allowed |
 | Sync a mail source set to manual | Allowed | Refused |
 
 <a name="links-uploads-and-background-work"></a>
@@ -675,7 +673,7 @@ Everything else uses a token: a download by a program and an upload link. A toke
 | A program sends the download token in a header, not in the address. The server refuses requests from a web page. The download can be repeated until the token expires. | Server |
 | A download token lasts at most one hour. | Server |
 | It names one version of a file and still opens that one after the file is replaced. | Function |
-| A single token cannot be cancelled. Only the events above stop it, or losing access to the file. Archiving the file also stops it, and deletion or the end of an approval. | - |
+| A single token cannot be cancelled. Only the events above stop it, or losing access to the file. Deleting the file also stops it, or the end of an approval. | - |
 | An upload link stores one file: on its own, on one document, or as a new version of one file. The assistant that made the link chose the title, tags, dates and search aliases of a new file. Without a title, the file keeps the name that it was uploaded with. It can also give a description, and whoever uploads can write another one. A new version keeps all of these from the file. | Function |
 | An upload link for a sensitive document stores a sensitive file. If the link was made for an ordinary file and the document became sensitive since, the upload is refused. One that replaces a sensitive file needs an approval to edit. | Function |
 | The page of an upload link shows the space and who can open the file there at that moment, to anyone who has the link. It names no document or file. People whom the caller cannot see are only counted. | Function |
@@ -691,7 +689,7 @@ A source belongs to one person and cannot be shared. Row rules let only that per
 
 An import that you or an assistant start uses the caller's own scopes, levels and limits, so the rules for records apply. It can save to any space where the person can write. New replies are added to a saved mail thread only if everyone who can read it can also read the chosen space. Only the server checks that.
 
-If a mail or Paperless document is saved as a sensitive record, an assistant needs an approval to read that record before it opens or imports the original. If only a file on the record is sensitive, that counts for importing the mail and for the Paperless document, but not for the text of the mail. A function finds the record, also if the assistant cannot, and each approved read is logged. While the record is archived or in the trash, only the person can open the original. Adding replies to a conversation does not ask because of its own files, because they stay as they are. The search in a source still finds the original, also by a word in its text, and shows sender, subject or title, and date.
+If a mail or Paperless document is saved as a sensitive record, an assistant needs an approval to read that record before it opens or imports the original. If only a file on the record is sensitive, that counts for importing the mail and for the Paperless document, but not for the text of the mail. A function finds the record, also if the assistant cannot, and each approved read is logged. That works for an archived record too. Importing the original of an archived record again changes nothing, so it needs no approval. While the record, or such a file, is in the trash, only the person can open the original. The assistant gets the same answer as for a mail or document that is not there. Adding replies to a conversation does not ask because of its own files, because they stay as they are. The search in a source still finds the original, also by a word in its text, and shows sender, subject or title, and date.
 
 The record is found by its import key, so this has limits:
 

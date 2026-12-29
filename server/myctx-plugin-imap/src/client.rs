@@ -406,7 +406,6 @@ impl ImapTransport for LiveImapTransport {
         allowed_private_hosts: &'a [String],
     ) -> BoxFuture<'a, Result<FetchedSingleMessage, PluginError>> {
         Box::pin(async move {
-            let uid = message.uid;
             let mut fetched = fetch_messages_by_uid_inner(
                 cfg,
                 creds,
@@ -416,11 +415,7 @@ impl ImapTransport for LiveImapTransport {
                 false,
             )
             .await?;
-            fetched.pop().ok_or_else(|| {
-                PluginError::NotFound(format!(
-                    "Email UID {uid} body was not returned by IMAP server."
-                ))
-            })
+            fetched.pop().ok_or(PluginError::NotFound)
         })
     }
 
@@ -962,10 +957,7 @@ async fn fetch_messages_by_uid_on_session<S: AsyncRead + AsyncWrite + Unpin + Se
                 for &uid in chunk {
                     if !seen_sizes.contains(&uid) {
                         logout_best_effort(session).await;
-                        return Err(PluginError::NotFound(format!(
-                            "Email UID {uid} was not found in folder {:?}.",
-                            folder.as_str()
-                        )));
+                        return Err(PluginError::NotFound);
                     }
                 }
 
@@ -1020,9 +1012,7 @@ async fn fetch_messages_by_uid_on_session<S: AsyncRead + AsyncWrite + Unpin + Se
                 for &uid in chunk {
                     if !seen_bodies.contains(&uid) {
                         logout_best_effort(session).await;
-                        return Err(PluginError::NotFound(format!(
-                            "Email UID {uid} body was not returned by IMAP server."
-                        )));
+                        return Err(PluginError::NotFound);
                     }
                 }
             }

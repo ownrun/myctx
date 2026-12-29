@@ -249,6 +249,7 @@ fn wire_nutype_fields_sanitize_and_reject_invalid_values() -> TestResult {
             "space": "alice",
             "prefix": "Home",
             "sensitive": true,
+            "archived": false,
             "asked": "read",
             "most": "edit",
             "access": { "members": [], "circles": [] }

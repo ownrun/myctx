@@ -74,6 +74,7 @@ pub struct RecordAgentView {
 pub struct UnsharedFileView {
     #[serde(flatten)]
     pub file: RecordRef,
+    pub archived_at: Option<Timestamp>,
     /// The person or circle can see the file already.
     pub shared: bool,
     /// Without their own share they would no longer see it. Not so for an owner, or if a circle shows it too.

@@ -8,8 +8,8 @@ pub use myctx_types::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::access::{DocumentAccessSummary, RecordRef};
-use crate::records::ContentFileView;
+use crate::access::DocumentAccessSummary;
+use crate::records::{AttachedToView, ContentFileView};
 use crate::{
     deserialize_opt_blank_as_none, deserialize_opt_query_bool, deserialize_opt_query_i64,
     deserialize_opt_trimmed_blank_as_none,
@@ -226,7 +226,7 @@ pub struct FileListEntry {
     pub space: SpaceName,
     pub prefix: RecordPrefix,
     /// The documents that it is attached to and that the person can see.
-    pub attached_to: Vec<RecordRef>,
+    pub attached_to: Vec<AttachedToView>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

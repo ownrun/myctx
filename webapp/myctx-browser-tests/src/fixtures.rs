@@ -16,8 +16,8 @@ use myctx_console_api::auth::{
     AuthInfoResponse, AuthProviderView, AuthProvidersResponse, MeResponse, UploadCapabilitiesView,
 };
 use myctx_console_api::records::{
-    ChangedRecordsResponse, ContentDocumentDetailResponse, ContentFileView, OverdueTrashView,
-    PreviewKind, RecordChangeView, TrashEntryView, TrashResponse,
+    AttachedToView, ChangedRecordsResponse, ContentDocumentDetailResponse, ContentFileView,
+    OverdueTrashView, PreviewKind, RecordChangeView, TrashEntryView, TrashResponse,
 };
 use myctx_console_api::search::{
     CircleSummary, ContentDocumentRelationsResponse, ContentDocumentSummary,
@@ -353,7 +353,7 @@ pub fn sensitive_document(id: RecordUuid) -> Result<ContentDocumentDetailRespons
 pub fn file_detail(
     file: ContentFileView,
     space: impl Into<String>,
-    attached_to: Vec<RecordRef>,
+    attached_to: Vec<AttachedToView>,
 ) -> Result<ContentDocumentDetailResponse> {
     let mut record = document_detail(
         file.id,
@@ -390,6 +390,7 @@ pub fn content_file_view(
         downloadable: true,
         preview_kind: None,
         created_at: DEFAULT_TIMESTAMP,
+        archived_at: None,
     }
 }
 
@@ -412,10 +413,20 @@ pub fn record_ref(id: RecordUuid, title: impl Into<String>) -> RecordRef {
     }
 }
 
+/// A document that a file is on.
+pub fn attached_to(id: RecordUuid, title: impl Into<String>) -> AttachedToView {
+    AttachedToView {
+        id,
+        title: title.into(),
+        archived_at: None,
+        my_access: AclRole::Owner,
+    }
+}
+
 pub fn file_list_entry(
     file: ContentFileView,
     space: impl Into<String>,
-    attached_to: Vec<RecordRef>,
+    attached_to: Vec<AttachedToView>,
 ) -> Result<FileListEntry> {
     Ok(FileListEntry {
         page: None,
@@ -567,6 +578,7 @@ pub fn question_view(id: QuestionUuid, record_ids: [RecordUuid; 3]) -> Result<Qu
             space: SpaceName::try_new("alice").context("build fixture SpaceName")?,
             prefix: RecordPrefix::default(),
             sensitive,
+            archived: false,
             asked: RecordLevel::Read,
             most: RecordLevel::Edit,
             access: DocumentAccessSummary {
@@ -881,8 +893,8 @@ mod tests {
 
         let file = content_file_view(RecordUuid::now_v7(), "scan.pdf", "application/pdf");
         let on_two = vec![
-            record_ref(doc_id, "Home insurance"),
-            record_ref(RecordUuid::now_v7(), "Claims"),
+            attached_to(doc_id, "Home insurance"),
+            attached_to(RecordUuid::now_v7(), "Claims"),
         ];
         let file_json = serde_json::to_string(&file_detail(file, "alice", on_two)?)?;
         let on_two: ContentDocumentDetailResponse = serde_json::from_str(&file_json)?;

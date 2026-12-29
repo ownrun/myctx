@@ -614,7 +614,7 @@ pub async fn query_browse_documents(
         .collect()
 }
 
-/// How many attached files of each document the caller can see.
+/// How many attached files of each document the caller can see, also archived ones.
 pub async fn load_file_counts(
     tx: &mut UserTx,
     ids: &[RecordUuid],
@@ -626,7 +626,7 @@ pub async fn load_file_counts(
     sqlx::query(
         "SELECT l.from_id, count(*) AS files FROM context.record_links l
          JOIN context.records f ON f.id = l.to_id
-         WHERE l.from_id = ANY($1::uuid[]) AND l.relation = 'attachment' AND f.archived_at IS NULL
+         WHERE l.from_id = ANY($1::uuid[]) AND l.relation = 'attachment'
          GROUP BY l.from_id",
     )
     .bind(to_raw_uuids(ids))

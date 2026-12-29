@@ -1545,20 +1545,42 @@ pub async fn archive_restore(env: &TestServer, alice_jwt: &str, bob_jwt: &str) -
         .post_status(restore_path, at(99), StatusCode::CONFLICT)
         .await?;
 
-    let dup_web = env
-        .tool_ok(
+    // Its key stays taken, so nobody starts a second document without a word.
+    let again = |key: &str| json!({ "title": "Again", "external_key": key, "reason": "same key" });
+    let refused = env
+        .tool_err(
             alice_jwt,
             "save_record",
-            json!({
-                "title": "Active Duplicate Key Document",
-                "body": "Takes f14-web-key over while web_document is archived.",
-                "tags": ["flow14"],
-                "external_key": "f14-web-key",
-                "reason": "a newer document takes the key"
-            }),
+            again("f14-web-key"),
+            "EXTERNAL_KEY_CONFLICT",
         )
         .await?;
-    let dup_web_id = json_str(&dup_web, "id")?.to_string();
+    let details = &refused["error"]["details"];
+    assert_eq!(details["document_id"], web_document_id);
+    assert_eq!(details["archived"], true);
+    let by_key = json!({ "space": env.alice_space, "external_key": "f14-web-key" });
+    let keyed = env.tool_ok(alice_jwt, "get_record", by_key.clone()).await?;
+    assert!(keyed["archived_at"].is_string(), "{keyed}");
+
+    // The same after a document was moved.
+    let moved = env
+        .tool_ok(alice_jwt, "save_record", again("f14-moved"))
+        .await?;
+    let to_family = json!({
+        "action": "move_space", "ids": [moved["id"]], "target_space": "family", "reason": "test"
+    });
+    env.tool_ok(alice_jwt, "manage_record", to_family).await?;
+    let refused = env
+        .tool_err(
+            alice_jwt,
+            "save_record",
+            again("f14-moved"),
+            "EXTERNAL_KEY_CONFLICT",
+        )
+        .await?;
+    let details = &refused["error"]["details"];
+    assert_eq!(details["document_id"], moved["id"]);
+    assert_eq!(details["space"], "family");
 
     let res_json = alice
         .post_json(
@@ -1572,19 +1594,23 @@ pub async fn archive_restore(env: &TestServer, alice_jwt: &str, bob_jwt: &str) -
         .await?;
     assert_eq!(res_json["records"][0]["id"], web_document_id);
     assert_eq!(res_json["records"][0]["changed"], true);
-    // The key stays with the newer document.
-    let keyed = env
-        .tool_ok(
+    let keyed = env.tool_ok(alice_jwt, "get_record", by_key).await?;
+    assert_eq!(keyed["id"], web_document_id);
+    assert!(keyed.get("archived_at").is_none(), "{keyed}");
+    let archived_id = json_str(
+        &env.tool_ok(
             alice_jwt,
-            "get_record",
-            json!({ "space": env.alice_space, "external_key": "f14-web-key" }),
+            "save_record",
+            json!({ "title": "Already archived", "tags": ["flow14"], "reason": "seed bulk archive" }),
         )
-        .await?;
-    assert_eq!(keyed["id"], dup_web_id);
+        .await?,
+        "id",
+    )?
+    .to_string();
     env.tool_ok(
         alice_jwt,
         "manage_record",
-        json!({ "action": "archive", "ids": [dup_web_id], "reason": "seed bulk archive" }),
+        json!({ "action": "archive", "ids": [archived_id], "reason": "seed bulk archive" }),
     )
     .await?;
 
@@ -1661,7 +1687,7 @@ pub async fn archive_restore(env: &TestServer, alice_jwt: &str, bob_jwt: &str) -
             .post_status(arch_path, archive_ids(&[&bulk_a_id, other]), status)
             .await?;
     }
-    let ids = [&*bulk_a_id, &bulk_b_id, &bulk_a_id, &dup_web_id];
+    let ids = [&*bulk_a_id, &bulk_b_id, &bulk_a_id, &archived_id];
     let wb = alice
         .post_json(arch_path, archive_ids(&ids), StatusCode::OK)
         .await?;
@@ -1678,7 +1704,7 @@ pub async fn archive_restore(env: &TestServer, alice_jwt: &str, bob_jwt: &str) -
     let mut expected = [
         (bulk_a_id.clone(), true),
         (bulk_b_id.clone(), true),
-        (dup_web_id.clone(), false),
+        (archived_id.clone(), false),
     ];
     expected.sort_unstable();
     assert_eq!(changes(&wb)?, expected);

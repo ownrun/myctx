@@ -121,6 +121,7 @@ pub fn question_view(row: approvals::Question) -> QuestionView {
                 space: record.space,
                 prefix: record.prefix,
                 sensitive: record.sensitive,
+                archived: record.archived,
                 asked: record.asked,
                 most: record.most,
                 access: access_summary(record.members, record.circles),

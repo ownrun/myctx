@@ -7,7 +7,7 @@ use myctx_access::sharing::has_readers_outside;
 use myctx_caller::{AuthUser, Caller, ErrorCode, ServiceError};
 use myctx_db::tx::UserTx;
 use myctx_db::{Keys, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
-use myctx_plugin_api::{Content, Draft, DraftFile, Wish};
+use myctx_plugin_api::{Content, Draft, DraftFile, PluginError, Wish};
 use myctx_records::imports::{
     ImportLink, ImportUpdate, ImportedFile, NewImport, SavedImport, UpdatedImport, add_import,
     attach_import, check_may_import, find_import, may_add_files, update_import,
@@ -320,8 +320,8 @@ impl SourceSyncEngine {
     }
 
     /// Add the keys of the conversations of the person whose text lists one of these messages, if they or their files
-    /// are sensitive. The headers of a message do not always name its conversation. This reads as the person, because
-    /// an assistant must not read these texts, and only the keys leave this function.
+    /// are sensitive, also in the trash. The headers of a message do not always name its conversation. This reads as the
+    /// person, because an assistant must not read these texts, and only the keys leave this function.
     pub(super) async fn with_conversations(
         &self,
         person: UserId,
@@ -340,21 +340,11 @@ impl SourceSyncEngine {
             .pools
             .with_read_tx(&caller, move |tx| {
                 Box::pin(async move {
-                    // Check the access of all records at once, and not of each one.
-                    sqlx::query("SELECT set_config('myctx.keyword_search', 'on', true)")
-                        .execute(&mut **tx)
+                    sqlx::query("SELECT * FROM context.sensitive_conversations($1)")
+                        .bind(source.as_uuid())
+                        .fetch_all(&mut **tx)
                         .await
-                        .map_err(from_sqlx)?;
-                    sqlx::query(
-                        "SELECT r.id, r.external_key, t.body, t.sealed
-                         FROM context.sensitive_conversations($1) c (id)
-                         JOIN context.records r USING (id)
-                         JOIN context.record_texts t ON t.record_id = r.id",
-                    )
-                    .bind(source.as_uuid())
-                    .fetch_all(&mut **tx)
-                    .await
-                    .map_err(from_sqlx)
+                        .map_err(from_sqlx)
                 })
             })
             .await?;
@@ -386,7 +376,7 @@ pub(super) async fn require_original_in_tx(
     checked: Option<RecordUuid>,
 ) -> Result<(), ServiceError> {
     let sensitive =
-        sqlx::query("SELECT record_id, closed FROM context.sensitive_imports($1, $2, $3)")
+        sqlx::query("SELECT record_id, deleted FROM context.sensitive_imports($1, $2, $3)")
             .bind(saved_keys)
             .bind(files)
             .bind(checked.map(|id| id.as_uuid()))
@@ -394,19 +384,17 @@ pub(super) async fn require_original_in_tx(
             .await
             .map_err(from_sqlx)?;
     let mut refused = Vec::new();
-    let mut closed = false;
+    let mut deleted = false;
     for row in &sensitive {
         let id: RecordUuid = row.entity_uuid("record_id")?;
         if !use_approval(tx, id).await? {
-            closed |= row.get::<bool, _>("closed");
+            deleted |= row.get::<bool, _>("deleted");
             refused.push(id);
         }
     }
-    if closed {
-        return Err(ServiceError::tool(
-            ErrorCode::DocumentArchived,
-            "It is saved as a sensitive record that is archived or deleted. The person has to restore that first.",
-        ));
+    if deleted {
+        // An assistant does not learn what is in the trash.
+        return Err(service_error(PluginError::NotFound));
     }
     if refused.is_empty() {
         Ok(())

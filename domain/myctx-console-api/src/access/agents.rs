@@ -115,6 +115,7 @@ pub struct QuestionRecordView {
     pub space: SpaceName,
     pub prefix: RecordPrefix,
     pub sensitive: bool,
+    pub archived: bool,
     pub asked: RecordLevel,
     /// Read if nothing more would have an effect, because the person or the sign-in may not change it.
     pub most: RecordLevel,

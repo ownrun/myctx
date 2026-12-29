@@ -788,6 +788,32 @@ pub async fn pages_of_files(env: &TestServer) -> Result<()> {
         assert!(json_str(hit, "excerpt")?.ends_with(excerpt), "{hit}");
         assert_eq!(bob.get_json(&path).await?["documents"], json!([]));
     }
+    // An archived file is found by its pages too, but only with the filter.
+    let manage = |action| {
+        let call = json!({ "ids": [file], "action": action, "reason": "test" });
+        env.tool_ok(&jwt, "manage_record", call)
+    };
+    manage("archive").await?;
+    assert_eq!(
+        search("verificationphrase")
+            .await?
+            .map(|found| found["files"].clone()),
+        [json!([]), json!([])]
+    );
+    let words = "verificationphrase";
+    let args = json!({ "query": words, "archived": true });
+    [
+        alice
+            .get_json(&format!("/api/content/files?q={words}&archived=1"))
+            .await?,
+        env.tool_ok(&jwt, "search_files", args).await?,
+    ]
+    .iter()
+    .for_each(|found| {
+        let hit = &found["files"][0];
+        assert_eq!((&hit["id"], &hit["page"]), (&json!(file), &json!(2)));
+    });
+    manage("restore").await?;
     let named = alice.get_json("/api/content/search?q=proofs").await?;
     assert_eq!(named["documents"][0]["id"], json!(document));
     let without_words = "/api/content/search?kind=file";
@@ -870,7 +896,7 @@ pub async fn archived_and_deleted(env: &TestServer) -> Result<()> {
         // Whoever has the ID can still open it.
         let open = json!({ "id": id });
         assert!(env.tool_ok(&jwt, get, open.clone()).await?["archived_at"].is_string());
-        // Somebody who gets access later does not learn of a file that was already in the archive.
+        // Somebody who gets access later can open it too, as those who had it before.
         let mut tx = env.begin_user_tx(env.alice_id).await?;
         sqlx::query(
             "INSERT INTO context.record_members (record_id, user_id, role) VALUES ($1, $2, 'read')",
@@ -880,12 +906,7 @@ pub async fn archived_and_deleted(env: &TestServer) -> Result<()> {
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
-        let expected = if kind == RecordKind::Document {
-            StatusCode::OK
-        } else {
-            StatusCode::NOT_FOUND
-        };
-        bob.get_status(&format!("{record}?include_archived=true"), expected)
+        bob.get_status(&format!("{record}?include_archived=true"), StatusCode::OK)
             .await?;
 
         let change = shown([(id, page["revision"].clone())], json!({}));

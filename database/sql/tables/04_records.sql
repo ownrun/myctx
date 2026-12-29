@@ -45,6 +45,7 @@ WHERE ends_on IS NOT null AND archived_at IS null AND deleted_at IS null;
 CREATE INDEX records_in_prefix ON context.records (space, lower(prefix) text_pattern_ops) WHERE prefix <> '';
 CREATE INDEX records_tags ON context.records USING gin (tags);
 CREATE INDEX records_due ON context.records (purge_at) WHERE purge_at IS NOT null;
+CREATE INDEX records_import ON context.records (external_key) WHERE external_key IS NOT null;
 -- A record in the trash gives its key free.
 CREATE UNIQUE INDEX records_external_key ON context.records (space, external_key)
 WHERE external_key IS NOT null AND archived_at IS null AND deleted_at IS null;
@@ -78,7 +79,8 @@ COMMENT ON COLUMN context.record_texts.search_aliases IS
 'Derived synonyms, translations and alternate spellings. Searchable by everybody who can read this text.';
 
 -- A key decides where one person's next save goes, so it belongs to that person and not to the
--- document. See docs/decisions/0008-document-keys.md.
+-- document. It is no longer current when the document has left the space: it stays taken there, but no save uses it.
+-- See docs/decisions/0008-document-keys.md.
 CREATE TABLE context.record_keys (
   record_id uuid NOT NULL REFERENCES context.records (id) ON DELETE CASCADE,
   user_id uuid NOT NULL REFERENCES context.users (id) ON DELETE CASCADE,

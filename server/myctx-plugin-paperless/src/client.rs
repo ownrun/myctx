@@ -514,9 +514,7 @@ fn check_response_status(status: reqwest::StatusCode) -> Result<(), PluginError>
         ));
     }
     if status == reqwest::StatusCode::NOT_FOUND {
-        return Err(PluginError::NotFound(
-            "Paperless-ngx document not found.".to_string(),
-        ));
+        return Err(PluginError::NotFound);
     }
     Err(PluginError::unavailable(
         Reason::Other,

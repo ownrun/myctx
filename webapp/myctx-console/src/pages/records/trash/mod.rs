@@ -65,7 +65,7 @@ pub fn TrashView(
                         (Action::DeleteNow, _) => "Deleted for good.",
                         (Action::Restore, Some(_)) => "Restored. It is in the history again.",
                         (Action::Restore, None) => {
-                            "Restored. The people it was shared with can see it again."
+                            "Restored as it was. The people it was shared with can see it again."
                         }
                     };
                     let _ = on_flash.try_run(FlashMessage::ok(text.to_string()));

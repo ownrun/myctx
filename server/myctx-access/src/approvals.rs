@@ -302,6 +302,7 @@ pub struct QuestionRecord {
     pub space: SpaceName,
     pub prefix: RecordPrefix,
     pub sensitive: bool,
+    pub archived: bool,
     pub asked: RecordLevel,
     /// An approval for more than this would have no effect.
     pub most: RecordLevel,
@@ -333,7 +334,7 @@ pub async fn open_questions(
          FROM context.record_grants q
          JOIN context.agents g USING (user_id, agent_id)
          JOIN context.records r ON r.id = q.record_id
-         WHERE q.level IS NULL AND q.denied_at IS NULL AND r.archived_at IS NULL
+         WHERE q.level IS NULL AND q.denied_at IS NULL
          GROUP BY q.question_id, g.agent_id, agent_name
          UNION ALL
          SELECT q.id, g.agent_id, coalesce(g.custom_name, g.default_name, 'Unidentified app'), NULL, q.asked_at, q.answer_until
@@ -371,14 +372,14 @@ pub async fn question(
             "SELECT g.agent_id, coalesce(g.custom_name, g.default_name, 'Unidentified app') AS agent_name,
                 q.reported_name, g.client_id, g.issuer, g.client_id = 'external-as' AS unidentified,
                 q.why, q.asked_at, q.answer_until,
-                r.id, r.kind, r.title, r.space, r.prefix, r.sensitive, q.asked,
+                r.id, r.kind, r.title, r.space, r.prefix, r.sensitive, r.archived_at IS NOT NULL AS archived, q.asked,
                 CASE WHEN ",
             most_level!(),
             " >= 3 THEN 'edit' ELSE 'read' END AS most
              FROM context.record_grants q
              JOIN context.agents g USING (user_id, agent_id)
              JOIN context.records r ON r.id = q.record_id
-             WHERE q.question_id = $1 AND q.level IS NULL AND q.denied_at IS NULL AND r.archived_at IS NULL
+             WHERE q.question_id = $1 AND q.level IS NULL AND q.denied_at IS NULL
              ORDER BY r.kind, lower(r.title), r.id"
         ),
     )
@@ -401,6 +402,7 @@ pub async fn question(
             space: row.validated("space")?,
             prefix: row.validated("prefix")?,
             sensitive: row.get("sensitive"),
+            archived: row.get("archived"),
             asked: row.validated("asked")?,
             most: row.validated("most")?,
             members,
@@ -675,7 +677,7 @@ pub async fn record_agents(
              FROM context.records r JOIN context.agents g ON context.agent_includes(g.agent_id, r.id)
              LEFT JOIN LATERAL (
                SELECT array_position('{find,read,edit}', x.level::text) AS level, x.ends_at FROM context.record_grants x
-               WHERE x.record_id = r.id AND x.agent_id = g.agent_id AND x.level IS NOT NULL AND r.archived_at IS NULL
+               WHERE x.record_id = r.id AND x.agent_id = g.agent_id AND x.level IS NOT NULL
                ORDER BY x.level = 'edit' DESC, x.ends_at DESC NULLS FIRST LIMIT 1
              ) p ON true
              CROSS JOIN LATERAL (

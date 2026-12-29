@@ -212,7 +212,7 @@ USING (EXISTS (
 ));
 
 -- context.record_pages
--- Only the pages of the current version of a file in use are visible. Those of other contents stay, because the server
+-- Only the pages of the current version of a file are visible. Those of other contents stay, because the server
 -- cannot read every file again, such as a PDF. A sensitive file has none, because its text would be readable in the
 -- database.
 GRANT SELECT, INSERT ON context.record_pages TO myctx_user;
@@ -221,8 +221,8 @@ USING (CASE
   WHEN (SELECT current_setting('myctx.keyword_search', true) = 'on')
     THEN version_id IN (SELECT context.my_current_versions())
   ELSE EXISTS (
-    SELECT FROM context.record_versions v JOIN context.records r ON r.id = v.record_id
-    WHERE v.id = record_pages.version_id AND v.replaced_at IS null AND r.archived_at IS null
+    SELECT FROM context.record_versions v
+    WHERE v.id = record_pages.version_id AND v.replaced_at IS null
   )
 END);
 CREATE POLICY add ON context.record_pages FOR INSERT

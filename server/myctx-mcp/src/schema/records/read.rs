@@ -36,7 +36,8 @@ pub struct RecordLinkEntry {
     pub space: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub external_key: Option<String>,
-    pub archived: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub archived_at: Option<Timestamp>,
     pub relation: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub note: String,

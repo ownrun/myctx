@@ -24,9 +24,9 @@ use myctx_types::{AuditReason, DocumentBody, RecordPrefix, RecordTitle, RecordUu
 use serde::{Deserialize, Deserializer};
 
 use super::parsing::parse_detail_params;
-use super::views::file_view;
+use super::views::{attached_to_view, file_view};
 use crate::ConsoleState;
-use crate::access::views::{document_circle_view, document_member_view, record_ref};
+use crate::access::views::{document_circle_view, document_member_view};
 use crate::http::ConsoleRouter;
 use crate::http::EndpointRouter as _;
 use crate::http::{
@@ -72,7 +72,7 @@ fn render_detail(
     let attached_to = raw
         .file
         .iter()
-        .flat_map(|file| file.attached_to.iter().cloned().map(record_ref))
+        .flat_map(|file| file.attached_to.iter().cloned().map(attached_to_view))
         .collect();
 
     ContentDocumentDetailResponse {

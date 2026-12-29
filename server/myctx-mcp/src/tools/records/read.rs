@@ -154,7 +154,7 @@ pub async fn get_record(
         title: l.title,
         space: l.space.into_inner(),
         external_key: l.external_key,
-        archived: l.archived_at.is_some(),
+        archived_at: l.archived_at,
         relation: l.relation.into_inner(),
         note: l.note,
     };

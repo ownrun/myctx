@@ -30,7 +30,6 @@ fn to_ask(input: &ManageRecordInput) -> Option<AssistantAction> {
     }
     let ids = parse_ids(input.ids.as_deref()?).ok()?;
     match input.action {
-        ManageRecordAction::Restore => Some(AssistantAction::Restore { ids }),
         ManageRecordAction::MoveSpace => Some(AssistantAction::Move {
             ids,
             space: SpaceName::try_new(input.target_space.as_deref()?).ok()?,
@@ -38,6 +37,7 @@ fn to_ask(input: &ManageRecordInput) -> Option<AssistantAction> {
         ManageRecordAction::MarkOrdinary => Some(AssistantAction::MarkOrdinary { ids }),
         ManageRecordAction::RestoreVersion
         | ManageRecordAction::Archive
+        | ManageRecordAction::Restore
         | ManageRecordAction::MarkSensitive => None,
     }
 }

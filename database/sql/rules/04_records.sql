@@ -11,29 +11,32 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
 $$;
 GRANT EXECUTE ON FUNCTION context.record_key(uuid, text, text) TO myctx_user;
 
--- The active document a key names for the caller. Their own key wins. In a circle, fall back to a
--- document that another member keeps under the key, if the caller can find it: `usable` is then
--- false, and a save must not touch it. Never look at other people's keys in a personal space.
+-- The document a key names for the caller, if they can find it. A save may change it only if it is `usable`. Their own
+-- key wins, and it stays taken while its document is archived, and after that has left the space. In a circle, fall
+-- back to a document that another member keeps under the key, for which the same is true. Never look at other people's
+-- keys in a personal space.
 CREATE FUNCTION context.find_record_by_key(
   p_space text, p_key text
 ) RETURNS TABLE (record_id uuid, usable boolean)
 LANGUAGE sql STABLE SECURITY DEFINER ROWS 1 SET search_path = pg_catalog, pg_temp AS $$
-  SELECT f.id, f.own AND context.may_edit(f.id)
+  SELECT f.id, f.own AND f.in_use AND context.may_edit(f.id)
   FROM (
-    SELECT r.id, r.updated_at, k.user_id = context.acting_user_id() AS own
-    FROM context.record_keys k
-    JOIN context.records r ON r.id = k.record_id AND r.space = k.space
-    WHERE k.key = p_key AND k.space = p_space AND k.current AND r.kind = 'document' AND r.archived_at IS NULL
-      AND (k.user_id = context.acting_user_id()
-        OR EXISTS (SELECT FROM context.circle_members m WHERE m.circle = p_space AND m.user_id = k.user_id))
+    SELECT r.id, r.updated_at, true AS own, k.current AND r.archived_at IS NULL AS in_use
+    FROM context.record_keys k JOIN context.records r ON r.id = k.record_id
+    WHERE k.user_id = context.acting_user_id() AND k.key = p_key AND k.space = p_space AND r.deleted_at IS NULL
     UNION ALL
-    SELECT r.id, r.updated_at, true
+    SELECT r.id, r.updated_at, false, k.current AND r.archived_at IS NULL
+    FROM context.record_keys k JOIN context.records r ON r.id = k.record_id
+    JOIN context.circle_members m ON m.circle = p_space AND m.user_id = k.user_id
+    JOIN context.circle_members me ON me.circle = p_space AND me.user_id = context.acting_user_id()
+    WHERE k.key = p_key AND k.space = p_space AND k.user_id <> context.acting_user_id() AND r.deleted_at IS NULL
+    UNION ALL
+    SELECT r.id, r.updated_at, true, r.space = p_space AND r.archived_at IS NULL
     FROM context.records r
-    WHERE r.space = p_space AND r.external_key = p_key AND r.kind = 'document'
-      AND r.archived_at IS NULL AND r.deleted_at IS NULL
+    WHERE r.external_key = p_key AND r.kind = 'document' AND r.deleted_at IS NULL
   ) f
   WHERE context.my_record_access(f.id) > 0
-  ORDER BY f.own DESC, f.updated_at DESC, f.id
+  ORDER BY f.own DESC, f.in_use DESC, f.updated_at DESC, f.id
   LIMIT 1;
 $$;
 GRANT EXECUTE ON FUNCTION context.find_record_by_key(text, text) TO myctx_user;
@@ -67,22 +70,22 @@ BEGIN
   ) THEN
     RETURN false;
   END IF;
-  -- Ask about the account's access: an agent limited to some documents must not take a key away
-  -- from a document it cannot see. A document in the trash gives its key free.
+  -- Ask about the account's access: an agent limited to some documents must not take a key away from a document it cannot
+  -- see. A document gives its key free in the trash, or when the person can no longer save there. One that is archived or
+  -- has left the space keeps it as long as the person can find it. The unique index refuses a key that another save sets
+  -- at the same time.
+  DELETE FROM context.record_keys k USING context.records r
+  WHERE r.id = k.record_id AND k.user_id = v_user AND k.space = v_space AND k.key = p_key AND r.id <> p_record_id
+    AND (r.deleted_at IS NOT NULL OR context._account_record_access(r.id, v_user)
+      < CASE WHEN k.current AND r.archived_at IS NULL THEN 2 ELSE 1 END);
   IF EXISTS (
     SELECT FROM context.record_keys k
-    JOIN context.records r ON r.id = k.record_id AND r.space = k.space
-    WHERE k.user_id = v_user AND k.space = v_space AND k.key = p_key AND k.current
-      AND r.id <> p_record_id AND r.archived_at IS NULL AND r.deleted_at IS NULL
-      AND context._account_record_access(r.id, v_user) >= 2
+    WHERE k.user_id = v_user AND k.space = v_space AND k.key = p_key AND k.record_id <> p_record_id
   ) THEN
     RAISE EXCEPTION 'external_key is already in use for another document'
       USING ERRCODE = '23505', DETAIL = 'document_key_in_use';
   END IF;
 
-  UPDATE context.record_keys k SET current = false
-  WHERE k.user_id = v_user AND k.space = v_space AND k.key = p_key AND k.current
-    AND k.record_id <> p_record_id;
   INSERT INTO context.record_keys (record_id, user_id, space, key)
   VALUES (p_record_id, v_user, v_space, p_key)
   ON CONFLICT (record_id, user_id)
@@ -207,8 +210,7 @@ BEGIN
   NEW.kind       := OLD.kind;
   NEW.created_by := OLD.created_by;
   NEW.created_at := OLD.created_at;
-  -- Who may see an archived file depends on the time, so nobody can choose or change it. now() is the start of the
-  -- transaction, which can be before someone got access.
+  -- Nobody can choose or change the time.
   IF NEW.archived_at IS NOT NULL THEN NEW.archived_at := coalesce(OLD.archived_at, clock_timestamp()); END IF;
   IF NEW IS NOT DISTINCT FROM OLD THEN RETURN NEW; END IF;
 
@@ -219,9 +221,9 @@ BEGIN
     RAISE EXCEPTION 'Only an owner can move, archive or restore a record'
       USING ERRCODE = '42501', DETAIL = 'owner_access_required';
   END IF;
-  -- An assistant can reach a sensitive record here only to archive it. Restoring could show it to people who joined since.
-  IF context.is_assistant() AND pg_trigger_depth() = 1 AND (NEW.external_key IS DISTINCT FROM OLD.external_key
-     OR NEW.archived_at IS NULL AND OLD.archived_at IS NOT NULL) AND NOT context.may_change(OLD.id) THEN
+  -- An assistant can reach a sensitive record here only to archive or restore it.
+  IF context.is_assistant() AND pg_trigger_depth() = 1 AND NEW.external_key IS DISTINCT FROM OLD.external_key
+     AND NOT context.may_change(OLD.id) THEN
     RAISE EXCEPTION 'Only a person can do this with a sensitive record' USING ERRCODE = '42501', DETAIL = 'person_required';
   END IF;
   NEW.revision   := OLD.revision + 1;
@@ -277,6 +279,18 @@ BEGIN
     RAISE EXCEPTION 'permission denied: external_key % is reserved for imports by the owner of that source', NEW.external_key
       USING ERRCODE = '42501', DETAIL = 'source_key_reserved';
   END IF;
+  -- An import key stays taken like a person's key, also for an assistant that cannot find its document. The answer is
+  -- the same wherever that document is. Only add_record leaves a document in use in the same space to the unique index,
+  -- because an import then uses that document.
+  IF EXISTS (
+    SELECT FROM context.records r
+    WHERE r.external_key = NEW.external_key AND r.id <> NEW.id AND r.deleted_at IS NULL
+      AND (TG_OP = 'UPDATE' OR r.archived_at IS NOT NULL OR r.space <> NEW.space)
+      AND context._account_record_access(r.id, context.acting_user_id()) >= 1
+  ) THEN
+    RAISE EXCEPTION 'external_key is already in use for another document'
+      USING ERRCODE = '23505', DETAIL = 'document_key_in_use';
+  END IF;
   RETURN NEW;
 END;
 $$;
@@ -320,7 +334,7 @@ FOR EACH ROW EXECUTE FUNCTION context.trg_records_after_insert_acl();
 CREATE FUNCTION context.trg_records_after_space_change() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
-  -- A document that has left the space may come back shared with others, so its key ends for good.
+  -- A document that has left the space may come back shared with others, so its key names it, but no save uses it.
   UPDATE context.record_keys SET current = false WHERE record_id = NEW.id AND space <> NEW.space AND current;
   -- trg_record_circles_after_delete_space_sync already changed the circles.
   IF pg_trigger_depth() > 1 THEN RETURN NULL; END IF;

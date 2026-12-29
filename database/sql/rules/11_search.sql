@@ -330,9 +330,9 @@ BEGIN
            array_agg(a.id) FILTER (WHERE a.fits AND a.reads),
            array_agg(a.id) FILTER (WHERE a.fits AND NOT a.reads),
            array_agg(a.id) FILTER (WHERE a.fits AND a.kind='file'),
-           array_agg(a.id) FILTER (WHERE a.fits AND a.reads AND a.kind='file' AND a.archived_at IS NULL)
+           array_agg(a.id) FILTER (WHERE a.fits AND a.reads AND a.kind='file')
     INTO found,levels,reads,readable,eligible,texts,titles,files,scans FROM (
-        SELECT r.id,r.kind,r.archived_at,m.access_level AS level,m.can_read AS reads,
+        SELECT r.id,r.kind,m.access_level AS level,m.can_read AS reads,
             (p_kind IS NULL OR r.kind=p_kind)
             AND (p_space IS NULL OR r.space=p_space OR in_circle AND r.id IN (
                 SELECT c.record_id FROM context.record_circles c WHERE c.circle=p_space))

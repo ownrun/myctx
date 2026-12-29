@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use anyhow::Result;
 use myctx_browser_tests::fixtures::{
-    api_error, circle_summary, content_file_view, document_summary, empty_documents_response,
-    empty_files_response, empty_overview, file_list_entry, record_ref, signed_in_me,
+    api_error, attached_to, circle_summary, content_file_view, document_summary,
+    empty_documents_response, empty_files_response, empty_overview, file_list_entry, signed_in_me,
     signed_in_me_builder, space_summary, uploaded_file,
 };
 use myctx_browser_tests::{FilePayload, NameMatch, Page, RouteAction, RouteRequest, WasmTestEnv};
@@ -93,7 +93,7 @@ async fn files_view_shows_personal_circle_space_menu_details_type_filter_chips_a
                 file.preview_kind = Some(myctx_console_api::records::PreviewKind::Pdf);
                 file.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
 
-                let attached_to = vec![record_ref(doc_id, "Home insurance 2026")];
+                let attached_to = vec![attached_to(doc_id, "Home insurance 2026")];
                 let Ok(mut entry) = file_list_entry(file, "household", attached_to) else {
                     return RouteAction::Abort;
                 };
@@ -233,7 +233,7 @@ async fn files_inline_debounce_cancels_on_revert_and_retry_recovers_after_error(
                 let mut seed = content_file_view(seed_id, "notes-2026.pdf", "application/pdf");
                 seed.preview_kind = Some(myctx_console_api::records::PreviewKind::Pdf);
                 seed.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
-                let attached_to = vec![record_ref(doc_id, "Notes Doc")];
+                let attached_to = vec![attached_to(doc_id, "Notes Doc")];
                 let Ok(entry) = file_list_entry(seed, "alice", attached_to) else {
                     return RouteAction::Abort;
                 };
@@ -242,7 +242,7 @@ async fn files_inline_debounce_cancels_on_revert_and_retry_recovers_after_error(
                 let mut file = content_file_view(file_id, "invoice-2026.pdf", "application/pdf");
                 file.preview_kind = Some(myctx_console_api::records::PreviewKind::Pdf);
                 file.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
-                let attached_to = vec![record_ref(doc_id, "Invoice Doc")];
+                let attached_to = vec![attached_to(doc_id, "Invoice Doc")];
                 let Ok(entry) = file_list_entry(file, "alice", attached_to) else {
                     return RouteAction::Abort;
                 };
@@ -325,7 +325,7 @@ async fn space_menus_offer_spaces_of_directly_shared_documents() -> Result<()> {
     files.files = vec![file_list_entry(
         content_file_view(file_id, "home-policy.pdf", "application/pdf"),
         "mom",
-        vec![record_ref(doc_id, "Home insurance")],
+        vec![attached_to(doc_id, "Home insurance")],
     )?];
     page.route_json("**/api/content/files*", files).await?;
 
@@ -636,6 +636,43 @@ async fn a_large_file_goes_up_in_parts_and_old_unfinished_uploads_are_gone() -> 
         details.ends_on,
         Some(myctx_browser_tests::fixtures::utc_ts(2027, 1, 31, 0, 0, 0))
     );
+    page.close().await
+}
+
+/// The list leaves archived files out, so it can be empty while the filter still finds some.
+#[tokio::test]
+async fn only_archived_files_are_found_with_the_filter() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    sign_in(&page, false).await?;
+    let mut overview = overview_with_circles()?;
+    overview.archived_file_count = 1;
+    page.route_json("**/api/content/overview*", overview)
+        .await?;
+    page.route("**/api/content/files*", |req| async move {
+        let archived = req.url.contains("archived=1");
+        RouteAction::from_result(entry("old-lease.pdf", "household", "").map(|file| {
+            RouteAction::json(FilesResponse {
+                files: if archived { vec![file] } else { Vec::new() },
+                next_cursor: None,
+            })
+        }))
+    })
+    .await?;
+
+    page.goto(&env.url("/?tab=files")).await?;
+    page.get_by_role(
+        "button",
+        Some(NameMatch::contains("Choose which files to show")),
+    )
+    .click()
+    .await?;
+    page.get_by_role("menuitem", Some(NameMatch::exact("Archived")))
+        .click()
+        .await?;
+    page.get_by_role("link", Some(NameMatch::exact("old-lease.pdf")))
+        .wait_for()
+        .await?;
     page.close().await
 }
 
