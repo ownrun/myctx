@@ -694,7 +694,7 @@ pub async fn lists_read_one_page(env: &TestServer) -> Result<()> {
             prefix: None,
             tags: None,
             origin: None,
-            source_prefix: None,
+            plugin_prefix: None,
             sort: DocumentSortOrder::Updated,
             limit: 10,
             offset: 0,

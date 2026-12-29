@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use strum::{AsRefStr, Display, EnumString, IntoStaticStr, VariantArray};
 
 use crate::deserialize_opt_blank_as_none;
-use crate::sources::{SourceDefaultsView, SourceView};
+use crate::plugins::{PluginDefaultsView, PluginView};
 
 /// Closed set of URL flash error codes emitted by server redirects (`?err=<code>`)
 /// and mapped to fixed messages in the web console. Unknown query values are ignored
@@ -191,7 +191,7 @@ pub struct UploadCapabilitiesView {
 pub enum MeResponse {
     SignedIn {
         authenticated: bool,
-        sources_enabled: bool,
+        plugins_enabled: bool,
         user_id: UserId,
         user: Username,
         display_name: DisplayName,
@@ -199,12 +199,12 @@ pub enum MeResponse {
         csrf_token: String,
         oidc_display_name: String,
         uploads: UploadCapabilitiesView,
-        defaults: Option<SourceDefaultsView>,
-        sources: Vec<SourceView>,
+        defaults: Option<PluginDefaultsView>,
+        plugins: Vec<PluginView>,
     },
     SignedOut {
         authenticated: bool,
-        sources_enabled: bool,
+        plugins_enabled: bool,
         oidc_display_name: String,
     },
 }

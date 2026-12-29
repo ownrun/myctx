@@ -4,7 +4,7 @@ use std::fmt;
 use std::marker::PhantomData;
 
 use myctx_types::{
-    AgentId, CircleName, QuestionUuid, RecordOrVersionUuid, RecordUuid, SessionUuid, SourceUuid,
+    AgentId, CircleName, PluginUuid, QuestionUuid, RecordOrVersionUuid, RecordUuid, SessionUuid,
     UploadUuid, Username,
 };
 use serde::{Deserialize, Serialize};
@@ -158,7 +158,7 @@ impl PathValue for QuestionUuid {}
 impl PathValue for RecordOrVersionUuid {}
 impl PathValue for RecordUuid {}
 impl PathValue for SessionUuid {}
-impl PathValue for SourceUuid {}
+impl PathValue for PluginUuid {}
 impl PathValue for UploadUuid {}
 impl PathValue for Username {}
 /// The number of a version.

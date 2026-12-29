@@ -11,7 +11,7 @@ use myctx_keyfiles::ParsedIdentities;
 use myctx_schema::{OldLogin, OpenField, SecretField, Secrets};
 use myctx_schema_tests::{TestDatabase, describe, exclusive};
 use myctx_sealing::{DatabaseKey, LoginPlace, SealedKey, new_identity};
-use myctx_types::{RecordUuid, SealedValue, SourceUuid};
+use myctx_types::{PluginUuid, RecordUuid, SealedValue};
 use rstest::rstest;
 use sqlx::types::Uuid;
 use sqlx::{AssertSqlSafe, Connection as _, Executor as _, PgConnection};
@@ -105,7 +105,7 @@ fn new_key() -> Result<((SealedKey, DatabaseKey), ParsedIdentities)> {
 
 fn login_place(old: &OldLogin) -> Result<LoginPlace<'static>> {
     Ok(LoginPlace {
-        source: SourceUuid::from_non_nil(old.id)?,
+        plugin: PluginUuid::from_non_nil(old.id)?,
         owner: "",
         endpoint: "imap.example.com:993",
     })

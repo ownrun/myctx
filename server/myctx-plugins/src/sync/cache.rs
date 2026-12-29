@@ -4,9 +4,9 @@ use std::time::{Duration, Instant};
 use jiff::Timestamp;
 use jiff::civil::Date;
 use myctx_plugin_api::ListedItem;
-use myctx_types::{ImapFolder, RecordUuid, SourceKind, SourceName, SourceUuid, SpaceName, UserId};
+use myctx_types::{ImapFolder, PluginKind, PluginName, PluginUuid, RecordUuid, SpaceName, UserId};
 
-use super::types::EmailFeedSourceStatus;
+use super::types::EmailFeedPluginStatus;
 
 pub const FEED_CACHE_TTL: Duration = Duration::from_secs(45);
 pub const FEED_CACHE_MAX_GLOBAL: usize = 64;
@@ -14,10 +14,10 @@ pub const FEED_CACHE_MAX_PER_OWNER: usize = 16;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct FeedCacheKey {
-    pub revisions: Vec<(SourceUuid, Timestamp)>,
+    pub revisions: Vec<(PluginUuid, Timestamp)>,
     pub owner_user_id: UserId,
-    pub source_id: Option<SourceUuid>,
-    pub kind: Option<SourceKind>,
+    pub plugin_id: Option<PluginUuid>,
+    pub kind: Option<PluginKind>,
     pub folder: Option<ImapFolder>,
     pub query: Option<String>,
     pub from: Option<String>,
@@ -40,17 +40,17 @@ pub struct ExistingDocumentInfo {
 /// One row of a list, as its plugin gave it. It never has a text or whether the item is saved.
 #[derive(Debug, Clone)]
 pub struct FeedItem {
-    pub source_id: SourceUuid,
-    pub source_name: SourceName,
-    pub kind: SourceKind,
+    pub plugin_id: PluginUuid,
+    pub plugin_name: PluginName,
+    pub kind: PluginKind,
     pub item: ListedItem,
 }
 
 #[derive(Debug, Clone)]
 pub struct CachedFeedPayload {
-    pub sources: Vec<EmailFeedSourceStatus>,
+    pub plugins: Vec<EmailFeedPluginStatus>,
     pub hits: Vec<FeedItem>,
-    pub any_source_has_more: bool,
+    pub any_plugin_has_more: bool,
     pub truncated_by_limit: bool,
 }
 

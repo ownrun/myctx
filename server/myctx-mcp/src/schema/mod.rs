@@ -1,7 +1,7 @@
 pub mod access;
+pub mod plugins;
 pub mod records;
 pub mod search;
-pub mod sources;
 #[cfg(test)]
 mod tests;
 pub mod transfers;

@@ -17,7 +17,7 @@ const USERNAME: &str = "archive@mail.example.com";
 const PASSWORD: &str = "only-for-tests-mail-password";
 
 const FILE_STORE: &str = r#"
-[sources]
+[plugins]
 enabled = true
 [files]
 default_store = "local_enc"
@@ -145,7 +145,7 @@ async fn save(agent: &Agent) -> Result<(String, String)> {
         "kind": "imap", "name": "Mail", "host": "mail.example.com",
         "username": USERNAME, "password": PASSWORD, "enabled": false,
     });
-    let connect = console.post(format!("{CONSOLE_URL}/api/sources"));
+    let connect = console.post(format!("{CONSOLE_URL}/api/plugins"));
     connect.json(&mailbox).send().await?.error_for_status()?;
     Ok((note, file))
 }
@@ -163,6 +163,6 @@ async fn check(agent: &Agent, note: &str, file: &str) -> Result<()> {
     assert!(get(format!("content/records/{note}")).await?.contains(NOTE));
     assert_eq!(get(format!("content/files/{file}")).await?, FILE);
     // The name and the password of a login are encrypted together.
-    assert!(get("sources".to_owned()).await?.contains(USERNAME));
+    assert!(get("plugins".to_owned()).await?.contains(USERNAME));
     Ok(())
 }

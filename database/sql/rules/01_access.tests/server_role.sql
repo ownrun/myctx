@@ -20,8 +20,8 @@ DECLARE
   v_alice_uid   UUID := context.resolve_user_id('t_mcp_alice');
   v_bob_uid     UUID := context.resolve_user_id('t_mcp_bob');
   v_record_id     UUID;
-  v_source_id   UUID;
-  v_source_id_2 UUID;
+  v_plugin_id   UUID;
+  v_plugin_id_2 UUID;
   v_triage_key  TEXT;
   v_triage_key2 TEXT;
   v_sess_id     UUID := uuidv7();
@@ -264,12 +264,12 @@ BEGIN
     RAISE EXCEPTION 'FAIL: myctx_mcp was allowed to DELETE from mcp.auth_audit_log';
   END IF;
 
-  -- 2d. Sources are managed as their owner. 14_sources.tests covers the row rules.
+  -- 2d. Plugins are managed as their owner. 14_plugins.tests covers the row rules.
   PERFORM
     pg_catalog.set_config('role', 'myctx_user', true),
     pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true),
     pg_catalog.set_config('myctx.scopes', 'console:full', true);
-  INSERT INTO ingest.sources (owner_user_id, name, kind, config, login)
+  INSERT INTO ingest.plugins (owner_user_id, name, kind, config, login)
   VALUES (
     v_alice_uid,
     'Personal Gmail',
@@ -277,49 +277,49 @@ BEGIN
     '{"host":"imap.gmail.com","port":993,"folders":["INBOX"]}'::jsonb,
     decode('02' || repeat('00', 48), 'hex')
   )
-  RETURNING id INTO v_source_id;
+  RETURNING id INTO v_plugin_id;
 
-  INSERT INTO ingest.sync_places (source_id, part, place)
-  VALUES (v_source_id, 'INBOX', '{}');
+  INSERT INTO ingest.sync_places (plugin_id, part, place)
+  VALUES (v_plugin_id, 'INBOX', '{}');
 
   -- A readable login is refused.
   v_blocked := FALSE;
   BEGIN
-    INSERT INTO ingest.sources (owner_user_id, name, kind, config, login)
+    INSERT INTO ingest.plugins (owner_user_id, name, kind, config, login)
     VALUES (v_alice_uid, 'Readable', 'imap', '{}'::jsonb, convert_to(repeat('password', 9), 'UTF8'));
   EXCEPTION WHEN check_violation THEN
     v_blocked := TRUE;
   END;
   IF NOT v_blocked THEN
-    RAISE EXCEPTION 'FAIL: a readable login was accepted into ingest.sources';
+    RAISE EXCEPTION 'FAIL: a readable login was accepted into ingest.plugins';
   END IF;
 
   -- Invalid kind slug rejected by CHECK constraint
   v_blocked := FALSE;
   BEGIN
-    INSERT INTO ingest.sources (owner_user_id, name, kind, config, login)
+    INSERT INTO ingest.plugins (owner_user_id, name, kind, config, login)
     VALUES (v_alice_uid, 'Bad Kind', 'IMAP-Bad!', '{}'::jsonb, decode('02' || repeat('00', 48), 'hex'));
   EXCEPTION WHEN check_violation THEN
     v_blocked := TRUE;
   END;
   IF NOT v_blocked THEN
-    RAISE EXCEPTION 'FAIL: invalid kind slug was accepted into ingest.sources';
+    RAISE EXCEPTION 'FAIL: invalid kind slug was accepted into ingest.plugins';
   END IF;
 
   -- 2e. SELECT, INSERT, DELETE ONLY (no UPDATE) on ingest.email_triage,
-  --     hash-only & source-bound external_key CHECK enforced, plus ON DELETE CASCADE.
-  v_triage_key := 'email:' || replace(v_source_id::text, '-', '') || ':0123456789abcdef01234567';
-  INSERT INTO ingest.email_triage (owner_user_id, source_id, external_key)
-  VALUES (v_alice_uid, v_source_id, v_triage_key);
+  --     hash-only & plugin-bound external_key CHECK enforced, plus ON DELETE CASCADE.
+  v_triage_key := 'email:' || replace(v_plugin_id::text, '-', '') || ':0123456789abcdef01234567';
+  INSERT INTO ingest.email_triage (owner_user_id, plugin_id, external_key)
+  VALUES (v_alice_uid, v_plugin_id, v_triage_key);
 
   -- Idempotent re-dismiss via ON CONFLICT DO NOTHING (zero UPDATE needed)
-  INSERT INTO ingest.email_triage (owner_user_id, source_id, external_key)
-  VALUES (v_alice_uid, v_source_id, v_triage_key)
-  ON CONFLICT (source_id, external_key) DO NOTHING;
+  INSERT INTO ingest.email_triage (owner_user_id, plugin_id, external_key)
+  VALUES (v_alice_uid, v_plugin_id, v_triage_key)
+  ON CONFLICT (plugin_id, external_key) DO NOTHING;
 
   SELECT count(*) INTO v_cnt
   FROM ingest.email_triage
-  WHERE owner_user_id = v_alice_uid AND source_id = v_source_id AND external_key = v_triage_key;
+  WHERE owner_user_id = v_alice_uid AND plugin_id = v_plugin_id AND external_key = v_triage_key;
   IF v_cnt <> 1 THEN
     RAISE EXCEPTION 'FAIL: myctx_user could not SELECT inserted ingest.email_triage row';
   END IF;
@@ -327,8 +327,8 @@ BEGIN
   -- Reject raw/non-hash external_key
   v_blocked := FALSE;
   BEGIN
-    INSERT INTO ingest.email_triage (owner_user_id, source_id, external_key)
-    VALUES (v_alice_uid, v_source_id, 'Subject: Confidential Bank Statement');
+    INSERT INTO ingest.email_triage (owner_user_id, plugin_id, external_key)
+    VALUES (v_alice_uid, v_plugin_id, 'Subject: Confidential Bank Statement');
   EXCEPTION WHEN check_violation THEN
     v_blocked := TRUE;
   END;
@@ -336,22 +336,22 @@ BEGIN
     RAISE EXCEPTION 'FAIL: raw external_key was accepted into ingest.email_triage';
   END IF;
 
-  -- Reject cross-source external_key (valid format, wrong source_id prefix)
+  -- Reject cross-plugin external_key (valid format, wrong plugin_id prefix)
   v_blocked := FALSE;
   BEGIN
-    INSERT INTO ingest.email_triage (owner_user_id, source_id, external_key)
-    VALUES (v_alice_uid, v_source_id, 'email:00000000000000000000000000000000:0123456789abcdef01234567');
+    INSERT INTO ingest.email_triage (owner_user_id, plugin_id, external_key)
+    VALUES (v_alice_uid, v_plugin_id, 'email:00000000000000000000000000000000:0123456789abcdef01234567');
   EXCEPTION WHEN check_violation THEN
     v_blocked := TRUE;
   END;
   IF NOT v_blocked THEN
-    RAISE EXCEPTION 'FAIL: cross-source external_key was accepted into ingest.email_triage';
+    RAISE EXCEPTION 'FAIL: cross-plugin external_key was accepted into ingest.email_triage';
   END IF;
 
   -- Reject UPDATE on ingest.email_triage (least-privilege: SELECT, INSERT, DELETE ONLY)
   v_blocked := FALSE;
   BEGIN
-    UPDATE ingest.email_triage SET dismissed_at = now() WHERE source_id = v_source_id;
+    UPDATE ingest.email_triage SET dismissed_at = now() WHERE plugin_id = v_plugin_id;
   EXCEPTION WHEN insufficient_privilege THEN
     v_blocked := TRUE;
   END;
@@ -360,14 +360,14 @@ BEGIN
   END IF;
 
   -- DELETE succeeds for undismiss
-  DELETE FROM ingest.email_triage WHERE owner_user_id = v_alice_uid AND source_id = v_source_id AND external_key = v_triage_key;
-  SELECT count(*) INTO v_cnt FROM ingest.email_triage WHERE source_id = v_source_id;
+  DELETE FROM ingest.email_triage WHERE owner_user_id = v_alice_uid AND plugin_id = v_plugin_id AND external_key = v_triage_key;
+  SELECT count(*) INTO v_cnt FROM ingest.email_triage WHERE plugin_id = v_plugin_id;
   IF v_cnt <> 0 THEN
     RAISE EXCEPTION 'FAIL: myctx_user DELETE from ingest.email_triage did not remove row';
   END IF;
 
-  -- ON DELETE CASCADE removes triage rows when parent source is deleted
-  INSERT INTO ingest.sources (owner_user_id, name, kind, config, login)
+  -- ON DELETE CASCADE removes triage rows when parent plugin is deleted
+  INSERT INTO ingest.plugins (owner_user_id, name, kind, config, login)
   VALUES (
     v_alice_uid,
     'Cascade Test Mailbox',
@@ -375,14 +375,14 @@ BEGIN
     '{"host":"imap.example.com","port":993,"folders":["INBOX"]}'::jsonb,
     decode('02' || repeat('00', 48), 'hex')
   )
-  RETURNING id INTO v_source_id_2;
+  RETURNING id INTO v_plugin_id_2;
 
-  v_triage_key2 := 'email:' || replace(v_source_id_2::text, '-', '') || ':abcdef0123456789abcdef01';
-  INSERT INTO ingest.email_triage (owner_user_id, source_id, external_key)
-  VALUES (v_alice_uid, v_source_id_2, v_triage_key2);
+  v_triage_key2 := 'email:' || replace(v_plugin_id_2::text, '-', '') || ':abcdef0123456789abcdef01';
+  INSERT INTO ingest.email_triage (owner_user_id, plugin_id, external_key)
+  VALUES (v_alice_uid, v_plugin_id_2, v_triage_key2);
 
-  DELETE FROM ingest.sources WHERE id = v_source_id_2;
-  SELECT count(*) INTO v_cnt FROM ingest.email_triage WHERE source_id = v_source_id_2;
+  DELETE FROM ingest.plugins WHERE id = v_plugin_id_2;
+  SELECT count(*) INTO v_cnt FROM ingest.email_triage WHERE plugin_id = v_plugin_id_2;
   IF v_cnt <> 0 THEN
     RAISE EXCEPTION 'FAIL: ON DELETE CASCADE did not remove ingest.email_triage rows';
   END IF;
@@ -522,9 +522,9 @@ BEGIN
     RAISE EXCEPTION 'FAIL: t_mcp_bob read mcp.web_sessions';
   END IF;
 
-  SELECT count(*) INTO v_cnt FROM ingest.sources;
+  SELECT count(*) INTO v_cnt FROM ingest.plugins;
   IF v_cnt <> 0 THEN
-    RAISE EXCEPTION 'FAIL: t_mcp_bob saw t_mcp_alice source through proxy';
+    RAISE EXCEPTION 'FAIL: t_mcp_bob saw t_mcp_alice plugin through proxy';
   END IF;
 
   -- 5. RESET ROLE + clear GUCs (end of tx / after_release): returns to myctx_mcp with zero privilege on context.*

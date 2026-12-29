@@ -157,7 +157,7 @@ impl DbPools {
         self.extraction_work.notified().await;
     }
 
-    /// Raw main pool - ONLY for `mcp.*` queries, `ingest.sources_to_sync()` and `/readyz`.
+    /// Raw main pool - ONLY for `mcp.*` queries, `ingest.plugins_to_sync()` and `/readyz`.
     /// Never use this directly for `context.*` or `ingest.*` tables; use `with_read_tx` or
     /// `with_write_tx`.
     pub fn main_pool(&self) -> &PgPool {

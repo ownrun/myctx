@@ -218,7 +218,7 @@ and nobody has to search:
 | `records` | `04_records`, `06_links`, `07_history`, `13_quotas`, `16_trash` | `records` |
 | `transfers` | `15_transfers`, and `context.blobs` from `08_files` | `transfers` |
 | `search` | `11_search`, `12_embeddings` | `search` |
-| `plugins` | `14_plugins`, today `14_sources` | `plugins` |
+| `plugins` | `14_plugins` | `plugins` |
 
 **Each topic has one owner.** Only that service changes its tables or calls its functions
 that change something. Everyone may read. Only `myctx-admin` may change all of them, because

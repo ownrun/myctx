@@ -11,7 +11,7 @@ use myctx_plugin_api::{
     Wording,
 };
 use myctx_types::{
-    BoxFuture, ExternalKey, ImapFolder, ImapMessageFetchRef, SourceKind, SourceUuid, SyncPart,
+    BoxFuture, ExternalKey, ImapFolder, ImapMessageFetchRef, PluginKind, PluginUuid, SyncPart,
     ValidationError,
 };
 use serde_json::{Map, Value};
@@ -23,14 +23,14 @@ use crate::email::{
 };
 use crate::group::{Listed, group_into_conversations};
 use crate::login::ImapCredentials;
-use crate::settings::{ImapCursor, ImapSourceConfig};
+use crate::settings::{ImapCursor, ImapPluginConfig};
 
 const MAX_ATTACHMENT_INDICES: usize = 64;
 
 static WORDING: Wording = Wording {
-    not_found: "Email source not found.",
-    other_kind: "Source is not an IMAP email connector.",
-    paused: "Email source is disabled; enable it in /sources before accessing emails.",
+    not_found: "Email plugin not found.",
+    other_kind: "This plugin is not a mailbox.",
+    paused: "The mailbox is paused. Turn it on in Settings before you open its mails.",
     login_locked: "Unable to unlock saved mailbox credentials.",
     login_lost: "Unable to decrypt existing credentials; please enter a new password.",
     login_for_other_server: "Password must be re-entered when changing IMAP host, port, or TLS mode.",
@@ -49,7 +49,7 @@ impl MailPlugin {
 }
 
 /// What nearly every call needs, in the types of this crate.
-fn open(connection: &Connection<'_>) -> Result<(ImapSourceConfig, ImapCredentials), PluginError> {
+fn open(connection: &Connection<'_>) -> Result<(ImapPluginConfig, ImapCredentials), PluginError> {
     Ok((connection.settings()?, connection.login.read()?))
 }
 
@@ -62,8 +62,8 @@ fn source<'a>(connection: &Connection<'a>, login: &'a ImapCredentials) -> EmailS
 }
 
 impl Plugin for MailPlugin {
-    fn kind(&self) -> SourceKind {
-        SourceKind::Imap
+    fn kind(&self) -> PluginKind {
+        PluginKind::Imap
     }
 
     fn wording(&self) -> &'static Wording {
@@ -75,15 +75,15 @@ impl Plugin for MailPlugin {
     }
 
     fn check_settings(&self, entered: Value) -> Result<Settings, PluginError> {
-        let mut settings: ImapSourceConfig = serde_json::from_value(entered)
+        let mut settings: ImapPluginConfig = serde_json::from_value(entered)
             .map_err(|err| PluginError::Invalid(format!("Invalid mailbox settings: {err}.")))?;
         settings.validate_and_normalize()?;
         settings.settings()
     }
 
     fn read_settings(&self, saved: Value) -> Result<Settings, PluginError> {
-        serde_json::from_value::<ImapSourceConfig>(saved)
-            .map_err(|err| anyhow::anyhow!("invalid ingest.sources.config IMAP JSON: {err}"))?
+        serde_json::from_value::<ImapPluginConfig>(saved)
+            .map_err(|err| anyhow::anyhow!("invalid ingest.plugins.config IMAP JSON: {err}"))?
             .settings()
     }
 
@@ -320,17 +320,17 @@ impl Plugin for MailPlugin {
         })
     }
 
-    fn key(&self, source: SourceUuid, named: &Named) -> Result<ExternalKey, PluginError> {
+    fn key(&self, plugin: PluginUuid, named: &Named) -> Result<ExternalKey, PluginError> {
         let wrong = || {
             PluginError::Invalid(
-                "Invalid `external_key`: expected source-bound `email:<source32>:<hash24>` key."
+                "Invalid `external_key`: expected plugin-bound `email:<plugin32>:<hash24>` key."
                     .to_owned(),
             )
         };
         let Named::Key(key) = named else {
             return Err(wrong());
         };
-        key.strip_prefix(&format!("email:{}:", source.as_uuid().simple()))
+        key.strip_prefix(&format!("email:{}:", plugin.as_uuid().simple()))
             .filter(|hash| {
                 hash.len() == 24
                     && hash
@@ -416,7 +416,7 @@ impl FindsNew for MailPlugin {
                 .map(|message| {
                     let uid = message.uid;
                     last_uid = last_uid.max(Some(uid));
-                    let (source_id, name) = (connection.id, connection.name.clone());
+                    let (plugin_id, name) = (connection.id, connection.name.clone());
                     let (settings, username) = (settings.clone(), username.clone());
                     let (folder, max_file_bytes) = (folder.clone(), limits.max_file_bytes);
                     Ok(NewItem {
@@ -428,7 +428,7 @@ impl FindsNew for MailPlugin {
                                 parse_rfc5322(&raw, settings.save_attachments, max_file_bytes)
                             else {
                                 tracing::warn!(
-                                    %source_id,
+                                    %plugin_id,
                                     %folder,
                                     %uid,
                                     bytes = raw.len(),
@@ -437,7 +437,7 @@ impl FindsNew for MailPlugin {
                                 return Ok(Found::Unreadable);
                             };
                             let source = EmailSource {
-                                id: source_id,
+                                id: plugin_id,
                                 name: &name,
                                 account_username: &username,
                             };

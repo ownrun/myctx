@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_console_api::sources::SourceKindWire;
+use myctx_console_api::plugins::PluginKindWire;
 use myctx_types::{CircleName, SpaceName};
 
 use super::state::{AppState, SignedInSession};
@@ -25,8 +25,8 @@ pub(super) fn PrimaryRail(
     drawer_mode: bool,
     is_settings_rail: Memo<bool>,
     can_import: Signal<bool>,
-    has_source_errors: Signal<bool>,
-    has_non_imap_source: Signal<bool>,
+    has_plugin_errors: Signal<bool>,
+    has_non_imap_plugin: Signal<bool>,
 ) -> impl IntoView {
     let api_for_space_tags = session.api.clone();
     let toggle_space_expand = Callback::new(move |space_name: SpaceName| {
@@ -144,7 +144,7 @@ pub(super) fn PrimaryRail(
     let acc_initial = session.account_initial;
     let acc_label = session.account_label;
     let retry_tok = StoredValue::new(session.csrf_token);
-    let sources_enabled = session.sources_enabled;
+    let plugins_enabled = session.plugins_enabled;
     let rail_aside_ref = if drawer_mode {
         state.sidebar_ref
     } else {
@@ -203,7 +203,7 @@ pub(super) fn PrimaryRail(
                 </div>
             </div>
 
-            <nav class="rail-nav-scroll" aria-label="Library, spaces, connectors and AI access">
+            <nav class="rail-nav-scroll" aria-label="Library, spaces, plugins and AI access">
                 <div class="rail-group">
                     <div class="rail-group-label">"Library"</div>
                     <button
@@ -405,7 +405,7 @@ pub(super) fn PrimaryRail(
                                                                                         query: None,
                                                                                         tags: vec![t_click.clone()],
                                                                                         origin: None,
-                                                                                        source_prefix: None,
+                                                                                        plugin_prefix: None,
                                                                                         sort: None,
                                                                                         expiring: false,
                                                                                         archived: false,
@@ -435,13 +435,13 @@ pub(super) fn PrimaryRail(
 
                 <Show when=move || can_import.get()>
                     <div class="rail-group">
-                        <div class="rail-group-label">"Connectors"</div>
+                        <div class="rail-group-label">"Plugins"</div>
                         <div class="rail-space-node">
                             <div
                                 class="rail-space-row"
                                 class:rail-nav-item-active=move || matches!(
                                     state.route.get(),
-                                    ConsoleRoute::Feed { source: None, .. }
+                                    ConsoleRoute::Feed { plugin: None, .. }
                                 )
                             >
                                 <button
@@ -451,9 +451,9 @@ pub(super) fn PrimaryRail(
                                     aria-expanded=move || if state.feed_expanded.get() { "true" } else { "false" }
                                     aria-label=move || {
                                         if state.feed_expanded.get() {
-                                            "Collapse connected sources"
+                                            "Collapse connected plugins"
                                         } else {
-                                            "Expand connected sources"
+                                            "Expand connected plugins"
                                         }
                                     }
                                     on:click=move |_| state.set_feed_expanded.update(|v| *v = !*v)
@@ -464,14 +464,14 @@ pub(super) fn PrimaryRail(
                                     type="button"
                                     class="rail-space-trigger"
                                     on:click=move |_| state.navigate(ConsoleRoute::Feed {
-                                        source: None,
+                                        plugin: None,
                                         status: FeedStatusFilter::New,
                                         query: None,
                                         link: None,
                                     })
                                 >
                                     <span class="rail-nav-left">
-                                        {move || if has_non_imap_source.get() {
+                                        {move || if has_non_imap_plugin.get() {
                                             view! { <Icon name=IconName::Layers size=IconSize::Sm /> }.into_any()
                                         } else {
                                             view! { <Icon name=IconName::Mail size=IconSize::Sm /> }.into_any()
@@ -481,9 +481,9 @@ pub(super) fn PrimaryRail(
                                 </button>
                             </div>
                             <Show when=move || state.feed_expanded.get()>
-                                <div class="rail-space-children" role="group" aria-label="Connected connectors">
+                                <div class="rail-space-children" role="group" aria-label="Connected plugins">
                                     <For
-                                        each=move || state.sources.get()
+                                        each=move || state.plugins.get()
                                         key=|src| {
                                             (
                                                 src.id,
@@ -495,17 +495,17 @@ pub(super) fn PrimaryRail(
                                         children=move |src| {
                                             let sid = src.id;
                                             let has_err = src.last_error.is_some();
-                                            let is_pl = src.kind == SourceKindWire::Paperless;
+                                            let is_pl = src.kind == PluginKindWire::Paperless;
                                             view! {
                                                 <button
                                                     type="button"
                                                     class="rail-child-item"
                                                     class:rail-nav-item-active=move || matches!(
                                                         state.route.get(),
-                                                        ConsoleRoute::Feed { source: Some(id), .. } if id == sid
+                                                        ConsoleRoute::Feed { plugin: Some(id), .. } if id == sid
                                                     )
                                                     on:click=move |_| state.navigate(ConsoleRoute::Feed {
-                                                        source: Some(sid),
+                                                        plugin: Some(sid),
                                                         status: FeedStatusFilter::New,
                                                         query: None,
                                                         link: None,
@@ -585,8 +585,8 @@ pub(super) fn PrimaryRail(
                         <span class="rail-account-name">{acc_label.clone()}</span>
                     </span>
                     <span class="rail-account-end">
-                        <Show when=move || sources_enabled && has_source_errors.get()>
-                            <span class="status-dot status-dot-err" aria-label="Source has sync error"></span>
+                        <Show when=move || plugins_enabled && has_plugin_errors.get()>
+                            <span class="status-dot status-dot-err" aria-label="Plugin has sync error"></span>
                         </Show>
                         <span class="rail-account-gear" aria-hidden="true">
                             <Icon name=IconName::Settings size=IconSize::Sm />
@@ -692,8 +692,8 @@ fn PrefixTree(state: AppState, space: SpaceName) -> impl IntoView {
 #[component]
 pub(super) fn SettingsRail(
     state: AppState,
-    sources_enabled: bool,
-    has_source_errors: Signal<bool>,
+    plugins_enabled: bool,
+    has_plugin_errors: Signal<bool>,
     on_logout: Callback<()>,
 ) -> impl IntoView {
     view! {
@@ -733,22 +733,22 @@ pub(super) fn SettingsRail(
                             <span class="rail-nav-label">"Account"</span>
                         </span>
                     </button>
-                    {sources_enabled.then(|| view! {
+                    {plugins_enabled.then(|| view! {
                         <button
                             type="button"
                             class="rail-nav-item"
                             class:rail-nav-item-active=move || matches!(
                                 state.route.get(),
-                                ConsoleRoute::Settings(SettingsRoute { tab: SettingsTab::Sources, .. })
+                                ConsoleRoute::Settings(SettingsRoute { tab: SettingsTab::Plugins, .. })
                             )
-                            on:click=move |_| state.navigate(ConsoleRoute::Settings(SettingsRoute::sources(None)))
+                            on:click=move |_| state.navigate(ConsoleRoute::Settings(SettingsRoute::plugins(None)))
                         >
                             <span class="rail-nav-left">
                                 <Icon name=IconName::Mail size=IconSize::Sm />
-                                <span class="rail-nav-label">"Connectors"</span>
+                                <span class="rail-nav-label">"Plugins"</span>
                             </span>
-                            <Show when=move || has_source_errors.get()>
-                                <span class="status-dot status-dot-err" aria-label="Connector has sync error"></span>
+                            <Show when=move || has_plugin_errors.get()>
+                                <span class="status-dot status-dot-err" aria-label="Plugin has sync error"></span>
                             </Show>
                         </button>
                     })}

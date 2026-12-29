@@ -11,7 +11,7 @@ use myctx_types::{RecordUuid, SpaceName};
 use super::email::ParsedEmailBody;
 use super::model::{
     DocPanel, build_heading_ancestors, default_inspector_open, load_initial_inspector_open,
-    save_inspector_open_pref, source_prefix_from_external_key,
+    plugin_prefix_from_external_key, save_inspector_open_pref,
 };
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::routes::ConsoleRoute;
@@ -327,7 +327,7 @@ pub(super) fn ReaderInspector(
                             let ext_key = doc.external_key;
                             let src_prefix = ext_key
                                 .as_deref()
-                                .and_then(source_prefix_from_external_key);
+                                .and_then(plugin_prefix_from_external_key);
                             view! {
                                 <>
                                     {(file_count > 0).then(|| view! {
@@ -457,7 +457,7 @@ pub(super) fn ReaderInspector(
                                             {ext_key.map(|ek| {
                                                 let is_email_key = ek.starts_with("email:");
                                                 let pfx_opt = is_email_key.then(|| src_prefix.clone()).flatten();
-                                                let prop_key = if pfx_opt.is_some() { "Source" } else { "Item key" };
+                                                let prop_key = if pfx_opt.is_some() { "Plugin" } else { "Item key" };
                                                 view! {
                                                     <div class="insp-prop-row">
                                                         <span class="insp-prop-key">{prop_key}</span>
@@ -474,7 +474,7 @@ pub(super) fn ReaderInspector(
                                                                                 query: None,
                                                                                 tags: Vec::new(),
                                                                                 origin: None,
-                                                                                source_prefix: Some(pfx.clone()),
+                                                                                plugin_prefix: Some(pfx.clone()),
                                                                                 sort: None,
                                                                                 expiring: false,
                                                                                 archived: false,
@@ -510,7 +510,7 @@ pub(super) fn ReaderInspector(
                                                                         query: None,
                                                                         tags: vec![t_click.clone()],
                                                                         origin: None,
-                                                                        source_prefix: None,
+                                                                        plugin_prefix: None,
                                                                         sort: None,
                                                                         expiring: false,
                                                                         archived: false,
@@ -633,7 +633,7 @@ pub(super) fn ReaderInspector(
                                                         })}
                                                         {env.source.map(|v| view! {
                                                             <div class="insp-email-row">
-                                                                <span class="insp-prop-key">"Source"</span>
+                                                                <span class="insp-prop-key">"Plugin"</span>
                                                                 <span class="insp-prop-muted">{v}</span>
                                                             </div>
                                                         })}

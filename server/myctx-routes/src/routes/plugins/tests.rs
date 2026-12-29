@@ -1,6 +1,6 @@
 use anyhow::Context as _;
 use jiff::Timestamp;
-use myctx_types::{SealedValue, SourceName, SourceUuid};
+use myctx_types::{PluginName, PluginUuid, SealedValue};
 use uuid::Uuid;
 
 use super::*;
@@ -11,15 +11,15 @@ fn sealed_login() -> anyhow::Result<SealedValue> {
 }
 
 #[tokio::test]
-async fn source_view_serializes_expected_fields_without_credentials() -> anyhow::Result<()> {
+async fn plugin_view_serializes_expected_fields_without_credentials() -> anyhow::Result<()> {
     let owner_user_id = UserId::from_non_nil(Uuid::now_v7())?;
-    let src = SourceRecord {
-        id: SourceUuid::now_v7(),
+    let src = PluginRecord {
+        id: PluginUuid::now_v7(),
         owner_user_id,
-        kind: SourceKind::Imap,
-        name: SourceName::try_new("Personal Gmail")?,
+        kind: PluginKind::Imap,
+        name: PluginName::try_new("Personal Gmail")?,
         settings: test_connections()?.check_settings(
-            SourceKind::Imap,
+            PluginKind::Imap,
             serde_json::json!({
                 "host": "imap.gmail.com",
                 "folders": ["INBOX"],
@@ -39,7 +39,7 @@ async fn source_view_serializes_expected_fields_without_credentials() -> anyhow:
         created_at: Timestamp::now(),
         updated_at: Timestamp::now(),
     };
-    let view = source_view(&src, Some("alice@gmail.com".to_string()))?;
+    let view = plugin_view(&src, Some("alice@gmail.com".to_string()))?;
     let json = serde_json::to_value(&view)?;
     assert_eq!(json["name"], "Personal Gmail");
     assert_eq!(json["host"], "imap.gmail.com");
@@ -84,16 +84,16 @@ async fn source_view_serializes_expected_fields_without_credentials() -> anyhow:
 }
 
 #[tokio::test]
-async fn paperless_source_view_hides_credentials() -> anyhow::Result<()> {
-    let src_id = SourceUuid::now_v7();
+async fn paperless_plugin_view_hides_credentials() -> anyhow::Result<()> {
+    let src_id = PluginUuid::now_v7();
     let owner_user_id = UserId::from_non_nil(Uuid::now_v7())?;
-    let pl_src = SourceRecord {
+    let pl_src = PluginRecord {
         id: src_id,
         owner_user_id,
-        kind: SourceKind::Paperless,
-        name: SourceName::try_new("Home Paperless")?,
+        kind: PluginKind::Paperless,
+        name: PluginName::try_new("Home Paperless")?,
         settings: test_connections()?.check_settings(
-            SourceKind::Paperless,
+            PluginKind::Paperless,
             serde_json::json!({
                 "base_url": "https://paperless.example.com",
                 "default_tags": ["docs"],
@@ -112,7 +112,7 @@ async fn paperless_source_view_hides_credentials() -> anyhow::Result<()> {
         created_at: Timestamp::now(),
         updated_at: Timestamp::now(),
     };
-    let view = source_view(&pl_src, None)?;
+    let view = plugin_view(&pl_src, None)?;
     let view_json = serde_json::to_value(&view)?;
     assert_eq!(view_json["kind"], "paperless");
     assert_eq!(view_json["base_url"], "https://paperless.example.com");

@@ -1,7 +1,7 @@
 use leptos::prelude::*;
 use myctx_console_api::search::ContentOverviewResponse;
 use myctx_types::{
-    DocumentSortOrder, OriginFilter, RecordPrefix, RecordUuid, SourcePrefix, SourceUuid, SpaceName,
+    DocumentSortOrder, OriginFilter, PluginPrefix, PluginUuid, RecordPrefix, RecordUuid, SpaceName,
 };
 
 use super::auth_views::FlashBanner;
@@ -37,7 +37,7 @@ pub(super) fn SignedInRouteView(
         let token = session.csrf_token.clone();
         move |()| state.load_overview(token.clone())
     });
-    let on_sources_mutated = Callback::new({
+    let on_plugins_mutated = Callback::new({
         let token = session.csrf_token.clone();
         move |()| state.load_overview(token.clone())
     });
@@ -78,9 +78,9 @@ pub(super) fn SignedInRouteView(
         _ => None,
     })
     .into();
-    let doc_source_prefix: Signal<Option<SourcePrefix>> =
+    let doc_plugin_prefix: Signal<Option<PluginPrefix>> =
         Memo::new(move |_| match state.route.get() {
-            ConsoleRoute::Documents { source_prefix, .. } => source_prefix,
+            ConsoleRoute::Documents { plugin_prefix, .. } => plugin_prefix,
             _ => None,
         })
         .into();
@@ -103,8 +103,8 @@ pub(super) fn SignedInRouteView(
     let files_filter: Signal<FilesFilter> =
         Memo::new(move |_| FilesFilter::from_route(state.route.get())).into();
 
-    let feed_source_id: Signal<Option<SourceUuid>> = Memo::new(move |_| match state.route.get() {
-        ConsoleRoute::Feed { source, .. } => source,
+    let feed_plugin_id: Signal<Option<PluginUuid>> = Memo::new(move |_| match state.route.get() {
+        ConsoleRoute::Feed { plugin, .. } => plugin,
         _ => None,
     })
     .into();
@@ -168,13 +168,13 @@ pub(super) fn SignedInRouteView(
                     <DocumentsView
                         api=api
                         overview=overview_ok
-                        sources_enabled=session.sources_enabled
+                        plugins_enabled=session.plugins_enabled
                         space=doc_space
                         prefix=doc_prefix
                         query=doc_query
                         tags=doc_tags
                         origin=doc_origin
-                        source_prefix=doc_source_prefix
+                        plugin_prefix=doc_plugin_prefix
                         sort=doc_sort
                         expiring=doc_expiring
                         archived=doc_archived
@@ -318,12 +318,12 @@ pub(super) fn SignedInRouteView(
                 }
                 .into_any(),
                 ActivePage::Feed => {
-                    if !session.sources_enabled {
+                    if !session.plugins_enabled {
                         return view! {
                             <div class="collection-canvas">
                                 <EmptyState
-                                    title="Connectors are disabled"
-                                    description="Connectors are not enabled on this server."
+                                    title="Plugins are disabled"
+                                    description="Plugins are not enabled on this server."
                                 >
                                     <button
                                         type="button"
@@ -340,8 +340,8 @@ pub(super) fn SignedInRouteView(
                     view! {
                         <FeedView
                             api=api
-                            sources=state.sources
-                            selected_source_id=feed_source_id
+                            plugins=state.plugins
+                            selected_plugin_id=feed_plugin_id
                             status_filter=feed_status
                             route_query=feed_query
                             route_link_id=feed_link_id
@@ -349,17 +349,17 @@ pub(super) fn SignedInRouteView(
                             target_space=session.target_space.clone()
                             on_update_route=Callback::new(move |params: FeedRouteParams| {
                                 state.replace_route(ConsoleRoute::Feed {
-                                    source: params.source,
+                                    plugin: params.plugin,
                                     status: params.status,
                                     query: params.query,
                                     link: params.link,
                                 });
                             })
                             on_open_doc=Callback::new(move |id| state.navigate(ConsoleRoute::document(id)))
-                            on_open_sources_settings=Callback::new(move |()| {
-                                state.navigate(ConsoleRoute::Settings(SettingsRoute::sources(None)));
+                            on_open_plugins_settings=Callback::new(move |()| {
+                                state.navigate(ConsoleRoute::Settings(SettingsRoute::plugins(None)));
                             })
-                            on_imported_doc=on_sources_mutated
+                            on_imported_doc=on_plugins_mutated
                             on_flash=app_on_flash
                             on_auth_err=move |err| state.handle_auth_error(err)
                         />
@@ -386,10 +386,10 @@ pub(super) fn SignedInRouteView(
                         api=api
                         username=session.username.clone()
                         display_name=session.raw_display_name.clone()
-                        sources_enabled=session.sources_enabled
-                        sources=state.sources
-                        set_sources=state.set_sources
-                        source_defaults=session.source_defaults.clone()
+                        plugins_enabled=session.plugins_enabled
+                        plugins=state.plugins
+                        set_plugins=state.set_plugins
+                        plugin_defaults=session.plugin_defaults.clone()
                         target_space=session.target_space.clone()
                         pending_draft=state.pending_draft
                         set_pending_draft=state.set_pending_draft
@@ -399,15 +399,15 @@ pub(super) fn SignedInRouteView(
                             state.replace_route(ConsoleRoute::Settings(next));
                         })
                         on_navigate=on_navigate
-                        on_open_feed_source=Callback::new(move |source| {
+                        on_open_feed_plugin=Callback::new(move |plugin| {
                             state.navigate(ConsoleRoute::Feed {
-                                source,
+                                plugin,
                                 status: FeedStatusFilter::New,
                                 query: None,
                                 link: None,
                             });
                         })
-                        on_sources_synced=on_sources_mutated
+                        on_plugins_synced=on_plugins_mutated
                         on_signed_out=on_signed_out
                         on_pending_count=Callback::new(move |count| state.set_open_question_count.set(count))
                         theme=state.theme
@@ -448,7 +448,7 @@ pub(super) fn AppOverlays(
     can_import: Signal<bool>,
 ) -> impl IntoView {
     let api_for_palette = session.api;
-    let sources_enabled = session.sources_enabled;
+    let plugins_enabled = session.plugins_enabled;
 
     view! {
         <Show when=move || state.palette_open.get()>
@@ -456,7 +456,7 @@ pub(super) fn AppOverlays(
                 api=api_for_palette.clone()
                 overview=overview_ok
                 recent_documents=state.recent_documents.into()
-                sources_enabled=sources_enabled
+                plugins_enabled=plugins_enabled
                 can_import=can_import
                 preview_handoff=state.preview_handoff
                 on_close=Callback::new(move |()| state.set_palette_open.set(false))
@@ -468,7 +468,7 @@ pub(super) fn AppOverlays(
                         query: Some(q),
                         tags: Vec::new(),
                         origin: None,
-                        source_prefix: None,
+                        plugin_prefix: None,
                         sort: None,
                         expiring: false,
                         archived: false,
@@ -476,7 +476,7 @@ pub(super) fn AppOverlays(
                 })
                 on_search_email=Callback::new(move |q: String| {
                     state.navigate(ConsoleRoute::Feed {
-                        source: None,
+                        plugin: None,
                         status: FeedStatusFilter::All,
                         query: Some(q),
                         link: None,

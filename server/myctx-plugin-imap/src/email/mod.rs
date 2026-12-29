@@ -7,7 +7,7 @@ pub use document::{
     compute_external_key, compute_external_key_from_message_id, prepare_email_document,
     prepare_email_document_for_import,
 };
-use myctx_types::SourceUuid;
+use myctx_types::PluginUuid;
 pub use thread::{
     ThreadIdMember, compute_thread_id_for_sorted_members, keys_of_message,
     prepare_email_thread_document_for_import,
@@ -16,7 +16,7 @@ pub use thread::{
 /// Mailbox attribution shared by single-message and thread imports.
 #[derive(Clone, Copy)]
 pub struct EmailSource<'a> {
-    pub id: SourceUuid,
+    pub id: PluginUuid,
     pub name: &'a str,
     pub account_username: &'a str,
 }

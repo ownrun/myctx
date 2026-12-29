@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use myctx_db::db::DbPools;
-use myctx_plugins::{Connections, Plugins, SourceDraft};
+use myctx_plugins::{Connections, PluginDraft, Plugins};
 use myctx_schema_tests::isolated;
 use myctx_types::UserId;
 use sqlx::PgPool;
@@ -24,20 +24,20 @@ async fn only_the_owner_can_consume_a_draft_once_across_replicas() -> Result<()>
             .map(|pools| Connections::new(pools, Plugins::new([])));
         let owner = UserId::from_non_nil(db.create_user("alice").await?)?;
         let other = UserId::from_non_nil(db.create_user("bob").await?)?;
-        let (draft, _) = SourceDraft {
+        let (draft, _) = PluginDraft {
             name: Some("Shared draft".into()),
             ..Default::default()
         }
         .mint(&first, owner)
         .await?;
         assert!(
-            SourceDraft::consume(&second, other, &draft)
+            PluginDraft::consume(&second, other, &draft)
                 .await?
                 .is_none()
         );
         let (a, b) = tokio::try_join!(
-            SourceDraft::consume(&second, owner, &draft),
-            SourceDraft::consume(&first, owner, &draft)
+            PluginDraft::consume(&second, owner, &draft),
+            PluginDraft::consume(&first, owner, &draft)
         )?;
         assert_ne!(a.is_some(), b.is_some());
         assert_eq!(

@@ -85,7 +85,7 @@ pub(crate) async fn limit_changes(
                     "It can also create and share records, as far as its sign-in allows.".into(),
                 );
             }
-            lines.push("It can also use your sources, as far as its sign-in allows.".into());
+            lines.push("It can also use your plugins, as far as its sign-in allows.".into());
         }
         // By ID, because two records can have the same title.
         (_, true) if !now.selected || was != will => {

@@ -6,7 +6,7 @@ use jiff::civil::date;
 use myctx_plugins::sync::old_items::{mail_of, scan_of};
 use myctx_types::{
     AuditReason, DocumentTitle, ImapFolder, ImapTlsMode, ImapUid, ImapUidValidity, LinkRelation,
-    RecordUuid, ShortDescription, SourceName, SpaceName, Tag,
+    PluginName, RecordUuid, ShortDescription, SpaceName, Tag,
 };
 
 use super::*;
@@ -14,7 +14,7 @@ use crate::error::HttpError as _;
 use crate::test_support::test_connections;
 
 /// The settings as the checked JSON has them.
-fn saved<T: serde::de::DeserializeOwned>(change: &SourceChange) -> anyhow::Result<T> {
+fn saved<T: serde::de::DeserializeOwned>(change: &PluginChange) -> anyhow::Result<T> {
     Ok(serde_json::from_value(change.settings.saved.clone())?)
 }
 
@@ -25,15 +25,15 @@ fn item(request: &ImportRequest) -> anyhow::Result<&ItemRef> {
     Ok(item)
 }
 
-fn new_login(change: SourceChange) -> anyhow::Result<serde_json::Value> {
+fn new_login(change: PluginChange) -> anyhow::Result<serde_json::Value> {
     let LoginChange::New(login) = change.login else {
         anyhow::bail!("expected a new login");
     };
     Ok(serde_json::from_slice(login.as_json())?)
 }
 
-fn sample_payload() -> anyhow::Result<SourcePayload> {
-    let mut payload = SourcePayload::new(SourceName::try_new("Alice Private Inbox")?);
+fn sample_payload() -> anyhow::Result<PluginPayload> {
+    let mut payload = PluginPayload::new(PluginName::try_new("Alice Private Inbox")?);
     payload.host = "IMAP.GMAIL.COM".to_string();
     payload.port = 993;
     payload.tls_mode = ImapTlsMode::Implicit;
@@ -52,7 +52,7 @@ fn sample_payload() -> anyhow::Result<SourcePayload> {
 }
 
 #[test]
-fn source_payload_debug_redacts_password_and_api_token() -> anyhow::Result<()> {
+fn plugin_payload_debug_redacts_password_and_api_token() -> anyhow::Result<()> {
     let mut payload = sample_payload()?;
     payload.api_token = "plx-super-secret-token".to_string();
     let dbg = format!("{payload:?}");
@@ -64,16 +64,16 @@ fn source_payload_debug_redacts_password_and_api_token() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
-async fn parse_source_payload_validates_fields_and_password_requirement() -> anyhow::Result<()> {
+async fn parse_plugin_payload_validates_fields_and_password_requirement() -> anyhow::Result<()> {
     let connections = test_connections()?;
-    let defaults = SourceDefaults {
+    let defaults = PluginDefaults {
         max_initial_messages: 40,
         poll_interval: Duration::from_secs(420),
     };
 
     // Valid create payload (omitted sync_mode uses supplied default, e.g. SyncMode::Manual)
     let payload = sample_payload()?;
-    let parsed = parse_source_payload(&connections, &payload, &defaults, true, SyncMode::Manual)?;
+    let parsed = parse_plugin_payload(&connections, &payload, &defaults, true, SyncMode::Manual)?;
     assert_eq!(parsed.name, "Alice Private Inbox");
     let parsed_cfg: MailSettings = saved(&parsed)?;
     assert_eq!(parsed_cfg.host, "imap.gmail.com");
@@ -95,7 +95,7 @@ async fn parse_source_payload_validates_fields_and_password_requirement() -> any
     // Explicit sync_mode overrides default; invalid value is rejected at deserialization
     let mut auto_payload = sample_payload()?;
     auto_payload.sync_mode = Some(SyncMode::Auto);
-    let auto_parsed = parse_source_payload(
+    let auto_parsed = parse_plugin_payload(
         &connections,
         &auto_payload,
         &defaults,
@@ -108,18 +108,18 @@ async fn parse_source_payload_validates_fields_and_password_requirement() -> any
     let mut short = sample_payload()?;
     short.max_initial_messages = None;
     short.poll_interval = None;
-    let short = parse_source_payload(&connections, &short, &defaults, true, SyncMode::Manual)?;
+    let short = parse_plugin_payload(&connections, &short, &defaults, true, SyncMode::Manual)?;
     let short: MailSettings = saved(&short)?;
     assert_eq!(short.max_initial_messages, 40);
     assert_eq!(short.poll_interval_secs, 420);
     let mut greedy = sample_payload()?;
     greedy.max_initial_messages = Some(41);
-    let greedy = parse_source_payload(&connections, &greedy, &defaults, true, SyncMode::Manual)?;
+    let greedy = parse_plugin_payload(&connections, &greedy, &defaults, true, SyncMode::Manual)?;
     let greedy: MailSettings = saved(&greedy)?;
     assert_eq!(greedy.max_initial_messages, 40);
 
     assert!(
-        serde_json::from_value::<SourcePayload>(serde_json::json!({
+        serde_json::from_value::<PluginPayload>(serde_json::json!({
             "name": "Bad",
             "sync_mode": "realtime"
         }))
@@ -130,10 +130,10 @@ async fn parse_source_payload_validates_fields_and_password_requirement() -> any
     let mut blank_pw = sample_payload()?;
     blank_pw.password.clear();
     assert!(
-        parse_source_payload(&connections, &blank_pw, &defaults, true, SyncMode::Manual).is_err()
+        parse_plugin_payload(&connections, &blank_pw, &defaults, true, SyncMode::Manual).is_err()
     );
     let edit_parsed =
-        parse_source_payload(&connections, &blank_pw, &defaults, false, SyncMode::Manual)?;
+        parse_plugin_payload(&connections, &blank_pw, &defaults, false, SyncMode::Manual)?;
     assert!(matches!(
         edit_parsed.login,
         LoginChange::Keep { account: Some(_) }
@@ -143,12 +143,12 @@ async fn parse_source_payload_validates_fields_and_password_requirement() -> any
     let mut bad_port = sample_payload()?;
     bad_port.port = 0;
     assert!(
-        parse_source_payload(&connections, &bad_port, &defaults, true, SyncMode::Manual).is_err()
+        parse_plugin_payload(&connections, &bad_port, &defaults, true, SyncMode::Manual).is_err()
     );
 
     // Invalid TLS mode rejected at deserialization
     assert!(
-        serde_json::from_value::<SourcePayload>(serde_json::json!({
+        serde_json::from_value::<PluginPayload>(serde_json::json!({
             "name": "Bad TLS",
             "tls_mode": "plaintext"
         }))
@@ -165,9 +165,9 @@ async fn parse_source_payload_validates_fields_and_password_requirement() -> any
         "include_tags": ["Important"],
         "save_pdf": true
     });
-    let pl_payload: SourcePayload = serde_json::from_value(pl_json)?;
+    let pl_payload: PluginPayload = serde_json::from_value(pl_json)?;
     let pl_parsed =
-        parse_source_payload(&connections, &pl_payload, &defaults, true, SyncMode::Manual)?;
+        parse_plugin_payload(&connections, &pl_payload, &defaults, true, SyncMode::Manual)?;
     let pl_cfg: PaperlessSettings = saved(&pl_parsed)?;
     assert_eq!(pl_cfg.base_url, "https://paperless.example.com");
     assert_eq!(pl_cfg.default_tags, vec!["paperless", "taxes"]);
@@ -181,10 +181,10 @@ async fn parse_source_payload_validates_fields_and_password_requirement() -> any
     let mut pl_no_tok = pl_payload;
     pl_no_tok.api_token.clear();
     assert!(
-        parse_source_payload(&connections, &pl_no_tok, &defaults, true, SyncMode::Manual).is_err()
+        parse_plugin_payload(&connections, &pl_no_tok, &defaults, true, SyncMode::Manual).is_err()
     );
     let pl_edit =
-        parse_source_payload(&connections, &pl_no_tok, &defaults, false, SyncMode::Manual)?;
+        parse_plugin_payload(&connections, &pl_no_tok, &defaults, false, SyncMode::Manual)?;
     assert!(matches!(pl_edit.login, LoginChange::Keep { account: None }));
     Ok(())
 }
@@ -308,7 +308,7 @@ fn email_feed_and_triage_payloads_validate_redact_and_reject_unknown_fields() ->
     let feed_dbg = format!(
         "{:?}",
         EmailFeedPayload {
-            source_id: None,
+            plugin_id: None,
             kind: None,
             folder: Some(ImapFolder::try_new("INBOX")?),
             query: Some("super-secret-tax-id".to_string()),
@@ -324,7 +324,7 @@ fn email_feed_and_triage_payloads_validate_redact_and_reject_unknown_fields() ->
     // Empty object defaults: limit = 30, refresh = false
     let empty: EmailFeedPayload = serde_json::from_str("{}")?;
     let parsed = parse_email_feed_payload(&empty)?;
-    assert!(parsed.source_id.is_none());
+    assert!(parsed.plugin_id.is_none());
     assert!(parsed.folder.is_none());
     assert!(parsed.query.is_none());
     assert!(parsed.before.is_none());
@@ -414,13 +414,13 @@ fn parse_email_preview_payload_validates_and_clamps() -> anyhow::Result<()> {
 
 #[test]
 fn parse_email_import_payload_validates_defaults_tags_and_links() -> anyhow::Result<()> {
-    let source_id = SourceUuid::now_v7();
+    let plugin_id = PluginUuid::now_v7();
     let target_id = RecordUuid::now_v7();
 
     let minimal: EmailImportPayload =
         serde_json::from_str(r#"{"folder":"INBOX","uid":7,"uidvalidity":123,"tags":null}"#)?;
-    let req = parse_email_import_payload(source_id, &minimal)?;
-    assert_eq!(req.source_id, source_id);
+    let req = parse_email_import_payload(plugin_id, &minimal)?;
+    assert_eq!(req.plugin_id, plugin_id);
     let message = mail_of(item(&req)?)?;
     assert_eq!(message.folder.as_str(), "INBOX");
     assert_eq!(message.uid.get(), 7);
@@ -434,7 +434,7 @@ fn parse_email_import_payload_validates_defaults_tags_and_links() -> anyhow::Res
     let blank_title: EmailImportPayload =
         serde_json::from_str(r#"{"folder":"INBOX","uid":7,"uidvalidity":123,"title":" \t "}"#)?;
     assert!(
-        parse_email_import_payload(source_id, &blank_title)?
+        parse_email_import_payload(plugin_id, &blank_title)?
             .options
             .title
             .is_none()
@@ -471,7 +471,7 @@ fn parse_email_import_payload_validates_defaults_tags_and_links() -> anyhow::Res
         link_note: Some(ShortDescription::try_new("  Ticket PDF ")?),
         reason: Some(AuditReason::try_new("  Import flight ticket ")?),
     };
-    let req_full = parse_email_import_payload(source_id, &full)?;
+    let req_full = parse_email_import_payload(plugin_id, &full)?;
     assert_eq!(
         req_full.options.space.as_ref().map(|s| s.as_str()),
         Some("family")
@@ -509,7 +509,7 @@ fn parse_email_import_payload_validates_defaults_tags_and_links() -> anyhow::Res
         link_note: None,
         reason: None,
     };
-    let Err(err) = parse_email_import_payload(source_id, &orphan_link) else {
+    let Err(err) = parse_email_import_payload(plugin_id, &orphan_link) else {
         anyhow::bail!("expected 400 for orphan link_relation");
     };
     assert_eq!(err.status_code(), StatusCode::BAD_REQUEST);
@@ -549,27 +549,27 @@ fn parse_email_import_payload_validates_defaults_tags_and_links() -> anyhow::Res
 
 #[test]
 fn parse_email_import_payload_validates_attachment_indices_and_limit() -> anyhow::Result<()> {
-    let source_id = SourceUuid::now_v7();
+    let plugin_id = PluginUuid::now_v7();
 
     // Explicit null deserializes to None (preserves save_attachments behavior)
     let null_indices: EmailImportPayload = serde_json::from_str(
         r#"{"folder":"INBOX","uid":7,"uidvalidity":123,"attachment_indices":null}"#,
     )?;
-    let req_null = parse_email_import_payload(source_id, &null_indices)?;
+    let req_null = parse_email_import_payload(plugin_id, &null_indices)?;
     assert!(req_null.only_files.is_none());
 
     // Explicit empty array deserializes to Some(vec![])
     let empty_indices: EmailImportPayload = serde_json::from_str(
         r#"{"folder":"INBOX","uid":7,"uidvalidity":123,"attachment_indices":[]}"#,
     )?;
-    let req_empty = parse_email_import_payload(source_id, &empty_indices)?;
+    let req_empty = parse_email_import_payload(plugin_id, &empty_indices)?;
     assert_eq!(req_empty.only_files, Some(vec![]));
 
     // Deduplicates indices in deterministic ascending order
     let dup_indices: EmailImportPayload = serde_json::from_str(
         r#"{"folder":"INBOX","uid":7,"uidvalidity":123,"attachment_indices":[3,1,3,0,1]}"#,
     )?;
-    let req_dup = parse_email_import_payload(source_id, &dup_indices)?;
+    let req_dup = parse_email_import_payload(plugin_id, &dup_indices)?;
     assert_eq!(req_dup.only_files, Some(vec![0, 1, 3]));
 
     // Exactly 64 entries is accepted
@@ -588,7 +588,7 @@ fn parse_email_import_payload_validates_attachment_indices_and_limit() -> anyhow
         link_note: None,
         reason: None,
     };
-    let req_limit = parse_email_import_payload(source_id, &at_limit)?;
+    let req_limit = parse_email_import_payload(plugin_id, &at_limit)?;
     assert_eq!(req_limit.only_files.as_ref().map(Vec::len), Some(64));
 
     // > 64 entries is rejected with 400 Bad Request even if entries are duplicates
@@ -607,7 +607,7 @@ fn parse_email_import_payload_validates_attachment_indices_and_limit() -> anyhow
         link_note: None,
         reason: None,
     };
-    let Err(err) = parse_email_import_payload(source_id, &over_limit) else {
+    let Err(err) = parse_email_import_payload(plugin_id, &over_limit) else {
         anyhow::bail!("expected 400 for > 64 attachment_indices");
     };
     assert_eq!(err.status_code(), StatusCode::BAD_REQUEST);
@@ -616,12 +616,12 @@ fn parse_email_import_payload_validates_attachment_indices_and_limit() -> anyhow
 
 #[test]
 fn paperless_feed_kind_and_import_payload_validation() -> anyhow::Result<()> {
-    let src_id = SourceUuid::now_v7();
+    let src_id = PluginUuid::now_v7();
     let target_id = RecordUuid::now_v7();
     // Feed payload accepts optional `kind` ("imap", "paperless", omitted) and rejects unknown kinds
     let pl_feed: EmailFeedPayload = serde_json::from_str(r#"{"kind":"paperless","limit":15}"#)?;
     let req = parse_email_feed_payload(&pl_feed)?;
-    assert_eq!(req.kind, Some(SourceKind::Paperless));
+    assert_eq!(req.kind, Some(PluginKind::Paperless));
     assert_eq!(req.limit, 15);
 
     assert!(serde_json::from_str::<EmailFeedPayload>(r#"{"kind":"dropbox"}"#).is_err());
@@ -664,12 +664,12 @@ fn paperless_feed_kind_and_import_payload_validation() -> anyhow::Result<()> {
 
 #[test]
 fn parse_email_thread_import_payload_validates_bounds_dedup_and_fields() -> anyhow::Result<()> {
-    let source_id = SourceUuid::now_v7();
+    let plugin_id = PluginUuid::now_v7();
     let target_id = RecordUuid::now_v7();
 
     // 0 messages rejected with 400
     let empty: EmailThreadImportPayload = serde_json::from_str(r#"{"messages":[]}"#)?;
-    let Err(err) = parse_email_thread_import_payload(source_id, &empty) else {
+    let Err(err) = parse_email_thread_import_payload(plugin_id, &empty) else {
         anyhow::bail!("expected 400 for empty messages");
     };
     assert_eq!(err.status_code(), StatusCode::BAD_REQUEST);
@@ -696,7 +696,7 @@ fn parse_email_thread_import_payload_validates_bounds_dedup_and_fields() -> anyh
         link_note: None,
         reason: None,
     };
-    let Err(err) = parse_email_thread_import_payload(source_id, &over) else {
+    let Err(err) = parse_email_thread_import_payload(plugin_id, &over) else {
         anyhow::bail!("expected 400 for > 25 messages");
     };
     assert_eq!(err.status_code(), StatusCode::BAD_REQUEST);
@@ -731,8 +731,8 @@ fn parse_email_thread_import_payload_validates_bounds_dedup_and_fields() -> anyh
         "link_note": "Clinic chain",
         "reason": "Import doctor thread"
     }))?;
-    let parsed = parse_email_thread_import_payload(source_id, &valid)?;
-    assert_eq!(parsed.source_id, source_id);
+    let parsed = parse_email_thread_import_payload(plugin_id, &valid)?;
+    assert_eq!(parsed.plugin_id, plugin_id);
     let Asked::Conversation(messages) = &parsed.asked else {
         anyhow::bail!("expected a conversation");
     };
@@ -771,7 +771,7 @@ fn parse_email_thread_import_payload_validates_bounds_dedup_and_fields() -> anyh
             {"folder": "INBOX", "uid": 10, "uidvalidity": 9002}
         ]
     }))?;
-    let Err(err) = parse_email_thread_import_payload(source_id, &conflict) else {
+    let Err(err) = parse_email_thread_import_payload(plugin_id, &conflict) else {
         anyhow::bail!("expected 400 for conflicting uidvalidity");
     };
     assert_eq!(err.status_code(), StatusCode::BAD_REQUEST);

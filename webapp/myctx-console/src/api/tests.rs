@@ -1,16 +1,16 @@
 use myctx_console_api::access::{AgentRecordsQuery, CirclesListResponse};
 use myctx_console_api::endpoint::Method;
 use myctx_console_api::endpoints;
-use myctx_console_api::records::DocumentDetailQuery;
-use myctx_console_api::search::{DocumentsQuery, FilesQuery};
-use myctx_console_api::sources::{
+use myctx_console_api::plugins::{
     EmailFeedPayload, EmailImportPayload, EmailPreviewPayload, EmailThreadImportPayload,
     EmailTriagePayload, PaperlessImportPayload, PaperlessPreviewPayload, PaperlessTriagePayload,
-    SourcePayload,
+    PluginPayload,
 };
+use myctx_console_api::records::DocumentDetailQuery;
+use myctx_console_api::search::{DocumentsQuery, FilesQuery};
 use myctx_types::{
     AgentId, AuditReason, CircleName, DocumentSortOrder, FileKind, ImapFolder, OriginFilter,
-    RecordKind, RecordPrefix, RecordUuid, SourceName, SourcePrefix, SourceUuid, SpaceName,
+    PluginName, PluginPrefix, PluginUuid, RecordKind, RecordPrefix, RecordUuid, SpaceName,
     UploadUuid,
 };
 
@@ -30,7 +30,7 @@ fn lists_and_documents_send_all_fields() -> anyhow::Result<()> {
         tag: Some("2026".to_string()),
         tags: Some("a,b".to_string()),
         origin: Some(OriginFilter::Email),
-        source_prefix: Some(SourcePrefix::try_new("deadbeef")?),
+        plugin_prefix: Some(PluginPrefix::try_new("deadbeef")?),
         expiring_days: Some(30),
         include_archived: Some(true),
         sort: Some(DocumentSortOrder::Updated),
@@ -48,7 +48,7 @@ fn lists_and_documents_send_all_fields() -> anyhow::Result<()> {
         "tag=2026",
         "tags=a%2Cb",
         "origin=email",
-        "source_prefix=deadbeef",
+        "plugin_prefix=deadbeef",
         "expiring_days=30",
         "include_archived=1",
         "sort=updated",
@@ -212,74 +212,74 @@ fn console_api_builds_typed_calls_with_route_groups_and_effects() -> anyhow::Res
     );
     assert!(unlink_call.request().requires_csrf());
 
-    // External sources & feed calls: verify all 18 endpoints' methods, paths, route groups, effects, and CSRF.
-    let src_id = SourceUuid::from_non_nil(uuid::Uuid::from_u128(0xABCD))?;
-    let draft_call = api.consume_source_draft("tok/123");
+    // External plugins & feed calls: verify all 18 endpoints' methods, paths, route groups, effects, and CSRF.
+    let src_id = PluginUuid::from_non_nil(uuid::Uuid::from_u128(0xABCD))?;
+    let draft_call = api.consume_plugin_draft("tok/123");
     assert_eq!(draft_call.request().method(), Method::Get);
-    assert_eq!(draft_call.request().path(), "/api/draft/tok%2F123");
+    assert_eq!(draft_call.request().path(), "/api/plugins/draft/tok%2F123");
     assert_eq!(draft_call.request().group(), RouteGroup::Api);
     assert_eq!(draft_call.request().effect_kind(), Effect::Mutation);
     assert!(!draft_call.request().requires_csrf());
 
-    let payload = SourcePayload::new(SourceName::try_new("Inbox")?);
-    let create_src = api.create_source(&payload);
+    let payload = PluginPayload::new(PluginName::try_new("Inbox")?);
+    let create_src = api.create_plugin(&payload);
     assert_eq!(create_src.request().method(), Method::Post);
-    assert_eq!(create_src.request().path(), "/api/sources");
+    assert_eq!(create_src.request().path(), "/api/plugins");
     assert_eq!(create_src.request().group(), RouteGroup::Api);
     assert_eq!(create_src.request().effect_kind(), Effect::Mutation);
     assert!(create_src.request().requires_csrf());
 
-    let update_src = api.update_source(src_id, &payload);
+    let update_src = api.update_plugin(src_id, &payload);
     assert_eq!(update_src.request().method(), Method::Put);
     assert_eq!(
         update_src.request().path(),
-        format!("/api/sources/{src_id}")
+        format!("/api/plugins/{src_id}")
     );
     assert_eq!(update_src.request().group(), RouteGroup::Api);
     assert!(update_src.request().requires_csrf());
 
-    let delete_src = api.delete_source(src_id);
+    let delete_src = api.delete_plugin(src_id);
     assert_eq!(delete_src.request().method(), Method::Delete);
     assert_eq!(
         delete_src.request().path(),
-        format!("/api/sources/{src_id}")
+        format!("/api/plugins/{src_id}")
     );
     assert_eq!(delete_src.request().group(), RouteGroup::Api);
     assert!(delete_src.request().requires_csrf());
 
-    let toggle_src = api.toggle_source(src_id);
+    let toggle_src = api.toggle_plugin(src_id);
     assert_eq!(toggle_src.request().method(), Method::Post);
     assert_eq!(
         toggle_src.request().path(),
-        format!("/api/sources/{src_id}/toggle")
+        format!("/api/plugins/{src_id}/toggle")
     );
     assert_eq!(toggle_src.request().group(), RouteGroup::Api);
     assert!(toggle_src.request().requires_csrf());
 
-    let feed_call = api.sources_feed(&EmailFeedPayload::default());
+    let feed_call = api.plugins_feed(&EmailFeedPayload::default());
     assert_eq!(feed_call.request().method(), Method::Post);
-    assert_eq!(feed_call.request().path(), "/api/sources/feed");
+    assert_eq!(feed_call.request().path(), "/api/plugins/feed");
     assert_eq!(feed_call.request().group(), RouteGroup::Slow);
     assert_eq!(feed_call.request().effect_kind(), Effect::Read);
     assert!(feed_call.request().requires_csrf());
 
-    let test_call = api.test_source(src_id);
+    let test_call = api.test_plugin(src_id);
     assert_eq!(
         test_call.request().path(),
-        format!("/api/sources/{src_id}/test")
+        format!("/api/plugins/{src_id}/test")
     );
     assert_eq!(test_call.request().group(), RouteGroup::Slow);
     assert_eq!(test_call.request().effect_kind(), Effect::Read);
 
-    let sync_call = api.sync_source(src_id);
+    let sync_call = api.sync_plugin(src_id);
     assert_eq!(
         sync_call.request().path(),
-        format!("/api/sources/{src_id}/sync")
+        format!("/api/plugins/{src_id}/sync")
     );
     assert_eq!(sync_call.request().group(), RouteGroup::Slow);
     assert_eq!(sync_call.request().effect_kind(), Effect::Mutation);
 
-    let email_prev = api.preview_source_email(
+    let email_prev = api.preview_plugin_email(
         src_id,
         &EmailPreviewPayload {
             folder: ImapFolder::try_new("INBOX")?,
@@ -290,12 +290,12 @@ fn console_api_builds_typed_calls_with_route_groups_and_effects() -> anyhow::Res
     );
     assert_eq!(
         email_prev.request().path(),
-        format!("/api/sources/{src_id}/emails/preview")
+        format!("/api/plugins/{src_id}/emails/preview")
     );
     assert_eq!(email_prev.request().group(), RouteGroup::Slow);
     assert_eq!(email_prev.request().effect_kind(), Effect::Read);
 
-    let email_imp = api.import_source_email(
+    let email_imp = api.import_plugin_email(
         src_id,
         &EmailImportPayload {
             folder: ImapFolder::try_new("INBOX")?,
@@ -315,12 +315,12 @@ fn console_api_builds_typed_calls_with_route_groups_and_effects() -> anyhow::Res
     );
     assert_eq!(
         email_imp.request().path(),
-        format!("/api/sources/{src_id}/emails/import")
+        format!("/api/plugins/{src_id}/emails/import")
     );
     assert_eq!(email_imp.request().group(), RouteGroup::Slow);
     assert_eq!(email_imp.request().effect_kind(), Effect::Mutation);
 
-    let thread_imp = api.import_source_email_thread(
+    let thread_imp = api.import_plugin_email_thread(
         src_id,
         &EmailThreadImportPayload {
             messages: Vec::new(),
@@ -337,11 +337,11 @@ fn console_api_builds_typed_calls_with_route_groups_and_effects() -> anyhow::Res
     );
     assert_eq!(
         thread_imp.request().path(),
-        format!("/api/sources/{src_id}/emails/import-thread")
+        format!("/api/plugins/{src_id}/emails/import-thread")
     );
     assert_eq!(thread_imp.request().group(), RouteGroup::Slow);
 
-    let email_dismiss = api.dismiss_source_email(
+    let email_dismiss = api.dismiss_plugin_email(
         src_id,
         &EmailTriagePayload {
             external_key: myctx_types::ExternalKey::try_new("email:1")?,
@@ -349,11 +349,11 @@ fn console_api_builds_typed_calls_with_route_groups_and_effects() -> anyhow::Res
     );
     assert_eq!(
         email_dismiss.request().path(),
-        format!("/api/sources/{src_id}/emails/dismiss")
+        format!("/api/plugins/{src_id}/emails/dismiss")
     );
     assert_eq!(email_dismiss.request().group(), RouteGroup::Api);
 
-    let email_undismiss = api.undismiss_source_email(
+    let email_undismiss = api.undismiss_plugin_email(
         src_id,
         &EmailTriagePayload {
             external_key: myctx_types::ExternalKey::try_new("email:1")?,
@@ -361,7 +361,7 @@ fn console_api_builds_typed_calls_with_route_groups_and_effects() -> anyhow::Res
     );
     assert_eq!(
         email_undismiss.request().path(),
-        format!("/api/sources/{src_id}/emails/undismiss")
+        format!("/api/plugins/{src_id}/emails/undismiss")
     );
     assert_eq!(email_undismiss.request().group(), RouteGroup::Api);
 
@@ -375,7 +375,7 @@ fn console_api_builds_typed_calls_with_route_groups_and_effects() -> anyhow::Res
     );
     assert_eq!(
         pl_prev.request().path(),
-        format!("/api/sources/{src_id}/paperless/preview")
+        format!("/api/plugins/{src_id}/paperless/preview")
     );
     assert_eq!(pl_prev.request().group(), RouteGroup::Slow);
     assert_eq!(pl_prev.request().effect_kind(), Effect::Read);
@@ -397,14 +397,14 @@ fn console_api_builds_typed_calls_with_route_groups_and_effects() -> anyhow::Res
     );
     assert_eq!(
         pl_imp.request().path(),
-        format!("/api/sources/{src_id}/paperless/import")
+        format!("/api/plugins/{src_id}/paperless/import")
     );
     assert_eq!(pl_imp.request().group(), RouteGroup::Slow);
 
     let pl_dismiss = api.dismiss_paperless(src_id, &PaperlessTriagePayload { doc_id: pl_doc_id });
     assert_eq!(
         pl_dismiss.request().path(),
-        format!("/api/sources/{src_id}/paperless/dismiss")
+        format!("/api/plugins/{src_id}/paperless/dismiss")
     );
     assert_eq!(pl_dismiss.request().group(), RouteGroup::Api);
     assert_eq!(pl_dismiss.request().effect_kind(), Effect::Mutation);
@@ -413,7 +413,7 @@ fn console_api_builds_typed_calls_with_route_groups_and_effects() -> anyhow::Res
         api.undismiss_paperless(src_id, &PaperlessTriagePayload { doc_id: pl_doc_id });
     assert_eq!(
         pl_undismiss.request().path(),
-        format!("/api/sources/{src_id}/paperless/undismiss")
+        format!("/api/plugins/{src_id}/paperless/undismiss")
     );
     assert_eq!(pl_undismiss.request().group(), RouteGroup::Api);
     Ok(())

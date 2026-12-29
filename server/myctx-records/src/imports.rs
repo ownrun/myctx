@@ -28,7 +28,7 @@ pub struct SavedImport {
 }
 
 /// Find the document with this key, also if it is archived or was moved to another space. This is safe, because only
-/// the owner of a source can use its keys (`context.trg_records_source_key_guard`). `text_with` also opens the text.
+/// the owner of a plugin can use its keys (`context.trg_records_plugin_key_guard`). `text_with` also opens the text.
 pub async fn find_import(
     tx: &mut UserTx,
     external_key: &ExternalKey,

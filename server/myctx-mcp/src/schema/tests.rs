@@ -1,6 +1,6 @@
 use myctx_records::documents::save::normalize_search_aliases;
 use myctx_types::{
-    AuditReason, ExternalKey, ImapFolder, LinkRelation, RecordLevel, SourceUuid, SpaceName, Tag,
+    AuditReason, ExternalKey, ImapFolder, LinkRelation, PluginUuid, RecordLevel, SpaceName, Tag,
     UploadFilename,
 };
 use rstest::rstest;
@@ -12,15 +12,15 @@ use super::access::sharing::{
     CircleLinkAccess, ManageCircleAction, ManageCircleInput, ManageRecordAccessAction,
     ManageRecordAccessInput,
 };
+use super::plugins::{
+    EmailSearchThreadMember, GetPluginItemInput, ImportPluginItemsInput, ManagePluginAction,
+    ManagePluginInput, PluginSearchHit, SearchPluginItemsInput, parse_imap_date_filter,
+    validate_imap_search_term,
+};
 use super::records::links::{ManageRecordLinksAction, ManageRecordLinksInput};
 use super::records::manage::{ManageRecordAction, ManageRecordInput};
 use super::records::read::validate_body_offset;
 use super::search::SearchFilesInput;
-use super::sources::{
-    EmailSearchThreadMember, GetSourceDocumentInput, ImportSourceDocumentInput, ManageSourceAction,
-    ManageSourceInput, SearchSourcesInput, SourceSearchHit, parse_imap_date_filter,
-    validate_imap_search_term,
-};
 use super::transfers::{UploadFileInput, decode_upload_content};
 use super::*;
 
@@ -391,9 +391,9 @@ fn validate_imap_folder_cases(#[case] raw: &str, #[case] ok: bool) {
 }
 
 #[test]
-fn unified_source_tool_inputs_reject_unknown_fields_and_control_chars() -> anyhow::Result<()> {
-    let search: SearchSourcesInput = serde_json::from_value(serde_json::json!({
-        "source_id": "00000000-0000-0000-0000-000000000001",
+fn unified_plugin_tool_inputs_reject_unknown_fields_and_control_chars() -> anyhow::Result<()> {
+    let search: SearchPluginItemsInput = serde_json::from_value(serde_json::json!({
+        "plugin_id": "00000000-0000-0000-0000-000000000001",
         "kind": "imap",
         "folder": "INBOX",
         "query": "invoice",
@@ -404,91 +404,91 @@ fn unified_source_tool_inputs_reject_unknown_fields_and_control_chars() -> anyho
         "limit": 10
     }))?;
     assert_eq!(search.limit, Some(10));
-    assert_eq!(search.status, Some(myctx_types::SourceStatusFilter::New));
-    assert_eq!(search.kind, Some(myctx_types::SourceKind::Imap));
+    assert_eq!(search.status, Some(myctx_types::PluginStatusFilter::New));
+    assert_eq!(search.kind, Some(myctx_types::PluginKind::Imap));
 
-    // Unified cross-source search omits `source_id`
-    let unified_search: SearchSourcesInput = serde_json::from_value(serde_json::json!({
+    // Unified cross-plugin search omits `plugin_id`
+    let unified_search: SearchPluginItemsInput = serde_json::from_value(serde_json::json!({
         "kind": "paperless",
         "query": "passport",
         "status": "new",
         "limit": 15
     }))?;
-    assert!(unified_search.source_id.is_none());
+    assert!(unified_search.plugin_id.is_none());
     assert_eq!(
         unified_search.kind,
-        Some(myctx_types::SourceKind::Paperless)
+        Some(myctx_types::PluginKind::Paperless)
     );
 
     assert_eq!(
-        serde_json::from_value::<myctx_types::SourceStatusFilter>(serde_json::json!("all"))?
+        serde_json::from_value::<myctx_types::PluginStatusFilter>(serde_json::json!("all"))?
             .into_status(),
         None
     );
     assert_eq!(
-        serde_json::from_value::<myctx_types::SourceStatusFilter>(serde_json::json!("new"))?
+        serde_json::from_value::<myctx_types::PluginStatusFilter>(serde_json::json!("new"))?
             .into_status(),
         Some(myctx_plugins::EmailImportStatus::New)
     );
     assert_eq!(
-        serde_json::from_value::<myctx_types::SourceStatusFilter>(serde_json::json!("imported"))?
+        serde_json::from_value::<myctx_types::PluginStatusFilter>(serde_json::json!("imported"))?
             .into_status(),
         Some(myctx_plugins::EmailImportStatus::Imported)
     );
     assert_eq!(
-        serde_json::from_value::<myctx_types::SourceStatusFilter>(serde_json::json!("archived"))?
+        serde_json::from_value::<myctx_types::PluginStatusFilter>(serde_json::json!("archived"))?
             .into_status(),
         Some(myctx_plugins::EmailImportStatus::Archived)
     );
     assert_eq!(
-        serde_json::from_value::<myctx_types::SourceStatusFilter>(serde_json::json!("dismissed"))?
+        serde_json::from_value::<myctx_types::PluginStatusFilter>(serde_json::json!("dismissed"))?
             .into_status(),
         Some(myctx_plugins::EmailImportStatus::Dismissed)
     );
     assert!(
-        serde_json::from_value::<SearchSourcesInput>(serde_json::json!({
+        serde_json::from_value::<SearchPluginItemsInput>(serde_json::json!({
             "status": "bogus"
         }))
         .is_err()
     );
     assert!(
-        serde_json::from_value::<SearchSourcesInput>(serde_json::json!({
+        serde_json::from_value::<SearchPluginItemsInput>(serde_json::json!({
             "kind": "dropbox"
         }))
         .is_err()
     );
     assert!(
-        serde_json::from_value::<SearchSourcesInput>(serde_json::json!({
-            "source_id": "00000000-0000-0000-0000-000000000001",
+        serde_json::from_value::<SearchPluginItemsInput>(serde_json::json!({
+            "plugin_id": "00000000-0000-0000-0000-000000000001",
             "extra": true
         }))
         .is_err()
     );
 
-    let get_imap: GetSourceDocumentInput = serde_json::from_value(serde_json::json!({
-        "source_id": "00000000-0000-0000-0000-000000000001",
+    let get_imap: GetPluginItemInput = serde_json::from_value(serde_json::json!({
+        "plugin_id": "00000000-0000-0000-0000-000000000001",
         "folder": "INBOX",
         "uid": 42,
         "uidvalidity": 1001,
         "max_body_chars": 8000
     }))?;
     assert_eq!(get_imap.uid, Some(42));
-    let get_pl: GetSourceDocumentInput = serde_json::from_value(serde_json::json!({
-        "source_id": "00000000-0000-0000-0000-000000000001",
+    let get_pl: GetPluginItemInput = serde_json::from_value(serde_json::json!({
+        "plugin_id": "00000000-0000-0000-0000-000000000001",
         "paperless_document_id": 77
     }))?;
     assert_eq!(get_pl.paperless_document_id, Some(77));
     assert!(
-        serde_json::from_value::<GetSourceDocumentInput>(serde_json::json!({
-            "source_id": "00000000-0000-0000-0000-000000000001",
+        serde_json::from_value::<GetPluginItemInput>(serde_json::json!({
+            "plugin_id": "00000000-0000-0000-0000-000000000001",
             "paperless_document_id": 77,
             "unknown": 1
         }))
         .is_err()
     );
 
-    let imp_thread: ImportSourceDocumentInput = serde_json::from_value(serde_json::json!({
-        "source_id": "00000000-0000-0000-0000-000000000001",
+    let imp_thread: ImportPluginItemsInput = serde_json::from_value(serde_json::json!({
+        "plugin_id": "00000000-0000-0000-0000-000000000001",
         "thread_messages": [
             { "folder": "INBOX", "uid": 10, "uidvalidity": 1001 },
             { "folder": "INBOX", "uid": 11, "uidvalidity": 1001 }
@@ -503,15 +503,15 @@ fn unified_source_tool_inputs_reject_unknown_fields_and_control_chars() -> anyho
     }))?;
     assert_eq!(imp_thread.thread_messages.as_ref().map(Vec::len), Some(2));
     let invalid_thread = serde_json::json!({
-        "source_id": SourceUuid::now_v7(),
+        "plugin_id": PluginUuid::now_v7(),
         "thread_messages": [{"folder":"INBOX", "uid":1, "uidvalidity":1, "extra":true}],
         "reason": "import"
     });
-    assert!(serde_json::from_value::<ImportSourceDocumentInput>(invalid_thread).is_err());
+    assert!(serde_json::from_value::<ImportPluginItemsInput>(invalid_thread).is_err());
     assert_eq!(imp_thread.link_relation.as_deref(), Some("evidence_for"));
     assert!(
-        serde_json::from_value::<ImportSourceDocumentInput>(serde_json::json!({
-            "source_id": "00000000-0000-0000-0000-000000000001",
+        serde_json::from_value::<ImportPluginItemsInput>(serde_json::json!({
+            "plugin_id": "00000000-0000-0000-0000-000000000001",
             "paperless_document_id": 42,
             "reason": "test",
             "bogus": "nope"
@@ -519,23 +519,23 @@ fn unified_source_tool_inputs_reject_unknown_fields_and_control_chars() -> anyho
         .is_err()
     );
 
-    let ms_setup: ManageSourceInput = serde_json::from_value(serde_json::json!({
+    let ms_setup: ManagePluginInput = serde_json::from_value(serde_json::json!({
         "action": "setup_link",
         "kind": "paperless",
         "name": "Home Paperless",
         "host_or_url": "https://paperless.example.com"
     }))?;
-    assert_eq!(ms_setup.action, ManageSourceAction::SetupLink);
-    let ms_dismiss: ManageSourceInput = serde_json::from_value(serde_json::json!({
+    assert_eq!(ms_setup.action, ManagePluginAction::SetupLink);
+    let ms_dismiss: ManagePluginInput = serde_json::from_value(serde_json::json!({
         "action": "dismiss",
-        "source_id": "00000000-0000-0000-0000-000000000001",
+        "plugin_id": "00000000-0000-0000-0000-000000000001",
         "external_key": "paperless:00000000000000000000000000000001:42"
     }))?;
-    assert_eq!(ms_dismiss.action, ManageSourceAction::Dismiss);
+    assert_eq!(ms_dismiss.action, ManagePluginAction::Dismiss);
     assert!(
-        serde_json::from_value::<ManageSourceInput>(serde_json::json!({
+        serde_json::from_value::<ManagePluginInput>(serde_json::json!({
             "action": "sync",
-            "source_id": "00000000-0000-0000-0000-000000000001",
+            "plugin_id": "00000000-0000-0000-0000-000000000001",
             "password": "never"
         }))
         .is_err()
@@ -597,16 +597,16 @@ fn manage_record_input_accepts_all_actions_and_rejects_unknown_fields() -> anyho
 }
 
 #[test]
-fn source_search_hit_serializes_imap_threaded_and_paperless_variants() -> anyhow::Result<()> {
-    use myctx_types::{ExternalKey, ImapFolder, ImapUid, ImapUidValidity, SourceName};
+fn plugin_search_hit_serializes_imap_threaded_and_paperless_variants() -> anyhow::Result<()> {
+    use myctx_types::{ExternalKey, ImapFolder, ImapUid, ImapUidValidity, PluginName};
 
-    let src_id = myctx_types::SourceUuid::now_v7();
+    let src_id = myctx_types::PluginUuid::now_v7();
     let inbox = ImapFolder::try_new("INBOX")?;
     let uv9001 = ImapUidValidity::try_new(9001)?;
-    let standalone = SourceSearchHit {
-        source_id: src_id,
-        source_name: SourceName::try_new("Gmail")?,
-        kind: myctx_types::SourceKind::Imap,
+    let standalone = PluginSearchHit {
+        plugin_id: src_id,
+        plugin_name: PluginName::try_new("Gmail")?,
+        kind: myctx_types::PluginKind::Imap,
         external_key: Some(ExternalKey::try_new(format!(
             "email:{}:000000000000000000000001",
             src_id.as_uuid().simple()
@@ -643,7 +643,7 @@ fn source_search_hit_serializes_imap_threaded_and_paperless_variants() -> anyhow
     assert!(standalone_json.get("thread_id").is_none());
     assert!(standalone_json.get("paperless_document_id").is_none());
 
-    let chain = SourceSearchHit {
+    let chain = PluginSearchHit {
         thread_id: Some(format!(
             "thread:{}:0123456789abcdef01234567",
             src_id.as_uuid().simple()
@@ -703,9 +703,9 @@ fn source_search_hit_serializes_imap_threaded_and_paperless_variants() -> anyhow
 fn validated_newtype_schemas_delegate_to_flat_primitives() -> anyhow::Result<()> {
     use myctx_types::{
         AuditReason, AuthTxUuid, CircleName, DisplayName, ExternalKey, ImapFolder, InviteTtlHours,
-        LinkRelation, OidcIssuer, OidcSubject, QuestionUuid, RecordOrVersionUuid, RecordPrefix,
-        RecordUuid, SessionUuid, Sha256Hex, ShortDescription, SourceName, SourceUuid, SpaceName,
-        StoredOidcIssuer, Tag, UploadFilename, UploadUuid, Username, VersionUuid,
+        LinkRelation, OidcIssuer, OidcSubject, PluginName, PluginUuid, QuestionUuid,
+        RecordOrVersionUuid, RecordPrefix, RecordUuid, SessionUuid, Sha256Hex, ShortDescription,
+        SpaceName, StoredOidcIssuer, Tag, UploadFilename, UploadUuid, Username, VersionUuid,
     };
 
     let string_schemas = [
@@ -722,14 +722,14 @@ fn validated_newtype_schemas_delegate_to_flat_primitives() -> anyhow::Result<()>
         serde_json::to_value(schema_for!(AuditReason))?,
         serde_json::to_value(schema_for!(LinkRelation))?,
         serde_json::to_value(schema_for!(ImapFolder))?,
-        serde_json::to_value(schema_for!(SourceName))?,
+        serde_json::to_value(schema_for!(PluginName))?,
         serde_json::to_value(schema_for!(UploadFilename))?,
         serde_json::to_value(schema_for!(ShortDescription))?,
         serde_json::to_value(schema_for!(Sha256Hex))?,
         serde_json::to_value(schema_for!(RecordUuid))?,
         serde_json::to_value(schema_for!(VersionUuid))?,
         serde_json::to_value(schema_for!(UploadUuid))?,
-        serde_json::to_value(schema_for!(SourceUuid))?,
+        serde_json::to_value(schema_for!(PluginUuid))?,
         serde_json::to_value(schema_for!(SessionUuid))?,
         serde_json::to_value(schema_for!(QuestionUuid))?,
         serde_json::to_value(schema_for!(RecordOrVersionUuid))?,

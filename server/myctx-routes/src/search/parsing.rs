@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use myctx_console_api::search::SnippetSegment;
 use myctx_search::documents::catalog::{ListingParams, OriginFilter};
 use myctx_search::documents::{DocumentSortOrder as SortOrder, MAX_EXPIRING_FILTER_DAYS};
-use myctx_types::{MAX_QUERY_CHARS, RecordKind, RecordPrefix, SourcePrefix, Tag};
+use myctx_types::{MAX_QUERY_CHARS, PluginPrefix, RecordKind, RecordPrefix, Tag};
 use serde::Deserialize;
 
 use crate::http::parse_opt_bool;
@@ -29,7 +29,7 @@ pub struct RawDocumentsQuery {
     #[serde(default)]
     pub origin: Option<String>,
     #[serde(default)]
-    pub source_prefix: Option<String>,
+    pub plugin_prefix: Option<String>,
     #[serde(default)]
     pub expiring_days: Option<String>,
     #[serde(default)]
@@ -72,8 +72,8 @@ pub enum QueryError {
     TooManyTags,
     #[error("Invalid value for `origin`. Expected `email` or `note`.")]
     Origin,
-    #[error("Invalid `source_prefix`: expected 8 to 32 hexadecimal characters.")]
-    SourcePrefix,
+    #[error("Invalid `plugin_prefix`: expected 8 to 32 hexadecimal characters.")]
+    PluginPrefix,
     #[error("Invalid `prefix`.")]
     Prefix(#[source] <RecordPrefix as std::str::FromStr>::Err),
     #[error("Invalid sort parameter.")]
@@ -123,13 +123,13 @@ fn parse_origin_filter(raw: Option<&str>) -> Result<Option<OriginFilter>, QueryE
         .ok_or(QueryError::Origin)
 }
 
-fn parse_source_prefix(raw: Option<&str>) -> Result<Option<SourcePrefix>, QueryError> {
+fn parse_plugin_prefix(raw: Option<&str>) -> Result<Option<PluginPrefix>, QueryError> {
     let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(None);
     };
-    SourcePrefix::try_new(s)
+    PluginPrefix::try_new(s)
         .map(Some)
-        .map_err(|_invalid| QueryError::SourcePrefix)
+        .map_err(|_invalid| QueryError::PluginPrefix)
 }
 
 fn parse_sort_param(raw: Option<&str>) -> Result<Option<SortOrder>, QueryError> {
@@ -164,7 +164,7 @@ pub fn parse_documents_params(q: &RawDocumentsQuery) -> Result<ListingParams, Qu
         .map_err(QueryError::Prefix)?;
     let tags = parse_tags_filter(q.tags.as_deref(), q.tag.as_deref())?;
     let origin = parse_origin_filter(q.origin.as_deref())?;
-    let source_prefix = parse_source_prefix(q.source_prefix.as_deref())?;
+    let plugin_prefix = parse_plugin_prefix(q.plugin_prefix.as_deref())?;
 
     let expiring_days = parse_opt_i64(q.expiring_days.as_deref(), "expiring_days")?
         .map(|v| v.clamp(1, i64::from(MAX_EXPIRING_FILTER_DAYS)) as i32);
@@ -185,7 +185,7 @@ pub fn parse_documents_params(q: &RawDocumentsQuery) -> Result<ListingParams, Qu
         prefix,
         tags,
         origin,
-        source_prefix,
+        plugin_prefix,
         expiring_days,
         include_archived,
         sort,
@@ -209,7 +209,7 @@ pub fn parse_search_params(q: &RawDocumentsQuery) -> Result<ListingParams, Query
         .transpose()
         .map_err(|_unknown| QueryError::Kind)?
         // A file comes from no mailbox, so these filters are only about documents.
-        .or((params.origin.is_some() || params.source_prefix.is_some())
+        .or((params.origin.is_some() || params.plugin_prefix.is_some())
             .then_some(RecordKind::Document));
     Ok(ListingParams { kind, ..params })
 }

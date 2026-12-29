@@ -507,14 +507,13 @@ async fn settings_agents_tab_clears_browse_loading_on_disconnected_switch_and_di
 }
 
 #[tokio::test]
-async fn settings_agents_tab_shows_what_the_sign_in_leaves_of_a_level_and_connectors() -> Result<()>
-{
+async fn settings_agents_tab_shows_what_the_sign_in_leaves_of_a_level_and_plugins() -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
     let agent_1 = AgentId::try_new(AGENT_1)?;
     let expiry = future_expiry(3_600);
 
-    let me = signed_in_me_builder().with_sources_enabled(true).build()?;
+    let me = signed_in_me_builder().with_plugins_enabled(true).build()?;
     page.route_json("**/api/me", me).await?;
     page.route_json("**/api/content/overview*", empty_overview()?)
         .await?;
@@ -566,7 +565,7 @@ async fn settings_agents_tab_shows_what_the_sign_in_leaves_of_a_level_and_connec
         .await?;
     let levels = page.locator(".agent-levels");
     levels
-        .get_by_text(NameMatch::contains("Connectors"))
+        .get_by_text(NameMatch::contains("Plugins"))
         .wait_for()
         .await?;
     let text = levels.inner_text().await?;

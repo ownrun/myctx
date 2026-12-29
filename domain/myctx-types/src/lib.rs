@@ -13,7 +13,7 @@ pub mod embeddings;
 pub mod error;
 pub mod ids;
 pub mod mime;
-pub mod sources;
+pub mod plugins;
 pub mod storage;
 
 pub use access::*;
@@ -24,7 +24,7 @@ pub use embeddings::*;
 pub use error::*;
 pub use ids::*;
 pub use mime::*;
-pub use sources::*;
+pub use plugins::*;
 pub use storage::*;
 
 #[cfg(test)]

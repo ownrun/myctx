@@ -104,7 +104,7 @@ hides it from everybody. Only its owners still see it, in the trash.
 | Linked records | Shown | Hidden |
 | Files on a document, and documents of a file | Shown | Hidden |
 | Its own page | Opens. Its owners can restore it | "Not found", even for its owners |
-| Feed of a source | Marked as archived | The mail looks new, or skipped |
+| Feed of a plugin | Marked as archived | The mail looks new, or skipped |
 | **Trash** | Hidden | Shown to its owners |
 
 | MCP tool | Archived record | Deleted record |
@@ -113,8 +113,8 @@ hides it from everybody. Only its owners still see it, in the trash.
 | `search_records` | Hidden. `include_archived` adds it to the others. With `shared_with` it is shown for another person, and hidden for the person's own name | Hidden |
 | `search_files` | Hidden. `archived` shows only archived files | Hidden |
 | `get_record`, `get_file` | Opens by ID, a document also by `external_key`, and is shown on other records | `NOT_FOUND` |
-| `search_sources` | Marked as `archived` | The mail looks new, or dismissed |
-| `import_source_document` | Changes nothing: `archived_skip`. A single mail of a sensitive conversation without an approval: `APPROVAL_REQUIRED` | Imports it again. If it is sensitive: `NOT_FOUND` |
+| `search_plugin_items` | Marked as `archived` | The mail looks new, or dismissed |
+| `import_plugin_items` | Changes nothing: `archived_skip`. A single mail of a sensitive conversation without an approval: `APPROVAL_REQUIRED` | Imports it again. If it is sensitive: `NOT_FOUND` |
 
 <details>
 <summary><b>Details and exceptions</b></summary>
@@ -124,7 +124,7 @@ hides it from everybody. Only its owners still see it, in the trash.
 - Changing or ending the shares of an archived record, marking it as sensitive or ordinary, and deleting it need no restore. [Everything else does](permissions.md#archived-documents).
 - Where an archived record is shown, it has a badge in the console and `archived_at` over MCP.
 - With the filter for the archive, search finds a file by its name, tags, description and pages, but not by its meaning.
-- A conversation with a new reply is shown as new, even if its record is archived. Without `context:read`, `search_sources` does not know what is saved.
+- A conversation with a new reply is shown as new, even if its record is archived. Without `context:read`, `search_plugin_items` does not know what is saved.
 - The dialog to delete a document also names its archived files.
 - An assistant gets the same answer for a deleted record as for one that never existed.
 - An earlier version that was deleted alone is only in the trash.
@@ -152,18 +152,18 @@ Here "sensitive" means that something sensitive is shared with the circle, in us
 
 | Action | Console | Assistant | Server | MCP |
 | --- | --- | --- | --- | --- |
-| See the sources | No | No | `GET /api/sources` | `orient` |
-| Browse and search | No | No | `POST /api/sources/feed`, `POST /api/sources/{id}/emails/search` | `search_sources` |
-| Look at one message or document | No | No. If it is saved as something sensitive: [approval](permissions.md#mail-and-paperless-sources) | `POST /api/sources/{id}/emails/preview`, `POST /api/sources/{id}/paperless/preview` | `get_source_document` |
-| Import | No | No. If it is saved as something sensitive: [approval](permissions.md#mail-and-paperless-sources) | `POST /api/sources/{id}/emails/import`, `POST /api/sources/{id}/emails/import-thread`, `POST /api/sources/{id}/paperless/import` | `import_source_document` |
-| Connect a source | The person enters the password | It prepares a link, and the person enters the password there | `POST /api/sources`, `GET /api/draft/{tok}` | `manage_source: setup_link` |
-| Change the name, or turn it or its sync on or off | No | No | `PUT /api/sources/{id}`, `POST /api/sources/{id}/toggle` | `manage_source: update` |
-| Change the server, login, folders or rules | No | It gives a link to the page | `PUT /api/sources/{id}` | `orient` |
-| Test | No | No | `POST /api/sources/{id}/test` | `manage_source: test` |
-| Sync now | No | No, only if it syncs by itself | `POST /api/sources/{id}/sync` | `manage_source: sync` |
-| Hide an item | No | No | `POST /api/sources/{id}/emails/dismiss`, `POST /api/sources/{id}/paperless/dismiss` | `manage_source: dismiss` |
-| Show it again | No | No | `POST /api/sources/{id}/emails/undismiss`, `POST /api/sources/{id}/paperless/undismiss` | `manage_source: undismiss` |
-| Delete a source | Dialog | It gives a link to the page | `DELETE /api/sources/{id}` | `orient` |
+| See the plugins | No | No | `GET /api/plugins` | `orient` |
+| Browse and search | No | No | `POST /api/plugins/feed`, `POST /api/plugins/{id}/emails/search` | `search_plugin_items` |
+| Look at one message or document | No | No. If it is saved as something sensitive: [approval](permissions.md#mail-and-paperless-sources) | `POST /api/plugins/{id}/emails/preview`, `POST /api/plugins/{id}/paperless/preview` | `get_plugin_item` |
+| Import | No | No. If it is saved as something sensitive: [approval](permissions.md#mail-and-paperless-sources) | `POST /api/plugins/{id}/emails/import`, `POST /api/plugins/{id}/emails/import-thread`, `POST /api/plugins/{id}/paperless/import` | `import_plugin_items` |
+| Connect a plugin | The person enters the password | It prepares a link, and the person enters the password there | `POST /api/plugins`, `GET /api/plugins/draft/{tok}` | `manage_plugin: setup_link` |
+| Change the name, or turn it or its sync on or off | No | No | `PUT /api/plugins/{id}`, `POST /api/plugins/{id}/toggle` | `manage_plugin: update` |
+| Change the server, login, folders or rules | No | It gives a link to the page | `PUT /api/plugins/{id}` | `orient` |
+| Test | No | No | `POST /api/plugins/{id}/test` | `manage_plugin: test` |
+| Sync now | No | No, only if it syncs by itself | `POST /api/plugins/{id}/sync` | `manage_plugin: sync` |
+| Hide an item | No | No | `POST /api/plugins/{id}/emails/dismiss`, `POST /api/plugins/{id}/paperless/dismiss` | `manage_plugin: dismiss` |
+| Show it again | No | No | `POST /api/plugins/{id}/emails/undismiss`, `POST /api/plugins/{id}/paperless/undismiss` | `manage_plugin: undismiss` |
+| Delete a plugin | Dialog | It gives a link to the page | `DELETE /api/plugins/{id}` | `orient` |
 
 ### 2.7 Assistants, approvals and logs
 
@@ -233,4 +233,4 @@ The [limits of requests](permissions.md#requests) are listed with the permission
   leaving a record that you do not own.
 - **Not built for assistants:** renaming or forgetting an assistant, letting it ask again, and limiting new assistants.
   [Decision 0020](decisions/0020-console-and-assistant-actions.md) plans a link to the console for these. For the folders and
-  rules of a source it can already make one with `manage_source: setup_link`.
+  rules of a plugin it can already make one with `manage_plugin: setup_link`.

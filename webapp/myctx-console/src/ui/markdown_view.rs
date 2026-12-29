@@ -23,7 +23,7 @@ fn current_browser_origin() -> Option<String> {
 
 /// Canonicalize same-origin absolute Console links through the same internal canonicalizer used
 /// for relative links so absolute links like `https://console.example/?draft=...` cannot bypass
-/// draft stripping or smuggle `/api/draft/...` URLs.
+/// draft stripping or smuggle `/api/plugins/draft/...` URLs.
 fn resolve_markdown_link(
     href: &str,
     internal: bool,
@@ -53,7 +53,7 @@ fn resolve_markdown_link(
     let (path, query) = without_hash
         .split_once('?')
         .map_or((without_hash, ""), |(p, q)| (p, q));
-    if path.to_ascii_lowercase().starts_with("/api/draft") {
+    if path.to_ascii_lowercase().starts_with("/api/plugins/draft") {
         return ResolvedLink::Blocked;
     }
     if path.is_empty() || path == "/" {
@@ -582,10 +582,10 @@ mod tests {
             ),
             ResolvedLink::Internal("/?tab=feed&q=a%20b".to_string())
         );
-        // Direct /api/draft/ on same origin is blocked.
+        // Direct /api/plugins/draft/ on same origin is blocked.
         assert_eq!(
             resolve_markdown_link(
-                "https://console.example.com/api/draft/tok123",
+                "https://console.example.com/api/plugins/draft/tok123",
                 false,
                 origin,
                 canon

@@ -1,10 +1,10 @@
 -- Mailboxes and Paperless servers that people connected.
 
--- The server works on sources as the person who owns them. Its own login has no direct access.
-CREATE TABLE ingest.sources (
+-- The server works on plugins as the person who owns them. Its own login has no direct access.
+CREATE TABLE ingest.plugins (
   id uuid DEFAULT uuidv7() PRIMARY KEY,
-  name context.source_name NOT NULL,
-  kind context.source_kind NOT NULL,
+  name context.plugin_name NOT NULL,
+  kind context.plugin_kind NOT NULL,
   config jsonb NOT NULL CHECK (jsonb_typeof(config) = 'object'),
   enabled boolean DEFAULT true NOT NULL,
   last_sync_at timestamptz,
@@ -16,50 +16,50 @@ CREATE TABLE ingest.sources (
   created_at timestamptz DEFAULT now() NOT NULL,
   updated_at timestamptz DEFAULT now() NOT NULL,
   owner_user_id uuid NOT NULL REFERENCES context.users (id) ON DELETE RESTRICT,
-  -- The password or token, encrypted for this source, its owner and its server.
+  -- The password or token, encrypted for this plugin, its owner and its server.
   login context.sealed_value NOT NULL
 );
-CREATE INDEX idx_ingest_sources_due ON ingest.sources (next_sync_at NULLS FIRST) WHERE enabled;
-CREATE UNIQUE INDEX uq_ingest_sources_owner_name ON ingest.sources (owner_user_id, lower(name));
-ALTER TABLE ingest.sources ENABLE ROW LEVEL SECURITY;
-COMMENT ON TABLE ingest.sources IS
+CREATE INDEX idx_ingest_plugins_due ON ingest.plugins (next_sync_at NULLS FIRST) WHERE enabled;
+CREATE UNIQUE INDEX uq_ingest_plugins_owner_name ON ingest.plugins (owner_user_id, lower(name));
+ALTER TABLE ingest.plugins ENABLE ROW LEVEL SECURITY;
+COMMENT ON TABLE ingest.plugins IS
 'Mailboxes and Paperless servers of a person. Row rules limit access to the owner.';
 
 CREATE TABLE ingest.sync_places (
-  source_id uuid NOT NULL REFERENCES ingest.sources (id) ON DELETE CASCADE,
+  plugin_id uuid NOT NULL REFERENCES ingest.plugins (id) ON DELETE CASCADE,
   part context.sync_part NOT NULL,
   place jsonb NOT NULL,
   updated_at timestamptz DEFAULT now() NOT NULL,
-  PRIMARY KEY (source_id, part)
+  PRIMARY KEY (plugin_id, part)
 );
 ALTER TABLE ingest.sync_places ENABLE ROW LEVEL SECURITY;
 COMMENT ON TABLE ingest.sync_places IS
-'How far the sync came in each part of a source, such as a folder. Only the connector of the source reads the place.';
+'How far the sync came in each part of a plugin, such as a folder. Only the crate of its system reads the place.';
 
 CREATE TABLE ingest.email_triage (
-  source_id uuid NOT NULL REFERENCES ingest.sources (id) ON DELETE CASCADE,
+  plugin_id uuid NOT NULL REFERENCES ingest.plugins (id) ON DELETE CASCADE,
   external_key context.external_key NOT NULL,
   dismissed_at timestamptz DEFAULT now() NOT NULL,
   owner_user_id uuid NOT NULL REFERENCES context.users (id) ON DELETE RESTRICT,
-  PRIMARY KEY (source_id, external_key),
+  PRIMARY KEY (plugin_id, external_key),
   CONSTRAINT chk_ingest_triage_external_key CHECK (
     external_key ~ '^email:[0-9a-f]{32}:[0-9a-f]{24}$'
-    AND external_key ~~ (('email:' || replace(source_id::text, '-', '')) || ':%')
+    AND external_key ~~ (('email:' || replace(plugin_id::text, '-', '')) || ':%')
     OR external_key ~ '^paperless:[0-9a-f]{32}:[0-9]{1,12}$'
-    AND external_key ~~ (('paperless:' || replace(source_id::text, '-', '')) || ':%')
+    AND external_key ~~ (('paperless:' || replace(plugin_id::text, '-', '')) || ':%')
   )
 );
 CREATE INDEX idx_ingest_email_triage_owner_key ON ingest.email_triage (owner_user_id, external_key);
-CREATE INDEX idx_ingest_email_triage_owner_source ON ingest.email_triage (owner_user_id, source_id);
+CREATE INDEX idx_ingest_email_triage_owner_plugin ON ingest.email_triage (owner_user_id, plugin_id);
 ALTER TABLE ingest.email_triage ENABLE ROW LEVEL SECURITY;
 COMMENT ON TABLE ingest.email_triage IS
-'Per-user hash-only triage state (dismissed/skipped feed items). Stores only source-bound email:<source32>:<hash24> or paperless:<source32>:<doc_id> keys (zero subject, sender, title, or body). Row rules limit access to the owner.';
+'Per-user hash-only triage state (dismissed/skipped feed items). Stores only plugin-bound email:<plugin32>:<hash24> or paperless:<plugin32>:<doc_id> keys (zero subject, sender, title, or body). Row rules limit access to the owner.';
 
 CREATE TABLE ingest.audit_log (
   id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   occurred_at timestamptz DEFAULT now() NOT NULL,
   owner_role text NOT NULL,
-  source_id uuid,
+  plugin_id uuid,
   action context.audit_action NOT NULL,
   actor text NOT NULL CHECK (btrim(actor) <> ''),
   auth_key_id text,
@@ -70,8 +70,8 @@ CREATE TABLE ingest.audit_log (
 );
 CREATE INDEX idx_ingest_audit_log_owner ON ingest.audit_log (owner_role, occurred_at DESC);
 CREATE INDEX idx_ingest_audit_log_owner_user_id ON ingest.audit_log (owner_user_id, occurred_at DESC);
-CREATE INDEX idx_ingest_audit_log_source ON ingest.audit_log (source_id, occurred_at DESC)
-WHERE source_id IS NOT null;
+CREATE INDEX idx_ingest_audit_log_plugin ON ingest.audit_log (plugin_id, occurred_at DESC)
+WHERE plugin_id IS NOT null;
 ALTER TABLE ingest.audit_log ENABLE ROW LEVEL SECURITY;
 COMMENT ON TABLE ingest.audit_log IS
-'Append-only audit log for /sources authentication, source mutations, and sync runs with non-secret key/session attribution. The server can only add entries; never logs passwords, cookies, or ciphertext.';
+'Append-only audit log for /plugins authentication, plugin mutations, and sync runs with non-secret key/session attribution. The server can only add entries; never logs passwords, cookies, or ciphertext.';

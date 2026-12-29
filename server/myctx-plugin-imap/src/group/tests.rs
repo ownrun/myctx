@@ -10,7 +10,7 @@ struct ThreadHeaders<'a> {
 }
 
 fn listed(
-    source_id: SourceUuid,
+    plugin_id: PluginUuid,
     uid: u32,
     date: &str,
     from: &str,
@@ -36,7 +36,7 @@ fn listed(
     };
     let folder = ImapFolder::try_new("INBOX")?;
     Ok(Listed::new(
-        source_id,
+        plugin_id,
         &folder,
         ImapUidValidity::try_new(9001)?,
         hit,
@@ -54,7 +54,7 @@ fn uids(item: &ListedItem) -> Result<Vec<u32>> {
 
 #[test]
 fn union_find_groups_multi_reply_chains_and_subject_fallbacks() -> Result<()> {
-    let src_a = SourceUuid::now_v7();
+    let src_a = PluginUuid::now_v7();
 
     // 1. Primary RFC 5322 3-message chain in src_a (supplied out-of-order!)
     let m3 = listed(
@@ -241,7 +241,7 @@ fn union_find_groups_multi_reply_chains_and_subject_fallbacks() -> Result<()> {
 /// Otherwise an import of the reply would make a second document.
 #[test]
 fn a_reply_does_not_change_the_key_of_its_conversation() -> Result<()> {
-    let source = SourceUuid::now_v7();
+    let mailbox = PluginUuid::now_v7();
     let message = |number: u32| {
         let ids: Vec<String> = (1..=number)
             .map(|n| format!("visit-{n}@clinic.example"))
@@ -249,7 +249,7 @@ fn a_reply_does_not_change_the_key_of_its_conversation() -> Result<()> {
         let (own, before) = ids.split_last().context("no message")?;
         let before: Vec<&str> = before.iter().map(String::as_str).collect();
         listed(
-            source,
+            mailbox,
             number,
             &format!("2026-12-1{number}T09:00:00Z"),
             "Lee <lee@example.com>",
@@ -267,7 +267,7 @@ fn a_reply_does_not_change_the_key_of_its_conversation() -> Result<()> {
             .copied()
             .map(message)
             .collect::<Result<_>>()?;
-        let mut rows = group_into_conversations(source, messages, true);
+        let mut rows = group_into_conversations(mailbox, messages, true);
         let row = rows.pop().context("no row")?;
         assert!(rows.is_empty());
         let conversation = row.conversation.context("not grouped")?;

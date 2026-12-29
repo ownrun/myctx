@@ -6,33 +6,33 @@ use myctx_plugin_api::{Asked, Preview};
 use myctx_records::imports::ImportLink;
 use myctx_types::{
     AuditReason, DocumentTitle, ExternalKey, ImapFolder, ImapUid, ImapUidValidity, PaperlessDocId,
-    RecordPrefix, RecordUuid, SourceKind, SourceName, SourceUuid, SpaceName, UserId, Username,
+    PluginKind, PluginName, PluginUuid, RecordPrefix, RecordUuid, SpaceName, UserId, Username,
 };
 pub use myctx_types::{EmailImportStatus, ImportEmailStatus};
 use serde::Serialize;
 
-use super::SourceSyncEngine;
-use crate::store::SourceAuditActor;
+use super::PluginSyncEngine;
+use crate::store::PluginAuditActor;
 
-/// Runtime handle to enabled external source services (sync engine).
+/// Runtime handle to enabled external plugin services (sync engine).
 #[derive(Clone)]
-pub struct SourcesHandle {
-    pub sync: Arc<SourceSyncEngine>,
+pub struct PluginsHandle {
+    pub sync: Arc<PluginSyncEngine>,
 }
 
-/// Caller attribution passed to `SourceSyncEngine` for `ingest.audit_log`.
+/// Caller attribution passed to `PluginSyncEngine` for `ingest.audit_log`.
 #[derive(Debug, Clone, Copy)]
 pub struct SyncAuditContext<'a> {
-    pub actor: SourceAuditActor<'a>,
+    pub actor: PluginAuditActor<'a>,
     pub auth_key_id: Option<&'a str>,
     pub session_jti: Option<&'a str>,
 }
 
-/// Summary returned after syncing one email source.
+/// Summary returned after syncing one email plugin.
 #[derive(Debug, Clone)]
 pub struct SyncOutcome {
-    pub source_id: SourceUuid,
-    pub source_name: SourceName,
+    pub plugin_id: PluginUuid,
+    pub plugin_name: PluginName,
     pub owner_user_id: UserId,
     pub owner_role: Username,
     pub fetched_messages: u32,
@@ -59,11 +59,11 @@ pub struct EmailThreadMember {
     pub matched: bool,
 }
 
-/// One page of what a person looked for in one source.
+/// One page of what a person looked for in one plugin.
 #[derive(Debug, Clone)]
 pub struct SearchOutcome {
-    pub source_id: SourceUuid,
-    pub source_name: SourceName,
+    pub plugin_id: PluginUuid,
+    pub plugin_name: PluginName,
     pub folder: Option<ImapFolder>,
     pub uidvalidity: Option<ImapUidValidity>,
     pub total_matches: usize,
@@ -72,11 +72,11 @@ pub struct SearchOutcome {
     pub next_before_uid: Option<ImapUid>,
 }
 
-/// Request parameters for `SourceSyncEngine::fetch_email_feed` / `fetch_sources_feed`.
+/// Request parameters for `PluginSyncEngine::fetch_email_feed` / `fetch_plugins_feed`.
 #[derive(Clone, Default)]
 pub struct EmailFeedRequest {
-    pub source_id: Option<SourceUuid>,
-    pub kind: Option<SourceKind>,
+    pub plugin_id: Option<PluginUuid>,
+    pub kind: Option<PluginKind>,
     pub folder: Option<ImapFolder>,
     pub query: Option<String>,
     pub from: Option<String>,
@@ -91,7 +91,7 @@ pub struct EmailFeedRequest {
 impl std::fmt::Debug for EmailFeedRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("EmailFeedRequest")
-            .field("source_id", &self.source_id)
+            .field("plugin_id", &self.plugin_id)
             .field("kind", &self.kind)
             .field("folder", &self.folder)
             .field("query", &self.query.as_ref().map(|_| "[REDACTED]"))
@@ -106,12 +106,12 @@ impl std::fmt::Debug for EmailFeedRequest {
     }
 }
 
-/// Per-source outcome reported in `EmailFeedOutcome.sources`.
+/// Per-plugin outcome reported in `EmailFeedOutcome.plugins`.
 #[derive(Debug, Clone)]
-pub struct EmailFeedSourceStatus {
-    pub source_id: SourceUuid,
-    pub source_name: SourceName,
-    pub kind: SourceKind,
+pub struct EmailFeedPluginStatus {
+    pub plugin_id: PluginUuid,
+    pub plugin_name: PluginName,
+    pub kind: PluginKind,
     pub folder: Option<ImapFolder>,
     pub uidvalidity: Option<ImapUidValidity>,
     pub ok: bool,
@@ -120,18 +120,18 @@ pub struct EmailFeedSourceStatus {
     pub new_count: usize,
 }
 
-impl EmailFeedSourceStatus {
+impl EmailFeedPluginStatus {
     pub fn ok(
-        source_id: SourceUuid,
-        source_name: SourceName,
-        kind: SourceKind,
+        plugin_id: PluginUuid,
+        plugin_name: PluginName,
+        kind: PluginKind,
         folder: Option<ImapFolder>,
         uidvalidity: Option<ImapUidValidity>,
         hit_count: usize,
     ) -> Self {
         Self {
-            source_id,
-            source_name,
+            plugin_id,
+            plugin_name,
             kind,
             folder,
             uidvalidity,
@@ -143,15 +143,15 @@ impl EmailFeedSourceStatus {
     }
 
     pub fn err(
-        source_id: SourceUuid,
-        source_name: SourceName,
-        kind: SourceKind,
+        plugin_id: PluginUuid,
+        plugin_name: PluginName,
+        kind: PluginKind,
         folder: Option<ImapFolder>,
         error: impl Into<String>,
     ) -> Self {
         Self {
-            source_id,
-            source_name,
+            plugin_id,
+            plugin_name,
             kind,
             folder,
             uidvalidity: None,
@@ -173,12 +173,12 @@ pub struct EmailFeedCounts {
     pub total: usize,
 }
 
-/// One unified feed row across IMAP email and Paperless-ngx connectors.
+/// One unified feed row across mailboxes and Paperless servers.
 #[derive(Debug, Clone)]
 pub struct EmailFeedHit {
-    pub source_id: SourceUuid,
-    pub source_name: SourceName,
-    pub kind: SourceKind,
+    pub plugin_id: PluginUuid,
+    pub plugin_name: PluginName,
+    pub kind: PluginKind,
     pub folder: Option<ImapFolder>,
     pub uidvalidity: Option<ImapUidValidity>,
     pub uid: Option<ImapUid>,
@@ -207,11 +207,11 @@ pub struct EmailFeedHit {
     pub thread_messages: Vec<EmailThreadMember>,
 }
 
-/// Unified multi-mailbox live email feed response returned by `SourceSyncEngine::fetch_email_feed`.
+/// Unified multi-mailbox live email feed response returned by `PluginSyncEngine::fetch_email_feed`.
 #[derive(Debug, Clone)]
 pub struct EmailFeedOutcome {
     pub cached: bool,
-    pub sources: Vec<EmailFeedSourceStatus>,
+    pub plugins: Vec<EmailFeedPluginStatus>,
     pub counts: EmailFeedCounts,
     pub messages: Vec<EmailFeedHit>,
     pub next_before: Option<Date>,
@@ -219,10 +219,10 @@ pub struct EmailFeedOutcome {
 }
 
 impl EmailFeedOutcome {
-    pub fn empty(sources: Vec<EmailFeedSourceStatus>) -> Self {
+    pub fn empty(plugins: Vec<EmailFeedPluginStatus>) -> Self {
         Self {
             cached: false,
-            sources,
+            plugins,
             counts: EmailFeedCounts::default(),
             messages: Vec::new(),
             next_before: None,
@@ -234,8 +234,8 @@ impl EmailFeedOutcome {
 /// One item with its text, before anybody imports it.
 #[derive(Debug, Clone)]
 pub struct PreviewOutcome {
-    pub source_id: SourceUuid,
-    pub source_name: SourceName,
+    pub plugin_id: PluginUuid,
+    pub plugin_name: PluginName,
     /// `text` is cut to the length that was asked for.
     pub preview: Preview,
     pub total_chars: usize,
@@ -254,7 +254,7 @@ pub struct ImportOptions {
     pub space: Option<SpaceName>,
     /// Of the document and its files.
     pub prefix: RecordPrefix,
-    /// Optional override for the source title.
+    /// Optional override for the plugin title.
     pub title: Option<DocumentTitle>,
     pub tags: Vec<String>,
     pub link: Option<ImportLink>,
@@ -264,12 +264,12 @@ pub struct ImportOptions {
 /// What to import as one document.
 #[derive(Debug, Clone)]
 pub struct ImportRequest {
-    pub source_id: SourceUuid,
-    /// Refuse a source of another kind.
-    pub kind: SourceKind,
+    pub plugin_id: PluginUuid,
+    /// Refuse a plugin of another kind.
+    pub kind: PluginKind,
     pub asked: Asked,
     pub options: ImportOptions,
-    /// Whether to save files, instead of what the source does.
+    /// Whether to save files, instead of what the plugin does.
     pub files: Option<bool>,
     /// Save only these files, by their place in the preview.
     pub only_files: Option<Vec<usize>>,
@@ -300,9 +300,9 @@ pub struct Original {
     pub file_saved: bool,
 }
 
-/// Summary of one recently imported email returned by `query_source_import_stats`.
+/// Summary of one recently imported email returned by `query_plugin_import_stats`.
 #[derive(Debug, Clone, Serialize)]
-pub struct SourceImportedEmailSummary {
+pub struct PluginImportedEmailSummary {
     pub id: RecordUuid,
     pub title: String,
     pub space: SpaceName,
@@ -310,9 +310,9 @@ pub struct SourceImportedEmailSummary {
     pub link_count: i64,
 }
 
-/// Per-source import counts and recent documents returned by `query_source_import_stats`.
+/// Per-plugin import counts and recent documents returned by `query_plugin_import_stats`.
 #[derive(Debug, Clone, Default, Serialize)]
-pub struct SourceImportStats {
+pub struct PluginImportStats {
     pub imported_count: i64,
-    pub recent_imported: Vec<SourceImportedEmailSummary>,
+    pub recent_imported: Vec<PluginImportedEmailSummary>,
 }

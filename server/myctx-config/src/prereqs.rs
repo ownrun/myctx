@@ -66,9 +66,9 @@ impl Config {
             check_owner_only_file_mode(introspect_path, "introspection client secret file")?;
         }
 
-        if self.sources.enabled && self.secrets.server_key.is_none() {
+        if self.plugins.enabled == Some(true) && self.secrets.server_key.is_none() {
             anyhow::bail!(
-                "sources.enabled = true requires MYCTX_SERVER_KEY_FILE or MYCTX_SERVER_KEY"
+                "plugins.enabled = true requires MYCTX_SERVER_KEY_FILE or MYCTX_SERVER_KEY"
             );
         }
 

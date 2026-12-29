@@ -1,6 +1,6 @@
 use anyhow::Result;
 use myctx_plugin_api::Limits;
-use myctx_types::{ImapUid, ImapUidValidity, SourceName};
+use myctx_types::{ImapUid, ImapUidValidity, PluginName};
 
 use super::*;
 use crate::{FetchedMessage, FolderFetchResult, LiveImapTransport};
@@ -125,12 +125,12 @@ fn selective_attachment_indices_filtering_validation_and_backward_compat() -> Re
 
 #[test]
 fn a_key_belongs_to_one_connection_and_message() -> Result<()> {
-    let source = SourceUuid::now_v7();
-    let src32 = source.as_uuid().simple().to_string();
+    let mailbox = PluginUuid::now_v7();
+    let src32 = mailbox.as_uuid().simple().to_string();
     let valid = format!("email:{src32}:0123456789abcdef01234567");
-    let key = |source, text: &str| plugin().key(source, &Named::Key(text.to_owned()));
-    assert_eq!(key(source, &valid)?.as_str(), valid);
-    assert!(key(SourceUuid::now_v7(), &valid).is_err());
+    let key = |mailbox, text: &str| plugin().key(mailbox, &Named::Key(text.to_owned()));
+    assert_eq!(key(mailbox, &valid)?.as_str(), valid);
+    assert!(key(PluginUuid::now_v7(), &valid).is_err());
     [
         format!("email:{src32}:0123456789ABCDEF01234567"),
         format!("email:{src32}:0123456789abcdef0123456"),
@@ -143,7 +143,7 @@ fn a_key_belongs_to_one_connection_and_message() -> Result<()> {
         String::new(),
     ]
     .iter()
-    .for_each(|bad| assert!(key(source, bad).is_err(), "{bad:?}"));
+    .for_each(|bad| assert!(key(mailbox, bad).is_err(), "{bad:?}"));
     Ok(())
 }
 
@@ -176,7 +176,7 @@ struct Folder;
 impl ImapTransport for Folder {
     fn test_and_list_folders<'a>(
         &'a self,
-        _cfg: &'a ImapSourceConfig,
+        _cfg: &'a ImapPluginConfig,
         _creds: &'a ImapCredentials,
         _allowed_private_hosts: &'a [String],
     ) -> BoxFuture<'a, Result<Vec<String>, PluginError>> {
@@ -185,7 +185,7 @@ impl ImapTransport for Folder {
 
     fn fetch_folder<'a>(
         &'a self,
-        _cfg: &'a ImapSourceConfig,
+        _cfg: &'a ImapPluginConfig,
         _creds: &'a ImapCredentials,
         _folder: &'a ImapFolder,
         _cursor: Option<&'a ImapCursor>,
@@ -215,8 +215,8 @@ async fn the_place_after_each_mail_is_its_own_number() -> Result<()> {
     let settings = plugin.check_settings(serde_json::json!({ "host": "imap.example.com" }))?;
     let login = serde_json::json!({ "username": "alice@example.com", "password": "horse-battery" });
     let connection = Connection {
-        id: SourceUuid::now_v7(),
-        name: &SourceName::try_new("Mail")?,
+        id: PluginUuid::now_v7(),
+        name: &PluginName::try_new("Mail")?,
         settings: &settings.saved,
         login: &plugin.check_login(&Login::of(&login)?)?,
         limits: &Limits {

@@ -1,19 +1,19 @@
 use myctx_email::{EmailAttachment, ParsedEmail, clean_single_line, normalize_message_id_token};
 use myctx_plugin_api::{Content, Draft, DraftFile, DraftMessage};
-use myctx_types::{DocumentTitle, ExternalKey, SourceUuid, Tag, ValidationError};
+use myctx_types::{DocumentTitle, ExternalKey, PluginUuid, Tag, ValidationError};
 use serde_json::Map;
 use sha2::{Digest as _, Sha256};
 
 use super::EmailSource;
 use super::thread::keys_of_message;
-use crate::settings::{ImapSourceConfig, SenderRule};
+use crate::settings::{ImapPluginConfig, SenderRule};
 
 // Part of the persisted fallback key format, independent of the displayed title.
 pub const KEY_SUBJECT_CHARS: usize = 200;
 pub const MAX_BODY_CHARS: usize = 80_000;
 
 pub fn matching_rules<'a>(
-    config: &'a ImapSourceConfig,
+    config: &'a ImapPluginConfig,
     parsed: &'a ParsedEmail,
 ) -> impl Iterator<Item = &'a SenderRule> {
     let subject_lower = parsed.subject.to_lowercase();
@@ -37,7 +37,7 @@ pub fn matching_rules<'a>(
 }
 
 pub fn merge_email_tags<'a>(
-    config: &ImapSourceConfig,
+    config: &ImapPluginConfig,
     rules: impl Iterator<Item = &'a SenderRule>,
     extra_tags: &[String],
 ) -> Result<Vec<String>, ValidationError> {
@@ -57,7 +57,7 @@ pub fn merge_email_tags<'a>(
 pub fn prepare_email_document(
     source: EmailSource<'_>,
     folder: &str,
-    config: &ImapSourceConfig,
+    config: &ImapPluginConfig,
     parsed: ParsedEmail,
 ) -> Result<Option<Draft<'static>>, ValidationError> {
     if config.only_matching_rules && matching_rules(config, &parsed).next().is_none() {
@@ -70,7 +70,7 @@ pub fn prepare_email_document(
 pub fn prepare_email_document_for_import(
     source: EmailSource<'_>,
     folder: &str,
-    config: &ImapSourceConfig,
+    config: &ImapPluginConfig,
     parsed: ParsedEmail,
     title_override: Option<DocumentTitle>,
     extra_tags: &[String],
@@ -126,10 +126,10 @@ pub fn draft_file(message: usize, attachment: EmailAttachment) -> DraftFile<'sta
     }
 }
 
-/// Compute a deterministic `external_key` directly from `(source_id, Message-ID)` so header-only
+/// Compute a deterministic `external_key` directly from `(plugin_id, Message-ID)` so header-only
 /// `search_emails` results produce the exact same key as full `parse_rfc5322` imports.
 pub fn compute_external_key_from_message_id(
-    source_id: SourceUuid,
+    plugin_id: PluginUuid,
     message_id: &str,
 ) -> Option<String> {
     let normalized = message_id
@@ -141,27 +141,27 @@ pub fn compute_external_key_from_message_id(
     }
     let mut hasher = Sha256::new();
     hasher.update(b"src:");
-    hasher.update(source_id.as_uuid().as_bytes());
+    hasher.update(plugin_id.as_uuid().as_bytes());
     hasher.update(b"\0");
     hasher.update(b"mid:");
     hasher.update(normalized.to_lowercase().as_bytes());
     let digest = hasher.finalize();
     let hash_hex = hex::encode(&digest[..12]);
-    let src_hex = source_id.as_uuid().simple();
+    let src_hex = plugin_id.as_uuid().simple();
     Some(format!("email:{src_hex}:{hash_hex}"))
 }
 
 /// Compute a stable, lowercase `external_key` slug for idempotent upserts.
-/// Scoped per source so each user's space stays deduplicated cleanly on re-sync.
-pub fn compute_external_key(source_id: SourceUuid, parsed: &ParsedEmail) -> String {
+/// Scoped per plugin so each user's space stays deduplicated cleanly on re-sync.
+pub fn compute_external_key(plugin_id: PluginUuid, parsed: &ParsedEmail) -> String {
     if let Some(ref mid) = parsed.message_id
-        && let Some(key) = compute_external_key_from_message_id(source_id, mid)
+        && let Some(key) = compute_external_key_from_message_id(plugin_id, mid)
     {
         return key;
     }
     let mut hasher = Sha256::new();
     hasher.update(b"src:");
-    hasher.update(source_id.as_uuid().as_bytes());
+    hasher.update(plugin_id.as_uuid().as_bytes());
     hasher.update(b"\0");
     hasher.update(b"fallback:");
     hasher.update(parsed.from_address_haystack.as_bytes());
@@ -177,18 +177,18 @@ pub fn compute_external_key(source_id: SourceUuid, parsed: &ParsedEmail) -> Stri
     hasher.update(snippet.as_bytes());
     let digest = hasher.finalize();
     let hash_hex = hex::encode(&digest[..12]);
-    let src_hex = source_id.as_uuid().simple();
+    let src_hex = plugin_id.as_uuid().simple();
     format!("email:{src_hex}:{hash_hex}")
 }
 
 pub fn append_source_meta_lines(out: &mut String, source: EmailSource<'_>, folder_label: &str) {
     let EmailSource {
-        id: source_id,
-        name: source_name,
+        id: plugin_id,
+        name: plugin_name,
         account_username,
     } = source;
-    out.push_str(&format!("- **Source:** {source_name} (`{folder_label}`)\n"));
-    out.push_str(&format!("- **Source-ID:** `{source_id}`\n"));
+    out.push_str(&format!("- **Source:** {plugin_name} (`{folder_label}`)\n"));
+    out.push_str(&format!("- **Source-ID:** `{plugin_id}`\n"));
     out.push_str(&format!(
         "- **Account:** `{}`\n",
         clean_single_line(account_username, 180)

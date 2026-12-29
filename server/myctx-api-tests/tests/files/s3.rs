@@ -376,7 +376,7 @@ recipients = [{recipients_toml}]
         oauth: s3_oauth.clone(),
         files: s3_files,
         blobs,
-        sources: None,
+        plugins: None,
     })?;
     let s3_server_task = tokio::spawn(async move {
         if let Err(err) = axum::serve(s3_listener, s3_app).await {

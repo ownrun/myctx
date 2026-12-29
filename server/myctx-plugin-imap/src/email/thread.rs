@@ -7,7 +7,7 @@ use myctx_email::{
     short_sender_name, strip_subject_prefixes_preserve_case,
 };
 use myctx_plugin_api::{Draft, DraftMessage};
-use myctx_types::{DocumentTitle, ExternalKey, ImapFolder, ImapUid, SourceUuid, ValidationError};
+use myctx_types::{DocumentTitle, ExternalKey, ImapFolder, ImapUid, PluginUuid, ValidationError};
 use serde_json::Map;
 use sha2::{Digest as _, Sha256};
 
@@ -17,7 +17,7 @@ use super::document::{
     append_source_meta_lines, compute_external_key, draft_file, draft_message, matching_rules,
     merge_email_tags,
 };
-use crate::settings::ImapSourceConfig;
+use crate::settings::ImapPluginConfig;
 
 const MAX_THREAD_BODY_CHARS: usize = 150_000;
 pub const MAX_ATTACHMENTS_PER_THREAD: usize = 20;
@@ -26,7 +26,7 @@ fn whole_seconds(at: Timestamp) -> String {
     format!("{at:.0}")
 }
 
-/// Minimal threading metadata needed to derive a deterministic source-bound `thread_id`
+/// Minimal threading metadata needed to derive a deterministic plugin-bound `thread_id`
 /// identically from either IMAP header previews or full parsed RFC 5322 messages.
 #[derive(Debug, Clone, Copy)]
 pub struct ThreadIdMember<'a> {
@@ -38,24 +38,24 @@ pub struct ThreadIdMember<'a> {
     pub uid: ImapUid,
 }
 
-/// Compute a deterministic, source-bound thread identifier (`thread:<src32>:<hash24>`).
-pub fn compute_thread_external_key(source_id: SourceUuid, root_seed: &str) -> String {
+/// Compute a deterministic, plugin-bound thread identifier (`thread:<src32>:<hash24>`).
+pub fn compute_thread_external_key(plugin_id: PluginUuid, root_seed: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(b"src:");
-    hasher.update(source_id.as_uuid().as_bytes());
+    hasher.update(plugin_id.as_uuid().as_bytes());
     hasher.update(b"\0");
     hasher.update(b"thread:");
     hasher.update(root_seed.trim().to_lowercase().as_bytes());
     let digest = hasher.finalize();
     let hash_hex = hex::encode(&digest[..12]);
-    let src_hex = source_id.as_uuid().simple();
+    let src_hex = plugin_id.as_uuid().simple();
     format!("thread:{src_hex}:{hash_hex}")
 }
 
-/// Derive a deterministic source-bound `thread_id` (`thread:<src32>:<hash24>`) for a
+/// Derive a deterministic plugin-bound `thread_id` (`thread:<src32>:<hash24>`) for a
 /// chronologically sorted (`oldest -> newest`) slice of thread members.
 pub fn compute_thread_id_for_sorted_members(
-    source_id: SourceUuid,
+    plugin_id: PluginUuid,
     members_oldest_first: &[ThreadIdMember<'_>],
 ) -> String {
     let seed = members_oldest_first
@@ -93,13 +93,13 @@ pub fn compute_thread_id_for_sorted_members(
             let uid = first.map_or(0, |m| m.uid.get());
             format!("fallback:{subj}:{uid}")
         });
-    compute_thread_external_key(source_id, &seed)
+    compute_thread_external_key(plugin_id, &seed)
 }
 
 /// The import keys under which this message can be saved: its own, and the one of each conversation that its headers
 /// name. `with_conversations` finds those that they do not name.
-pub fn keys_of_message(source_id: SourceUuid, parsed: &ParsedEmail) -> Vec<String> {
-    let own = compute_external_key(source_id, parsed);
+pub fn keys_of_message(plugin_id: PluginUuid, parsed: &ParsedEmail) -> Vec<String> {
+    let own = compute_external_key(plugin_id, parsed);
     let ids = parsed
         .references
         .iter()
@@ -107,7 +107,7 @@ pub fn keys_of_message(source_id: SourceUuid, parsed: &ParsedEmail) -> Vec<Strin
         .chain(&parsed.message_id)
         .filter_map(|id| normalize_message_id_token(id));
     ids.chain([own.clone()])
-        .map(|seed| compute_thread_external_key(source_id, &seed))
+        .map(|seed| compute_thread_external_key(plugin_id, &seed))
         .chain([own])
         .collect()
 }
@@ -116,7 +116,7 @@ pub fn keys_of_message(source_id: SourceUuid, parsed: &ParsedEmail) -> Vec<Strin
 /// chain into one clean Markdown document with deduplicated attachments (capped `<= 20`).
 pub fn prepare_email_thread_document_for_import(
     source: EmailSource<'_>,
-    config: &ImapSourceConfig,
+    config: &ImapPluginConfig,
     messages_oldest_first: Vec<(ImapFolder, ImapUid, ParsedEmail)>,
     title_override: Option<DocumentTitle>,
     extra_tags: &[String],

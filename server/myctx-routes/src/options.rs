@@ -27,7 +27,7 @@ pub struct HttpOptions {
     pub trash_days: u16,
     /// The store for new files takes some. A store with old keys can be read only.
     pub accepts_files: bool,
-    pub source_defaults: SourceDefaults,
+    pub plugin_defaults: PluginDefaults,
 }
 
 /// A service where people sign in.
@@ -53,7 +53,7 @@ pub struct ExternalAsOptions {
 
 /// For a new mailbox, if the person does not say otherwise.
 #[derive(Debug, Clone, Copy)]
-pub struct SourceDefaults {
+pub struct PluginDefaults {
     /// How many messages the first sync reads. Nobody can choose more.
     pub max_initial_messages: u32,
     pub poll_interval: Duration,

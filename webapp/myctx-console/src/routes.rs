@@ -1,8 +1,8 @@
 use myctx_console_api::auth::ConsoleFlashError;
 use myctx_types::{
     AgentId, CircleName, DocumentSortOrder, FileKind, LinkRelation, LinkRelationError,
-    OidcProviderId, OriginFilter, QuestionUuid, RecordKind, RecordPrefix, RecordUuid, SourcePrefix,
-    SourceUuid, SpaceName, Tag,
+    OidcProviderId, OriginFilter, PluginPrefix, PluginUuid, QuestionUuid, RecordKind, RecordPrefix,
+    RecordUuid, SpaceName, Tag,
 };
 use strum::{AsRefStr, EnumString, IntoStaticStr, VariantArray};
 use url::{Url, form_urlencoded};
@@ -16,9 +16,9 @@ pub enum CircleRouteTarget {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SourceRouteTarget {
+pub enum PluginRouteTarget {
     New,
-    Edit(SourceUuid),
+    Edit(PluginUuid),
 }
 
 #[derive(
@@ -58,7 +58,7 @@ impl FeedStatusFilter {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsTab {
     Account,
-    Sources,
+    Plugins,
     Agents,
 }
 
@@ -100,7 +100,7 @@ impl AuditFilter {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SettingsRoute {
     pub tab: SettingsTab,
-    pub source: Option<SourceRouteTarget>,
+    pub plugin: Option<PluginRouteTarget>,
     pub agent: Option<AgentId>,
     /// All approvals of the agent instead of its page.
     pub approvals: bool,
@@ -115,17 +115,17 @@ impl SettingsRoute {
     pub fn account_with_audit(audit_filter: AuditFilter) -> Self {
         Self {
             tab: SettingsTab::Account,
-            source: None,
+            plugin: None,
             agent: None,
             approvals: false,
             audit_filter,
         }
     }
 
-    pub fn sources(source: Option<SourceRouteTarget>) -> Self {
+    pub fn plugins(plugin: Option<PluginRouteTarget>) -> Self {
         Self {
-            tab: SettingsTab::Sources,
-            source,
+            tab: SettingsTab::Plugins,
+            plugin,
             agent: None,
             approvals: false,
             audit_filter: AuditFilter::All,
@@ -135,7 +135,7 @@ impl SettingsRoute {
     pub fn agents(agent: Option<AgentId>) -> Self {
         Self {
             tab: SettingsTab::Agents,
-            source: None,
+            plugin: None,
             agent,
             approvals: false,
             audit_filter: AuditFilter::All,
@@ -382,7 +382,7 @@ pub enum ConsoleRoute {
         query: Option<String>,
         tags: Vec<String>,
         origin: Option<OriginFilter>,
-        source_prefix: Option<SourcePrefix>,
+        plugin_prefix: Option<PluginPrefix>,
         sort: Option<DocumentSortOrder>,
         expiring: bool,
         archived: bool,
@@ -416,7 +416,7 @@ pub enum ConsoleRoute {
         id: QuestionUuid,
     },
     Feed {
-        source: Option<SourceUuid>,
+        plugin: Option<PluginUuid>,
         status: FeedStatusFilter,
         query: Option<String>,
         link: Option<RecordUuid>,
@@ -431,8 +431,8 @@ const MAX_HISTORY_VERSION: i32 = 100_000;
 const MAX_QUERY_LEN: usize = 200;
 const MAX_RETURN_TO_LEN: usize = 1024;
 
-fn normalize_source_prefix(raw: Option<&str>) -> Option<SourcePrefix> {
-    SourcePrefix::try_new(raw?).ok()
+fn normalize_plugin_prefix(raw: Option<&str>) -> Option<PluginPrefix> {
+    PluginPrefix::try_new(raw?).ok()
 }
 
 impl ConsoleRoute {
@@ -447,7 +447,7 @@ impl ConsoleRoute {
             query: None,
             tags: Vec::new(),
             origin: None,
-            source_prefix: None,
+            plugin_prefix: None,
             sort: None,
             expiring: false,
             archived: false,
@@ -501,7 +501,7 @@ impl ConsoleRoute {
                 query,
                 tags,
                 origin,
-                source_prefix,
+                plugin_prefix,
                 sort,
                 expiring,
                 archived,
@@ -531,7 +531,7 @@ impl ConsoleRoute {
                 if let Some(orig) = origin {
                     ser.append_pair("origin", orig.as_str());
                 }
-                if let Some(src) = source_prefix {
+                if let Some(src) = plugin_prefix {
                     ser.append_pair("src", src.as_str());
                 }
                 if let Some(s) = sort {
@@ -613,14 +613,14 @@ impl ConsoleRoute {
                 }
             }
             Self::Feed {
-                source,
+                plugin,
                 status,
                 query,
                 link,
             } => {
                 ser.append_pair("tab", "feed");
-                if let Some(src_id) = source {
-                    ser.append_pair("source", &src_id.to_string());
+                if let Some(src_id) = plugin {
+                    ser.append_pair("plugin", &src_id.to_string());
                 }
                 if let Some(st) = status.query_value() {
                     ser.append_pair("status", st);
@@ -651,14 +651,14 @@ impl ConsoleRoute {
                         ser.append_pair("audit", audit);
                     }
                 }
-                SettingsTab::Sources => {
-                    ser.append_pair("tab", "sources");
-                    match settings.source {
-                        Some(SourceRouteTarget::New) => {
-                            ser.append_pair("source", "new");
+                SettingsTab::Plugins => {
+                    ser.append_pair("tab", "plugins");
+                    match settings.plugin {
+                        Some(PluginRouteTarget::New) => {
+                            ser.append_pair("plugin", "new");
                         }
-                        Some(SourceRouteTarget::Edit(id)) => {
-                            ser.append_pair("source", &id.to_string());
+                        Some(PluginRouteTarget::Edit(id)) => {
+                            ser.append_pair("plugin", &id.to_string());
                         }
                         None => {}
                     }
@@ -706,7 +706,7 @@ impl ConsoleRoute {
         let mut view: Option<String> = None;
         let mut approval: Option<String> = None;
         let mut audit: Option<String> = None;
-        let mut source: Option<String> = None;
+        let mut plugin: Option<String> = None;
         let mut status: Option<String> = None;
         let mut link: Option<String> = None;
         let mut tag: Option<String> = None;
@@ -755,7 +755,8 @@ impl ConsoleRoute {
             "view" => view = Some(v.into_owned()),
             "approval" => approval = Some(v.into_owned()),
             "audit" => audit = Some(v.into_owned()),
-            "source" => source = Some(v.into_owned()),
+            // Links from before plugins were called plugins say source.
+            "plugin" | "source" => plugin = Some(v.into_owned()),
             "status" => status = Some(v.into_owned()),
             "link" => link = Some(v.into_owned()),
             _ => {}
@@ -838,21 +839,21 @@ impl ConsoleRoute {
                 with: with.and_then(|s| SpaceName::try_new(s.trim()).ok()),
             },
             Some("feed") => Self::Feed {
-                source: source.and_then(|s| SourceUuid::parse(s.trim()).ok()),
+                plugin: plugin.and_then(|s| PluginUuid::parse(s.trim()).ok()),
                 status: FeedStatusFilter::from_query(status.as_deref()),
                 query: cleaned_query,
                 link: link.and_then(|s| RecordUuid::parse(s.trim()).ok()),
             },
             Some("plugins" | "sources") => {
-                let parsed_source = source.and_then(|raw| {
+                let parsed_plugin = plugin.and_then(|raw| {
                     let trimmed = raw.trim();
                     if trimmed.eq_ignore_ascii_case("new") {
-                        Some(SourceRouteTarget::New)
+                        Some(PluginRouteTarget::New)
                     } else {
-                        SourceUuid::parse(trimmed).ok().map(SourceRouteTarget::Edit)
+                        PluginUuid::parse(trimmed).ok().map(PluginRouteTarget::Edit)
                     }
                 });
-                Self::Settings(SettingsRoute::sources(parsed_source))
+                Self::Settings(SettingsRoute::plugins(parsed_plugin))
             }
             Some("circles") => {
                 let parsed_circle = if action
@@ -922,7 +923,7 @@ impl ConsoleRoute {
                     origin: origin
                         .as_deref()
                         .and_then(OriginFilter::parse_case_insensitive),
-                    source_prefix: normalize_source_prefix(src_prefix.as_deref()),
+                    plugin_prefix: normalize_plugin_prefix(src_prefix.as_deref()),
                     sort: sort
                         .as_deref()
                         .and_then(DocumentSortOrder::parse_case_insensitive),
@@ -941,13 +942,13 @@ impl ConsoleRoute {
         (href != "/").then_some(href)
     }
 
-    /// True when the route belongs to the dedicated Settings sidebar rail (Account, Connectors, Circles).
+    /// True when the route belongs to the dedicated Settings sidebar rail (Account, Plugins, Circles).
     pub const fn is_settings_rail_route(&self) -> bool {
         matches!(
             self,
             Self::Circles { .. }
                 | Self::Settings(SettingsRoute {
-                    tab: SettingsTab::Account | SettingsTab::Sources,
+                    tab: SettingsTab::Account | SettingsTab::Plugins,
                     ..
                 })
         )
@@ -1001,9 +1002,9 @@ impl ConsoleRoute {
                 ..
             }) => "Account".to_string(),
             Self::Settings(SettingsRoute {
-                tab: SettingsTab::Sources,
+                tab: SettingsTab::Plugins,
                 ..
-            }) => "Connectors".to_string(),
+            }) => "Plugins".to_string(),
             Self::Settings(SettingsRoute {
                 tab: SettingsTab::Agents,
                 ..
@@ -1077,7 +1078,7 @@ pub fn is_auth_redirect_error(err: &ApiClientError) -> bool {
     err.requires_auth_redirect()
 }
 
-/// Extract a one-time agent source setup draft token (`?draft=<tok>`) from `window.location.search`.
+/// Extract a one-time agent plugin setup draft token (`?draft=<tok>`) from `window.location.search`.
 /// Intentionally separate from `ConsoleRoute` so untrusted Markdown links canonicalized via
 /// `ConsoleRoute::canonicalize_search` never smuggle `?draft=` tokens.
 pub fn extract_draft_token(search: &str) -> Option<String> {
@@ -1230,7 +1231,7 @@ mod tests {
     fn route_roundtrips_documents_files_circles_and_settings() -> anyhow::Result<()> {
         let family = SpaceName::try_new("family")?;
         let doc_id = RecordUuid::now_v7();
-        let source_id = SourceUuid::now_v7();
+        let plugin_id = PluginUuid::now_v7();
         let cases = [
             ConsoleRoute::documents_all(),
             ConsoleRoute::Documents {
@@ -1239,7 +1240,7 @@ mod tests {
                 query: Some("boiler".to_string()),
                 tags: vec!["home".to_string(), "heating".to_string()],
                 origin: Some(OriginFilter::Note),
-                source_prefix: Some(SourcePrefix::try_new("0194f0a01111")?),
+                plugin_prefix: Some(PluginPrefix::try_new("0194f0a01111")?),
                 sort: Some(DocumentSortOrder::Version),
                 expiring: false,
                 archived: false,
@@ -1250,7 +1251,7 @@ mod tests {
                 query: None,
                 tags: Vec::new(),
                 origin: None,
-                source_prefix: None,
+                plugin_prefix: None,
                 sort: None,
                 expiring: true,
                 archived: false,
@@ -1261,7 +1262,7 @@ mod tests {
                 query: None,
                 tags: Vec::new(),
                 origin: None,
-                source_prefix: None,
+                plugin_prefix: None,
                 sort: None,
                 expiring: false,
                 archived: true,
@@ -1273,7 +1274,7 @@ mod tests {
                 query: None,
                 tags: vec!["\u{00e9}".repeat(40)],
                 origin: None,
-                source_prefix: None,
+                plugin_prefix: None,
                 sort: None,
                 expiring: false,
                 archived: false,
@@ -1301,13 +1302,13 @@ mod tests {
                 query: Some("vaccine".to_string()),
             },
             ConsoleRoute::Feed {
-                source: None,
+                plugin: None,
                 status: FeedStatusFilter::New,
                 query: None,
                 link: None,
             },
             ConsoleRoute::Feed {
-                source: Some(source_id),
+                plugin: Some(plugin_id),
                 status: FeedStatusFilter::All,
                 query: Some("invoice".to_string()),
                 link: Some(doc_id),
@@ -1326,10 +1327,10 @@ mod tests {
             },
             ConsoleRoute::Settings(SettingsRoute::account()),
             ConsoleRoute::Settings(SettingsRoute::account_with_audit(AuditFilter::Sessions)),
-            ConsoleRoute::Settings(SettingsRoute::sources(None)),
-            ConsoleRoute::Settings(SettingsRoute::sources(Some(SourceRouteTarget::New))),
-            ConsoleRoute::Settings(SettingsRoute::sources(Some(SourceRouteTarget::Edit(
-                source_id,
+            ConsoleRoute::Settings(SettingsRoute::plugins(None)),
+            ConsoleRoute::Settings(SettingsRoute::plugins(Some(PluginRouteTarget::New))),
+            ConsoleRoute::Settings(SettingsRoute::plugins(Some(PluginRouteTarget::Edit(
+                plugin_id,
             )))),
             ConsoleRoute::Settings(SettingsRoute::agents(Some(AgentId::try_new(AGENT_DIGEST)?))),
             ConsoleRoute::Settings(SettingsRoute::agent_approvals(AgentId::try_new(
@@ -1410,7 +1411,7 @@ mod tests {
             ("?tab=trash".into(), ConsoleRoute::Trash),
             (
                 "?tab=plugins".into(),
-                ConsoleRoute::Settings(SettingsRoute::sources(None)),
+                ConsoleRoute::Settings(SettingsRoute::plugins(None)),
             ),
             (
                 "?tab=agents".into(),
@@ -1456,6 +1457,10 @@ mod tests {
         );
 
         let id = QuestionUuid::now_v7();
+        assert_eq!(
+            ConsoleRoute::from_search("?tab=sources&source=new"),
+            ConsoleRoute::Settings(SettingsRoute::plugins(Some(PluginRouteTarget::New)))
+        );
         ["", "?tab=secrets", "?tab=auth"]
             .into_iter()
             .for_each(|search| {
@@ -1524,7 +1529,7 @@ mod tests {
                 query: None,
                 tags: Vec::new(),
                 origin: None,
-                source_prefix: None,
+                plugin_prefix: None,
                 sort: None,
                 expiring: true,
                 archived: false,
@@ -1641,7 +1646,7 @@ mod tests {
         );
 
         assert!(ConsoleRoute::Settings(SettingsRoute::account()).is_settings_rail_route());
-        assert!(ConsoleRoute::Settings(SettingsRoute::sources(None)).is_settings_rail_route());
+        assert!(ConsoleRoute::Settings(SettingsRoute::plugins(None)).is_settings_rail_route());
         assert!(ConsoleRoute::Circles { circle: None }.is_settings_rail_route());
         assert!(!ConsoleRoute::Settings(SettingsRoute::agents(None)).is_settings_rail_route());
         assert!(!ConsoleRoute::documents_all().is_settings_rail_route());
@@ -1658,7 +1663,7 @@ mod tests {
                 query: None,
                 tags: vec!["home".to_string()],
                 origin: None,
-                source_prefix: None,
+                plugin_prefix: None,
                 sort: None,
                 expiring: false,
                 archived: false,
@@ -1678,8 +1683,8 @@ mod tests {
             "Files / family"
         );
         assert_eq!(
-            ConsoleRoute::Settings(SettingsRoute::sources(None)).topbar_title(),
-            "Connectors"
+            ConsoleRoute::Settings(SettingsRoute::plugins(None)).topbar_title(),
+            "Plugins"
         );
 
         let dex = OidcProviderId::try_new("dex")?;

@@ -12,13 +12,13 @@ use myctx_admin::users::{
 };
 use myctx_caller::{Caller, ServiceError};
 use myctx_plugins::store::{
-    SourceChange, SourceOwner, create_source_with_limit, list_user_sources, update_source_tx,
+    PluginChange, PluginOwner, create_plugin_with_limit, list_user_plugins, update_plugin_tx,
 };
-use myctx_plugins::{Connections, Login, LoginChange, SourceAuditActor, SourceAuditMeta};
+use myctx_plugins::{Connections, Login, LoginChange, PluginAuditActor, PluginAuditMeta};
 use myctx_schema_tests::begin_role_tx;
 use myctx_test_support::fixtures::TestServer;
 use myctx_test_support::mocks::mock_plugins;
-use myctx_types::{EffectiveScopes, RecordKind, SourceKind, TokenHash, UserId};
+use myctx_types::{EffectiveScopes, PluginKind, RecordKind, TokenHash, UserId};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
@@ -139,7 +139,7 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
             .any(|u| u.username == "dave" && u.display_name == "Dave Primary")
     );
 
-    // 2. Seed circle, documents, colliding external_key, and encrypted IMAP source on `dave_old`.
+    // 2. Seed circle, documents, colliding external_key, and encrypted IMAP plugin on `dave_old`.
     let mut tx = ctx_pool.begin().await?;
     sqlx::query(
         "SELECT pg_catalog.set_config('myctx.user_id', $1, true),
@@ -300,26 +300,26 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
     let connections = Connections::new(env.pools.clone(), mock_plugins());
     let settings = connections
         .check_settings(
-            SourceKind::Imap,
+            PluginKind::Imap,
             serde_json::json!({ "host": "imap.example.com", "sync_mode": "manual" }),
         )
         .map_err(|e| anyhow::anyhow!("{e:?}"))?;
     let dave_old = myctx_types::Username::try_new("dave_old")?;
     let caller = console_caller(src_uid);
-    let owner = SourceOwner {
+    let owner = PluginOwner {
         id: src_uid,
         username: &dave_old,
     };
-    let audit = SourceAuditMeta {
-        actor: SourceAuditActor::Cli,
+    let audit = PluginAuditMeta {
+        actor: PluginAuditActor::Cli,
         auth_key_id: None,
         session_jti: None,
         enc_key_id: None,
     };
     let with_password = |password: &str| {
-        anyhow::Ok(SourceChange {
-            name: myctx_types::SourceName::try_new("Personal IMAP")?,
-            kind: SourceKind::Imap,
+        anyhow::Ok(PluginChange {
+            name: myctx_types::PluginName::try_new("Personal IMAP")?,
+            kind: PluginKind::Imap,
             settings: settings.clone(),
             login: LoginChange::New(Login::of(&serde_json::json!({
                 "username": "dave@example.com",
@@ -337,17 +337,17 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
     // A mail server would read the second line as a command.
     let wrong = "app-password\nsecret";
     let change = with_password(wrong)?;
-    let created = create_source_with_limit(&connections, &caller, owner, 5, change, audit).await;
+    let created = create_plugin_with_limit(&connections, &caller, owner, 5, change, audit).await;
     refused(created.map(|_| ()));
     let change = with_password("app-password-secret")?;
-    let (source, _) =
-        create_source_with_limit(&connections, &caller, owner, 5, change, audit).await?;
+    let (plugin, _) =
+        create_plugin_with_limit(&connections, &caller, owner, 5, change, audit).await?;
     let change = with_password(wrong)?;
-    let updated = update_source_tx(
+    let updated = update_plugin_tx(
         &connections,
         &caller,
         owner,
-        source.id,
+        plugin.id,
         change,
         audit,
         false,
@@ -646,7 +646,7 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
     )
     .await?;
     assert!(dry.dry_run);
-    assert_eq!(dry.sources_reassigned, 1);
+    assert_eq!(dry.plugins_reassigned, 1);
     assert_eq!(dry.identities_reparented, 1);
     assert_eq!(
         dry.web_sessions_revoked, 1,
@@ -695,8 +695,8 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
     )
     .await?;
     assert!(!merged.dry_run);
-    assert_eq!(merged.sources_reassigned, 1);
-    let moved = list_user_sources(&connections, &console_caller(dst_uid))
+    assert_eq!(merged.plugins_reassigned, 1);
+    let moved = list_user_plugins(&connections, &console_caller(dst_uid))
         .await
         .map_err(|e| anyhow::anyhow!("{e:?}"))?;
     let login: serde_json::Value = moved[0]

@@ -1,8 +1,8 @@
 use std::collections::HashSet;
 
 use leptos::prelude::*;
-use myctx_console_api::sources::{EmailFeedSourceStatusView, SourceKindWire, SyncModeWire};
-use myctx_types::{SourceUuid, SpaceName};
+use myctx_console_api::plugins::{EmailFeedPluginStatusView, PluginKindWire, SyncModeWire};
+use myctx_types::{PluginUuid, SpaceName};
 use strum::VariantArray;
 
 use super::model::{FeedItemKey, FeedRouteParams, MAX_BATCH_SELECT, hit_key, is_batch_selectable};
@@ -24,41 +24,41 @@ pub(super) struct FeedToolbarMenus {
     pub show_keyword_input: Signal<bool>,
     pub has_removable_chips: Signal<bool>,
     pub has_non_default_folder: Signal<bool>,
-    pub has_failed_sources: Signal<bool>,
+    pub has_failed_plugins: Signal<bool>,
     pub on_scope_select: Callback<String>,
     pub on_filter_select: Callback<String>,
 }
 
 pub(super) fn build_feed_toolbar_menus(state: FeedState) -> FeedToolbarMenus {
     let scope_label = Signal::derive(move || {
-        let srcs = state.sources.get();
-        if let Some(id) = state.selected_source_id.get()
+        let srcs = state.plugins.get();
+        if let Some(id) = state.selected_plugin_id.get()
             && let Some(found) = srcs.iter().find(|s| s.id == id)
         {
             return found.name.clone();
         }
         if let Some(kind) = state.selected_kind.get() {
-            return if kind == SourceKindWire::Paperless {
+            return if kind == PluginKindWire::Paperless {
                 "Paperless-ngx".to_string()
             } else {
                 "Email".to_string()
             };
         }
         if srcs.iter().any(|s| s.is_paperless()) {
-            "All sources".to_string()
+            "All plugins".to_string()
         } else {
             "All mailboxes".to_string()
         }
     });
 
     let scope_menu_options = Signal::derive(move || {
-        let cur = state.selected_source_id.get();
+        let cur = state.selected_plugin_id.get();
         let cur_kind = state.selected_kind.get();
-        let srcs = state.sources.get();
+        let srcs = state.plugins.get();
         let has_pl = srcs.iter().any(|s| s.is_paperless());
         let has_imap = srcs.iter().any(|s| !s.is_paperless());
         let all_lbl = if has_pl {
-            "All sources"
+            "All plugins"
         } else {
             "All mailboxes"
         };
@@ -73,25 +73,25 @@ pub(super) fn build_feed_toolbar_menus(state: FeedState) -> FeedToolbarMenus {
         ];
         if has_pl && has_imap {
             opts.push(
-                DropdownOption::new(format!("kind:{}", SourceKindWire::Imap.as_str()), "Email")
+                DropdownOption::new(format!("kind:{}", PluginKindWire::Imap.as_str()), "Email")
                     .group("By type")
                     .icon(IconName::Mail)
-                    .checked(cur.is_none() && cur_kind == Some(SourceKindWire::Imap)),
+                    .checked(cur.is_none() && cur_kind == Some(PluginKindWire::Imap)),
             );
             opts.push(
                 DropdownOption::new(
-                    format!("kind:{}", SourceKindWire::Paperless.as_str()),
+                    format!("kind:{}", PluginKindWire::Paperless.as_str()),
                     "Paperless-ngx",
                 )
                 .group("By type")
                 .icon(IconName::FileText)
-                .checked(cur.is_none() && cur_kind == Some(SourceKindWire::Paperless)),
+                .checked(cur.is_none() && cur_kind == Some(PluginKindWire::Paperless)),
             );
         }
         srcs.into_iter().for_each(|s| {
             let is_pl = s.is_paperless();
             let mut opt = DropdownOption::new(s.id.to_string(), s.name)
-                .group("Connectors")
+                .group("Plugins")
                 .icon(if is_pl {
                     IconName::FileText
                 } else {
@@ -108,21 +108,21 @@ pub(super) fn build_feed_toolbar_menus(state: FeedState) -> FeedToolbarMenus {
         opts
     });
 
-    let selected_source_folders = Signal::derive(move || {
-        let Some(cur_id) = state.selected_source_id.get() else {
+    let selected_plugin_folders = Signal::derive(move || {
+        let Some(cur_id) = state.selected_plugin_id.get() else {
             return Vec::new();
         };
         state
-            .sources
+            .plugins
             .get()
             .into_iter()
             .find(|s| s.id == cur_id && !s.is_paperless())
             .map(|s| s.folders)
             .unwrap_or_default()
     });
-    let show_folder_options = Signal::derive(move || selected_source_folders.get().len() > 1);
+    let show_folder_options = Signal::derive(move || selected_plugin_folders.get().len() > 1);
     let default_folder = Signal::derive(move || {
-        selected_source_folders
+        selected_plugin_folders
             .get()
             .into_iter()
             .next()
@@ -160,8 +160,8 @@ pub(super) fn build_feed_toolbar_menus(state: FeedState) -> FeedToolbarMenus {
                 .get()
                 .is_some_and(|q| !q.trim().is_empty())
     });
-    let has_failed_sources =
-        Signal::derive(move || state.source_statuses.get().iter().any(|s| !s.ok));
+    let has_failed_plugins =
+        Signal::derive(move || state.plugin_statuses.get().iter().any(|s| !s.ok));
 
     let filter_menu_options = Signal::derive(move || {
         let cur_status = state.status_filter.get();
@@ -182,7 +182,7 @@ pub(super) fn build_feed_toolbar_menus(state: FeedState) -> FeedToolbarMenus {
             let cur_f = state.selected_folder.get();
             let def_f = default_folder.get();
             let effective_f = if cur_f.is_empty() { &def_f } else { &cur_f };
-            selected_source_folders.get().into_iter().for_each(|f| {
+            selected_plugin_folders.get().into_iter().for_each(|f| {
                 let checked = effective_f == &f;
                 opts.push(
                     DropdownOption::new(format!("folder:{f}"), f)
@@ -201,21 +201,21 @@ pub(super) fn build_feed_toolbar_menus(state: FeedState) -> FeedToolbarMenus {
 
     let on_scope_select = Callback::new(move |val: String| {
         if let Some(kind_raw) = val.strip_prefix("kind:")
-            && let Ok(kind) = kind_raw.parse::<SourceKindWire>()
+            && let Ok(kind) = kind_raw.parse::<PluginKindWire>()
         {
             state.set_selected_kind.set(Some(kind));
             let _ = state.on_update_route.try_run(FeedRouteParams {
-                source: None,
+                plugin: None,
                 status: state.status_filter.get_untracked(),
                 query: state.route_query.get_untracked(),
                 link: state.route_link_id.get_untracked(),
             });
             return;
         }
-        let next_src = SourceUuid::parse(val.trim()).ok();
+        let next_src = PluginUuid::parse(val.trim()).ok();
         state.set_selected_kind.set(None);
         let _ = state.on_update_route.try_run(FeedRouteParams {
-            source: next_src,
+            plugin: next_src,
             status: state.status_filter.get_untracked(),
             query: state.route_query.get_untracked(),
             link: state.route_link_id.get_untracked(),
@@ -231,7 +231,7 @@ pub(super) fn build_feed_toolbar_menus(state: FeedState) -> FeedToolbarMenus {
         } else if let Some(st) = val.strip_prefix("status:") {
             let next_st = FeedStatusFilter::from_query(Some(st));
             let _ = state.on_update_route.try_run(FeedRouteParams {
-                source: state.selected_source_id.get_untracked(),
+                plugin: state.selected_plugin_id.get_untracked(),
                 status: next_st,
                 query: state.route_query.get_untracked(),
                 link: state.route_link_id.get_untracked(),
@@ -255,7 +255,7 @@ pub(super) fn build_feed_toolbar_menus(state: FeedState) -> FeedToolbarMenus {
         show_keyword_input,
         has_removable_chips,
         has_non_default_folder,
-        has_failed_sources,
+        has_failed_plugins,
         on_scope_select,
         on_filter_select,
     }
@@ -283,7 +283,7 @@ pub(super) fn FeedActiveChips(
                             label=lbl
                             on_remove=Callback::new(move |_| {
                                 let _ = state.on_update_route.try_run(FeedRouteParams {
-                                    source: state.selected_source_id.get_untracked(),
+                                    plugin: state.selected_plugin_id.get_untracked(),
                                     status: FeedStatusFilter::New,
                                     query: state.route_query.get_untracked(),
                                     link: state.route_link_id.get_untracked(),
@@ -323,16 +323,16 @@ pub(super) fn FeedActiveChips(
 pub(super) fn FeedWarningsAndError(state: FeedState) -> impl IntoView {
     view! {
         {move || {
-            let failed_sources: Vec<EmailFeedSourceStatusView> = state
-                .source_statuses
+            let failed_plugins: Vec<EmailFeedPluginStatusView> = state
+                .plugin_statuses
                 .get()
                 .into_iter()
                 .filter(|s| !s.ok)
                 .collect();
-            (!failed_sources.is_empty()).then(|| {
-                let names = failed_sources
+            (!failed_plugins.is_empty()).then(|| {
+                let names = failed_plugins
                     .iter()
-                    .map(|s| s.source_name.as_str())
+                    .map(|s| s.plugin_name.as_str())
                     .collect::<Vec<_>>()
                     .join(", ");
                 view! {
@@ -345,10 +345,10 @@ pub(super) fn FeedWarningsAndError(state: FeedState) -> impl IntoView {
                             type="button"
                             class="inline-link"
                             on:click=move |_| {
-                                let _ = state.on_open_sources_settings.try_run(());
+                                let _ = state.on_open_plugins_settings.try_run(());
                             }
                         >
-                            "Fix in Connectors"
+                            "Fix in Plugins"
                         </button>
                     </div>
                 }
@@ -422,7 +422,7 @@ pub(super) fn FeedTopbar(
                                             state.set_link_target_id.set(None);
                                             state.set_link_target_label.set(None);
                                             let _ = state.on_update_route.try_run(FeedRouteParams {
-                                                source: state.selected_source_id.get_untracked(),
+                                                plugin: state.selected_plugin_id.get_untracked(),
                                                 status: state.status_filter.get_untracked(),
                                                 query: state.route_query.get_untracked(),
                                                 link: None,
@@ -440,15 +440,15 @@ pub(super) fn FeedTopbar(
                                 <DropdownMenu
                                     label=menus.scope_label
                                     aria_label=Signal::derive(move || {
-                                        if state.sources.get().iter().any(myctx_console_api::sources::SourceView::is_paperless) {
-                                            "Select source".to_string()
+                                        if state.plugins.get().iter().any(myctx_console_api::plugins::PluginView::is_paperless) {
+                                            "Select plugin".to_string()
                                         } else {
                                             "Select mailbox".to_string()
                                         }
                                     })
                                     sheet_title=Signal::derive(move || {
-                                        if state.sources.get().iter().any(myctx_console_api::sources::SourceView::is_paperless) {
-                                            "Sources".to_string()
+                                        if state.plugins.get().iter().any(myctx_console_api::plugins::PluginView::is_paperless) {
+                                            "Plugins".to_string()
                                         } else {
                                             "Mailbox".to_string()
                                         }
@@ -484,7 +484,7 @@ pub(super) fn FeedTopbar(
                                         let q = state.search_input.get_untracked().trim().to_string();
                                         let next_q = (!q.is_empty()).then_some(q);
                                         let _ = state.on_update_route.try_run(FeedRouteParams {
-                                            source: state.selected_source_id.get_untracked(),
+                                            plugin: state.selected_plugin_id.get_untracked(),
                                             status: state.status_filter.get_untracked(),
                                             query: next_q,
                                             link: state.route_link_id.get_untracked(),
@@ -496,7 +496,7 @@ pub(super) fn FeedTopbar(
                                     on_clear=Callback::new(move |()| {
                                         state.set_search_input.set(String::new());
                                         let _ = state.on_update_route.try_run(FeedRouteParams {
-                                            source: state.selected_source_id.get_untracked(),
+                                            plugin: state.selected_plugin_id.get_untracked(),
                                             status: state.status_filter.get_untracked(),
                                             query: None,
                                             link: state.route_link_id.get_untracked(),
@@ -506,7 +506,7 @@ pub(super) fn FeedTopbar(
                                         state.set_search_input.set(String::new());
                                         state.set_keyword_filter_open.set(false);
                                         let _ = state.on_update_route.try_run(FeedRouteParams {
-                                            source: state.selected_source_id.get_untracked(),
+                                            plugin: state.selected_plugin_id.get_untracked(),
                                             status: state.status_filter.get_untracked(),
                                             query: None,
                                             link: state.route_link_id.get_untracked(),
@@ -515,7 +515,7 @@ pub(super) fn FeedTopbar(
                                     on_escape_empty=Callback::new(move |()| {
                                         if state.route_query.get_untracked().is_some() {
                                             let _ = state.on_update_route.try_run(FeedRouteParams {
-                                                source: state.selected_source_id.get_untracked(),
+                                                plugin: state.selected_plugin_id.get_untracked(),
                                                 status: state.status_filter.get_untracked(),
                                                 query: None,
                                                 link: state.route_link_id.get_untracked(),
@@ -609,7 +609,7 @@ pub(super) fn FeedTopbar(
         <Show when=move || {
             state.is_split_active.get()
                 && (menus.has_removable_chips.get()
-                    || menus.has_failed_sources.get()
+                    || menus.has_failed_plugins.get()
                     || state.feed_error.get().is_some())
         }>
             <div class="feed-split-strip">
@@ -633,15 +633,15 @@ pub(super) fn FeedMobileFilterbar(
                     <DropdownMenu
                         label=menus.scope_label
                         aria_label=Signal::derive(move || {
-                            if state.sources.get().iter().any(myctx_console_api::sources::SourceView::is_paperless) {
-                                "Select source".to_string()
+                            if state.plugins.get().iter().any(myctx_console_api::plugins::PluginView::is_paperless) {
+                                "Select plugin".to_string()
                             } else {
                                 "Select mailbox".to_string()
                             }
                         })
                         sheet_title=Signal::derive(move || {
-                            if state.sources.get().iter().any(myctx_console_api::sources::SourceView::is_paperless) {
-                                "Sources".to_string()
+                            if state.plugins.get().iter().any(myctx_console_api::plugins::PluginView::is_paperless) {
+                                "Plugins".to_string()
                             } else {
                                 "Mailbox".to_string()
                             }
@@ -704,7 +704,7 @@ pub(super) fn FeedMobileFilterbar(
                             let q = state.search_input.get_untracked().trim().to_string();
                             let next_q = (!q.is_empty()).then_some(q);
                             let _ = state.on_update_route.try_run(FeedRouteParams {
-                                source: state.selected_source_id.get_untracked(),
+                                plugin: state.selected_plugin_id.get_untracked(),
                                 status: state.status_filter.get_untracked(),
                                 query: next_q,
                                 link: state.route_link_id.get_untracked(),
@@ -716,7 +716,7 @@ pub(super) fn FeedMobileFilterbar(
                         on_clear=Callback::new(move |()| {
                             state.set_search_input.set(String::new());
                             let _ = state.on_update_route.try_run(FeedRouteParams {
-                                source: state.selected_source_id.get_untracked(),
+                                plugin: state.selected_plugin_id.get_untracked(),
                                 status: state.status_filter.get_untracked(),
                                 query: None,
                                 link: state.route_link_id.get_untracked(),
@@ -726,7 +726,7 @@ pub(super) fn FeedMobileFilterbar(
                             state.set_search_input.set(String::new());
                             state.set_keyword_filter_open.set(false);
                             let _ = state.on_update_route.try_run(FeedRouteParams {
-                                source: state.selected_source_id.get_untracked(),
+                                plugin: state.selected_plugin_id.get_untracked(),
                                 status: state.status_filter.get_untracked(),
                                 query: None,
                                 link: state.route_link_id.get_untracked(),
@@ -735,7 +735,7 @@ pub(super) fn FeedMobileFilterbar(
                         on_escape_empty=Callback::new(move |()| {
                             if state.route_query.get_untracked().is_some() {
                                 let _ = state.on_update_route.try_run(FeedRouteParams {
-                                    source: state.selected_source_id.get_untracked(),
+                                    plugin: state.selected_plugin_id.get_untracked(),
                                     status: state.status_filter.get_untracked(),
                                     query: None,
                                     link: state.route_link_id.get_untracked(),

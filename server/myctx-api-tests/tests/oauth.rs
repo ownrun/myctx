@@ -328,7 +328,7 @@ blob_dir = "{blob_dir}"
             oauth: oauth.clone(),
             files,
             blobs,
-            sources: None,
+            plugins: None,
         })?;
 
         let task = tokio::spawn(async move {

@@ -24,7 +24,7 @@
 
   **After the upgrade, an assistant that you gave no access to files asks for each document too.** If you turned off **Allow ordinary files** before v0.2.0, that version gave it **Edit** for documents and **Find** for files. The upgrade takes the lower one of the two, so that no assistant can do more than before, and here that is **Find** for both. To raise it, open **Assistants** in the console, choose the assistant and pick a level under **What it may do without asking**, or allow it when the assistant asks. To let it change only documents or only files, sign it in again without the scope for the other kind.
 - An app that cannot be identified now gets a link to the page where you make something ordinary or change what it may do.
-- **An assistant can ask you for other limits of its own**, such as "from now on, only read". With the new tool `manage_assistant` it asks, and you allow it with a click. For your other assistants, approvals, the trash, connectors, who opened a sensitive record, your sign-ins and signing out it gives you the link to the page.
+- **An assistant can ask you for other limits of its own**, such as "from now on, only read". With the new tool `manage_assistant` it asks, and you allow it with a click. For your other assistants, approvals, the trash, plugins, who opened a sensitive record, your sign-ins and signing out it gives you the link to the page.
 - An assistant can go back to an earlier version of a document or file that it may edit. For something sensitive that needs an approval to edit it.
 - It sees photos of up to 4 MB, and the names of people beside their usernames. For a PDF or scan without text, it offers to save what it says, so that you can find it.
 - An assistant can list the versions of a document or file, page through long lists, search only documents or only files, and find all files on a document. It also sees the search aliases, so that it can keep them, and gets a link to the page in the console.
@@ -32,7 +32,7 @@
 - **An assistant can read the text of a file**: of text files, and of scans that came from Paperless with their text. Other PDFs are still only links. Reading a file needs the same rights and approvals as before.
 - It can share up to 100 documents and files in one call, stop sharing them, or mark them as sensitive, all or none. It can also move, archive or restore up to 100 of them in one call. Documents and files are in one list, whether they are attached or not.
 - It can list what one person sees directly or through your circles, or what others share with you, and find files on no document and archived files.
-- Imported mail and scans can go straight to a prefix. An assistant can choose single attachments of a mail, test a connected source, and page through a mailbox.
+- Imported mail and scans can go straight to a prefix. An assistant can choose single attachments of a mail, test a plugin, and page through a mailbox.
 - **The MCP tools for documents and files have new names**, because they always worked on both. Connect your assistants again after the upgrade:
 
   | Before | Now |
@@ -43,6 +43,10 @@
   | `manage_document` | `manage_record` |
   | `manage_document_access` | `manage_record_access` |
   | `manage_document_links` | `manage_record_links` |
+  | `search_sources` | `search_plugin_items` |
+  | `get_source_document` | `get_plugin_item` |
+  | `import_source_document` | `import_plugin_items` |
+  | `manage_source` | `manage_plugin` |
 
   `search_records` returns its list as `records`. `orient` returns shorter lists, with `username`, `tags`, `level`, `archived_circles` and `known_users`. `manage_circle` has the actions `add_member`, `set_member_role` and `remove_member`, and `orient` lists the circles. A link in `get_record` and the answer of `manage_record_access` name the record as `id`, and a link has `archived_at` instead of `archived`. `get_file` takes a file as `id` and `search_files` returns it as `id`, before `file_id`.
 - For apps that use the MCP tools: `manage_record` takes the documents and files to change as `ids`, without `expected_revision`, and answers with `records`. If one of them cannot change, nothing changes. Before, archiving several skipped it. Only `restore_version` takes `id` and `expected_revision`. `create_upload_link` needs `expected_revision` together with `replace_file_id`, like `upload_file`. Its answer no longer has `accepted_types`, because the link takes every type of file. The answer of `manage_circle` no longer has `detached_document_count` and `detached_file_count`. A change that only the person can allow fails with the new error `PERSON_REQUIRED`, a link and a `request_id`. After the person answered, the same call with `request_id` returns the result and changes nothing. After a denial the error is `REQUEST_DENIED`, and with too many open links `TOO_MANY_REQUESTS`. `orient` returns the addresses of the console pages as `console_pages`, before only `sources_console_url`. It also works with only `vault:read`, and then returns the level and these addresses. `get_record` returns `log_url`, the page where the owner sees who opened something sensitive.
@@ -59,6 +63,12 @@
 - **New replies to an imported email thread no longer get lost.** If someone removed the `Message-Keys` line from the text of the document, the feed showed new replies as imported, and an import did nothing without saying so. Now the feed shows them as new, and the import explains what to do.
 - **Mail servers:** a mail no longer goes missing from a list or an import when the server first sends a line with only its flags. If a server repeats the password when it refuses a sign-in, the error that you see leaves that answer out.
 - **Log filters:** no message has a target in `myctx_store`, `myctx_files`, `myctx_http`, `myctx_oauth`, `myctx_sources` or `myctx_core` any more. Search, the embeddings worker and the worker that reads the text of files now log as `myctx_search`, for example `myctx_search::embeddings`, uploads, downloads and file links as `myctx_transfers`, changes that an assistant asks you for as `myctx_requests`, the web addresses of the server as `myctx_routes`, sign-ins as `myctx_auth`, the database as `myctx_db`, and the connections to mailboxes and Paperless servers as `myctx_plugin_imap` and `myctx_plugin_paperless` instead of `myctx_sources::imap` and `myctx_sources::paperless`. The sync and the imports from them log as `myctx_plugins`, for example `myctx_plugins::sync::scheduler`. The start of the server and the worker, their background jobs and the readiness check now log as `myctx_server`, for example `myctx_server::run`, instead of `myctx` and `myctx::server`. The commands of the owner, such as `myctx gc --daily`, log as `myctx_admin`. A filter for `myctx` still includes all of these. Change it if you filter by an old name, for example in `RUST_LOG`.
+
+- **Connected mailboxes and Paperless servers are now called plugins.** Before, they were connectors in the console and sources everywhere else. They stay connected, with their logins, and automatic sync goes on. `myctx db migrate` renames the tables.
+  - **They are on as soon as the database has [its key](docs/operations/secrets.md#turn-on-encryption),** also if `config.toml` does not mention them. To keep them off, set `enabled = false` under `[plugins]`.
+  - Rename `[sources]` to `[plugins]` and `max_sources_per_user` to `max_plugins_per_user` in `config.toml` when you like. The old names still work, but not both tables in one file. The commands are `myctx sync-plugins`, with `--plugin`, and `myctx upsert-plugin`. The old ones still work too.
+  - For apps that use the MCP tools: `source_id` is `plugin_id`, and answers say `plugin` where they said `source`, such as `plugins` in `orient`. The scopes `sources:read` and `sources:write` keep their names.
+  - The log of plugins, `ingest.audit_log`, says `plugin.created` instead of `source.created` in new entries. Old ones stay as they are.
 
 ### Upgrade from v0.2.0
 

@@ -7,7 +7,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use jiff::Timestamp;
 use myctx_caller::ServiceError;
 use myctx_db::from_sqlx;
-use myctx_types::{ImapTlsMode, SourceKind, SourceUuid, SyncMode, TokenHash, UserId};
+use myctx_types::{ImapTlsMode, PluginKind, PluginUuid, SyncMode, TokenHash, UserId};
 use rand::Rng as _;
 use serde::{Deserialize, Serialize};
 use sqlx::types::Json;
@@ -40,14 +40,14 @@ fn generate_token_256() -> String {
     URL_SAFE_NO_PAD.encode(bytes)
 }
 
-/// Non-secret pre-filled source configuration created by an AI agent via `create_source_setup_link`.
-/// Passwords and API tokens are NEVER accepted or stored here - the user enters secrets in `/sources`.
+/// Non-secret pre-filled plugin configuration that an assistant filled in.
+/// Passwords and API tokens are NEVER accepted or stored here - the user enters secrets in the console.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-pub struct SourceDraft {
+pub struct PluginDraft {
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub source_id: Option<SourceUuid>,
+    pub plugin_id: Option<PluginUuid>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub kind: Option<SourceKind>,
+    pub kind: Option<PluginKind>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -89,7 +89,7 @@ pub struct SourceDraft {
     pub enabled: Option<bool>,
 }
 
-impl SourceDraft {
+impl PluginDraft {
     pub async fn mint(
         self,
         Connections { pools, .. }: &Connections,
@@ -131,5 +131,6 @@ impl SourceDraft {
 }
 
 fn hash_draft_token(token: &str) -> TokenHash {
+    // The label from before plugins had this name, so that a link from before an upgrade still opens.
     TokenHash::of(&format!("myctx:source-draft:v1:{token}"))
 }

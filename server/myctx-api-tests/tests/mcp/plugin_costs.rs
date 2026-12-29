@@ -65,20 +65,20 @@ impl Work {
     }
 }
 
-pub async fn work_for_sources(env: &TestServer) -> Result<()> {
+pub async fn work_for_plugins(env: &TestServer) -> Result<()> {
     let alice = env.alice_web().await?;
-    let source = async |fields: Value| -> Result<String> {
+    let plugin = async |fields: Value| -> Result<String> {
         let created = alice
-            .post_json("/api/sources", fields, StatusCode::CREATED)
+            .post_json("/api/plugins", fields, StatusCode::CREATED)
             .await?;
-        Ok(json_str(&created["source"], "id")?.to_owned())
+        Ok(json_str(&created["plugin"], "id")?.to_owned())
     };
-    let mail = source(json!({
+    let mail = plugin(json!({
         "name": "Mail", "host": "imap.gmail.com", "username": "alice@gmail.com",
         "password": "super-secret-app-pw", "folders": ["INBOX"], "sync_mode": "auto"
     }))
     .await?;
-    let scans = source(json!({
+    let scans = plugin(json!({
         "name": "Scans", "kind": "paperless", "base_url": "https://paperless.example.com",
         "api_token": "pl-test-token-secret", "save_pdf": true
     }))
@@ -87,16 +87,16 @@ pub async fn work_for_sources(env: &TestServer) -> Result<()> {
     let (work, _counting) = Work::of_this_thread();
     let message = |uid: u32| json!({ "folder": "INBOX", "uid": uid, "uidvalidity": 9001 });
     let thread = |uids: &[u32]| json!({ "messages": uids.iter().map(|uid| message(*uid)).collect::<Value>() });
-    let mails = format!("/api/sources/{mail}/emails");
-    let documents = format!("/api/sources/{scans}/paperless");
+    let mails = format!("/api/plugins/{mail}/emails");
+    let documents = format!("/api/plugins/{scans}/paperless");
     // The most connections and queries of each request. Raise a number only for work that people need.
     let requests = [
         (
-            "/api/sources/feed".to_owned(),
+            "/api/plugins/feed".to_owned(),
             json!({ "refresh": true }),
             (2, 11),
         ),
-        ("/api/sources/feed".to_owned(), json!({}), (0, 11)),
+        ("/api/plugins/feed".to_owned(), json!({}), (0, 11)),
         (
             format!("{mails}/search"),
             json!({ "query": "receipt" }),
@@ -137,11 +137,11 @@ pub async fn work_for_sources(env: &TestServer) -> Result<()> {
         check(&path, work.take(), limit);
     }
     for (imported, limit) in [(1, (1, 41)), (0, (1, 19))] {
-        sqlx::query("UPDATE ingest.sources SET next_sync_at = NULL")
+        sqlx::query("UPDATE ingest.plugins SET next_sync_at = NULL")
             .execute(&env.ephemeral_admin_pool)
             .await?;
         work.take();
-        let outcomes = env.sync_engine.sync_due_sources().await?;
+        let outcomes = env.sync_engine.sync_due_plugins().await?;
         check("sync", work.take(), limit);
         let documents: Vec<_> = outcomes
             .iter()

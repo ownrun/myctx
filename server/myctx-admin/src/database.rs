@@ -11,7 +11,7 @@ use myctx_schema::{
     check_version, up_migrations,
 };
 use myctx_sealing::DatabaseKey;
-use myctx_types::{SealedValue, SourceUuid, UserId};
+use myctx_types::{PluginUuid, SealedValue, UserId};
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{PgPool, Row};
 
@@ -263,7 +263,7 @@ fn reseal_login(
     old: &OldLogin,
     plugins: &Plugins,
 ) -> Result<SealedValue> {
-    let source = SourceUuid::try_from(old.id)?;
+    let source = PluginUuid::try_from(old.id)?;
     let endpoint = plugins
         .read_settings(old.kind.parse()?, old.config.clone())?
         .endpoint;

@@ -111,7 +111,7 @@ impl<'a> WebClient<'a> {
 
     pub async fn api(&self, method: Method, path: &str, body: Option<Value>) -> Result<Response> {
         self.env
-            .sources_api(method, path, Some(&self.cookie), Some(&self.csrf), body)
+            .plugins_api(method, path, Some(&self.cookie), Some(&self.csrf), body)
             .await
     }
 

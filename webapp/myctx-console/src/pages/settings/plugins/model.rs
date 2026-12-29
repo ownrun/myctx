@@ -2,19 +2,19 @@ use std::collections::HashSet;
 use std::error::Error;
 use std::fmt;
 
-use myctx_console_api::sources::{
-    ImapTlsModeWire, SourceDraftView, SourceKindWire, SourcePayload, SourceView, SyncModeWire,
+use myctx_console_api::plugins::{
+    ImapTlsModeWire, PluginDraftView, PluginKindWire, PluginPayload, PluginView, SyncModeWire,
 };
 use myctx_types::{
-    ImapFolder, ImapFolderError, SourceName, SourceNameError, SourceUuid, Tag, TagError,
+    ImapFolder, ImapFolderError, PluginName, PluginNameError, PluginUuid, Tag, TagError,
 };
 use strum::VariantArray;
 use url::Url;
 
-use crate::routes::SourceRouteTarget;
+use crate::routes::PluginRouteTarget;
 use crate::ui::format_relative_past_ts;
 
-pub(super) fn format_source_subtitle(src: &SourceView) -> String {
+pub(super) fn format_plugin_subtitle(src: &PluginView) -> String {
     if src.is_paperless() {
         let raw_base = src.base_url.as_deref().unwrap_or("").trim();
         let host = if raw_base.is_empty() {
@@ -76,10 +76,10 @@ pub(super) fn format_source_subtitle(src: &SourceView) -> String {
     parts.join(" \u{00B7} ")
 }
 
-/// Typed validation errors for external source connector forms and setup drafts.
+/// Typed validation errors for plugin forms and setup drafts.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SourceFormError {
-    InvalidName(SourceNameError),
+pub enum PluginFormError {
+    InvalidName(PluginNameError),
     InvalidFolder(ImapFolderError),
     InvalidTag(TagError),
     MissingUsername,
@@ -96,14 +96,14 @@ pub enum SourceFormError {
     InvalidBaseUrlHostOrCredentials,
     MissingApiTokenForCreate,
     MissingApiTokenForUrlChange,
-    DraftSourceNotFound(SourceUuid),
+    DraftPluginNotFound(PluginUuid),
     DraftKindMismatch {
-        expected: SourceKindWire,
-        actual: SourceKindWire,
+        expected: PluginKindWire,
+        actual: PluginKindWire,
     },
 }
 
-impl fmt::Display for SourceFormError {
+impl fmt::Display for PluginFormError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidName(err) => write!(f, "{err}"),
@@ -144,20 +144,20 @@ impl fmt::Display for SourceFormError {
             Self::MissingApiTokenForUrlChange => {
                 write!(f, "Re-enter your API token when changing the server URL.")
             }
-            Self::DraftSourceNotFound(_) => {
-                write!(f, "Setup link refers to a connector that no longer exists.")
+            Self::DraftPluginNotFound(_) => {
+                write!(f, "Setup link refers to a plugin that no longer exists.")
             }
             Self::DraftKindMismatch { .. } => {
                 write!(
                     f,
-                    "Setup link connector type does not match the target connector."
+                    "Setup link plugin type does not match the target plugin."
                 )
             }
         }
     }
 }
 
-impl Error for SourceFormError {
+impl Error for PluginFormError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::InvalidName(err) => Some(err),
@@ -168,41 +168,41 @@ impl Error for SourceFormError {
     }
 }
 
-/// Setup draft bound strictly to its intended editor route target and connector kind so it
-/// can never populate an unrelated connector.
+/// Setup draft bound strictly to its intended editor route target and plugin kind so it
+/// can never populate an unrelated plugin.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BoundSourceDraft {
-    pub target: SourceRouteTarget,
-    pub kind: SourceKindWire,
-    pub draft: SourceDraftView,
+pub struct BoundPluginDraft {
+    pub target: PluginRouteTarget,
+    pub kind: PluginKindWire,
+    pub draft: PluginDraftView,
 }
 
-pub fn bind_source_draft(
-    draft: SourceDraftView,
-    sources: &[SourceView],
-) -> Result<BoundSourceDraft, SourceFormError> {
-    if let Some(source_id) = draft.source_id {
-        let Some(existing) = sources.iter().find(|s| s.id == source_id) else {
-            return Err(SourceFormError::DraftSourceNotFound(source_id));
+pub fn bind_plugin_draft(
+    draft: PluginDraftView,
+    plugins: &[PluginView],
+) -> Result<BoundPluginDraft, PluginFormError> {
+    if let Some(plugin_id) = draft.plugin_id {
+        let Some(existing) = plugins.iter().find(|s| s.id == plugin_id) else {
+            return Err(PluginFormError::DraftPluginNotFound(plugin_id));
         };
-        let actual_kind = existing.source_kind();
+        let actual_kind = existing.plugin_kind();
         if let Some(requested_kind) = draft.kind
             && requested_kind != actual_kind
         {
-            return Err(SourceFormError::DraftKindMismatch {
+            return Err(PluginFormError::DraftKindMismatch {
                 expected: requested_kind,
                 actual: actual_kind,
             });
         }
-        return Ok(BoundSourceDraft {
-            target: SourceRouteTarget::Edit(source_id),
+        return Ok(BoundPluginDraft {
+            target: PluginRouteTarget::Edit(plugin_id),
             kind: actual_kind,
             draft,
         });
     }
-    let kind = draft.kind.unwrap_or(SourceKindWire::Imap);
-    Ok(BoundSourceDraft {
-        target: SourceRouteTarget::New,
+    let kind = draft.kind.unwrap_or(PluginKindWire::Imap);
+    Ok(BoundPluginDraft {
+        target: PluginRouteTarget::New,
         kind,
         draft,
     })
@@ -372,7 +372,7 @@ pub fn parse_rules_text_to_rows(text: &str) -> Vec<RuleRow> {
     rows
 }
 
-/// Serialize rule rows matching server `ImapSourceConfig::format_rules_lines` verbatim:
+/// Serialize rule rows matching server `ImapPluginConfig::format_rules_lines` verbatim:
 /// matcher-only rules emit without `=`, subject-only rules emit `|subject`.
 pub fn serialize_rule_rows(rows: &[RuleRow]) -> String {
     let mut lines = Vec::new();
@@ -398,17 +398,17 @@ pub fn serialize_rule_rows(rows: &[RuleRow]) -> String {
     lines.join("\n")
 }
 
-pub fn validate_paperless_url(raw: &str) -> Result<String, SourceFormError> {
+pub fn validate_paperless_url(raw: &str) -> Result<String, PluginFormError> {
     let trimmed = raw.trim().trim_end_matches('/');
     if trimmed.is_empty() {
-        return Err(SourceFormError::MissingBaseUrl);
+        return Err(PluginFormError::MissingBaseUrl);
     }
-    let parsed = Url::parse(trimmed).map_err(|_not_a_url| SourceFormError::InvalidBaseUrlSyntax)?;
+    let parsed = Url::parse(trimmed).map_err(|_not_a_url| PluginFormError::InvalidBaseUrlSyntax)?;
     if !matches!(parsed.scheme(), "http" | "https") {
-        return Err(SourceFormError::InvalidBaseUrlScheme);
+        return Err(PluginFormError::InvalidBaseUrlScheme);
     }
     if parsed.host_str().is_none() || !parsed.username().is_empty() || parsed.password().is_some() {
-        return Err(SourceFormError::InvalidBaseUrlHostOrCredentials);
+        return Err(PluginFormError::InvalidBaseUrlHostOrCredentials);
     }
     Ok(trimmed.to_string())
 }
@@ -471,14 +471,14 @@ impl fmt::Debug for ImapFormInput {
     }
 }
 
-pub fn build_imap_payload(input: &ImapFormInput) -> Result<SourcePayload, SourceFormError> {
+pub fn build_imap_payload(input: &ImapFormInput) -> Result<PluginPayload, PluginFormError> {
     let username = input.username.trim();
     if username.is_empty() {
-        return Err(SourceFormError::MissingUsername);
+        return Err(PluginFormError::MissingUsername);
     }
     let host = input.host.trim();
     if host.is_empty() {
-        return Err(SourceFormError::MissingHost);
+        return Err(PluginFormError::MissingHost);
     }
     let port: u16 = input
         .port_raw
@@ -486,7 +486,7 @@ pub fn build_imap_payload(input: &ImapFormInput) -> Result<SourcePayload, Source
         .parse()
         .ok()
         .filter(|&p| p >= 1)
-        .ok_or(SourceFormError::InvalidPort)?;
+        .ok_or(PluginFormError::InvalidPort)?;
 
     let raw_name = if !input.name.trim().is_empty() {
         input.name.trim().to_string()
@@ -498,14 +498,14 @@ pub fn build_imap_payload(input: &ImapFormInput) -> Result<SourcePayload, Source
             username.to_string()
         }
     };
-    let name = SourceName::try_new(raw_name).map_err(SourceFormError::InvalidName)?;
+    let name = PluginName::try_new(raw_name).map_err(PluginFormError::InvalidName)?;
 
     let password_required = !input.is_edit || input.connection_changed;
     if password_required && input.password.is_empty() {
         return Err(if input.is_edit {
-            SourceFormError::MissingPasswordForConnectionChange
+            PluginFormError::MissingPasswordForConnectionChange
         } else {
-            SourceFormError::MissingPasswordForCreate
+            PluginFormError::MissingPasswordForCreate
         });
     }
 
@@ -515,7 +515,7 @@ pub fn build_imap_payload(input: &ImapFormInput) -> Result<SourcePayload, Source
         .parse()
         .ok()
         .filter(|&v| v >= 1)
-        .ok_or(SourceFormError::InvalidMaxInitialMessages)?;
+        .ok_or(PluginFormError::InvalidMaxInitialMessages)?;
 
     let poll_interval: u64 = input
         .poll_interval_raw
@@ -523,7 +523,7 @@ pub fn build_imap_payload(input: &ImapFormInput) -> Result<SourcePayload, Source
         .parse()
         .ok()
         .filter(|&v| (60..=86400).contains(&v))
-        .ok_or(SourceFormError::InvalidPollInterval)?;
+        .ok_or(PluginFormError::InvalidPollInterval)?;
 
     input.rules.iter().try_for_each(|row| {
         let has_matcher = !row.from.trim().is_empty() || !row.subject.trim().is_empty();
@@ -531,7 +531,7 @@ pub fn build_imap_payload(input: &ImapFormInput) -> Result<SourcePayload, Source
         // Matcher-only rules (without tags) are valid filtering rules on the server; only
         // tag-only rows without a matcher are invalid.
         if !has_matcher && has_tags {
-            return Err(SourceFormError::RuleMissingMatcher);
+            return Err(PluginFormError::RuleMissingMatcher);
         }
         Ok(())
     })?;
@@ -540,19 +540,19 @@ pub fn build_imap_payload(input: &ImapFormInput) -> Result<SourcePayload, Source
         .into_iter()
         .map(ImapFolder::try_new)
         .collect::<Result<_, _>>()
-        .map_err(SourceFormError::InvalidFolder)?;
+        .map_err(PluginFormError::InvalidFolder)?;
     if folders.is_empty() {
-        folders.push(ImapFolder::try_new("INBOX").map_err(SourceFormError::InvalidFolder)?);
+        folders.push(ImapFolder::try_new("INBOX").map_err(PluginFormError::InvalidFolder)?);
     }
     let default_tags: Vec<Tag> = parse_csv_list(&input.default_tags_csv, true)
         .into_iter()
         .map(Tag::try_new)
         .collect::<Result<_, _>>()
-        .map_err(SourceFormError::InvalidTag)?;
+        .map_err(PluginFormError::InvalidTag)?;
     let sender_rules_text = serialize_rule_rows(&input.rules);
 
-    let mut payload = SourcePayload::new(name);
-    payload.kind = Some(SourceKindWire::Imap);
+    let mut payload = PluginPayload::new(name);
+    payload.kind = Some(PluginKindWire::Imap);
     payload.host = host.to_string();
     payload.port = port;
     payload.tls_mode = input.tls_mode;
@@ -601,8 +601,8 @@ impl fmt::Debug for PaperlessFormInput {
 
 pub fn build_paperless_payload(
     input: &PaperlessFormInput,
-) -> Result<SourcePayload, SourceFormError> {
-    let name = SourceName::try_new(input.name.trim()).map_err(SourceFormError::InvalidName)?;
+) -> Result<PluginPayload, PluginFormError> {
+    let name = PluginName::try_new(input.name.trim()).map_err(PluginFormError::InvalidName)?;
     let base_url = validate_paperless_url(&input.base_url)?;
     let api_token = input.api_token.trim();
 
@@ -617,9 +617,9 @@ pub fn build_paperless_payload(
 
     if (!input.is_edit || url_changed) && api_token.is_empty() {
         return Err(if url_changed {
-            SourceFormError::MissingApiTokenForUrlChange
+            PluginFormError::MissingApiTokenForUrlChange
         } else {
-            SourceFormError::MissingApiTokenForCreate
+            PluginFormError::MissingApiTokenForCreate
         });
     }
 
@@ -627,15 +627,15 @@ pub fn build_paperless_payload(
         .into_iter()
         .map(Tag::try_new)
         .collect::<Result<_, _>>()
-        .map_err(SourceFormError::InvalidTag)?;
+        .map_err(PluginFormError::InvalidTag)?;
     let include_tags: Vec<Tag> = parse_csv_list(&input.include_tags_csv, true)
         .into_iter()
         .map(Tag::try_new)
         .collect::<Result<_, _>>()
-        .map_err(SourceFormError::InvalidTag)?;
+        .map_err(PluginFormError::InvalidTag)?;
 
-    let mut payload = SourcePayload::new(name);
-    payload.kind = Some(SourceKindWire::Paperless);
+    let mut payload = PluginPayload::new(name);
+    payload.kind = Some(PluginKindWire::Paperless);
     payload.base_url = base_url;
     payload.api_token = api_token.to_string();
     payload.default_tags = default_tags;
@@ -659,7 +659,7 @@ pub(super) enum BusyAction {
 pub(super) enum ActiveEditorView {
     List,
     Picker,
-    Add(SourceKindWire),
-    Edit(SourceUuid, SourceKindWire),
-    MissingEdit(SourceUuid),
+    Add(PluginKindWire),
+    Edit(PluginUuid, PluginKindWire),
+    MissingEdit(PluginUuid),
 }

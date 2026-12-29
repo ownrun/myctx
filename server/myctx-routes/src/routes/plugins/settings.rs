@@ -1,4 +1,4 @@
-//! The saved settings of each kind of source, as the console shows and enters them. The plugin of the kind checks them.
+//! The saved settings of each kind of plugin, as the console shows and enters them. The plugin of the kind checks them.
 
 use myctx_types::{ImapFolder, ImapTlsMode, SyncMode};
 use serde::{Deserialize, Serialize};

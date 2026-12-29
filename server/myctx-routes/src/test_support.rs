@@ -20,7 +20,7 @@ use myctx_types::{EffectiveScopes, OidcIssuer, OidcProviderId, ProviderRegistrat
 use sqlx::postgres::PgPoolOptions;
 
 use crate::ConsoleState;
-use crate::options::{self, HttpOptions, SignInProvider, SourceDefaults};
+use crate::options::{self, HttpOptions, PluginDefaults, SignInProvider};
 
 pub fn test_provider(id: &str, issuer: &str) -> anyhow::Result<ProviderOptions> {
     Ok(ProviderOptions {
@@ -94,7 +94,7 @@ pub fn test_options(oauth: &OAuthOptions) -> HttpOptions {
         file_request_timeout: Duration::from_secs(20),
         trash_days: 3,
         accepts_files: true,
-        source_defaults: SourceDefaults {
+        plugin_defaults: PluginDefaults {
             max_initial_messages: 40,
             poll_interval: Duration::from_mins(7),
         },
@@ -149,7 +149,7 @@ pub fn test_state_with(oauth: OAuthOptions, db_url: &str) -> anyhow::Result<Cons
         search: Search::new(Arc::default(), pools.clone()),
         sign_ins: SignIns::new(pools.clone()),
         connections: Connections::new(pools.clone(), test_plugins()),
-        sources: None,
+        plugins: None,
         blobs: Arc::new(TestBlobStore(|| async { None })),
         transfers: Arc::new(FileTransfers::new(
             Arc::new(myctx_transfers::test_support::test_options()),
@@ -164,7 +164,7 @@ pub fn test_sync_options() -> SyncOptions {
         poll_tick: Duration::from_secs(11),
         max_message_bytes: 100_000,
         max_blob_bytes: 1_000_000,
-        max_sources_per_user: 2,
+        max_plugins_per_user: 2,
         allowed_private_hosts: Vec::new(),
     }
 }

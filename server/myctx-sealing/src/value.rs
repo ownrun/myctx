@@ -4,7 +4,7 @@ use chacha20poly1305::aead::{Aead as _, KeyInit as _, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use hkdf::Hkdf;
 use hmac::{Hmac, Mac as _};
-use myctx_types::{RecordUuid, SealedValue, SourceUuid, VersionUuid};
+use myctx_types::{PluginUuid, RecordUuid, SealedValue, VersionUuid};
 use sha2::Sha256;
 use zeroize::Zeroizing;
 
@@ -37,11 +37,11 @@ impl fmt::Debug for KeyId {
     }
 }
 
-/// Where a login belongs. Someone who changes the server or the owner of a source in the database cannot make
+/// Where a login belongs. Someone who changes the server or the owner of a plugin in the database cannot make
 /// myctx send the password there.
 #[derive(Debug, Clone, Copy)]
 pub struct LoginPlace<'a> {
-    pub source: SourceUuid,
+    pub plugin: PluginUuid,
     pub owner: &'a str,
     pub endpoint: &'a str,
 }
@@ -201,7 +201,7 @@ fn upload_place(file: VersionUuid) -> Vec<u8> {
 fn login_place(place: &LoginPlace<'_>) -> Vec<u8> {
     format!(
         "myctx:login:{}:{}:{}:{}",
-        place.source,
+        place.plugin,
         place.owner.len(),
         place.owner,
         place.endpoint
@@ -293,10 +293,10 @@ mod tests {
     }
 
     #[test]
-    fn a_login_opens_only_for_its_source_owner_and_server() -> Result<()> {
+    fn a_login_opens_only_for_its_plugin_owner_and_server() -> Result<()> {
         let key = DatabaseKey::new(&[7; 32])?;
         let place = LoginPlace {
-            source: SourceUuid::parse("01a2d000-0000-7000-8000-000000000051")?,
+            plugin: PluginUuid::parse("01a2d000-0000-7000-8000-000000000051")?,
             owner: "alice",
             endpoint: "imap.example.com:993",
         };
@@ -304,7 +304,7 @@ mod tests {
         assert_eq!(key.open_login(&place, &sealed)?.as_slice(), b"secret");
         [
             LoginPlace {
-                source: SourceUuid::parse("01a2d000-0000-7000-8000-000000000052")?,
+                plugin: PluginUuid::parse("01a2d000-0000-7000-8000-000000000052")?,
                 ..place
             },
             LoginPlace {

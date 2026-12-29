@@ -1,21 +1,21 @@
--- Only the person who connected a source can use it.
+-- Only the person who connected a plugin can use it.
 
--- Whether the source did not change since the sync began, and the sync is still at this place, or at none.
-CREATE FUNCTION context.lock_sync_source(
+-- Whether the plugin did not change since the sync began, and the sync is still at this place, or at none.
+CREATE FUNCTION context.lock_sync_plugin(
   src uuid, revision timestamp with time zone, sync_part text, known_place jsonb
 ) RETURNS boolean
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
-    PERFORM FROM ingest.sources s WHERE s.id=src AND s.enabled AND s.updated_at=revision
+    PERFORM FROM ingest.plugins s WHERE s.id=src AND s.enabled AND s.updated_at=revision
         AND s.owner_user_id=context._acting_enabled_user_id()
         AND current_setting('myctx.actor',true)='email-sync' AND context.has_scope('sources:write')
         FOR UPDATE;
     IF NOT FOUND THEN RETURN false; END IF;
-    RETURN (SELECT p.place FROM ingest.sync_places p WHERE p.source_id=src AND p.part=sync_part)
+    RETURN (SELECT p.place FROM ingest.sync_places p WHERE p.plugin_id=src AND p.part=sync_part)
         IS NOT DISTINCT FROM known_place;
 END;
 $$;
-GRANT EXECUTE ON FUNCTION context.lock_sync_source(uuid, timestamp with time zone, text, jsonb)
+GRANT EXECUTE ON FUNCTION context.lock_sync_plugin(uuid, timestamp with time zone, text, jsonb)
 TO myctx_user;
 
 -- The sensitive records of the caller with one of these import keys and, with p_files, the sensitive files on any
@@ -46,15 +46,15 @@ GRANT EXECUTE ON FUNCTION context.mail_is_known(text[]) TO myctx_user;
 -- The saved conversations of a mailbox that are sensitive or have a sensitive file, with their texts. The server looks
 -- there for the messages that they hold. Row rules hide what is in the trash, but it counts until its last day is over.
 -- So only the owner of the mailbox gets them, and nobody else who could read a conversation.
-CREATE FUNCTION context.sensitive_conversations(p_source uuid)
+CREATE FUNCTION context.sensitive_conversations(p_plugin uuid)
 RETURNS TABLE (id uuid, external_key text, body text, sealed context.sealed_value)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   SELECT r.id, r.external_key, t.body, t.sealed
   FROM context.records r JOIN context.record_texts t ON t.record_id = r.id
   WHERE NOT context.is_assistant() AND context.has_scope('context:read')
-    AND EXISTS (SELECT FROM ingest.sources s WHERE s.id = p_source AND s.owner_user_id = context._acting_enabled_user_id())
+    AND EXISTS (SELECT FROM ingest.plugins s WHERE s.id = p_plugin AND s.owner_user_id = context._acting_enabled_user_id())
     AND (r.purge_at IS NULL OR r.purge_at > clock_timestamp())
-    AND starts_with(r.external_key, 'thread:' || replace(p_source::text, '-', '') || ':')
+    AND starts_with(r.external_key, 'thread:' || replace(p_plugin::text, '-', '') || ':')
     AND (r.sensitive OR EXISTS (
       SELECT FROM context.record_links l JOIN context.records f ON f.id = l.to_id
       WHERE l.from_id = r.id AND l.relation = 'attachment' AND f.sensitive))
@@ -79,21 +79,21 @@ $$;
 GRANT EXECUTE ON FUNCTION context.sensitive_imports(text[], boolean, uuid) TO myctx_user;
 
 -- The scheduler has to find work before it knows the person. It gets no names, settings or
--- passwords. The revision shows it whether a source changed before it was loaded.
-CREATE FUNCTION ingest.sources_to_sync() RETURNS TABLE (
-  source_id uuid, owner_user_id uuid, revision timestamp with time zone, due boolean
+-- passwords. The revision shows it whether a plugin changed before it was loaded.
+CREATE FUNCTION ingest.plugins_to_sync() RETURNS TABLE (
+  plugin_id uuid, owner_user_id uuid, revision timestamp with time zone, due boolean
 )
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   SELECT s.id, s.owner_user_id, s.updated_at,
     s.kind = 'imap' AND coalesce(s.config->>'sync_mode', 'auto') <> 'manual'
       AND (s.next_sync_at IS NULL OR s.next_sync_at <= now())
-  FROM ingest.sources s JOIN context.users u ON u.id = s.owner_user_id AND u.enabled
+  FROM ingest.plugins s JOIN context.users u ON u.id = s.owner_user_id AND u.enabled
   WHERE s.enabled
   ORDER BY s.next_sync_at NULLS FIRST, s.created_at;
 $$;
-GRANT EXECUTE ON FUNCTION ingest.sources_to_sync() TO myctx_mcp;
+GRANT EXECUTE ON FUNCTION ingest.plugins_to_sync() TO myctx_mcp;
 
--- What an assistant filled in for a new source. The person finishes it in the console.
+-- What an assistant filled in for a new plugin. The person finishes it in the console.
 CREATE FUNCTION mcp.issue_setup_draft(
   token_hash bytea, uid uuid, details jsonb
 ) RETURNS timestamp with time zone
@@ -126,26 +126,26 @@ LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 $$;
 GRANT EXECUTE ON FUNCTION mcp.take_setup_draft(bytea, uuid) TO myctx_mcp;
 
--- ingest.sources
-GRANT SELECT, INSERT, UPDATE, DELETE ON ingest.sources TO myctx_user;
-CREATE POLICY own_read ON ingest.sources FOR SELECT
+-- ingest.plugins
+GRANT SELECT, INSERT, UPDATE, DELETE ON ingest.plugins TO myctx_user;
+CREATE POLICY own_read ON ingest.plugins FOR SELECT
 USING (owner_user_id = context.acting_user_id() AND context.has_scope('sources:read'));
-CREATE POLICY own_insert ON ingest.sources FOR INSERT
+CREATE POLICY own_insert ON ingest.plugins FOR INSERT
 WITH CHECK (owner_user_id = context.acting_user_id() AND context.has_scope('sources:write'));
-CREATE POLICY own_update ON ingest.sources FOR UPDATE
+CREATE POLICY own_update ON ingest.plugins FOR UPDATE
 USING (owner_user_id = context.acting_user_id() AND context.has_scope('sources:write'));
-CREATE POLICY own_delete ON ingest.sources FOR DELETE
+CREATE POLICY own_delete ON ingest.plugins FOR DELETE
 USING (owner_user_id = context.acting_user_id() AND context.has_scope('sources:write'));
 
 -- ingest.sync_places
 GRANT SELECT, INSERT, UPDATE, DELETE ON ingest.sync_places TO myctx_user;
--- The subquery follows the rules of ingest.sources.
-CREATE POLICY own_source ON ingest.sync_places
+-- The subquery follows the rules of ingest.plugins.
+CREATE POLICY own_plugin ON ingest.sync_places
 USING (
   context.has_scope('sources:write')
   AND EXISTS (
-    SELECT FROM ingest.sources s
-    WHERE s.id = sync_places.source_id
+    SELECT FROM ingest.plugins s
+    WHERE s.id = sync_places.plugin_id
   )
 );
 
@@ -158,8 +158,8 @@ WITH CHECK (
   owner_user_id = context.acting_user_id()
   AND context.has_scope('sources:write')
   AND EXISTS (
-    SELECT FROM ingest.sources s
-    WHERE s.id = email_triage.source_id
+    SELECT FROM ingest.plugins s
+    WHERE s.id = email_triage.plugin_id
   )
 );
 CREATE POLICY own_delete ON ingest.email_triage FOR DELETE
@@ -171,12 +171,12 @@ CREATE POLICY own_insert ON ingest.audit_log FOR INSERT
 WITH CHECK (owner_user_id = context.acting_user_id() AND context.has_scope('sources:write'));
 
 -- updated_at is the revision observed by both sync and the header cache.
-CREATE FUNCTION ingest.bump_source_revision() RETURNS trigger
+CREATE FUNCTION ingest.bump_plugin_revision() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
     NEW.updated_at := greatest(clock_timestamp(), OLD.updated_at + interval '1 microsecond');
     RETURN NEW;
 END;
 $$;
-CREATE TRIGGER bump_source_revision BEFORE UPDATE ON ingest.sources
-FOR EACH ROW EXECUTE FUNCTION ingest.bump_source_revision();
+CREATE TRIGGER bump_plugin_revision BEFORE UPDATE ON ingest.plugins
+FOR EACH ROW EXECUTE FUNCTION ingest.bump_plugin_revision();

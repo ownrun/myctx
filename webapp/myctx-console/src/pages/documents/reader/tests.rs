@@ -1,19 +1,19 @@
 use myctx_markdown::HeadingEntry;
-use myctx_types::{RecordUuid, SourcePrefix, UserId};
+use myctx_types::{PluginPrefix, RecordUuid, UserId};
 use uuid::Uuid;
 
 use super::*;
 
 #[test]
-fn extracts_hex_source_prefix_from_email_external_key() {
+fn extracts_hex_plugin_prefix_from_email_external_key() {
     assert_eq!(
-        source_prefix_from_external_key("email:0194F0A01111:42")
+        plugin_prefix_from_external_key("email:0194F0A01111:42")
             .as_ref()
-            .map(SourcePrefix::as_str),
+            .map(PluginPrefix::as_str),
         Some("0194f0a01111")
     );
-    assert_eq!(source_prefix_from_external_key("email:short:42"), None);
-    assert_eq!(source_prefix_from_external_key("paperless:123"), None);
+    assert_eq!(plugin_prefix_from_external_key("email:short:42"), None);
+    assert_eq!(plugin_prefix_from_external_key("paperless:123"), None);
 }
 
 #[test]

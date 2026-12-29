@@ -7,7 +7,7 @@ use myctx_caller::{Caller, ServiceError};
 use myctx_db::tx::UserTx;
 use myctx_db::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 pub use myctx_types::{ListingMode, OriginFilter};
-use myctx_types::{RecordKind, RecordPrefix, RecordUuid, SourcePrefix, SpaceName};
+use myctx_types::{PluginPrefix, RecordKind, RecordPrefix, RecordUuid, SpaceName};
 use sqlx::Row;
 
 use super::{
@@ -69,7 +69,7 @@ pub struct ListingParams {
     pub prefix: Option<RecordPrefix>,
     pub tags: Vec<String>,
     pub origin: Option<OriginFilter>,
-    pub source_prefix: Option<SourcePrefix>,
+    pub plugin_prefix: Option<PluginPrefix>,
     pub expiring_days: Option<i32>,
     pub include_archived: bool,
     pub sort: Option<SortOrder>,
@@ -384,9 +384,9 @@ async fn load_related_tags(
         .bind(params.origin.map(OriginFilter::as_str))
         .bind(
             params
-                .source_prefix
+                .plugin_prefix
                 .as_ref()
-                .map(SourcePrefix::email_external_key_prefix),
+                .map(PluginPrefix::email_external_key_prefix),
         )
         .bind(RELATED_TAGS_SLICE_LIMIT)
         .bind(RELATED_TAGS_LIMIT)
@@ -491,7 +491,7 @@ pub async fn list(
                     .expiring_days
                     .map(|days| ExpiringSearchFilter::ConsoleWindow { days }),
                 origin,
-                source_prefix: params.source_prefix,
+                plugin_prefix: params.plugin_prefix,
                 sort,
             },
             params.offset as usize..(params.offset as usize).saturating_add(limit),
@@ -525,7 +525,7 @@ pub async fn list(
             Box::pin(async move {
                 let space = params.space.as_deref();
                 let tags = tags.as_deref();
-                let source_prefix = params.source_prefix.as_ref();
+                let plugin_prefix = params.plugin_prefix.as_ref();
                 let prefix = params.prefix.as_ref();
                 let (mode, sort, rows) = if let Some(days) = params.expiring_days {
                     let sort = match params.sort {
@@ -545,7 +545,7 @@ pub async fn list(
                             prefix,
                             tags,
                             origin,
-                            source_prefix,
+                            plugin_prefix,
                             sort,
                             limit: query_limit,
                             offset: params.offset,
@@ -568,7 +568,7 @@ pub async fn list(
                             prefix,
                             tags,
                             origin,
-                            source_prefix,
+                            plugin_prefix,
                             sort,
                             limit: query_limit,
                             offset: params.offset,

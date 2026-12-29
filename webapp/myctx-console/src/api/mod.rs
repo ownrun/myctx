@@ -1,10 +1,10 @@
 mod access;
 mod auth;
 mod error;
+mod plugins;
 mod records;
 mod request;
 mod search;
-mod sources;
 #[cfg(test)]
 mod tests;
 pub(crate) mod transfers;

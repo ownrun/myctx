@@ -29,15 +29,15 @@ use serde_json::Value;
 use crate::schema::access::approvals::CreateApprovalLinkInput;
 use crate::schema::access::assistants::ManageAssistantInput;
 use crate::schema::access::sharing::{ManageCircleInput, ManageRecordAccessInput};
+use crate::schema::plugins::{
+    GetPluginItemInput, ImportPluginItemsInput, ManagePluginInput, SearchPluginItemsInput,
+};
 use crate::schema::records::files::GetFileInput;
 use crate::schema::records::links::ManageRecordLinksInput;
 use crate::schema::records::manage::ManageRecordInput;
 use crate::schema::records::read::GetRecordInput;
 use crate::schema::records::save::SaveRecordInput;
 use crate::schema::search::{OrientInput, SearchFilesInput, SearchRecordsInput};
-use crate::schema::sources::{
-    GetSourceDocumentInput, ImportSourceDocumentInput, ManageSourceInput, SearchSourcesInput,
-};
 use crate::schema::transfers::{CreateUploadLinkInput, UploadFileInput};
 pub use crate::tools::ToolDeps;
 
@@ -97,7 +97,7 @@ pub const SERVER_INSTRUCTIONS: &str = "\
 myctx stores private and shared documents and files.
 
 Workflow:
-1. Start with `orient` for spaces, circles, prefixes, recent documents, tags and sources.
+1. Start with `orient` for spaces, circles, prefixes, recent documents, tags and plugins.
 2. Use `search_records` (stemmed FTS, \"phrase\", OR, -exclude, typos, `expiring_within_days`) before `get_record`. Page bodies with `body_offset=next_body_offset`.
 3. `needs_approval`: use `create_approval_link` once for all records of the task.
 
@@ -108,10 +108,10 @@ Writing:
 - Pass `expected_revision` + `reason` on updates.
 - A PDF or scan without text is found only by its name. Save what it says as its `body`, or offer that.
 
-Access, Files & Sources:
+Access, Files & Plugins:
 - Use `manage_circle`/`manage_record_access` only if asked. Attached files are not shared with their document. Confirm before `move_space`.
 - Files: `search_files`, `get_file`, `upload_file` (small direct uploads), `create_upload_link` (`raw_upload_url` PUT, or `upload_url` for a phone). Attach with `manage_record_links`.
-- Sources (IMAP + Paperless): `search_sources`, `get_source_document`, `import_source_document`, `manage_source` (never ask for passwords).";
+- Plugins (IMAP + Paperless): `search_plugin_items`, `get_plugin_item`, `import_plugin_items`, `manage_plugin` (never ask for passwords).";
 
 fn shorten_schema(value: &mut serde_json::Value) {
     match value {
@@ -149,11 +149,11 @@ pub struct MyctxMcpServer {
 impl MyctxMcpServer {
     pub fn new(deps: ToolDeps) -> Self {
         let mut tool_router = Self::tools();
-        if deps.sources.is_none() {
-            tool_router.remove_route("search_sources");
-            tool_router.remove_route("get_source_document");
-            tool_router.remove_route("import_source_document");
-            tool_router.remove_route("manage_source");
+        if deps.plugins.is_none() {
+            tool_router.remove_route("search_plugin_items");
+            tool_router.remove_route("get_plugin_item");
+            tool_router.remove_route("import_plugin_items");
+            tool_router.remove_route("manage_plugin");
         }
         Self { deps, tool_router }
     }
@@ -219,7 +219,7 @@ impl MyctxMcpServer {
 impl MyctxMcpServer {
     #[tool(
         name = "orient",
-        description = "Call once at start to list spaces, circles, prefixes, tags, recent documents, expirations, sources and pages for the person.",
+        description = "Call once at start to list spaces, circles, prefixes, tags, recent documents, expirations, plugins and pages for the person.",
         annotations(
             title = "Orient",
             read_only_hint = true,
@@ -446,88 +446,88 @@ impl MyctxMcpServer {
     }
 
     #[tool(
-        name = "search_sources",
+        name = "search_plugin_items",
         description = "Live search in connected IMAP mailboxes (grouped by thread) and Paperless-ngx.",
         annotations(
-            title = "Search Sources",
+            title = "Search Plugin Items",
             read_only_hint = true,
             destructive_hint = false,
             idempotent_hint = true,
             open_world_hint = true
         )
     )]
-    async fn search_sources(
+    async fn search_plugin_items(
         &self,
         Extension(parts): Extension<Parts>,
-        Parameters(input): Parameters<SearchSourcesInput>,
+        Parameters(input): Parameters<SearchPluginItemsInput>,
     ) -> Result<CallToolResult, McpError> {
         self.dispatch(&parts, |auth| {
-            tools::search_sources(&self.deps, auth, input)
+            tools::search_plugin_items(&self.deps, auth, input)
         })
         .await
     }
 
     #[tool(
-        name = "get_source_document",
+        name = "get_plugin_item",
         description = "Preview an IMAP email (`folder`+`uid`+`uidvalidity`) or Paperless document (`paperless_document_id`). Stores nothing.",
         annotations(
-            title = "Get Source Document",
+            title = "Get Plugin Item",
             read_only_hint = true,
             destructive_hint = false,
             idempotent_hint = true,
             open_world_hint = true
         )
     )]
-    async fn get_source_document(
+    async fn get_plugin_item(
         &self,
         Extension(parts): Extension<Parts>,
-        Parameters(input): Parameters<GetSourceDocumentInput>,
+        Parameters(input): Parameters<GetPluginItemInput>,
     ) -> Result<CallToolResult, McpError> {
         self.dispatch(&parts, |auth| {
-            tools::get_source_document(&self.deps, auth, input)
+            tools::get_plugin_item(&self.deps, auth, input)
         })
         .await
     }
 
     #[tool(
-        name = "import_source_document",
+        name = "import_plugin_items",
         description = "Import an IMAP email, `thread_messages` or a `paperless_document_id` with optional tags, attachments and document link. Repeating it adds attachments only from new thread messages.",
         annotations(
-            title = "Import Source Document",
+            title = "Import Plugin Items",
             read_only_hint = false,
             destructive_hint = false,
             idempotent_hint = true,
             open_world_hint = true
         )
     )]
-    async fn import_source_document(
+    async fn import_plugin_items(
         &self,
         Extension(parts): Extension<Parts>,
-        Parameters(input): Parameters<ImportSourceDocumentInput>,
+        Parameters(input): Parameters<ImportPluginItemsInput>,
     ) -> Result<CallToolResult, McpError> {
         self.dispatch(&parts, |auth| {
-            tools::import_source_document(&self.deps, auth, input)
+            tools::import_plugin_items(&self.deps, auth, input)
         })
         .await
     }
 
     #[tool(
-        name = "manage_source",
-        description = "Manage connected sources: `setup_link` (15-min passkey link; never ask for passwords/tokens), `sync` (`auto` IMAP), `test` (lists all folders), `update` (name/sync_mode/enabled), or `dismiss`/`undismiss` feed items.",
+        name = "manage_plugin",
+        description = "Manage connected plugins: `setup_link` (15-min passkey link; never ask for passwords/tokens), `sync` (`auto` IMAP), `test` (lists all folders), `update` (name/sync_mode/enabled), or `dismiss`/`undismiss` feed items.",
         annotations(
-            title = "Manage Source",
+            title = "Manage Plugin",
             read_only_hint = false,
             destructive_hint = false,
             idempotent_hint = false,
             open_world_hint = true
         )
     )]
-    async fn manage_source(
+    async fn manage_plugin(
         &self,
         Extension(parts): Extension<Parts>,
-        Parameters(input): Parameters<ManageSourceInput>,
+        Parameters(input): Parameters<ManagePluginInput>,
     ) -> Result<CallToolResult, McpError> {
-        self.dispatch(&parts, |auth| tools::manage_source(&self.deps, auth, input))
+        self.dispatch(&parts, |auth| tools::manage_plugin(&self.deps, auth, input))
             .await
     }
 
@@ -680,7 +680,7 @@ mod tests {
     use http::{StatusCode, header};
     use myctx_blobs::BlobStore;
     use myctx_db::db::DbPools;
-    use myctx_plugins::SourcesHandle;
+    use myctx_plugins::PluginsHandle;
     use myctx_plugins::options::SyncOptions;
     use rstest::rstest;
     use sqlx::postgres::PgPoolOptions;
@@ -712,10 +712,10 @@ mod tests {
         assert!(SERVER_INSTRUCTIONS.contains("manage_circle"));
         assert!(SERVER_INSTRUCTIONS.contains("manage_record_access"));
         assert!(SERVER_INSTRUCTIONS.contains("manage_record_links"));
-        assert!(SERVER_INSTRUCTIONS.contains("search_sources"));
-        assert!(SERVER_INSTRUCTIONS.contains("get_source_document"));
-        assert!(SERVER_INSTRUCTIONS.contains("import_source_document"));
-        assert!(SERVER_INSTRUCTIONS.contains("manage_source"));
+        assert!(SERVER_INSTRUCTIONS.contains("search_plugin_items"));
+        assert!(SERVER_INSTRUCTIONS.contains("get_plugin_item"));
+        assert!(SERVER_INSTRUCTIONS.contains("import_plugin_items"));
+        assert!(SERVER_INSTRUCTIONS.contains("manage_plugin"));
         assert!(
             SERVER_INSTRUCTIONS.len() < 1600,
             "instructions should stay compact for mobile context windows (actual: {} bytes)",
@@ -738,18 +738,18 @@ mod tests {
             "get_file",
             "get_record",
             "create_approval_link",
-            "get_source_document",
-            "import_source_document",
+            "get_plugin_item",
+            "import_plugin_items",
             "manage_circle",
             "manage_record",
             "manage_record_access",
             "manage_record_links",
             "manage_assistant",
-            "manage_source",
+            "manage_plugin",
             "orient",
             "save_record",
             "search_records",
-            "search_sources",
+            "search_plugin_items",
             "upload_file",
         ];
         expected.sort_unstable();
@@ -872,7 +872,7 @@ mod tests {
             anyhow::Ok(())
         })?;
 
-        ["search_sources", "get_source_document"]
+        ["search_plugin_items", "get_plugin_item"]
             .into_iter()
             .try_for_each(|ro_open_world| {
                 let ann = by_name(ro_open_world)?
@@ -902,7 +902,7 @@ mod tests {
                 anyhow::Ok(())
             })?;
 
-        let import_ann = by_name("import_source_document")?
+        let import_ann = by_name("import_plugin_items")?
             .annotations
             .as_ref()
             .context("annotations")?;
@@ -911,14 +911,14 @@ mod tests {
         assert_eq!(import_ann.idempotent_hint, Some(true));
         assert_eq!(import_ann.open_world_hint, Some(true));
 
-        let manage_source_ann = by_name("manage_source")?
+        let manage_plugin_ann = by_name("manage_plugin")?
             .annotations
             .as_ref()
             .context("annotations")?;
-        assert_eq!(manage_source_ann.read_only_hint, Some(false));
-        assert_eq!(manage_source_ann.destructive_hint, Some(false));
-        assert_eq!(manage_source_ann.idempotent_hint, Some(false));
-        assert_eq!(manage_source_ann.open_world_hint, Some(true));
+        assert_eq!(manage_plugin_ann.read_only_hint, Some(false));
+        assert_eq!(manage_plugin_ann.destructive_hint, Some(false));
+        assert_eq!(manage_plugin_ann.idempotent_hint, Some(false));
+        assert_eq!(manage_plugin_ann.open_world_hint, Some(true));
 
         let create_approval_link = by_name("create_approval_link")?;
         let guidance = create_approval_link
@@ -1057,12 +1057,12 @@ mod tests {
         let request = PaginatedRequestParams::default().with_cursor(Some("invalid".into()));
         assert!(server.tool_list(Some(&request), None).is_err());
 
-        let sync = Arc::new(myctx_plugins::SourceSyncEngine::new(
+        let sync = Arc::new(myctx_plugins::PluginSyncEngine::new(
             SyncOptions {
                 poll_tick: std::time::Duration::from_secs(11),
                 max_message_bytes: 100_000,
                 max_blob_bytes: 1_000_000,
-                max_sources_per_user: 2,
+                max_plugins_per_user: 2,
                 allowed_private_hosts: Vec::new(),
             },
             pools,
@@ -1071,7 +1071,7 @@ mod tests {
         ));
 
         let server_all = MyctxMcpServer::new(ToolDeps {
-            sources: Some(SourcesHandle { sync }),
+            plugins: Some(PluginsHandle { sync }),
             ..deps
         });
         assert_eq!(server_all.tool_router.list_all().len(), 18);

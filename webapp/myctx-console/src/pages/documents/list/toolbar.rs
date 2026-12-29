@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use leptos::prelude::*;
 use myctx_console_api::search::{ContentOverviewResponse, TagSummary};
-use myctx_types::{DocumentSortOrder, OriginFilter, RecordPrefix, SourcePrefix, SpaceName, Tag};
+use myctx_types::{DocumentSortOrder, OriginFilter, PluginPrefix, RecordPrefix, SpaceName, Tag};
 
 use super::bulk::BulkSelectState;
 use crate::components::{
@@ -23,7 +23,7 @@ pub(super) struct ListRoute {
     pub query: Option<String>,
     pub tags: Vec<String>,
     pub origin: Option<OriginFilter>,
-    pub source_prefix: Option<SourcePrefix>,
+    pub plugin_prefix: Option<PluginPrefix>,
     pub sort: Option<DocumentSortOrder>,
     pub expiring: bool,
     pub archived: bool,
@@ -36,7 +36,7 @@ pub(super) struct ListRouteSignals {
     pub query: Signal<Option<String>>,
     pub tags: Signal<Vec<String>>,
     pub origin: Signal<Option<OriginFilter>>,
-    pub source_prefix: Signal<Option<SourcePrefix>>,
+    pub plugin_prefix: Signal<Option<PluginPrefix>>,
     pub sort: Signal<Option<DocumentSortOrder>>,
     pub expiring: Signal<bool>,
     pub archived: Signal<bool>,
@@ -53,7 +53,7 @@ impl ListRouteSignals {
             query: self.query.get_untracked(),
             tags: self.tags.get_untracked(),
             origin: self.origin.get_untracked(),
-            source_prefix: self.source_prefix.get_untracked(),
+            plugin_prefix: self.plugin_prefix.get_untracked(),
             sort: self.sort.get_untracked(),
             expiring: self.expiring.get_untracked(),
             archived: self.archived.get_untracked(),
@@ -70,7 +70,7 @@ impl ListRouteSignals {
             query: next.query,
             tags: next.tags,
             origin: next.origin,
-            source_prefix: next.source_prefix,
+            plugin_prefix: next.plugin_prefix,
             sort: next.sort,
             expiring: next.expiring,
             archived: next.archived,
@@ -104,7 +104,7 @@ pub(super) struct ToolbarMenuInputs {
     pub route: ListRouteSignals,
     pub overview: Signal<Option<ContentOverviewResponse>>,
     pub related_tags: ReadSignal<Vec<TagSummary>>,
-    pub sources_enabled: bool,
+    pub plugins_enabled: bool,
     pub filter_input_ref: NodeRef<leptos::html::Input>,
     pub set_keyword_filter_open: WriteSignal<bool>,
     pub on_emit_route: Callback<(ConsoleRoute, bool)>,
@@ -117,7 +117,7 @@ pub(super) fn build_toolbar_menus(inputs: ToolbarMenuInputs) -> ListToolbarMenus
         route,
         overview,
         related_tags,
-        sources_enabled,
+        plugins_enabled,
         filter_input_ref,
         set_keyword_filter_open,
         on_emit_route,
@@ -152,7 +152,7 @@ pub(super) fn build_toolbar_menus(inputs: ToolbarMenuInputs) -> ListToolbarMenus
         if route.archived.get() {
             n += 1;
         }
-        if route.source_prefix.get().is_some() {
+        if route.plugin_prefix.get().is_some() {
             n += 1;
         }
         if route.prefix.get().is_some() {
@@ -186,7 +186,7 @@ pub(super) fn build_toolbar_menus(inputs: ToolbarMenuInputs) -> ListToolbarMenus
                 .group("Status")
                 .checked(cur_arch),
         ];
-        let show_origin_group = sources_enabled
+        let show_origin_group = plugins_enabled
             || cur_origin.is_some()
             || overview.get().is_some_and(|o| o.email_count > 0);
         if show_origin_group {
@@ -201,7 +201,7 @@ pub(super) fn build_toolbar_menus(inputs: ToolbarMenuInputs) -> ListToolbarMenus
                     .checked(cur_origin == Some(OriginFilter::Note)),
             );
             opts.push(
-                DropdownOption::new("origin:email", "From connectors")
+                DropdownOption::new("origin:email", "From plugins")
                     .group("Origin")
                     .checked(cur_origin == Some(OriginFilter::Email)),
             );
@@ -212,7 +212,7 @@ pub(super) fn build_toolbar_menus(inputs: ToolbarMenuInputs) -> ListToolbarMenus
             route.prefix.get().as_ref(),
         ));
         if selected_tags.len() < Tag::MAX_PER_DOCUMENT {
-            let facet_source = {
+            let facet_plugin = {
                 let rel = related_tags.get();
                 if !rel.is_empty() {
                     rel
@@ -220,7 +220,7 @@ pub(super) fn build_toolbar_menus(inputs: ToolbarMenuInputs) -> ListToolbarMenus
                     overview.get().map(|o| o.tags).unwrap_or_default()
                 }
             };
-            facet_source.into_iter().for_each(|t| {
+            facet_plugin.into_iter().for_each(|t| {
                 if !selected_tags.contains(&t.tag)
                     && (space_lower.is_empty() || t.tag.to_ascii_lowercase() != space_lower)
                 {
@@ -360,7 +360,7 @@ pub(super) fn build_toolbar_menus(inputs: ToolbarMenuInputs) -> ListToolbarMenus
         !route.tags.get().is_empty()
             || route.prefix.get().is_some()
             || route.origin.get().is_some()
-            || route.source_prefix.get().is_some()
+            || route.plugin_prefix.get().is_some()
             || route.expiring.get()
             || route.archived.get()
     });
@@ -642,7 +642,7 @@ pub(super) fn ActiveFilterChips(
                 })}
                 {move || route.origin.get().map(|orig| {
                     let label = match orig {
-                        OriginFilter::Email => "From connectors",
+                        OriginFilter::Email => "From plugins",
                         OriginFilter::Note => "Notes & docs",
                     };
                     view! {
@@ -689,15 +689,15 @@ pub(super) fn ActiveFilterChips(
                         })
                     />
                 })}
-                {move || route.source_prefix.get().map(|src| {
-                    let label = format!("Source: {src}");
+                {move || route.plugin_prefix.get().map(|src| {
+                    let label = format!("Plugin: {src}");
                     view! {
                         <ActiveFilterChip
                             label=label
                             on_remove=Callback::new(move |_| {
                                 let _ = on_emit_route.try_run((
                                     route.build_route(ListRoute {
-                                        source_prefix: None,
+                                        plugin_prefix: None,
                                         ..route.current()
                                     }),
                                     false,

@@ -3,11 +3,11 @@ use std::time::Duration;
 
 use leptos::prelude::*;
 use myctx_console_api::Date;
-use myctx_console_api::sources::{
-    EmailFeedCountsView, EmailFeedHitView, EmailFeedSourceStatusView, GetEmailOutcomeView,
-    PaperlessPreviewOutcomeView, SourceKindWire, SourceView,
+use myctx_console_api::plugins::{
+    EmailFeedCountsView, EmailFeedHitView, EmailFeedPluginStatusView, GetEmailOutcomeView,
+    PaperlessPreviewOutcomeView, PluginKindWire, PluginView,
 };
-use myctx_types::{RecordUuid, SourceUuid, SpaceName};
+use myctx_types::{PluginUuid, RecordUuid, SpaceName};
 
 use super::model::{
     FeedItemKey, FeedRouteParams, FeedToast, compute_status_counts, filter_visible_hits, hit_key,
@@ -31,20 +31,20 @@ pub(super) struct FeedState {
     pub feed_gen: GenCounter,
     pub feed_mutation_rev: GenCounter,
     pub preview_gen: GenCounter,
-    pub sources: ReadSignal<Vec<SourceView>>,
-    pub selected_source_id: Signal<Option<SourceUuid>>,
+    pub plugins: ReadSignal<Vec<PluginView>>,
+    pub selected_plugin_id: Signal<Option<PluginUuid>>,
     pub status_filter: Signal<FeedStatusFilter>,
     pub route_query: Signal<Option<String>>,
     pub route_link_id: Signal<Option<RecordUuid>>,
     pub allowed_spaces: Signal<Vec<SpaceName>>,
     pub on_update_route: Callback<FeedRouteParams>,
     pub on_open_doc: Callback<RecordUuid>,
-    pub on_open_sources_settings: Callback<()>,
+    pub on_open_plugins_settings: Callback<()>,
     pub on_imported_doc: Callback<()>,
     pub on_flash: Callback<FlashMessage>,
     pub on_auth_err: Callback<ApiClientError>,
-    pub selected_kind: ReadSignal<Option<SourceKindWire>>,
-    pub set_selected_kind: WriteSignal<Option<SourceKindWire>>,
+    pub selected_kind: ReadSignal<Option<PluginKindWire>>,
+    pub set_selected_kind: WriteSignal<Option<PluginKindWire>>,
     pub selected_folder: ReadSignal<String>,
     pub set_selected_folder: WriteSignal<String>,
     pub has_attachments_only: ReadSignal<bool>,
@@ -52,8 +52,8 @@ pub(super) struct FeedState {
     pub search_input: ReadSignal<String>,
     pub set_search_input: WriteSignal<String>,
     pub set_all_messages: WriteSignal<Vec<EmailFeedHitView>>,
-    pub source_statuses: ReadSignal<Vec<EmailFeedSourceStatusView>>,
-    pub set_source_statuses: WriteSignal<Vec<EmailFeedSourceStatusView>>,
+    pub plugin_statuses: ReadSignal<Vec<EmailFeedPluginStatusView>>,
+    pub set_plugin_statuses: WriteSignal<Vec<EmailFeedPluginStatusView>>,
     pub next_before: ReadSignal<Option<Date>>,
     pub set_next_before: WriteSignal<Option<Date>>,
     pub has_more: ReadSignal<bool>,
@@ -148,8 +148,8 @@ pub(super) struct FeedState {
 
 pub(super) struct FeedInputs {
     pub api: ConsoleApi,
-    pub sources: ReadSignal<Vec<SourceView>>,
-    pub selected_source_id: Signal<Option<SourceUuid>>,
+    pub plugins: ReadSignal<Vec<PluginView>>,
+    pub selected_plugin_id: Signal<Option<PluginUuid>>,
     pub status_filter: Signal<FeedStatusFilter>,
     pub route_query: Signal<Option<String>>,
     pub route_link_id: Signal<Option<RecordUuid>>,
@@ -157,7 +157,7 @@ pub(super) struct FeedInputs {
     pub target_space: SpaceName,
     pub on_update_route: Callback<FeedRouteParams>,
     pub on_open_doc: Callback<RecordUuid>,
-    pub on_open_sources_settings: Callback<()>,
+    pub on_open_plugins_settings: Callback<()>,
     pub on_imported_doc: Callback<()>,
     pub on_flash: Callback<FlashMessage>,
     pub on_auth_err: Callback<ApiClientError>,
@@ -167,8 +167,8 @@ impl FeedState {
     pub(super) fn new(inputs: FeedInputs) -> Self {
         let FeedInputs {
             api,
-            sources,
-            selected_source_id,
+            plugins,
+            selected_plugin_id,
             status_filter,
             route_query,
             route_link_id,
@@ -176,7 +176,7 @@ impl FeedState {
             target_space,
             on_update_route,
             on_open_doc,
-            on_open_sources_settings,
+            on_open_plugins_settings,
             on_imported_doc,
             on_flash,
             on_auth_err,
@@ -188,15 +188,15 @@ impl FeedState {
         let feed_mutation_rev = GenCounter::new();
         let preview_gen = GenCounter::new();
 
-        let (selected_kind, set_selected_kind) = signal(Option::<SourceKindWire>::None);
+        let (selected_kind, set_selected_kind) = signal(Option::<PluginKindWire>::None);
         let (selected_folder, set_selected_folder) = signal(String::new());
         let (has_attachments_only, set_has_attachments_only) = signal(false);
         let (search_input, set_search_input) =
             signal(route_query.get_untracked().unwrap_or_default());
 
         let (all_messages, set_all_messages) = signal(Vec::<EmailFeedHitView>::new());
-        let (source_statuses, set_source_statuses) =
-            signal(Vec::<EmailFeedSourceStatusView>::new());
+        let (plugin_statuses, set_plugin_statuses) =
+            signal(Vec::<EmailFeedPluginStatusView>::new());
         let (next_before, set_next_before) = signal(Option::<Date>::None);
         let (has_more, set_has_more) = signal(false);
         let (loading, set_loading) = signal(false);
@@ -256,9 +256,9 @@ impl FeedState {
         Effect::new(move || {
             set_link_target_id.set(route_link_id.get());
         });
-        // Clear folder filter only when the selected source actually changes.
+        // Clear folder filter only when the selected plugin actually changes.
         Effect::new(move || {
-            let _ = selected_source_id.get();
+            let _ = selected_plugin_id.get();
             set_selected_folder.set(String::new());
         });
 
@@ -317,15 +317,15 @@ impl FeedState {
             feed_gen,
             feed_mutation_rev,
             preview_gen,
-            sources,
-            selected_source_id,
+            plugins,
+            selected_plugin_id,
             status_filter,
             route_query,
             route_link_id,
             allowed_spaces,
             on_update_route,
             on_open_doc,
-            on_open_sources_settings,
+            on_open_plugins_settings,
             on_imported_doc,
             on_flash,
             on_auth_err,
@@ -338,8 +338,8 @@ impl FeedState {
             search_input,
             set_search_input,
             set_all_messages,
-            source_statuses,
-            set_source_statuses,
+            plugin_statuses,
+            set_plugin_statuses,
             next_before,
             set_next_before,
             has_more,
@@ -468,7 +468,7 @@ impl FeedState {
         self.set_search_input.set(String::new());
         self.set_keyword_filter_open.set(false);
         let _ = self.on_update_route.try_run(FeedRouteParams {
-            source: self.selected_source_id.get_untracked(),
+            plugin: self.selected_plugin_id.get_untracked(),
             status: FeedStatusFilter::New,
             query: None,
             link: self.route_link_id.get_untracked(),

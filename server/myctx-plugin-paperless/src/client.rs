@@ -9,7 +9,7 @@ use myctx_outbound::{ResolveError, resolve_public_host};
 use myctx_plugin_api::{Content, Draft, DraftFile, DraftMessage, PluginError, Reason};
 use myctx_types::mime::enforce_mime_extension;
 use myctx_types::{
-    BoxFuture, DocumentTitle, ExternalKey, PaperlessDocId, SourceUuid, Tag, UploadFilename,
+    BoxFuture, DocumentTitle, ExternalKey, PaperlessDocId, PluginUuid, Tag, UploadFilename,
     ValidationError,
 };
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_DISPOSITION, HeaderValue};
@@ -19,7 +19,7 @@ use tokio::time::timeout;
 use url::Url;
 
 use crate::login::PaperlessCredentials;
-use crate::settings::PaperlessSourceConfig;
+use crate::settings::PaperlessPluginConfig;
 
 const PAPERLESS_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const PAPERLESS_TOTAL_TIMEOUT: Duration = Duration::from_secs(30);
@@ -84,14 +84,14 @@ pub struct PaperlessDownloadedPdf {
 pub trait PaperlessTransport: Send + Sync {
     fn test_connection<'a>(
         &'a self,
-        cfg: &'a PaperlessSourceConfig,
+        cfg: &'a PaperlessPluginConfig,
         creds: &'a PaperlessCredentials,
         allowed_private_hosts: &'a [String],
     ) -> BoxFuture<'a, Result<PaperlessTestResult, PluginError>>;
 
     fn list_documents<'a>(
         &'a self,
-        cfg: &'a PaperlessSourceConfig,
+        cfg: &'a PaperlessPluginConfig,
         creds: &'a PaperlessCredentials,
         query: Option<&'a str>,
         limit: usize,
@@ -100,7 +100,7 @@ pub trait PaperlessTransport: Send + Sync {
 
     fn get_document<'a>(
         &'a self,
-        cfg: &'a PaperlessSourceConfig,
+        cfg: &'a PaperlessPluginConfig,
         creds: &'a PaperlessCredentials,
         doc_id: PaperlessDocId,
         allowed_private_hosts: &'a [String],
@@ -108,7 +108,7 @@ pub trait PaperlessTransport: Send + Sync {
 
     fn download_document_pdf<'a>(
         &'a self,
-        cfg: &'a PaperlessSourceConfig,
+        cfg: &'a PaperlessPluginConfig,
         creds: &'a PaperlessCredentials,
         doc_id: PaperlessDocId,
         allowed_private_hosts: &'a [String],
@@ -120,7 +120,7 @@ pub trait PaperlessTransport: Send + Sync {
 pub struct LivePaperlessTransport;
 
 async fn build_paperless_session(
-    cfg: &PaperlessSourceConfig,
+    cfg: &PaperlessPluginConfig,
     creds: &PaperlessCredentials,
     allowed_private_hosts: &[String],
 ) -> Result<(String, reqwest::Client, HeaderValue), PluginError> {
@@ -133,7 +133,7 @@ async fn build_paperless_session(
 impl PaperlessTransport for LivePaperlessTransport {
     fn test_connection<'a>(
         &'a self,
-        cfg: &'a PaperlessSourceConfig,
+        cfg: &'a PaperlessPluginConfig,
         creds: &'a PaperlessCredentials,
         allowed_private_hosts: &'a [String],
     ) -> BoxFuture<'a, Result<PaperlessTestResult, PluginError>> {
@@ -165,7 +165,7 @@ impl PaperlessTransport for LivePaperlessTransport {
 
     fn list_documents<'a>(
         &'a self,
-        cfg: &'a PaperlessSourceConfig,
+        cfg: &'a PaperlessPluginConfig,
         creds: &'a PaperlessCredentials,
         query: Option<&'a str>,
         limit: usize,
@@ -277,7 +277,7 @@ impl PaperlessTransport for LivePaperlessTransport {
 
     fn get_document<'a>(
         &'a self,
-        cfg: &'a PaperlessSourceConfig,
+        cfg: &'a PaperlessPluginConfig,
         creds: &'a PaperlessCredentials,
         doc_id: PaperlessDocId,
         allowed_private_hosts: &'a [String],
@@ -313,7 +313,7 @@ impl PaperlessTransport for LivePaperlessTransport {
 
     fn download_document_pdf<'a>(
         &'a self,
-        cfg: &'a PaperlessSourceConfig,
+        cfg: &'a PaperlessPluginConfig,
         creds: &'a PaperlessCredentials,
         doc_id: PaperlessDocId,
         allowed_private_hosts: &'a [String],
@@ -815,14 +815,14 @@ pub fn sanitize_pdf_filename(raw: Option<&str>, doc_id: PaperlessDocId) -> Strin
 
 /// Build clean Markdown body, normalized tags, title, and metadata for importing a Paperless document.
 pub fn prepare_paperless_document_for_import(
-    source_id: SourceUuid,
-    source_name: &str,
-    cfg: &PaperlessSourceConfig,
+    plugin_id: PluginUuid,
+    plugin_name: &str,
+    cfg: &PaperlessPluginConfig,
     doc: &PaperlessDocumentDetail,
     title_override: Option<DocumentTitle>,
     extra_tags: &[String],
 ) -> Result<Draft<'static>, PluginError> {
-    let external_key = ExternalKey::try_new(format_paperless_external_key(source_id, doc.doc_id))
+    let external_key = ExternalKey::try_new(format_paperless_external_key(plugin_id, doc.doc_id))
         .map_err(|err| PluginError::Other(err.into()))?;
     let external_uri = format_paperless_external_uri(doc.doc_id);
 
@@ -864,7 +864,7 @@ pub fn prepare_paperless_document_for_import(
     let mut body = String::new();
     body.push_str(&summary_parts.join(", "));
     body.push_str(".\n\n");
-    body.push_str(&format!("- **Source:** {source_name}\n"));
+    body.push_str(&format!("- **Source:** {plugin_name}\n"));
     body.push_str(&format!("- **Reference:** `{external_uri}`\n"));
     if let Some(ref corr) = doc.correspondent {
         body.push_str(&format!("- **Correspondent:** {corr}\n"));
@@ -926,9 +926,9 @@ pub fn prepare_paperless_document_for_import(
     })
 }
 
-/// Format the canonical source-bound Paperless `external_key`: `paperless:<source32>:<doc_id>`.
-pub fn format_paperless_external_key(source_id: SourceUuid, doc_id: PaperlessDocId) -> String {
-    format!("paperless:{}:{doc_id}", source_id.as_uuid().simple())
+/// Format the canonical plugin-bound Paperless `external_key`: `paperless:<plugin32>:<doc_id>`.
+pub fn format_paperless_external_key(plugin_id: PluginUuid, doc_id: PaperlessDocId) -> String {
+    format!("paperless:{}:{doc_id}", plugin_id.as_uuid().simple())
 }
 
 /// The address that an imported document keeps of its original: `paperless:doc/<doc_id>`.
@@ -1036,7 +1036,7 @@ mod tests {
 
     #[test]
     fn paperless_rejects_invalid_or_excess_tags_instead_of_dropping_them() -> anyhow::Result<()> {
-        let cfg: PaperlessSourceConfig =
+        let cfg: PaperlessPluginConfig =
             serde_json::from_str(r#"{"base_url":"https://paperless.example.com"}"#)?;
         let mut doc = PaperlessDocumentDetail {
             doc_id: PaperlessDocId::try_new(1)?,
@@ -1051,7 +1051,7 @@ mod tests {
         };
         let prepare = |doc: &PaperlessDocumentDetail, extra: &[String]| {
             prepare_paperless_document_for_import(
-                SourceUuid::now_v7(),
+                PluginUuid::now_v7(),
                 "Docs",
                 &cfg,
                 doc,
@@ -1184,7 +1184,7 @@ mod tests {
             (200, "application/json", body.as_bytes().to_vec())
         })
         .await?;
-        let cfg: PaperlessSourceConfig =
+        let cfg: PaperlessPluginConfig =
             serde_json::from_value(serde_json::json!({ "base_url": base_url }))?;
         let creds = PaperlessCredentials {
             api_token: "example-token".into(),
@@ -1215,7 +1215,7 @@ mod tests {
                 (200, "application/json", response.as_bytes().to_vec())
             })
             .await?;
-            let cfg: PaperlessSourceConfig = serde_json::from_value(serde_json::json!({
+            let cfg: PaperlessPluginConfig = serde_json::from_value(serde_json::json!({
                 "base_url": base_url, "include_tags": ["missing"]
             }))?;
             let creds = PaperlessCredentials {
@@ -1252,7 +1252,7 @@ mod tests {
             };
             (200, "application/json", body.as_bytes().to_vec())
         }).await?;
-        let mut cfg: PaperlessSourceConfig =
+        let mut cfg: PaperlessPluginConfig =
             serde_json::from_value(serde_json::json!({ "base_url": base_url }))?;
         let creds = PaperlessCredentials {
             api_token: "example-token".into(),
@@ -1356,7 +1356,7 @@ mod tests {
         .await?;
 
         let transport = LivePaperlessTransport;
-        let cfg = PaperlessSourceConfig {
+        let cfg = PaperlessPluginConfig {
             base_url,
             default_tags: vec!["paperless".to_string()],
             include_tags: vec!["taxes".to_string()],
@@ -1394,7 +1394,7 @@ mod tests {
         assert_eq!(detail.content, "Form 1040 OCR text body");
 
         let prepared = prepare_paperless_document_for_import(
-            SourceUuid::now_v7(),
+            PluginUuid::now_v7(),
             "test",
             &cfg,
             &detail,
@@ -1414,7 +1414,7 @@ mod tests {
         let full = "界".repeat(DocumentTitle::MAX_CHARS);
         imported.title = format!("  \n{full}\textra");
         let prepared = prepare_paperless_document_for_import(
-            SourceUuid::now_v7(),
+            PluginUuid::now_v7(),
             "test",
             &cfg,
             &imported,
@@ -1429,7 +1429,7 @@ mod tests {
         };
         let prepare = |title| {
             prepare_paperless_document_for_import(
-                SourceUuid::now_v7(),
+                PluginUuid::now_v7(),
                 "test",
                 &cfg,
                 &blank,

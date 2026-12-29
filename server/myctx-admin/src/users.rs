@@ -7,7 +7,7 @@ use jiff_sqlx::ToSqlx;
 use myctx_caller::ServiceError;
 use myctx_config::load_server_key;
 use myctx_db::{Keys, RowTimestamp, RowValidated, format_ts};
-use myctx_plugins::store::{SourceRecord, parse_source_row};
+use myctx_plugins::store::{PluginRecord, parse_plugin_row};
 use myctx_plugins::{LoginBinding, Plugins};
 use myctx_types::{CircleName, DisplayName, OidcIssuer, OidcSubject, RecordKind, UserId, Username};
 use secrecy::SecretString;
@@ -222,7 +222,7 @@ pub struct MergeReport {
     pub document_memberships_reconciled: usize,
     pub circle_role_upgrades: Vec<RoleUpgrade>,
     pub document_role_upgrades: Vec<RoleUpgrade>,
-    pub sources_reassigned: usize,
+    pub plugins_reassigned: usize,
     pub identities_reparented: usize,
     pub web_sessions_revoked: u64,
     pub invites_revoked: usize,
@@ -755,8 +755,8 @@ async fn preflight_merge_collisions(
     dst: &ResolvedUser,
     personal_documents_policy: MergePersonalDocumentsPolicy,
     keys: &Keys,
-    plugins: &Plugins,
-) -> Result<Vec<SourceRecord>> {
+    systems: &Plugins,
+) -> Result<Vec<PluginRecord>> {
     // 1. Preflight import key collisions when moving personal documents.
     if personal_documents_policy == MergePersonalDocumentsPolicy::Move {
         let collisions: Vec<String> = sqlx::query_scalar(
@@ -788,9 +788,9 @@ async fn preflight_merge_collisions(
         }
     }
 
-    // 2. Look for sources of the same name.
-    let src_source_rows = sqlx::query(
-        "SELECT * FROM ingest.sources
+    // 2. Look for plugins of the same name.
+    let src_plugin_rows = sqlx::query(
+        "SELECT * FROM ingest.plugins
          WHERE owner_user_id = $1
          ORDER BY id ASC
          FOR UPDATE",
@@ -799,40 +799,40 @@ async fn preflight_merge_collisions(
     .fetch_all(&mut **tx)
     .await?;
 
-    let dst_source_names: Vec<String> =
-        sqlx::query_scalar("SELECT lower(name) FROM ingest.sources WHERE owner_user_id = $1")
+    let dst_plugin_names: Vec<String> =
+        sqlx::query_scalar("SELECT lower(name) FROM ingest.plugins WHERE owner_user_id = $1")
             .bind(dst.id.as_uuid())
             .fetch_all(&mut **tx)
             .await?;
     // A login is encrypted for its owner, so it must open before it can move.
-    let sources = src_source_rows
+    let plugins = src_plugin_rows
         .iter()
         .map(|row| {
-            let source = parse_source_row(plugins, row)?;
-            source.open_login(keys).with_context(|| {
+            let plugin = parse_plugin_row(systems, row)?;
+            plugin.open_login(keys).with_context(|| {
                 format!(
-                    "the login of source {:?} ({}) does not open",
-                    source.name, source.id
+                    "the login of plugin {:?} ({}) does not open",
+                    plugin.name, plugin.id
                 )
             })?;
-            Ok(source)
+            Ok(plugin)
         })
         .collect::<Result<Vec<_>>>()?;
-    let source_name_collisions: Vec<&str> = sources
+    let plugin_name_collisions: Vec<&str> = plugins
         .iter()
-        .map(|source| source.name.as_str())
-        .filter(|name| dst_source_names.contains(&name.to_lowercase()))
+        .map(|plugin| plugin.name.as_str())
+        .filter(|name| dst_plugin_names.contains(&name.to_lowercase()))
         .collect();
-    if !source_name_collisions.is_empty() {
+    if !plugin_name_collisions.is_empty() {
         anyhow::bail!(
-            "merge aborted: source name collision(s) between {:?} and {:?}: [{}]",
+            "merge aborted: plugin name collision(s) between {:?} and {:?}: [{}]",
             src.username,
             dst.username,
-            source_name_collisions.join(", ")
+            plugin_name_collisions.join(", ")
         );
     }
 
-    Ok(sources)
+    Ok(plugins)
 }
 
 async fn load_merge_membership_plan(
@@ -1179,12 +1179,12 @@ async fn hand_over_document_keys(
     Ok(())
 }
 
-async fn apply_merge_documents_sources_and_identities(
+async fn apply_merge_documents_plugins_and_identities(
     tx: &mut OwnerTx,
     src: &ResolvedUser,
     dst: &ResolvedUser,
     personal_documents_policy: MergePersonalDocumentsPolicy,
-    sources: &[SourceRecord],
+    plugins: &[PluginRecord],
     keys: &Keys,
 ) -> Result<()> {
     hand_over_document_keys(tx, src, dst, personal_documents_policy).await?;
@@ -1210,14 +1210,14 @@ async fn apply_merge_documents_sources_and_identities(
         }
     }
 
-    // Reassign `ingest.sources`, with each login encrypted for its new owner, and `ingest.email_triage`.
-    for source in sources {
-        let login = source.open_login(keys)?;
-        let moved = LoginBinding::new(source.id, dst.id, &source.settings.endpoint);
+    // Reassign `ingest.plugins`, with each login encrypted for its new owner, and `ingest.email_triage`.
+    for plugin in plugins {
+        let login = plugin.open_login(keys)?;
+        let moved = LoginBinding::new(plugin.id, dst.id, &plugin.settings.endpoint);
         sqlx::query(
-            "UPDATE ingest.sources SET owner_user_id = $2, login = $3, updated_at = now() WHERE id = $1",
+            "UPDATE ingest.plugins SET owner_user_id = $2, login = $3, updated_at = now() WHERE id = $1",
         )
-        .bind(source.id.as_uuid())
+        .bind(plugin.id.as_uuid())
         .bind(dst.id.as_uuid())
         .bind(moved.seal(keys, &login)?.as_bytes())
         .execute(&mut **tx)
@@ -1252,7 +1252,7 @@ async fn retire_merged_source_user_and_audit(
     dst: &ResolvedUser,
     personal_documents_policy: MergePersonalDocumentsPolicy,
     plan: &MergeMembershipPlan,
-    sources_reassigned: usize,
+    plugins_reassigned: usize,
 ) -> Result<(u64, usize)> {
     // Revoke all `src` sessions & pending invites, advance `tokens_valid_after`, and retire `src`.
     let web_sessions_revoked: i64 = sqlx::query_scalar("SELECT mcp.revoke_web_sessions($1)")
@@ -1304,7 +1304,7 @@ async fn retire_merged_source_user_and_audit(
              'into_username', $1,
              'personal_documents_policy', $5,
              'personal_documents_affected', $6,
-             'sources_reassigned', $7,
+             'plugins_reassigned', $7,
              'identities_reparented', $8
            )
          )",
@@ -1318,7 +1318,7 @@ async fn retire_merged_source_user_and_audit(
         MergePersonalDocumentsPolicy::Archive => "archive",
     })
     .bind(plan.personal_documents_affected)
-    .bind(sources_reassigned as i64)
+    .bind(plugins_reassigned as i64)
     .bind(plan.identities_count)
     .execute(&mut **tx)
     .await?;
@@ -1331,17 +1331,17 @@ pub async fn merge_users(
     pool: &PgPool,
     args: &UsersMergeArgs,
     server_key: Option<&SecretString>,
-    plugins: &Plugins,
+    systems: &Plugins,
 ) -> Result<MergeReport> {
     assert_owner(pool).await?;
     // Only logins are encrypted for their owner.
-    let has_sources: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT FROM ingest.sources s JOIN context.users u ON u.id = s.owner_user_id WHERE $1 IN (u.username::text, u.id::text))",
+    let has_plugins: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM ingest.plugins s JOIN context.users u ON u.id = s.owner_user_id WHERE $1 IN (u.username::text, u.id::text))",
     )
     .bind(args.from.trim())
     .fetch_one(pool)
     .await?;
-    let keys = if has_sources {
+    let keys = if has_plugins {
         Keys::load(pool, server_key).await?
     } else {
         Keys::default()
@@ -1354,8 +1354,8 @@ pub async fn merge_users(
         .await?;
 
     let (src, dst) = lock_merge_users_pair(&mut tx, &args.from, &args.into).await?;
-    let sources =
-        preflight_merge_collisions(&mut tx, &src, &dst, args.personal_documents, &keys, plugins)
+    let plugins =
+        preflight_merge_collisions(&mut tx, &src, &dst, args.personal_documents, &keys, systems)
             .await?;
     let plan = load_merge_membership_plan(&mut tx, &src, &dst, args.personal_documents).await?;
 
@@ -1373,7 +1373,7 @@ pub async fn merge_users(
             document_memberships_reconciled: plan.src_documents.len(),
             circle_role_upgrades: plan.circle_role_upgrades,
             document_role_upgrades: plan.document_role_upgrades,
-            sources_reassigned: sources.len(),
+            plugins_reassigned: plugins.len(),
             identities_reparented: plan.identities_count.max(0) as usize,
             web_sessions_revoked: plan.active_web_sessions_count.max(0) as u64,
             invites_revoked: plan.pending_invites_count.max(0) as usize,
@@ -1381,12 +1381,12 @@ pub async fn merge_users(
     }
 
     reconcile_merge_memberships(&mut tx, &src, &dst, &plan).await?;
-    apply_merge_documents_sources_and_identities(
+    apply_merge_documents_plugins_and_identities(
         &mut tx,
         &src,
         &dst,
         args.personal_documents,
-        &sources,
+        &plugins,
         &keys,
     )
     .await?;
@@ -1396,7 +1396,7 @@ pub async fn merge_users(
         &dst,
         args.personal_documents,
         &plan,
-        sources.len(),
+        plugins.len(),
     )
     .await?;
 
@@ -1414,7 +1414,7 @@ pub async fn merge_users(
         document_memberships_reconciled: plan.src_documents.len(),
         circle_role_upgrades: plan.circle_role_upgrades,
         document_role_upgrades: plan.document_role_upgrades,
-        sources_reassigned: sources.len(),
+        plugins_reassigned: plugins.len(),
         identities_reparented: plan.identities_count.max(0) as usize,
         web_sessions_revoked,
         invites_revoked,
@@ -1753,7 +1753,7 @@ pub async fn ownership_transfer_document(
     })
 }
 
-pub async fn run_users_cmd(args: UsersArgs, plugins: &Plugins) -> Result<()> {
+pub async fn run_users_cmd(args: UsersArgs, systems: &Plugins) -> Result<()> {
     let url = resolve_owner_database_url(args.database_url.as_deref())?;
     let pool = connect_same_version(&url).await?;
     let res = match args.command {
@@ -1901,7 +1901,7 @@ pub async fn run_users_cmd(args: UsersArgs, plugins: &Plugins) -> Result<()> {
         }
         UsersCommand::Merge(merge_args) => {
             let report =
-                merge_users(&pool, &merge_args, load_server_key()?.as_ref(), plugins).await?;
+                merge_users(&pool, &merge_args, load_server_key()?.as_ref(), systems).await?;
             println!("{}", serde_json::to_string_pretty(&report)?);
             Ok(())
         }

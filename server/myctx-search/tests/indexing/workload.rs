@@ -97,7 +97,7 @@ fn relevance(text: &str, limit: i32) -> SearchDocumentsQuery {
         sql_limit: limit,
         expiring: None,
         origin: None,
-        source_prefix: None,
+        plugin_prefix: None,
         sort: DocumentSortOrder::Relevance,
     }
 }

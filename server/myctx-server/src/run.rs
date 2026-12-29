@@ -9,7 +9,7 @@ use myctx_db::db::DbPools;
 use myctx_options::pools::pool_options;
 use myctx_options::search::search_options;
 use myctx_options::stores;
-use myctx_plugins::{SourceSyncEngine, SourcesHandle};
+use myctx_plugins::{PluginSyncEngine, PluginsHandle};
 use myctx_search::options::EmbeddingMode;
 use myctx_transfers::{FileTransfers, FilesState};
 use tokio::sync::{Notify, watch};
@@ -76,7 +76,7 @@ struct Runtime {
     blobs: Arc<dyn BlobStore>,
     oauth: Arc<OAuthState>,
     files: Arc<FilesState>,
-    sync: Option<Arc<SourceSyncEngine>>,
+    sync: Option<Arc<PluginSyncEngine>>,
 }
 
 impl Runtime {
@@ -102,8 +102,8 @@ impl Runtime {
             pools.clone(),
             store_registry,
         ));
-        let sync = if config.sources.enabled {
-            Some(Arc::new(SourceSyncEngine::new(
+        let sync = if config.plugins.are_on(pools.keys().id().is_some()) {
+            Some(Arc::new(PluginSyncEngine::new(
                 sync_options(&config),
                 pools.clone(),
                 blobs.clone(),
@@ -235,13 +235,14 @@ pub async fn serve(
         sync,
     } = runtime;
 
+    let plugins_enabled = sync.is_some();
     let app = build_app(ServerComponents {
         config: config.clone(),
         pools: pools.clone(),
         oauth,
         files,
         blobs,
-        sources: sync.map(|sync| SourcesHandle { sync }),
+        plugins: sync.map(|sync| PluginsHandle { sync }),
     })?;
 
     let bind_addr = config.server.bind_addr;
@@ -258,7 +259,7 @@ pub async fn serve(
         public_base_url = %config.server.public_base_url_trimmed(),
         external_as_issuer = %config.auth.external_as.issuer,
         enabled_users = enabled_users.len(),
-        sources_enabled = config.sources.enabled,
+        plugins_enabled,
         "myctx listening"
     );
 

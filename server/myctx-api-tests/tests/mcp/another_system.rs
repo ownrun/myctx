@@ -12,17 +12,17 @@ use myctx_plugin_api::{
     Tested, Wish, Wording,
 };
 use myctx_plugins::store::{
-    LoginChange, SourceAuditActor, SourceAuditMeta, SourceChange, SourceRecord, get_user_source,
+    LoginChange, PluginAuditActor, PluginAuditMeta, PluginChange, PluginRecord, get_user_plugin,
 };
 use myctx_plugins::sync::{ImportOptions, ImportRequest};
 use myctx_plugins::{
-    Connections, EmailFeedRequest, EmailImportStatus, Plugins, SourceSyncEngine, SyncAuditContext,
+    Connections, EmailFeedRequest, EmailImportStatus, PluginSyncEngine, Plugins, SyncAuditContext,
 };
 use myctx_server::options::sync_options;
 use myctx_test_support::fixtures::TestServer;
 use myctx_types::{
-    AuditReason, BoxFuture, EffectiveScopes, ExternalKey, ImportEmailStatus, RecordPrefix,
-    SourceKind, SourceName, SourceUuid, SyncMode, SyncPart, Username, ValidationError,
+    AuditReason, BoxFuture, EffectiveScopes, ExternalKey, ImportEmailStatus, PluginKind,
+    PluginName, PluginUuid, RecordPrefix, SyncMode, SyncPart, Username, ValidationError,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -55,11 +55,11 @@ struct Note {
 
 /// The database knows only the kinds and import keys of mailboxes and Paperless until it gets a general list, so the
 /// notebooks borrow those of a mailbox.
-const KIND: SourceKind = SourceKind::Imap;
+const KIND: PluginKind = PluginKind::Imap;
 
-fn note_key(source: SourceUuid, number: u32) -> Result<ExternalKey, PluginError> {
-    let source = source.as_uuid().simple();
-    let key = ExternalKey::try_new(format!("email:{source}:{number:024x}"));
+fn note_key(plugin: PluginUuid, number: u32) -> Result<ExternalKey, PluginError> {
+    let plugin = plugin.as_uuid().simple();
+    let key = ExternalKey::try_new(format!("email:{plugin}:{number:024x}"));
     Ok(key.map_err(ValidationError::from)?)
 }
 
@@ -80,8 +80,8 @@ fn settings_of(settings: &NotebookSettings) -> Result<Settings, PluginError> {
     })
 }
 
-fn draft(source: SourceUuid, note: &Note) -> Result<Draft<'static>, PluginError> {
-    let key = note_key(source, note.number)?;
+fn draft(plugin: PluginUuid, note: &Note) -> Result<Draft<'static>, PluginError> {
+    let key = note_key(plugin, note.number)?;
     Ok(Draft {
         external_key: key.clone(),
         label: "note",
@@ -123,7 +123,7 @@ impl Notebooks {
 }
 
 impl Plugin for Notebooks {
-    fn kind(&self) -> SourceKind {
+    fn kind(&self) -> PluginKind {
         KIND
     }
 
@@ -252,12 +252,12 @@ impl Plugin for Notebooks {
         })
     }
 
-    fn key(&self, source: SourceUuid, named: &Named) -> Result<ExternalKey, PluginError> {
+    fn key(&self, plugin: PluginUuid, named: &Named) -> Result<ExternalKey, PluginError> {
         match named {
             Named::Key(key) => {
                 Ok(ExternalKey::try_new(key.as_str()).map_err(ValidationError::from)?)
             }
-            Named::Item(item) => note_key(source, item.read::<Note>()?.number),
+            Named::Item(item) => note_key(plugin, item.read::<Note>()?.number),
         }
     }
 
@@ -283,7 +283,7 @@ impl FindsNew for Notebooks {
             let read = read
                 .and_then(|read| u32::try_from(read).ok())
                 .context("not a place in a notebook")?;
-            let source = connection.id;
+            let plugin = connection.id;
             let stuck = self.stuck.load(Ordering::SeqCst);
             let items = (read + 1..=written)
                 .map(|number| {
@@ -296,7 +296,7 @@ impl FindsNew for Notebooks {
                                 return Err(anyhow::anyhow!("a page is stuck").into());
                             }
                             let note = Note { notebook, number };
-                            Ok(Found::Draft(Box::new(draft(source, &note)?)))
+                            Ok(Found::Draft(Box::new(draft(plugin, &note)?)))
                         }),
                     }
                 })
@@ -319,39 +319,39 @@ fn alice(env: &TestServer) -> Result<AuthUser> {
 }
 
 const AUDIT: SyncAuditContext<'static> = SyncAuditContext {
-    actor: SourceAuditActor::Ui,
+    actor: PluginAuditActor::Ui,
     auth_key_id: None,
     session_jti: None,
 };
-const CHANGE: SourceAuditMeta<'static> = SourceAuditMeta {
-    actor: SourceAuditActor::Ui,
+const CHANGE: PluginAuditMeta<'static> = PluginAuditMeta {
+    actor: PluginAuditActor::Ui,
     auth_key_id: None,
     session_jti: None,
     enc_key_id: None,
 };
 
 /// The status of each note, newest first.
-async fn listed(engine: &SourceSyncEngine, auth: &AuthUser) -> Result<Vec<EmailImportStatus>> {
+async fn listed(engine: &PluginSyncEngine, auth: &AuthUser) -> Result<Vec<EmailImportStatus>> {
     let request = EmailFeedRequest {
         limit: 10,
         refresh: true,
         ..EmailFeedRequest::default()
     };
-    let feed = engine.fetch_sources_feed(auth, &request).await?;
-    assert!(feed.sources.iter().all(|source| source.ok), "{feed:?}");
+    let feed = engine.fetch_plugins_feed(auth, &request).await?;
+    assert!(feed.plugins.iter().all(|plugin| plugin.ok), "{feed:?}");
     Ok(feed.messages.iter().map(|hit| hit.import_status).collect())
 }
 
 async fn connect(
-    engine: &SourceSyncEngine,
+    engine: &PluginSyncEngine,
     connections: &Connections,
     auth: &AuthUser,
-) -> Result<SourceRecord> {
+) -> Result<PluginRecord> {
     let settings = json!({
         "address": "notes.example.com", "notebooks": ["Kitchen"], "sync_mode": "auto"
     });
-    let change = SourceChange {
-        name: SourceName::try_new("Notebooks")?,
+    let change = PluginChange {
+        name: PluginName::try_new("Notebooks")?,
         kind: KIND,
         settings: connections.check_settings(KIND, settings)?,
         login: LoginChange::New(
@@ -359,9 +359,9 @@ async fn connect(
         ),
         enabled: true,
     };
-    let (source, account) = engine.create_source(auth, change, CHANGE).await?;
+    let (plugin, account) = engine.create_plugin(auth, change, CHANGE).await?;
     assert_eq!(account, None);
-    Ok(source)
+    Ok(plugin)
 }
 
 pub async fn notebooks(env: &TestServer) -> Result<()> {
@@ -371,16 +371,16 @@ pub async fn notebooks(env: &TestServer) -> Result<()> {
     });
     let plugins = Plugins::new([notebooks.clone() as Arc<dyn Plugin>]);
     let connections = Connections::new(env.pools.clone(), plugins.clone());
-    let engine = SourceSyncEngine::new(
+    let engine = PluginSyncEngine::new(
         sync_options(&env.config),
         env.pools.clone(),
         env.blobs.clone(),
         plugins,
     );
     let auth = &alice(env)?;
-    let source = connect(&engine, &connections, auth).await?;
+    let plugin = connect(&engine, &connections, auth).await?;
     let tested = engine
-        .test_source(auth, source.id, CHANGE)
+        .test_plugin(auth, plugin.id, CHANGE)
         .await
         .map_err(|failure| failure.error)?;
     assert_eq!(tested.document_count, Some(3));
@@ -389,14 +389,14 @@ pub async fn notebooks(env: &TestServer) -> Result<()> {
     assert_eq!(listed(&engine, auth).await?, [New, New, New]);
     let second = ItemRef::of(&json!({ "notebook": "Kitchen", "number": 2 }))?;
     let preview = engine
-        .preview_item(auth, source.id, KIND, &second, 100)
+        .preview_item(auth, plugin.id, KIND, &second, 100)
         .await?;
     assert_eq!(preview.preview.text, "Written in Kitchen.");
     assert!(!preview.truncated);
 
     let import = async || {
         let request = ImportRequest {
-            source_id: source.id,
+            plugin_id: plugin.id,
             kind: KIND,
             asked: Asked::One(second.clone()),
             options: ImportOptions {
@@ -425,22 +425,22 @@ pub async fn notebooks(env: &TestServer) -> Result<()> {
     // Hidden by its reference, shown again by its key.
     let third = Named::Item(ItemRef::of(&json!({ "notebook": "Kitchen", "number": 3 }))?);
     let (key, status) = engine
-        .set_dismissed(auth, source.id, Some(KIND), &third, true, CHANGE)
+        .set_dismissed(auth, plugin.id, Some(KIND), &third, true, CHANGE)
         .await?;
-    assert_eq!((key.clone(), status), (note_key(source.id, 3)?, Dismissed));
+    assert_eq!((key.clone(), status), (note_key(plugin.id, 3)?, Dismissed));
     assert_eq!(listed(&engine, auth).await?, [Dismissed, Imported, New]);
     let third = Named::Key(key.as_str().to_owned());
     let (_, status) = engine
-        .set_dismissed(auth, source.id, None, &third, false, CHANGE)
+        .set_dismissed(auth, plugin.id, None, &third, false, CHANGE)
         .await?;
     assert_eq!(status, New);
 
     // The sync skips the note that is saved already, goes on where it stopped, and takes a note that is new.
     let sync = async || -> Result<(u32, u32, u32)> {
-        let source = get_user_source(&connections, &auth.caller, source.id)
+        let plugin = get_user_plugin(&connections, &auth.caller, plugin.id)
             .await?
-            .context("the source is gone")?;
-        let outcome = engine.sync_source_record_with_audit(&source, AUDIT).await?;
+            .context("the plugin is gone")?;
+        let outcome = engine.sync_plugin_record_with_audit(&plugin, AUDIT).await?;
         Ok((
             outcome.fetched_messages,
             outcome.imported_documents,
@@ -461,8 +461,8 @@ pub async fn notebooks(env: &TestServer) -> Result<()> {
     notebooks.stuck.store(6, Ordering::SeqCst);
     assert!(sync().await.is_err());
     let place: Value =
-        sqlx::query_scalar("SELECT place FROM ingest.sync_places WHERE source_id = $1")
-            .bind(source.id.as_uuid())
+        sqlx::query_scalar("SELECT place FROM ingest.sync_places WHERE plugin_id = $1")
+            .bind(plugin.id.as_uuid())
             .fetch_one(&env.ephemeral_admin_pool)
             .await?;
     assert_eq!(place, json!({ "read": 5 }));
@@ -471,7 +471,7 @@ pub async fn notebooks(env: &TestServer) -> Result<()> {
     let titles: Vec<String> = sqlx::query_scalar(
         "SELECT title FROM context.records WHERE external_key LIKE 'email:' || $1 || ':%' ORDER BY 1",
     )
-    .bind(source.id.as_uuid().simple().to_string())
+    .bind(plugin.id.as_uuid().simple().to_string())
     .fetch_all(&env.ephemeral_admin_pool)
     .await?;
     let each_once: Vec<_> = (1..=7).map(|number| format!("Note {number}")).collect();

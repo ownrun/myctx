@@ -29,8 +29,8 @@ pub fn app(env: &TestServer) -> Result<Router> {
     config.server.trash_days = 3;
     config.server.mcp_max_request_body_bytes = MAX_SAVE_BYTES;
     config.auth.sessions.fresh_auth_ttl = Duration::from_mins(4);
-    config.sources.default_poll_interval = Duration::from_mins(7);
-    config.sources.max_initial_messages = 40;
+    config.plugins.default_poll_interval = Duration::from_mins(7);
+    config.plugins.max_initial_messages = 40;
     app_with(env, Arc::new(config))
 }
 
@@ -118,7 +118,7 @@ async fn uploads_need_a_store_that_accepts_files(
             sign_ins: SignIns::new(env.pools.clone()),
             connections: Connections::new(env.pools.clone(), mock_plugins()),
             oauth: env.oauth.clone(),
-            sources: None,
+            plugins: None,
             blobs: env.blobs.clone(),
             transfers: env.files.transfers.clone(),
         }));

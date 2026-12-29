@@ -3,7 +3,7 @@ use std::sync::Arc;
 use axum::http::{StatusCode, header};
 use myctx_auth::options::ProviderOptions;
 use myctx_caller::{ErrorCode, ServiceError};
-use myctx_plugins::sync::SourceSyncEngine;
+use myctx_plugins::sync::PluginSyncEngine;
 use myctx_types::ProviderRegistrationMode;
 use uuid::Uuid;
 
@@ -12,29 +12,29 @@ use crate::http::*;
 use crate::test_support::*;
 
 #[tokio::test]
-async fn email_routes_return_404_when_sources_disabled_and_401_when_signed_out()
+async fn email_routes_return_404_when_plugins_disabled_and_401_when_signed_out()
 -> anyhow::Result<()> {
     use axum::body::Body;
     use tower::ServiceExt as _;
 
     let mut state = test_state()?;
 
-    let source_id = Uuid::now_v7();
+    let plugin_id = Uuid::now_v7();
     let paths = [
-        "/api/sources/feed".to_string(),
-        format!("/api/sources/{source_id}/emails/search"),
-        format!("/api/sources/{source_id}/emails/preview"),
-        format!("/api/sources/{source_id}/emails/import"),
-        format!("/api/sources/{source_id}/emails/import-thread"),
-        format!("/api/sources/{source_id}/emails/dismiss"),
-        format!("/api/sources/{source_id}/emails/undismiss"),
-        format!("/api/sources/{source_id}/paperless/preview"),
-        format!("/api/sources/{source_id}/paperless/import"),
-        format!("/api/sources/{source_id}/paperless/dismiss"),
-        format!("/api/sources/{source_id}/paperless/undismiss"),
+        "/api/plugins/feed".to_string(),
+        format!("/api/plugins/{plugin_id}/emails/search"),
+        format!("/api/plugins/{plugin_id}/emails/preview"),
+        format!("/api/plugins/{plugin_id}/emails/import"),
+        format!("/api/plugins/{plugin_id}/emails/import-thread"),
+        format!("/api/plugins/{plugin_id}/emails/dismiss"),
+        format!("/api/plugins/{plugin_id}/emails/undismiss"),
+        format!("/api/plugins/{plugin_id}/paperless/preview"),
+        format!("/api/plugins/{plugin_id}/paperless/import"),
+        format!("/api/plugins/{plugin_id}/paperless/dismiss"),
+        format!("/api/plugins/{plugin_id}/paperless/undismiss"),
     ];
 
-    // 1. Disabled sources -> fail-fast 404 before auth or body parsing
+    // 1. Disabled plugins -> fail-fast 404 before auth or body parsing
     let disabled_app = router(Arc::new(state.clone()));
     for path in &paths {
         let resp = disabled_app
@@ -50,12 +50,12 @@ async fn email_routes_return_404_when_sources_disabled_and_401_when_signed_out()
         assert_eq!(
             resp.status(),
             StatusCode::NOT_FOUND,
-            "disabled sources must return 404 for {path}"
+            "disabled plugins must return 404 for {path}"
         );
     }
 
-    // 2. Enabled sources, unauthenticated -> fail-fast 401 before body parsing
-    state.sources = Some(sources_handle(&state)?);
+    // 2. Enabled plugins, unauthenticated -> fail-fast 401 before body parsing
+    state.plugins = Some(plugins_handle(&state)?);
     let enabled_app = router(Arc::new(state));
     for path in &paths {
         let resp = enabled_app
@@ -77,9 +77,9 @@ async fn email_routes_return_404_when_sources_disabled_and_401_when_signed_out()
     Ok(())
 }
 
-fn sources_handle(state: &ConsoleState) -> anyhow::Result<myctx_plugins::SourcesHandle> {
-    Ok(myctx_plugins::SourcesHandle {
-        sync: Arc::new(SourceSyncEngine::new(
+fn plugins_handle(state: &ConsoleState) -> anyhow::Result<myctx_plugins::PluginsHandle> {
+    Ok(myctx_plugins::PluginsHandle {
+        sync: Arc::new(PluginSyncEngine::new(
             test_sync_options(),
             lazy_pools(TEST_DB_URL)?,
             state.blobs.clone(),
@@ -100,7 +100,7 @@ async fn serves_every_endpoint_of_the_console_only_with_a_session() -> anyhow::R
     use tower::ServiceExt as _;
 
     let mut state = test_state()?;
-    state.sources = Some(sources_handle(&state)?);
+    state.plugins = Some(plugins_handle(&state)?);
     let app = router(Arc::new(state))
         .method_not_allowed_fallback(|| async { StatusCode::METHOD_NOT_ALLOWED })
         .layer(from_fn(|request: Request<Body>, next: Next| async move {
@@ -449,7 +449,7 @@ async fn api_auth_providers_and_login_multi_provider_chooser_and_validation() ->
         .clone()
         .oneshot(
             axum::http::Request::builder()
-                .uri("/login?return_to=%2F%3Ftab%3Dsources")
+                .uri("/login?return_to=%2F%3Ftab%3Dplugins")
                 .body(Body::empty())?,
         )
         .await?;
@@ -465,8 +465,8 @@ async fn api_auth_providers_and_login_multi_provider_chooser_and_validation() ->
         String::from_utf8(to_bytes(chooser_resp.into_body(), 32_768).await?.to_vec())?;
     assert!(chooser_html.contains("Continue with Rauthy"));
     assert!(chooser_html.contains("Continue with Pocket ID"));
-    assert!(chooser_html.contains("/login?provider=rauthy&amp;return_to=%2F%3Ftab%3Dsources"));
-    assert!(chooser_html.contains("/login?provider=pocketid&amp;return_to=%2F%3Ftab%3Dsources"));
+    assert!(chooser_html.contains("/login?provider=rauthy&amp;return_to=%2F%3Ftab%3Dplugins"));
+    assert!(chooser_html.contains("/login?provider=pocketid&amp;return_to=%2F%3Ftab%3Dplugins"));
 
     // 3. GET /login?provider=nonexistent returns HTTP 400.
     let bad_resp = app

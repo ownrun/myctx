@@ -29,10 +29,10 @@ services:
     profiles: [admin]
     environment:
       DATABASE_URL_FILE: /run/secrets/owner_url
-      # Sensitive records and connected sources: uncomment every line with server_key or SERVER_KEY in this file.
+      # Sensitive records and plugins: uncomment every line with server_key or SERVER_KEY in this file.
       # MYCTX_SERVER_KEY_FILE: /etc/myctx/server_key
       MYCTX_RECOVERY_RECIPIENT: ${MYCTX_RECOVERY_RECIPIENT:-}
-      # Only for `db migrate` of a version that still has secret fields or its own key for connected sources.
+      # Only for `db migrate` of a version that still has secret fields or its own key for plugins.
       MYCTX_SECRETS_KEY: ${MYCTX_SECRETS_KEY:-}
       MYCTX_SOURCES_KEY: ${MYCTX_SOURCES_KEY:-}
     secrets:

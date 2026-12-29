@@ -137,13 +137,13 @@ mod tests {
 
     #[test]
     fn redirect_with_status_sets_location_and_security_headers() {
-        let resp = redirect_with_status(StatusCode::SEE_OTHER, "/?tab=sources");
+        let resp = redirect_with_status(StatusCode::SEE_OTHER, "/?tab=plugins");
         assert_eq!(resp.status(), StatusCode::SEE_OTHER);
         assert_eq!(
             resp.headers()
                 .get(header::LOCATION)
                 .and_then(|v| v.to_str().ok()),
-            Some("/?tab=sources")
+            Some("/?tab=plugins")
         );
         assert_eq!(
             resp.headers()

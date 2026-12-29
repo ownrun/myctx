@@ -619,21 +619,21 @@ pub async fn sensitive_records_need_an_approval(env: &TestServer) -> Result<()> 
     Ok(())
 }
 
-/// Only the owner of a source labels documents with its keys. Such a key belongs to the document, not to a person.
+/// Only the owner of a plugin labels documents with its keys. Such a key belongs to the document, not to a person.
 pub async fn import_keys(env: &TestServer) -> Result<()> {
     let (alice_jwt, bob_jwt) = (env.alice_jwt()?, env.bob_jwt()?);
-    // The page after the sign-in reads the settings of the source, which this one does not have.
+    // The page after the sign-in reads the settings of the plugin, which this one does not have.
     let alice = env.alice_web().await?;
-    let source = Uuid::now_v7();
+    let plugin = Uuid::now_v7();
     sqlx::query(
-        "INSERT INTO ingest.sources (id, owner_user_id, name, kind, config, login)
+        "INSERT INTO ingest.plugins (id, owner_user_id, name, kind, config, login)
          VALUES ($1, $2, 'Mail', 'imap', '{}', '\\x02' || decode(repeat('00', 48), 'hex'))",
     )
-    .bind(source)
+    .bind(plugin)
     .bind(env.alice_id.as_uuid())
     .execute(&env.ephemeral_admin_pool)
     .await?;
-    let thread_key = format!("thread:{}:0123456789abcdef01234567", source.simple());
+    let thread_key = format!("thread:{}:0123456789abcdef01234567", plugin.simple());
     let bob_note = env
         .tool_ok(
             &bob_jwt,
@@ -663,7 +663,7 @@ pub async fn import_keys(env: &TestServer) -> Result<()> {
                 "title": "Owner Key",
                 "body": "plain",
                 "external_key": thread_key,
-                "reason": "source owner may set an importer key"
+                "reason": "plugin owner may set an importer key"
             }),
         )
         .await?;
@@ -796,7 +796,7 @@ pub async fn a_key_removed_during_a_save(env: &TestServer) -> Result<()> {
         .add_document(env.alice_id, &env.alice_space, "Lease", false)
         .await?;
     let set_key = "UPDATE context.records SET external_key = $2 WHERE id = $1";
-    // The trigger wants a source of Alice, which this test does not need.
+    // The trigger wants a plugin of Alice, which this test does not need.
     let mut tx = env.ephemeral_admin_pool.begin().await?;
     tx.execute("SET LOCAL session_replication_role = replica")
         .await?;
@@ -1354,7 +1354,7 @@ async fn verify_successive_edits(
         sign_ins: SignIns::new(pools.clone()),
         connections: Connections::new(pools.clone(), mock_plugins()),
         oauth: env.oauth.clone(),
-        sources: None,
+        plugins: None,
         blobs: Arc::new(LocalPlaintextBlobStore::open(env.blob_dir.clone())?),
         transfers: Arc::new(FileTransfers::new(
             env.files.transfers.options().clone(),

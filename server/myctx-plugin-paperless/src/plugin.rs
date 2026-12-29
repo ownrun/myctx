@@ -8,7 +8,7 @@ use myctx_plugin_api::{
     Plugin, PluginError, Preview, Query, Reason, Settings, Tested, Wish, Wording,
 };
 use myctx_types::{
-    BoxFuture, ExternalKey, PaperlessDocId, PaperlessDocumentRef, SourceKind, SourceUuid,
+    BoxFuture, ExternalKey, PaperlessDocId, PaperlessDocumentRef, PluginKind, PluginUuid,
 };
 use serde_json::{Map, Value};
 
@@ -18,12 +18,12 @@ use crate::client::{
     prepare_paperless_document_for_import,
 };
 use crate::login::PaperlessCredentials;
-use crate::settings::PaperlessSourceConfig;
+use crate::settings::PaperlessPluginConfig;
 
 static WORDING: Wording = Wording {
-    not_found: "Paperless source not found.",
-    other_kind: "Source is not a Paperless-ngx connector.",
-    paused: "Paperless source is paused; enable it in Settings before accessing documents.",
+    not_found: "Paperless plugin not found.",
+    other_kind: "This plugin is not a Paperless server.",
+    paused: "Paperless plugin is paused; enable it in Settings before accessing documents.",
     login_locked: "Unable to unlock saved Paperless credentials.",
     login_lost: "Unable to decrypt existing Paperless credentials; please enter a new API token.",
     login_for_other_server: "API token must be re-entered when changing Paperless server URL.",
@@ -44,18 +44,18 @@ impl PaperlessPlugin {
 /// What every call needs, in the types of this crate.
 fn open(
     connection: &Connection<'_>,
-) -> Result<(PaperlessSourceConfig, PaperlessCredentials), PluginError> {
+) -> Result<(PaperlessPluginConfig, PaperlessCredentials), PluginError> {
     Ok((connection.settings()?, connection.login.read()?))
 }
 
-fn key(source: SourceUuid, doc_id: PaperlessDocId) -> Result<ExternalKey, PluginError> {
-    ExternalKey::try_new(format_paperless_external_key(source, doc_id))
+fn key(plugin: PluginUuid, doc_id: PaperlessDocId) -> Result<ExternalKey, PluginError> {
+    ExternalKey::try_new(format_paperless_external_key(plugin, doc_id))
         .map_err(|err| PluginError::Other(err.into()))
 }
 
 impl Plugin for PaperlessPlugin {
-    fn kind(&self) -> SourceKind {
-        SourceKind::Paperless
+    fn kind(&self) -> PluginKind {
+        PluginKind::Paperless
     }
 
     fn wording(&self) -> &'static Wording {
@@ -67,15 +67,15 @@ impl Plugin for PaperlessPlugin {
     }
 
     fn check_settings(&self, entered: Value) -> Result<Settings, PluginError> {
-        let mut settings: PaperlessSourceConfig = serde_json::from_value(entered)
+        let mut settings: PaperlessPluginConfig = serde_json::from_value(entered)
             .map_err(|err| PluginError::Invalid(format!("Invalid Paperless settings: {err}.")))?;
         settings.validate_and_normalize()?;
         settings.settings()
     }
 
     fn read_settings(&self, saved: Value) -> Result<Settings, PluginError> {
-        serde_json::from_value::<PaperlessSourceConfig>(saved)
-            .map_err(|err| anyhow::anyhow!("invalid ingest.sources.config Paperless JSON: {err}"))?
+        serde_json::from_value::<PaperlessPluginConfig>(saved)
+            .map_err(|err| anyhow::anyhow!("invalid ingest.plugins.config Paperless JSON: {err}"))?
             .settings()
     }
 
@@ -223,21 +223,21 @@ impl Plugin for PaperlessPlugin {
         })
     }
 
-    fn key(&self, source: SourceUuid, named: &Named) -> Result<ExternalKey, PluginError> {
+    fn key(&self, plugin: PluginUuid, named: &Named) -> Result<ExternalKey, PluginError> {
         match named {
-            Named::Item(item) => key(source, item.read::<PaperlessDocumentRef>()?.doc_id),
+            Named::Item(item) => key(plugin, item.read::<PaperlessDocumentRef>()?.doc_id),
             Named::Key(text) => text
-                .strip_prefix(&format!("paperless:{}:", source.as_uuid().simple()))
+                .strip_prefix(&format!("paperless:{}:", plugin.as_uuid().simple()))
                 .filter(|number| !number.starts_with(['0', '+']))
                 .and_then(|number| number.parse().ok())
                 .and_then(PaperlessDocId::new)
                 .ok_or_else(|| {
                     PluginError::Invalid(
-                        "Invalid `external_key`: expected source-bound `paperless:<source32>:<doc_id>` key."
+                        "Invalid `external_key`: expected plugin-bound `paperless:<plugin32>:<doc_id>` key."
                             .to_owned(),
                     )
                 })
-                .and_then(|doc_id| key(source, doc_id)),
+                .and_then(|doc_id| key(plugin, doc_id)),
         }
     }
 
@@ -251,7 +251,7 @@ impl PaperlessPlugin {
         &self,
         connection: &Connection<'_>,
         item: &ItemRef,
-    ) -> Result<(PaperlessSourceConfig, PaperlessDocumentDetail), PluginError> {
+    ) -> Result<(PaperlessPluginConfig, PaperlessDocumentDetail), PluginError> {
         let (settings, login) = open(connection)?;
         let PaperlessDocumentRef { doc_id } = item.read()?;
         let hosts = &connection.limits.allowed_private_hosts;
@@ -285,14 +285,14 @@ fn utc_date(at: Timestamp) -> Date {
 }
 
 fn listed(
-    source: SourceUuid,
+    plugin: PluginUuid,
     document: PaperlessDocumentSummary,
 ) -> Result<ListedItem, PluginError> {
     Ok(ListedItem {
         item: ItemRef::of(&PaperlessDocumentRef {
             doc_id: document.doc_id,
         })?,
-        key: Some(key(source, document.doc_id)?),
+        key: Some(key(plugin, document.doc_id)?),
         title: document.title,
         from: document.correspondent.clone().unwrap_or_default(),
         to: String::new(),
@@ -317,7 +317,7 @@ fn listed(
 #[cfg(test)]
 mod tests {
     use myctx_plugin_api::Limits;
-    use myctx_types::{SourceName, SyncMode};
+    use myctx_types::{PluginName, SyncMode};
 
     use super::*;
     use crate::{
@@ -330,19 +330,19 @@ mod tests {
 
     #[test]
     fn a_key_belongs_to_one_connection_and_document() -> anyhow::Result<()> {
-        let (source, other) = (SourceUuid::now_v7(), SourceUuid::now_v7());
+        let (server, other) = (PluginUuid::now_v7(), PluginUuid::now_v7());
         let doc_id = PaperlessDocId::try_new(418)?;
-        let valid = format!("paperless:{}:418", source.as_uuid().simple());
+        let valid = format!("paperless:{}:418", server.as_uuid().simple());
         let named = Named::Key(valid.clone());
-        assert_eq!(plugin().key(source, &named)?.as_str(), valid);
+        assert_eq!(plugin().key(server, &named)?.as_str(), valid);
         let item = Named::Item(ItemRef::of(&PaperlessDocumentRef { doc_id })?);
-        assert_eq!(plugin().key(source, &item)?.as_str(), valid);
+        assert_eq!(plugin().key(server, &item)?.as_str(), valid);
         assert!(plugin().key(other, &named).is_err());
         ["0", "0418", "+418", "1234567890123", "418abc", "", " 418"]
             .into_iter()
             .for_each(|bad| {
-                let key = format!("paperless:{}:{bad}", source.as_uuid().simple());
-                assert!(plugin().key(source, &Named::Key(key)).is_err(), "{bad:?}");
+                let key = format!("paperless:{}:{bad}", server.as_uuid().simple());
+                assert!(plugin().key(server, &Named::Key(key)).is_err(), "{bad:?}");
             });
         Ok(())
     }
@@ -386,9 +386,9 @@ mod tests {
 
     #[test]
     fn a_row_shows_who_sent_the_scan_and_where_it_is() -> anyhow::Result<()> {
-        let source = SourceUuid::now_v7();
+        let server = PluginUuid::now_v7();
         let row = listed(
-            source,
+            server,
             PaperlessDocumentSummary {
                 doc_id: PaperlessDocId::try_new(418)?,
                 title: "Lease".to_owned(),
@@ -413,7 +413,7 @@ mod tests {
     impl PaperlessTransport for Mixed {
         fn test_connection<'a>(
             &'a self,
-            _cfg: &'a PaperlessSourceConfig,
+            _cfg: &'a PaperlessPluginConfig,
             _creds: &'a PaperlessCredentials,
             _allowed_private_hosts: &'a [String],
         ) -> BoxFuture<'a, Result<PaperlessTestResult, PluginError>> {
@@ -422,7 +422,7 @@ mod tests {
 
         fn list_documents<'a>(
             &'a self,
-            _cfg: &'a PaperlessSourceConfig,
+            _cfg: &'a PaperlessPluginConfig,
             _creds: &'a PaperlessCredentials,
             _query: Option<&'a str>,
             _limit: usize,
@@ -433,7 +433,7 @@ mod tests {
 
         fn get_document<'a>(
             &'a self,
-            _cfg: &'a PaperlessSourceConfig,
+            _cfg: &'a PaperlessPluginConfig,
             _creds: &'a PaperlessCredentials,
             _doc_id: PaperlessDocId,
             _allowed_private_hosts: &'a [String],
@@ -455,7 +455,7 @@ mod tests {
 
         fn download_document_pdf<'a>(
             &'a self,
-            _cfg: &'a PaperlessSourceConfig,
+            _cfg: &'a PaperlessPluginConfig,
             _creds: &'a PaperlessCredentials,
             _doc_id: PaperlessDocId,
             _allowed_private_hosts: &'a [String],
@@ -471,8 +471,8 @@ mod tests {
             "base_url": "https://paperless.example.com"
         }))?;
         let connection = Connection {
-            id: SourceUuid::now_v7(),
-            name: &SourceName::try_new("Scans")?,
+            id: PluginUuid::now_v7(),
+            name: &PluginName::try_new("Scans")?,
             settings: &settings.saved,
             login: &Login::of(&serde_json::json!({ "api_token": "horse-battery" }))?,
             limits: &Limits {

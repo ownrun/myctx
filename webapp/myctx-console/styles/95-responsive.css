@@ -35,7 +35,7 @@
   }
   .settings-d2-content { max-width: none; }
   .settings-d2-pane-copy,
-  .settings-d2-pane-head:not(.circles-pane-head):not(.connectors-pane-head) {
+  .settings-d2-pane-head:not(.circles-pane-head):not(.plugins-pane-head) {
     display: none;
   }
   .settings-d2-pane-head {
@@ -80,7 +80,7 @@
 
   .collection-search-wrap { max-width: none; }
   .page-header > .btn, .quick-starts .btn, .editor-actions { width: 100%; }
-  .source-row { padding-right: 12px; }
+  .plugin-row { padding-right: 12px; }
   .row-sub { white-space: normal; line-height: 1.35; }
   .chevron-btn { display: none; }
   .provider-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }

@@ -26,7 +26,7 @@ use myctx_mcp::ToolDeps;
 use myctx_options::pools::pool_options;
 use myctx_options::search::search_options;
 use myctx_options::stores::open_registry;
-use myctx_plugins::{Connections, SourceSyncEngine};
+use myctx_plugins::{Connections, PluginSyncEngine};
 use myctx_records::Records;
 use myctx_requests::Requests;
 use myctx_schema_tests::{TestDatabase, begin_role_tx, isolated};
@@ -254,7 +254,7 @@ pub struct TestServer {
     pub base_url: String,
     pub config: Arc<Config>,
     pub pools: DbPools,
-    pub sync_engine: Arc<SourceSyncEngine>,
+    pub sync_engine: Arc<PluginSyncEngine>,
     embedding_work: Mutex<tokio::sync::watch::Receiver<()>>,
     pub oauth: Arc<OAuthState>,
     pub rauthy: MockRauthy,
@@ -364,7 +364,7 @@ max_inline_image_bytes = 1572864
 max_concurrent_transfers = 2
 allow_inline_images = true
 
-[sources]
+[plugins]
 enabled = true
 poll_tick = "1m"
 default_poll_interval = "5m"
@@ -390,7 +390,7 @@ max_initial_messages = 25
             pools.clone(),
             registry,
         ));
-        let sync_engine = Arc::new(SourceSyncEngine::new(
+        let sync_engine = Arc::new(PluginSyncEngine::new(
             sync_options(&config),
             pools.clone(),
             blobs.clone(),
@@ -603,7 +603,7 @@ max_initial_messages = 25
             .await?)
     }
 
-    pub async fn sources_api(
+    pub async fn plugins_api(
         &self,
         method: Method,
         path: &str,
@@ -708,7 +708,7 @@ max_initial_messages = 25
                 None,
             )),
             blobs: Arc::new(LocalPlaintextBlobStore::open(self.blob_dir.clone())?),
-            sources: None,
+            plugins: None,
         })?;
         let app =
             Router::new()

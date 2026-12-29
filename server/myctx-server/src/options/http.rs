@@ -1,5 +1,5 @@
 use myctx_config::Config;
-use myctx_routes::options::{ExternalAsOptions, HttpOptions, SignInProvider, SourceDefaults};
+use myctx_routes::options::{ExternalAsOptions, HttpOptions, PluginDefaults, SignInProvider};
 
 pub fn http_options(config: &Config) -> HttpOptions {
     let Config { server, auth, .. } = config;
@@ -31,9 +31,9 @@ pub fn http_options(config: &Config) -> HttpOptions {
             .files
             .default_store_config()
             .is_some_and(|store| store.is_writable()),
-        source_defaults: SourceDefaults {
-            max_initial_messages: config.sources.max_initial_messages,
-            poll_interval: config.sources.default_poll_interval,
+        plugin_defaults: PluginDefaults {
+            max_initial_messages: config.plugins.max_initial_messages,
+            poll_interval: config.plugins.default_poll_interval,
         },
     }
 }
@@ -88,7 +88,7 @@ fresh_auth_ttl = "4m"
 [files]
 blob_dir = "/tmp/myctx-options"
 
-[sources]
+[plugins]
 default_poll_interval = "7m"
 max_initial_messages = 44
 "#;
@@ -119,8 +119,8 @@ max_initial_messages = 44
             file_request_timeout,
             trash_days,
             accepts_files,
-            source_defaults:
-                SourceDefaults {
+            plugin_defaults:
+                PluginDefaults {
                     max_initial_messages,
                     poll_interval,
                 },

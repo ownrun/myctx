@@ -12,10 +12,10 @@ pub mod access;
 pub mod auth;
 pub mod endpoint;
 pub mod endpoints;
+pub mod plugins;
 mod query;
 pub mod records;
 pub mod search;
-pub mod sources;
 #[cfg(test)]
 mod tests;
 pub mod transfers;

@@ -123,14 +123,14 @@ fn tag_external_key_link_relation_description_and_reasons_cover_all_variants()
     let k = ExternalKey::try_new("  google_doc:123  ")?;
     assert_eq!(k.as_str(), "google_doc:123");
     assert!(!k.is_import());
-    let source = "0123456789abcdef".repeat(2);
+    let plugin = "0123456789abcdef".repeat(2);
     [
-        (format!("email:{source}:1"), true),
-        (format!("thread:{source}:"), true),
-        (format!("paperless:{source}:7:detached:01234567"), true),
-        (format!("email:{source}"), false),
-        (format!("email:{}:1", source.to_uppercase()), false),
-        (format!("note:{source}:1"), false),
+        (format!("email:{plugin}:1"), true),
+        (format!("thread:{plugin}:"), true),
+        (format!("paperless:{plugin}:7:detached:01234567"), true),
+        (format!("email:{plugin}"), false),
+        (format!("email:{}:1", plugin.to_uppercase()), false),
+        (format!("note:{plugin}:1"), false),
         ("email:trip".to_string(), false),
     ]
     .into_iter()

@@ -17,7 +17,7 @@ use myctx_admin::database::{DbCommand, SearchLanguagesArgs, run_search_languages
 use myctx_admin::embeddings::{EmbeddingsArgs, run_embeddings_cmd};
 use myctx_admin::gc::{GcArgs, GcBlobsArgs, cmd_gc, cmd_gc_blobs};
 use myctx_admin::users::{OwnershipArgs, UsersArgs, run_ownership_cmd, run_users_cmd};
-use myctx_server::{ImapSource, UpsertedSource, run_doctor};
+use myctx_server::{ImapPlugin, UpsertedPlugin, run_doctor};
 use tracing_subscriber::EnvFilter;
 
 #[derive(Parser)]
@@ -41,7 +41,7 @@ enum Command {
     /// Set MYCTX_CONFIG_TOML for inline non-secret configuration. If present,
     /// it takes precedence over the configuration file selected by MYCTX_CONFIG.
     Serve(ServeArgs),
-    /// Run the background jobs: index files and embeddings, sync sources and clean up expired data
+    /// Run the background jobs: index files and embeddings, sync plugins and clean up expired data
     ///
     /// Uses the configuration and environment of the server. Opens no port.
     Worker(StartupArgs),
@@ -89,10 +89,12 @@ enum Command {
     VerifyBlobs(VerifyBlobsArgs),
     /// Decrypt an LCB2 blob offline from disk or directly from an encrypted store (zero Postgres dependency)
     RecoverBlob(RecoverBlobArgs),
-    /// Run a one-shot incremental sync of enabled email sources
-    SyncSources(SyncSourcesArgs),
-    /// Create or update an encrypted IMAP email source for a user (password read strictly from stdin)
-    UpsertSource(UpsertSourceArgs),
+    /// Sync the enabled plugins once
+    #[command(alias = "sync-sources")]
+    SyncPlugins(SyncPluginsArgs),
+    /// Connect a mailbox for a user, or change it (password read strictly from stdin)
+    #[command(alias = "upsert-source")]
+    UpsertPlugin(UpsertPluginArgs),
 }
 
 fn hide_legacy_db_command(command: clap::Command) -> clap::Command {
@@ -104,11 +106,11 @@ fn hide_legacy_db_command(command: clap::Command) -> clap::Command {
 }
 
 #[derive(Args)]
-struct UpsertSourceArgs {
-    /// Username owning this source (must be enabled in `context.users`)
+struct UpsertPluginArgs {
+    /// Username owning this plugin (must be enabled in `context.users`)
     #[arg(long)]
     user: String,
-    /// Human-friendly source name (upsert key per user, case-insensitive)
+    /// Human-friendly plugin name (upsert key per user, case-insensitive)
     #[arg(long)]
     name: String,
     /// IMAP server hostname (e.g. `imap.gmail.com`)
@@ -126,7 +128,7 @@ struct UpsertSourceArgs {
     /// Required flag: read IMAP password from stdin (never passed via CLI arguments)
     #[arg(long, required = true)]
     password_stdin: bool,
-    /// IMAP folder(s) to associate with this source (repeatable; defaults to `["INBOX"]`)
+    /// IMAP folder(s) to associate with this plugin (repeatable; defaults to `["INBOX"]`)
     #[arg(long = "folder")]
     folders: Vec<String>,
     /// Default tag(s) for imported emails (repeatable; defaults to `["email"]`)
@@ -144,13 +146,13 @@ struct UpsertSourceArgs {
 }
 
 #[derive(Args)]
-struct SyncSourcesArgs {
-    /// Sync only sources owned by this PostgreSQL user role (e.g. `alice`)
-    #[arg(long, conflicts_with = "source")]
+struct SyncPluginsArgs {
+    /// Only the plugins of this user, by name or ID
+    #[arg(long, conflicts_with = "plugin")]
     user: Option<String>,
-    /// Sync only a single source UUID
-    #[arg(long, conflicts_with = "user")]
-    source: Option<myctx_types::SourceUuid>,
+    /// Only the plugin with this ID
+    #[arg(long, alias = "source", conflicts_with = "user")]
+    plugin: Option<myctx_types::PluginUuid>,
 }
 
 #[tokio::main]
@@ -160,7 +162,7 @@ async fn main() -> Result<()> {
     let cli = Cli::parse();
     if !matches!(
         cli.command,
-        Command::Serve(_) | Command::Worker(_) | Command::SyncSources(_)
+        Command::Serve(_) | Command::Worker(_) | Command::SyncPlugins(_)
     ) {
         init_command_tracing();
     }
@@ -192,8 +194,8 @@ async fn main() -> Result<()> {
         Command::Keys(args) => cmd_keys(args).await,
         Command::VerifyBlobs(args) => cmd_verify_blobs(args).await,
         Command::RecoverBlob(args) => cmd_recover_blob(args).await,
-        Command::SyncSources(args) => cmd_sync_sources(args).await,
-        Command::UpsertSource(args) => cmd_upsert_source(args).await,
+        Command::SyncPlugins(args) => cmd_sync_plugins(args).await,
+        Command::UpsertPlugin(args) => cmd_upsert_plugin(args).await,
     }
 }
 
@@ -278,15 +280,15 @@ async fn cmd_doctor() -> Result<()> {
     Ok(())
 }
 
-async fn cmd_sync_sources(args: SyncSourcesArgs) -> Result<()> {
+async fn cmd_sync_plugins(args: SyncPluginsArgs) -> Result<()> {
     init_tracing();
 
     let mut failed = 0usize;
-    if let Some(source_id) = args.source {
-        let outcome = myctx_server::sync_source(source_id).await?;
+    if let Some(plugin_id) = args.plugin {
+        let outcome = myctx_server::sync_plugin(plugin_id).await?;
         println!(
             "Synced {} ({}): {} imported, {} attachment(s), {} fetched, {} filtered",
-            outcome.source_name,
+            outcome.plugin_name,
             outcome.owner_role,
             outcome.imported_documents,
             outcome.attached_files,
@@ -294,21 +296,21 @@ async fn cmd_sync_sources(args: SyncSourcesArgs) -> Result<()> {
             outcome.skipped_filtered
         );
     } else {
-        let (results, not_loaded) = myctx_server::sync_sources(args.user.as_deref()).await?;
+        let (results, not_loaded) = myctx_server::sync_plugins(args.user.as_deref()).await?;
         failed += not_loaded;
         if not_loaded > 0 {
             writeln!(
                 std::io::stderr(),
-                "[FAIL] {not_loaded} source(s) could not be loaded, see the log"
+                "[FAIL] {not_loaded} plugin(s) could not be loaded, see the log"
             )?;
         } else if results.is_empty() {
-            println!("No enabled email sources found.");
+            println!("No enabled plugins found.");
         }
         results.into_iter().try_for_each(|(src, res)| match res {
             Ok(outcome) => writeln!(
                 std::io::stdout(),
                 "[OK]   {} ({}): {} imported, {} attachment(s), {} fetched, {} filtered",
-                outcome.source_name,
+                outcome.plugin_name,
                 outcome.owner_role,
                 outcome.imported_documents,
                 outcome.attached_files,
@@ -328,22 +330,22 @@ async fn cmd_sync_sources(args: SyncSourcesArgs) -> Result<()> {
     }
 
     if failed > 0 {
-        anyhow::bail!("{failed} email source sync(s) failed");
+        anyhow::bail!("the sync of {failed} plugin(s) failed");
     }
     Ok(())
 }
 
-async fn cmd_upsert_source(args: UpsertSourceArgs) -> Result<()> {
+async fn cmd_upsert_plugin(args: UpsertPluginArgs) -> Result<()> {
     if !args.password_stdin {
         anyhow::bail!("--password-stdin is required");
     }
 
-    let UpsertedSource {
+    let UpsertedPlugin {
         record,
         owner_role,
         created,
-    } = myctx_server::upsert_source(
-        ImapSource {
+    } = myctx_server::upsert_plugin(
+        ImapPlugin {
             user: args.user,
             name: args.name,
             host: args.host,

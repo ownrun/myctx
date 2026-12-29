@@ -6,20 +6,20 @@
 //! The list has every address below `/api/` whose types are in this crate, also the few that the console
 //! does not call today. Not in the list:
 //! - Sign-in pages, links to files, `/mcp` and OAuth, which are not part of the console.
-//! - `POST /api/sources/{id}/emails/search`, whose answer has no type in this crate.
+//! - `POST /api/plugins/{id}/emails/search`, whose answer has no type in this crate.
 //! - The old addresses `POST /api/logout` and `/api/auth/sessions/revoke-all`.
 
 use myctx_types::{
-    AgentId, CircleName, QuestionUuid, RecordOrVersionUuid, RecordUuid, SessionUuid, SourceUuid,
+    AgentId, CircleName, PluginUuid, QuestionUuid, RecordOrVersionUuid, RecordUuid, SessionUuid,
     UploadUuid, Username,
 };
 
 use crate::access::*;
 use crate::auth::*;
 use crate::endpoint::{Address, EmptyJson, Endpoint, NoBody, RawBytes};
+use crate::plugins::*;
 use crate::records::*;
 use crate::search::*;
-use crate::sources::*;
 use crate::transfers::*;
 use crate::{DeletedResponse, OkResponse};
 
@@ -308,59 +308,59 @@ endpoints! {
 
     // Mailboxes and Paperless
 
-    pub const LIST_SOURCES:
-        Endpoint<(), (), NoBody, SourcesListEnvelope> =
-        Endpoint::get("/api/sources");
-    pub const CREATE_SOURCE:
-        Endpoint<(), (), SourcePayload, SourceEnvelope> =
-        Endpoint::post("/api/sources");
-    pub const UPDATE_SOURCE:
-        Endpoint<SourceUuid, (), SourcePayload, SourceEnvelope> =
-        Endpoint::put("/api/sources/{id}");
-    pub const DELETE_SOURCE:
-        Endpoint<SourceUuid, (), EmptyJson, DeletedResponse> =
-        Endpoint::delete("/api/sources/{id}");
-    pub const TOGGLE_SOURCE:
-        Endpoint<SourceUuid, (), EmptyJson, SourceToggleResponse> =
-        Endpoint::post("/api/sources/{id}/toggle");
-    pub const TEST_SOURCE:
-        Endpoint<SourceUuid, (), EmptyJson, SourceTestResponse> =
-        Endpoint::post("/api/sources/{id}/test");
-    pub const SYNC_SOURCE:
-        Endpoint<SourceUuid, (), EmptyJson, SyncResponse> =
-        Endpoint::post("/api/sources/{id}/sync");
+    pub const LIST_PLUGINS:
+        Endpoint<(), (), NoBody, PluginsListEnvelope> =
+        Endpoint::get("/api/plugins");
+    pub const CREATE_PLUGIN:
+        Endpoint<(), (), PluginPayload, PluginEnvelope> =
+        Endpoint::post("/api/plugins");
+    pub const UPDATE_PLUGIN:
+        Endpoint<PluginUuid, (), PluginPayload, PluginEnvelope> =
+        Endpoint::put("/api/plugins/{id}");
+    pub const DELETE_PLUGIN:
+        Endpoint<PluginUuid, (), EmptyJson, DeletedResponse> =
+        Endpoint::delete("/api/plugins/{id}");
+    pub const TOGGLE_PLUGIN:
+        Endpoint<PluginUuid, (), EmptyJson, PluginToggleResponse> =
+        Endpoint::post("/api/plugins/{id}/toggle");
+    pub const TEST_PLUGIN:
+        Endpoint<PluginUuid, (), EmptyJson, PluginTestResponse> =
+        Endpoint::post("/api/plugins/{id}/test");
+    pub const SYNC_PLUGIN:
+        Endpoint<PluginUuid, (), EmptyJson, SyncResponse> =
+        Endpoint::post("/api/plugins/{id}/sync");
     /// Works only once for each draft.
-    pub const TAKE_SOURCE_DRAFT:
+    pub const TAKE_PLUGIN_DRAFT:
         Endpoint<String, (), NoBody, DraftEnvelope> =
-        Endpoint::get("/api/draft/{tok}");
+        Endpoint::get("/api/plugins/draft/{tok}");
     pub const BROWSE_EMAILS:
         Endpoint<(), (), EmailFeedPayload, EmailFeedResponse> =
-        Endpoint::post("/api/sources/feed");
+        Endpoint::post("/api/plugins/feed");
     pub const PREVIEW_EMAIL:
-        Endpoint<SourceUuid, (), EmailPreviewPayload, GetEmailOutcomeView> =
-        Endpoint::post("/api/sources/{id}/emails/preview");
+        Endpoint<PluginUuid, (), EmailPreviewPayload, GetEmailOutcomeView> =
+        Endpoint::post("/api/plugins/{id}/emails/preview");
     pub const IMPORT_EMAIL:
-        Endpoint<SourceUuid, (), EmailImportPayload, ImportEmailOutcomeView> =
-        Endpoint::post("/api/sources/{id}/emails/import");
+        Endpoint<PluginUuid, (), EmailImportPayload, ImportEmailOutcomeView> =
+        Endpoint::post("/api/plugins/{id}/emails/import");
     pub const IMPORT_EMAIL_THREAD:
-        Endpoint<SourceUuid, (), EmailThreadImportPayload, ImportEmailOutcomeView> =
-        Endpoint::post("/api/sources/{id}/emails/import-thread");
+        Endpoint<PluginUuid, (), EmailThreadImportPayload, ImportEmailOutcomeView> =
+        Endpoint::post("/api/plugins/{id}/emails/import-thread");
     pub const DISMISS_EMAIL:
-        Endpoint<SourceUuid, (), EmailTriagePayload, EmailTriageResponse> =
-        Endpoint::post("/api/sources/{id}/emails/dismiss");
+        Endpoint<PluginUuid, (), EmailTriagePayload, EmailTriageResponse> =
+        Endpoint::post("/api/plugins/{id}/emails/dismiss");
     pub const UNDISMISS_EMAIL:
-        Endpoint<SourceUuid, (), EmailTriagePayload, EmailTriageResponse> =
-        Endpoint::post("/api/sources/{id}/emails/undismiss");
+        Endpoint<PluginUuid, (), EmailTriagePayload, EmailTriageResponse> =
+        Endpoint::post("/api/plugins/{id}/emails/undismiss");
     pub const PREVIEW_PAPERLESS:
-        Endpoint<SourceUuid, (), PaperlessPreviewPayload, PaperlessPreviewOutcomeView> =
-        Endpoint::post("/api/sources/{id}/paperless/preview");
+        Endpoint<PluginUuid, (), PaperlessPreviewPayload, PaperlessPreviewOutcomeView> =
+        Endpoint::post("/api/plugins/{id}/paperless/preview");
     pub const IMPORT_PAPERLESS:
-        Endpoint<SourceUuid, (), PaperlessImportPayload, ImportEmailOutcomeView> =
-        Endpoint::post("/api/sources/{id}/paperless/import");
+        Endpoint<PluginUuid, (), PaperlessImportPayload, ImportEmailOutcomeView> =
+        Endpoint::post("/api/plugins/{id}/paperless/import");
     pub const DISMISS_PAPERLESS:
-        Endpoint<SourceUuid, (), PaperlessTriagePayload, PaperlessTriageResponse> =
-        Endpoint::post("/api/sources/{id}/paperless/dismiss");
+        Endpoint<PluginUuid, (), PaperlessTriagePayload, PaperlessTriageResponse> =
+        Endpoint::post("/api/plugins/{id}/paperless/dismiss");
     pub const UNDISMISS_PAPERLESS:
-        Endpoint<SourceUuid, (), PaperlessTriagePayload, PaperlessTriageResponse> =
-        Endpoint::post("/api/sources/{id}/paperless/undismiss");
+        Endpoint<PluginUuid, (), PaperlessTriagePayload, PaperlessTriageResponse> =
+        Endpoint::post("/api/plugins/{id}/paperless/undismiss");
 }

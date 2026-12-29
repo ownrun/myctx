@@ -1,13 +1,13 @@
 use anyhow::Context as _;
 use myctx_email::{EmailAttachment, ParsedEmail, parse_rfc5322, parse_rfc5322_header_preview};
 use myctx_types::{
-    DocumentTitle, ImapFolder, ImapTlsMode, ImapUid, SourceUuid, Tag, TagError, ValidationError,
+    DocumentTitle, ImapFolder, ImapTlsMode, ImapUid, PluginUuid, Tag, TagError, ValidationError,
 };
 
 use super::document::MAX_BODY_CHARS;
 use super::thread::MAX_ATTACHMENTS_PER_THREAD;
 use super::*;
-use crate::settings::{ImapSourceConfig, SenderRule};
+use crate::settings::{ImapPluginConfig, SenderRule};
 
 #[test]
 fn prepares_plain_email_with_pdf_attachment_and_rules() -> anyhow::Result<()> {
@@ -40,7 +40,7 @@ fn prepares_plain_email_with_pdf_attachment_and_rules() -> anyhow::Result<()> {
     let parsed =
         parse_rfc5322(raw.as_bytes(), true, 10_000_000).context("expected parsed email")?;
 
-    let cfg = ImapSourceConfig {
+    let cfg = ImapPluginConfig {
         host: "imap.gmail.com".to_string(),
         port: 993,
         tls_mode: ImapTlsMode::Implicit,
@@ -58,7 +58,7 @@ fn prepares_plain_email_with_pdf_attachment_and_rules() -> anyhow::Result<()> {
         sync_mode: myctx_types::SyncMode::Auto,
     };
 
-    let src_id = SourceUuid::now_v7();
+    let src_id = PluginUuid::now_v7();
     let document = prepare_email_document(
         EmailSource {
             id: src_id,
@@ -104,7 +104,7 @@ fn long_subjects_use_the_document_limit_without_changing_fallback_keys() -> anyh
     assert_eq!(parsed.subject, "a".repeat(DocumentTitle::MAX_CHARS));
     let mut previous = parsed.clone();
     previous.subject = "a".repeat(200);
-    let id = SourceUuid::now_v7();
+    let id = PluginUuid::now_v7();
     assert_eq!(
         compute_external_key(id, &previous),
         compute_external_key(id, &parsed)
@@ -120,7 +120,7 @@ fn long_subjects_use_the_document_limit_without_changing_fallback_keys() -> anyh
         compute_external_key(id, &current)
     );
 
-    let cfg: ImapSourceConfig = serde_json::from_str(r#"{"host":"imap.example.com"}"#)?;
+    let cfg: ImapPluginConfig = serde_json::from_str(r#"{"host":"imap.example.com"}"#)?;
     let saved = prepare_email_document(
         EmailSource {
             id,
@@ -154,11 +154,11 @@ fn long_subjects_use_the_document_limit_without_changing_fallback_keys() -> anyh
 
 #[test]
 fn email_imports_reject_invalid_and_excess_merged_tags() -> anyhow::Result<()> {
-    let mut cfg: ImapSourceConfig = serde_json::from_str(r#"{"host":"imap.example.com"}"#)?;
+    let mut cfg: ImapPluginConfig = serde_json::from_str(r#"{"host":"imap.example.com"}"#)?;
     let parsed =
         parse_rfc5322(b"Subject: Trip\r\n\r\nItinerary", false, 1024).context("expected email")?;
-    let id = SourceUuid::now_v7();
-    let sync = |config: &ImapSourceConfig| {
+    let id = PluginUuid::now_v7();
+    let sync = |config: &ImapPluginConfig| {
         prepare_email_document(
             EmailSource {
                 id,
@@ -257,7 +257,7 @@ fn only_matching_rules_filters_out_non_matching_email() -> anyhow::Result<()> {
     );
     let parsed =
         parse_rfc5322(raw.as_bytes(), false, 1024).context("expected parsed promo email")?;
-    let cfg = ImapSourceConfig {
+    let cfg = ImapPluginConfig {
         host: "imap.gmail.com".to_string(),
         port: 993,
         tls_mode: ImapTlsMode::Implicit,
@@ -277,7 +277,7 @@ fn only_matching_rules_filters_out_non_matching_email() -> anyhow::Result<()> {
     assert!(
         prepare_email_document(
             EmailSource {
-                id: SourceUuid::now_v7(),
+                id: PluginUuid::now_v7(),
                 name: "Gmail",
                 account_username: "alice@example.com"
             },
@@ -291,7 +291,7 @@ fn only_matching_rules_filters_out_non_matching_email() -> anyhow::Result<()> {
 }
 
 #[test]
-fn external_key_fallback_and_distinct_for_close_uuidv7_sources() -> anyhow::Result<()> {
+fn external_key_fallback_and_distinct_for_close_uuidv7_plugins() -> anyhow::Result<()> {
     let raw_no_mid = concat!(
         "From: alerts@bank.example\r\n",
         "Subject: Statement Ready\r\n",
@@ -303,9 +303,9 @@ fn external_key_fallback_and_distinct_for_close_uuidv7_sources() -> anyhow::Resu
         .context("expected parsed email without Message-ID")?;
     assert!(parsed.message_id.is_none());
 
-    // Two UUIDv7 source IDs created back-to-back share the top timestamp prefix.
-    let src_a = SourceUuid::now_v7();
-    let src_b = SourceUuid::now_v7();
+    // Two UUIDv7 plugin IDs created back-to-back share the top timestamp prefix.
+    let src_a = PluginUuid::now_v7();
+    let src_b = PluginUuid::now_v7();
     assert_ne!(src_a, src_b);
 
     let key_a1 = compute_external_key(src_a, &parsed);
@@ -315,7 +315,7 @@ fn external_key_fallback_and_distinct_for_close_uuidv7_sources() -> anyhow::Resu
     assert_eq!(key_a1, key_a2, "fallback key must be deterministic");
     assert_ne!(
         key_a1, key_b,
-        "two UUIDv7 sources created milliseconds apart must not collide"
+        "two UUIDv7 plugins created milliseconds apart must not collide"
     );
 
     // Also check with Message-ID present
@@ -331,7 +331,7 @@ fn external_key_fallback_and_distinct_for_close_uuidv7_sources() -> anyhow::Resu
     assert_ne!(
         compute_external_key(src_a, &parsed_mid),
         compute_external_key(src_b, &parsed_mid),
-        "identical Message-ID across two UUIDv7 sources must yield distinct external_keys"
+        "identical Message-ID across two UUIDv7 plugins must yield distinct external_keys"
     );
     Ok(())
 }
@@ -339,7 +339,7 @@ fn external_key_fallback_and_distinct_for_close_uuidv7_sources() -> anyhow::Resu
 #[test]
 fn matches_subject_only_cyrillic_and_list_id_rules() -> anyhow::Result<()> {
     let inbox = ImapFolder::try_new("INBOX")?;
-    let base_cfg = |rules: Vec<SenderRule>| ImapSourceConfig {
+    let base_cfg = |rules: Vec<SenderRule>| ImapPluginConfig {
         host: "imap.example.com".to_string(),
         port: 993,
         tls_mode: ImapTlsMode::Implicit,
@@ -369,7 +369,7 @@ fn matches_subject_only_cyrillic_and_list_id_rules() -> anyhow::Result<()> {
     }]);
     let document_subj = prepare_email_document(
         EmailSource {
-            id: SourceUuid::now_v7(),
+            id: PluginUuid::now_v7(),
             name: "Work",
             account_username: "u@example.com",
         },
@@ -397,7 +397,7 @@ fn matches_subject_only_cyrillic_and_list_id_rules() -> anyhow::Result<()> {
     }]);
     let document_cyr = prepare_email_document(
         EmailSource {
-            id: SourceUuid::now_v7(),
+            id: PluginUuid::now_v7(),
             name: "Mail",
             account_username: "u@example.ru",
         },
@@ -426,7 +426,7 @@ fn matches_subject_only_cyrillic_and_list_id_rules() -> anyhow::Result<()> {
     }]);
     let document_list = prepare_email_document(
         EmailSource {
-            id: SourceUuid::now_v7(),
+            id: PluginUuid::now_v7(),
             name: "Personal",
             account_username: "u@example.com",
         },
@@ -454,7 +454,7 @@ fn matches_subject_only_cyrillic_and_list_id_rules() -> anyhow::Result<()> {
     assert!(
         prepare_email_document(
             EmailSource {
-                id: SourceUuid::now_v7(),
+                id: PluginUuid::now_v7(),
                 name: "Personal",
                 account_username: "u@example.com"
             },
@@ -476,7 +476,7 @@ fn truncates_80k_body() -> anyhow::Result<()> {
     );
     let parsed_long =
         parse_rfc5322(raw_long.as_bytes(), false, 1024).context("expected parsed long email")?;
-    let cfg = ImapSourceConfig {
+    let cfg = ImapPluginConfig {
         host: "imap.example.com".to_string(),
         port: 993,
         tls_mode: ImapTlsMode::Implicit,
@@ -491,7 +491,7 @@ fn truncates_80k_body() -> anyhow::Result<()> {
     };
     let document = prepare_email_document(
         EmailSource {
-            id: SourceUuid::now_v7(),
+            id: PluginUuid::now_v7(),
             name: "Gmail",
             account_username: "a@example.com",
         },
@@ -508,7 +508,7 @@ fn truncates_80k_body() -> anyhow::Result<()> {
 #[test]
 fn external_key_from_message_id_matches_full_parse() -> anyhow::Result<()> {
     let raw = "Subject: Tax Docs\r\nMessage-ID: <Tax-2026@Example.COM>\r\n\r\nAttached.\r\n";
-    let src_id = SourceUuid::now_v7();
+    let src_id = PluginUuid::now_v7();
     let parsed = parse_rfc5322(raw.as_bytes(), false, 1024).context("expected parsed email")?;
     assert_eq!(
         parse_rfc5322_header_preview(raw.as_bytes()).message_id,
@@ -526,10 +526,10 @@ fn external_key_from_message_id_matches_full_parse() -> anyhow::Result<()> {
     );
     assert!(compute_external_key_from_message_id(src_id, "  <>  ").is_none());
 
-    // Two back-to-back UUIDv7 sources created in the same millisecond/65s window must
-    // produce distinct full 32-hex source prefixes (no 8-hex UUIDv7 timestamp collision).
-    let src_a = SourceUuid::now_v7();
-    let src_b = SourceUuid::now_v7();
+    // Two back-to-back UUIDv7 plugins created in the same millisecond/65s window must
+    // produce distinct full 32-hex plugin prefixes (no 8-hex UUIDv7 timestamp collision).
+    let src_a = PluginUuid::now_v7();
+    let src_b = PluginUuid::now_v7();
     assert_ne!(src_a, src_b);
     let key_a = compute_external_key_from_message_id(src_a, "<same@example.com>")
         .context("expected external key for src_a")?;
@@ -538,11 +538,11 @@ fn external_key_from_message_id_matches_full_parse() -> anyhow::Result<()> {
     let prefix_a = key_a
         .split(':')
         .nth(1)
-        .context("expected source prefix in key_a")?;
+        .context("expected plugin prefix in key_a")?;
     let prefix_b = key_b
         .split(':')
         .nth(1)
-        .context("expected source prefix in key_b")?;
+        .context("expected plugin prefix in key_b")?;
     assert_eq!(prefix_a.len(), 32);
     assert_eq!(prefix_b.len(), 32);
     assert_eq!(prefix_a, src_a.as_uuid().simple().to_string());
@@ -555,9 +555,9 @@ fn external_key_from_message_id_matches_full_parse() -> anyhow::Result<()> {
 #[test]
 fn prepare_email_thread_composes_chronological_markdown_and_deduplicates_attachments()
 -> anyhow::Result<()> {
-    let src_id = SourceUuid::now_v7();
+    let src_id = PluginUuid::now_v7();
     let inbox = ImapFolder::try_new("INBOX")?;
-    let cfg = ImapSourceConfig {
+    let cfg = ImapPluginConfig {
         host: "imap.gmail.com".to_string(),
         port: 993,
         tls_mode: ImapTlsMode::Implicit,

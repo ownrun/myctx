@@ -6,7 +6,7 @@ use myctx_email::{
     subject_has_reply_or_forward_prefix,
 };
 use myctx_plugin_api::{Conversation, ItemRef, ListedItem, Member, PluginError};
-use myctx_types::{ExternalKey, ImapFolder, ImapMessageFetchRef, ImapUidValidity, SourceUuid};
+use myctx_types::{ExternalKey, ImapFolder, ImapMessageFetchRef, ImapUidValidity, PluginUuid};
 
 use crate::client::ImapSearchHit;
 use crate::email::{
@@ -22,7 +22,7 @@ pub struct Listed {
 
 impl Listed {
     pub fn new(
-        source_id: SourceUuid,
+        plugin_id: PluginUuid,
         folder: &ImapFolder,
         uidvalidity: ImapUidValidity,
         hit: ImapSearchHit,
@@ -30,7 +30,7 @@ impl Listed {
         let key = hit
             .message_id
             .as_deref()
-            .and_then(|id| compute_external_key_from_message_id(source_id, id))
+            .and_then(|id| compute_external_key_from_message_id(plugin_id, id))
             .and_then(|key| ExternalKey::try_new(key).ok());
         let item = ItemRef::of(&ImapMessageFetchRef {
             folder: folder.clone(),
@@ -102,15 +102,15 @@ fn oldest_first(a: &Listed, b: &Listed) -> Ordering {
     (a.hit.date, a.hit.uid).cmp(&(b.hit.date, b.hit.uid))
 }
 
-/// Group IMAP hits for ONE `source_id` using deterministic Union-Find threading:
+/// Group IMAP hits for ONE `plugin_id` using deterministic Union-Find threading:
 /// 1. Primary: union messages sharing any normalized `Message-ID`, `In-Reply-To`, or `References` token.
-/// 2. Fallback: union messages in the same `source_id` sharing a non-empty `normalize_thread_subject`
+/// 2. Fallback: union messages in the same `plugin_id` sharing a non-empty `normalize_thread_subject`
 ///    (`len >= 4`, excluding `"(no subject)"`) AND (at least one has a `Re:`/`Fwd:`/`Fw:`/`Aw:`/`Sv:`
 ///    prefix OR their dates are within 30 days of each other).
 ///
 /// `matched` says that the messages are the answer to a search.
 pub fn group_into_conversations(
-    source_id: SourceUuid,
+    plugin_id: PluginUuid,
     mut members: Vec<Listed>,
     matched: bool,
 ) -> Vec<ListedItem> {
@@ -152,7 +152,7 @@ pub fn group_into_conversations(
         });
     });
 
-    // Pass 2: Fallback subject grouping within the same `source_id`.
+    // Pass 2: Fallback subject grouping within the same `plugin_id`.
     let mut subject_buckets: HashMap<String, Vec<usize>> = HashMap::new();
     members.iter().enumerate().for_each(|(idx, member)| {
         let norm_subj = normalize_thread_subject(&member.hit.subject);
@@ -211,7 +211,7 @@ pub fn group_into_conversations(
                 uid: m.hit.uid,
             })
             .collect();
-        let thread_id = compute_thread_id_for_sorted_members(source_id, &id_members);
+        let thread_id = compute_thread_id_for_sorted_members(plugin_id, &id_members);
 
         let mut participants = Vec::new();
         let mut seen_participants = HashSet::new();

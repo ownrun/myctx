@@ -52,8 +52,8 @@ pub use server::{DEFAULT_ALLOWED_ORIGINS, OriginsBase, ServerConfig, ServerOrigi
 
 use crate::auth::{RawAuthConfig, resolve_raw_auth};
 use crate::defaults::{
-    default_sources_max_initial_messages, default_sources_max_message_bytes,
-    default_sources_max_sources_per_user, default_sources_poll_interval, default_sources_poll_tick,
+    default_plugins_max_initial_messages, default_plugins_max_message_bytes,
+    default_plugins_max_plugins_per_user, default_plugins_poll_interval, default_plugins_poll_tick,
 };
 use crate::duration::deserialize_duration;
 use crate::files::{FilesValidationMode, RawFilesConfig, resolve_raw_files};
@@ -87,7 +87,7 @@ pub struct Config {
     pub server: ServerConfig,
     pub auth: AuthConfig,
     pub files: FilesConfig,
-    pub sources: SourcesConfig,
+    pub plugins: PluginsConfig,
     pub embeddings: EmbeddingsConfig,
     pub quotas: QuotasConfig,
     pub secrets: RuntimeSecrets,
@@ -100,8 +100,9 @@ struct RawConfig {
     auth: RawAuthConfig,
     #[serde(default)]
     files: RawFilesConfig,
-    #[serde(default)]
-    sources: SourcesConfig,
+    plugins: Option<PluginsConfig>,
+    /// The name before plugins were called plugins. It still works.
+    sources: Option<PluginsConfig>,
     #[serde(default)]
     embeddings: EmbeddingsConfig,
     #[serde(default)]
@@ -110,41 +111,63 @@ struct RawConfig {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct SourcesConfig {
-    #[serde(default)]
-    pub enabled: bool,
+pub struct PluginsConfig {
+    /// Without a value, plugins are on as soon as the database has a key.
+    pub enabled: Option<bool>,
     #[serde(
-        default = "default_sources_poll_tick",
+        default = "default_plugins_poll_tick",
         deserialize_with = "deserialize_duration"
     )]
     pub poll_tick: Duration,
     #[serde(
-        default = "default_sources_poll_interval",
+        default = "default_plugins_poll_interval",
         deserialize_with = "deserialize_duration"
     )]
     pub default_poll_interval: Duration,
-    #[serde(default = "default_sources_max_message_bytes")]
+    #[serde(default = "default_plugins_max_message_bytes")]
     pub max_message_bytes: usize,
-    #[serde(default = "default_sources_max_initial_messages")]
+    #[serde(default = "default_plugins_max_initial_messages")]
     pub max_initial_messages: u32,
-    #[serde(default = "default_sources_max_sources_per_user")]
-    pub max_sources_per_user: usize,
+    #[serde(
+        default = "default_plugins_max_plugins_per_user",
+        alias = "max_sources_per_user"
+    )]
+    pub max_plugins_per_user: usize,
     #[serde(default)]
     pub allowed_private_hosts: Vec<String>,
 }
 
-impl Default for SourcesConfig {
+impl PluginsConfig {
+    /// The database needs a key to keep their logins.
+    pub fn are_on(&self, database_has_key: bool) -> bool {
+        self.enabled.unwrap_or(database_has_key)
+    }
+}
+
+impl Default for PluginsConfig {
     fn default() -> Self {
         Self {
-            enabled: false,
-            poll_tick: default_sources_poll_tick(),
-            default_poll_interval: default_sources_poll_interval(),
-            max_message_bytes: default_sources_max_message_bytes(),
-            max_initial_messages: default_sources_max_initial_messages(),
-            max_sources_per_user: default_sources_max_sources_per_user(),
+            enabled: None,
+            poll_tick: default_plugins_poll_tick(),
+            default_poll_interval: default_plugins_poll_interval(),
+            max_message_bytes: default_plugins_max_message_bytes(),
+            max_initial_messages: default_plugins_max_initial_messages(),
+            max_plugins_per_user: default_plugins_max_plugins_per_user(),
             allowed_private_hosts: Vec::new(),
         }
     }
+}
+
+/// The settings of plugins from the table with the new or the old name.
+fn one_table(
+    plugins: Option<PluginsConfig>,
+    sources: Option<PluginsConfig>,
+) -> Result<PluginsConfig> {
+    anyhow::ensure!(
+        plugins.is_none() || sources.is_none(),
+        "the configuration has both [plugins] and [sources]. [sources] is the old name of [plugins], so keep only one of them"
+    );
+    Ok(plugins.or(sources).unwrap_or_default())
 }
 
 struct ConfigToml {
@@ -244,7 +267,7 @@ impl Config {
             server,
             auth,
             files,
-            sources: raw.sources,
+            plugins: one_table(raw.plugins, raw.sources)?,
             embeddings: raw.embeddings,
             quotas: raw.quotas,
             secrets,
@@ -318,25 +341,25 @@ impl Config {
             })?;
         }
 
-        if self.sources.poll_tick < Duration::from_secs(10) {
-            anyhow::bail!("sources.poll_tick must be >= 10s");
+        if self.plugins.poll_tick < Duration::from_secs(10) {
+            anyhow::bail!("plugins.poll_tick must be >= 10s");
         }
         if !(Duration::from_secs(60)..=Duration::from_secs(86_400))
-            .contains(&self.sources.default_poll_interval)
+            .contains(&self.plugins.default_poll_interval)
         {
-            anyhow::bail!("sources.default_poll_interval must be between 1m and 24h");
+            anyhow::bail!("plugins.default_poll_interval must be between 1m and 24h");
         }
-        if self.sources.max_message_bytes < 64 * 1024 {
-            anyhow::bail!("sources.max_message_bytes must be >= 65536");
+        if self.plugins.max_message_bytes < 64 * 1024 {
+            anyhow::bail!("plugins.max_message_bytes must be >= 65536");
         }
-        if self.sources.max_initial_messages == 0 || self.sources.max_initial_messages > 500 {
-            anyhow::bail!("sources.max_initial_messages must be between 1 and 500");
+        if self.plugins.max_initial_messages == 0 || self.plugins.max_initial_messages > 500 {
+            anyhow::bail!("plugins.max_initial_messages must be between 1 and 500");
         }
-        if self.sources.max_sources_per_user == 0 || self.sources.max_sources_per_user > 100 {
-            anyhow::bail!("sources.max_sources_per_user must be between 1 and 100");
+        if self.plugins.max_plugins_per_user == 0 || self.plugins.max_plugins_per_user > 100 {
+            anyhow::bail!("plugins.max_plugins_per_user must be between 1 and 100");
         }
-        self.sources.allowed_private_hosts = self
-            .sources
+        self.plugins.allowed_private_hosts = self
+            .plugins
             .allowed_private_hosts
             .iter()
             .map(|h| h.trim().to_ascii_lowercase())
