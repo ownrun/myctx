@@ -171,7 +171,12 @@ BEGIN
       ('edit', false, 'add_circle_member', '{}', 'allowed'),
       ('edit', true, 'mark_ordinary', ARRAY[visa], 'allowed'),
       ('edit', true, 'mark_ordinary', ARRAY[bank], '42501'),
-      ('edit', true, 'list_reads', ARRAY[visa], '42501')
+      ('edit', true, 'list_reads', ARRAY[visa], '42501'),
+      -- Without the name of an assistant this is about all of them.
+      ('edit', true, 'list_assistants', '{}', '42501'),
+      ('edit', true, 'end_approvals', '{}', '42501'),
+      ('edit', true, 'set_assistant_access', '{}', '42501'),
+      ('find', false, 'end_approvals', '{}', 'allowed')
     ) c (level, chosen, what, records, expected) LOOP
     RESET ROLE;
     UPDATE context.agents SET level = item.level, selected_only = item.chosen
@@ -196,7 +201,9 @@ BEGIN
   SET LOCAL ROLE myctx_user;
   PERFORM pg_temp.same('unidentified with a selection, sign-ins',
     pg_temp.refusal('SELECT pg_temp.want(''list_sign_ins'', ''{}'')'), '42501');
-  PERFORM pg_temp.same('unidentified with a selection, its rights', pg_temp.want('list_assistants', '{}'), 'link');
+  PERFORM pg_temp.same('unidentified with a selection, its rights', (SELECT string_agg(a.status, ' ')
+    FROM unnest('{set_assistant_access,end_approvals}'::text[]) x (what), context.ask_action(
+      jsonb_build_object('do', x.what, 'assistant', current_setting('myctx.agent_id')), '{}', NULL, NULL) a), 'link link');
   RESET ROLE;
   PERFORM pg_temp.same('unidentified, saved', (SELECT count(*)::text FROM context.action_requests q
     JOIN context.agents g USING (user_id, agent_id) WHERE g.client_id = 'external-as'), '0');

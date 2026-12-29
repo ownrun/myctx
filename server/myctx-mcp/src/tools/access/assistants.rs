@@ -114,8 +114,7 @@ pub async fn manage_assistant(
             .map(reads)
             .transpose()?,
         AssistantAction::ListAssistants => {
-            let only = selected_only.then_some(&own);
-            take_assistants(&deps.requests, &caller, only, SHOWN_APPROVALS)
+            take_assistants(&deps.requests, &caller, SHOWN_APPROVALS)
                 .await?
                 .map(|found| list(found, &own))
                 .transpose()?

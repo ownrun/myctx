@@ -876,16 +876,30 @@ pub async fn working_on_a_selection(env: &TestServer) -> Result<()> {
         env.tool_err(&jwt, tool, args, "WRITE_ACCESS_DENIED")
             .await?;
     }
-    reads["action"] = json!("list_sign_ins");
     reads
         .as_object_mut()
         .context("arguments")?
         .remove("record_id");
-    env.tool_err(&jwt, "manage_assistant", reads, "WRITE_ACCESS_DENIED")
+    for action in ["list_sign_ins", "list"] {
+        reads["action"] = json!(action);
+        env.tool_err(
+            &jwt,
+            "manage_assistant",
+            reads.clone(),
+            "WRITE_ACCESS_DENIED",
+        )
         .await?;
+    }
     assert_eq!(alice.get_json("/api/questions").await?, json!([]));
 
     // What is left are clicks for its own records and its own rights.
+    let approved = ask(env, &jwt, &[document], &[]).await?;
+    alice.answer(&approved, Some(ApprovalTime::OneDay)).await?;
+    let end = json!({ "action": "end_approvals", "reason": "test" });
+    let asked = env
+        .tool_err(&jwt, "manage_assistant", end, "PERSON_REQUIRED")
+        .await?;
+    alice.answer_change(&asked, true).await?;
     let asked = env
         .tool_err(
             &jwt,

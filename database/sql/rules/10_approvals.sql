@@ -248,7 +248,8 @@ BEGIN
   -- ordinary. IF ends at the first THEN outside of parentheses.
   IF (CASE WHEN about_assistants THEN
         NOT (context.has_scope('context:read') OR context.has_scope('vault:read'))
-        OR agent.selected_only AND (what IN ('list_reads', 'list_sign_ins') OR p_action ->> 'assistant' <> agent.agent_id)
+        OR agent.selected_only AND (what NOT IN ('set_assistant_access', 'end_approvals')
+          OR p_action ->> 'assistant' IS DISTINCT FROM agent.agent_id)
       ELSE context.agent_level() < 3
         OR NOT context.has_scope('sharing:write') AND what NOT IN ('mark_ordinary', 'restore', 'restore_version') END)
      OR EXISTS (SELECT FROM unnest(p_records) x (id) LEFT JOIN context.records r ON r.id = x.id

@@ -549,7 +549,7 @@ In the same way an assistant can ask to change what an assistant may do, to end 
 | After a denial the same assistant cannot ask for anything about that record or circle for one day. Without a record or circle, that counts for the same kind of request. | Function |
 | A question stays open for one day, or until the person changes what the assistant may do. The number of open ones per assistant is limited. | Function |
 | It learns once that a change is made, and what it was allowed to read, it reads once. Both only in the 10 minutes after the answer. The same call afterwards asks again. It never gets session IDs, addresses or the names of browsers. | Function. What it gets by server |
-| An assistant limited to a selection can ask only for its own rights and to make its records ordinary, not for the logs. Restoring a sensitive record in it, or going back to an earlier version of one, is a click too. For a selection, an assistant can name only circles and records that it finds, so it cannot guess what else there is. | Function |
+| An assistant limited to a selection can ask only for its own rights, to end its own approvals, and to make its records ordinary, not for the list of assistants or the logs. Restoring a sensitive record in it, or going back to an earlier version of one, is a click too. For a selection, an assistant can name only circles and records that it finds, so it cannot guess what else there is. | Function |
 | No request deletes anything, renames or forgets an assistant, or signs anybody out. | Server: there is none |
 
 <a name="assistants"></a>

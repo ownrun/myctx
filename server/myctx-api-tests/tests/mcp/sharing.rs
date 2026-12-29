@@ -480,7 +480,7 @@ pub async fn asking_about_assistants(env: &TestServer) -> Result<()> {
         .answer_change(&ask(&call("list")).await?, true)
         .await?;
     for allowed in [true, false] {
-        let list = take_assistants(&requests, &caller, None, 1).await?;
+        let list = take_assistants(&requests, &caller, 1).await?;
         assert_eq!(list.is_some(), allowed);
     }
 
