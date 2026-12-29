@@ -161,6 +161,7 @@ pub(super) fn ReaderDocActionBar(
                                     edit.loading_full.get()
                                         || edit.reloads.get() > 0
                                         || edit.upload_busy.get()
+                                        || edit.questions.any()
                                 }
                                 title=format!("Edit {} (e)", edit.kind.as_str())
                                 on:click=move |_| edit.start_edit()

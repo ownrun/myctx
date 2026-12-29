@@ -1,8 +1,10 @@
 use myctx_console_api::Timestamp;
-use myctx_console_api::records::{ContentFileView, PreviewKind};
-use myctx_types::{RecordUuid, VersionUuid};
+use myctx_console_api::access::{ChangeView, ConfirmView, RecordRef};
+use myctx_console_api::records::{AttachedRecordView, ContentFileView, PreviewKind};
+use myctx_types::{RecordUuid, Sha256Hex, VersionUuid};
 use uuid::Uuid;
 
+use super::also::Look;
 use super::model::{
     AttachmentKind, AttachmentKindCounts, classify_attachment_kind, count_attachment_kinds,
     filter_attachments,
@@ -110,5 +112,50 @@ fn filter_attachments_combines_kind_filter_and_case_insensitive_search() -> anyh
     let porch_other = filter_attachments(files, Some(AttachmentKind::Other), "porch");
     assert_eq!(porch_other.len(), 1);
     assert_eq!(porch_other[0].id, file_id(3)?);
+    Ok(())
+}
+
+/// What the person confirms is what they saw. Files that they ticked since come first to the server without `seen`.
+#[test]
+fn files_ticked_after_the_look_are_not_confirmed_yet() -> anyhow::Result<()> {
+    let seen = Sha256Hex::try_new("a".repeat(64))?;
+    let file = AttachedRecordView {
+        record: RecordRef {
+            id: file_id(1)?,
+            title: "scan.pdf".to_string(),
+            sensitive: false,
+        },
+        revision: 1,
+        archived: false,
+        also_on: Vec::new(),
+        shared_with: Vec::new(),
+    };
+    let look = |files| Look {
+        view: ConfirmView {
+            change: ChangeView {
+                title: "Delete a record".to_string(),
+                reason: None,
+                records: Vec::new(),
+                effects: Vec::new(),
+                lasting: Vec::new(),
+                seen: Some(seen.clone()),
+            },
+            files_left_out: Vec::new(),
+        },
+        files,
+    };
+    let ticked = vec![file];
+    assert_eq!(
+        look(Vec::new()).confirmed(Vec::new()),
+        (Vec::new(), Some(seen.clone()))
+    );
+    assert_eq!(
+        look(Vec::new()).confirmed(ticked.clone()),
+        (ticked.clone(), None)
+    );
+    assert_eq!(
+        look(ticked.clone()).confirmed(Vec::new()),
+        (ticked, Some(seen.clone()))
+    );
     Ok(())
 }

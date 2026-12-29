@@ -7,10 +7,10 @@ use axum::extract::State;
 use axum::extract::rejection::JsonRejection;
 use myctx_access::rights::RecordsToChange;
 use myctx_auth::WebSessionUser;
-use myctx_caller::{ErrorCode, ServiceError};
+use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_console_api::access::{ChangeAccessRequest, LeaveRecordsRequest, MoveRecordsRequest};
 use myctx_console_api::endpoints;
-use myctx_requests::{ConsoleAnswer, change_in_console};
+use myctx_requests::{AccessChanged, ConsoleAnswer, change_in_console};
 use myctx_types::{
     AclRole, AssistantAction, AuditReason, CircleAccess, MAX_BULK_ARCHIVE_IDS, RecordUuid,
     Sha256Hex, ShareWith,
@@ -172,19 +172,30 @@ impl Call {
     ) -> ApiResult {
         let reason = reason_or_default(self.reason.as_ref(), default_reason);
         let caller = session.caller().with_reason(reason);
-        let seen = self.seen.as_ref();
-        match change_in_console(&state.requests, &caller, &action, &self.records, seen).await? {
-            ConsoleAnswer::Done(done) => Ok(no_cache_json(&access_changed_view(done))),
-            ConsoleAnswer::Look {
-                change,
-                files_left_out,
-            } => Err(ServiceError::tool_with_details(
-                ErrorCode::PersonRequired,
-                "Look at what this changes, and confirm it.",
-                serde_json::json!(confirm_view(change, files_left_out)?),
-            )
-            .into()),
-        }
+        let done = change(state, &caller, &action, &self.records, self.seen).await?;
+        Ok(no_cache_json(&access_changed_view(done)))
+    }
+}
+
+/// Make a change, or answer with `person_required` and what the person has to look at first.
+pub(crate) async fn change(
+    state: &ConsoleState,
+    caller: &Caller,
+    action: &AssistantAction,
+    shown: &RecordsToChange,
+    seen: Option<Sha256Hex>,
+) -> Result<AccessChanged, ApiErr> {
+    match change_in_console(&state.requests, caller, action, shown, seen.as_ref()).await? {
+        ConsoleAnswer::Done(done) => Ok(done),
+        ConsoleAnswer::Look {
+            change,
+            files_left_out,
+        } => Err(ServiceError::tool_with_details(
+            ErrorCode::PersonRequired,
+            "Look at what this changes, and confirm it.",
+            serde_json::json!(confirm_view(change, files_left_out)?),
+        )
+        .into()),
     }
 }
 

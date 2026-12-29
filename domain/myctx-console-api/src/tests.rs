@@ -273,6 +273,12 @@ fn wire_nutype_fields_sanitize_and_reject_invalid_values() -> TestResult {
         }))
         .is_err()
     );
+    assert!(
+        serde_json::from_value::<InviteCircleMemberRequest>(serde_json::json!({
+            "member": "alice", "role": "read", "confirm_share_sensitive": true
+        }))
+        .is_err()
+    );
     // The old names do not work any more, so that nothing is shared by mistake.
     ["access", "confirm_share_sensitive"]
         .into_iter()

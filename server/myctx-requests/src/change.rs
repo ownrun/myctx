@@ -2,7 +2,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::Timestamp;
-use myctx_access::circles::{lock_target, records_that_leave};
+use myctx_access::circles::{
+    circle_has_sensitive, lock_own_circle, lock_target, records_that_leave,
+};
 use myctx_access::requests::{FoundRecord, RequestedRecord};
 use myctx_access::rights::{RecordsToChange, lock_records};
 use myctx_access::sharing::{FileLeftOut, lock_access};
@@ -11,6 +13,7 @@ use myctx_db::tx::UserTx;
 use myctx_db::{
     RowEntityUuid, RowTimestamp, RowValidated, collect_entity_uuids, from_sqlx, to_raw_uuids,
 };
+use myctx_records::trash::{documents_with_in_tx, lock_to_delete};
 use myctx_types::{
     AclRole, AssistantAction, CircleAccess, CircleName, RecordKind, RecordUuid, SERVER_ACTORS,
     Sha256Hex, ShareWith, SpaceName, UserId, Username,
@@ -238,6 +241,25 @@ async fn person(tx: &mut UserTx, member: &Username) -> Result<String, ServiceErr
     .ok_or_else(|| ServiceError::tool(ErrorCode::NotFound, "Member does not exist."))
 }
 
+/// Whether a member of a circle stays an owner with this role, or stays none. PostgreSQL leaves only the rest to the person.
+async fn ownership_stays(
+    tx: &mut UserTx,
+    circle: &CircleName,
+    member: &Username,
+    role: AclRole,
+) -> Result<bool, ServiceError> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM context.circle_members m JOIN context.user_directory u ON u.id = m.user_id
+         WHERE m.circle = $1 AND u.username = $2 AND (m.role = 'owner') = $3)",
+    )
+    .bind(circle.as_str())
+    .bind(member.as_str())
+    .bind(role.is_owner())
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(from_sqlx)
+}
+
 /// Whether there is still something to do. Somebody can have done it since the assistant asked.
 async fn is_due(tx: &mut UserTx, action: &AssistantAction) -> Result<bool, ServiceError> {
     let (sql, name) = match action {
@@ -271,7 +293,7 @@ fn like_this() -> ServiceError {
     ServiceError::tool(ErrorCode::InvalidInput, "It is like this already.")
 }
 
-/// What a change of access did, in the words of the page for a click.
+/// What a change did, in the words of the page for a click.
 #[derive(Debug)]
 pub struct AccessChanged {
     pub records: Vec<RequestedRecord>,
@@ -280,6 +302,8 @@ pub struct AccessChanged {
     /// Records where somebody keeps a higher role.
     pub kept: Vec<RecordUuid>,
     pub files_left_out: Vec<FileLeftOut>,
+    /// After a deletion: the last day in the trash.
+    pub purge_at: Option<Timestamp>,
 }
 
 /// Take the locks of a change of access before anything is read. Otherwise the person allows, and `effects` names, what
@@ -290,6 +314,14 @@ async fn lock(tx: &mut UserTx, action: &AssistantAction) -> Result<(), ServiceEr
         AssistantAction::Move { ids, space } => {
             lock_target(tx, space.as_str()).await?;
             lock_records(tx, ids).await?;
+            return Ok(());
+        }
+        AssistantAction::Delete { ids, .. } => return lock_to_delete(tx, ids).await,
+        // Whether the console asks depends on what the circle is now.
+        AssistantAction::RestoreCircle { circle }
+        | AssistantAction::JoinOwnership { circle, .. }
+        | AssistantAction::SetCircleMemberRole { circle, .. } => {
+            lock_own_circle(tx, circle).await?;
             return Ok(());
         }
         AssistantAction::Share {
@@ -356,9 +388,17 @@ pub(crate) async fn run(
     lock(tx, action).await?;
     let before = states(tx, action.records()).await?;
     let is_due = is_due(tx, action).await?;
+    let ownership_stays = match action {
+        AssistantAction::SetCircleMemberRole {
+            circle,
+            member,
+            role,
+        } => ownership_stays(tx, circle, member, *role).await?,
+        _ => false,
+    };
     let mut effects = Vec::new();
     // Before the change, because then it is gone.
-    let leaving = match action {
+    let ids = match action {
         AssistantAction::LeaveCircle { circle } => {
             Some(records_that_leave(tx, circle, None).await?)
         }
@@ -367,12 +407,11 @@ pub(crate) async fn run(
         }
         _ => None,
     };
-    let ids: Option<Vec<RecordUuid>> =
-        leaving.map(|found| found.into_iter().map(|(id, _)| id).collect());
     let leaving = match &ids {
         Some(ids) => Some(listed(tx, ids).await?),
         None => None,
     };
+    let mut lose_a_file = Vec::new();
     match (action, action.records()) {
         (
             AssistantAction::Delete {
@@ -381,6 +420,9 @@ pub(crate) async fn run(
             },
             [id],
         ) => effects.extend(version_from(tx, *id, *version).await?),
+        (AssistantAction::Delete { version: None, .. }, ids) => {
+            lose_a_file = documents_with_in_tx(tx, ids).await?;
+        }
         (AssistantAction::SetAssistantAccess { assistant, limits }, _) => {
             let now = assistant_now(tx, assistant).await?;
             let next = merged(&now, limits)?;
@@ -448,6 +490,7 @@ pub(crate) async fn run(
         effects: differences(&before, &after),
         kept: outcome.kept.clone(),
         files_left_out: outcome.files_left_out.clone(),
+        purge_at: outcome.purge_at,
     };
     done.effects.extend(moves.iter().cloned());
     if !is_due || before.is_empty() && !same.is_empty() {
@@ -491,11 +534,6 @@ pub(crate) async fn run(
             format!("Make {what} ordinary, so no longer sensitive")
         }
         AssistantAction::Delete { version, .. } => {
-            let days = if trash_days == 1 {
-                "1 day".to_string()
-            } else {
-                format!("{trash_days} days")
-            };
             let (what, them) = match version {
                 Some(version) => {
                     effects.push("The version of today stays.".into());
@@ -503,11 +541,23 @@ pub(crate) async fn run(
                 }
                 None => (what, it(&before)),
             };
-            effects.push(format!(
-                "An owner can restore {them} from the trash for {days}."
-            ));
-            lasting.push(format!("After {days} nobody can restore {them}."));
-            format!("Delete {what}")
+            let days = match trash_days {
+                0 => None,
+                1 => Some("1 day".to_string()),
+                days => Some(format!("{days} days")),
+            };
+            if let Some(days) = days {
+                effects.push(format!(
+                    "An owner can restore {them} from the trash for {days}."
+                ));
+                lasting.push(format!("After {days} nobody can restore {them}."));
+                format!("Delete {what}")
+            } else {
+                lasting.push(format!(
+                    "This server has no trash, so nobody can restore {them}."
+                ));
+                format!("Delete {what} for good")
+            }
         }
         AssistantAction::Share { with, .. } => match with {
             ShareWith::Member(member, AclRole::Owner) => {
@@ -677,6 +727,10 @@ pub(crate) async fn run(
                 (!outcome.files_left_out.is_empty())
                     .then(|| format!("Attached files stay: {}.", quoted(files))),
             );
+            effects.extend((!lose_a_file.is_empty()).then(|| {
+                let documents = quoted(lose_a_file.iter());
+                format!("Also taken off: {documents}.")
+            }));
         }
         AssistantAction::Delete { .. }
         | AssistantAction::AddCircleMember { .. }
@@ -723,7 +777,7 @@ pub(crate) async fn run(
     let mut others = Vec::new();
     if let Some((found, more)) = leaving {
         effects.push(if found.is_empty() {
-            "Everything stays in the circle.".into()
+            "Everything stays in the circle, except what is in the trash.".into()
         } else {
             "The records above leave the circle too, because nobody who stays owns them. Its other members can no longer open them there.".into()
         });
@@ -753,6 +807,11 @@ pub(crate) async fn run(
         | AssistantAction::SetCircleAccess { .. }
         | AssistantAction::UnshareMember { .. } => !for_good.is_empty(),
         AssistantAction::Unshare { .. } => not_yours,
+        AssistantAction::AddCircleMember { circle, role, .. } => {
+            role.is_owner() || circle_has_sensitive(tx, circle).await?
+        }
+        AssistantAction::RestoreCircle { circle } => circle_has_sensitive(tx, circle).await?,
+        AssistantAction::SetCircleMemberRole { .. } => !ownership_stays,
         _ => true,
     };
     records.extend(same.into_iter().map(|state| state.record));

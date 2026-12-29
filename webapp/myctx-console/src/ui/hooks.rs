@@ -139,9 +139,17 @@ pub(crate) fn active_element() -> Option<web_sys::HtmlElement> {
 }
 
 /// Capture the focused `HtmlElement` (for restoring focus when a modal closes). A button that is disabled while the
-/// server answers loses the focus, so then it is the last one that had it.
+/// server answers loses the focus, so then it is the last one that had it. So it is when one confirmation replaces another,
+/// because the first one is about to go.
 pub fn capture_active_element() -> Option<web_sys::HtmlElement> {
-    active_element().or_else(|| LAST_FOCUSED.with_borrow(Clone::clone))
+    active_element()
+        .filter(|el| {
+            !matches!(
+                el.closest("[aria-labelledby=\"confirm-modal-title\"]"),
+                Ok(Some(_))
+            )
+        })
+        .or_else(|| LAST_FOCUSED.with_borrow(Clone::clone))
 }
 
 /// Returns `true` for an unmodified primary mouse click (left button, no Cmd/Ctrl/Shift/Alt).
@@ -314,8 +322,11 @@ pub fn restore_focus_deferred(target: Option<web_sys::HtmlElement>) {
 
 /// Restore focus to `target` on the next animation frame if it is still connected and not
 /// disabled; otherwise focus the main landmark heading (`main h2, main h1, main`). A dialog that has it since
-/// keeps it.
+/// keeps it, and gives it back to `target` later.
 pub(crate) fn restore_focus_or_fallback_deferred(target: Option<web_sys::HtmlElement>) {
+    if target.is_some() {
+        LAST_FOCUSED.set(target.clone());
+    }
     request_animation_frame(move || {
         let has_focus = web_sys::window()
             .and_then(|w| w.document())

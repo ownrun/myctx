@@ -501,6 +501,17 @@ async fn an_assistant_never_deletes_for_good() -> Result<()> {
 }
 
 #[tokio::test]
+async fn a_deletion_names_the_documents_that_lose_the_file() -> Result<()> {
+    with_server(async |env| trash::a_deletion_names_the_documents_that_lose_the_file(env).await)
+        .await
+}
+
+#[tokio::test]
+async fn a_deletion_waits_for_new_readers() -> Result<()> {
+    with_server(async |env| trash::a_deletion_waits_for_new_readers(env).await).await
+}
+
+#[tokio::test]
 async fn delete_now_with_another_owner() -> Result<()> {
     with_server(async |env| trash::delete_now_with_another_owner(env).await).await
 }
@@ -621,6 +632,16 @@ async fn what_leaves_a_circle_with_a_member() -> Result<()> {
 }
 
 #[tokio::test]
+async fn the_trash_keeps_nobody_in_a_circle() -> Result<()> {
+    with_server(async |env| sharing::the_trash_keeps_nobody_in_a_circle(env).await).await
+}
+
+#[tokio::test]
+async fn leaving_locks_the_circle_first() -> Result<()> {
+    with_server(async |env| sharing::leaving_locks_the_circle_first(env).await).await
+}
+
+#[tokio::test]
 async fn nobody_is_renamed_during_an_answer() -> Result<()> {
     with_server(async |env| sharing::nobody_is_renamed_during_an_answer(env).await).await
 }
@@ -658,6 +679,12 @@ async fn sharing_in_the_console_only_adds() -> Result<()> {
 #[tokio::test]
 async fn the_console_asks_like_an_assistant() -> Result<()> {
     with_server(async |env| access_changes::the_console_asks_like_an_assistant(env).await).await
+}
+
+#[tokio::test]
+async fn the_console_asks_like_an_assistant_elsewhere() -> Result<()> {
+    with_server(async |env| access_changes::the_console_asks_like_an_assistant_elsewhere(env).await)
+        .await
 }
 
 #[tokio::test]

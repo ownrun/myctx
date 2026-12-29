@@ -34,7 +34,7 @@ use crate::components::Place;
 use crate::editor::EditorState;
 use crate::pages::access::sharing::AccessPanel;
 use crate::pages::records::attachments::{AttachmentsPanel, DocumentsPanel};
-use crate::pages::records::change::{RecordChange, RecordChangeDialog};
+use crate::pages::records::change::{Questions, RecordChange, RecordChangeDialog};
 use crate::pages::records::history::{HistoryMode, HistoryPanel};
 use crate::pages::records::relations::RelationsPanel;
 use crate::routes::{ConsoleRoute, FeedStatusFilter, FlashMessage};
@@ -152,6 +152,8 @@ pub fn RecordPageView(
         sync_url_for_panel(panel, hmode, ver, cmp);
     });
 
+    let questions = Questions::default();
+    provide_context(questions);
     let edit = EditorController::new(EditorInputs {
         id,
         kind,
@@ -551,7 +553,7 @@ pub fn RecordPageView(
                 inspector_open=inspector.inspector_open
                 inspector_links=inspector.inspector_links
                 blocked=Signal::derive(move || {
-                    edit.is_editing.get() || edit.loading_full.get() || upload_busy.get()
+                    edit.is_editing.get() || edit.loading_full.get() || upload_busy.get() || questions.any()
                 })
                 change=change
                 on_open_panel=on_open_panel
@@ -696,6 +698,7 @@ pub fn RecordPageView(
                                                 <button
                                                     type="button"
                                                     class="btn btn-sm"
+                                                    disabled=move || questions.any()
                                                     on:click=move |_| change.set(
                                                         doc_state
                                                             .get_untracked()

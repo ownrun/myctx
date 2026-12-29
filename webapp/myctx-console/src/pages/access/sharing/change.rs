@@ -112,7 +112,7 @@ impl Call {
 pub(crate) const LOOK_AGAIN: &str = "Something changed in the meantime. Look once more.";
 
 /// What came of a change that the person did not confirm, because they left the page before the server asked.
-pub(super) fn not_confirmed(look: &ConfirmView) -> String {
+pub(crate) fn not_confirmed(look: &ConfirmView) -> String {
     format!(
         "Nothing changed, because it needs your confirmation: {}.",
         look.change.title

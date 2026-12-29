@@ -45,7 +45,6 @@ pub enum ErrorCode {
     VersionConflict,
     RecordArchived,
     ExternalKeyConflict,
-    SensitiveShareConfirmationRequired,
     /// The person must allow it first. An assistant asks with `create_approval_link`.
     ApprovalRequired,
     /// The person must allow it, and then the server does it. An assistant gets the link with this error.
@@ -586,11 +585,6 @@ mod tests {
                 ErrorCode::ExternalKeyConflict,
                 "external_key_conflict",
                 "EXTERNAL_KEY_CONFLICT",
-            ),
-            (
-                ErrorCode::SensitiveShareConfirmationRequired,
-                "sensitive_share_confirmation_required",
-                "SENSITIVE_SHARE_CONFIRMATION_REQUIRED",
             ),
             (
                 ErrorCode::ApprovalRequired,

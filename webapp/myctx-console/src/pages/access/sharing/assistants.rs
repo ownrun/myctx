@@ -4,7 +4,7 @@ use myctx_console_api::records::ContentDocumentDetailResponse;
 
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::components::{Loaded, RouteLink};
-use crate::pages::records::sensitive::{SensitiveChange, SensitiveDialog};
+use crate::pages::records::sensitive::{SensitiveChange, SensitiveDialog, sensitive_label};
 use crate::routes::{ConsoleRoute, FlashMessage, SettingsRoute};
 use crate::ui::{
     Icon, IconName, IconSize, SectionHead, format_relative_future_ts, format_relative_past_ts,
@@ -16,7 +16,7 @@ use crate::ui::{
 pub(super) fn AssistantAccess(
     api_store: StoredValue<ConsoleApi>,
     doc: Signal<ContentDocumentDetailResponse>,
-    /// Another change of who has the record runs, and can end in a dialog.
+    /// Another change of the record runs, and can end in a dialog.
     busy: Signal<bool>,
     on_navigate: Callback<ConsoleRoute>,
     on_reload_doc: Callback<()>,
@@ -70,7 +70,7 @@ pub(super) fn AssistantAccess(
                                 }));
                             }
                         >
-                            {move || if sensitive.get() { "Mark as not sensitive" } else { "Mark as sensitive" }}
+                            {move || sensitive_label(change, current.get().0, sensitive.get())}
                         </button>
                     </Show>
                 </div>

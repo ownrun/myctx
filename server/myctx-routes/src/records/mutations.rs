@@ -18,11 +18,11 @@ use myctx_records::documents::archive::archive_records;
 use myctx_records::documents::links::{delete_document_link, upsert_document_link};
 use myctx_records::files::restore_version;
 use myctx_records::sensitive::set_sensitive;
-use myctx_types::{AuditReason, RecordUuid};
+use myctx_types::{AssistantAction, AuditReason, RecordUuid};
 
 use super::document::reload_first;
 use crate::ConsoleState;
-use crate::access::sharing::check_count;
+use crate::access::sharing::{change, check_count};
 use crate::access::views::cannot_see_view;
 use crate::http::ConsoleRouter;
 use crate::http::EndpointRouter as _;
@@ -293,7 +293,27 @@ async fn put_records_sensitive(
     let caller = session
         .caller()
         .with_reason(reason_or_default(req.reason.as_ref(), default_reason));
-    let done = set_sensitive(&state.records, &caller, &records, req.sensitive)
+    if !req.sensitive {
+        let action = AssistantAction::MarkOrdinary {
+            ids: records.keys().copied().collect(),
+        };
+        let done = change(&state, &caller, &action, &records, req.seen).await?;
+        let records = done.records.into_iter().filter_map(|record| {
+            let found = record.found?;
+            Some(RecordChangeView {
+                id: record.id,
+                revision: found.revision?,
+                changed: found.changed,
+            })
+        });
+        return Ok(api_json(
+            StatusCode::OK,
+            &ChangedRecordsResponse {
+                records: records.collect(),
+            },
+        ));
+    }
+    let done = set_sensitive(&state.records, &caller, &records, true)
         .await
         .map_err(reload_first)?;
     Ok(changed_records(done))

@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use http::{Method, StatusCode};
-use myctx_test_support::fixtures::{RECORD_ACCESS, TestServer, json_arr, json_str, named};
+use myctx_test_support::fixtures::{RECORD_ACCESS, TestServer, json_arr, json_str, named, shown};
 use myctx_types::{RecordKind, RecordUuid};
 use serde_json::{Value, json};
 
@@ -133,9 +133,53 @@ pub async fn sharing_in_the_console_only_adds(env: &TestServer) -> Result<()> {
     Ok(())
 }
 
+/// Make one change in the console, and the same as an assistant, to something else of the same kind. Both have to ask the
+/// person with the same words, or neither. It says whether they asked, and the person always allows it.
+async fn asks_the_same(
+    env: &TestServer,
+    (method, path, mut body): (Method, &str, Value),
+    (tool, call): (&str, Value),
+    same_name: impl Fn(&Value) -> String,
+) -> Result<bool> {
+    let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
+    let answer = alice.api(method.clone(), path, Some(body.clone())).await?;
+    let (status, answer) = (answer.status(), answer.json::<Value>().await?);
+    if status.is_success() {
+        let done = env.tool_ok(&jwt, tool, call).await?;
+        // MCP leaves out an empty list, and a circle has no effects.
+        let effects = |answer: &Value| answer.get("effects").cloned().unwrap_or(json!([]));
+        assert_eq!(effects(&answer), effects(&done), "{path}: {answer}");
+        return Ok(false);
+    }
+    assert_eq!(status, StatusCode::CONFLICT, "{path}: {answer}");
+    assert_eq!(answer["code"], "person_required", "{path}: {answer}");
+    let look = &answer["error"]["details"];
+    // The person saw something else, so it asks the same again and changes nothing.
+    body["seen"] = json!("f".repeat(64));
+    let other = alice
+        .expect_err(
+            method.clone(),
+            path,
+            Some(body.clone()),
+            StatusCode::CONFLICT,
+            "person_required",
+        )
+        .await?;
+    assert_eq!(other["error"]["details"], *look, "{path}");
+    let refused = env.tool_err(&jwt, tool, call, "PERSON_REQUIRED").await?;
+    let change = alice.answer_change(&refused, true).await?;
+    ["title", "reason", "effects", "lasting"]
+        .into_iter()
+        .for_each(|key| assert_eq!(same_name(&look[key]), same_name(&change[key]), "{path}"));
+    body["seen"] = look["seen"].clone();
+    let done = alice.api(method, path, Some(body)).await?;
+    assert!(done.status().is_success(), "{path}: {}", done.text().await?);
+    Ok(true)
+}
+
 /// The console asks the person exactly where an assistant needs a click, with the same words.
 pub async fn the_console_asks_like_an_assistant(env: &TestServer) -> Result<()> {
-    let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
+    let alice = env.alice_web().await?;
     // The same steps for two records: one in the console, and one by the assistant.
     let same = async |step: &str, console, assistant, with: Value| {
         let (method, path) = match step {
@@ -145,30 +189,9 @@ pub async fn the_console_asks_like_an_assistant(env: &TestServer) -> Result<()> 
             "leave" => (Method::POST, "/api/content/records/leave"),
             _ => (Method::PUT, "/api/content/records/space"),
         };
-        let mut body = named([console], with.clone())?;
-        let answer = alice.api(method.clone(), path, Some(body.clone())).await?;
-        let asked = answer.status() == StatusCode::CONFLICT;
-        let answer: Value = answer.json().await?;
+        let body = named([console], with.clone())?;
         let call = call(step, &[assistant], with);
-        if !asked {
-            let done = env.tool_ok(&jwt, ACCESS, call).await?;
-            // MCP leaves out an empty list.
-            let effects = done.get("effects").cloned().unwrap_or(json!([]));
-            assert_eq!(answer["effects"], effects, "{step}: {answer}");
-            return anyhow::Ok(false);
-        }
-        assert_eq!(answer["code"], "person_required", "{step}: {answer}");
-        let look = &answer["error"]["details"];
-        let refused = env.tool_err(&jwt, ACCESS, call, "PERSON_REQUIRED").await?;
-        let change = alice.answer_change(&refused, true).await?;
-        ["title", "reason", "effects", "lasting"]
-            .into_iter()
-            .for_each(|key| assert_eq!(look[key], change[key], "{step}: {key}"));
-        body["seen"] = look["seen"].clone();
-        alice
-            .req_status(method, path, Some(body), StatusCode::OK)
-            .await?;
-        Ok(true)
+        asks_the_same(env, (method, path, body), (ACCESS, call), Value::to_string).await
     };
 
     let console = add(env, RecordKind::Document, "Alarm").await?;
@@ -256,6 +279,129 @@ pub async fn who_leaves_can_lose_earlier_versions(env: &TestServer) -> Result<()
         body["seen"] = look["seen"].clone();
         alice.post_json(leave, body, StatusCode::OK).await?;
         assert_eq!(versions().await?, left);
+    }
+    Ok(())
+}
+
+/// So it does for a deletion, for making a record ordinary, and for circles.
+pub async fn the_console_asks_like_an_assistant_elsewhere(env: &TestServer) -> Result<()> {
+    let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
+    let console = add(env, RecordKind::Document, "Alarm").await?;
+    let assistant = add(env, RecordKind::Document, "Alarm").await?;
+    for id in [console, assistant] {
+        let body = json!({ "id": id, "expected_revision": 1, "body": "Newer", "reason": "test" });
+        env.tool_ok(&jwt, "save_record", body).await?;
+        alice.set_sensitive(&id.to_string(), true).await?;
+    }
+    let first = format!("{}/versions/1/delete", path(console));
+    for (action, method, address) in [
+        (
+            "mark_ordinary",
+            Method::PUT,
+            "/api/content/records/sensitive",
+        ),
+        ("version", Method::POST, first.as_str()),
+        ("delete", Method::POST, "/api/content/records/delete"),
+    ] {
+        let revision = alice.get_json(&path(console)).await?["revision"].clone();
+        let mut call = json!({ "action": action, "ids": [assistant], "reason": "test" });
+        let body = match action {
+            "mark_ordinary" => shown([(console, revision)], json!({ "sensitive": false })),
+            "version" => {
+                call["action"] = json!("delete");
+                call["version"] = json!(1);
+                json!({ "expected_revision": revision })
+            }
+            _ => shown([(console, revision)], json!({})),
+        };
+        let console = (method, address, body);
+        assert!(asks_the_same(env, console, ("manage_record", call), Value::to_string).await?);
+    }
+
+    let secret = add(env, RecordKind::Document, "Safe").await?;
+    alice.set_sensitive(&secret.to_string(), true).await?;
+    for name in ["hut-1", "hut-2"] {
+        let circle = json!({ "name": name });
+        alice
+            .post_json("/api/circles", circle, StatusCode::CREATED)
+            .await?;
+    }
+    let bob = &env.bob_role;
+    let members = "/api/circles/hut-1/members";
+    let member = format!("{members}/{bob}");
+    let me = format!("{members}/{}", env.alice_role);
+    let read = json!({ "member": bob, "role": "read" });
+    let owner = json!({ "member": env.kid_role, "role": "owner" });
+    for (action, method, path, more, asks) in [
+        ("add_member", Method::POST, members, read.clone(), false),
+        // Nothing in the circle is sensitive yet.
+        ("add_member", Method::POST, members, owner, true),
+        (
+            "set_role",
+            Method::PUT,
+            &member,
+            json!({ "role": "write" }),
+            false,
+        ),
+        (
+            "update",
+            Method::PUT,
+            "/api/circles/hut-1",
+            json!({ "joint_ownership": true }),
+            true,
+        ),
+        ("remove_member", Method::DELETE, &member, json!({}), true),
+        ("share", Method::POST, "", json!({}), true),
+        ("add_member", Method::POST, members, read, true),
+        (
+            "archive",
+            Method::POST,
+            "/api/circles/hut-1/archive",
+            json!({}),
+            false,
+        ),
+        (
+            "restore",
+            Method::POST,
+            "/api/circles/hut-1/restore",
+            json!({}),
+            true,
+        ),
+        (
+            "set_role",
+            Method::PUT,
+            &member,
+            json!({ "role": "owner" }),
+            true,
+        ),
+        // Alice steps down.
+        (
+            "set_role",
+            Method::PUT,
+            &me,
+            json!({ "role": "write" }),
+            true,
+        ),
+        ("leave", Method::DELETE, &me, json!({}), true),
+    ] {
+        if action == "share" {
+            for circle in ["hut-1", "hut-2"] {
+                let with = json!({ "circle": circle, "role": "read" });
+                alice.share([secret], with).await?;
+            }
+            continue;
+        }
+        let mut call = more.clone();
+        call["action"] = json!(action);
+        call["circle"] = json!("hut-2");
+        call["reason"] = json!("test");
+        if matches!(action, "set_role" | "remove_member") {
+            call["member"] = json!(if path == me { &env.alice_role } else { bob });
+        }
+        let same_name = |text: &Value| text.to_string().replace("hut-2", "hut-1");
+        let console = (method, path, more);
+        let asked = asks_the_same(env, console, ("manage_circle", call), same_name).await?;
+        assert_eq!(asked, asks, "{action} {path}");
     }
     Ok(())
 }
@@ -615,14 +761,10 @@ pub async fn a_click_takes_no_other_record_out_of_a_circle(env: &TestServer) -> 
     );
     // Kid is an owner of the record from outside the circle, so it only stays in the circle with Bob.
     let kid = format!("/api/circles/family/members/{}", env.kid_role);
-    alice
-        .req_status(Method::DELETE, &kid, Some(json!({})), StatusCode::OK)
-        .await?;
+    alice.change(Method::DELETE, &kid, json!({})).await?;
     let owner = json!({ "role": "owner" });
     let member = format!("/api/circles/family/members/{}", env.bob_role);
-    alice
-        .req_status(Method::PUT, &member, Some(owner), StatusCode::OK)
-        .await?;
+    alice.change(Method::PUT, &member, owner).await?;
     let id = env
         .add_document(env.bob_id, "family", "Rent", false)
         .await?;
@@ -634,7 +776,7 @@ pub async fn a_click_takes_no_other_record_out_of_a_circle(env: &TestServer) -> 
         .await?;
     let page = question(&asked)?;
     let change = alice.get_json(&page).await?["change"].clone();
-    let stays = json!("Everything stays in the circle.");
+    let stays = json!("Everything stays in the circle, except what is in the trash.");
     assert!(json_arr(&change, "effects")?.contains(&stays), "{change}");
 
     let mut held = env.ephemeral_admin_pool.begin().await?;

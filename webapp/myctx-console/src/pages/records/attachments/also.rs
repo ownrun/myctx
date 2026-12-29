@@ -1,8 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use leptos::prelude::*;
+use myctx_console_api::access::ConfirmView;
 use myctx_console_api::records::AttachedRecordView;
-use myctx_types::{MAX_BULK_ARCHIVE_IDS, RecordUuid};
+use myctx_types::{MAX_BULK_ARCHIVE_IDS, RecordUuid, Sha256Hex};
 
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::components::Loaded;
@@ -19,6 +20,29 @@ pub(crate) fn shown(
         .chain([open])
         .collect();
     (revisions.keys().copied().collect(), revisions)
+}
+
+/// What the server says about a change before it makes it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Look {
+    pub(crate) view: ConfirmView,
+    /// The ticked files that it names, too.
+    pub(crate) files: Vec<AttachedRecordView>,
+}
+
+impl Look {
+    /// What to send after the person confirmed. If they ticked files since, the server has to say first what that
+    /// changes.
+    pub(crate) fn confirmed(
+        self,
+        ticked: Vec<AttachedRecordView>,
+    ) -> (Vec<AttachedRecordView>, Option<Sha256Hex>) {
+        if self.files.is_empty() && !ticked.is_empty() {
+            (ticked, None)
+        } else {
+            (self.files, self.view.change.seen)
+        }
+    }
 }
 
 /// The files on a document that the person can change too, none ticked at first. It names only what the person owns,

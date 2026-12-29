@@ -2751,6 +2751,19 @@ impl Console<'_> {
         Ok(body)
     }
 
+    /// Make a change that the console asks about, and confirm it.
+    async fn confirm(&self, method: reqwest::Method, path: &str, mut body: Value) -> Result<()> {
+        for expected in [StatusCode::CONFLICT, StatusCode::OK] {
+            let (status, answer) = self
+                .send(method.clone(), path, body.to_string(), "application/json")
+                .await?;
+            let answer: Value = serde_json::from_slice(&answer)?;
+            assert_eq!(status, expected, "{path}: {answer}");
+            body["seen"] = answer["error"]["details"]["seen"].clone();
+        }
+        Ok(())
+    }
+
     async fn contents(&self, path: &str) -> Result<(StatusCode, Vec<u8>)> {
         let path = format!("/api/content/files/{path}");
         self.send(reqwest::Method::GET, &path, "", "application/json")
@@ -3085,27 +3098,20 @@ async fn approved_replacement(env: &TestServer, fixture: UploadFixture) -> Resul
             .await?;
         anyhow::Ok(serde_json::from_slice::<Value>(&shown)?["revision"].clone())
     };
-    let ordinary = json!({
-        "ids": [file], "expected_revisions": {&path: revision().await?}, "sensitive": false
-    });
-    let (status, changed) = alice
-        .send(
+    let ordinary = shown([(&path, revision().await?)], json!({ "sensitive": false }));
+    alice
+        .confirm(
             reqwest::Method::PUT,
             "/api/content/records/sensitive",
-            ordinary.to_string(),
-            "application/json",
+            ordinary,
         )
         .await?;
-    assert_eq!(status, StatusCode::OK, "{changed:?}");
     let (_, again) = complete().await?;
     assert_eq!(again["filename"], "Passport.pdf", "{again}");
     let delete = json!({"expected_revision": revision().await?});
+    let version = format!("{record}/versions/2/delete");
     alice
-        .post(
-            &format!("{record}/versions/2/delete"),
-            delete,
-            StatusCode::OK,
-        )
+        .confirm(reqwest::Method::POST, &version, delete)
         .await?;
     let (status, again) = complete().await?;
     assert_eq!(status, StatusCode::OK, "{again}");

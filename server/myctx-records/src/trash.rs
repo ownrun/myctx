@@ -76,19 +76,6 @@ pub async fn list(
     Ok((entries, overdue))
 }
 
-/// Delete records, all or none. Returns when they will be gone for good.
-pub async fn delete(
-    Records { pools }: &Records,
-    caller: &Caller,
-    records: &RecordsToChange,
-    days: u16,
-) -> Result<Timestamp, ServiceError> {
-    let mut tx = pools.begin_write_tx(caller).await?;
-    let purge_at = delete_in_tx(&mut tx, records, days).await?;
-    tx.commit().await.map_err(from_sqlx)?;
-    Ok(purge_at)
-}
-
 /// The files on these documents that stay when the documents are deleted, as far as the caller can see them.
 pub async fn attached_in_tx(
     tx: &mut UserTx,
@@ -120,17 +107,40 @@ pub async fn attached_in_tx(
     .collect()
 }
 
+/// The titles of the other documents that these files are on, as far as the caller can see them.
+pub async fn documents_with_in_tx(
+    tx: &mut UserTx,
+    files: &[RecordUuid],
+) -> Result<Vec<String>, ServiceError> {
+    sqlx::query_scalar(
+        "SELECT r.title FROM context.records r
+         WHERE r.id <> ALL($1) AND r.deleted_at IS NULL AND EXISTS (
+           SELECT FROM context.record_links l
+           WHERE l.from_id = r.id AND l.to_id = ANY($1) AND l.relation = 'attachment')
+         ORDER BY lower(r.title), r.id",
+    )
+    .bind(to_raw_uuids(files))
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(from_sqlx)
+}
+
+/// Lock what a deletion changes, before anything of it is read.
+pub async fn lock_to_delete(tx: &mut UserTx, ids: &[RecordUuid]) -> Result<(), ServiceError> {
+    sqlx::query("SELECT context.lock_to_delete($1)")
+        .bind(to_raw_uuids(ids))
+        .execute(&mut **tx)
+        .await
+        .map_err(from_sqlx)?;
+    Ok(())
+}
+
+/// Delete records, all or none, after [`lock_to_delete`]. Returns when they will be gone for good.
 pub async fn delete_in_tx(
     tx: &mut UserTx,
     records: &RecordsToChange,
     days: u16,
 ) -> Result<Timestamp, ServiceError> {
-    let ids: Vec<_> = records.keys().copied().collect();
-    sqlx::query("SELECT context.lock_to_delete($1)")
-        .bind(to_raw_uuids(&ids))
-        .execute(&mut **tx)
-        .await
-        .map_err(from_sqlx)?;
     let owned = read_owned(tx, records).await?;
     check_seen(&owned)?;
     let mut purge_at = Timestamp::now();
@@ -152,20 +162,6 @@ pub async fn check_ask_to_delete(
 }
 
 /// Delete one earlier version of a record. Returns when it will be gone for good.
-pub async fn delete_version(
-    Records { pools }: &Records,
-    caller: &Caller,
-    id: RecordUuid,
-    expected_revision: i32,
-    days: u16,
-    version: i32,
-) -> Result<Timestamp, ServiceError> {
-    let mut tx = pools.begin_write_tx(caller).await?;
-    let purge_at = delete_version_in_tx(&mut tx, id, expected_revision, days, version).await?;
-    tx.commit().await.map_err(from_sqlx)?;
-    Ok(purge_at)
-}
-
 pub async fn delete_version_in_tx(
     tx: &mut UserTx,
     id: RecordUuid,

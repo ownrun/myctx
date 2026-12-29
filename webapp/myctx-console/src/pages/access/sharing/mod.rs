@@ -15,12 +15,14 @@ use myctx_console_api::records::{AttachedRecordView, ContentDocumentDetailRespon
 use myctx_types::{CircleName, RecordKind, RecordUuid, Sha256Hex, SpaceName, Username};
 
 use self::assistants::AssistantAccess;
-use self::change::{AccessChange, Call, LOOK_AGAIN, ShareTarget, confirm_spec, not_confirmed};
+use self::change::{AccessChange, Call, ShareTarget};
+pub(crate) use self::change::{LOOK_AGAIN, confirm_spec, not_confirmed};
 use self::model::{Pending, merge_effective_people};
 pub(crate) use self::offer::{SharingOffer, SharingOfferDialog};
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::pages::access::change_details::ConfirmDetails;
 use crate::pages::records::attachments::{AlsoFiles, shown};
+use crate::pages::records::change::Questions;
 use crate::routes::{ConsoleRoute, FlashMessage};
 use crate::ui::{
     AliveGuard, ConfirmDialogSpec, ConfirmModal, DropdownAlign, DropdownMenu, DropdownOption,
@@ -66,7 +68,9 @@ pub fn AccessPanel(
     let (circle_access, set_circle_access) = signal(CircleAccess::Write);
     // One at a time, because each changes who else can do what.
     let running = RwSignal::new(Option::<AccessChange>::None);
-    let busy = Signal::derive(move || running.with(Option::is_some));
+    let questions = Questions::of_page();
+    questions.add(move || running.with(Option::is_some));
+    let busy = Signal::derive(move || questions.any());
     let pending = RwSignal::new(Option::<Pending>::None);
     let offer = RwSignal::new(Option::<SharingOffer>::None);
     // The files that move with the document.
@@ -227,7 +231,7 @@ pub fn AccessPanel(
 
     // The first time without `seen`. If the server asks something, the person sees it and confirms it.
     let send = move |call: Call, seen: Option<Sha256Hex>| {
-        if running.with_untracked(Option::is_some) {
+        if busy.get_untracked() {
             return;
         }
         let (Some(client), Some(alive_tok)) = (api_store.try_get_value(), alive.token()) else {
@@ -812,6 +816,7 @@ pub fn AccessPanel(
                                 }));
                                 let cname_acc = c.circle.clone();
                                 let cname_rm = c.circle.clone();
+                                let stop = AccessChange::Stop(ShareTarget::Circle(c.circle.clone()));
                                 let cur_acc = c.access;
                                 let is_home = c.circle.as_str() == doc_space.as_str();
                                 let acc_opts = Signal::derive(move || {
@@ -873,7 +878,11 @@ pub fn AccessPanel(
                                                         }
                                                     }
                                                 >
-                                                    "Unlink"
+                                                    {move || if running.with(|now| now.as_ref() == Some(&stop)) {
+                                                        "Checking..."
+                                                    } else {
+                                                        "Unlink"
+                                                    }}
                                                 </button>
                                             })}
                                         </div>

@@ -52,24 +52,42 @@ impl<'a> WebClient<'a> {
             [(record, revision.clone())],
             json!({ "sensitive": sensitive }),
         );
-        self.put_json("/api/content/records/sensitive", body, StatusCode::OK)
+        self.change(Method::PUT, "/api/content/records/sensitive", body)
             .await?;
         Ok(())
     }
 
-    /// Change who has records or where they are, and confirm it if the server asks for that.
+    /// Make a change, and confirm it if the server asks for that.
     pub async fn change(&self, method: Method, path: &str, mut body: Value) -> Result<Value> {
         let answer = self.api(method.clone(), path, Some(body.clone())).await?;
-        if answer.status() == StatusCode::CONFLICT {
+        let answer = if answer.status() == StatusCode::CONFLICT {
             let asked: Value = answer.json().await?;
             assert_eq!(asked["code"], "person_required", "{asked}");
             body["seen"] = asked["error"]["details"]["seen"].clone();
-            return self
-                .req_json(method, path, Some(body), StatusCode::OK)
-                .await;
-        }
-        assert_eq!(answer.status(), StatusCode::OK, "{method} {path}: {body}");
-        Ok(answer.json().await?)
+            self.api(method.clone(), path, Some(body.clone())).await?
+        } else {
+            answer
+        };
+        let status = answer.status();
+        let answer = answer.json().await?;
+        assert!(
+            status.is_success(),
+            "{method} {path}: {body}: {status}: {answer}"
+        );
+        Ok(answer)
+    }
+
+    /// Move records to the trash.
+    pub async fn delete(&self, body: Value) -> Result<Value> {
+        self.change(Method::POST, "/api/content/records/delete", body)
+            .await
+    }
+
+    /// Invite somebody to a circle.
+    pub async fn invite(&self, circle: &str, member: &str, role: &str) -> Result<Value> {
+        let path = format!("/api/circles/{circle}/members");
+        let body = json!({ "member": member, "role": role });
+        self.change(Method::POST, &path, body).await
     }
 
     /// Share records with one `member` or `circle`, and a `role`.

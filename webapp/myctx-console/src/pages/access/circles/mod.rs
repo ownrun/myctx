@@ -2,21 +2,22 @@ mod model;
 #[cfg(test)]
 mod tests;
 
+use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_console_api::access::{
-    AclRole, CreateCircleRequest, InviteCircleMemberRequest, RestoreCircleRequest, SetRoleRequest,
-};
-use myctx_types::{CircleName, ShortDescription, SpaceName, Username};
+use myctx_console_api::access::{AclRole, CreateCircleRequest};
+use myctx_types::{CircleName, Sha256Hex, ShortDescription, SpaceName, Username};
 
 pub use self::model::CirclesCoordinator;
 use self::model::*;
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::app::{AppOverlayState, ShellContext};
 use crate::components::RouteLink;
+use crate::pages::access::change_details::ConfirmDetails;
+use crate::pages::access::sharing::{LOOK_AGAIN, confirm_spec, not_confirmed};
 use crate::routes::{CircleRouteTarget, ConsoleRoute, FlashMessage};
 use crate::ui::{
     AliveGuard, ConfirmDialogSpec, ConfirmModal, DropdownAlign, DropdownMenu, DropdownOption,
@@ -68,6 +69,8 @@ pub fn CirclesView(
     let (invite_role, set_invite_role) = signal(AclRole::Write);
     let (member_error, set_member_error) = signal(Option::<String>::None);
     let (confirm_modal, set_confirm_modal) = signal(Option::<PendingConfirm>::None);
+    // Its button shows it, because the dialog opens only after the server answered. Another circle can wait too.
+    let running = RwSignal::new(HashMap::<CircleName, CircleChange>::new());
 
     let navigate_target = move |next: Option<CircleRouteTarget>| {
         let _ = on_select_target.try_run(next);
@@ -94,8 +97,10 @@ pub fn CirclesView(
         if overlay_state.is_some_and(|o| o.search_open.get_untracked()) {
             return;
         }
-        let cname = pending.action.circle_name();
-        if coordinator.state.with_untracked(|m| m.is_locked(cname)) {
+        if coordinator
+            .state
+            .with_untracked(|m| m.is_locked(&pending.circle))
+        {
             return;
         }
         set_confirm_modal.set(Some(pending));
@@ -267,20 +272,8 @@ pub fn CirclesView(
         }
     };
 
-    // The server asks before a circle with a sensitive record opens to more people.
-    let ask_about_sensitive = move |epoch: u64, show: bool, pending: PendingConfirm| {
-        let _ = coordinator
-            .state
-            .try_update(|m| m.finish_definitive_error(pending.action.circle_name(), epoch));
-        if show {
-            let _ = set_confirm_modal.try_set(Some(pending));
-        }
-    };
-
-    let execute_invite = move |typed_circle: CircleName,
-                               typed_member: Username,
-                               typed_role: AclRole,
-                               confirm_share_sensitive: bool| {
+    // The first time without `seen`. If the server asks something, the person sees it and confirms it.
+    let send = move |circle: CircleName, change: CircleChange, seen: Option<Sha256Hex>| {
         let Some(client) = api_store.try_get_value() else {
             return;
         };
@@ -290,353 +283,105 @@ pub fn CirclesView(
         let Some((sel_gen, sel_arc)) = selection_gen.current_token() else {
             return;
         };
-        let Some(epoch) = try_lock_circle(&typed_circle) else {
+        let Some(epoch) = try_lock_circle(&circle) else {
             return;
         };
-        set_member_error.set(None);
-        spawn_local(async move {
-            let res = client
-                .invite_circle_member(
-                    &typed_circle,
-                    &InviteCircleMemberRequest {
-                        member: typed_member.clone(),
-                        role: typed_role,
-                        confirm_share_sensitive: confirm_share_sensitive.then_some(true),
-                        reason: None,
-                    },
-                )
-                .await;
-            let is_alive = alive_tok.load(Ordering::Acquire);
-            if is_alive {
-                let _ = set_confirm_modal.try_set(None);
-            }
-            let same_selection = is_alive && sel_arc.load(Ordering::Acquire) == sel_gen;
-            match res {
-                Ok(env) => {
-                    let mut should_apply = false;
-                    let _ = coordinator.state.try_update(|m| {
-                        should_apply = m.finish_success(&typed_circle, epoch);
-                    });
-                    if should_apply {
-                        coordinator.apply_circle_update(env.circle);
-                    }
-                    let _ = on_mutated.try_run(());
-                    coordinator.notify_changed();
-                    if same_selection {
-                        let _ = set_invite_member.try_set(String::new());
-                        let _ = set_invite_role.try_set(AclRole::Write);
-                    }
-                    let _ = on_flash.try_run(FlashMessage::ok(format!(
-                        "Added {typed_member} to \"{typed_circle}\" as {typed_role}."
-                    )));
-                }
-                Err(err) if err.requires_sensitive_share_confirm() && !confirm_share_sensitive => {
-                    ask_about_sensitive(
-                        epoch,
-                        same_selection,
-                        PendingConfirm {
-                            spec: ConfirmDialogSpec {
-                                title: format!("Share sensitive records with {typed_member}?"),
-                                body: format!(
-                                    "\"{typed_circle}\" contains sensitive records. {typed_member} will be able to read them."
-                                ),
-                                confirm_label: "Invite & share".to_string(),
-                                danger: true,
-                            },
-                            action: PendingCircleAction::InviteWithSensitive {
-                                circle: typed_circle,
-                                member: typed_member,
-                                role: typed_role,
-                            },
-                        },
-                    );
-                }
-                Err(err) => {
-                    handle_mutation_error(
-                        &typed_circle,
-                        epoch,
-                        err,
-                        is_alive,
-                        same_selection,
-                        set_member_error,
-                        &format!("Inviting {typed_member} to \"{typed_circle}\""),
-                    );
-                }
-            }
+        let set_error = if matches!(change, CircleChange::Save(_)) {
+            set_settings_error
+        } else {
+            set_member_error
+        };
+        set_error.set(None);
+        running.update(|all| {
+            all.insert(circle.clone(), change.clone());
         });
-    };
-
-    let execute_role_change =
-        move |typed_circle: CircleName, typed_member: Username, typed_role: AclRole| {
-            let Some(client) = api_store.try_get_value() else {
-                return;
-            };
-            let Some(alive_tok) = alive.token() else {
-                return;
-            };
-            let Some((sel_gen, sel_arc)) = selection_gen.current_token() else {
-                return;
-            };
-            let Some(epoch) = try_lock_circle(&typed_circle) else {
-                return;
-            };
-            set_member_error.set(None);
-            spawn_local(async move {
-                let res = client
-                    .set_circle_member_role(
-                        &typed_circle,
-                        &typed_member,
-                        &SetRoleRequest {
-                            role: typed_role,
-                            reason: None,
-                        },
-                    )
-                    .await;
-                let is_alive = alive_tok.load(Ordering::Acquire);
-                if is_alive {
-                    let _ = set_confirm_modal.try_set(None);
-                }
-                let same_selection = is_alive && sel_arc.load(Ordering::Acquire) == sel_gen;
-                match res {
-                    Ok(env) => {
-                        let mut should_apply = false;
-                        let _ = coordinator.state.try_update(|m| {
-                            should_apply = m.finish_success(&typed_circle, epoch);
-                        });
-                        if should_apply {
-                            coordinator.apply_circle_update(env.circle);
-                        }
-                        let _ = on_mutated.try_run(());
-                        coordinator.notify_changed();
-                        let _ = on_flash.try_run(FlashMessage::ok(format!(
-                            "Updated {typed_member}'s role in \"{typed_circle}\" to {typed_role}."
-                        )));
-                    }
-                    Err(err) => {
-                        handle_mutation_error(
-                            &typed_circle,
-                            epoch,
-                            err,
-                            is_alive,
-                            same_selection,
-                            set_member_error,
-                            &format!("Updating {typed_member}'s role in \"{typed_circle}\""),
-                        );
-                    }
-                }
-            });
-        };
-
-    let execute_remove_member = move |typed_circle: CircleName,
-                                      typed_member: Username,
-                                      is_self: bool| {
-        let Some(client) = api_store.try_get_value() else {
-            return;
-        };
-        let Some(alive_tok) = alive.token() else {
-            return;
-        };
-        let Some((sel_gen, sel_arc)) = selection_gen.current_token() else {
-            return;
-        };
-        let Some(epoch) = try_lock_circle(&typed_circle) else {
-            return;
-        };
-        set_member_error.set(None);
+        let confirmed = seen.is_some();
         spawn_local(async move {
-            let res = client
-                .remove_circle_member(&typed_circle, &typed_member, None)
-                .await;
+            let res = change.clone().send(&client, &circle, seen).await;
             let is_alive = alive_tok.load(Ordering::Acquire);
             if is_alive {
-                let _ = set_confirm_modal.try_set(None);
+                running.update(|all| {
+                    all.remove(&circle);
+                });
+                let its_dialog = |open: &PendingConfirm| open.circle == circle;
+                if confirm_modal.with_untracked(|open| open.as_ref().is_some_and(its_dialog)) {
+                    set_confirm_modal.set(None);
+                }
             }
             let same_selection = is_alive && sel_arc.load(Ordering::Acquire) == sel_gen;
-            match res {
-                Ok(resp) => {
+            let err = match res {
+                Ok(now) => {
                     let mut should_apply = false;
                     let _ = coordinator.state.try_update(|m| {
-                        should_apply = m.finish_success(&typed_circle, epoch);
+                        should_apply = m.finish_success(&circle, epoch);
                     });
                     if should_apply {
-                        if is_self {
-                            coordinator.apply_circle_removal(&typed_circle);
-                        } else if let Some(updated) = resp.circle {
-                            coordinator.apply_circle_update(updated);
-                        } else {
-                            coordinator.apply_circle_removal(&typed_circle);
+                        match now {
+                            Some(now) => coordinator.apply_circle_update(now),
+                            None => coordinator.apply_circle_removal(&circle),
                         }
                     }
                     let _ = on_mutated.try_run(());
                     coordinator.notify_changed();
-                    if is_self {
-                        if same_selection {
-                            let _ = on_unsaved.try_run(false);
-                            navigate_target(None);
-                        }
-                        let detached =
-                            detached_note(resp.detached_document_count, resp.detached_file_count);
-                        let _ = on_flash.try_run(FlashMessage::ok(format!(
-                            "Left circle \"{typed_circle}\"{detached}."
-                        )));
-                    } else {
-                        let _ = on_flash.try_run(FlashMessage::ok(format!(
-                            "Removed {typed_member} from \"{typed_circle}\"."
-                        )));
-                    }
-                }
-                Err(err) => {
-                    let label = if is_self {
-                        format!("Leaving circle \"{typed_circle}\"")
-                    } else {
-                        format!("Removing {typed_member} from \"{typed_circle}\"")
+                    let gone = match change {
+                        CircleChange::Leave(_) => true,
+                        CircleChange::Archive => !coordinator.include_archived.get_untracked(),
+                        _ => false,
                     };
-                    handle_mutation_error(
-                        &typed_circle,
-                        epoch,
-                        err,
-                        is_alive,
-                        same_selection,
-                        set_member_error,
-                        &label,
-                    );
+                    if same_selection && gone {
+                        let _ = on_unsaved.try_run(false);
+                        navigate_target(None);
+                    }
+                    if same_selection && matches!(change, CircleChange::Invite(..)) {
+                        set_invite_member.set(String::new());
+                        set_invite_role.set(AclRole::Write);
+                    }
+                    let _ = on_flash.try_run(FlashMessage::ok(change.done(&circle)));
+                    return;
                 }
+                Err(err) => err,
+            };
+            if let Some(look) = err.to_confirm() {
+                let _ = coordinator
+                    .state
+                    .try_update(|m| m.finish_definitive_error(&circle, epoch));
+                if !same_selection {
+                    let _ = on_flash.try_run(FlashMessage::err(not_confirmed(&look)));
+                    return;
+                }
+                if confirmed {
+                    let _ = on_flash.try_run(FlashMessage::err(LOOK_AGAIN));
+                }
+                set_confirm_modal.set(Some(PendingConfirm {
+                    spec: confirm_spec(&look, change.confirm_label()),
+                    look: Some(look),
+                    circle,
+                    change,
+                }));
+                return;
             }
+            handle_mutation_error(
+                &circle,
+                epoch,
+                err,
+                is_alive,
+                same_selection,
+                set_error,
+                &change.attempt(&circle),
+            );
         });
     };
-
-    let execute_archive_toggle =
-        move |typed_circle: CircleName, archive: bool, confirm_share_sensitive: bool| {
-            let Some(client) = api_store.try_get_value() else {
-                return;
-            };
-            let Some(alive_tok) = alive.token() else {
-                return;
-            };
-            let Some((sel_gen, sel_arc)) = selection_gen.current_token() else {
-                return;
-            };
-            let Some(epoch) = try_lock_circle(&typed_circle) else {
-                return;
-            };
-            set_member_error.set(None);
-            spawn_local(async move {
-                let res = if archive {
-                    client.archive_circle(&typed_circle, None).await
-                } else {
-                    let req = RestoreCircleRequest {
-                        confirm_share_sensitive: confirm_share_sensitive.then_some(true),
-                        reason: None,
-                    };
-                    client.restore_circle(&typed_circle, &req).await
-                };
-                let is_alive = alive_tok.load(Ordering::Acquire);
-                if is_alive {
-                    let _ = set_confirm_modal.try_set(None);
-                }
-                let same_selection = is_alive && sel_arc.load(Ordering::Acquire) == sel_gen;
-                match res {
-                    Ok(env) => {
-                        let mut should_apply = false;
-                        let _ = coordinator.state.try_update(|m| {
-                            should_apply = m.finish_success(&typed_circle, epoch);
-                        });
-                        if should_apply {
-                            coordinator.apply_circle_update(env.circle);
-                        }
-                        let _ = on_mutated.try_run(());
-                        coordinator.notify_changed();
-                        if archive
-                            && !coordinator.include_archived.get_untracked()
-                            && same_selection
-                        {
-                            let _ = on_unsaved.try_run(false);
-                            navigate_target(None);
-                        }
-                        let _ = on_flash.try_run(FlashMessage::ok(if archive {
-                            format!("Archived circle \"{typed_circle}\".")
-                        } else {
-                            format!("Restored circle \"{typed_circle}\".")
-                        }));
-                    }
-                    Err(err)
-                        if err.requires_sensitive_share_confirm() && !confirm_share_sensitive =>
-                    {
-                        ask_about_sensitive(
-                        epoch,
-                        same_selection,
-                        PendingConfirm {
-                            spec: ConfirmDialogSpec {
-                                title: format!("Restore \"{typed_circle}\" and its sensitive records?"),
-                                body: "This circle contains sensitive records. Members will be able to read them again.".to_string(),
-                                confirm_label: "Restore & share".to_string(),
-                                danger: true,
-                            },
-                            action: PendingCircleAction::RestoreWithSensitive {
-                                circle: typed_circle,
-                            },
-                        },
-                    );
-                    }
-                    Err(err) => {
-                        let verb = if archive { "Archiving" } else { "Restoring" };
-                        handle_mutation_error(
-                            &typed_circle,
-                            epoch,
-                            err,
-                            is_alive,
-                            same_selection,
-                            set_member_error,
-                            &format!("{verb} circle \"{typed_circle}\""),
-                        );
-                    }
-                }
-            });
-        };
 
     let confirm_busy = Signal::derive(move || {
-        confirm_modal.get().is_some_and(|pending| {
-            coordinator
-                .state
-                .with(|m| m.is_locked(pending.action.circle_name()))
-        })
+        confirm_modal
+            .get()
+            .is_some_and(|pending| coordinator.state.with(|m| m.is_locked(&pending.circle)))
     });
 
     let run_confirmed_action = move |()| {
-        let Some(pending) = confirm_modal.get_untracked() else {
-            return;
-        };
-        match pending.action {
-            PendingCircleAction::InviteOwner { circle, member } => {
-                execute_invite(circle, member, AclRole::Owner, false);
-            }
-            PendingCircleAction::ChangeRole {
-                circle,
-                member,
-                next_role,
-            } => {
-                execute_role_change(circle, member, next_role);
-            }
-            PendingCircleAction::RemoveMember {
-                circle,
-                member,
-                is_self,
-            } => {
-                execute_remove_member(circle, member, is_self);
-            }
-            PendingCircleAction::ArchiveCircle { circle } => {
-                execute_archive_toggle(circle, true, false);
-            }
-            PendingCircleAction::InviteWithSensitive {
-                circle,
-                member,
-                role,
-            } => {
-                execute_invite(circle, member, role, true);
-            }
-            PendingCircleAction::RestoreWithSensitive { circle } => {
-                execute_archive_toggle(circle, false, true);
-            }
+        if let Some(asked) = confirm_modal.get_untracked() {
+            let seen = asked.look.and_then(|look| look.change.seen);
+            send(asked.circle, asked.change, seen);
         }
     };
 
@@ -682,9 +427,6 @@ pub fn CirclesView(
                 })
                 .await;
             let is_alive = alive_tok.load(Ordering::Acquire);
-            if is_alive {
-                let _ = set_confirm_modal.try_set(None);
-            }
             let same_selection = is_alive && sel_arc.load(Ordering::Acquire) == sel_gen;
             if is_alive {
                 let _ = set_creating.try_set(false);
@@ -754,54 +496,7 @@ pub fn CirclesView(
         ) else {
             return;
         };
-        let Some(client) = api_store.try_get_value() else {
-            return;
-        };
-        let Some(alive_tok) = alive.token() else {
-            return;
-        };
-        let Some((sel_gen, sel_arc)) = selection_gen.current_token() else {
-            return;
-        };
-        let cname = circle.name;
-        let Some(epoch) = try_lock_circle(&cname) else {
-            return;
-        };
-        set_settings_error.set(None);
-        spawn_local(async move {
-            let res = client.update_circle(&cname, &req).await;
-            let is_alive = alive_tok.load(Ordering::Acquire);
-            if is_alive {
-                let _ = set_confirm_modal.try_set(None);
-            }
-            let same_selection = is_alive && sel_arc.load(Ordering::Acquire) == sel_gen;
-            match res {
-                Ok(env) => {
-                    let mut should_apply = false;
-                    let _ = coordinator.state.try_update(|m| {
-                        should_apply = m.finish_success(&cname, epoch);
-                    });
-                    if should_apply {
-                        coordinator.apply_circle_update(env.circle);
-                    }
-                    let _ = on_mutated.try_run(());
-                    coordinator.notify_changed();
-                    let _ = on_flash
-                        .try_run(FlashMessage::ok(format!("Saved settings for \"{cname}\".")));
-                }
-                Err(err) => {
-                    handle_mutation_error(
-                        &cname,
-                        epoch,
-                        err,
-                        is_alive,
-                        same_selection,
-                        set_settings_error,
-                        &format!("Saving settings for \"{cname}\""),
-                    );
-                }
-            }
-        });
+        send(circle.name, CircleChange::Save(req), None);
     };
 
     let on_invite_submit = move |ev: ev::SubmitEvent| {
@@ -829,23 +524,7 @@ pub fn CirclesView(
             return;
         }
         let role = invite_role.get_untracked();
-        if role.is_owner() {
-            let cname = circle.name;
-            open_confirm(PendingConfirm {
-                spec: ConfirmDialogSpec {
-                    title: format!("Make {member} a co-owner of \"{cname}\"?"),
-                    body: "Owners have full control and can only step down themselves.".to_string(),
-                    confirm_label: "Add as Owner".to_string(),
-                    danger: true,
-                },
-                action: PendingCircleAction::InviteOwner {
-                    circle: cname,
-                    member,
-                },
-            });
-        } else {
-            execute_invite(circle.name, member, role, false);
-        }
+        send(circle.name, CircleChange::Invite(member, role), None);
     };
 
     let render_refresh_error = move || {
@@ -1005,6 +684,9 @@ pub fn CirclesView(
                 };
                 let is_circle_busy = Signal::derive(move || {
                     target_store.with_value(|cname| coordinator.state.with(|m| m.is_locked(cname)))
+                });
+                let running_here = Memo::new(move |_| {
+                    target_store.with_value(|cname| running.with(|all| all.get(cname).cloned()))
                 });
                 let reconciling_note = Signal::derive(move || {
                     target_store.with_value(|cname| {
@@ -1219,7 +901,7 @@ pub fn CirclesView(
                                                 class="btn btn-primary btn-sm"
                                                 disabled=move || is_circle_busy.get()
                                             >
-                                                {move || if is_circle_busy.get() { "Saving..." } else { "Save" }}
+                                                {move || if running_here.with(|now| matches!(now, Some(CircleChange::Save(_)))) { "Saving..." } else { "Save" }}
                                             </button>
                                         </div>
                                     </div>
@@ -1242,6 +924,14 @@ pub fn CirclesView(
                                         let member_name = m.member.clone();
                                         let member_store = StoredValue::new(m.member);
                                         let role_store = StoredValue::new(m.role);
+                                        let saves_role = Signal::derive(move || running_here.with(|change| matches!(
+                                            change,
+                                            Some(CircleChange::SetRole(member, _))
+                                                if member_store.with_value(|this| this == member)
+                                        )));
+                                        let role_label = move |now: AclRole| Signal::derive(move || {
+                                            if saves_role.get() { "Saving...".to_string() } else { now.to_string() }
+                                        });
                                         let row_controls = Memo::new(move |_| {
                                             role_store.with_value(|&r| {
                                                 member_controls(
@@ -1293,7 +983,7 @@ pub fn CirclesView(
                                                             let sheet = format!("Role for {member_for_role}");
                                                             view! {
                                                                 <DropdownMenu
-                                                                    label=current_role.as_str()
+                                                                    label=role_label(current_role)
                                                                     aria_label=aria
                                                                     sheet_title=sheet
                                                                     variant=DropdownVariant::Select
@@ -1301,6 +991,7 @@ pub fn CirclesView(
                                                                     align=DropdownAlign::Right
                                                                     options=role_opts
                                                                     disabled=is_circle_busy
+                                                                    busy=saves_role
                                                                     on_select=Callback::new(move |val: String| {
                                                                         let Some(next_role) = AclRole::parse_case_insensitive(&val) else {
                                                                             return;
@@ -1308,29 +999,11 @@ pub fn CirclesView(
                                                                         if next_role == role_cur {
                                                                             return;
                                                                         }
-                                                                        if next_role.is_owner() {
-                                                                            open_confirm(PendingConfirm {
-                                                                                spec: ConfirmDialogSpec {
-                                                                                    title: format!(
-                                                                                        "Promote {member_for_role} to owner of \"{cname_role}\"?"
-                                                                                    ),
-                                                                                    body: "Owners have full control and can only step down themselves.".to_string(),
-                                                                                    confirm_label: "Promote to Owner".to_string(),
-                                                                                    danger: true,
-                                                                                },
-                                                                                action: PendingCircleAction::ChangeRole {
-                                                                                    circle: cname_role.clone(),
-                                                                                    member: member_for_role.clone(),
-                                                                                    next_role,
-                                                                                },
-                                                                            });
-                                                                        } else {
-                                                                            execute_role_change(
-                                                                                cname_role.clone(),
-                                                                                member_for_role.clone(),
-                                                                                next_role,
-                                                                            );
-                                                                        }
+                                                                        send(
+                                                                            cname_role.clone(),
+                                                                            CircleChange::SetRole(member_for_role.clone(), next_role),
+                                                                            None,
+                                                                        );
                                                                     })
                                                                 />
                                                             }.into_any()
@@ -1340,7 +1013,7 @@ pub fn CirclesView(
                                                             let cname_step = target_store.get_value();
                                                             view! {
                                                                 <DropdownMenu
-                                                                    label=AclRole::Owner.as_str()
+                                                                    label=role_label(AclRole::Owner)
                                                                     aria_label="Step down from owner role".to_string()
                                                                     sheet_title="Step down from owner".to_string()
                                                                     variant=DropdownVariant::Select
@@ -1348,6 +1021,7 @@ pub fn CirclesView(
                                                                     align=DropdownAlign::Right
                                                                     options=step_opts
                                                                     disabled=is_circle_busy
+                                                                    busy=saves_role
                                                                     on_select=Callback::new(move |val: String| {
                                                                         let Some(next_role) = AclRole::parse_case_insensitive(&val) else {
                                                                             return;
@@ -1355,23 +1029,11 @@ pub fn CirclesView(
                                                                         if next_role.is_owner() {
                                                                             return;
                                                                         }
-                                                                        open_confirm(PendingConfirm {
-                                                                            spec: ConfirmDialogSpec {
-                                                                                title: format!(
-                                                                                    "Step down from owner of \"{cname_step}\"?"
-                                                                                ),
-                                                                                body: format!(
-                                                                                    "Your role becomes {next_role}. Another owner must promote you to regain control."
-                                                                                ),
-                                                                                confirm_label: format!("Change to {next_role}"),
-                                                                                danger: true,
-                                                                            },
-                                                                            action: PendingCircleAction::ChangeRole {
-                                                                                circle: cname_step.clone(),
-                                                                                member: member_for_step.clone(),
-                                                                                next_role,
-                                                                            },
-                                                                        });
+                                                                        send(
+                                                                            cname_step.clone(),
+                                                                            CircleChange::SetRole(member_for_step.clone(), next_role),
+                                                                            None,
+                                                                        );
                                                                     })
                                                                 />
                                                             }.into_any()
@@ -1381,34 +1043,21 @@ pub fn CirclesView(
                                                     }}
 
                                                     {move || row_controls.get().can_remove.then(|| {
-                                                        let member_for_remove = member_store.get_value();
+                                                        let change = CircleChange::Remove(member_store.get_value());
+                                                        let asked = change.clone();
                                                         let cname_remove = target_store.get_value();
                                                         view! {
                                                             <button
                                                                 type="button"
                                                                 class="btn btn-sm btn-danger"
                                                                 disabled=move || is_circle_busy.get()
-                                                                on:click=move |_| {
-                                                                    open_confirm(PendingConfirm {
-                                                                        spec: ConfirmDialogSpec {
-                                                                            title: format!(
-                                                                                "Remove {member_for_remove} from \"{cname_remove}\"?"
-                                                                            ),
-                                                                            body: format!(
-                                                                                "{member_for_remove} loses access to documents and files shared only in \"{cname_remove}\"."
-                                                                            ),
-                                                                            confirm_label: "Remove Member".to_string(),
-                                                                            danger: true,
-                                                                        },
-                                                                        action: PendingCircleAction::RemoveMember {
-                                                                            circle: cname_remove.clone(),
-                                                                            member: member_for_remove.clone(),
-                                                                            is_self: false,
-                                                                        },
-                                                                    });
-                                                                }
+                                                                on:click=move |_| send(cname_remove.clone(), change.clone(), None)
                                                             >
-                                                                "Remove"
+                                                                {move || if running_here.with(|now| now.as_ref() == Some(&asked)) {
+                                                                    "Checking..."
+                                                                } else {
+                                                                    "Remove"
+                                                                }}
                                                             </button>
                                                         }
                                                     })}
@@ -1511,7 +1160,7 @@ pub fn CirclesView(
                                                 class="btn btn-primary btn-sm"
                                                 disabled=move || is_circle_busy.get() || invite_member.get().trim().is_empty()
                                             >
-                                                {move || if is_circle_busy.get() { "Adding..." } else { "Invite" }}
+                                                {move || if running_here.with(|now| matches!(now, Some(CircleChange::Invite(..)))) { "Adding..." } else { "Invite" }}
                                             </button>
                                         </form>
                                     }.into_any()
@@ -1542,25 +1191,17 @@ pub fn CirclesView(
                                                 class="btn btn-sm btn-danger"
                                                 disabled=move || is_circle_busy.get() || cannot_leave.get()
                                                 title=move || cannot_leave.get().then_some("Cannot leave as the last owner")
-                                                on:click=move |_| {
-                                                    open_confirm(PendingConfirm {
-                                                        spec: ConfirmDialogSpec {
-                                                            title: format!("Leave circle \"{cname_action}\"?"),
-                                                            body: format!(
-                                                                "You lose access to documents and files shared only in \"{cname_action}\". Those that only you own return to your personal space."
-                                                            ),
-                                                            confirm_label: "Leave Circle".to_string(),
-                                                            danger: true,
-                                                        },
-                                                        action: PendingCircleAction::RemoveMember {
-                                                            circle: cname_action.clone(),
-                                                            member: self_user.clone(),
-                                                            is_self: true,
-                                                        },
-                                                    });
-                                                }
+                                                on:click=move |_| send(
+                                                    cname_action.clone(),
+                                                    CircleChange::Leave(self_user.clone()),
+                                                    None,
+                                                )
                                             >
-                                                "Leave"
+                                                {move || if running_here.with(|now| matches!(now, Some(CircleChange::Leave(_)))) {
+                                                    "Checking..."
+                                                } else {
+                                                    "Leave"
+                                                }}
                                             </button>
                                         </div>
                                     })
@@ -1590,9 +1231,9 @@ pub fn CirclesView(
                                                         type="button"
                                                         class="btn btn-sm"
                                                         disabled=move || is_circle_busy.get()
-                                                        on:click=move |_| execute_archive_toggle(cname_restore.clone(), false, false)
+                                                        on:click=move |_| send(cname_restore.clone(), CircleChange::Restore, None)
                                                     >
-                                                        {move || if is_circle_busy.get() { "Restoring..." } else { "Restore" }}
+                                                        {move || if running_here.get() == Some(CircleChange::Restore) { "Restoring..." } else { "Restore" }}
                                                     </button>
                                                 }.into_any()
                                             } else {
@@ -1609,13 +1250,13 @@ pub fn CirclesView(
                                                                     confirm_label: "Archive Circle".to_string(),
                                                                     danger: true,
                                                                 },
-                                                                action: PendingCircleAction::ArchiveCircle {
-                                                                    circle: cname_archive.clone(),
-                                                                },
+                                                                circle: cname_archive.clone(),
+                                                                change: CircleChange::Archive,
+                                                                look: None,
                                                             });
                                                         }
                                                     >
-                                                        {move || if is_circle_busy.get() { "Archiving..." } else { "Archive" }}
+                                                        {move || if running_here.get() == Some(CircleChange::Archive) { "Archiving..." } else { "Archive" }}
                                                     </button>
                                                 }.into_any()
                                             }}
@@ -1750,7 +1391,9 @@ pub fn CirclesView(
                 busy=confirm_busy
                 on_confirm=Callback::new(run_confirmed_action)
                 on_cancel=Callback::new(move |()| set_confirm_modal.set(None))
-            />
+            >
+                {pending.look.map(|look| view! { <ConfirmDetails look /> })}
+            </ConfirmModal>
         })}
         </div>
     }

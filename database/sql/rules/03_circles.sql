@@ -150,8 +150,10 @@ BEGIN
     FOR UPDATE OF i
   ) locked;
 
-  -- A person who allowed this saw a list of them. The server compares it.
-  PERFORM set_config('myctx.left_circle', v_record_ids::text, true);
+  -- A person who allowed this saw a list of them. The server compares it. Nobody finds those in the trash, so the list
+  -- does not have them.
+  PERFORM set_config('myctx.left_circle', ARRAY(
+    SELECT r.id FROM context.records r WHERE r.id = ANY(v_record_ids) AND r.deleted_at IS NULL)::text, true);
   IF cardinality(v_record_ids) > 0 THEN
     -- The triggers of 10_approvals lock the approvals record by record, but everybody else locks them by ID.
     -- Without this, each could wait for the other.

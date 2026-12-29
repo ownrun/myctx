@@ -4,9 +4,9 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use myctx_browser_tests::fixtures::{
-    DEFAULT_TIMESTAMP, access_changed, api_error, api_error_with_code, asks_first, changed,
-    document_summary, empty_records_response, file_list_entry, in_version, signed_in_me_builder,
-    uploaded_file, utc_ts, version_conflict,
+    ALICE_USER_UUID, DEFAULT_TIMESTAMP, access_changed, api_error, api_error_with_code, asks_first,
+    changed, document_summary, empty_records_response, file_list_entry, in_version,
+    signed_in_me_builder, uploaded_file, utc_ts, version_conflict,
 };
 use myctx_browser_tests::{FilePayload, NameMatch, Page, RouteAction, WasmTestEnv};
 use myctx_console_api::access::CannotSee;
@@ -24,11 +24,13 @@ use serde_json::{Value, json};
 use tokio::sync::{Mutex, Notify};
 
 use super::document_access::{
-    CODES, DOC, POLICY, attached, files, insurance, open_document, serve_document, shown_with,
+    CODES, DOC, POLICY, attached, files, has_focus, hold, insurance, open_document, serve_document,
+    shown_with,
 };
 
 /// A record that was deleted.
 const GONE: &str = "01950000-0000-7000-8000-00000000dead";
+const DELETE: &str = "**/api/content/records/delete";
 const VERSION_TEXTS: [&str; 3] = ["The first text.", "The second text.", "The current text."];
 
 fn button(page: &Page, name: &str) -> myctx_browser_tests::Locator {
@@ -171,18 +173,57 @@ async fn deleting_a_document_names_what_else_would_be_lost() -> Result<()> {
         attached()?,
     )
     .await?;
+    let one = asks_first(
+        &"a".repeat(64),
+        "Delete \"Home insurance\"",
+        "An owner can restore it from the trash for 30 days.",
+        &["After 30 days nobody can restore it."],
+    );
+    let both = asks_first(
+        &"b".repeat(64),
+        "Delete 2 records",
+        "An owner can restore them from the trash for 30 days.",
+        &["After 30 days nobody can restore them."],
+    );
+    let gone = RouteAction::json(DeleteRecordResponse {
+        purge_at: utc_ts(2027, 2, 3, 0, 0, 0),
+    });
     let deleted = page
-        .record_json(
-            "**/api/content/records/delete",
+        .answer_in_turn(
+            DELETE,
             "POST",
-            DeleteRecordResponse {
-                purge_at: utc_ts(2027, 2, 3, 0, 0, 0),
-            },
+            vec![one.clone(), one.clone(), both.clone(), one, both, gone],
         )
         .await?;
 
-    button(&page, "Delete document").click().await?;
     let dialog = page.get_by_role("dialog", None);
+    let release = hold(&page, DELETE).await?;
+    let delete = button(&page, "Delete document");
+    delete.click().await?;
+    page.locator("[aria-label='Delete document'][aria-busy='true']:disabled")
+        .wait_for()
+        .await?;
+    // Nothing else begins before the answer.
+    assert!(button(&page, "Edit").is_disabled().await?);
+    assert!(button(&page, "Archive document").is_disabled().await?);
+    page.keyboard().press("e").await?;
+    page.get_by_text("Wait for the answer of the server before editing.")
+        .wait_for()
+        .await?;
+    assert_eq!(button(&page, "Done").count().await?, 0);
+    assert_eq!(dialog.count().await?, 0);
+    release.send_replace(true);
+    dialog
+        .get_by_role("button", Some(NameMatch::exact("Cancel")))
+        .click()
+        .await?;
+    // The button was off while the server answered, and still gets the focus back.
+    has_focus(&page, "Delete document").await?;
+    button(&page, "Delete document").click().await?;
+    dialog
+        .get_by_text("After 30 days nobody can restore it.")
+        .wait_for()
+        .await?;
     dialog
         .get_by_text("A password that leaked must still be changed.")
         .wait_for()
@@ -198,15 +239,37 @@ async fn deleting_a_document_names_what_else_would_be_lost() -> Result<()> {
         .get_by_role("button", Some(NameMatch::exact("Delete")))
         .click()
         .await?;
+    // The person has not seen yet what deleting the file changes.
+    let both = page.get_by_role("dialog", Some(NameMatch::exact("Delete 2 records?")));
+    both.get_by_text("Backups, copies and imports can keep them.")
+        .wait_for()
+        .await?;
+    page.screenshots("reader-delete-files").await?;
+    // The second question came instead of the first one, and gives the focus back to the same button.
+    both.get_by_role("button", Some(NameMatch::exact("Cancel")))
+        .click()
+        .await?;
+    has_focus(&page, "Delete document").await?;
+    button(&page, "Delete document").click().await?;
+    dialog.get_by_label("codes.pdf").check().await?;
+    dialog
+        .get_by_role("button", Some(NameMatch::exact("Delete")))
+        .click()
+        .await?;
+    both.get_by_role("button", Some(NameMatch::exact("Delete")))
+        .click()
+        .await?;
 
     page.get_by_text("You can restore it until Feb 3, 2027.")
         .wait_for()
         .await?;
     page.wait_for_url(|url| !url.as_str().contains(DOC)).await?;
-    assert_eq!(
-        deleted.lock().await[0]["expected_revisions"],
-        shown_with(&doc, CODES)
-    );
+    let sent = deleted.lock().await.clone();
+    assert_eq!(sent[4]["expected_revisions"], shown_with(&doc, CODES));
+    assert_eq!(sent[4]["seen"], Value::Null);
+    let mut confirmed = sent[4].clone();
+    confirmed["seen"] = json!("b".repeat(64));
+    assert_eq!(sent[5..], [confirmed]);
     page.close().await
 }
 
@@ -438,13 +501,30 @@ async fn earlier_versions_can_be_restored_and_deleted() -> Result<()> {
     doc.revision = 7;
     open_document(&env, &page, &doc, "reader").await?;
     serve_versions(&page, DOC, &[3, 2, 1]).await?;
+    page.answer_in_turn(
+        DELETE,
+        "POST",
+        vec![RouteAction::json_status(
+            500,
+            api_error("Somebody was faster."),
+        )],
+    )
+    .await?;
     let deleted = page
-        .record_json(
+        .answer_in_turn(
             format!("**/api/content/records/{DOC}/versions/1/delete"),
             "POST",
-            DeleteRecordResponse {
-                purge_at: utc_ts(2027, 2, 3, 0, 0, 0),
-            },
+            vec![
+                asks_first(
+                    &"a".repeat(64),
+                    "Delete version 1 of \"Home insurance\"",
+                    "The version of today stays.",
+                    &[],
+                ),
+                RouteAction::json(DeleteRecordResponse {
+                    purge_at: utc_ts(2027, 2, 3, 0, 0, 0),
+                }),
+            ],
         )
         .await?;
     button(&page, "Version history (v3)").click().await?;
@@ -455,7 +535,21 @@ async fn earlier_versions_can_be_restored_and_deleted() -> Result<()> {
     button(&page, "Version").click().await?;
     rail.get_by_text("v1").first().click().await?;
     page.get_by_text(VERSION_TEXTS[0]).wait_for().await?;
+    // The toolbar and the list of versions ask one after the other.
+    let release = hold(&page, DELETE).await?;
+    button(&page, "Delete document").click().await?;
+    page.locator("[aria-label='Delete version 1']:disabled")
+        .wait_for()
+        .await?;
+    release.send_replace(true);
+    page.get_by_text("Somebody was faster.").wait_for().await?;
+    let release = hold(&page, "**/versions/1/delete").await?;
     button(&page, "Delete version 1").click().await?;
+    page.locator("[aria-label='Delete version 1'][aria-busy='true']:disabled")
+        .wait_for()
+        .await?;
+    assert!(button(&page, "Delete document").is_disabled().await?);
+    release.send_replace(true);
     serve_versions(&page, DOC, &[3, 2]).await?;
     page.get_by_role("dialog", None)
         .get_by_role("button", Some(NameMatch::exact("Delete")))
@@ -910,6 +1004,99 @@ async fn a_file_for_a_sensitive_document_starts_sensitive_and_is_offered_to_its_
     page.close().await
 }
 
+/// Each of these could open a dialog or the editor under the question.
+#[tokio::test]
+async fn nothing_else_begins_while_the_server_answers_a_deletion() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let doc = insurance()?;
+    let draft = json!({
+        "revision": doc.revision, "title": doc.title, "body": "My draft", "tags": [],
+        "tags_modified": false, "saved_at_ms": 1.0,
+    });
+    page.add_init_script(&format!(
+        "sessionStorage.setItem('lc_doc_draft:{ALICE_USER_UUID}:{DOC}', JSON.stringify({draft}))"
+    ))
+    .await?;
+    open_document(&env, &page, &doc, "files").await?;
+    let question = asks_first(
+        &"a".repeat(64),
+        "Delete \"Home insurance\"",
+        "It is gone.",
+        &[],
+    );
+    page.answer_in_turn(DELETE, "POST", vec![question]).await?;
+    let release = hold(&page, DELETE).await?;
+
+    let detach = button(&page, "Detach codes.pdf");
+    let attach = button(&page, "Attach existing file");
+    attach.wait_for().await?;
+    assert!(!detach.is_disabled().await?);
+    button(&page, "Delete document").click().await?;
+    page.locator("[aria-label='Delete document'][aria-busy='true']")
+        .wait_for()
+        .await?;
+    assert!(detach.is_disabled().await?);
+    assert!(attach.is_disabled().await?);
+    page.keyboard().press("1").await?;
+    let restore = button(&page, "Restore draft");
+    restore.wait_for().await?;
+    assert!(restore.is_disabled().await?);
+
+    release.send_replace(true);
+    page.get_by_role("dialog", None)
+        .get_by_role("button", Some(NameMatch::exact("Cancel")))
+        .click()
+        .await?;
+    restore.click().await?;
+    let editor = page.get_by_label("Document Markdown body");
+    editor.wait_for().await?;
+    assert_eq!(editor.input_value().await?, "My draft");
+    page.close().await
+}
+
+/// The question about one document must not come up on the page of another one.
+#[tokio::test]
+async fn a_late_answer_leaves_the_other_document_alone() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let mut other = insurance()?;
+    other.id = RecordUuid::parse(GONE)?;
+    other.title = "Claims".to_string();
+    let mut doc = insurance()?;
+    doc.text = format!("[See the claims](/?document={})", other.id);
+    serve_document(&page, &other).await?;
+    open_document(&env, &page, &doc, "reader").await?;
+    let question = asks_first(
+        &"a".repeat(64),
+        "Delete \"Home insurance\"",
+        "It is gone.",
+        &[],
+    );
+    page.answer_in_turn(DELETE, "POST", vec![question]).await?;
+    let release = hold(&page, DELETE).await?;
+
+    let delete = button(&page, "Delete document");
+    delete.click().await?;
+    assert!(delete.is_disabled().await?);
+    page.get_by_role("link", Some(NameMatch::exact("See the claims")))
+        .click()
+        .await?;
+    page.get_by_role("heading", Some(NameMatch::exact("Claims")))
+        .wait_for()
+        .await?;
+    assert!(!delete.is_disabled().await?);
+    release.send_replace(true);
+    page.get_by_text(
+        "Nothing changed, because it needs your confirmation: Delete \"Home insurance\".",
+    )
+    .wait_for()
+    .await?;
+    assert_eq!(page.get_by_role("dialog", None).count().await?, 0);
+    assert!(!delete.is_disabled().await?);
+    page.close().await
+}
+
 /// Somebody else changed the document. The page loads it again, so that a second try can work.
 #[tokio::test]
 async fn a_refused_change_loads_the_document_again() -> Result<()> {
@@ -926,10 +1113,6 @@ async fn a_refused_change_loads_the_document_again() -> Result<()> {
     })
     .await?;
     button(&page, "Delete document").click().await?;
-    page.get_by_role("dialog", None)
-        .get_by_role("button", Some(NameMatch::exact("Delete")))
-        .click()
-        .await?;
     page.get_by_text("It was changed or removed in the meantime.")
         .wait_for()
         .await?;

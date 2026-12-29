@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use myctx_browser_tests::fixtures::{
-    AGENT_1, DEFAULT_TIMESTAMP, access_changed, api_error, asks_about, asks_first, changed,
-    circle_member_view, circle_view, content_file_view, document_detail, empty_overview,
+    AGENT_1, ALICE_USER_UUID, DEFAULT_TIMESTAMP, access_changed, api_error, asks_about, asks_first,
+    changed, circle_member_view, circle_view, content_file_view, document_detail, empty_overview,
     empty_relations_response, future_expiry, record_ref, shared_household_doc, signed_in_me,
 };
 use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
@@ -18,7 +18,7 @@ use myctx_types::{
     RecordUuid, Username,
 };
 use serde_json::{Value, json};
-use tokio::sync::{Mutex, Notify};
+use tokio::sync::{Mutex, Notify, watch};
 
 #[tokio::test]
 async fn access_panel_merges_circle_inherited_people_and_confirms_circle_unlink() -> Result<()> {
@@ -371,6 +371,7 @@ async fn the_server_asks_before_it_shares() -> Result<()> {
     assert!(adding.is_disabled().await?);
     // No second dialog can open while the answer to this one is on its way.
     assert!(button("Mark as sensitive").is_disabled().await?);
+    assert!(button("Delete document").is_disabled().await?);
     release.notify_one();
     page.get_by_text("Try again later.").wait_for().await?;
     let dialog = page.get_by_role(
@@ -762,6 +763,10 @@ async fn a_document_becomes_sensitive_and_shows_who_opened_it() -> Result<()> {
         .await?;
     dialog.get_by_label("policy.pdf").check().await?;
     lost.wait_for().await?;
+    page.eval_json(&format!(
+        "['{DOC}', '{POLICY}', '{CODES}'].forEach(id => sessionStorage.setItem(`lc_doc_draft:{ALICE_USER_UUID}:${{id}}`, 'text'))"
+    ))
+    .await?;
     dialog
         .get_by_role("button", Some(NameMatch::exact("Mark as sensitive")))
         .click()
@@ -776,11 +781,26 @@ async fn a_document_becomes_sensitive_and_shows_who_opened_it() -> Result<()> {
         .wait_for()
         .await?;
     page.screenshots("access-reads").await?;
+    // The server is asked before a document stops being sensitive, and nothing else begins meanwhile.
+    let release = hold(&page, "**/api/content/records/sensitive").await?;
+    let button = |name: &str| page.get_by_role("button", Some(NameMatch::exact(name)));
+    button("Mark as not sensitive").click().await?;
+    button("Checking...").wait_for().await?;
+    assert!(button("Delete document").is_disabled().await?);
+    release.send_replace(true);
     let sent = saved.lock().await.clone();
     assert_eq!(sent[0]["sensitive"], true);
     // The server saw the document before the answer above changed it.
     doc.revision -= 1;
     assert_eq!(sent[0]["expected_revisions"], shown_with(&doc, POLICY));
+    // The browser forgets the text of all that became sensitive, also of the ticked file.
+    let kept = page
+        .eval_json("Object.keys(sessionStorage).filter(key => key.startsWith('lc_doc_draft:'))")
+        .await?;
+    assert_eq!(
+        kept,
+        json!([format!("lc_doc_draft:{ALICE_USER_UUID}:{CODES}")])
+    );
     page.close().await
 }
 
@@ -864,7 +884,21 @@ async fn serve_slowly(page: &Page, doc: &ContentDocumentDetailResponse) -> Resul
     Ok(release)
 }
 
-async fn has_focus(page: &Page, label: &str) -> Result<()> {
+/// Keep the answers of the routes that are there already until the test sends `true`.
+pub async fn hold(page: &Page, pattern: &str) -> Result<watch::Sender<bool>> {
+    let (release, held) = watch::channel(false);
+    page.route(pattern, move |_| {
+        let mut held = held.clone();
+        async move {
+            drop(held.wait_for(|&released| released).await);
+            RouteAction::Continue
+        }
+    })
+    .await?;
+    Ok(release)
+}
+
+pub async fn has_focus(page: &Page, label: &str) -> Result<()> {
     page.wait_for_function(
         &format!(
             "() => [document.activeElement].some((el) =>
@@ -927,7 +961,10 @@ async fn an_owner_of_a_circle_leaves_a_record_and_takes_it_out() -> Result<()> {
     // The server asks, so there is only one dialog.
     let title = "Take \"Home insurance\" out of the circle family";
     let sent = asks_once(&page, ("DELETE", ACCESS), title, lost(&doc)).await?;
+    let release = hold(&page, ACCESS).await?;
     unlink.click().await?;
+    button("Checking...").wait_for().await?;
+    release.send_replace(true);
     let dialog = page.get_by_role(
         "dialog",
         Some(NameMatch::contains("out of the circle family")),

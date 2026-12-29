@@ -3,10 +3,10 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use myctx_browser_tests::fixtures::{
-    DEFAULT_TIMESTAMP, access_changed, api_error, attached_to, changed, content_file_view,
-    document_summary, empty_circles_response, empty_overview, empty_records_response, file_detail,
-    in_version, owner_member, signed_in_me_builder, text_page, trash_response, uploaded_file,
-    utc_ts, version_conflict,
+    DEFAULT_TIMESTAMP, access_changed, api_error, asks_first, attached_to, changed,
+    content_file_view, document_summary, empty_circles_response, empty_overview,
+    empty_records_response, file_detail, in_version, owner_member, signed_in_me_builder, text_page,
+    trash_response, uploaded_file, utc_ts, version_conflict,
 };
 use myctx_browser_tests::{FilePayload, NameMatch, Page, RouteAction, RouteRequest, WasmTestEnv};
 use myctx_console_api::access::CannotSee;
@@ -32,6 +32,8 @@ struct Server {
     deleted: Option<i32>,
     /// The file is like the version that comes back.
     same: bool,
+    /// It deletes for good.
+    no_trash: bool,
 }
 
 type Shared = Arc<Mutex<Server>>;
@@ -137,6 +139,34 @@ async fn answer(server: Shared, req: RouteRequest) -> Result<RouteAction> {
             version_conflict(i32::try_from(expected)?, server.file.revision, "bob"),
         ));
     }
+    if action.ends_with("/delete") && body["seen"].is_null() {
+        let version = action
+            .strip_prefix("/versions/")
+            .and_then(|rest| rest.strip_suffix("/delete"))
+            .map(|number| format!("version {number} of "));
+        let title = format!(
+            "Delete {}\"{}\"{}",
+            version.unwrap_or_default(),
+            server.file.title,
+            if server.no_trash { " for good" } else { "" }
+        );
+        let (effect, lasting) = if server.no_trash {
+            (
+                if action == "/delete" {
+                    "Nobody gets or loses access now."
+                } else {
+                    "The version of today stays."
+                },
+                "This server has no trash, so nobody can restore it.",
+            )
+        } else {
+            (
+                "An owner can restore it from the trash for 30 days.",
+                "After 30 days nobody can restore it.",
+            )
+        };
+        return Ok(asks_first(&"a".repeat(64), &title, effect, &[lasting]));
+    }
     if let Some(number) = action
         .strip_prefix("/versions/")
         .and_then(|rest| rest.strip_suffix("/delete"))
@@ -213,6 +243,7 @@ async fn open(page: &Page, file: ContentDocumentDetailResponse) -> Result<Shared
         changed_by_bob: None,
         deleted: None,
         same: false,
+        no_trash: false,
     }));
     let me = signed_in_me_builder()
         .with_uploads(UploadCapabilitiesView {
@@ -534,7 +565,7 @@ async fn replace_keeps_the_file_and_earlier_versions_can_come_back_or_go() -> Re
     choose_version(&page, 2).await?;
     let earlier = page.get_by_role("button", button("Delete version 2"));
     earlier.click().await?;
-    page.get_by_text("The other versions stay.")
+    page.get_by_text("Delete version 2 of \"lease.pdf\"?")
         .wait_for()
         .await?;
     page.get_by_role("dialog", None)
@@ -561,11 +592,16 @@ async fn replace_keeps_the_file_and_earlier_versions_can_come_back_or_go() -> Re
 
     let sent = server.lock().await.sent.clone();
     let named = |revision: i32| json!({"expected_revision": revision, "reason": null});
+    let deletes = |seen: Value| json!({"expected_revision": 9, "seen": seen, "reason": null});
     assert_eq!(
         sent,
         [
             ("POST /versions/1/restore".to_string(), named(8)),
-            ("POST /versions/2/delete".to_string(), named(9)),
+            ("POST /versions/2/delete".to_string(), deletes(Value::Null)),
+            (
+                "POST /versions/2/delete".to_string(),
+                deletes(json!("a".repeat(64)))
+            ),
             ("POST /versions/1/restore".to_string(), named(9)),
         ]
     );
@@ -748,7 +784,7 @@ async fn an_owner_archives_restores_and_deletes() -> Result<()> {
         .await?;
     page.get_by_text("Delete \"lease.pdf\"?").wait_for().await?;
     dialog
-        .get_by_text("You can restore it for 30 days.")
+        .get_by_text("An owner can restore it from the trash for 30 days.")
         .wait_for()
         .await?;
     page.screenshots("file-delete").await?;
@@ -772,6 +808,7 @@ async fn an_owner_archives_restores_and_deletes() -> Result<()> {
             ("POST /archive", &json!([id]), &shown(7)),
             ("POST /restore", &json!([id]), &shown(8)),
             ("POST /delete", &json!([id]), &shown(9)),
+            ("POST /delete", &json!([id]), &shown(9)),
         ]
     );
     page.close().await
@@ -790,6 +827,7 @@ async fn without_a_trash_a_deletion_is_final() -> Result<()> {
     .await?;
     page.route_json("**/api/trash", trash_response(Vec::new()))
         .await?;
+    server.lock().await.no_trash = true;
     let id = server.lock().await.file.id;
     page.goto(&env.url(&format!("/?file={id}&view=history")))
         .await?;
@@ -800,7 +838,7 @@ async fn without_a_trash_a_deletion_is_final() -> Result<()> {
     page.get_by_role("button", button("Delete version 1"))
         .click()
         .await?;
-    page.get_by_text("Delete version 1 for good?")
+    page.get_by_text("Delete version 1 of \"lease.pdf\" for good?")
         .wait_for()
         .await?;
     delete.click().await?;
@@ -814,7 +852,13 @@ async fn without_a_trash_a_deletion_is_final() -> Result<()> {
     page.get_by_text("Delete \"lease.pdf\" for good?")
         .wait_for()
         .await?;
-    assert_eq!(dialog.get_by_text("You can restore").count().await?, 0);
+    dialog
+        .get_by_text("This server has no trash, so nobody can restore it.")
+        .wait_for()
+        .await?;
+    // The console adds no promise of its own.
+    let promise = NameMatch::regex("([Yy]ou|owner) can restore|to the trash|from the trash");
+    assert_eq!(dialog.get_by_text(promise).count().await?, 0);
     page.screenshots("file-delete-for-good").await?;
     delete.click().await?;
     page.get_by_text("Deleted for good.").wait_for().await?;

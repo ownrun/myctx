@@ -86,9 +86,7 @@ pub async fn run(env: &TestServer) -> Result<()> {
         } else {
             (version.as_str(), json!({ "expected_revision": revision }))
         };
-        let deleted = alice
-            .req_json(Method::POST, delete, Some(seen), StatusCode::OK)
-            .await?;
+        let deleted = alice.change(Method::POST, delete, seen).await?;
         // The clock of the database, because it can differ from the one of the test.
         let in_three_days: bool = sqlx::query_scalar(
             "SELECT $1::timestamptz - interval '3 days'

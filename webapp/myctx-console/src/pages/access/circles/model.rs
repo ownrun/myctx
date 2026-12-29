@@ -2,12 +2,14 @@ use std::collections::{HashMap, HashSet};
 
 use leptos::prelude::*;
 use myctx_console_api::access::{
-    AclRole, CircleMemberView, CircleView, CirclesListResponse, UpdateCircleRequest,
+    AclRole, CircleMemberView, CircleView, CirclesListResponse, ConfirmCircleRequest, ConfirmView,
+    InviteCircleMemberRequest, SetRoleRequest, UpdateCircleRequest,
 };
-use myctx_types::{CircleName, ShortDescription, Username};
+use myctx_types::{CircleName, Sha256Hex, ShortDescription, Username};
 
+use crate::api::{ApiClientError, ConsoleApi};
 use crate::routes::CircleRouteTarget;
-use crate::ui::DropdownOption;
+use crate::ui::{ConfirmDialogSpec, DropdownOption};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum CircleSelection {
@@ -26,49 +28,116 @@ impl CircleSelection {
     }
 }
 
+/// A change of one circle.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum PendingCircleAction {
-    InviteOwner {
-        circle: CircleName,
-        member: Username,
-    },
-    ChangeRole {
-        circle: CircleName,
-        member: Username,
-        next_role: AclRole,
-    },
-    RemoveMember {
-        circle: CircleName,
-        member: Username,
-        is_self: bool,
-    },
-    ArchiveCircle {
-        circle: CircleName,
-    },
-    InviteWithSensitive {
-        circle: CircleName,
-        member: Username,
-        role: AclRole,
-    },
-    RestoreWithSensitive {
-        circle: CircleName,
-    },
+pub(super) enum CircleChange {
+    Save(UpdateCircleRequest),
+    Invite(Username, AclRole),
+    SetRole(Username, AclRole),
+    Remove(Username),
+    /// The person leaves, who has this name.
+    Leave(Username),
+    Archive,
+    Restore,
 }
 
-impl PendingCircleAction {
-    pub(super) fn circle_name(&self) -> &CircleName {
+impl CircleChange {
+    /// The server makes it at once, or answers with what the person has to look at first. `seen` is from that answer.
+    /// It returns the circle as it is now, or nothing if the person left it.
+    pub(super) async fn send(
+        self,
+        client: &ConsoleApi,
+        circle: &CircleName,
+        seen: Option<Sha256Hex>,
+    ) -> Result<Option<CircleView>, ApiClientError> {
+        let changed = match self {
+            Self::Save(settings) => {
+                let req = UpdateCircleRequest { seen, ..settings };
+                client.update_circle(circle, &req).await
+            }
+            Self::Invite(member, role) => {
+                let req = InviteCircleMemberRequest {
+                    member,
+                    role,
+                    seen,
+                    reason: None,
+                };
+                client.invite_circle_member(circle, &req).await
+            }
+            Self::SetRole(member, role) => {
+                let req = SetRoleRequest {
+                    role,
+                    seen,
+                    reason: None,
+                };
+                client.set_circle_member_role(circle, &member, &req).await
+            }
+            Self::Remove(member) | Self::Leave(member) => {
+                let req = ConfirmCircleRequest { seen, reason: None };
+                let removed = client.remove_circle_member(circle, &member, &req).await?;
+                return Ok(removed.circle);
+            }
+            Self::Archive => client.archive_circle(circle, None).await,
+            Self::Restore => {
+                let req = ConfirmCircleRequest { seen, reason: None };
+                client.restore_circle(circle, &req).await
+            }
+        };
+        Ok(Some(changed?.circle))
+    }
+
+    pub(super) const fn confirm_label(&self) -> &'static str {
         match self {
-            Self::InviteOwner { circle, .. }
-            | Self::ChangeRole { circle, .. }
-            | Self::RemoveMember { circle, .. }
-            | Self::ArchiveCircle { circle }
-            | Self::InviteWithSensitive { circle, .. }
-            | Self::RestoreWithSensitive { circle } => circle,
+            Self::Save(_) => "Turn on",
+            Self::Invite(_, AclRole::Owner) => "Add as Owner",
+            Self::Invite(..) => "Invite & share",
+            Self::SetRole(_, AclRole::Owner) => "Promote to Owner",
+            Self::SetRole(_, AclRole::Write) => "Change to write",
+            Self::SetRole(_, AclRole::Read) => "Change to read",
+            Self::Remove(_) => "Remove Member",
+            Self::Leave(_) => "Leave Circle",
+            Self::Archive => "Archive Circle",
+            Self::Restore => "Restore & share",
+        }
+    }
+
+    pub(super) fn done(&self, circle: &CircleName) -> String {
+        match self {
+            Self::Save(_) => format!("Saved settings for \"{circle}\"."),
+            Self::Invite(member, role) => format!("Added {member} to \"{circle}\" as {role}."),
+            Self::SetRole(member, role) => {
+                format!("Updated {member}'s role in \"{circle}\" to {role}.")
+            }
+            Self::Remove(member) => format!("Removed {member} from \"{circle}\"."),
+            Self::Leave(_) => format!("Left circle \"{circle}\"."),
+            Self::Archive => format!("Archived circle \"{circle}\"."),
+            Self::Restore => format!("Restored circle \"{circle}\"."),
+        }
+    }
+
+    /// The start of a message about a failure.
+    pub(super) fn attempt(&self, circle: &CircleName) -> String {
+        match self {
+            Self::Save(_) => format!("Saving settings for \"{circle}\""),
+            Self::Invite(member, _) => format!("Inviting {member} to \"{circle}\""),
+            Self::SetRole(member, _) => format!("Updating {member}'s role in \"{circle}\""),
+            Self::Remove(member) => format!("Removing {member} from \"{circle}\""),
+            Self::Leave(_) => format!("Leaving circle \"{circle}\""),
+            Self::Archive => format!("Archiving circle \"{circle}\""),
+            Self::Restore => format!("Restoring circle \"{circle}\""),
         }
     }
 }
 
-pub(super) type PendingConfirm = crate::ui::PendingConfirm<PendingCircleAction>;
+/// The dialog that is open.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct PendingConfirm {
+    pub(super) circle: CircleName,
+    pub(super) change: CircleChange,
+    /// If the server asked.
+    pub(super) look: Option<ConfirmView>,
+    pub(super) spec: ConfirmDialogSpec,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct MemberControls {
@@ -255,21 +324,6 @@ pub(super) fn member_controls(
     }
 }
 
-/// What left the circle together with the person.
-pub(super) fn detached_note(documents: i64, files: i64) -> String {
-    let count = |n: i64, noun: &str| {
-        (n > 0).then(|| format!("{n} {noun}{}", if n == 1 { "" } else { "s" }))
-    };
-    let parts: Vec<String> = [count(documents, "document"), count(files, "file")]
-        .into_iter()
-        .flatten()
-        .collect();
-    if parts.is_empty() {
-        return String::new();
-    }
-    format!(" ({} detached from this circle)", parts.join(" and "))
-}
-
 pub(super) fn format_circle_summary(circle: &CircleView) -> String {
     let names: Vec<&str> = circle.members.iter().map(|m| m.member.as_str()).collect();
     let shown = if names.len() <= 3 {
@@ -366,6 +420,7 @@ pub(super) fn build_circle_update_request(
     Some(UpdateCircleRequest {
         description,
         joint_ownership,
+        seen: None,
         reason: None,
     })
 }

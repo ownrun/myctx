@@ -182,6 +182,12 @@ async fn edit_attach_and_share(env: &TestServer) -> Result<()> {
         .get_by_role("button", Some(NameMatch::exact("Delete")))
         .click()
         .await?;
+    // With the file it is another change, so the server asks about both.
+    alice
+        .get_by_role("dialog", Some(NameMatch::exact("Delete 2 records?")))
+        .get_by_role("button", Some(NameMatch::exact("Delete")))
+        .click()
+        .await?;
     alice
         .get_by_text(NameMatch::contains("Moved to the trash."))
         .wait_for()
@@ -503,9 +509,7 @@ async fn places_and_trash(env: &TestServer) -> Result<()> {
         [(json_str(&clinic, "id")?, revision)],
         json!({"reason": "test"}),
     );
-    alice_web
-        .post_json("/api/content/records/delete", delete, StatusCode::OK)
-        .await?;
+    alice_web.delete(delete).await?;
     exact_button(&bob, "Trash").click().await?;
     bob.get_by_text("The trash is empty").wait_for().await?;
     let alice = sign_in(env, env.alice_id, "rauthy-sub-alice").await?;
@@ -535,9 +539,7 @@ async fn places_and_trash(env: &TestServer) -> Result<()> {
         [(json_str(&clinic, "id")?, revision)],
         json!({"reason": "test"}),
     );
-    alice_web
-        .post_json("/api/content/records/delete", delete, StatusCode::OK)
-        .await?;
+    alice_web.delete(delete).await?;
     alice.reload().await?;
     exact_button(&alice, "Delete Clinic visit now")
         .click()

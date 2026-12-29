@@ -11,9 +11,6 @@ use myctx_types::{AssistantAction, RecordUuid, ShareWith, ShortDescription, Unsh
 
 use crate::limits::{assistant_now, merged};
 
-/// The person has seen who gets access, so nothing asks again.
-const CONFIRMED: bool = true;
-
 /// What the assistant learns about the change, beside the records.
 #[derive(Debug, Default)]
 pub(crate) struct Outcome {
@@ -99,8 +96,6 @@ pub(crate) async fn perform(
                 circle,
                 member,
                 role,
-                confirm_share_sensitive: CONFIRMED,
-                archived_circle_code: ErrorCode::InvalidInput,
             };
             circles::add_to_circle(tx, &params).await?;
         }
@@ -109,31 +104,23 @@ pub(crate) async fn perform(
             member,
             role,
         } => {
-            circles::change_circle_role(tx, user, &circle, &member, role, ErrorCode::InvalidInput)
-                .await?;
+            circles::change_circle_role(tx, user, &circle, &member, role).await?;
         }
         AssistantAction::JoinOwnership {
             circle,
             description,
         } => {
             let description = description.map(ShortDescription::into_inner);
-            circles::change_circle(
-                tx,
-                &circle,
-                description,
-                Some(true),
-                ErrorCode::InvalidInput,
-            )
-            .await?;
+            circles::change_circle(tx, &circle, description, Some(true)).await?;
         }
         AssistantAction::RemoveCircleMember { circle, member } => {
-            circles::remove_from_circle(tx, &circle, &member, ErrorCode::InvalidInput).await?;
+            circles::remove_from_circle(tx, &circle, &member).await?;
         }
         AssistantAction::LeaveCircle { circle } => {
             circles::leave_circle_in_tx(tx, circle).await?;
         }
         AssistantAction::RestoreCircle { circle } => {
-            circles::archive_circle(tx, &circle, false, CONFIRMED).await?;
+            circles::archive_circle(tx, &circle, false).await?;
         }
         // The person allows it here. The phone opens the vault later.
         AssistantAction::ShowPassword(_) => {}

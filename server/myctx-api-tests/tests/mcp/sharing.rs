@@ -1085,7 +1085,7 @@ pub async fn changing_several(env: &TestServer) -> Result<()> {
         now(&[document, photo]).await?,
         json!({ "sensitive": false }),
     );
-    alice.put_json(&sensitive, two, StatusCode::OK).await?;
+    alice.change(Method::PUT, &sensitive, two).await?;
     assert_eq!(get(photo).await?["sensitive"], false);
     Ok(())
 }
@@ -1930,11 +1930,11 @@ pub async fn sharing_during_an_answer(env: &TestServer) -> Result<()> {
 pub async fn what_leaves_a_circle_with_a_member(env: &TestServer) -> Result<()> {
     let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
     let member = format!("/api/circles/family/members/{}", env.bob_role);
-    let write = Some(json!({ "role": "write" }));
+    let write = json!({ "role": "write" });
     // Both own the circle, so only Bob can change his role.
     env.bob_web()
         .await?
-        .req_status(Method::PUT, &member, write, StatusCode::OK)
+        .change(Method::PUT, &member, write)
         .await?;
     env.add_document(env.alice_id, "family", "Alarm", false)
         .await?;
@@ -2013,6 +2013,73 @@ pub async fn what_leaves_a_circle_with_a_member(env: &TestServer) -> Result<()> 
     .fetch_all(&env.ephemeral_admin_pool)
     .await?;
     assert_eq!(left, ["Alarm"]);
+    Ok(())
+}
+
+/// Nobody finds a record in the trash, but it leaves the circle with its owner like the others.
+pub async fn the_trash_keeps_nobody_in_a_circle(env: &TestServer) -> Result<()> {
+    let (alice, bob) = (env.alice_web().await?, env.bob_web().await?);
+    let (alice_jwt, bob_jwt) = (env.alice_jwt()?, env.bob_jwt()?);
+    alice
+        .post_json(
+            "/api/circles",
+            json!({ "name": "hut" }),
+            StatusCode::CREATED,
+        )
+        .await?;
+    let member = format!("/api/circles/hut/members/{}", env.bob_role);
+    let leave = json!({ "action": "leave", "circle": "hut", "reason": "test" });
+    let remove = json!({ "action": "remove_member", "circle": "hut", "member": env.bob_role, "reason": "test" });
+    for (web, jwt, call) in [(&bob, &bob_jwt, leave), (&alice, &alice_jwt, remove)] {
+        for in_console in [true, false] {
+            alice.invite("hut", &env.bob_role, "write").await?;
+            let id = env.add_document(env.bob_id, "hut", "Rent", false).await?;
+            bob.delete(shown([(id, 1)], json!({}))).await?;
+            if in_console {
+                web.change(Method::DELETE, &member, json!({})).await?;
+            } else {
+                let refused = env
+                    .tool_err(jwt, "manage_circle", call.clone(), "PERSON_REQUIRED")
+                    .await?;
+                web.answer_change(&refused, true).await?;
+            }
+            let left: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM context.record_circles WHERE circle = 'hut'",
+            )
+            .fetch_one(&env.ephemeral_admin_pool)
+            .await?;
+            assert_eq!(left, 0);
+        }
+    }
+    Ok(())
+}
+
+/// An owner removes Bob while his assistant tries to leave. It waits for the circle first, like the owner, or each
+/// could wait for the other.
+pub async fn leaving_locks_the_circle_first(env: &TestServer) -> Result<()> {
+    let jwt = env.bob_jwt()?;
+    env.tool_ok(&jwt, "orient", json!({})).await?;
+    let mut owner = env.ephemeral_admin_pool.begin().await?;
+    sqlx::query("SELECT FROM context.circles WHERE name = 'family' FOR UPDATE")
+        .execute(&mut *owner)
+        .await?;
+    let remove = async {
+        somebody_waits_for(env, &mut owner).await?;
+        sqlx::query("SELECT FROM context.circle_members WHERE circle = 'family' AND user_id = $1 FOR UPDATE NOWAIT")
+            .bind(env.bob_id.as_uuid())
+            .execute(&mut *owner)
+            .await
+            .context("the assistant holds the membership while it waits")?;
+        owner.rollback().await?;
+        anyhow::Ok(())
+    };
+    let leave = json!({ "action": "leave", "circle": "family", "reason": "test" });
+    let leave = env.tool_err(&jwt, "manage_circle", leave, "PERSON_REQUIRED");
+    tokio::time::timeout(Duration::from_secs(20), async {
+        tokio::try_join!(remove, leave)
+    })
+    .await
+    .context("leaving did not wait")??;
     Ok(())
 }
 
@@ -2370,9 +2437,8 @@ pub async fn moving_locks_the_circle_first(env: &TestServer) -> Result<()> {
     let [id, _] = two_of_bob(env, "family").await?;
     let bob = env.bob_web().await?;
     let member = format!("/api/circles/family/members/{}", env.bob_role);
-    let write = Some(json!({ "role": "write" }));
-    bob.req_status(Method::PUT, &member, write, StatusCode::OK)
-        .await?;
+    let write = json!({ "role": "write" });
+    bob.change(Method::PUT, &member, write).await?;
     let body = shown([(id, 1)], json!({ "space": env.bob_role }));
     bob.req_status(
         Method::PUT,
@@ -2614,7 +2680,7 @@ pub async fn approvals_are_locked_in_one_order(env: &TestServer) -> Result<()> {
             shown(ids.iter().map(|id| (*id, 1)), more)
         };
         let url = format!("{RECORDS}/{action}");
-        let change = alice.req_status(method, &url, Some(body), StatusCode::OK);
+        let change = alice.change(method, &url, body);
         while_approvals_end(env, ids, change)
             .await
             .context(action)?;
@@ -2629,7 +2695,7 @@ pub async fn leaving_a_circle_locks_approvals_in_order(env: &TestServer) -> Resu
     let [home, stays] = two_of_bob(env, "family").await?;
     share_with_alice(env, stays, "owner").await?;
     let url = format!("/api/circles/family/members/{}", env.bob_role);
-    let leave = bob.req_status(Method::DELETE, &url, None, StatusCode::OK);
+    let leave = bob.change(Method::DELETE, &url, json!({}));
     while_approvals_end(env, vec![home, stays], leave).await?;
     assert_eq!(record(&bob, home).await?["space"], json!(env.bob_role));
     assert_eq!(record(&bob, stays).await?["space"], "family");

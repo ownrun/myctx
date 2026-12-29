@@ -1,6 +1,6 @@
 use jiff::Timestamp;
 pub use myctx_types::{AclRole, CircleAccess};
-use myctx_types::{AuditReason, CircleName, ShortDescription, Username};
+use myctx_types::{AuditReason, CircleName, Sha256Hex, ShortDescription, Username};
 use serde::{Deserialize, Serialize};
 
 use crate::{deserialize_opt_blank_as_none, deserialize_opt_query_bool};
@@ -61,6 +61,9 @@ pub struct UpdateCircleRequest {
     pub description: Option<ShortDescription>,
     #[serde(default)]
     pub joint_ownership: Option<bool>,
+    /// From [`ConfirmView`](super::ConfirmView), after the person confirmed it.
+    #[serde(default)]
+    pub seen: Option<Sha256Hex>,
     #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
     pub reason: Option<AuditReason>,
 }
@@ -72,11 +75,13 @@ pub struct OptionalReasonRequest {
     pub reason: Option<AuditReason>,
 }
 
+/// Restore a circle, remove a member or leave.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct RestoreCircleRequest {
+pub struct ConfirmCircleRequest {
+    /// From [`ConfirmView`](super::ConfirmView), after the person confirmed it.
     #[serde(default)]
-    pub confirm_share_sensitive: Option<bool>,
+    pub seen: Option<Sha256Hex>,
     #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
     pub reason: Option<AuditReason>,
 }
@@ -86,8 +91,9 @@ pub struct RestoreCircleRequest {
 pub struct InviteCircleMemberRequest {
     pub member: Username,
     pub role: AclRole,
+    /// From [`ConfirmView`](super::ConfirmView), after the person confirmed it.
     #[serde(default)]
-    pub confirm_share_sensitive: Option<bool>,
+    pub seen: Option<Sha256Hex>,
     #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
     pub reason: Option<AuditReason>,
 }
@@ -96,6 +102,9 @@ pub struct InviteCircleMemberRequest {
 #[serde(deny_unknown_fields)]
 pub struct SetRoleRequest {
     pub role: AclRole,
+    /// From [`ConfirmView`](super::ConfirmView), after the person confirmed it.
+    #[serde(default)]
+    pub seen: Option<Sha256Hex>,
     #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
     pub reason: Option<AuditReason>,
 }
@@ -103,8 +112,6 @@ pub struct SetRoleRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemoveCircleMemberResponse {
     pub removed: bool,
-    pub detached_document_count: i64,
-    pub detached_file_count: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub circle: Option<CircleView>,
 }

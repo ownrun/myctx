@@ -11,7 +11,7 @@ use leptos::task::spawn_local;
 use myctx_console_api::records::{ContentDocumentDetailResponse, ContentDocumentVersionsResponse};
 use myctx_types::{RecordKind, RecordUuid};
 
-use self::actions::{VersionChange, VersionChangeDialog, version_buttons};
+use self::actions::{VersionChange, VersionChangeDialog, deletes_version, version_buttons};
 use self::model::{
     BaseVersionState, changed_text, contents_change, knows_details, resolve_compare_base,
     resolve_initial_version_selection,
@@ -19,6 +19,7 @@ use self::model::{
 pub use self::model::{HistoryMode, HistoryStateUpdate};
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::diff::{VersionMetaSnapshot, compute_line_diff, compute_metadata_changes};
+use crate::pages::records::change::Questions;
 use crate::routes::{ConsoleRoute, FlashMessage};
 use crate::ui::{
     AliveGuard, DiffView, DropdownAlign, DropdownMenu, DropdownOption, DropdownSize,
@@ -67,6 +68,7 @@ pub fn HistoryPanel(
     on_auth_err: Callback<ApiClientError>,
 ) -> impl IntoView {
     let change = RwSignal::new(Option::<VersionChange>::None);
+    let questions = Questions::of_page();
     let alive = AliveGuard::new();
     let ver_gen = GenCounter::new();
     let api_store = StoredValue::new(api);
@@ -911,6 +913,7 @@ pub fn HistoryPanel(
                                                                     type="button"
                                                                     class="history-rev-diff-link"
                                                                     aria-label=format!("Restore version {vnum}")
+                                                                    disabled=move || questions.any()
                                                                     on:click=move |_| change.set(Some(VersionChange {
                                                                         record_id: document_id,
                                                                         version: vnum,
@@ -927,6 +930,8 @@ pub fn HistoryPanel(
                                                                     type="button"
                                                                     class="history-rev-diff-link"
                                                                     aria-label=format!("Delete version {vnum}")
+                                                                    aria-busy=move || deletes_version(change, vnum).then_some("true")
+                                                                    disabled=move || questions.any()
                                                                     on:click=move |_| change.set(Some(VersionChange {
                                                                         record_id: document_id,
                                                                         version: vnum,
@@ -935,7 +940,7 @@ pub fn HistoryPanel(
                                                                         readers: String::new(),
                                                                     }))
                                                                 >
-                                                                    "Delete"
+                                                                    {move || if deletes_version(change, vnum) { "Checking..." } else { "Delete" }}
                                                                 </button>
                                                             })}
                                                         </div>
