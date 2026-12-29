@@ -259,8 +259,14 @@ pub async fn update_document(
                     && let Some(key) = &external_key
                     && changes_import_key(tx, id, key.as_ref()).await?
                 {
-                    // An approval to edit does not cover this key, so do not send the assistant to ask for one.
-                    check_assistant(tx, id, false).await?;
+                    // An approval to edit does not cover this key, so do not send the assistant to ask for one. More
+                    // rights for the assistant would not help either.
+                    match check_assistant(tx, id, false).await {
+                        Err(err) if err.code() == ErrorCode::WriteAccessDenied => {
+                            return Err(AppError::person_required());
+                        }
+                        checked => checked?,
+                    }
                 }
                 let before = before?;
                 if external_key.is_some()

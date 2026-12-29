@@ -686,6 +686,11 @@ pub async fn import_keys(env: &TestServer) -> Result<()> {
     });
     env.tool_err(&alice_jwt, "save_record", detach.clone(), "PERSON_REQUIRED")
         .await?;
+    // Nor would it help to let the assistant change documents.
+    set_levels(&alice, "read", "edit").await?;
+    env.tool_err(&alice_jwt, "save_record", detach.clone(), "PERSON_REQUIRED")
+        .await?;
+    set_levels(&alice, "edit", "edit").await?;
     detach["clear_fields"] = json!(["ends_on"]);
     env.tool_err(
         &alice_jwt,
