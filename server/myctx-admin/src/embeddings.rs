@@ -1,7 +1,7 @@
 use anyhow::Result;
 use clap::{Args, Subcommand};
 use myctx_config::EmbeddingBackend;
-use myctx_options::search::embedding_profiles;
+use myctx_config::options::search::embedding_profiles;
 use myctx_schema::check_version;
 use myctx_search::embeddings::check_provider;
 use sqlx::PgPool;

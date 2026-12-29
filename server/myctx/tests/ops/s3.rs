@@ -25,9 +25,9 @@ use myctx_blobs::{
     BlobStore as _, EncryptedStore, S3Client, S3EncryptedBlobStore, compute_gen_kek_commitment,
     run_s3_provider_qualification, wrap_session_dek,
 };
+use myctx_config::options::stores;
 use myctx_config::{Config, RuntimeSecrets, StoreSecrets};
 use myctx_keyfiles::ParsedIdentities;
-use myctx_options::stores;
 use myctx_test_support::fixtures::{
     StoredBlob, TEST_OIDC_ISSUER, TestServer, attach_stored_file, encryption_toml_block,
     sha256_hex, test_s3_credentials,

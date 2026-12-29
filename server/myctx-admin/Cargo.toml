@@ -21,7 +21,6 @@ myctx-caller = { workspace = true }
 myctx-config = { workspace = true }
 myctx-db = { workspace = true }
 myctx-keyfiles = { workspace = true }
-myctx-options = { workspace = true }
 myctx-plugins = { workspace = true }
 myctx-schema = { workspace = true }
 myctx-sealing = { workspace = true }

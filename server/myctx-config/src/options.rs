@@ -1,11 +1,7 @@
-//! What does each part get from the settings?
+//! Opens the stores and makes the options of the search, which the server and the commands of the owner both need.
 //!
-//! Never knows: Requests, the database and the rights of its owner.
-//!
-//! This crate holds only what the server and the commands of the owner both need. The options of a
-//! service that only the server uses are made where the server is put together.
+//! The options of a service that only the server uses are made where the server is put together.
 
-pub mod pools;
 pub mod search;
 pub mod stores;
 
@@ -14,8 +10,8 @@ pub mod stores;
 fn test_config(
     server: &str,
     sections: &str,
-    secrets: myctx_config::RuntimeSecrets,
-) -> anyhow::Result<myctx_config::Config> {
+    secrets: crate::RuntimeSecrets,
+) -> anyhow::Result<crate::Config> {
     let toml = format!(
         r#"
 [server]
@@ -37,5 +33,5 @@ required_scopes = ["context:read"]
 {sections}
 "#
     );
-    myctx_config::Config::from_toml_and_secrets(&toml, secrets)
+    crate::Config::from_toml_and_secrets(&toml, secrets)
 }

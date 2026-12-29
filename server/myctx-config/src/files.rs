@@ -185,7 +185,7 @@ impl S3StoreConfig {
     }
 
     /// Maximum `LCB2` 1 MiB records fitting in a single S3 multipart part (including 160 B footer).
-    pub fn provider_max_chunks_per_part(&self) -> u32 {
+    pub(crate) fn provider_max_chunks_per_part(&self) -> u32 {
         let usable = self
             .provider_max_part_bytes
             .saturating_sub(LCB2_FOOTER_BYTES);
@@ -194,13 +194,13 @@ impl S3StoreConfig {
     }
 
     /// Effective single-shot upload cutoff in bytes (store override or global `files.upload_cutoff_bytes`).
-    pub fn effective_upload_cutoff_bytes(&self, files: &FilesConfig) -> u64 {
+    pub(crate) fn effective_upload_cutoff_bytes(&self, files: &FilesConfig) -> u64 {
         self.upload_cutoff_bytes
             .unwrap_or(files.upload_cutoff_bytes)
     }
 
     /// Effective `LCB2` chunks per non-final multipart part (store override or global `files.multipart_chunks_per_part`).
-    pub fn effective_chunks_per_part(&self, files: &FilesConfig) -> u32 {
+    pub(crate) fn effective_chunks_per_part(&self, files: &FilesConfig) -> u32 {
         self.chunks_per_part
             .unwrap_or(files.multipart_chunks_per_part)
     }

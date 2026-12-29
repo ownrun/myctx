@@ -2,19 +2,20 @@
 
 use std::collections::BTreeMap;
 
-use myctx_config::Config;
 use myctx_search::options::{
     BgeM3Host, EmbeddingBackend, EmbeddingMode, EncoderPlace, SearchOptions,
 };
 use myctx_types::EmbeddingProfile;
 use secrecy::SecretString;
 
+use crate::Config;
+
 pub fn search_options(config: &Config) -> SearchOptions {
     SearchOptions {
         mode: match config.embeddings.mode {
-            myctx_config::EmbeddingMode::Off => EmbeddingMode::Off,
-            myctx_config::EmbeddingMode::Fallback => EmbeddingMode::Fallback,
-            myctx_config::EmbeddingMode::Hybrid => EmbeddingMode::Hybrid,
+            crate::EmbeddingMode::Off => EmbeddingMode::Off,
+            crate::EmbeddingMode::Fallback => EmbeddingMode::Fallback,
+            crate::EmbeddingMode::Hybrid => EmbeddingMode::Hybrid,
         },
         profiles: embedding_profiles(&config.secrets.embedding_profiles),
     }
@@ -22,7 +23,7 @@ pub fn search_options(config: &Config) -> SearchOptions {
 
 /// The owner commands read only the profiles, without the other settings.
 pub fn embedding_profiles(
-    profiles: &BTreeMap<EmbeddingProfile, myctx_config::EmbeddingBackend>,
+    profiles: &BTreeMap<EmbeddingProfile, crate::EmbeddingBackend>,
 ) -> BTreeMap<EmbeddingProfile, EmbeddingBackend> {
     profiles
         .iter()
@@ -30,8 +31,8 @@ pub fn embedding_profiles(
         .collect()
 }
 
-pub fn embedding_backend(backend: &myctx_config::EmbeddingBackend) -> EmbeddingBackend {
-    use myctx_config::EmbeddingBackend as Settings;
+pub fn embedding_backend(backend: &crate::EmbeddingBackend) -> EmbeddingBackend {
+    use crate::EmbeddingBackend as Settings;
 
     match backend {
         Settings::Cloudflare {
@@ -67,13 +68,13 @@ pub fn embedding_backend(backend: &myctx_config::EmbeddingBackend) -> EmbeddingB
     }
 }
 
-fn bge_m3_host(host: myctx_config::BgeM3Host) -> BgeM3Host {
+fn bge_m3_host(host: crate::BgeM3Host) -> BgeM3Host {
     match host {
-        myctx_config::BgeM3Host::DeepInfra => BgeM3Host::DeepInfra,
-        myctx_config::BgeM3Host::Novita => BgeM3Host::Novita,
-        myctx_config::BgeM3Host::OpenRouter => BgeM3Host::OpenRouter,
-        myctx_config::BgeM3Host::OvhCloud => BgeM3Host::OvhCloud,
-        myctx_config::BgeM3Host::SiliconFlow => BgeM3Host::SiliconFlow,
+        crate::BgeM3Host::DeepInfra => BgeM3Host::DeepInfra,
+        crate::BgeM3Host::Novita => BgeM3Host::Novita,
+        crate::BgeM3Host::OpenRouter => BgeM3Host::OpenRouter,
+        crate::BgeM3Host::OvhCloud => BgeM3Host::OvhCloud,
+        crate::BgeM3Host::SiliconFlow => BgeM3Host::SiliconFlow,
     }
 }
 
@@ -82,12 +83,12 @@ mod tests {
     use std::path::Path;
 
     use anyhow::{Context as _, Result};
-    use myctx_config::{EmbeddingBackend as Settings, RuntimeSecrets};
     use rstest::rstest;
     use secrecy::ExposeSecret as _;
 
     use super::*;
-    use crate::test_config;
+    use crate::options::test_config;
+    use crate::{EmbeddingBackend as Settings, RuntimeSecrets};
 
     const ACCOUNT: &str = "0123456789abcdef0123456789abcdef";
 
@@ -105,7 +106,7 @@ mod tests {
             (
                 "hosted".parse()?,
                 Settings::BgeM3 {
-                    host: myctx_config::BgeM3Host::Novita,
+                    host: crate::BgeM3Host::Novita,
                     token_file: "/keys/novita".into(),
                 },
             ),
@@ -176,7 +177,7 @@ mod tests {
     /// Both crates name the services: one reads the names, the other writes them to the log.
     #[test]
     fn every_host_keeps_its_name() {
-        myctx_config::BgeM3Host::ALL
+        crate::BgeM3Host::ALL
             .into_iter()
             .for_each(|host| assert_eq!(bge_m3_host(host).name(), host.name()));
     }

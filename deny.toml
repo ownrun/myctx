@@ -43,7 +43,6 @@ deny = [
     "myctx-api-tests",
     "myctx-auth",
     "myctx-mcp",
-    "myctx-options",
     "myctx-plugins",
     "myctx-records",
     "myctx-requests",

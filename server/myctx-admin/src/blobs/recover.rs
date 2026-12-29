@@ -9,7 +9,7 @@ use myctx_blobs::maintenance::{
     run_recover_blob_offline,
 };
 use myctx_config::Config;
-use myctx_options::stores;
+use myctx_config::options::stores;
 use myctx_types::{BlobId, StoreId, StoreName};
 
 #[derive(Args)]

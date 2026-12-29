@@ -22,9 +22,9 @@ use myctx_blobs::maintenance::{
 };
 use myctx_blobs::test_helpers::TestTempDir;
 use myctx_blobs::{BlobStore, EncryptedStore, StoreRegistry};
+use myctx_config::options::stores;
 use myctx_config::{Config, EncryptedStoreCliConfig, EncryptedStoreCliTarget, StoreSecrets};
 use myctx_keyfiles::ParsedIdentities;
-use myctx_options::stores;
 use myctx_schema_tests::replace_db_and_creds;
 use myctx_test_support::fixtures::{
     StoredBlob, TEST_OIDC_ISSUER, TestServer, attach_stored_file, default_test_runtime_secrets,

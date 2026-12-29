@@ -37,7 +37,7 @@ issuer = "https://first.example.com"
 client_id = "first-client"
 
 [files]
-blob_dir = "/tmp/myctx-options"
+blob_dir = "/tmp/myctx-files"
 max_blob_bytes = 9000001
 max_direct_upload_bytes = 1000002
 max_inline_image_bytes = 1000003

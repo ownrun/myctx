@@ -1,6 +1,6 @@
-//! What is set, and is it valid?
+//! What is set, is it valid, and which stores and models does it name?
 //!
-//! Never knows: What it is used for.
+//! Never knows: Requests, the database and the rights of its owner.
 
 mod auth;
 mod cli_loaders;
@@ -8,6 +8,7 @@ mod defaults;
 mod duration;
 mod embeddings;
 mod files;
+pub mod options;
 mod prereqs;
 mod quotas;
 mod secrets;

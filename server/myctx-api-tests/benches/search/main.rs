@@ -11,7 +11,7 @@ use clap::Parser;
 use http::StatusCode;
 use myctx_api_tests::with_configured_server;
 use myctx_config::EmbeddingBackend;
-use myctx_options::search::embedding_backend;
+use myctx_config::options::search::embedding_backend;
 use myctx_schema_tests::{begin_role_tx, enroll_embeddings};
 use myctx_search::embeddings::model_identity;
 use myctx_test_support::fixtures::{TestServer, WebClient, json_str};

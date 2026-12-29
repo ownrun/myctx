@@ -33,7 +33,7 @@ pub enum BgeM3Host {
 }
 
 impl BgeM3Host {
-    pub const ALL: [Self; 5] = [
+    pub(crate) const ALL: [Self; 5] = [
         Self::DeepInfra,
         Self::Novita,
         Self::OpenRouter,
@@ -41,7 +41,7 @@ impl BgeM3Host {
         Self::SiliconFlow,
     ];
 
-    pub fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::DeepInfra => "deepinfra",
             Self::Novita => "novita",
@@ -94,11 +94,11 @@ fn loopback(endpoint: &url::Url) -> bool {
 }
 
 impl EmbeddingBackend {
-    pub fn accepts_protected_inputs(&self) -> bool {
+    pub(crate) fn accepts_protected_inputs(&self) -> bool {
         matches!(self, Self::OpenAiCompatible { trusted_local: true, endpoint, .. } if loopback(endpoint))
     }
 
-    pub fn is_loopback(&self) -> bool {
+    pub(crate) fn is_loopback(&self) -> bool {
         matches!(self, Self::OpenAiCompatible { endpoint, .. } if loopback(endpoint))
     }
 

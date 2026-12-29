@@ -3,14 +3,16 @@ name = "myctx-config"
 version = { workspace = true }
 edition = { workspace = true }
 license = { workspace = true }
-description = "Configuration parsing, validation, and runtime prerequisite checks for myctx"
+description = "Reads and checks the settings of myctx, and turns them into the options of its parts"
 
 [dependencies]
 anyhow = { workspace = true }
 base16ct = { workspace = true }
 base64 = { workspace = true }
 jiff = { workspace = true }
+myctx-blobs = { workspace = true }
 myctx-keyfiles = { workspace = true }
+myctx-search = { workspace = true }
 myctx-types = { workspace = true }
 secrecy = { workspace = true }
 serde = { workspace = true }

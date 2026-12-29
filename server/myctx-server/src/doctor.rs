@@ -8,6 +8,7 @@ use myctx_blobs::{
     KeyEnvelopeBackend, LocalEncryptedDirs, LocalKeyEnvelopeBackend, LocalPlaintextBlobStore,
     S3Client, S3KeyEnvelopeBackend, decrypt_gen_kek_envelope, validate_local_store_dirfd_overlaps,
 };
+use myctx_config::options::stores;
 use myctx_config::{
     ClientAuthMethod, Config, LocalEncryptedConfig, LocalPlaintextConfig, ProviderRegistrationMode,
     RecipientPolicy, S3StoreConfig, StoreConfig, StoreEncryptionConfig,
@@ -15,12 +16,11 @@ use myctx_config::{
 };
 use myctx_db::db::DbPools;
 use myctx_keyfiles::ParsedIdentities;
-use myctx_options::pools::pool_options;
-use myctx_options::stores;
 use myctx_types::StoreName;
 use secrecy::ExposeSecret as _;
 
 use crate::options::oauth_options;
+use crate::options::pool_options;
 use crate::self_check::boot_self_check;
 
 /// Outcome of one diagnostic check in `myctx doctor`.
