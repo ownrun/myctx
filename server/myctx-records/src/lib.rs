@@ -2,6 +2,7 @@
 //!
 //! Never knows: Stored bytes, other systems or lists.
 
+pub mod approved;
 pub mod documents;
 pub mod files;
 pub mod requests;

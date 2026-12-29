@@ -3,6 +3,7 @@
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use myctx_access::rights::check_assistant;
+use myctx_access::sharing::share_new;
 use myctx_access::{MemberOrder, load_document_acl_rows};
 use myctx_caller::{Caller, ErrorCode, ServiceError, VersionConflictDetails};
 use myctx_core::db::DbPools;
@@ -10,7 +11,7 @@ use myctx_core::tx::UserTx;
 use myctx_core::{Keys, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 use myctx_types::{
     CircleAccess, CircleName, DocumentBody, DocumentTitle, ExternalKey, RecordKind, RecordLevel,
-    RecordPrefix, RecordTitle, RecordUuid, SealedValue, SpaceName, UserId, Username,
+    RecordPrefix, RecordTitle, RecordUuid, SealedValue, SpaceName, Username,
 };
 use serde_json::json;
 use sqlx::Row;
@@ -381,56 +382,6 @@ fn split_key(key: Option<&ExternalKey>) -> (Option<&str>, Option<&str>) {
     }
 }
 
-async fn apply_create_only_acls(
-    tx: &mut UserTx,
-    document_id: RecordUuid,
-    create_co_owners: &[Username],
-    create_circles: &[(CircleName, CircleAccess)],
-) -> Result<(), ServiceError> {
-    for co_owner in create_co_owners {
-        let co_owner_id: Option<UserId> =
-            sqlx::query("SELECT context.resolve_user_id($1) AS user_id")
-                .bind(co_owner.as_str())
-                .fetch_one(&mut **tx)
-                .await
-                .map_err(from_sqlx)?
-                .opt_entity_uuid("user_id")?;
-        let Some(co_owner_id) = co_owner_id else {
-            return Err(ServiceError::tool(
-                ErrorCode::InvalidInput,
-                format!("Co-owner `{co_owner}` does not exist or is disabled."),
-            ));
-        };
-        sqlx::query(
-            "INSERT INTO context.record_members (record_id, user_id, role)
-             VALUES ($1::uuid, $2, 'owner')
-             ON CONFLICT (record_id, user_id) DO NOTHING",
-        )
-        .bind(document_id.as_uuid())
-        .bind(co_owner_id.as_uuid())
-        .execute(&mut **tx)
-        .await
-        .map_err(from_sqlx)?;
-    }
-
-    for (circle_name, access) in create_circles {
-        sqlx::query(
-            "INSERT INTO context.record_circles (record_id, circle, access)
-             VALUES ($1::uuid, $2, $3)
-             ON CONFLICT (record_id, circle) DO UPDATE
-               SET access = EXCLUDED.access
-               WHERE context.record_circles.access IS DISTINCT FROM EXCLUDED.access",
-        )
-        .bind(document_id.as_uuid())
-        .bind(circle_name.as_str())
-        .bind(access.as_str())
-        .execute(&mut **tx)
-        .await
-        .map_err(from_sqlx)?;
-    }
-    Ok(())
-}
-
 /// The document that the key names in this space, if there is one to update.
 async fn document_to_update(
     tx: &mut UserTx,
@@ -576,7 +527,7 @@ pub async fn upsert_document(
                 if let Some(key) = own_key {
                     set_document_key(tx, id, Some(key)).await?;
                 }
-                apply_create_only_acls(tx, id, &co_owners, &circles).await?;
+                share_new(tx, id, &co_owners, &circles).await?;
                 Ok(SavedRow {
                     document: load_saved(tx, id, true, true).await?,
                     tags_before: Vec::new(),

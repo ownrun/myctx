@@ -1,9 +1,9 @@
 use std::collections::HashMap;
 
 use myctx_access::MemberOrder;
-use myctx_access::approvals::open_approved;
 use myctx_access::circles::{list_circles, list_known_users};
 use myctx_caller::{AuthUser, ErrorCode, ServiceError};
+use myctx_records::approved::open_approved;
 use myctx_records::documents as documents_domain;
 use myctx_records::documents::history;
 use myctx_records::documents::links::DocumentLinkDetailRow;

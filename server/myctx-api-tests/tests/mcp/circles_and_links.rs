@@ -341,6 +341,45 @@ pub async fn circles_and_acls(
     assert_eq!(co_document_got["circles"][0]["circle"], "family");
     assert_eq!(co_document_got["circles"][0]["access"], "read");
 
+    // One refused share takes back the document and the shares before it.
+    env.tool_ok(
+        bob_jwt,
+        "manage_circle",
+        json!({ "action": "create", "circle": "bobs_club", "reason": "a circle without alice" }),
+    )
+    .await?;
+    for (co_owners, circle, code) in [
+        (
+            vec![env.bob_role.as_str(), "missinguser"],
+            "family",
+            "INVALID_INPUT",
+        ),
+        (
+            vec![env.bob_role.as_str()],
+            "bobs_club",
+            "SPACE_ACCESS_DENIED",
+        ),
+    ] {
+        env.tool_err(
+            alice_jwt,
+            "save_record",
+            json!({
+                "title": "Refused itinerary",
+                "co_owners": co_owners,
+                "circles": [{ "circle": "family" }, { "circle": circle }],
+                "reason": "one share is refused"
+            }),
+            code,
+        )
+        .await?;
+        let saved: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM context.records WHERE title = $1")
+                .bind("Refused itinerary")
+                .fetch_one(&env.ephemeral_admin_pool)
+                .await?;
+        assert_eq!(saved, 0, "{code}");
+    }
+
     env.tool_err(
         alice_jwt,
         "save_record",

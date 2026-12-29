@@ -5,6 +5,7 @@
 pub mod agents;
 pub mod approvals;
 pub mod circles;
+pub mod requests;
 pub mod rights;
 pub mod sharing;
 

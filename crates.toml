@@ -105,11 +105,6 @@ question = "What is there, and how does it change?"
 never_knows = "Stored bytes, other systems or lists"
 uses = ["myctx-access", "myctx-caller", "myctx-core", "myctx-types"]
 owns = ["04_records", "06_links", "07_history", "08_files", "13_quotas", "16_trash"]
-sql_exceptions."context.answer_request" = "Answers a request of an assistant. It should ask the crate of the approvals"
-sql_exceptions."context.ask_action" = "Asks the person for a change. It should ask the crate of the approvals"
-sql_exceptions."context.record_circles" = "Shares a new document. It should ask the crate of the sharing"
-sql_exceptions."context.record_members" = "Shares a new document. It should ask the crate of the sharing"
-sql_exceptions."context.take_request" = "Tells the assistant that the person allowed a change. It should ask the crate of the approvals"
 
 [crates.myctx-search]
 layer = "service"

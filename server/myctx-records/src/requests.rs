@@ -6,6 +6,7 @@ use jiff::Timestamp;
 use myctx_access::agents::{self, AgentDirectoryEntry, AgentLimits};
 use myctx_access::approvals::{self, Decided, approvals_in_tx};
 use myctx_access::circles::{self, InviteCircleMemberParams, MoveRecordsParams};
+use myctx_access::requests::{AskedAction, answer, ask};
 use myctx_access::rights::{RecordsToChange, lock_owned};
 use myctx_access::sharing::{share, unshare};
 use myctx_caller::{Caller, ErrorCode, ServiceError};
@@ -28,15 +29,6 @@ use crate::sensitive::set_sensitive_in_tx;
 
 /// The person has seen who gets access, so nothing asks again.
 const CONFIRMED: bool = true;
-
-/// What the assistant learns.
-#[derive(Debug, Clone)]
-pub struct AskedAction {
-    pub status: RequestStatus,
-    /// The end of the request or of the denial.
-    pub ends_at: Option<Timestamp>,
-    pub id: Option<QuestionUuid>,
-}
 
 /// Ask the person to let the server do something. It tries that first and undoes it, so that the person gets no
 /// question about something that cannot work.
@@ -81,48 +73,6 @@ pub fn as_person(caller: &Caller) -> Caller {
     )
 }
 
-/// Whether the person allowed exactly this a moment ago. The assistant learns that once, also if it cannot find the
-/// record any more.
-pub async fn take_request(
-    pools: &DbPools,
-    caller: &Caller,
-    action: &AssistantAction,
-) -> Result<bool, ServiceError> {
-    let action = action.clone();
-    pools
-        .with_write_tx(caller, move |tx| {
-            Box::pin(async move {
-                sqlx::query_scalar("SELECT context.take_request($1)")
-                    .bind(Json(&action))
-                    .fetch_one(&mut **tx)
-                    .await
-                    .map_err(from_sqlx)
-            })
-        })
-        .await
-}
-
-/// The ID of the assistant that calls, and whether the person limited it to a selection.
-pub async fn calling_assistant(
-    pools: &DbPools,
-    caller: &Caller,
-) -> Result<(AgentId, bool), ServiceError> {
-    pools
-        .with_read_tx(caller, |tx| {
-            Box::pin(async move {
-                let row = sqlx::query("SELECT current_setting('myctx.agent_id') AS id")
-                    .fetch_one(&mut **tx)
-                    .await
-                    .map_err(from_sqlx)?;
-                Ok((
-                    row.validated("id")?,
-                    myctx_access::only_selected_in_tx(tx).await?,
-                ))
-            })
-        })
-        .await
-}
-
 async fn call_ask(
     pools: &DbPools,
     caller: &Caller,
@@ -133,22 +83,7 @@ async fn call_ask(
     let (action, why) = (action.clone(), why.clone());
     pools
         .with_write_tx(caller, move |tx| {
-            Box::pin(async move {
-                let row = sqlx::query("SELECT * FROM context.ask_action($1, $2, $3, $4, $5)")
-                    .bind(Json(&action))
-                    .bind(to_raw_uuids(action.records()))
-                    .bind(action.circle().map(CircleName::as_str))
-                    .bind(why.as_str())
-                    .bind(create)
-                    .fetch_one(&mut **tx)
-                    .await
-                    .map_err(from_sqlx)?;
-                Ok(AskedAction {
-                    status: row.validated("status")?,
-                    ends_at: row.opt_timestamp("ends_at"),
-                    id: row.opt_entity_uuid("request_id")?,
-                })
-            })
+            Box::pin(async move { ask(tx, &action, &why, create).await })
         })
         .await
 }
@@ -247,14 +182,7 @@ pub async fn answer_request(
     let answered = pools
         .with_write_tx(caller, move |tx| {
             Box::pin(async move {
-                let action: Option<Json<AssistantAction>> =
-                    sqlx::query_scalar("SELECT context.answer_request($1, $2)")
-                        .bind(id.as_uuid())
-                        .bind(allow)
-                        .fetch_one(&mut **tx)
-                        .await
-                        .map_err(from_sqlx)?;
-                let Some(Json(action)) = action else {
+                let Some(action) = answer(tx, id, allow).await? else {
                     return Ok(false);
                 };
                 let Some(seen) = seen else {

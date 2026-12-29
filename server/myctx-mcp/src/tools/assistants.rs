@@ -1,10 +1,10 @@
 //! `manage_assistant`: what the person can also do under Assistants and Account in the console. Changes and data need
 //! their click. Another assistant is named only by its ID, so nobody can guess which ones there are.
-use myctx_access::agents::directory;
+use myctx_access::agents::{calling_assistant, directory};
 use myctx_access::approvals::{Approval, RecordRead, approvals_by_agent, record_reads};
 use myctx_caller::{AuthUser, Caller, ErrorCode, ServiceError};
 use myctx_oauth::audit::list_user_sign_ins;
-use myctx_records::requests::{as_person, calling_assistant};
+use myctx_records::requests::as_person;
 use myctx_types::{
     AUDIT_ACTOR_UI, AgentId, AssistantAction, AuthScope, CircleName, NewLimits, RecordUuid,
 };

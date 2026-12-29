@@ -3,7 +3,7 @@ use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_core::db::DbPools;
 use myctx_core::tx::UserTx;
 use myctx_core::{RowEntityUuid, RowValidated, from_sqlx, to_raw_uuids};
-use myctx_types::{CircleName, RecordUuid, ShareWith, UnshareWith, Username};
+use myctx_types::{CircleAccess, CircleName, RecordUuid, ShareWith, UnshareWith, UserId, Username};
 use serde::Deserialize;
 use sqlx::Row;
 
@@ -176,6 +176,58 @@ pub async fn share(
         }
     }
     Ok(skipped)
+}
+
+/// Share a record that this transaction created, without asking for a confirmation. PostgreSQL decides whether an
+/// assistant may share it.
+pub async fn share_new(
+    tx: &mut UserTx,
+    record_id: RecordUuid,
+    co_owners: &[Username],
+    circles: &[(CircleName, CircleAccess)],
+) -> Result<(), ServiceError> {
+    for co_owner in co_owners {
+        let co_owner_id: Option<UserId> =
+            sqlx::query("SELECT context.resolve_user_id($1) AS user_id")
+                .bind(co_owner.as_str())
+                .fetch_one(&mut **tx)
+                .await
+                .map_err(from_sqlx)?
+                .opt_entity_uuid("user_id")?;
+        let Some(co_owner_id) = co_owner_id else {
+            return Err(ServiceError::tool(
+                ErrorCode::InvalidInput,
+                format!("Co-owner `{co_owner}` does not exist or is disabled."),
+            ));
+        };
+        sqlx::query(
+            "INSERT INTO context.record_members (record_id, user_id, role)
+             VALUES ($1::uuid, $2, 'owner')
+             ON CONFLICT (record_id, user_id) DO NOTHING",
+        )
+        .bind(record_id.as_uuid())
+        .bind(co_owner_id.as_uuid())
+        .execute(&mut **tx)
+        .await
+        .map_err(from_sqlx)?;
+    }
+
+    for (circle_name, access) in circles {
+        sqlx::query(
+            "INSERT INTO context.record_circles (record_id, circle, access)
+             VALUES ($1::uuid, $2, $3)
+             ON CONFLICT (record_id, circle) DO UPDATE
+               SET access = EXCLUDED.access
+               WHERE context.record_circles.access IS DISTINCT FROM EXCLUDED.access",
+        )
+        .bind(record_id.as_uuid())
+        .bind(circle_name.as_str())
+        .bind(access.as_str())
+        .execute(&mut **tx)
+        .await
+        .map_err(from_sqlx)?;
+    }
+    Ok(())
 }
 
 /// Take records away from one person or circle. The answer is those that they do not have directly.

@@ -4,13 +4,14 @@ use std::collections::HashMap;
 use jiff::Timestamp;
 use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_core::db::DbPools;
+use myctx_core::keys::sealed;
 use myctx_core::tx::UserTx;
 use myctx_core::{
-    Keys, RowEntityUuid, RowTimestamp, RowValidated, collect_entity_uuids, from_sqlx, to_raw_uuids,
+    RowEntityUuid, RowTimestamp, RowValidated, collect_entity_uuids, from_sqlx, to_raw_uuids,
 };
 use myctx_types::{
     AgentId, AgentName, ApprovalTime, AskStatus, AuditReason, AuthScope, QuestionUuid, RecordKind,
-    RecordLevel, RecordOrVersionUuid, RecordPrefix, RecordUuid, Sha256Hex, SpaceName,
+    RecordLevel, RecordOrVersionUuid, RecordPrefix, RecordUuid, SealedValue, Sha256Hex, SpaceName,
     StoredOidcIssuer, Username, VersionUuid,
 };
 use serde::Deserialize;
@@ -123,7 +124,9 @@ pub struct ApprovedRecord {
     pub version_id: VersionUuid,
     pub version: i32,
     pub title: String,
+    /// Empty while the text is only in `sealed`. `myctx-records` opens it.
     pub body: String,
+    pub sealed: Option<SealedValue>,
     pub tags: Option<Vec<String>>,
     pub starts_on: Option<Timestamp>,
     pub ends_on: Option<Timestamp>,
@@ -142,26 +145,12 @@ pub struct ApprovedRecord {
     pub replaced_at: Option<Timestamp>,
 }
 
-/// Read a record with an approval that is in force, and log it.
-pub async fn open_approved(
-    pools: &DbPools,
-    caller: &Caller,
-    id: RecordOrVersionUuid,
-    version: Option<i32>,
-) -> Result<Option<ApprovedRecord>, ServiceError> {
-    let mut tx = pools.begin_write_tx(caller).await?;
-    let approved = open_approved_in_tx(&mut tx, id, version, pools.keys()).await?;
-    tx.commit().await.map_err(from_sqlx)?;
-    Ok(approved)
-}
-
-/// [`open_approved`] in the transaction of the caller. It needs a transaction that can write, and locks the
+/// Read a record with an approval that is in force, and log it. It needs a transaction that can write, and locks the
 /// approval, so call it after a save. With an approval, a version that is not there is `NOT_FOUND`.
-pub async fn open_approved_in_tx(
+pub async fn read_approved(
     tx: &mut UserTx,
     id: RecordOrVersionUuid,
     version: Option<i32>,
-    keys: &Keys,
 ) -> Result<Option<ApprovedRecord>, ServiceError> {
     let approved: Option<ApprovedRecord> =
         sqlx::query("SELECT * FROM context.read_approved($1, $2)")
@@ -171,13 +160,13 @@ pub async fn open_approved_in_tx(
             .await
             .map_err(from_sqlx)?
             .map(|row| {
-                let record_id = row.entity_uuid("record_id")?;
                 Ok::<_, ServiceError>(ApprovedRecord {
-                    record_id,
+                    record_id: row.entity_uuid("record_id")?,
                     version_id: row.entity_uuid("version_id")?,
                     version: row.get("version"),
                     title: row.get("title"),
-                    body: keys.text(record_id, &row)?.unwrap_or_default(),
+                    body: row.get::<Option<_>, _>("body").unwrap_or_default(),
+                    sealed: sealed(&row)?,
                     tags: row.get("tags"),
                     starts_on: row.opt_timestamp("starts_on"),
                     ends_on: row.opt_timestamp("ends_on"),

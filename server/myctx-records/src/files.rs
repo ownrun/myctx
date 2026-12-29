@@ -1,7 +1,7 @@
 //! Files: records whose contents are in the file store.
 
 use jiff::Timestamp;
-use myctx_access::approvals::{ApprovedRecord, log_opened, open_approved_in_tx};
+use myctx_access::approvals::{ApprovedRecord, log_opened};
 use myctx_access::rights::check_assistant;
 use myctx_access::sharing::RecordName;
 use myctx_access::{access_role, is_sensitive};
@@ -18,6 +18,7 @@ use sqlx::Row;
 use sqlx::postgres::PgRow;
 use sqlx::types::Json;
 
+use crate::approved::open_approved_in_tx;
 use crate::documents::archive::check_edit;
 
 /// A file with one of its versions.
