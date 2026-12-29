@@ -6,7 +6,7 @@ use myctx_console_api::records::{AttachedRecordView, ChangeRecordsRequest};
 use myctx_types::{RecordKind, RecordUuid};
 
 use crate::api::{ApiClientError, ConsoleApi};
-use crate::pages::access::sharing::{AlsoFiles, shown};
+use crate::pages::records::attachments::{AlsoFiles, shown};
 use crate::routes::FlashMessage;
 use crate::ui::{AliveGuard, ConfirmDialogSpec, ConfirmModal, format_short_date_ts};
 

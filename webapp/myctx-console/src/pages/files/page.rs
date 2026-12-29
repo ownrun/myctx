@@ -21,8 +21,8 @@ use crate::api::{ApiCall, ApiClientError, ConsoleApi};
 use crate::components::{Loaded, PageFrame, RouteLink};
 use crate::pages::access::sharing::AccessPanel;
 use crate::pages::records::delete::{DeleteRecordDialog, RecordToDelete};
+use crate::pages::transfers::ReplaceTarget;
 use crate::pages::transfers::engine::UploadController;
-use crate::pages::transfers::model::ReplaceTarget;
 use crate::pages::transfers::upload_ui::UploadStagingAndProgress;
 use crate::routes::{ConsoleRoute, DocPanel, FlashMessage};
 use crate::ui::{

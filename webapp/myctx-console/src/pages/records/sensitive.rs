@@ -5,7 +5,7 @@ use leptos::task::spawn_local;
 use myctx_console_api::records::{AttachedRecordView, SetSensitiveRequest};
 use myctx_types::{RecordKind, RecordUuid};
 
-use super::offer::{AlsoFiles, shown};
+use super::attachments::{AlsoFiles, shown};
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::routes::FlashMessage;
 use crate::ui::{AliveGuard, ConfirmDialogSpec, ConfirmModal};

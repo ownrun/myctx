@@ -2,7 +2,6 @@ use myctx_console_api::records::{DocumentDetailQuery, VersionDetailQuery};
 use myctx_records::documents::compute_body_pagination;
 
 use super::*;
-use crate::search::parsing::normalize_opt_filter;
 
 #[test]
 fn detail_query_clamping_and_pagination() -> anyhow::Result<()> {
@@ -34,10 +33,6 @@ fn detail_query_clamping_and_pagination() -> anyhow::Result<()> {
         include_archived: None,
     });
     assert_eq!(max_offset.body_offset, i32::MAX - 1);
-    assert_eq!(
-        normalize_opt_filter(Some("  Школа ")).as_deref(),
-        Some("школа")
-    );
     assert_eq!(clamped_hi.max_body_chars, 100_000);
 
     // Body pagination math

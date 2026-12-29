@@ -1,3 +1,4 @@
+mod also;
 mod attach;
 mod list;
 mod model;
@@ -11,12 +12,14 @@ use myctx_console_api::auth::UploadCapabilitiesView;
 use myctx_console_api::records::ContentFileView;
 use myctx_types::{RecordUuid, SpaceName, UserId};
 
+pub(crate) use self::also::{AlsoFiles, shown};
 use self::attach::{AttachExisting, DetachDialog};
 use self::list::{AttachmentFilterToolbar, AttachmentsTable};
 use self::model::AttachmentKind;
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::components::Place;
-use crate::pages::access::sharing::{SensitiveDialog, SharingOffer, SharingOfferDialog};
+use crate::pages::access::sharing::{SharingOffer, SharingOfferDialog};
+use crate::pages::records::sensitive::SensitiveDialog;
 use crate::pages::transfers::engine::UploadController;
 use crate::pages::transfers::upload_ui::{UploadHeaderSection, UploadStagingAndProgress};
 use crate::routes::FlashMessage;

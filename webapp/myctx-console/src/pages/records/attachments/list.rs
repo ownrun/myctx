@@ -5,9 +5,9 @@ use myctx_types::RecordKind;
 
 use super::model::{AttachmentKind, count_attachment_kinds, filter_attachments};
 use crate::api::transfers::build_file_download_url;
-use crate::pages::access::sharing::SensitiveChange;
+use crate::pages::records::sensitive::SensitiveChange;
+use crate::pages::transfers::ReplaceTarget;
 use crate::pages::transfers::engine::UploadController;
-use crate::pages::transfers::model::ReplaceTarget;
 use crate::routes::{ConsoleRoute, DocPanel, FlashMessage};
 use crate::ui::{
     Icon, IconName, IconSize, InlineFilterInput, PreviewTarget, format_bytes,

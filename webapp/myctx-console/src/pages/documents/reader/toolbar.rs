@@ -11,7 +11,7 @@ use myctx_types::{RecordKind, RecordUuid, SpaceName};
 use super::model::DocPanel;
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::components::{ResolvedShellTopbar, SidebarExpandButton, TopbarSearchButton};
-use crate::pages::access::sharing::{AlsoFiles, shown};
+use crate::pages::records::attachments::{AlsoFiles, shown};
 use crate::pages::records::delete::RecordToDelete;
 use crate::pages::records::history::HistoryMode;
 use crate::routes::{ConsoleRoute, FlashMessage};

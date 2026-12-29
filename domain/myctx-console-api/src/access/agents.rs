@@ -1,7 +1,7 @@
 use jiff::Timestamp;
 use myctx_types::{
-    AclRole, AgentId, CircleName, QuestionUuid, RecordPrefix, RecordUuid, Sha256Hex, SpaceName,
-    StoredOidcIssuer,
+    AclRole, AgentId, AgentName, CircleName, QuestionUuid, RecordPrefix, RecordUuid, Sha256Hex,
+    SpaceName, StoredOidcIssuer,
 };
 pub use myctx_types::{ApprovalTime, AuthScope, RecordKind, RecordLevel};
 use serde::{Deserialize, Serialize};
@@ -63,6 +63,12 @@ pub struct AgentRecordsQuery {
     pub q: String,
     pub offset: u32,
     pub edit: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentNameRequest {
+    pub name: AgentName,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

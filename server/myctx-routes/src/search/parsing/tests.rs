@@ -17,6 +17,14 @@ fn seg(text: &str, highlight: bool) -> SnippetSegment {
 }
 
 #[test]
+fn filters_are_trimmed_and_lowercase() {
+    assert_eq!(
+        normalize_opt_filter(Some("  Школа ")).as_deref(),
+        Some("школа")
+    );
+}
+
+#[test]
 fn bold_is_stripped_and_matches_stay() {
     let segments = vec![
         seg("**Policy** for ", false),

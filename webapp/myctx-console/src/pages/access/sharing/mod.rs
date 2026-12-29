@@ -1,7 +1,6 @@
 mod assistants;
 mod model;
 mod offer;
-mod sensitive;
 #[cfg(test)]
 mod tests;
 
@@ -21,9 +20,9 @@ use myctx_types::{CircleName, RecordKind, RecordUuid, SpaceName, Username};
 use self::assistants::AssistantAccess;
 use self::model::{PendingAccessAction, merge_effective_people};
 use self::offer::ShareTarget;
-pub(crate) use self::offer::{AlsoFiles, SharingOffer, SharingOfferDialog, shown};
-pub(crate) use self::sensitive::{SensitiveChange, SensitiveDialog};
+pub(crate) use self::offer::{SharingOffer, SharingOfferDialog};
 use crate::api::{ApiClientError, ConsoleApi};
+use crate::pages::records::attachments::{AlsoFiles, shown};
 use crate::routes::{ConsoleRoute, FlashMessage};
 use crate::ui::{
     AliveGuard, ConfirmDialogSpec, ConfirmModal, DropdownAlign, DropdownMenu, DropdownOption,

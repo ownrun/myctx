@@ -1,6 +1,6 @@
 mod agents;
 mod approvals;
-pub mod circles;
+mod circles;
 pub mod sharing;
 pub mod views;
 

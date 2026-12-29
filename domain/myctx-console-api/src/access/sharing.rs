@@ -119,12 +119,6 @@ pub struct UnshareRecordsRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AgentNameRequest {
-    pub name: AgentName,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DocumentAccessSummary {
     pub members: Vec<DocumentMemberView>,
     pub circles: Vec<DocumentCircleView>,

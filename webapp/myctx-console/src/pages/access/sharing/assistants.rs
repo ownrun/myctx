@@ -2,9 +2,9 @@ use leptos::prelude::*;
 use myctx_console_api::access::{RecordAgentView, RecordReadView, RecordReader};
 use myctx_console_api::records::ContentDocumentDetailResponse;
 
-use super::sensitive::{SensitiveChange, SensitiveDialog};
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::components::{Loaded, RouteLink};
+use crate::pages::records::sensitive::{SensitiveChange, SensitiveDialog};
 use crate::routes::{ConsoleRoute, FlashMessage, SettingsRoute};
 use crate::ui::{
     Icon, IconName, IconSize, SectionHead, format_relative_future_ts, format_relative_past_ts,

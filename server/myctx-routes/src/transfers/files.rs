@@ -410,7 +410,7 @@ async fn get_api_content_file_text(
 }
 
 /// The ID of a file, or of one of its versions, as in links from before files had an ID of their own.
-pub fn parse_file_id(raw: &str) -> Result<RecordOrVersionUuid, ApiErr> {
+fn parse_file_id(raw: &str) -> Result<RecordOrVersionUuid, ApiErr> {
     raw.parse()
         .map_err(|_not_a_uuid| bad_request("Invalid file ID."))
 }

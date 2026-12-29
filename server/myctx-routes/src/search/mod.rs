@@ -1,4 +1,4 @@
-pub mod parsing;
+mod parsing;
 mod views;
 
 use std::sync::Arc;
@@ -97,7 +97,7 @@ fn plain_text(segments: &[SnippetSegment]) -> String {
     segments.iter().map(|s| s.text.as_str()).collect()
 }
 
-pub(super) fn document_list_row_to_summary(
+fn document_list_row_to_summary(
     row: DocumentListRow,
     is_search: bool,
     file_count: i64,

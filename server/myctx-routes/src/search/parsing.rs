@@ -52,7 +52,7 @@ pub const MAX_DOCUMENTS_OFFSET: i64 = 5_000;
 // Parsing, clamping & formatting helpers
 // ============================================================================
 
-pub fn normalize_opt_filter(raw: Option<&str>) -> Option<String> {
+fn normalize_opt_filter(raw: Option<&str>) -> Option<String> {
     raw.map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_lowercase)

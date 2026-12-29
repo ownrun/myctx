@@ -1,11 +1,11 @@
-pub mod download;
+mod download;
 mod files;
-pub mod form;
+mod form;
 pub mod links;
-pub mod parts;
+mod parts;
 pub mod preview;
 mod upload;
-pub mod views;
+mod views;
 
 use std::sync::Arc;
 
