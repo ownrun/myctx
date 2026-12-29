@@ -167,7 +167,6 @@ uses = [
   "myctx-types",
   "myctx-wire",
 ]
-exceptions.myctx-config = "Gets all settings with their secrets. It needs options of its own"
 exceptions.myctx-core = "Hands the pools and upload budgets to the services, until issue 396 gives these types of their own, and formats times"
 
 [crates.myctx-mcp]
@@ -184,7 +183,6 @@ uses = [
   "myctx-store",
   "myctx-types",
 ]
-exceptions.myctx-config = "Gets all settings with their secrets. It needs options of its own"
 exceptions.myctx-core = "Hands the pools to the services, until issue 396 gives these types of their own"
 
 [crates.myctx-config]

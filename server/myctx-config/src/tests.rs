@@ -632,7 +632,7 @@ fn shipped_example_configs_and_rauthy_bootstrap_are_valid() -> Result<()> {
         .with_context(|| format!("missing {}", rauthy_toml_path.display()))?;
     let rauthy_cfg = Config::from_toml_and_secrets(&rauthy_toml, minimal_secrets())?;
     assert_eq!(
-        rauthy_cfg.auth.external_as.required_scopes_param(),
+        rauthy_cfg.auth.external_as.required_scopes.join(" "),
         "context:read context:write"
     );
     let provider = rauthy_cfg.auth.external_as_provider();
@@ -2509,7 +2509,7 @@ required_scopes = ["openid"]
     );
     assert_eq!(cfg.server.public_host()?, "ctx.example.com:8443");
     assert_eq!(
-        cfg.auth.default_provider().internal_url_trimmed(),
+        cfg.auth.providers[0].internal_url_trimmed(),
         Some("http://127.0.0.1:8080")
     );
     assert_eq!(

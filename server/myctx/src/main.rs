@@ -11,6 +11,7 @@ use myctx::blobs_cli::{
     render_keys_inspect_snippet, render_keys_recover_existing_snippet, render_keys_update_hint,
 };
 use myctx::doctor::{format_zero_users_hint, run_doctor};
+use myctx::options::{file_options, oauth_options};
 use myctx::self_check::boot_self_check;
 use myctx::server::{ServerComponents, build_app};
 use myctx_admin::blobs::{
@@ -41,8 +42,6 @@ use myctx_caller::Caller;
 use myctx_config::{Config, DbRole, resolve_config_path};
 use myctx_core::db::DbPools;
 use myctx_files::FilesState;
-use myctx_http::file_options;
-use myctx_http::oauth::oauth_options;
 use myctx_keyfiles::ParsedIdentities;
 use myctx_oauth::OAuthState;
 use myctx_options::pools::pool_options;

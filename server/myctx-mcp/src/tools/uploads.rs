@@ -108,7 +108,7 @@ pub async fn create_upload_link(
         })
         .await?;
 
-    let base = deps.config.server.public_base_url_trimmed();
+    let base = &deps.options.public_base_url;
     json_success(&CreateUploadLinkOutput {
         upload_url: format!("{base}/u/{token}"),
         raw_upload_url: format!("{base}/u/{token}/raw"),

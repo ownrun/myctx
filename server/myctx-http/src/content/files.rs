@@ -166,7 +166,7 @@ pub(super) async fn open_file(
     let Ok(file_id) = raw_id.parse::<RecordOrVersionUuid>() else {
         return unavailable();
     };
-    let session = match AuthCookie::WebSession.read(&state.config, &headers) {
+    let session = match AuthCookie::WebSession.read(&state.options, &headers) {
         Some(raw) => state.oauth.verify_web_session(raw).await,
         None => Err(ConsoleSessionError::Unauthorized),
     };
