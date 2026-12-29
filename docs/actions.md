@@ -44,10 +44,10 @@ What confirms an action depends on what can go wrong:
 | --- | --- | --- | --- | --- | --- |
 | Overview, tags and prefixes | No | No | No | `GET /api/content/overview`, `GET /api/content/prefixes` | `orient` |
 | Search and browse, also what somebody shares | No | No | No, by title, tags and prefix only | `GET /api/content/records` | `search_records` |
-| Open a document | No | No | Approval | `GET /api/content/records/{id}` | `get_record` |
-| Open a file or its text | No | No | Approval | `GET /api/content/files/{id}`, `GET /api/content/files/{id}/text` | `get_file` |
+| Open a document or the text of a file | No | No | Approval | `GET /api/content/records/{id}` | `get_record` |
+| Open a file | No | No | Approval | `GET /api/content/files/{id}` | `get_record`, for links with `file_as: download` |
 | See links and attached files | No | No | No | `GET /api/content/records/{id}/relations`, `GET /api/content/records/{id}/attached` | `get_record` |
-| Read the history | No | No | Approval for one version. The list of versions stays closed | `GET /api/content/records/{id}/versions`, `GET /api/content/records/{id}/versions/{version}` | `get_record` |
+| Read the history | No | No | Approval for one version. The list of versions stays closed | `GET /api/content/records/{id}/versions`, `GET /api/content/records/{id}` | `get_record` |
 
 ### 2.2 Write
 
@@ -110,7 +110,7 @@ hides it from everybody. Only its owners still see it, in the trash.
 | --- | --- | --- |
 | `orient` | Hidden. Archived circles are shown by name | Hidden |
 | `search_records` | Hidden. `archived` adds it to the others or shows nothing else. With `shared_with` it is shown for another person or a circle, and hidden for the person's own name | Hidden |
-| `get_record`, `get_file` | Opens by ID, a document also by `external_key`, and is shown on other records | `NOT_FOUND` |
+| `get_record` | Opens by ID, a document also by `external_key`, and is shown on other records | `NOT_FOUND` |
 | `search_plugin_items` | Marked as `archived` | Left out. After the clean-up it is `dismissed` |
 | `import_plugin_items` | Changes nothing: `archived_skip`. A single mail of a sensitive conversation without an approval: `APPROVAL_REQUIRED` | `NOT_FOUND`. After the clean-up it imports it again |
 

@@ -12,16 +12,18 @@ use myctx_caller::{ErrorCode, ServiceError};
 use myctx_console_api::endpoints;
 use myctx_console_api::records::{
     ContentDocumentDetailResponse, DocumentDetailQuery, MailView, UpdateContentDocumentRequest,
+    VersionChangeView,
 };
 use myctx_records::documents as documents_domain;
-use myctx_records::documents::compute_body_pagination;
 use myctx_records::documents::save::RecordPatch;
 use myctx_records::documents::save::VersionedMutationError;
 use myctx_records::documents::{DocumentLookup, GetDocumentParams, OpenedRecord};
-use myctx_types::{AuditReason, DocumentBody, RecordPrefix, RecordTitle, RecordUuid, Tag};
+use myctx_types::{
+    AuditReason, DocumentBody, RecordKind, RecordPrefix, RecordTitle, RecordUuid, Tag, TextOf,
+};
 use serde::{Deserialize, Deserializer};
 
-use super::parsing::parse_detail_params;
+use super::parsing::text_page;
 use super::views::{attached_to_view, file_view};
 use crate::ConsoleState;
 use crate::access::views::{document_circle_view, document_member_view};
@@ -31,6 +33,7 @@ use crate::http::{
     ApiErr, ApiResult, api_error, api_error_with_code, api_json, parse_document_id, parse_query,
 };
 use crate::session::Session;
+use crate::transfers::text_of_contents;
 
 pub fn router(body_limit: usize) -> ConsoleRouter {
     ConsoleRouter::new()
@@ -43,18 +46,15 @@ pub fn router(body_limit: usize) -> ConsoleRouter {
 
 fn detail_params(
     document_id: RecordUuid,
+    requested_version: Option<i32>,
     body_offset: i32,
     max_body_chars: i32,
-    include_archived: bool,
 ) -> GetDocumentParams {
     GetDocumentParams {
-        lookup: DocumentLookup::ById {
-            id: document_id,
-            include_archived,
-        },
+        lookup: DocumentLookup::ById(document_id),
         body_offset,
         max_body_chars,
-        requested_version: None,
+        requested_version,
         member_order: MemberOrder::RoleThenUsername,
         include_links: false,
     }
@@ -66,11 +66,10 @@ fn render_detail(
         text,
         mail,
     }: OpenedRecord,
-    body_offset: i32,
+    text_offset: i32,
+    text_of: TextOf,
 ) -> ContentDocumentDetailResponse {
-    let returned_chars = text.body.chars().count();
-    let (body_total_chars, body_offset, body_truncated, next_body_offset) =
-        compute_body_pagination(body_offset, text.body_total_chars, returned_chars);
+    let next_text_offset = text.next_offset(text_offset);
     let attached_to = raw
         .file
         .iter()
@@ -83,17 +82,21 @@ fn render_detail(
         space: raw.space,
         prefix: raw.prefix,
         title: raw.title,
-        body: text.body,
-        body_total_chars,
-        body_offset,
-        body_truncated,
-        next_body_offset,
+        text: text.body,
+        text_of: (raw.kind == RecordKind::File).then_some(text_of),
+        text_truncated: next_text_offset.is_some(),
+        next_text_offset,
         tags: raw.tags,
         external_key: raw.external_key,
         starts_on: raw.starts_on,
         ends_on: raw.ends_on,
         days_left: raw.days_left,
         version: text.version,
+        change: text.change.map(|change| VersionChangeView {
+            changed_at: change.changed_at,
+            changed_by: change.changed_by,
+            change_reason: change.change_reason,
+        }),
         revision: raw.revision,
         created_at: raw.created_at,
         updated_at: raw.updated_at,
@@ -120,31 +123,58 @@ async fn get_api_content_document(
 ) -> ApiResult {
     let document_id = parse_document_id(&raw_id)?;
     let query = parse_query(query)?;
-    let params = parse_detail_params(&query);
+    let (offset, max_chars) = text_page(&query);
     let caller = session.caller().with_reason("Opened in web console");
-    let detail = detail_params(
-        document_id,
-        params.body_offset,
-        params.max_body_chars,
-        params.include_archived,
-    );
-    let opened = documents_domain::open_document(&state.records, &caller, detail).await;
-    let raw = match opened {
-        Ok(document) => document,
-        // Uniform 404 across nonexistent IDs, archived rows, and other users' private spaces.
+    let params = detail_params(document_id, query.version, offset, max_chars);
+    let opened = documents_domain::open_document(&state.records, &caller, params).await;
+    let mut opened = match opened {
+        Ok(opened) => opened,
+        // Uniform 404 across nonexistent IDs, hidden versions, and other users' private spaces.
         Err(ServiceError::Tool {
             code: ErrorCode::NotFound,
             ..
         }) => {
-            return Err(ApiErr::from(api_error(
-                StatusCode::NOT_FOUND,
-                "Document not found.",
-            )));
+            let message = match query.version {
+                Some(_) => "Version not found.",
+                None => "Document not found.",
+            };
+            return Err(ApiErr::from(api_error(StatusCode::NOT_FOUND, message)));
         }
         Err(err) => return Err(ApiErr::from(err)),
     };
 
-    let detail = render_detail(raw, params.body_offset);
+    let mut text_of = TextOf::Description;
+    let mut only_the_start = false;
+    let contents = opened
+        .record
+        .file
+        .as_ref()
+        .and_then(|file| file.contents.as_ref());
+    let found = match contents.filter(|_| query.text_of != Some(TextOf::Description)) {
+        Some(contents) => text_of_contents(&state, &caller, contents).await?,
+        None => None,
+    };
+    match found {
+        Some(found) => {
+            let start = offset as usize;
+            opened
+                .text
+                .show(&found.text, start..start + max_chars as usize);
+            text_of = TextOf::Contents;
+            only_the_start = found.only_the_start;
+        }
+        None if opened.record.kind == RecordKind::File
+            && query.text_of == Some(TextOf::Contents) =>
+        {
+            return Err(ApiErr::from(api_error(
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "This file has no text to show.",
+            )));
+        }
+        None => {}
+    }
+    let mut detail = render_detail(opened, offset, text_of);
+    detail.text_truncated |= only_the_start;
     Ok(api_json(StatusCode::OK, &detail))
 }
 
@@ -288,7 +318,7 @@ async fn patch_api_content_document(
     let req = UpdateContentDocumentRequest::try_from(raw).map_err(unprocessable_entity)?;
     let validated = validate_update_document_request(req).map_err(unprocessable_entity)?;
     let caller = session.caller().with_reason(validated.reason);
-    let params = detail_params(document_id, 0, i32::MAX, true);
+    let params = detail_params(document_id, None, 0, i32::MAX);
     let raw = documents_domain::patch_document(
         &state.records,
         &caller,
@@ -299,7 +329,7 @@ async fn patch_api_content_document(
     )
     .await
     .map_err(reload_first)?;
-    let detail = render_detail(raw, 0);
+    let detail = render_detail(raw, 0, TextOf::Description);
     Ok(api_json(StatusCode::OK, &detail))
 }
 

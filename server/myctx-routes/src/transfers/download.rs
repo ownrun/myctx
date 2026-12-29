@@ -114,11 +114,11 @@ impl<'a> ManagedBlob<'a> {
     }
 
     /// Read at most the requested prefix for a text preview, with the full length for truncation.
-    pub async fn preview(&self, limit: usize) -> Result<Option<(Vec<u8>, u64)>, ServiceError> {
+    pub async fn preview(&self, limit: usize) -> Result<Option<Vec<u8>>, ServiceError> {
         let Some(total) = self.total_size().await? else {
             return Ok(None);
         };
-        Ok(Some((self.prefix(total, limit).await?, total)))
+        self.prefix(total, limit).await.map(Some)
     }
 
     async fn prefix(&self, total: u64, limit: usize) -> Result<Vec<u8>, ServiceError> {

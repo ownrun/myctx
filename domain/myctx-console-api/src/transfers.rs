@@ -7,7 +7,7 @@ pub use myctx_types::{FileStorageKind, MultipartUploadStatus};
 use serde::{Deserialize, Serialize};
 
 use crate::access::CannotSee;
-use crate::{deserialize_opt_blank_as_none, deserialize_opt_query_bool, deserialize_opt_query_i64};
+use crate::{deserialize_opt_blank_as_none, deserialize_opt_query_bool, deserialize_opt_query_i32};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileDownloadQuery {
@@ -28,26 +28,6 @@ pub struct UploadFileQuery {
     pub sensitive: bool,
     pub replace_file_id: Option<RecordUuid>,
     pub expected_revision: Option<i32>,
-}
-
-fn deserialize_opt_query_i32<'de, D>(deserializer: D) -> Result<Option<i32>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    deserialize_opt_query_i64(deserializer)?
-        .map(|number| i32::try_from(number).map_err(serde::de::Error::custom))
-        .transpose()
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ContentFileTextResponse {
-    pub id: RecordUuid,
-    pub version: i32,
-    pub filename: String,
-    pub mime_type: String,
-    pub text: String,
-    pub truncated: bool,
-    pub total_bytes: u64,
 }
 
 /// What a new file can have besides its place, name and description. A new version keeps those of the file.

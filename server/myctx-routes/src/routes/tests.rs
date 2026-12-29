@@ -522,29 +522,6 @@ async fn patch_document_requires_session_before_reading_body() -> anyhow::Result
     Ok(())
 }
 
-#[tokio::test]
-async fn text_previews_use_the_transfer_router() -> anyhow::Result<()> {
-    use axum::body::Body;
-    use axum::http::Request;
-    use tower::ServiceExt as _;
-
-    let state = Arc::new(test_state()?);
-    let uri = format!("/api/content/files/{}/text", Uuid::now_v7());
-    let transfers = transfers::router(&state).with_state(state.clone());
-    let metadata = access::router()
-        .merge(search::router())
-        .merge(records::router(state.options.max_save_request_bytes))
-        .with_state(state);
-    for (app, status) in [
-        (transfers, StatusCode::UNAUTHORIZED),
-        (metadata, StatusCode::NOT_FOUND),
-    ] {
-        let resp = app.oneshot(Request::get(&uri).body(Body::empty())?).await?;
-        assert_eq!(resp.status(), status);
-    }
-    Ok(())
-}
-
 /// The database never answers, so only the limit for requests can end the check of the session.
 #[tokio::test]
 async fn requests_for_files_end_after_their_own_time() -> anyhow::Result<()> {
@@ -573,7 +550,7 @@ async fn requests_for_files_end_after_their_own_time() -> anyhow::Result<()> {
     };
     let id = Uuid::now_v7();
     for (method, uri) in [
-        ("GET", format!("/api/content/files/{id}/text")),
+        ("GET", format!("/api/content/files/{id}")),
         ("POST", "/api/content/files/multipart/init".to_owned()),
     ] {
         let response = app.clone().oneshot(request(method, uri)?);

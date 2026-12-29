@@ -165,14 +165,14 @@ impl EditorState {
         Self {
             editing: false,
             sensitive: doc.sensitive,
-            body_editable: !doc.body_truncated,
+            body_editable: !doc.text_truncated,
             acked_revision: doc.revision,
             acked_title: doc.title.clone(),
-            acked_body: doc.body.clone(),
+            acked_body: doc.text.clone(),
             acked_tags: doc.tags.clone(),
             acked_place_and_dates: PlaceAndDates::of(doc),
             draft_title: doc.title.clone(),
-            draft_body: doc.body.clone(),
+            draft_body: doc.text.clone(),
             draft_tags: doc.tags.clone(),
             draft_place_and_dates: PlaceAndDates::of(doc),
             tags_modified: false,
@@ -188,13 +188,13 @@ impl EditorState {
     pub fn enter_edit(&mut self, doc: &ContentDocumentDetailResponse) {
         self.editing = true;
         self.sensitive = doc.sensitive;
-        self.body_editable = !doc.body_truncated;
+        self.body_editable = !doc.text_truncated;
         self.acked_revision = doc.revision;
         self.acked_title = doc.title.clone();
-        self.acked_body = doc.body.clone();
+        self.acked_body = doc.text.clone();
         self.acked_tags = doc.tags.clone();
         self.draft_title = doc.title.clone();
-        self.draft_body = doc.body.clone();
+        self.draft_body = doc.text.clone();
         self.draft_tags = doc.tags.clone();
         self.acked_place_and_dates = PlaceAndDates::of(doc);
         self.draft_place_and_dates = self.acked_place_and_dates.clone();
@@ -421,8 +421,8 @@ impl EditorState {
         self.sensitive = updated.sensitive;
         self.acked_revision = updated.revision;
         self.acked_title = updated.title.clone();
-        if !updated.body_truncated {
-            self.acked_body = updated.body.clone();
+        if !updated.text_truncated {
+            self.acked_body = updated.text.clone();
             self.body_editable = true;
         }
         self.acked_tags = updated.tags.clone();
@@ -700,17 +700,17 @@ mod tests {
             space: myctx_types::SpaceName::try_new("personal")?,
             prefix: myctx_types::RecordPrefix::default(),
             title: "Original title".to_string(),
-            body: "First 50000 chars".to_string(),
-            body_total_chars: if truncated { 70_000 } else { 17 },
-            body_offset: 0,
-            body_truncated: truncated,
-            next_body_offset: truncated.then_some(50_000),
+            text: "First 50000 chars".to_string(),
+            text_of: None,
+            text_truncated: truncated,
+            next_text_offset: truncated.then_some(50_000),
             tags: vec!["review".to_string()],
             external_key: None,
             starts_on: None,
             ends_on: None,
             days_left: None,
             version: 1,
+            change: None,
             revision,
             created_at: Timestamp::UNIX_EPOCH,
             updated_at: Timestamp::UNIX_EPOCH,
@@ -779,7 +779,7 @@ mod tests {
         // PATCH 1 succeeds and advances server to v8 -> immediately emits PATCH 2 at v8.
         let mut v8 = doc.clone();
         v8.revision = 8;
-        v8.body = "Draft 1".to_string();
+        v8.text = "Draft 1".to_string();
         let second = ed.on_save_ok(rev1, &v8);
         assert!(second.is_some());
         assert_eq!(ed.banner, SaveBanner::Saving);
@@ -795,7 +795,7 @@ mod tests {
         // PATCH 2 completes -> now transitions to Saved.
         let mut v9 = v8;
         v9.revision = 9;
-        v9.body = "Draft 2".to_string();
+        v9.text = "Draft 2".to_string();
         assert!(ed.on_save_ok(rev2, &v9).is_none());
         assert_eq!(ed.banner, SaveBanner::Saved);
         assert_eq!(ed.acked_revision, 9);
@@ -851,7 +851,7 @@ mod tests {
         // Edit A -> B and start PATCH, which times out ambiguously while user reverts draft to A.
         ed.set_body("Body B".to_string());
         assert!(ed.begin_save().is_some());
-        ed.set_body(doc.body.clone());
+        ed.set_body(doc.text.clone());
         ed.on_save_err(false, "Request timed out".to_string(), true);
 
         assert!(ed.unresolved_ambiguous);
@@ -871,7 +871,7 @@ mod tests {
         // Reloading authoritative server state clears the unresolved ambiguous flag.
         let mut server_doc = doc.clone();
         server_doc.revision = 4;
-        server_doc.body = "Body B".to_string();
+        server_doc.text = "Body B".to_string();
         ed.reload_from_document(&server_doc);
         assert!(!ed.unresolved_ambiguous);
         assert!(!ed.is_dirty());
@@ -1058,7 +1058,7 @@ mod tests {
         assert!(!truncated_ed.body_editable);
         truncated_ed.restore_backup(&backup);
         assert_eq!(truncated_ed.draft_title, "Draft title");
-        assert_eq!(truncated_ed.draft_body, truncated_doc.body);
+        assert_eq!(truncated_ed.draft_body, truncated_doc.text);
         assert_eq!(truncated_ed.draft_tags, vec!["review", "urgent"]);
 
         // Backup with `tags_modified == false` preserves existing draft tags and leaves flag false.

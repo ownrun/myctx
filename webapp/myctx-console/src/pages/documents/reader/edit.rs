@@ -268,10 +268,7 @@ impl EditorController {
                         let is_conflict = matches!(err.status, 403 | 409);
                         // Whoever changed it may have marked it as sensitive. Unknown counts as sensitive.
                         let sensitive = if is_conflict {
-                            let query = DocumentDetailQuery {
-                                include_archived: Some(true),
-                                ..DocumentDetailQuery::default()
-                            };
+                            let query = DocumentDetailQuery::default();
                             let now = client.document(self.id, &query).await;
                             if !alive_tok.load(Ordering::Acquire) {
                                 return;
@@ -382,7 +379,7 @@ impl EditorController {
         if !doc.my_access.can_write() || doc.archived_at.is_some() {
             return;
         }
-        if !doc.body_truncated {
+        if !doc.text_truncated {
             self.load_gen.bump();
             self.edit_load_gen.bump();
             self.set_active_panel.set(DocPanel::Reader);
@@ -414,9 +411,8 @@ impl EditorController {
             return;
         };
         self.set_loading_full.set(true);
-        let include_arch = doc.archived_at.is_some();
         spawn_local(async move {
-            let res = client.document_full(self.id, Some(doc), include_arch).await;
+            let res = client.document_full(self.id, None, Some(doc)).await;
             if !alive_tok.load(Ordering::Acquire) || gen_arc.load(Ordering::Acquire) != req_gen {
                 return;
             }
@@ -505,7 +501,7 @@ impl EditorController {
         };
         self.set_reloading_latest.set(true);
         spawn_local(async move {
-            let res = client.document_full(self.id, None, true).await;
+            let res = client.document_full(self.id, None, None).await;
             if !alive_tok.load(Ordering::Acquire) || gen_arc.load(Ordering::Acquire) != req_gen {
                 return;
             }
@@ -574,7 +570,7 @@ pub(super) fn EditorBanners(edit: EditorController, on_copy_body: Callback<()>) 
                                         .doc_state
                                         .get_untracked()
                                         .and_then(Result::ok)
-                                        .is_some_and(|d| d.body_truncated);
+                                        .is_some_and(|d| d.text_truncated);
                                 if needs_full_load {
                                     edit.set_recovered_draft.set(None);
                                     edit.start_edit_with_backup(Some(b));

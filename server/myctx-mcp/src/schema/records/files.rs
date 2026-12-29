@@ -1,22 +1,21 @@
 use jiff::Timestamp;
 use myctx_records::files::{FileContents, FileRow};
-use myctx_search::text::NoText;
 use myctx_types::{AclRole, FileStorageKind, RecordPrefix, RecordUuid, Sha256Hex};
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 pub const INLINE_IMAGE_MIME_TYPES: &[&str] =
     &["image/jpeg", "image/png", "image/gif", "image/webp"];
 
-#[derive(Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct GetFileInput {
-    pub id: String,
-    pub inline_image: Option<bool>,
-    /// 0 reads the text of a text file or, if current, an imported scan. Then `next_text_offset`.
-    pub text_offset: Option<u32>,
-    /// Earlier version.
-    pub version: Option<i32>,
+/// Why there is no picture to show.
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoPicture {
+    DisabledByConfig,
+    MimeNotInlineable,
+    ExceedsInlineImageLimit,
+    ExternalUriOnly,
+    /// The store is down or lost the contents.
+    Unreadable,
 }
 
 #[derive(Debug, Serialize)]
@@ -32,10 +31,10 @@ pub struct AttachedDocument {
 pub struct FileContentsInfo {
     pub version: i32,
     pub is_current: bool,
-    /// Not in `get_record`, where it is the `body`.
+    /// Missing where it is the `text`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    /// Only the start of it. The rest is the `body` in `get_record`.
+    /// Only the start of it. All of it is the `text` of `get_record` with `text_of: description`.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub description_truncated: bool,
     pub mime_type: String,
@@ -72,15 +71,23 @@ pub struct FileDetails {
     pub archived_at: Option<Timestamp>,
 }
 
+const SHOWN_DESCRIPTION: usize = 300;
+
 impl From<FileContents> for FileContentsInfo {
     fn from(contents: FileContents) -> Self {
+        // It can hold the whole text of a scan.
+        let mut description = contents.description.clone();
+        let end = description.char_indices().nth(SHOWN_DESCRIPTION);
+        if let Some((end, _)) = end {
+            description.truncate(end);
+        }
         Self {
             version: contents.version,
             is_current: contents.is_current,
             storage: contents.storage(),
             size_bytes: contents.size_bytes(),
-            description: Some(contents.description),
-            description_truncated: false,
+            description: Some(description),
+            description_truncated: end.is_some(),
             mime_type: contents.mime_type,
             checksum: contents.checksum,
             external_uri: contents.external_uri,
@@ -110,22 +117,6 @@ impl From<FileRow> for FileDetails {
     }
 }
 
-impl FileDetails {
-    const SHOWN_DESCRIPTION: usize = 300;
-
-    /// For lists. A description can hold the whole text of a scan.
-    pub fn shortened(mut self) -> Self {
-        if let Some(contents) = &mut self.contents
-            && let Some(description) = &mut contents.description
-            && let Some((end, _)) = description.char_indices().nth(Self::SHOWN_DESCRIPTION)
-        {
-            description.truncate(end);
-            contents.description_truncated = true;
-        }
-        self
-    }
-}
-
 /// A file in the details of its document.
 #[derive(Debug, Serialize)]
 pub struct FileLinkInfo {
@@ -134,52 +125,13 @@ pub struct FileLinkInfo {
     pub file: FileDetails,
 }
 
-/// A link to the contents. Empty if they are in another system.
+/// Links to the contents, for `file_as: download`.
 #[derive(Debug, Serialize)]
 pub struct DownloadInfo {
     /// For a person. Holds no token, so it needs a sign-in and access to the file.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub download_url: Option<String>,
+    pub download_url: String,
     /// For programs, with `raw_download_header` until `download_expires_at`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub raw_download_url: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub raw_download_header: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub download_expires_at: Option<Timestamp>,
-    pub inline_image_included: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub inline_image_skipped_reason: Option<&'static str>,
-}
-
-/// A part of the text of a file, for `text_offset`. Positions count characters.
-#[derive(Debug, Serialize)]
-#[serde(untagged)]
-pub enum FileTextOutput {
-    Text {
-        text: String,
-        text_offset: u32,
-        text_total_chars: usize,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        next_text_offset: Option<usize>,
-    },
-    Skipped {
-        text_skipped_reason: NoText,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        next_step: Option<&'static str>,
-    },
-}
-
-#[derive(Debug, Serialize)]
-pub struct GetFileOutput {
-    pub id: RecordUuid,
-    /// The page for the person.
-    pub console_url: String,
-    pub attached_to: Vec<AttachedDocument>,
-    #[serde(flatten)]
-    pub file: FileDetails,
-    #[serde(flatten, skip_serializing_if = "Option::is_none")]
-    pub download: Option<DownloadInfo>,
-    #[serde(flatten, skip_serializing_if = "Option::is_none")]
-    pub text: Option<FileTextOutput>,
+    pub raw_download_url: String,
+    pub raw_download_header: String,
+    pub download_expires_at: Timestamp,
 }

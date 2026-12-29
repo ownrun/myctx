@@ -3,7 +3,7 @@
 use crate::access::{
     ActionsQuery, AgentApprovalsQuery, AgentRecordsQuery, CirclesListQuery, UnsharedFilesQuery,
 };
-use crate::records::{DocumentDetailQuery, VersionDetailQuery};
+use crate::records::DocumentDetailQuery;
 use crate::search::{OverviewQuery, PrefixesQuery, RecordsQuery};
 use crate::transfers::{FileDownloadQuery, UploadFileQuery};
 
@@ -93,27 +93,16 @@ impl QueryValues for RecordsQuery {
 impl QueryValues for DocumentDetailQuery {
     fn values(&self) -> Values {
         let Self {
-            body_offset,
-            max_body_chars,
-            include_archived,
+            version,
+            text_of,
+            text_offset,
+            max_text_chars,
         } = self;
         vec![
-            ("body_offset", text(*body_offset)),
-            ("max_body_chars", text(*max_body_chars)),
-            ("include_archived", flag(*include_archived)),
-        ]
-    }
-}
-
-impl QueryValues for VersionDetailQuery {
-    fn values(&self) -> Values {
-        let Self {
-            body_offset,
-            max_body_chars,
-        } = self;
-        vec![
-            ("body_offset", text(*body_offset)),
-            ("max_body_chars", text(*max_body_chars)),
+            ("version", text(*version)),
+            ("text_of", text(*text_of)),
+            ("text_offset", text(*text_offset)),
+            ("max_text_chars", text(*max_text_chars)),
         ]
     }
 }

@@ -140,6 +140,7 @@ endpoints! {
 
     // One record, its history and links
 
+    /// Also an earlier version, and the text of a file.
     pub const GET_RECORD:
         Endpoint<RecordUuid, DocumentDetailQuery, NoBody, ContentDocumentDetailResponse> =
         Endpoint::get("/api/content/records/{id}");
@@ -149,9 +150,6 @@ endpoints! {
     pub const LIST_VERSIONS:
         Endpoint<RecordUuid, (), NoBody, ContentDocumentVersionsResponse> =
         Endpoint::get("/api/content/records/{id}/versions");
-    pub const GET_VERSION:
-        Endpoint<(RecordUuid, i32), VersionDetailQuery, NoBody, ContentVersionDetailResponse> =
-        Endpoint::get("/api/content/records/{id}/versions/{version}");
     pub const RESTORE_VERSION:
         Endpoint<(RecordUuid, i32), (), VersionMutationRequest, ContentDocumentMutationResponse> =
         Endpoint::post("/api/content/records/{id}/versions/{version}/restore");
@@ -276,9 +274,6 @@ endpoints! {
     pub const DOWNLOAD_FILE:
         Endpoint<RecordOrVersionUuid, FileDownloadQuery, NoBody, RawBytes> =
         Endpoint::get("/api/content/files/{id}");
-    pub const GET_FILE_TEXT:
-        Endpoint<RecordOrVersionUuid, FileDownloadQuery, NoBody, ContentFileTextResponse> =
-        Endpoint::get("/api/content/files/{id}/text");
     /// A whole file as a form with `file` and `description`.
     pub const UPLOAD_FILE:
         Endpoint<(), UploadFileQuery, RawBytes, UploadedFileView> =

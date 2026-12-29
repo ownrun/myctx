@@ -8,7 +8,7 @@ use std::sync::atomic::Ordering;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_console_api::records::{ContentDocumentVersionsResponse, ContentVersionDetailResponse};
+use myctx_console_api::records::{ContentDocumentDetailResponse, ContentDocumentVersionsResponse};
 use myctx_types::RecordUuid;
 
 pub(crate) use self::actions::{VersionChange, VersionChangeDialog};
@@ -53,7 +53,7 @@ pub fn HistoryPanel(
     let ver_gen = GenCounter::new();
     let api_store = StoredValue::new(api);
     let snapshot_cache =
-        StoredValue::new_local(BTreeMap::<i32, ContentVersionDetailResponse>::new());
+        StoredValue::new_local(BTreeMap::<i32, ContentDocumentDetailResponse>::new());
 
     let (versions_res, set_versions_res) =
         signal(Option::<Result<ContentDocumentVersionsResponse, ApiClientError>>::None);
@@ -61,7 +61,7 @@ pub fn HistoryPanel(
     let (compare_from, set_compare_from) = signal(initial_compare_from);
     let (view_mode, set_view_mode) = signal(initial_mode);
     let (selected_detail, set_selected_detail) =
-        signal(Option::<Result<ContentVersionDetailResponse, ApiClientError>>::None);
+        signal(Option::<Result<ContentDocumentDetailResponse, ApiClientError>>::None);
     let (base_state, set_base_state) = signal(BaseVersionState::Initial);
     let (loading_ver, set_loading_ver) = signal(false);
     let (retry_tick, set_retry_tick) = signal(0u64);
@@ -172,7 +172,7 @@ pub fn HistoryPanel(
         spawn_local(async move {
             let target = match cached_target {
                 Some(doc) => Ok(doc),
-                None => client.document_version_full(document_id, ver).await,
+                None => client.document_full(document_id, Some(ver), None).await,
             };
             if !alive_tok.load(Ordering::Acquire) || gen_arc.load(Ordering::Acquire) != req_gen {
                 return;
@@ -186,7 +186,7 @@ pub fn HistoryPanel(
                         Some(pv) => {
                             let prev_res = match cached_prev {
                                 Some(p) => Ok(p),
-                                None => client.document_version_full(document_id, pv).await,
+                                None => client.document_full(document_id, Some(pv), None).await,
                             };
                             if !alive_tok.load(Ordering::Acquire)
                                 || gen_arc.load(Ordering::Acquire) != req_gen
@@ -344,8 +344,8 @@ pub fn HistoryPanel(
             BaseVersionState::Loaded(p) => Some(*p),
             _ => None,
         };
-        let before_body = prev.as_ref().map(|p| p.body.as_str()).unwrap_or("");
-        let diff = compute_line_diff(before_body, &detail.body);
+        let before_body = prev.as_ref().map(|p| p.text.as_str()).unwrap_or("");
+        let diff = compute_line_diff(before_body, &detail.text);
         if diff.too_large {
             None
         } else {
@@ -439,13 +439,10 @@ pub fn HistoryPanel(
                                 Some(Ok(detail)) => {
                                     let base = base_state.get();
                                     let mode = view_mode.get();
-                                    let when_label = format_relative_past_ts(detail.changed_at);
-                                    let changed_iso = format_ts_iso(detail.changed_at);
+                                    let reason = detail.change.as_ref().and_then(|change| change.change_reason.clone());
                                     let is_cur = detail.version == current_version;
                                     if mode == HistoryMode::Snapshot {
-                                        let body_is_empty = detail.body.trim().is_empty();
-                                        let body_sig = Signal::derive(move || detail.body.clone());
-                                        let _ = body_is_empty;
+                                        let body_sig = Signal::derive(move || detail.text.clone());
                                         view! {
                                             <>
                                                 <div class="history-doc-bar">
@@ -453,12 +450,18 @@ pub fn HistoryPanel(
                                                         <strong>{format!("v{}", detail.version)}</strong>
                                                         {is_cur.then(|| view! { <span class="history-rev-badge">"Current"</span> })}
                                                         <span aria-hidden="true">"\u{00B7}"</span>
-                                                        <span title=changed_iso>
-                                                            {format!("{when_label} by {}", format_person(&detail.changed_by))}
-                                                        </span>
-                                                        {detail.change_reason.as_ref().map(|r| view! {
+                                                        {detail.change.as_ref().map(|change| view! {
+                                                            <span title=format_ts_iso(change.changed_at)>
+                                                                {format!(
+                                                                    "{} by {}",
+                                                                    format_relative_past_ts(change.changed_at),
+                                                                    format_person(&change.changed_by),
+                                                                )}
+                                                            </span>
+                                                        })}
+                                                        {reason.map(|reason| view! {
                                                             <span aria-hidden="true">"\u{00B7}"</span>
-                                                            <span class="history-doc-bar-reason">{r.clone()}</span>
+                                                            <span class="history-doc-bar-reason">{reason}</span>
                                                         })}
                                                     </div>
                                                     <button
@@ -476,9 +479,9 @@ pub fn HistoryPanel(
                                                     <div class="reader-title-row">
                                                         <h1>{detail.title.clone()}</h1>
                                                     </div>
-                                                    {detail.tags.clone().filter(|tags| !tags.is_empty()).map(|tags| view! {
+                                                    {(!detail.tags.is_empty()).then(|| view! {
                                                         <div class="history-doc-tags">
-                                                            {tags.iter().map(|t| view! {
+                                                            {detail.tags.iter().map(|t| view! {
                                                                 <span class="history-doc-tag">{format!("#{t}")}</span>
                                                             }).collect_view()}
                                                         </div>
@@ -513,8 +516,8 @@ pub fn HistoryPanel(
                                                     BaseVersionState::Loaded(p) => Some(*p),
                                                     _ => None,
                                                 };
-                                                let before_body = prev.as_ref().map(|p| p.body.as_str()).unwrap_or("");
-                                                let diff = compute_line_diff(before_body, &detail.body);
+                                                let before_body = prev.as_ref().map(|p| p.text.as_str()).unwrap_or("");
+                                                let diff = compute_line_diff(before_body, &detail.text);
                                                 let added = diff.added;
                                                 let removed = diff.removed;
                                                 let meta_changes = prev.as_ref().map(|p| {
@@ -525,13 +528,13 @@ pub fn HistoryPanel(
                                                     compute_metadata_changes(
                                                         &VersionMetaSnapshot {
                                                             title: &p.title,
-                                                            tags: p.tags.as_deref().unwrap_or_default(),
+                                                            tags: &p.tags,
                                                             starts_on: p_starts.as_deref(),
                                                             ends_on: p_ends.as_deref(),
                                                         },
                                                         &VersionMetaSnapshot {
                                                             title: &detail.title,
-                                                            tags: detail.tags.as_deref().unwrap_or_default(),
+                                                            tags: &detail.tags,
                                                             starts_on: d_starts.as_deref(),
                                                             ends_on: d_ends.as_deref(),
                                                         },
@@ -560,9 +563,9 @@ pub fn HistoryPanel(
                                                                         </span>
                                                                     </>
                                                                 })}
-                                                                {detail.change_reason.as_ref().map(|r| view! {
+                                                                {reason.map(|reason| view! {
                                                                     <span aria-hidden="true">"\u{00B7}"</span>
-                                                                    <span class="history-doc-bar-reason">{r.clone()}</span>
+                                                                    <span class="history-doc-bar-reason">{reason}</span>
                                                                 })}
                                                             </div>
                                                             <button
@@ -578,7 +581,7 @@ pub fn HistoryPanel(
 
                                                         <header class="reader-doc-header">
                                                             <div class="reader-title-row">
-                                                                <h1>{detail.title.clone()}</h1>
+                                                                <h1>{detail.title}</h1>
                                                             </div>
                                                         </header>
 

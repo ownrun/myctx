@@ -107,10 +107,10 @@ pub async fn a_long_text(env: &TestServer) -> Result<()> {
         .tool_ok(
             &jwt,
             "get_record",
-            json!({ "id": id, "body_offset": body.len() - 10 }),
+            json!({ "id": id, "text_offset": body.len() - 10 }),
         )
         .await?;
-    assert_eq!(end["body"], "lighthouse");
+    assert_eq!(end["text"], "lighthouse");
 
     let path = format!("/api/content/records/{id}");
     let change = json!({ "expected_revision": 1, "body": format!("{body} keeper") });
@@ -118,8 +118,8 @@ pub async fn a_long_text(env: &TestServer) -> Result<()> {
         .req_status(Method::PATCH, &path, Some(change), StatusCode::OK)
         .await?;
     let changed: Value = response.json().await?;
-    assert_eq!(changed["body_truncated"], false);
-    assert!(json_str(&changed, "body")?.ends_with("lighthouse keeper"));
+    assert_eq!(changed["text_truncated"], false);
+    assert!(json_str(&changed, "text")?.ends_with("lighthouse keeper"));
     Ok(())
 }
 
@@ -279,7 +279,7 @@ pub async fn assistants_mark_as_sensitive(env: &TestServer) -> Result<()> {
     let shown = alice
         .get_json(&format!("/api/content/records/{id}"))
         .await?;
-    assert_eq!(shown["body"], "PIN 4826");
+    assert_eq!(shown["text"], "PIN 4826");
     env.tool_err(&jwt, "save_record", secret, "APPROVAL_REQUIRED")
         .await?;
     let upload = json!({
@@ -439,7 +439,7 @@ pub async fn earlier_versions_come_back(env: &TestServer) -> Result<()> {
         json!({ "id": id, "revision": 3, "changed": true })
     );
     let shown = env.tool_ok(&jwt, "get_record", json!({ "id": id })).await?;
-    assert_eq!(shown["body"], "Two eggs");
+    assert_eq!(shown["text"], "Two eggs");
 
     // For a sensitive one it needs an approval to edit, and PostgreSQL still gets no readable text.
     let alice = env.alice_web().await?;
@@ -479,7 +479,7 @@ pub async fn earlier_versions_come_back(env: &TestServer) -> Result<()> {
     );
     let shown = alice.get_json(&path).await?;
     assert_eq!(
-        (&shown["body"], &shown["sensitive"]),
+        (&shown["text"], &shown["sensitive"]),
         (&json!("Three eggs"), &json!(true))
     );
     assert_eq!(tables_with(env, "Three eggs").await?, [""; 0]);
@@ -545,9 +545,9 @@ pub async fn sensitive_records_need_an_approval(env: &TestServer) -> Result<()> 
         assert_eq!(saved["earlier_versions_kept"], true, "{saved}");
         assert!(!saved.to_string().contains("new"), "{saved}");
         let shown = alice
-            .get_json(&format!("/api/content/records/{id}"))
+            .get_json(&format!("/api/content/records/{id}?text_of=description"))
             .await?;
-        assert_eq!(shown["body"], "new");
+        assert_eq!(shown["text"], "new");
         assert_eq!(shown["version"], 2);
     }
     let saved = env.tool_ok(&jwt, "save_record", keyed).await?;
@@ -584,20 +584,22 @@ pub async fn sensitive_records_need_an_approval(env: &TestServer) -> Result<()> 
                 StatusCode::OK,
             )
             .await?;
-        assert_eq!(saved["body"], "By Bob");
+        assert_eq!(saved["text"], "By Bob");
     }
     // The owner and the approved assistant can still open the text before, and PostgreSQL never got it.
     for id in [document, file] {
-        let version = json!({ "id": id, "version": 2 });
+        let version = json!({ "id": id, "version": 2, "text_of": "description" });
         let approved = env.tool_ok(&jwt, "get_record", version.clone()).await?;
-        assert_eq!(approved["body"], "new", "{approved}");
+        assert_eq!(approved["text"], "new", "{approved}");
         let shown = alice
-            .get_json(&format!("/api/content/records/{id}/versions/2"))
+            .get_json(&format!(
+                "/api/content/records/{id}?version=2&text_of=description"
+            ))
             .await?;
-        assert_eq!(shown["body"], "new", "{shown}");
+        assert_eq!(shown["text"], "new", "{shown}");
         let withheld = env.tool_ok(&other, "get_record", version).await?;
         assert_eq!(withheld["needs_approval"], true, "{withheld}");
-        assert!(withheld.get("body").is_none(), "{withheld}");
+        assert!(withheld.get("text").is_none(), "{withheld}");
     }
     let readable: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM context.record_versions WHERE record_id = ANY($1) AND body <> ''",
@@ -991,7 +993,7 @@ pub async fn console_edits(env: &TestServer) -> Result<()> {
         (&json!(2), &json!(2))
     );
     assert_eq!(
-        (&saved["title"], &saved["body"]),
+        (&saved["title"], &saved["text"]),
         (&json!("front.png"), &json!("Front side"))
     );
     assert_eq!(
@@ -1102,7 +1104,7 @@ pub async fn versions(env: &TestServer) -> Result<()> {
 
     let bob_v1_body: Value = bob
         .get_status(
-            &format!("/api/content/records/{ver_document_id}/versions/1"),
+            &format!("/api/content/records/{ver_document_id}?version=1"),
             StatusCode::NOT_FOUND,
         )
         .await?
@@ -1110,7 +1112,7 @@ pub async fn versions(env: &TestServer) -> Result<()> {
         .await?;
     let bob_missing_ver_body: Value = bob
         .get_status(
-            &format!("/api/content/records/{}/versions/1", Uuid::now_v7()),
+            &format!("/api/content/records/{}?version=1", Uuid::now_v7()),
             StatusCode::NOT_FOUND,
         )
         .await?
@@ -1123,18 +1125,16 @@ pub async fn versions(env: &TestServer) -> Result<()> {
 
     let bob_v3_txt = bob
         .get_status(
-            &format!(
-                "/api/content/records/{ver_document_id}/versions/3?body_offset=0&max_body_chars=1000"
-            ),
+            &format!("/api/content/records/{ver_document_id}?version=3"),
             StatusCode::OK,
         )
         .await?
         .text()
         .await?;
-    assert!(!bob_v3_txt.contains("changed_from"));
     let bob_v3: Value = serde_json::from_str(&bob_v3_txt)?;
     assert_eq!(bob_v3["version"], 3);
-    assert!(json_str(&bob_v3, "body")?.contains("Version 3 post-share revision"));
+    assert_eq!(bob_v3["change"]["change_reason"], "test");
+    assert!(json_str(&bob_v3, "text")?.contains("Version 3 post-share revision"));
 
     // Going back adds a version. Bob can go back only to what he can see.
     let restore =
@@ -1162,7 +1162,7 @@ pub async fn versions(env: &TestServer) -> Result<()> {
     let path = format!("/api/content/records/{ver_document_id}");
     let shown = alice.get_json(&path).await?;
     assert_eq!(shown["version"], 5);
-    assert!(json_str(&shown, "body")?.contains(pre_share_secret_draft));
+    assert!(json_str(&shown, "text")?.contains(pre_share_secret_draft));
     assert_eq!(shown["tags"], json!(["draft"]));
     assert!(json_str(&shown, "ends_on")?.starts_with("2028-06-15"));
 
@@ -1187,7 +1187,7 @@ pub async fn versions(env: &TestServer) -> Result<()> {
     alice
         .set_sensitive(&ver_document_id.to_string(), true)
         .await?;
-    bob.get_status(&format!("{path}/versions/2"), StatusCode::OK)
+    bob.get_status(&format!("{path}?version=2"), StatusCode::OK)
         .await?;
     let reads = alice.get_json(&format!("{path}/reads")).await?;
     assert_eq!(reads[0]["person"], env.bob_role, "{reads}");
@@ -1271,7 +1271,7 @@ pub async fn versions_of_a_file(env: &TestServer) -> Result<()> {
     alice.post_json(&restore, edited, StatusCode::OK).await?;
     let shown = bob.get_json(&path).await?;
     assert_eq!(
-        (&shown["title"], &shown["body"]),
+        (&shown["title"], &shown["text"]),
         (&json!("lease.png"), &json!(""))
     );
     assert_eq!((&shown["version"], &shown["tags"]), (&json!(5), &json!([])));
@@ -1285,7 +1285,7 @@ pub async fn versions_of_a_file(env: &TestServer) -> Result<()> {
         .await?;
     let shown = alice.get_json(&path).await?;
     assert_eq!(
-        (&shown["title"], &shown["body"], &shown["tags"]),
+        (&shown["title"], &shown["text"], &shown["tags"]),
         (&json!("flat.pdf"), &json!("The flat"), &json!(["home"]))
     );
     assert!(shown["ends_on"].is_string(), "{shown}");
@@ -1384,7 +1384,7 @@ async fn verify_console_edits(
     let saved: Value = success.json().await?;
     assert_eq!(saved["version"], version + 1);
     assert_eq!(saved["title"], title);
-    assert_eq!(saved["body"], body);
+    assert_eq!(saved["text"], body);
     assert_eq!(saved["tags"], before["tags"]);
     let stale: Value = conflict.json().await?;
     assert_eq!(stale["code"], "version_conflict");
@@ -1494,9 +1494,9 @@ async fn verify_successive_edits(
     let latest = second?;
     assert_eq!(saved["version"], version + 1);
     assert_eq!(saved["title"], "First committed");
-    assert_eq!(saved["body"], "A");
+    assert_eq!(saved["text"], "A");
     assert_eq!(latest["version"], version + 2);
     assert_eq!(latest["title"], "Next committed");
-    assert_eq!(latest["body"], "B");
+    assert_eq!(latest["text"], "B");
     Ok(())
 }

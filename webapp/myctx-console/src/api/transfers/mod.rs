@@ -6,8 +6,8 @@ use std::pin::Pin;
 use myctx_console_api::endpoint::EmptyJson;
 use myctx_console_api::endpoints;
 use myctx_console_api::transfers::{
-    ContentFileTextResponse, FileDownloadQuery, MultipartInitRequest, MultipartInitResponse,
-    MultipartPartResponse, MultipartStatusResponse, UploadFileQuery, UploadedFileView,
+    FileDownloadQuery, MultipartInitRequest, MultipartInitResponse, MultipartPartResponse,
+    MultipartStatusResponse, UploadFileQuery, UploadedFileView,
 };
 use myctx_types::{RecordUuid, UploadFilename, UploadUuid};
 use web_sys::{AbortSignal, Blob};
@@ -73,21 +73,6 @@ impl IntoFuture for UploadCall {
 }
 
 impl ConsoleApi {
-    pub fn file_text_preview(
-        &self,
-        file_id: RecordUuid,
-        version: Option<i32>,
-    ) -> ApiCall<ContentFileTextResponse> {
-        let query = FileDownloadQuery {
-            version,
-            inline: None,
-        };
-        self.call(
-            ApiRequest::get(endpoints::GET_FILE_TEXT, file_id.into(), &query)
-                .route_group(RouteGroup::File),
-        )
-    }
-
     pub fn upload_file(&self, target: UploadTarget, file: &web_sys::File) -> UploadCall {
         UploadCall {
             client: self.clone(),

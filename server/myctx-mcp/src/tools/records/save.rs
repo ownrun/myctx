@@ -123,7 +123,7 @@ async fn update_existing_document(
     let expected_revision = input.expected_revision.ok_or_else(|| {
         ServiceError::tool(
             ErrorCode::InvalidInput,
-            "`expected_revision` is required when updating a document or file (call `get_record` or `get_file` first).",
+            "`expected_revision` is required when updating a document or file (call `get_record` first).",
         )
     })?;
     if expected_revision < 1 {

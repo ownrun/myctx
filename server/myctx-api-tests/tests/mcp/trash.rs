@@ -44,11 +44,12 @@ async fn trash(web: &WebClient<'_>) -> Result<Vec<Value>> {
 pub async fn records_in_the_trash(env: &TestServer) -> Result<()> {
     let (alice, bob) = (env.alice_web().await?, env.bob_web().await?);
     let (alice_jwt, bob_jwt) = (env.alice_jwt()?, env.bob_jwt()?);
+    let tool = "get_record";
     let cases = [
-        (RecordKind::Document, "Boiler", "get_record"),
-        (RecordKind::File, "boiler.txt", "get_file"),
+        (RecordKind::Document, "Boiler"),
+        (RecordKind::File, "boiler.txt"),
     ];
-    for (number, (kind, title, tool)) in cases.into_iter().enumerate() {
+    for (number, (kind, title)) in cases.into_iter().enumerate() {
         let id = add(env, kind, title).await?;
         let path = format!("/api/content/records/{id}");
         let delete = "/api/content/records/delete";
@@ -233,7 +234,9 @@ pub async fn an_earlier_version_in_the_trash(env: &TestServer) -> Result<()> {
             .post_json(&format!("{first}/delete"), seen, StatusCode::OK)
             .await?;
 
-        alice.get_status(&first, StatusCode::NOT_FOUND).await?;
+        alice
+            .get_status(&format!("{path}?version=1"), StatusCode::NOT_FOUND)
+            .await?;
         alice.get_status(&path, StatusCode::OK).await?;
         let found = trash(&alice).await?;
         assert_eq!(found.len(), 1);
@@ -249,7 +252,9 @@ pub async fn an_earlier_version_in_the_trash(env: &TestServer) -> Result<()> {
             .post_status(&restore, json!({}), StatusCode::NOT_FOUND)
             .await?;
         alice.post_json(&restore, version, StatusCode::OK).await?;
-        alice.get_status(&first, StatusCode::OK).await?;
+        alice
+            .get_status(&format!("{path}?version=1"), StatusCode::OK)
+            .await?;
         assert_eq!(trash(&alice).await?.len(), 0);
     }
     Ok(())
@@ -441,7 +446,7 @@ pub async fn an_assistant_asks_to_delete_a_version(env: &TestServer) -> Result<(
     alice.answer_change(&refused, true).await?;
     alice.get_status(&path, StatusCode::OK).await?;
     alice
-        .get_status(&format!("{path}/versions/1"), StatusCode::NOT_FOUND)
+        .get_status(&format!("{path}?version=1"), StatusCode::NOT_FOUND)
         .await?;
     let found = trash(&alice).await?;
     assert_eq!((found.len(), &found[0]["version"]), (1, &json!(1)));
@@ -523,7 +528,7 @@ pub async fn an_assistant_cannot_tell(env: &TestServer) -> Result<()> {
     // Each tool with the fields of one call. ID stands for the record.
     let calls = [
         ("get_record", json!({ "id": "ID" })),
-        ("get_file", json!({ "id": "ID" })),
+        ("get_record", json!({ "id": "ID", "file_as": "download" })),
         ("search_records", json!({ "document_id": "ID" })),
         (
             "save_record",

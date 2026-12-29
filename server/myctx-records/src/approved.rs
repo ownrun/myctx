@@ -1,9 +1,8 @@
 //! Open what an assistant may read only because the person approved it.
 use myctx_access::approvals::{ApprovedRecord, read_approved};
 use myctx_caller::{Caller, ServiceError};
-use myctx_db::tx::UserTx;
-use myctx_db::{Keys, from_sqlx};
-use myctx_types::RecordOrVersionUuid;
+use myctx_db::from_sqlx;
+use myctx_types::RecordUuid;
 
 use crate::Records;
 
@@ -11,24 +10,14 @@ use crate::Records;
 pub async fn open_approved(
     Records { pools }: &Records,
     caller: &Caller,
-    id: RecordOrVersionUuid,
+    id: RecordUuid,
     version: Option<i32>,
 ) -> Result<Option<ApprovedRecord>, ServiceError> {
     let mut tx = pools.begin_write_tx(caller).await?;
-    let approved = open_approved_in_tx(&mut tx, id, version, pools.keys()).await?;
+    let approved = read_approved(&mut tx, id, version)
+        .await?
+        .map(|approved| approved.open(|id, sealed| pools.keys().open_text(id, sealed)))
+        .transpose()?;
     tx.commit().await.map_err(from_sqlx)?;
     Ok(approved)
-}
-
-/// [`read_approved`] with the text.
-pub(crate) async fn open_approved_in_tx(
-    tx: &mut UserTx,
-    id: RecordOrVersionUuid,
-    version: Option<i32>,
-    keys: &Keys,
-) -> Result<Option<ApprovedRecord>, ServiceError> {
-    read_approved(tx, id, version)
-        .await?
-        .map(|approved| approved.open(|id, sealed| keys.open_text(id, sealed)))
-        .transpose()
 }

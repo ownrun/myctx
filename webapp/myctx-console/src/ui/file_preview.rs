@@ -4,8 +4,7 @@ use std::sync::atomic::Ordering;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_console_api::records::{ContentFileView, PreviewKind};
-use myctx_console_api::transfers::ContentFileTextResponse;
+use myctx_console_api::records::{ContentDocumentDetailResponse, ContentFileView, PreviewKind};
 use myctx_types::{PageNumber, VersionUuid};
 
 use crate::api::transfers::build_file_download_url;
@@ -47,7 +46,8 @@ pub fn FilePreviewModal(
     let alive = AliveGuard::new();
     let text_gen = GenCounter::new();
     let api_store = StoredValue::new(api);
-    let text_cache = StoredValue::new_local(HashMap::<VersionUuid, ContentFileTextResponse>::new());
+    let text_cache =
+        StoredValue::new_local(HashMap::<VersionUuid, ContentDocumentDetailResponse>::new());
     let copy_feedback = CopyFeedback::new();
     let dialog_ref = NodeRef::<leptos::html::Div>::new();
     let close_btn_ref = NodeRef::<leptos::html::Button>::new();
@@ -59,7 +59,7 @@ pub fn FilePreviewModal(
 
     let (active_idx, set_active_idx) = signal(initial_idx);
     let (text_data, set_text_data) =
-        signal(Option::<Result<ContentFileTextResponse, ApiClientError>>::None);
+        signal(Option::<Result<ContentDocumentDetailResponse, ApiClientError>>::None);
 
     let current_target = Memo::new(move |_| {
         let idx = active_idx.get();
@@ -142,7 +142,7 @@ pub fn FilePreviewModal(
         };
         set_text_data.set(None);
         spawn_local(async move {
-            let res = client.file_text_preview(fid, Some(version)).await;
+            let res = client.file_contents(fid, version).await;
             if !alive_tok.load(Ordering::Acquire) || gen_arc.load(Ordering::Acquire) != req_gen {
                 return;
             }
@@ -320,9 +320,9 @@ pub fn FilePreviewModal(
                                             Some(Ok(resp)) => view! {
                                                 <div class="file-preview-text-wrap">
                                                     <pre class="text-preview-pre file-preview-text"><code>{resp.text}</code></pre>
-                                                    {resp.truncated.then(|| view! {
+                                                    {resp.text_truncated.then(|| view! {
                                                         <div class="preview-truncated-note tabular">
-                                                            {format!("Showing first 64 KB of {}. Download the file for complete contents.", format_bytes(resp.total_bytes))}
+                                                            "Showing the first part. Download the file for complete contents."
                                                         </div>
                                                     })}
                                                 </div>

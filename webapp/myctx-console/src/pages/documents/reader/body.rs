@@ -267,7 +267,7 @@ pub(super) fn ReaderReadContent(
                 }
                 .into_any()
             }}
-            <Show when=move || doc_state.get().and_then(Result::ok).is_some_and(|d| d.body_truncated)>
+            <Show when=move || doc_state.get().and_then(Result::ok).is_some_and(|d| d.text_truncated)>
                 <div class="reader-more">
                     <button
                         type="button"
@@ -278,10 +278,9 @@ pub(super) fn ReaderReadContent(
                             let Some(client) = api_store.try_get_value() else { return };
                             let Some(alive_tok) = alive.token() else { return };
                             let Some((req_gen, gen_arc)) = load_gen.next_token() else { return };
-                            let include_arch = doc.archived_at.is_some();
                             set_loading_full.set(true);
                             spawn_local(async move {
-                                let res = client.document_full(id, Some(doc), include_arch).await;
+                                let res = client.document_full(id, None, Some(doc)).await;
                                 if !alive_tok.load(Ordering::Acquire)
                                     || gen_arc.load(Ordering::Acquire) != req_gen
                                 {

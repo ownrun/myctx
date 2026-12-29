@@ -25,7 +25,7 @@ async fn a_note_from_one_chat_is_found_in_another(#[future] stack: Result<Stack>
         std::slice::from_ref(&saved)
     );
     let read = agent.call("get_record", json!({"id": saved})).await?;
-    assert_eq!(read["body"], body);
+    assert_eq!(read["text"], body);
     Ok(())
 }
 
@@ -123,7 +123,7 @@ async fn a_file_on_a_shared_document_stays_private_until_it_is_shared_too(
     let seen = bob.call("get_record", json!({"id": id})).await?;
     assert_eq!(seen["files"], json!([]));
     assert!(!seen.to_string().contains("map.txt"), "{seen}");
-    let refusal = bob.call_refused("get_file", json!({"id": file})).await?;
+    let refusal = bob.call_refused("get_record", json!({"id": file})).await?;
     assert_eq!(refusal, "NOT_FOUND");
 
     alice.call("manage_record_access", share(&file)).await?;
@@ -170,7 +170,9 @@ async fn search(agent: &Agent, query: &str) -> Result<Vec<Value>> {
 
 /// What the agent gets when it opens the download link of a file.
 async fn download(agent: &Agent, file: &Value) -> Result<String> {
-    let file = agent.call("get_file", json!({"id": file})).await?;
+    let file = agent
+        .call("get_record", json!({"id": file, "file_as": "download"}))
+        .await?;
     let (name, value) = text(&file, "raw_download_header")?
         .split_once(": ")
         .context("header")?;

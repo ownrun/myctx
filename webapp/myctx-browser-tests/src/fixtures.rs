@@ -21,6 +21,7 @@ use myctx_console_api::plugins::{
 use myctx_console_api::records::{
     AttachedToView, ChangedRecordsResponse, ContentDocumentDetailResponse, ContentFileView,
     OverdueTrashView, PreviewKind, RecordChangeView, TrashEntryView, TrashResponse,
+    VersionChangeView,
 };
 use myctx_console_api::search::{
     CircleSummary, ContentDocumentRelationsResponse, ContentDocumentSummary,
@@ -282,27 +283,25 @@ pub fn document_detail(
     id: RecordUuid,
     space: impl Into<String>,
     title: impl Into<String>,
-    body: impl Into<String>,
+    text: impl Into<String>,
 ) -> Result<ContentDocumentDetailResponse> {
-    let body_str = body.into();
-    let body_total_chars = i64::try_from(body_str.chars().count()).unwrap_or(0);
     Ok(ContentDocumentDetailResponse {
         id,
         kind: RecordKind::Document,
         space: SpaceName::try_new(space.into()).context("build fixture SpaceName")?,
         prefix: RecordPrefix::default(),
         title: title.into(),
-        body: body_str,
-        body_total_chars,
-        body_offset: 0,
-        body_truncated: false,
-        next_body_offset: None,
+        text: text.into(),
+        text_of: None,
+        text_truncated: false,
+        next_text_offset: None,
         tags: Vec::new(),
         external_key: None,
         starts_on: None,
         ends_on: None,
         days_left: None,
         version: 1,
+        change: None,
         revision: 1,
         created_at: DEFAULT_TIMESTAMP,
         updated_at: DEFAULT_TIMESTAMP,
@@ -318,23 +317,39 @@ pub fn document_detail(
     })
 }
 
-/// The part of the text that the server sends at once, from `body_offset` on.
-pub fn body_page(
+/// The part of the text that the server sends at once, from `text_offset` on.
+pub fn text_page(
     record: &ContentDocumentDetailResponse,
-    body_offset: Option<&str>,
+    text_offset: Option<&str>,
 ) -> Result<ContentDocumentDetailResponse> {
     const PAGE: usize = 50_000;
-    let offset: usize = body_offset.unwrap_or("0").parse()?;
-    let total = record.body.chars().count();
+    let offset: usize = text_offset.unwrap_or("0").parse()?;
+    let total = record.text.chars().count();
     let end = total.min(offset + PAGE);
     Ok(ContentDocumentDetailResponse {
-        body: record.body.chars().skip(offset).take(PAGE).collect(),
-        body_total_chars: i64::try_from(total)?,
-        body_offset: i64::try_from(offset)?,
-        body_truncated: end < total,
-        next_body_offset: (end < total).then(|| i64::try_from(end)).transpose()?,
+        text: record.text.chars().skip(offset).take(PAGE).collect(),
+        text_truncated: end < total,
+        next_text_offset: (end < total).then(|| i32::try_from(end)).transpose()?,
         ..record.clone()
     })
+}
+
+/// One version of the record, with another text.
+pub fn in_version(
+    record: &ContentDocumentDetailResponse,
+    version: i32,
+    text: &str,
+) -> ContentDocumentDetailResponse {
+    ContentDocumentDetailResponse {
+        version,
+        text: text.to_string(),
+        change: Some(VersionChangeView {
+            changed_at: DEFAULT_TIMESTAMP,
+            changed_by: "alice".to_string(),
+            change_reason: None,
+        }),
+        ..record.clone()
+    }
 }
 
 /// A document that assistants have to ask for before they read it.
@@ -869,7 +884,7 @@ mod tests {
         let doc_id = RecordUuid::from_non_nil(Uuid::from_u128(2))?;
         let detail_json = serde_json::to_string(&document_detail(doc_id, "alice", "T", "Body")?)?;
         let detail: ContentDocumentDetailResponse = serde_json::from_str(&detail_json)?;
-        assert_eq!(detail.body_total_chars, 4);
+        assert_eq!(detail.text, "Body");
 
         let rel_json = serde_json::to_string(&empty_relations_response(doc_id))?;
         let _: ContentDocumentRelationsResponse = serde_json::from_str(&rel_json)?;

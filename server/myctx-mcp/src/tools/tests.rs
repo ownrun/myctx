@@ -15,7 +15,6 @@ use crate::schema::access::sharing::{
     AclRole, ManageCircleAction, ManageCircleInput, ManageRecordAccessAction,
     ManageRecordAccessInput,
 };
-use crate::schema::records::files::GetFileInput;
 use crate::schema::records::links::{ManageRecordLinksAction, ManageRecordLinksInput};
 use crate::schema::records::manage::{ManageRecordAction, ManageRecordInput};
 use crate::schema::records::read::GetRecordInput;
@@ -134,17 +133,14 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
         assert_insufficient_scope(err, &["context:read"])?;
     }
 
+    // Only a document has an external key.
     let err = get_record(
         &deps,
         &vault_read,
         GetRecordInput {
-            id: Some(Uuid::now_v7().to_string()),
-            space: None,
-            external_key: None,
-            version: None,
-            include_versions: None,
-            body_offset: None,
-            max_body_chars: None,
+            space: Some("home".into()),
+            external_key: Some("trip".into()),
+            ..GetRecordInput::default()
         },
     )
     .await
@@ -403,19 +399,17 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
     assert_insufficient_scope(err, &["context:read", "sharing:write"])?;
 
     // 5. Files are found with either scope, and stored with the one for files
-    let err = get_file(
+    let err = get_record(
         &deps,
         &nothing,
-        GetFileInput {
-            id: Uuid::now_v7().to_string(),
-            inline_image: None,
-            text_offset: None,
-            version: None,
+        GetRecordInput {
+            id: Some(Uuid::now_v7().to_string()),
+            ..GetRecordInput::default()
         },
     )
     .await
     .err()
-    .context("get_file must reject a token without a scope")?;
+    .context("get_record must reject a token without a scope")?;
     assert_insufficient_scope(err, &["context:read"])?;
 
     let err = search_records(&deps, &nothing, SearchRecordsInput::default())

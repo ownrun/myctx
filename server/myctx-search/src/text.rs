@@ -12,10 +12,8 @@ use myctx_db::from_sqlx;
 use myctx_db::tx::UserTx;
 use myctx_records::files::FileContents;
 use myctx_records::files::text::{FileText, save_text, saved_text};
-use myctx_transfers::download::find_contents;
-use myctx_types::{
-    EffectiveScopes, FILE_EXTRACTOR_VERSION, RecordUuid, Sha256Hex, UserId, VersionUuid,
-};
+use myctx_transfers::download::{find_contents, log_unreadable};
+use myctx_types::{EffectiveScopes, FILE_EXTRACTOR_VERSION, RecordUuid, UserId, VersionUuid};
 use tokio::sync::watch;
 use uuid::Uuid;
 
@@ -53,6 +51,8 @@ pub enum NoText {
     /// Not a text file, and nothing was imported with it, as for a PDF that somebody uploaded.
     NoText,
     TooLarge,
+    /// The store is down or lost the contents.
+    Unreadable,
 }
 
 /// The text of a version that the caller may read: that of a text file, or what Paperless read from a scan.
@@ -68,12 +68,14 @@ pub async fn read_text(
             .strip_prefix("application/")
             .and_then(|kind| kind.rsplit('+').next())
             .is_some_and(|kind| matches!(kind, "json" | "xml" | "yaml" | "x-yaml"));
-    if is_text
-        && let Some(stored) = find_contents(pools, blobs, caller, file.version_id).await?
-        // With an approval, the ID of an old file means its current version, and this may be the first one.
-        && file.checksum.as_ref().map(Sha256Hex::as_str) == Some(stored.checksum.as_str())
-    {
-        let bytes = stored.read_all(MAX_TEXT as u64).await?;
+    if is_text && let Some(stored) = find_contents(pools, blobs, caller, file.version_id).await? {
+        let bytes = match stored.read_all(MAX_TEXT as u64).await {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                log_unreadable(file.version_id, err)?;
+                return Ok(Err(NoText::Unreadable));
+            }
+        };
         return Ok(bytes
             .ok_or(NoText::TooLarge)
             .and_then(|bytes| readable_text(&bytes).ok_or(NoText::NoText)));

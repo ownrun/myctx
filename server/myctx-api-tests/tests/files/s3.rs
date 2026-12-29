@@ -460,16 +460,13 @@ recipients = [{recipients_toml}]
     let png_file_id = Uuid::parse_str(png_up["id"].as_str().context("missing png file id")?)?;
     assert_eq!(png_up["size_bytes"], small_png.len() as u64);
 
-    // Verify MCP `get_file(inline_image: true)` decrypts the S3 PNG cleanly!
+    // Verify MCP `get_record(file_as: image)` decrypts the S3 PNG cleanly!
     let (is_err, png_gf, png_raw_result) = mcp_call_s3(
-        "get_file",
-        json!({
-            "id": png_file_id.to_string(),
-            "inline_image": true
-        }),
+        "get_record",
+        json!({ "id": png_file_id, "file_as": "image" }),
     )
     .await?;
-    assert!(!is_err, "get_file(inline_image) failed: {png_gf}");
+    assert!(!is_err, "get_record(file_as) failed: {png_gf}");
     let content_blocks = png_raw_result["content"]
         .as_array()
         .context("missing content array")?;
@@ -627,8 +624,9 @@ recipients = [{recipients_toml}]
     //    - Permanent coexistence: pre-existing `blob:sha256/...` + new `store:myb2/v1/...`
     // ------------------------------------------------------------------------
     let program_auth = |fid: Uuid| async move {
-        let (is_err, gf, _) = mcp_call_s3("get_file", json!({ "id": fid.to_string() })).await?;
-        assert!(!is_err, "get_file failed: {gf}");
+        let args = json!({ "id": fid, "file_as": "download" });
+        let (is_err, gf, _) = mcp_call_s3("get_record", args).await?;
+        assert!(!is_err, "get_record failed: {gf}");
         gf["raw_download_header"]
             .as_str()
             .and_then(|header| header.strip_prefix("Authorization: "))

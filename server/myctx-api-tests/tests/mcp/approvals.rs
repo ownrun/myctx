@@ -5,6 +5,7 @@ use http::{StatusCode, header};
 use myctx_test_support::fixtures::{
     FULL_MCP_SCOPES, NewFile, TestServer, WebClient, header_str, json_arr, json_str, shown,
 };
+use myctx_test_support::mocks::TINY_PNG;
 use myctx_types::{ApprovalTime, RecordUuid};
 use reqwest::Method;
 use serde_json::{Value, json};
@@ -318,9 +319,9 @@ pub async fn unidentified_apps(env: &TestServer) -> Result<()> {
     assert_eq!(status(&approved, document)?, "approved");
     let get = json!({ "id": document });
     let read = env.tool_ok(&first, "get_record", get.clone()).await?;
-    assert_eq!(read["body"], "Bank login");
+    assert_eq!(read["text"], "Bank login");
     let withheld = env.tool_ok(&second, "get_record", get).await?;
-    assert!(withheld.get("body").is_none(), "{withheld}");
+    assert!(withheld.get("text").is_none(), "{withheld}");
     let reads = alice
         .get_json(&format!("/api/content/records/{document}/reads"))
         .await?;
@@ -503,13 +504,13 @@ pub async fn levels_without_asking(env: &TestServer) -> Result<()> {
         let edit = ask(env, &jwt, &[], &[document, file]).await?;
         let (text, contents) = tokio::try_join!(
             env.tool_ok(&jwt, "get_record", json!({ "id": document })),
-            env.tool_ok(&jwt, "get_file", json!({ "id": file }))
+            env.tool_ok(&jwt, "get_record", json!({ "id": file }))
         )?;
         let opened = |id: RecordUuid| if id == document { &text } else { &contents };
-        assert_eq!(text["needs_approval"], json!(text.get("body").is_none()));
+        assert_eq!(text["needs_approval"], json!(text.get("text").is_none()));
         assert_eq!(
             contents["needs_approval"],
-            json!(contents.get("raw_download_header").is_none())
+            json!(contents.get("contents").is_none())
         );
         let level = |id: RecordUuid| {
             let hit = json_arr(&found, "records")?
@@ -775,7 +776,7 @@ pub async fn editing_below_its_level(env: &TestServer) -> Result<()> {
         let shown = alice
             .get_json(&format!("/api/content/records/{document}"))
             .await?;
-        assert_ne!(shown["body"], "Third");
+        assert_ne!(shown["text"], "Third");
         assert_eq!(files().await?, [json!(other)]);
 
         // It can still ask for a higher level.
@@ -824,6 +825,60 @@ pub async fn pages_for_the_person(env: &TestServer) -> Result<()> {
     let found = env.tool_ok(&unidentified, "orient", json!({})).await?;
     pages["plugins"] = json!(env.url("/?tab=plugins"));
     assert_eq!(found["console_pages"], pages);
+
+    // It reads a file, but does not learn who has access to it. It gets the address of the log like others.
+    let limits = json!({
+        "revision": 1, "selected": false, "level": "edit", "records": [], "circles": []
+    });
+    alice.put_status(&path, limits, StatusCode::OK).await?;
+    let scan = NewFile {
+        space: &env.alice_space,
+        filename: "scan.txt",
+        mime_type: "text/plain",
+        sensitive: false,
+        attach_to: Some(document.into_uuid()),
+    };
+    let scan = env.add_file(env.alice_id, scan, b"Seat 7").await?;
+    let circle = json!({ "name": "travel-files" });
+    alice
+        .post_json("/api/circles", circle, StatusCode::CREATED)
+        .await?;
+    for id in [scan, alone] {
+        let member =
+            json!({ "member": env.bob_role, "role": "read", "confirm_share_sensitive": true });
+        let circle = json!({
+            "circle": "travel-files", "access": "read", "confirm_share_sensitive": true
+        });
+        for (what, body) in [("members", member), ("circles", circle)] {
+            let path = format!("/api/content/records/{id}/{what}");
+            alice.post_status(&path, body, StatusCode::CREATED).await?;
+        }
+        let link = json!({ "to_id": id, "relation": "related" });
+        let path = format!("/api/content/records/{document}/links");
+        alice.post_json(&path, link, StatusCode::OK).await?;
+    }
+    let link = json!({ "to_id": alone, "relation": "related" });
+    let path = format!("/api/content/records/{scan}/links");
+    alice.post_json(&path, link, StatusCode::OK).await?;
+    let get = async |args: Value| {
+        env.tool_on_replica(config.clone(), &files, "get_record", args)
+            .await
+    };
+    let read = get(json!({ "id": scan })).await?;
+    assert_eq!(read["text"], "Seat 7");
+    assert!(read.get("log_url").is_none(), "{read}");
+    let withheld = get(json!({ "id": alone })).await?;
+    assert_eq!(withheld["needs_approval"], true);
+    [&read, &withheld].into_iter().for_each(|answer| {
+        ["members", "circles", "links"]
+            .into_iter()
+            .for_each(|key| assert!(answer.get(key).is_none(), "{key} in {answer}"));
+    });
+    assert!(json_str(&withheld, "log_url")?.contains(&alone.to_string()));
+    let hidden = get(json!({ "id": document })).await?;
+    assert_eq!(hidden["error"]["code"], "NOT_FOUND");
+    let key = json!({ "space": env.alice_space, "external_key": "trip" });
+    assert_eq!(get(key).await?["error"]["code"], "INSUFFICIENT_SCOPE");
 
     // The owner gets the address of the log without an approval.
     let ordinary = env
@@ -1055,7 +1110,7 @@ pub async fn working_on_a_selection(env: &TestServer) -> Result<()> {
     let ticket = env.tool_ok(&jwt, "upload_file", ticket).await?;
     let ticket: RecordUuid = json_str(&ticket, "id")?.parse()?;
     assert_eq!(selected().await?, sorted(&[document, second, ticket]));
-    env.tool_ok(&jwt, "get_file", json!({ "id": ticket }))
+    env.tool_ok(&jwt, "get_record", json!({ "id": ticket }))
         .await?;
 
     // Only the level changes, so the file that joined stays selected.
@@ -1323,41 +1378,80 @@ pub async fn approved_records_open(env: &TestServer) -> Result<()> {
     let alice = env.alice_web().await?;
     let records = sensitive_records(env).await?;
     let document = json!({ "id": records.document });
-    let file = json!({ "id": records.alone });
+    let file = json!({ "id": records.alone, "file_as": "download" });
     let withheld = env.tool_ok(&jwt, "get_record", document.clone()).await?;
     assert_eq!(withheld["needs_approval"], true);
     assert_eq!(withheld["title"], "Bank login");
-    ["body", "body_total_chars", "version"]
+    ["text", "text_total_chars", "version"]
         .into_iter()
         .for_each(|key| {
             assert!(withheld.get(key).is_none(), "{key} in {withheld}");
         });
-    let withheld = env.tool_ok(&jwt, "get_file", file.clone()).await?;
+    let withheld = env.tool_ok(&jwt, "get_record", file.clone()).await?;
     assert_eq!(withheld["needs_approval"], true);
-    ["description", "size_bytes", "checksum", "download_url"]
-        .into_iter()
-        .for_each(|key| {
-            assert!(withheld.get(key).is_none(), "{key} in {withheld}");
-        });
-    let asked = ask(env, &jwt, &[records.document, records.alone], &[]).await?;
+    [
+        "contents",
+        "version",
+        "text",
+        "text_of",
+        "download_url",
+        "raw_download_url",
+        "raw_download_header",
+    ]
+    .into_iter()
+    .for_each(|key| {
+        assert!(withheld.get(key).is_none(), "{key} in {withheld}");
+    });
+    let photo = NewFile {
+        space: &env.alice_space,
+        filename: "photo.png",
+        mime_type: "image/png",
+        sensitive: true,
+        attach_to: None,
+    };
+    let photo = env.add_file(env.alice_id, photo, TINY_PNG).await?;
+    let picture = async || {
+        let args = json!({ "id": photo, "file_as": "image" });
+        let (_, shown, raw) = env.call_tool(&jwt, "get_record", args).await?;
+        let blocks: Vec<Value> = json_arr(&raw, "content")?
+            .iter()
+            .map(|block| block["type"].clone())
+            .collect();
+        anyhow::Ok((shown, blocks))
+    };
+    let (withheld, blocks) = picture().await?;
+    assert_eq!(withheld["needs_approval"], true, "{withheld}");
+    assert!(withheld.get("image_skipped_reason").is_none(), "{withheld}");
+    assert_eq!(blocks, ["text"]);
+    let read_times = async |id: RecordUuid| -> Result<usize> {
+        let reads = format!("/api/content/records/{id}/reads");
+        let reads = alice.get_json(&reads).await?;
+        Ok(reads.as_array().context("reads")?.len())
+    };
+    assert_eq!(read_times(records.alone).await?, 0);
+    assert_eq!(read_times(photo).await?, 0);
+    let asked = ask(env, &jwt, &[records.document, records.alone, photo], &[]).await?;
     alice.answer(&asked, Some(ApprovalTime::OneDay)).await?;
     let opened = env.tool_ok(&jwt, "get_record", document.clone()).await?;
     assert_eq!(opened["needs_approval"], false);
-    assert_eq!(opened["body"], "Bank login");
+    assert_eq!(opened["text"], "Bank login");
     let mut page = document.clone();
     page["version"] = json!(1);
-    page["body_offset"] = json!(5);
+    page["text_offset"] = json!(5);
     let page = env.tool_ok(&jwt, "get_record", page).await?;
-    assert_eq!(page["body"], "login");
-    assert_eq!(page["body_total_chars"], 10);
+    assert_eq!(page["text"], "login");
+    assert_eq!(page["text_total_chars"], 10);
     assert_eq!(page["is_historical"], true);
     let mut missing = document.clone();
     missing["version"] = json!(9);
     env.tool_err(&jwt, "get_record", missing, "NOT_FOUND")
         .await?;
-    let opened = env.tool_ok(&jwt, "get_file", file).await?;
-    assert_eq!(opened["mime_type"], "text/plain");
+    let opened = env.tool_ok(&jwt, "get_record", file).await?;
+    assert_eq!(opened["contents"]["mime_type"], "text/plain");
     assert!(opened["raw_download_header"].is_string(), "{opened}");
+    assert_eq!(read_times(records.alone).await?, 1);
+    assert_eq!(picture().await?.1, ["text", "image"]);
+    assert_eq!(read_times(photo).await?, 1);
     let reads = format!("/api/content/records/{}/reads", records.document);
     let reads = alice.get_json(&reads).await?;
     assert_eq!(reads.as_array().map(Vec::len), Some(2), "{reads}");
@@ -1368,8 +1462,11 @@ pub async fn approved_records_open(env: &TestServer) -> Result<()> {
         .await?;
     let asked = ask(env, &jwt, &[third], &[]).await?;
     alice.answer(&asked, Some(ApprovalTime::OneDay)).await?;
-    env.tool_err(&jwt, "get_file", json!({ "id": third }), "NOT_FOUND")
-        .await?;
+    for file_as in ["image", "download"] {
+        let args = json!({ "id": third, "file_as": file_as });
+        env.tool_err(&jwt, "get_record", args, "INVALID_INPUT")
+            .await?;
+    }
     let reads = format!("/api/content/records/{third}/reads");
     assert_eq!(alice.get_json(&reads).await?, json!([]));
     let other = env.rauthy.sign_client_token(
@@ -1380,7 +1477,7 @@ pub async fn approved_records_open(env: &TestServer) -> Result<()> {
     )?;
     let withheld = env.tool_ok(&other, "get_record", document).await?;
     assert_eq!(withheld["needs_approval"], true);
-    assert!(withheld.get("body").is_none(), "{withheld}");
+    assert!(withheld.get("text").is_none(), "{withheld}");
     Ok(())
 }
 
@@ -1436,7 +1533,7 @@ pub async fn agent_names_and_limits(env: &TestServer) -> Result<()> {
     assert!(search().await?.is_empty());
     let one = limits(1, true, json!([document]), json!([]));
     alice.put_status(&path, one, StatusCode::OK).await?;
-    env.tool_err(&jwt, "get_file", open.clone(), "NOT_FOUND")
+    env.tool_err(&jwt, "get_record", open.clone(), "NOT_FOUND")
         .await?;
     assert_eq!(
         alice.get_json(&path).await?["records"][0]["id"],
@@ -1458,7 +1555,7 @@ pub async fn agent_names_and_limits(env: &TestServer) -> Result<()> {
     let both = limits(2, true, json!([document, file]), json!([]));
     alice.put_status(&path, both, StatusCode::OK).await?;
     assert_eq!(
-        env.tool_ok(&jwt, "get_file", open).await?["filename"],
+        env.tool_ok(&jwt, "get_record", open).await?["title"],
         "boiler.txt"
     );
     let picker = alice
@@ -1533,7 +1630,7 @@ pub async fn opened_records_are_recorded(env: &TestServer) -> Result<()> {
     assert_eq!(seen.as_array().map(Vec::len), Some(1), "{seen}");
     assert_eq!(seen[0]["person"], env.alice_role);
     assert_eq!(seen[0]["reader"], "console");
-    let text = format!("/api/content/files/{}/text", records.attached);
+    let text = format!("/api/content/records/{}?text_of=contents", records.attached);
     alice.get_status(&text, StatusCode::OK).await?;
     let seen = alice.get_json(&reads(records.attached)).await?;
     assert_eq!(seen.as_array().map(Vec::len), Some(1), "{seen}");

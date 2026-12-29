@@ -177,13 +177,13 @@ fn VersionRow(
         let client = file.api.get_value();
         awaited.set_value(Some(number));
         spawn_local(async move {
-            let then = client.document_version_full(id, number).await;
+            let then = client.document_full(id, Some(number), None).await;
             if !alive_tok.load(Ordering::Acquire) || awaited.get_value() != Some(number) {
                 return;
             }
             match then {
                 Ok(then) => {
-                    target.file.description = then.body;
+                    target.file.description = then.text;
                     preview.set(Some(target));
                 }
                 Err(err) if err.requires_auth_redirect() => file.on_auth_err.run(err),

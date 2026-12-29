@@ -1,4 +1,4 @@
-use myctx_console_api::records::{ContentVersionDetailResponse, ContentVersionSummary};
+use myctx_console_api::records::{ContentDocumentDetailResponse, ContentVersionSummary};
 
 pub use crate::routes::HistoryMode;
 
@@ -6,7 +6,7 @@ pub use crate::routes::HistoryMode;
 pub(super) enum BaseVersionState {
     Initial,
     HiddenEarlier,
-    Loaded(Box<ContentVersionDetailResponse>),
+    Loaded(Box<ContentDocumentDetailResponse>),
     Failed { version: i32, message: String },
 }
 

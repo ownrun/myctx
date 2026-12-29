@@ -173,7 +173,7 @@ pub async fn pages_and_versions(env: &TestServer) -> Result<()> {
     );
     let first = json!({ "id": id, "version": 1 });
     let first = env.tool_ok(&jwt, "get_record", first).await?;
-    assert_eq!(first["body"], "Gas");
+    assert_eq!(first["text"], "Gas");
     assert!(first.get("search_aliases").is_none(), "{first}");
     assert!(first.get("versions").is_none(), "{first}");
     alice.set_sensitive(id, true).await?;
@@ -418,11 +418,7 @@ pub async fn finding_and_reading(env: &TestServer) -> Result<()> {
         });
         alice.put_status(&path, limits, StatusCode::OK).await
     };
-    let tools = [
-        (RecordKind::Document, "get_record"),
-        (RecordKind::File, "get_file"),
-    ];
-    for (kind, get) in tools {
+    for &kind in RecordKind::VARIANTS {
         for sensitive in [false, true] {
             let title = format!("Wombat {} {sensitive}", kind.as_str());
             let word = format!("quokka{}{sensitive}", kind.as_str());
@@ -442,7 +438,7 @@ pub async fn finding_and_reading(env: &TestServer) -> Result<()> {
                     .cloned()
                     .collect())
             };
-            let open = async |jwt: &str| env.tool_ok(jwt, get, json!({ "id": id })).await;
+            let open = async |jwt: &str| env.tool_ok(jwt, "get_record", json!({ "id": id })).await;
             let case = format!("{title}, by its text");
 
             // Everybody who sees the record finds it by its name.
@@ -458,16 +454,14 @@ pub async fn finding_and_reading(env: &TestServer) -> Result<()> {
             );
             assert_eq!(named[0].to_string().contains(&word), !sensitive, "{case}");
             let opened = open(&jwt).await?;
-            assert!(opened["title"].is_string() || opened["filename"].is_string());
+            assert_eq!(opened["title"], title.as_str());
             assert_eq!(opened["needs_approval"], sensitive, "{title}");
             assert_eq!(opened.to_string().contains(&word), !sensitive, "{case}");
-            if kind == RecordKind::Document {
-                assert_eq!(
-                    opened.get("body_total_chars").is_some(),
-                    !sensitive,
-                    "{title}"
-                );
-            }
+            assert_eq!(
+                opened.get("text_total_chars").is_some(),
+                !sensitive,
+                "{title}"
+            );
 
             // The person finds it by its text too, unless that is encrypted.
             let page = format!("/api/content/records?kind={kind}");
@@ -480,7 +474,7 @@ pub async fn finding_and_reading(env: &TestServer) -> Result<()> {
             let browsed = alice.get_json(&page).await?;
             assert_eq!(browsed.to_string().contains(&word), !sensitive, "{browsed}");
             let record = format!("/api/content/records/{id}");
-            assert_eq!(alice.get_json(&record).await?["body"], text);
+            assert_eq!(alice.get_json(&record).await?["text"], text);
             let reads = alice.get_json(&format!("{record}/reads")).await?;
             assert_eq!(
                 reads.as_array().map(Vec::len),
@@ -490,14 +484,14 @@ pub async fn finding_and_reading(env: &TestServer) -> Result<()> {
 
             // Nobody else learns of it.
             assert!(hits(&bob_jwt, &title).await?.is_empty(), "{title}");
-            env.tool_err(&bob_jwt, get, json!({ "id": id }), "NOT_FOUND")
+            env.tool_err(&bob_jwt, "get_record", json!({ "id": id }), "NOT_FOUND")
                 .await?;
             let found = bob.get_json(&format!("{page}&query={word}")).await?;
             assert_eq!(found["records"], json!([]), "{case}");
             for path in [
                 record.clone(),
                 format!("{record}/relations"),
-                format!("{record}/versions/1"),
+                format!("{record}?version=1"),
             ] {
                 bob.get_status(&path, StatusCode::NOT_FOUND).await?;
             }
@@ -506,7 +500,7 @@ pub async fn finding_and_reading(env: &TestServer) -> Result<()> {
 
     // At the level Find, ordinary records are withheld like sensitive ones.
     set_level(0, "find").await?;
-    for (kind, get) in tools {
+    for &kind in RecordKind::VARIANTS {
         let search = |query: &str| {
             let args = json!({ "query": query, "kind": kind });
             env.tool_ok(&jwt, "search_records", args)
@@ -521,7 +515,7 @@ pub async fn finding_and_reading(env: &TestServer) -> Result<()> {
             .context("found by its name")?;
         assert_eq!(hit["needs_approval"], true);
         let id = hit["id"].clone();
-        let opened = env.tool_ok(&jwt, get, json!({ "id": id })).await?;
+        let opened = env.tool_ok(&jwt, "get_record", json!({ "id": id })).await?;
         assert_eq!(opened["needs_approval"], true);
         assert!(!opened.to_string().contains(&word), "{opened}");
     }
@@ -611,11 +605,11 @@ pub async fn sign_in_rights_for_files(env: &TestServer) -> Result<()> {
 
     let documents_only = env.mint_jwt_with_scopes("rauthy-sub-alice", "context:read")?;
     let id = json!({ "id": file });
-    let opened = env.tool_ok(&documents_only, "get_file", id).await?;
-    assert_eq!(opened["filename"], "payslip.pdf");
-    assert_eq!(opened["attached_to"][0]["title"], "Tax return");
+    let opened = env.tool_ok(&documents_only, "get_record", id).await?;
+    assert_eq!(opened["title"], "payslip.pdf");
+    assert_eq!(opened["links"]["incoming"][0]["title"], "Tax return");
     assert_eq!(opened["needs_approval"], true);
-    ["description", "mime_type", "size_bytes", "external_uri"]
+    ["contents", "text", "version"]
         .into_iter()
         .for_each(|key| assert!(opened.get(key).is_none(), "{key} in {opened}"));
     let args = json!({ "query": "bilby" });
@@ -957,10 +951,7 @@ pub async fn pages_of_files(env: &TestServer) -> Result<()> {
 pub async fn archived_and_deleted(env: &TestServer) -> Result<()> {
     let (alice, bob) = tokio::try_join!(env.alice_web(), env.bob_web())?;
     let jwt = env.alice_jwt()?;
-    for (kind, get) in [
-        (RecordKind::Document, "get_record"),
-        (RecordKind::File, "get_file"),
-    ] {
+    for &kind in RecordKind::VARIANTS {
         let title = format!("Numbat {}", kind.as_str());
         let tags = &["numbat"];
         let seed = Seed {
@@ -992,14 +983,11 @@ pub async fn archived_and_deleted(env: &TestServer) -> Result<()> {
             .post_json("/api/content/records/archive", change, StatusCode::OK)
             .await?;
         assert_eq!(found().await?, [false; 3], "{title}");
-        alice.get_status(&record, StatusCode::NOT_FOUND).await?;
-        let page = alice
-            .get_json(&format!("{record}?include_archived=true"))
-            .await?;
-        assert!(page["archived_at"].is_string(), "{page}");
         // Whoever has the ID can still open it.
+        let page = alice.get_json(&record).await?;
+        assert!(page["archived_at"].is_string(), "{page}");
         let open = json!({ "id": id });
-        assert!(env.tool_ok(&jwt, get, open.clone()).await?["archived_at"].is_string());
+        assert!(env.tool_ok(&jwt, "get_record", open.clone()).await?["archived_at"].is_string());
         // Somebody who gets access later can open it too, as those who had it before.
         let mut tx = env.begin_user_tx(env.alice_id).await?;
         sqlx::query(
@@ -1010,17 +998,16 @@ pub async fn archived_and_deleted(env: &TestServer) -> Result<()> {
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
-        bob.get_status(&format!("{record}?include_archived=true"), StatusCode::OK)
-            .await?;
+        bob.get_status(&record, StatusCode::OK).await?;
 
         let change = shown([(id, page["revision"].clone())], json!({}));
         alice
             .post_json("/api/content/records/delete", change, StatusCode::OK)
             .await?;
         assert_eq!(found().await?, [false; 3], "{title}");
-        env.tool_err(&jwt, get, open, "NOT_FOUND").await?;
+        env.tool_err(&jwt, "get_record", open, "NOT_FOUND").await?;
         for path in [
-            format!("{record}?include_archived=true"),
+            record.clone(),
             format!("{record}/versions"),
             format!("{record}/relations"),
         ] {

@@ -1,14 +1,13 @@
 use myctx_console_api::records::{
     AttachedRecordView, ChangeRecordsRequest, ChangedRecordsResponse,
     ContentDocumentDetailResponse, ContentDocumentLinkMutationResponse,
-    ContentDocumentMutationResponse, ContentDocumentVersionsResponse, ContentVersionDetailResponse,
-    CreateDocumentLinkRequest, DeleteDocumentLinkRequest, DeleteDocumentLinkResponse,
-    DeleteNowRequest, DeleteRecordResponse, DocumentDetailQuery, RestoreFromTrashRequest,
-    SetSensitiveRequest, TrashResponse, UpdateContentDocumentRequest, VersionDetailQuery,
-    VersionMutationRequest,
+    ContentDocumentMutationResponse, ContentDocumentVersionsResponse, CreateDocumentLinkRequest,
+    DeleteDocumentLinkRequest, DeleteDocumentLinkResponse, DeleteNowRequest, DeleteRecordResponse,
+    DocumentDetailQuery, RestoreFromTrashRequest, SetSensitiveRequest, TrashResponse,
+    UpdateContentDocumentRequest, VersionMutationRequest,
 };
 use myctx_console_api::{OkResponse, endpoints};
-use myctx_types::RecordUuid;
+use myctx_types::{RecordUuid, TextOf};
 
 use super::error::ApiClientError;
 use super::request::ApiRequest;
@@ -83,57 +82,60 @@ impl ConsoleApi {
         self.call(ApiRequest::get(endpoints::GET_RECORD, id, query))
     }
 
-    /// Load a complete, version-consistent document body across paginated chunks.
-    /// Restarts from offset 0 if the document version advances mid-fetch, and fails closed
-    /// if the server does not advance `next_body_offset`.
+    /// The first page of the text in a file.
+    pub fn file_contents(
+        &self,
+        id: RecordUuid,
+        version: i32,
+    ) -> ApiCall<ContentDocumentDetailResponse> {
+        let query = DocumentDetailQuery {
+            version: Some(version),
+            text_of: Some(TextOf::Contents),
+            // Of a file that is too large, the server sends as many bytes.
+            max_text_chars: Some(65_536),
+            ..DocumentDetailQuery::default()
+        };
+        self.document(id, &query)
+    }
+
+    /// Load the whole text of a document or the whole description of a file, now or in an earlier version.
+    /// Starts again if the record changes in between, and stops with an error if the server does not go on.
     pub async fn document_full(
         &self,
         id: RecordUuid,
+        version: Option<i32>,
         initial: Option<ContentDocumentDetailResponse>,
-        include_archived: bool,
     ) -> Result<ContentDocumentDetailResponse, ApiClientError> {
+        let page = |text_offset: Option<i32>| {
+            let query = DocumentDetailQuery {
+                version,
+                text_of: Some(TextOf::Description),
+                text_offset: text_offset.map(i64::from),
+                max_text_chars: None,
+            };
+            self.document(id, &query)
+        };
         let mut restarts = 0usize;
         let mut first_opt = initial;
-        let mut include_arch = include_archived;
 
         loop {
             let mut full = match first_opt.take() {
                 Some(doc) => doc,
-                None => {
-                    self.document(
-                        id,
-                        &DocumentDetailQuery {
-                            include_archived: include_arch.then_some(true),
-                            ..DocumentDetailQuery::default()
-                        },
-                    )
-                    .await?
-                }
+                None => page(None).await?,
             };
-            if full.archived_at.is_some() {
-                include_arch = true;
-            }
-            if !full.body_truncated {
+            if !full.text_truncated {
                 return Ok(full);
             }
 
             let expected_revision = full.revision;
-            let mut stitched = full.body.clone();
-            let mut next_offset = full.next_body_offset;
+            let mut stitched = full.text.clone();
+            let mut next_offset = full.next_text_offset;
             let mut restarted = false;
 
             while let Some(offset) = next_offset {
-                let page = self
-                    .document(
-                        id,
-                        &DocumentDetailQuery {
-                            body_offset: Some(offset),
-                            include_archived: include_arch.then_some(true),
-                            ..DocumentDetailQuery::default()
-                        },
-                    )
-                    .await?;
-                if page.revision != expected_revision {
+                let page = page(Some(offset)).await?;
+                // An earlier version stays as it is.
+                if version.is_none() && page.revision != expected_revision {
                     restarts += 1;
                     if restarts > MAX_VERSION_RESTARTS {
                         return Err(ApiClientError::version_conflict(
@@ -143,19 +145,19 @@ impl ConsoleApi {
                     restarted = true;
                     break;
                 }
-                stitched.push_str(&page.body);
-                if !page.body_truncated {
+                stitched.push_str(&page.text);
+                if !page.text_truncated {
                     full = page;
                     break;
                 }
-                let Some(next) = page.next_body_offset else {
+                let Some(next) = page.next_text_offset else {
                     return Err(ApiClientError::local(
-                        "Truncated document missing next_body_offset.",
+                        "Truncated document missing next_text_offset.",
                     ));
                 };
                 if next <= offset {
                     return Err(ApiClientError::local(
-                        "Document body pagination failed to advance.",
+                        "Document text pagination failed to advance.",
                     ));
                 }
                 next_offset = Some(next);
@@ -166,10 +168,9 @@ impl ConsoleApi {
                 continue;
             }
 
-            full.body = stitched;
-            full.body_offset = 0;
-            full.body_truncated = false;
-            full.next_body_offset = None;
+            full.text = stitched;
+            full.text_truncated = false;
+            full.next_text_offset = None;
             return Ok(full);
         }
     }
@@ -192,69 +193,6 @@ impl ConsoleApi {
 
     pub fn document_versions(&self, id: RecordUuid) -> ApiCall<ContentDocumentVersionsResponse> {
         self.call(ApiRequest::get(endpoints::LIST_VERSIONS, id, &()))
-    }
-
-    pub fn document_version(
-        &self,
-        id: RecordUuid,
-        version: i32,
-        query: &VersionDetailQuery,
-    ) -> ApiCall<ContentVersionDetailResponse> {
-        self.call(ApiRequest::get(
-            endpoints::GET_VERSION,
-            (id, version),
-            query,
-        ))
-    }
-
-    /// Load a complete historical version body across paginated chunks.
-    pub async fn document_version_full(
-        &self,
-        id: RecordUuid,
-        version: i32,
-    ) -> Result<ContentVersionDetailResponse, ApiClientError> {
-        let mut full = self
-            .document_version(id, version, &VersionDetailQuery::default())
-            .await?;
-        if !full.body_truncated {
-            return Ok(full);
-        }
-        let mut stitched = full.body.clone();
-        let mut next_offset = full.next_body_offset;
-        while let Some(offset) = next_offset {
-            let page = self
-                .document_version(
-                    id,
-                    version,
-                    &VersionDetailQuery {
-                        body_offset: Some(offset),
-                        max_body_chars: None,
-                    },
-                )
-                .await?;
-            stitched.push_str(&page.body);
-            if !page.body_truncated {
-                full = page;
-                break;
-            }
-            let Some(next) = page.next_body_offset else {
-                return Err(ApiClientError::local(
-                    "Truncated version missing next_body_offset.",
-                ));
-            };
-            if next <= offset {
-                return Err(ApiClientError::local(
-                    "Version body pagination failed to advance.",
-                ));
-            }
-            next_offset = Some(next);
-            full = page;
-        }
-        full.body = stitched;
-        full.body_offset = 0;
-        full.body_truncated = false;
-        full.next_body_offset = None;
-        Ok(full)
     }
 
     pub fn create_document_link(

@@ -10,8 +10,8 @@ use myctx_db::{
 };
 use myctx_types::{
     AgentId, AgentName, ApprovalTime, AskStatus, AuditReason, AuthScope, CircleName, QuestionUuid,
-    RecordKind, RecordLevel, RecordOrVersionUuid, RecordPrefix, RecordUuid, SealedValue, Sha256Hex,
-    SpaceName, StoredOidcIssuer, Username, VersionUuid,
+    RecordKind, RecordLevel, RecordPrefix, RecordUuid, SealedValue, Sha256Hex, SpaceName,
+    StoredOidcIssuer, Username, VersionUuid,
 };
 use serde::Deserialize;
 use sqlx::Row;
@@ -167,7 +167,7 @@ impl SealedApprovedRecord {
 /// approval, so call it after a save. With an approval, a version that is not there is `NOT_FOUND`.
 pub async fn read_approved(
     tx: &mut UserTx,
-    id: RecordOrVersionUuid,
+    id: RecordUuid,
     version: Option<i32>,
 ) -> Result<Option<SealedApprovedRecord>, ServiceError> {
     let approved: Option<SealedApprovedRecord> =

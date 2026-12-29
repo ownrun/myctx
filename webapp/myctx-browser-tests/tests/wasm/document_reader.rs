@@ -5,16 +5,15 @@ use std::time::Duration;
 
 use anyhow::Result;
 use myctx_browser_tests::fixtures::{
-    ALICE_USER_UUID, api_error, api_error_with_code, body_page, changed, content_file_view,
-    document_detail, empty_circles_response, empty_overview, empty_records_response,
-    empty_relations_response, owner_member, signed_in_me, version_conflict,
+    ALICE_USER_UUID, api_error, api_error_with_code, changed, content_file_view, document_detail,
+    empty_circles_response, empty_overview, empty_records_response, empty_relations_response,
+    owner_member, signed_in_me, text_page, version_conflict,
 };
 use myctx_browser_tests::{NameMatch, Page, RouteAction, RouteRequest, WasmTestEnv};
 use myctx_console_api::access::{DocumentAclMutationResponse, DocumentMemberView};
 use myctx_console_api::records::{
     ChangeRecordsRequest, ContentDocumentDetailResponse, MailView, UpdateContentDocumentRequest,
 };
-use myctx_console_api::transfers::ContentFileTextResponse;
 use myctx_types::RecordUuid;
 use serde_json::json;
 use tokio::sync::{Mutex, Notify, watch};
@@ -96,20 +95,6 @@ async fn repeated_e_on_truncated_document_triggers_one_full_load_and_file_previe
     page.route_json("**/api/me", signed_in_me()?).await?;
     page.route_json("**/api/content/overview*", empty_overview()?)
         .await?;
-    page.route_json(
-        format!("**/api/content/files/{file_id}/text*"),
-        ContentFileTextResponse {
-            id: file_id,
-            version: 1,
-            filename: "notes.txt".to_string(),
-            mime_type: "text/plain".to_string(),
-            text: "Previewable text file body".to_string(),
-            truncated: false,
-            total_bytes: 26,
-        },
-    )
-    .await?;
-
     let chunk_calls_route = Arc::clone(&chunk_calls);
     let chunk_started_route = Arc::clone(&chunk_started);
     page.route(format!("**/api/content/records/{doc_id}*"), move |req| {
@@ -117,7 +102,7 @@ async fn repeated_e_on_truncated_document_triggers_one_full_load_and_file_previe
         let chunk_started_route = Arc::clone(&chunk_started_route);
         let mut rx = release_rx.clone();
         async move {
-            let offset = req.query_param("body_offset").filter(|s| !s.is_empty());
+            let offset = req.query_param("text_offset").filter(|s| !s.is_empty());
             if offset.is_some() {
                 chunk_calls_route.fetch_add(1, Ordering::AcqRel);
                 chunk_started_route.notify_one();
@@ -127,8 +112,6 @@ async fn repeated_e_on_truncated_document_triggers_one_full_load_and_file_previe
                 else {
                     return RouteAction::Abort;
                 };
-                tail.body_total_chars = 24;
-                tail.body_offset = 12;
                 tail.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
                 tail.updated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
                 return RouteAction::json(tail);
@@ -143,15 +126,20 @@ async fn repeated_e_on_truncated_document_triggers_one_full_load_and_file_previe
             else {
                 return RouteAction::Abort;
             };
-            head.body_total_chars = 24;
-            head.body_truncated = true;
-            head.next_body_offset = Some(12);
+            head.text_truncated = true;
+            head.next_text_offset = Some(12);
             head.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
             head.updated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
             head.files = vec![file];
             RouteAction::json(head)
         }
     })
+    .await?;
+
+    page.route_json(
+        format!("**/api/content/records/{file_id}?version=1&text_of=contents*"),
+        document_detail(file_id, "alice", "notes.txt", "Previewable text file body")?,
+    )
     .await?;
 
     page.goto(&env.url(&format!("/?document={doc_id}"))).await?;
@@ -572,8 +560,8 @@ async fn one_document(
 ) -> Result<RouteAction> {
     let mut doc = server.lock().await;
     if req.method == "GET" {
-        let offset = req.query_param("body_offset");
-        return Ok(RouteAction::json(body_page(&doc, offset.as_deref())?));
+        let offset = req.query_param("text_offset");
+        return Ok(RouteAction::json(text_page(&doc, offset.as_deref())?));
     }
     let change = req.post_data_as::<UpdateContentDocumentRequest>()?;
     if change.expected_revision != doc.revision {
@@ -581,7 +569,7 @@ async fn one_document(
         return Ok(RouteAction::json_status(409, conflict));
     }
     if let Some(body) = change.body {
-        doc.body = body.into_inner();
+        doc.text = body.into_inner();
     }
     doc.revision += 1;
     Ok(RouteAction::json(&*doc))
@@ -601,7 +589,7 @@ async fn a_draft_is_not_saved_over_a_newer_text() -> Result<()> {
     doc.revision = 2;
     doc.members = vec![owner_member("alice")?];
     let id = doc.id;
-    let newer = format!("Bob was here. {}", doc.body);
+    let newer = format!("Bob was here. {}", doc.text);
     let shared = Arc::new(Mutex::new(doc));
     page.route_json("**/api/me", signed_in_me()?).await?;
     page.route_json("**/api/content/overview*", empty_overview()?)
@@ -632,7 +620,7 @@ async fn a_draft_is_not_saved_over_a_newer_text() -> Result<()> {
     restore.wait_for().await?;
     {
         let mut doc = shared.lock().await;
-        doc.body = newer.clone();
+        doc.text = newer.clone();
         doc.revision = 3;
     }
     restore.click().await?;
@@ -645,7 +633,7 @@ async fn a_draft_is_not_saved_over_a_newer_text() -> Result<()> {
     page.get_by_role("button", Some(NameMatch::exact("Copy draft")))
         .wait_for()
         .await?;
-    assert!(shared.lock().await.body == newer);
+    assert!(shared.lock().await.text == newer);
     page.close().await
 }
 
@@ -1026,7 +1014,7 @@ async fn a_very_long_text_can_be_read_and_edited_to_its_end() -> Result<()> {
     page.route(
         format!("**/api/content/records/{doc_id}*"),
         move |req: RouteRequest| {
-            let part = body_page(&doc, req.query_param("body_offset").as_deref());
+            let part = text_page(&doc, req.query_param("text_offset").as_deref());
             async move { RouteAction::from_result(part.map(RouteAction::json)) }
         },
     )

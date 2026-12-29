@@ -72,7 +72,11 @@ pub async fn user_rename(env: &TestServer) -> Result<()> {
         .await?;
     let pre_file_id = json_str(&uploaded_pre, "id")?.to_string();
     let got_pre_file = env
-        .tool_ok(&alice_jwt, "get_file", json!({ "id": pre_file_id }))
+        .tool_ok(
+            &alice_jwt,
+            "get_record",
+            json!({ "id": pre_file_id, "file_as": "download" }),
+        )
         .await?;
     let pre_download_auth = json_str(&got_pre_file, "raw_download_header")?
         .strip_prefix("Authorization: ")

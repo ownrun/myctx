@@ -511,6 +511,11 @@ async fn text_of_files() -> Result<()> {
 }
 
 #[tokio::test]
+async fn first_version_of_an_old_file() -> Result<()> {
+    with_server(async |env| file_text::first_version_of_an_old_file(env).await).await
+}
+
+#[tokio::test]
 async fn details_of_files() -> Result<()> {
     with_server(async |env| file_text::details_of_files(env).await).await
 }

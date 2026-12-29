@@ -3,36 +3,32 @@ use std::collections::BTreeMap;
 use jiff::Timestamp;
 use myctx_types::{
     AclRole, AuditReason, DocumentBody, LinkRelation, RecordPrefix, RecordTitle, RecordUuid,
-    ShortDescription, SpaceName, VersionUuid,
+    ShortDescription, SpaceName, TextOf, VersionUuid,
 };
 pub use myctx_types::{DocumentLinkDirection, PreviewKind, RecordKind};
 use serde::{Deserialize, Serialize};
 
 use crate::access::{CannotSee, DocumentCircleView, DocumentMemberView, RecordRef};
 use crate::{
-    deserialize_opt_blank_as_none, deserialize_opt_query_bool, deserialize_opt_query_i64,
+    deserialize_opt_blank_as_none, deserialize_opt_query_i32, deserialize_opt_query_i64,
     deserialize_present,
 };
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DocumentDetailQuery {
+    /// An earlier version. Without it, the current one.
+    #[serde(default, deserialize_with = "deserialize_opt_query_i32")]
+    pub version: Option<i32>,
+    /// Of a file. Without it, the contents if there is a text, else the description.
+    #[serde(default)]
+    pub text_of: Option<TextOf>,
     #[serde(default, deserialize_with = "deserialize_opt_query_i64")]
-    pub body_offset: Option<i64>,
+    pub text_offset: Option<i64>,
     #[serde(default, deserialize_with = "deserialize_opt_query_i64")]
-    pub max_body_chars: Option<i64>,
-    #[serde(default, deserialize_with = "deserialize_opt_query_bool")]
-    pub include_archived: Option<bool>,
+    pub max_text_chars: Option<i64>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct VersionDetailQuery {
-    #[serde(default, deserialize_with = "deserialize_opt_query_i64")]
-    pub body_offset: Option<i64>,
-    #[serde(default, deserialize_with = "deserialize_opt_query_i64")]
-    pub max_body_chars: Option<i64>,
-}
-
-/// One document or file. For a file, the title is its name and the body its description.
+/// One document or file, now or in an earlier version. For a file, the title is its name.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContentDocumentDetailResponse {
     pub id: RecordUuid,
@@ -40,11 +36,12 @@ pub struct ContentDocumentDetailResponse {
     pub space: SpaceName,
     pub prefix: RecordPrefix,
     pub title: String,
-    pub body: String,
-    pub body_total_chars: i64,
-    pub body_offset: i64,
-    pub body_truncated: bool,
-    pub next_body_offset: Option<i64>,
+    /// One page of it, and `text_of` says what it is for a file.
+    pub text: String,
+    pub text_of: Option<TextOf>,
+    pub text_truncated: bool,
+    /// Missing at the end, and where the rest is only in the file itself.
+    pub next_text_offset: Option<i32>,
     pub tags: Vec<String>,
     pub external_key: Option<String>,
     pub starts_on: Option<Timestamp>,
@@ -52,6 +49,8 @@ pub struct ContentDocumentDetailResponse {
     pub days_left: Option<i32>,
     /// Counts the saved texts or contents, for people.
     pub version: i32,
+    /// For a version that was asked for.
+    pub change: Option<VersionChangeView>,
     /// Counts every change. A save names the revision that it is based on.
     pub revision: i32,
     pub created_at: Timestamp,
@@ -75,6 +74,14 @@ pub struct ContentDocumentDetailResponse {
 pub struct MailView {
     pub from: Option<String>,
     pub sent_at: Option<Timestamp>,
+}
+
+/// Who made a version, and why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VersionChangeView {
+    pub changed_at: Timestamp,
+    pub changed_by: String,
+    pub change_reason: Option<String>,
 }
 
 /// A document that a file is on.
@@ -336,28 +343,5 @@ pub struct ContentVersionSummary {
     pub ends_on: Option<Timestamp>,
     /// Zero for a sensitive text, because PostgreSQL cannot count its characters.
     pub body_chars: i32,
-    pub contents: Option<VersionContentsView>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ContentVersionDetailResponse {
-    pub record_id: RecordUuid,
-    pub version_id: VersionUuid,
-    pub version: i32,
-    pub changed_at: Timestamp,
-    pub changed_by: String,
-    pub actor_app: Option<String>,
-    pub change_reason: Option<String>,
-    pub changed_fields: Vec<String>,
-    pub title: String,
-    pub body: String,
-    pub body_total_chars: i64,
-    pub body_offset: i64,
-    pub body_truncated: bool,
-    pub next_body_offset: Option<i64>,
-    /// Missing in an old version of a file, which does not know its tags and dates.
-    pub tags: Option<Vec<String>>,
-    pub starts_on: Option<Timestamp>,
-    pub ends_on: Option<Timestamp>,
     pub contents: Option<VersionContentsView>,
 }

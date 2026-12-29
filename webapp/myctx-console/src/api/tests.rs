@@ -8,7 +8,7 @@ use myctx_console_api::records::DocumentDetailQuery;
 use myctx_console_api::search::{ArchivedFilter, RecordsQuery};
 use myctx_types::{
     AgentId, AuditReason, CircleName, DocumentSortOrder, FileKind, OriginFilter, PluginItem,
-    PluginName, PluginPrefix, PluginUuid, RecordKind, RecordPrefix, RecordUuid, SpaceName,
+    PluginName, PluginPrefix, PluginUuid, RecordKind, RecordPrefix, RecordUuid, SpaceName, TextOf,
     UploadUuid,
 };
 
@@ -70,15 +70,16 @@ fn lists_and_documents_send_all_fields() -> anyhow::Result<()> {
     let detail = api.document(
         doc_id,
         &DocumentDetailQuery {
-            body_offset: Some(50000),
-            max_body_chars: Some(50000),
-            include_archived: Some(true),
+            version: Some(2),
+            text_of: Some(TextOf::Contents),
+            text_offset: Some(50000),
+            max_text_chars: Some(50000),
         },
     );
     let detail_path = detail.request().path();
-    assert!(detail_path.contains("body_offset=50000"));
-    assert!(detail_path.contains("max_body_chars=50000"));
-    assert!(detail_path.contains("include_archived=1"));
+    assert!(detail_path.contains("text_offset=50000"));
+    assert!(detail_path.contains("max_text_chars=50000"));
+    assert!(detail_path.contains("version=2&text_of=contents"));
     Ok(())
 }
 

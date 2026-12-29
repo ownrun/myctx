@@ -22,7 +22,6 @@ use sqlx::postgres::PgRow;
 use sqlx::types::Json;
 
 use crate::Records;
-use crate::approved::open_approved_in_tx;
 use crate::documents::archive::check_edit;
 
 /// A document that a file is on.
@@ -187,7 +186,7 @@ pub async fn open_file_contents(
     caller: &Caller,
     id: RecordOrVersionUuid,
     version: Option<i32>,
-    shown: impl FnOnce(&FileContents) -> bool,
+    shown: bool,
 ) -> Result<Option<(FileRow, FileContents)>, ServiceError> {
     let mut tx = pools.begin_write_tx(caller).await?;
     let Some(mut file) = load_file_in_tx(&mut tx, id, version, pools.keys()).await? else {
@@ -196,43 +195,11 @@ pub async fn open_file_contents(
     let Some(contents) = file.contents.take() else {
         return Ok(None);
     };
-    if file.sensitive && shown(&contents) {
+    if file.sensitive && shown {
         log_opened(&mut tx, contents.version_id).await?;
     }
     tx.commit().await.map_err(from_sqlx)?;
     Ok(Some((file, contents)))
-}
-
-/// Read a file with an approval that is in force, and log it. `None` without one.
-pub async fn open_approved_file(
-    Records { pools }: &Records,
-    caller: &Caller,
-    id: RecordOrVersionUuid,
-    version: Option<i32>,
-) -> Result<Option<FileRow>, ServiceError> {
-    let mut tx = pools.begin_write_tx(caller).await?;
-    // An assistant that can only find a file does not see which file an earlier version is of.
-    let Some(approved) = open_approved_in_tx(&mut tx, id, version, pools.keys()).await? else {
-        return Ok(None);
-    };
-    // For a document this ends in an error, so that the log does not say that somebody read it.
-    let file = load_file_in_tx(&mut tx, approved.record_id.into(), None, pools.keys())
-        .await?
-        .ok_or_else(|| ServiceError::tool(ErrorCode::NotFound, "File or version not found."))?;
-    tx.commit().await.map_err(from_sqlx)?;
-    // An old version of a file does not know its tags and dates.
-    let (tags, starts_on, ends_on) = match approved.tags.clone() {
-        Some(tags) => (tags, approved.starts_on, approved.ends_on),
-        None => (file.tags, file.starts_on, file.ends_on),
-    };
-    Ok(Some(FileRow {
-        filename: approved.title.clone(),
-        tags,
-        starts_on,
-        ends_on,
-        contents: Some(approved.into()),
-        ..file
-    }))
 }
 
 pub async fn load_file_in_tx(

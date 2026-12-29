@@ -30,7 +30,6 @@ struct PreviewFixtures {
     paperless_file_id: RecordUuid,
     inline_pdf_bytes: &'static [u8],
     long_body: String,
-    total_expected_chars: i64,
 }
 
 /// What the console shows of documents and files, and what it hides from others.
@@ -48,10 +47,9 @@ pub async fn console_previews(env: &TestServer) -> Result<()> {
         "/api/content/records?kind=document",
         &format!("/api/content/records/{alice_private_email_id}"),
         &format!("/api/content/records/{alice_private_email_id}/versions"),
-        &format!("/api/content/records/{alice_private_email_id}/versions/1"),
+        &format!("/api/content/records/{alice_private_email_id}?version=1"),
         &format!("/api/content/records/{alice_private_email_id}/relations"),
         &format!("/api/content/files/{random_file_id}"),
-        &format!("/api/content/files/{random_file_id}/text"),
     ] {
         let resp = env.get(path).await?;
         assert_eq!(
@@ -130,7 +128,6 @@ async fn seed_preview_fixtures(env: &TestServer, alice_jwt: &str) -> Result<Prev
         "Family passport renewal dossier with **important** checklist and bilingual заметка.\n\n";
     let long_body_filler = "Section line for paginated markdown preview testing. ".repeat(60);
     let long_body = format!("{long_body_lead}{long_body_filler}END_MARKER_PAGINATION");
-    let total_expected_chars = long_body.chars().count() as i64;
     let expiry_date = (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(20 * 24))
         .strftime("%Y-%m-%d")
         .to_string();
@@ -260,7 +257,6 @@ async fn seed_preview_fixtures(env: &TestServer, alice_jwt: &str) -> Result<Prev
         paperless_file_id,
         inline_pdf_bytes,
         long_body,
-        total_expected_chars,
     })
 }
 
@@ -477,7 +473,7 @@ async fn verify_preview_overview_documents_and_detail(
     let chunk1_text = alice
         .get_status(
             &format!(
-                "/api/content/records/{}?body_offset=0&max_body_chars=1000",
+                "/api/content/records/{}?text_offset=0&max_text_chars=1000",
                 fx.fam_document_id
             ),
             StatusCode::OK,
@@ -488,11 +484,10 @@ async fn verify_preview_overview_documents_and_detail(
     let chunk1: Value = serde_json::from_str(&chunk1_text)?;
     assert_eq!(chunk1["id"], fx.fam_document_id.to_string());
     assert_eq!(chunk1["sensitive"], true);
-    assert_eq!(chunk1["body_offset"], 0);
-    assert_eq!(chunk1["body_total_chars"], fx.total_expected_chars);
-    assert_eq!(chunk1["body_truncated"], true);
-    assert_eq!(chunk1["next_body_offset"], 1000);
-    assert_eq!(json_str(&chunk1, "body")?.chars().count(), 1000);
+    assert!(chunk1["text_of"].is_null() && chunk1["change"].is_null());
+    assert_eq!(chunk1["text_truncated"], true);
+    assert_eq!(chunk1["next_text_offset"], 1000);
+    assert_eq!(json_str(&chunk1, "text")?.chars().count(), 1000);
 
     let files = json_arr(&chunk1, "files")?;
     assert_eq!(files.len(), 2);
@@ -515,18 +510,17 @@ async fn verify_preview_overview_documents_and_detail(
 
     let chunk2 = alice
         .get_json(&format!(
-            "/api/content/records/{}?body_offset=1000&max_body_chars=10000",
+            "/api/content/records/{}?text_offset=1000&max_text_chars=10000",
             fx.fam_document_id
         ))
         .await?;
-    assert_eq!(chunk2["body_offset"], 1000);
-    assert_eq!(chunk2["body_truncated"], false);
-    assert!(chunk2["next_body_offset"].is_null());
+    assert_eq!(chunk2["text_truncated"], false);
+    assert!(chunk2["next_text_offset"].is_null());
     assert_eq!(
         format!(
             "{}{}",
-            json_str(&chunk1, "body")?,
-            json_str(&chunk2, "body")?
+            json_str(&chunk1, "text")?,
+            json_str(&chunk2, "text")?
         ),
         fx.long_body
     );
@@ -610,7 +604,7 @@ async fn verify_preview_overview_documents_and_detail(
             .await?;
     }
 
-    // Uniform 404 across nonexistent UUID, Bob reading Alice's private document, and archived document
+    // Uniform 404 across nonexistent UUID, Bob reading Alice's private document
     let nonexistent_body: Value = alice
         .get_status(
             &format!("/api/content/records/{}", Uuid::now_v7()),
@@ -628,15 +622,8 @@ async fn verify_preview_overview_documents_and_detail(
         .json()
         .await?;
     assert_eq!(bob_private_body, nonexistent_body);
-    let archived_default_body: Value = alice
-        .get_status(
-            &format!("/api/content/records/{}", fx.archived_document_id),
-            StatusCode::NOT_FOUND,
-        )
-        .await?
-        .json()
-        .await?;
-    assert_eq!(archived_default_body, nonexistent_body);
+    let archived = format!("/api/content/records/{}", fx.archived_document_id);
+    assert!(alice.get_json(&archived).await?["archived_at"].is_string());
 
     Ok((alice_blob_file_id, blob_size))
 }
@@ -921,34 +908,49 @@ async fn verify_preview_files_and_inline(
     );
     assert_eq!(header_str(&png_resp, &header::X_FRAME_OPTIONS)?, "DENY");
 
-    // GET /api/content/files/{id}/text: 64 KiB cap + NUL binary guard + 415 on PDF + 404 for kid
-    let big_txt = alice
-        .get_json(&format!("/api/content/files/{big_text_id}/text"))
+    // The text of a file: in pages, only the start of a large one, 415 for one without a text, 404 for kid
+    let contents = |id: String| format!("/api/content/records/{id}?text_of=contents");
+    let big_txt = alice.get_json(&contents(big_text_id.to_string())).await?;
+    assert_eq!(big_txt["title"], "notes.txt");
+    assert_eq!(big_txt["contents"]["mime_type"], "text/plain");
+    assert_eq!(big_txt["text_of"], "contents");
+    assert_eq!(big_txt["text_truncated"], true);
+    assert_eq!(big_txt["next_text_offset"], 50_000);
+    assert_eq!(json_str(&big_txt, "text")?.len(), 50_000);
+    let huge = NewFile {
+        space: &env.alice_space,
+        filename: "huge.txt",
+        mime_type: "text/plain",
+        sensitive: false,
+        attach_to: None,
+    };
+    let huge = env
+        .add_file(env.alice_id, huge, &vec![b'a'; 3 << 20])
         .await?;
-    assert_eq!(big_txt["id"], big_text_id.to_string());
-    assert_eq!(big_txt["filename"], "notes.txt");
-    assert_eq!(big_txt["mime_type"], "text/plain");
-    assert_eq!(big_txt["truncated"], true);
-    assert_eq!(big_txt["total_bytes"], big_text_bytes.len() as u64);
-    assert_eq!(json_str(&big_txt, "text")?.len(), 65_536);
+    let end = format!("{}&text_offset=50000", contents(huge.to_string()));
+    let end = alice.get_json(&end).await?;
+    assert_eq!(json_str(&end, "text")?.len(), 65_536 - 50_000);
+    assert_eq!(end["text_truncated"], true);
+    assert!(end["next_text_offset"].is_null());
 
-    alice
-        .get_status(
-            &format!("/api/content/files/{nul_text_id}/text"),
-            StatusCode::UNSUPPORTED_MEDIA_TYPE,
-        )
-        .await?;
-    alice
-        .get_status(
-            &format!("/api/content/files/{}/text", fx.inline_file_id),
-            StatusCode::UNSUPPORTED_MEDIA_TYPE,
-        )
-        .await?;
+    for id in [nul_text_id.to_string(), fx.inline_file_id.to_string()] {
+        let refused = alice
+            .get_status(&contents(id), StatusCode::UNSUPPORTED_MEDIA_TYPE)
+            .await?;
+        let refused = refused.text().await?;
+        assert!(
+            refused.contains("This file has no text to show."),
+            "{refused}"
+        );
+    }
     kid.get_status(
-        &format!("/api/content/files/{alice_blob_file_id}/text"),
+        &contents(alice_blob_file_id.to_string()),
         StatusCode::NOT_FOUND,
     )
     .await?;
+    // Without asking for one of them, the description comes if there is nothing else.
+    let scan = format!("/api/content/records/{}", fx.inline_file_id);
+    assert_eq!(alice.get_json(&scan).await?["text_of"], "description");
 
     Ok(())
 }

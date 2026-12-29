@@ -61,7 +61,7 @@ async fn real_client_saves_and_reads_a_document(
         )
         .await?;
         let read = call("get_record", json!({"id": json_str(&saved, "id")?})).await?;
-        assert_eq!(read["body"], body);
+        assert_eq!(read["text"], body);
 
         client.cancel().await?;
         Ok(())

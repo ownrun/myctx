@@ -4,37 +4,40 @@ use std::time::Duration;
 
 use anyhow::Result;
 use myctx_browser_tests::fixtures::{
-    api_error, document_detail, document_summary, empty_circles_response, empty_overview,
-    empty_records_response, empty_relations_response, owner_member, signed_in_me,
+    DEFAULT_TIMESTAMP, api_error, document_detail, document_summary, empty_circles_response,
+    empty_overview, empty_records_response, empty_relations_response, in_version, owner_member,
+    signed_in_me,
 };
 use myctx_browser_tests::{NameMatch, RouteAction, WasmTestEnv};
 use myctx_console_api::records::{
     ContentDocumentDetailResponse, ContentDocumentLinkMutationResponse,
-    ContentDocumentVersionsResponse, ContentVersionDetailResponse, ContentVersionSummary,
-    DeleteDocumentLinkResponse,
+    ContentDocumentVersionsResponse, ContentVersionSummary, DeleteDocumentLinkResponse,
 };
 use myctx_console_api::search::{ContentDocumentLinkTarget, ContentDocumentLinkView};
 use myctx_types::{RecordKind, RecordUuid, VersionUuid};
 use tokio::sync::Mutex;
 
 fn version_summary(
-    detail: &ContentVersionDetailResponse,
-    body_chars: i32,
+    detail: &ContentDocumentDetailResponse,
+    changed_fields: &[&str],
 ) -> ContentVersionSummary {
     ContentVersionSummary {
-        version_id: detail.version_id,
+        version_id: VersionUuid::now_v7(),
         version: detail.version,
-        changed_at: detail.changed_at,
-        changed_by: detail.changed_by.clone(),
-        actor_app: detail.actor_app.clone(),
-        change_reason: detail.change_reason.clone(),
-        changed_fields: detail.changed_fields.clone(),
+        changed_at: DEFAULT_TIMESTAMP,
+        changed_by: "alice".to_string(),
+        actor_app: None,
+        change_reason: detail
+            .change
+            .as_ref()
+            .and_then(|change| change.change_reason.clone()),
+        changed_fields: changed_fields.iter().map(ToString::to_string).collect(),
         title: detail.title.clone(),
-        tags: detail.tags.clone(),
+        tags: Some(detail.tags.clone()),
         starts_on: detail.starts_on,
         ends_on: detail.ends_on,
-        body_chars,
-        contents: detail.contents.clone(),
+        body_chars: 20,
+        contents: None,
     }
 }
 
@@ -62,52 +65,20 @@ async fn history_panel_shows_metadata_diff_and_drops_stale_cmp_on_snapshot() -> 
     let doc_id = RecordUuid::parse("01950000-0000-7000-8000-00000000f201")?;
 
     let doc = boiler_guide_doc(doc_id)?;
-    let v1 = ContentVersionDetailResponse {
-        record_id: doc_id,
-        version_id: VersionUuid::now_v7(),
-        version: 1,
-        changed_at: myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0),
-        changed_by: "alice".to_string(),
-        actor_app: None,
-        change_reason: Some("Initial".to_string()),
-        changed_fields: vec!["title".to_string(), "body".to_string()],
-        title: "Boiler Guide".to_string(),
-        body: "Line one\nLine two\n".to_string(),
-        body_total_chars: 18,
-        contents: None,
-        body_offset: 0,
-        body_truncated: false,
-        next_body_offset: None,
-        tags: Some(Vec::new()),
-        starts_on: None,
-        ends_on: Some(myctx_browser_tests::fixtures::utc_ts(2026, 1, 1, 0, 0, 0)),
-    };
-    let v2 = ContentVersionDetailResponse {
-        record_id: doc_id,
-        version_id: VersionUuid::now_v7(),
-        version: 2,
-        changed_at: myctx_browser_tests::fixtures::utc_ts(2026, 12, 21, 0, 0, 0),
-        changed_by: "alice".to_string(),
-        actor_app: None,
-        change_reason: Some("Updated body".to_string()),
-        changed_fields: vec!["body".to_string(), "tags".to_string()],
-        title: "Boiler Guide".to_string(),
-        body: "Line one\nLine two updated\n".to_string(),
-        body_total_chars: 26,
-        contents: None,
-        body_offset: 0,
-        body_truncated: false,
-        next_body_offset: None,
-        tags: Some(vec!["home".to_string()]),
-        starts_on: Some(myctx_browser_tests::fixtures::utc_ts(2026, 2, 1, 0, 0, 0)),
-        ends_on: None,
-    };
+    let mut v1 = in_version(&doc, 1, "Line one\nLine two\n");
+    v1.tags = Vec::new();
+    v1.starts_on = None;
+    v1.ends_on = Some(myctx_browser_tests::fixtures::utc_ts(2026, 1, 1, 0, 0, 0));
+    let v2 = in_version(&doc, 2, &doc.text);
     let versions_resp = ContentDocumentVersionsResponse {
         record_id: doc_id,
         current_version: 2,
         revision: 2,
         hidden_earlier_versions: false,
-        versions: vec![version_summary(&v2, 26), version_summary(&v1, 18)],
+        versions: vec![
+            version_summary(&v2, &["body", "tags"]),
+            version_summary(&v1, &["title", "body"]),
+        ],
     };
     let mut relations = empty_relations_response(doc_id);
     relations.access.members = doc.members.clone();
@@ -126,9 +97,9 @@ async fn history_panel_shows_metadata_diff_and_drops_stale_cmp_on_snapshot() -> 
         versions_resp,
     )
     .await?;
-    page.route_json(format!("**/api/content/records/{doc_id}/versions/1*"), v1)
+    page.route_json(format!("**/api/content/records/{doc_id}?version=1&*"), v1)
         .await?;
-    page.route_json(format!("**/api/content/records/{doc_id}/versions/2*"), v2)
+    page.route_json(format!("**/api/content/records/{doc_id}?version=2&*"), v2)
         .await?;
     page.route_json(
         format!("**/api/content/records/{doc_id}/relations*"),
@@ -320,60 +291,24 @@ async fn history_rail_compare_with_v1_switches_to_diff_view() -> Result<()> {
     let page = env.new_page().await?;
     let doc_id = RecordUuid::parse("01950000-0000-7000-8000-00000000f701")?;
 
-    let v2 = ContentVersionDetailResponse {
-        record_id: doc_id,
-        version_id: VersionUuid::now_v7(),
-        version: 2,
-        title: "Policy".to_string(),
-        body: "Updated body".to_string(),
-        body_total_chars: 12,
-        contents: None,
-        body_offset: 0,
-        body_truncated: false,
-        next_body_offset: None,
-        tags: Some(vec!["home".to_string()]),
-        starts_on: None,
-        ends_on: None,
-        changed_by: "alice".to_string(),
-        actor_app: None,
-        change_reason: Some("Updated deductible".to_string()),
-        changed_fields: vec!["body".to_string()],
-        changed_at: myctx_browser_tests::fixtures::utc_ts(2026, 12, 22, 0, 0, 0),
-    };
-    let v1 = ContentVersionDetailResponse {
-        record_id: doc_id,
-        version_id: VersionUuid::now_v7(),
-        version: 1,
-        title: "Policy".to_string(),
-        body: "Initial body".to_string(),
-        body_total_chars: 12,
-        contents: None,
-        body_offset: 0,
-        body_truncated: false,
-        next_body_offset: None,
-        tags: Some(vec!["home".to_string()]),
-        starts_on: None,
-        ends_on: None,
-        changed_by: "alice".to_string(),
-        actor_app: None,
-        change_reason: Some("Initial import".to_string()),
-        changed_fields: vec!["body".to_string()],
-        changed_at: myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0),
-    };
-    let versions_resp = ContentDocumentVersionsResponse {
-        record_id: doc_id,
-        current_version: 2,
-        revision: 2,
-        hidden_earlier_versions: false,
-        versions: vec![version_summary(&v2, 12), version_summary(&v1, 12)],
-    };
-
     let mut doc = document_detail(doc_id, "alice", "Policy", "Updated body")?;
     doc.tags = vec!["home".to_string()];
     doc.version = 2;
     doc.revision = 2;
     doc.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
     doc.updated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 22, 0, 0, 0);
+    let v1 = in_version(&doc, 1, "Initial body");
+    let v2 = in_version(&doc, 2, &doc.text);
+    let versions_resp = ContentDocumentVersionsResponse {
+        record_id: doc_id,
+        current_version: 2,
+        revision: 2,
+        hidden_earlier_versions: false,
+        versions: vec![
+            version_summary(&v2, &["body"]),
+            version_summary(&v1, &["body"]),
+        ],
+    };
 
     page.route_json("**/api/me", signed_in_me()?).await?;
     page.route_json("**/api/content/overview*", empty_overview()?)
@@ -386,9 +321,9 @@ async fn history_rail_compare_with_v1_switches_to_diff_view() -> Result<()> {
         versions_resp,
     )
     .await?;
-    page.route_json(format!("**/api/content/records/{doc_id}/versions/1*"), v1)
+    page.route_json(format!("**/api/content/records/{doc_id}?version=1&*"), v1)
         .await?;
-    page.route_json(format!("**/api/content/records/{doc_id}/versions/2*"), v2)
+    page.route_json(format!("**/api/content/records/{doc_id}?version=2&*"), v2)
         .await?;
     page.route_json(
         format!("**/api/content/records/{doc_id}/relations*"),

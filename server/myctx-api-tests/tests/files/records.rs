@@ -126,7 +126,7 @@ pub async fn new_files_have_a_place(env: &TestServer) -> Result<()> {
     assert!(alone.get("document_id").is_none());
     let shared = add(&jwt, json!({"space": "family"})).await?;
     assert_eq!(shared["space"], "family");
-    env.tool_ok(&bob_jwt, "get_file", json!({"id": shared["id"]}))
+    env.tool_ok(&bob_jwt, "get_record", json!({"id": shared["id"]}))
         .await?;
 
     // Without a space it stays private, also on a document that others see, and the answer says who misses it.
@@ -164,7 +164,7 @@ pub async fn new_files_have_a_place(env: &TestServer) -> Result<()> {
     assert!(!page.contains("Trip") && !page.contains("It is sensitive"));
     env.tool_err(
         &bob_jwt,
-        "get_file",
+        "get_record",
         json!({"id": ticket["id"]}),
         "NOT_FOUND",
     )
@@ -275,10 +275,10 @@ pub async fn new_files_have_details(env: &TestServer) -> Result<()> {
     for id in files {
         let id = id.as_str().context("id")?;
         let shown = alice
-            .get_json(&format!("/api/content/records/{id}"))
+            .get_json(&format!("/api/content/records/{id}?text_of=description"))
             .await?;
         assert_eq!(
-            (&shown["title"], &shown["body"], &shown["tags"]),
+            (&shown["title"], &shown["text"], &shown["tags"]),
             (&json!("Lease"), &json!(text), &json!(["home", "rent"]))
         );
         assert_eq!(shown["starts_on"], "2026-02-01T00:00:00Z", "{shown}");
@@ -334,10 +334,10 @@ pub async fn new_files_have_details(env: &TestServer) -> Result<()> {
     let other = created(upload(&alice, &place, "d.txt", "d").await?).await?;
     assert_eq!(other["version"], 2);
     let shown = alice
-        .get_json(&format!("/api/content/records/{id}"))
+        .get_json(&format!("/api/content/records/{id}?text_of=description"))
         .await?;
     assert_eq!(
-        (&shown["title"], &shown["body"], &shown["tags"]),
+        (&shown["title"], &shown["text"], &shown["tags"]),
         (&json!("Lease"), &json!(text), &json!(["home", "rent"]))
     );
     Ok(())
@@ -365,10 +365,10 @@ pub async fn a_document_becomes_sensitive(env: &TestServer) -> Result<()> {
     let new = created(put(env, &link().await?, "scan.txt", "A1").await?).await?;
     let id = json_str(&new, "file_id")?;
     let shown = alice
-        .get_json(&format!("/api/content/records/{id}"))
+        .get_json(&format!("/api/content/records/{id}?text_of=description"))
         .await?;
     assert_eq!(
-        (&shown["sensitive"], &shown["body"]),
+        (&shown["sensitive"], &shown["text"]),
         (&json!(true), &json!("The number is on page 2"))
     );
     let files: Vec<(String, Option<String>)> = sqlx::query_as(
@@ -620,7 +620,8 @@ pub async fn download_links_stop(env: &TestServer) -> Result<()> {
     let jwt = env.alice_jwt()?;
     let alice = env.alice_web().await?;
     let link = async |file: &Value| {
-        let found = env.tool_ok(&jwt, "get_file", json!({"id": file})).await?;
+        let args = json!({"id": file, "file_as": "download"});
+        let found = env.tool_ok(&jwt, "get_record", args).await?;
         let token = json_str(&found, "raw_download_header")?;
         anyhow::Ok(token.replace("Authorization: ", ""))
     };
@@ -700,9 +701,7 @@ pub async fn download_links_stop(env: &TestServer) -> Result<()> {
     assert_eq!(open(&token, None).await?.text().await?, "two");
     let path = format!("/api/content/records/{id}");
     let change = async |action: &str| {
-        let now = alice
-            .get_json(&format!("{path}?include_archived=true"))
-            .await?;
+        let now = alice.get_json(&path).await?;
         let body = shown([(id, now["revision"].clone())], json!({}));
         alice
             .post_status(

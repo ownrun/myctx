@@ -25,7 +25,7 @@ use crate::schema::plugins::{
     ManagePluginTriageOutput, PluginSearchHit, SearchPluginItemsInput, SearchPluginItemsOutput,
     SearchPluginStatus, parse_opt_imap_date_filter, validate_imap_search_term,
 };
-use crate::schema::records::read::MAX_GET_BODY_CHARS;
+use crate::schema::records::read::MAX_GET_TEXT_CHARS;
 use crate::schema::{parse_opt_uuid, parse_uuid};
 
 const WRITE: [AuthScope; 2] = [AuthScope::ContextRead, AuthScope::ContextWrite];
@@ -222,10 +222,10 @@ pub async fn get_plugin_item(
     let enabled = may_use_plugins(deps, auth, &[AuthScope::ContextRead]).await?;
     let item = PluginItem::try_new(input.item)?;
     let max_text_chars = input.max_text_chars.unwrap_or(8_000);
-    if !(100..=MAX_GET_BODY_CHARS).contains(&max_text_chars) {
+    if !(100..=MAX_GET_TEXT_CHARS).contains(&max_text_chars) {
         return Err(ServiceError::tool(
             ErrorCode::InvalidInput,
-            format!("`max_text_chars` must be between 100 and {MAX_GET_BODY_CHARS}."),
+            format!("`max_text_chars` must be between 100 and {MAX_GET_TEXT_CHARS}."),
         ));
     }
 

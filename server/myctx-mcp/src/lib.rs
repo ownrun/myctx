@@ -32,7 +32,6 @@ use crate::schema::access::sharing::{ManageCircleInput, ManageRecordAccessInput}
 use crate::schema::plugins::{
     GetPluginItemInput, ImportPluginItemsInput, ManagePluginInput, SearchPluginItemsInput,
 };
-use crate::schema::records::files::GetFileInput;
 use crate::schema::records::links::ManageRecordLinksInput;
 use crate::schema::records::manage::ManageRecordInput;
 use crate::schema::records::read::GetRecordInput;
@@ -98,7 +97,7 @@ myctx stores private and shared documents and files.
 
 Workflow:
 1. Start with `orient` for spaces, circles, prefixes, recent records, tags and plugins.
-2. Use `search_records` (stemmed FTS, \"phrase\", OR, -exclude, typos, `expiring_within_days`) before `get_record`. Page bodies with `body_offset=next_body_offset`.
+2. Use `search_records` (stemmed FTS, \"phrase\", OR, -exclude, typos, `expiring_within_days`) before `get_record`. Page texts with `text_offset=next_text_offset`.
 3. `needs_approval`: use `create_approval_link` once for all records of the task.
 
 Writing:
@@ -110,7 +109,7 @@ Writing:
 
 Access, Files & Plugins:
 - Use `manage_circle`/`manage_record_access` only if asked. Attached files are not shared with their document. Confirm before `move_space`.
-- Files: `get_file`, `upload_file` (small direct uploads), `create_upload_link` (`raw_upload_url` PUT, or `upload_url` for a phone). Attach with `manage_record_links`.
+- Files: `get_record` with `file_as`, `upload_file` (small direct uploads), `create_upload_link` (`raw_upload_url` PUT, or `upload_url` for a phone). Attach with `manage_record_links`.
 - Plugins (IMAP + Paperless): `search_plugin_items`, `get_plugin_item`, `import_plugin_items`, `manage_plugin` (never ask for passwords).";
 
 fn shorten_schema(value: &mut serde_json::Value) {
@@ -261,7 +260,7 @@ impl MyctxMcpServer {
 
     #[tool(
         name = "get_record",
-        description = "Read a document's or file's metadata, ACLs, links, files and chunked Markdown body. `needs_approval` means the text is withheld. `include_versions` lists history, `version` reads it.",
+        description = "Read a document or file: its text page by page, metadata, ACLs, links and files. `needs_approval` means the text is withheld. `include_versions` lists history, `version` reads it.",
         annotations(
             title = "Get Record",
             read_only_hint = true,
@@ -316,26 +315,6 @@ impl MyctxMcpServer {
         Parameters(input): Parameters<ManageRecordInput>,
     ) -> Result<CallToolResult, McpError> {
         self.dispatch(&parts, |auth| tools::manage_record(&self.deps, auth, input))
-            .await
-    }
-
-    #[tool(
-        name = "get_file",
-        description = "Get file metadata, its text (`text_offset`) and a download link that needs sign-in (programs use `raw_download_url`). `inline_image: true` shows a JPEG, PNG, GIF or WebP.",
-        annotations(
-            title = "Get File Link",
-            read_only_hint = true,
-            destructive_hint = false,
-            idempotent_hint = true,
-            open_world_hint = false
-        )
-    )]
-    async fn get_file(
-        &self,
-        Extension(parts): Extension<Parts>,
-        Parameters(input): Parameters<GetFileInput>,
-    ) -> Result<CallToolResult, McpError> {
-        self.dispatch(&parts, |auth| tools::get_file(&self.deps, auth, input))
             .await
     }
 
@@ -688,7 +667,7 @@ mod tests {
         assert!(SERVER_INSTRUCTIONS.contains("create_upload_link"));
         assert!(SERVER_INSTRUCTIONS.contains("upload_file"));
         assert!(SERVER_INSTRUCTIONS.contains("raw_upload_url"));
-        assert!(SERVER_INSTRUCTIONS.contains("get_file"));
+        assert!(SERVER_INSTRUCTIONS.contains("file_as"));
         assert!(SERVER_INSTRUCTIONS.contains("manage_circle"));
         assert!(SERVER_INSTRUCTIONS.contains("manage_record_access"));
         assert!(SERVER_INSTRUCTIONS.contains("manage_record_links"));
@@ -708,13 +687,12 @@ mod tests {
     {
         let router = MyctxMcpServer::tools();
         let tools = router.list_all();
-        assert_eq!(tools.len(), 17);
+        assert_eq!(tools.len(), 16);
 
         let mut names: Vec<&str> = tools.iter().map(|t| t.name.as_ref()).collect();
         names.sort_unstable();
         let mut expected = vec![
             "create_upload_link",
-            "get_file",
             "get_record",
             "create_approval_link",
             "get_plugin_item",
@@ -757,7 +735,7 @@ mod tests {
                 .with_context(|| format!("missing tool {name}"))
         };
 
-        ["orient", "search_records", "get_record", "get_file"]
+        ["orient", "search_records", "get_record"]
             .into_iter()
             .try_for_each(|ro| {
                 let ann = by_name(ro)?.annotations.as_ref().context("annotations")?;
@@ -1020,7 +998,7 @@ mod tests {
         let deps = deps_with(&pools, blobs.clone());
         let server = MyctxMcpServer::new(deps.clone());
         let legacy = server.tool_list(None, None)?;
-        assert_eq!(legacy.tools.len(), 13);
+        assert_eq!(legacy.tools.len(), 12);
         assert_eq!((legacy.ttl_ms, legacy.cache_scope), (None, None));
         let current = server.tool_list(None, Some(ProtocolVersion::V_2026_07_28))?;
         assert_eq!(current.tools, legacy.tools);
@@ -1047,7 +1025,7 @@ mod tests {
             plugins: Some(PluginsHandle { sync }),
             ..deps
         });
-        assert_eq!(server_all.tool_router.list_all().len(), 17);
+        assert_eq!(server_all.tool_router.list_all().len(), 16);
 
         let info = server.get_info();
         assert_eq!(info.server_info.name, "myctx-mcp");

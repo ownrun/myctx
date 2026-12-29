@@ -47,6 +47,20 @@ impl StoredFile {
     }
 }
 
+/// Log that the store is down or lost the contents, for an answer that can do without them.
+/// An error of the database stays an error.
+pub fn log_unreadable(version: VersionUuid, err: ServiceError) -> Result<(), ServiceError> {
+    // `DatabaseContents` wraps its errors.
+    if let ServiceError::Internal(cause) = &err
+        && cause.is::<ServiceError>()
+    {
+        return Err(err);
+    }
+    let error = format!("{:#}", anyhow::Error::from(err));
+    tracing::error!(%version, error, "cannot read the contents of a file");
+    Ok(())
+}
+
 #[derive(sqlx::FromRow)]
 struct FoundContents {
     sha256: String,

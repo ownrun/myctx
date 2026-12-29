@@ -15,10 +15,10 @@ use myctx_types::{
 };
 use rmcp::model::CallToolResult;
 
-use super::records::files::{attached_to, require_find_files};
-use super::{ToolDeps, json_success, reject_if, require_scopes};
+use super::{ToolDeps, json_success, reject_if, require_read, require_scopes};
 use crate::schema::access::sharing::{CircleMemberSummary, CircleSummary};
 use crate::schema::parse_opt_uuid;
+use crate::schema::records::files::AttachedDocument;
 use crate::schema::search::{
     ConsolePages, ExpiringDocumentSummary, FileHit, KnownUserEntry, OrientInput,
     OrientLimitsOutput, OrientOutput, OrientPluginSummary, PrefixEntry, RecentRecordSummary,
@@ -237,7 +237,7 @@ fn mark_match(segment: &SnippetSegment) -> String {
 
 /// Without `context:read` no document is visible, so these would answer as if there were none.
 fn require_search(auth: &AuthUser, input: &SearchRecordsInput) -> Result<(), ServiceError> {
-    require_find_files(auth)?;
+    require_read(auth)?;
     if input.kind == Some(RecordKind::Document)
         || input.document_id.is_some()
         || input.attached.is_some()
@@ -299,8 +299,16 @@ pub async fn search_records(
 }
 
 fn search_hit(r: DocumentListRow) -> SearchHit {
-    let file = r.file.map(|mut file| FileHit {
-        attached_to: attached_to(&mut file),
+    let file = r.file.map(|file| FileHit {
+        attached_to: file
+            .attached_to
+            .into_iter()
+            .map(|document| AttachedDocument {
+                id: document.id,
+                title: document.title,
+                archived_at: document.archived_at,
+            })
+            .collect(),
         size_bytes: file.contents.as_ref().and_then(FileContents::size_bytes),
         mime_type: file.contents.map(|contents| contents.mime_type),
     });

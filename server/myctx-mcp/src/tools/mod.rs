@@ -31,7 +31,7 @@ pub use self::access::{
     create_approval_link, manage_assistant, manage_circle, manage_record_access,
 };
 pub use self::plugins::{get_plugin_item, import_plugin_items, manage_plugin, search_plugin_items};
-pub use self::records::{get_file, get_record, manage_record, manage_record_links, save_record};
+pub use self::records::{get_record, manage_record, manage_record_links, save_record};
 pub use self::search::{orient, search_records};
 pub use self::transfers::{create_upload_link, upload_file};
 use crate::options::McpOptions;
@@ -51,8 +51,8 @@ pub struct ToolDeps {
     pub plugins: Option<PluginsHandle>,
 }
 
-/// What to do after a conflict. Which tool it is depends on the scopes.
-const RELOAD: &str = "Call `get_record` or `get_file` to reload before retrying.";
+/// What to do after a conflict.
+const RELOAD: &str = "Call `get_record` to reload before retrying.";
 
 fn json_success<T: serde::Serialize>(val: &T) -> Result<CallToolResult, ServiceError> {
     let text = serde_json::to_string(val).map_err(|e| ServiceError::Internal(e.into()))?;
@@ -74,6 +74,14 @@ fn require_scopes(auth: &AuthUser, required: &[AuthScope]) -> Result<(), Service
     } else {
         Err(ServiceError::insufficient_scope(required))
     }
+}
+
+/// Either scope is enough to find something. PostgreSQL decides what the assistant sees of it.
+fn require_read(auth: &AuthUser) -> Result<(), ServiceError> {
+    if auth.caller.scopes().has(AuthScope::VaultRead) {
+        return Ok(());
+    }
+    require_scopes(auth, &[AuthScope::ContextRead])
 }
 
 /// An assistant limited to a selection has no scope for sharing, whatever its sign-in says. Asking for the scope again
@@ -201,10 +209,8 @@ async fn request_result(
     auth: &AuthUser,
     id: &str,
 ) -> Result<CallToolResult, ServiceError> {
-    // PostgreSQL checks which of the two the request needs.
-    if !auth.caller.scopes().has(AuthScope::VaultRead) {
-        require_scopes(auth, &[AuthScope::ContextRead])?;
-    }
+    // PostgreSQL checks which of the two scopes the request needs.
+    require_read(auth)?;
     let id = parse_uuid(id, "request_id")?;
     let answer = request_answer(&deps.requests, &auth.caller, id)
         .await?

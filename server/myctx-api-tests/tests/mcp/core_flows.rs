@@ -64,7 +64,7 @@ pub async fn tools_and_orient(env: &TestServer, alice_jwt: &str) -> Result<()> {
     let tools = json_arr(&list_rpc["result"], "tools")?;
     assert_eq!(
         tools.len(),
-        17,
+        16,
         "expected all unified MCP tools with plugins enabled"
     );
     let tools_json_bytes = serde_json::to_string(&list_rpc["result"]["tools"])?.len();
@@ -368,7 +368,7 @@ pub async fn saving_a_document(env: &TestServer, alice_jwt: &str, bob_jwt: &str)
     assert_eq!(hist_document["latest_version"], 3);
     assert_eq!(hist_document["is_historical"], true);
     assert_eq!(
-        hist_document["body"],
+        hist_document["text"],
         "US biometric passport (загранпаспорт). Last 4: 4821."
     );
     assert_eq!(hist_document["change_reason"], "initial create");
@@ -452,7 +452,7 @@ pub async fn moving_a_sensitive_document(
         .tool_ok(bob_jwt, "get_record", json!({ "id": document_id }))
         .await?;
     assert_eq!(withheld["needs_approval"], true);
-    assert!(withheld.get("body").is_none(), "{withheld}");
+    assert!(withheld.get("text").is_none(), "{withheld}");
     env.tool_err(
         kid_jwt,
         "create_upload_link",
@@ -579,9 +579,13 @@ pub async fn file_transfers(
     assert_eq!(files_arr[0]["size_bytes"], pdf_bytes.len() as u64);
     assert!(files_arr[0].get("external_uri").is_none());
 
-    // get_file -> a page link that needs a sign-in, and a header for programs
+    // file_as: download -> a page link that needs a sign-in, and a header for programs
     let gf_out = env
-        .tool_ok(alice_jwt, "get_file", json!({ "id": uploaded_file_id }))
+        .tool_ok(
+            alice_jwt,
+            "get_record",
+            json!({ "id": uploaded_file_id, "file_as": "download" }),
+        )
         .await?;
     let dl_url = json_str(&gf_out, "download_url")?.to_string();
 
@@ -710,9 +714,13 @@ pub async fn file_transfers(
         StatusCode::NOT_FOUND
     );
     let withheld = env
-        .tool_ok(alice_jwt, "get_file", json!({"id":uploaded_file_id}))
+        .tool_ok(
+            alice_jwt,
+            "get_record",
+            json!({"id":uploaded_file_id,"file_as":"download"}),
+        )
         .await?;
-    assert_eq!(withheld["filename"], "passport.pdf");
+    assert_eq!(withheld["title"], "passport.pdf");
     assert_eq!(withheld["needs_approval"], true);
     assert!(withheld.get("raw_download_header").is_none(), "{withheld}");
     alice
@@ -726,7 +734,7 @@ pub async fn file_transfers(
     // Cross-user RLS on files
     env.tool_err(
         bob_jwt,
-        "get_file",
+        "get_record",
         json!({ "id": uploaded_file_id }),
         "NOT_FOUND",
     )
@@ -839,16 +847,22 @@ pub async fn inline_files_and_archive(
         );
     }
 
-    // Opt-in inline_image on tiny PNG returns 2 blocks (text + image)
+    // file_as: image on a tiny PNG returns 2 blocks (text + image)
     let (is_err, png_meta, png_raw_result) = env
         .call_tool(
             alice_jwt,
-            "get_file",
-            json!({ "id": inline_png_id.to_string(), "inline_image": true }),
+            "get_record",
+            json!({ "id": inline_png_id, "file_as": "image" }),
         )
         .await?;
     assert!(!is_err);
-    assert_eq!(png_meta["inline_image_included"], true);
+    [
+        "image_skipped_reason",
+        "download_url",
+        "raw_download_header",
+    ]
+    .into_iter()
+    .for_each(|key| assert!(png_meta.get(key).is_none(), "{key} in {png_meta}"));
     let blocks = json_arr(&png_raw_result, "content")?;
     assert_eq!(blocks.len(), 2);
     assert_eq!(blocks[1]["type"], "image");
@@ -871,12 +885,11 @@ pub async fn inline_files_and_archive(
             .tool_on_replica(
                 Arc::new(config),
                 alice_jwt,
-                "get_file",
-                json!({ "id": inline_png_id, "inline_image": true }),
+                "get_record",
+                json!({ "id": inline_png_id, "file_as": "image" }),
             )
             .await?;
-        assert_eq!(file["inline_image_included"], skipped.is_null(), "{file}");
-        assert_eq!(file["inline_image_skipped_reason"], skipped, "{file}");
+        assert_eq!(file["image_skipped_reason"], skipped, "{file}");
     }
 
     // Soft-archive the private document + idempotent replay

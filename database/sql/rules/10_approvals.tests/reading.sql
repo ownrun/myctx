@@ -22,9 +22,9 @@ BEGIN
   PERFORM set_config(key, value, true) FROM jsonb_each_text(before);
 END $$;
 -- The text and contents that come back, or nothing.
-CREATE FUNCTION pg_temp.read(p_id uuid, p_version integer DEFAULT null) RETURNS text
+CREATE FUNCTION pg_temp.read(p_id uuid, p_version integer DEFAULT null, p_is_version boolean DEFAULT false) RETURNS text
 LANGUAGE sql AS $$
-  SELECT string_agg(concat_ws('|', version, title, body || coalesce(pg_temp.unseal(sealed), ''), convert_from(data, 'UTF8')), ' and ') FROM context.read_approved(p_id, p_version)
+  SELECT string_agg(concat_ws('|', version, title, body || coalesce(pg_temp.unseal(sealed), ''), convert_from(data, 'UTF8')), ' and ') FROM context.read_approved(p_id, p_version, p_is_version)
 $$;
 CREATE FUNCTION pg_temp.version_of(p_record uuid, p_version integer) RETURNS uuid
 LANGUAGE sql SECURITY DEFINER AS $$
@@ -36,7 +36,7 @@ DECLARE
   mom uuid := context.resolve_user_id('r_mom');
   dad uuid := context.resolve_user_id('r_dad');
   lee uuid := context.resolve_user_id('r_lee');
-  bank uuid; scan uuid; other uuid; plain uuid;
+  bank uuid; scan uuid; other uuid; plain uuid; old uuid;
   attempt text;
   n bigint;
 BEGIN
@@ -47,10 +47,13 @@ BEGIN
   scan := context.add_record('file', 'r_mom', 'scan.txt', p_sensitive => true, p_sealed => pg_temp.seal('front'), p_mime => 'text/plain', p_checksum => pg_temp.blob('blurred'));
   other := context.add_record('document', 'r_mom', 'Other', p_sensitive => true, p_sealed => pg_temp.seal('pin 9'));
   plain := context.add_record('document', 'r_mom', 'Plain', 'text');
+  old := uuidv7();
+  PERFORM context.add_record('file', 'r_mom', 'old.txt', p_id => old, p_version => old, p_sensitive => true, p_sealed => pg_temp.seal('front'),
+    p_mime => 'text/plain', p_checksum => pg_temp.blob('blurred'));
   PERFORM pg_temp.save(bank, p_body => 'pin 2');
-  INSERT INTO context.record_members (record_id, user_id, role) VALUES (bank, dad, 'write'), (scan, dad, 'write'), (other, dad, 'read');
+  INSERT INTO context.record_members (record_id, user_id, role) VALUES (bank, dad, 'write'), (scan, dad, 'write'), (other, dad, 'read'), (old, dad, 'read');
   PERFORM pg_temp.save(bank, p_body => 'pin 3');
-  PERFORM pg_temp.replace_file(scan, 'text/plain', pg_temp.blob('sharp')), pg_temp.save(scan, p_title => 'front.txt', p_body => 'front side');
+  PERFORM pg_temp.replace_file(old, 'text/plain', pg_temp.blob('sharp')), pg_temp.replace_file(scan, 'text/plain', pg_temp.blob('sharp')), pg_temp.save(scan, p_title => 'front.txt', p_body => 'front side');
 
   -- Without an approval nothing comes back, also not with an open question or in the console.
   PERFORM pg_temp.assistant(dad, 'helper');
@@ -62,13 +65,15 @@ BEGIN
 
   -- The approval opens this record, with the versions that the person can see, for this assistant.
   PERFORM pg_temp.assistant(dad, 'helper');
-  PERFORM pg_temp.approve(bank, 'read'), pg_temp.approve(scan, 'read', 'until_ended');
+  PERFORM pg_temp.approve(bank, 'read'), pg_temp.approve(scan, 'read', 'until_ended'), pg_temp.approve(old, 'read');
   PERFORM pg_temp.same('current text', pg_temp.read(bank), '3|Bank|pin 3');
   PERFORM pg_temp.same('a version that Dad could see', pg_temp.read(bank, 2), '2|Bank|pin 2');
   PERFORM pg_temp.same('a version from before Dad got access', pg_temp.read(bank, 1), NULL);
   PERFORM pg_temp.same('the current version of a file', pg_temp.read(scan), '3|front.txt|front side|sharp');
   PERFORM pg_temp.same('an earlier version of a file', pg_temp.read(scan, 1), '1|scan.txt|front|blurred');
-  PERFORM pg_temp.same('a version by its own ID', pg_temp.read((SELECT version_id FROM context.read_approved(scan, 1))), '1|scan.txt|front|blurred');
+  PERFORM pg_temp.same('a version by its own ID', pg_temp.read(pg_temp.version_of(scan, 1), p_is_version => true), '1|scan.txt|front|blurred');
+  PERFORM pg_temp.same('the first version of an old file, which has the ID of the file', pg_temp.read(old, p_is_version => true), '1|old.txt|front|blurred');
+  PERFORM pg_temp.same('the current version of an old file', pg_temp.read(old), '2|old.txt|front|sharp');
   PERFORM pg_temp.same('another record', pg_temp.read(other), NULL);
   PERFORM pg_temp.same('a record that does not exist', pg_temp.read(uuidv7()), NULL);
   -- It does not open the tables, and reading is not changing.

@@ -3,9 +3,9 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use myctx_browser_tests::fixtures::{
-    DEFAULT_TIMESTAMP, api_error, attached_to, body_page, changed, content_file_view,
-    document_summary, empty_circles_response, empty_overview, empty_records_response, file_detail,
-    owner_member, signed_in_me_builder, uploaded_file, utc_ts, version_conflict,
+    DEFAULT_TIMESTAMP, api_error, attached_to, changed, content_file_view, document_summary,
+    empty_circles_response, empty_overview, empty_records_response, file_detail, in_version,
+    owner_member, signed_in_me_builder, text_page, uploaded_file, utc_ts, version_conflict,
 };
 use myctx_browser_tests::{FilePayload, NameMatch, Page, RouteAction, RouteRequest, WasmTestEnv};
 use myctx_console_api::OkResponse;
@@ -13,15 +13,15 @@ use myctx_console_api::access::CannotSee;
 use myctx_console_api::auth::UploadCapabilitiesView;
 use myctx_console_api::records::{
     ContentDocumentDetailResponse, ContentDocumentLinkMutationResponse,
-    ContentDocumentMutationResponse, ContentDocumentVersionsResponse, ContentVersionDetailResponse,
-    ContentVersionSummary, DeleteDocumentLinkResponse, DeleteRecordResponse, PreviewKind,
-    VersionContentsView,
+    ContentDocumentMutationResponse, ContentDocumentVersionsResponse, ContentVersionSummary,
+    DeleteDocumentLinkResponse, DeleteRecordResponse, PreviewKind, VersionContentsView,
 };
 use myctx_types::{
     AclRole, CircleName, LinkRelation, RecordPrefix, RecordUuid, Username, VersionUuid,
 };
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, Notify};
+use url::Url;
 
 /// The server with one file. It keeps each change that the page sends.
 struct Server {
@@ -77,9 +77,15 @@ fn version(number: i32, name: &str) -> ContentVersionSummary {
     }
 }
 
+/// The page asks for version 1.
+fn is_first(url: &Url) -> bool {
+    url.query_pairs()
+        .any(|(name, value)| name == "version" && value == "1")
+}
+
 async fn answer(server: Shared, req: RouteRequest) -> Result<RouteAction> {
     let url = req.parsed_url()?;
-    if url.path().ends_with("/versions/1") {
+    if is_first(&url) {
         let late = server.lock().await.late.clone();
         if let Some(late) = late {
             late.notified().await;
@@ -96,8 +102,16 @@ async fn answer(server: Shared, req: RouteRequest) -> Result<RouteAction> {
     if req.method == "GET" {
         return Ok(match action.as_str() {
             "" => {
-                let offset = req.query_param("body_offset");
-                RouteAction::json(body_page(&server.file, offset.as_deref())?)
+                let offset = req.query_param("text_offset");
+                let mut file = match req.query_param("version").as_deref() {
+                    Some("1") => in_version(&server.file, 1, "The unsigned lease"),
+                    Some("3") => in_version(&server.file, 3, "Bob: it ended"),
+                    _ => server.file.clone(),
+                };
+                if req.query_param("text_of").as_deref() != Some("description") {
+                    file.text = "What is in the file".to_string();
+                }
+                RouteAction::json(text_page(&file, offset.as_deref())?)
             }
             "/versions" => RouteAction::json(ContentDocumentVersionsResponse {
                 record_id: id,
@@ -118,35 +132,6 @@ async fn answer(server: Shared, req: RouteRequest) -> Result<RouteAction> {
                     })
                     .collect(),
             }),
-            "/versions/1" | "/versions/3" => {
-                let number = if action.ends_with('1') { 1 } else { 3 };
-                let version = version(number, "lease.pdf");
-                let body = if number == 1 {
-                    "The unsigned lease"
-                } else {
-                    "Bob: it ended"
-                };
-                RouteAction::json(ContentVersionDetailResponse {
-                    record_id: id,
-                    version_id: version.version_id,
-                    version: number,
-                    changed_at: version.changed_at,
-                    changed_by: version.changed_by,
-                    actor_app: None,
-                    change_reason: None,
-                    changed_fields: version.changed_fields,
-                    title: version.title,
-                    body: body.to_string(),
-                    body_total_chars: i64::try_from(body.len())?,
-                    body_offset: 0,
-                    body_truncated: false,
-                    next_body_offset: None,
-                    tags: version.tags,
-                    starts_on: None,
-                    ends_on: None,
-                    contents: version.contents,
-                })
-            }
             // Which assistants can open it, and who did.
             _ => RouteAction::json(json!([])),
         });
@@ -156,7 +141,7 @@ async fn answer(server: Shared, req: RouteRequest) -> Result<RouteAction> {
         .sent
         .push((format!("{} {action}", req.method), body.clone()));
     if let Some(description) = server.changed_by_bob.take() {
-        server.file.body = description;
+        server.file.text = description;
         server.file.revision += 1;
     }
     let expected = match &body["expected_revisions"] {
@@ -190,7 +175,7 @@ async fn answer(server: Shared, req: RouteRequest) -> Result<RouteAction> {
             server.file.prefix = RecordPrefix::try_new(prefix)?;
         }
         if let Some(description) = body["body"].as_str() {
-            server.file.body = description.to_string();
+            server.file.text = description.to_string();
         }
         if let Some(tags) = body.get("tags").filter(|tags| !tags.is_null()) {
             server.file.tags = serde_json::from_value(tags.clone())?;
@@ -362,7 +347,7 @@ async fn a_long_description_is_shown_and_saved_whole() -> Result<()> {
     let page = env.new_page().await?;
     let mut file = lease()?;
     let description = format!("{}The deposit is due in May.", "Terms. ".repeat(8_000));
-    file.body = description.clone();
+    file.text = description.clone();
     let server = open(&page, file).await?;
     page.get_by_text("The deposit is due in May.")
         .wait_for()
@@ -379,7 +364,7 @@ async fn a_long_description_is_shown_and_saved_whole() -> Result<()> {
     page.get_by_text("The deposit is due in May. Paid.")
         .wait_for()
         .await?;
-    assert!(server.lock().await.file.body == longer);
+    assert!(server.lock().await.file.text == longer);
     page.close().await
 }
 
@@ -510,8 +495,8 @@ async fn replace_keeps_the_file_and_earlier_versions_can_come_back_or_go() -> Re
     // An answer that comes late opens nothing. The page already has the description of version 2, so it asks for nothing.
     let late = Arc::new(Notify::new());
     server.lock().await.late = Some(Arc::clone(&late));
-    let asked = page.watch_request(|url, _| url.path().ends_with("/versions/1"));
-    let arrived = page.watch_response(|url, _| url.path().ends_with("/versions/1"));
+    let asked = page.watch_request(|url, _| is_first(url));
+    let arrived = page.watch_response(|url, _| is_first(url));
     page.get_by_role("button", button("Preview version 1"))
         .click()
         .await?;
