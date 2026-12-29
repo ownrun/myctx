@@ -99,11 +99,13 @@ issuer = "https://second.example.com"
 client_id = "second-client"
 client_auth = "client_secret_post"
 client_secret_env = "SECOND_SECRET"
+rp_initiated_logout = true
 
 [[auth.providers]]
 id = "third"
 issuer = "https://third.example.com"
 client_id = "third-client"
+backchannel_logout = true
 
 [auth.external_as]
 provider = "second"
@@ -186,6 +188,16 @@ fresh_auth_ttl = "4m"
             Some("http://127.0.0.1:8085/")
         );
         assert!(*forward_public_host);
+
+        // No two of these switches are the same for all providers.
+        let switches = [second, third].map(|p| {
+            [
+                p.backchannel_logout,
+                p.rp_initiated_logout,
+                p.forward_public_host,
+            ]
+        });
+        assert_eq!(switches, [[false, true, false], [true, false, false]]);
 
         // Each provider gets its own secret, and one without a secret gets none.
         assert_eq!(second.id.as_str(), "second");
