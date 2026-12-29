@@ -401,9 +401,8 @@ fn plugin_feed_preview_and_import_views_deserialize_cleanly()
 
     let imap_test: PluginTestResponse =
         serde_json::from_value(serde_json::json!({ "folders": ["INBOX", "Sent"] }))?;
-    assert_eq!(
-        imap_test.folders(),
-        Some(&["INBOX".to_string(), "Sent".to_string()][..])
+    assert!(
+        matches!(imap_test, PluginTestResponse::Imap(mail) if mail.folders == ["INBOX", "Sent"])
     );
 
     let pl_test: PluginTestResponse = serde_json::from_value(serde_json::json!({
@@ -411,8 +410,8 @@ fn plugin_feed_preview_and_import_views_deserialize_cleanly()
         "document_count": 12,
         "tags": ["tax", "medical"]
     }))?;
-    assert_eq!(pl_test.paperless().map(|p| p.document_count), Some(12));
-    assert_eq!(pl_test.paperless().map(|p| p.tags.len()), Some(2));
+    assert!(matches!(pl_test, PluginTestResponse::Paperless(server)
+        if server.document_count == 12 && server.tags.len() == 2));
 
     // Empty objects must not be accepted as valid test or feed responses.
     assert!(serde_json::from_value::<PluginTestResponse>(serde_json::json!({})).is_err());
@@ -721,8 +720,8 @@ fn closed_wire_enums_reject_unknown_values_and_roundtrip_strictly() -> TestResul
     };
     let src = view("paperless")?;
     assert_eq!(src.kind(), PluginKindWire::Paperless);
-    assert!(src.is_paperless() && src.has_items() && src.folders().is_empty());
-    assert!(!view("bitwarden")?.has_items());
+    assert!(src.folders().is_empty());
+    assert_eq!(view("bitwarden")?.kind(), PluginKindWire::Bitwarden);
     assert!(view("dropbox").is_err());
     Ok(())
 }

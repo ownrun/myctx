@@ -2,8 +2,9 @@ use std::collections::HashSet;
 
 use leptos::ev;
 use leptos::prelude::*;
-use myctx_console_api::plugins::{EmailImportStatusWire, PluginKindWire};
+use myctx_console_api::plugins::EmailImportStatusWire;
 
+use super::model::is_email_chain;
 use super::state::{FeedState, check_wide_split};
 use crate::app::AppOverlayState;
 use crate::ui::focus_inline_filter_input;
@@ -133,17 +134,9 @@ pub(super) fn install_feed_listeners(state: FeedState) {
                         EmailImportStatusWire::New | EmailImportStatusWire::Dismissed
                     )
                 {
-                    let is_email_chain = hit.kind != PluginKindWire::Paperless
-                        && hit.thread_count > 1
-                        && !hit.thread_messages.is_empty();
-                    let ready = if is_email_chain {
-                        true
-                    } else if state.preview_loading.get_untracked() {
-                        false
-                    } else {
-                        state.email_preview.get_untracked().is_some()
-                            || state.paperless_preview.get_untracked().is_some()
-                    };
+                    let ready = is_email_chain(&hit)
+                        || !state.preview_loading.get_untracked()
+                            && state.preview.get_untracked().is_some();
                     if ready {
                         ev.prevent_default();
                         state.run_import(hit, state.customize_open.get_untracked(), true);

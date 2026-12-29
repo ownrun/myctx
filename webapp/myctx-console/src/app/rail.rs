@@ -10,6 +10,7 @@ use crate::components::{KnownPrefixes, PrefixNode, holds_prefix, same_prefix};
 use crate::routes::{
     ConsoleRoute, FeedStatusFilter, FlashKind, ListFilter, SettingsRoute, SettingsTab,
 };
+use crate::systems::system;
 use crate::ui::{Icon, IconName, IconSize, consume_spa_click};
 
 #[derive(Clone, PartialEq, Eq)]
@@ -27,7 +28,7 @@ pub(super) fn PrimaryRail(
     is_settings_rail: Memo<bool>,
     can_import: Signal<bool>,
     has_plugin_errors: Signal<bool>,
-    has_non_imap_plugin: Signal<bool>,
+    feed_icon: Signal<IconName>,
 ) -> impl IntoView {
     let api_for_space_tags = session.api.clone();
     let toggle_space_expand = Callback::new(move |space_name: SpaceName| {
@@ -443,11 +444,7 @@ pub(super) fn PrimaryRail(
                                     })
                                 >
                                     <span class="rail-nav-left">
-                                        {move || if has_non_imap_plugin.get() {
-                                            view! { <Icon name=IconName::Layers size=IconSize::Sm /> }.into_any()
-                                        } else {
-                                            view! { <Icon name=IconName::Mail size=IconSize::Sm /> }.into_any()
-                                        }}
+                                        {move || view! { <Icon name=feed_icon.get() size=IconSize::Sm /> }}
                                         <span class="rail-nav-label">"Feed"</span>
                                     </span>
                                 </button>
@@ -467,7 +464,7 @@ pub(super) fn PrimaryRail(
                                         children=move |src| {
                                             let sid = src.id;
                                             let has_err = src.last_error.is_some();
-                                            let is_pl = src.is_paperless();
+                                            let icon = system(src.kind()).icon;
                                             view! {
                                                 <button
                                                     type="button"
@@ -484,7 +481,7 @@ pub(super) fn PrimaryRail(
                                                     })
                                                 >
                                                     <span class="rail-child-left">
-                                                        <Icon name=if is_pl { IconName::FileText } else { IconName::Mail } size=IconSize::Sm />
+                                                        <Icon name=icon size=IconSize::Sm />
                                                         <span class="rail-child-label">{src.name}</span>
                                                     </span>
                                                     {has_err.then(|| view! {

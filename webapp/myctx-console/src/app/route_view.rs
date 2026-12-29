@@ -19,6 +19,7 @@ use crate::routes::{
     CircleRouteTarget, ConsoleRoute, DocPanel, FeedStatusFilter, FlashMessage, HistoryMode,
     ListFilter, SettingsRoute,
 };
+use crate::systems::feed_of;
 use crate::ui::EmptyState;
 
 #[component]
@@ -70,7 +71,8 @@ pub(super) fn SignedInRouteView(
     let feed_plugin_id: Signal<Option<PluginUuid>> = Memo::new(move |_| match state.route.get() {
         // The feed has nothing of a password manager, so its ID in the address shows everything.
         ConsoleRoute::Feed { plugin, .. } => plugin.filter(|id| {
-            let in_feed = |plugin: &PluginView| plugin.id != *id || plugin.has_items();
+            let in_feed =
+                |plugin: &PluginView| plugin.id != *id || feed_of(plugin.kind()).is_some();
             state.plugins.with(|plugins| plugins.iter().all(in_feed))
         }),
         _ => None,

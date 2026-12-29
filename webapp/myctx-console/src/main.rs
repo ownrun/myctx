@@ -10,6 +10,7 @@ mod editor;
 mod pages;
 mod routes;
 mod search_preview;
+mod systems;
 mod ui;
 
 fn main() {

@@ -1,5 +1,5 @@
 use leptos::prelude::*;
-use myctx_console_api::plugins::{EmailImportStatusWire, PluginKindWire};
+use myctx_console_api::plugins::{EmailImportStatusWire, ItemPreviewView};
 use myctx_types::{MAX_THREAD_IMPORT_MESSAGES, SpaceName};
 
 use super::model::is_email_chain;
@@ -45,7 +45,6 @@ pub(super) fn FeedReaderPane(state: FeedState, shell: ResolvedShellTopbar) -> im
                     }
                     .into_any();
                 };
-                let is_paperless = hit.kind == PluginKindWire::Paperless;
                 let is_chain = is_email_chain(&hit);
                 let total_chain_msgs = hit.thread_messages.len();
                 let status = hit.import_status;
@@ -350,11 +349,15 @@ pub(super) fn FeedReaderPane(state: FeedState, shell: ResolvedShellTopbar) -> im
                                         }
                                         .into_any();
                                     }
-                                    if is_paperless {
-                                        let Some(pl) = state.paperless_preview.get() else {
-                                            return view! { <p class="hint">"Loading document preview..."</p> }.into_any();
-                                        };
+                                    if is_chain {
                                         return view! {
+                                            <EmailThreadPreviewBody state=state hit=hit.clone() />
+                                        }
+                                        .into_any();
+                                    }
+                                    match state.preview.get() {
+                                        None => view! { <p class="hint">"Loading preview..."</p> }.into_any(),
+                                        Some(ItemPreviewView::Paperless(pl)) => view! {
                                             <PaperlessPreviewBody
                                                 state=state
                                                 pl=pl
@@ -363,27 +366,18 @@ pub(super) fn FeedReaderPane(state: FeedState, shell: ResolvedShellTopbar) -> im
                                                 is_already_saved=is_already_saved
                                             />
                                         }
-                                        .into_any();
-                                    }
-                                    if is_chain {
-                                        return view! {
-                                            <EmailThreadPreviewBody state=state hit=hit.clone() />
+                                        .into_any(),
+                                        Some(ItemPreviewView::Imap(prev)) => view! {
+                                            <SingleEmailPreviewBody
+                                                state=state
+                                                prev=prev
+                                                hit_plugin_name=hit_plugin_name.clone()
+                                                hit_date_fallback=hit_date_fallback
+                                                is_already_saved=is_already_saved
+                                            />
                                         }
-                                        .into_any();
+                                        .into_any(),
                                     }
-                                    let Some(prev) = state.email_preview.get() else {
-                                        return view! { <p class="hint">"Loading message body..."</p> }.into_any();
-                                    };
-                                    view! {
-                                        <SingleEmailPreviewBody
-                                            state=state
-                                            prev=prev
-                                            hit_plugin_name=hit_plugin_name.clone()
-                                            hit_date_fallback=hit_date_fallback
-                                            is_already_saved=is_already_saved
-                                        />
-                                    }
-                                    .into_any()
                                 }}
                             </div>
                         </div>

@@ -6,7 +6,6 @@ use leptos::task::spawn_local;
 use myctx_console_api::plugins::{
     EmailFeedHitView, EmailImportStatusWire, EmailThreadMemberView, ImportEmailStatusWire,
     ItemImportPayload, ItemPreviewPayload, ItemPreviewView, ItemSearchPayload, ItemsPayload,
-    PluginKindWire,
 };
 use myctx_types::{ImapFolder, PluginItem, RecordUuid, SpaceName};
 
@@ -20,6 +19,7 @@ use super::model::{
 use super::state::FeedState;
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::routes::{FeedStatusFilter, FlashMessage, LinkRelationPreset, is_auth_redirect_error};
+use crate::systems::feed_of;
 
 impl FeedState {
     pub(super) fn mark_mutation_completed(self) {
@@ -226,18 +226,17 @@ impl FeedState {
     }
 
     fn show_preview(self, preview: ItemPreviewView) {
-        match preview {
+        match &preview {
             ItemPreviewView::Imap(mail) => {
                 let _ = self
                     .set_selected_attachments
                     .try_set(default_attachment_selection(&mail.attachments));
-                let _ = self.set_email_preview.try_set(Some(mail));
             }
             ItemPreviewView::Paperless(scan) => {
                 let _ = self.set_paperless_save_pdf.try_set(scan.default_save_pdf);
-                let _ = self.set_paperless_preview.try_set(Some(scan));
             }
         }
+        let _ = self.set_preview.try_set(Some(preview));
     }
 
     pub(super) fn select_hit(self, hit: EmailFeedHitView) {
@@ -246,8 +245,7 @@ impl FeedState {
             return;
         };
         self.set_selected_key.set(Some(key.clone()));
-        self.set_email_preview.set(None);
-        self.set_paperless_preview.set(None);
+        self.set_preview.set(None);
         self.set_paperless_save_pdf.set(false);
         self.set_selected_attachments.set(HashSet::new());
         self.set_preview_error.set(None);
@@ -376,22 +374,11 @@ impl FeedState {
         };
         let key = hit.item.clone();
         let is_selected = self.selected_key.get_untracked().as_ref() == Some(&key);
-        let active_email_prev = self.email_preview.get_untracked().filter(|_| is_selected);
-        let active_pl_prev = self
-            .paperless_preview
-            .get_untracked()
-            .filter(|_| is_selected);
-
-        let base_title = if hit.kind == PluginKindWire::Paperless {
-            active_pl_prev
-                .as_ref()
-                .map(|p| p.title.clone())
-                .unwrap_or_else(|| hit.subject.clone())
-        } else {
-            active_email_prev
-                .as_ref()
-                .map(|p| p.subject.clone())
-                .unwrap_or_else(|| hit.subject.clone())
+        let preview = self.preview.get_untracked().filter(|_| is_selected);
+        let base_title = match &preview {
+            Some(ItemPreviewView::Imap(mail)) => mail.subject.clone(),
+            Some(ItemPreviewView::Paperless(scan)) => scan.title.clone(),
+            None => hit.subject.clone(),
         };
         let target_space = self.import_space.get_untracked();
         let custom_title_val = self.import_title.get_untracked();
@@ -417,35 +404,26 @@ impl FeedState {
             }
         };
 
-        let is_paperless = hit.kind == PluginKindWire::Paperless;
         let is_chain = mails(&hit).is_some();
         let c_count = chain_count(&hit);
-        // Only apply preview-specific attachment/PDF overrides when the loaded preview matches
-        // this exact hit; otherwise leave as None so server defaults apply safely.
-        let selected_att: Option<Vec<usize>> =
-            if use_preview_opts && !is_paperless && !is_chain && active_email_prev.is_some() {
-                let mut v: Vec<usize> = self
+        // The person chose the files in the preview. Without it, the defaults apply.
+        let (save_files, selected_att) = match &preview {
+            Some(ItemPreviewView::Paperless(_)) if use_preview_opts => {
+                (Some(self.paperless_save_pdf.get_untracked()), None)
+            }
+            Some(ItemPreviewView::Imap(_)) if use_preview_opts && !is_chain => {
+                let mut chosen: Vec<usize> = self
                     .selected_attachments
                     .get_untracked()
                     .into_iter()
                     .collect();
-                v.sort_unstable();
-                Some(v)
-            } else {
-                None
-            };
-        let pl_save_pdf = if use_preview_opts && is_paperless && active_pl_prev.is_some() {
-            Some(self.paperless_save_pdf.get_untracked())
-        } else {
-            None
+                chosen.sort_unstable();
+                (Some(!chosen.is_empty()), Some(chosen))
+            }
+            _ => (feed_of(hit.kind).and_then(|feed| feed.saves_files), None),
         };
 
         let items = items_to_import(&hit);
-        let save_files = if is_paperless {
-            pl_save_pdf
-        } else {
-            Some(selected_att.as_ref().is_none_or(|v| !v.is_empty()))
-        };
         let req = import_payload(items.clone(), custom, save_files, selected_att);
 
         let next_after_triage =
@@ -640,12 +618,11 @@ impl FeedState {
             };
             self.mark_mutation_completed();
             let shown_after = if dismiss {
-                let text = if hit.kind == PluginKindWire::Paperless {
-                    "Skipped document".to_string()
-                } else if is_email_chain(&hit) {
+                let text = if is_email_chain(&hit) {
                     format!("Skipped chain ({} messages)", chain_count(&hit))
                 } else {
-                    "Skipped message".to_string()
+                    let item = feed_of(hit.kind).map_or("item", |feed| feed.item);
+                    format!("Skipped {item}")
                 };
                 self.set_toast(Some(FeedToast {
                     text,
@@ -811,8 +788,7 @@ impl FeedState {
                 ));
                 if import_action {
                     let items = items_to_import(&hit);
-                    // Paperless saves a PDF as its settings say.
-                    let save_files = (hit.kind != PluginKindWire::Paperless).then_some(true);
+                    let save_files = feed_of(hit.kind).and_then(|feed| feed.saves_files);
                     let req = import_payload(items.clone(), fields.clone(), save_files, None);
                     let res = client.import_plugin_items(&req).await;
                     if !alive_tok.load(Ordering::Acquire) {

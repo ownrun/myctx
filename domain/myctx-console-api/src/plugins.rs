@@ -222,18 +222,6 @@ impl PluginView {
         self.settings.kind()
     }
 
-    pub fn is_paperless(&self) -> bool {
-        self.kind() == PluginKindWire::Paperless
-    }
-
-    /// Whether it has mails or documents for the feed. A password manager has none.
-    pub fn has_items(&self) -> bool {
-        match self.kind() {
-            PluginKindWire::Imap | PluginKindWire::Paperless => true,
-            PluginKindWire::Bitwarden => false,
-        }
-    }
-
     pub fn sync_mode(&self) -> SyncModeWire {
         match &self.settings {
             PluginSettings::Imap(mail) => mail.sync_mode,
@@ -362,22 +350,6 @@ pub struct SyncResponse {
 pub enum PluginTestResponse {
     Paperless(PaperlessTestResponse),
     Imap(ImapTestResponse),
-}
-
-impl PluginTestResponse {
-    pub fn folders(&self) -> Option<&[String]> {
-        match self {
-            Self::Imap(res) => Some(&res.folders),
-            Self::Paperless(_) => None,
-        }
-    }
-
-    pub fn paperless(&self) -> Option<&PaperlessTestResponse> {
-        match self {
-            Self::Paperless(res) => Some(res),
-            Self::Imap(_) => None,
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

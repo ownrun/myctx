@@ -5,10 +5,11 @@ use myctx_console_api::plugins::{
 };
 use myctx_types::RecordKind;
 
-use super::model::{extract_sender_display, format_thread_member_date};
+use super::model::format_thread_member_date;
 use super::state::FeedState;
 use crate::components::{PickedRecord, PrefixField, RecordPicker, parse_prefix};
 use crate::routes::{ConsoleRoute, DocPanel, FlashMessage, LinkRelationPreset};
+use crate::systems::sender_name;
 use crate::ui::{
     DropdownAlign, DropdownMenu, DropdownOption, DropdownSize, DropdownVariant, FlashError,
     FlushRadioRow, Icon, IconName, IconSize, MarkdownBodyView, NotEncryptedHint, QuietCheckbox,
@@ -361,7 +362,7 @@ pub(super) fn EmailThreadPreviewBody(state: FeedState, hit: EmailFeedHitView) ->
                                             view! { <Icon name=IconName::Chevron size=IconSize::Sm /> }.into_any()
                                         }}
                                     </span>
-                                    <span class="feed-thread-sender">{extract_sender_display(&member.from)}</span>
+                                    <span class="feed-thread-sender">{sender_name(&member.from)}</span>
                                     {m_matched.then(|| view! {
                                         <span class="feed-thread-cue feed-thread-cue-match">"Matched"</span>
                                     })}
