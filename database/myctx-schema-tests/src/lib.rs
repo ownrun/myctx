@@ -10,7 +10,6 @@ use std::sync::{Arc, Weak};
 
 use anyhow::{Context, Result};
 use futures_util::FutureExt as _;
-use myctx_config::normalize_database_url;
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{Connection, Executor, PgConnection, PgPool, Postgres, Transaction};
 use tokio::sync::{Mutex, Semaphore, SemaphorePermit, oneshot};
@@ -102,8 +101,7 @@ pub fn replace_db_and_creds(
     password: Option<&str>,
     database: &str,
 ) -> Result<String> {
-    let normalized = normalize_database_url(base_url);
-    let mut url = Url::parse(&normalized).context("invalid MYCTX_TEST_ADMIN_URL")?;
+    let mut url = Url::parse(base_url).context("invalid MYCTX_TEST_ADMIN_URL")?;
     if let Some(u) = user {
         url.set_username(u)
             .map_err(|_invalid| anyhow::anyhow!("failed to set username on DB URL"))?;

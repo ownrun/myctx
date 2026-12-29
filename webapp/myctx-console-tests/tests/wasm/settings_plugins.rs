@@ -4,17 +4,17 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use myctx_browser_tests::fixtures::{
-    api_error, bitwarden_plugin_view, empty_overview, imap_plugin_view, paperless_plugin_view,
-    signed_in_me_builder, space_summary,
-};
-use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
 use myctx_console_api::DeletedResponse;
 use myctx_console_api::plugins::{
     DraftEnvelope, PaperlessTestResponse, PasswordAnswerView, PasswordListResponse,
     PasswordListView, PasswordRequestView, PluginDefaultsView, PluginDraftView, PluginEnvelope,
     PluginKindWire, PluginPayload, PluginToggleResponse, PluginView, SyncModeWire,
 };
+use myctx_console_tests::fixtures::{
+    api_error, bitwarden_plugin_view, empty_overview, imap_plugin_view, paperless_plugin_view,
+    signed_in_me_builder, space_summary,
+};
+use myctx_console_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
 use myctx_types::PluginUuid;
 use serde_json::json;
 use tokio::sync::{Mutex, Notify, watch};
@@ -289,7 +289,7 @@ async fn settings_plugins_fix_button_opens_edit_focuses_password_and_warns_on_se
 
     let mut plugin = imap_plugin_view(src_id, "Personal Mail", vec!["INBOX"]);
     plugin.host = "imap.gmail.com".to_string();
-    plugin.last_sync_at = Some(myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 9, 0, 0));
+    plugin.last_sync_at = Some(myctx_console_tests::fixtures::utc_ts(2026, 12, 20, 9, 0, 0));
     plugin.consecutive_errors = 1;
     plugin.last_error = Some("Authentication failed".to_string());
 
@@ -354,7 +354,7 @@ async fn a_password_manager_is_read_after_a_click_on_the_phone() -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
     let id = PluginUuid::parse("01950000-0000-7000-8000-00000000c002")?;
-    let now = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 9, 0, 0);
+    let now = myctx_console_tests::fixtures::utc_ts(2026, 12, 20, 9, 0, 0);
     let read = |items, minutes| PasswordListView {
         items,
         unreadable: 1,

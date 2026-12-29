@@ -11,6 +11,7 @@ deny = [
     "myctx-api-tests",
     "myctx-blobs",
     "myctx-browser-tests",
+    "myctx-console-tests",
     "myctx-routes",
     "myctx-search",
     "myctx-server",

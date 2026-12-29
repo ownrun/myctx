@@ -2,13 +2,6 @@
 use std::sync::Arc;
 
 use anyhow::Result;
-use myctx_browser_tests::fixtures::{
-    DEFAULT_TIMESTAMP, access_changed, api_error, asks_first, attached_to, changed,
-    content_file_view, document_summary, empty_circles_response, empty_overview,
-    empty_records_response, file_detail, in_version, owner_member, signed_in_me_builder, text_page,
-    trash_response, uploaded_file, utc_ts, version_conflict,
-};
-use myctx_browser_tests::{FilePayload, NameMatch, Page, RouteAction, RouteRequest, WasmTestEnv};
 use myctx_console_api::access::CannotSee;
 use myctx_console_api::auth::UploadCapabilitiesView;
 use myctx_console_api::records::{
@@ -16,6 +9,13 @@ use myctx_console_api::records::{
     ContentDocumentMutationResponse, ContentDocumentVersionsResponse, ContentVersionSummary,
     DeleteDocumentLinkResponse, DeleteRecordResponse, PreviewKind, VersionContentsView,
 };
+use myctx_console_tests::fixtures::{
+    DEFAULT_TIMESTAMP, access_changed, api_error, asks_first, attached_to, changed,
+    content_file_view, document_summary, empty_circles_response, empty_overview,
+    empty_records_response, file_detail, in_version, owner_member, signed_in_me_builder, text_page,
+    trash_response, uploaded_file, utc_ts, version_conflict,
+};
+use myctx_console_tests::{FilePayload, NameMatch, Page, RouteAction, RouteRequest, WasmTestEnv};
 use myctx_types::{
     AclRole, CircleName, LinkRelation, RecordPrefix, RecordUuid, Username, VersionUuid,
 };

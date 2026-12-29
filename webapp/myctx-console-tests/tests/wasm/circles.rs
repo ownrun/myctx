@@ -2,15 +2,15 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use anyhow::Result;
-use myctx_browser_tests::fixtures::{
-    api_error, asks_first, circle_member_view, circle_view, empty_circles_response, empty_overview,
-    signed_in_me,
-};
-use myctx_browser_tests::{NameMatch, RouteAction, WasmTestEnv};
 use myctx_console_api::access::{
     CircleEnvelope, CircleView, CirclesListResponse, ConfirmCircleRequest, CreateCircleRequest,
     InviteCircleMemberRequest, RemoveCircleMemberResponse,
 };
+use myctx_console_tests::fixtures::{
+    api_error, asks_first, circle_member_view, circle_view, empty_circles_response, empty_overview,
+    signed_in_me,
+};
+use myctx_console_tests::{NameMatch, RouteAction, WasmTestEnv};
 use tokio::sync::{Mutex, Notify, watch};
 
 fn single_owner_family_circles(description: &str) -> Result<CirclesListResponse> {
@@ -227,7 +227,7 @@ async fn a_member_leaves_an_archived_circle() -> Result<()> {
         ],
     )?;
     attic.my_role = myctx_types::AclRole::Read;
-    attic.archived_at = Some(myctx_browser_tests::fixtures::utc_ts(
+    attic.archived_at = Some(myctx_console_tests::fixtures::utc_ts(
         2026, 12, 20, 12, 0, 0,
     ));
     let mut response = empty_circles_response()?;
@@ -338,14 +338,14 @@ async fn circles_crud_creates_circle_archives_toggles_archived_list_and_restores
                 };
                 created.joint_ownership = payload.joint_ownership.unwrap_or(false);
                 created.document_count = 0;
-                created.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 10, 0, 0);
+                created.created_at = myctx_console_tests::fixtures::utc_ts(2026, 12, 20, 10, 0, 0);
                 circles_route.lock().await.push(created.clone());
                 return RouteAction::json_status(201, CircleEnvelope { circle: created });
             }
             if req.method == "POST" && path == "/api/circles/cabin/archive" {
                 let mut guard = circles_route.lock().await;
                 if let Some(circle) = guard.iter_mut().find(|c| c.name == "cabin") {
-                    circle.archived_at = Some(myctx_browser_tests::fixtures::utc_ts(
+                    circle.archived_at = Some(myctx_console_tests::fixtures::utc_ts(
                         2026, 12, 20, 12, 0, 0,
                     ));
                     return RouteAction::json(CircleEnvelope {

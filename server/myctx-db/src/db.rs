@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use jiff::Timestamp;
-use myctx_caller::{Caller, ErrorCode, ServiceError};
-use myctx_types::{BoxFuture, DbRole, DisplayName, RecordUuid, UserId};
+use myctx_caller::{Caller, ServiceError};
+use myctx_types::{BoxFuture, DbRole, DisplayName, UserId};
 use secrecy::ExposeSecret;
 use sqlx::postgres::{PgConnectOptions, PgConnection, PgPoolOptions, PgRow};
 use sqlx::{Executor, PgExecutor, PgPool, Row};
@@ -305,39 +305,9 @@ impl DbPools {
         Err(refused)
     }
 
-    /// Reserve the whole input before the first provider request. A failure or
-    /// timeout does not establish that the provider did no work.
-    pub async fn reserve_embedding_bytes(
-        &self,
-        caller: &Caller,
-        record: Option<RecordUuid>,
-        bytes: usize,
-    ) -> Result<bool, ServiceError> {
-        if !self.limit_embeddings {
-            return Ok(true);
-        }
-        let bytes = i64::try_from(bytes)
-            .map_err(|_out_of_range| ServiceError::Invalid("Invalid embedding size.".into()))?;
-        let result = self
-            .with_write_tx(caller, move |tx| {
-                Box::pin(async move {
-                    sqlx::query("SELECT context.reserve_embedding_bytes($1, $2)")
-                        .bind(bytes)
-                        .bind(record.map(RecordUuid::into_uuid))
-                        .execute(&mut **tx)
-                        .await
-                        .map_err(from_sqlx)?;
-                    Ok(true)
-                })
-            })
-            .await;
-        match result {
-            Err(ServiceError::Tool {
-                code: ErrorCode::QuotaExceeded,
-                ..
-            }) => Ok(false),
-            other => other,
-        }
+    /// Whether a policy limits how much embeddings read.
+    pub fn limits_embeddings(&self) -> bool {
+        self.limit_embeddings
     }
 
     /// Whether a policy can refuse a write.

@@ -6,6 +6,7 @@ server/myctx-search/tests
 server/myctx-plugins/tests
 server/myctx/tests
 webapp/myctx-browser-tests/tests
+webapp/myctx-console-tests/tests
 **/.env
 self-hosting/docker/secrets
 self-hosting/docker/config.toml

@@ -24,7 +24,7 @@ use crate::http::{
     ApiErr, ApiResult, ConsoleRouter, EndpointRouter as _, api_error, no_cache_json,
     parse_document_id, parse_json, parse_query, parse_uuid,
 };
-use crate::routes::plugins::web_session_auth_user;
+use crate::plugins::web_session_auth_user;
 use crate::session::Session;
 
 pub fn router() -> ConsoleRouter {

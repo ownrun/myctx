@@ -2,15 +2,15 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::{Context, Result};
-use myctx_browser_tests::fixtures::{
-    ALICE_USER_UUID, api_error, auth_info_response, auth_provider_view, auth_providers_response,
-    empty_overview, empty_records_response, fresh_auth_required_error, signed_in_me,
-};
-use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
 use myctx_console_api::OkResponse;
 use myctx_console_api::auth::{
     AuthAuditEntryView, LogoutResponse, UserIdentityView, WebSessionView,
 };
+use myctx_console_tests::fixtures::{
+    ALICE_USER_UUID, api_error, auth_info_response, auth_provider_view, auth_providers_response,
+    empty_overview, empty_records_response, fresh_auth_required_error, signed_in_me,
+};
+use myctx_console_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
 use myctx_types::SessionUuid;
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
@@ -109,10 +109,10 @@ fn two_sessions(
             provider_id: Some(dex.clone()),
             issuer: issuer.clone(),
             user_agent: "Chrome Desktop".to_string(),
-            created_at: myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0),
-            last_seen_at: myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 12, 0, 0),
-            idle_expires_at: myctx_browser_tests::fixtures::utc_ts(2026, 12, 21, 12, 0, 0),
-            absolute_expires_at: myctx_browser_tests::fixtures::utc_ts(2026, 12, 27, 0, 0, 0),
+            created_at: myctx_console_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0),
+            last_seen_at: myctx_console_tests::fixtures::utc_ts(2026, 12, 20, 12, 0, 0),
+            idle_expires_at: myctx_console_tests::fixtures::utc_ts(2026, 12, 21, 12, 0, 0),
+            absolute_expires_at: myctx_console_tests::fixtures::utc_ts(2026, 12, 27, 0, 0, 0),
             is_current: true,
         },
         WebSessionView {
@@ -120,10 +120,10 @@ fn two_sessions(
             provider_id: Some(dex),
             issuer,
             user_agent: "Mobile Browser".to_string(),
-            created_at: myctx_browser_tests::fixtures::utc_ts(2026, 12, 19, 0, 0, 0),
-            last_seen_at: myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 10, 0, 0),
-            idle_expires_at: myctx_browser_tests::fixtures::utc_ts(2026, 12, 21, 10, 0, 0),
-            absolute_expires_at: myctx_browser_tests::fixtures::utc_ts(2026, 12, 26, 0, 0, 0),
+            created_at: myctx_console_tests::fixtures::utc_ts(2026, 12, 19, 0, 0, 0),
+            last_seen_at: myctx_console_tests::fixtures::utc_ts(2026, 12, 20, 10, 0, 0),
+            idle_expires_at: myctx_console_tests::fixtures::utc_ts(2026, 12, 21, 10, 0, 0),
+            absolute_expires_at: myctx_console_tests::fixtures::utc_ts(2026, 12, 26, 0, 0, 0),
             is_current: false,
         },
     ])
@@ -147,8 +147,8 @@ async fn setup_account_tab_routes(page: &Page) -> Result<AccountTabRoutes> {
     let mut base_auth = auth_info_response(current_session_id)?;
     base_auth.mcp_url = "https://myctx.example.com/mcp".to_string();
     base_auth.external_as_issuer = myctx_types::OidcIssuer::try_new("https://idp.example.com")?;
-    base_auth.authenticated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
-    base_auth.fresh_auth_until = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 13, 0, 0);
+    base_auth.authenticated_at = myctx_console_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
+    base_auth.fresh_auth_until = myctx_console_tests::fixtures::utc_ts(2026, 12, 20, 13, 0, 0);
     base_auth.identities = vec![
         UserIdentityView {
             id: "id-1".to_string(),
@@ -157,8 +157,8 @@ async fn setup_account_tab_routes(page: &Page) -> Result<AccountTabRoutes> {
             subject: myctx_types::OidcSubject::try_new("sub-alice")?,
             email: "alice@example.com".to_string(),
             email_verified: true,
-            created_at: myctx_browser_tests::fixtures::utc_ts(2026, 12, 1, 0, 0, 0),
-            last_login_at: Some(myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0)),
+            created_at: myctx_console_tests::fixtures::utc_ts(2026, 12, 1, 0, 0, 0),
+            last_login_at: Some(myctx_console_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0)),
         },
         UserIdentityView {
             id: "id-2".to_string(),
@@ -167,14 +167,14 @@ async fn setup_account_tab_routes(page: &Page) -> Result<AccountTabRoutes> {
             subject: myctx_types::OidcSubject::try_new("sub-alice-2")?,
             email: "alice+backup@example.com".to_string(),
             email_verified: true,
-            created_at: myctx_browser_tests::fixtures::utc_ts(2026, 12, 2, 0, 0, 0),
+            created_at: myctx_console_tests::fixtures::utc_ts(2026, 12, 2, 0, 0, 0),
             last_login_at: None,
         },
     ];
     base_auth.audit_log = vec![
         AuthAuditEntryView {
             id: 42,
-            occurred_at: myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 12, 0, 0),
+            occurred_at: myctx_console_tests::fixtures::utc_ts(2026, 12, 20, 12, 0, 0),
             action: "login".to_string(),
             actor: "alice".to_string(),
             provider_id: Some("dex".to_string()),
@@ -183,7 +183,7 @@ async fn setup_account_tab_routes(page: &Page) -> Result<AccountTabRoutes> {
         },
         AuthAuditEntryView {
             id: 43,
-            occurred_at: myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 12, 5, 0),
+            occurred_at: myctx_console_tests::fixtures::utc_ts(2026, 12, 20, 12, 5, 0),
             action: "identity_linked".to_string(),
             actor: "alice".to_string(),
             provider_id: Some("backup".to_string()),
@@ -449,12 +449,12 @@ async fn settings_account_identities_audit_filter_renders_invite_and_provisioned
     let mut auth = auth_info_response(SessionUuid::parse(CURRENT_SESSION_ID)?)?;
     auth.mcp_url = "https://myctx.example.com/mcp".to_string();
     auth.external_as_issuer = myctx_types::OidcIssuer::try_new("https://idp.example.com")?;
-    auth.authenticated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
-    auth.fresh_auth_until = myctx_browser_tests::fixtures::future_expiry(3_600);
+    auth.authenticated_at = myctx_console_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
+    auth.fresh_auth_until = myctx_console_tests::fixtures::future_expiry(3_600);
     auth.audit_log = vec![
         AuthAuditEntryView {
             id: 1,
-            occurred_at: myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 12, 0, 0),
+            occurred_at: myctx_console_tests::fixtures::utc_ts(2026, 12, 20, 12, 0, 0),
             action: "invite.redeemed".to_string(),
             actor: "alice".to_string(),
             provider_id: None,
@@ -463,7 +463,7 @@ async fn settings_account_identities_audit_filter_renders_invite_and_provisioned
         },
         AuthAuditEntryView {
             id: 2,
-            occurred_at: myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 11, 0, 0),
+            occurred_at: myctx_console_tests::fixtures::utc_ts(2026, 12, 20, 11, 0, 0),
             action: "user.provisioned".to_string(),
             actor: "alice".to_string(),
             provider_id: Some("dex".to_string()),

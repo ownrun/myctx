@@ -2,12 +2,6 @@
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use myctx_browser_tests::fixtures::{
-    AGENT_1, agent_view, api_error, approval_view, approvals_response, empty_overview,
-    empty_records_response, future_expiry, open_question, question_view, signed_in_me,
-    signed_in_me_builder,
-};
-use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
 use myctx_console_api::OkResponse;
 use myctx_console_api::access::{
     AgentApprovalsResponse, AgentLimitsRequest, AgentRecordsView, AgentView, AllowedRecord,
@@ -16,6 +10,12 @@ use myctx_console_api::access::{
     InactiveAgentView, NewAgentDefaults, OpenQuestionView, QuestionView,
 };
 use myctx_console_api::plugins::PasswordRequestView;
+use myctx_console_tests::fixtures::{
+    AGENT_1, agent_view, api_error, approval_view, approvals_response, empty_overview,
+    empty_records_response, future_expiry, open_question, question_view, signed_in_me,
+    signed_in_me_builder,
+};
+use myctx_console_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
 use myctx_types::{
     AclRole, ApprovalTime, QuestionUuid, RecordKind, RecordLevel, RecordUuid, Sha256Hex,
     USE_PASSWORDS_ALLOWS, USE_PLUGINS_ALLOWS, Username,
@@ -82,7 +82,7 @@ async fn serve_question(
     Ok(answers)
 }
 
-fn button(page: &Page, name: &str) -> myctx_browser_tests::Locator {
+fn button(page: &Page, name: &str) -> myctx_console_tests::Locator {
     page.get_by_role("button", Some(NameMatch::exact(name)))
 }
 

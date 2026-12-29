@@ -10,6 +10,7 @@ use myctx_caller::{Caller, ServiceError};
 use myctx_db::db::DbPools;
 use myctx_db::from_sqlx;
 use myctx_db::tx::UserTx;
+use myctx_records::quotas;
 use myctx_types::{EmbeddingModelKey, RecordKind, RecordPrefix};
 use sqlx::Row;
 use tokio::sync::Semaphore;
@@ -170,9 +171,7 @@ async fn try_search(
     let permit = QUERY_SLOTS.try_acquire().ok()?;
     times.outcome = Some("budget_error");
     let started = Instant::now();
-    let reservation = pools
-        .reserve_embedding_bytes(caller, None, query.len())
-        .await;
+    let reservation = quotas::reserve_embedding_bytes(pools, caller, None, query.len()).await;
     times.budget = Some(started.elapsed());
     let reserved = reservation
         .map_err(|e| unavailable("budget", Some(&name), &e))

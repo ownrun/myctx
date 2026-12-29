@@ -3,16 +3,16 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use anyhow::Result;
-use myctx_browser_tests::fixtures::{
-    AGENT_1, AGENT_2, api_error, approvals_response, empty_overview, future_expiry, signed_in_me,
-    signed_in_me_builder, utc_ts,
-};
-use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
 use myctx_console_api::OkResponse;
 use myctx_console_api::access::{
     AgentLimitsRequest, AgentRecordView, AgentRecordsView, AgentTokenView, AgentView,
     InactiveAgentView, NewAgentDefaults, OpenQuestionView,
 };
+use myctx_console_tests::fixtures::{
+    AGENT_1, AGENT_2, api_error, approvals_response, empty_overview, future_expiry, signed_in_me,
+    signed_in_me_builder, utc_ts,
+};
+use myctx_console_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
 use myctx_types::{AgentId, CircleName, RecordKind, RecordLevel, RecordPrefix, RecordUuid};
 use tokio::sync::{Mutex, watch};
 use url::Url;

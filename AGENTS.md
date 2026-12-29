@@ -6,34 +6,10 @@ Rules for everyone who changes `myctx`, people and coding agents alike. [CONTRIB
 
 [`crates.toml`](crates.toml) says for each crate which question it answers, what must stay out of it, which of our crates it may use and which SQL topics only it may change. A [test](domain/myctx-types/tests/crates.rs) compares it with the code.
 
-- `domain/myctx-types/` - leaf domain value types, validated newtypes, blob primitives, and pure MIME/filename helpers.
-- `domain/myctx-console-api/` - what the server and the web console send each other: the list of all endpoints in [`endpoints.rs`](domain/myctx-console-api/src/endpoints.rs) and the JSON types of their requests, answers and errors (no server or browser framework dependencies).
-- `server/myctx/` - the `myctx` program: it reads the command line, calls `myctx-server` or `myctx-admin` and prints the result (`myctx --help`).
-- `server/myctx-server/` - puts the server and the worker together from the settings and runs them, `myctx doctor`, and the commands that act for a person. It cannot use `myctx-admin`.
-- `server/myctx-admin/` - the commands of the owner of the server: all that work as the database owner `context` and so bypass the access rules, and all for the file stores and their keys. Only `myctx` and tests may use it.
-- `server/myctx-api-tests/` - HTTP and MCP contract tests.
-- `server/myctx-test-support/` - service fixtures, clients and test doubles for API and administrative tests.
-- `server/myctx/tests/` - CLI, administrative operations and storage recovery tests.
-- `server/myctx-{transfers,search,plugins}/tests/` - live file link, indexing and plugin draft tests.
-- `server/myctx-config/` - configuration parsing, validation and runtime prerequisite checks (zero `axum`/`sqlx`/`tokio`).
-- `server/myctx-options/` - turns the settings into the options that the server and the owner commands both need, today those of the blob stores, the database pools and search (no requests or SQL).
-- `server/myctx-caller/` - who asks (`Caller`), and the error that services answer with (no database, HTTP or MCP).
-- `server/myctx-db/` - PostgreSQL pools, the transactions of a person (`UserTx`) and of the server (`SystemTx`), row decoding, and the errors of the database.
-- `server/myctx-keyfiles/` - reads and checks `age` key files and public keys, and checks who may read the file of any other key (no settings, database or blob store).
-- `server/myctx-sealing/` - encrypts sensitive texts and logins with the key of the database, and seals that key for the server key and the recovery key (no database or HTTP).
-- `server/myctx-email/` - reads a raw email: headers, text, attachments, message IDs and subjects (no network or database).
-- `server/myctx-outbound/` - decides if it is safe to connect to an address: the list of non-public IP ranges, and the lookup of a host that a person entered.
-- `server/myctx-plugin-api/` - the interface that each system implements: check settings and a login, test, list, preview, fetch, and find new items. A plugin never gets a text of ours. `server/myctx-server/src/plugins.rs` has the list of all systems.
-- `server/myctx-plugin-bitwarden/` - the protocol of Bitwarden and Vaultwarden: sign in with an API key, ask the phone of the person for approval, list the items without secrets, and read one secret (no database or settings).
-- `server/myctx-plugin-{imap,paperless}/` - one crate for each system that a person can connect: its settings, login and protocol, and the document that a mail or a Paperless document becomes. Each gets one login and never the database, the settings of the server or our records.
-- `server/myctx-mcp/` - Streamable HTTP `/mcp` protocol and tool handlers (library only).
-- `server/myctx-access/` - which people and assistants get access, and who decided it: circles, sharing, moving to another space, assistants with their limits, questions and approvals (no texts of records).
-- `server/myctx-records/` - documents and files: open, save, link, archive, delete, their versions, and making them sensitive. It uses `myctx-access`, never the other way.
-- `server/myctx-requests/` - what an assistant asks for and the person allows with one click: it tries the change, shows it and makes it with the rights of the person. Only this crate has these rights. It uses `myctx-access` and `myctx-records`.
-- `server/myctx-search/` - search in documents and files, their lists, related documents, and the jobs that read the text of files and keep the embeddings current. It uses `myctx-transfers`, `myctx-records` and `myctx-access`, never the other way.
-- `server/myctx-transfers/` - uploads, downloads and file links. It asks `myctx-records` where a file may go and to add it.
-- `server/myctx-{auth,blobs,plugins,routes}/` - OAuth 2.1/OIDC broker with the sign-in log, PQ-encrypted blob storage engine with the care for its store keys, the connections of people to other systems with their sync, and HTTP routes embedding the Leptos WebAssembly Console (`webapp/myctx-console/dist/`).
-- `webapp/` - Leptos CSR WebAssembly frontend split into `myctx-markdown` (parses Markdown into parts that are safe to show), `myctx-console` (Trunk CSR binary using `domain/myctx-types` and `domain/myctx-console-api`, with the `/api/*` client in `src/api/` and shared widgets in `src/ui/`), and `myctx-browser-tests` (pure-Rust Chrome DevTools Protocol browser E2E test suite).
+- `domain/` - what the server and the web console share. The list of all endpoints is in [`endpoints.rs`](domain/myctx-console-api/src/endpoints.rs).
+- `server/` - the server, the commands of its owner and the `myctx` program. Each system that a person can connect has a crate `myctx-plugin-*`, and `server/myctx-server/src/plugins.rs` lists them.
+- `webapp/` - the web console in WebAssembly. `myctx-routes` embeds its build from `webapp/myctx-console/dist/`.
+- `server/myctx-api-tests/` tests the HTTP and MCP contracts, `server/myctx/tests/` the commands and the recovery of stores, `webapp/myctx-console-tests/` the console in Chrome with a fake server, and `webapp/myctx-browser-tests/` with a real one. Other crates have their own tests in `tests/`.
 - The modules of `myctx-routes`, `myctx-mcp`, `myctx-console-api` and the console have the names of the topics: `auth`, `access`, `records`, `transfers`, `search` and `plugins`. [Decision 0021](docs/decisions/0021-crate-layering.md#25-one-name-for-a-topic-everywhere) lists the SQL files of each topic. A page that shows several topics, such as `documents` or `settings`, has the name that a person sees.
 - `database/sql/setup.sql` - the roles, extensions and owner of a database. An administrator runs it, or `myctx db bootstrap` does.
 - `database/sql/check.sql` - what `myctx db check` and the server require of the roles and rights. Change it with the grants in `rules/`.

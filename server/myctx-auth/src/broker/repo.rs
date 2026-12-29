@@ -1,6 +1,7 @@
 use anyhow::{Context, Result};
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
+use myctx_access::agents::observe_agent;
 #[cfg(any(test, feature = "test-util"))]
 use myctx_caller::ErrorCode;
 use myctx_caller::{Caller, ServiceError};
@@ -483,19 +484,7 @@ impl AuthRepo {
         };
         #[expect(clippy::disallowed_methods, reason = "sign-in of an assistant")]
         let caller = Caller::new(uid, scopes, "mcp");
-        let (id, effective): (String, Vec<String>) = pg
-            .pools
-            .with_write_tx(&caller, move |tx| {
-                Box::pin(async move {
-                    sqlx::query_as("SELECT id,effective FROM context.observe_agent($1,$2)")
-                        .bind(sqlx::types::Json(client))
-                        .bind(expiry.as_second())
-                        .fetch_one(&mut **tx)
-                        .await
-                        .map_err(from_sqlx)
-                })
-            })
-            .await?;
+        let (id, effective) = observe_agent(&pg.pools, &caller, client, expiry).await?;
         let agent_id = myctx_types::AgentId::try_new(id)
             .map_err(|err| anyhow::anyhow!("invalid agent_id from context.observe_agent: {err}"))?;
         Ok(

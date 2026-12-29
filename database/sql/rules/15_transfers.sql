@@ -157,4 +157,3 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON mcp.blob_upload_parts TO myctx_mcp;
 
 -- mcp.file_links has row security and no policy, so only its owner can use it.
 -- mcp.link_issues has row security and no policy, so only its owner can use it.
--- mcp.setup_drafts has row security and no policy, so only its owner can use it.

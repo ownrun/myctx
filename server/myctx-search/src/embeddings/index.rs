@@ -7,6 +7,7 @@ use myctx_caller::{Caller, ServiceError};
 use myctx_db::db::DbPools;
 use myctx_db::tx::UserTx;
 use myctx_db::{RowEntityUuid, collect_entity_uuids, from_sqlx};
+use myctx_records::quotas;
 use myctx_types::{
     EffectiveScopes, EmbeddingModelKey, EmbeddingProfile, RecordUuid, UserId, VersionUuid,
 };
@@ -102,10 +103,7 @@ async fn encode_parts(
     parts: &[Chunk],
 ) -> Result<ControlFlow<Progress, Vec<Embedding>>> {
     let bytes = parts.iter().map(|part| part.input.len()).sum();
-    if !pools
-        .reserve_embedding_bytes(caller, Some(id), bytes)
-        .await?
-    {
+    if !quotas::reserve_embedding_bytes(pools, caller, Some(id), bytes).await? {
         // Reservations are billed to the account of the record, regardless of writer.
         return Ok(ControlFlow::Break(Progress::Deferred));
     }

@@ -148,15 +148,3 @@ CREATE TABLE mcp.link_issues (
 CREATE INDEX link_issues_owner ON mcp.link_issues (owner_id, upload, issued_at);
 CREATE INDEX link_issues_time ON mcp.link_issues (issued_at);
 ALTER TABLE mcp.link_issues ENABLE ROW LEVEL SECURITY;
-
-CREATE TABLE mcp.setup_drafts (
-  digest context.token_hash PRIMARY KEY,
-  owner_id uuid NOT NULL REFERENCES context.users (id) ON DELETE CASCADE,
-  payload jsonb NOT NULL,
-  issued_at timestamptz NOT NULL,
-  expires_at timestamptz NOT NULL,
-  CONSTRAINT setup_drafts_check CHECK (expires_at > issued_at)
-);
-CREATE INDEX setup_drafts_owner ON mcp.setup_drafts (owner_id, issued_at);
-CREATE INDEX setup_drafts_expiry ON mcp.setup_drafts (expires_at);
-ALTER TABLE mcp.setup_drafts ENABLE ROW LEVEL SECURITY;

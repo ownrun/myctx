@@ -2,18 +2,18 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
-use myctx_browser_tests::fixtures::{
-    DEFAULT_TIMESTAMP, api_error, attached_to, circle_summary, content_file_view, document_summary,
-    empty_overview, empty_records_response, file_list_entry, signed_in_me, signed_in_me_builder,
-    space_summary, uploaded_file,
-};
-use myctx_browser_tests::{FilePayload, NameMatch, Page, RouteAction, RouteRequest, WasmTestEnv};
 use myctx_console_api::access::CannotSee;
 use myctx_console_api::auth::UploadCapabilitiesView;
 use myctx_console_api::search::{ContentDocumentSummary, ContentOverviewResponse, RecordsResponse};
 use myctx_console_api::transfers::{
     MultipartInitRequest, MultipartInitResponse, MultipartPartResponse,
 };
+use myctx_console_tests::fixtures::{
+    DEFAULT_TIMESTAMP, api_error, attached_to, circle_summary, content_file_view, document_summary,
+    empty_overview, empty_records_response, file_list_entry, signed_in_me, signed_in_me_builder,
+    space_summary, uploaded_file,
+};
+use myctx_console_tests::{FilePayload, NameMatch, Page, RouteAction, RouteRequest, WasmTestEnv};
 use myctx_types::{
     AclRole, DocumentBody, PageNumber, RecordPrefix, RecordUuid, SpaceName, StoreName, UploadUuid,
     Username, VersionUuid,
@@ -94,7 +94,7 @@ async fn files_view_shows_personal_circle_space_menu_details_type_filter_chips_a
                 file.size_bytes = Some(245_760);
                 file.description = "Signed renewal".to_string();
                 file.preview_kind = Some(myctx_console_api::records::PreviewKind::Pdf);
-                file.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
+                file.created_at = myctx_console_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
 
                 let attached_to = vec![attached_to(doc_id, "Home insurance 2026")];
                 let Ok(mut entry) = file_list_entry(file, "household", attached_to) else {
@@ -126,7 +126,7 @@ async fn files_view_shows_personal_circle_space_menu_details_type_filter_chips_a
     .await?;
 
     let mut doc = document_summary(doc_id, "household", "Home insurance 2026")?;
-    doc.updated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
+    doc.updated_at = myctx_console_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
     doc.file_count = 1;
     let mut docs_resp = empty_records_response();
     docs_resp.records = vec![doc];
@@ -530,7 +530,7 @@ async fn a_large_file_goes_up_in_parts_and_old_unfinished_uploads_are_gone() -> 
                                     total_parts: 2,
                                     chunks_per_part: 1,
                                     next_part_number: 1,
-                                    expires_at: myctx_browser_tests::fixtures::utc_ts(
+                                    expires_at: myctx_console_tests::fixtures::utc_ts(
                                         2099, 1, 1, 0, 0, 0,
                                     ),
                                 },
@@ -566,7 +566,7 @@ async fn a_large_file_goes_up_in_parts_and_old_unfinished_uploads_are_gone() -> 
     .await?;
 
     // Unfinished uploads: one from an old console, and one of the same file to another place.
-    let user = myctx_browser_tests::fixtures::ALICE_USER_UUID;
+    let user = myctx_console_tests::fixtures::ALICE_USER_UUID;
     let stored = |name: &str| {
         format!(
             r#"{{"userId":"{user}","upload_id":"{upload_id}","filename":"{name}","size":10,
@@ -619,7 +619,7 @@ async fn a_large_file_goes_up_in_parts_and_old_unfinished_uploads_are_gone() -> 
     assert_eq!(details.search_aliases, ["video"]);
     assert_eq!(
         details.ends_on,
-        Some(myctx_browser_tests::fixtures::utc_ts(2027, 1, 31, 0, 0, 0))
+        Some(myctx_console_tests::fixtures::utc_ts(2027, 1, 31, 0, 0, 0))
     );
     page.close().await
 }

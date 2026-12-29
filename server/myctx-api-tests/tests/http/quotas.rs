@@ -5,6 +5,7 @@ use myctx_db::db::DbPools;
 use myctx_db::from_sqlx;
 use myctx_db::tx::UserTx;
 use myctx_options::pools::pool_options;
+use myctx_records::quotas::reserve_embedding_bytes;
 use myctx_test_support::fixtures::{TestServer, build_multipart_body, count_disk_blobs, json_str};
 use myctx_types::EffectiveScopes;
 use serde_json::{Value, json};
@@ -101,16 +102,16 @@ pub async fn run(env: &TestServer) -> Result<()> {
         .execute(&mut *held)
         .await?;
     let (left, right) = tokio::join!(
-        env.pools.reserve_embedding_bytes(&a, None, 3),
-        second.reserve_embedding_bytes(&b, None, 3)
+        reserve_embedding_bytes(&env.pools, &a, None, 3),
+        reserve_embedding_bytes(&second, &b, None, 3)
     );
     held.rollback().await?;
     assert_ne!(left?, right?);
     // A reservation remains spent even when the caller discards the result
     // (e.g. a provider timeout) and another process opens a fresh pool.
     let third = DbPools::connect(&pool_options(&env.config)?).await?;
-    assert!(third.reserve_embedding_bytes(&a, None, 2).await?);
-    assert!(!second.reserve_embedding_bytes(&b, None, 1).await?);
+    assert!(reserve_embedding_bytes(&third, &a, None, 2).await?);
+    assert!(!reserve_embedding_bytes(&second, &b, None, 1).await?);
     // Reject before staging.
     let (bob, _) = env.web_session(env.bob_id, "rauthy-sub-bob").await?;
     let upload = |name: &str, data: &[u8]| {

@@ -10,6 +10,7 @@ mod headers;
 mod http;
 mod http_util;
 pub mod options;
+mod plugins;
 mod records;
 mod routes;
 mod search;

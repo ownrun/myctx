@@ -1,5 +1,6 @@
-//! What a person may still add, to refuse an upload before its bytes arrive.
-use myctx_caller::{Caller, ServiceError};
+//! What a person may still add: an upload is refused before its bytes arrive, and embeddings before they are made.
+use myctx_caller::{Caller, ErrorCode, ServiceError};
+use myctx_db::db::DbPools;
 use myctx_db::from_sqlx;
 use myctx_types::{QuotaResource, RecordTitle, RecordUuid};
 
@@ -61,6 +62,41 @@ impl UploadBudget {
             return Err(ServiceError::quota_exceeded(QuotaResource::FileBytes));
         }
         Ok(())
+    }
+}
+
+/// Reserve the whole input before the first request to the provider. False if the quota does not allow it. A failure
+/// or timeout does not establish that the provider did no work, so nothing is given back.
+pub async fn reserve_embedding_bytes(
+    pools: &DbPools,
+    caller: &Caller,
+    record: Option<RecordUuid>,
+    bytes: usize,
+) -> Result<bool, ServiceError> {
+    if !pools.limits_embeddings() {
+        return Ok(true);
+    }
+    let bytes = i64::try_from(bytes)
+        .map_err(|_out_of_range| ServiceError::Invalid("Invalid embedding size.".into()))?;
+    let result = pools
+        .with_write_tx(caller, move |tx| {
+            Box::pin(async move {
+                sqlx::query("SELECT context.reserve_embedding_bytes($1, $2)")
+                    .bind(bytes)
+                    .bind(record.map(RecordUuid::into_uuid))
+                    .execute(&mut **tx)
+                    .await
+                    .map_err(from_sqlx)?;
+                Ok(true)
+            })
+        })
+        .await;
+    match result {
+        Err(ServiceError::Tool {
+            code: ErrorCode::QuotaExceeded,
+            ..
+        }) => Ok(false),
+        other => other,
     }
 }
 

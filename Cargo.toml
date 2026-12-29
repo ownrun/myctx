@@ -33,6 +33,7 @@ members = [
   "server/myctx-test-support",
   "server/myctx-transfers",
   "webapp/myctx-browser-tests",
+  "webapp/myctx-console-tests",
   "webapp/myctx-markdown",
   "webapp/myctx-console",
 ]
@@ -92,6 +93,7 @@ myctx-blobs = { path = "server/myctx-blobs" }
 myctx-caller = { path = "server/myctx-caller" }
 myctx-config = { path = "server/myctx-config" }
 myctx-console-api = { path = "domain/myctx-console-api" }
+myctx-console-tests = { path = "webapp/myctx-console-tests" }
 myctx-db = { path = "server/myctx-db" }
 myctx-email = { path = "server/myctx-email" }
 myctx-keyfiles = { path = "server/myctx-keyfiles" }

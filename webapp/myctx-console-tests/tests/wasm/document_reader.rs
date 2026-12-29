@@ -4,17 +4,17 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use anyhow::Result;
-use myctx_browser_tests::fixtures::{
+use myctx_console_api::access::DocumentMemberView;
+use myctx_console_api::records::{
+    ChangeRecordsRequest, ContentDocumentDetailResponse, MailView, UpdateContentDocumentRequest,
+};
+use myctx_console_tests::fixtures::{
     ALICE_USER_UUID, access_changed, api_error, api_error_with_code, asks_first, changed,
     content_file_view, document_detail, empty_circles_response, empty_overview,
     empty_records_response, empty_relations_response, owner_member, signed_in_me, text_page,
     version_conflict,
 };
-use myctx_browser_tests::{NameMatch, Page, RouteAction, RouteRequest, WasmTestEnv};
-use myctx_console_api::access::DocumentMemberView;
-use myctx_console_api::records::{
-    ChangeRecordsRequest, ContentDocumentDetailResponse, MailView, UpdateContentDocumentRequest,
-};
+use myctx_console_tests::{NameMatch, Page, RouteAction, RouteRequest, WasmTestEnv};
 use myctx_types::RecordUuid;
 use serde_json::json;
 use tokio::sync::{Mutex, Notify, watch};
@@ -46,12 +46,12 @@ fn router_setup_email_doc(doc_id: RecordUuid) -> Result<ContentDocumentDetailRes
     // The byline does not come from the text, which a person can change.
     doc.mail = Some(MailView {
         from: Some("Lee <lee@example.com>".to_string()),
-        sent_at: Some(myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 9, 0, 0)),
+        sent_at: Some(myctx_console_tests::fixtures::utc_ts(2026, 12, 20, 9, 0, 0)),
     });
     doc.version = 2;
     doc.revision = 2;
-    doc.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 9, 0, 0);
-    doc.updated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 10, 0, 0);
+    doc.created_at = myctx_console_tests::fixtures::utc_ts(2026, 12, 20, 9, 0, 0);
+    doc.updated_at = myctx_console_tests::fixtures::utc_ts(2026, 12, 20, 10, 0, 0);
     doc.sensitive = true;
     Ok(doc)
 }
@@ -64,7 +64,7 @@ fn travel_dossier_doc(
     let mut file = content_file_view(file_id, "camping-list.txt", "text/plain");
     file.size_bytes = Some(21);
     file.preview_kind = Some(myctx_console_api::records::PreviewKind::Text);
-    file.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
+    file.created_at = myctx_console_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
 
     let mut doc = document_detail(
         doc_id,
@@ -74,8 +74,8 @@ fn travel_dossier_doc(
     )?;
     doc.tags = vec!["travel".to_string()];
     doc.external_key = Some("email:0194F0A01111:42".to_string());
-    doc.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
-    doc.updated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
+    doc.created_at = myctx_console_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
+    doc.updated_at = myctx_console_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
     doc.sensitive = true;
     doc.members = members;
     doc.files = vec![file];
@@ -113,15 +113,15 @@ async fn repeated_e_on_truncated_document_triggers_one_full_load_and_file_previe
                 else {
                     return RouteAction::Abort;
                 };
-                tail.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
-                tail.updated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
+                tail.created_at = myctx_console_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
+                tail.updated_at = myctx_console_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
                 return RouteAction::json(tail);
             }
 
             let mut file = content_file_view(file_id, "notes.txt", "text/plain");
             file.size_bytes = Some(26);
             file.preview_kind = Some(myctx_console_api::records::PreviewKind::Text);
-            file.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
+            file.created_at = myctx_console_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
 
             let Ok(mut head) = document_detail(doc_id, "alice", "Truncated Doc", "Initial head")
             else {
@@ -129,8 +129,8 @@ async fn repeated_e_on_truncated_document_triggers_one_full_load_and_file_previe
             };
             head.text_truncated = true;
             head.next_text_offset = Some(12);
-            head.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
-            head.updated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
+            head.created_at = myctx_console_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
+            head.updated_at = myctx_console_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
             head.files = vec![file];
             RouteAction::json(head)
         }
@@ -325,8 +325,8 @@ async fn setup_policy_notes_editor(
     initial_doc.tags = vec!["home".to_string()];
     initial_doc.version = 2;
     initial_doc.revision = 2;
-    initial_doc.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
-    initial_doc.updated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 21, 0, 0, 0);
+    initial_doc.created_at = myctx_console_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
+    initial_doc.updated_at = myctx_console_tests::fixtures::utc_ts(2026, 12, 21, 0, 0, 0);
     initial_doc.members = vec![owner_member("alice")?];
 
     let server_doc = Arc::new(Mutex::new(initial_doc));
@@ -943,7 +943,7 @@ async fn reader_matches_demo_browser_selectors_for_access_share_and_attachments(
             current.push(DocumentMemberView {
                 member,
                 role: myctx_types::AclRole::Read,
-                added_at: myctx_browser_tests::fixtures::DEFAULT_TIMESTAMP,
+                added_at: myctx_console_tests::fixtures::DEFAULT_TIMESTAMP,
             });
             RouteAction::json(access_changed(Vec::new()))
         }

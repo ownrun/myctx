@@ -190,19 +190,17 @@ and nobody has to search:
 | --- | --- | --- |
 | `auth` | `02_users` | `auth` |
 | `access` | `01_access`, `03_circles`, `05_sharing`, `09_agents`, `10_approvals` | `access` |
-| `records` | `04_records`, `06_links`, `07_history`, `13_quotas`, `16_trash` | `records` |
-| `transfers` | `15_transfers`, and `context.blobs` from `08_files` | `transfers` |
+| `records` | `04_records`, `06_links`, `07_history`, `08_files`, `13_quotas`, `16_trash` | `records` |
+| `transfers` | `15_transfers` | `transfers` |
 | `search` | `11_search`, `12_embeddings` | `search` |
 | `plugins` | `14_plugins` | `plugins` |
 
 **Each topic has one owner.** Only that service changes its tables or calls its functions
 that change something. Everyone may read. Only `myctx-admin` may change all of them, because
-its commands work across topics. It also owns `17_keys`. There is one exception: `myctx-access`
-changes the space of a record, because this changes who can see it. `myctx-requests` owns no topic:
+its commands work across topics. It also owns `17_keys`. There are two exceptions: `myctx-access`
+changes the space of a record, because this changes who can see it, and `myctx-schema` prepares
+the key and the search in the transaction of an upgrade. `myctx-requests` owns no topic:
 questions, requests and answers belong to `access`.
-
-Two files mix topics. Versions and pages of a file move from `08_files` to `records`, and drafts
-for a new connection from `15_transfers` to `plugins`.
 
 ### 2.6 The plan is a file that CI checks
 
@@ -225,7 +223,7 @@ topics. A test compares it with `cargo metadata` and with the SQL in the code.
 - **Engines have their own errors. Services share one type** in `myctx-caller` that says
   what happened, with a code. Only `myctx-routes` and `myctx-mcp` decide how to answer.
 - **Each layer has its own tests**, which do not build the layers above. The database tests
-  need only `myctx-schema`. The tests of the console with a fake server become
+  need only `myctx-schema`. The tests of the console with a fake server are in
   `myctx-console-tests` and need no server. Helpers move to `*-test-support` crates, so no crate
   has a `test-util` feature.
 

@@ -3,12 +3,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::Result;
-use myctx_browser_tests::fixtures::{
+use myctx_console_api::search::{RecordsResponse, SnippetSegment};
+use myctx_console_tests::fixtures::{
     api_error, content_file_view, document_summary, empty_overview, empty_records_response,
     file_detail, signed_in_me, space_summary,
 };
-use myctx_browser_tests::{NameMatch, RouteAction, WasmTestEnv};
-use myctx_console_api::search::{RecordsResponse, SnippetSegment};
+use myctx_console_tests::{NameMatch, RouteAction, WasmTestEnv};
 use myctx_types::{PageNumber, RecordKind, RecordUuid};
 use serde_json::json;
 use tokio::sync::{Mutex, watch};
