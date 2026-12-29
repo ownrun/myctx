@@ -8,6 +8,6 @@ mod host;
 mod net;
 mod resolve;
 
-pub use host::{Host, HostName, Port};
+pub use host::{Host, HostName, InvalidHost, Port};
 pub use net::is_non_public_ip;
 pub use resolve::{ResolveError, resolve_public_host};

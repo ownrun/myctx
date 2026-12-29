@@ -1,12 +1,13 @@
 use std::fmt;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv6Addr};
 use std::num::NonZeroU16;
+use std::str::FromStr;
 
 use serde::Deserialize;
 
 /// Where a person wants to connect. Two spellings of the same host are equal.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(from = "String")]
+#[serde(try_from = "String")]
 pub enum Host {
     /// IPv4 or IPv6. It needs no lookup.
     Ip(IpAddr),
@@ -21,20 +22,40 @@ pub struct HostName(pub(crate) String);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Port(pub(crate) NonZeroU16);
 
-impl From<&str> for Host {
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[error("{0:?} is not a host: it must be a name or an IP address")]
+pub struct InvalidHost(String);
+
+impl FromStr for Host {
+    type Err = InvalidHost;
+
     /// An IPv6 address may have the brackets that it has in a URL.
-    fn from(entered: &str) -> Self {
-        let entered = entered.trim().trim_matches(['[', ']']);
-        entered.parse().map_or_else(
-            |_a_name| Self::Name(HostName(entered.to_ascii_lowercase())),
+    fn from_str(entered: &str) -> Result<Self, InvalidHost> {
+        let host = entered.trim();
+        let in_brackets = host
+            .strip_prefix('[')
+            .and_then(|host| host.strip_suffix(']'));
+        if let Some(ip) = in_brackets {
+            return ip
+                .parse::<Ipv6Addr>()
+                .map(|ip| Self::Ip(ip.into()))
+                .map_err(|_not_ipv6| InvalidHost(entered.to_owned()));
+        }
+        if host.is_empty() || host.contains(['[', ']']) {
+            return Err(InvalidHost(entered.to_owned()));
+        }
+        Ok(host.parse().map_or_else(
+            |_a_name| Self::Name(HostName(host.to_ascii_lowercase())),
             Self::Ip,
-        )
+        ))
     }
 }
 
-impl From<String> for Host {
-    fn from(entered: String) -> Self {
-        entered.as_str().into()
+impl TryFrom<String> for Host {
+    type Error = InvalidHost;
+
+    fn try_from(entered: String) -> Result<Self, InvalidHost> {
+        entered.parse()
     }
 }
 
@@ -71,8 +92,30 @@ mod tests {
     #[case::ipv4("10.0.0.7", "10.0.0.7", true)]
     #[case::other_name("mail.example", "example", false)]
     #[case::other_ip("fd00::1", "fd00::2", false)]
-    fn spellings_of_one_host_are_equal(#[case] a: &str, #[case] b: &str, #[case] same: bool) {
-        assert_eq!(Host::from(a) == Host::from(b), same);
+    fn spellings_of_one_host_are_equal(
+        #[case] a: &str,
+        #[case] b: &str,
+        #[case] same: bool,
+    ) -> Result<(), InvalidHost> {
+        assert_eq!(a.parse::<Host>()? == b.parse()?, same);
+        Ok(())
+    }
+
+    #[rstest]
+    #[case("")]
+    #[case("  ")]
+    #[case("[]")]
+    #[case("[mail.example]")]
+    #[case("[10.0.0.7]")]
+    #[case("]10.0.0.7[")]
+    #[case("[[fd00::1]]")]
+    #[case("[fd00::1")]
+    #[case("[fd00::1]:993")]
+    fn refuses_what_is_not_a_host(#[case] entered: &str) {
+        assert_eq!(
+            entered.parse::<Host>(),
+            Err(InvalidHost(entered.to_owned()))
+        );
     }
 
     #[test]

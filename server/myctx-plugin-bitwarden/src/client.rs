@@ -91,7 +91,8 @@ pub(crate) fn normalize(server: &str) -> Result<String, Error> {
         && url.username().is_empty()
         && url.password().is_none()
         && url.query().is_none()
-        && url.fragment().is_none();
+        && url.fragment().is_none()
+        && url.port() != Some(0);
     // Not the length that was entered: `Url` writes some characters with more bytes.
     let server_url = url.as_str().trim_end_matches('/');
     if !is_plain || server_url.len() > MAX_TEXT || server.contains(char::is_control) {
@@ -115,12 +116,11 @@ impl Connection {
         let server = normalize(server)?;
         let url = Url::parse(&server).map_err(|_not_an_address| Error::InvalidAddress)?;
         let host = url.host_str().ok_or(Error::InvalidAddress)?;
-        let host = host.trim_matches(['[', ']']);
         let port = url
             .port_or_known_default()
             .and_then(Port::new)
             .ok_or(Error::InvalidAddress)?;
-        let asked = host.into();
+        let asked = host.parse().map_err(|_not_a_host| Error::InvalidAddress)?;
         if url.scheme() != "https" && !allowed_private_hosts.contains(&asked) {
             return Err(Error::NotHttps);
         }
@@ -315,6 +315,7 @@ mod tests {
     #[case("https://alice:secret@vault.example.com")]
     #[case("https://vault.example.com?a=b")]
     #[case("https://vault.example.com#a")]
+    #[case("https://vault.example.com:0")]
     #[case("https://vault.example.com/\r\nX-Other: 1")]
     fn refuses_other_addresses(#[case] server: &str) {
         let refused = login(server, "alice@example.com", CLIENT_ID, "secret");
@@ -356,28 +357,36 @@ mod tests {
     #[case("https://[::1]", &[])]
     #[case("https://169.254.169.254", &[])]
     #[tokio::test]
-    async fn refuses_private_hosts(#[case] server: &str, #[case] allowed: &[&str]) {
-        let allowed: Vec<_> = allowed.iter().map(|&host| host.into()).collect();
+    async fn refuses_private_hosts(
+        #[case] server: &str,
+        #[case] allowed: &[&str],
+    ) -> anyhow::Result<()> {
+        let allowed = allowed
+            .iter()
+            .map(|host| host.parse())
+            .collect::<Result<Vec<_>, _>>()?;
         let refused = Connection::open(server, &allowed).await;
         assert!(matches!(refused, Err(Error::Address(_))));
+        Ok(())
     }
 
     #[rstest]
     #[case("http://127.0.0.1:1?a=b")]
     #[case("http://alice:secret@127.0.0.1:1")]
     #[tokio::test]
-    async fn checks_the_address_again_when_it_connects(#[case] saved: &str) {
-        let refused = Connection::open(saved, &["127.0.0.1".into()]).await;
+    async fn checks_the_address_again_when_it_connects(#[case] saved: &str) -> anyhow::Result<()> {
+        let refused = Connection::open(saved, &["127.0.0.1".parse()?]).await;
         assert!(matches!(refused, Err(Error::InvalidAddress)));
+        Ok(())
     }
 
     #[tokio::test]
     async fn needs_https_except_for_allowed_private_hosts() -> anyhow::Result<()> {
         let refused = Connection::open("http://vault.example.com", &[]).await;
         assert!(matches!(refused, Err(Error::NotHttps)));
-        Connection::open("http://127.0.0.1:1", &["127.0.0.1".into()]).await?;
-        Connection::open("http://[::1]:1", &["[::1]".into()]).await?;
-        Connection::open("http://[::1]:1", &["0:0:0:0:0:0:0:1".into()]).await?;
+        Connection::open("http://127.0.0.1:1", &["127.0.0.1".parse()?]).await?;
+        Connection::open("http://[::1]:1", &["[::1]".parse()?]).await?;
+        Connection::open("http://[::1]:1", &["0:0:0:0:0:0:0:1".parse()?]).await?;
         Ok(())
     }
 }

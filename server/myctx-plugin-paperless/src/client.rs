@@ -421,6 +421,12 @@ pub fn validate_and_normalize_base_url(raw: &str) -> Result<String, PluginError>
         ));
     }
 
+    if parsed.port() == Some(0) {
+        return Err(PluginError::Invalid(
+            "Paperless server URL must not have port 0.".to_string(),
+        ));
+    }
+
     let normalized = parsed.as_str().trim_end_matches('/').to_string();
     Ok(normalized)
 }
@@ -433,16 +439,17 @@ async fn build_pinned_client(
     let parsed = Url::parse(base_url).map_err(|_not_a_url| {
         PluginError::Invalid("Paperless server URL must be a valid URL.".to_string())
     })?;
-    let host = parsed
+    let host: Host = parsed
         .host_str()
         .ok_or_else(|| PluginError::Invalid("Paperless server URL must include a host.".into()))?
-        .trim_matches(['[', ']']);
+        .parse()
+        .map_err(|error| PluginError::Invalid(format!("Paperless server URL: {error}.")))?;
     let port = parsed
         .port_or_known_default()
         .and_then(Port::new)
         .ok_or_else(|| PluginError::Invalid("Paperless server URL has no valid port.".into()))?;
     let addrs = resolve_public_host(
-        &host.into(),
+        &host,
         port,
         allowed_private_hosts,
         PAPERLESS_CONNECT_TIMEOUT,
@@ -456,7 +463,7 @@ async fn build_pinned_client(
         };
         PluginError::unavailable(reason, format!("Paperless connection failed: {e}."))
     })?;
-    pinned_client(host, &addrs)
+    pinned_client(&host.to_string(), &addrs)
 }
 
 /// The client connects only to `addrs`, so a later DNS answer cannot redirect it.
@@ -987,6 +994,7 @@ mod tests {
             "https://user@paperless.example.com",
             "https://paperless.example.com?foo=bar",
             "https://paperless.example.com#section",
+            "https://paperless.example.com:0",
             "https://paperless.example.com/\r\nX-Injected: 1",
             "https://paperless.example.com/with space",
             "paperless.example.com",
@@ -1009,7 +1017,7 @@ mod tests {
             err.to_string().contains("private/reserved address"),
             "{err}"
         );
-        build_pinned_client("http://[::1]:8000", &["[::1]".into()]).await?;
+        build_pinned_client("http://[::1]:8000", &["[::1]".parse()?]).await?;
         Ok(())
     }
 
@@ -1205,7 +1213,7 @@ mod tests {
         let creds = PaperlessLogin {
             api_token: "example-token".into(),
         };
-        let allow = [Host::from("127.0.0.1")];
+        let allow = ["127.0.0.1".parse::<Host>()?];
         let second = PaperlessPlace {
             page: NonZeroU32::MIN.saturating_add(1),
             ..FIRST
@@ -1257,7 +1265,7 @@ mod tests {
         let creds = PaperlessLogin {
             api_token: "example-token".into(),
         };
-        let allow = [Host::from("127.0.0.1")];
+        let allow = ["127.0.0.1".parse::<Host>()?];
         let transport = LivePaperlessTransport;
         let untagged = transport
             .list_documents(&cfg, &creds, Some("untagged"), FIRST, &allow)
@@ -1289,7 +1297,7 @@ mod tests {
             let creds = PaperlessLogin {
                 api_token: "example-token".into(),
             };
-            let allow = [Host::from("127.0.0.1")];
+            let allow = ["127.0.0.1".parse::<Host>()?];
             assert!(matches!(
                 LivePaperlessTransport
                     .list_documents(&cfg, &creds, None, FIRST, &allow)
@@ -1325,7 +1333,7 @@ mod tests {
         let creds = PaperlessLogin {
             api_token: "example-token".into(),
         };
-        let allow = [Host::from("127.0.0.1")];
+        let allow = ["127.0.0.1".parse::<Host>()?];
         let transport = LivePaperlessTransport;
         let doc = transport
             .get_document(&cfg, &creds, PaperlessDocId::try_new(1)?, &allow)
@@ -1434,7 +1442,7 @@ mod tests {
         let creds = PaperlessLogin {
             api_token: "secret-paperless-tok".to_string(),
         };
-        let allow = vec![Host::from("127.0.0.1")];
+        let allow = vec!["127.0.0.1".parse::<Host>()?];
 
         // 1. test_connection
         let test_res = transport.test_connection(&cfg, &creds, &allow).await?;

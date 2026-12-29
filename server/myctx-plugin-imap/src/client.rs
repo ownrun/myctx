@@ -1301,27 +1301,26 @@ async fn connect_and_login(
     creds: &MailLogin,
     allowed_private_hosts: &[Host],
 ) -> Result<ImapSession, Failure> {
+    let host: Host = cfg
+        .host
+        .parse()
+        .map_err(|error| failure(Reason::Other, error))?;
     let port = Port::new(cfg.port)
         .context("the IMAP port is 0")
         .map_err(|error| failure(Reason::Other, error))?;
-    let addrs = resolve_public_host(
-        &cfg.host.as_str().into(),
-        port,
-        allowed_private_hosts,
-        IMAP_CONNECT_TIMEOUT,
-    )
-    .await
-    .map_err(|error| {
-        let reason = if matches!(error, ResolveError::TimedOut(_)) {
-            Reason::TimedOut
-        } else {
-            Reason::Other
-        };
-        failure(reason, error)
-    })?;
+    let addrs = resolve_public_host(&host, port, allowed_private_hosts, IMAP_CONNECT_TIMEOUT)
+        .await
+        .map_err(|error| {
+            let reason = if matches!(error, ResolveError::TimedOut(_)) {
+                Reason::TimedOut
+            } else {
+                Reason::Other
+            };
+            failure(reason, error)
+        })?;
     let tls_connector = build_tls_connector().map_err(|error| failure(Reason::Tls, error))?;
-    let server_name = ServerName::try_from(cfg.host.clone())
-        .with_context(|| format!("invalid TLS server name {:?}", cfg.host))
+    let server_name = ServerName::try_from(host.to_string())
+        .with_context(|| format!("invalid TLS server name {host}"))
         .map_err(|error| failure(Reason::Tls, error))?;
 
     let name = format!("TCP connect to {}:{}", cfg.host, cfg.port);
@@ -1455,6 +1454,21 @@ mod tests {
                 .iter()
                 .any(|group| group.name() == rustls::NamedGroup::X25519MLKEM768)
         );
+        Ok(())
+    }
+
+    /// The TLS name must not have the brackets. Nothing listens on the port, so the connection fails after that.
+    #[tokio::test]
+    async fn an_ipv6_host_can_have_brackets() -> anyhow::Result<()> {
+        let cfg: MailSettings = serde_json::from_str(r#"{"host":"[::1]","port":1}"#)?;
+        let creds = MailLogin {
+            username: "alice".into(),
+            password: "test".into(),
+        };
+        let Err(err) = connect_and_login(&cfg, &creds, &["::1".parse()?]).await else {
+            anyhow::bail!("nothing listens there");
+        };
+        assert!(err.to_string().contains("TCP connect"), "{err}");
         Ok(())
     }
 

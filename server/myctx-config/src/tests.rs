@@ -2544,6 +2544,29 @@ fn the_old_names_of_the_plugin_settings_mean_the_new_ones() -> anyhow::Result<()
 }
 
 #[test]
+fn an_allowed_private_host_that_is_none_is_named() -> anyhow::Result<()> {
+    let load = |hosts: &str| {
+        let toml = format!(
+            "[server]\npublic_base_url = \"https://ctx.example.com\"\n[auth.provider]\nissuer = \"https://auth.example.com/auth/v1\"\nclient_id = \"myctx-console\"\n[plugins]\nallowed_private_hosts = {hosts}"
+        );
+        Config::from_toml_and_secrets(&toml, minimal_secrets())
+    };
+    let good = load(r#"[" Mail.Example ", "10.0.0.7", "[fd00::1]", "fd00::2"]"#)?;
+    assert_eq!(good.plugins.allowed_private_hosts.len(), 4);
+    ["", "[]", "[mail.example]"].into_iter().for_each(|host| {
+        let error = load(&format!("[\"10.0.0.7\", \"{host}\"]"))
+            .err()
+            .map(|err| format!("{err:#}"))
+            .unwrap_or_default();
+        assert!(
+            error.contains(&format!("\"{host}\" is not a host")),
+            "{error}"
+        );
+    });
+    Ok(())
+}
+
+#[test]
 fn plugins_are_on_with_a_key_unless_the_settings_say_otherwise() {
     [
         (None, true, true),

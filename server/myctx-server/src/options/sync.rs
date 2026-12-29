@@ -62,7 +62,7 @@ allowed_private_hosts = ["mail.example.com", "10.0.0.7"]
         assert_eq!(max_plugins_per_user, 22);
         assert_eq!(
             allowed_private_hosts,
-            ["mail.example.com", "10.0.0.7"].map(Into::into)
+            ["mail.example.com".parse()?, "10.0.0.7".parse()?]
         );
         Ok(())
     }
