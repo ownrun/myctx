@@ -1727,6 +1727,51 @@ pub async fn a_new_owner_tries_again(env: &TestServer) -> Result<()> {
     Ok(())
 }
 
+/// Run `change`, which touches the approvals of Bob for both records (`ids`, sorted), while somebody else holds one of them. It has to
+/// wait for that one without holding the other.
+async fn while_approvals_end<T>(
+    env: &TestServer,
+    ids: Vec<RecordUuid>,
+    change: impl Future<Output = Result<T>>,
+) -> Result<()> {
+    // The approval of the second record comes first.
+    let mut approvals = [uuid::Uuid::now_v7(), uuid::Uuid::now_v7()];
+    approvals.sort_unstable();
+    let [first, second] = approvals;
+    for (approval, record) in [(second, ids[0]), (first, ids[1])] {
+        sqlx::query(
+            "INSERT INTO context.record_grants (id, user_id, agent_id, record_id, asked, level, granted_at)
+             SELECT $1, user_id, agent_id, $2, 'read', 'read', now() FROM context.agents WHERE user_id = $3 LIMIT 1",
+        )
+        .bind(approval)
+        .bind(record.as_uuid())
+        .bind(env.bob_id.as_uuid())
+        .execute(&env.ephemeral_admin_pool)
+        .await?;
+    }
+
+    let lock = "SELECT FROM context.record_grants WHERE id = $1 FOR UPDATE NOWAIT";
+    let mut ending = env.ephemeral_admin_pool.begin().await?;
+    let locked = sqlx::query(lock).bind(first).execute(&mut *ending).await?;
+    assert_eq!(locked.rows_affected(), 1);
+    let end = async {
+        somebody_waits_for(env, &mut ending).await?;
+        sqlx::query(lock)
+            .bind(second)
+            .execute(&mut *ending)
+            .await
+            .context("the change holds the second approval while it waits")?;
+        ending.rollback().await?;
+        anyhow::Ok(())
+    };
+    tokio::time::timeout(Duration::from_secs(20), async {
+        tokio::try_join!(end, change)
+    })
+    .await
+    .context("the change did not wait")??;
+    Ok(())
+}
+
 /// Whoever ends approvals locks them by ID. A change of several records does the same, or each could wait for the other.
 pub async fn approvals_are_locked_in_one_order(env: &TestServer) -> Result<()> {
     const RECORDS: &str = "/api/content/records";
@@ -1750,37 +1795,6 @@ pub async fn approvals_are_locked_in_one_order(env: &TestServer) -> Result<()> {
             ids.push(id);
         }
         ids.sort_unstable();
-        // The approval of the second record comes first.
-        let mut approvals = [uuid::Uuid::now_v7(), uuid::Uuid::now_v7()];
-        approvals.sort_unstable();
-        let [first, second] = approvals;
-        for (approval, record) in [(second, ids[0]), (first, ids[1])] {
-            sqlx::query(
-                "INSERT INTO context.record_grants (id, user_id, agent_id, record_id, asked, level, granted_at)
-                 SELECT $1, user_id, agent_id, $2, 'read', 'read', now() FROM context.agents WHERE user_id = $3 LIMIT 1",
-            )
-            .bind(approval)
-            .bind(record.as_uuid())
-            .bind(env.bob_id.as_uuid())
-            .execute(&env.ephemeral_admin_pool)
-            .await?;
-        }
-
-        let lock = "SELECT FROM context.record_grants WHERE id = $1 FOR UPDATE NOWAIT";
-        let mut ending = env.ephemeral_admin_pool.begin().await?;
-        let locked = sqlx::query(lock).bind(first).execute(&mut *ending).await?;
-        assert_eq!(locked.rows_affected(), 1);
-        let end = async {
-            somebody_waits_for(env, &mut ending).await?;
-            // The change waits, and does not hold this one meanwhile.
-            sqlx::query(lock)
-                .bind(second)
-                .execute(&mut *ending)
-                .await
-                .with_context(|| format!("{action} holds the second approval"))?;
-            ending.rollback().await?;
-            anyhow::Ok(())
-        };
         let body = if action == "access" {
             json!({ "ids": ids, "member": env.bob_role })
         } else {
@@ -1788,11 +1802,23 @@ pub async fn approvals_are_locked_in_one_order(env: &TestServer) -> Result<()> {
         };
         let url = format!("{RECORDS}/{action}");
         let change = alice.req_status(method, &url, Some(body), StatusCode::OK);
-        tokio::time::timeout(Duration::from_secs(20), async {
-            tokio::try_join!(end, change)
-        })
-        .await
-        .with_context(|| format!("{action} did not wait"))??;
+        while_approvals_end(env, ids, change)
+            .await
+            .context(action)?;
     }
+    Ok(())
+}
+
+/// The first record goes home with Bob. The second stays, because Alice owns it too. Both approvals can end.
+pub async fn leaving_a_circle_locks_approvals_in_order(env: &TestServer) -> Result<()> {
+    let bob = env.bob_web().await?;
+    env.tool_ok(&env.bob_jwt()?, "orient", json!({})).await?;
+    let [home, stays] = two_of_bob(env, "family").await?;
+    share_with_alice(env, stays, "owner").await?;
+    let url = format!("/api/circles/family/members/{}", env.bob_role);
+    let leave = bob.req_status(Method::DELETE, &url, None, StatusCode::OK);
+    while_approvals_end(env, vec![home, stays], leave).await?;
+    assert_eq!(record(&bob, home).await?["space"], json!(env.bob_role));
+    assert_eq!(record(&bob, stays).await?["space"], "family");
     Ok(())
 }

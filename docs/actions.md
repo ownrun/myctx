@@ -13,7 +13,7 @@ What confirms an action depends on what can go wrong:
 
 | Word in the tables | What happens | When |
 | --- | --- | --- |
-| **No** | It happens at once | The person can take it back, or it takes access away |
+| **No** | It happens at once | The person can take most of it back, or it takes access away. What stays is that a new owner can only be removed by themselves |
 | **Dialog** | The console asks before it happens | A mistake would be annoying or would show something to others |
 | **Approval** | The person allows reading or editing the named records, for a time that they choose. Then the assistant does it | The contents of something sensitive |
 | **One click** | The person sees what one request would change and allows it. Then the server does it, once | Who can open something sensitive, what assistants may do, and logs |
@@ -22,6 +22,7 @@ What confirms an action depends on what can go wrong:
 - "Ordinary" and "Sensitive" in the tables are about the record. For an ordinary one the assistant needs the
   [level](permissions.md#levels) and scopes that the person gave it, and nobody is asked. It is told to ask in the chat before
   it adds an owner or moves something, but nothing enforces that.
+- If one record of a call needs a click, the whole call waits for it.
 - Archiving something sensitive needs no click. It opens the record to nobody, deletes nothing, and the person can restore it.
 - Deleting is never possible through an assistant, not even with a click.
 
@@ -47,25 +48,28 @@ What confirms an action depends on what can go wrong:
 | Action | Console | Assistant: ordinary | Assistant: sensitive | Server | MCP |
 | --- | --- | --- | --- | --- | --- |
 | Create a document | Not built | No | No | - | `save_record` |
-| Change text, title, tags, dates, prefix or `external_key` | No, without `external_key` | No, but only the person removes the import key of a document with a sensitive file | Approval, but only the person removes the import key | `PATCH /api/content/records/{id}` | `save_record` |
+| Change text, title, tags, dates, prefix or `external_key` | No, without `external_key` | No, but it cannot change the import key of a document with a sensitive file | Approval, but it cannot change the import key | `PATCH /api/content/records/{id}` | `save_record` |
 | Upload or replace a file | No | No | Approval to replace one, or to add one to a sensitive document | `POST /api/content/files`, `POST /api/content/files/multipart/init`, `PUT /api/content/files/multipart/{upload_id}/parts/{part_number}`, `GET /api/content/files/multipart/{upload_id}/status`, `POST /api/content/files/multipart/{upload_id}/complete`, `DELETE /api/content/files/multipart/{upload_id}` | `upload_file`, `create_upload_link` |
 | Link two documents, or attach a file | No | No | Approval | `POST /api/content/records/{id}/links` | `manage_record_links: link` |
-| Remove a link, or detach a file | Dialog | No, but only the person detaches a sensitive file | Approval, but only the person detaches a sensitive file | `DELETE /api/content/records/{id}/links` | `manage_record_links: unlink` |
-| Go back to an earlier version | Dialog | No | One click | `POST /api/content/records/{id}/versions/{version}/restore` | `manage_record: restore_version` |
+| Remove a link, or detach a file | Dialog, but not on the page of a file | No, but only the person detaches a sensitive file | Approval, but only the person detaches a sensitive file | `DELETE /api/content/records/{id}/links` | `manage_record_links: unlink` |
+| Go back to an earlier version | Dialog, but not for a file | No | One click | `POST /api/content/records/{id}/versions/{version}/restore` | `manage_record: restore_version` |
 
 ### 2.3 Share and move
 
 | Action | Console | Assistant: ordinary | Assistant: sensitive | Server | MCP |
 | --- | --- | --- | --- | --- | --- |
 | Share with a person | Dialog for an owner or something sensitive | No | One click | `POST /api/content/records/{id}/members`, `POST /api/content/records/access` | `manage_record_access: add_member` |
-| Change what a person can do | Dialog to make an owner or step down | No | One click | `PUT /api/content/records/{id}/members/{member}` | `manage_record_access: set_member_role` |
+| Change what a person can do | Dialog to make an owner. Stepping down is not built | No | One click | `PUT /api/content/records/{id}/members/{member}` | `manage_record_access: set_member_role` |
 | Stop sharing with a person | Dialog | No | One click | `DELETE /api/content/records/{id}/members/{member}`, `DELETE /api/content/records/access` | `manage_record_access: remove_member` |
-| Give up your own access | Dialog | No | One click | `DELETE /api/content/records/{id}/members/{member}` | `manage_record_access: leave` |
+| Give up your own access | Dialog, only for an owner beside another one | No | One click | `DELETE /api/content/records/{id}/members/{member}` | `manage_record_access: leave` |
 | Share with a circle | Dialog for something sensitive | No | One click | `POST /api/content/records/{id}/circles`, `POST /api/content/records/access` | `manage_record_access: link_circle` |
 | Change what a circle can do | No | No | One click | `PUT /api/content/records/{id}/circles/{circle}` | `manage_record_access: set_circle_access` |
 | Stop sharing with a circle | Dialog | No | One click | `DELETE /api/content/records/{id}/circles/{circle}`, `DELETE /api/content/records/access` | `manage_record_access: unlink_circle` |
 | See which attached files are not shared | No | No | No | `GET /api/content/records/{id}/unshared-files` | In the answer of `manage_record_access` for one document, if no click was needed |
 | Move to another space | Dialog if it is sensitive or has files | No | One click | `PUT /api/content/records/space` | `manage_record: move_space` |
+
+Sharing with a circle for writing, or moving a record into it, can add owners: if the circle has
+[joint ownership](sharing.md#joint-ownership), its owners become owners of the record. That needs no question of its own.
 
 ### 2.4 Sensitive, archive and trash
 
@@ -207,7 +211,9 @@ The [limits of requests](permissions.md#requests) are listed with the permission
 
 ## 4. What is left
 
-- **Not built in the console:** creating a document.
-- **Not built for assistants, and could become one click:** renaming or forgetting an assistant, letting it ask again, limiting
-  new assistants, and the folders and rules of a source.
+- **Not built in the console:** creating a document, changing its `external_key`, stepping down as an owner of a record, and
+  leaving a record that you do not own.
+- **Not built for assistants:** renaming or forgetting an assistant, letting it ask again, and limiting new assistants.
+  [Decision 0020](decisions/0020-console-and-assistant-actions.md) plans a link to the console for these. For the folders and
+  rules of a source it can already make one with `manage_source: setup_link`.
 - A denied request cannot be taken back before its day is over.

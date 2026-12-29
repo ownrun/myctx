@@ -9,8 +9,6 @@ These records explain why we chose a design. For current behavior see
 
 **Proposed** &nbsp; [Let assistants do what the console does, and ask the person for what matters](0020-console-and-assistant-actions.md)
 
-**Proposed** &nbsp; [Give each crate one question and one promise](0021-crate-layering.md)
-
 <a name="accepted-decisions"></a>
 
 ## 1. Accepted decisions
@@ -29,6 +27,7 @@ These records explain why we chose a design. For current behavior see
 - [Store contents once, apart from the files](0015-shared-contents.md)
 - [Lock in the database, and store files so that they need no lock](0018-locking.md)
 - [Keep documents and files in one table](0019-standalone-files.md)
+- [Give each crate one question and one promise](0021-crate-layering.md)
 
 Replaced by [Keep documents and files in one table](0019-standalone-files.md):
 
