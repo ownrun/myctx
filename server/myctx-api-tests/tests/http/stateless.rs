@@ -340,7 +340,6 @@ async fn cap_multipart_init_route_enforces_csrf_schema_and_reverts_cap_on_local_
     Ok(())
 }
 
-#[expect(clippy::disallowed_methods, reason = "link cleanup runs in mcp.*")]
 async fn shared_state(
     env: &TestServer,
     peer: &Arc<FilesState>,
@@ -517,9 +516,7 @@ async fn shared_state(
     let accepted = peer.reserve_upload(late_token).await?;
     sqlx::query("UPDATE mcp.file_links SET issued_at=now()-interval '2 minutes',expires_at=now()-interval '1 minute'
         WHERE digest=$1").bind(TokenHash::of(late_token).to_bytes()).execute(&env.ephemeral_admin_pool).await?;
-    sqlx::query("SELECT mcp.prune_links()")
-        .execute(env.pools.main_pool())
-        .await?;
+    peer.links().prune().await?;
     assert!(issuer.reserve_upload(late_token).await.is_err());
     let bytes = b"%PDF-1.4\n%slow upload\n%%EOF\n".to_vec();
     let staged = peer

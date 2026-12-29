@@ -251,7 +251,6 @@ uses = [
 ]
 sql_exceptions."context.add_record" = "Only tries it without a person, to see that the database refuses"
 sql_exceptions."context.circles" = "Only tries it without a person, to see that the database refuses"
-sql_exceptions."mcp.prune_links" = "Removes old links and drafts. It should ask the crate of the transfers"
 
 [crates.myctx]
 layer = "program"

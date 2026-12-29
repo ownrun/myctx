@@ -11,7 +11,7 @@ use myctx_options::search::search_options;
 use myctx_options::stores;
 use myctx_search::options::EmbeddingMode;
 use myctx_sources::{SourceSyncEngine, SourcesHandle};
-use myctx_transfers::FilesState;
+use myctx_transfers::{FileTransfers, FilesState};
 use tokio::sync::{Notify, watch};
 use tokio::task::JoinSet;
 
@@ -122,7 +122,6 @@ impl Runtime {
     }
 
     /// Start all work that no request waits for.
-    #[expect(clippy::disallowed_methods, reason = "sign-in state lives in mcp.*")]
     fn spawn_jobs(&self, shutdown: &watch::Receiver<bool>) -> Result<JoinSet<()>> {
         let Self { config, pools, .. } = self;
         let search = search_options(config);
@@ -141,7 +140,7 @@ impl Runtime {
         }
         jobs.spawn(run_prune_loop(
             self.oauth.clone(),
-            pools.main_pool().clone(),
+            self.files.transfers.clone(),
             Duration::from_secs(60),
             shutdown.clone(),
         ));
@@ -280,7 +279,7 @@ pub async fn serve(
 
 async fn run_prune_loop(
     oauth: Arc<OAuthState>,
-    pool: sqlx::PgPool,
+    transfers: Arc<FileTransfers>,
     interval: Duration,
     mut shutdown_rx: watch::Receiver<bool>,
 ) {
@@ -297,7 +296,7 @@ async fn run_prune_loop(
                 if *shutdown_rx.borrow() {
                     break;
                 }
-                if let Err(err) = sqlx::query("SELECT mcp.prune_links()").execute(&pool).await {
+                if let Err(err) = transfers.links().prune().await {
                     tracing::warn!(error = %err, "failed to prune expired links and drafts");
                 }
                 match oauth.run_prune_expired_auth_rows().await {
