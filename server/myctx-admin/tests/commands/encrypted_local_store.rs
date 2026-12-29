@@ -19,9 +19,9 @@ use myctx_blobs::maintenance::{
 };
 use myctx_blobs::test_helpers::TestTempDir;
 use myctx_blobs::{BlobStore as _, EncryptedStore, StoreRegistry};
+use myctx_config::options::stores;
 use myctx_config::{Config, StoreSecrets};
 use myctx_keyfiles::ParsedIdentities;
-use myctx_config::options::stores;
 use myctx_test_support::fixtures::{
     StoredBlob, TEST_OIDC_ISSUER, TestServer, attach_stored_file, check_attachment,
     default_test_runtime_secrets, encryption_toml_block, sha256_hex, test_s3_credentials,
