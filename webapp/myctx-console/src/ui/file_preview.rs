@@ -4,10 +4,12 @@ use std::sync::atomic::Ordering;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use myctx_console_api::records::{ContentFileView, PreviewKind};
+use myctx_console_api::transfers::ContentFileTextResponse;
 use myctx_types::{PageNumber, VersionUuid};
-use myctx_wire::content::{ContentFileTextResponse, ContentFileView, PreviewKind};
 
-use crate::api::{ApiClientError, ConsoleApi, build_file_download_url};
+use crate::api::transfers::build_file_download_url;
+use crate::api::{ApiClientError, ConsoleApi};
 use crate::ui::copy_button::{CopyButton, CopyFeedback};
 use crate::ui::format::format_bytes;
 use crate::ui::hooks::{
@@ -376,8 +378,8 @@ fn wrap_gallery_index(current: usize, total: usize, forward: bool) -> usize {
 
 #[cfg(test)]
 mod tests {
+    use myctx_console_api::records::{ContentFileView, PreviewKind};
     use myctx_types::{RecordUuid, VersionUuid};
-    use myctx_wire::content::{ContentFileView, PreviewKind};
     use uuid::Uuid;
 
     use super::{PreviewTarget, resolve_gallery, wrap_gallery_index};
@@ -397,7 +399,8 @@ mod tests {
             size_bytes: Some(128),
             downloadable: true,
             preview_kind: Some(PreviewKind::Pdf),
-            created_at: myctx_wire::Timestamp::from_second(1_797_724_800).unwrap_or_default(),
+            created_at: myctx_console_api::Timestamp::from_second(1_797_724_800)
+                .unwrap_or_default(),
         }))
     }
 

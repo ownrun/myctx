@@ -1,7 +1,9 @@
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use myctx_console_api::search::{
+    ContentDocumentSummary, SharedRecordsQuery, SharedRecordsResponse,
+};
 use myctx_types::{RecordKind, SpaceName};
-use myctx_wire::content::{ContentDocumentSummary, SharedRecordsQuery, SharedRecordsResponse};
 
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::components::{Loaded, PageFrame, RouteLink};

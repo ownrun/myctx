@@ -3,17 +3,17 @@ use std::sync::atomic::Ordering;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_types::{RecordKind, RecordUuid, SpaceName};
-use myctx_wire::content::{
+use myctx_console_api::records::{
     AttachedRecordView, ChangeRecordsRequest, ContentDocumentDetailResponse,
 };
+use myctx_types::{RecordKind, RecordUuid, SpaceName};
 
-use super::super::access::{AlsoFiles, shown};
-use super::super::delete::RecordToDelete;
 use super::model::DocPanel;
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::components::{ResolvedShellTopbar, SidebarExpandButton, TopbarSearchButton};
-use crate::pages::documents::history::HistoryMode;
+use crate::pages::records::attachments::{AlsoFiles, shown};
+use crate::pages::records::delete::RecordToDelete;
+use crate::pages::records::history::HistoryMode;
 use crate::routes::{ConsoleRoute, FlashMessage};
 use crate::ui::{
     AliveGuard, CopyButton, CopyFeedback, GenCounter, Icon, IconName, IconSize, NotEncryptedHint,

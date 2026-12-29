@@ -3,8 +3,8 @@ use std::time::Duration;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use myctx_console_api::search::{DocumentsQuery, FilesQuery};
 use myctx_types::{DocumentSortOrder, RecordKind, RecordUuid};
-use myctx_wire::content::{DocumentsQuery, FilesQuery};
 
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::ui::{

@@ -7,9 +7,9 @@ use myctx_browser_tests::fixtures::{
     record_ref, sensitive_document, signed_in_me, trash_entry, trash_response,
 };
 use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
+use myctx_console_api::access::{AgentRecordsView, InactiveAgentView, NewAgentDefaults};
+use myctx_console_api::search::SharedRecordsResponse;
 use myctx_types::{QuestionUuid, RecordKind, RecordLevel, RecordUuid, Username};
-use myctx_wire::agents::{AgentRecordsView, InactiveAgentView, NewAgentDefaults};
-use myctx_wire::content::SharedRecordsResponse;
 use serde_json::json;
 
 async fn sign_in(page: &Page) -> Result<()> {
@@ -219,7 +219,7 @@ async fn old_links_to_secrets_lead_on_and_the_browser_keeps_no_draft_of_them() -
     let document = RecordUuid::now_v7();
     sign_in(&page).await?;
     let mut doc = sensitive_document(document)?;
-    doc.members = vec![myctx_wire::DocumentMemberView {
+    doc.members = vec![myctx_console_api::access::DocumentMemberView {
         member: Username::try_new("alice")?,
         role: myctx_types::AclRole::Owner,
         added_at: DEFAULT_TIMESTAMP,

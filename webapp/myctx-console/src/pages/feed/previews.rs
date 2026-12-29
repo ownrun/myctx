@@ -1,9 +1,9 @@
 use leptos::prelude::*;
-use myctx_types::RecordKind;
-use myctx_wire::Timestamp;
-use myctx_wire::sources::{
+use myctx_console_api::Timestamp;
+use myctx_console_api::sources::{
     EmailFeedHitView, EmailImportStatusWire, GetEmailOutcomeView, PaperlessPreviewOutcomeView,
 };
+use myctx_types::RecordKind;
 
 use super::model::{extract_sender_display, format_thread_member_date, member_preview_key};
 use super::state::FeedState;

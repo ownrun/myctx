@@ -9,15 +9,16 @@ use myctx_browser_tests::fixtures::{
     version_conflict,
 };
 use myctx_browser_tests::{FilePayload, NameMatch, Page, RouteAction, RouteRequest, WasmTestEnv};
-use myctx_types::{
-    AclRole, CircleName, LinkRelation, RecordPrefix, RecordUuid, Username, VersionUuid,
-};
-use myctx_wire::OkResponse;
-use myctx_wire::auth::UploadCapabilitiesView;
-use myctx_wire::content::{
-    CannotSee, ContentDocumentDetailResponse, ContentDocumentLinkMutationResponse,
+use myctx_console_api::OkResponse;
+use myctx_console_api::access::CannotSee;
+use myctx_console_api::auth::UploadCapabilitiesView;
+use myctx_console_api::records::{
+    ContentDocumentDetailResponse, ContentDocumentLinkMutationResponse,
     ContentDocumentMutationResponse, ContentDocumentVersionsResponse, ContentVersionSummary,
     DeleteDocumentLinkResponse, DeleteRecordResponse, PreviewKind, VersionContentsView,
+};
+use myctx_types::{
+    AclRole, CircleName, LinkRelation, RecordPrefix, RecordUuid, Username, VersionUuid,
 };
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, Notify};

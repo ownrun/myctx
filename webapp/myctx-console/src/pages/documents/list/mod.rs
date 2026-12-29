@@ -10,12 +10,12 @@ use std::sync::atomic::Ordering;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use myctx_console_api::search::{
+    ContentDocumentSummary, ContentOverviewResponse, DocumentsQuery, TagSummary,
+};
 use myctx_types::{
     DocumentSortOrder, OriginFilter, RecordKind, RecordPrefix, RecordUuid, SourcePrefix, SpaceName,
     Tag,
-};
-use myctx_wire::content::{
-    ContentDocumentSummary, ContentOverviewResponse, DocumentsQuery, TagSummary,
 };
 
 use self::bulk::{BulkActionBar, BulkSelectState};

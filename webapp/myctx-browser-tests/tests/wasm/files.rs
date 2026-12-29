@@ -9,14 +9,15 @@ use myctx_browser_tests::fixtures::{
     signed_in_me_builder, space_summary, uploaded_file,
 };
 use myctx_browser_tests::{FilePayload, NameMatch, Page, RouteAction, RouteRequest, WasmTestEnv};
+use myctx_console_api::access::CannotSee;
+use myctx_console_api::auth::UploadCapabilitiesView;
+use myctx_console_api::search::{ContentOverviewResponse, FileListEntry, FilesResponse};
+use myctx_console_api::transfers::{
+    MultipartInitRequest, MultipartInitResponse, MultipartPartResponse,
+};
 use myctx_types::{
     AclRole, PageNumber, RecordPrefix, RecordUuid, SpaceName, StoreName, UploadUuid, Username,
     VersionUuid,
-};
-use myctx_wire::auth::UploadCapabilitiesView;
-use myctx_wire::content::{
-    CannotSee, ContentOverviewResponse, FileListEntry, FilesResponse, MultipartInitRequest,
-    MultipartInitResponse, MultipartPartResponse,
 };
 use tokio::sync::{Mutex, Notify};
 
@@ -89,7 +90,7 @@ async fn files_view_shows_personal_circle_space_menu_details_type_filter_chips_a
                     content_file_view(file_id, "home-policy-2026.pdf", "application/pdf");
                 file.size_bytes = Some(245_760);
                 file.description = "Signed renewal".to_string();
-                file.preview_kind = Some(myctx_wire::content::PreviewKind::Pdf);
+                file.preview_kind = Some(myctx_console_api::records::PreviewKind::Pdf);
                 file.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
 
                 let attached_to = vec![record_ref(doc_id, "Home insurance 2026")];
@@ -230,7 +231,7 @@ async fn files_inline_debounce_cancels_on_revert_and_retry_recovers_after_error(
             let mut resp = empty_files_response();
             if q.is_none() {
                 let mut seed = content_file_view(seed_id, "notes-2026.pdf", "application/pdf");
-                seed.preview_kind = Some(myctx_wire::content::PreviewKind::Pdf);
+                seed.preview_kind = Some(myctx_console_api::records::PreviewKind::Pdf);
                 seed.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
                 let attached_to = vec![record_ref(doc_id, "Notes Doc")];
                 let Ok(entry) = file_list_entry(seed, "alice", attached_to) else {
@@ -239,7 +240,7 @@ async fn files_inline_debounce_cancels_on_revert_and_retry_recovers_after_error(
                 resp.files.push(entry);
             } else if q.as_deref() == Some("invoice") {
                 let mut file = content_file_view(file_id, "invoice-2026.pdf", "application/pdf");
-                file.preview_kind = Some(myctx_wire::content::PreviewKind::Pdf);
+                file.preview_kind = Some(myctx_console_api::records::PreviewKind::Pdf);
                 file.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
                 let attached_to = vec![record_ref(doc_id, "Invoice Doc")];
                 let Ok(entry) = file_list_entry(file, "alice", attached_to) else {

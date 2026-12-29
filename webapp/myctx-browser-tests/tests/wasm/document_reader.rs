@@ -10,13 +10,12 @@ use myctx_browser_tests::fixtures::{
     empty_relations_response, owner_member, signed_in_me, version_conflict,
 };
 use myctx_browser_tests::{NameMatch, Page, RouteAction, RouteRequest, WasmTestEnv};
-use myctx_types::RecordUuid;
-use myctx_wire::DocumentMemberView;
-use myctx_wire::circles::DocumentAclMutationResponse;
-use myctx_wire::content::{
-    ChangeRecordsRequest, ContentDocumentDetailResponse, ContentFileTextResponse,
-    UpdateContentDocumentRequest,
+use myctx_console_api::access::{DocumentAclMutationResponse, DocumentMemberView};
+use myctx_console_api::records::{
+    ChangeRecordsRequest, ContentDocumentDetailResponse, UpdateContentDocumentRequest,
 };
+use myctx_console_api::transfers::ContentFileTextResponse;
+use myctx_types::RecordUuid;
 use serde_json::json;
 use tokio::sync::{Mutex, Notify, watch};
 use url::Url;
@@ -59,7 +58,7 @@ fn travel_dossier_doc(
 ) -> Result<ContentDocumentDetailResponse> {
     let mut file = content_file_view(file_id, "camping-list.txt", "text/plain");
     file.size_bytes = Some(21);
-    file.preview_kind = Some(myctx_wire::content::PreviewKind::Text);
+    file.preview_kind = Some(myctx_console_api::records::PreviewKind::Text);
     file.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
 
     let mut doc = document_detail(
@@ -132,7 +131,7 @@ async fn repeated_e_on_truncated_document_triggers_one_full_load_and_file_previe
 
             let mut file = content_file_view(file_id, "notes.txt", "text/plain");
             file.size_bytes = Some(26);
-            file.preview_kind = Some(myctx_wire::content::PreviewKind::Text);
+            file.preview_kind = Some(myctx_console_api::records::PreviewKind::Text);
             file.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
 
             let Ok(mut head) = document_detail(doc_id, "alice", "Truncated Doc", "Initial head")

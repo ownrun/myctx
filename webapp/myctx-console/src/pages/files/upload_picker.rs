@@ -4,14 +4,15 @@ use std::time::Duration;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use myctx_console_api::search::{ContentDocumentSummary, DocumentsQuery};
 use myctx_types::{RecordUuid, SpaceName, UploadFilename};
-use myctx_wire::content::{ContentDocumentSummary, DocumentsQuery};
 use wasm_bindgen::JsCast;
 
 use super::model::{UploadTargetMode, validate_staged_file_size};
-use crate::api::upload::UploadTarget;
+use crate::api::transfers::upload::UploadTarget;
 use crate::components::{Place, PlacePicker};
-use crate::pages::documents::attachments::{UploadController, UploadStagingAndProgress};
+use crate::pages::transfers::engine::UploadController;
+use crate::pages::transfers::upload_ui::UploadStagingAndProgress;
 use crate::routes::FlashMessage;
 use crate::ui::{
     DocPickerOption, DocumentSearchPicker, GenCounter, Icon, IconName, IconSize,
@@ -164,7 +165,7 @@ impl UploadPickerState {
                     .documents(&DocumentsQuery {
                         q: (!trimmed.is_empty()).then_some(trimmed),
                         limit: Some(8),
-                        sort: Some(myctx_wire::content::DocumentSortOrder::Updated),
+                        sort: Some(myctx_console_api::search::DocumentSortOrder::Updated),
                         ..DocumentsQuery::default()
                     })
                     .await;

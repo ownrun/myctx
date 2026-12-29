@@ -8,12 +8,12 @@ use myctx_browser_tests::fixtures::{
     space_summary,
 };
 use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
-use myctx_types::SourceUuid;
-use myctx_wire::DeletedResponse;
-use myctx_wire::sources::{
+use myctx_console_api::DeletedResponse;
+use myctx_console_api::sources::{
     DraftEnvelope, PaperlessTestResponse, SourceDefaultsView, SourceDraftView, SourceEnvelope,
     SourceKindWire, SourcePayload, SourceToggleResponse, SourceView,
 };
+use myctx_types::SourceUuid;
 use serde_json::json;
 use tokio::sync::{Mutex, Notify, watch};
 use url::Url;

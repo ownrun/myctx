@@ -4,9 +4,9 @@ use std::sync::atomic::Ordering;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use myctx_console_api::records::ContentDocumentDetailResponse;
 use myctx_markdown::{HeadingEntry, parse_markdown_with};
 use myctx_types::{RecordUuid, SpaceName};
-use myctx_wire::content::ContentDocumentDetailResponse;
 
 use super::email::ParsedEmailBody;
 use super::model::{

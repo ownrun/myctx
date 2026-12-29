@@ -2,10 +2,10 @@ use std::collections::HashSet;
 
 use leptos::ev;
 use leptos::prelude::*;
-use myctx_types::{SourceUuid, SpaceName};
-use myctx_wire::sources::{
+use myctx_console_api::sources::{
     ImapTlsModeWire, SourceDefaultsView, SourceDraftView, SourcePayload, SourceView, SyncModeWire,
 };
+use myctx_types::{SourceUuid, SpaceName};
 use strum::VariantArray;
 use wasm_bindgen::JsCast;
 

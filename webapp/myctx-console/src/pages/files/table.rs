@@ -1,8 +1,8 @@
 use leptos::prelude::*;
+use myctx_console_api::search::FileListEntry;
 use myctx_types::{RecordPrefix, SpaceName};
-use myctx_wire::content::FileListEntry;
 
-use crate::api::build_file_download_url;
+use crate::api::transfers::build_file_download_url;
 use crate::components::RouteLink;
 use crate::routes::ConsoleRoute;
 use crate::ui::{

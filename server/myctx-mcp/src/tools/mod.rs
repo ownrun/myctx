@@ -1,15 +1,10 @@
-mod approvals;
-mod assistants;
-mod downloads;
-mod files;
-mod manage;
+mod access;
 mod records;
-mod save;
-mod sharing;
+mod search;
 mod sources;
 #[cfg(test)]
 pub(crate) mod tests;
-mod uploads;
+mod transfers;
 
 use std::sync::Arc;
 
@@ -28,17 +23,15 @@ use myctx_transfers::FileTransfers;
 use myctx_types::{AssistantAction, AuditReason, AuthScope, RecordKind, RecordUuid, RequestStatus};
 use rmcp::model::{CallToolResult, ContentBlock};
 
-pub use self::approvals::create_approval_link;
-pub use self::assistants::manage_assistant;
-pub use self::files::{get_file, search_files};
-pub use self::manage::manage_record;
-pub use self::records::{get_record, orient, search_records};
-pub use self::save::save_record;
-pub use self::sharing::{manage_circle, manage_record_access, manage_record_links};
+pub use self::access::{
+    create_approval_link, manage_assistant, manage_circle, manage_record_access,
+};
+pub use self::records::{get_file, get_record, manage_record, manage_record_links, save_record};
+pub use self::search::{orient, search_files, search_records};
 pub use self::sources::{
     get_source_document, import_source_document, manage_source, search_sources,
 };
-pub use self::uploads::{create_upload_link, upload_file};
+pub use self::transfers::{create_upload_link, upload_file};
 use crate::options::McpOptions;
 
 /// All that the tools can use.

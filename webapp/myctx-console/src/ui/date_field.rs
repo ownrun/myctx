@@ -1,7 +1,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use leptos::prelude::*;
-use myctx_wire::Timestamp;
+use myctx_console_api::Timestamp;
 
 static NEXT_FIELD_ID: AtomicU64 = AtomicU64::new(1);
 

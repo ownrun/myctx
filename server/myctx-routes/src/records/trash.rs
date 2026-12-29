@@ -1,0 +1,106 @@
+//! The trash. A record or an earlier version waits there until its time is over, and an owner can take it back.
+use std::sync::Arc;
+
+use axum::Json;
+use axum::extract::rejection::JsonRejection;
+use axum::extract::{Path, State};
+use myctx_caller::Caller;
+use myctx_console_api::records::{
+    ChangeRecordsRequest, DeleteNowRequest, DeleteRecordResponse, RestoreFromTrashRequest,
+    VersionMutationRequest,
+};
+use myctx_console_api::{OkResponse, endpoints};
+use myctx_oauth::WebSessionUser;
+use myctx_records::trash;
+use myctx_types::AuditReason;
+
+use super::document::reload_first;
+use super::mutations::{parse_version, reason_or_default, records_to_change};
+use super::views::trash_view;
+use crate::ConsoleState;
+use crate::http::EndpointRouter as _;
+use crate::http::{ApiResult, ConsoleRouter, no_cache_json, parse_document_id, parse_json};
+use crate::session::Session;
+
+pub fn router() -> ConsoleRouter {
+    ConsoleRouter::new()
+        .on(endpoints::LIST_TRASH, get_trash)
+        .on(endpoints::RESTORE_FROM_TRASH, restore)
+        .on(endpoints::DELETE_NOW, delete_now)
+        .on(endpoints::DELETE_RECORDS, delete_records)
+        .on(endpoints::DELETE_VERSION, delete_version)
+}
+
+async fn get_trash(State(state): State<Arc<ConsoleState>>, Session(session): Session) -> ApiResult {
+    let found = trash::list(&state.records, &session.caller()).await?;
+    Ok(no_cache_json(&trash_view(found)))
+}
+
+async fn restore(
+    State(state): State<Arc<ConsoleState>>,
+    Path(raw_id): Path<String>,
+    Session(session): Session,
+    payload: Result<Json<RestoreFromTrashRequest>, JsonRejection>,
+) -> ApiResult {
+    let id = parse_document_id(&raw_id)?;
+    let version = parse_json(payload)?.version_id;
+    let caller = session.caller().with_reason("Restored from the trash");
+    trash::restore(&state.records, &caller, id, version).await?;
+    Ok(no_cache_json(&OkResponse::OK))
+}
+
+async fn delete_now(
+    State(state): State<Arc<ConsoleState>>,
+    Path(raw_id): Path<String>,
+    Session(session): Session,
+    payload: Result<Json<DeleteNowRequest>, JsonRejection>,
+) -> ApiResult {
+    let id = parse_document_id(&raw_id)?;
+    let req = parse_json(payload)?;
+    let caller = session.caller().with_reason("Deleted for good");
+    trash::delete_now(&state.records, &caller, id, req.version_id, req.purge_at).await?;
+    Ok(no_cache_json(&OkResponse::OK))
+}
+
+async fn delete_records(
+    State(state): State<Arc<ConsoleState>>,
+    Session(session): Session,
+    payload: Result<Json<ChangeRecordsRequest>, JsonRejection>,
+) -> ApiResult {
+    let req = parse_json(payload)?;
+    let records = records_to_change(&req.ids, req.expected_revisions, true)?;
+    let days = state.options.trash_days;
+    let caller = delete_caller(&session, req.reason);
+    let purge_at = trash::delete(&state.records, &caller, &records, days)
+        .await
+        .map_err(reload_first)?;
+    Ok(no_cache_json(&DeleteRecordResponse { purge_at }))
+}
+
+async fn delete_version(
+    State(state): State<Arc<ConsoleState>>,
+    Path((raw_id, raw_version)): Path<(String, String)>,
+    Session(session): Session,
+    payload: Result<Json<VersionMutationRequest>, JsonRejection>,
+) -> ApiResult {
+    let id = parse_document_id(&raw_id)?;
+    let version = parse_version(&raw_version)?;
+    let req = parse_json(payload)?;
+    let days = state.options.trash_days;
+    let caller = delete_caller(&session, req.reason);
+    let purge_at = trash::delete_version(
+        &state.records,
+        &caller,
+        id,
+        req.expected_revision,
+        days,
+        version,
+    )
+    .await?;
+    Ok(no_cache_json(&DeleteRecordResponse { purge_at }))
+}
+
+fn delete_caller(session: &WebSessionUser, reason: Option<AuditReason>) -> Caller {
+    let reason = reason_or_default(reason.as_ref(), "Moved to the trash");
+    session.caller().with_reason(reason)
+}

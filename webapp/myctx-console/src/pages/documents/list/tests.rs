@@ -1,6 +1,7 @@
+use myctx_console_api::Timestamp;
+use myctx_console_api::access::AclRole;
+use myctx_console_api::search::ContentDocumentSummary;
 use myctx_types::{DocumentSortOrder, RecordKind, RecordPrefix, RecordUuid, SpaceName, Tag};
-use myctx_wire::Timestamp;
-use myctx_wire::content::{AclRole, ContentDocumentSummary};
 use uuid::Uuid;
 
 use super::model::{

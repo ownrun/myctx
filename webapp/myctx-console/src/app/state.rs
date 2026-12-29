@@ -5,19 +5,19 @@ use std::time::Duration;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_types::{QuestionUuid, RecordKind, RecordUuid, SpaceName, UserId, Username};
-use myctx_wire::auth::{AuthProviderView, MeResponse, UploadCapabilitiesView};
-use myctx_wire::content::{
+use myctx_console_api::auth::{AuthProviderView, MeResponse, UploadCapabilitiesView};
+use myctx_console_api::search::{
     ContentDocumentSummary, ContentOverviewResponse, DocumentsQuery, PrefixSummary, TagSummary,
 };
-use myctx_wire::sources::{SourceDefaultsView, SourceView};
+use myctx_console_api::sources::{SourceDefaultsView, SourceView};
+use myctx_types::{QuestionUuid, RecordKind, RecordUuid, SpaceName, UserId, Username};
 
 use super::browser::{
     is_mobile_viewport, load_saved_theme, push_browser_route_indexed, read_browser_route,
     read_history_idx, read_initial_draft_token, read_initial_url_flash,
     replace_browser_route_indexed, set_document_title, strip_flash_params_preserve_url,
 };
-use crate::api::upload::clear_stored_sessions;
+use crate::api::transfers::upload::clear_stored_sessions;
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::pages::settings::sources::{BoundSourceDraft, bind_source_draft};
 use crate::routes::{

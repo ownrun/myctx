@@ -8,12 +8,12 @@ use myctx_browser_tests::fixtures::{
     signed_in_me_builder, utc_ts,
 };
 use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
-use myctx_types::{AgentId, CircleName, RecordKind, RecordLevel, RecordPrefix, RecordUuid};
-use myctx_wire::OkResponse;
-use myctx_wire::agents::{
+use myctx_console_api::OkResponse;
+use myctx_console_api::access::{
     AgentLimitsRequest, AgentRecordView, AgentRecordsView, AgentTokenView, AgentView,
     InactiveAgentView, NewAgentDefaults, OpenQuestionView,
 };
+use myctx_types::{AgentId, CircleName, RecordKind, RecordLevel, RecordPrefix, RecordUuid};
 use tokio::sync::{Mutex, watch};
 use url::Url;
 

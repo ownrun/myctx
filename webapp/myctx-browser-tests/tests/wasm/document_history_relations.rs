@@ -8,12 +8,13 @@ use myctx_browser_tests::fixtures::{
     empty_overview, empty_relations_response, owner_member, signed_in_me,
 };
 use myctx_browser_tests::{NameMatch, RouteAction, WasmTestEnv};
-use myctx_types::{RecordKind, RecordUuid, VersionUuid};
-use myctx_wire::content::{
-    ContentDocumentDetailResponse, ContentDocumentLinkMutationResponse, ContentDocumentLinkTarget,
-    ContentDocumentLinkView, ContentDocumentVersionsResponse, ContentVersionDetailResponse,
-    ContentVersionSummary, DeleteDocumentLinkResponse,
+use myctx_console_api::records::{
+    ContentDocumentDetailResponse, ContentDocumentLinkMutationResponse,
+    ContentDocumentVersionsResponse, ContentVersionDetailResponse, ContentVersionSummary,
+    DeleteDocumentLinkResponse,
 };
+use myctx_console_api::search::{ContentDocumentLinkTarget, ContentDocumentLinkView};
+use myctx_types::{RecordKind, RecordUuid, VersionUuid};
 use tokio::sync::Mutex;
 
 fn version_summary(
@@ -226,7 +227,7 @@ async fn relations_panel_preloads_candidates_creates_custom_link_and_unlinks_wit
                     };
                     let mut guard = links_route.lock().await;
                     *guard = vec![ContentDocumentLinkView {
-                        direction: myctx_wire::content::DocumentLinkDirection::Outgoing,
+                        direction: myctx_console_api::records::DocumentLinkDirection::Outgoing,
                         relation: relation.clone(),
                         note: "Warranty".to_string(),
                         created_by: "alice".to_string(),

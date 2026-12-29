@@ -1,7 +1,7 @@
 use leptos::ev;
 use leptos::prelude::*;
+use myctx_console_api::sources::{SourceDraftView, SourcePayload, SourceView};
 use myctx_types::SourceUuid;
-use myctx_wire::sources::{SourceDraftView, SourcePayload, SourceView};
 
 use super::model::*;
 use crate::app::ShellContext;

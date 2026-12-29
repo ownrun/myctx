@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
+use myctx_console_api::records::ContentDocumentDetailResponse;
 use myctx_markdown::HeadingEntry;
 use myctx_types::{RecordUuid, SourcePrefix, UserId};
-use myctx_wire::content::ContentDocumentDetailResponse;
 
 use crate::api::ApiClientError;
 use crate::editor::LocalDraftBackup;

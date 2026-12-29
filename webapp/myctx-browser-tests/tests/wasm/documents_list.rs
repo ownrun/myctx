@@ -10,8 +10,9 @@ use myctx_browser_tests::fixtures::{
     empty_overview, signed_in_me, signed_in_me_builder, tag_summary,
 };
 use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
+use myctx_console_api::records::ChangeRecordsRequest;
+use myctx_console_api::search::ListingMode;
 use myctx_types::RecordUuid;
-use myctx_wire::content::{ChangeRecordsRequest, ListingMode};
 use serde_json::json;
 use tokio::sync::Mutex;
 use url::Url;
@@ -56,8 +57,8 @@ async fn setup_owned_and_readonly_documents(
             let sort = req
                 .query_param("sort")
                 .as_deref()
-                .and_then(myctx_wire::content::DocumentSortOrder::parse_case_insensitive)
-                .unwrap_or(myctx_wire::content::DocumentSortOrder::Updated);
+                .and_then(myctx_console_api::search::DocumentSortOrder::parse_case_insensitive)
+                .unwrap_or(myctx_console_api::search::DocumentSortOrder::Updated);
 
             let Ok(mut owned) = document_summary(owned_id, "alice", "Owned Policy") else {
                 return RouteAction::Abort;
@@ -129,8 +130,8 @@ async fn text_searches_request_relevance_and_browsing_keeps_the_updated_sort() -
             };
             resp.sort = sort
                 .as_deref()
-                .and_then(myctx_wire::content::DocumentSortOrder::parse_case_insensitive)
-                .unwrap_or(myctx_wire::content::DocumentSortOrder::Updated);
+                .and_then(myctx_console_api::search::DocumentSortOrder::parse_case_insensitive)
+                .unwrap_or(myctx_console_api::search::DocumentSortOrder::Updated);
             resp.documents = vec![doc];
             RouteAction::json(resp)
         }
@@ -221,7 +222,7 @@ async fn inline_keyword_filter_responds_to_slash_shortcut_ignores_whitespace_and
 
             let mut resp = empty_documents_response();
             resp.mode = ListingMode::Search;
-            resp.sort = myctx_wire::content::DocumentSortOrder::Relevance;
+            resp.sort = myctx_console_api::search::DocumentSortOrder::Relevance;
             resp.documents = vec![doc];
             RouteAction::json(resp)
         }
@@ -405,7 +406,7 @@ async fn palette_search_resets_origin_filter_and_reuses_preview_in_one_request()
                 doc.match_type = Some("keyword".to_string());
 
                 resp.mode = ListingMode::Search;
-                resp.sort = myctx_wire::content::DocumentSortOrder::Relevance;
+                resp.sort = myctx_console_api::search::DocumentSortOrder::Relevance;
                 resp.documents = vec![doc];
             }
             RouteAction::json(resp)

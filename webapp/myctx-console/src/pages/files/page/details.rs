@@ -1,6 +1,6 @@
 use leptos::prelude::*;
+use myctx_console_api::records::{ContentDocumentDetailResponse, UpdateContentDocumentRequest};
 use myctx_types::{DocumentBody, RecordPrefix, RecordTitle, Tag, UploadFilename, ValidationError};
-use myctx_wire::content::{ContentDocumentDetailResponse, UpdateContentDocumentRequest};
 
 use super::FilePage;
 use crate::components::{KnownPrefixes, PrefixField};

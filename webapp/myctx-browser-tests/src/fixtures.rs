@@ -1,37 +1,39 @@
-//! Typed `myctx-wire` fixture builders shared across Chrome browser E2E tests.
+//! Typed `myctx-console-api` fixture builders shared across Chrome browser E2E tests.
 //!
-//! Constructing mock API responses through `myctx-wire` structs guarantees that every test
+//! Constructing mock API responses through `myctx-console-api` structs guarantees that every test
 //! payload stays aligned with the real server JSON contract at compile time.
 
 use std::time::Duration;
 
 use anyhow::{Context, Result};
 use jiff::{SignedDuration, Timestamp};
+use myctx_console_api::access::{
+    AgentApprovalView, AgentApprovalsResponse, AgentView, CircleMemberView, CircleView,
+    CirclesListResponse, DocumentAccessSummary, DocumentCircleView, DocumentMemberView,
+    OpenQuestionView, QuestionRecordView, QuestionView, RecordRef,
+};
+use myctx_console_api::auth::{
+    AuthInfoResponse, AuthProviderView, AuthProvidersResponse, MeResponse, UploadCapabilitiesView,
+};
+use myctx_console_api::records::{
+    ChangedRecordsResponse, ContentDocumentDetailResponse, ContentFileView, OverdueTrashView,
+    PreviewKind, RecordChangeView, TrashEntryView, TrashResponse,
+};
+use myctx_console_api::search::{
+    CircleSummary, ContentDocumentRelationsResponse, ContentDocumentSummary,
+    ContentDocumentsResponse, ContentOverviewResponse, DocumentSortOrder, FileListEntry,
+    FilesResponse, ListingMode, SpaceSummary, TagSummary,
+};
+use myctx_console_api::sources::{
+    ImapTlsModeWire, SourceDefaultsView, SourceKindWire, SourceView, SyncModeWire,
+};
+use myctx_console_api::transfers::{FileStorageKind, UploadedFileView};
+use myctx_console_api::{ApiErrorBody, ApiErrorEnvelope};
 use myctx_types::{
     AclRole, AgentId, CircleAccess, CircleName, OidcProviderId, ProviderRegistrationMode,
     QuestionUuid, RecordKind, RecordLevel, RecordPrefix, RecordUuid, SessionUuid, Sha256Hex,
     SourceUuid, SpaceName, StoredOidcIssuer, UserId, Username, VersionUuid,
 };
-use myctx_wire::agents::{
-    AgentApprovalView, AgentApprovalsResponse, AgentView, OpenQuestionView, QuestionRecordView,
-    QuestionView,
-};
-use myctx_wire::auth::{
-    AuthInfoResponse, AuthProviderView, AuthProvidersResponse, MeResponse, UploadCapabilitiesView,
-};
-use myctx_wire::circles::{CircleMemberView, CircleView, CirclesListResponse};
-use myctx_wire::content::{
-    ChangedRecordsResponse, CircleSummary, ContentDocumentDetailResponse,
-    ContentDocumentRelationsResponse, ContentDocumentSummary, ContentDocumentsResponse,
-    ContentFileView, ContentOverviewResponse, DocumentAccessSummary, DocumentSortOrder,
-    FileListEntry, FileStorageKind, FilesResponse, ListingMode, OverdueTrashView, PreviewKind,
-    RecordChangeView, RecordRef, SpaceSummary, TagSummary, TrashEntryView, TrashResponse,
-    UploadedFileView,
-};
-use myctx_wire::sources::{
-    ImapTlsModeWire, SourceDefaultsView, SourceKindWire, SourceView, SyncModeWire,
-};
-use myctx_wire::{ApiErrorBody, ApiErrorEnvelope, DocumentCircleView, DocumentMemberView};
 use uuid::{Uuid, uuid};
 
 pub const ALICE_USER_UUID: Uuid = uuid!("22222222-2222-4222-8222-222222222222");
@@ -818,10 +820,11 @@ pub fn paperless_source_view(
 #[cfg(test)]
 mod tests {
     use anyhow::Result;
-    use myctx_wire::auth::{AuthInfoResponse, MeResponse};
-    use myctx_wire::content::{
-        ContentDocumentDetailResponse, ContentDocumentRelationsResponse, ContentDocumentsResponse,
-        ContentOverviewResponse, FilesResponse,
+    use myctx_console_api::auth::{AuthInfoResponse, MeResponse};
+    use myctx_console_api::records::ContentDocumentDetailResponse;
+    use myctx_console_api::search::{
+        ContentDocumentRelationsResponse, ContentDocumentsResponse, ContentOverviewResponse,
+        FilesResponse,
     };
     use uuid::Uuid;
 

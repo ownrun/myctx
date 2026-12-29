@@ -2,16 +2,16 @@ use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::fmt;
 
+use myctx_console_api::Timestamp;
+use myctx_console_api::sources::{
+    EmailFeedCountsView, EmailFeedHitView, EmailImportStatusWire, EmailPreviewPayload,
+    EmailThreadMemberView, EmailTriagePayload, GetEmailOutcomeView, PaperlessPreviewOutcomeView,
+    PaperlessTriagePayload, SourceKindWire,
+};
 use myctx_types::{
     DocumentTitle, DocumentTitleError, ExternalKey, ImapFolder, ImapUid, ImapUidValidity,
     LinkRelation, LinkRelationError, PaperlessDocId, RecordPrefix, RecordPrefixError, RecordUuid,
     ShortDescription, ShortDescriptionError, SourceUuid, SpaceName,
-};
-use myctx_wire::Timestamp;
-use myctx_wire::sources::{
-    EmailFeedCountsView, EmailFeedHitView, EmailImportStatusWire, EmailPreviewPayload,
-    EmailThreadMemberView, EmailTriagePayload, GetEmailOutcomeView, PaperlessPreviewOutcomeView,
-    PaperlessTriagePayload, SourceKindWire,
 };
 
 use crate::api::{ApiClientError, ConsoleApi};
@@ -22,7 +22,7 @@ pub const MAX_BATCH_SELECT: usize = 50;
 pub(super) const DEFAULT_PREVIEW_BODY_CHARS: usize = 20_000;
 
 pub(super) fn default_attachment_selection(
-    attachments: &[myctx_wire::sources::EmailAttachmentMetaView],
+    attachments: &[myctx_console_api::sources::EmailAttachmentMetaView],
 ) -> HashSet<usize> {
     attachments
         .iter()

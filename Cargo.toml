@@ -1,7 +1,7 @@
 [workspace]
 members = [
   "domain/myctx-types",
-  "domain/myctx-wire",
+  "domain/myctx-console-api",
   "database/myctx-database",
   "database/myctx-database-tests",
   "e2e",
@@ -96,13 +96,13 @@ myctx-sealing = { path = "server/myctx-sealing" }
 myctx-search = { path = "server/myctx-search" }
 myctx-sources = { path = "server/myctx-sources" }
 myctx-access = { path = "server/myctx-access" }
+myctx-console-api = { path = "domain/myctx-console-api" }
 myctx-records = { path = "server/myctx-records" }
 myctx-requests = { path = "server/myctx-requests" }
 myctx-test-support = { path = "server/myctx-test-support" }
 myctx-transfers = { path = "server/myctx-transfers" }
 myctx-markdown = { path = "webapp/myctx-markdown" }
 myctx-types = { path = "domain/myctx-types" }
-myctx-wire = { path = "domain/myctx-wire" }
 mail-parser = "1"
 md-5 = "0.11"
 nutype = { version = "0.8", features = ["serde"] }

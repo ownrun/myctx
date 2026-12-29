@@ -1,10 +1,10 @@
 use leptos::prelude::*;
-use myctx_wire::content::{
+use myctx_console_api::records::{
     ContentDocumentVersionsResponse, ContentVersionSummary, VersionMutationRequest,
 };
 
 use super::FilePage;
-use crate::api::build_file_download_url;
+use crate::api::transfers::build_file_download_url;
 use crate::components::Loaded;
 use crate::ui::{
     ConfirmDialogSpec, ConfirmModal, PreviewTarget, SectionHead, format_bytes, format_person,

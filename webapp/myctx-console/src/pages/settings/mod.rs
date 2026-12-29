@@ -1,14 +1,12 @@
-mod account;
-mod agents;
 pub mod sources;
 
 use leptos::prelude::*;
+use myctx_console_api::sources::{SourceDefaultsView, SourceView};
 use myctx_types::{SourceUuid, SpaceName, Username};
-use myctx_wire::sources::{SourceDefaultsView, SourceView};
 
-use self::account::AccountSettingsView;
-use self::agents::AgentsSettingsView;
 use self::sources::{BoundSourceDraft, SourcesSettingsView};
+use super::access::agents::AgentsSettingsView;
+use super::auth::AccountSettingsView;
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::routes::{ConsoleRoute, FlashMessage, SettingsRoute, SettingsTab, ThemeMode};
 
