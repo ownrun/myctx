@@ -1,4 +1,5 @@
 mod model;
+mod password;
 
 use std::sync::atomic::Ordering;
 
@@ -10,6 +11,7 @@ use myctx_console_api::access::{
 use myctx_types::{QuestionUuid, RecordLevel, RecordUuid, Username};
 
 use self::model::{TIMES, allow_label, count_of_records, describe_record, level_choices};
+use self::password::{AskPhone, AskedPassword};
 use super::change_details::change_details;
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::components::{Loaded, PageFrame, RouteLink};
@@ -19,6 +21,8 @@ use crate::ui::{
 };
 
 const CLOSED: &str = "This question is no longer open. The assistant can ask again.";
+const THEN_THE_PHONE: &str =
+    "Your phone has to allow it too. After that, go back to your assistant to continue.";
 
 /// What an assistant asks for, and the answer of the person.
 #[component]
@@ -304,8 +308,19 @@ fn ChangeForm(
     let alive = AliveGuard::new();
     let busy = RwSignal::new(false);
     let error = RwSignal::new(Option::<String>::None);
-    let done = RwSignal::new(Option::<(&'static str, String)>::None);
     let api = StoredValue::new(api);
+    let password = StoredValue::new(question.password.clone());
+    let is_password = question.password.is_some();
+    let allowed_before = question.allowed;
+    // The last one says if the person allowed a secret, so that the phone comes next.
+    let done = RwSignal::new(allowed_before.then(|| {
+        let next = if is_password {
+            THEN_THE_PHONE.to_string()
+        } else {
+            change.effects.join(" ")
+        };
+        ("You allowed this", next, true)
+    }));
     let id = question.id;
     let agent_name = question.agent_name.clone();
     let seen = StoredValue::new(change.seen.clone());
@@ -327,9 +342,12 @@ fn ChangeForm(
             error.set(None);
             spawn_local(async move {
                 let next = match client.answer_question(id, &request).await {
-                    Ok(_) if allow => {
-                        ("Done", "Go back to your assistant to continue.".to_string())
-                    }
+                    Ok(_) if allow && is_password => ("Allowed", THEN_THE_PHONE.to_string(), true),
+                    Ok(_) if allow => (
+                        "Done",
+                        "Go back to your assistant to continue.".to_string(),
+                        false,
+                    ),
                     Ok(_) => (
                         "Denied",
                         format!(
@@ -337,8 +355,9 @@ fn ChangeForm(
                             agent_name.try_get_value().unwrap_or_default(),
                             format_day_time(js_sys::Date::now() + 86_400_000.0)
                         ),
+                        false,
                     ),
-                    Err(err) if err.status == 404 => (CLOSED, String::new()),
+                    Err(err) if err.status == 404 => (CLOSED, String::new(), false),
                     Err(err) => {
                         if err.requires_auth_redirect() {
                             let _ = on_auth_err.try_run(err);
@@ -350,21 +369,42 @@ fn ChangeForm(
                     }
                 };
                 let _ = done.try_set(Some(next));
+                let _ = busy.try_set(false);
                 count_open(&client, on_pending_count).await;
             });
         }
     };
+    let deny = move || {
+        view! {
+            <button type="button" class="btn" disabled=move || busy.get() on:click=move |_| answer(false)>
+                "Deny"
+            </button>
+        }
+    };
+    let on_closed = Callback::new(move |()| done.set(Some((CLOSED, String::new(), false))));
     let until = format_day_time_ts(question.answer_until);
     let app = StoredValue::new(AppNames::of(&question));
     let agent = ConsoleRoute::Settings(SettingsRoute::agents(Some(question.agent_id)));
     let parts = StoredValue::new((agent_name, change, question.why));
     move || {
         match done.get() {
-        Some((heading, line)) => view! {
+        Some((heading, line, allowed)) => view! {
             <section class="question">
                 <h2 tabindex="-1" node_ref=focus_when_shown()>{heading}</h2>
                 <p><bdi>{title.get_value()}</bdi></p>
+                {allowed.then(|| view! {
+                    <p><bdi>{parts.with_value(|(agent_name, ..)| agent_name.clone())}</bdi>" asked for this."</p>
+                })}
+                {password.get_value().map(|password| view! { <AskedPassword password /> })}
                 <p><bdi>{line}</bdi></p>
+                {allowed.then(|| if is_password {
+                    view! {
+                        <AskPhone api id at_once=!allowed_before on_closed on_auth_err>{deny()}</AskPhone>
+                    }.into_any()
+                } else {
+                    view! { <div class="question-actions">{deny()}</div> }.into_any()
+                })}
+                {move || error.get().map(|message| view! { <FlashError message /> })}
                 <p>
                     <RouteLink route=agent.clone() on_navigate>"What this assistant may do"</RouteLink>
                 </p>
@@ -381,7 +421,15 @@ fn ChangeForm(
                         <span>{format!("Open until {until}")}</span>
                     </div>
                     <h2><bdi>{change.title.clone()}</bdi></h2>
-                    <p><bdi>{agent_name}</bdi>" asks for this. It happens as soon as you allow it."</p>
+                    <p>
+                        <bdi>{agent_name}</bdi>
+                        {if is_password {
+                            " asks for this. After you allow it, your phone asks you too."
+                        } else {
+                            " asks for this. It happens as soon as you allow it."
+                        }}
+                    </p>
+                    {password.get_value().map(|password| view! { <AskedPassword password /> })}
                     {change.reason.clone().map(|reason| view! { <p>{reason}</p> })}
                     {change_details(change)}
                     {move || error.get().map(|message| view! { <FlashError message /> })}
@@ -391,9 +439,7 @@ fn ChangeForm(
                                 "Allow"
                             </button>
                         })}
-                        <button type="button" class="btn" disabled=move || busy.get() on:click=move |_| answer(false)>
-                            "Deny"
-                        </button>
+                        {deny()}
                     </div>
                     {why.filter(|why| !why.trim().is_empty()).map(|why| view! {
                         <div class="question-why">

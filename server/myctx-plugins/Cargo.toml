@@ -27,12 +27,12 @@ sha2 = { workspace = true }
 sqlx = { workspace = true, features = ["uuid", "json"] }
 tokio = { workspace = true, features = ["sync", "time"] }
 tracing = { workspace = true }
+uuid = { workspace = true }
 zeroize = { workspace = true }
 
 [dev-dependencies]
 myctx-schema-tests = { workspace = true }
 rstest = { workspace = true }
-uuid = { workspace = true }
 
 [lints]
 workspace = true

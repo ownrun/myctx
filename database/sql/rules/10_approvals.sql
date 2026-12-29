@@ -25,7 +25,10 @@ LANGUAGE sql SET search_path = pg_catalog, pg_temp AS $$
   INSERT INTO mcp.auth_audit_log (occurred_at, user_id, action, actor, details)
   SELECT clock_timestamp(), q.user_id, 'request.' || p_event, p_actor, jsonb_strip_nulls(jsonb_build_object(
     'request_id', q.id, 'do', q.action ->> 'do', 'record_id', q.records[1], 'records', cardinality(q.records),
-    'version', q.action -> 'version', 'circle', q.circle, 'agent_id', a.agent_id, 'issuer', a.issuer, 'client_id', a.client_id))
+    'version', q.action -> 'version', 'circle', q.circle,
+    -- Of a secret in a password manager which one it was, but not what the person calls it.
+    'plugin_id', q.action -> 'plugin_id', 'item_id', q.action -> 'item_id', 'key', q.action -> 'key',
+    'agent_id', a.agent_id, 'issuer', a.issuer, 'client_id', a.client_id))
   FROM context.agents a WHERE a.user_id = q.user_id AND a.agent_id = q.agent_id
 $$;
 
@@ -63,6 +66,17 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
         WHERE r.id = x.id AND r.revision = x.revision AND r.deleted_at IS NULL AND m.user_id = q.user_id AND m.role = 'owner')))
 $$;
 
+-- Whether the person allowed the assistant to get this secret of a password manager, and it did not get it yet. Any
+-- change of what the assistant may do ends that, and so does deleting the plugin. It has only the rights of the caller,
+-- like request_open.
+CREATE FUNCTION context.password_allowed(q context.action_requests) RETURNS boolean
+LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
+  SELECT q.action ->> 'do' = 'show_password' AND q.done_at IS NOT NULL AND q.answer_until > clock_timestamp() AND EXISTS (
+    SELECT FROM context.agents a
+    WHERE a.user_id = q.user_id AND a.agent_id = q.agent_id AND a.access_revision = q.access_revision)
+    AND EXISTS (SELECT FROM ingest.plugins p WHERE p.id::text = q.action ->> 'plugin_id')
+$$;
+
 -- Whether 5 links of an assistant wait for the person, no matter if for an approval or a click.
 CREATE FUNCTION context._too_many_wait(p_agent text) RETURNS boolean
 LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
@@ -81,8 +95,9 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
 $$;
 
 -- Until when an assistant cannot ask about any of these records, or about this circle, no matter if for an approval or
--- a click. With neither it is about requests of the same kind. NULL if it can ask.
-CREATE FUNCTION context._denied_until(p_agent text, p_records uuid[], p_circle text, p_do text) RETURNS timestamptz
+-- a click. With neither it is about requests of the same kind, or about the same item of a password manager. NULL if
+-- it can ask.
+CREATE FUNCTION context._denied_until(p_agent text, p_records uuid[], p_circle text, p_action jsonb) RETURNS timestamptz
 LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
   SELECT max(d.until) FROM (
     SELECT g.answer_until FROM context.record_grants g
@@ -91,7 +106,9 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
     SELECT q.answer_until FROM context.action_requests q
       WHERE q.user_id = context.acting_user_id() AND q.agent_id = p_agent AND q.denied_at IS NOT NULL
         AND (q.records && p_records OR q.circle = p_circle
-          OR cardinality(p_records) = 0 AND p_circle IS NULL AND q.action ->> 'do' = p_do)
+          OR cardinality(p_records) = 0 AND p_circle IS NULL AND q.action ->> 'do' = p_action ->> 'do'
+            AND q.action ->> 'plugin_id' IS NOT DISTINCT FROM p_action ->> 'plugin_id'
+            AND q.action ->> 'item_id' IS NOT DISTINCT FROM p_action ->> 'item_id')
     UNION ALL
     SELECT context.agent_paused_until(a) FROM context.agents a
       WHERE a.user_id = context.acting_user_id() AND a.agent_id = p_agent
@@ -325,7 +342,8 @@ BEGIN
   END IF;
   -- What the assistant may never ask for, whoever it is: more than its scopes, level and selection allow with something
   -- ordinary. IF ends at the first THEN outside of parentheses.
-  IF (CASE WHEN about_itself THEN
+  IF (CASE WHEN what = 'show_password' THEN NOT context.may_use_passwords()
+      WHEN about_itself THEN
         NOT (context.has_scope('context:read') OR context.has_scope('vault:read'))
         OR p_action ->> 'assistant' IS DISTINCT FROM agent.agent_id
       ELSE context.agent_level() < 3
@@ -345,7 +363,7 @@ BEGIN
   END IF;
 
   DELETE FROM context.action_requests q WHERE q.user_id = uid AND q.answer_until <= clock_timestamp();
-  denied := context._denied_until(agent.agent_id, p_records, p_circle, what);
+  denied := context._denied_until(agent.agent_id, p_records, p_circle, p_action);
   IF denied IS NOT NULL THEN
     RETURN QUERY SELECT 'denied', denied, NULL::uuid;
     RETURN;
@@ -411,10 +429,14 @@ BEGIN
     done_at = CASE WHEN p_allow THEN clock_timestamp() END,
     denied_at = CASE WHEN NOT p_allow THEN clock_timestamp() END,
     answer_until = clock_timestamp() + interval '1 day'
-  WHERE q.id = p_request AND q.user_id = uid AND context.request_open(q)
+  WHERE q.id = p_request AND q.user_id = uid
+    AND (context.request_open(q) OR NOT p_allow AND context.password_allowed(q))
   RETURNING * INTO request;
   IF NOT FOUND THEN RETURN NULL; END IF;
-  IF NOT p_allow THEN PERFORM context._count_denial(request.agent_id); END IF;
+  IF NOT p_allow THEN
+    PERFORM context._count_denial(request.agent_id);
+    DELETE FROM ingest.password_sign_ins s WHERE s.request_id = request.id;
+  END IF;
   PERFORM context._log_request(request, CASE WHEN p_allow THEN 'allow' ELSE 'deny' END, 'console');
   -- For the log only. As its own agent_id, the change would have the rights of the assistant and not of the person.
   IF p_allow THEN PERFORM set_config('myctx.asked_by', request.agent_id, true); END IF;
@@ -445,7 +467,8 @@ $$;
 -- is about: a token for files learns nothing about documents. It changes nothing.
 --   pending: the person can answer until ends_at.
 --   denied: it cannot ask about the same before ends_at.
---   done: the person allowed it. A record that the assistant cannot find any more has only its ID.
+--   done: the person allowed it. A record that the assistant cannot find any more has only its ID. For a secret of a
+--     password manager it means that the assistant can get it once, after the person approved on the phone too.
 CREATE FUNCTION context.request_result(p_request uuid) RETURNS TABLE (
   status text, ends_at timestamp with time zone, records jsonb, files_left_out jsonb, purge_at timestamptz, kept uuid[]
 )
@@ -470,7 +493,8 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     AND (context.has_scope('context:read') OR context.has_scope('vault:read') AND q.circle IS NULL)
     AND NOT EXISTS (SELECT FROM context.records r WHERE r.id = ANY(q.records)
       AND NOT context.has_scope(CASE r.kind WHEN 'file' THEN 'vault:read' ELSE 'context:read' END))
-    AND (num_nonnulls(q.denied_at, q.done_at) > 0 OR context.request_open(q))
+    AND (q.denied_at IS NOT NULL OR context.request_open(q) OR context.password_allowed(q)
+      OR q.done_at IS NOT NULL AND q.action ->> 'do' <> 'show_password')
 $$;
 
 -- End approvals and open questions. A denial stays, unless the person ends it.
@@ -668,7 +692,8 @@ $$;
 GRANT EXECUTE ON FUNCTION context.ask_access(uuid[], uuid[], text),
 context.answer_question(uuid, uuid[], text[], text[]),
 context.ask_action(jsonb, uuid[], text, text, boolean),
-context.request_open(context.action_requests), context.request_action(context.action_requests),
+context.request_open(context.action_requests), context.password_allowed(context.action_requests),
+context.request_action(context.action_requests),
 context.agent_paused_until(context.agents),
 context.answer_request(uuid, boolean),
 context.finish_request(uuid, uuid[], uuid[], timestamptz, uuid[], uuid[]), context.request_result(uuid),
@@ -687,7 +712,10 @@ GRANT SELECT ON context.action_requests TO myctx_user;
 CREATE POLICY own ON context.action_requests FOR SELECT
 USING (
   (SELECT context.is_console()) AND user_id = context.acting_user_id()
-  AND (context.request_open(action_requests) OR denied_at IS NOT null AND answer_until > clock_timestamp())
+  AND (
+    context.request_open(action_requests) OR context.password_allowed(action_requests)
+    OR denied_at IS NOT null AND answer_until > clock_timestamp()
+  )
 );
 
 -- mcp.approval_binding_key

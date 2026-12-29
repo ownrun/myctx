@@ -29,7 +29,7 @@ use serde_json::json;
 pub use self::access::{
     create_approval_link, manage_assistant, manage_circle, manage_record_access,
 };
-pub use self::passwords::search_passwords;
+pub use self::passwords::{get_password, search_passwords};
 pub use self::plugins::{get_plugin_item, import_plugin_items, manage_plugin, search_plugin_items};
 pub use self::records::{get_record, manage_record, manage_record_links, save_record};
 pub use self::search::{orient, search_records};
@@ -203,6 +203,13 @@ struct RequestDoneOutput {
     purge_at: Option<Timestamp>,
 }
 
+fn no_request() -> ServiceError {
+    ServiceError::tool(
+        ErrorCode::NotFound,
+        "There is no such request any more. Look at what it was about to see if it was done, or call again without `request_id`.",
+    )
+}
+
 /// The answer to a call with `request_id`. It changes nothing, so the other arguments do not matter.
 async fn request_result(
     deps: &ToolDeps,
@@ -214,12 +221,7 @@ async fn request_result(
     let id = parse_uuid(id, "request_id")?;
     let answer = request_answer(&deps.requests, &auth.caller, id)
         .await?
-        .ok_or_else(|| {
-            ServiceError::tool(
-                ErrorCode::NotFound,
-                "There is no such request any more. Look at what it was about to see if it was done, or call again without `request_id`.",
-            )
-        })?;
+        .ok_or_else(no_request)?;
     match answer {
         RequestAnswer::Waits(ends_at) => Err(waits(deps, id, ends_at)),
         RequestAnswer::Denied(ends_at) => Err(denied(deps, auth, ends_at)),

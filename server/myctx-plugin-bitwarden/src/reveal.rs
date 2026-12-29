@@ -47,6 +47,9 @@ impl Target {
         if item.revision_date != self.revision {
             return Err(Error::ItemChanged);
         }
+        if item.asks_again() {
+            return Err(Error::Reprompt);
+        }
         if !item
             .secrets()
             .iter()

@@ -135,6 +135,8 @@ pub(crate) async fn perform(
         AssistantAction::RestoreCircle { circle } => {
             circles::archive_circle(tx, &circle, false, CONFIRMED).await?;
         }
+        // The person allows it here. The phone opens the vault later.
+        AssistantAction::ShowPassword(_) => {}
         AssistantAction::SetAssistantAccess { assistant, limits } => {
             let limits = merged(&assistant_now(tx, &assistant).await?, &limits)?;
             agents::set_access(tx, &assistant, limits).await?;

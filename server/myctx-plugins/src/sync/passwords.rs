@@ -1,21 +1,28 @@
-//! The list of a password manager. The person approves on their phone each time that it is read.
+//! The list of a password manager, and one secret of it for an assistant. The person approves on their phone each time
+//! that the server reads something.
 
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx as _;
 use myctx_caller::{AuthUser, ErrorCode, ServiceError};
 use myctx_db::tx::UserTx;
 use myctx_db::{RowTimestamp as _, from_sqlx};
-use myctx_plugin_api::{Answer, Login, PasswordItem, PasswordList, Passwords, SignIn};
-use myctx_types::{PluginName, PluginUuid, SealedValue};
+use myctx_plugin_api::{
+    Answer, Login, PasswordItem, PasswordList, Passwords, Revealed, SignIn, WantedSecret,
+};
+use myctx_types::{
+    AskedSecret, AssistantAction, PluginName, PluginUuid, QuestionUuid, SealedValue,
+};
 use serde_json::json;
 use sqlx::Row as _;
 use sqlx::postgres::PgRow;
+use sqlx::types::Json;
+use uuid::Uuid;
 
 use super::PluginSyncEngine;
 use crate::error::service_error;
 use crate::store::{
-    PluginAuditAction, PluginAuditMeta, PluginOwner, PluginRecord, insert_plugin_audit_in_tx,
-    parse_plugin_row,
+    PluginAuditAction, PluginAuditMeta, PluginOwner, PluginRecord, get_user_plugin,
+    insert_plugin_audit_in_tx, parse_plugin_row,
 };
 
 /// What the console shows while the phone asks.
@@ -52,9 +59,48 @@ pub enum PasswordAnswer {
     Gone,
 }
 
+/// A secret that the saved list names.
+pub struct ListedSecret {
+    pub plugin_name: PluginName,
+    pub item: PasswordItem,
+    /// The name that the person gave a field of their own.
+    pub label: Option<String>,
+}
+
+/// What an assistant gets for a request that the person allowed.
+pub enum PasswordForAssistant {
+    /// Only this time.
+    Revealed(Revealed),
+    /// The person has not approved on the phone yet.
+    Waiting,
+    /// The phone was asked a moment ago. Ask again after this many seconds.
+    TooEarly(i32),
+    Denied,
+    /// Nobody can answer on the phone any more, or it was not asked yet. The person has to ask it on the page.
+    AskPhone,
+    /// The assistant does not find this revision of the item in the list any more, so it has to ask again.
+    ItemChanged,
+    /// Something else happened to the request during this look, so look at all of it again.
+    LookAgain,
+    /// Somebody got the secret, or the person ended it.
+    Over,
+}
+
 /// The parts of a plugin that are encrypted. The names must stay.
 const LIST: &str = "password list";
 const SIGN_IN: &str = "password sign-in";
+
+/// What the person reads if they allow a secret that the list does not have like this any more.
+pub const ITEM_CHANGED: &str =
+    "The item changed since the assistant asked. The assistant has to ask again.";
+
+/// So nobody can use the answer for one request for another one, or for the list.
+fn sign_in_part(request: Option<QuestionUuid>) -> String {
+    match request {
+        Some(request) => format!("{SIGN_IN} {request}"),
+        None => SIGN_IN.to_owned(),
+    }
+}
 
 enum Poll {
     Now(SealedValue),
@@ -131,6 +177,15 @@ impl PluginSyncEngine {
         plugin_id: PluginUuid,
     ) -> Result<Option<SavedPasswordList>, ServiceError> {
         let plugin = self.plugin_of_item(auth, plugin_id).await?;
+        self.saved_list(auth, &plugin).await
+    }
+
+    async fn saved_list(
+        &self,
+        auth: &AuthUser,
+        plugin: &PluginRecord,
+    ) -> Result<Option<SavedPasswordList>, ServiceError> {
+        let plugin_id = plugin.id;
         let row = self
             .pools
             .with_read_tx(&auth.caller, move |tx| {
@@ -145,7 +200,43 @@ impl PluginSyncEngine {
                 })
             })
             .await?;
-        row.map(|row| self.open_list(&plugin, &row)).transpose()
+        row.map(|row| self.open_list(plugin, &row)).transpose()
+    }
+
+    /// Which secret of which item this is, or `None` if the caller finds no such secret in the saved list.
+    pub async fn listed_secret(
+        &self,
+        auth: &AuthUser,
+        plugin_id: PluginUuid,
+        item_id: Uuid,
+        key: &str,
+    ) -> Result<Option<ListedSecret>, ServiceError> {
+        let Some(plugin) = get_user_plugin(&self.connections, &auth.caller, plugin_id).await?
+        else {
+            return Ok(None);
+        };
+        let saved = self.saved_list(auth, &plugin).await?;
+        let mut items = saved.into_iter().flat_map(|saved| saved.list.items);
+        Ok(items.find(|item| item.id == item_id).and_then(|item| {
+            let secret = item.secrets.iter().find(|secret| secret.key == key)?;
+            Some(ListedSecret {
+                plugin_name: plugin.name,
+                label: secret.label.clone(),
+                item,
+            })
+        }))
+    }
+
+    /// The secret of a request, if the saved list still has this revision of the item and an assistant may get it.
+    pub async fn asked_secret(
+        &self,
+        auth: &AuthUser,
+        asked: &AskedSecret,
+    ) -> Result<Option<ListedSecret>, ServiceError> {
+        let listed = self
+            .listed_secret(auth, asked.plugin_id, asked.item_id, &asked.key)
+            .await?;
+        Ok(listed.filter(|found| !found.item.reprompt && found.item.revision == asked.revision))
     }
 
     fn open_list(
@@ -220,14 +311,43 @@ impl PluginSyncEngine {
         auth: &AuthUser,
         plugin_id: PluginUuid,
     ) -> Result<PasswordRequest, ServiceError> {
+        self.ask_phone(auth, plugin_id, None, None).await
+    }
+
+    /// Ask the phone for the secret of a request that the person allowed.
+    pub async fn request_password(
+        &self,
+        auth: &AuthUser,
+        request: QuestionUuid,
+        asked: AskedSecret,
+    ) -> Result<PasswordRequest, ServiceError> {
+        if self.asked_secret(auth, &asked).await?.is_none() {
+            return Err(ServiceError::Conflict(ITEM_CHANGED.into()));
+        }
+        let wanted = WantedSecret {
+            item: asked.item_id,
+            key: asked.key,
+            revision: asked.revision,
+        };
+        self.ask_phone(auth, asked.plugin_id, Some(request), Some(wanted))
+            .await
+    }
+
+    async fn ask_phone(
+        &self,
+        auth: &AuthUser,
+        plugin_id: PluginUuid,
+        request: Option<QuestionUuid>,
+        wanted: Option<WantedSecret>,
+    ) -> Result<PasswordRequest, ServiceError> {
         let (plugin, passwords, login) = self.open_password_manager(auth, plugin_id).await?;
         let started = passwords
-            .start(&self.connection(&plugin, &login))
+            .start(&self.connection(&plugin, &login), wanted)
             .await
             .map_err(service_error)?;
         let sign_in = plugin.login_binding().seal_part(
             self.pools.keys(),
-            SIGN_IN,
+            &sign_in_part(request),
             started.sign_in.as_bytes(),
         )?;
         let ends_at = started.ends_at;
@@ -236,13 +356,15 @@ impl PluginSyncEngine {
                 Box::pin(async move {
                     lock_unchanged(tx, &plugin).await?;
                     sqlx::query(
-                        "INSERT INTO ingest.password_sign_ins (plugin_id, sign_in, ends_at) VALUES ($1, $2, $3)
-                         ON CONFLICT (plugin_id) DO UPDATE
+                        "INSERT INTO ingest.password_sign_ins (plugin_id, sign_in, ends_at, request_id)
+                         VALUES ($1, $2, $3, $4)
+                         ON CONFLICT (plugin_id, request_id) DO UPDATE
                          SET sign_in = excluded.sign_in, ends_at = excluded.ends_at, polled_at = NULL",
                     )
                     .bind(plugin.id.as_uuid())
                     .bind(sign_in.as_bytes())
                     .bind(ends_at.to_sqlx())
+                    .bind(request.map(|request| request.as_uuid()))
                     .execute(&mut **tx)
                     .await
                     .map_err(from_sqlx)?;
@@ -271,9 +393,10 @@ impl PluginSyncEngine {
             // It ended, or PostgreSQL crashed, which empties the table.
             Poll::Nothing => return Ok(PasswordAnswer::Gone),
         };
-        let sign_in = plugin
-            .login_binding()
-            .open_part(self.pools.keys(), SIGN_IN, &saved)?;
+        let sign_in =
+            plugin
+                .login_binding()
+                .open_part(self.pools.keys(), &sign_in_part(None), &saved)?;
         let sign_in = SignIn::from_bytes(sign_in);
         let approval = match passwords
             .poll(&connection, &sign_in)
@@ -310,9 +433,7 @@ impl PluginSyncEngine {
         Ok(newer.map_or(PasswordAnswer::Gone, PasswordAnswer::Updated))
     }
 
-    /// The request that waits, unless it was looked at a moment ago. Vaultwarden allows an address 50 requests at once
-    /// and then one a minute (`unauthenticated_ratelimit_*` in its `src/config.rs`). Every 4 seconds in the first of the
-    /// 15 minutes and every 20 seconds after it are about 57, and it allows about 65 in that time.
+    /// The request for the list that waits, unless it was looked at a moment ago.
     async fn next_poll(
         &self,
         auth: &AuthUser,
@@ -325,13 +446,11 @@ impl PluginSyncEngine {
                     lock_unchanged(tx, &plugin).await?;
                     let request: Option<Option<Vec<u8>>> = sqlx::query_scalar(
                         "WITH due AS (
-                           UPDATE ingest.password_sign_ins SET polled_at = now()
-                           WHERE plugin_id = $1 AND (polled_at IS NULL OR polled_at <= now() - CASE
-                             WHEN ends_at > now() + interval '14 minutes' THEN interval '4 seconds'
-                             ELSE interval '20 seconds' END)
+                           UPDATE ingest.password_sign_ins s SET polled_at = now()
+                           WHERE plugin_id = $1 AND request_id IS NULL AND ingest.may_poll_phone(s)
                            RETURNING sign_in)
                          SELECT (SELECT sign_in FROM due)::bytea FROM ingest.password_sign_ins
-                         WHERE plugin_id = $1 AND ends_at > now()",
+                         WHERE plugin_id = $1 AND request_id IS NULL AND ends_at > now()",
                     )
                     .bind(plugin.id.as_uuid())
                     .fetch_optional(&mut **tx)
@@ -371,6 +490,117 @@ impl PluginSyncEngine {
                     .await
                     .map_err(from_sqlx)?;
                     Ok(ended.map(|row| row.timestamp("ended_at")))
+                })
+            })
+            .await
+    }
+
+    /// The secret of a request that the calling assistant made and the person allowed, if they approved on the phone too.
+    /// Only one call gets it, and nothing saves it.
+    pub async fn password_for_assistant(
+        &self,
+        auth: &AuthUser,
+        request: QuestionUuid,
+    ) -> Result<PasswordForAssistant, ServiceError> {
+        let Some((asked, sign_in, again_in)) = self.poll_for_assistant(auth, request).await? else {
+            return Ok(PasswordForAssistant::Over);
+        };
+        let Some(saved) = sign_in else {
+            return Ok(match again_in {
+                Some(seconds) => PasswordForAssistant::TooEarly(seconds),
+                None if self.asked_secret(auth, &asked).await?.is_none() => {
+                    PasswordForAssistant::ItemChanged
+                }
+                None => PasswordForAssistant::AskPhone,
+            });
+        };
+        // Only now, so that it belongs to the sign-in. If it changes later, that ends the sign-in.
+        let (plugin, passwords, login) = self.open_password_manager(auth, asked.plugin_id).await?;
+        let connection = self.connection(&plugin, &login);
+        let sign_in = plugin.login_binding().open_part(
+            self.pools.keys(),
+            &sign_in_part(Some(request)),
+            &saved,
+        )?;
+        let sign_in = SignIn::from_bytes(sign_in);
+        let answer = passwords
+            .poll(&connection, &sign_in)
+            .await
+            .map_err(service_error)?;
+        let end = async |answer| {
+            self.end_for_assistant(auth, request, saved.clone(), answer)
+                .await
+        };
+        let approval = match answer {
+            Answer::Waiting => return Ok(PasswordForAssistant::Waiting),
+            Answer::Approved(approval) if end("approved").await? => approval,
+            Answer::Denied if end("denied").await? => return Ok(PasswordForAssistant::Denied),
+            // The next look says if the person can ask the phone again, or if the item changed.
+            Answer::Gone => {
+                end("gone").await?;
+                return Ok(PasswordForAssistant::LookAgain);
+            }
+            // The answer came too late, or was for a request to the phone that something else replaced or ended.
+            _ => return Ok(PasswordForAssistant::LookAgain),
+        };
+        let revealed = passwords
+            .reveal(&connection, sign_in, approval)
+            .await
+            .map_err(service_error)?;
+        Ok(PasswordForAssistant::Revealed(revealed))
+    }
+
+    /// Which secret the person allowed, what the other server needs, and after how many seconds it can be asked again. With
+    /// neither of the last two, nobody can answer on the phone.
+    async fn poll_for_assistant(
+        &self,
+        auth: &AuthUser,
+        request: QuestionUuid,
+    ) -> Result<Option<(AskedSecret, Option<SealedValue>, Option<i32>)>, ServiceError> {
+        self.pools
+            .with_write_tx(&auth.caller, move |tx| {
+                Box::pin(async move {
+                    let row = sqlx::query("SELECT * FROM context.poll_password_request($1)")
+                        .bind(request.as_uuid())
+                        .fetch_optional(&mut **tx)
+                        .await
+                        .map_err(from_sqlx)?;
+                    let Some(row) = row else {
+                        return Ok(None);
+                    };
+                    let action = row.try_get("action").map_err(from_sqlx)?;
+                    let Json(AssistantAction::ShowPassword(asked)) = action else {
+                        return Ok(None);
+                    };
+                    let sign_in: Option<Vec<u8>> = row.get("sign_in");
+                    Ok(Some((
+                        asked,
+                        sign_in.map(sealed).transpose()?,
+                        row.get("again_in"),
+                    )))
+                })
+            })
+            .await
+    }
+
+    /// Whether this answer counts. Not if another call was faster, or if an approval came too late.
+    async fn end_for_assistant(
+        &self,
+        auth: &AuthUser,
+        request: QuestionUuid,
+        sign_in: SealedValue,
+        answer: &'static str,
+    ) -> Result<bool, ServiceError> {
+        self.pools
+            .with_write_tx(&auth.caller, move |tx| {
+                Box::pin(async move {
+                    sqlx::query_scalar("SELECT context.end_password_sign_in($1, $2, $3)")
+                        .bind(request.as_uuid())
+                        .bind(sign_in.as_bytes())
+                        .bind(answer)
+                        .fetch_one(&mut **tx)
+                        .await
+                        .map_err(from_sqlx)
                 })
             })
             .await

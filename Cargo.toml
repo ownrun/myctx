@@ -151,7 +151,8 @@ tokio-util = { version = "0.7", features = ["io"] }
 toml = "1"
 tower = { version = "0.5", features = ["limit", "util"] }
 tower-http = { version = "0.7", features = ["cors", "set-header", "timeout", "trace", "request-id"] }
-tracing = "0.1"
+# Without `trace`: at that level rmcp logs the answers of the tools, and one of them is a password.
+tracing = { version = "0.1", features = ["max_level_debug"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
 url = "2"
 uuid = { version = "1", features = ["v7", "serde"] }

@@ -177,6 +177,7 @@ An assistant can search a [password manager](permissions.md#password-managers) o
 | See when the list was read, and how many items it has | No | Only when it was read | `GET /api/plugins/{id}/passwords` | `search_passwords` |
 | Update the list | The person approves on their phone | Never | `POST /api/plugins/{id}/passwords/request`, `POST /api/plugins/{id}/passwords/check` | - |
 | Find an item, without its secrets | - | No | - | `search_passwords` |
+| Get one secret of an item, once | - | Only with a click and the phone, for each secret | `POST /api/questions/{id}/phone` | `get_password` |
 
 ### 2.7 Assistants, approvals and logs
 

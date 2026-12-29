@@ -3,14 +3,17 @@ use std::time::Duration;
 use myctx_outbound::ResolveError;
 use myctx_plugin_api::{
     self as api, Accounts, Approval, Connection, Failure, Login as SavedLogin, PasswordList,
-    Passwords, Plugin, PluginError, Reason, Settings, Tested, Wording,
+    Passwords, Plugin, PluginError, Reason, Revealed, Settings, Tested, WantedSecret, Wording,
 };
 use myctx_types::{BoxFuture, PluginKind, SyncMode};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::client::normalize;
-use crate::{ApiKey, ApprovedKey, Error, Login, SignIn, check_login, list_items, start};
+use crate::{
+    ApiKey, ApprovedKey, Error, Login, Secret, SignIn, Target, check_login, list_items, reveal,
+    start,
+};
 
 static WORDING: Wording = Wording {
     paused: "This password manager is paused. Resume it in Settings first.",
@@ -152,9 +155,15 @@ impl Passwords for BitwardenPlugin {
     fn start<'a>(
         &'a self,
         connection: &'a Connection<'a>,
+        secret: Option<WantedSecret>,
     ) -> BoxFuture<'a, Result<api::Started, PluginError>> {
         Box::pin(async move {
-            let started = start(&login(connection)?, None, hosts(connection)).await?;
+            let target = secret.map(|wanted| Target {
+                item: wanted.item,
+                secret: wanted.key,
+                revision: wanted.revision,
+            });
+            let started = start(&login(connection)?, target, hosts(connection)).await?;
             Ok(api::Started {
                 sign_in: api::SignIn::from_bytes(started.sign_in.to_bytes()?),
                 words: started.phrase,
@@ -193,6 +202,29 @@ impl Passwords for BitwardenPlugin {
             Ok(list_items(&login(connection)?, sign_in, key, hosts(connection)).await?)
         })
     }
+
+    fn reveal<'a>(
+        &'a self,
+        connection: &'a Connection<'a>,
+        sign_in: api::SignIn,
+        approval: Approval,
+    ) -> BoxFuture<'a, Result<Revealed, PluginError>> {
+        Box::pin(async move {
+            let sign_in = SignIn::from_bytes(sign_in.as_bytes())?;
+            let key = ApprovedKey(approval.into_key());
+            let secret = reveal(&login(connection)?, sign_in, key, hosts(connection)).await?;
+            Ok(match secret {
+                Secret::Text(secret) => Revealed {
+                    secret,
+                    valid_until: None,
+                },
+                Secret::Code(code) => Revealed {
+                    secret: code.code,
+                    valid_until: Some(code.valid_until),
+                },
+            })
+        })
+    }
 }
 
 impl From<Error> for PluginError {
@@ -209,7 +241,8 @@ impl From<Error> for PluginError {
             | Error::OtherApproval
             | Error::ItemGone
             | Error::ItemChanged
-            | Error::NoSuchSecret => return Self::Changed(text),
+            | Error::NoSuchSecret
+            | Error::Reprompt => return Self::Changed(text),
             Error::InvalidSavedData | Error::Crypto(_) | Error::Totp(_) | Error::Stopped => {
                 return Self::Other(error.into());
             }

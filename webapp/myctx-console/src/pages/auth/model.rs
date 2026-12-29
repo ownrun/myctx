@@ -4,7 +4,7 @@ use myctx_console_api::auth::{AuthAuditEntryView, AuthProviderView, UserIdentity
 use myctx_types::{OidcProviderId, SessionUuid};
 
 use crate::routes::AuditFilter;
-use crate::ui::PendingConfirm;
+use crate::ui::{PendingConfirm, format_secret};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum PendingAccountAction {
@@ -197,6 +197,8 @@ fn format_agent_activity(action: &str, details: &serde_json::Value) -> Option<St
             "Did not allow {agent} to {}",
             request_verb(details, &record)
         ),
+        // Reading it can still fail after this.
+        "request.use" => format!("{agent} was allowed to read {}", asked_secret(details)),
         "approval.ask_again" => format!("Let {agent} ask again for {record}"),
         "request.ask_again" => format!(
             "Let {agent} ask again to {}",
@@ -218,6 +220,13 @@ fn format_agent_activity(action: &str, details: &serde_json::Value) -> Option<St
         Some(rest) => format!("An assistant{rest}"),
         None => sentence,
     })
+}
+
+/// The log does not name the item.
+fn asked_secret(details: &serde_json::Value) -> String {
+    let key = details.get("key").and_then(serde_json::Value::as_str);
+    let secret = format_secret(key.unwrap_or("secret"), None);
+    format!("the {secret} of an item in your password manager")
 }
 
 /// What an assistant asked the person to allow once. The log names only the first record.
@@ -251,6 +260,7 @@ fn request_verb(details: &serde_json::Value, record: &str) -> String {
         "end_approvals" => "end approvals".to_string(),
         "list_reads" => format!("see who opened {what}"),
         "list_sign_ins" => "see your sign-ins".to_string(),
+        "show_password" => format!("see {}", asked_secret(details)),
         _ => format!("change who can use {what}"),
     }
 }

@@ -39,6 +39,8 @@ INSERT INTO open VALUES
   ('context.agent_scope_subset(text[],boolean)'), ('context.caller_role()'), ('context.embedding_access(text)'),
   ('context.embedding_cutoff(text)'), ('context.file_embedding_access(text)'),
   ('context.grant_ended(context.record_grants)'), ('context.request_open(context.action_requests)'),
+  ('context.password_allowed(context.action_requests)'),
+  ('context.poll_password_request(uuid)'), ('context.end_password_sign_in(uuid,bytea,text)'),
   ('context.request_action(context.action_requests)'), ('context.agent_paused_until(context.agents)'),
   ('context.file_type(text)'), ('context.has_scope(text)'),
   ('context.is_assistant()'), ('context.is_console()'), ('context.is_operator()'), ('context.my_circle_access(text)'),

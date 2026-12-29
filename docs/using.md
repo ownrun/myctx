@@ -78,7 +78,17 @@ Earlier versions that v0.2.0 or an older release saved do not know their tags an
 
 The server reads the list once and then forgets the key of the vault. It never updates the list on its own, so ask again after you changed something. A new server or account removes the list. To end the access, delete the plugin and make a new API key in the web vault.
 
-**Nobody has tried this with a real server and phone yet.** Only tests against a copy of the protocol exist.
+<a name="a-secret-for-an-assistant"></a>
+
+**A secret for an assistant.** An assistant with **Use passwords** can ask for one secret, such as the password of a login, and gives you a link. The page says which assistant asks, for which secret of which item, and with which username.
+
+1. Choose **Allow**, or **Deny**. After a no, it cannot ask about this item again for a day. Until it has the secret, you can still open the link and choose **Deny**.
+2. Your phone shows a login request. Approve only if the page shows the same five words. If the request got lost or its time is over, choose **Ask the phone again** on the page. A no on the phone counts for a day too, but only if the server hears it. It looks when the assistant calls again, and Vaultwarden can answer a no as if the request got lost. To be sure, choose **Deny** on the page.
+3. Tell the assistant to go on. It gets this secret once, and for the next one you do all this again. If you change the item in between, the assistant has to ask again after you updated the list.
+
+The server does not save the secret, but the assistant and its provider have it from then on, and it can stay in the chat. Change it if you do not want that. If Bitwarden asks for your master password again before it shows an item, no assistant gets a secret of it. Turn that on in Bitwarden for what no assistant should ever see.
+
+**Nobody has tried any of this with a real server and phone yet.** Only tests against a copy of the protocol exist.
 
 <a name="find-a-source"></a>
 <a name="4-make-a-note-easier-to-find"></a>

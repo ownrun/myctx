@@ -64,7 +64,7 @@ pub async fn tools_and_orient(env: &TestServer, alice_jwt: &str) -> Result<()> {
     let tools = json_arr(&list_rpc["result"], "tools")?;
     assert_eq!(
         tools.len(),
-        17,
+        18,
         "expected all unified MCP tools with plugins enabled"
     );
     let tools_json_bytes = serde_json::to_string(&list_rpc["result"]["tools"])?.len();
@@ -87,6 +87,7 @@ pub async fn tools_and_orient(env: &TestServer, alice_jwt: &str) -> Result<()> {
         "import_plugin_items",
         "manage_plugin",
         "search_passwords",
+        "get_password",
     ]
     .into_iter()
     .for_each(|expected| {

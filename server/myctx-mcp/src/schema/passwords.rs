@@ -37,6 +37,9 @@ pub struct PasswordHit {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub collections: Vec<String>,
     pub secrets: Vec<SecretHit>,
+    /// Why an assistant never gets one of them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub never_shown: Option<&'static str>,
 }
 
 #[derive(Debug, Serialize)]
@@ -44,6 +47,29 @@ pub struct SecretHit {
     pub key: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+}
+
+/// The first three as `search_passwords` returns them.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GetPasswordInput {
+    pub plugin_id: String,
+    pub item_id: String,
+    /// Of one of its `secrets`.
+    pub key: String,
+    /// Why, shown to the person.
+    pub reason: String,
+    /// After the person allowed it.
+    pub request_id: Option<String>,
+}
+
+/// It has no `Debug`, so that nothing logs it.
+#[derive(Serialize)]
+pub struct GetPasswordOutput<'a> {
+    pub secret: &'a str,
+    /// Only of a one-time code.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub valid_until: Option<Timestamp>,
 }
 
 #[derive(Debug, Serialize)]

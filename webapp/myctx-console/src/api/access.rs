@@ -9,12 +9,13 @@ use myctx_console_api::access::{
     RemoveCircleMemberResponse, RestoreCircleRequest, SetRoleRequest, UpdateCircleRequest,
 };
 use myctx_console_api::endpoint::EmptyJson;
+use myctx_console_api::plugins::PasswordRequestView;
 use myctx_console_api::{OkResponse, endpoints};
 use myctx_types::{
     AgentId, AgentName, AuditReason, CircleName, QuestionUuid, RecordUuid, Username,
 };
 
-use super::request::ApiRequest;
+use super::request::{ApiRequest, RouteGroup};
 use super::{ApiCall, ConsoleApi};
 
 impl ConsoleApi {
@@ -65,6 +66,14 @@ impl ConsoleApi {
         req: &AnswerQuestionRequest,
     ) -> ApiCall<AnswerQuestionResponse> {
         self.call(ApiRequest::send(endpoints::ANSWER_QUESTION, id, req))
+    }
+
+    /// The words that the phone shows too.
+    pub fn ask_phone_for_password(&self, id: QuestionUuid) -> ApiCall<PasswordRequestView> {
+        self.call(
+            ApiRequest::send(endpoints::ASK_PHONE_FOR_PASSWORD, id, &EmptyJson {})
+                .route_group(RouteGroup::Slow),
+        )
     }
 
     pub fn circles(&self, include_archived: bool) -> ApiCall<CirclesListResponse> {

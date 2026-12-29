@@ -248,6 +248,11 @@ impl RawItem {
             .collect()
     }
 
+    /// The person wants to enter the master password again before anybody sees a secret of it.
+    pub(crate) fn asks_again(&self) -> bool {
+        self.reprompt.is_some_and(|reprompt| reprompt != 0)
+    }
+
     fn open(&self, keys: &Keys, groups: &Groups) -> Result<PasswordItem, CryptoError> {
         let kind = match self.kind {
             1 => PasswordItemKind::Login,
@@ -288,7 +293,7 @@ impl RawItem {
                 .flatten()
                 .filter_map(|id| groups.get(id).cloned())
                 .collect(),
-            reprompt: self.reprompt.is_some_and(|reprompt| reprompt != 0),
+            reprompt: self.asks_again(),
             revision: self.revision_date.clone(),
             secrets: self
                 .secrets()

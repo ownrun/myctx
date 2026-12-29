@@ -273,6 +273,7 @@ async fn lists_items_without_secrets_after_the_person_approved() -> anyhow::Resu
     fake.change(|state| {
         let uris = &mut state.vault["ciphers"][1]["login"]["uris"];
         *uris = json!([uris[0], {"uri": uris[0]["uri"], "match": 4}, {"uri": ""}, {"uri": null}]);
+        state.vault["ciphers"][0]["reprompt"] = json!(1);
     });
     let started = start(&fake.login, None, &fake.allowed).await?;
 
@@ -414,6 +415,24 @@ async fn does_not_ask_for_what_it_cannot_show(
     let fake = Fake::new().await?;
     let refused = start(&fake.login, target(item, secret), &fake.allowed).await;
     assert!(matches!(refused, Err(Error::NoSuchSecret)));
+    assert_eq!(fake.body_of("/api/auth-requests"), "");
+    Ok(())
+}
+
+#[tokio::test]
+async fn shows_no_secret_of_an_item_that_asks_for_the_master_password_again() -> anyhow::Result<()>
+{
+    let fake = Fake::new().await?;
+    let (sign_in, key) = fake.approve(target(1, "password")).await?;
+    fake.change(|state| {
+        state.vault["ciphers"][0]["reprompt"] = json!(1);
+        state.requests.clear();
+    });
+    // Also if the person turned it on after they approved.
+    let refused = reveal(&fake.login, sign_in, key, &fake.allowed).await;
+    assert!(matches!(refused, Err(Error::Reprompt)));
+    let refused = start(&fake.login, target(1, "password"), &fake.allowed).await;
+    assert!(matches!(refused, Err(Error::Reprompt)));
     assert_eq!(fake.body_of("/api/auth-requests"), "");
     Ok(())
 }

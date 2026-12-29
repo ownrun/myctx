@@ -30,7 +30,7 @@ use serde_json::Value;
 use crate::schema::access::approvals::CreateApprovalLinkInput;
 use crate::schema::access::assistants::ManageAssistantInput;
 use crate::schema::access::sharing::{ManageCircleInput, ManageRecordAccessInput};
-use crate::schema::passwords::SearchPasswordsInput;
+use crate::schema::passwords::{GetPasswordInput, SearchPasswordsInput};
 use crate::schema::plugins::{
     GetPluginItemInput, ImportPluginItemsInput, ManagePluginInput, SearchPluginItemsInput,
 };
@@ -156,6 +156,7 @@ impl MyctxMcpServer {
             tool_router.remove_route("import_plugin_items");
             tool_router.remove_route("manage_plugin");
             tool_router.remove_route("search_passwords");
+            tool_router.remove_route("get_password");
         }
         Self { deps, tool_router }
     }
@@ -510,6 +511,26 @@ impl MyctxMcpServer {
     }
 
     #[tool(
+        name = "get_password",
+        description = "Get one secret of an item that `search_passwords` found, once. The person allows each one on `approval_url` and then on their phone. Never save it, and show it only if they ask.",
+        annotations(
+            title = "Get Password",
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = true
+        )
+    )]
+    async fn get_password(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(input): Parameters<GetPasswordInput>,
+    ) -> Result<CallToolResult, McpError> {
+        self.dispatch(&parts, |auth| tools::get_password(&self.deps, auth, input))
+            .await
+    }
+
+    #[tool(
         name = "manage_circle",
         description = "Change circles or their members when asked. The person may first have to allow it (`approval_url`). `orient` lists circles.",
         annotations(
@@ -719,7 +740,7 @@ mod tests {
     {
         let router = MyctxMcpServer::tools();
         let tools = router.list_all();
-        assert_eq!(tools.len(), 17);
+        assert_eq!(tools.len(), 18);
 
         let mut names: Vec<&str> = tools.iter().map(|t| t.name.as_ref()).collect();
         names.sort_unstable();
@@ -740,6 +761,7 @@ mod tests {
             "search_records",
             "search_plugin_items",
             "search_passwords",
+            "get_password",
             "upload_file",
         ];
         expected.sort_unstable();
@@ -1055,7 +1077,7 @@ mod tests {
             plugins: Some(PluginsHandle { sync }),
             ..deps
         });
-        assert_eq!(server_all.tool_router.list_all().len(), 17);
+        assert_eq!(server_all.tool_router.list_all().len(), 18);
 
         let info = server.get_info();
         assert_eq!(info.server_info.name, "myctx-mcp");
