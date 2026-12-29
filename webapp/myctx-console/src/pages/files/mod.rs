@@ -25,7 +25,7 @@ use self::toolbar::{
 };
 use self::upload_picker::{AttachDocument, FilesUploadPicker, UploadPickerState};
 use super::access::sharing::{SharingOffer, SharingOfferDialog};
-use super::transfers::engine::UploadController;
+use super::transfers::engine::{UploadController, UploadInputs};
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::components::{KnownPrefixes, ResolvedShellTopbar};
 use crate::routes::{ConsoleRoute, FlashMessage};
@@ -195,29 +195,29 @@ pub fn FilesView(
     let max_blob_bytes = uploads.max_blob_bytes;
     let known_prefixes = use_context::<KnownPrefixes>();
     let attach_to = RwSignal::new(None::<AttachDocument>);
-    let upload = UploadController::new(
+    let upload = UploadController::new(UploadInputs {
         api_store,
         alive,
-        None,
-        Signal::derive(move || {
+        page: None,
+        document: Signal::derive(move || {
             attach_to
                 .get()
                 .map(|document| (document.id, document.place))
         }),
         home,
         user_id,
-        Signal::stored(true),
+        can_write: Signal::stored(true),
         uploads,
-        on_unsaved,
-        Callback::new(move |()| {
+        on_upload_busy: on_unsaved,
+        on_reload_doc: Callback::new(move |()| {
             fetch_page(None, false);
             if let Some(known) = known_prefixes {
                 known.reload.run(());
             }
         }),
         on_flash,
-        Callback::new(on_auth_err),
-    );
+        on_auth_err: Callback::new(on_auth_err),
+    });
     let offer = RwSignal::new(Option::<SharingOffer>::None);
     Effect::new(move || {
         if let Some(done) = upload.uploaded.get()

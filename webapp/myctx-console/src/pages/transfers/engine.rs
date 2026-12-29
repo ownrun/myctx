@@ -80,25 +80,37 @@ pub(crate) struct UploadController {
     pub on_auth_err: Callback<ApiClientError>,
 }
 
+pub(crate) struct UploadInputs {
+    pub api_store: StoredValue<ConsoleApi>,
+    pub alive: AliveGuard,
+    pub page: Option<RecordUuid>,
+    pub document: Signal<Option<(RecordUuid, Place)>>,
+    pub home: SpaceName,
+    pub user_id: UserId,
+    pub can_write: Signal<bool>,
+    pub uploads: UploadCapabilitiesView,
+    pub on_upload_busy: Callback<bool>,
+    pub on_reload_doc: Callback<()>,
+    pub on_flash: Callback<FlashMessage>,
+    pub on_auth_err: Callback<ApiClientError>,
+}
+
 impl UploadController {
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "initializes the upload state machine with its owning panel signals and callbacks"
-    )]
-    pub(crate) fn new(
-        api_store: StoredValue<ConsoleApi>,
-        alive: AliveGuard,
-        page: Option<RecordUuid>,
-        document: Signal<Option<(RecordUuid, Place)>>,
-        home: SpaceName,
-        user_id: UserId,
-        can_write: Signal<bool>,
-        uploads: UploadCapabilitiesView,
-        on_upload_busy: Callback<bool>,
-        on_reload_doc: Callback<()>,
-        on_flash: Callback<FlashMessage>,
-        on_auth_err: Callback<ApiClientError>,
-    ) -> Self {
+    pub(crate) fn new(inputs: UploadInputs) -> Self {
+        let UploadInputs {
+            api_store,
+            alive,
+            page,
+            document,
+            home,
+            user_id,
+            can_write,
+            uploads,
+            on_upload_busy,
+            on_reload_doc,
+            on_flash,
+            on_auth_err,
+        } = inputs;
         let upload_mode = resolve_attachment_upload_mode(Some(&uploads));
         let uploads_store = StoredValue::new(uploads);
         let initial_saved = if upload_mode == AttachmentUploadMode::Multipart {

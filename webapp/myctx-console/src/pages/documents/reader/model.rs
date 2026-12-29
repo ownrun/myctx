@@ -57,20 +57,17 @@ pub fn clear_all_local_drafts() {
     let Some(storage) = web_sys::window().and_then(|w| w.session_storage().ok().flatten()) else {
         return;
     };
-    let Ok(len) = storage.length() else {
-        return;
-    };
-    #[allow(
-        clippy::needless_collect,
-        reason = "removing sessionStorage keys invalidates live Storage::key(idx) iteration"
-    )]
-    let keys: Vec<String> = (0..len)
-        .filter_map(|idx| storage.key(idx).ok().flatten())
+    // A list made before the first removal, because a removal can change the order of `Storage::key`.
+    js_sys::Object::keys(&storage)
+        .iter()
+        .filter_map(|key| key.as_string())
         .filter(|key| key.starts_with(LOCAL_DRAFT_PREFIX))
-        .collect();
-    keys.into_iter().for_each(|key| {
-        crate::ui::report_browser_error(storage.remove_item(&key), "clear local draft on sign out");
-    });
+        .for_each(|key| {
+            crate::ui::report_browser_error(
+                storage.remove_item(&key),
+                "clear local draft on sign out",
+            );
+        });
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -25,8 +25,8 @@ use self::model::{
 };
 use self::table::DocumentTable;
 use self::toolbar::{
-    ActiveFilterChips, ExpiryNoticeBanner, ListDesktopTopbar, ListMobileFilterbar,
-    ListRouteSignals, build_toolbar_menus,
+    ActiveFilterChips, ExpiryNoticeBanner, ListDesktopTopbar, ListMobileFilterbar, ListRoute,
+    ListRouteSignals, ToolbarMenuInputs, build_toolbar_menus,
 };
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::app::AppOverlayState;
@@ -387,16 +387,10 @@ pub fn DocumentsView(
             return;
         };
         emit_route(
-            route.build_route(
-                space.get_untracked(),
-                query.get_untracked(),
-                next,
-                origin.get_untracked(),
-                source_prefix.get_untracked(),
-                sort.get_untracked(),
-                expiring.get_untracked(),
-                archived.get_untracked(),
-            ),
+            route.build_route(ListRoute {
+                tags: next,
+                ..route.current()
+            }),
             false,
         );
     };
@@ -406,16 +400,10 @@ pub fn DocumentsView(
             default_sort_for_view(searching.get_untracked(), expiring.get_untracked());
         let stored = (parsed != default_sort).then_some(parsed);
         emit_route(
-            route.build_route(
-                space.get_untracked(),
-                query.get_untracked(),
-                tags.get_untracked(),
-                origin.get_untracked(),
-                source_prefix.get_untracked(),
-                stored,
-                expiring.get_untracked(),
-                archived.get_untracked(),
-            ),
+            route.build_route(ListRoute {
+                sort: stored,
+                ..route.current()
+            }),
             true,
         );
     };
@@ -456,20 +444,12 @@ pub fn DocumentsView(
             let _ = internal_commit.try_set_value(true);
             let has_query = !trimmed.is_empty();
             emit_route(
-                route.build_route(
-                    space.get_untracked(),
-                    has_query.then_some(trimmed),
-                    tags.get_untracked(),
-                    origin.get_untracked(),
-                    source_prefix.get_untracked(),
-                    None,
-                    if has_query {
-                        false
-                    } else {
-                        expiring.get_untracked()
-                    },
-                    archived.get_untracked(),
-                ),
+                route.build_route(ListRoute {
+                    query: has_query.then_some(trimmed),
+                    sort: None,
+                    expiring: !has_query && expiring.get_untracked(),
+                    ..route.current()
+                }),
                 true,
             );
         });
@@ -481,16 +461,11 @@ pub fn DocumentsView(
         if !last_committed_trimmed.get_value().is_empty() {
             last_committed_trimmed.set_value(String::new());
             emit_route(
-                route.build_route(
-                    space.get_untracked(),
-                    None,
-                    tags.get_untracked(),
-                    origin.get_untracked(),
-                    source_prefix.get_untracked(),
-                    None,
-                    expiring.get_untracked(),
-                    archived.get_untracked(),
-                ),
+                route.build_route(ListRoute {
+                    query: None,
+                    sort: None,
+                    ..route.current()
+                }),
                 true,
             );
         }
@@ -660,17 +635,17 @@ pub fn DocumentsView(
     });
     let on_reload_cb = Callback::new(move |()| fetch_page(None, false));
 
-    let menus = build_toolbar_menus(
+    let menus = build_toolbar_menus(ToolbarMenuInputs {
         route,
         overview,
         related_tags,
         sources_enabled,
         filter_input_ref,
         set_keyword_filter_open,
-        on_update_route,
-        on_toggle_tag_cb,
+        on_emit_route: on_update_route,
+        on_toggle_tag: on_toggle_tag_cb,
         on_reset_inline_for_expiring,
-    );
+    });
 
     let show_doc_filters = Signal::derive(move || {
         overview

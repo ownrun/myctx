@@ -19,7 +19,9 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 
 use self::body::{ReaderDocActionBar, ReaderReadContent};
-use self::edit::{DiscardConflictModal, DocumentInlineEditor, EditorBanners, EditorController};
+use self::edit::{
+    DiscardConflictModal, DocumentInlineEditor, EditorBanners, EditorController, EditorInputs,
+};
 use self::email::extract_email_envelope;
 use self::inspector::{InspectorState, ReaderInspector};
 pub use self::model::*;
@@ -135,7 +137,7 @@ pub fn DocumentReaderView(
         sync_url_for_panel(panel, hmode, ver, cmp);
     });
 
-    let edit = EditorController::new(
+    let edit = EditorController::new(EditorInputs {
         id,
         user_id,
         api_store,
@@ -148,9 +150,9 @@ pub fn DocumentReaderView(
         lifecycle_busy,
         upload_busy,
         on_sync_url,
-        on_flash_cb,
-        on_auth_err_cb,
-    );
+        on_flash: on_flash_cb,
+        on_auth_err: on_auth_err_cb,
+    });
     let inspector = InspectorState::new(api_store, alive, doc_state, on_auth_err_cb);
 
     // Synchronize same-document sub-view route changes (e.g. internal Markdown links or browser

@@ -146,27 +146,41 @@ pub(super) struct FeedState {
     pub has_batch_selectable: Signal<bool>,
 }
 
+pub(super) struct FeedInputs {
+    pub api: ConsoleApi,
+    pub sources: ReadSignal<Vec<SourceView>>,
+    pub selected_source_id: Signal<Option<SourceUuid>>,
+    pub status_filter: Signal<FeedStatusFilter>,
+    pub route_query: Signal<Option<String>>,
+    pub route_link_id: Signal<Option<RecordUuid>>,
+    pub allowed_spaces: Signal<Vec<SpaceName>>,
+    pub target_space: SpaceName,
+    pub on_update_route: Callback<FeedRouteParams>,
+    pub on_open_doc: Callback<RecordUuid>,
+    pub on_open_sources_settings: Callback<()>,
+    pub on_imported_doc: Callback<()>,
+    pub on_flash: Callback<FlashMessage>,
+    pub on_auth_err: Callback<ApiClientError>,
+}
+
 impl FeedState {
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "initializes feed state from FeedView route signals and parent callbacks"
-    )]
-    pub(super) fn new(
-        api: ConsoleApi,
-        sources: ReadSignal<Vec<SourceView>>,
-        selected_source_id: Signal<Option<SourceUuid>>,
-        status_filter: Signal<FeedStatusFilter>,
-        route_query: Signal<Option<String>>,
-        route_link_id: Signal<Option<RecordUuid>>,
-        allowed_spaces: Signal<Vec<SpaceName>>,
-        target_space: SpaceName,
-        on_update_route: Callback<FeedRouteParams>,
-        on_open_doc: Callback<RecordUuid>,
-        on_open_sources_settings: Callback<()>,
-        on_imported_doc: Callback<()>,
-        on_flash: Callback<FlashMessage>,
-        on_auth_err: Callback<ApiClientError>,
-    ) -> Self {
+    pub(super) fn new(inputs: FeedInputs) -> Self {
+        let FeedInputs {
+            api,
+            sources,
+            selected_source_id,
+            status_filter,
+            route_query,
+            route_link_id,
+            allowed_spaces,
+            target_space,
+            on_update_route,
+            on_open_doc,
+            on_open_sources_settings,
+            on_imported_doc,
+            on_flash,
+            on_auth_err,
+        } = inputs;
         let alive = AliveGuard::new();
         let api_store = StoredValue::new_local(api);
         let default_space_store = StoredValue::new_local(target_space.clone());

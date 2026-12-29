@@ -241,6 +241,113 @@ async fn the_filter_menu_and_an_address_choose_a_prefix() -> Result<()> {
 }
 
 #[tokio::test]
+async fn a_filter_changes_only_its_part_of_the_address() -> Result<()> {
+    let all = "/?space=alice&prefix=Travel&q=trip&tags=home%2Cinsurance&origin=note&src=0123abcd&sort=title";
+    let (env, page) = open(all).await?;
+    let choose = async |menu: &str, name: &str| {
+        page.get_by_role("button", Some(NameMatch::contains(menu)))
+            .click()
+            .await?;
+        page.get_by_role("menuitem", Some(NameMatch::regex(format!("^{name}"))))
+            .click()
+            .await
+    };
+    let filter = "Filter documents by keyword";
+    let remove = async |chip: &str| {
+        page.locator(".active-filter-pill")
+            .filter_has_text(chip)
+            .click()
+            .await
+    };
+    let sort_by_title = async || {
+        page.locator(".col-sort-btn")
+            .filter_has_text("Title")
+            .click()
+            .await
+    };
+
+    choose(filter, "Archived").await?;
+    let archived = "/?space=alice&prefix=Travel&q=trip&tags=home%2Cinsurance&origin=note&src=0123abcd&sort=title&archived=1";
+    address(&page, archived).await?;
+    remove("Archived").await?;
+    address(&page, all).await?;
+    choose(filter, "Archived").await?;
+    address(&page, archived).await?;
+    choose(filter, "Active").await?;
+    address(&page, all).await?;
+    page.locator(".topbar-crumb-btn")
+        .filter_has_text("#home")
+        .click()
+        .await?;
+    address(
+        &page,
+        "/?space=alice&prefix=Travel&q=trip&tag=home&origin=note&src=0123abcd&sort=title",
+    )
+    .await?;
+
+    // Another search, and what expires soon, have their own order.
+    page.locator(".topbar-search-input").fill("boat").await?;
+    address(
+        &page,
+        "/?space=alice&prefix=Travel&q=boat&tag=home&origin=note&src=0123abcd",
+    )
+    .await?;
+    sort_by_title().await?;
+    address(
+        &page,
+        "/?space=alice&prefix=Travel&q=boat&tag=home&origin=note&src=0123abcd&sort=title",
+    )
+    .await?;
+    choose(filter, "Expiring soon").await?;
+    address(
+        &page,
+        "/?space=alice&prefix=Travel&tag=home&origin=note&src=0123abcd&expiring=1",
+    )
+    .await?;
+    sort_by_title().await?;
+    address(
+        &page,
+        "/?space=alice&prefix=Travel&tag=home&origin=note&src=0123abcd&sort=title&expiring=1",
+    )
+    .await?;
+    remove("Expiring soon").await?;
+    address(
+        &page,
+        "/?space=alice&prefix=Travel&tag=home&origin=note&src=0123abcd",
+    )
+    .await?;
+    choose(filter, "From connectors").await?;
+    address(
+        &page,
+        "/?space=alice&prefix=Travel&tag=home&origin=email&src=0123abcd",
+    )
+    .await?;
+    remove("From connectors").await?;
+    address(&page, "/?space=alice&prefix=Travel&tag=home&src=0123abcd").await?;
+    remove("Source: 0123abcd").await?;
+    address(&page, "/?space=alice&prefix=Travel&tag=home").await?;
+
+    page.goto(&env.url(all)).await?;
+    page.get_by_role("button", Some(NameMatch::contains("Clear keyword filter")))
+        .click()
+        .await?;
+    address(
+        &page,
+        "/?space=alice&prefix=Travel&tags=home%2Cinsurance&origin=note&src=0123abcd",
+    )
+    .await?;
+
+    // The same space again removes the filters, but not the search and its order.
+    page.goto(&env.url(all)).await?;
+    choose("Switch space scope", "alice").await?;
+    address(&page, "/?space=alice&q=trip&sort=title").await?;
+    page.goto(&env.url(all)).await?;
+    choose("Switch space scope", "family").await?;
+    address(&page, "/?space=family").await?;
+    page.close().await
+}
+
+#[tokio::test]
 async fn the_trash_restores_and_deletes_for_good() -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;

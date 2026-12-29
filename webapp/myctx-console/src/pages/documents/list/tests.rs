@@ -1,7 +1,11 @@
+use leptos::prelude::*;
 use myctx_console_api::Timestamp;
 use myctx_console_api::access::AclRole;
 use myctx_console_api::search::ContentDocumentSummary;
-use myctx_types::{DocumentSortOrder, RecordKind, RecordPrefix, RecordUuid, SpaceName, Tag};
+use myctx_types::{
+    DocumentSortOrder, OriginFilter, RecordKind, RecordPrefix, RecordUuid, SourcePrefix, SpaceName,
+    Tag,
+};
 use uuid::Uuid;
 
 use super::model::{
@@ -9,6 +13,9 @@ use super::model::{
     date_group_label_from_ms, default_sort_for_view, expiry_group_label, is_archivable_row,
     resolve_effective_sort, toggle_tag_list,
 };
+use super::toolbar::{ListRoute, ListRouteSignals};
+use crate::routes::ConsoleRoute;
+
 fn doc_id(n: u128) -> anyhow::Result<RecordUuid> {
     Ok(RecordUuid::from_non_nil(Uuid::from_u128(n))?)
 }
@@ -316,5 +323,51 @@ fn append_unique_documents_skips_overlapping_offset_ids() -> anyhow::Result<()> 
 
     let ids: Vec<RecordUuid> = all.iter().map(|d| d.id).collect();
     assert_eq!(ids, vec![doc_id(1)?, doc_id(2)?, doc_id(3)?]);
+    Ok(())
+}
+
+#[test]
+fn a_list_keeps_its_prefix_only_in_the_same_space() -> anyhow::Result<()> {
+    let space = SpaceName::try_new("alice")?;
+    let prefix = RecordPrefix::try_new("Travel")?;
+    let source_prefix = SourcePrefix::try_new("0123abcd")?;
+    let documents = |space: &SpaceName, prefix: Option<&RecordPrefix>| ConsoleRoute::Documents {
+        space: Some(space.clone()),
+        prefix: prefix.cloned(),
+        query: Some("trip".to_string()),
+        tags: vec!["home".to_string()],
+        origin: Some(OriginFilter::Note),
+        source_prefix: Some(source_prefix.clone()),
+        sort: Some(DocumentSortOrder::Title),
+        expiring: false,
+        archived: true,
+    };
+    let family = SpaceName::try_new("family")?;
+    Owner::new().with(|| {
+        let list = ListRouteSignals {
+            space: Signal::stored(Some(space.clone())),
+            prefix: Signal::stored(Some(prefix.clone())),
+            query: Signal::stored(Some("trip".to_string())),
+            tags: Signal::stored(vec!["home".to_string()]),
+            origin: Signal::stored(Some(OriginFilter::Note)),
+            source_prefix: Signal::stored(Some(source_prefix.clone())),
+            sort: Signal::stored(Some(DocumentSortOrder::Title)),
+            expiring: Signal::stored(false),
+            archived: Signal::stored(true),
+            searching: Memo::new(|_| true),
+            effective_sort: Memo::new(|_| DocumentSortOrder::Title),
+        };
+        assert_eq!(
+            list.build_route(list.current()),
+            documents(&space, Some(&prefix))
+        );
+        assert_eq!(
+            list.build_route(ListRoute {
+                space: Some(family.clone()),
+                ..list.current()
+            }),
+            documents(&family, None)
+        );
+    });
     Ok(())
 }
