@@ -756,13 +756,15 @@ fn systems_in(source: &str) -> Option<&'static str> {
     PluginKind::VARIANTS
         .iter()
         .map(|kind| kind.as_str())
-        .chain(["mailbox"])
+        // Mail, but without that name in it.
+        .chain(["mailbox", "mailsettings", "maillogin", "senderrule"])
         .find(|name| code.contains(name))
 }
 
 #[rstest]
 #[case::kind("if kind == PluginKind::Imap {}", Some("imap"))]
 #[case::settings("fn a(settings: &PaperlessSettings) {}", Some("paperless"))]
+#[case::login("use myctx_types::{MailLogin, SyncPart};", Some("maillogin"))]
 #[case::text("\"The mailbox changed.\"", Some("mailbox"))]
 #[case::comment("    // Such as Bitwarden\nfn a() {}", None)]
 #[case::in_tests("#[cfg(test)]\nmod tests {\n    use a::MailboxImap;\n}", None)]

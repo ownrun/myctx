@@ -8,7 +8,7 @@ use myctx_console_api::plugins::{
     ItemImportPayload, ItemPreviewPayload, ItemPreviewView, ItemSearchPayload, ItemsPayload,
     PluginKindWire,
 };
-use myctx_types::{PluginItem, RecordUuid, SpaceName, SyncPart};
+use myctx_types::{ImapFolder, PluginItem, RecordUuid, SpaceName};
 
 use super::model::{
     CustomImportFields, CustomImportInput, DEFAULT_PREVIEW_BODY_CHARS, FeedToast, apply_statuses,
@@ -89,7 +89,7 @@ impl FeedState {
             plugin_id: src_id,
             kind: if src_id.is_none() { kind } else { None },
             folder: if src_id.is_some() {
-                SyncPart::try_new(&folder).ok()
+                ImapFolder::try_new(&folder).ok()
             } else {
                 None
             },

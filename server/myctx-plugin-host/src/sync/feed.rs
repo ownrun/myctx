@@ -5,10 +5,9 @@ use std::time::Instant;
 use jiff::civil::Date;
 use myctx_caller::{AuthUser, ErrorCode, ServiceError};
 use myctx_db::{RowEntityUuid as _, RowValidated as _, from_sqlx};
-use myctx_plugin_api::{Conversation, Items, ListedItem, Page, Plugin, Query};
+use myctx_plugin_api::{Conversation, ListedItem, Page, Query};
 use myctx_types::{
-    AuthScope, ExternalKey, PluginItem, PluginKind, PluginUuid, RecordUuid, SpaceName, SyncPart,
-    UserId,
+    AuthScope, ExternalKey, PluginItem, PluginUuid, RecordUuid, SpaceName, SyncPart, UserId,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -321,11 +320,12 @@ impl PluginSyncEngine {
         })
     }
 
-    fn can_filter(&self, kind: PluginKind) -> bool {
-        let system = self.system(kind).ok();
-        system
-            .and_then(Plugin::items)
-            .is_some_and(Items::can_filter)
+    /// The folder that a list shows, if the system has folders.
+    fn folder_of(&self, src: &PluginRecord, filters: &FeedFilterParams) -> Option<SyncPart> {
+        self.connections
+            .can_filter(src.kind)
+            .then(|| listed_folder(filters.folder.as_ref(), &src.settings.parts))
+            .flatten()
     }
 
     async fn resolve_feed_plugins(
@@ -339,7 +339,7 @@ impl PluginSyncEngine {
             || filters.since.is_some()
             || filters.before.is_some();
         let check_kind = |kind| {
-            if filtered && !self.can_filter(kind) {
+            if filtered && !self.connections.can_filter(kind) {
                 return Err(ServiceError::tool(
                     ErrorCode::InvalidInput,
                     "This plugin cannot filter by `folder`, `from`, `since` or `before`.",
@@ -358,7 +358,7 @@ impl PluginSyncEngine {
             if req.kind.is_some_and(|k| k != src.kind) {
                 Vec::new()
             } else if !src.enabled {
-                let folder = listed_folder(filters.folder.as_ref(), &src.settings.parts);
+                let folder = self.folder_of(&src, filters);
                 return Ok(FeedPluginSelection::EarlyReturn(EmailFeedOutcome::empty(
                     vec![EmailFeedPluginStatus::err(
                         src.id,
@@ -376,7 +376,7 @@ impl PluginSyncEngine {
                 .await?
                 .into_iter()
                 .filter(|s| s.enabled && req.kind.is_none_or(|k| s.kind == k))
-                .filter(|s| !filtered || self.can_filter(s.kind))
+                .filter(|s| !filtered || self.connections.can_filter(s.kind))
                 .filter(|s| {
                     !self
                         .system(s.kind)
@@ -456,7 +456,7 @@ impl PluginSyncEngine {
         filters: &FeedFilterParams,
         per_plugin_limit: usize,
     ) -> (EmailFeedPluginStatus, Vec<FeedItem>, Option<Value>) {
-        let folder = listed_folder(filters.folder.as_ref(), &src.settings.parts);
+        let folder = self.folder_of(&src, filters);
         let query = Query {
             folder: folder.clone(),
             text: filters.query.clone(),

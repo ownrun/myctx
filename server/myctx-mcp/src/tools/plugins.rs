@@ -12,8 +12,8 @@ use myctx_plugin_host::{
 };
 use myctx_records::imports::ImportLink;
 use myctx_types::{
-    AuditReason, AuthScope, DocumentTitle, MAX_QUERY_CHARS, PluginItem, PluginKind, PluginName,
-    PluginUuid, RecordPrefix, SpaceName, SyncMode, SyncPart, Tag,
+    AuditReason, AuthScope, DocumentTitle, ImapFolder, MAX_QUERY_CHARS, PluginItem, PluginKind,
+    PluginName, PluginUuid, RecordPrefix, SpaceName, SyncMode, Tag,
 };
 use rmcp::model::CallToolResult;
 use serde_json::json;
@@ -171,7 +171,9 @@ pub async fn search_plugin_items(
 ) -> Result<CallToolResult, ServiceError> {
     let enabled = may_use(Switch::Plugins, deps, auth, &[AuthScope::ContextRead]).await?;
     let plugin_id = parse_opt_uuid(input.plugin_id.as_deref(), "plugin_id")?;
-    let folder = SyncPart::try_optional(input.folder.as_deref())?;
+    let folder = ImapFolder::try_optional(input.folder.as_deref())?
+        .map(|folder| folder.as_part())
+        .transpose()?;
     let query = validate_imap_search_term(input.query.as_deref(), "query", MAX_QUERY_CHARS)?;
     let from = validate_imap_search_term(input.from.as_deref(), "from", 254)?;
     let since = parse_opt_imap_date_filter(input.since.as_deref(), "since")?;

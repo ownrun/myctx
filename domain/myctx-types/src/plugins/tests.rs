@@ -58,18 +58,18 @@ fn imap_folder_plugin_name_and_plugin_prefix_cover_all_variants() -> Result<(), 
         Err(ImapFolderError::ControlCharacters)
     );
     assert_eq!(
-        SyncPart::try_optional(Some(" Receipts "))?
+        ImapFolder::try_optional(Some(" inbox "))?
             .as_ref()
-            .map(SyncPart::as_str),
-        Some("Receipts")
+            .map(ImapFolder::as_str),
+        Some("INBOX")
     );
-    assert!(SyncPart::try_optional(Some("a\nb")).is_err());
-    assert!(SyncPart::try_optional(Some("  "))?.is_none());
+    assert!(ImapFolder::try_optional(Some("a\nb")).is_err());
+    assert!(ImapFolder::try_optional(Some("  "))?.is_none());
 
     // Every name of a folder fits, and it stays as it is.
     assert_eq!(
-        SyncPart::try_new("INBOX").map(SyncPart::into_inner),
-        Ok("INBOX".to_owned())
+        ImapFolder::try_new("[Gmail]/All Mail")?.as_part(),
+        SyncPart::try_new("[Gmail]/All Mail")
     );
     assert_eq!(SyncPart::try_new(" "), Err(SyncPartError::Empty));
 

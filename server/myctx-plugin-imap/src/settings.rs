@@ -4,7 +4,7 @@ use std::time::Duration;
 use anyhow::Context as _;
 use myctx_plugin_api::{MAX_TAGS, PluginError, Settings};
 use myctx_types::{
-    ImapFolder, ImapUid, ImapUidValidity, MailSettings, SenderRule, SyncPart, Tag, ValidationError,
+    ImapFolder, ImapUid, ImapUidValidity, MailSettings, SenderRule, Tag, ValidationError,
 };
 use serde::{Deserialize, Serialize};
 
@@ -28,17 +28,18 @@ pub fn settings_of(mail: &MailSettings) -> Result<Settings, PluginError> {
         ),
         sync_mode: mail.sync_mode,
         sync_every: mail.poll_interval,
-        parts: mail.folders.iter().map(part_of).collect::<Result<_, _>>()?,
+        parts: mail
+            .folders
+            .iter()
+            .map(ImapFolder::as_part)
+            .collect::<Result<_, _>>()
+            .context("a folder has no part")?,
         saves_files: mail.save_attachments,
         noted: noted
             .map(|(name, value)| (name.to_owned(), value))
             .into_iter()
             .collect(),
     })
-}
-
-pub fn part_of(folder: &ImapFolder) -> anyhow::Result<SyncPart> {
-    SyncPart::try_new(folder.as_str()).context("a folder is not a part of a plugin")
 }
 
 pub fn validate_and_normalize(mail: &mut MailSettings) -> Result<(), PluginError> {

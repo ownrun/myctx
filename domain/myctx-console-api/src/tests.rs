@@ -1371,7 +1371,7 @@ fn tightened_wire_payloads_views_and_query_structs_roundtrip() -> TestResult {
             .map(|search| search.folder)
     };
     assert_eq!(folder("   ")?, None);
-    assert_eq!(folder(" Receipts ")?, Some(SyncPart::try_new("Receipts")?));
+    assert_eq!(folder("inbox")?, Some(ImapFolder::try_new("INBOX")?));
     let import = |note: &str, reason: &str| {
         serde_json::from_value::<ItemImportPayload>(serde_json::json!({
             "items": ["WyJhIl0"], "link_note": note, "reason": reason

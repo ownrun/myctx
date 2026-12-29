@@ -223,7 +223,10 @@ pub async fn orient(
                 OrientPluginSummary {
                     id: src.id,
                     kind: src.kind,
-                    folders: (!src.settings.parts.is_empty()).then_some(src.settings.parts),
+                    folders: deps
+                        .connections
+                        .can_filter(src.kind)
+                        .then_some(src.settings.parts),
                     name: src.name.into_inner(),
                     sync_mode: src.settings.sync_mode,
                     enabled: src.enabled,

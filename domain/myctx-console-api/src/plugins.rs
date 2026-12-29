@@ -106,7 +106,7 @@ pub struct ItemSearchPayload {
     #[serde(default)]
     pub kind: Option<PluginKindWire>,
     #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
-    pub folder: Option<SyncPart>,
+    pub folder: Option<ImapFolder>,
     #[serde(default)]
     pub query: Option<String>,
     #[serde(default)]

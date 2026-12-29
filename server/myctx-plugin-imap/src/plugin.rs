@@ -24,7 +24,7 @@ use crate::email::{
 };
 use crate::group::{Listed, MailItem, group_into_conversations};
 use crate::login::validate;
-use crate::settings::{ImapCursor, part_of, settings_of, validate_and_normalize};
+use crate::settings::{ImapCursor, settings_of, validate_and_normalize};
 
 const MAX_ATTACHMENT_INDICES: usize = 64;
 
@@ -227,7 +227,7 @@ impl Items for MailPlugin {
             Ok(Page {
                 items: group_into_conversations(connection.id, listed, searched),
                 next,
-                folder: Some(part_of(&found.folder)?),
+                folder: Some(found.folder.as_part().map_err(ValidationError::from)?),
             })
         })
     }
@@ -267,7 +267,7 @@ impl Items for MailPlugin {
                 reply_to: parsed.reply_to_display,
                 date: parsed.date,
                 message_id: parsed.message_id,
-                folder: Some(part_of(&fetched.folder)?),
+                folder: Some(fetched.folder.as_part().map_err(ValidationError::from)?),
                 text: parsed.body_text,
                 text_of_file: false,
                 files: files

@@ -15,6 +15,7 @@ pub use draft::PluginDraft;
 pub use error::service_error;
 use myctx_caller::ServiceError;
 use myctx_db::db::DbPools;
+use myctx_plugin_api::{Items, Plugin};
 pub use myctx_plugin_api::{Login, PasswordItemKind, Settings};
 use myctx_types::PluginKind;
 pub use plugins::Plugins;
@@ -38,6 +39,14 @@ pub struct Connections {
 impl Connections {
     pub fn new(pools: DbPools, systems: Plugins) -> Self {
         Self { pools, systems }
+    }
+
+    /// Whether a list of this system can be limited to a folder, a sender and dates.
+    pub fn can_filter(&self, kind: PluginKind) -> bool {
+        let system = self.systems.get(kind).ok();
+        system
+            .and_then(Plugin::items)
+            .is_some_and(Items::can_filter)
     }
 
     /// Check settings that somebody entered, before they are saved.

@@ -295,6 +295,18 @@ pub struct ImapFolder(String);
 impl ImapFolder {
     const MAX_CHARS: usize = 200;
 
+    /// Treat blank input as omitted. Apply normal validation to all other values.
+    pub fn try_optional(raw: Option<&str>) -> Result<Option<Self>, ImapFolderError> {
+        raw.filter(|s| !s.trim().is_empty())
+            .map(Self::try_new)
+            .transpose()
+    }
+
+    /// The same folder for code that does not know mail.
+    pub fn as_part(&self) -> Result<SyncPart, SyncPartError> {
+        SyncPart::try_new(self.as_str())
+    }
+
     fn sanitize(s: String) -> String {
         let trimmed = s.trim();
         if trimmed.eq_ignore_ascii_case("INBOX") {
@@ -373,13 +385,6 @@ pub struct SyncPart(String);
 
 impl SyncPart {
     const MAX_CHARS: usize = 200;
-
-    /// Treat blank input as omitted. Apply normal validation to all other values.
-    pub fn try_optional(raw: Option<&str>) -> Result<Option<Self>, SyncPartError> {
-        raw.filter(|s| !s.trim().is_empty())
-            .map(Self::try_new)
-            .transpose()
-    }
 
     pub fn as_str(&self) -> &str {
         self.as_ref()

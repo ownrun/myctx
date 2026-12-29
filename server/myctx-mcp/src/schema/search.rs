@@ -95,7 +95,7 @@ pub struct OrientPluginSummary {
     pub id: PluginUuid,
     pub kind: PluginKind,
     pub name: String,
-    /// Those that `search_plugin_items` can take, if the plugin has any.
+    /// Those that `search_plugin_items` can take, if it can filter this plugin.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub folders: Option<Vec<SyncPart>>,
     pub sync_mode: SyncMode,
