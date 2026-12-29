@@ -38,12 +38,7 @@ pub fn router() -> ConsoleRouter {
 }
 
 async fn get_trash(State(state): State<Arc<ConsoleState>>, Session(session): Session) -> ApiResult {
-    let found = state
-        .pools
-        .with_user_tx(&state.read_tx(session.user_id), |tx| {
-            Box::pin(trash::list(tx))
-        })
-        .await?;
+    let found = trash::list(&state.pools, &state.read_tx(session.user_id)).await?;
     Ok(no_cache_json(&trash_view(found)))
 }
 
@@ -84,12 +79,8 @@ async fn delete_record(
     let days = state.config.server.trash_days;
     let ctx = delete_ctx(&state, &session, req.reason);
     let also = seen_by_caller(req.also);
-    let purge_at = state
-        .pools
-        .with_user_tx(&ctx, move |tx| {
-            Box::pin(async move { trash::delete(tx, id, req.expected_revision, days, &also).await })
-        })
-        .await?;
+    let purge_at =
+        trash::delete(&state.pools, &ctx, id, req.expected_revision, days, &also).await?;
     Ok(no_cache_json(&DeleteRecordResponse { purge_at }))
 }
 
@@ -104,18 +95,8 @@ async fn delete_version(
     let req = parse_json(payload)?;
     let days = state.config.server.trash_days;
     let ctx = delete_ctx(&state, &session, req.reason);
-    let purge_at = state
-        .pools
-        .with_user_tx(&ctx, move |tx| {
-            Box::pin(trash::delete_version(
-                tx,
-                id,
-                req.expected_revision,
-                days,
-                version,
-            ))
-        })
-        .await?;
+    let purge_at =
+        trash::delete_version(&state.pools, &ctx, id, req.expected_revision, days, version).await?;
     Ok(no_cache_json(&DeleteRecordResponse { purge_at }))
 }
 

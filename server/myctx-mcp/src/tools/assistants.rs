@@ -5,7 +5,7 @@ use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::types::AuthUser;
 use myctx_oauth::audit::list_user_sign_ins;
 use myctx_store::agents::directory;
-use myctx_store::approvals::{Approval, RecordRead, approvals, record_reads};
+use myctx_store::approvals::{Approval, RecordRead, approvals_by_agent, record_reads};
 use myctx_store::requests::{as_person, calling_assistant};
 use myctx_types::{
     AUDIT_ACTOR_UI, AgentId, AssistantAction, AuthScope, CircleName, NewLimits, RecordUuid,
@@ -138,17 +138,7 @@ async fn list(
     let mut agents = directory(&deps.pools, person).await?;
     agents.retain(|agent| !only_own || agent.id == *own);
     let ids: Vec<AgentId> = agents.iter().map(|agent| agent.id.clone()).collect();
-    let mut allowed = deps
-        .pools
-        .with_user_tx(person, move |tx| {
-            Box::pin(async move {
-                let mut allowed = Vec::with_capacity(ids.len());
-                for id in &ids {
-                    allowed.push(approvals(tx, id, Some(SHOWN_APPROVALS)).await?);
-                }
-                Ok(allowed)
-            })
-        })
+    let mut allowed = approvals_by_agent(&deps.pools, person, &ids, Some(SHOWN_APPROVALS))
         .await?
         .into_iter();
     let assistants = agents
@@ -189,9 +179,7 @@ async fn reads(
     person: &TxContext,
     id: RecordUuid,
 ) -> Result<CallToolResult, AppError> {
-    let reads = deps
-        .pools
-        .with_user_tx(person, move |tx| Box::pin(record_reads(tx, id)))
+    let reads = record_reads(&deps.pools, person, id)
         .await?
         .into_iter()
         .map(|read| ReadOutput {

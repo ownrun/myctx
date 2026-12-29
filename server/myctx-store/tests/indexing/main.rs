@@ -12,7 +12,7 @@ use myctx_core::db::{DbPools, TxContext};
 use myctx_core::tx::UserTx;
 use myctx_database_tests::{isolated, store_blob};
 use myctx_sealing::DatabaseKey;
-use myctx_store::set_sensitive;
+use myctx_store::set_sensitive_in_tx;
 use myctx_types::{EffectiveScopes, FILE_EXTRACTOR_VERSION, UserId};
 use rstest::rstest;
 use sqlx::PgPool;
@@ -23,7 +23,7 @@ fn test_keys() -> Result<Keys> {
 }
 
 async fn protect(tx: &mut UserTx, record: Uuid, revision: i32) -> Result<()> {
-    set_sensitive(tx, record.try_into()?, revision, true, &[], &test_keys()?)
+    set_sensitive_in_tx(tx, record.try_into()?, revision, true, &[], &test_keys()?)
         .await
         .map_err(|e| anyhow::anyhow!("{e:?}"))?;
     Ok(())

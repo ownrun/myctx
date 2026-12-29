@@ -8,7 +8,7 @@ use axum::http::StatusCode;
 use axum::routing::get;
 use jiff::Timestamp;
 use myctx_core::error::{AppError, ErrorCode};
-use myctx_store::documents::save::{RecordPatch, patch_record_in_tx};
+use myctx_store::documents::save::RecordPatch;
 use myctx_store::documents::{
     self as documents_domain, DocumentDetailRecord, DocumentLookup, GetDocumentParams, RecordText,
 };
@@ -117,13 +117,7 @@ async fn get_api_content_document(
         params.max_body_chars,
         params.include_archived,
     );
-    let keys = state.pools.keys().clone();
-    let opened = state
-        .pools
-        .with_user_tx(&tx_ctx, move |tx| {
-            Box::pin(async move { documents_domain::open_document(tx, detail, &keys).await })
-        })
-        .await;
+    let opened = documents_domain::open_document(&state.pools, &tx_ctx, detail).await;
     let raw = match opened {
         Ok(document) => document,
         // Uniform 404 across nonexistent IDs, archived rows, and other users' private spaces.
@@ -284,19 +278,16 @@ async fn patch_api_content_document(
     let validated = validate_update_document_request(req).map_err(unprocessable_entity)?;
     let tx_ctx = state.write_tx(session.user_id, validated.reason);
     let params = detail_params(document_id, 0, i32::MAX, true);
-    let keys = state.pools.keys().clone();
-    let raw = state
-        .pools
-        .with_user_tx(&tx_ctx, move |tx| {
-            Box::pin(async move {
-                let revision = validated.expected_revision;
-                patch_record_in_tx(tx, document_id, revision, validated.patch, &keys).await?;
-                // Return the exact version saved. A later writer may commit as soon as we release the row.
-                documents_domain::open_document(tx, params, &keys).await
-            })
-        })
-        .await
-        .map_err(reload_first)?;
+    let raw = documents_domain::patch_document(
+        &state.pools,
+        &tx_ctx,
+        document_id,
+        validated.expected_revision,
+        validated.patch,
+        params,
+    )
+    .await
+    .map_err(reload_first)?;
     let detail = render_detail(raw, 0);
     Ok(api_json(StatusCode::OK, &detail))
 }

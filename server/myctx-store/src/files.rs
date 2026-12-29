@@ -3,6 +3,7 @@ use std::collections::HashMap;
 
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
+use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::keys::sealed;
 use myctx_core::tx::UserTx;
@@ -16,7 +17,7 @@ use sqlx::Row;
 use sqlx::postgres::PgRow;
 use sqlx::types::Json;
 
-use crate::approvals::ApprovedRecord;
+use crate::approvals::{ApprovedRecord, log_opened, open_approved_in_tx};
 use crate::documents::archive::check_edit;
 use crate::documents::shown_page;
 use crate::sharing::check_assistant;
@@ -159,6 +160,68 @@ fn map_file(row: &PgRow) -> Result<FileRow, AppError> {
 /// Load a file, also an archived one, by its own ID or by the ID of one of its versions. A version that is not there
 /// is `None`, like a file.
 pub async fn load_file(
+    pools: &DbPools,
+    ctx: &TxContext,
+    id: RecordOrVersionUuid,
+    version: Option<i32>,
+) -> Result<Option<FileRow>, AppError> {
+    load_file_in_tx(
+        &mut pools.begin_user_tx(ctx).await?,
+        id,
+        version,
+        pools.keys(),
+    )
+    .await
+}
+
+/// Load a file with its contents for a person in the console. If they will be `shown` and the file is sensitive, write
+/// down who opened it.
+pub async fn open_file_contents(
+    pools: &DbPools,
+    ctx: &TxContext,
+    id: RecordOrVersionUuid,
+    version: Option<i32>,
+    shown: impl FnOnce(&FileContents) -> bool,
+) -> Result<Option<(FileRow, FileContents)>, AppError> {
+    let mut tx = pools.begin_user_tx(ctx).await?;
+    let Some(mut file) = load_file_in_tx(&mut tx, id, version, pools.keys()).await? else {
+        return Ok(None);
+    };
+    let Some(contents) = file.contents.take() else {
+        return Ok(None);
+    };
+    if file.sensitive && shown(&contents) {
+        log_opened(&mut tx, contents.version_id).await?;
+    }
+    tx.commit().await?;
+    Ok(Some((file, contents)))
+}
+
+/// Read a file with an approval that is in force, and log it. `None` without one.
+pub async fn open_approved_file(
+    pools: &DbPools,
+    ctx: &TxContext,
+    id: RecordOrVersionUuid,
+    version: Option<i32>,
+) -> Result<Option<FileRow>, AppError> {
+    let mut tx = pools.begin_user_tx(ctx).await?;
+    // An assistant that can only find a file does not see which file an earlier version is of.
+    let Some(approved) = open_approved_in_tx(&mut tx, id, version, pools.keys()).await? else {
+        return Ok(None);
+    };
+    // For a document this ends in an error, so that the log does not say that somebody read it.
+    let file = load_file_in_tx(&mut tx, approved.record_id.into(), None, pools.keys())
+        .await?
+        .ok_or_else(|| AppError::tool(ErrorCode::NotFound, "File or version not found."))?;
+    tx.commit().await?;
+    Ok(Some(FileRow {
+        filename: approved.title.clone(),
+        contents: Some(approved.into()),
+        ..file
+    }))
+}
+
+pub async fn load_file_in_tx(
     tx: &mut UserTx,
     id: RecordOrVersionUuid,
     version: Option<i32>,
@@ -321,7 +384,15 @@ impl FileSearch {
 }
 
 /// List files, those changed last first, or those that match a search.
-pub async fn browse_files(tx: &mut UserTx, search: FileSearch) -> Result<FilePage, AppError> {
+pub async fn browse_files(
+    pools: &DbPools,
+    ctx: &TxContext,
+    search: FileSearch,
+) -> Result<FilePage, AppError> {
+    browse_files_in_tx(&mut pools.begin_user_tx(ctx).await?, search).await
+}
+
+pub async fn browse_files_in_tx(tx: &mut UserTx, search: FileSearch) -> Result<FilePage, AppError> {
     check_access_once(tx).await?;
     let (updated_at, id) = search.before.unzip();
     let query = search
@@ -491,6 +562,24 @@ async fn load_cannot_see(
 /// Make an earlier version the current one, as a new version. A file keeps its name and description, but the ending
 /// of the name follows the contents. Returns the new revision, or the same one if nothing changed.
 pub async fn restore_version(
+    pools: &DbPools,
+    ctx: &TxContext,
+    id: RecordUuid,
+    expected_revision: i32,
+    version: i32,
+) -> Result<i32, AppError> {
+    let revision = pools
+        .with_file_user_tx(ctx, move |tx| {
+            Box::pin(restore_version_in_tx(tx, id, expected_revision, version))
+        })
+        .await?;
+    if revision != expected_revision {
+        pools.wake_file_indexing();
+    }
+    Ok(revision)
+}
+
+pub(crate) async fn restore_version_in_tx(
     tx: &mut UserTx,
     id: RecordUuid,
     expected_revision: i32,

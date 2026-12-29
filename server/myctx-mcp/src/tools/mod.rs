@@ -94,11 +94,7 @@ pub(crate) async fn explain_scope_error(
     }) {
         return err;
     }
-    match deps
-        .pools
-        .with_user_tx(&ro_ctx(deps, auth), |tx| Box::pin(only_selected(tx)))
-        .await
-    {
+    match only_selected(&deps.pools, &ro_ctx(deps, auth)).await {
         Ok(false) => err,
         Ok(true) => AppError::tool(
             ErrorCode::WriteAccessDenied,

@@ -79,11 +79,13 @@ pub struct ListingParams {
 }
 
 pub async fn overview(
-    tx: &mut UserTx,
+    pools: &DbPools,
+    ctx: &TxContext,
     space_filter: Option<String>,
     prefix_filter: Option<RecordPrefix>,
     tags_filter: Vec<String>,
 ) -> Result<DocumentOverview, AppError> {
+    let tx = &mut pools.begin_user_tx(ctx).await?;
     check_access_once(tx).await?;
     let who = load_whoami(tx).await?;
     let allowed_spaces = who.allowed_spaces;
@@ -242,7 +244,7 @@ pub async fn overview(
     .map_err(AppError::from_sqlx)?;
 
     let prefixes = match space_filter.as_deref() {
-        Some(space) => load_prefixes(tx, Some(space)).await?,
+        Some(space) => load_prefixes_in_tx(tx, Some(space)).await?,
         None => Vec::new(),
     };
 
@@ -264,6 +266,14 @@ pub async fn overview(
 
 /// The prefixes in use, of one space or of all.
 pub async fn load_prefixes(
+    pools: &DbPools,
+    ctx: &TxContext,
+    space: Option<&str>,
+) -> Result<Vec<PrefixSummary>, AppError> {
+    load_prefixes_in_tx(&mut pools.begin_user_tx(ctx).await?, space).await
+}
+
+pub(crate) async fn load_prefixes_in_tx(
     tx: &mut UserTx,
     space: Option<&str>,
 ) -> Result<Vec<PrefixSummary>, AppError> {
@@ -527,7 +537,7 @@ pub async fn list(
                         }
                         Some(other) => other,
                     };
-                    let rows = super::query_expiring_documents(
+                    let rows = super::query_expiring_documents_in_tx(
                         tx,
                         &ExpiringDocumentsQuery {
                             kind: Some(RecordKind::Document),

@@ -10,9 +10,9 @@ use myctx_store::documents::{
     DocumentSortOrder, SEARCH_CANDIDATES, SearchDocumentsQuery, load_file_counts,
     load_search_previews, query_lexical_in_tx, relations,
 };
-use myctx_store::files::{FileFilter, FileSearch, browse_files};
-use myctx_store::sharing::shared_with;
-use myctx_store::{MemberOrder, load_my_circles, set_sensitive};
+use myctx_store::files::{FileFilter, FileSearch, browse_files_in_tx};
+use myctx_store::sharing::shared_with_in_tx;
+use myctx_store::{MemberOrder, load_my_circles, set_sensitive_in_tx};
 use myctx_types::{
     CircleName, EffectiveScopes, FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION, PageNumber,
     RecordUuid, SnippetSegment, SpaceName,
@@ -503,8 +503,14 @@ async fn files_list(env: &StoreFixture) -> Result<()> {
     let search = |query: Option<&str>| {
         FileSearch::new(query.map(Into::into), FileFilter::default(), None, 20)
     };
-    assert_eq!(browse_files(&mut tx, search(None)?).await?.files.len(), 20);
-    let found = browse_files(&mut tx, search(Some("zircon"))?).await?;
+    assert_eq!(
+        browse_files_in_tx(&mut tx, search(None)?)
+            .await?
+            .files
+            .len(),
+        20
+    );
+    let found = browse_files_in_tx(&mut tx, search(Some("zircon"))?).await?;
     assert_eq!(found.files.len(), 20);
     assert!(
         found
@@ -572,7 +578,7 @@ async fn one_document(env: &StoreFixture) -> Result<()> {
     );
     tx.execute("SET LOCAL myctx.keyword_search='off'").await?;
     assert!(
-        relations::load(&mut tx, id, &Keys::default())
+        relations::load_in_tx(&mut tx, id, &Keys::default())
             .await?
             .is_some()
     );
@@ -643,7 +649,8 @@ async fn circle_lists(env: &StoreFixture) -> Result<()> {
     load_circle_detail(&mut tx, &circle, env.alice_id, options).await?;
     let detail = checks(&mut tx).await?;
     tx.execute("SET LOCAL myctx.keyword_search='off'").await?;
-    let shared = shared_with(&mut tx, Some(&SpaceName::try_new("big_circle")?), 10, 0).await?;
+    let shared =
+        shared_with_in_tx(&mut tx, Some(&SpaceName::try_new("big_circle")?), 10, 0).await?;
     assert_eq!(shared.len(), 10);
     let page = checks(&mut tx).await?;
     [
@@ -677,7 +684,7 @@ async fn circle_lists(env: &StoreFixture) -> Result<()> {
         .into_iter()
         .map(|(id, revision)| Ok((RecordUuid::try_from(id)?, revision)))
         .collect::<Result<Vec<_>>>()?;
-    set_sensitive(
+    set_sensitive_in_tx(
         &mut tx,
         document.try_into()?,
         revision,

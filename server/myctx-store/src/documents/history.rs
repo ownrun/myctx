@@ -1,7 +1,7 @@
 //! Version list metadata. Historical bodies are read separately.
 use jiff::Timestamp;
+use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
-use myctx_core::tx::UserTx;
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
 use myctx_types::{RecordKind, RecordUuid, Sha256Hex, VersionUuid};
 use sqlx::Row;
@@ -65,9 +65,11 @@ impl VersionContents {
 const MAX_VERSIONS_LIST_LIMIT: usize = 100;
 
 pub async fn list(
-    tx: &mut UserTx,
+    pools: &DbPools,
+    ctx: &TxContext,
     document_id: RecordUuid,
 ) -> Result<Option<DocumentHistory>, AppError> {
+    let tx = &mut pools.begin_user_tx(ctx).await?;
     let current = sqlx::query(
         "SELECT r.revision, r.title, v.version, context.my_record_added_at(r.id) AS added_at FROM context.records r
          JOIN context.record_versions v ON v.record_id = r.id AND v.replaced_at IS NULL

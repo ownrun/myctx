@@ -1,7 +1,8 @@
 use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::types::AuthUser;
-use myctx_store::approvals::read_approved;
-use myctx_store::files::{FileFilter, FileRow, FileSearch, RecordName, browse_files, load_file};
+use myctx_store::files::{
+    FileFilter, FileRow, FileSearch, RecordName, browse_files, load_file, open_approved_file,
+};
 use myctx_types::{AuthScope, RecordKind, RecordOrVersionUuid, RecordPrefix, SpaceName};
 use rmcp::model::{CallToolResult, ContentBlock};
 
@@ -61,12 +62,7 @@ pub async fn search_files(
         input.limit.unwrap_or(10),
     )
     .map_err(|msg| AppError::tool(ErrorCode::InvalidInput, msg.to_string()))?;
-    let page = deps
-        .pools
-        .with_user_tx(&ro_ctx(deps, auth), move |tx| {
-            Box::pin(browse_files(tx, search))
-        })
-        .await?;
+    let page = browse_files(&deps.pools, &ro_ctx(deps, auth), search).await?;
     json_success(&SearchFilesOutput {
         files: page
             .files
@@ -92,37 +88,14 @@ pub async fn get_file(
     let id: RecordOrVersionUuid = parse_uuid(&input.id, "id")?;
     let version = input.version;
     let ctx = ro_ctx(deps, auth);
-    let keys = deps.pools.keys().clone();
-    let found = deps
-        .pools
-        .with_user_tx(&ctx, move |tx| {
-            Box::pin(async move { load_file(tx, id, version, &keys).await })
-        })
-        .await?;
+    let found = load_file(&deps.pools, &ctx, id, version).await?;
     let found = if found.as_ref().is_some_and(|file| file.contents.is_some()) {
         found
     } else {
         let ctx = rw_ctx(deps, auth, "Read an approved file".to_string());
-        let keys = deps.pools.keys().clone();
-        deps.pools
-            .with_user_tx(&ctx, move |tx| {
-                Box::pin(async move {
-                    // An assistant that can only find a file does not see which file an earlier version is of.
-                    let Some(approved) = read_approved(tx, id, version, &keys).await? else {
-                        return Ok(found);
-                    };
-                    // For a document this ends in an error, so that the log does not say that somebody read it.
-                    let file = load_file(tx, approved.record_id.into(), None, &keys)
-                        .await?
-                        .ok_or_else(not_found)?;
-                    Ok(Some(FileRow {
-                        filename: approved.title.clone(),
-                        contents: Some(approved.into()),
-                        ..file
-                    }))
-                })
-            })
+        open_approved_file(&deps.pools, &ctx, id, version)
             .await?
+            .or(found)
     };
     let mut file = found.ok_or_else(not_found)?;
 

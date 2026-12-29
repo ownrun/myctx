@@ -1,4 +1,6 @@
 //! Share or change several records at once, all or none.
+use std::collections::HashMap;
+
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::tx::UserTx;
@@ -9,7 +11,7 @@ use myctx_types::{
 use sqlx::Row;
 
 use crate::circles::{self, AddDocumentMemberParams, LinkDocumentCircleParams};
-use crate::documents::{DocumentListRow, map_document_list_row};
+use crate::documents::{DocumentListRow, load_file_counts, map_document_list_row};
 use crate::files::RecordName;
 use crate::{MemberOrder, check_access_once};
 
@@ -163,8 +165,16 @@ pub struct AttachedRecord {
     pub shared_with: Vec<String>,
 }
 
-/// Only those that the caller owns, as [`with_attached`] accepts them.
+/// The files on a document that the caller owns, as [`with_attached`] accepts them.
 pub async fn own_attached(
+    pools: &DbPools,
+    ctx: &TxContext,
+    document: RecordUuid,
+) -> Result<Vec<AttachedRecord>, AppError> {
+    own_attached_in_tx(&mut pools.begin_user_tx(ctx).await?, document).await
+}
+
+pub(crate) async fn own_attached_in_tx(
     tx: &mut UserTx,
     document: RecordUuid,
 ) -> Result<Vec<AttachedRecord>, AppError> {
@@ -208,11 +218,13 @@ pub async fn own_attached(
 /// Those that the caller can share, for a dialog. It checks the access once, because a document can have thousands of
 /// files.
 pub async fn list_files_to_share(
-    tx: &mut UserTx,
+    pools: &DbPools,
+    ctx: &TxContext,
     document: RecordUuid,
     member: Option<&Username>,
     circle: Option<&CircleName>,
 ) -> Result<Vec<FileToShare>, AppError> {
+    let tx = &mut pools.begin_user_tx(ctx).await?;
     check_access_once(tx).await?;
     let mut files = files_to_share(tx, document, member, circle).await?;
     files.retain(|found| found.can_share);
@@ -232,15 +244,17 @@ pub(crate) async fn files_by_share(
     Ok(files)
 }
 
-/// [`shared_with`] for one person, or `None` for the caller.
+/// The records of [`shared_with`] for one person, or `None` for the caller.
 pub async fn shared_with_person(
-    tx: &mut UserTx,
+    pools: &DbPools,
+    ctx: &TxContext,
     person: Option<&Username>,
     limit: i64,
     offset: i64,
 ) -> Result<Vec<DocumentListRow>, AppError> {
+    let tx = &mut pools.begin_user_tx(ctx).await?;
     let Some(person) = person else {
-        return shared_with(tx, None, limit, offset).await;
+        return shared_with_in_tx(tx, None, limit, offset).await;
     };
     // An empty list would say that they see nothing.
     let exists: bool = sqlx::query_scalar(
@@ -257,12 +271,27 @@ pub async fn shared_with_person(
         ));
     }
     let space = SpaceName::try_new(person.as_str())?;
-    shared_with(tx, Some(&space), limit, offset).await
+    shared_with_in_tx(tx, Some(&space), limit, offset).await
 }
 
-/// The records of a person or circle that the caller can see too, also archived ones, newest first.
-/// Without a name, the records that others share with the caller from spaces that are not theirs.
+/// The records of a person or circle that the caller can see too, also archived ones, newest first, and how many
+/// files are on each. Without a name, the records that others share with the caller from spaces that are not theirs.
 pub async fn shared_with(
+    pools: &DbPools,
+    ctx: &TxContext,
+    with: Option<&SpaceName>,
+    limit: i64,
+    offset: i64,
+) -> Result<(Vec<DocumentListRow>, HashMap<RecordUuid, i64>), AppError> {
+    let mut tx = pools.begin_user_tx(ctx).await?;
+    let rows = shared_with_in_tx(&mut tx, with, limit, offset).await?;
+    let ids: Vec<_> = rows.iter().map(|row| row.id).collect();
+    let files = load_file_counts(&mut tx, &ids).await?;
+    Ok((rows, files))
+}
+
+/// Only the records, without the counts of their files.
+pub async fn shared_with_in_tx(
     tx: &mut UserTx,
     with: Option<&SpaceName>,
     limit: i64,

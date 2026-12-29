@@ -37,7 +37,11 @@ pub struct OverdueTrash {
     pub since: Option<Timestamp>,
 }
 
-pub async fn list(tx: &mut UserTx) -> Result<(Vec<TrashEntry>, OverdueTrash), AppError> {
+pub async fn list(
+    pools: &DbPools,
+    ctx: &TxContext,
+) -> Result<(Vec<TrashEntry>, OverdueTrash), AppError> {
+    let tx = &mut pools.begin_user_tx(ctx).await?;
     let entries = sqlx::query("SELECT * FROM context.my_trash()")
         .fetch_all(&mut **tx)
         .await
@@ -73,40 +77,47 @@ pub async fn list(tx: &mut UserTx) -> Result<(Vec<TrashEntry>, OverdueTrash), Ap
 
 /// Delete a record and the attached files that the caller names. Returns when they will be gone for good.
 pub async fn delete(
-    tx: &mut UserTx,
+    pools: &DbPools,
+    ctx: &TxContext,
     id: RecordUuid,
     expected_revision: i32,
     days: u16,
     also: &[(RecordUuid, i32)],
 ) -> Result<Timestamp, AppError> {
-    require_document_owner(tx, id, "Only an owner can delete it.", None).await?;
-    let records = with_attached(tx, id, expected_revision, also).await?;
+    let mut tx = pools.begin_user_tx(ctx).await?;
+    require_document_owner(&mut tx, id, "Only an owner can delete it.", None).await?;
+    let records = with_attached(&mut tx, id, expected_revision, also).await?;
     let mut purge_at = Timestamp::now();
     for (id, revision) in records {
-        purge_at = move_to_trash(tx, id, revision, days, None).await?;
+        purge_at = move_to_trash(&mut tx, id, revision, days, None).await?;
     }
+    tx.commit().await?;
     Ok(purge_at)
 }
 
 /// Delete one earlier version of a record. Returns when it will be gone for good.
 pub async fn delete_version(
-    tx: &mut UserTx,
+    pools: &DbPools,
+    ctx: &TxContext,
     id: RecordUuid,
     expected_revision: i32,
     days: u16,
     version: i32,
 ) -> Result<Timestamp, AppError> {
-    require_document_owner(tx, id, "Only an owner can delete it.", None).await?;
+    let mut tx = pools.begin_user_tx(ctx).await?;
+    require_document_owner(&mut tx, id, "Only an owner can delete it.", None).await?;
     let version: Uuid = sqlx::query_scalar(
         "SELECT version_id FROM context.record_history WHERE record_id = $1 AND version = $2",
     )
     .bind(id.as_uuid())
     .bind(version)
-    .fetch_optional(&mut **tx)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(AppError::from_sqlx)?
     .ok_or_else(|| AppError::tool(ErrorCode::NotFound, "Version not found."))?;
-    move_to_trash(tx, id, expected_revision, days, Some(version)).await
+    let purge_at = move_to_trash(&mut tx, id, expected_revision, days, Some(version)).await?;
+    tx.commit().await?;
+    Ok(purge_at)
 }
 
 async fn move_to_trash(

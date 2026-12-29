@@ -141,12 +141,13 @@ async fn load_activity(
         .into_iter()
         .filter_map(|id| AgentId::try_new(id).ok())
         .collect();
-    let names = state
-        .pools
-        .with_user_tx(&state.read_tx(session.user_id), move |tx| {
-            Box::pin(async move { activity_names(tx, &records, &agents).await })
-        })
-        .await?;
+    let names = activity_names(
+        &state.pools,
+        &state.read_tx(session.user_id),
+        &records,
+        &agents,
+    )
+    .await?;
     entries
         .iter_mut()
         .filter_map(|entry| entry.details.as_object_mut())

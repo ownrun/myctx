@@ -8,7 +8,7 @@ use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::tx::UserTx;
 use myctx_core::types::AuthUser;
 use myctx_core::{Keys, RowEntityUuid, RowTimestamp, RowValidated};
-use myctx_store::files::{CannotSee, cannot_see};
+use myctx_store::files::{CannotSee, cannot_see, cannot_see_new};
 use myctx_types::{
     AuditReason, BlobPutResult, DocumentBody, RecordKind, RecordLevel, RecordPrefix, RecordUuid,
     SealedValue, Sha256Hex, ShortDescription, SpaceName, UploadFilename, Username, VersionUuid,
@@ -51,7 +51,37 @@ impl PlaceRequest {
     /// Check that the caller may upload there, before any bytes are read. A new file goes to the personal space if
     /// no other was given, also when it is attached to a shared document, because attaching shares nothing. It gets
     /// the prefix of its document if both are in the same space.
-    pub async fn resolve(self, tx: &mut UserTx) -> Result<UploadPlace, AppError> {
+    pub async fn resolve(self, pools: &DbPools, ctx: &TxContext) -> Result<UploadPlace, AppError> {
+        self.resolve_in_tx(&mut pools.begin_user_tx(ctx).await?)
+            .await
+    }
+
+    /// The place for an upload link, and who of its document will not see the file. Without a space, the file goes to
+    /// `own_space`.
+    pub async fn resolve_for_link(
+        self,
+        pools: &DbPools,
+        ctx: &TxContext,
+        own_space: &str,
+    ) -> Result<(UploadPlace, CannotSee), AppError> {
+        let tx = &mut pools.begin_user_tx(ctx).await?;
+        let place = self.resolve_in_tx(tx).await?;
+        let cannot_see = match &place {
+            UploadPlace::New {
+                attach_to: Some(document),
+                space,
+                sensitive: false,
+                ..
+            } => {
+                let space = space.as_ref().map_or(own_space, SpaceName::as_str);
+                cannot_see_new(tx, *document, space).await?
+            }
+            _ => CannotSee::default(),
+        };
+        Ok((place, cannot_see))
+    }
+
+    pub async fn resolve_in_tx(self, tx: &mut UserTx) -> Result<UploadPlace, AppError> {
         let new_file = self
             .replace_file_id
             .is_none()
@@ -639,10 +669,7 @@ pub async fn store_direct_upload(
     )
     .with_credential_id(auth.credential_id.clone());
     preflight_ctx.secret_client.clone_from(&auth.secret_client);
-    let place = req.place;
-    let place = pools
-        .with_user_tx(&preflight_ctx, move |tx| Box::pin(place.resolve(tx)))
-        .await?;
+    let place = req.place.resolve(pools, &preflight_ctx).await?;
 
     pools.check_file_size(&preflight_ctx, size_bytes).await?;
     let staged = blobs
