@@ -231,14 +231,23 @@ fn manage_circle_and_document_access_inputs_reject_unknown_fields() -> anyhow::R
 
 #[test]
 fn an_assistant_has_one_level() -> anyhow::Result<()> {
-    let level = |name: &str| {
-        serde_json::from_value::<ManageAssistantInput>(serde_json::json!({
-            "action": "set_access", name: "read", "reason": "test"
-        }))
-    };
-    assert_eq!(level("level")?.level, Some(RecordLevel::Read));
+    let limits = serde_json::json!({ "level": "read", "reason": "test" });
+    let parse = serde_json::from_value::<ManageAssistantInput>;
+    assert_eq!(parse(limits.clone())?.level, Some(RecordLevel::Read));
     // An old name is refused, so that nobody takes it for done.
-    assert!(level("document_level").is_err() && level("file_level").is_err());
+    [
+        ("document_level", "read"),
+        ("file_level", "read"),
+        ("action", "set_access"),
+        ("assistant", "Pi"),
+        ("record_id", "1"),
+    ]
+    .into_iter()
+    .for_each(|(name, value)| {
+        let mut old = limits.clone();
+        old[name] = value.into();
+        assert!(parse(old).is_err(), "{name}");
+    });
     Ok(())
 }
 

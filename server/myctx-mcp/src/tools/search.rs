@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
-use myctx_access::MemberOrder;
 use myctx_access::circles::{list_circles, list_known_users};
+use myctx_access::{MemberOrder, my_level};
 use myctx_caller::{AuthUser, ErrorCode, ServiceError};
 use myctx_plugins::query_source_import_stats;
 use myctx_plugins::store::list_user_sources;
@@ -24,17 +24,37 @@ use super::{ToolDeps, json_success, reject_if, require_scopes};
 use crate::schema::access::sharing::{CircleMemberSummary, CircleSummary};
 use crate::schema::records::files::FileDetails;
 use crate::schema::search::{
-    ExpiringDocumentSummary, FileHit, KnownUserEntry, OrientInput, OrientOutput,
-    OrientSourceSummary, PrefixEntry, RecentDocumentSummary, SearchFilesInput, SearchFilesOutput,
-    SearchHit, SearchRecordsInput, SearchRecordsOutput, TagEntry,
+    ConsolePages, ExpiringDocumentSummary, FileHit, KnownUserEntry, OrientInput,
+    OrientLimitsOutput, OrientOutput, OrientSourceSummary, PrefixEntry, RecentDocumentSummary,
+    SearchFilesInput, SearchFilesOutput, SearchHit, SearchRecordsInput, SearchRecordsOutput,
+    TagEntry,
 };
 use crate::schema::{normalize_member_role, parse_opt_uuid};
+
+fn console_pages(deps: &ToolDeps) -> ConsolePages {
+    let page = |tab: &str| format!("{}/?tab={tab}", deps.options.public_base_url);
+    ConsolePages {
+        trash: page("trash"),
+        plugins: deps.sources.is_some().then(|| page("plugins")),
+        // The open requests are above the list of assistants.
+        requests: page("agents"),
+        assistants: page("agents"),
+        account: page("auth"),
+    }
+}
 
 pub async fn orient(
     deps: &ToolDeps,
     auth: &AuthUser,
     input: OrientInput,
 ) -> Result<CallToolResult, ServiceError> {
+    let scopes = auth.caller.scopes();
+    if scopes.has(AuthScope::VaultRead) && !scopes.has(AuthScope::ContextRead) {
+        return json_success(&OrientLimitsOutput {
+            level: my_level(&deps.access, &auth.caller).await?,
+            console_pages: console_pages(deps),
+        });
+    }
     require_scopes(auth, &[AuthScope::ContextRead])?;
     let space = SpaceName::try_optional(input.space.as_deref())?.map(SpaceName::into_inner);
     let recent_limit = input.recent_limit.unwrap_or(10);
@@ -187,7 +207,7 @@ pub async fn orient(
         expiring_soon,
         expiring_has_more: found.expiring_has_more,
         sources: None,
-        sources_console_url: None,
+        console_pages: console_pages(deps),
     };
 
     if auth.caller.scopes().has(AuthScope::SourcesRead) && deps.sources.is_some() {
@@ -223,9 +243,7 @@ pub async fn orient(
                 }
             })
             .collect();
-        let base = &deps.options.public_base_url;
         output.sources = Some(summaries);
-        output.sources_console_url = Some(format!("{base}/?tab=sources"));
     }
 
     json_success(&output)

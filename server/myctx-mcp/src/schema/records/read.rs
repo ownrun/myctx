@@ -99,6 +99,9 @@ pub struct GetRecordOutput {
     pub id: RecordUuid,
     /// The page for the person.
     pub console_url: String,
+    /// Where the person sees who opened it. Only for something sensitive that they own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub log_url: Option<String>,
     pub kind: RecordKind,
     pub space: String,
     pub prefix: RecordPrefix,

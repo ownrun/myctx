@@ -162,6 +162,14 @@ pub async fn load_my_level(tx: &mut UserTx) -> Result<RecordLevel, ServiceError>
         .validated("level")
 }
 
+/// [`load_my_level`] on its own.
+pub async fn my_level(
+    Access { pools }: &Access,
+    caller: &Caller,
+) -> Result<RecordLevel, ServiceError> {
+    load_my_level(&mut pools.begin_read_tx(caller).await?).await
+}
+
 /// Whether the person lets this assistant use only a selection of records and circles.
 pub async fn only_selected(
     Access { pools }: &Access,

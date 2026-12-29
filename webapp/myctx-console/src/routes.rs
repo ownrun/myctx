@@ -843,7 +843,7 @@ impl ConsoleRoute {
                 query: cleaned_query,
                 link: link.and_then(|s| RecordUuid::parse(s.trim()).ok()),
             },
-            Some("sources") => {
+            Some("plugins" | "sources") => {
                 let parsed_source = source.and_then(|raw| {
                     let trimmed = raw.trim();
                     if trimmed.eq_ignore_ascii_case("new") {
@@ -1400,6 +1400,46 @@ mod tests {
             Some("/login?provider=dex&fresh=1&return_to=%2F%3Fdraft%3Dtok123".to_string())
         );
         Ok(())
+    }
+
+    /// `console_pages` of `orient` and `log_url` of `get_record`.
+    #[test]
+    fn addresses_from_assistants_open_their_page() {
+        let id = RecordUuid::now_v7();
+        [
+            ("?tab=trash".into(), ConsoleRoute::Trash),
+            (
+                "?tab=plugins".into(),
+                ConsoleRoute::Settings(SettingsRoute::sources(None)),
+            ),
+            (
+                "?tab=agents".into(),
+                ConsoleRoute::Settings(SettingsRoute::agents(None)),
+            ),
+            (
+                "?tab=auth".into(),
+                ConsoleRoute::Settings(SettingsRoute::account()),
+            ),
+            (
+                format!("?document={id}&view=access"),
+                ConsoleRoute::Document {
+                    id,
+                    view: DocPanel::Access,
+                    hmode: HistoryMode::Diff,
+                    version: None,
+                    compare_from: None,
+                },
+            ),
+            (
+                format!("?file={id}&view=access"),
+                ConsoleRoute::File {
+                    id,
+                    view: DocPanel::Access,
+                },
+            ),
+        ]
+        .into_iter()
+        .for_each(|(search, page)| assert_eq!(ConsoleRoute::from_search(&search), page));
     }
 
     #[test]

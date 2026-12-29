@@ -80,10 +80,9 @@ impl ServiceErrorMcpExt for ServiceError {
                 ..
             }
         ) {
-            envelope
-                .error
-                .message
-                .push_str(" Call `orient` to view `allowed_spaces` and `effective_scopes`.");
+            envelope.error.message.push_str(
+                " With `context:read`, `orient` returns `allowed_spaces` and `effective_scopes`.",
+            );
         }
         let json = serde_json::to_string(&envelope).unwrap_or_else(|_| {
             r#"{"error":{"code":"INTERNAL_ERROR","message":"An internal server error occurred."}}"#
@@ -220,7 +219,7 @@ impl MyctxMcpServer {
 impl MyctxMcpServer {
     #[tool(
         name = "orient",
-        description = "Call once at start to list spaces, circles, prefixes, tags, recent documents, expirations and sources.",
+        description = "Call once at start to list spaces, circles, prefixes, tags, recent documents, expirations, sources and pages for the person.",
         annotations(
             title = "Orient",
             read_only_hint = true,
@@ -426,7 +425,7 @@ impl MyctxMcpServer {
 
     #[tool(
         name = "manage_assistant",
-        description = "Only when asked: change what you may do (`set_access`, the person allows it at `approval_url`). The rest gives a link for them.",
+        description = "Only when asked: change what you may do. The person allows it at `approval_url`. For other assistants, approvals and sign-ins give them the pages in `orient`.",
         annotations(
             title = "Manage Assistants",
             read_only_hint = false,

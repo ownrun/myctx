@@ -647,7 +647,7 @@ pub async fn an_assistant_cannot_tell(env: &TestServer) -> Result<()> {
         // The links differ, and only 5 can be open.
         if matches!((kind, sensitive), (RecordKind::Document, true)) {
             for id in [id, never] {
-                let limits = json!({ "action": "set_access", "selected_only": true, "record_ids": [id], "reason": "test" });
+                let limits = json!({ "selected_only": true, "record_ids": [id], "reason": "test" });
                 env.tool_err(&jwt, "manage_assistant", limits, "PERSON_REQUIRED")
                     .await?;
             }

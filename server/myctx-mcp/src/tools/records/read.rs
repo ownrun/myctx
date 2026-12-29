@@ -166,9 +166,12 @@ pub async fn get_record(
         Some(RecordLinks { outgoing, incoming })
     };
 
+    let console_url = console_url(deps, rec.kind, rec.id);
     let document = GetRecordOutput {
         id: rec.id,
-        console_url: console_url(deps, rec.kind, rec.id),
+        log_url: (rec.sensitive && rec.my_access.is_owner())
+            .then(|| format!("{console_url}&view=access")),
+        console_url,
         kind: rec.kind,
         space: rec.space.into_inner(),
         prefix: rec.prefix,

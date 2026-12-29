@@ -254,12 +254,12 @@ pub async fn result_of(env: &TestServer, jwt: &str, tool: &str, refused: &Value)
 
 /// The other arguments do not matter, but the schema wants some of them.
 fn only_result(tool: &str, refused: &Value) -> Value {
-    let action = match tool {
-        "manage_assistant" => "list",
-        "manage_record_access" => "leave",
-        _ => "archive",
-    };
-    let mut call = json!({ "action": action, "reason": "test", "request_id": request_id(refused) });
+    let mut call = json!({ "reason": "test", "request_id": request_id(refused) });
+    match tool {
+        "manage_assistant" => {}
+        "manage_record_access" => call["action"] = json!("leave"),
+        _ => call["action"] = json!("archive"),
+    }
     if tool == "manage_circle" {
         call["circle"] = json!("vaults");
     }
@@ -540,92 +540,19 @@ pub async fn asking_for_a_change(env: &TestServer) -> Result<()> {
     Ok(())
 }
 
-/// An assistant can ask for other limits of its own. For everything else it gets only a link to the page.
+/// An assistant can ask for other limits of its own.
 pub async fn asking_about_assistants(env: &TestServer) -> Result<()> {
     let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
     let id = add(env, RecordKind::Document, "Alarm").await?;
     let tool = "manage_assistant";
-    let call = |action: &str| json!({ "action": action, "reason": "test" });
+    let call = || json!({ "reason": "test" });
     let ask = async |args: &Value| {
         env.tool_err(&jwt, tool, args.clone(), "PERSON_REQUIRED")
             .await
     };
 
-    // The link is the same for what does not exist.
-    let (other, missing) = ("0".repeat(64), RecordUuid::now_v7());
-    env.tool_ok(&jwt, "orient", json!({})).await?;
-    let own = json_str(&alice.get_json("/api/agents").await?[0], "id")?.to_string();
-    for (action, more, page) in [
-        ("list", json!({}), "tab=agents".to_string()),
-        (
-            "end_approvals",
-            json!({}),
-            format!("tab=agents&agent={own}"),
-        ),
-        (
-            "end_approvals",
-            json!({ "assistant": other }),
-            format!("tab=agents&agent={other}"),
-        ),
-        // It cannot know the ID of another one.
-        (
-            "end_approvals",
-            json!({ "assistant": "Pi" }),
-            "tab=agents".into(),
-        ),
-        (
-            "set_access",
-            json!({ "assistant": "Pi", "level": "find" }),
-            "tab=agents".into(),
-        ),
-        (
-            "set_access",
-            json!({ "assistant": " ", "level": "find" }),
-            "tab=agents".into(),
-        ),
-        (
-            "set_access",
-            json!({ "assistant": other, "level": "find" }),
-            format!("tab=agents&agent={other}"),
-        ),
-        (
-            "list_reads",
-            json!({ "record_id": id }),
-            format!("document={id}"),
-        ),
-        (
-            "list_reads",
-            json!({ "record_id": missing }),
-            format!("document={missing}"),
-        ),
-        ("list_sign_ins", json!({}), "tab=auth".into()),
-        ("sign_out", json!({}), "tab=auth".into()),
-    ] {
-        let mut args = call(action);
-        args.as_object_mut()
-            .context("arguments")?
-            .extend(more.as_object().context("arguments")?.clone());
-        let link = env.tool_ok(&jwt, tool, args).await?;
-        assert_eq!(
-            link["console_url"],
-            env.url(&format!("/?{page}")),
-            "{action}"
-        );
-        assert_eq!(
-            link.as_object().map(serde_json::Map::len),
-            Some(2),
-            "{link}"
-        );
-    }
-    env.tool_err(&jwt, tool, call("list_reads"), "INVALID_INPUT")
-        .await?;
-    let mut approvals = call("end_approvals");
-    approvals["record_id"] = json!(id);
-    env.tool_err(&jwt, tool, approvals, "INVALID_INPUT").await?;
-    assert_eq!(alice.get_json("/api/questions").await?, json!([]));
-
     // The page shows the old and the new limits. What is left out stays.
-    let mut limits = call("set_access");
+    let mut limits = call();
     env.tool_err(&jwt, tool, limits.clone(), "INVALID_INPUT")
         .await?;
     limits["level"] = json!("edit");
@@ -672,7 +599,7 @@ pub async fn asking_about_assistants(env: &TestServer) -> Result<()> {
         ("record_ids", json!(hidden), None),
         ("record_ids", json!(missing), Some(missing.to_string())),
     ] {
-        let mut limits = call("set_access");
+        let mut limits = call();
         limits[field] = json!([name]);
         let refused = ask(&limits).await?;
         let details = refused["error"]["details"].as_object().context("details")?;
@@ -688,13 +615,13 @@ pub async fn asking_about_assistants(env: &TestServer) -> Result<()> {
         }
     }
     // Another order is the same request.
-    let mut several = call("set_access");
+    let mut several = call();
     several["circles"] = json!(["vaults", "family"]);
     let first = question(&ask(&several).await?)?;
     several["circles"] = json!(["family", "vaults", "family"]);
     assert_eq!(question(&ask(&several).await?)?, first);
     // A selection does not go together with everything.
-    let mut both = call("set_access");
+    let mut both = call();
     both["selected_only"] = json!(false);
     both["circles"] = json!(["vaults"]);
     env.tool_err(&jwt, tool, both, "INVALID_INPUT").await?;
@@ -708,9 +635,7 @@ pub async fn asking_for_another_level(env: &TestServer) -> Result<()> {
     env.tool_ok(&jwt, "orient", json!({})).await?;
     let own = json_str(&alice.get_json("/api/agents").await?[0], "id")?.to_string();
     let agent = format!("/api/agents/{own}");
-    let wanted = json!({
-        "action": "set_access", "assistant": own, "level": "edit", "reason": "test"
-    });
+    let wanted = json!({ "level": "edit", "reason": "test" });
     for (selected, records, stays) in [
         (
             true,

@@ -562,10 +562,6 @@ pub async fn sources_ui_and_sync(
 
     // Verify `orient` folded sources + `manage_source(sync/update)` (per-user isolated)
     let alice_orient_src = env.tool_ok(&alice_jwt, "orient", json!({})).await?;
-    assert_eq!(
-        alice_orient_src["sources_console_url"],
-        format!("{}/?tab=sources", env.base_url)
-    );
     assert_eq!(json_arr(&alice_orient_src, "sources")?.len(), 1);
     assert_eq!(alice_orient_src["sources"][0]["kind"], "imap");
     assert!(alice_orient_src["sources"][0].get("password").is_none());

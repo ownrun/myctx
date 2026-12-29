@@ -117,6 +117,25 @@ pub struct KnownUserEntry {
     pub name: String,
 }
 
+/// Where the person sees or does what the assistant cannot. The same for everybody, so it tells the assistant nothing.
+#[derive(Debug, Serialize)]
+pub struct ConsolePages {
+    pub trash: String,
+    /// Missing if the server has them turned off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plugins: Option<String>,
+    pub requests: String,
+    pub assistants: String,
+    pub account: String,
+}
+
+/// All that `orient` returns without `context:read`. It does not say that there is a selection.
+#[derive(Debug, Serialize)]
+pub struct OrientLimitsOutput {
+    pub level: RecordLevel,
+    pub console_pages: ConsolePages,
+}
+
 #[derive(Debug, Serialize)]
 pub struct OrientOutput {
     /// The person that the assistant works for.
@@ -142,8 +161,7 @@ pub struct OrientOutput {
     pub expiring_has_more: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sources: Option<Vec<OrientSourceSummary>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub sources_console_url: Option<String>,
+    pub console_pages: ConsolePages,
 }
 
 #[derive(Debug, Serialize)]

@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use anyhow::{Context, Result};
 use http::{StatusCode, header};
 use myctx_test_support::fixtures::{
@@ -338,12 +340,12 @@ pub async fn unidentified_apps(env: &TestServer) -> Result<()> {
         ("manage_record", mark(&[document, alone]), &*page),
         (
             "manage_assistant",
-            json!({ "action": "set_access", "level": "read", "reason": "test" }),
+            json!({ "level": "read", "reason": "test" }),
             limits,
         ),
         (
             "manage_assistant",
-            json!({ "action": "set_access", "circles": ["nothing-here"], "reason": "test" }),
+            json!({ "circles": ["nothing-here"], "reason": "test" }),
             limits,
         ),
     ] {
@@ -776,7 +778,7 @@ pub async fn editing_below_its_level(env: &TestServer) -> Result<()> {
         assert_eq!(files().await?, [json!(other)]);
 
         // It can still ask for a higher level.
-        let more = json!({ "action": "set_access", "level": "edit", "reason": "test" });
+        let more = json!({ "level": "edit", "reason": "test" });
         let asked = env
             .tool_err(&jwt, "manage_assistant", more, "PERSON_REQUIRED")
             .await?;
@@ -784,6 +786,69 @@ pub async fn editing_below_its_level(env: &TestServer) -> Result<()> {
         let now = env.tool_ok(&jwt, "orient", json!({})).await?;
         assert_eq!(now["level"], "edit");
     }
+    Ok(())
+}
+
+/// Every assistant gets the addresses of the pages. With only `vault:read` it learns nothing else but its level.
+pub async fn pages_for_the_person(env: &TestServer) -> Result<()> {
+    let (alice, bob) = (env.alice_web().await?, env.bob_jwt()?);
+    let Records {
+        document, alone, ..
+    } = sensitive_records(env).await?;
+    // By default a sign-in needs `context:read`. This server also takes one for files, and has no plugins.
+    let mut config = (*env.config).clone();
+    config.auth.external_as.required_scopes = vec!["vault:read".into()];
+    let config = Arc::new(config);
+    let files = alice_with(env, "files", "vault:read")?;
+    let orient = async || {
+        env.tool_on_replica(config.clone(), &files, "orient", json!({}))
+            .await
+    };
+    let first = orient().await?;
+    let mut pages = first["console_pages"].clone();
+    assert_eq!(pages["trash"], env.url("/?tab=trash"));
+    assert_eq!(first, json!({ "level": "edit", "console_pages": pages }));
+
+    // It does not learn that there is a selection now.
+    let path = format!("/api/agents/{}", json_str(&agent(&alice).await?, "id")?);
+    let limits = json!({
+        "revision": 0, "selected": true, "level": "find", "records": [document], "circles": []
+    });
+    alice.put_status(&path, limits, StatusCode::OK).await?;
+    assert_eq!(
+        orient().await?,
+        json!({ "level": "find", "console_pages": pages })
+    );
+    let unidentified = alice_with(env, "", "context:read")?;
+    let found = env.tool_ok(&unidentified, "orient", json!({})).await?;
+    pages["plugins"] = json!(env.url("/?tab=plugins"));
+    assert_eq!(found["console_pages"], pages);
+
+    // The owner gets the address of the log without an approval.
+    let ordinary = env
+        .add_document(env.alice_id, &env.alice_space, "Trip", false)
+        .await?;
+    let jwt = env.alice_jwt()?;
+    let get = async |jwt: &str, id| env.tool_ok(jwt, "get_record", json!({ "id": id })).await;
+    for (kind, id) in [("document", document), ("file", alone)] {
+        let read = get(&jwt, id).await?;
+        assert_eq!(read["needs_approval"], true, "{read}");
+        let log = env.url(&format!("/?{kind}={id}&view=access"));
+        assert_eq!(read["log_url"], log, "{read}");
+    }
+    let read = get(&jwt, ordinary).await?;
+    assert!(read.get("log_url").is_none(), "{read}");
+
+    // Somebody who only reads it cannot see the log, so they get no address.
+    let share = json!({
+        "action": "add_member", "id": ordinary, "member": env.bob_role, "role": "read", "reason": "test"
+    });
+    env.tool_ok(&jwt, "manage_record_access", share).await?;
+    alice.set_sensitive(&ordinary.to_string(), true).await?;
+    assert!(get(&jwt, ordinary).await?["log_url"].is_string());
+    let read = get(&bob, ordinary).await?;
+    assert_eq!(read["sensitive"], true, "{read}");
+    assert!(read.get("log_url").is_none(), "{read}");
     Ok(())
 }
 
@@ -916,9 +981,7 @@ pub async fn working_on_a_selection(env: &TestServer) -> Result<()> {
     assert_eq!(alice.get_json("/api/questions").await?, json!([]));
     env.tool_err(&jwt, "manage_record", delete(second), "PERSON_REQUIRED")
         .await?;
-    let mut all = json!({
-        "action": "set_access", "selected_only": false, "level": "read", "reason": "test"
-    });
+    let mut all = json!({ "selected_only": false, "level": "read", "reason": "test" });
     let read = env
         .tool_err(&jwt, "manage_assistant", all.clone(), "PERSON_REQUIRED")
         .await?;

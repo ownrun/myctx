@@ -150,6 +150,11 @@ async fn unidentified_apps() -> Result<()> {
 }
 
 #[tokio::test]
+async fn pages_for_the_person() -> Result<()> {
+    with_server(async |env| approvals::pages_for_the_person(env).await).await
+}
+
+#[tokio::test]
 async fn assistants_of_a_record() -> Result<()> {
     with_server(async |env| approvals::assistants_of_a_record(env).await).await
 }

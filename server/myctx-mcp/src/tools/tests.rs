@@ -99,10 +99,10 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
     let ctx_rw = auth_with_scopes(&[AuthScope::ContextRead, AuthScope::ContextWrite])?;
     let vault_read = auth_with_scopes(&[AuthScope::VaultRead])?;
 
-    // 1. orient / search_records / get_record require context:read
+    // 1. search_records / get_record require context:read, and orient that or vault:read
     let err = orient(
         &deps,
-        &vault_read,
+        &auth_with_scopes(&[AuthScope::SourcesRead])?,
         OrientInput {
             space: None,
             recent_limit: None,
@@ -112,7 +112,7 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
     )
     .await
     .err()
-    .context("orient must reject vault-only token")?;
+    .context("orient must reject a token without a scope for reading")?;
     assert_insufficient_scope(err, &["context:read"])?;
 
     let err = search_records(
@@ -235,7 +235,7 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
         manage_assistant(
             &deps,
             &sources,
-            serde_json::from_value(without("list", "circle"))?,
+            serde_json::from_value(json!({ "reason": "test", "request_id": Uuid::now_v7() }))?,
         )
         .await,
     ];
