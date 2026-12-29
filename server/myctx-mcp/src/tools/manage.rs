@@ -1,10 +1,10 @@
 //! `manage_record`: archive, restore, move and mark documents and files as sensitive, and bring back earlier versions.
+use myctx_access::circles::{MoveRecordsParams, move_records};
+use myctx_access::rights::{RecordChange, RecordsToChange};
 use myctx_caller::{AuthUser, ServiceError};
-use myctx_store::circles::{MoveRecordsParams, move_records};
-use myctx_store::documents::archive::archive_records;
-use myctx_store::files::restore_version;
-use myctx_store::set_sensitive;
-use myctx_store::sharing::{RecordChange, RecordsToChange};
+use myctx_records::documents::archive::archive_records;
+use myctx_records::files::restore_version;
+use myctx_records::sensitive::set_sensitive;
 use myctx_types::{AssistantAction, AuditReason, AuthScope, SpaceName};
 use rmcp::model::CallToolResult;
 

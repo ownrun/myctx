@@ -157,7 +157,7 @@ pub async fn open_approved(
 
 /// [`open_approved`] in the transaction of the caller. It needs a transaction that can write, and locks the
 /// approval, so call it after a save. With an approval, a version that is not there is `NOT_FOUND`.
-pub(crate) async fn open_approved_in_tx(
+pub async fn open_approved_in_tx(
     tx: &mut UserTx,
     id: RecordOrVersionUuid,
     version: Option<i32>,
@@ -212,7 +212,7 @@ pub(crate) async fn open_approved_in_tx(
 }
 
 /// Log that somebody opened a version of a sensitive record in the console.
-pub(crate) async fn log_opened(tx: &mut UserTx, version: VersionUuid) -> Result<(), ServiceError> {
+pub async fn log_opened(tx: &mut UserTx, version: VersionUuid) -> Result<(), ServiceError> {
     sqlx::query("SELECT context.log_opened($1)")
         .bind(version.as_uuid())
         .execute(&mut **tx)
@@ -479,7 +479,7 @@ pub async fn approvals(
     approvals_in_tx(&mut pools.begin_read_tx(caller).await?, agent, limit).await
 }
 
-pub(crate) async fn approvals_in_tx(
+pub async fn approvals_in_tx(
     tx: &mut UserTx,
     agent: &AgentId,
     limit: Option<u32>,
@@ -550,7 +550,7 @@ pub async fn end_decisions(
         .await
 }
 
-pub(crate) async fn end(
+pub async fn end(
     tx: &mut UserTx,
     agent: &AgentId,
     decided: Decided,

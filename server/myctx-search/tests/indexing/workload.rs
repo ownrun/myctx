@@ -1,17 +1,18 @@
 //! Measure work in the caller's transaction. Wall time is diagnostic only.
 use anyhow::Result;
+use myctx_access::circles::{CircleDetailOptions, load_circle_detail};
+use myctx_access::{MemberOrder, load_my_circles};
 use myctx_caller::Caller;
 use myctx_core::tx::UserTx;
 use myctx_core::{Keys, from_sqlx};
 use myctx_database_tests::{enroll_embeddings, store_blob};
+use myctx_records::sensitive::set_sensitive_in_tx;
 use myctx_search::documents::{
     DocumentSortOrder, SEARCH_CANDIDATES, SearchDocumentsQuery, load_file_counts,
     load_search_previews, query_lexical_in_tx, relations,
 };
 use myctx_search::files::{FileFilter, FileSearch, browse_files_in_tx};
 use myctx_search::shared::shared_with_in_tx;
-use myctx_store::circles::{CircleDetailOptions, load_circle_detail};
-use myctx_store::{MemberOrder, load_my_circles, set_sensitive_in_tx};
 use myctx_types::{
     CircleName, EffectiveScopes, FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION, PageNumber,
     RecordUuid, SnippetSegment, SpaceName,

@@ -2874,6 +2874,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "myctx-access"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "jiff",
+ "myctx-caller",
+ "myctx-core",
+ "myctx-types",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "uuid",
+]
+
+[[package]]
 name = "myctx-admin"
 version = "0.2.0"
 dependencies = [
@@ -2939,9 +2954,9 @@ dependencies = [
  "myctx-keyfiles",
  "myctx-oauth",
  "myctx-options",
+ "myctx-records",
  "myctx-search",
  "myctx-sources",
- "myctx-store",
  "myctx-test-support",
  "myctx-types",
  "myctx-wire",
@@ -3032,6 +3047,7 @@ name = "myctx-caller"
 version = "0.2.0"
 dependencies = [
  "anyhow",
+ "jiff",
  "myctx-types",
  "secrecy",
  "serde",
@@ -3179,12 +3195,13 @@ dependencies = [
  "futures-util",
  "jiff",
  "jiff-sqlx",
+ "myctx-access",
  "myctx-blobs",
  "myctx-caller",
  "myctx-config",
  "myctx-core",
  "myctx-database-tests",
- "myctx-store",
+ "myctx-records",
  "myctx-types",
  "rand 0.10.5",
  "rstest",
@@ -3217,6 +3234,7 @@ dependencies = [
  "http-range-header",
  "jiff",
  "jsonwebtoken",
+ "myctx-access",
  "myctx-blobs",
  "myctx-caller",
  "myctx-config",
@@ -3224,10 +3242,10 @@ dependencies = [
  "myctx-files",
  "myctx-keyfiles",
  "myctx-oauth",
+ "myctx-records",
  "myctx-sealing",
  "myctx-search",
  "myctx-sources",
- "myctx-store",
  "myctx-types",
  "myctx-wire",
  "percent-encoding",
@@ -3282,16 +3300,17 @@ dependencies = [
  "base64 0.23.1",
  "http",
  "jiff",
+ "myctx-access",
  "myctx-blobs",
  "myctx-caller",
  "myctx-config",
  "myctx-core",
  "myctx-files",
  "myctx-oauth",
+ "myctx-records",
  "myctx-sealing",
  "myctx-search",
  "myctx-sources",
- "myctx-store",
  "myctx-types",
  "rmcp",
  "rstest",
@@ -3365,6 +3384,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "myctx-records"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "hex",
+ "jiff",
+ "jiff-sqlx",
+ "myctx-access",
+ "myctx-caller",
+ "myctx-core",
+ "myctx-types",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "sqlx",
+ "thiserror 2.0.24",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "myctx-sealing"
 version = "0.2.0"
 dependencies = [
@@ -3395,12 +3435,13 @@ dependencies = [
  "hex",
  "jiff",
  "jiff-sqlx",
+ "myctx-access",
  "myctx-caller",
  "myctx-core",
  "myctx-database-tests",
  "myctx-keyfiles",
+ "myctx-records",
  "myctx-sealing",
- "myctx-store",
  "myctx-types",
  "reqwest",
  "rstest",
@@ -3453,26 +3494,6 @@ dependencies = [
  "uuid",
  "webpki-roots",
  "zeroize",
-]
-
-[[package]]
-name = "myctx-store"
-version = "0.2.0"
-dependencies = [
- "anyhow",
- "hex",
- "jiff",
- "jiff-sqlx",
- "myctx-caller",
- "myctx-core",
- "myctx-types",
- "serde",
- "serde_json",
- "sha2 0.11.3",
- "sqlx",
- "thiserror 2.0.24",
- "tracing",
- "uuid",
 ]
 
 [[package]]

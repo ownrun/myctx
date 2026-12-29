@@ -1,32 +1,24 @@
 //! Files: records whose contents are in the file store.
 
 use jiff::Timestamp;
+use myctx_access::approvals::{ApprovedRecord, log_opened, open_approved_in_tx};
+use myctx_access::rights::check_assistant;
+use myctx_access::sharing::RecordName;
+use myctx_access::{access_role, is_sensitive};
 use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_core::db::DbPools;
 use myctx_core::keys::sealed;
 use myctx_core::tx::UserTx;
-use myctx_core::{Keys, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
+use myctx_core::{Keys, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx, to_raw_uuids};
 use myctx_types::{
     AclRole, FileStorageKind, RecordOrVersionUuid, RecordPrefix, RecordUuid, Sha256Hex, SpaceName,
     UploadFilename, VersionUuid,
 };
-use serde::Deserialize;
 use sqlx::Row;
 use sqlx::postgres::PgRow;
 use sqlx::types::Json;
 
-use crate::approvals::{ApprovedRecord, log_opened, open_approved_in_tx};
 use crate::documents::archive::check_edit;
-use crate::sharing::check_assistant;
-use crate::{access_role, is_sensitive};
-
-/// A document or file by name, where the rest does not matter.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct RecordName {
-    pub id: RecordUuid,
-    pub title: String,
-    pub sensitive: bool,
-}
 
 /// A file with one of its versions.
 #[derive(Debug, Clone)]
@@ -292,70 +284,67 @@ pub async fn load_document_files(
     Ok((files, has_more))
 }
 
-/// People and circles that can see a document but not a file on it. Empty for a caller who may not share the file.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct CannotSee {
-    pub members: Vec<myctx_types::Username>,
-    pub circles: Vec<myctx_types::CircleName>,
+/// A file on a document.
+#[derive(Debug, Clone)]
+pub struct AttachedRecord {
+    pub record: RecordName,
+    pub revision: i32,
+    pub archived: bool,
+    /// The titles of the other documents it is attached to, as far as the caller can see them.
+    pub also_on: Vec<String>,
+    /// The other people and the circles that it is shared with.
+    pub shared_with: Vec<String>,
 }
 
-/// Call it in the transaction that attaches the file, so that a saved file never ends in an error.
-pub async fn cannot_see(
-    tx: &mut UserTx,
+/// The files on a document that the caller owns. The console offers to change them too.
+pub async fn own_attached(
+    pools: &DbPools,
+    caller: &Caller,
     document: RecordUuid,
-    file: RecordUuid,
-) -> Result<CannotSee, ServiceError> {
-    load_cannot_see(tx, document, Some(file), None).await
+) -> Result<Vec<AttachedRecord>, ServiceError> {
+    own_attached_in_tx(&mut pools.begin_read_tx(caller).await?, &[document]).await
 }
 
-/// The same for an ordinary file that a link will add to this space, because the link itself cannot tell.
-pub async fn cannot_see_new(
+/// The files on any of the documents that the caller owns.
+pub(crate) async fn own_attached_in_tx(
     tx: &mut UserTx,
-    document: RecordUuid,
-    space: &str,
-) -> Result<CannotSee, ServiceError> {
-    load_cannot_see(tx, document, None, Some(space)).await
-}
-
-async fn load_cannot_see(
-    tx: &mut UserTx,
-    document: RecordUuid,
-    file: Option<RecordUuid>,
-    space: Option<&str>,
-) -> Result<CannotSee, ServiceError> {
-    let row = sqlx::query(
-        "WITH asks AS MATERIALIZED (
-           SELECT CASE WHEN $2::uuid IS NULL THEN context.has_scope('sharing:write') AND context.my_level('file') >= 3
-             ELSE context.may_share($2) END AS allowed
-         ), shown AS MATERIALIZED (
-           SELECT f.circle::text FROM context.record_circles f WHERE f.record_id = $2 UNION SELECT $3::text
-         )
-         SELECT ARRAY(
-           SELECT u.username::text FROM context.record_members d JOIN context.user_directory u ON u.id = d.user_id
-           WHERE d.record_id = $1 AND (SELECT allowed FROM asks) AND d.user_id <> context.acting_user_id()
-             AND NOT EXISTS (SELECT FROM context.record_members f WHERE f.record_id = $2 AND f.user_id = d.user_id)
-             AND NOT EXISTS (SELECT FROM shown f
-                             JOIN context.circles c ON c.name = f.circle AND c.archived_at IS NULL
-                             JOIN context.circle_members m ON m.circle = c.name
-                             WHERE m.user_id = d.user_id)
-           ORDER BY u.username) AS members,
-         ARRAY(
-           SELECT d.circle::text FROM context.record_circles d WHERE d.record_id = $1 AND (SELECT allowed FROM asks)
-             AND NOT EXISTS (SELECT FROM shown f WHERE f.circle = d.circle)
-             -- A circle that the caller is not in is not among their circles, but still counts.
-             AND NOT EXISTS (SELECT FROM context.circles c WHERE c.name = d.circle AND c.archived_at IS NOT NULL)
-           ORDER BY d.circle) AS circles",
+    documents: &[RecordUuid],
+) -> Result<Vec<AttachedRecord>, ServiceError> {
+    sqlx::query(
+        "SELECT r.id, r.title, r.sensitive, r.revision, r.archived_at IS NOT NULL AS archived,
+                ARRAY(SELECT d.title::text FROM context.record_links o JOIN context.records d ON d.id = o.from_id
+                      WHERE o.to_id = r.id AND o.relation = 'attachment' AND d.id <> ALL($1)
+                      ORDER BY lower(d.title), d.id) AS also_on,
+                ARRAY(SELECT u.username::text FROM context.record_members m
+                      JOIN context.user_directory u ON u.id = m.user_id
+                      WHERE m.record_id = r.id AND m.user_id <> context.acting_user_id() ORDER BY 1)
+                || ARRAY(SELECT c.circle::text FROM context.record_circles c
+                         WHERE c.record_id = r.id ORDER BY 1) AS shared_with
+         FROM context.records r
+         WHERE context.my_record_access(r.id) = 3 AND r.id IN (
+           SELECT l.to_id FROM context.record_links l
+           WHERE l.from_id = ANY($1) AND l.relation = 'attachment')
+         ORDER BY lower(r.title), r.id",
     )
-    .bind(document.as_uuid())
-    .bind(file.map(RecordUuid::into_uuid))
-    .bind(space)
-    .fetch_one(&mut **tx)
+    .bind(to_raw_uuids(documents))
+    .fetch_all(&mut **tx)
     .await
-    .map_err(from_sqlx)?;
-    Ok(CannotSee {
-        members: row.validated_vec("members")?,
-        circles: row.validated_vec("circles")?,
+    .map_err(from_sqlx)?
+    .into_iter()
+    .map(|row| {
+        Ok(AttachedRecord {
+            record: RecordName {
+                id: row.entity_uuid("id")?,
+                title: row.get("title"),
+                sensitive: row.get("sensitive"),
+            },
+            revision: row.get("revision"),
+            archived: row.get("archived"),
+            also_on: row.get("also_on"),
+            shared_with: row.get("shared_with"),
+        })
     })
+    .collect()
 }
 
 /// Make an earlier version the current one, as a new version. A file keeps its name and description, but the ending

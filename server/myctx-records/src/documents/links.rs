@@ -1,14 +1,12 @@
 //! Links between documents.
 use jiff::Timestamp;
+use myctx_access::sharing::{CannotSee, cannot_see};
 use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_core::db::DbPools;
 use myctx_core::tx::UserTx;
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 use myctx_types::{AuthScope, LinkRelation, RecordKind, RecordLevel, RecordUuid, SpaceName};
 use sqlx::Row;
-
-use crate::files::{CannotSee, cannot_see};
-use crate::lock_active_document_for_share;
 
 /// Typed directional link row joined with its target/source document metadata.
 #[derive(Debug, Clone)]
@@ -130,6 +128,33 @@ pub async fn load_document_links_by_dir(
         .collect::<Result<Vec<_>, ServiceError>>()?;
 
     Ok((outgoing, incoming))
+}
+
+/// Lock a document row `FOR SHARE` (after write access is confirmed) to serialize against concurrent
+/// archive or space move. Fails closed with `DocumentArchived` if archived or `WriteAccessDenied` if vanished.
+async fn lock_active_document_for_share(
+    tx: &mut UserTx,
+    document_id: RecordUuid,
+    archived_msg: &'static str,
+) -> Result<(), ServiceError> {
+    let locked_active: Option<bool> = sqlx::query_scalar(
+        "SELECT archived_at IS NULL FROM context.records WHERE id = $1::uuid FOR SHARE",
+    )
+    .bind(document_id.as_uuid())
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(from_sqlx)?;
+    match locked_active {
+        Some(true) => Ok(()),
+        Some(false) => Err(ServiceError::tool(
+            ErrorCode::DocumentArchived,
+            archived_msg,
+        )),
+        None => Err(ServiceError::tool(
+            ErrorCode::WriteAccessDenied,
+            "Write access to this document is no longer available.",
+        )),
+    }
 }
 
 async fn require_document_visible(

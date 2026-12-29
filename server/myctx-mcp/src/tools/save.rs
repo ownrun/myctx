@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use myctx_caller::{AuthUser, Caller, ErrorCode, ServiceError};
-use myctx_store::documents::save::{
+use myctx_records::documents::save::{
     DocumentFields, RecordPatch, SavedDocument, UpdateDocumentParams, UpsertDocumentParams,
     update_document, upsert_document,
 };

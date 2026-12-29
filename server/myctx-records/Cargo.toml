@@ -1,14 +1,15 @@
 [package]
-name = "myctx-store"
+name = "myctx-records"
 version = { workspace = true }
 edition = { workspace = true }
 license = { workspace = true }
-description = "Records of myctx and who may open them, with row-level security in PostgreSQL"
+description = "Documents and files of myctx, and every change of them"
 
 [dependencies]
 hex = { workspace = true }
 jiff = { workspace = true }
 jiff-sqlx = { workspace = true }
+myctx-access = { workspace = true }
 myctx-caller = { workspace = true }
 myctx-core = { workspace = true }
 myctx-types = { workspace = true }

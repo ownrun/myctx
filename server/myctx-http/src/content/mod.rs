@@ -13,7 +13,8 @@ mod upload;
 use std::sync::Arc;
 
 use axum::routing::get;
-use myctx_store::files::{FileRow, RecordName};
+use myctx_access::sharing::RecordName;
+use myctx_records::files::FileRow;
 use myctx_types::FileStorageKind;
 
 pub(crate) use self::document::reload_first;

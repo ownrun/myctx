@@ -9,10 +9,11 @@ use myctx_types::{AclRole, CircleAccess, CircleName, RecordUuid, SpaceName, User
 use serde_json::{Value, json};
 use sqlx::Row;
 
-use crate::sharing::{
-    ChangedRecords, FileToShare, OwnedRecord, RecordChange, RecordsToChange, check_assistant,
-    check_assistant_all, check_seen, files_by_share, lock_approvals, lock_owned,
+use crate::rights::{
+    ChangedRecords, OwnedRecord, RecordChange, RecordsToChange, check_assistant,
+    check_assistant_all, check_seen, lock_owned,
 };
+use crate::sharing::{FileToShare, files_by_share, lock_approvals};
 use crate::{
     DocumentCircleRow, DocumentMemberRow, MemberOrder, check_access_each, check_access_once,
     is_sensitive, load_document_acl_rows, resolve_enabled_user_id,
@@ -704,7 +705,7 @@ pub async fn update_circle(
         .await
 }
 
-pub(crate) async fn archive_circle(
+pub async fn archive_circle(
     tx: &mut UserTx,
     name: &CircleName,
     archive: bool,
@@ -768,7 +769,7 @@ pub async fn set_circle_archived(
         .await
 }
 
-pub(crate) async fn add_to_circle(
+pub async fn add_to_circle(
     tx: &mut UserTx,
     params: &InviteCircleMemberParams,
 ) -> Result<(), ServiceError> {
@@ -834,7 +835,7 @@ pub async fn invite_circle_member(
         .await
 }
 
-pub(crate) async fn change_circle_role(
+pub async fn change_circle_role(
     tx: &mut UserTx,
     caller_user_id: UserId,
     circle: &CircleName,
@@ -1021,7 +1022,7 @@ pub(crate) async fn fetch_document_access_meta(
     Ok((row.opt_timestamp("archived_at"), row.get("my_access")))
 }
 
-pub(crate) async fn require_document_owner(
+pub async fn require_document_owner(
     tx: &mut UserTx,
     document_id: RecordUuid,
     owner_msg: &'static str,
@@ -1031,7 +1032,7 @@ pub(crate) async fn require_document_owner(
     check_assistant(tx, document_id, true).await
 }
 
-pub(crate) async fn require_owner(
+async fn require_owner(
     tx: &mut UserTx,
     document_id: RecordUuid,
     owner_msg: &'static str,
@@ -1205,7 +1206,7 @@ pub async fn add_document_member(
         .await
 }
 
-pub(crate) async fn change_member_role(
+pub async fn change_member_role(
     tx: &mut UserTx,
     caller_user_id: UserId,
     document_id: RecordUuid,
@@ -1323,7 +1324,7 @@ pub async fn remove_document_member(
 }
 
 /// Returns whether the record is sensitive.
-pub(crate) async fn leave(tx: &mut UserTx, document_id: RecordUuid) -> Result<bool, ServiceError> {
+pub async fn leave(tx: &mut UserTx, document_id: RecordUuid) -> Result<bool, ServiceError> {
     fetch_document_access_meta(tx, document_id).await?;
     check_assistant(tx, document_id, true).await?;
     let sensitive = is_sensitive(tx, document_id).await?;
@@ -1463,7 +1464,7 @@ pub async fn link_document_circle(
         .await
 }
 
-pub(crate) async fn change_circle_access(
+pub async fn change_circle_access(
     tx: &mut UserTx,
     document_id: RecordUuid,
     circle: &CircleName,
@@ -1624,7 +1625,7 @@ pub async fn move_records(
     Ok(out)
 }
 
-pub(crate) async fn move_records_in_tx(
+pub async fn move_records_in_tx(
     tx: &mut UserTx,
     params: &MoveRecordsParams,
 ) -> Result<ChangedRecords<FileToShare>, ServiceError> {

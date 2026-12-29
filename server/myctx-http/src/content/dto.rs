@@ -1,9 +1,8 @@
+use myctx_access::{DocumentCircleRow, DocumentMemberRow, MyCircleRow, agents, approvals};
 use myctx_caller::ServiceError;
+use myctx_records::documents::history;
+use myctx_records::{requests, trash};
 use myctx_search::documents::{catalog, relations};
-use myctx_store::documents::history;
-use myctx_store::{
-    DocumentCircleRow, DocumentMemberRow, MyCircleRow, agents, approvals, requests, trash,
-};
 use myctx_types::AUDIT_ACTOR_UI;
 use myctx_wire::agents::{
     AgentApprovalView, AgentApprovalsResponse, AgentRecordView, AgentRecordsView, AgentTokenView,

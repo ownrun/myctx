@@ -2,7 +2,9 @@
 //! search aliases and first ACLs.
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
-use myctx_caller::{Caller, ErrorCode, ServiceError};
+use myctx_access::rights::check_assistant;
+use myctx_access::{MemberOrder, load_document_acl_rows};
+use myctx_caller::{Caller, ErrorCode, ServiceError, VersionConflictDetails};
 use myctx_core::db::DbPools;
 use myctx_core::tx::UserTx;
 use myctx_core::{Keys, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
@@ -16,8 +18,6 @@ use sqlx::postgres::PgRow;
 use uuid::Uuid;
 
 use super::archive::{check_edit, lock_record};
-use crate::sharing::check_assistant;
-use crate::{MemberOrder, VersionedMutationError, load_document_acl_rows};
 
 /// Fields a save under a key may leave out. An omitted field keeps its stored value.
 #[derive(Debug, Default)]
@@ -74,6 +74,32 @@ pub struct SavedDocument {
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
     pub updated_by: String,
+}
+
+/// Error returned by optimistic-locked domain mutations so each adapter (MCP vs Console)
+/// formats recovery guidance appropriate for its surface while preserving structured details.
+#[derive(Debug, thiserror::Error)]
+pub enum VersionedMutationError {
+    #[error("it was changed in the meantime")]
+    VersionConflict(VersionConflictDetails),
+    #[error("{0}")]
+    Other(#[source] ServiceError),
+}
+
+impl VersionedMutationError {
+    pub fn from_tx_error(err: ServiceError) -> Self {
+        match VersionConflictDetails::from_app_error(&err) {
+            Some(details) => Self::VersionConflict(details),
+            None => Self::Other(err),
+        }
+    }
+
+    pub fn into_app_error(self, conflict_guidance: &str) -> ServiceError {
+        match self {
+            Self::VersionConflict(details) => details.into_app_error(Some(conflict_guidance)),
+            Self::Other(err) => err,
+        }
+    }
 }
 
 /// What the caller keeps after a save. `tags_before` is empty for a new document.
@@ -600,4 +626,52 @@ pub(super) async fn patch_record_in_tx(
     let before = check_edit(tx, id, expected_revision).await?;
     save_fields(tx, &before, &patch, None, keys).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use anyhow::Context as _;
+
+    use super::*;
+
+    #[test]
+    fn version_conflict_details_roundtrip_and_adapter_messages() -> anyhow::Result<()> {
+        let updated_at = "2026-12-15T00:00:00Z".parse::<Timestamp>()?;
+        let details = VersionConflictDetails {
+            expected_revision: 2,
+            current_revision: 5,
+            updated_by: "alice".to_string(),
+            updated_at,
+        };
+
+        let neutral = details.into_app_error(None);
+        assert_eq!(
+            VersionConflictDetails::from_app_error(&neutral),
+            Some(details.clone())
+        );
+
+        let wrapped = VersionedMutationError::from_tx_error(neutral);
+        let console_err = wrapped.into_app_error("Reload and try again.");
+        assert_eq!(console_err.code(), ErrorCode::VersionConflict);
+        assert_eq!(
+            console_err.public_message(),
+            "It was changed in the meantime (expected revision 2, current revision 5). Reload and try again."
+        );
+        assert!(!console_err.public_message().contains("get_record"));
+        assert_eq!(
+            console_err
+                .details()
+                .context("missing version conflict details")?["current_revision"],
+            5
+        );
+
+        let mcp_err = VersionedMutationError::VersionConflict(details)
+            .into_app_error("Call `get_record(include_archived=true)` to reload before retrying.");
+        assert!(
+            mcp_err
+                .public_message()
+                .contains("get_record(include_archived=true)")
+        );
+        Ok(())
+    }
 }

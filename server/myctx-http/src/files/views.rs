@@ -1,8 +1,8 @@
 //! What upload endpoints of the console and of upload links return.
+use myctx_access::sharing::CannotSee;
 use myctx_files::{
     MultipartInitResponse, MultipartPartResponse, MultipartStatusResponse, UploadedFileResult,
 };
-use myctx_store::files::CannotSee;
 use myctx_types::FileStorageKind;
 use myctx_wire::content as wire;
 

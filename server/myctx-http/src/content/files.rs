@@ -9,7 +9,7 @@ use myctx_caller::ServiceError;
 use myctx_files::download::find_contents;
 use myctx_files::security::{is_inline_preview_allowed, sniff_mime};
 use myctx_oauth::{ConsoleSessionError, WebSessionUser};
-use myctx_store::files::{FileContents, FileRow, load_file, open_file_contents};
+use myctx_records::files::{FileContents, FileRow, load_file, open_file_contents};
 use myctx_types::{RecordOrVersionUuid, Sha256Hex};
 use myctx_wire::auth::ConsoleFlashError;
 use myctx_wire::endpoints;

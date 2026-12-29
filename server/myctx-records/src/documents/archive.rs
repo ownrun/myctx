@@ -1,5 +1,8 @@
 //! Archive and restore documents, and explain why a version-checked change was refused.
-use myctx_caller::{Caller, ErrorCode, ServiceError};
+use myctx_access::rights::{
+    ChangedRecords, RecordChange, RecordsToChange, check_assistant_all, check_seen, lock_owned,
+};
+use myctx_caller::{Caller, ErrorCode, ServiceError, VersionConflictDetails};
 use myctx_core::db::DbPools;
 use myctx_core::tx::UserTx;
 use myctx_core::{RowTimestamp, RowValidated, from_sqlx};
@@ -7,11 +10,7 @@ use myctx_types::{AuthScope, RecordKind, RecordLevel, RecordUuid};
 use sqlx::Row;
 use sqlx::postgres::PgRow;
 
-use crate::VersionConflictDetails;
-use crate::sharing::{
-    AttachedRecord, ChangedRecords, RecordChange, RecordsToChange, check_assistant_all, check_seen,
-    lock_owned, own_attached_in_tx,
-};
+use crate::files::{AttachedRecord, own_attached_in_tx};
 
 /// Check that the caller may edit an active record at the revision they have seen, and return what it holds now.
 /// The change itself checks again under its lock.

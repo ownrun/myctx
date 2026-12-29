@@ -5,9 +5,10 @@ use axum::Json;
 use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
+use myctx_access::approvals;
+use myctx_access::approvals::Decided;
 use myctx_oauth::WebSessionUser;
-use myctx_store::approvals::{self, Decided};
-use myctx_store::requests;
+use myctx_records::requests;
 use myctx_types::{QuestionUuid, RecordUuid};
 use myctx_wire::agents::{
     AgentApprovalsQuery, AnswerQuestionRequest, AnswerQuestionResponse, EndedApprovalsResponse,

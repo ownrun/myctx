@@ -4,7 +4,7 @@ use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use myctx_caller::{AuthUser, Caller, ServiceError};
 use myctx_files::download::find_contents;
 use myctx_files::text::{NoText, read_text};
-use myctx_store::files::FileContents;
+use myctx_records::files::FileContents;
 use myctx_types::{FileStorageKind, RecordUuid};
 use rmcp::model::ContentBlock;
 

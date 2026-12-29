@@ -3,13 +3,14 @@ use std::sync::Arc;
 use axum::extract::rejection::QueryRejection;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
+use myctx_access::approvals;
 use myctx_caller::ServiceError;
 use myctx_oauth::WebSessionUser;
+use myctx_records::documents::compute_body_pagination;
+use myctx_records::documents::{history, open_document_version};
 use myctx_search::documents::catalog::ListingParams;
 use myctx_search::documents::{DocumentListRow, catalog, relations};
 use myctx_search::files::{FileFilter, FileSearch, browse_files};
-use myctx_store::documents::{history, open_document_version};
-use myctx_store::{approvals, compute_body_pagination};
 use myctx_types::{AclRole, SpaceName};
 use myctx_wire::endpoints;
 

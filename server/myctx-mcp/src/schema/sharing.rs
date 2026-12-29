@@ -1,6 +1,7 @@
 use jiff::Timestamp;
-use myctx_store::sharing::{AttachedRecord, FileToShare};
-use myctx_store::{DocumentCircleRow, DocumentMemberRow};
+use myctx_access::sharing::FileToShare;
+use myctx_access::{DocumentCircleRow, DocumentMemberRow};
+use myctx_records::files::AttachedRecord;
 pub use myctx_types::{AclRole, CircleAccess as CircleLinkAccess};
 use myctx_types::{MAX_BULK_ARCHIVE_IDS, RecordUuid};
 use schemars::JsonSchema;

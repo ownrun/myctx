@@ -1,13 +1,13 @@
 use std::sync::Arc;
 
 use jiff::Timestamp;
+use myctx_access::sharing::{CannotSee, cannot_see, cannot_see_new};
 use myctx_blobs::BlobStore;
 use myctx_caller::{AuthUser, Caller, ErrorCode, ServiceError};
 use myctx_config::FilesConfig;
 use myctx_core::db::{DbPools, add_blob};
 use myctx_core::tx::UserTx;
 use myctx_core::{Keys, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
-use myctx_store::files::{CannotSee, cannot_see, cannot_see_new};
 use myctx_types::{
     AuditReason, BlobPutResult, DocumentBody, RecordKind, RecordLevel, RecordPrefix, RecordUuid,
     SealedValue, Sha256Hex, ShortDescription, SpaceName, UploadFilename, Username, VersionUuid,

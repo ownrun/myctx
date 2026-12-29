@@ -3,6 +3,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::Timestamp;
+use myctx_access::agents::{self, AgentDirectoryEntry, AgentLimits};
+use myctx_access::approvals::{self, Decided, approvals_in_tx};
+use myctx_access::circles::{self, InviteCircleMemberParams, MoveRecordsParams};
+use myctx_access::rights::{RecordsToChange, lock_owned};
+use myctx_access::sharing::{share, unshare};
 use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_core::db::DbPools;
 use myctx_core::tx::UserTx;
@@ -17,13 +22,9 @@ use sha2::{Digest, Sha256};
 use sqlx::Row;
 use sqlx::types::Json;
 
-use crate::agents::{self, AgentDirectoryEntry, AgentLimits};
-use crate::approvals::{self, Decided, approvals_in_tx};
-use crate::circles::{self, InviteCircleMemberParams, MoveRecordsParams};
 use crate::documents::archive::archive_records_in_tx;
 use crate::files::restore_version_in_tx;
-use crate::set_sensitive_in_tx;
-use crate::sharing::{RecordsToChange, lock_owned, share, unshare};
+use crate::sensitive::set_sensitive_in_tx;
 
 /// The person has seen who gets access, so nothing asks again.
 const CONFIRMED: bool = true;
@@ -113,7 +114,10 @@ pub async fn calling_assistant(
                     .fetch_one(&mut **tx)
                     .await
                     .map_err(from_sqlx)?;
-                Ok((row.validated("id")?, crate::only_selected_in_tx(tx).await?))
+                Ok((
+                    row.validated("id")?,
+                    myctx_access::only_selected_in_tx(tx).await?,
+                ))
             })
         })
         .await

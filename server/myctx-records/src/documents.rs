@@ -6,6 +6,10 @@ pub mod save;
 use std::ops::Range;
 
 use jiff::Timestamp;
+use myctx_access::approvals::{ApprovedRecord, log_opened};
+use myctx_access::{
+    DocumentCircleRow, DocumentMemberRow, MemberOrder, access_role, load_document_acl_rows,
+};
 use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_core::db::DbPools;
 use myctx_core::tx::UserTx;
@@ -17,11 +21,7 @@ use sqlx::Row;
 use self::history::VersionContents;
 use self::links::{DocumentLinkDetailRow, load_document_links_by_dir};
 use self::save::{RecordPatch, patch_record_in_tx};
-use crate::approvals::{ApprovedRecord, log_opened};
 use crate::files::{FileRow, load_document_files, load_file_in_tx};
-use crate::{
-    DocumentCircleRow, DocumentMemberRow, MemberOrder, access_role, load_document_acl_rows,
-};
 
 /// Lookup key for fetching a document.
 #[derive(Debug, Clone)]
@@ -270,7 +270,7 @@ pub async fn get_document_detail(
 }
 
 /// Load the document while a caller still holds its write lock.
-pub async fn get_document_detail_in_tx(
+async fn get_document_detail_in_tx(
     tx: &mut UserTx,
     params: GetDocumentParams,
     keys: &Keys,
@@ -489,4 +489,16 @@ async fn open_document_in_tx(
         log_opened(tx, text.version_id).await?;
     }
     Ok((record, text))
+}
+
+pub fn compute_body_pagination(
+    body_offset: i32,
+    body_total_chars: i32,
+    returned_chars: usize,
+) -> (i64, i64, bool, Option<i64>) {
+    let total = i64::from(body_total_chars.max(0));
+    let offset = i64::from(body_offset.max(0));
+    let next_pos = offset.saturating_add(i64::try_from(returned_chars).unwrap_or(i64::MAX));
+    let truncated = next_pos < total;
+    (total, offset, truncated, truncated.then_some(next_pos))
 }

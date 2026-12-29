@@ -6,14 +6,15 @@ use axum::body::Bytes;
 use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
+use myctx_access::MemberOrder;
+use myctx_access::circles as circles_domain;
+use myctx_access::circles::{
+    AddDocumentMemberParams, CircleDetail, CircleDetailOptions, DocumentAclResult,
+    LinkDocumentCircleParams, MoveRecordsParams,
+};
+use myctx_access::sharing::FileToShare;
 use myctx_caller::{ErrorCode, ServiceError};
 use myctx_oauth::WebSessionUser;
-use myctx_store::MemberOrder;
-use myctx_store::circles::{
-    self as circles_domain, AddDocumentMemberParams, CircleDetail, CircleDetailOptions,
-    DocumentAclResult, LinkDocumentCircleParams, MoveRecordsParams,
-};
-use myctx_store::sharing::FileToShare;
 use myctx_types::{AuditReason, CircleName, RecordUuid, ShortDescription, SpaceName, Username};
 use myctx_wire::circles::{
     AclRole, AddDocumentMemberRequest, CircleAccess, CircleEnvelope, CircleMemberView, CircleView,

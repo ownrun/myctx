@@ -2,14 +2,14 @@
 use std::collections::HashSet;
 
 use jiff::Timestamp;
+use myctx_access::{
+    DocumentCircleRow, DocumentMemberRow, MemberOrder, check_access_once, load_document_acl_rows,
+};
 use myctx_caller::{Caller, ServiceError};
 use myctx_core::db::DbPools;
 use myctx_core::tx::UserTx;
 use myctx_core::{Keys, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx, to_raw_uuids};
-use myctx_store::documents::links::load_document_links_by_dir;
-use myctx_store::{
-    DocumentCircleRow, DocumentMemberRow, MemberOrder, check_access_once, load_document_acl_rows,
-};
+use myctx_records::documents::links::load_document_links_by_dir;
 use myctx_types::{
     DocumentLinkDirection, LinkRelation, RecordKind, RecordUuid, RelatedDocumentKind, SpaceName,
 };

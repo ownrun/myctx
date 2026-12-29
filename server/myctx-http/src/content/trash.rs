@@ -6,7 +6,7 @@ use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
 use myctx_caller::Caller;
 use myctx_oauth::WebSessionUser;
-use myctx_store::trash;
+use myctx_records::trash;
 use myctx_types::AuditReason;
 use myctx_wire::OkResponse;
 use myctx_wire::endpoints;
