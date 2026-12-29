@@ -59,9 +59,15 @@ pub fn ed25519_test_key(seed: [u8; 32], kid: &str) -> Result<(EncodingKey, Jwk)>
     Ok((enc, jwk))
 }
 
+/// The tests count these events, because each call opens one connection.
+fn connects() {
+    tracing::debug!(target: "mock::connection", "connected");
+}
+
 pub struct MockImapTransport;
 
 fn check_mock_imap_creds(creds: &ImapCredentials) -> Result<()> {
+    connects();
     anyhow::ensure!(
         creds.username == "alice@gmail.com" && creds.password == "super-secret-app-pw",
         "unexpected mock IMAP credentials"
@@ -361,6 +367,7 @@ impl ImapTransport for MockImapTransport {
 pub struct MockPaperlessTransport;
 
 fn check_paperless_token(creds: &PaperlessCredentials) -> Result<(), PluginError> {
+    connects();
     if creds.api_token != "pl-test-token-secret" {
         return Err(PluginError::Unavailable(
             "Invalid Paperless API token.".to_string(),
