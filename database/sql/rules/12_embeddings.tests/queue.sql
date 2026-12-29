@@ -163,7 +163,7 @@ BEGIN
         '{"client_id":"queue","issuer":"https://example.test","subject":"reader"}',
         extract(epoch FROM now())::bigint+600);
     SET LOCAL myctx.scopes='console:full';
-    IF NOT context.set_agent_access(aid,0,true,'read','find',ARRAY[shared],'{}') THEN RAISE EXCEPTION 'Selection failed'; END IF;
+    IF NOT context.set_agent_access(aid,0,true,'read',ARRAY[shared],'{}') THEN RAISE EXCEPTION 'Selection failed'; END IF;
     PERFORM set_config('myctx.agent_id',aid,true);
     SET LOCAL myctx.scopes='context:read,vault:read';
     SET LOCAL myctx.keyword_search='on';

@@ -89,21 +89,20 @@ BEGIN
 
   RESET ROLE;
   FOR attempt IN SELECT * FROM (VALUES
-    -- who, scopes, level for documents and files, from, to, the right to change the document, the result
-    ('the console', 'console:full', NULL, 'edit', 'edit', other, secret, 'ok'),
-    ('a token without files', 'context:read,context:write,vault:read', NULL, 'edit', 'edit', other, secret, '42501'),
-    ('a token without documents', 'context:read,vault:read,vault:write', NULL, 'edit', 'edit', other, secret, '42501'),
-    ('an assistant', every, aid, 'edit', 'edit', other, secret, 'ok'),
-    ('one that only finds files', every, aid, 'edit', 'find', other, secret, 'ok'),
-    ('one that only reads documents', every, aid, 'read', 'edit', other, secret, '42501'),
-    ('one for a sensitive document', every, aid, 'edit', 'edit', locked, scan, '42501'),
-    ('a hidden file', 'console:full', NULL, 'edit', 'edit', other, (SELECT id FROM context.records WHERE title = 'back.pdf'), '42501'),
-    ('no such file', 'console:full', NULL, 'edit', 'edit', other, uuidv7(), '42501'),
-    ('a document to a document', 'console:full', NULL, 'edit', 'edit', doc, other, '23514'),
-    ('a file to a file', 'console:full', NULL, 'edit', 'edit', scan, secret, '23514'),
-    ('a document to a file', 'console:full', NULL, 'edit', 'edit', scan, doc, '23514')
-  ) a (who, scopes, agent, documents, files, from_id, to_id, expected) LOOP
-    UPDATE context.agents SET documents_level = attempt.documents, files_level = attempt.files;
+    -- who, scopes, assistant, its level, from, to, the result
+    ('the console', 'console:full', NULL, 'edit', other, secret, 'ok'),
+    ('a token without files', 'context:read,context:write,vault:read', NULL, 'edit', other, secret, '42501'),
+    ('a token without documents', 'context:read,vault:read,vault:write', NULL, 'edit', other, secret, '42501'),
+    ('an assistant', every, aid, 'edit', other, secret, 'ok'),
+    ('one with the level Read', every, aid, 'read', other, secret, '42501'),
+    ('one for a sensitive document', every, aid, 'edit', locked, scan, '42501'),
+    ('a hidden file', 'console:full', NULL, 'edit', other, (SELECT id FROM context.records WHERE title = 'back.pdf'), '42501'),
+    ('no such file', 'console:full', NULL, 'edit', other, uuidv7(), '42501'),
+    ('a document to a document', 'console:full', NULL, 'edit', doc, other, '23514'),
+    ('a file to a file', 'console:full', NULL, 'edit', scan, secret, '23514'),
+    ('a document to a file', 'console:full', NULL, 'edit', scan, doc, '23514')
+  ) a (who, scopes, agent, level, from_id, to_id, expected) LOOP
+    UPDATE context.agents SET level = attempt.level;
     PERFORM set_config('myctx.user_id', mom::text, true), set_config('myctx.scopes', attempt.scopes, true),
       set_config('myctx.agent_id', attempt.agent, true);
     got := 'ok';

@@ -753,9 +753,9 @@ pub async fn who_may_upload(env: &TestServer) -> Result<()> {
     env.tool_ok(&jwt, "orient", json!({})).await?;
     let agents = alice.get_json("/api/agents").await?;
     let agent = json_str(agents.get(0).context("no assistant")?, "id")?;
-    let set = async |revision: i32, documents: &str, files: &str| {
+    let set = async |revision: i32, level: &str| {
         let limits = json!({
-            "revision": revision, "selected": false, "documents": documents, "files": files,
+            "revision": revision, "selected": false, "level": level,
             "records": [], "circles": []
         });
         alice
@@ -765,10 +765,9 @@ pub async fn who_may_upload(env: &TestServer) -> Result<()> {
     let minted = env
         .tool_ok(&jwt, "create_upload_link", attached.clone())
         .await?;
-    // The document can be asked for and the file too, but a new file is nothing yet.
-    for (revision, (documents, files, answers)) in [
+    // A file can be asked for, but a new one is nothing yet, also on a document that could be asked for.
+    for (revision, (level, answers)) in [
         (
-            "edit",
             "read",
             [
                 Err("WRITE_ACCESS_DENIED"),
@@ -776,13 +775,12 @@ pub async fn who_may_upload(env: &TestServer) -> Result<()> {
                 Err("APPROVAL_REQUIRED"),
             ],
         ),
-        ("read", "edit", [Ok(()), Err("APPROVAL_REQUIRED"), Ok(())]),
-        ("edit", "edit", [Ok(()), Ok(()), Ok(())]),
+        ("edit", [Ok(()), Ok(()), Ok(())]),
     ]
     .into_iter()
     .enumerate()
     {
-        set(revision.try_into()?, documents, files).await?;
+        set(revision.try_into()?, level).await?;
         for (place, answer) in [&alone, &attached, &replacing].into_iter().zip(answers) {
             match answer {
                 Ok(()) => {

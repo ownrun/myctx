@@ -224,9 +224,9 @@ pub async fn assistants_that_import(env: &TestServer) -> Result<()> {
     env.tool_ok(&jwt, "orient", json!({})).await?;
     let agents = alice.get_json("/api/agents").await?;
     let agent = format!("/api/agents/{}", json_str(&agents[0], "id")?);
-    let limit = async |revision: i32, documents: &str, files: &str| {
+    let limit = async |revision: i32, level: &str| {
         let limits = json!({
-            "revision": revision, "selected": false, "documents": documents, "files": files,
+            "revision": revision, "selected": false, "level": level,
             "records": [], "circles": []
         });
         alice.put_status(&agent, limits, StatusCode::OK).await
@@ -237,16 +237,16 @@ pub async fn assistants_that_import(env: &TestServer) -> Result<()> {
     let update = json!({ "action": "update", "source_id": auto, "enabled": true });
     let on = json!({ "action": "update", "source_id": mail, "sync_mode": "auto" });
 
-    limit(0, "read", "edit").await?;
+    limit(0, "read").await?;
     // A sync runs with the rights of the person, so it must not add what the assistant may not add itself.
-    let no_sync = async || {
+    let no_sync = async |jwt: &str, code: &str| {
         for args in [&sync, &update, &on] {
-            env.tool_err(&jwt, "manage_source", args.clone(), "WRITE_ACCESS_DENIED")
+            env.tool_err(jwt, "manage_source", args.clone(), code)
                 .await?;
         }
         anyhow::Ok(())
     };
-    no_sync().await?;
+    no_sync(&jwt, "WRITE_ACCESS_DENIED").await?;
     let stored = count_disk_blobs(&env.blob_dir);
     for import in [&email, &lease] {
         env.tool_err(
@@ -257,12 +257,17 @@ pub async fn assistants_that_import(env: &TestServer) -> Result<()> {
         )
         .await?;
     }
-    limit(1, "edit", "read").await?;
-    no_sync().await?;
+    limit(1, "edit").await?;
+    // This sign-in may add documents, but no files.
+    let no_files = env.mint_jwt_with_scopes(
+        "rauthy-sub-alice",
+        "context:read context:write vault:read sharing:write sources:read sources:write",
+    )?;
+    no_sync(&no_files, "INSUFFICIENT_SCOPE").await?;
     let mut left_out = Vec::new();
     for import in [&email, &lease] {
         let done = env
-            .tool_ok(&jwt, "import_source_document", import.clone())
+            .tool_ok(&no_files, "import_source_document", import.clone())
             .await?;
         assert_eq!(done["outcome"], "created");
         assert_eq!(done["file_ids"], json!([]));
@@ -271,7 +276,6 @@ pub async fn assistants_that_import(env: &TestServer) -> Result<()> {
     }
     assert_eq!(count_disk_blobs(&env.blob_dir), stored);
 
-    limit(2, "edit", "edit").await?;
     env.tool_ok(&jwt, "manage_source", update).await?;
     for ((import, prefix), left_out) in [(email, "Receipts"), (lease, "")].into_iter().zip(left_out)
     {
@@ -525,14 +529,14 @@ pub async fn originals_of_sensitive_records(env: &TestServer) -> Result<()> {
     // More rights for the assistant would not help. It does not hear of a file that it cannot find.
     let agent = alice.get_json("/api/agents").await?;
     let agent = format!("/api/agents/{}", json_str(&agent[0], "id")?);
-    for (selected, documents, code) in [
+    for (selected, level, code) in [
         (false, "read", Some("PERSON_REQUIRED")),
         (true, "read", Some("WRITE_ACCESS_DENIED")),
         (false, "edit", None),
     ] {
         let limits = json!({
-            "revision": alice.get_json(&agent).await?["revision"], "selected": selected, "documents": documents,
-            "files": "edit", "records": if selected { json!([scan]) } else { json!([]) }, "circles": []
+            "revision": alice.get_json(&agent).await?["revision"], "selected": selected, "level": level,
+            "records": if selected { json!([scan]) } else { json!([]) }, "circles": []
         });
         alice.put_status(&agent, limits, StatusCode::OK).await?;
         if let Some(code) = code {

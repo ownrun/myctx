@@ -863,6 +863,113 @@ async fn the_present_state_of_each_file_becomes_a_version() -> Result<()> {
     .await
 }
 
+// Before, an assistant had one level for documents and one for files.
+#[tokio::test]
+async fn an_assistant_never_gets_more_with_one_level() -> Result<()> {
+    isolated(async |db| {
+        db.prepare().await?;
+        let owner = connect(&db.owner_url).await?;
+        let to_two_levels = RevertArgs {
+            database_url: None,
+            steps: None,
+            to: Some(20270104000001),
+            dry_run: false,
+            yes: true,
+        };
+        cmd_revert(&owner, &to_two_levels).await?;
+        // One assistant for each pair of levels. The requests name both levels, one or none, as null or not at all.
+        sqlx::raw_sql(
+            "INSERT INTO context.users (username) VALUES ('alice');
+             INSERT INTO context.agents (user_id, agent_id, default_name, access_revision, documents_level, files_level)
+               SELECT u.id, encode(sha256((d || f)::bytea), 'hex'), d || ' ' || f, 3, d, f
+               FROM context.users u, unnest('{find,read,edit}'::text[]) d, unnest('{find,read,edit}'::text[]) f;
+             INSERT INTO context.action_requests (id, user_id, agent_id, access_revision, action, records)
+               SELECT ('00000000-0000-7000-8000-00000000000' || w.id)::uuid, a.user_id, a.agent_id, 3,
+                 jsonb_build_object('do', 'set_assistant_access', 'assistant', a.agent_id, 'limits', w.limits::jsonb), '{}'
+               FROM (VALUES
+                 (1, 'edit edit', '{\"documents\":\"read\",\"files\":null,\"circles\":[\"family\"]}'),
+                 (2, 'edit edit', '{\"files\":\"edit\"}'),
+                 (3, 'edit find', '{\"documents\":\"edit\",\"files\":null}'),
+                 (4, 'edit find', '{\"files\":\"read\"}'),
+                 (5, 'edit find', '{\"documents\":null,\"files\":null,\"selected\":true}'),
+                 (6, 'read edit', '{\"files\":\"edit\"}'),
+                 (7, 'find find', '{\"documents\":\"read\",\"files\":\"edit\"}'),
+                 (8, 'find find', '{\"selected\":false}')
+               ) w (id, name, limits) JOIN context.agents a ON a.default_name = w.name;
+             INSERT INTO context.action_requests (user_id, agent_id, access_revision, action, records)
+               SELECT user_id, agent_id, 3, '{\"do\":\"list_sign_ins\"}', '{}' FROM context.agents WHERE default_name = 'edit edit';
+             INSERT INTO context.records (id, kind, space, title) VALUES ('00000000-0000-7000-8000-000000000001', 'document', 'alice', 'Bank');
+             INSERT INTO context.record_grants (user_id, agent_id, record_id, asked, level, granted_at)
+               SELECT user_id, agent_id, '00000000-0000-7000-8000-000000000001', 'edit', 'edit', now()
+               FROM context.agents WHERE default_name = 'find edit'",
+        )
+        .execute(&owner)
+        .await?;
+
+        cmd_migrate(&owner, &Default::default()).await?;
+        let levels = "SELECT string_agg(default_name || ': ' || level, ', ' ORDER BY default_name) FROM context.agents";
+        let lower = "edit edit: edit, edit find: find, edit read: read, find edit: find, find find: find, \
+                     find read: find, read edit: read, read find: find, read read: read";
+        let after: String = sqlx::query_scalar(levels).fetch_one(&owner).await?;
+        assert_eq!(after, lower);
+        // Each request by its ID. A level that it does not name stays as it is, so the lower one of that counts.
+        let asked = "SELECT right(id::text, 1) || ' ' || (action -> 'limits')::text FROM context.action_requests
+                     WHERE action ->> 'do' = 'set_assistant_access' ORDER BY 1";
+        let one_level = [
+            r#"1 {"level": "read", "circles": ["family"]}"#,
+            r#"2 {"level": "edit"}"#,
+            r#"3 {"level": "find"}"#,
+            r#"4 {"level": "read"}"#,
+            r#"5 {"level": null, "selected": true}"#,
+            r#"6 {"level": "read"}"#,
+            r#"7 {"level": "read"}"#,
+            r#"8 {"level": null, "selected": false}"#,
+        ];
+        let requests: Vec<String> = sqlx::query_scalar(asked).fetch_all(&owner).await?;
+        assert_eq!(requests, one_level);
+        // The requests and approvals still count.
+        let open = "SELECT (SELECT count(*) FROM context.action_requests q JOIN context.agents a USING (user_id, agent_id, access_revision)),
+                           (SELECT count(*) FROM context.record_grants WHERE level = 'edit')";
+        let kept: (i64, i64) = sqlx::query_as(open).fetch_one(&owner).await?;
+        assert_eq!(kept, (9, 1));
+
+        cmd_revert(&owner, &to_two_levels).await?;
+        let both = "SELECT string_agg(default_name || ': ' || documents_level || ' ' || files_level, ', ' ORDER BY default_name)
+                    FROM context.agents";
+        let back: String = sqlx::query_scalar(both).fetch_one(&owner).await?;
+        assert_eq!(
+            back,
+            "edit edit: edit edit, edit find: find find, edit read: read read, find edit: find find, find find: find find, \
+             find read: find find, read edit: read read, read find: find find, read read: read read"
+        );
+        let requests: Vec<String> = sqlx::query_scalar(asked).fetch_all(&owner).await?;
+        assert_eq!(
+            requests,
+            [
+                r#"1 {"files": "read", "circles": ["family"], "documents": "read"}"#,
+                r#"2 {"files": "edit", "documents": "edit"}"#,
+                r#"3 {"files": "find", "documents": "find"}"#,
+                r#"4 {"files": "read", "documents": "read"}"#,
+                r#"5 {"files": null, "selected": true, "documents": null}"#,
+                r#"6 {"files": "read", "documents": "read"}"#,
+                r#"7 {"files": "read", "documents": "read"}"#,
+                r#"8 {"files": null, "selected": false, "documents": null}"#,
+            ]
+        );
+
+        cmd_migrate(&owner, &Default::default()).await?;
+        let again: String = sqlx::query_scalar(levels).fetch_one(&owner).await?;
+        assert_eq!(again, lower);
+        let requests: Vec<String> = sqlx::query_scalar(asked).fetch_all(&owner).await?;
+        assert_eq!(requests, one_level);
+        let kept: (i64, i64) = sqlx::query_as(open).fetch_one(&owner).await?;
+        assert_eq!(kept, (9, 1));
+        owner.close().await;
+        Ok(())
+    })
+    .await
+}
+
 // An existing deployment can install pgvector after its last upgrade.
 #[tokio::test]
 async fn embeddings_move_to_pgvector() -> Result<()> {

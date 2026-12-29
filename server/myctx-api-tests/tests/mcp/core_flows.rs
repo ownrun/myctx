@@ -99,8 +99,7 @@ pub async fn tools_and_orient(env: &TestServer, alice_jwt: &str) -> Result<()> {
     // 3.1 orient
     let orient_out = env.tool_ok(alice_jwt, "orient", json!({})).await?;
     assert_eq!(orient_out["username"], env.alice_role);
-    assert_eq!(orient_out["document_level"], "edit");
-    assert_eq!(orient_out["file_level"], "edit");
+    assert_eq!(orient_out["level"], "edit");
     assert_eq!(orient_out["selected_only"], false);
     assert_eq!(
         orient_out["sources_console_url"],
@@ -676,7 +675,7 @@ pub async fn file_transfers(
         assert_eq!(request.send().await?.status(), status);
     }
 
-    // A link created before a file restriction must obey it on the next read.
+    // A link created before a lower level must obey it on the next read.
     let directory = alice.get_json("/api/agents").await?;
     let app = directory
         .as_array()
@@ -686,9 +685,9 @@ pub async fn file_transfers(
         .context("agent registration")?;
     let path = format!("/api/agents/{}", json_str(app, "id")?);
     let revision = app["revision"].as_i64().context("access revision")?;
-    let limits = |revision: i64, files: RecordLevel| {
+    let limits = |revision: i64, level: RecordLevel| {
         json!({
-            "revision":revision,"selected":false,"documents":"edit","files":files,"records":[],"circles":[]
+            "revision":revision,"selected":false,"level":level,"records":[],"circles":[]
         })
     };
     alice

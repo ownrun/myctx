@@ -42,8 +42,7 @@ BEGIN
       ('restore', bank, 'home', 'context:read,context:write', 'allowed'),
       ('restore', bank, 'home', 'context:read,sharing:write', '42501'),
       ('share', dads, 'home', 'context:read,context:write,sharing:write', '42501'),
-      ('mark_ordinary', bank, 'home', 'context:read,context:write', 'allowed'),
-      ('mark_ordinary', bank, 'external-as', 'context:read,context:write', '42501')
+      ('mark_ordinary', bank, 'home', 'context:read,context:write', 'allowed')
     ) c (what, record, app, scopes, expected) LOOP
     PERFORM pg_temp.assistant(mom, item.app, item.scopes);
     PERFORM pg_temp.same(item::text, pg_temp.refusal(format('SELECT pg_temp.want(%L, ARRAY[%L::uuid])', item.what, item.record)), item.expected);
@@ -55,10 +54,10 @@ BEGIN
       ('context:read,vault:read,vault:write,sharing:write', 'edit', '42501'),
       ('context:read,context:write,vault:read,vault:write,sharing:write', 'read', '42501'),
       ('context:read,context:write,vault:read,vault:write,sharing:write', 'edit', 'allowed')
-    ) c (scopes, files, expected) LOOP
+    ) c (scopes, level, expected) LOOP
     PERFORM pg_temp.assistant(mom, 'mixed', item.scopes);
     RESET ROLE;
-    UPDATE context.agents SET files_level = item.files WHERE user_id = mom AND agent_id = current_setting('myctx.agent_id');
+    UPDATE context.agents SET level = item.level WHERE user_id = mom AND agent_id = current_setting('myctx.agent_id');
     SET LOCAL ROLE myctx_user;
     PERFORM pg_temp.same(item::text, pg_temp.refusal(format('SELECT pg_temp.want(''move'', ARRAY[%L, %L]::uuid[])', bank, scan)), item.expected);
   END LOOP;
@@ -150,9 +149,9 @@ BEGIN
   -- About assistants and logs.
   FOR item IN SELECT * FROM (VALUES
       ('list_sign_ins', 'home', 'context:read', false, 'allowed'),
-      ('list_sign_ins', 'external-as', 'context:read', false, '42501'),
       ('list_sign_ins', 'home', 'sources:read', false, '42501'),
       ('list_sign_ins', 'chosen', 'context:read', true, '42501'),
+      ('list_reads', 'chosen', 'context:read', true, '42501'),
       ('set_assistant_access', 'chosen', 'context:read', true, '42501')
     ) c (what, app, scopes, chosen, expected) LOOP
     PERFORM pg_temp.assistant(mom, item.app, item.scopes);
@@ -162,6 +161,53 @@ BEGIN
     PERFORM pg_temp.same(item::text, pg_temp.refusal(format(
       'SELECT context.ask_action(jsonb_build_object(''do'', %L, ''assistant'', ''another''), ''{}'', NULL, NULL)', item.what)), item.expected);
   END LOOP;
+  -- Below the level Edit it asks only about assistants and logs. With a selection it can make its own records ordinary.
+  PERFORM pg_temp.assistant(mom, 'lower');
+  FOR item IN SELECT * FROM (VALUES
+      ('read', false, 'add_circle_member', '{}'::uuid[], '42501'),
+      ('read', false, 'mark_ordinary', ARRAY[visa], '42501'),
+      ('find', false, 'list_reads', ARRAY[visa], 'allowed'),
+      ('find', false, 'list_assistants', '{}', 'allowed'),
+      ('edit', false, 'add_circle_member', '{}', 'allowed'),
+      ('edit', true, 'mark_ordinary', ARRAY[visa], 'allowed'),
+      ('edit', true, 'mark_ordinary', ARRAY[bank], '42501'),
+      ('edit', true, 'list_reads', ARRAY[visa], '42501'),
+      -- Without the name of an assistant this is about all of them.
+      ('edit', true, 'list_assistants', '{}', '42501'),
+      ('edit', true, 'end_approvals', '{}', '42501'),
+      ('edit', true, 'set_assistant_access', '{}', '42501'),
+      ('find', false, 'end_approvals', '{}', 'allowed')
+    ) c (level, chosen, what, records, expected) LOOP
+    RESET ROLE;
+    UPDATE context.agents SET level = item.level, selected_only = item.chosen
+      WHERE user_id = mom AND agent_id = current_setting('myctx.agent_id');
+    INSERT INTO context.agent_records VALUES (mom, current_setting('myctx.agent_id'), visa) ON CONFLICT DO NOTHING;
+    SET LOCAL ROLE myctx_user;
+    PERFORM pg_temp.same(item::text, pg_temp.refusal(format('SELECT context.ask_action(%L, %L, NULL, NULL, false)',
+      jsonb_build_object('do', item.what), item.records)), item.expected);
+  END LOOP;
+  -- An app that cannot be identified gets a link for this, also for a circle that does not exist. Nothing is saved.
+  PERFORM pg_temp.assistant(mom, 'external-as');
+  PERFORM pg_temp.same('unidentified', (SELECT string_agg(a.status, ' ') FROM (VALUES
+      ('{"do":"mark_ordinary"}'::jsonb, ARRAY[bank]), ('{"do":"list_reads"}', ARRAY[bank]), ('{"do":"list_sign_ins"}', '{}'),
+      ('{"do":"list_assistants"}', '{}'), ('{"do":"end_approvals"}', '{}'),
+      ('{"do":"set_assistant_access","limits":{"circles":["nowhere"]}}', '{}')
+    ) c (action, records), context.ask_action(c.action, c.records, NULL, NULL) a), 'link link link link link link');
+  PERFORM pg_temp.same('unidentified, not its record',
+    pg_temp.refusal(format('SELECT pg_temp.want(''mark_ordinary'', ARRAY[%L::uuid])', dads)), '42501');
+  -- With a selection, it gets no link either for what is beyond it.
+  RESET ROLE;
+  UPDATE context.agents SET selected_only = true WHERE user_id = mom AND client_id = 'external-as';
+  SET LOCAL ROLE myctx_user;
+  PERFORM pg_temp.same('unidentified with a selection, sign-ins',
+    pg_temp.refusal('SELECT pg_temp.want(''list_sign_ins'', ''{}'')'), '42501');
+  PERFORM pg_temp.same('unidentified with a selection, its rights', (SELECT string_agg(a.status, ' ')
+    FROM unnest('{set_assistant_access,end_approvals}'::text[]) x (what), context.ask_action(
+      jsonb_build_object('do', x.what, 'assistant', current_setting('myctx.agent_id')), '{}', NULL, NULL) a), 'link link');
+  RESET ROLE;
+  PERFORM pg_temp.same('unidentified, saved', (SELECT count(*)::text FROM context.action_requests q
+    JOIN context.agents g USING (user_id, agent_id) WHERE g.client_id = 'external-as'), '0');
+  SET LOCAL ROLE myctx_user;
   -- It gets the same answer for what it cannot find and for what does not exist.
   FOR item IN SELECT * FROM (VALUES
       ('home', false, 'circles', 'family', 'context:read', 'allowed'),
@@ -211,7 +257,7 @@ BEGIN
   -- A change of what the assistant may do ends its requests, and so does time.
   PERFORM pg_temp.console(mom);
   asked := pg_temp.request('restore_version_1');
-  PERFORM pg_temp.same('new settings', context.set_agent_access(q.agent_id, q.access_revision, false, 'edit', 'find', '{}', '{}')::text, 'true')
+  PERFORM pg_temp.same('new settings', context.set_agent_access(q.agent_id, q.access_revision, false, 'edit', '{}', '{}')::text, 'true')
     FROM context.action_requests q WHERE q.id = asked;
   PERFORM pg_temp.same('after new settings', context.answer_request(asked, true)::text, NULL);
   asked := pg_temp.request('move');

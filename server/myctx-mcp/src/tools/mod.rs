@@ -202,15 +202,24 @@ async fn ask_person(
         RequestStatus::RateLimited => {
             "Too many of your requests wait for the person. Let them answer those first."
         }
+        RequestStatus::Link => {
+            "Nothing happened, because you cannot be told apart from other apps. Give the person `approval_url`. They can do it there themselves. Several records have a page each. Do not repeat this call."
+        }
         RequestStatus::New | RequestStatus::Pending => {
             "Nothing happened yet, because only the person can allow this. Give them `approval_url`. When they allow it there, the server does it. Do not poll. Repeat this call after they answer to get the result."
         }
     };
     let base = &deps.options.public_base_url;
-    let url = (asked.status == RequestStatus::Pending)
-        .then_some(asked.id)
-        .flatten()
-        .map(|id| format!("{base}/a/{id}"));
+    let url = match (asked.status, action) {
+        (RequestStatus::Pending, _) => asked.id.map(|id| format!("{base}/a/{id}")),
+        (RequestStatus::Link, AssistantAction::ListSignIns) => Some(format!("{base}/?tab=auth")),
+        (RequestStatus::Link, action) => Some(match action.records().first() {
+            // The console opens a file here too. With several records the person starts with the first one.
+            Some(id) => format!("{base}/?document={id}"),
+            None => format!("{base}/?tab=agents"),
+        }),
+        _ => None,
+    };
     // Not `APPROVAL_REQUIRED`, which asks for `create_approval_link`.
     Err(ServiceError::tool_with_details(
         ErrorCode::PersonRequired,

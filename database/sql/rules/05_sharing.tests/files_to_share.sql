@@ -17,7 +17,6 @@ DECLARE
   got text;
 BEGIN
   INSERT INTO context.agents (user_id, agent_id, default_name) VALUES (mom, repeat('a', 64), 'Helper');
-  UPDATE context.agents SET documents_level = 'edit', files_level = 'edit';
   PERFORM set_config('myctx.scopes', 'console:full', true), set_config('myctx.user_id', mom::text, true);
   SET LOCAL ROLE myctx_user;
   INSERT INTO context.circles (name) VALUES ('of_home');

@@ -368,7 +368,7 @@ async fn check_revocation(
             .await
             .context("query did not reach the encoder")?;
         let changed: bool = sqlx::query_scalar(
-            "SELECT context.set_agent_access($1,0,true,'edit','edit',ARRAY[$2::uuid],'{}')",
+            "SELECT context.set_agent_access($1,0,true,'edit',ARRAY[$2::uuid],'{}')",
         )
         .bind(agent)
         .bind(retained)

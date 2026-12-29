@@ -329,7 +329,7 @@ async fn selected_client(env: &TestServer, web: &WebClient<'_>) -> Result<String
     .await?;
     web.put_status(
         &format!("/api/agents/{}", json_str(agent, "id")?),
-        json!({"revision":agent["revision"],"selected":true,"documents":"read","files":"read",
+        json!({"revision":agent["revision"],"selected":true,"level":"read",
                "records":records,"circles":[]}),
         StatusCode::OK,
     )

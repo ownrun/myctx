@@ -59,13 +59,13 @@ async fn tables_with(env: &TestServer, word: &str) -> Result<Vec<String>> {
     .await?)
 }
 
-/// What an assistant may do without asking with documents and files.
-pub async fn set_levels(alice: &WebClient<'_>, documents: &str, files: &str) -> Result<()> {
+/// What an assistant may do without asking.
+pub async fn set_level(alice: &WebClient<'_>, level: &str) -> Result<()> {
     let agent = alice.get_json("/api/agents").await?;
     let path = format!("/api/agents/{}", json_str(&agent[0], "id")?);
     let revision = &alice.get_json(&path).await?["revision"];
     let limits = json!({
-        "revision": revision, "selected": false, "documents": documents, "files": files,
+        "revision": revision, "selected": false, "level": level,
         "records": [], "circles": []
     });
     alice.put_status(&path, limits, StatusCode::OK).await?;
@@ -206,7 +206,7 @@ pub async fn who_may_save(env: &TestServer) -> Result<()> {
     assert_eq!(cleared["prefix"], "");
 
     // The person lets the assistant only read. It can ask for a record, but not for one that is not there yet.
-    set_levels(&alice, "read", "find").await?;
+    set_level(&alice, "read").await?;
     for (id, revision) in [(document, 2), (file, 5)] {
         let mut save = new_title(id, revision);
         save["title"] = json!("Newer name");
@@ -231,7 +231,7 @@ pub async fn who_may_save(env: &TestServer) -> Result<()> {
         )
         .await?;
     assert!(json_str(&refused["error"], "message")?.contains("console"));
-    set_levels(&alice, "edit", "find").await?;
+    set_level(&alice, "edit").await?;
     env.tool_ok(&alice_jwt, "save_record", create).await?;
     Ok(())
 }
@@ -336,9 +336,9 @@ pub async fn assistants_mark_as_sensitive(env: &TestServer) -> Result<()> {
     let files_only =
         env.mint_jwt_with_scopes("rauthy-sub-alice", "context:read vault:read vault:write")?;
     refused(&files_only, "INSUFFICIENT_SCOPE").await?;
-    set_levels(&alice, "read", "edit").await?;
+    set_level(&alice, "read").await?;
     refused(&jwt, "WRITE_ACCESS_DENIED").await?;
-    set_levels(&alice, "edit", "edit").await?;
+    set_level(&alice, "edit").await?;
     let readable = tables_with(env, "marigold").await?;
     assert!(
         ["record_texts", "record_versions"]
@@ -698,10 +698,10 @@ pub async fn import_keys(env: &TestServer) -> Result<()> {
         "id": id, "expected_revision": upserted["revision"], "clear_fields": ["external_key"],
         "reason": "test"
     });
-    set_levels(&alice, "read", "edit").await?;
+    set_level(&alice, "read").await?;
     env.tool_err(&alice_jwt, "save_record", detach, "WRITE_ACCESS_DENIED")
         .await?;
-    set_levels(&alice, "edit", "edit").await?;
+    set_level(&alice, "edit").await?;
 
     // The person must allow a save under the key of a sensitive document too.
     alice.set_sensitive(id, true).await?;
@@ -718,10 +718,10 @@ pub async fn import_keys(env: &TestServer) -> Result<()> {
     env.tool_err(&alice_jwt, "save_record", detach.clone(), "PERSON_REQUIRED")
         .await?;
     // Nor would it help to let the assistant change documents.
-    set_levels(&alice, "read", "edit").await?;
+    set_level(&alice, "read").await?;
     env.tool_err(&alice_jwt, "save_record", detach.clone(), "PERSON_REQUIRED")
         .await?;
-    set_levels(&alice, "edit", "edit").await?;
+    set_level(&alice, "edit").await?;
     detach["clear_fields"] = json!(["ends_on"]);
     env.tool_err(
         &alice_jwt,
@@ -740,7 +740,7 @@ pub async fn import_keys(env: &TestServer) -> Result<()> {
         .await?;
     alice.answer(&asked, Some(ApprovalTime::OneDay)).await?;
     for level in ["read", "edit"] {
-        set_levels(&alice, level, "edit").await?;
+        set_level(&alice, level).await?;
         env.tool_err(&alice_jwt, "save_record", detach.clone(), "PERSON_REQUIRED")
             .await?;
     }

@@ -49,7 +49,7 @@ pub(super) fn AssistantAccess(
                             {move || if sensitive.get() {
                                 "Assistants see its title, and have to ask you before they read it."
                             } else {
-                                "Assistants need no question if you let them read this kind of record."
+                                "Assistants need no question if you let them read what is not sensitive."
                             }}
                         </div>
                     </div>
@@ -117,7 +117,7 @@ pub(super) fn AssistantAccess(
 
 fn agent_row(agent: RecordAgentView, on_navigate: Callback<ConsoleRoute>) -> impl IntoView {
     let why = match (agent.approved, agent.ends_at) {
-        (false, _) => "You let it open this kind of record".to_string(),
+        (false, _) => "You let it read what is not sensitive".to_string(),
         (true, None) => "You allowed it until you end it".to_string(),
         (true, Some(ends_at)) => {
             format!(

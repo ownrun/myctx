@@ -316,7 +316,7 @@ pub(crate) async fn run(
             format!("Restore the circle {circle}")
         }
         AssistantAction::ListAssistants => {
-            effects.push("It gets the names and limits of your assistants, and the titles of what you allowed them. If you limited it to a selection, it gets only its own.".into());
+            effects.push("It gets the names and limits of your assistants, and the titles of what you allowed them.".into());
             effects.push(READ_ONCE.into());
             "Show your assistants and what they may do".into()
         }

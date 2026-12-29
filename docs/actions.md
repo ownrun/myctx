@@ -15,13 +15,18 @@ What confirms an action depends on what can go wrong:
 | --- | --- | --- |
 | **No** | It happens at once | The person can take most of it back, or it takes access away. What stays is that a new owner can only be removed by themselves |
 | **Dialog** | The console asks before it happens | A mistake would be annoying or would show something to others |
-| **Approval** | The person allows reading or editing the named records, for a time that they choose. Then the assistant does it | The contents of something sensitive |
+| **Approval** | The person allows reading or editing the named records, for a time that they choose. Then the assistant does it | The contents of something sensitive, or more than the assistant's level |
 | **One click** | The person sees what one request would change and allows it. Then the server does it, once | Who can open something sensitive, what assistants may do, and logs |
 | **Only the person** | An assistant cannot do it and cannot ask for it | It cannot be undone, it needs a password, or it is about being asked |
 
 - "Ordinary" and "Sensitive" in the tables are about the record. For an ordinary one the assistant needs the
-  [level](permissions.md#levels) and scopes that the person gave it, and nobody is asked. It is told to ask in the chat before
-  it adds an owner or moves something, but nothing enforces that.
+  [level](permissions.md#levels) Edit and the scopes, and nobody is asked. It is told to ask in the chat before it adds an owner
+  or moves something, but nothing enforces that.
+- With the level Find or Read, opening or editing something ordinary needs an approval. Editing means all of 2.2 except creating
+  a document and uploading a new file. Every other change is refused, not asked. It can still ask for a higher level.
+- With a [selection](permissions.md#limits-set-by-the-person) it can ask for clicks only about its own records and its own rights.
+- An app that cannot be identified gets a link to the page instead of a click for making something ordinary and for all of
+  `manage_assistant`. The person does it there.
 - If one record of a call needs a click, the whole call waits for it.
 - Archiving something sensitive needs no click. It opens the record to nobody, deletes nothing, and the person can restore it.
 - Deleting is never possible through an assistant, not even with a click.

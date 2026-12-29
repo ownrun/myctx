@@ -137,7 +137,7 @@ BEGIN
   PERFORM set_config('myctx.scopes', 'console:full', true);
   IF (SELECT count(*) FROM context.record_words WHERE record_id = doc) < 4
     OR NOT EXISTS (SELECT FROM context.search('heron') WHERE id = doc)
-    OR NOT context.set_agent_access(agent, 0, false, 'read', 'read', '{}', '{}') THEN
+    OR NOT context.set_agent_access(agent, 0, false, 'read', '{}', '{}') THEN
     RAISE EXCEPTION 'FAIL: the setup of the sensitive text';
   END IF;
   PERFORM pg_temp.sensitive(doc);

@@ -44,6 +44,7 @@ INSERT INTO open VALUES
   ('context.circle_has_sensitive(text)'), ('context.may_link(uuid,uuid,text)'), ('context.may_open_circles()'),
   ('context.files_to_share(uuid,uuid,text)'),
   ('context.my_is_enabled()'),
+  ('context.agent_level()'),
   ('context.my_level(text)'),
   ('context.my_record_access(uuid)'),
   ('context.my_record_access_name(uuid)'), ('context.my_record_added_at(uuid)'), ('context.my_records()'),
@@ -156,6 +157,7 @@ BEGIN
     ('context.page_match(uuid,integer,integer,text)', format('SELECT context.page_match(%L, 1, 1, ''tent'')', file)),
     ('context.add_blob(text,bigint,text)', format('SELECT ''added'' FROM context.add_blob(%L, 1, ''store:s/v1/x'')', sha)),
     ('context.file_to_replace(uuid)', format('SELECT record_id FROM context.file_to_replace(%L)', file)),
+    ('context.earlier_version(uuid,integer)', format('SELECT version_id FROM context.earlier_version(%L, 1)', file)),
     ('context.upload_readers(text,uuid)', format('SELECT space FROM context.upload_readers(''n_mom'', %L)', pg_temp.current_version(file))),
     ('context.has_contents(uuid,text)', format('SELECT context.has_contents(%L, %L)', doc, sha)),
     ('context.lock_embedding_page(uuid,uuid,integer,integer)',
@@ -176,8 +178,8 @@ BEGIN
     ('context.forget_agent(text)', 'SELECT context.forget_agent(repeat(''a'', 64))'),
     ('context.limit_new_agents(boolean)', 'SELECT context.limit_new_agents(true)'),
     ('context.new_agents_limited()', 'SELECT context.new_agents_limited()'),
-    ('context.set_agent_access(text,bigint,boolean,text,text,uuid[],text[])',
-      'SELECT context.set_agent_access(repeat(''a'', 64), 0, false, ''edit'', ''edit'', ''{}'', ''{}'')');
+    ('context.set_agent_access(text,bigint,boolean,text,uuid[],text[])',
+      'SELECT context.set_agent_access(repeat(''a'', 64), 0, false, ''edit'', ''{}'', ''{}'')');
 
   WITH granted AS (
     SELECT oid::regclass::text AS name FROM pg_class

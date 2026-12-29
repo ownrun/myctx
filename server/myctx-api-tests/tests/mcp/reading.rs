@@ -369,7 +369,7 @@ pub async fn finding_and_reading(env: &TestServer) -> Result<()> {
     };
     let set_level = async |revision: i32, level: &str| {
         let limits = json!({
-            "revision": revision, "selected": false, "documents": level, "files": level, "records": [], "circles": []
+            "revision": revision, "selected": false, "level": level, "records": [], "circles": []
         });
         alice.put_status(&path, limits, StatusCode::OK).await
     };

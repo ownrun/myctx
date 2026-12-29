@@ -47,7 +47,7 @@ BEGIN
         extract(epoch FROM now())::bigint+600);
     SET LOCAL myctx.scopes='console:full';
     -- The assistant can find the files but not read them.
-    IF NOT context.set_agent_access(aid,0,true,'read','find',ARRAY[selected,report,private],'{}')
+    IF NOT context.set_agent_access(aid,0,true,'find',ARRAY[selected,report,private],'{}')
         THEN RAISE EXCEPTION 'selection failed'; END IF;
     PERFORM set_config('myctx.agent_id',aid,true);
     SET LOCAL myctx.scopes='context:read,vault:read';
@@ -57,7 +57,7 @@ BEGIN
         THEN RAISE EXCEPTION 'agent file ceiling ignored'; END IF;
     SET LOCAL myctx.agent_id='';
     SET LOCAL myctx.scopes='console:full';
-    IF NOT context.set_agent_access(aid,1,true,'read','read',ARRAY[selected,report,private],'{}')
+    IF NOT context.set_agent_access(aid,1,true,'read',ARRAY[selected,report,private],'{}')
         THEN RAISE EXCEPTION 'file selection failed'; END IF;
     PERFORM set_config('myctx.agent_id',aid,true);
     SET LOCAL myctx.scopes='context:read,vault:read';

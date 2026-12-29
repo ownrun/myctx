@@ -3,7 +3,7 @@ use std::collections::HashMap;
 
 use myctx_access::circles::{CircleMemberRow, load_members_by_circle};
 use myctx_access::{
-    MemberOrder, MyCircleRow, WhoamiRow, load_my_circles, load_my_levels, load_whoami,
+    MemberOrder, MyCircleRow, WhoamiRow, load_my_circles, load_my_level, load_whoami,
     only_selected_in_tx,
 };
 use myctx_caller::{Caller, ServiceError};
@@ -18,9 +18,8 @@ use crate::documents::catalog::{
 #[derive(Debug)]
 pub struct Orientation {
     pub who: WhoamiRow,
-    /// What the caller may do with ordinary documents without asking. `None` hides them.
-    pub document_level: Option<RecordLevel>,
-    pub file_level: Option<RecordLevel>,
+    /// What the person lets this assistant do with ordinary records without asking.
+    pub level: RecordLevel,
     pub selected_only: bool,
     pub circles: Vec<MyCircleRow>,
     pub members_by_circle: HashMap<CircleName, Vec<CircleMemberRow>>,
@@ -43,7 +42,7 @@ pub async fn orientation(
 ) -> Result<Orientation, ServiceError> {
     let tx = &mut pools.begin_read_tx(caller).await?;
     let who = load_whoami(tx).await?;
-    let (document_level, file_level) = load_my_levels(tx).await?;
+    let level = load_my_level(tx).await?;
     let selected_only = only_selected_in_tx(tx).await?;
     let circles = load_my_circles(tx).await?;
     let (members_by_circle, _) =
@@ -58,8 +57,7 @@ pub async fn orientation(
     let (expiring, expiring_has_more) = load_expiring_soon(tx, space, expiring_days).await?;
     Ok(Orientation {
         who,
-        document_level,
-        file_level,
+        level,
         selected_only,
         circles,
         members_by_circle,

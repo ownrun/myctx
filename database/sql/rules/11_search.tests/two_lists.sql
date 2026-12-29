@@ -37,11 +37,11 @@ BEGIN
   SELECT id INTO agent FROM context.observe_agent(
     '{"client_id":"app","issuer":"https://example.test","subject":"user"}',extract(epoch FROM now())::bigint+600);
   PERFORM set_config('myctx.scopes','console:full',true);
-  IF NOT context.set_agent_access(agent,0,false,'read','find','{}','{}') THEN RAISE EXCEPTION 'agent setup failed'; END IF;
+  IF NOT context.set_agent_access(agent,0,false,'read','{}','{}') THEN RAISE EXCEPTION 'agent setup failed'; END IF;
 
   PERFORM set_config('myctx.agent_id',agent,true);
-  PERFORM set_config('myctx.scopes','context:read,vault:read',true);
-  -- Words, phrases, exclusions, tags and paths work for records that can only be found.
+  PERFORM set_config('myctx.scopes','context:read',true);
+  -- It can only find files. Words, phrases, exclusions, tags and paths work for records that can only be found.
   SELECT string_agg(c.q,', ') INTO q FROM (VALUES ('bank codes',true),('codes',true),('"bank codes"',true),('money',true),
     ('family',true),('codes -missing',true),('codes -bank',false),('plain',false),('"codes bank"',false),('ordinary',false)) c(q,wanted)
     WHERE wanted IS DISTINCT FROM EXISTS (SELECT FROM pg_temp.hits(c.q) WHERE id=safe);
@@ -69,7 +69,7 @@ BEGIN
     RAISE EXCEPTION 'a person cannot search their own text';
   END IF;
   PERFORM set_config('myctx.agent_id',agent,true);
-  PERFORM set_config('myctx.scopes','context:read,vault:read',true);
+  PERFORM set_config('myctx.scopes','context:read',true);
   SELECT jsonb_object_agg(x,pg_temp.answer(x)) INTO after FROM unnest(queries) x;
   SELECT string_agg(x,', ') INTO q FROM unnest(queries) x WHERE before->x IS DISTINCT FROM after->x;
   IF q IS NOT NULL THEN RAISE EXCEPTION 'the answer tells about a hidden text for: %',q; END IF;

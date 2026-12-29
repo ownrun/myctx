@@ -24,8 +24,7 @@ pub struct AgentView {
     pub revision: i64,
     pub selected: bool,
     /// What it may do with ordinary documents and files without asking.
-    pub documents: RecordLevel,
-    pub files: RecordLevel,
+    pub level: RecordLevel,
     #[serde(default)]
     pub records: Vec<RecordUuid>,
     #[serde(default)]
@@ -76,10 +75,10 @@ pub struct AgentNameRequest {
 pub struct AgentLimitsRequest {
     pub revision: i64,
     pub selected: bool,
-    pub documents: RecordLevel,
-    pub files: RecordLevel,
-    pub records: Vec<RecordUuid>,
-    pub circles: Vec<CircleName>,
+    pub level: RecordLevel,
+    /// The new selection. Without them it stays, also what joined it since the page was loaded.
+    pub records: Option<Vec<RecordUuid>>,
+    pub circles: Option<Vec<CircleName>>,
 }
 
 /// Whether agents that connect for the first time start without access to any record.

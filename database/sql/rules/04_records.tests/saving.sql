@@ -96,7 +96,7 @@ BEGIN
     (true, 'edit', 'assistant_cannot_add'), (false, 'read', 'assistant_cannot_add'), (false, 'edit', 'added')
   ) c (limited, level, expected) LOOP
     RESET ROLE;
-    UPDATE context.agents SET selected_only = attempt.limited, documents_level = attempt.level WHERE agent_id = aid;
+    UPDATE context.agents SET selected_only = attempt.limited, level = attempt.level WHERE agent_id = aid;
     SET LOCAL ROLE myctx_user;
     BEGIN
       PERFORM context.add_record('document', 'w_mom', 'New');

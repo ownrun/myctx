@@ -143,7 +143,7 @@ BEGIN
         '{"client_id":"app","issuer":"https://example.test","subject":"user"}',
         extract(epoch FROM now())::bigint+600);
     SET LOCAL myctx.scopes = 'console:full';
-    IF NOT context.set_agent_access(agent,0,true,'read','read',ARRAY[doc],'{}') THEN
+    IF NOT context.set_agent_access(agent,0,true,'read',ARRAY[doc],'{}') THEN
         RAISE EXCEPTION 'agent setup failed';
     END IF;
     PERFORM set_config('myctx.agent_id',agent,true);

@@ -70,6 +70,11 @@ pub fn from_sqlx(err: sqlx::Error) -> ServiceError {
                             ErrorCode::WriteAccessDenied,
                             "The person does not let this assistant add records here, and an approval cannot allow it. They can change this in the console, on the page of the assistant.",
                         )
+                    } else if detail == "assistant_cannot_ask" {
+                        ServiceError::tool(
+                            ErrorCode::WriteAccessDenied,
+                            "The person does not let this assistant do this, and it cannot ask for it. They can change this in the console, on the page of the assistant.",
+                        )
                     } else if detail == "sharing_scope_required" {
                         ServiceError::insufficient_scope(&[AuthScope::SharingWrite])
                     } else {

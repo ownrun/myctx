@@ -54,17 +54,17 @@ The web console uses the full permissions of the signed-in person. For example, 
 
 Open **Assistants** and choose an assistant. If it is missing, run `orient` in that assistant and refresh. **Sign-in and permissions** shows the provider, client ID and permissions on tokens seen by myctx that have yet to expire. A token can be revoked sooner. Run `orient` to check the current chat's `effective_scopes`.
 
-1. Choose **Edit access**. Under **What it may do without asking**, pick a level for ordinary documents and one for ordinary files. **Find** shows only that something exists, with its title and tags. **Read** opens it. **Edit** also changes it. A level that its sign-in does not allow cannot be chosen.
-2. To show it only a part of your records, choose **Only selected documents, files and circles** and select them. Everything that is shared with a selected circle is included, also later. The files of a selected document are not, so select them too. An empty selection blocks everything.
+1. Under **What it may do without asking**, pick a level for ordinary documents and files. **Find** shows only that something exists, with its title and tags. **Read** opens it. **Edit** also changes it. Below Edit it asks you before it reads or edits more, and it cannot add, archive or share anything. Your choice is saved at once. If its sign-in allows less for documents or for files, the page says so.
+2. To show it only a part of your records, choose **Edit access** and **Only selected documents, files and circles**, and select them. Everything that is shared with a selected circle is included, also later. The files of a selected document are not, so select them too. An empty selection blocks everything.
 3. Choose **Save access**. A narrower selection ends the approvals and questions for what is no longer included. Expanding it later does not bring them back.
 
-[Sensitive records](#vault-access-and-attachments) are not part of the levels. The assistant always has to ask for them.
+[Sensitive records](#vault-access-and-attachments) are not part of the level. The assistant always has to ask for them.
 
-A selection never gives the assistant more access than you have. It can still edit what is selected if its level allows it, and add files to a selected document. Creating documents, changing sharing and using external sources are disabled while a selection is in effect. Copies and earlier answers stay with those who have them.
+A selection never gives the assistant more access than you have. If its level allows it, it can still edit, link, archive, restore and make sensitive what is selected, and add files to a selected document. Those files join the selection. Creating documents, moving, changing sharing or circles and using external sources are disabled while a selection is in effect. Copies and earlier answers stay with those who have them.
 
 Turn on **Limit new assistants** to start every assistant that connects for the first time with an empty selection. It finds nothing until you select something for it. Assistants that already connected keep their access.
 
-Limits apply across devices using the same sign-in and client registration. Use **Rename** for a label you recognize. A new registration starts with its own sign-in permissions. **Unidentified apps** share one limit per sign-in, and an approval for them lasts 10 minutes at most.
+Limits apply across devices using the same sign-in and client registration. Use **Rename** for a label you recognize. A new registration starts with its own sign-in permissions. **Unidentified apps** share one limit per sign-in, and an approval for them lasts 10 minutes at most. To make something ordinary or to change what they may do, they give you a link to the page where you do it yourself.
 
 <a name="3-record-roles-and-circle-roles"></a>
 <a name="record-roles-and-circle-roles"></a>
@@ -193,7 +193,7 @@ You can also tell your assistant to do it. It cannot do any of these alone, and 
 
 It asks in the same way before it raises a role in such a circle, makes a record ordinary, restores a sensitive one from the archive or goes back to an earlier version of it. It can archive a sensitive record of yours without asking, because that shows it to nobody. It can never delete anything, and cannot ask for that.
 
-Your assistant can also ask to change what an assistant may do, to end approvals, or to see your assistants, who opened a sensitive record or your latest sign-ins. For example: "Let Pi only read my documents." You allow each of these on the same page.
+Your assistant can also ask to change what an assistant may do, to end approvals, or to see your assistants, who opened a sensitive record or your latest sign-ins. For example: "Let Pi only read." You allow each of these on the same page.
 
 <a name="7-links-and-visibility"></a>
 <a name="links-and-visibility"></a>

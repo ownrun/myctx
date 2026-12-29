@@ -106,12 +106,10 @@ fn as_person(caller: &Caller) -> Caller {
 pub async fn take_assistants(
     Requests { access, .. }: &Requests,
     caller: &Caller,
-    only: Option<&AgentId>,
     approvals: u32,
 ) -> Result<Option<Vec<(AgentDirectoryEntry, Approvals)>>, ServiceError> {
     let person = as_person(caller);
-    let mut agents = directory(access, &person).await?;
-    agents.retain(|agent| only.is_none_or(|id| agent.id == *id));
+    let agents = directory(access, &person).await?;
     let ids: Vec<AgentId> = agents.iter().map(|agent| agent.id.clone()).collect();
     let allowed = approvals_by_agent(access, &person, &ids, Some(approvals)).await?;
     // Last, so that a failed read does not use up the answer.

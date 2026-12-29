@@ -56,7 +56,7 @@ BEGIN
     ('reader', dads, 'edit', NULL, 'token', every, 'known', 'edit', false)
   ) c (what, record, level, ends, binding, scopes, client, expected, edits) LOOP
     UPDATE context.agents SET client_id = item.client, default_name = CASE item.client WHEN 'known' THEN 'Helper' END,
-      documents_level = 'find', files_level = 'find' WHERE user_id = mom AND agent_id = aid;
+      level = 'find' WHERE user_id = mom AND agent_id = aid;
     DELETE FROM context.record_grants WHERE user_id = mom AND agent_id = aid;
     IF item.level IS NOT NULL THEN
       INSERT INTO context.record_grants (user_id, record_id, agent_id, asked, level, granted_at, ends_at, binding)
