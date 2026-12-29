@@ -316,8 +316,8 @@ A small public API shows that a border is right. Everything else is private.
 
 | Crate | Offers |
 | --- | --- |
-| `myctx-server`, `myctx-routes`, `myctx-mcp` | One function each: run it, or build its router |
-| `myctx-admin` | One function for each command |
+| `myctx-routes`, `myctx-mcp` | One function each: build its router |
+| `myctx-server`, `myctx-admin` | One function for each command |
 | `myctx-auth` | Sign in, sign out, check a token, look up a person. Each check returns a `Caller` |
 | `myctx-access` | Share, stop sharing, move to another space, circles, limits of an assistant, ask for and answer an approval |
 | `myctx-records` | Open, save, attach, archive, restore and delete, always by ID. Make a record sensitive |

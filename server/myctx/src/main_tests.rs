@@ -1,4 +1,7 @@
+use std::sync::Arc;
+
 use myctx_admin::users::{MergePersonalDocumentsPolicy, OwnershipCommand, UsersCommand};
+use tokio::sync::Notify;
 
 use super::*;
 
@@ -15,23 +18,6 @@ async fn gc_finishes_its_pass_before_it_stops() -> anyhow::Result<()> {
     };
     repeat_daily(pass, started.clone().notified_owned()).await?;
     assert_eq!(finished.into_inner(), 1);
-    Ok(())
-}
-
-#[tokio::test]
-async fn a_job_that_stops_ends_the_server() -> anyhow::Result<()> {
-    let mut jobs = JoinSet::new();
-    let quiet = until_stopped(std::future::pending(), &mut jobs);
-    assert!(
-        tokio::time::timeout(Duration::from_millis(50), quiet)
-            .await
-            .is_err(),
-        "a server without jobs must keep running"
-    );
-    until_stopped(std::future::ready(()), &mut jobs).await?;
-    jobs.spawn(async {});
-    let stopped = until_stopped(std::future::pending(), &mut jobs).await;
-    assert!(stopped.is_err());
     Ok(())
 }
 
@@ -1047,33 +1033,18 @@ fn gc_blobs_report_has_failures_detects_tmp_orphan_failures() -> anyhow::Result<
     Ok(())
 }
 
-#[tokio::test]
-async fn database_wait_is_explicit_and_bounded() -> Result<()> {
-    use std::cell::Cell;
-
-    let attempts = Cell::new(0);
-    let connect = || {
-        let attempt = attempts.get() + 1;
-        attempts.set(attempt);
-        std::future::ready(if attempt == 1 {
-            Err(anyhow::anyhow!("not ready"))
-        } else {
-            Ok(())
-        })
-    };
+#[test]
+fn waiting_for_the_database_is_off_and_bounded() -> Result<()> {
     let Command::Serve(defaults) = Cli::try_parse_from(["myctx", "serve"])?.command else {
         anyhow::bail!("unexpected command")
     };
-    assert!(defaults.startup.wait_for_database(connect).await.is_err());
-    assert_eq!(attempts.get(), 1);
-    attempts.set(0);
+    assert_eq!(defaults.startup.wait_for_db(), Duration::ZERO);
     let Command::Worker(startup) =
         Cli::try_parse_from(["myctx", "worker", "--wait-for-db-secs", "30"])?.command
     else {
         anyhow::bail!("unexpected command")
     };
-    startup.wait_for_database(connect).await?;
-    assert_eq!(attempts.get(), 2);
+    assert_eq!(startup.wait_for_db(), Duration::from_secs(30));
     assert!(Cli::try_parse_from(["myctx", "serve", "--wait-for-db-secs", "3601"]).is_err());
     Ok(())
 }

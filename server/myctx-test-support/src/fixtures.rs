@@ -11,7 +11,6 @@ use axum::{Router, body, middleware};
 use cookie::Cookie;
 use futures_util::FutureExt as _;
 use http::{StatusCode, header};
-use myctx::options::{file_options, http_options, mcp_options, oauth_options};
 use myctx_access::Access;
 use myctx_auth::db::{NewWebSession, create_web_session};
 use myctx_auth::{OAuthState, SignIns, generate_random_token};
@@ -32,6 +31,7 @@ use myctx_requests::Requests;
 use myctx_schema_tests::{TestDatabase, begin_role_tx, isolated};
 use myctx_sealing::{SealedKey, new_identity};
 use myctx_search::Search;
+use myctx_server::options::{file_options, http_options, mcp_options, oauth_options};
 use myctx_sources::{Connections, SourceSyncEngine};
 use myctx_transfers::{FileTransfers, FilesState};
 use myctx_types::{

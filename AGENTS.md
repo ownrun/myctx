@@ -8,7 +8,8 @@ Rules for everyone who changes `myctx`, people and coding agents alike. [CONTRIB
 
 - `domain/myctx-types/` - leaf domain value types, validated newtypes, blob primitives, and pure MIME/filename helpers.
 - `domain/myctx-console-api/` - what the server and the web console send each other: the list of all endpoints in [`endpoints.rs`](domain/myctx-console-api/src/endpoints.rs) and the JSON types of their requests, answers and errors (no server or browser framework dependencies).
-- `server/myctx/` - unified `myctx` binary (`myctx --help`).
+- `server/myctx/` - the `myctx` program: it reads the command line, calls `myctx-server` or `myctx-admin` and prints the result (`myctx --help`).
+- `server/myctx-server/` - puts the server and the worker together from the settings and runs them, `myctx doctor`, and the commands that act for a person. It cannot use `myctx-admin`.
 - `server/myctx-admin/` - all commands that work as the database owner `context` and so bypass the access rules. Only `myctx` and tests may use it.
 - `server/myctx-api-tests/` - HTTP and MCP contract tests.
 - `server/myctx-test-support/` - service fixtures, clients and test doubles for API and administrative tests.
