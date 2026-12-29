@@ -15,7 +15,7 @@ fn ver_row(version: i32) -> anyhow::Result<ContentVersionSummary> {
         change_reason: None,
         changed_fields: Vec::new(),
         title: "Policy".to_string(),
-        tags: Vec::new(),
+        tags: Some(Vec::new()),
         starts_on: None,
         ends_on: None,
         body_chars: 120,

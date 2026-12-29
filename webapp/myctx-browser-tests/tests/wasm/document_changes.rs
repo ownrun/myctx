@@ -315,7 +315,7 @@ async fn serve_versions(page: &Page, numbers: &[i32]) -> Result<()> {
             change_reason: None,
             changed_fields: detail.changed_fields.clone(),
             title: detail.title.clone(),
-            tags: Vec::new(),
+            tags: Some(Vec::new()),
             starts_on: None,
             ends_on: None,
             body_chars: 10,

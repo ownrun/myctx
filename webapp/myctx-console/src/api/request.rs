@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use myctx_console_api::QueryValues;
 use myctx_console_api::endpoint::{Address, Endpoint, Method, NoBody, PathValues, RawBytes};
-use myctx_console_api::transfers::UploadedFileView;
+use myctx_console_api::transfers::{NewFileDetails, UploadedFileView};
 use myctx_types::RecordUuid;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -67,6 +67,7 @@ pub(crate) enum RequestBody {
         file: web_sys::File,
         filename: Option<String>,
         description: Option<String>,
+        details: Option<serde_json::Result<String>>,
     },
 }
 
@@ -75,6 +76,7 @@ impl RequestBody {
         file: &web_sys::File,
         filename: Option<&str>,
         description: Option<&str>,
+        details: Option<&NewFileDetails>,
     ) -> Self {
         let given = |text: Option<&str>| {
             text.map(str::trim)
@@ -85,6 +87,7 @@ impl RequestBody {
             file: file.clone(),
             filename: given(filename),
             description: given(description),
+            details: details.map(serde_json::to_string),
         }
     }
 }

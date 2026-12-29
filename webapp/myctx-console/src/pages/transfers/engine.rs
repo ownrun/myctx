@@ -6,7 +6,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_console_api::auth::UploadCapabilitiesView;
 use myctx_console_api::transfers::UploadedFileView;
-use myctx_types::{RecordUuid, ShortDescription, SpaceName, UploadFilename, UploadUuid, UserId};
+use myctx_types::{DocumentBody, RecordUuid, SpaceName, UploadFilename, UploadUuid, UserId};
 
 use super::model::{
     ActiveFileMeta, ActiveUploadKind, PendingChoiceMeta, ReplaceTarget, UploadAbortReason,
@@ -26,7 +26,7 @@ use crate::api::transfers::upload::{
     save_stored_session, slice_part_range,
 };
 use crate::api::{ApiClientError, ConsoleApi};
-use crate::components::{Place, PlaceChoice};
+use crate::components::{NewFileChoice, Place, PlaceChoice};
 use crate::routes::FlashMessage;
 use crate::ui::{AliveGuard, format_bytes};
 
@@ -67,8 +67,7 @@ pub(crate) struct UploadController {
     pub sensitive_by_default: RwSignal<bool>,
     pub choice_sensitive: ReadSignal<bool>,
     pub set_choice_sensitive: WriteSignal<bool>,
-    pub choice_description: ReadSignal<String>,
-    pub set_choice_description: WriteSignal<String>,
+    pub new_file: NewFileChoice,
     pub pending_file_handle: StoredValue<Option<web_sys::File>, LocalStorage>,
     pub active_file_handle: StoredValue<Option<web_sys::File>, LocalStorage>,
     pub(super) run_tracker: StoredValue<Rc<RefCell<RunTrackerInner>>, LocalStorage>,
@@ -122,7 +121,6 @@ impl UploadController {
         let (upload_state, set_upload_state) = signal(UploadUiState::idle(initial_saved));
         let (pending_choice, set_pending_choice) = signal(Option::<PendingChoiceMeta>::None);
         let (choice_sensitive, set_choice_sensitive) = signal(false);
-        let (choice_description, set_choice_description) = signal(String::new());
         let pending_file_handle = StoredValue::new_local(Option::<web_sys::File>::None);
         let active_file_handle = StoredValue::new_local(Option::<web_sys::File>::None);
         let run_tracker = StoredValue::new_local(Rc::new(RefCell::new(RunTrackerInner::default())));
@@ -159,8 +157,7 @@ impl UploadController {
             sensitive_by_default: RwSignal::new(false),
             choice_sensitive,
             set_choice_sensitive,
-            choice_description,
-            set_choice_description,
+            new_file: NewFileChoice::new(),
             pending_file_handle,
             active_file_handle,
             run_tracker,
@@ -256,7 +253,6 @@ impl UploadController {
             }
             self.pending_file_handle.set_value(Some(file));
             self.set_choice_sensitive.set(saved.target.sensitive());
-            self.set_choice_description.set(saved.description.clone());
             let replaces = match &saved.target {
                 UploadTarget::Replace { file_id, revision } => Some(ReplaceTarget {
                     id: *file_id,
@@ -277,7 +273,7 @@ impl UploadController {
         self.pending_file_handle.set_value(Some(file));
         self.set_choice_sensitive
             .set(self.sensitive_by_default.get_untracked());
-        self.set_choice_description.set(String::new());
+        self.new_file.reset(filename.clone());
         self.place.reset(
             self.document
                 .get_untracked()
@@ -307,33 +303,24 @@ impl UploadController {
             return;
         }
         let sensitive = self.choice_sensitive.get_untracked();
-        let description = self.choice_description.get_untracked();
-        if choice.resumes.is_none()
-            && let Err(err) = ShortDescription::try_new(&description)
-        {
-            let _ = self.on_flash.try_run(FlashMessage::err(format!(
-                "Invalid file description: {err}"
-            )));
-            return;
-        }
         let replace_filename = choice.replaces.as_ref().map(|file| file.filename.clone());
-        let target = match (&choice.resumes, choice.replaces) {
-            (Some(saved), _) => saved.target.clone(),
-            (None, Some(file)) => UploadTarget::Replace {
-                file_id: file.id,
-                revision: file.revision,
-            },
-            (None, None) => match untrack(|| self.place.chosen()) {
-                Ok(place) => UploadTarget::New {
-                    filename: None,
-                    space: place.space,
-                    prefix: place.prefix,
-                    attach_to: self.document.get_untracked().map(|(id, _)| id),
-                    sensitive,
+        let (target, description) = match (&choice.resumes, choice.replaces) {
+            (Some(saved), _) => (saved.target.clone(), saved.description.clone()),
+            (None, Some(file)) => (
+                UploadTarget::Replace {
+                    file_id: file.id,
+                    revision: file.revision,
                 },
-                // The field of the prefix shows what is wrong.
-                Err(_invalid_prefix) => return,
-            },
+                String::new(),
+            ),
+            (None, None) => {
+                let attach_to = self.document.get_untracked().map(|(id, _)| id);
+                match self.new_target(attach_to, sensitive) {
+                    Some(new) => new,
+                    // The fields show what is wrong.
+                    None => return,
+                }
+            }
         };
         let Some(file) = self.pending_file_handle.try_get_value().flatten() else {
             self.set_pending_choice.set(None);
@@ -342,6 +329,34 @@ impl UploadController {
         self.pending_file_handle.set_value(None);
         self.set_pending_choice.set(None);
         self.start(file, target, replace_filename, description, choice.resumes);
+    }
+
+    /// A new file as the person described it, and its description.
+    pub(crate) fn new_target(
+        self,
+        attach_to: Option<RecordUuid>,
+        sensitive: bool,
+    ) -> Option<(UploadTarget, String)> {
+        let (place, file) = untrack(|| {
+            Some((
+                self.place.chosen().ok()?,
+                self.new_file.chosen(sensitive).ok()?,
+            ))
+        })?;
+        let target = UploadTarget::New {
+            filename: Some(file.name),
+            space: place.space,
+            prefix: place.prefix,
+            attach_to,
+            sensitive,
+            details: file.details,
+        };
+        Some((target, file.description.into_inner()))
+    }
+
+    /// Whether the person can send what they typed about a new file.
+    pub(crate) fn is_new_file_ready(self, sensitive: bool) -> bool {
+        self.place.chosen().is_ok() && self.new_file.chosen(sensitive).is_ok()
     }
 
     /// Upload it in parts, or in one request if the server has no store for parts.
@@ -860,7 +875,7 @@ impl UploadController {
                     let description = if desc.is_empty() {
                         None
                     } else {
-                        match ShortDescription::try_new(desc) {
+                        match DocumentBody::try_new(desc) {
                             Ok(d) => Some(d),
                             Err(err) => {
                                 set_upload_state.update(|s| {

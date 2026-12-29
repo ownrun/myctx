@@ -57,9 +57,9 @@ fn version(number: i32, name: &str) -> ContentVersionSummary {
         changed_by: "alice".to_string(),
         actor_app: None,
         change_reason: None,
-        changed_fields: Vec::new(),
+        changed_fields: vec!["tags".to_string()],
         title: name.to_string(),
-        tags: Vec::new(),
+        tags: Some(vec!["home".to_string()]),
         starts_on: None,
         ends_on: None,
         body_chars: 0,
@@ -436,20 +436,30 @@ async fn replace_keeps_the_file_and_earlier_versions_can_come_back_or_go() -> Re
     page.get_by_role("button", button("Restore version 1"))
         .click()
         .await?;
-    page.get_by_text("Restored as a new version.")
+    // Nothing happens before the person agrees.
+    page.get_by_text("It becomes a new version.")
+        .wait_for()
+        .await?;
+    assert!(server.lock().await.sent.is_empty());
+    page.get_by_role("dialog", None)
+        .get_by_role("button", button("Restore"))
+        .click()
+        .await?;
+    page.get_by_text("Restored version 1 as a new version.")
         .wait_for()
         .await?;
     page.get_by_text(NameMatch::contains("Version 4 \u{00B7} lease.pdf"))
         .wait_for()
         .await?;
     earlier.click().await?;
-    page.get_by_text("A password that leaked must still be changed.")
+    page.get_by_text("The other versions stay.")
         .wait_for()
         .await?;
-    page.get_by_role("button", button("Delete version"))
+    page.get_by_role("dialog", None)
+        .get_by_role("button", button("Delete"))
         .click()
         .await?;
-    page.get_by_text("Moved the version to the trash.")
+    page.get_by_text("Version 2 is in the trash.")
         .wait_for()
         .await?;
     earlier.wait_for_detached().await?;

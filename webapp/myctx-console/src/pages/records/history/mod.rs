@@ -476,9 +476,9 @@ pub fn HistoryPanel(
                                                     <div class="reader-title-row">
                                                         <h1>{detail.title.clone()}</h1>
                                                     </div>
-                                                    {(!detail.tags.is_empty()).then(|| view! {
+                                                    {detail.tags.clone().filter(|tags| !tags.is_empty()).map(|tags| view! {
                                                         <div class="history-doc-tags">
-                                                            {detail.tags.iter().map(|t| view! {
+                                                            {tags.iter().map(|t| view! {
                                                                 <span class="history-doc-tag">{format!("#{t}")}</span>
                                                             }).collect_view()}
                                                         </div>
@@ -525,13 +525,13 @@ pub fn HistoryPanel(
                                                     compute_metadata_changes(
                                                         &VersionMetaSnapshot {
                                                             title: &p.title,
-                                                            tags: &p.tags,
+                                                            tags: p.tags.as_deref().unwrap_or_default(),
                                                             starts_on: p_starts.as_deref(),
                                                             ends_on: p_ends.as_deref(),
                                                         },
                                                         &VersionMetaSnapshot {
                                                             title: &detail.title,
-                                                            tags: &detail.tags,
+                                                            tags: detail.tags.as_deref().unwrap_or_default(),
                                                             starts_on: d_starts.as_deref(),
                                                             ends_on: d_ends.as_deref(),
                                                         },

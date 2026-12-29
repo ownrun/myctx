@@ -1,5 +1,6 @@
 pub mod canvas_topbar;
 pub mod command_palette;
+pub mod new_file;
 pub mod page_frame;
 pub mod place_picker;
 pub mod prefix_field;
@@ -9,6 +10,7 @@ pub mod space_menu;
 
 pub use canvas_topbar::{ResolvedShellTopbar, SidebarExpandButton, TopbarSearchButton};
 pub use command_palette::CommandPalette;
+pub use new_file::{NewFileChoice, NewFileFields};
 pub use page_frame::{Loaded, PageFrame, RouteLink};
 pub use place_picker::{Place, PlaceChoice, PlacePicker};
 pub use prefix_field::{
