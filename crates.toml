@@ -59,6 +59,12 @@ question = "Is it safe to call this address?"
 never_knows = "Who asks, or why"
 uses = []
 
+[crates.myctx-plugin-api]
+layer = "engine"
+question = "What does every plugin have to offer?"
+never_knows = "Any single system"
+uses = ["myctx-types"]
+
 [crates.myctx-caller]
 layer = "engine"
 question = "Who asks, and why was it refused?"
@@ -144,6 +150,7 @@ uses = [
   "myctx-db",
   "myctx-email",
   "myctx-outbound",
+  "myctx-plugin-api",
   "myctx-records",
   "myctx-sealing",
   "myctx-transfers",

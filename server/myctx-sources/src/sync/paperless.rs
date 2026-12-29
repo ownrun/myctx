@@ -22,6 +22,7 @@ use super::types::{
     PaperlessPreviewOutcome, SyncAuditContext,
 };
 use crate::crypto::PaperlessCredentials;
+use crate::error::service_error;
 use crate::paperless::prepare_paperless_document_for_import;
 use crate::store::{
     PaperlessSourceConfig, SourceAuditAction, SourceKind, SourceRecord,
@@ -68,7 +69,8 @@ impl SourceSyncEngine {
         let doc = self
             .paperless
             .get_document(&pl_cfg, &creds, doc_id, &self.options.allowed_private_hosts)
-            .await?;
+            .await
+            .map_err(service_error)?;
 
         let external_key =
             ExternalKey::try_new(format_paperless_external_key(source.id, doc.doc_id))
@@ -139,7 +141,8 @@ impl SourceSyncEngine {
                 req.doc_id,
                 &self.options.allowed_private_hosts,
             )
-            .await?;
+            .await
+            .map_err(service_error)?;
 
         let prepared = prepare_paperless_document_for_import(
             source.id,
@@ -148,7 +151,8 @@ impl SourceSyncEngine {
             &doc,
             title,
             &tags,
-        )?;
+        )
+        .map_err(service_error)?;
         let effective_save_pdf = req.save_pdf.unwrap_or(pl_cfg.save_pdf);
 
         let preflight = preflight_import(
@@ -215,7 +219,8 @@ impl SourceSyncEngine {
                             doc.doc_id,
                             &self.options.allowed_private_hosts,
                         )
-                        .await?;
+                        .await
+                        .map_err(service_error)?;
                     let pdf = self
                         .blobs
                         .put(

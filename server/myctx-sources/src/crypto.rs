@@ -1,9 +1,10 @@
 //! The logins of connected services, encrypted with the database key.
 use std::fmt;
 
-use anyhow::{Context, Result};
+use anyhow::Context;
 use myctx_caller::ServiceError;
 use myctx_db::Keys;
+use myctx_plugin_api::PluginError;
 use myctx_sealing::LoginPlace;
 use myctx_types::{SealedValue, SourceUuid, UserId};
 use serde::de::DeserializeOwned;
@@ -72,14 +73,14 @@ impl fmt::Debug for PaperlessCredentials {
 }
 
 impl PaperlessCredentials {
-    pub fn validate(&self) -> Result<()> {
+    pub fn validate(&self) -> Result<(), PluginError> {
         let trimmed = self.api_token.trim();
         if trimmed.is_empty() {
-            return Err(anyhow::anyhow!("API token must not be empty"));
+            return Err(PluginError::Invalid("API token must not be empty".into()));
         }
         if trimmed.len() > 1024 || trimmed.chars().any(char::is_control) {
-            return Err(anyhow::anyhow!(
-                "API token contains invalid control characters or is too long"
+            return Err(PluginError::Invalid(
+                "API token contains invalid control characters or is too long".into(),
             ));
         }
         Ok(())
@@ -103,15 +104,17 @@ impl fmt::Debug for ImapCredentials {
 }
 
 impl ImapCredentials {
-    pub fn validate(&self) -> Result<()> {
+    pub fn validate(&self) -> Result<(), PluginError> {
         if self.username.trim().is_empty() {
-            return Err(anyhow::anyhow!("username must not be empty"));
+            return Err(PluginError::Invalid("username must not be empty".into()));
         }
         if self.username.len() > 254 || self.username.chars().any(char::is_control) {
-            return Err(anyhow::anyhow!("username is invalid or too long"));
+            return Err(PluginError::Invalid(
+                "username is invalid or too long".into(),
+            ));
         }
         if self.password.is_empty() {
-            return Err(anyhow::anyhow!("password must not be empty"));
+            return Err(PluginError::Invalid("password must not be empty".into()));
         }
         if self.password.len() > 1024
             || self
@@ -119,8 +122,8 @@ impl ImapCredentials {
                 .chars()
                 .any(|c| matches!(c, '\r' | '\n' | '\0'))
         {
-            return Err(anyhow::anyhow!(
-                "password contains invalid control characters or is too long"
+            return Err(PluginError::Invalid(
+                "password contains invalid control characters or is too long".into(),
             ));
         }
         Ok(())

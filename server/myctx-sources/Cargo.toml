@@ -20,6 +20,7 @@ myctx-caller = { workspace = true }
 myctx-db = { workspace = true }
 myctx-email = { workspace = true }
 myctx-outbound = { workspace = true }
+myctx-plugin-api = { workspace = true }
 myctx-records = { workspace = true }
 myctx-sealing = { workspace = true }
 myctx-transfers = { workspace = true }

@@ -3271,6 +3271,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "myctx-plugin-api"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "myctx-types",
+ "thiserror 2.0.24",
+]
+
+[[package]]
 name = "myctx-records"
 version = "0.2.0"
 dependencies = [
@@ -3507,6 +3516,7 @@ dependencies = [
  "myctx-db",
  "myctx-email",
  "myctx-outbound",
+ "myctx-plugin-api",
  "myctx-records",
  "myctx-schema-tests",
  "myctx-sealing",
@@ -3548,6 +3558,7 @@ dependencies = [
  "myctx-keyfiles",
  "myctx-mcp",
  "myctx-options",
+ "myctx-plugin-api",
  "myctx-records",
  "myctx-requests",
  "myctx-routes",

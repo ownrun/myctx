@@ -4,9 +4,10 @@ use std::time::Duration;
 use jiff::Timestamp;
 use myctx_caller::{AuthUser, ServiceError};
 use myctx_db::Keys;
+use myctx_plugin_api::{MAX_TAGS, PluginError};
 use myctx_types::{
     ImapFolder, ImapUid, ImapUidValidity, SealedValue, SourceName, SourceUuid, Tag, UserId,
-    Username,
+    Username, ValidationError,
 };
 pub use myctx_types::{ImapTlsMode, SourceKind, SyncMode};
 use serde::de::DeserializeOwned;
@@ -15,9 +16,7 @@ use serde::{Deserialize, Serialize};
 use crate::crypto::{ImapCredentials, LoginBinding, PaperlessCredentials};
 use crate::paperless::validate_and_normalize_base_url;
 
-pub const MAX_PAPERLESS_DOC_ID: u64 = 999_999_999_999;
 const MAX_FOLDERS: usize = 20;
-pub const MAX_TAGS: usize = 20;
 const MAX_SENDER_RULES: usize = 50;
 
 /// A source belongs to an immutable user ID. Audit records also carry the current username.
@@ -176,7 +175,7 @@ impl ImapSourceConfig {
         self.host != other.host || self.port != other.port || self.tls_mode != other.tls_mode
     }
 
-    pub fn validate_and_normalize(&mut self, max_initial_cap: u32) -> Result<(), ServiceError> {
+    pub fn validate_and_normalize(&mut self, max_initial_cap: u32) -> Result<(), PluginError> {
         self.host = self.host.trim().to_ascii_lowercase();
         if self.host.is_empty()
             || self.host.len() > 253
@@ -185,14 +184,14 @@ impl ImapSourceConfig {
                 .chars()
                 .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '/' | '\\' | '@'))
         {
-            return Err(ServiceError::BadRequest(
+            return Err(PluginError::Invalid(
                 "IMAP host must be a valid hostname or IP address without scheme or path."
                     .to_string(),
             ));
         }
 
         if self.port == 0 {
-            return Err(ServiceError::BadRequest(
+            return Err(PluginError::Invalid(
                 "IMAP port must be between 1 and 65535.".to_string(),
             ));
         }
@@ -205,10 +204,10 @@ impl ImapSourceConfig {
             .cloned()
             .collect();
         if clean_folders.is_empty() {
-            clean_folders.push(ImapFolder::try_new("INBOX")?);
+            clean_folders.push(ImapFolder::try_new("INBOX").map_err(ValidationError::from)?);
         }
         if clean_folders.len() > MAX_FOLDERS {
-            return Err(ServiceError::BadRequest(format!(
+            return Err(PluginError::Invalid(format!(
                 "At most {MAX_FOLDERS} IMAP folders may be configured per source."
             )));
         }
@@ -224,7 +223,7 @@ impl ImapSourceConfig {
         )?;
 
         if self.sender_rules.len() > MAX_SENDER_RULES {
-            return Err(ServiceError::BadRequest(format!(
+            return Err(PluginError::Invalid(format!(
                 "At most {MAX_SENDER_RULES} sender rules may be configured per source."
             )));
         }
@@ -237,17 +236,17 @@ impl ImapSourceConfig {
                 .map(|s| s.trim().to_lowercase())
                 .filter(|s| !s.is_empty());
             if from.is_empty() && subj.is_none() {
-                return Ok::<_, ServiceError>(());
+                return Ok::<_, PluginError>(());
             }
             if from.chars().count() > 200 || from.chars().any(char::is_control) {
-                return Err(ServiceError::BadRequest(
+                return Err(PluginError::Invalid(
                     "Sender rule matcher is invalid or too long.".to_string(),
                 ));
             }
             if let Some(ref s) = subj
                 && (s.chars().count() > 200 || s.chars().any(char::is_control))
             {
-                return Err(ServiceError::BadRequest(
+                return Err(PluginError::Invalid(
                     "Subject rule matcher is invalid or too long.".to_string(),
                 ));
             }
@@ -257,12 +256,12 @@ impl ImapSourceConfig {
                 subject_contains: subj,
                 tags,
             });
-            Ok::<_, ServiceError>(())
+            Ok::<_, PluginError>(())
         })?;
         self.sender_rules = clean_rules;
 
         if self.only_matching_rules && self.sender_rules.is_empty() {
-            return Err(ServiceError::BadRequest(
+            return Err(PluginError::Invalid(
                 "'Only import matching rules' requires at least one sender/subject rule."
                     .to_string(),
             ));
@@ -299,7 +298,7 @@ impl ImapSourceConfig {
 }
 
 /// Parse user-entered multi-line sender rules (`from_contains[|subject_contains]=tag1,tag2`).
-pub fn parse_sender_rules_lines(raw: &str) -> Result<Vec<SenderRule>, ServiceError> {
+pub fn parse_sender_rules_lines(raw: &str) -> Vec<SenderRule> {
     let mut rules = Vec::new();
     raw.lines().for_each(|line| {
         let trimmed = line.trim();
@@ -325,7 +324,7 @@ pub fn parse_sender_rules_lines(raw: &str) -> Result<Vec<SenderRule>, ServiceErr
             tags,
         });
     });
-    Ok(rules)
+    rules
 }
 
 /// Non-secret configuration persisted in `ingest.sources.config` for a Paperless-ngx source.
@@ -356,7 +355,7 @@ impl PaperlessSourceConfig {
         self.base_url != other.base_url
     }
 
-    pub fn validate_and_normalize(&mut self) -> Result<(), ServiceError> {
+    pub fn validate_and_normalize(&mut self) -> Result<(), PluginError> {
         self.base_url = validate_and_normalize_base_url(&self.base_url)?;
 
         self.default_tags = Tag::merge_list(

@@ -19,6 +19,7 @@ members = [
   "server/myctx-auth",
   "server/myctx-options",
   "server/myctx-outbound",
+  "server/myctx-plugin-api",
   "server/myctx-records",
   "server/myctx-requests",
   "server/myctx-routes",
@@ -92,6 +93,7 @@ myctx-markdown = { path = "webapp/myctx-markdown" }
 myctx-mcp = { path = "server/myctx-mcp" }
 myctx-options = { path = "server/myctx-options" }
 myctx-outbound = { path = "server/myctx-outbound" }
+myctx-plugin-api = { path = "server/myctx-plugin-api" }
 myctx-records = { path = "server/myctx-records" }
 myctx-requests = { path = "server/myctx-requests" }
 myctx-routes = { path = "server/myctx-routes" }

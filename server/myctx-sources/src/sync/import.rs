@@ -30,6 +30,7 @@ use crate::email::{
     EmailSource, PreparedEmailDocument, parse_thread_message_keys_from_header,
     prepare_email_document_for_import, prepare_email_thread_document_for_import,
 };
+use crate::error::service_error;
 use crate::store::{SourceAuditAction, SourceAuditActor};
 
 const MAX_ATTACHMENT_INDICES: usize = 64;
@@ -93,7 +94,8 @@ impl SourceSyncEngine {
                 self.options.max_message_bytes,
                 &self.options.allowed_private_hosts,
             )
-            .await?;
+            .await
+            .map_err(service_error)?;
 
         let save_attachments = req.save_attachments;
         let max_attachment_bytes = self.max_attachment_bytes();
@@ -257,7 +259,8 @@ impl SourceSyncEngine {
                 self.options.max_message_bytes,
                 &self.options.allowed_private_hosts,
             )
-            .await?;
+            .await
+            .map_err(service_error)?;
 
         let max_attachment_bytes = self.max_attachment_bytes();
         let save_attachments = req.save_attachments;

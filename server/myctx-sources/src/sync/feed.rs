@@ -31,6 +31,7 @@ use crate::email::{
     ThreadIdMember, compute_external_key, compute_external_key_from_message_id,
     compute_thread_id_for_sorted_members, keys_of_message, parse_thread_message_keys_from_header,
 };
+use crate::error::service_error;
 use crate::imap::{ImapMessageFetchRef, ImapSearchHit, ImapSearchRequest};
 use crate::store::{
     PaperlessSourceConfig, SourceConfig, SourceKind, SourceRecord, format_paperless_external_key,
@@ -491,6 +492,7 @@ impl SourceSyncEngine {
                 &self.options.allowed_private_hosts,
             )
             .await
+            .map_err(service_error)
         {
             Ok(raw) => {
                 let source_has_more = raw.total_matches > raw.messages.len();
@@ -585,6 +587,7 @@ impl SourceSyncEngine {
                 &self.options.allowed_private_hosts,
             )
             .await
+            .map_err(service_error)
         {
             Ok(list) => {
                 let raw_hits: Vec<RawFeedHit> = list
@@ -666,7 +669,8 @@ impl SourceSyncEngine {
                 &effective_req,
                 &self.options.allowed_private_hosts,
             )
-            .await?;
+            .await
+            .map_err(service_error)?;
 
         let query_opt = effective_req
             .query
@@ -757,7 +761,8 @@ impl SourceSyncEngine {
                 self.options.max_message_bytes,
                 &self.options.allowed_private_hosts,
             )
-            .await?;
+            .await
+            .map_err(service_error)?;
 
         let max_attachment_bytes = self.max_attachment_bytes();
         let raw_bytes = fetched.raw_rfc822;

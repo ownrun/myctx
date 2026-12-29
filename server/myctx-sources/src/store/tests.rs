@@ -1,9 +1,9 @@
 use myctx_db::Keys;
+use myctx_plugin_api::MAX_TAGS;
 use myctx_sealing::DatabaseKey;
 use myctx_types::{ImapFolder, SourceUuid, UserId};
 use uuid::Uuid;
 
-use super::types::MAX_TAGS;
 use super::*;
 use crate::crypto::{ImapCredentials, LoginBinding};
 
@@ -15,7 +15,7 @@ school-portal.example=school,kids
 @school.edu|field trip=school,trip
 teacher@school.edu
 ";
-    let rules = parse_sender_rules_lines(input)?;
+    let rules = parse_sender_rules_lines(input);
     assert_eq!(rules.len(), 3);
     assert_eq!(rules[0].from_contains, "school-portal.example");
     assert_eq!(rules[0].subject_contains, None);

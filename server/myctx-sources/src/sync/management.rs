@@ -4,6 +4,7 @@ use myctx_types::{ExternalKey, SourceUuid};
 
 use super::{EmailImportStatus, SourceSyncEngine};
 use crate::crypto::{ImapCredentials, PaperlessCredentials};
+use crate::error::service_error;
 use crate::paperless::PaperlessTestResult;
 use crate::store::{
     self, AuditEvent, SourceAuditAction, SourceAuditMeta, SourceChange, SourceConfig, SourceKind,
@@ -132,6 +133,7 @@ impl SourceSyncEngine {
                 self.paperless
                     .test_connection(cfg, &creds, &self.options.allowed_private_hosts)
                     .await
+                    .map_err(service_error)
                     .map(ConnectionTest::Paperless)
             }
         };

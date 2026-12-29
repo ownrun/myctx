@@ -1442,7 +1442,7 @@ fn thread_messages_validate_bounds_and_deduplicate() -> Result<()> {
             else {
                 anyhow::bail!("accepted invalid message reference");
             };
-            assert_eq!(error.code(), ErrorCode::InvalidInput);
+            assert_eq!(ServiceError::from(error).code(), ErrorCode::InvalidInput);
             anyhow::Ok(())
         })?;
 

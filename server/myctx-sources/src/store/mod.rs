@@ -23,7 +23,7 @@ pub use triage::{
 };
 pub(crate) use types::serde_opt_duration_secs;
 pub use types::{
-    CredentialUpdate, ImapCursor, ImapSourceConfig, ImapTlsMode, MAX_PAPERLESS_DOC_ID,
-    PaperlessSourceConfig, SenderRule, SourceChange, SourceConfig, SourceKind, SourceOwner,
-    SourceRecord, SyncMode, parse_sender_rules_lines,
+    CredentialUpdate, ImapCursor, ImapSourceConfig, ImapTlsMode, PaperlessSourceConfig, SenderRule,
+    SourceChange, SourceConfig, SourceKind, SourceOwner, SourceRecord, SyncMode,
+    parse_sender_rules_lines,
 };

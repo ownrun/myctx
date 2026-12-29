@@ -6,7 +6,6 @@ pub use myctx_console_api::sources::{
     EmailThreadImportPayload, EmailTriagePayload, PaperlessImportPayload, PaperlessPreviewPayload,
     PaperlessTriagePayload, SourcePayload,
 };
-use myctx_sources::ImapMessageFetchRef;
 use myctx_sources::crypto::{ImapCredentials, PaperlessCredentials};
 use myctx_sources::imap::ImapSearchRequest;
 use myctx_sources::store::{
@@ -17,6 +16,7 @@ use myctx_sources::sync::{
     EmailFeedRequest, ImportEmailRequest, ImportEmailThreadRequest, ImportLink, ImportOptions,
     ImportPaperlessRequest, ThreadMessages,
 };
+use myctx_sources::{ImapMessageFetchRef, service_error};
 use myctx_types::{
     AuditReason, DocumentTitle, PaperlessDocId, RecordPrefix, SourceUuid, SpaceName, Tag,
 };
@@ -284,7 +284,7 @@ pub fn parse_source_payload(
     match kind {
         SourceKind::Imap => {
             let tls_mode = payload.tls_mode;
-            let sender_rules = parse_sender_rules_lines(&payload.sender_rules_text)?;
+            let sender_rules = parse_sender_rules_lines(&payload.sender_rules_text);
 
             let max_initial_messages = payload
                 .max_initial_messages
@@ -308,15 +308,15 @@ pub fn parse_source_payload(
                 poll_interval,
                 sync_mode,
             };
-            cfg.validate_and_normalize(defaults.max_initial_messages)?;
+            cfg.validate_and_normalize(defaults.max_initial_messages)
+                .map_err(service_error)?;
 
             let creds = if !payload.password.is_empty() || require_secret {
                 let c = ImapCredentials {
                     username: payload.username.trim().to_string(),
                     password: payload.password.clone(),
                 };
-                c.validate()
-                    .map_err(|e| ServiceError::BadRequest(e.to_string()))?;
+                c.validate().map_err(service_error)?;
                 CredentialUpdate::Replace(c)
             } else {
                 CredentialUpdate::KeepExisting {
@@ -347,14 +347,13 @@ pub fn parse_source_payload(
                 save_pdf: payload.save_pdf,
                 sync_mode,
             };
-            cfg.validate_and_normalize()?;
+            cfg.validate_and_normalize().map_err(service_error)?;
 
             let creds = if !payload.api_token.trim().is_empty() || require_secret {
                 let c = PaperlessCredentials {
                     api_token: payload.api_token.trim().to_string(),
                 };
-                c.validate()
-                    .map_err(|e| ServiceError::BadRequest(e.to_string()))?;
+                c.validate().map_err(service_error)?;
                 CredentialUpdate::ReplacePaperless(c)
             } else {
                 CredentialUpdate::KeepExistingPaperless

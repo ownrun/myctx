@@ -17,6 +17,7 @@ use super::types::{
 };
 use crate::Connections;
 use crate::crypto::{ImapCredentials, LoginBinding, PaperlessCredentials};
+use crate::error::service_error;
 
 pub const MAX_ERROR_BACKOFF: Duration = Duration::from_secs(21_600);
 /// Advisory xact lock namespace salt for per-user source quota serialization (`"lcsq"`).
@@ -404,9 +405,7 @@ pub async fn update_source_tx(
                 )
             })?;
             creds.username = trimmed_user.to_string();
-            creds
-                .validate()
-                .map_err(|e| ServiceError::BadRequest(e.to_string()))?;
+            creds.validate().map_err(service_error)?;
             (
                 Some(binding.seal(keys, &creds)?),
                 trimmed_user.to_string(),
