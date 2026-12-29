@@ -124,7 +124,7 @@ fn parse_prefix(raw: Option<String>) -> Result<Option<RecordPrefix>, ServiceErro
     Ok(raw.map(RecordPrefix::try_new).transpose()?)
 }
 
-fn file_details(details: NewFileDetails) -> place::NewFileDetails {
+pub(super) fn file_details(details: NewFileDetails) -> place::NewFileDetails {
     let NewFileDetails {
         title,
         tags,
@@ -376,7 +376,7 @@ struct ParsedSingleShotUpload {
     filename: String,
     mime_type: String,
     description: String,
-    details: NewFileDetails,
+    place: UploadPlace,
     reason: String,
     staged: BlobPutResult,
 }
@@ -384,6 +384,7 @@ struct ParsedSingleShotUpload {
 async fn parse_and_stage_single_shot_multipart(
     blobs: &dyn BlobStore,
     strict_mime_allowlist: bool,
+    place: UploadPlace,
     multipart: Multipart,
     budget: UploadBudget,
     max_bytes: u64,
@@ -398,7 +399,7 @@ async fn parse_and_stage_single_shot_multipart(
         max_fields: Some(MAX_SINGLE_SHOT_FIELDS),
         reject_unnamed_fields: true,
         allow_reason: true,
-        allow_details: true,
+        place: Some(&place),
         duplicate_file_message: "Only one file may be uploaded per request.",
     };
     let parsed = parse_and_stage_multipart_upload(opts, multipart).await?;
@@ -407,7 +408,7 @@ async fn parse_and_stage_single_shot_multipart(
         filename: parsed.filename,
         mime_type: parsed.mime_type,
         description: parsed.description.unwrap_or_default(),
-        details: parsed.details.unwrap_or_default(),
+        place: parsed.place.unwrap_or(place),
         reason: parsed
             .reason
             .filter(|s| !s.is_empty())
@@ -419,7 +420,6 @@ async fn parse_and_stage_single_shot_multipart(
 async fn commit_single_shot_upload(
     transfers: &FileTransfers,
     caller: &Caller,
-    place: UploadPlace,
     parsed: ParsedSingleShotUpload,
 ) -> Result<UploadedFileResult, ServiceError> {
     // Intentionally do NOT delete `parsed.staged` on `commit_direct_upload` errors:
@@ -431,7 +431,7 @@ async fn commit_single_shot_upload(
         filename,
         mime_type,
         description,
-        details,
+        place,
         reason: _,
         staged,
     } = parsed;
@@ -440,7 +440,7 @@ async fn commit_single_shot_upload(
         transfers,
         caller,
         NewContents {
-            place: place.with_details(file_details(details))?,
+            place,
             filename,
             description,
             mime_type,
@@ -494,6 +494,7 @@ async fn post_api_content_file_upload(
     let parsed = match parse_and_stage_single_shot_multipart(
         state.blobs.as_ref(),
         state.transfers.options().multipart_strict_mime_allowlist,
+        place,
         multipart,
         budget,
         maximum,
@@ -505,7 +506,7 @@ async fn post_api_content_file_upload(
     };
 
     let caller = caller.with_reason(parsed.reason.clone());
-    let result = match commit_single_shot_upload(&state.transfers, &caller, place, parsed).await {
+    let result = match commit_single_shot_upload(&state.transfers, &caller, parsed).await {
         Ok(res) => res,
         Err(err) => return Ok(console_multipart_err(err)),
     };

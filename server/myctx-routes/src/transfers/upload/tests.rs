@@ -22,6 +22,16 @@ use crate::error::HttpError as _;
 use crate::http::api_json;
 use crate::transfers::form::{MAX_DESCRIPTION_BYTES, map_multipart_rejection};
 
+fn somewhere() -> UploadPlace {
+    UploadPlace::New {
+        space: None,
+        prefix: RecordPrefix::default(),
+        sensitive: false,
+        attach_to: None,
+        details: Default::default(),
+    }
+}
+
 #[test]
 fn single_shot_body_limit_and_query_parsing() -> anyhow::Result<()> {
     assert_eq!(single_shot_body_limit(1024), 1024 + 256 * 1024);
@@ -195,6 +205,7 @@ fn single_shot_test_router(harness: SingleShotTestHarness) -> axum::Router {
         match parse_and_stage_single_shot_multipart(
             st.blobs.as_ref(),
             st.strict_mime,
+            somewhere(),
             multipart,
             Default::default(),
             st.max_bytes,
@@ -646,6 +657,7 @@ async fn single_shot_encrypted_local_store() -> anyhow::Result<()> {
         ("reason", "bad\nreason"),
         ("details", r#"{"tags": "home"}"#),
         ("details", r#"{"colour": "red"}"#),
+        ("details", r#"{"tags": ["bad\ntag"]}"#),
     ] {
         let bad_trailing = build_multipart_body(
             boundary,
@@ -732,19 +744,7 @@ async fn single_shot_encrypted_local_store() -> anyhow::Result<()> {
         AUDIT_ACTOR_UI,
     );
 
-    let commit_err = commit_single_shot_upload(
-        &failing,
-        &caller,
-        UploadPlace::New {
-            space: None,
-            prefix: RecordPrefix::default(),
-            sensitive: false,
-            attach_to: None,
-            details: Default::default(),
-        },
-        parsed_for_commit_err,
-    )
-    .await;
+    let commit_err = commit_single_shot_upload(&failing, &caller, parsed_for_commit_err).await;
     assert!(
         commit_err.is_err(),
         "commit against unreachable pool must fail"

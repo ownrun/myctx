@@ -1,4 +1,6 @@
 //! Where a file may go, and who will see it there.
+use core::fmt;
+
 use jiff::Timestamp;
 use myctx_access::sharing::{CannotSee, cannot_see_new};
 use myctx_caller::{Caller, ErrorCode, ServiceError};
@@ -28,7 +30,7 @@ pub struct NewFileDetails {
 }
 
 /// Where an upload goes.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum UploadPlace {
     /// A new file, on a document if there is one. Without a space it goes to the personal space, whose name can
     /// change before the upload ends.
@@ -43,6 +45,21 @@ pub enum UploadPlace {
     },
     /// New contents for the file that has this version now. They are refused if the file got others meanwhile.
     Replace { version: VersionUuid },
+}
+
+/// For the log of the server, which gets no text of a person.
+impl fmt::Debug for UploadPlace {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::New { attach_to, .. } => f
+                .debug_struct("New")
+                .field("attach_to", attach_to)
+                .finish_non_exhaustive(),
+            Self::Replace { version } => {
+                f.debug_struct("Replace").field("version", version).finish()
+            }
+        }
+    }
 }
 
 /// What a caller says about the place of an upload.
@@ -432,4 +449,30 @@ async fn require_edit(
         prefix: row.validated("prefix")?,
         only_sensitive: row.get("only_sensitive"),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_log_gets_no_text_of_a_person() -> anyhow::Result<()> {
+        let document = RecordUuid::now_v7();
+        let place = UploadPlace::New {
+            space: Some(SpaceName::try_new("secret")?),
+            prefix: RecordPrefix::try_new("Secret")?,
+            sensitive: true,
+            attach_to: Some(document),
+            details: NewFileDetails {
+                title: Some(RecordTitle::try_new("Secret")?),
+                tags: vec!["secret".into()],
+                search_aliases: vec!["secret".into()],
+                ..Default::default()
+            },
+        };
+        let logged = format!("{place:?}");
+        assert!(logged.contains(&document.to_string()), "{logged}");
+        assert!(!logged.to_lowercase().contains("secret"), "{logged}");
+        Ok(())
+    }
 }

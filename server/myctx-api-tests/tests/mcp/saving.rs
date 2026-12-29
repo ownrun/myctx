@@ -579,6 +579,25 @@ pub async fn sensitive_records_need_an_approval(env: &TestServer) -> Result<()> 
             .await?;
         assert_eq!(saved["body"], "By Bob");
     }
+    // The owner and the approved assistant can still open the text before, and PostgreSQL never got it.
+    for id in [document, file] {
+        let version = json!({ "id": id, "version": 2 });
+        let approved = env.tool_ok(&jwt, "get_record", version.clone()).await?;
+        assert_eq!(approved["body"], "new", "{approved}");
+        let shown = alice
+            .get_json(&format!("/api/content/records/{id}/versions/2"))
+            .await?;
+        assert_eq!(shown["body"], "new", "{shown}");
+        let (_, withheld, _) = env.call_tool(&other, "get_record", version).await?;
+        assert_ne!(withheld["body"], "new", "{withheld}");
+    }
+    let readable: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM context.record_versions WHERE record_id = ANY($1) AND body <> ''",
+    )
+    .bind(vec![document.into_uuid(), file.into_uuid()])
+    .fetch_one(&env.ephemeral_admin_pool)
+    .await?;
+    assert_eq!(readable, 0);
     // An approval does not work while the record is archived, so asking again would not help.
     alice
         .post_json(

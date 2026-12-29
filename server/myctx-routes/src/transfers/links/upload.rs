@@ -51,7 +51,7 @@ pub async fn parse_and_stage_gateway_multipart(
         max_fields: None,
         reject_unnamed_fields: false,
         allow_reason: false,
-        allow_details: false,
+        place: None,
         duplicate_file_message: "Only one file may be uploaded per link.",
     };
     parse_and_stage_multipart_upload(opts, multipart).await

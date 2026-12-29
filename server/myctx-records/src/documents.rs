@@ -145,6 +145,9 @@ impl DocumentDetailRecord {
             self.tags = tags;
             self.starts_on = approved.starts_on;
             self.ends_on = approved.ends_on;
+            self.days_left = approved.ends_on.map(|end| {
+                (end.as_second() - Timestamp::now().as_second()).div_euclid(86_400) as i32
+            });
         }
         if by_number {
             self.updated_by.clone_from(&approved.changed_by);
