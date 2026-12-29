@@ -1,7 +1,7 @@
 //! How often a request opens a connection to another system and asks the database.
 use std::fmt::Debug;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, LazyLock};
 
 use anyhow::Result;
 use http::StatusCode;
@@ -13,6 +13,11 @@ use tracing::level_filters::LevelFilter;
 use tracing::subscriber::set_default;
 use tracing::{Dispatch, Level};
 use tracing_subscriber::layer::{Context, Layer, SubscriberExt as _};
+
+/// With a single subscriber, `tracing` only asks the thread that reaches a log statement first. If that is another test,
+/// nobody hears the statement again. So this one exists before the first counter and stays.
+static SILENT: LazyLock<Dispatch> =
+    LazyLock::new(|| Dispatch::new(tracing_subscriber::registry().with(LevelFilter::OFF)));
 
 #[derive(Clone, Default)]
 struct Work {
@@ -45,14 +50,12 @@ fn is_cleanup(event: &tracing::Event<'_>) -> bool {
 }
 
 impl Work {
-    /// Counts until the caller drops the second value. With a single subscriber, `tracing` only asks the thread that
-    /// reaches a log statement first. If that is another test, nobody hears the statement again. So there is a silent one
-    /// too, and it comes first, because nothing is logged before the second one is there.
-    fn of_this_thread() -> (Self, (Dispatch, DefaultGuard)) {
+    /// Counts until the caller drops the guard.
+    fn of_this_thread() -> (Self, DefaultGuard) {
+        LazyLock::force(&SILENT);
         let work = Self::default();
-        let silent = Dispatch::new(tracing_subscriber::registry().with(LevelFilter::OFF));
         let counting = set_default(tracing_subscriber::registry().with(work.clone()));
-        (work, (silent, counting))
+        (work, counting)
     }
 
     /// The work since the last call.
