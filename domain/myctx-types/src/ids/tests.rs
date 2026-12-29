@@ -44,6 +44,7 @@ fn entity_uuid_types_validate_and_roundtrip_strictly() -> anyhow::Result<()> {
     assert_entity_uuid_roundtrip!(SessionUuid, SessionUuidError);
     assert_entity_uuid_roundtrip!(RecordOrVersionUuid, RecordOrVersionUuidError);
     assert_entity_uuid_roundtrip!(QuestionUuid, QuestionUuidError);
+    assert_entity_uuid_roundtrip!(CallUuid, CallUuidError);
     assert_entity_uuid_roundtrip!(AuthTxUuid, AuthTxUuidError);
 
     let ve: ValidationError = UserIdError::NilUuid.into();

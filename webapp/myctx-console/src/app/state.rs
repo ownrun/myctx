@@ -53,6 +53,7 @@ pub(super) enum ActivePage {
     Files,
     Trash,
     Shared,
+    Actions,
     Question { id: QuestionUuid },
     Feed,
     Circles,
@@ -68,6 +69,7 @@ impl ActivePage {
             ConsoleRoute::Files { .. } => Self::Files,
             ConsoleRoute::Trash => Self::Trash,
             ConsoleRoute::Shared { .. } => Self::Shared,
+            ConsoleRoute::Actions { .. } => Self::Actions,
             ConsoleRoute::Question { id } => Self::Question { id: *id },
             ConsoleRoute::Feed { .. } => Self::Feed,
             ConsoleRoute::Circles { .. } => Self::Circles,
@@ -965,6 +967,13 @@ mod tests {
             (ConsoleRoute::file(doc_a), ActivePage::File { id: doc_a }),
             (ConsoleRoute::Trash, ActivePage::Trash),
             (ConsoleRoute::Shared { with: None }, ActivePage::Shared),
+            (
+                ConsoleRoute::Actions {
+                    assistant: None,
+                    access_only: true,
+                },
+                ActivePage::Actions,
+            ),
             (
                 ConsoleRoute::Question { id: question },
                 ActivePage::Question { id: question },

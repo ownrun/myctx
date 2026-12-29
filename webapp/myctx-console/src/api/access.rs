@@ -1,10 +1,11 @@
 use myctx_console_api::access::{
-    AddDocumentMemberRequest, AgentApprovalsQuery, AgentApprovalsResponse, AgentLimitsRequest,
-    AgentNameRequest, AgentRecordsQuery, AgentRecordsView, AgentView, AnswerQuestionRequest,
-    AnswerQuestionResponse, CircleEnvelope, CirclesListQuery, CirclesListResponse,
-    CreateCircleRequest, DocumentAclMutationResponse, EndedApprovalsResponse, InactiveAgentView,
-    InviteCircleMemberRequest, LinkDocumentCircleRequest, MoveRecordsRequest, NewAgentDefaults,
-    OpenQuestionView, OptionalReasonRequest, QuestionView, RecordAgentView, RecordReadView,
+    ActionsQuery, ActionsResponse, AddDocumentMemberRequest, AgentApprovalsQuery,
+    AgentApprovalsResponse, AgentLimitsRequest, AgentNameRequest, AgentRecordsQuery,
+    AgentRecordsView, AgentView, AnswerQuestionRequest, AnswerQuestionResponse, CircleEnvelope,
+    CirclesListQuery, CirclesListResponse, CreateCircleRequest, DocumentAclMutationResponse,
+    EndedApprovalsResponse, InactiveAgentView, InviteCircleMemberRequest,
+    LinkDocumentCircleRequest, MoveRecordsRequest, NewAgentDefaults, OpenQuestionView,
+    OptionalReasonRequest, QuestionView, RecordAgentView, RecordReadView,
     RemoveCircleMemberResponse, RestoreCircleRequest, SetCircleAccessRequest, SetRoleRequest,
     ShareRecordsRequest, UnshareRecordsRequest, UnsharedFilesQuery, UnsharedFilesResponse,
     UpdateCircleRequest,
@@ -276,6 +277,11 @@ impl ConsoleApi {
             agent_id.clone(),
             &EmptyJson {},
         ))
+    }
+
+    /// What the assistants of the person changed.
+    pub fn actions(&self, query: &ActionsQuery) -> ApiCall<ActionsResponse> {
+        self.call(ApiRequest::get(endpoints::LIST_ACTIONS, (), query))
     }
 
     /// What the person allowed and denied an assistant.

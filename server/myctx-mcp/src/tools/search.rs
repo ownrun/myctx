@@ -36,6 +36,7 @@ fn console_pages(deps: &ToolDeps) -> ConsolePages {
         // The open requests are above the list of assistants.
         requests: page("agents"),
         assistants: page("agents"),
+        actions: page("actions"),
         account: page("auth"),
     }
 }

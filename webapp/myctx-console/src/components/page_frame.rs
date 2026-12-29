@@ -1,4 +1,5 @@
 use leptos::prelude::*;
+use leptos::task::spawn_local;
 
 use super::canvas_topbar::{ResolvedShellTopbar, SidebarExpandButton, TopbarSearchButton};
 use crate::api::ApiClientError;
@@ -78,6 +79,59 @@ where
             />
         }
         .into_any(),
+    }
+}
+
+/// The button below a list that has another page.
+#[component]
+pub fn LoadMore<C, T>(
+    #[prop(into)] more: Signal<bool>,
+    load: impl Fn() -> C + Send + Sync + 'static,
+    on_page: impl Fn(T) + Copy + Send + Sync + 'static,
+    on_auth_err: Callback<ApiClientError>,
+) -> impl IntoView
+where
+    C: IntoFuture<Output = Result<T, ApiClientError>, IntoFuture: 'static> + 'static,
+    T: 'static,
+{
+    let loading = RwSignal::new(false);
+    let error = RwSignal::new(Option::<String>::None);
+    let load_more = Callback::new(move |()| {
+        if loading.get_untracked() {
+            return;
+        }
+        loading.set(true);
+        error.set(None);
+        let call = untrack(&load).into_future();
+        spawn_local(async move {
+            let res = call.await;
+            // The person left the page or changed its filter.
+            if loading.try_set(false).is_some() {
+                return;
+            }
+            match res {
+                Ok(page) => on_page(page),
+                Err(err) if err.requires_auth_redirect() => {
+                    let _ = on_auth_err.try_run(err);
+                }
+                Err(err) => error.set(Some(err.message)),
+            }
+        });
+    });
+    view! {
+        {move || error.get().map(|message| view! { <FlashError message on_retry=load_more /> })}
+        <Show when=move || more.get()>
+            <div class="collection-footer">
+                <button
+                    type="button"
+                    class="btn"
+                    disabled=move || loading.get()
+                    on:click=move |_| load_more.run(())
+                >
+                    {move || if loading.get() { "Loading..." } else { "Load more" }}
+                </button>
+            </div>
+        </Show>
     }
 }
 

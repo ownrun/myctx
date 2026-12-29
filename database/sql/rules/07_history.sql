@@ -411,7 +411,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     SELECT coalesce(jsonb_agg(context._action_record(x.record_id, x.archived, x.version) ORDER BY x.first) FILTER (WHERE x.record_id IS NOT NULL), '[]') AS records,
       count(x.record_id) AS records_count, (
         SELECT array_agg(DISTINCT d.field) FROM context.audit_log l CROSS JOIN unnest(l.changed_fields) d (field)
-        WHERE f.call_action = 'update' AND l.changed_by = f.changed_by AND l.call_id = f.call_id AND l.call_action = 'update') AS changed
+        WHERE f.call_action IN ('update', 'link') AND l.action = 'UPDATE' AND l.changed_by = f.changed_by AND l.call_id = f.call_id AND l.call_action = f.call_action) AS changed
     FROM (
       SELECT l.record_id, (l.new_data ->> 'version')::integer AS version, min(l.id) AS first,
         max(l.revision) FILTER (WHERE f.call_action = 'archive') AS archived

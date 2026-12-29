@@ -7,6 +7,7 @@ use myctx_types::{
 use super::auth_views::FlashBanner;
 use super::state::{ActivePage, AppState, SignedInSession};
 use crate::components::{CommandPalette, ShortcutsModal};
+use crate::pages::access::actions::ActionsView;
 use crate::pages::access::circles::{CirclesCoordinator, CirclesView};
 use crate::pages::access::question::QuestionView;
 use crate::pages::documents::{DocumentReaderView, DocumentsView};
@@ -131,6 +132,14 @@ pub(super) fn SignedInRouteView(
     let shared_with = Signal::derive(move || match state.route.get() {
         ConsoleRoute::Shared { with } => with,
         _ => None,
+    });
+    // Without a memo, the page would load again on each change of the route that leaves these as they are.
+    let actions_filter = Memo::new(move |_| match state.route.get() {
+        ConsoleRoute::Actions {
+            assistant,
+            access_only,
+        } => (assistant, access_only),
+        _ => (None, false),
     });
     let on_navigate = Callback::new(move |next| state.navigate(next));
 
@@ -287,6 +296,18 @@ pub(super) fn SignedInRouteView(
                 }.into_any(),
                 ActivePage::Shared => view! {
                     <SharedView api with=shared_with me=session.target_space.clone() on_navigate on_auth_err=app_on_auth_err />
+                }
+                .into_any(),
+                ActivePage::Actions => view! {
+                    <ActionsView
+                        api
+                        assistant=Signal::derive(move || actions_filter.get().0)
+                        access_only=Signal::derive(move || actions_filter.get().1)
+                        on_changed=on_circles_mutated
+                        on_navigate
+                        on_flash=app_on_flash
+                        on_auth_err=app_on_auth_err
+                    />
                 }
                 .into_any(),
                 ActivePage::Question { id } => view! {

@@ -120,6 +120,11 @@ endpoints! {
         Endpoint<QuestionUuid, (), AnswerQuestionRequest, AnswerQuestionResponse> =
         Endpoint::post("/api/questions/{id}");
 
+    /// What the assistants of the person changed.
+    pub const LIST_ACTIONS:
+        Endpoint<(), ActionsQuery, NoBody, ActionsResponse> =
+        Endpoint::get("/api/actions");
+
     // Finding records
 
     pub const GET_OVERVIEW:

@@ -1,0 +1,34 @@
+//! What the assistants of a person changed.
+use std::sync::Arc;
+
+use axum::extract::rejection::QueryRejection;
+use axum::extract::{Query, State};
+use myctx_access::actions::{self, ActionsFilter};
+use myctx_console_api::access::{ActionsQuery, ActionsResponse};
+use myctx_console_api::endpoints;
+
+use super::views::action_view;
+use crate::ConsoleState;
+use crate::http::{ApiResult, ConsoleRouter, EndpointRouter as _, no_cache_json, parse_query};
+use crate::session::Session;
+
+pub fn router() -> ConsoleRouter {
+    ConsoleRouter::new().on(endpoints::LIST_ACTIONS, get_actions)
+}
+
+async fn get_actions(
+    State(state): State<Arc<ConsoleState>>,
+    query: Result<Query<ActionsQuery>, QueryRejection>,
+    Session(session): Session,
+) -> ApiResult {
+    let query = parse_query(query)?;
+    let filter = ActionsFilter {
+        assistant: query.assistant,
+        access_only: query.access_only.unwrap_or(false),
+        before: query.before,
+    };
+    let (found, more) = actions::list(&state.access, &session.caller(), filter).await?;
+    let actions: Vec<_> = found.into_iter().map(action_view).collect();
+    let next = actions.last().filter(|_| more).map(|last| last.id);
+    Ok(no_cache_json(&ActionsResponse { actions, next }))
+}

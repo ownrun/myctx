@@ -1,3 +1,4 @@
+mod actions;
 mod agents;
 mod approvals;
 mod circles;
@@ -10,5 +11,6 @@ pub fn router() -> ConsoleRouter {
     circles::router()
         .merge(agents::router())
         .merge(approvals::router())
+        .merge(actions::router())
         .merge(sharing::router())
 }

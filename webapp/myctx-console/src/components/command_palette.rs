@@ -132,6 +132,17 @@ fn build_nav_targets(
     });
 
     targets.push(NavTarget {
+        key: "nav:actions".to_string(),
+        label: "What assistants did".to_string(),
+        keywords: "what assistants did actions log changes history agents ai undo".to_string(),
+        badge: None,
+        route: ConsoleRoute::Actions {
+            assistant: None,
+            access_only: false,
+        },
+    });
+
+    targets.push(NavTarget {
         key: "nav:agents".to_string(),
         label: "Assistants".to_string(),
         keywords: "agents assistants ai access mcp clients permissions tokens approvals questions"
@@ -928,7 +939,7 @@ pub fn CommandPalette(
                                                     ConsoleRoute::File { .. } | ConsoleRoute::Files { .. } => IconName::Paperclip,
                                                     ConsoleRoute::Trash => IconName::Trash,
                                                     ConsoleRoute::Shared { .. } => IconName::Users,
-                                                    ConsoleRoute::Question { .. } => IconName::Shield,
+                                                    ConsoleRoute::Actions { .. } | ConsoleRoute::Question { .. } => IconName::Shield,
                                                     ConsoleRoute::Feed { .. } => IconName::Mail,
                                                     ConsoleRoute::Circles { .. } => IconName::Users,
                                                     ConsoleRoute::Settings(s) => match s.tab {

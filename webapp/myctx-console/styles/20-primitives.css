@@ -750,9 +750,14 @@ input[type="text"].link-search-input {
 .record-row a.row-title:hover { text-decoration: underline; }
 .record-row > [role="img"] { color: var(--subtle); display: inline-flex; }
 .record-row-actions { display: flex; gap: 8px; flex-shrink: 0; }
+.action-row { overflow-wrap: anywhere; }
+.action-row .row-sub { white-space: normal; }
+.action-effect { color: var(--muted); padding-left: 12px; }
+.action-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin: 10px 0; }
 @media (max-width: 639px) {
   .record-row { flex-wrap: wrap; }
   .record-row-actions { width: 100%; padding-left: 26px; }
+  .action-row .record-row-actions { padding-left: 0; }
 }
 
 .flush-row.related-row { padding: 0; gap: 4px; }

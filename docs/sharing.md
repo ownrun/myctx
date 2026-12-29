@@ -126,6 +126,16 @@ To revoke fully, check both **People with access** and **Shared circles**.
 
 Archiving a circle suspends access through it only. When a member leaves and no owner of a linked document or file remains in the circle, the database unlinks and, if needed, rehomes it. An owner who leaves a record in their own personal space, or steps down, does not keep it there: it moves to the personal space of an owner who is left. An `external_key` is private to the person who set it and stops matching when the document leaves the space. See [document keys](decisions/0008-document-keys.md).
 
+<a name="what-assistants-did"></a>
+
+### 3.5 What assistants did
+
+**Assistants**, then **What assistants did**, lists what your assistants changed, the latest first: when, which one, what it did, why, and if you allowed it. What came through an upload link counts too. On the page of one assistant, **What it did** shows only that one.
+
+- **Only who can open what** leaves out edits and links. It shows sharing, moving, circles, new records in a circle, restoring, and making something sensitive or ordinary.
+- Each entry links to its documents, files or circle, or to the trash. If one call archived several records, **Restore all** brings back those that nobody has changed since, without another question.
+- Only you see the list, and assistants cannot read it. It does not show what an assistant only read, what somebody else's assistant changed, and what is gone for good.
+
 <a name="6-vault-access-and-attachments"></a>
 <a name="vault-access-and-attachments"></a>
 <a name="4-files-and-secrets"></a>

@@ -10,8 +10,8 @@ use crate::content::{
 };
 use crate::embeddings::EmbeddingProfileError;
 use crate::ids::{
-    AuthTxUuidError, PluginUuidError, QuestionUuidError, RecordOrVersionUuidError, RecordUuidError,
-    SessionUuidError, UploadUuidError, UserIdError, VersionUuidError,
+    AuthTxUuidError, CallUuidError, PluginUuidError, QuestionUuidError, RecordOrVersionUuidError,
+    RecordUuidError, SessionUuidError, UploadUuidError, UserIdError, VersionUuidError,
 };
 use crate::mime::MimeTypeError;
 use crate::plugins::{
@@ -42,6 +42,8 @@ pub enum ValidationError {
     SessionUuid(#[from] SessionUuidError),
     #[error(transparent)]
     QuestionUuid(#[from] QuestionUuidError),
+    #[error(transparent)]
+    CallUuid(#[from] CallUuidError),
     #[error(transparent)]
     AuthTxUuid(#[from] AuthTxUuidError),
     #[error(transparent)]
