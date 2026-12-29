@@ -13,7 +13,7 @@ DECLARE
   harvey uuid := context.resolve_user_id('ca_harvey');
   scopes text;
   app text;
-  levels text[];
+  allowed text;
   expected text;
 BEGIN
   SET LOCAL ROLE myctx_user;
@@ -23,22 +23,22 @@ BEGIN
   PERFORM pg_temp.assistant(mom, 'app');
   app := current_setting('myctx.agent_id');
 
-  FOREACH levels SLICE 1 IN ARRAY ARRAY[['find', 'find'], ['read', 'read'], ['edit', 'find'], ['find', 'edit'], ['edit', 'edit']] LOOP
+  FOREACH allowed IN ARRAY ARRAY['find', 'read', 'edit'] LOOP
     PERFORM pg_temp.console(mom);
-    PERFORM context.set_agent_access(app, access_revision, false, levels[1], levels[2], '{}', '{}')
+    PERFORM context.set_agent_access(app, access_revision, false, allowed, '{}', '{}')
       FROM context.agents WHERE agent_id = app;
     PERFORM pg_temp.assistant(mom, 'app');
-    expected := CASE WHEN levels = '{edit,edit}' THEN 'allowed' ELSE '42501' END;
-    PERFORM pg_temp.same('invite with ' || levels::text,
+    expected := CASE WHEN allowed = 'edit' THEN 'allowed' ELSE '42501' END;
+    PERFORM pg_temp.same('invite with ' || allowed,
       pg_temp.refusal(format('INSERT INTO context.circle_members (circle, user_id, role) VALUES (''ca_home'', %L, ''read'')', lee)),
       expected);
     -- A policy hides the rows of an update.
     UPDATE context.circle_members SET role = 'write' WHERE circle = 'ca_home' AND user_id = dad;
-    PERFORM pg_temp.same('change a role with ' || levels::text, FOUND::text, (expected = 'allowed')::text);
+    PERFORM pg_temp.same('change a role with ' || allowed, FOUND::text, (expected = 'allowed')::text);
     UPDATE context.circles SET auto_co_own = true WHERE name = 'ca_home';
-    PERFORM pg_temp.same('change the circle with ' || levels::text, FOUND::text, (expected = 'allowed')::text);
+    PERFORM pg_temp.same('change the circle with ' || allowed, FOUND::text, (expected = 'allowed')::text);
     DELETE FROM context.circle_members WHERE circle = 'ca_home' AND user_id = harvey;
-    PERFORM pg_temp.same('remove a member with ' || levels::text, FOUND::text, (expected = 'allowed')::text);
+    PERFORM pg_temp.same('remove a member with ' || allowed, FOUND::text, (expected = 'allowed')::text);
   END LOOP;
 
   -- The sign-in must allow it for both kinds too.
@@ -70,15 +70,20 @@ BEGIN
   UPDATE context.circle_members SET role = 'owner' WHERE circle = 'ca_home' AND user_id = dad;
   PERFORM pg_temp.same('a person makes an owner', FOUND::text, 'true');
 
-  -- Whoever only finds things can still leave.
+  -- Leaving needs the level Edit too, and no scope for documents and files.
   PERFORM pg_temp.assistant(dad, 'finder');
   app := current_setting('myctx.agent_id');
-  PERFORM pg_temp.console(dad);
-  PERFORM context.set_agent_access(app, access_revision, false, 'find', 'find', '{}', '{}') FROM context.agents WHERE agent_id = app;
-  PERFORM pg_temp.assistant(dad, 'finder');
-  DELETE FROM context.circle_members WHERE circle = 'ca_home' AND user_id = dad;
-  PERFORM pg_temp.same('leave with the level Find', FOUND::text, 'true');
-  PERFORM pg_temp.same('create with the level Find', pg_temp.refusal('INSERT INTO context.circles (name) VALUES (''ca_new'')'), '42501');
+  FOREACH allowed IN ARRAY ARRAY['find', 'read', 'edit'] LOOP
+    PERFORM pg_temp.console(dad);
+    PERFORM context.set_agent_access(app, access_revision, false, allowed, '{}', '{}') FROM context.agents WHERE agent_id = app;
+    PERFORM pg_temp.assistant(dad, 'finder');
+    IF allowed <> 'edit' THEN
+      PERFORM pg_temp.same('create with ' || allowed, pg_temp.refusal('INSERT INTO context.circles (name) VALUES (''ca_new'')'), '42501');
+    END IF;
+    PERFORM pg_temp.assistant(dad, 'finder', 'context:read,sharing:write');
+    DELETE FROM context.circle_members WHERE circle = 'ca_home' AND user_id = dad;
+    PERFORM pg_temp.same('leave with ' || allowed, FOUND::text, (allowed = 'edit')::text);
+  END LOOP;
   PERFORM pg_temp.assistant(mom, 'app');
   PERFORM pg_temp.same('create with the level Edit', pg_temp.refusal('INSERT INTO context.circles (name) VALUES (''ca_new'')'), 'allowed');
 END $$;

@@ -7,6 +7,8 @@ use myctx_types::{ApprovalTime, RecordUuid};
 use reqwest::Method;
 use serde_json::{Value, json};
 
+use crate::saving::set_level;
+
 struct Records {
     document: RecordUuid,
     attached: RecordUuid,
@@ -315,6 +317,62 @@ pub async fn unidentified_apps(env: &TestServer) -> Result<()> {
     // A new token is no way around a denial.
     let denied = ask(env, &second, &[alone], &[]).await?;
     assert_eq!(status(&denied, alone)?, "denied");
+
+    // It gets the page instead of a click for what would open something to all such apps, and learns nothing by asking.
+    let page = format!("/?document={document}");
+    let mark =
+        |ids: &[RecordUuid]| json!({ "action": "mark_ordinary", "ids": ids, "reason": "test" });
+    let limits = "/?tab=agents";
+    for (tool, args, page) in [
+        ("manage_record", mark(&[document, alone]), &*page),
+        (
+            "manage_assistant",
+            json!({ "action": "set_access", "level": "read", "reason": "test" }),
+            limits,
+        ),
+        (
+            "manage_assistant",
+            json!({ "action": "set_access", "circles": ["nothing-here"], "reason": "test" }),
+            limits,
+        ),
+        (
+            "manage_assistant",
+            json!({ "action": "list", "reason": "test" }),
+            limits,
+        ),
+        (
+            "manage_assistant",
+            json!({ "action": "list_reads", "record_id": document, "reason": "test" }),
+            &page,
+        ),
+        (
+            "manage_assistant",
+            json!({ "action": "list_sign_ins", "reason": "test" }),
+            "/?tab=auth",
+        ),
+    ] {
+        let refused = env.tool_err(&first, tool, args, "PERSON_REQUIRED").await?;
+        assert_eq!(
+            refused["error"]["details"],
+            json!({ "status": "link", "approval_url": env.url(page), "ends_at": null })
+        );
+    }
+    let requests: i64 = sqlx::query_scalar("SELECT count(*) FROM context.action_requests")
+        .fetch_one(&env.ephemeral_admin_pool)
+        .await?;
+    assert_eq!(requests, 0);
+    let kept = alice
+        .get_json(&format!("/api/content/records/{document}"))
+        .await?;
+    assert_eq!(kept["sensitive"], true);
+    // Everything else about something sensitive is a click for it too.
+    let share = json!({
+        "action": "link_circle", "id": document, "circle": "family", "reason": "test"
+    });
+    let refused = env
+        .tool_err(&first, "manage_record_access", share, "PERSON_REQUIRED")
+        .await?;
+    assert_eq!(refused["error"]["details"]["status"], "pending");
     Ok(())
 }
 
@@ -412,8 +470,8 @@ pub async fn assistants_of_a_record(env: &TestServer) -> Result<()> {
     Ok(())
 }
 
-/// The person sets a level for ordinary documents and one for files. An assistant asks for what is above it, and an
-/// approval ends when the record becomes sensitive.
+/// The person sets one level for ordinary documents and files. An assistant asks for what is above it, and an approval
+/// ends when the record becomes sensitive.
 pub async fn levels_without_asking(env: &TestServer) -> Result<()> {
     let jwt = env.alice_jwt()?;
     let alice = env.alice_web().await?;
@@ -430,9 +488,9 @@ pub async fn levels_without_asking(env: &TestServer) -> Result<()> {
     let file = env.add_file(env.alice_id, scan, b"warranty").await?;
     env.tool_ok(&jwt, "orient", json!({})).await?;
     let path = format!("/api/agents/{}", json_str(&agent(&alice).await?, "id")?);
-    let set = async |revision: i32, documents: &str, files: &str| {
+    let set = async |revision: i32, level: &str| {
         let limits = json!({
-            "revision": revision, "selected": false, "documents": documents, "files": files,
+            "revision": revision, "selected": false, "level": level,
             "records": [], "circles": []
         });
         alice.put_status(&path, limits, StatusCode::OK).await
@@ -494,24 +552,24 @@ pub async fn levels_without_asking(env: &TestServer) -> Result<()> {
         Ok([!note.0, !file.0])
     };
     assert_eq!(can().await?, ["edit", "edit"]);
-    for (revision, levels) in [
-        ["find", "read"],
-        ["find", "edit"],
-        ["read", "find"],
-        ["edit", "find"],
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        set(revision.try_into()?, levels[0], levels[1]).await?;
-        assert_eq!(can().await?, levels);
-        save(document, levels[0] == "edit").await?;
-        save(file, levels[1] == "edit").await?;
-        assert_eq!(create().await?, levels.map(|level| level == "edit"));
+    // The page of an older version sends two levels, and saves nothing.
+    let old = json!({
+        "revision": 0, "selected": false, "documents": "find", "files": "edit", "records": [], "circles": []
+    });
+    alice
+        .put_status(&path, old, StatusCode::BAD_REQUEST)
+        .await?;
+    for (revision, level) in ["find", "edit", "read"].into_iter().enumerate() {
+        set(revision.try_into()?, level).await?;
+        assert_eq!(can().await?, [level; 2]);
+        save(document, level == "edit").await?;
+        save(file, level == "edit").await?;
+        assert_eq!(create().await?, [level == "edit"; 2]);
+        let orient = env.tool_ok(&jwt, "orient", json!({})).await?;
+        assert_eq!(orient["level"], level);
     }
 
-    // Below the level Edit it can still take the person out of a circle that has another owner.
-    set(4, "read", "find").await?;
+    // Below the level Edit it changes no circle, and does not take the person out of one either.
     let bob = env.bob_jwt()?;
     let circle = |action: &str| json!({ "action": action, "circle": "garden", "reason": "test" });
     env.tool_ok(&bob, "manage_circle", circle("create")).await?;
@@ -519,16 +577,28 @@ pub async fn levels_without_asking(env: &TestServer) -> Result<()> {
     invite["member"] = json!(env.alice_role);
     invite["role"] = json!("owner");
     env.tool_ok(&bob, "manage_circle", invite).await?;
-    env.tool_ok(&jwt, "manage_circle", circle("leave")).await?;
     let mut create = circle("create");
     create["circle"] = json!("orchard");
-    env.tool_err(&jwt, "manage_circle", create, "WRITE_ACCESS_DENIED")
-        .await?;
-    set(5, "edit", "find").await?;
+    let mut role = circle("set_member_role");
+    role["member"] = json!(env.bob_role);
+    role["role"] = json!("read");
+    for refused in [
+        circle("leave"),
+        circle("archive"),
+        circle("restore"),
+        role,
+        create,
+    ] {
+        env.tool_err(&jwt, "manage_circle", refused, "WRITE_ACCESS_DENIED")
+            .await?;
+    }
+    set(3, "edit").await?;
+    env.tool_ok(&jwt, "manage_circle", circle("leave")).await?;
+    set(4, "find").await?;
 
     // The question still holds the document from when it was needed.
     let asked = ask(env, &jwt, &[document, file], &[]).await?;
-    assert_eq!(status(&asked, document)?, "approved");
+    assert_eq!(status(&asked, document)?, "pending");
     alice.answer(&asked, Some(ApprovalTime::UntilEnded)).await?;
     let approvals = format!("{path}/approvals");
     assert_eq!(alice.get_json(&approvals).await?["total"], 2);
@@ -539,6 +609,286 @@ pub async fn levels_without_asking(env: &TestServer) -> Result<()> {
     alice.set_sensitive(&document.to_string(), true).await?;
     assert_eq!(alice.get_json(&approvals).await?["total"], 0);
     assert_eq!(can().await?, ["find", "find"]);
+    Ok(())
+}
+
+/// Below the level Edit, an approval lets the assistant edit a record: change its text, replace a file, link, unlink and
+/// go back to an earlier version. Every other change is refused, not asked, also with the approval.
+pub async fn editing_below_its_level(env: &TestServer) -> Result<()> {
+    let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
+    env.tool_ok(&jwt, "orient", json!({})).await?;
+    for level in ["find", "read"] {
+        let document = env
+            .add_document(env.alice_id, &env.alice_space, "Boiler", false)
+            .await?;
+        let add = async |filename: &str| {
+            let file = NewFile {
+                space: &env.alice_space,
+                filename,
+                mime_type: "text/plain",
+                sensitive: false,
+                attach_to: None,
+            };
+            env.add_file(env.alice_id, file, filename.as_bytes()).await
+        };
+        let (file, other) = (add("warranty.txt").await?, add("receipt.txt").await?);
+        let revision = async |id: RecordUuid| {
+            let shown = alice
+                .get_json(&format!("/api/content/records/{id}"))
+                .await?;
+            anyhow::Ok(shown["revision"].clone())
+        };
+        // Two versions of each, so that there is an earlier one.
+        for id in [document, file] {
+            set_level(&alice, "edit").await?;
+            let call = if id == file {
+                let args = json!({
+                    "replace_file_id": file, "expected_revision": 1, "filename": "warranty.txt",
+                    "content_text": "two years", "reason": "test"
+                });
+                ("upload_file", args)
+            } else {
+                let args =
+                    json!({ "id": id, "expected_revision": 1, "body": "Second", "reason": "test" });
+                ("save_record", args)
+            };
+            env.tool_ok(&jwt, call.0, call.1).await?;
+        }
+        set_level(&alice, level).await?;
+
+        // Each call in turn, because the next one needs the new revision.
+        let edits = async |code: Option<&str>| -> Result<()> {
+            let link = |action: &str| {
+                json!({
+                    "action": action, "from_id": document, "to_id": other, "relation": "attachment", "reason": "test"
+                })
+            };
+            for step in 0..6 {
+                let (tool, args) = match step {
+                    0 => (
+                        "save_record",
+                        json!({ "id": document, "expected_revision": revision(document).await?, "body": "Third", "reason": "test" }),
+                    ),
+                    1 => (
+                        "upload_file",
+                        json!({
+                            "replace_file_id": file, "expected_revision": revision(file).await?,
+                            "filename": "warranty.txt", "content_text": "three years", "reason": "test"
+                        }),
+                    ),
+                    2 => ("manage_record_links", link("link")),
+                    3 => ("manage_record_links", link("unlink")),
+                    _ => {
+                        let id = if step == 4 { document } else { file };
+                        let args = json!({
+                            "action": "restore_version", "id": id, "expected_revision": revision(id).await?,
+                            "version": 1, "reason": "test"
+                        });
+                        ("manage_record", args)
+                    }
+                };
+                match code {
+                    Some(code) => env.tool_err(&jwt, tool, args, code).await?,
+                    None => env.tool_ok(&jwt, tool, args).await?,
+                };
+            }
+            Ok(())
+        };
+        let refused = async || -> Result<()> {
+            let share = json!({
+                "action": "add_member", "id": document, "member": env.bob_role, "role": "read", "reason": "test"
+            });
+            env.tool_err(&jwt, "manage_record_access", share, "WRITE_ACCESS_DENIED")
+                .await?;
+            let upload = json!({
+                "document_id": document, "filename": "new.txt", "content_text": "x", "reason": "test"
+            });
+            env.tool_err(&jwt, "upload_file", upload, "WRITE_ACCESS_DENIED")
+                .await?;
+            for action in ["archive", "mark_sensitive", "move_space"] {
+                let mut change =
+                    json!({ "action": action, "ids": [document, file], "reason": "test" });
+                if action == "move_space" {
+                    change["target_space"] = json!("family");
+                }
+                env.tool_err(&jwt, "manage_record", change, "WRITE_ACCESS_DENIED")
+                    .await?;
+            }
+            Ok(())
+        };
+        // Unlinking what is not linked is no edit, so there is something to unlink.
+        let attach = json!({ "to_id": other, "relation": "attachment" });
+        alice
+            .post_json(
+                &format!("/api/content/records/{document}/links"),
+                attach,
+                StatusCode::OK,
+            )
+            .await?;
+        edits(Some("APPROVAL_REQUIRED")).await?;
+        refused().await?;
+        let asked = ask(env, &jwt, &[], &[document, file]).await?;
+        assert_eq!(status(&asked, document)?, "pending");
+        alice.answer(&asked, Some(ApprovalTime::OneDay)).await?;
+        refused().await?;
+        edits(None).await?;
+        assert_eq!(alice.get_json("/api/questions").await?, json!([]));
+        let shown = alice
+            .get_json(&format!("/api/content/records/{document}"))
+            .await?;
+        assert_ne!(shown["body"], "Third");
+        assert_eq!(shown["files"], json!([]));
+
+        // It can still ask for a higher level.
+        let more = json!({ "action": "set_access", "level": "edit", "reason": "test" });
+        let asked = env
+            .tool_err(&jwt, "manage_assistant", more.clone(), "PERSON_REQUIRED")
+            .await?;
+        assert_eq!(asked["error"]["details"]["status"], "pending");
+        alice.answer_change(&asked, true).await?;
+        env.tool_ok(&jwt, "manage_assistant", more).await?;
+        let now = env.tool_ok(&jwt, "orient", json!({})).await?;
+        assert_eq!(now["level"], "edit");
+    }
+    Ok(())
+}
+
+/// With a selection, the assistant works on what is in it, and nothing else gets in.
+pub async fn working_on_a_selection(env: &TestServer) -> Result<()> {
+    let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
+    let add = async |title: &str| {
+        env.add_document(env.alice_id, &env.alice_space, title, false)
+            .await
+    };
+    let (document, second, hidden) = (add("Trip").await?, add("Hotel").await?, add("Diary").await?);
+    env.tool_ok(&jwt, "orient", json!({})).await?;
+    let path = format!("/api/agents/{}", json_str(&agent(&alice).await?, "id")?);
+    let limits = json!({
+        "revision": 0, "selected": true, "level": "edit", "records": [document, second], "circles": []
+    });
+    alice.put_status(&path, limits, StatusCode::OK).await?;
+    let selected = async || -> Result<Vec<Value>> {
+        let agent = agent(&alice).await?;
+        let mut records = json_arr(&agent, "records")?.clone();
+        records.sort_by_key(Value::to_string);
+        Ok(records)
+    };
+    let sorted = |ids: &[RecordUuid]| {
+        let mut ids: Vec<_> = ids.iter().map(|id| json!(id)).collect();
+        ids.sort_by_key(Value::to_string);
+        ids
+    };
+
+    // It reads, edits and links, and a new file of a document in it joins.
+    let read = env
+        .tool_ok(&jwt, "get_record", json!({ "id": document }))
+        .await?;
+    assert_eq!(read["needs_approval"], false, "{read}");
+    let edit =
+        json!({ "id": document, "expected_revision": 1, "body": "By train", "reason": "test" });
+    env.tool_ok(&jwt, "save_record", edit).await?;
+    let link = |to: RecordUuid| {
+        json!({
+            "action": "link", "from_id": document, "to_id": to, "relation": "related_to", "reason": "test"
+        })
+    };
+    env.tool_ok(&jwt, "manage_record_links", link(second))
+        .await?;
+    let ticket = json!({
+        "document_id": document, "filename": "ticket.txt", "content_text": "seat 7", "reason": "test"
+    });
+    let ticket = env.tool_ok(&jwt, "upload_file", ticket).await?;
+    let ticket: RecordUuid = json_str(&ticket, "id")?.parse()?;
+    assert_eq!(selected().await?, sorted(&[document, second, ticket]));
+    env.tool_ok(&jwt, "get_file", json!({ "id": ticket }))
+        .await?;
+
+    // Linking neither finds nor adds what is outside.
+    env.tool_err(&jwt, "manage_record_links", link(hidden), "NOT_FOUND")
+        .await?;
+    let mut back = link(document);
+    back["from_id"] = json!(hidden);
+    env.tool_err(&jwt, "manage_record_links", back, "NOT_FOUND")
+        .await?;
+    // Also if the person links it.
+    let by_hand = json!({ "to_id": hidden, "relation": "related_to" });
+    alice
+        .post_json(
+            &format!("/api/content/records/{document}/links"),
+            by_hand,
+            StatusCode::OK,
+        )
+        .await?;
+    env.tool_err(&jwt, "get_record", json!({ "id": hidden }), "NOT_FOUND")
+        .await?;
+    assert_eq!(selected().await?, sorted(&[document, second, ticket]));
+
+    let change =
+        |action: &str| json!({ "action": action, "ids": [document, ticket], "reason": "test" });
+    for action in ["archive", "restore", "mark_sensitive"] {
+        env.tool_ok(&jwt, "manage_record", change(action)).await?;
+    }
+
+    let mut moving = change("move_space");
+    moving["target_space"] = json!("family");
+    let mut reads = json!({ "action": "list_reads", "record_id": document, "reason": "test" });
+    for (tool, args) in [
+        ("save_record", json!({ "title": "New", "reason": "test" })),
+        (
+            "upload_file",
+            json!({ "filename": "new.txt", "content_text": "x", "reason": "test" }),
+        ),
+        ("manage_record", moving),
+        (
+            "manage_record_access",
+            json!({ "action": "add_member", "id": second, "member": env.bob_role, "role": "read", "reason": "test" }),
+        ),
+        (
+            "manage_circle",
+            json!({ "action": "create", "circle": "garden", "reason": "test" }),
+        ),
+        (
+            "manage_circle",
+            json!({ "action": "leave", "circle": "family", "reason": "test" }),
+        ),
+        ("search_sources", json!({ "query": "train" })),
+        ("manage_assistant", reads.clone()),
+    ] {
+        env.tool_err(&jwt, tool, args, "WRITE_ACCESS_DENIED")
+            .await?;
+    }
+    reads["action"] = json!("list_sign_ins");
+    reads
+        .as_object_mut()
+        .context("arguments")?
+        .remove("record_id");
+    env.tool_err(&jwt, "manage_assistant", reads, "WRITE_ACCESS_DENIED")
+        .await?;
+    assert_eq!(alice.get_json("/api/questions").await?, json!([]));
+
+    // What is left are clicks for its own records and its own rights.
+    let asked = env
+        .tool_err(
+            &jwt,
+            "manage_record",
+            change("mark_ordinary"),
+            "PERSON_REQUIRED",
+        )
+        .await?;
+    alice.answer_change(&asked, true).await?;
+    env.tool_ok(&jwt, "manage_record", change("mark_ordinary"))
+        .await?;
+    let mut outside = change("mark_ordinary");
+    outside["ids"] = json!([hidden]);
+    env.tool_err(&jwt, "manage_record", outside, "NOT_FOUND")
+        .await?;
+    let all = json!({ "action": "set_access", "selected_only": false, "reason": "test" });
+    let asked = env
+        .tool_err(&jwt, "manage_assistant", all, "PERSON_REQUIRED")
+        .await?;
+    alice.answer_change(&asked, true).await?;
+    env.tool_ok(&jwt, "get_record", json!({ "id": hidden }))
+        .await?;
     Ok(())
 }
 
@@ -799,7 +1149,7 @@ pub async fn agent_names_and_limits(env: &TestServer) -> Result<()> {
     let path = format!("/api/agents/{id}");
     let limits = |revision: i32, selected: bool, records: Value, circles: Value| {
         json!({
-            "revision": revision, "selected": selected, "documents": "edit", "files": "find",
+            "revision": revision, "selected": selected, "level": "edit",
             "records": records, "circles": circles
         })
     };
@@ -862,8 +1212,7 @@ pub async fn agent_names_and_limits(env: &TestServer) -> Result<()> {
         refused.to_string().contains("only some circles"),
         "{refused}"
     );
-    let mut all = limits(4, false, json!([]), json!([]));
-    all["files"] = json!("edit");
+    let all = limits(4, false, json!([]), json!([]));
     alice.put_status(&path, all, StatusCode::OK).await?;
 
     // Active registrations stay until their sign-ins end.

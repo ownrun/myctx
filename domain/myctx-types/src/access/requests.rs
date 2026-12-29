@@ -169,6 +169,8 @@ pub enum RequestStatus {
     Denied,
     /// Too many other requests wait for an answer.
     RateLimited,
+    /// An app that cannot be identified never gets this. The person does it on the page.
+    Link,
 }
 
 impl RequestStatus {

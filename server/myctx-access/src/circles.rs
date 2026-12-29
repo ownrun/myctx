@@ -11,7 +11,7 @@ use sqlx::Row;
 use crate::Access;
 use crate::rights::{
     ChangedRecords, OwnedRecord, RecordChange, RecordsToChange, check_assistant,
-    check_assistant_all, check_seen, lock_owned,
+    check_assistant_all, check_seen, lock_owned, needs_level_edit,
 };
 use crate::sharing::{FileToShare, files_by_share, lock_approvals};
 use crate::{
@@ -971,6 +971,14 @@ pub async fn leave_circle(
                 .await
                 .map_err(from_sqlx)?
                 .ok_or_else(|| ServiceError::tool(ErrorCode::NotFound, "Circle not found."))?;
+
+                let may_change: bool = sqlx::query_scalar("SELECT context.agent_level() >= 3")
+                    .fetch_one(&mut **tx)
+                    .await
+                    .map_err(from_sqlx)?;
+                if !may_change {
+                    return Err(needs_level_edit());
+                }
 
                 // The trigger of the delete locks the circle. The lock here would need the right to change it.
                 let detached = count_detached_for_departure(tx, &circle, caller_user_id).await?;

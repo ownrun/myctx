@@ -222,6 +222,7 @@ $$;
 --   denied: it cannot ask for anything about one of these records or this circle before ends_at. If the request names
 --     neither, for nothing of the same kind.
 --   rate_limited: 5 other requests wait for an answer.
+--   link: an app that cannot be identified never gets this. The person does it on the page, and nothing is saved.
 CREATE FUNCTION context.ask_action(
   p_action jsonb, p_records uuid[], p_circle text, p_why text, p_create boolean DEFAULT true
 ) RETURNS TABLE (
@@ -232,6 +233,7 @@ DECLARE
   uid uuid := context._acting_enabled_user_id();
   client jsonb := nullif(current_setting('myctx.secret_client', true), '')::jsonb;
   what text := p_action ->> 'do';
+  about_assistants boolean := what IN ('list_assistants', 'set_assistant_access', 'end_approvals', 'list_reads', 'list_sign_ins');
   agent context.agents;
   request context.action_requests;
 BEGIN
@@ -242,18 +244,22 @@ BEGIN
   IF NOT FOUND THEN
     RAISE EXCEPTION 'Only an assistant can ask for a change' USING ERRCODE = '42501';
   END IF;
-  -- IF ends at the first THEN outside of parentheses.
-  IF (CASE
-      -- About assistants and logs. Apps that cannot be identified share one entry, so nobody knows which one gets this.
-      WHEN what IN ('list_assistants', 'set_assistant_access', 'end_approvals', 'list_reads', 'list_sign_ins') THEN
-        agent.client_id = 'external-as' OR NOT (context.has_scope('context:read') OR context.has_scope('vault:read'))
-        OR agent.selected_only AND (what = 'list_sign_ins' OR p_action ->> 'assistant' <> agent.agent_id)
-      -- An ordinary record stays open to such an app, and its approvals last only 10 minutes.
-      WHEN what = 'mark_ordinary' THEN agent.client_id = 'external-as'
-      ELSE NOT context.has_scope('sharing:write') AND what NOT IN ('restore', 'restore_version') END)
+  -- What the assistant may never ask for, whoever it is: more than its scopes, level and selection allow with something
+  -- ordinary. IF ends at the first THEN outside of parentheses.
+  IF (CASE WHEN about_assistants THEN
+        NOT (context.has_scope('context:read') OR context.has_scope('vault:read'))
+        OR agent.selected_only AND (what IN ('list_reads', 'list_sign_ins') OR p_action ->> 'assistant' <> agent.agent_id)
+      ELSE context.agent_level() < 3
+        OR NOT context.has_scope('sharing:write') AND what NOT IN ('mark_ordinary', 'restore', 'restore_version') END)
      OR EXISTS (SELECT FROM unnest(p_records) x (id) LEFT JOIN context.records r ON r.id = x.id
        WHERE context.my_record_access(x.id) < 1 OR context.my_level(r.kind) < 3 AND what <> 'list_reads') THEN
-    RAISE EXCEPTION 'This assistant cannot ask for this change' USING ERRCODE = '42501', DETAIL = 'person_required';
+    RAISE EXCEPTION 'This assistant cannot ask for this change' USING ERRCODE = '42501', DETAIL = 'assistant_cannot_ask';
+  END IF;
+  -- Apps that cannot be identified share one entry, so nobody knows which one would get this. An ordinary record even
+  -- stays open to all of them.
+  IF agent.client_id = 'external-as' AND (about_assistants OR what = 'mark_ordinary') THEN
+    RETURN QUERY SELECT 'link', NULL::timestamptz, NULL::uuid;
+    RETURN;
   END IF;
 
   -- The server looks up these names with the rights of the person. So the answer is the same for what does not exist and
