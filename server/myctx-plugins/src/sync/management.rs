@@ -224,7 +224,7 @@ impl PluginSyncEngine {
         let keys: Vec<ExternalKey> = keys.into_iter().flatten().collect();
         store::set_triage_with_audit(&self.pools, auth, plugin_id, &keys, dismiss, audit).await?;
         let lookup: Vec<String> = keys.iter().map(|key| key.as_str().to_owned()).collect();
-        let statuses = resolve_email_statuses(self, auth, &lookup, &[]).await?;
+        let statuses = resolve_email_statuses(self, auth, &lookup).await?;
         Ok(keys
             .iter()
             .map(|key| {

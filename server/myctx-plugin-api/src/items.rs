@@ -108,8 +108,6 @@ pub struct Preview {
     pub key: ExternalKey,
     /// See [`crate::Draft::saved_keys`].
     pub saved_keys: Vec<String>,
-    /// See [`crate::Draft::in_conversations`].
-    pub in_conversations: bool,
     pub title: String,
     pub from: String,
     pub to: Option<String>,

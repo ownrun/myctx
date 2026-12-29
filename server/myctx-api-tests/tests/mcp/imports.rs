@@ -9,6 +9,7 @@ use myctx_test_support::fixtures::{
     TestServer, WebClient, count_disk_blobs, json_arr, json_str, shown,
 };
 use myctx_types::{ApprovalTime, PluginUuid, SealedValue};
+use reqwest::Method;
 use serde_json::{Value, json};
 
 async fn mail_plugin(web: &WebClient<'_>, sync_mode: &str) -> Result<String> {
@@ -305,6 +306,11 @@ pub async fn known_conversations(env: &TestServer) -> Result<()> {
     assert_eq!(first["outcome"], "created");
     assert_eq!(first["file_ids"], json!([]));
     let id = &first["document_id"];
+    // One of its mails alone is not saved a second time.
+    let alone = json!({ "items": mails(&plugin, &[204]) });
+    let alone = alice.post_json(IMPORT, alone, StatusCode::OK).await?;
+    assert_eq!(alone["outcome"], "existing");
+    assert_eq!(alone["document_id"], *id);
     alice
         .put_json(
             "/api/content/records/space",
@@ -379,6 +385,67 @@ pub async fn known_conversations(env: &TestServer) -> Result<()> {
     let document = record(&alice, &again["document_id"]).await?;
     assert_eq!(document["space"], env.alice_space);
     same_place(&attached(&alice, &again["document_id"]).await?, &document);
+    Ok(())
+}
+
+/// A person took the import key and a file away. Replies still find the document, and bring only what is new.
+pub async fn replies_to_changed_conversations(env: &TestServer) -> Result<()> {
+    let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
+    let plugin = mail_plugin(&alice, "manual").await?;
+    let save = "import_plugin_items";
+    let import = |uids: &[u32]| json!({ "items": mails(&plugin, uids), "reason": "test" });
+    let first = env.tool_ok(&jwt, save, import(&[202, 203])).await?;
+    let id = json_str(&first, "id")?;
+    let clear = json!({
+        "id": id, "expected_revision": record(&alice, &first["id"]).await?["revision"],
+        "clear_fields": ["external_key"], "reason": "test"
+    });
+    env.tool_ok(&jwt, "save_record", clear).await?;
+    let receipt = attached(&alice, &first["id"]).await?;
+    let receipt = json_str(&receipt, "id")?;
+    alice.set_sensitive(receipt, true).await?;
+
+    // The document is ordinary, so an assistant adds a reply, and asks only for the mail with the sensitive file.
+    let second = env.tool_ok(&jwt, save, import(&[202, 203, 204])).await?;
+    assert_eq!(second["id"], id);
+    assert_eq!(second["messages_imported"], 3);
+    assert_eq!(second["file_ids"], json!([]));
+    let same = env.tool_ok(&jwt, save, import(&[202, 203, 204])).await?;
+    assert_eq!(same["outcome"], "existing");
+    assert_eq!(same["id"], id);
+    env.tool_err(&jwt, save, import(&[202]), "APPROVAL_REQUIRED")
+        .await?;
+
+    // Without its file, the document gets only the one that is new.
+    let detach = json!({ "to_id": receipt, "relation": "attachment" });
+    alice
+        .req_status(
+            Method::DELETE,
+            &format!("/api/content/records/{id}/links"),
+            Some(detach),
+            StatusCode::OK,
+        )
+        .await?;
+    let import = |uids: &[u32]| json!({ "items": mails(&plugin, uids) });
+    let third = import(&[202, 203, 204, 208]);
+    let third = alice.post_json(IMPORT, third, StatusCode::OK).await?;
+    assert_eq!(third["document_id"], id);
+    let answer = attached(&alice, &first["id"]).await?;
+    assert_eq!(answer["title"], "answer.pdf");
+    assert_eq!(third["file_ids"], json!([answer["id"]]));
+
+    // PostgreSQL gets no readable sender of a sensitive conversation.
+    alice.set_sensitive(id, true).await?;
+    let fourth = import(&[202, 203, 204, 208, 205]);
+    let fourth = alice.post_json(IMPORT, fourth, StatusCode::OK).await?;
+    assert_eq!(fourth["document_id"], id);
+    let (readable, sealed): (i64, i64) = sqlx::query_as(
+        "SELECT count(sender), count(sealed) FROM context.record_imports WHERE record_id = $1::uuid",
+    )
+    .bind(id)
+    .fetch_one(&env.ephemeral_admin_pool)
+    .await?;
+    assert_eq!((readable, sealed), (0, 5));
     Ok(())
 }
 
@@ -661,17 +728,13 @@ pub async fn originals_of_sensitive_records(env: &TestServer) -> Result<()> {
 
     let thread = json_str(&thread, "document_id")?;
     let scan = json_str(&scan, "id")?;
-    // The person deleted everything after the list of the messages. The last one, 206, still counts.
-    let body = record(&alice, &json!(thread)).await?;
-    let body = json_str(&body, "body")?;
-    let end = body.find("- **Message-Keys:**").context("no list")?;
-    let end = end + body[end..].find('\n').context("no end of the list")?;
+    // The text does not say any more which messages it has. The last one, 206, still counts.
     let mut edit = env.begin_user_tx(env.alice_id).await?;
     let set_body = "SELECT context.save_record(id, revision, starts_on, ends_on, p_body => $2)
                 FROM context.active_documents WHERE id = $1::uuid";
     sqlx::query(set_body)
         .bind(thread)
-        .bind(&body[..end])
+        .bind("A note")
         .execute(&mut *edit)
         .await?;
     edit.commit().await?;
@@ -870,7 +933,10 @@ pub async fn originals_of_sensitive_records(env: &TestServer) -> Result<()> {
     for deleted in [json!({ "id": thread }), reply] {
         delete_now(&alice, &deleted).await?;
     }
-    env.tool_err(&jwt, preview, email(202), "NOT_FOUND").await?;
+    // Until the clean-up, also a mail that does not name its conversation stays hidden.
+    for uid in [202, 206] {
+        env.tool_err(&jwt, preview, email(uid), "NOT_FOUND").await?;
+    }
     assert_eq!(clean_up(env).await?, 2);
 
     // A message saved on its own counts in a conversation too.
@@ -1034,6 +1100,33 @@ pub async fn items_of_deleted_records(env: &TestServer) -> Result<()> {
     env.tool_ok(&jwt, "import_plugin_items", import(&[&receipt]))
         .await?;
     assert_eq!(listed("imported").await?.len(), 2);
+
+    // A deleted conversation. The mailbox lists only one of its mails. A later reply is new, but nothing that was in it.
+    let document = saved(&receipt).await?;
+    delete(&alice, &document).await?;
+    let both = json!({ "items": mails(&mailbox, &[202, 203]) });
+    let both = alice.post_json(IMPORT, both, StatusCode::OK).await?;
+    assert_eq!(listed("imported").await?.len(), 2);
+    let conversation = record(&alice, &both["document_id"]).await?;
+    delete(&alice, &conversation).await?;
+    assert_eq!(listed("all").await?, ["paperless"]);
+    never_there(&mail(&mailbox, 203)).await?;
+    let reply = json!({ "item": mail(&mailbox, 204) });
+    env.tool_ok(&jwt, "get_plugin_item", reply).await?;
+    let shown = alice
+        .post_json(
+            "/api/plugins/items/preview",
+            json!({ "item": mail(&mailbox, 203) }),
+            StatusCode::OK,
+        )
+        .await?;
+    assert_eq!(shown["import_status"], "dismissed", "{shown}");
+    // The person imports one of its mails again, and the assistant sees that one.
+    saved(&receipt).await?;
+    assert_eq!(listed("imported").await?.len(), 2);
+    env.tool_ok(&jwt, "get_plugin_item", json!({ "item": receipt }))
+        .await?;
+    never_there(&mail(&mailbox, 203)).await?;
 
     // The items of somebody else are not there either.
     let bob = env.bob_jwt()?;

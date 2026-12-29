@@ -189,6 +189,11 @@ USING (CASE
   ELSE context.may_read(record_id)
 END);
 
+-- context.record_imports
+GRANT SELECT ON context.record_imports TO myctx_user;
+CREATE POLICY read ON context.record_imports FOR SELECT
+USING (context.may_read(record_id));
+
 -- context.record_keys
 GRANT SELECT ON context.record_keys TO myctx_user;
 CREATE POLICY own ON context.record_keys FOR SELECT
@@ -298,6 +303,86 @@ END;
 $$;
 CREATE TRIGGER trg_records_plugin_key_guard BEFORE INSERT OR UPDATE ON context.records
 FOR EACH ROW EXECUTE FUNCTION context.trg_records_plugin_key_guard();
+
+-- Remember what a new document was imported from, even if somebody takes its key away later.
+CREATE FUNCTION context.trg_records_remember_key() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  INSERT INTO context.record_imports (record_id, external_key) VALUES (NEW.id, NEW.external_key);
+  RETURN NULL;
+END;
+$$;
+CREATE TRIGGER trg_records_remember_key AFTER INSERT ON context.records
+FOR EACH ROW WHEN (new.external_key ~ '^(email|thread|paperless):[0-9a-f]{32}:')
+EXECUTE FUNCTION context.trg_records_remember_key();
+
+-- Remember the mails or the scan of an import that has just saved a document, and which of its files came with which
+-- one. A file is named by its contents, because it can be there already. All keys belong to a plugin of the caller.
+CREATE FUNCTION context.remember_import(
+  p_id uuid, p_keys text[], p_senders text[], p_sealed bytea[], p_sent timestamptz[],
+  p_contents text[], p_file_keys text[]
+) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  -- An assistant may add more than it may edit later.
+  IF NOT context.has_scope('sources:write') OR NOT EXISTS (
+    SELECT FROM context.records r WHERE r.id = p_id AND r.kind = 'document'
+      AND (context.may_edit(r.id) OR r.created_at = now() AND r.created_by = context.acting_person())
+  ) OR EXISTS (
+    SELECT FROM unnest(p_keys || p_file_keys) k (key) WHERE NOT EXISTS (
+      SELECT FROM ingest.plugins p
+      WHERE p.id = substring(k.key FROM '^(?:email|thread|paperless):([0-9a-f]{32}):')::uuid
+        AND p.owner_user_id = context._acting_enabled_user_id())
+  ) THEN
+    RAISE EXCEPTION 'permission denied: cannot remember an import for %', p_id USING ERRCODE = '42501';
+  END IF;
+  INSERT INTO context.record_imports (record_id, external_key, sender, sealed, sent_at)
+  SELECT DISTINCT ON (x.key) p_id, x.key, x.sender, x.sealed, x.sent
+  FROM unnest(p_keys, p_senders, p_sealed, p_sent) x (key, sender, sealed, sent) ORDER BY x.key
+  ON CONFLICT (record_id, external_key)
+  DO UPDATE SET sender = excluded.sender, sealed = excluded.sealed, sent_at = excluded.sent_at;
+  INSERT INTO context.record_imports (record_id, external_key)
+  SELECT DISTINCT f.id, x.key
+  FROM unnest(p_contents, p_file_keys) x (sha256, key)
+  JOIN context._imported_files(p_id) f ON EXISTS (
+    SELECT FROM context.record_versions v WHERE v.record_id = f.id AND v.checksum IS NOT DISTINCT FROM x.sha256)
+  -- Not a file that the person cannot see, as in context.has_contents.
+  WHERE context._account_record_access(f.id, context._acting_enabled_user_id()) >= 1
+  ORDER BY f.id, x.key
+  ON CONFLICT DO NOTHING;
+END;
+$$;
+GRANT EXECUTE ON FUNCTION
+context.remember_import(uuid, text[], text[], bytea[], timestamptz[], text[], text[]) TO myctx_user;
+
+-- The files on a document, and those that came with one of its mails or its scan and are on no document any more. The
+-- same mail can be a document of its own too, with its own files.
+CREATE FUNCTION context._imported_files(p_document uuid) RETURNS TABLE (id uuid)
+LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
+  SELECT l.to_id FROM context.record_links l WHERE l.from_id = p_document AND l.relation = 'attachment'
+  UNION
+  SELECT f.id FROM context.record_imports d JOIN context.record_imports i USING (external_key)
+  JOIN context.records f ON f.id = i.record_id AND f.kind = 'file'
+  WHERE d.record_id = p_document
+    AND NOT EXISTS (SELECT FROM context.record_links l WHERE l.to_id = f.id AND l.relation = 'attachment')
+$$;
+
+-- Which documents that the caller can find came from these mails, scans or conversations. It tells nothing about
+-- other mails of a conversation, so it does not matter that the caller may not read it.
+CREATE FUNCTION context.imported(p_keys text[]) RETURNS TABLE (external_key text, record_id uuid)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT i.external_key, r.id FROM context.record_imports i JOIN context.records r ON r.id = i.record_id
+  WHERE i.external_key = ANY(p_keys) AND r.kind = 'document' AND context.my_record_access(r.id) >= 1
+$$;
+GRANT EXECUTE ON FUNCTION context.imported(text[]) TO myctx_user;
+
+-- All mails of a saved conversation, for an import that adds replies to it. An approval to edit is enough.
+CREATE FUNCTION context.mails_to_update(p_id uuid) RETURNS SETOF text
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT i.external_key FROM context.record_imports i
+  WHERE i.record_id = p_id AND i.external_key LIKE 'email:%' AND context.may_edit(p_id)
+$$;
+GRANT EXECUTE ON FUNCTION context.mails_to_update(uuid) TO myctx_user;
 
 -- By this key the server knows that a mail or a Paperless document is sensitive here. See
 -- context._sensitive_with_keys. A move can change the key too, so this has no exception for other triggers.
@@ -420,6 +505,8 @@ CREATE TRIGGER check_sealed BEFORE INSERT OR UPDATE OF body, sealed ON context.r
 FOR EACH ROW EXECUTE FUNCTION context.check_sealed();
 CREATE TRIGGER check_sealed BEFORE INSERT OR UPDATE OF body, sealed ON context.record_versions
 FOR EACH ROW EXECUTE FUNCTION context.check_sealed();
+CREATE TRIGGER check_sealed BEFORE INSERT OR UPDATE OF sender, sealed ON context.record_imports
+FOR EACH ROW WHEN (num_nonnulls(new.sender, new.sealed) > 0) EXECUTE FUNCTION context.check_sealed();
 
 -- How long the readable text is, also for one that is encrypted.
 CREATE FUNCTION context.text_bytes(p_body text, p_sealed bytea) RETURNS bigint
@@ -639,7 +726,8 @@ END;
 $$;
 
 -- What the server must encrypt or open before set_sensitive, each different text once. These are all versions, also
--- ones in the trash and from before the owner got access, so the server never shows them to anybody.
+-- ones in the trash and from before the owner got access, so the server never shows them to anybody. The senders of
+-- imported mails are texts too.
 CREATE FUNCTION context.texts_to_convert(p_ids uuid[], p_revisions integer[], p_sensitive boolean)
 RETURNS TABLE (record_id uuid, body text, sealed bytea)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -649,6 +737,8 @@ BEGIN
     SELECT x.record_id, x.body, x.sealed FROM (
       SELECT t.record_id, t.body::text, t.sealed::bytea FROM context.record_texts t WHERE t.record_id = ANY(p_ids)
       UNION SELECT v.record_id, v.body, v.sealed::bytea FROM context.record_versions v WHERE v.record_id = ANY(p_ids)
+      UNION SELECT i.record_id, i.sender::text, i.sealed::bytea FROM context.record_imports i
+      WHERE i.record_id = ANY(p_ids) AND num_nonnulls(i.sender, i.sealed) > 0
     ) x JOIN context.records r ON r.id = x.record_id WHERE r.sensitive <> p_sensitive;
 END;
 $$;
@@ -679,8 +769,15 @@ BEGIN
     FROM unnest(p_records, p_bodies, p_sealed) x (record_id, body, sealed)
     WHERE v.record_id = ANY(ids) AND v.record_id = x.record_id AND (v.sealed IS NULL) = p_sensitive
       AND CASE WHEN p_sensitive THEN v.body = x.body ELSE v.sealed = x.sealed END;
+    UPDATE context.record_imports i SET sender = CASE WHEN NOT p_sensitive THEN x.body END,
+      sealed = CASE WHEN p_sensitive THEN x.sealed END
+    FROM unnest(p_records, p_bodies, p_sealed) x (record_id, body, sealed)
+    WHERE i.record_id = ANY(ids) AND i.record_id = x.record_id
+      AND CASE WHEN p_sensitive THEN i.sender = x.body ELSE i.sealed = x.sealed END;
     IF EXISTS (SELECT FROM context.record_texts WHERE record_id = ANY(ids) AND (sealed IS NULL) = p_sensitive)
-       OR EXISTS (SELECT FROM context.record_versions WHERE record_id = ANY(ids) AND (sealed IS NULL) = p_sensitive) THEN
+       OR EXISTS (SELECT FROM context.record_versions WHERE record_id = ANY(ids) AND (sealed IS NULL) = p_sensitive)
+       OR EXISTS (SELECT FROM context.record_imports
+         WHERE record_id = ANY(ids) AND CASE WHEN p_sensitive THEN sender IS NOT NULL ELSE sealed IS NOT NULL END) THEN
       RAISE EXCEPTION 'A text of the record was not converted' USING ERRCODE = '23514', DETAIL = 'text_not_sealed';
     END IF;
     -- The text of the pages is readable, also that of earlier versions. When the files are ordinary again, the

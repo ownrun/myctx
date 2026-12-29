@@ -1124,7 +1124,8 @@ pub async fn on_demand_email(
     raced?;
     assert!(thread_body(alice_jwt).await?.0.ends_with(" EDITED"));
 
-    // Without the list of its messages in the text, a new reply must not be dropped silently.
+    // What a person writes into the text does not matter. The replies that are saved must stay.
+    let (before, _) = thread_body(alice_jwt).await?;
     let set_body = |body: String| {
         let id = thread_id.clone();
         async move {
@@ -1141,34 +1142,7 @@ pub async fn on_demand_email(
             anyhow::Ok(())
         }
     };
-    let (with_list, _) = thread_body(alice_jwt).await?;
-    let without_list: String = with_list
-        .split_inclusive('\n')
-        .filter(|line| !line.starts_with("- **Message-Keys:**"))
-        .collect();
-    assert_ne!(without_list, with_list);
-    set_body(without_list.clone()).await?;
-    let unknown = env
-        .tool_err(
-            alice_jwt,
-            "import_plugin_items",
-            json!({
-                "items": mails(&manual_plugin_id, &[202, 203, 204, 205]),
-                "reason": "add a reply after someone removed the list"
-            }),
-            "EXTERNAL_KEY_CONFLICT",
-        )
-        .await?;
-    assert!(json_str(&unknown["error"], "message")?.contains("Message-Keys"));
-    assert_eq!(thread_body(alice_jwt).await?.0, without_list);
-
-    // The list counts as a whole, also far behind the start of a long text and as its last line.
-    let list = with_list
-        .lines()
-        .find(|line| line.starts_with("- **Message-Keys:**"))
-        .context("the list of the messages")?;
-    let far_behind = format!("{}\n{list}", "x".repeat(4096 - 91));
-    set_body(far_behind.clone()).await?;
+    set_body("A note".to_owned()).await?;
     let partial = env
         .tool_err(
             alice_jwt,
@@ -1181,8 +1155,37 @@ pub async fn on_demand_email(
         )
         .await?;
     assert!(json_str(&partial["error"], "message")?.contains("leaves out messages"));
-    assert_eq!(thread_body(alice_jwt).await?.0, far_behind);
-    set_body(with_list).await?;
+
+    // An older version could lose the list of the messages. Then a new reply must not be dropped silently.
+    let mut upgraded = env.ephemeral_admin_pool.begin().await?;
+    let forget = "DELETE FROM context.record_imports WHERE record_id = $1::uuid AND external_key LIKE 'email:%'
+                  RETURNING external_key::text";
+    let known: Vec<String> = sqlx::query_scalar(forget)
+        .bind(&thread_id)
+        .fetch_all(&mut *upgraded)
+        .await?;
+    upgraded.commit().await?;
+    assert_eq!(known.len(), 3);
+    let unknown = env
+        .tool_err(
+            alice_jwt,
+            "import_plugin_items",
+            json!({
+                "items": mails(&manual_plugin_id, &[202, 203, 204, 205]),
+                "reason": "add a reply to a conversation of an older version"
+            }),
+            "EXTERNAL_KEY_CONFLICT",
+        )
+        .await?;
+    assert!(json_str(&unknown["error"], "message")?.contains("Message-Keys"));
+    assert_eq!(thread_body(alice_jwt).await?.0, "A note");
+    let remember = "INSERT INTO context.record_imports (record_id, external_key) SELECT $1::uuid, unnest($2::text[])";
+    sqlx::query(remember)
+        .bind(&thread_id)
+        .bind(&known)
+        .execute(&env.ephemeral_admin_pool)
+        .await?;
+    set_body(before).await?;
 
     env.tool_ok(
         alice_jwt,

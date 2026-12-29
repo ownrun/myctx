@@ -24,15 +24,17 @@ $$;
 GRANT EXECUTE ON FUNCTION mcp.check_file_published(uuid) TO myctx_mcp;
 
 -- Whether these contents were attached to a document before. An import must also see files that are sensitive,
--- archived, replaced or in the trash. Otherwise each new message of a thread would bring them back as they were.
+-- archived, replaced, detached or in the trash. Otherwise each new message of a thread would bring them back as they
+-- were. A document that is new in this transaction gets all its files.
 -- It does not tell of a file that the person cannot see.
 CREATE FUNCTION context.has_contents(p_document uuid, p_sha256 text) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   SELECT context.has_scope('vault:write') AND context.my_record_access(p_document) >= 2 AND EXISTS (
-    SELECT FROM context.record_links l JOIN context.records r ON r.id = l.to_id
-    JOIN context.record_versions v ON v.record_id = r.id
-    WHERE l.from_id = p_document AND l.relation = 'attachment' AND v.checksum = p_sha256
-      AND context._account_record_access(r.id, context._acting_enabled_user_id()) >= 1
+    SELECT FROM context._imported_files(p_document) f JOIN context.record_versions v ON v.record_id = f.id
+    WHERE v.checksum = p_sha256 AND context._account_record_access(f.id, context._acting_enabled_user_id()) >= 1
+      AND (
+        EXISTS (SELECT FROM context.record_links l WHERE l.from_id = p_document AND l.to_id = f.id AND l.relation = 'attachment')
+        OR EXISTS (SELECT FROM context.records d WHERE d.id = p_document AND d.created_at < now()))
   );
 $$;
 GRANT EXECUTE ON FUNCTION context.has_contents(uuid, text) TO myctx_user;

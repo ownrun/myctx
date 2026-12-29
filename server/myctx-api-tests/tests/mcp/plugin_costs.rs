@@ -116,13 +116,14 @@ pub async fn work_for_plugins(env: &TestServer) -> Result<()> {
         ("dismiss", items(&[207]), (1, 27)),
         ("undismiss", items(&[207]), (1, 27)),
         ("dismiss", items(&[207, 207, 207]), (1, 27)),
-        ("import", items(&[207]), (1, 25)),
+        // One of the queries remembers which mails it has. New replies need two more, to compare them with the saved ones.
+        ("import", items(&[207]), (1, 26)),
         ("import", items(&[207]), (1, 11)),
-        ("import", items(&[202, 203]), (1, 26)),
-        ("import", items(&[202, 203, 204]), (1, 29)),
+        ("import", items(&[202, 203]), (1, 27)),
+        ("import", items(&[202, 203, 204]), (1, 32)),
         ("preview", json!({ "item": scan }), (1, 14)),
         ("dismiss", json!({ "items": [scan] }), (0, 15)),
-        ("import", json!({ "items": [scan] }), (2, 24)),
+        ("import", json!({ "items": [scan] }), (2, 25)),
         ("import", json!({ "items": [scan] }), (1, 11)),
     ];
     for (path, body, limit) in requests {
@@ -131,7 +132,7 @@ pub async fn work_for_plugins(env: &TestServer) -> Result<()> {
         alice.post_json(&url, body, StatusCode::OK).await?;
         check(path, work.take(), limit);
     }
-    for (imported, limit) in [(1, (1, 41)), (0, (1, 19))] {
+    for (imported, limit) in [(1, (1, 38)), (0, (1, 19))] {
         sqlx::query("UPDATE ingest.plugins SET next_sync_at = NULL")
             .execute(&env.ephemeral_admin_pool)
             .await?;

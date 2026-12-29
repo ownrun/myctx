@@ -14,6 +14,7 @@ INSERT INTO hidden VALUES
   ('context.preview_passages', 'record_id = ANY($1)'),
   ('context.record_chunks', 'record_id = ANY($1)'),
   ('context.record_history', 'record_id = ANY($1)'),
+  ('context.record_imports', 'record_id = ANY($1)'),
   ('context.record_pages', 'true'),
   ('context.record_texts', 'record_id = ANY($1)'),
   ('context.record_versions', 'record_id = ANY($1)'),
@@ -69,7 +70,7 @@ INSERT INTO open VALUES
   ('context.assert_upload_publishable(uuid,text)'), ('context.lock_embedding_claim(uuid,uuid,text)'),
   ('context.note_upload_published(uuid,uuid)'),
   ('context.lock_sync_plugin(uuid,timestamp with time zone,text,jsonb)'), ('context.mail_is_known(text[])'),
-  ('context.deleted_imports(text[])'), ('context.sensitive_conversations(uuid)'),
+  ('context.deleted_imports(text[])'), ('context.imported(text[])'), ('context.mails_to_update(uuid)'),
   ('context.sensitive_imports(text[],boolean,uuid)'),
   ('context.name_agent(text)'),
   ('context.observe_agent(jsonb,bigint)'), ('context.remember_agent_name(text)'),
@@ -110,6 +111,7 @@ BEGIN
   gone_on := context.move_to_trash(trashed, 1, 30);
   PERFORM context.move_to_trash(pg_temp.file(doc, 'gone.txt', 'text/plain', sha), 1, 0);
   RESET ROLE;
+  INSERT INTO context.record_imports (record_id, external_key) VALUES (file, 'paperless:' || repeat('a', 32) || ':7');
   -- Without this nobody sees chunks.
   INSERT INTO context.embedding_users (user_id, include_files) VALUES (mom, true);
   INSERT INTO context.record_chunks (version_id, record_id, model, extractor, page_no, chunk_no, start_char, end_char, embedding)
@@ -142,6 +144,8 @@ BEGIN
       format('SELECT context.restore_version(%L, 2, %L)', secret, (SELECT id FROM context.record_versions WHERE record_id = secret AND version = 1))),
     ('context.texts_to_convert(uuid[],integer[],boolean)', format('SELECT context.texts_to_convert(ARRAY[%L]::uuid[], ARRAY[2], false)', secret)),
     ('context.set_sensitive(uuid,integer,boolean,uuid[],integer[],uuid[],text[],bytea[])', format('SELECT context.set_sensitive(%L, 2, false)', secret)),
+    ('context.remember_import(uuid,text[],text[],bytea[],timestamp with time zone[],text[],text[])',
+      format('SELECT ''remembered'' FROM context.remember_import(%L, ''{}'', ''{}'', ''{}'', ''{}'', ''{}'', ''{}'')', file)),
     ('context.may_add(text,text,boolean)', 'SELECT context.may_add(''file'', ''n_mom'', false)'),
     ('context.check_may_add(text,text,boolean)', 'SELECT ''may add'' FROM context.check_may_add(''file'', ''n_mom'', false)'),
     ('context.may_read(uuid)', format('SELECT context.may_read(%L)', file)),

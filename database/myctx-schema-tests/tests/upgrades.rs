@@ -3,8 +3,11 @@ use myctx_admin::database::{
     RevertArgs, SearchLanguagesArgs, cmd_migrate, cmd_revert, cmd_search_languages, connect,
 };
 use myctx_plugins::Plugins;
-use myctx_schema::{MIGRATOR, check_version};
+use myctx_schema::{MIGRATOR, Secrets, check_version};
 use myctx_schema_tests::{TestDatabase, begin_role_tx, describe, exclusive, isolated};
+use myctx_sealing::DatabaseKey;
+use myctx_types::{RecordUuid, SealedValue};
+use sqlx::types::Uuid;
 use sqlx::{Connection, Executor, PgConnection, PgPool};
 
 /// No login of these tests has to be encrypted again, so they need no system that it opens.
@@ -531,6 +534,156 @@ async fn an_upgrade_keeps_the_places_of_the_mailboxes() -> Result<()> {
         assert_eq!(after, before);
         owner.close().await;
         Ok(())
+    })
+    .await
+}
+
+// Before, only the texts said which mails a conversation has, and nothing which files came with a mail.
+#[tokio::test]
+async fn an_upgrade_remembers_the_mails_of_the_imports() -> Result<()> {
+    const BEFORE: i64 = 20270108000001;
+    isolated(async |db| {
+        db.prepare().await?;
+        myctx_schema::revert(PgConnection::connect(&db.owner_url).await?, BEFORE).await?;
+        let key = || DatabaseKey::new(&[7; 32]);
+        let name = |n: u128| RecordUuid::from_non_nil(Uuid::from_u128(n));
+        let mail = |n: u8| format!("email:{}:{}", "a".repeat(32), n.to_string().repeat(24));
+        let list = |mails: &[u8]| {
+            let mails: Vec<_> = mails.iter().map(|n| format!("`{}`", mail(*n))).collect();
+            format!("Email thread\n\n- **Message-Keys:** {}\n\n---\n\nHello", mails.join(", "))
+        };
+        let from = |sender: &str| {
+            format!("Email from {sender}\n\n- **From:** {sender}\n- **Date:** 2026-12-20T09:00:00+00:00\n\n---\n\nHello")
+        };
+        // The ID and the import key of each record, and its texts from the first version to the current one.
+        let thread = |n: u8| format!("thread:{}:{}", "a".repeat(32), n.to_string().repeat(24));
+        let paperless = format!("paperless:{}:7", "a".repeat(32));
+        let records = [
+            // Somebody shortened the list later, and then took it away.
+            (1, thread(1), false, vec![list(&[1, 2]), list(&[1]), "A note".to_owned()]),
+            (2, thread(2), true, vec![list(&[3])]),
+            (3, thread(3), false, vec![list(&[4, 5])]),
+            (4, thread(4), false, vec!["A note".to_owned()]),
+            // Somebody wrote another sender later.
+            (5, mail(6), false, vec![from("Lee"), from("Harvey")]),
+            (6, mail(7), true, vec![from("Dad")]),
+            (7, paperless.clone(), false, vec!["Lease".to_owned()]),
+            // The mail had no sender, and somebody wrote one later.
+            (8, mail(8), false, vec![from("Lee").replace("- **From:** Lee\n", ""), from("Harvey")]),
+        ];
+        db.admin
+            .execute("INSERT INTO context.users (username) VALUES ('alice')")
+            .await?;
+        for (n, import, sensitive, texts) in &records {
+            sqlx::query(
+                "INSERT INTO context.records (id, kind, space, title, external_key, sensitive)
+                 VALUES ($1, 'document', 'alice', 'Imported', $2, $3)",
+            )
+            .bind(name(*n)?.as_uuid())
+            .bind(import)
+            .bind(sensitive)
+            .execute(&db.admin)
+            .await?;
+            for (version, text) in (1i32..).zip(texts) {
+                let sealed = sensitive
+                    .then(|| key()?.seal_text(name(*n)?, text).map_err(anyhow::Error::from))
+                    .transpose()?;
+                sqlx::query(
+                    "INSERT INTO context.record_versions (record_id, kind, version, title, body, sealed, tags, created_at, replaced_at)
+                     VALUES ($1, 'document', $2, 'Imported', $3, $4, '{}', timestamptz '2026-12-01Z' + $2 * interval '1 day',
+                       CASE WHEN $5 THEN now() END)",
+                )
+                .bind(name(*n)?.as_uuid())
+                .bind(version)
+                .bind(if *sensitive { "" } else { text })
+                .bind(sealed.map(SealedValue::into_inner))
+                .bind(usize::try_from(version)? < texts.len())
+                .execute(&db.admin)
+                .await?;
+            }
+        }
+        // Two files came with imports, and a person added one later.
+        db.admin
+            .execute(
+                "INSERT INTO context.record_texts (record_id, body, sealed)
+                 SELECT record_id, body, sealed FROM context.record_versions WHERE replaced_at IS NULL;
+                 UPDATE context.records SET deleted_at = now(), purge_at = now() + interval '30 days'
+                 WHERE id = '00000000-0000-0000-0000-000000000003';
+                 INSERT INTO context.records (id, kind, space, title, created_at)
+                 SELECT ('00000000-0000-0000-0000-00000000001' || n)::uuid, 'file', 'alice', 'File', at
+                 FROM (VALUES (1, timestamptz '2026-12-03Z'), (7, '2026-12-02Z'), (9, '2026-12-05Z')) f (n, at);
+                 INSERT INTO context.record_links (from_id, to_id, relation)
+                 SELECT ('00000000-0000-0000-0000-00000000000' || d)::uuid, ('00000000-0000-0000-0000-00000000001' || f)::uuid, 'attachment'
+                 FROM (VALUES (1, 1), (7, 7), (1, 9)) l (d, f)",
+            )
+            .await?;
+
+        // Without the key nobody can read which mails the sensitive conversation has.
+        let error = myctx_schema::migrate(PgConnection::connect(&db.owner_url).await?, &Secrets::default())
+            .await
+            .err()
+            .context("the upgrade must fail")?;
+        assert!(format!("{error:#}").contains("MYCTX_SERVER_KEY"), "{error:#}");
+        let started: bool =
+            sqlx::query_scalar("SELECT to_regclass('context.record_imports') IS NOT NULL")
+                .fetch_one(&db.admin)
+                .await?;
+        assert!(!started, "changed something before it refused");
+
+        let secrets = Secrets {
+            database_key: Some(key()?),
+            ..Secrets::default()
+        };
+        myctx_schema::migrate(PgConnection::connect(&db.owner_url).await?, &secrets).await?;
+        let found = sqlx::query_as::<_, (Uuid, String, Option<String>, Option<Vec<u8>>, bool)>(
+            "SELECT record_id, external_key::text, sender::text, sealed::bytea, sent_at IS NOT DISTINCT FROM '2026-12-20 09:00Z'
+             FROM context.record_imports ORDER BY record_id, external_key COLLATE \"C\"",
+        )
+        .fetch_all(&db.admin)
+        .await?;
+        let found = found
+            .into_iter()
+            .map(|(record, import, sender, sealed, dated)| {
+                let sealed = sealed.map(|sealed| {
+                    let id = RecordUuid::from_non_nil(record)?;
+                    anyhow::Ok(format!("sealed {}", key()?.open_text(id, &SealedValue::try_new(sealed)?)?))
+                });
+                let sender = sender.or(sealed.transpose()?).unwrap_or_default();
+                Ok((record.as_u128(), import, sender, dated))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let expected = [
+            (1, mail(1), "", false),
+            (1, mail(2), "", false),
+            (1, thread(1), "", false),
+            (2, mail(3), "", false),
+            (2, thread(2), "", false),
+            (3, mail(4), "", false),
+            (3, mail(5), "", false),
+            (3, thread(3), "", false),
+            (4, thread(4), "", false),
+            (5, mail(6), "Lee", true),
+            (6, mail(7), "sealed Dad", true),
+            (7, paperless.clone(), "", false),
+            (8, mail(8), "", true),
+            (0x11, mail(1), "", false),
+            (0x11, mail(2), "", false),
+            (0x17, paperless, "", false),
+        ];
+        let expected = expected.map(|(record, import, sender, dated)| (record, import, sender.to_owned(), dated));
+        assert_eq!(found, expected);
+
+        // The version before needs the lists in the texts.
+        let back = async || myctx_schema::revert(PgConnection::connect(&db.owner_url).await?, BEFORE).await;
+        let error = back().await.err().context("the lists are gone")?;
+        assert!(format!("{error:#}").contains("Restore the backup"), "{error:#}");
+        silently(
+            db,
+            "UPDATE context.record_texts t SET sealed = NULL, body =
+               (SELECT 'Email thread' || chr(10) || '- **Message-Keys:** ' || string_agg(i.external_key, ', ') FROM context.record_imports i WHERE i.record_id = t.record_id)",
+        )
+        .await?;
+        back().await
     })
     .await
 }

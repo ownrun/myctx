@@ -1,4 +1,4 @@
-use myctx_email::{EmailAttachment, ParsedEmail, clean_single_line, normalize_message_id_token};
+use myctx_email::{EmailAttachment, ParsedEmail, clean_single_line};
 use myctx_plugin_api::{Content, Draft, DraftFile, DraftMessage};
 use myctx_types::{DocumentTitle, ExternalKey, PluginUuid, Tag, ValidationError};
 use serde_json::Map;
@@ -86,7 +86,6 @@ pub fn prepare_email_document_for_import(
         external_key: external_key.clone(),
         label: "email",
         saved_keys: keys_of_message(source.id, &parsed),
-        in_conversations: true,
         is_conversation: false,
         external_uri: None,
         title,
@@ -97,7 +96,7 @@ pub fn prepare_email_document_for_import(
         files: parsed
             .attachments
             .into_iter()
-            .map(|attachment| draft_file(0, attachment))
+            .map(|attachment| draft_file(vec![0], attachment))
             .collect(),
         noted: Map::new(),
     })
@@ -105,22 +104,18 @@ pub fn prepare_email_document_for_import(
 
 pub fn draft_message(key: ExternalKey, parsed: &ParsedEmail) -> DraftMessage {
     DraftMessage {
-        own_id: parsed
-            .message_id
-            .as_deref()
-            .and_then(normalize_message_id_token),
         key,
         sender: (!parsed.from_display.is_empty()).then(|| parsed.from_display.clone()),
         date: parsed.date,
     }
 }
 
-pub fn draft_file(message: usize, attachment: EmailAttachment) -> DraftFile<'static> {
+pub fn draft_file(messages: Vec<usize>, attachment: EmailAttachment) -> DraftFile<'static> {
     DraftFile {
         filename: attachment.filename,
         mime_type: attachment.mime_type,
         description: "Email attachment",
-        message,
+        messages,
         text: String::new(),
         content: Content::Bytes(attachment.bytes),
     }
@@ -183,12 +178,11 @@ pub fn compute_external_key(plugin_id: PluginUuid, parsed: &ParsedEmail) -> Stri
 
 pub fn append_source_meta_lines(out: &mut String, source: EmailSource<'_>, folder_label: &str) {
     let EmailSource {
-        id: plugin_id,
         name: plugin_name,
         account_username,
+        ..
     } = source;
     out.push_str(&format!("- **Source:** {plugin_name} (`{folder_label}`)\n"));
-    out.push_str(&format!("- **Source-ID:** `{plugin_id}`\n"));
     out.push_str(&format!(
         "- **Account:** `{}`\n",
         clean_single_line(account_username, 180)

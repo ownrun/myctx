@@ -548,13 +548,7 @@ impl PluginSyncEngine {
             SpaceName::try_new(owner_username.as_str()).map_err(|err| anyhow::anyhow!(err))?;
         let reason = format!("Synced email from {} ({part})", plugin.name);
 
-        let mut saved_keys = std::mem::take(&mut draft.saved_keys);
-        if draft.in_conversations {
-            saved_keys = self
-                .with_conversations(plugin.owner_user_id, plugin.id, saved_keys)
-                .await
-                .context("failed looking for the conversation of an email")?;
-        }
+        let saved_keys = std::mem::take(&mut draft.saved_keys);
         let (preflight_space, preflight_keys) = (space.clone(), saved_keys.clone());
         let can_add_files = self
             .pools

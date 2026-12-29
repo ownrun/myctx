@@ -49,7 +49,7 @@ A transaction takes only the locks it needs, and skips the rest:
 | 4 | The account that an answered request names | |
 | 5 | Circles | By name |
 | 6 | Records | By ID |
-| 7 | Versions of a record | |
+| 7 | Versions of a record, then the rows that say what it was imported from | |
 | 8 | Approvals | By ID |
 | 9 | The row of a plugin. The sync only adds new records while it holds it | |
 | 10 | The counter for stored bytes. One lock for the whole server | |
@@ -59,13 +59,15 @@ A transaction takes only the locks it needs, and skips the rest:
   other save on the server waits for it. So contents are written to the file store before.
 - To change several records, lock them all in one statement with `ORDER BY id`.
 - An answer that allows a deletion takes lock 3 before 1. This is safe, because nobody who holds 1 waits for 3.
+- The rows in `context.record_imports` need no lock of their own. Whoever writes them has locked or just added
+  their document, and the daily clean-up deletes them with it. For a file they are only added.
 - A few rare actions still take two of these locks in the other order. PostgreSQL then stops one of
   them, and nothing is lost: choosing records for an assistant while the daily clean-up removes
   one of them, deleting a document in the moment its upload link is used, removing one for good while the person allows a
   request about it, asking for a record while it is moved together with another one, saving a file, replacing it
   or going back to an earlier version while somebody uploads the same contents to this file, giving up access in the moment an owner takes it
   away, leaving a circle in the moment an owner removes the person, asking for a record while the person leaves its circle
-  and somebody else takes away their access to it, and changing records of a circle when, while the change waits, somebody else puts one of them into the circle or
+  and somebody else takes away their access to it, remembering what a file was imported from while the clean-up removes that file, and changing records of a circle when, while the change waits, somebody else puts one of them into the circle or
   lets the person write to it.
 
 ### 2.2 Slow work

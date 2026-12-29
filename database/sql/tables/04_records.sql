@@ -78,6 +78,27 @@ ALTER TABLE context.record_texts ENABLE ROW LEVEL SECURITY;
 COMMENT ON COLUMN context.record_texts.search_aliases IS
 'Derived synonyms, translations and alternate spellings. Searchable by everybody who can read this text.';
 
+-- Which mail or scan a record came from. The server remembers this when it imports, and a change of the text, of the
+-- import key or of the attached files does not change it. A document has a row for its own key, and a conversation one
+-- more for each of its mails. A file has the keys of the mails or the scan that it came with. The sender of a mail in a
+-- sensitive record is encrypted: sender is empty and sealed has it.
+CREATE TABLE context.record_imports (
+  record_id uuid NOT NULL REFERENCES context.records (id) ON DELETE CASCADE,
+  external_key context.external_key NOT NULL,
+  sender context.short_description,
+  sealed context.sealed_value,
+  sent_at timestamptz,
+  PRIMARY KEY (record_id, external_key),
+  CONSTRAINT record_imports_sealed CHECK (num_nonnulls(sender, sealed) < 2),
+  CONSTRAINT record_imports_sent_at CHECK (
+    sent_at > '-infinity'::timestamptz AND sent_at < '9999-12-30 22:00:01+00'::timestamptz
+  )
+);
+CREATE INDEX record_imports_external_key ON context.record_imports (external_key);
+ALTER TABLE context.record_imports ENABLE ROW LEVEL SECURITY;
+COMMENT ON TABLE context.record_imports IS
+'Which mails, scans and conversations a record was imported from. Only an import adds rows, and they go with the record.';
+
 -- A key decides where one person's next save goes, so it belongs to that person and not to the
 -- document. It is no longer current when the document has left the space: it stays taken there, but no save uses it.
 -- See docs/decisions/0008-document-keys.md.

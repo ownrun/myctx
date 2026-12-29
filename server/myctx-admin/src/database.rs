@@ -15,7 +15,7 @@ use myctx_types::{PluginUuid, SealedValue, UserId};
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{PgPool, Row};
 
-use super::database_key::{KeyArgs, RecoveryRecipientArg, cmd_key, new_key};
+use super::database_key::{KeyArgs, RecoveryRecipientArg, cmd_key, keys_for_upgrade};
 use super::old_login::OldLogin as OpenOldLogin;
 use super::provision::{BootstrapArgs, cmd_bootstrap};
 use super::secret_fields::SecretCipher;
@@ -247,10 +247,12 @@ pub async fn cmd_migrate(pool: &PgPool, keys: &UpgradeKeyArgs, plugins: &Plugins
         };
         reseal_login(key, old_key, old, plugins)
     };
+    let (new_key, database_key) = keys_for_upgrade(pool, &keys.recovery).await?;
     let secrets = Secrets {
         open_field: Some(&open_field),
         seal_login: Some(&seal_login),
-        new_key: new_key(pool, &keys.recovery).await?,
+        new_key,
+        database_key,
     };
     myctx_schema::migrate(pool.acquire().await?.detach(), &secrets).await?;
     println!("Migrations and access rules are up to date.");

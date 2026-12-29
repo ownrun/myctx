@@ -913,7 +913,6 @@ pub fn prepare_paperless_document_for_import(
         external_key: external_key.clone(),
         label: "document",
         saved_keys: vec![external_key.as_str().to_owned()],
-        in_conversations: false,
         is_conversation: false,
         title,
         body,
@@ -923,12 +922,11 @@ pub fn prepare_paperless_document_for_import(
             filename: sanitize_pdf_filename(doc.original_file_name.as_deref(), doc.doc_id),
             mime_type: "application/pdf",
             description: "Paperless-ngx document reference",
-            message: 0,
+            messages: vec![0],
             text: ocr,
             content: Content::Elsewhere,
         }],
         messages: vec![DraftMessage {
-            own_id: Some(format!("{}/documents/{}", cfg.base_url, doc.doc_id)),
             key: external_key,
             sender: doc.correspondent.clone(),
             date: doc.created,
@@ -1468,10 +1466,6 @@ mod tests {
         )?;
         assert_eq!(prepared.title, detail.title);
         assert_eq!(prepared.files[0].text, detail.content);
-        assert_eq!(
-            prepared.messages[0].own_id,
-            Some(format!("{}/documents/418", cfg.base_url))
-        );
         assert!(!prepared.body.contains("OCR text"));
         assert!(!prepared.body.contains("2025_form_1040.pdf"));
 
