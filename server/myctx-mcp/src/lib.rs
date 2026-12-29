@@ -13,6 +13,7 @@ use myctx_blobs::BlobStore;
 use myctx_caller::{AuthUser, ErrorCode, ServiceError};
 use myctx_config::Config;
 use myctx_core::db::DbPools;
+use myctx_files::options::FileOptions;
 use myctx_search::options::SearchOptions;
 use myctx_sources::SourcesHandle;
 use rmcp::handler::server::router::tool::ToolRouter;
@@ -152,6 +153,7 @@ pub struct MyctxMcpServer {
 impl MyctxMcpServer {
     pub fn new(
         config: Arc<Config>,
+        files: Arc<FileOptions>,
         search: Arc<SearchOptions>,
         pools: DbPools,
         blobs: Arc<dyn BlobStore>,
@@ -167,6 +169,7 @@ impl MyctxMcpServer {
         Self {
             deps: ToolDeps {
                 config,
+                files,
                 search,
                 pools,
                 blobs,
@@ -674,6 +677,7 @@ impl ServerHandler for MyctxMcpServer {
 /// Build the stateless JSON Streamable HTTP MCP service (`rmcp 3.13`) configured per RFC Sec 4.2.
 pub fn streamable_http_service(
     config: Arc<Config>,
+    files: Arc<FileOptions>,
     search: Arc<SearchOptions>,
     pools: DbPools,
     blobs: Arc<dyn BlobStore>,
@@ -690,7 +694,7 @@ pub fn streamable_http_service(
         .with_allowed_origins(rmcp_origins)
         .with_max_request_body_bytes(max_body);
 
-    let server = MyctxMcpServer::new(config, search, pools, blobs, sources);
+    let server = MyctxMcpServer::new(config, files, search, pools, blobs, sources);
 
     Ok(StreamableHttpService::new(
         move || Ok(server.clone()),
@@ -1082,8 +1086,10 @@ required_scopes = ["context:read"]
         let blobs: Arc<dyn BlobStore> = Arc::new(myctx_blobs::LocalPlaintextBlobStore::open(
             blob_dir.path().to_path_buf(),
         )?);
+        let files = Arc::new(myctx_files::test_support::test_options());
         let server = MyctxMcpServer::new(
             config.clone(),
+            files.clone(),
             Arc::default(),
             pools.clone(),
             blobs.clone(),
@@ -1140,8 +1146,14 @@ enabled = true
         ));
         let sources_handle = SourcesHandle { sync };
 
-        let server_all =
-            MyctxMcpServer::new(config, Arc::default(), pools, blobs, Some(sources_handle));
+        let server_all = MyctxMcpServer::new(
+            config,
+            files,
+            Arc::default(),
+            pools,
+            blobs,
+            Some(sources_handle),
+        );
         assert_eq!(server_all.tool_router.list_all().len(), 18);
 
         let info = server.get_info();

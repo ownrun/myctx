@@ -24,10 +24,10 @@ fn alice_with(env: &TestServer, scopes: EffectiveScopes) -> Caller {
 }
 
 async fn replica(env: &TestServer) -> anyhow::Result<Arc<FilesState>> {
-    let mut cfg = (*env.config).clone();
-    cfg.files.max_concurrent_transfers = 1;
+    let mut options = (**env.files.transfers.options()).clone();
+    options.max_concurrent_transfers = 1;
     Ok(Arc::new(FilesState::new(
-        Arc::new(cfg),
+        Arc::new(options),
         DbPools::connect(&pool_options(&env.config)?).await?,
         Arc::new(LocalPlaintextBlobStore::open(env.blob_dir.clone())?),
     )))
@@ -63,7 +63,7 @@ async fn put_upload_raw_enforces_origin_headers_and_token_checks(
     env: &TestServer,
     state: &Arc<FilesState>,
 ) -> anyhow::Result<()> {
-    let app = router(state.clone());
+    let app = router(state.clone(), env.config.server.public_base_url_trimmed());
     let caps = state.links();
 
     let request = MintUploadRequest {
@@ -93,10 +93,7 @@ async fn put_upload_raw_enforces_origin_headers_and_token_checks(
             Request::builder()
                 .method(Method::PUT)
                 .uri(format!("/u/{tok}/raw"))
-                .header(
-                    header::ORIGIN,
-                    state.config.server.public_base_url_trimmed(),
-                )
+                .header(header::ORIGIN, env.config.server.public_base_url_trimmed())
                 .header("x-filename", "scan.pdf")
                 .body(Body::from("%PDF-1.7\nhello"))?,
         )
@@ -235,7 +232,7 @@ async fn cap_multipart_init_route_enforces_csrf_schema_and_reverts_cap_on_local_
     env: &TestServer,
     state: &Arc<FilesState>,
 ) -> anyhow::Result<()> {
-    let app = router(state.clone());
+    let app = router(state.clone(), env.config.server.public_base_url_trimmed());
     let caps = state.links();
     let (tok, _) = caps
         .mint_upload(MintUploadRequest {
@@ -327,10 +324,7 @@ async fn cap_multipart_init_route_enforces_csrf_schema_and_reverts_cap_on_local_
             Request::builder()
                 .method(Method::POST)
                 .uri("/u/unknown-token/multipart/init")
-                .header(
-                    header::ORIGIN,
-                    state.config.server.public_base_url_trimmed(),
-                )
+                .header(header::ORIGIN, env.config.server.public_base_url_trimmed())
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(
                     r#"{"filename":"clip.mp4","total_size_bytes":20000000}"#,
@@ -347,6 +341,7 @@ async fn shared_state(env: &TestServer, peer: &Arc<FilesState>) -> anyhow::Resul
     use myctx_test_support::fixtures::{json_str, json_uuid};
     use serde_json::json;
 
+    let base_url = env.config.server.public_base_url_trimmed();
     let owner = env.alice_id;
     let jwt = env.alice_jwt()?;
     let doc = env
@@ -368,7 +363,11 @@ async fn shared_state(env: &TestServer, peer: &Arc<FilesState>) -> anyhow::Resul
         .rsplit('/')
         .next()
         .context("token")?;
-    let issuer = FilesState::new(env.config.clone(), env.pools.clone(), peer.blobs.clone());
+    let issuer = FilesState::new(
+        env.files.transfers.options().clone(),
+        env.pools.clone(),
+        peer.blobs.clone(),
+    );
     let abandoned = issuer.reserve_upload(token).await?;
     assert!(peer.reserve_upload(token).await.is_err());
     sqlx::query("UPDATE mcp.file_links SET lease_until='-infinity' WHERE digest=$1")
@@ -417,7 +416,7 @@ async fn shared_state(env: &TestServer, peer: &Arc<FilesState>) -> anyhow::Resul
     )
     .execute(&env.ephemeral_admin_pool)
     .await?;
-    let interrupted = router(peer.clone()).oneshot(upload()?).await?;
+    let interrupted = router(peer.clone(), base_url).oneshot(upload()?).await?;
     sqlx::raw_sql(
         "DROP TRIGGER disconnect_test_claim ON mcp.file_links;
          DROP FUNCTION mcp.disconnect_test_claim()",
@@ -455,8 +454,8 @@ async fn shared_state(env: &TestServer, peer: &Arc<FilesState>) -> anyhow::Resul
             ),
         ))?;
     let (first, second) = tokio::try_join!(
-        router(peer.clone()).oneshot(form),
-        router(Arc::new(issuer.clone())).oneshot(upload()?)
+        router(peer.clone(), base_url).oneshot(form),
+        router(Arc::new(issuer.clone()), base_url).oneshot(upload()?)
     )?;
     assert!(
         matches!(
@@ -469,7 +468,10 @@ async fn shared_state(env: &TestServer, peer: &Arc<FilesState>) -> anyhow::Resul
     );
     drop((first, second));
     assert_eq!(
-        router(peer.clone()).oneshot(upload()?).await?.status(),
+        router(peer.clone(), base_url)
+            .oneshot(upload()?)
+            .await?
+            .status(),
         StatusCode::CONFLICT
     );
     assert_eq!(
@@ -547,7 +549,7 @@ async fn shared_state(env: &TestServer, peer: &Arc<FilesState>) -> anyhow::Resul
             .await;
         assert!(err.is_err());
     }
-    let exhausted = router(peer.clone())
+    let exhausted = router(peer.clone(), base_url)
         .oneshot(Request::get(format!("/u/{retry_token}")).body(Body::empty())?)
         .await?;
     assert_eq!(exhausted.status(), StatusCode::GONE);
@@ -586,12 +588,12 @@ async fn shared_state(env: &TestServer, peer: &Arc<FilesState>) -> anyhow::Resul
             .header(header::AUTHORIZATION, format!("Bearer {download}"))
             .body(Body::empty())
     };
-    let app = router(Arc::new(issuer));
+    let app = router(Arc::new(issuer), base_url);
     let mut range = fetch()?;
     range
         .headers_mut()
         .insert(header::RANGE, "bytes=0-2".parse()?);
-    let response = router(peer.clone()).oneshot(range).await?;
+    let response = router(peer.clone(), base_url).oneshot(range).await?;
     assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
     assert_eq!(
         &axum::body::to_bytes(response.into_body(), 3).await?[..],
@@ -603,7 +605,10 @@ async fn shared_state(env: &TestServer, peer: &Arc<FilesState>) -> anyhow::Resul
     );
     peer.pools.close().await;
     assert_eq!(
-        router(peer.clone()).oneshot(upload()?).await?.status(),
+        router(peer.clone(), base_url)
+            .oneshot(upload()?)
+            .await?
+            .status(),
         StatusCode::SERVICE_UNAVAILABLE
     );
     sqlx::query("UPDATE context.users SET enabled=false WHERE id=$1")

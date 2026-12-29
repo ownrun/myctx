@@ -20,6 +20,7 @@ use myctx_core::db::DbPools;
 use myctx_core::tx::UserTx;
 use myctx_database_tests::{TestDatabase, begin_role_tx, isolated};
 use myctx_files::FilesState;
+use myctx_http::file_options;
 use myctx_http::oauth::oauth_options;
 use myctx_keyfiles::ParsedIdentities;
 use myctx_oauth::db::{NewWebSession, create_web_session};
@@ -381,7 +382,7 @@ max_initial_messages = 25
         let blobs: Arc<dyn BlobStore> = registry.clone();
         let oauth = Arc::new(OAuthState::new(oauth_options(&config), pools.clone())?);
         let files = Arc::new(FilesState::with_registry(
-            config.clone(),
+            Arc::new(file_options(&config)),
             pools.clone(),
             registry,
         ));
@@ -693,6 +694,7 @@ max_initial_messages = 25
         let oauth = Arc::new(OAuthState::new(oauth_options(&config), self.pools.clone())?);
         let mcp = myctx_mcp::streamable_http_service(
             config.clone(),
+            Arc::new(file_options(&config)),
             Arc::new(search_options(&config)),
             self.pools.clone(),
             Arc::new(LocalPlaintextBlobStore::open(self.blob_dir.clone())?),

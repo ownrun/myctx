@@ -3,7 +3,6 @@ use std::sync::Arc;
 use jiff::Timestamp;
 use myctx_blobs::BlobStore;
 use myctx_caller::{AuthUser, Caller, ErrorCode, ServiceError};
-use myctx_config::FilesConfig;
 use myctx_core::db::{DbPools, add_blob};
 use myctx_core::tx::UserTx;
 use myctx_core::{Keys, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
@@ -18,6 +17,7 @@ use uuid::Uuid;
 
 use crate::error::{UploadError, UploadErrorCode};
 use crate::multipart::acquire_upload_advisory_lock;
+use crate::options::FileOptions;
 use crate::security::{extract_and_validate_filename, format_bytes, resolve_upload_mime};
 
 /// Where an upload goes.
@@ -647,12 +647,11 @@ pub(crate) async fn uploaded_file(
 pub async fn store_direct_upload(
     pools: &DbPools,
     blobs: &Arc<dyn BlobStore>,
-    files_config: &FilesConfig,
+    options: &FileOptions,
     auth: &AuthUser,
     req: DirectUploadRequest,
 ) -> Result<UploadedFileResult, ServiceError> {
-    let effective_max =
-        (files_config.max_direct_upload_bytes as u64).min(files_config.max_blob_bytes);
+    let effective_max = (options.max_direct_upload_bytes as u64).min(options.max_blob_bytes);
     if req.bytes.is_empty() {
         return Err(ServiceError::BadRequest(
             "Uploaded file is empty.".to_string(),
@@ -709,16 +708,16 @@ pub async fn store_direct_upload(
 mod tests {
     use anyhow::Context as _;
     use myctx_blobs::LocalPlaintextBlobStore;
-    use myctx_config::{Config, DbRole, RuntimeSecrets};
-    use myctx_types::{AuthScope, EffectiveScopes};
+    use myctx_types::{AuthScope, DbRole, EffectiveScopes};
     use sqlx::postgres::PgPoolOptions;
 
     use super::*;
+    use crate::test_support::test_options;
 
     type DummyUploadEnv = (
         DbPools,
         Arc<LocalPlaintextBlobStore>,
-        FilesConfig,
+        FileOptions,
         AuthUser,
         myctx_blobs::test_helpers::TestTempDir,
     );
@@ -737,33 +736,10 @@ mod tests {
         );
         let root = myctx_blobs::test_helpers::TestTempDir::uncreated("upload-test");
         let blobs = Arc::new(LocalPlaintextBlobStore::open(root.path().to_path_buf())?);
-        let toml = format!(
-            r#"
-[server]
-bind_addr = "127.0.0.1:8090"
-public_base_url = "https://ctx.example.com"
-
-[auth.provider]
-id = "rauthy"
-display_name = "Rauthy"
-issuer = "https://id.ts.example.com/auth/v1"
-client_id = "myctx-console"
-
-[auth.external_as]
-provider = "rauthy"
-scopes_supported = ["context:read", "context:write", "vault:read", "vault:write"]
-required_scopes = ["context:read"]
-
-[files]
-blob_dir = "{}"
-max_blob_bytes = 1048576
-max_direct_upload_bytes = 1024
-"#,
-            root.path().display()
-        );
-        let secrets =
-            RuntimeSecrets::empty_for_db_url("postgres://myctx_mcp:pw@127.0.0.1:5432/context");
-        let files_config = Config::from_toml_and_secrets(&toml, secrets)?.files;
+        let options = FileOptions {
+            max_direct_upload_bytes: 1024,
+            ..test_options()
+        };
         let auth = AuthUser {
             caller: Caller::new(
                 myctx_types::UserId::from_non_nil(Uuid::now_v7())?,
@@ -772,20 +748,20 @@ max_direct_upload_bytes = 1024
             ),
             db_role: DbRole::parse("alice")?,
         };
-        Ok((pools, blobs, files_config, auth, root))
+        Ok((pools, blobs, options, auth, root))
     }
 
     #[tokio::test]
     async fn store_direct_upload_validates_inputs_before_touching_db_or_blobs() -> anyhow::Result<()>
     {
-        let (pools, local_blobs, cfg, auth, _root) = dummy_env()?;
+        let (pools, local_blobs, options, auth, _root) = dummy_env()?;
         let blobs: Arc<dyn BlobStore> = local_blobs.clone();
 
         // 1. Empty bytes -> 400 BadRequest
         let err = store_direct_upload(
             &pools,
             &blobs,
-            &cfg,
+            &options,
             &auth,
             DirectUploadRequest {
                 place: PlaceRequest::default(),
@@ -806,7 +782,7 @@ max_direct_upload_bytes = 1024
         let err = store_direct_upload(
             &pools,
             &blobs,
-            &cfg,
+            &options,
             &auth,
             DirectUploadRequest {
                 place: PlaceRequest::default(),
@@ -827,7 +803,7 @@ max_direct_upload_bytes = 1024
         let err = store_direct_upload(
             &pools,
             &blobs,
-            &cfg,
+            &options,
             &auth,
             DirectUploadRequest {
                 place: PlaceRequest::default(),
@@ -848,7 +824,7 @@ max_direct_upload_bytes = 1024
         let err = store_direct_upload(
             &pools,
             &blobs,
-            &cfg,
+            &options,
             &auth,
             DirectUploadRequest {
                 place: PlaceRequest::default(),
@@ -868,7 +844,7 @@ max_direct_upload_bytes = 1024
         let result = store_direct_upload(
             &pools,
             &blobs,
-            &cfg,
+            &options,
             &auth,
             DirectUploadRequest {
                 place: PlaceRequest::default(),

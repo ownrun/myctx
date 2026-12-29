@@ -16,6 +16,7 @@ use myctx_blobs::{BlobStore, LocalPlaintextBlobStore};
 use myctx_config::Config;
 use myctx_core::RowTimestamp;
 use myctx_files::FilesState;
+use myctx_http::file_options;
 use myctx_http::oauth::oauth_options;
 use myctx_oauth::{OAuthState, encode_identity_id};
 use myctx_test_support::fixtures::{
@@ -315,7 +316,7 @@ blob_dir = "{blob_dir}"
         let blobs: Arc<dyn BlobStore> =
             Arc::new(LocalPlaintextBlobStore::open(env.blob_dir.clone())?);
         let files = Arc::new(FilesState::new(
-            config.clone(),
+            Arc::new(file_options(&config)),
             env.pools.clone(),
             blobs.clone(),
         ));

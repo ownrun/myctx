@@ -64,6 +64,7 @@ blob_dir = "{}"
     )?);
     Ok((
         ToolDeps {
+            files: Arc::new(myctx_files::test_support::test_options()),
             search: Arc::default(),
             config,
             pools,

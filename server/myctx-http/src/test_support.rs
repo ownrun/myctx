@@ -8,6 +8,7 @@ use myctx_oauth::OAuthState;
 use sqlx::postgres::PgPoolOptions;
 
 use crate::ConsoleState;
+use crate::file_options;
 use crate::oauth::oauth_options;
 
 pub fn test_state(config: Config) -> anyhow::Result<ConsoleState> {
@@ -24,7 +25,11 @@ pub fn test_state(config: Config) -> anyhow::Result<ConsoleState> {
         search: Arc::default(),
         sources: None,
         blobs: Arc::new(TestBlobStore(|| async { None })),
-        transfers: Arc::new(FileTransfers::new(config.clone(), pools.clone(), None)),
+        transfers: Arc::new(FileTransfers::new(
+            Arc::new(file_options(&config)),
+            pools.clone(),
+            None,
+        )),
         config,
         pools,
     })

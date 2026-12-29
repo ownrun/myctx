@@ -121,6 +121,7 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
     // 2. /mcp Streamable HTTP service (Bearer auth -> concurrency/timeout -> security headers -> strict CORS).
     let mcp_service = myctx_mcp::streamable_http_service(
         config.clone(),
+        files.transfers.options().clone(),
         search.clone(),
         pools.clone(),
         blobs.clone(),
@@ -161,7 +162,8 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
         .server
         .file_request_timeout
         .max(Duration::from_secs(360));
-    let (file_standard, file_multipart_part) = file_links::split_routers(files);
+    let (file_standard, file_multipart_part) =
+        file_links::split_routers(files, config.server.public_base_url_trimmed());
     let file_router = file_standard
         .layer(ConcurrencyLimitLayer::new(16))
         .layer(TimeoutLayer::with_status_code(
@@ -446,6 +448,7 @@ mod tests {
     use myctx_blobs::LocalPlaintextBlobStore;
     use myctx_config::{Config, RuntimeSecrets};
     use myctx_core::db::DbPools;
+    use myctx_http::file_options;
     use myctx_http::oauth::{oauth_options, www_authenticate_header};
     use myctx_oauth::OAuthState;
     use sqlx::postgres::PgPoolOptions;
@@ -518,7 +521,7 @@ blob_dir = "{}"
         )?);
         let oauth = Arc::new(OAuthState::new(oauth_options(&config), pools.clone())?);
         let files = Arc::new(FilesState::new(
-            config.clone(),
+            Arc::new(file_options(&config)),
             pools.clone(),
             blobs.clone(),
         ));
@@ -1272,7 +1275,7 @@ recipients = ["{pub_rec}"]
         );
         let oauth = Arc::new(OAuthState::new(oauth_options(&config), pools.clone())?);
         let files = Arc::new(FilesState::with_registry(
-            config.clone(),
+            Arc::new(file_options(&config)),
             pools.clone(),
             registry.clone(),
         ));

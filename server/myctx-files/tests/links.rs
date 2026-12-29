@@ -1,24 +1,48 @@
 #![expect(clippy::disallowed_methods, reason = "callers of the tests")]
 
+use std::time::Duration;
+
 use anyhow::{Context, Result};
+use jiff::Timestamp;
 use myctx_caller::{Caller, ServiceError};
-use myctx_config::{DbRole, FilesConfig};
 use myctx_core::db::DbPools;
 use myctx_database_tests::isolated;
+use myctx_files::options::FileOptions;
 use myctx_files::{FileLinks, MintUploadRequest, UploadPlace};
 use myctx_types::{
-    AuditReason, AuthScope, EffectiveScopes, RecordPrefix, RecordUuid, ShortDescription, UserId,
-    VersionUuid,
+    AuditReason, AuthScope, DbRole, EffectiveScopes, RecordPrefix, RecordUuid, ShortDescription,
+    UserId, VersionUuid,
 };
 use sqlx::PgPool;
+
+const fn options() -> FileOptions {
+    FileOptions {
+        max_blob_bytes: 1_048_576,
+        max_direct_upload_bytes: 524_288,
+        download_ttl: Duration::from_mins(5),
+        upload_ttl: Duration::from_mins(20),
+        max_capabilities: 100,
+        max_concurrent_transfers: 4,
+        upload_cutoff_bytes: 262_144,
+        max_proxied_chunks_per_part: 64,
+        multipart_session_ttl: Duration::from_hours(3),
+        max_open_uploads_per_user: 8,
+        multipart_strict_mime_allowlist: false,
+    }
+}
+
+/// The time that a link has left, in whole minutes.
+fn minutes_left(expires_at: Timestamp) -> i64 {
+    (expires_at.duration_since(Timestamp::now()).as_secs() + 30) / 60
+}
 
 async fn replica(url: &str) -> Result<DbPools> {
     let pool = PgPool::connect(url).await?;
     Ok(DbPools::from_pools(
         pool.clone(),
         pool,
-        std::time::Duration::from_secs(10),
-        std::time::Duration::from_secs(30),
+        Duration::from_secs(10),
+        Duration::from_secs(30),
     ))
 }
 
@@ -31,12 +55,12 @@ async fn capacity_is_shared_across_replicas() -> Result<()> {
         let second = replica(&url).await?;
         let alice_id = UserId::from_non_nil(db.create_user("alice").await?)?;
         let bob_id = UserId::from_non_nil(db.create_user("bob").await?)?;
-        let config = FilesConfig {
+        let options = FileOptions {
             max_capabilities: 1,
-            ..FilesConfig::try_default()?
+            ..options()
         };
-        let a = FileLinks::new(&first, &config);
-        let b = FileLinks::new(&second, &config);
+        let a = FileLinks::new(&first, &options);
+        let b = FileLinks::new(&second, &options);
         let scopes = EffectiveScopes::from_scopes([AuthScope::VaultRead])?;
         let for_alice = Caller::new(alice_id, scopes.clone(), "test");
         let for_bob = Caller::new(bob_id, scopes, "test");
@@ -62,8 +86,8 @@ async fn upload_links_validate_metadata_and_limit_scopes() -> Result<()> {
     isolated(async |db| {
         let pools = replica(&db.prepare().await?).await?;
         let alice_id = UserId::from_non_nil(db.create_user("alice").await?)?;
-        let config = FilesConfig::try_default()?;
-        let caps = FileLinks::new(&pools, &config);
+        let options = options();
+        let caps = FileLinks::new(&pools, &options);
         let request = MintUploadRequest {
             place: UploadPlace::New {
                 space: None,
@@ -88,7 +112,16 @@ async fn upload_links_validate_metadata_and_limit_scopes() -> Result<()> {
         .for_each(|bad| assert!(ShortDescription::try_new(bad).is_err()));
         let mut console = request.clone();
         console.caller = Caller::new(alice_id, EffectiveScopes::console_full(), "console-ui");
-        let (console_token, _) = caps.mint_upload(console).await?;
+        let (_, download_expires) = caps
+            .mint_download(
+                VersionUuid::now_v7(),
+                DbRole::parse("alice")?,
+                &request.caller,
+            )
+            .await?;
+        assert_eq!(minutes_left(download_expires), 5);
+        let (console_token, upload_expires) = caps.mint_upload(console).await?;
+        assert_eq!(minutes_left(upload_expires), 20);
         let stored = caps
             .get_upload(&console_token)
             .await?

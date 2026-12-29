@@ -15,9 +15,10 @@ use myctx_caller::Caller;
 use myctx_config::{Config, S3Credentials, S3StoreCliConfig, StoreSecrets};
 use myctx_core::db::DbPools;
 use myctx_files::{
-    CommitUploadParams, FileTransfers, FilesState, MultipartCaller, UploadError, UploadErrorCode,
-    commit_multipart_upload,
+    CommitUploadParams, FileTransfers, FilesState, MultipartCaller, MultipartInitInput,
+    UploadError, UploadErrorCode, UploadPlace, commit_multipart_upload,
 };
+use myctx_http::file_options;
 use myctx_http::oauth::oauth_options;
 use myctx_keyfiles::ParsedIdentities;
 use myctx_oauth::OAuthState;
@@ -28,8 +29,8 @@ use myctx_test_support::fixtures::{
     sha256_hex,
 };
 use myctx_types::{
-    BlobPutResult, BlobRef, EffectiveScopes, LCB2_FULL_RECORD_BYTES, SealedValue, StoreName,
-    TokenHash, VersionUuid, lcb2_ciphertext_len,
+    BlobPutResult, BlobRef, EffectiveScopes, LCB2_FULL_RECORD_BYTES, RecordPrefix, SealedValue,
+    StoreName, TokenHash, VersionUuid, lcb2_ciphertext_len,
 };
 use rstest::rstest;
 use secrecy::SecretString;
@@ -193,7 +194,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     let blobs: Arc<dyn BlobStore> = registry.clone();
     let oauth = Arc::new(OAuthState::new(oauth_options(&config), env.pools.clone())?);
     let files = Arc::new(FilesState::with_registry(
-        config.clone(),
+        Arc::new(file_options(&config)),
         env.pools.clone(),
         registry.clone(),
     ));
@@ -460,6 +461,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
 #[case::lease_recovery(lease_recovery)]
 #[case::cleanup_keeps_published_contents(cleanup_keeps_published_contents)]
 #[case::approved_replacement(approved_replacement)]
+#[case::limits_of_a_person(limits_of_a_person)]
 #[tokio::test]
 async fn upload<F>(#[case] scenario: F) -> Result<()>
 where
@@ -3015,7 +3017,8 @@ async fn approved_replacement(env: &TestServer, fixture: UploadFixture) -> Resul
     let timeout = Duration::from_secs(10);
     let pools =
         DbPools::from_pools(one.clone(), one, timeout, timeout).with_keys(env.pools.keys().clone());
-    let files = FilesState::with_registry(srv.config.clone(), pools, srv.registry.clone());
+    let files =
+        FilesState::with_registry(srv.transfers.options().clone(), pools, srv.registry.clone());
     #[expect(clippy::disallowed_methods, reason = "a caller of the test")]
     let caller = MultipartCaller {
         caller: Caller::new(env.alice_id, EffectiveScopes::console_full(), "claude-mcp"),
@@ -3026,5 +3029,51 @@ async fn approved_replacement(env: &TestServer, fixture: UploadFixture) -> Resul
         .transfers
         .complete_upload(&caller, upload.parse()?)
         .await?;
+    Ok(())
+}
+
+async fn limits_of_a_person(env: &TestServer, fixture: UploadFixture) -> Result<()> {
+    let srv = fixture.srv;
+    let mut options = (**srv.transfers.options()).clone();
+    options.multipart_session_ttl = Duration::from_hours(3);
+    options.max_open_uploads_per_user = 2;
+    let files =
+        FilesState::with_registry(Arc::new(options), env.pools.clone(), srv.registry.clone());
+    #[expect(clippy::disallowed_methods, reason = "a caller of the test")]
+    let caller = MultipartCaller {
+        caller: Caller::new(env.alice_id, EffectiveScopes::console_full(), "console"),
+        username: myctx_types::Username::parse(&env.alice_role)?,
+        capability_token_hash: None,
+    };
+    let start = || {
+        files.transfers.init_upload(
+            &caller,
+            MultipartInitInput {
+                place: UploadPlace::New {
+                    space: None,
+                    prefix: RecordPrefix::default(),
+                    sensitive: false,
+                    attach_to: None,
+                },
+                filename: "scan.pdf".to_owned(),
+                description: String::new(),
+                declared_mime_type: None,
+                total_size_bytes: 12 * MIB as u64,
+                expected_sha256: None,
+                reason: String::new(),
+            },
+        )
+    };
+    let first = start().await?;
+    let left = first.expires_at.duration_since(jiff::Timestamp::now());
+    assert_eq!((left.as_secs() + 60) / 3600, 3);
+    start().await?;
+    assert!(matches!(
+        start().await,
+        Err(UploadError::Coded {
+            code: UploadErrorCode::TooManyOpenUploads,
+            ..
+        })
+    ));
     Ok(())
 }
