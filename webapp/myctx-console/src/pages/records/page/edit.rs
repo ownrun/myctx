@@ -7,7 +7,7 @@ use leptos::task::spawn_local;
 use myctx_console_api::records::{
     ContentDocumentDetailResponse, DocumentDetailQuery, UpdateContentDocumentRequest,
 };
-use myctx_types::{RecordTitle, RecordUuid, Tag, UserId};
+use myctx_types::{RecordKind, RecordTitle, RecordUuid, Tag, UserId};
 
 use super::model::{
     DocPanel, clear_local_draft, format_save_conflict_message, load_local_draft, save_local_draft,
@@ -25,6 +25,7 @@ use crate::ui::{
 #[derive(Clone, Copy)]
 pub(super) struct EditorController {
     pub id: RecordUuid,
+    pub kind: RecordKind,
     pub user_id: UserId,
     pub api_store: StoredValue<ConsoleApi>,
     pub alive: AliveGuard,
@@ -42,6 +43,8 @@ pub(super) struct EditorController {
     pub set_confirm_discard_conflict: WriteSignal<bool>,
     pub loading_full: ReadSignal<bool>,
     pub set_loading_full: WriteSignal<bool>,
+    /// How many times the record is being loaded again. An edit that begins before the answer would not have it.
+    pub reloads: RwSignal<u32>,
     pub reloading_latest: ReadSignal<bool>,
     pub set_reloading_latest: WriteSignal<bool>,
     pub tag_input: ReadSignal<String>,
@@ -61,6 +64,7 @@ pub(super) struct EditorController {
 
 pub(super) struct EditorInputs {
     pub id: RecordUuid,
+    pub kind: RecordKind,
     pub user_id: UserId,
     pub api_store: StoredValue<ConsoleApi>,
     pub alive: AliveGuard,
@@ -79,6 +83,7 @@ impl EditorController {
     pub(super) fn new(inputs: EditorInputs) -> Self {
         let EditorInputs {
             id,
+            kind,
             user_id,
             api_store,
             alive,
@@ -98,6 +103,7 @@ impl EditorController {
         let (recovered_draft, set_recovered_draft) = signal(initial_draft);
         let (confirm_discard_conflict, set_confirm_discard_conflict) = signal(false);
         let (loading_full, set_loading_full) = signal(false);
+        let reloads = RwSignal::new(0);
         let (reloading_latest, set_reloading_latest) = signal(false);
         let (tag_input, set_tag_input) = signal(String::new());
         let (tag_error, set_tag_error) = signal(Option::<String>::None);
@@ -109,6 +115,7 @@ impl EditorController {
 
         let ctrl = Self {
             id,
+            kind,
             user_id,
             api_store,
             alive,
@@ -126,6 +133,7 @@ impl EditorController {
             set_confirm_discard_conflict,
             loading_full,
             set_loading_full,
+            reloads,
             reloading_latest,
             set_reloading_latest,
             tag_input,
@@ -281,7 +289,7 @@ impl EditorController {
                         };
                         let ambiguous = err.ambiguous;
                         let msg = if is_conflict {
-                            format_save_conflict_message(&err)
+                            format_save_conflict_message(self.kind, &err)
                         } else {
                             err.message
                         };
@@ -362,8 +370,15 @@ impl EditorController {
     }
 
     pub(super) fn start_edit_with_backup(self, pending_backup: Option<LocalDraftBackup>) {
+        // The upload would stop with the part of the page where it runs.
+        if self.upload_busy.get_untracked() {
+            let _ = self.on_flash.try_run(FlashMessage::err(
+                "Wait for or cancel the active upload before editing.",
+            ));
+            return;
+        }
         if self.loading_full.get_untracked()
-            || self.upload_busy.get_untracked()
+            || self.reloads.get_untracked() > 0
             || self.editor.get_untracked().is_some_and(|ed| ed.editing)
         {
             return;
@@ -371,16 +386,16 @@ impl EditorController {
         let Some(Ok(doc)) = self.doc_state.get_untracked() else {
             return;
         };
-        if !doc.my_access.can_write() || doc.archived_at.is_some() {
+        if !can_change(&doc) {
             return;
         }
+        self.set_active_panel.set(DocPanel::Reader);
+        let _ = self
+            .on_sync_url
+            .try_run((DocPanel::Reader, HistoryMode::Diff, None, None));
         if !doc.text_truncated {
             self.load_gen.bump();
             self.edit_load_gen.bump();
-            self.set_active_panel.set(DocPanel::Reader);
-            let _ = self
-                .on_sync_url
-                .try_run((DocPanel::Reader, HistoryMode::Diff, None, None));
             self.set_tag_error.set(None);
             let had_pending_backup = pending_backup.is_some();
             self.set_editor.update(|slot| {
@@ -418,10 +433,14 @@ impl EditorController {
                         .try_get_untracked()
                         .flatten()
                         .is_some_and(|ed| ed.editing)
+                        || self.upload_busy.try_get_untracked() != Some(false)
                         || self.active_panel.try_get_untracked() != Some(DocPanel::Reader);
                     if !blocked {
                         self.load_gen.bump();
                         let _ = self.set_doc_state.try_set(Some(Ok(full_doc.clone())));
+                    }
+                    // The person can have lost the right meanwhile.
+                    if !blocked && can_change(&full_doc) {
                         let _ = self.set_tag_error.try_set(None);
                         let had_pending_backup = pending_backup.is_some();
                         let _ = self.set_editor.try_update(|slot| {
@@ -442,7 +461,8 @@ impl EditorController {
                         let _ = self.on_auth_err.try_run(err);
                     } else {
                         let _ = self.on_flash.try_run(FlashMessage::err(format!(
-                            "Could not load complete document for editing: {}",
+                            "Could not load the whole {} for editing: {}",
+                            self.kind.as_str(),
                             err.message
                         )));
                     }
@@ -667,7 +687,15 @@ pub(super) fn EditorBanners(edit: EditorController, on_copy_body: Callback<()>) 
 }
 
 #[component]
-pub(super) fn DocumentInlineEditor(edit: EditorController) -> impl IntoView {
+pub(super) fn InlineEditor(edit: EditorController) -> impl IntoView {
+    let (title_label, body_label, body_hint) = match edit.kind {
+        RecordKind::Document => (
+            "Document title",
+            "Document Markdown body",
+            "Write Markdown content...",
+        ),
+        RecordKind::File => ("File name", "Description", "What is in this file?"),
+    };
     let draft_tags = Memo::new(move |_| {
         edit.editor.with(|slot| {
             slot.as_ref()
@@ -682,8 +710,8 @@ pub(super) fn DocumentInlineEditor(edit: EditorController) -> impl IntoView {
                 class="reader-edit-title-input"
                 type="text"
                 maxlength=RecordTitle::MAX_CHARS.to_string()
-                placeholder="Document title"
-                aria-label="Document title"
+                placeholder=title_label
+                aria-label=title_label
                 prop:value=move || edit.editor.get().map(|ed| ed.draft_title).unwrap_or_default()
                 on:input=move |ev| {
                     let val = event_target_value(&ev);
@@ -703,7 +731,7 @@ pub(super) fn DocumentInlineEditor(edit: EditorController) -> impl IntoView {
                 })
             }}
 
-            <div class="reader-edit-tags-row" aria-label="Document tags">
+            <div class="reader-edit-tags-row" aria-label="Tags">
                 <For
                     each=move || draft_tags.get()
                     key=|tag| tag.clone()
@@ -796,8 +824,8 @@ pub(super) fn DocumentInlineEditor(edit: EditorController) -> impl IntoView {
         >
             <textarea
                 class="reader-edit-textarea"
-                placeholder="Write Markdown content..."
-                aria-label="Document Markdown body"
+                placeholder=body_hint
+                aria-label=body_label
                 prop:value=move || edit.editor.get().map(|ed| ed.draft_body).unwrap_or_default()
                 on:input=move |ev| {
                     let val = event_target_value(&ev);
@@ -827,6 +855,15 @@ fn PlaceAndDatesFields(edit: EditorController) -> impl IntoView {
             Some(Ok(doc)) => Some(doc.space.clone()),
             _ => None,
         })
+    });
+    let sensitive = Memo::new(move |_| {
+        edit.editor
+            .with(|slot| slot.as_ref().is_some_and(|ed| ed.sensitive))
+    });
+    let search_aliases = Memo::new(move |_| {
+        edit.editor
+            .with(|slot| slot.as_ref().map(|ed| ed.search_aliases.clone()))
+            .unwrap_or_default()
     });
     let change = move |update: &dyn Fn(&mut PlaceAndDates)| {
         let mut next = typed.get_untracked();
@@ -890,8 +927,30 @@ fn PlaceAndDatesFields(edit: EditorController) -> impl IntoView {
                     }
                 />
             </label>
+            <Show when=move || !sensitive.get()>
+                <label class="field">
+                    <span>"Other words to find it by"</span>
+                    <textarea
+                        rows="2"
+                        placeholder="One on each line"
+                        prop:value=move || search_aliases.get()
+                        on:input=move |ev| {
+                            edit.load_gen.bump();
+                            edit.set_editor.update(|slot| {
+                                if let Some(ed) = slot.as_mut() {
+                                    ed.set_search_aliases(event_target_value(&ev));
+                                }
+                            });
+                        }
+                    ></textarea>
+                </label>
+            </Show>
         </div>
     }
+}
+
+fn can_change(doc: &ContentDocumentDetailResponse) -> bool {
+    doc.my_access.can_write() && doc.archived_at.is_none()
 }
 
 #[component]

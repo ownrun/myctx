@@ -1,7 +1,7 @@
 use leptos::prelude::*;
 use myctx_console_api::plugins::PluginView;
 use myctx_console_api::search::ContentOverviewResponse;
-use myctx_types::{PluginUuid, RecordKind, RecordUuid, SpaceName};
+use myctx_types::{PluginUuid, RecordUuid, SpaceName};
 
 use super::auth_views::FlashBanner;
 use super::state::{ActivePage, AppState, SignedInSession};
@@ -10,7 +10,6 @@ use crate::pages::access::actions::ActionsView;
 use crate::pages::access::circles::{CirclesCoordinator, CirclesView};
 use crate::pages::access::question::QuestionView;
 use crate::pages::feed::{FeedRouteParams, FeedView};
-use crate::pages::files::FilePageView;
 use crate::pages::records::list::RecordsView;
 use crate::pages::records::page::RecordPageView;
 use crate::pages::records::trash::TrashView;
@@ -93,10 +92,6 @@ pub(super) fn SignedInRouteView(
     })
     .into();
 
-    let file_view = Signal::derive(move || match state.route.get() {
-        ConsoleRoute::Record { view, .. } => view,
-        _ => DocPanel::Reader,
-    });
     let shared_with = Signal::derive(move || match state.route.get() {
         ConsoleRoute::Shared { with } => with,
         _ => None,
@@ -164,10 +159,7 @@ pub(super) fn SignedInRouteView(
                     />
                 }
                 .into_any(),
-                ActivePage::Record {
-                    id,
-                    kind: RecordKind::Document,
-                } => {
+                ActivePage::Record { id, kind } => {
                     let doc_subview = Signal::derive(move || match state.route.get() {
                         ConsoleRoute::Record {
                             id: route_id,
@@ -189,12 +181,16 @@ pub(super) fn SignedInRouteView(
                             compare_from: None,
                         },
                     });
-                    let prev_doc_sig =
-                        Signal::derive(move || state.doc_traversal_stack.get().last().cloned());
+                    let previous_title = Signal::derive(move || {
+                        state
+                            .doc_traversal_stack
+                            .with(|stack| stack.last().map(|(_, title)| title.clone()))
+                    });
                     view! {
                         <RecordPageView
                             api=api
                             id=id
+                            kind=kind
                             user_id=session.user_id
                             current_username=session.username.clone()
                             can_import_email=can_import
@@ -202,35 +198,14 @@ pub(super) fn SignedInRouteView(
                             allowed_spaces=allowed_spaces
                             home=session.target_space.clone()
                             route_subview=doc_subview
-                            previous_doc=prev_doc_sig
-                            on_open_related_doc=Callback::new(
-                                move |(from_id, to_id, from_title): (
-                                    RecordUuid,
-                                    RecordUuid,
-                                    String,
-                                )| {
-                                    state.set_doc_traversal_stack.update(|stack| {
-                                        if stack.len() >= 10 {
-                                            stack.remove(0);
-                                        }
-                                        stack.push((from_id, from_title));
-                                    });
-                                    state.navigate(ConsoleRoute::document(to_id));
-                                },
-                            )
-                            on_pop_previous_doc=Callback::new(move |()| {
-                                let mut prev_id = None;
-                                state.set_doc_traversal_stack.update(|stack| {
-                                    prev_id = stack.pop().map(|(pid, _)| pid);
-                                });
-                                if let Some(pid) = prev_id {
-                                    state.navigate(ConsoleRoute::document(pid));
-                                }
+                            previous_title=previous_title
+                            on_follow_link=Callback::new(move |(next, title)| state.follow_link(next, title))
+                            on_follow_back=Callback::new(move |()| {
+                                let _ = state.follow_back();
                             })
                             on_navigate=Callback::new(move |r| state.navigate(r))
                             on_replace_route=Callback::new(move |r| state.replace_route(r))
                             on_back=move |space| {
-                                state.set_doc_traversal_stack.set(Vec::new());
                                 state.navigate(ConsoleRoute::records_in(space, None));
                             }
                             on_changed=on_records_changed
@@ -241,28 +216,6 @@ pub(super) fn SignedInRouteView(
                     }
                     .into_any()
                 }
-                ActivePage::Record {
-                    id,
-                    kind: RecordKind::File,
-                } => view! {
-                    <FilePageView
-                        api
-                        id
-                        view=file_view
-                        user_id=session.user_id
-                        username=session.username.clone()
-                        uploads=session.uploads.clone()
-                        home=session.target_space.clone()
-                        spaces=allowed_spaces
-                        on_navigate
-                        on_replace_route=Callback::new(move |next| state.replace_route(next))
-                        on_unsaved=app_on_unsaved
-                        on_changed=on_records_changed
-                        on_flash=app_on_flash
-                        on_auth_err=app_on_auth_err
-                    />
-                }
-                .into_any(),
                 ActivePage::Trash => view! {
                     <TrashView
                         api

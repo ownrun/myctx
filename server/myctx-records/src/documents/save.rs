@@ -36,7 +36,6 @@ pub struct UpdateDocumentParams {
     pub document_id: RecordUuid,
     pub expected_revision: i32,
     pub patch: RecordPatch,
-    pub aliases: Option<Vec<String>>,
     /// `Some(None)` takes the key away.
     pub external_key: Option<Option<ExternalKey>>,
 }
@@ -170,7 +169,6 @@ async fn save_fields(
     tx: &mut UserTx,
     before: &PgRow,
     patch: &RecordPatch,
-    aliases: Option<&[String]>,
     keys: &Keys,
 ) -> Result<Changes, ServiceError> {
     let id: RecordUuid = before.entity_uuid("id")?;
@@ -181,6 +179,7 @@ async fn save_fields(
     {
         DocumentTitle::try_new(title)?;
     }
+    let aliases = patch.search_aliases.as_deref();
     let new_aliases = match aliases {
         None => false,
         Some([]) if before.get("sensitive") => false,
@@ -273,7 +272,6 @@ pub async fn update_document(
                     document_id: id,
                     expected_revision,
                     patch,
-                    aliases,
                     external_key,
                 } = params;
                 let before = check_edit(tx, id, expected_revision).await?;
@@ -285,8 +283,7 @@ pub async fn update_document(
                         "Nothing was saved. A file has no `external_key`.",
                     ));
                 }
-                let mut changes =
-                    save_fields(tx, &before, &patch, aliases.as_deref(), &keys).await?;
+                let mut changes = save_fields(tx, &before, &patch, &keys).await?;
 
                 if let Some(key) = external_key {
                     let (import_key, own_key) = split_key(key.as_ref());
@@ -457,9 +454,9 @@ pub async fn upsert_document(
                         prefix: fields.prefix,
                         starts_on: fields.starts_on.map(Some),
                         ends_on: fields.ends_on.map(Some),
+                        search_aliases: fields.aliases,
                     };
-                    let changes =
-                        save_fields(tx, &before, &patch, fields.aliases.as_deref(), &keys).await?;
+                    let changes = save_fields(tx, &before, &patch, &keys).await?;
                     return Ok(SavedRow {
                         document: load_saved(tx, id, false, changes.any).await?,
                         tags_before: before.get("tags"),
@@ -563,6 +560,8 @@ pub struct RecordPatch {
     pub prefix: Option<RecordPrefix>,
     pub starts_on: Option<Option<Timestamp>>,
     pub ends_on: Option<Option<Timestamp>>,
+    /// A change of them makes no version and no new revision.
+    pub search_aliases: Option<Vec<String>>,
 }
 
 /// Change a document or file at the revision that the caller has seen.
@@ -574,7 +573,7 @@ pub(super) async fn patch_record_in_tx(
     keys: &Keys,
 ) -> Result<(), ServiceError> {
     let before = check_edit(tx, id, expected_revision).await?;
-    save_fields(tx, &before, &patch, None, keys).await?;
+    save_fields(tx, &before, &patch, keys).await?;
     Ok(())
 }
 

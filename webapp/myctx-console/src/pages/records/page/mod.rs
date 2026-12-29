@@ -1,4 +1,5 @@
 mod body;
+mod contents;
 mod edit;
 mod email;
 mod inspector;
@@ -18,9 +19,10 @@ use myctx_types::{RecordKind, RecordUuid, SpaceName, TextOf, UserId, Username};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 
-use self::body::{ReaderDocActionBar, ReaderReadContent};
+use self::body::{FollowBackButton, ReaderDocActionBar, ReaderReadContent};
+use self::contents::FileContents;
 use self::edit::{
-    DiscardConflictModal, DocumentInlineEditor, EditorBanners, EditorController, EditorInputs,
+    DiscardConflictModal, EditorBanners, EditorController, EditorInputs, InlineEditor,
 };
 use self::email::extract_email_envelope;
 use self::inspector::{InspectorState, ReaderInspector};
@@ -31,7 +33,7 @@ use crate::app::AppOverlayState;
 use crate::components::Place;
 use crate::editor::EditorState;
 use crate::pages::access::sharing::AccessPanel;
-use crate::pages::records::attachments::AttachmentsPanel;
+use crate::pages::records::attachments::{AttachmentsPanel, DocumentsPanel};
 use crate::pages::records::change::{RecordChange, RecordChangeDialog};
 use crate::pages::records::history::{HistoryMode, HistoryPanel};
 use crate::pages::records::relations::RelationsPanel;
@@ -41,10 +43,12 @@ use crate::ui::{
     IconName, IconSize, PreviewTarget, has_blocking_dialog, is_typing_target,
 };
 
+/// The page of one document or file.
 #[component]
 pub fn RecordPageView(
     api: ConsoleApi,
     id: RecordUuid,
+    kind: RecordKind,
     user_id: UserId,
     current_username: Username,
     can_import_email: Signal<bool>,
@@ -53,9 +57,11 @@ pub fn RecordPageView(
     /// The personal space.
     home: SpaceName,
     route_subview: Signal<DocSubviewRoute>,
-    #[prop(optional)] previous_doc: Option<Signal<Option<(RecordUuid, String)>>>,
-    #[prop(optional)] on_open_related_doc: Option<Callback<(RecordUuid, RecordUuid, String)>>,
-    #[prop(optional)] on_pop_previous_doc: Option<Callback<()>>,
+    /// Of the record whose link led here.
+    previous_title: Signal<Option<String>>,
+    /// Opens another record. The title is the one of this page.
+    on_follow_link: Callback<(ConsoleRoute, String)>,
+    on_follow_back: Callback<()>,
     on_navigate: Callback<ConsoleRoute>,
     on_replace_route: Callback<ConsoleRoute>,
     on_back: impl Fn(Option<SpaceName>) + Copy + Send + Sync + 'static,
@@ -82,42 +88,47 @@ pub fn RecordPageView(
     let (collapsed_sections, set_collapsed_sections) = signal(BTreeSet::<String>::new());
     let (preview_target, set_preview_target) = signal(Option::<PreviewTarget>::None);
     let (upload_busy, set_upload_busy) = signal(false);
+    let on_preview = Callback::new(move |target| set_preview_target.set(Some(target)));
+    let on_upload_busy = Callback::new(move |busy| {
+        let _ = set_upload_busy.try_set(busy);
+    });
     let change = RwSignal::new(Option::<RecordChange>::None);
     let drop_tracker = FileDropTracker::new();
     let dragging_files = drop_tracker.signal();
     let body_copy = CopyFeedback::new();
 
+    // An upload would stop if the person left the panel where it runs.
+    let upload_panel = match kind {
+        RecordKind::Document => DocPanel::Files,
+        RecordKind::File => DocPanel::Reader,
+    };
+
     let on_back_cb = Callback::new(on_back);
     let on_flash_cb = on_flash;
     let on_auth_err_cb = on_auth_err;
 
-    let on_navigate_href = Callback::new(move |href: String| {
-        let search = href.strip_prefix('/').unwrap_or(&href);
-        let next = ConsoleRoute::from_search(search);
-        if let ConsoleRoute::Record {
-            id: target_id,
-            kind: RecordKind::Document,
-            ..
-        } = &next
-            && *target_id != id
-            && let Some(cb) = on_open_related_doc
-        {
-            let cur_title = doc_state
+    let on_navigate = Callback::new(move |next: ConsoleRoute| {
+        if matches!(&next, ConsoleRoute::Record { id: other, .. } if *other != id) {
+            let title = doc_state
                 .get_untracked()
                 .and_then(Result::ok)
-                .map(|d| d.title)
-                .unwrap_or_else(|| "Document".to_string());
-            let _ = cb.try_run((id, *target_id, cur_title));
-            return;
+                .map_or_else(|| kind.as_str().to_string(), |d| d.title);
+            let _ = on_follow_link.try_run((next, title));
+        } else {
+            let _ = on_navigate.try_run(next);
         }
-        let _ = on_navigate.try_run(next);
+    });
+    let on_navigate_href = Callback::new(move |href: String| {
+        on_navigate.run(ConsoleRoute::from_search(
+            href.strip_prefix('/').unwrap_or(&href),
+        ));
     });
 
     let sync_url_for_panel =
         move |panel: DocPanel, hmode: HistoryMode, ver: Option<i32>, cmp: Option<i32>| {
             let next = ConsoleRoute::Record {
                 id,
-                kind: RecordKind::Document,
+                kind,
                 view: panel,
                 hmode: if panel == DocPanel::History {
                     hmode
@@ -143,6 +154,7 @@ pub fn RecordPageView(
 
     let edit = EditorController::new(EditorInputs {
         id,
+        kind,
         user_id,
         api_store,
         alive,
@@ -156,7 +168,7 @@ pub fn RecordPageView(
         on_flash: on_flash_cb,
         on_auth_err: on_auth_err_cb,
     });
-    let inspector = InspectorState::new(api_store, alive, doc_state, on_auth_err_cb);
+    let inspector = InspectorState::new(kind, api_store, alive, doc_state, on_auth_err_cb);
 
     // Synchronize same-document sub-view route changes (e.g. internal Markdown links or browser
     // Back/Forward) into local panel/history state when no dirty/busy guard is active.
@@ -165,7 +177,7 @@ pub fn RecordPageView(
         let next_panel = sub.view;
         let next_hmode = sub.hmode;
         let blocked = (next_panel != DocPanel::Reader && edit.is_editing.get_untracked())
-            || (next_panel != DocPanel::Files && upload_busy.get_untracked());
+            || (next_panel != upload_panel && upload_busy.get_untracked());
         if blocked {
             return;
         }
@@ -210,6 +222,7 @@ pub fn RecordPageView(
         let Some((req_gen, gen_arc)) = load_gen.next_token() else {
             return;
         };
+        edit.reloads.update(|count| *count += 1);
         spawn_local(async move {
             // The page of a file loads its contents.
             let query = DocumentDetailQuery {
@@ -217,13 +230,24 @@ pub fn RecordPageView(
                 ..DocumentDetailQuery::default()
             };
             let res = client.document(id, &query).await;
+            let _ = edit.reloads.try_update(|count| *count -= 1);
             if !alive_tok.load(Ordering::Acquire) || gen_arc.load(Ordering::Acquire) != req_gen {
                 return;
             }
             match res {
                 // An old link names a file like a document.
-                Ok(doc) if doc.kind == RecordKind::File => {
-                    let _ = on_replace_route.try_run(ConsoleRoute::file(id));
+                Ok(doc) if doc.kind != kind => {
+                    let Some(sub) = route_subview.try_get_untracked() else {
+                        return;
+                    };
+                    let _ = on_replace_route.try_run(ConsoleRoute::Record {
+                        id,
+                        kind: doc.kind,
+                        view: DocPanel::from_view_query(sub.view.as_view_query(kind), doc.kind),
+                        hmode: sub.hmode,
+                        version: sub.version,
+                        compare_from: sub.compare_from,
+                    });
                 }
                 Ok(doc) => {
                     let editing_now = edit
@@ -322,7 +346,7 @@ pub fn RecordPageView(
                 on_flash_cb.try_run(FlashMessage::err("Finish editing before switching panels."));
             return false;
         }
-        if panel != DocPanel::Files && upload_busy.get_untracked() {
+        if panel != upload_panel && upload_busy.get_untracked() {
             let _ = on_flash_cb.try_run(FlashMessage::err(
                 "Wait for or cancel the active upload before switching panels.",
             ));
@@ -343,6 +367,14 @@ pub fn RecordPageView(
     };
     let on_open_panel = Callback::new(move |panel| {
         let _ = open_panel(panel);
+    });
+
+    let on_restored = Callback::new(move |()| {
+        // The person can be somewhere else on the page already.
+        if active_panel.get_untracked() == DocPanel::History {
+            let _ = open_panel(DocPanel::Reader);
+        }
+        load_document();
     });
 
     let overlay_state = use_context::<AppOverlayState>();
@@ -405,7 +437,6 @@ pub fn RecordPageView(
                 || ev.alt_key()
                 || ev.repeat()
                 || is_typing_target(ev.target())
-                || upload_busy.get_untracked()
             {
                 return;
             }
@@ -429,7 +460,7 @@ pub fn RecordPageView(
                     ev.prevent_default();
                     open_panel(DocPanel::History);
                 }
-                "3" => {
+                "3" if kind == RecordKind::Document => {
                     ev.prevent_default();
                     open_panel(DocPanel::Relations);
                 }
@@ -475,8 +506,27 @@ pub fn RecordPageView(
 
     let doc_load_phase = Memo::new(move |_| match doc_state.get() {
         None => DocLoadPhase::Loading,
+        Some(Err(err)) if err.status == 404 => DocLoadPhase::Error(format!(
+            "This {} does not exist, or you have no access to it.",
+            kind.as_str()
+        )),
         Some(Err(err)) => DocLoadPhase::Error(err.message),
         Some(Ok(_)) => DocLoadPhase::Ready,
+    });
+    // Only a document takes a file that is dropped anywhere on its page.
+    let can_drop = move || {
+        kind == RecordKind::Document
+            && !edit.is_editing.get_untracked()
+            && doc_state
+                .get_untracked()
+                .and_then(Result::ok)
+                .is_some_and(|d| d.my_access.can_write() && d.archived_at.is_none())
+    };
+    // A preview shows the contents, so it closes with a record that is gone.
+    Effect::new(move || {
+        if doc_state.with(|state| matches!(state, Some(Err(err)) if err.status == 404)) {
+            set_preview_target.set(None);
+        }
     });
     let is_history_panel = Memo::new(move |_| active_panel.get() == DocPanel::History);
 
@@ -484,6 +534,7 @@ pub fn RecordPageView(
         <div class="reader-view">
             <ReaderTopbar
                 id=id
+                kind=kind
                 doc_state=doc_state
                 is_loaded_ok=is_loaded_ok
                 active_panel=active_panel
@@ -505,33 +556,22 @@ pub fn RecordPageView(
             <div
                 class="reader-split"
                 role="region"
-                aria-label="Document workspace"
+                aria-label=match kind {
+                    RecordKind::Document => "Document workspace",
+                    RecordKind::File => "File workspace",
+                }
                 on:dragenter=move |ev: web_sys::DragEvent| {
-                    let enabled = !edit.is_editing.get_untracked()
-                        && doc_state
-                            .get_untracked()
-                            .and_then(Result::ok)
-                            .is_some_and(|d| d.my_access.can_write() && d.archived_at.is_none());
-                    drop_tracker.on_dragenter(&ev, enabled);
+                    drop_tracker.on_dragenter(&ev, can_drop());
                 }
                 on:dragover=move |ev: web_sys::DragEvent| {
-                    let enabled = !edit.is_editing.get_untracked()
-                        && doc_state
-                            .get_untracked()
-                            .and_then(Result::ok)
-                            .is_some_and(|d| d.my_access.can_write() && d.archived_at.is_none());
-                    drop_tracker.on_dragover(&ev, enabled);
+                    drop_tracker.on_dragover(&ev, can_drop());
                 }
                 on:dragleave=move |ev: web_sys::DragEvent| {
-                    let enabled = !edit.is_editing.get_untracked()
-                        && doc_state
-                            .get_untracked()
-                            .and_then(Result::ok)
-                            .is_some_and(|d| d.my_access.can_write() && d.archived_at.is_none());
-                    drop_tracker.on_dragleave(&ev, enabled);
+                    drop_tracker.on_dragleave(&ev, can_drop());
                 }
                 on:drop=move |ev: web_sys::DragEvent| {
-                    let can_open_files = active_panel.get_untracked() == DocPanel::Reader
+                    let can_open_files = kind == RecordKind::Document
+                        && active_panel.get_untracked() == DocPanel::Reader
                         && !edit.is_editing.get_untracked();
                     drop_tracker.reset();
                     if can_open_files {
@@ -557,6 +597,11 @@ pub fn RecordPageView(
                     (DocLoadPhase::Error(message), _) => view! {
                         <div class="reader-canvas">
                             <div class="reader-measure">
+                                {move || previous_title.get().map(|title| view! {
+                                    <div class="reader-subview-back">
+                                        <FollowBackButton title=title on_follow_back=on_follow_back />
+                                    </div>
+                                })}
                                 <div class="reader-doc-sheet">
                                     <FlashError message=message extra_class="reader-inline-flash" />
                                     <button type="button" class="btn btn-primary" on:click=move |_| load_document()>
@@ -568,18 +613,22 @@ pub fn RecordPageView(
                         </div>
                     }.into_any(),
                     (DocLoadPhase::Ready, true) => {
-                        let cur = doc_state.get_untracked().and_then(Result::ok);
-                        let can_restore = cur
-                            .as_ref()
-                            .is_some_and(|d| d.my_access.can_write() && d.archived_at.is_none());
-                        let can_delete = cur.is_some_and(|d| d.my_access.is_owner());
+                        let current = move || doc_state.get().and_then(Result::ok);
+                        let can_restore = Signal::derive(move || {
+                            current()
+                                .is_some_and(|d| d.my_access.can_write() && d.archived_at.is_none())
+                        });
+                        let can_delete =
+                            Signal::derive(move || current().is_some_and(|d| d.my_access.is_owner()));
+                        let revision = Memo::new(move |_| current().map(|d| d.revision));
                         view! {
                             <HistoryPanel
                                 api=api_store.get_value()
                                 document_id=id
-                                kind=RecordKind::Document
+                                kind=kind
                                 can_restore=can_restore
                                 can_delete=can_delete
+                                revision=revision
                                 initial_mode=history_mode_state.get_untracked()
                                 initial_version=history_ver_state.get_untracked()
                                 initial_compare_from=history_cmp_state.get_untracked()
@@ -595,14 +644,11 @@ pub fn RecordPageView(
                                     }
                                 })
                                 on_navigate_href=on_navigate_href
-                                on_preview=Callback::new(move |target| set_preview_target.set(Some(target)))
+                                on_preview=on_preview
                                 on_close=Callback::new(move |()| {
                                     let _ = open_panel(DocPanel::Reader);
                                 })
-                                on_restored=Callback::new(move |()| {
-                                    let _ = open_panel(DocPanel::Reader);
-                                    load_document();
-                                })
+                                on_restored=on_restored
                                 on_reload=on_reload_doc
                                 on_gone=Callback::new(move |err| edit.forget(err))
                                 on_flash=on_flash_cb
@@ -666,7 +712,7 @@ pub fn RecordPageView(
                                                 on:click=move |_| { open_panel(DocPanel::Reader); }
                                             >
                                                 <Icon name=IconName::ArrowLeft size=IconSize::Sm />
-                                                <span>"Back to document"</span>
+                                                <span>{format!("Back to {}", kind.as_str())}</span>
                                             </button>
                                         </div>
                                     </Show>
@@ -679,8 +725,8 @@ pub fn RecordPageView(
                                                 username_store=username_store
                                                 display_body=display_body
                                                 body_copy=body_copy
-                                                previous_doc=previous_doc
-                                                on_pop_previous_doc=on_pop_previous_doc
+                                                previous_title=previous_title
+                                                on_follow_back=on_follow_back
                                                 on_back=on_back_cb
                                                 on_copy_body=on_copy_body
                                                 on_navigate=on_navigate
@@ -693,6 +739,7 @@ pub fn RecordPageView(
                                                 fallback=move || view! {
                                                     <ReaderReadContent
                                                         id=id
+                                                        kind=kind
                                                         api_store=api_store
                                                         alive=alive
                                                         load_gen=load_gen
@@ -707,14 +754,57 @@ pub fn RecordPageView(
                                                         on_navigate_href=on_navigate_href
                                                         on_flash=on_flash_cb
                                                         on_auth_err=on_auth_err_cb
-                                                    />
+                                                    >
+                                                        {(kind == RecordKind::File).then(|| view! {
+                                                            <FileContents
+                                                                id=id
+                                                                user_id=user_id
+                                                                api_store=api_store
+                                                                doc_state=doc_state
+                                                                uploads=uploads_store.get_value()
+                                                                home=home.get_value()
+                                                                spaces=allowed_spaces
+                                                                on_upload_busy=on_upload_busy
+                                                                on_preview=on_preview
+                                                                on_reload_doc=on_reload_doc
+                                                                on_changed=on_changed
+                                                                on_flash=on_flash_cb
+                                                                on_auth_err=on_auth_err_cb
+                                                            />
+                                                        })}
+                                                    </ReaderReadContent>
                                                 }
                                             >
-                                                <DocumentInlineEditor edit=edit />
+                                                <InlineEditor edit=edit />
                                             </Show>
                                         </Show>
 
-                                        <Show when=move || active_panel.get() == DocPanel::Files>
+                                        <Show when=move || active_panel.get() == DocPanel::Files && kind == RecordKind::File>
+                                            {move || {
+                                                let Some(Ok(opened)) = doc_state.get_untracked() else {
+                                                    return view! { <span></span> }.into_any();
+                                                };
+                                                view! {
+                                                    <DocumentsPanel
+                                                        api_store=api_store
+                                                        file=Signal::derive(move || {
+                                                            doc_state
+                                                                .get()
+                                                                .and_then(Result::ok)
+                                                                .unwrap_or_else(|| opened.clone())
+                                                        })
+                                                        on_navigate=on_navigate
+                                                        on_reload=on_reload_doc
+                                                        on_changed=on_changed
+                                                        on_flash=on_flash_cb
+                                                        on_auth_err=on_auth_err_cb
+                                                    />
+                                                }
+                                                .into_any()
+                                            }}
+                                        </Show>
+
+                                        <Show when=move || active_panel.get() == DocPanel::Files && kind == RecordKind::Document>
                                             {move || {
                                                 let files_sig = Signal::derive(move || {
                                                     doc_state
@@ -752,8 +842,8 @@ pub fn RecordPageView(
                                                         can_write=can_write_sig
                                                         sensitive=sensitive_sig
                                                         uploads=uploads_store.get_value()
-                                                        on_upload_busy=Callback::new(move |busy| set_upload_busy.set(busy))
-                                                        on_preview=Callback::new(move |t| set_preview_target.set(Some(t)))
+                                                        on_upload_busy=on_upload_busy
+                                                        on_preview=on_preview
                                                         on_reload_doc=on_reload_doc
                                                         on_changed=on_changed
                                                         on_flash=on_flash_cb
@@ -792,16 +882,7 @@ pub fn RecordPageView(
                                                             });
                                                         })
                                                         on_open_doc=Callback::new(move |doc_id| {
-                                                            if let Some(cb) = on_open_related_doc {
-                                                                let cur_title = doc_state
-                                                                    .get_untracked()
-                                                                    .and_then(Result::ok)
-                                                                    .map(|d| d.title)
-                                                                    .unwrap_or_else(|| "Document".to_string());
-                                                                let _ = cb.try_run((id, doc_id, cur_title));
-                                                            } else {
-                                                                let _ = on_navigate.try_run(ConsoleRoute::document(doc_id));
-                                                            }
+                                                            on_navigate.run(ConsoleRoute::document(doc_id));
                                                         })
                                                         on_flash=on_flash_cb
                                                         on_auth_err=on_auth_err_cb
@@ -840,7 +921,7 @@ pub fn RecordPageView(
                             </div>
 
                             <ReaderInspector
-                                id=id
+                                kind=kind
                                 inspector=inspector
                                 doc_state=doc_state
                                 active_panel=active_panel
@@ -849,8 +930,7 @@ pub fn RecordPageView(
                                 collapsed_sections=collapsed_sections
                                 set_collapsed_sections=set_collapsed_sections
                                 on_open_panel=on_open_panel
-                                on_preview=Callback::new(move |t| set_preview_target.set(Some(t)))
-                                on_open_related_doc=on_open_related_doc
+                                on_preview=on_preview
                                 on_back=on_back_cb
                                 on_navigate=on_navigate
                             />

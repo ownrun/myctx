@@ -8,7 +8,7 @@ use myctx_types::RecordKind;
 use super::model::{extract_sender_display, format_thread_member_date};
 use super::state::FeedState;
 use crate::components::{PickedRecord, PrefixField, RecordPicker, parse_prefix};
-use crate::routes::{ConsoleRoute, FlashMessage, LinkRelationPreset};
+use crate::routes::{ConsoleRoute, DocPanel, FlashMessage, LinkRelationPreset};
 use crate::ui::{
     DropdownAlign, DropdownMenu, DropdownOption, DropdownSize, DropdownVariant, FlashError,
     FlushRadioRow, Icon, IconName, IconSize, MarkdownBodyView, NotEncryptedHint, QuietCheckbox,
@@ -437,7 +437,7 @@ pub(super) fn EmailThreadPreviewBody(state: FeedState, hit: EmailFeedHitView) ->
                                                                     source=Signal::derive({ let body = prev.body; move || body.clone() })
                                                                     canonicalize_internal=ConsoleRoute::canonicalize_search
                                                                     on_navigate_href=Callback::new(move |href: String| {
-                                                                        if let ConsoleRoute::Record { id, kind: RecordKind::Document, .. } = ConsoleRoute::from_search(href.trim_start_matches('/')) {
+                                                                        if let ConsoleRoute::Record { id, kind: RecordKind::Document, view: DocPanel::Reader, .. } = ConsoleRoute::from_search(href.trim_start_matches('/')) {
                                                                             let _ = state.on_open_doc.try_run(id);
                                                                         } else if !web_sys::window().is_some_and(|w| w.location().assign(&href).is_ok()) {
                                                                             let _ = state.on_flash.try_run(FlashMessage::err("Could not open the link."));
@@ -590,7 +590,7 @@ pub(super) fn SingleEmailPreviewBody(
                 })
                 canonicalize_internal=ConsoleRoute::canonicalize_search
                 on_navigate_href=Callback::new(move |href: String| {
-                    if let ConsoleRoute::Record { id, kind: RecordKind::Document, .. } = ConsoleRoute::from_search(href.trim_start_matches('/')) {
+                    if let ConsoleRoute::Record { id, kind: RecordKind::Document, view: DocPanel::Reader, .. } = ConsoleRoute::from_search(href.trim_start_matches('/')) {
                         let _ = state.on_open_doc.try_run(id);
                     } else if !web_sys::window().is_some_and(|w| w.location().assign(&href).is_ok()) {
                         let _ = state.on_flash.try_run(FlashMessage::err("Could not open the link."));

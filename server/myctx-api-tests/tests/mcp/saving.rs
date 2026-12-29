@@ -1038,6 +1038,33 @@ pub async fn console_edits(env: &TestServer) -> Result<()> {
         (&cleared["prefix"], &cleared["title"]),
         (&json!(""), &json!("front.png"))
     );
+    // Other words to find it by make no version and no new revision.
+    let words = json!({ "expected_revision": 3, "search_aliases": [" Reisepass ", "id card"] });
+    bob.req_status(
+        Method::PATCH,
+        &path,
+        Some(words.clone()),
+        StatusCode::FORBIDDEN,
+    )
+    .await?;
+    let found = alice
+        .req_json(Method::PATCH, &path, Some(words), StatusCode::OK)
+        .await?;
+    assert_eq!(
+        (
+            &found["search_aliases"],
+            &found["revision"],
+            &found["version"]
+        ),
+        (
+            &json!(["id card", "reisepass"]),
+            &cleared["revision"],
+            &cleared["version"]
+        )
+    );
+    // Who can read the file finds it by them.
+    let list = bob.get_json("/api/content/records?query=reisepass").await?;
+    assert_eq!(list["records"][0]["id"], json!(file), "{list}");
     let history = alice.get_json(&format!("{path}/versions")).await?;
     let versions = json_arr(&history, "versions")?;
     let of = |version: &Value| (version["tags"].clone(), version["ends_on"].is_string());

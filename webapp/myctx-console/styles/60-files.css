@@ -606,23 +606,12 @@
   .place-fields { grid-template-columns: minmax(0, 1fr); }
 }
 
-/* -- The page of one file -- */
-.file-page { display: flex; flex-direction: column; gap: 20px; max-width: 760px; }
-.file-page .section-block + .section-block { margin-top: 0; }
-.file-title { margin: 0; font-size: 20px; font-weight: 600; letter-spacing: -0.02em; }
-.file-facts { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin: -12px 0 0; font-size: 13px; color: var(--muted); }
-.file-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-.file-properties { display: flex; flex-direction: column; gap: 6px; margin: 0; font-size: 13.5px; }
-.file-properties > div { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 12px; }
-.file-properties dt { color: var(--muted); }
-.file-properties dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+/* -- One file -- */
+.file-contents { margin-bottom: 22px; }
+.file-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .file-details-form { display: flex; flex-direction: column; gap: 12px; }
 .file-details-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; align-items: start; }
-.file-attach { margin-bottom: 12px; }
-.file-versions-link { margin: 0; }
-.file-versions-link .inline-link { font-size: 13.5px; text-decoration: underline; }
-.file-details-form textarea { font: inherit; font-size: 13px; }
-.file-page .record-row-actions { padding-left: 0; }
+.file-details-form textarea, .reader-edit-properties textarea { font: inherit; font-size: 13px; }
 @media (max-width: 639px) {
   .file-details-fields { grid-template-columns: minmax(0, 1fr); }
 }

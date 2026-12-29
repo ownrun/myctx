@@ -323,13 +323,14 @@ async fn a_change_is_allowed_with_what_the_person_saw() -> Result<()> {
             .is_some_and(|link| link.contains("view=history") && link.contains("v=2")),
         "{link}"
     );
-    // The page of a file lists all its versions there.
     let link = page
         .eval_json("document.querySelectorAll('.question-records a')[1].getAttribute('href')")
         .await?;
     assert!(
         link.as_str()
-            .is_some_and(|link| link.contains("file=") && link.contains("view=history")),
+            .is_some_and(|link| ["file=", "view=history", "v="]
+                .iter()
+                .all(|part| link.contains(part))),
         "{link}"
     );
     button(&page, "Allow").click().await?;

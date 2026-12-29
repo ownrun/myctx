@@ -1,6 +1,6 @@
 //! Test the embedded console against the real server and PostgreSQL.
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use axum::http::StatusCode;
 use myctx_api_tests::with_server;
 use myctx_browser_tests::{FilePayload, Locator, NameMatch, Page, PageGuard, WasmTestEnv};
@@ -270,7 +270,7 @@ async fn stop_sharing_with_the_file(env: &TestServer) -> Result<()> {
 
     // After loading it again, neither the title nor the file is left in his tab.
     bob.reload().await?;
-    bob.get_by_text(NameMatch::contains("Document not found"))
+    bob.get_by_text(NameMatch::contains("This document does not exist"))
         .wait_for()
         .await?;
     let shown = bob.locator("body").inner_text().await?;
@@ -367,21 +367,33 @@ async fn file_on_its_own(env: &TestServer) -> Result<()> {
     page.get_by_role("link", Some(NameMatch::exact("lease.txt")))
         .click()
         .await?;
-    page.get_by_text("2026-02-01").wait_for().await?;
+    page.get_by_text("Starts Feb 1, 2026").wait_for().await?;
 
-    exact_button(&page, "Edit details").click().await?;
-    page.get_by_label(NameMatch::exact("Tags"))
-        .fill("home, contract")
-        .await?;
+    exact_button(&page, "Edit").click().await?;
+    exact_button(&page, "Remove tag draft").click().await?;
+    page.get_by_label("Add tag").fill("home, contract,").await?;
     page.get_by_label(NameMatch::exact("Prefix"))
         .fill("House/Lease")
         .await?;
     page.get_by_label(NameMatch::exact("Ends on"))
         .fill("2027-01-31")
         .await?;
-    exact_button(&page, "Save").click().await?;
-    page.get_by_text("contract, home").wait_for().await?;
-    page.get_by_text("2027-01-31").wait_for().await?;
+    exact_button(&page, "Done").click().await?;
+    page.get_by_text("Feb 1, 2026 - Jan 31, 2027")
+        .wait_for()
+        .await?;
+    let web = env.alice_web().await?;
+    let files = web.get_json("/api/content/records?kind=file").await?["records"].clone();
+    let id = json_str(&files[0], "id")?;
+    let path = format!("/api/content/records/{id}");
+    let edited = web.get_json(&path).await?;
+    assert_eq!(edited["prefix"], "House/Lease");
+    let mut tags: Vec<String> = serde_json::from_value(edited["tags"].clone())?;
+    tags.sort();
+    assert_eq!(tags, ["contract", "home"]);
+    // The new tags and dates are at least one version, because the editor saves while Alice types.
+    let edited = edited["version"].as_i64().context("version")?;
+    let history = |version: i64| format!("Version history (v{version})");
 
     page.get_by_label("Choose the new contents")
         .set_input_files(&text("scan.txt", "signed"))
@@ -390,13 +402,15 @@ async fn file_on_its_own(env: &TestServer) -> Result<()> {
     page.get_by_role("heading", Some(NameMatch::exact("lease.txt")))
         .wait_for()
         .await?;
-    // The new tags and date made version 2.
-    page.get_by_text(NameMatch::exact("Version 3"))
-        .wait_for()
-        .await?;
-    page.get_by_role("link", Some(NameMatch::exact("Versions")))
-        .click()
-        .await?;
+    exact_button(&page, &history(edited + 1)).click().await?;
+    let choose = async |version: i64| {
+        page.get_by_role("list", Some(NameMatch::exact("Versions")))
+            .get_by_text(NameMatch::exact(format!("v{version}")))
+            .click()
+            .await
+    };
+    exact_button(&page, "Version").click().await?;
+    choose(1).await?;
     let confirm = async |label: &str| {
         page.get_by_role("dialog", None)
             .get_by_role("button", Some(NameMatch::exact(label)))
@@ -405,32 +419,27 @@ async fn file_on_its_own(env: &TestServer) -> Result<()> {
     };
     exact_button(&page, "Restore version 1").click().await?;
     confirm("Restore").await?;
-    page.get_by_text(NameMatch::exact("Version 4"))
-        .wait_for()
-        .await?;
+    exact_button(&page, &history(edited + 2)).click().await?;
+    choose(2).await?;
     exact_button(&page, "Delete version 2").click().await?;
     confirm("Delete").await?;
     exact_button(&page, "Delete version 2")
         .wait_for_detached()
         .await?;
 
-    let web = env.alice_web().await?;
-    let files = web.get_json("/api/content/records?kind=file").await?["records"].clone();
     // Version 1 brought back its tags and dates. Moving a file makes no version, so it stays where it is.
-    assert_eq!(files[0]["prefix"], "House/Lease");
-    let id = json_str(&files[0], "id")?;
-    let restored = web.get_json(&format!("/api/content/records/{id}")).await?;
+    let restored = web.get_json(&path).await?;
+    assert_eq!(restored["prefix"], "House/Lease");
     assert_eq!(restored["tags"], json!(["draft"]));
     assert_eq!(restored["starts_on"], "2026-02-01T00:00:00Z");
     assert!(restored["ends_on"].is_null(), "{restored}");
     let stored = web.get(&format!("/api/content/files/{id}")).await?;
     assert_eq!(stored.text().await?, "unsigned");
 
-    exact_button(&page, "Delete").click().await?;
+    exact_button(&page, "Delete file").click().await?;
     confirm("Delete").await?;
     page.get_by_text("Moved to the trash.").wait_for().await?;
-    web.get_status(&format!("/api/content/records/{id}"), StatusCode::NOT_FOUND)
-        .await?;
+    web.get_status(&path, StatusCode::NOT_FOUND).await?;
     page.close().await
 }
 

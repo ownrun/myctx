@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ui::date_text;
 
-/// The prefix and dates as the fields show them. A date is `2026-12-31`, or empty if there is none.
+/// The prefix and the dates as the fields show them. A date is `2026-12-31`, or empty if there is none.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlaceAndDates {
     pub prefix: String,
@@ -21,6 +21,16 @@ impl PlaceAndDates {
             ends_on: date_text(doc.ends_on),
         }
     }
+}
+
+/// One on each line, because an alias can have a comma. As the server keeps them: small, sorted and each one once.
+pub(crate) fn alias_lines(text: &str) -> Vec<String> {
+    let found: std::collections::BTreeSet<String> = text
+        .lines()
+        .map(|line| line.trim().to_lowercase())
+        .filter(|line| !line.is_empty())
+        .collect();
+    found.into_iter().collect()
 }
 
 /// The change of a date, if there is one. The day begins at midnight UTC, as everywhere else.
@@ -59,6 +69,8 @@ pub struct LocalDraftBackup {
     pub saved_at_ms: f64,
     /// Missing in a draft of an earlier release.
     pub place_and_dates: Option<PlaceAndDates>,
+    /// Missing if the person did not change them.
+    pub search_aliases: Option<String>,
 }
 
 impl LocalDraftBackup {
@@ -71,6 +83,7 @@ impl LocalDraftBackup {
             "tags_modified": self.tags_modified,
             "saved_at_ms": self.saved_at_ms,
             "place_and_dates": self.place_and_dates,
+            "search_aliases": self.search_aliases,
         });
         serde_json::to_string(&obj).ok()
     }
@@ -92,6 +105,9 @@ impl LocalDraftBackup {
         let place_and_dates = obj
             .get("place_and_dates")
             .and_then(|found| PlaceAndDates::deserialize(found).ok());
+        let search_aliases = obj
+            .get("search_aliases")
+            .and_then(|found| found.as_str().map(str::to_string));
         Some(Self {
             revision,
             title,
@@ -100,6 +116,7 @@ impl LocalDraftBackup {
             tags_modified,
             saved_at_ms,
             place_and_dates,
+            search_aliases,
         })
     }
 }
@@ -151,6 +168,11 @@ pub struct EditorState {
     pub draft_body: String,
     pub draft_tags: Vec<String>,
     pub draft_place_and_dates: PlaceAndDates,
+    pub acked_search_aliases: Vec<String>,
+    /// The text of the field, with one on each line.
+    pub search_aliases: String,
+    /// The `draft_rev` of the last change by the person that is not saved. Without one, those of the server count.
+    pub search_aliases_rev: Option<u64>,
     pub tags_modified: bool,
     pub draft_rev: u64,
     pub acked_rev: u64,
@@ -162,6 +184,7 @@ pub struct EditorState {
 
 impl EditorState {
     pub fn from_document(doc: &ContentDocumentDetailResponse) -> Self {
+        let aliases = doc.search_aliases.clone().unwrap_or_default();
         Self {
             editing: false,
             sensitive: doc.sensitive,
@@ -175,6 +198,9 @@ impl EditorState {
             draft_body: doc.text.clone(),
             draft_tags: doc.tags.clone(),
             draft_place_and_dates: PlaceAndDates::of(doc),
+            search_aliases: aliases.join("\n"),
+            acked_search_aliases: aliases,
+            search_aliases_rev: None,
             tags_modified: false,
             draft_rev: 0,
             acked_rev: 0,
@@ -198,6 +224,9 @@ impl EditorState {
         self.draft_tags = doc.tags.clone();
         self.acked_place_and_dates = PlaceAndDates::of(doc);
         self.draft_place_and_dates = self.acked_place_and_dates.clone();
+        self.acked_search_aliases = doc.search_aliases.clone().unwrap_or_default();
+        self.search_aliases = self.acked_search_aliases.join("\n");
+        self.search_aliases_rev = None;
         self.tags_modified = false;
         self.draft_rev = 0;
         self.acked_rev = 0;
@@ -213,7 +242,23 @@ impl EditorState {
             || self.draft_title.trim() != self.acked_title
             || (self.body_editable && self.draft_body != self.acked_body)
             || (self.tags_modified && !same_tag_set(&self.draft_tags, &self.acked_tags))
-            || self.draft_place_and_dates != self.acked_place_and_dates
+            || self.place_or_dates_changed()
+            || self.search_aliases_change().is_some()
+    }
+
+    /// The same prefix can be typed in another way, such as with a slash at the end.
+    fn place_or_dates_changed(&self) -> bool {
+        let (draft, acked) = (&self.draft_place_and_dates, &self.acked_place_and_dates);
+        draft.starts_on != acked.starts_on
+            || draft.ends_on != acked.ends_on
+            || !RecordPrefix::try_new(&draft.prefix)
+                .is_ok_and(|prefix| prefix.as_str() == acked.prefix)
+    }
+
+    fn search_aliases_change(&self) -> Option<Vec<String>> {
+        self.search_aliases_rev?;
+        let typed = alias_lines(&self.search_aliases);
+        (typed != self.acked_search_aliases).then_some(typed)
     }
 
     pub fn is_busy(&self) -> bool {
@@ -236,6 +281,12 @@ impl EditorState {
     pub fn set_place_and_dates(&mut self, value: PlaceAndDates) {
         self.draft_place_and_dates = value;
         self.mark_dirty();
+    }
+
+    pub fn set_search_aliases(&mut self, value: String) {
+        self.search_aliases = value;
+        self.mark_dirty();
+        self.search_aliases_rev = Some(self.draft_rev);
     }
 
     pub fn add_tag(&mut self, raw: &str) -> Result<(), ValidationError> {
@@ -317,6 +368,7 @@ impl EditorState {
         let prefix_change = (prefix.as_str() != acked.prefix).then_some(prefix);
         let starts_on = date_change(&draft.starts_on, &acked.starts_on)?;
         let ends_on = date_change(&draft.ends_on, &acked.ends_on)?;
+        let search_aliases = self.search_aliases_change();
 
         if title_change.is_none()
             && body_change.is_none()
@@ -324,6 +376,7 @@ impl EditorState {
             && prefix_change.is_none()
             && starts_on.is_none()
             && ends_on.is_none()
+            && search_aliases.is_none()
         {
             return Ok(None);
         }
@@ -354,6 +407,7 @@ impl EditorState {
             prefix: prefix_change,
             starts_on,
             ends_on,
+            search_aliases,
             reason: AuditReason::try_new(reason_text).ok(),
         }))
     }
@@ -381,6 +435,7 @@ impl EditorState {
                     return None;
                 }
                 self.acked_rev = self.draft_rev;
+                self.search_aliases_rev = None;
                 self.banner = SaveBanner::Saved;
                 if self.pending_close {
                     self.pending_close = false;
@@ -427,6 +482,15 @@ impl EditorState {
         }
         self.acked_tags = updated.tags.clone();
         self.acked_place_and_dates = PlaceAndDates::of(updated);
+        let aliases = updated.search_aliases.clone().unwrap_or_default();
+        if self.search_aliases_rev.is_none_or(|rev| rev <= sent_rev) {
+            // What the person typed stays as it is. Those of somebody else replace it.
+            if self.search_aliases_change().is_none() && aliases != self.acked_search_aliases {
+                self.search_aliases = aliases.join("\n");
+            }
+            self.search_aliases_rev = None;
+        }
+        self.acked_search_aliases = aliases;
         self.acked_rev = self.acked_rev.max(sent_rev);
 
         if self.draft_rev > self.acked_rev {
@@ -474,6 +538,7 @@ impl EditorState {
             tags_modified: self.tags_modified,
             saved_at_ms: now_ms,
             place_and_dates: Some(self.draft_place_and_dates.clone()),
+            search_aliases: self.search_aliases_rev.map(|_| self.search_aliases.clone()),
         })
     }
 
@@ -492,6 +557,9 @@ impl EditorState {
             self.draft_place_and_dates = typed.clone();
         }
         self.mark_dirty();
+        if let Some(typed) = &backup.search_aliases {
+            self.set_search_aliases(typed.clone());
+        }
     }
 }
 
@@ -708,6 +776,7 @@ mod tests {
             external_key: None,
             starts_on: None,
             ends_on: None,
+            search_aliases: Some(Vec::new()),
             days_left: None,
             version: 1,
             change: None,
@@ -966,6 +1035,7 @@ mod tests {
             tags_modified: true,
             saved_at_ms: 1_760_000_000_000.5,
             place_and_dates: None,
+            search_aliases: None,
         };
         let raw = original
             .to_json_string()
@@ -1010,6 +1080,7 @@ mod tests {
                 tags_modified: false,
                 saved_at_ms: 0.0,
                 place_and_dates: None,
+                search_aliases: None,
             })
         );
         Ok(())
@@ -1074,6 +1145,7 @@ mod tests {
             tags_modified: false,
             saved_at_ms: 999.0,
             place_and_dates: None,
+            search_aliases: None,
         };
         legacy_ed.restore_backup(&unmodified_tags_backup);
         assert_eq!(legacy_ed.draft_title, "Recovered title");
@@ -1281,6 +1353,94 @@ mod tests {
         let (_, req) = ed.begin_save().context("expected save request")?;
         assert_eq!(req.prefix, None);
         assert_eq!(req.ends_on, Some(Some("2027-01-15T00:00:00Z".parse()?)));
+        Ok(())
+    }
+
+    #[test]
+    fn other_words_stay_as_they_are_typed() -> anyhow::Result<()> {
+        let mut doc = sample_doc(3, false)?;
+        doc.search_aliases = Some(vec!["washington, dc".into()]);
+        let mut ed = EditorState::from_document(&doc);
+        ed.enter_edit(&doc);
+        assert_eq!(ed.search_aliases, "washington, dc");
+
+        // The person begins a new line and waits.
+        ed.set_search_aliases("washington, dc\n".into());
+        assert!(ed.begin_save().is_none());
+        assert_eq!(ed.search_aliases, "washington, dc\n");
+        assert!(!ed.is_dirty());
+
+        ed.set_search_aliases("washington, dc\nThe Capital\n".into());
+        let (rev, req) = ed.begin_save().context("expected a save")?;
+        assert_eq!(
+            req.search_aliases,
+            Some(vec!["the capital".into(), "washington, dc".into()])
+        );
+        doc.search_aliases = Some(vec!["the capital".into(), "washington, dc".into()]);
+        assert!(ed.on_save_ok(rev, &doc).is_none());
+        assert_eq!(ed.search_aliases, "washington, dc\nThe Capital\n");
+        assert!(!ed.is_dirty());
+
+        let mut typed = ed.draft_place_and_dates.clone();
+        typed.prefix = "home/".into();
+        ed.acked_place_and_dates.prefix = "home".into();
+        ed.set_place_and_dates(typed);
+        assert!(ed.begin_save().is_none());
+        assert_eq!(ed.draft_place_and_dates.prefix, "home/");
+        assert!(!ed.is_dirty());
+
+        ed.set_search_aliases(String::new());
+        let (_, req) = ed.begin_save().context("expected a save")?;
+        assert_eq!(req.search_aliases, Some(Vec::new()));
+        Ok(())
+    }
+
+    #[test]
+    fn a_save_keeps_the_other_words_that_somebody_else_added() -> anyhow::Result<()> {
+        let mut doc = sample_doc(3, false)?;
+        let mut ed = EditorState::from_document(&doc);
+        ed.enter_edit(&doc);
+        ed.set_title("New title".into());
+        let (rev, _) = ed.begin_save().context("expected a save")?;
+        ed.set_body("New text".into());
+        doc.search_aliases = Some(vec!["rent".into()]);
+        let (rev, req) = ed.on_save_ok(rev, &doc).context("expected a save")?;
+        assert_eq!(req.search_aliases, None);
+        assert_eq!(ed.search_aliases, "rent");
+
+        // What the person typed while a save ran is sent with the next one.
+        ed.set_search_aliases("rent\nflat".into());
+        doc.text = "New text".into();
+        let (_, req) = ed.on_save_ok(rev, &doc).context("expected a save")?;
+        assert_eq!(req.search_aliases, Some(vec!["flat".into(), "rent".into()]));
+        Ok(())
+    }
+
+    #[test]
+    fn a_draft_has_the_other_words_only_if_the_person_changed_them() -> anyhow::Result<()> {
+        let mut doc = sample_doc(3, false)?;
+        let restored = |doc: &ContentDocumentDetailResponse, backup: &LocalDraftBackup| {
+            let raw = backup.to_json_string().context("expected a draft")?;
+            let backup = LocalDraftBackup::from_json_str(&raw).context("expected a draft")?;
+            let mut ed = EditorState::from_document(doc);
+            ed.enter_edit(doc);
+            ed.restore_backup(&backup);
+            let (_, req) = ed.begin_save().context("expected a save")?;
+            anyhow::Ok(req.search_aliases)
+        };
+        let mut ed = EditorState::from_document(&doc);
+        ed.enter_edit(&doc);
+        ed.set_body("New text".into());
+        let untouched = ed.to_backup(0.0).context("expected a draft")?;
+        // Somebody adds one while the draft waits.
+        doc.search_aliases = Some(vec!["rent".into()]);
+        assert_eq!(restored(&doc, &untouched)?, None);
+
+        let mut ed = EditorState::from_document(&doc);
+        ed.enter_edit(&doc);
+        ed.set_search_aliases(String::new());
+        let cleared = ed.to_backup(0.0).context("expected a draft")?;
+        assert_eq!(restored(&doc, &cleared)?, Some(Vec::new()));
         Ok(())
     }
 }

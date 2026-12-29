@@ -297,11 +297,7 @@ fn SignedInWorkspace(state: AppState, session: SignedInSession) -> impl IntoView
             && !is_settings_rail.get()
             && !matches!(
                 active_page.get(),
-                ActivePage::Feed
-                    | ActivePage::Record {
-                        kind: RecordKind::Document,
-                        ..
-                    }
+                ActivePage::Feed | ActivePage::Record { .. }
             )
     });
     let show_mobile_settings_dir = Memo::new(move |_| {

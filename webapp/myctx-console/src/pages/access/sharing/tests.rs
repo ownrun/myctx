@@ -23,6 +23,7 @@ fn sample_doc(
         text_truncated: false,
         next_text_offset: None,
         tags: Vec::new(),
+        search_aliases: Some(Vec::new()),
         external_key: None,
         starts_on: None,
         ends_on: None,

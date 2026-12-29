@@ -6,6 +6,7 @@ use myctx_console_api::records::{AttachedRecordView, SetSensitiveRequest};
 use myctx_types::{RecordKind, RecordUuid};
 
 use super::attachments::{AlsoFiles, shown};
+use super::page::clear_local_drafts_of;
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::routes::FlashMessage;
 use crate::ui::{AliveGuard, ConfirmDialogSpec, ConfirmModal};
@@ -53,6 +54,9 @@ pub(crate) fn SensitiveDialog(
                 reason: None,
             };
             let res = client.set_sensitive(&req).await;
+            if req.sensitive && res.is_ok() {
+                clear_local_drafts_of(&req.ids);
+            }
             if !alive_tok.load(Ordering::Acquire) {
                 crate::ui::report_browser_error(res, "change whether a record is sensitive");
                 return;

@@ -52,9 +52,9 @@ Search for `policy` in the main search box or [ask an agent to find the file](ag
 
 ### 3.1 Replace or restore a file
 
-Open the file, or the document's **Attached files**, and choose **Replace**. Choose the new contents and select **Replace file**. The file keeps its name, description, tags, dates, readers and links, also if the new contents had another name. Only the ending of the name follows another type of file. To rename it, choose **Edit details**. **Upload file** adds a separate file, even when the name or the contents match.
+Open the file, or the document's **Attached files**, and choose **Replace**. Choose the new contents and select **Replace file**. The file keeps its name, description, tags, dates, readers and links, also if the new contents had another name. Only the ending of the name follows another type of file. To rename it, choose **Edit** on its page. **Upload file** adds a separate file, even when the name or the contents match.
 
-Every saved change of a file makes a version, like that of a document: other contents, or another name, description, tag or date. Under **Versions** you see what each one changed, and can open the earlier versions you can see. Writers can choose **Restore** to make a new current version. It brings back all that the earlier one holds. If the file is already like that, nothing changes. For example, restoring v1 while v2 is current creates v3 and keeps v2. A restore uses no more [file storage quota](operations/quotas.md#what-counts). A sensitive file stays sensitive, and approvals stay in force.
+Every saved change of a file makes a version, like that of a document: other contents, or another name, description, tag or date. **Version history** shows what each one changed, compares two of them, and opens the earlier versions you can see. Writers can choose **Restore** to make a new current version. It brings back all that the earlier one holds. If the file is already like that, nothing changes. For example, restoring v1 while v2 is current creates v3 and keeps v2. A restore uses no more [file storage quota](operations/quotas.md#what-counts). A sensitive file stays sensitive, and approvals stay in force.
 
 Earlier versions that v0.2.0 or an older release saved do not know their tags and dates. If you restore one, the file keeps the tags and dates that it has.
 
@@ -95,6 +95,8 @@ You can search by title, filename and every word of a note as soon as you save, 
 
 **Dates** say when something starts and ends to apply, such as an insurance. Set **Starts on** and **Ends on** when you edit. **Expiring soon** lists documents and files by their end. Nothing is hidden or deleted when a date passes.
 
+**Search aliases** are other words that a document or file is found by. Set them under **Other words to find it by** when you edit, one on each line, or ask your assistant:
+
 > Add "spreadsheet download" as a search alias for "CSV export" in myctx. Keep the existing aliases.
 
 Everyone with access can search the aliases. Keep sensitive details out of them. They stay when the title or text changes, until you ask for others. A sensitive note cannot have any. For exact matches, quote a phrase. For paraphrases, ask the operator about [semantic search](operations/search.md#optional-semantic-search).
@@ -124,7 +126,7 @@ If a password was in an ordinary note before, assistants may have read it. Chang
 **Delete** what should go away. Only an owner can, in the web console or by [allowing it](sharing.md#allow-a-change) when their assistant asks. Nobody can open it any more, and it lies in the **Trash** for some days, where its owners can **Restore** it. After that it is gone for good, with its versions. The console says for how many days before you delete, and until when afterwards. If your server has no trash, it says that nobody can restore it. It comes back as it was, so an archived one is archived again. **Delete now** does not wait for the last day. It is only there if no other owner can restore it.
 
 - Deleting a document leaves its files where they are, unless you tick them in the dialog.
-- In **Version history**, or under **Versions** of a file, you can delete one earlier version. Use this for a text that should never have been saved.
+- In **Version history** you can delete one earlier version of a document or file. Use this for a text that should never have been saved.
 - To delete the current text, save a new one first. Then delete the earlier version.
 - Copies that others made, chats and [backups](operations/backup-and-restore.md) keep what was in them. A password that got out must still be changed.
 - A deleted mail or Paperless document does not come back by automatic sync, also not after its last day. You find it in the feed under **Skipped** and can import it again.

@@ -15,8 +15,9 @@ use myctx_console_api::records::{
     VersionChangeView,
 };
 use myctx_records::documents as documents_domain;
-use myctx_records::documents::save::RecordPatch;
-use myctx_records::documents::save::VersionedMutationError;
+use myctx_records::documents::save::{
+    RecordPatch, VersionedMutationError, normalize_search_aliases,
+};
 use myctx_records::documents::{DocumentLookup, GetDocumentParams, OpenedRecord};
 use myctx_types::{
     AuditReason, DocumentBody, RecordKind, RecordPrefix, RecordTitle, RecordUuid, Tag, TextOf,
@@ -87,6 +88,7 @@ fn render_detail(
         text_truncated: next_text_offset.is_some(),
         next_text_offset,
         tags: raw.tags,
+        search_aliases: text.search_aliases,
         external_key: raw.external_key,
         starts_on: raw.starts_on,
         ends_on: raw.ends_on,
@@ -212,6 +214,8 @@ struct RawUpdateContentDocumentInput {
     #[serde(default, deserialize_with = "present")]
     ends_on: Option<Option<Timestamp>>,
     #[serde(default)]
+    search_aliases: Option<Vec<String>>,
+    #[serde(default)]
     reason: Option<String>,
 }
 
@@ -227,6 +231,7 @@ impl TryFrom<RawUpdateContentDocumentInput> for UpdateContentDocumentRequest {
             prefix: raw.prefix.map(RecordPrefix::try_new).transpose()?,
             starts_on: raw.starts_on,
             ends_on: raw.ends_on,
+            search_aliases: raw.search_aliases,
             reason: AuditReason::try_optional(raw.reason.as_deref())?,
         })
     }
@@ -252,10 +257,15 @@ fn validate_update_document_request(
         prefix: req.prefix,
         starts_on: req.starts_on,
         ends_on: req.ends_on,
+        search_aliases: req
+            .search_aliases
+            .as_deref()
+            .map(normalize_search_aliases)
+            .transpose()?,
     };
     if patch == RecordPatch::default() {
         return Err(ServiceError::UnprocessableEntity(
-            "Provide at least one of title, body, tags, prefix, starts_on or ends_on to update."
+            "Provide at least one of title, body, tags, prefix, starts_on, ends_on or search_aliases to update."
                 .to_string(),
         ));
     }
