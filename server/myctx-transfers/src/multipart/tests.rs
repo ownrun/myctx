@@ -36,7 +36,7 @@ fn framing_matches_rfc_0006_r2_table_and_enforces_ceilings() -> Result<()> {
     let err_empty = compute_multipart_framing(0, &options, &s3_r2)
         .err()
         .context("0-byte must fail")?;
-    assert!(matches!(err_empty, ServiceError::BadRequest(_)));
+    assert!(matches!(err_empty, ServiceError::Invalid(_)));
 
     // Exact 16 MiB (single-part MPU M=1) -> 16_778_016 B ciphertext
     let f_16m = compute_multipart_framing(16 * 1_048_576, &options, &s3_r2)?;
@@ -84,7 +84,7 @@ fn framing_matches_rfc_0006_r2_table_and_enforces_ceilings() -> Result<()> {
     let err_k = compute_multipart_framing(size_625g + 1, &options, &s3_r2)
         .err()
         .context("exceeding max_proxied_chunks_per_part must fail")?;
-    assert!(matches!(err_k, ServiceError::PayloadTooLarge(_)));
+    assert!(matches!(err_k, ServiceError::TooLarge(_)));
 
     // Exceeding max_blob_bytes -> 413, far below the limit of the parts
     let options = FileOptions {
@@ -95,7 +95,7 @@ fn framing_matches_rfc_0006_r2_table_and_enforces_ceilings() -> Result<()> {
     let err_max = compute_multipart_framing(options.max_blob_bytes + 1, &options, &s3_r2)
         .err()
         .context("exceeding max_blob_bytes must fail")?;
-    assert!(matches!(err_max, ServiceError::PayloadTooLarge(_)));
+    assert!(matches!(err_max, ServiceError::TooLarge(_)));
 
     // Exceeding provider_max_object_bytes -> 413
     let mut small_obj_s3 = s3_r2;
@@ -103,7 +103,7 @@ fn framing_matches_rfc_0006_r2_table_and_enforces_ceilings() -> Result<()> {
     let err_obj = compute_multipart_framing(1024 * 1024, &options, &small_obj_s3)
         .err()
         .context("ciphertext exceeding provider_max_object_bytes must fail")?;
-    assert!(matches!(err_obj, ServiceError::PayloadTooLarge(_)));
+    assert!(matches!(err_obj, ServiceError::TooLarge(_)));
     Ok(())
 }
 
@@ -193,7 +193,7 @@ fn definite_business_rejection_never_treats_transient_db_errors_as_abortable() {
         "aborted"
     )));
     assert!(is_definite_business_rejection(&UploadError::App(
-        ServiceError::Forbidden("no".to_string())
+        ServiceError::NotAllowed("no".to_string())
     )));
     assert!(is_definite_business_rejection(&UploadError::App(
         ServiceError::Conflict("archived".to_string())
@@ -202,7 +202,7 @@ fn definite_business_rejection_never_treats_transient_db_errors_as_abortable() {
         ServiceError::tool(ErrorCode::RecordArchived, "archived")
     )));
     assert!(!is_definite_business_rejection(&UploadError::App(
-        ServiceError::ServiceUnavailable("busy".to_string())
+        ServiceError::Unavailable("busy".to_string())
     )));
     assert!(!is_definite_business_rejection(&UploadError::App(
         ServiceError::tool(ErrorCode::QueryTimeout, "timeout")

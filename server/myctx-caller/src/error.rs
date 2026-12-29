@@ -72,7 +72,7 @@ impl ErrorCode {
     }
 }
 
-/// Unified application error shared across `db`, `oauth`, `mcp`, `plugins`, `store`, and `files`.
+/// The error of all services. It says what happened. `myctx-routes` and `myctx-mcp` decide how to answer.
 #[derive(Debug, thiserror::Error)]
 pub enum ServiceError {
     #[error("{message}")]
@@ -85,41 +85,46 @@ pub enum ServiceError {
     #[error(transparent)]
     Validation(#[from] ValidationError),
 
+    /// What was sent is wrong.
     #[error("{0}")]
-    BadRequest(String),
+    Invalid(String),
 
     #[error("{0}")]
-    Unauthorized(String),
+    NotSignedIn(String),
 
     #[error("{0}")]
-    Forbidden(String),
+    NotAllowed(String),
 
     #[error("{0}")]
     NotFound(String),
 
+    /// It was there, but it expired or was revoked.
     #[error("{0}")]
-    Gone(String),
+    Ended(String),
 
     #[error("{0}")]
     Conflict(String),
 
     #[error("{0}")]
-    PayloadTooLarge(String),
+    TooLarge(String),
 
     #[error("{0}")]
-    UnsupportedMediaType(String),
+    WrongFileType(String),
+
+    /// What was sent can be read, but not used.
+    #[error("{0}")]
+    Unusable(String),
 
     #[error("{0}")]
-    UnprocessableEntity(String),
+    LimitReached(String),
 
+    /// It does not work now, but it can later.
     #[error("{0}")]
-    TooManyRequests(String),
+    Unavailable(String),
 
+    /// A connected system did not do its part.
     #[error("{0}")]
-    ServiceUnavailable(String),
-
-    #[error("{0}")]
-    BadGateway(String),
+    OtherSystemFailed(String),
 
     #[error("database error")]
     Database(#[source] Box<dyn std::error::Error + Send + Sync>),
@@ -203,15 +208,15 @@ impl ServiceError {
         match self {
             Self::Tool { code, .. } => *code,
             Self::Validation(_)
-            | Self::BadRequest(_)
-            | Self::UnprocessableEntity(_)
-            | Self::PayloadTooLarge(_)
-            | Self::UnsupportedMediaType(_) => ErrorCode::InvalidInput,
-            Self::Unauthorized(_) | Self::Forbidden(_) => ErrorCode::SpaceAccessDenied,
-            Self::NotFound(_) | Self::Gone(_) => ErrorCode::NotFound,
+            | Self::Invalid(_)
+            | Self::Unusable(_)
+            | Self::TooLarge(_)
+            | Self::WrongFileType(_) => ErrorCode::InvalidInput,
+            Self::NotSignedIn(_) | Self::NotAllowed(_) => ErrorCode::SpaceAccessDenied,
+            Self::NotFound(_) | Self::Ended(_) => ErrorCode::NotFound,
             Self::Conflict(_) => ErrorCode::ExternalKeyConflict,
-            Self::TooManyRequests(_) => ErrorCode::LockTimeout,
-            Self::BadGateway(_) | Self::ServiceUnavailable(_) => ErrorCode::QueryTimeout,
+            Self::LimitReached(_) => ErrorCode::LockTimeout,
+            Self::OtherSystemFailed(_) | Self::Unavailable(_) => ErrorCode::QueryTimeout,
             Self::Database(_) | Self::Io(_) | Self::Internal(_) => ErrorCode::InternalError,
         }
     }
@@ -220,18 +225,18 @@ impl ServiceError {
     pub fn public_message(&self) -> Cow<'_, str> {
         match self {
             Self::Tool { message, .. }
-            | Self::BadRequest(message)
-            | Self::Unauthorized(message)
-            | Self::Forbidden(message)
+            | Self::Invalid(message)
+            | Self::NotSignedIn(message)
+            | Self::NotAllowed(message)
             | Self::NotFound(message)
-            | Self::Gone(message)
+            | Self::Ended(message)
             | Self::Conflict(message)
-            | Self::PayloadTooLarge(message)
-            | Self::UnsupportedMediaType(message)
-            | Self::UnprocessableEntity(message)
-            | Self::TooManyRequests(message)
-            | Self::ServiceUnavailable(message)
-            | Self::BadGateway(message) => Cow::Borrowed(message),
+            | Self::TooLarge(message)
+            | Self::WrongFileType(message)
+            | Self::Unusable(message)
+            | Self::LimitReached(message)
+            | Self::Unavailable(message)
+            | Self::OtherSystemFailed(message) => Cow::Borrowed(message),
             Self::Validation(err) => Cow::Owned(err.to_string()),
             Self::Database(_) | Self::Io(_) | Self::Internal(_) => {
                 Cow::Borrowed("An internal server error occurred.")
@@ -251,10 +256,10 @@ impl ServiceError {
 impl From<BlobError> for ServiceError {
     fn from(err: BlobError) -> Self {
         match err {
-            BlobError::BadRequest(msg) => Self::BadRequest(msg),
-            BlobError::Forbidden(msg) => Self::Forbidden(msg),
+            BlobError::BadRequest(msg) => Self::Invalid(msg),
+            BlobError::Forbidden(msg) => Self::NotAllowed(msg),
             BlobError::NotFound(msg) => Self::NotFound(msg),
-            BlobError::PayloadTooLarge(msg) => Self::PayloadTooLarge(msg),
+            BlobError::PayloadTooLarge(msg) => Self::TooLarge(msg),
             BlobError::Io(io_err) => Self::Io(io_err),
             BlobError::Internal(inner) => Self::Internal(inner),
         }
@@ -353,19 +358,19 @@ mod tests {
                 None,
             ),
             (
-                ServiceError::BadRequest("bad input".into()),
+                ServiceError::Invalid("bad input".into()),
                 ErrorCode::InvalidInput,
                 "bad input",
                 None,
             ),
             (
-                ServiceError::Unauthorized("missing token".into()),
+                ServiceError::NotSignedIn("missing token".into()),
                 ErrorCode::SpaceAccessDenied,
                 "missing token",
                 None,
             ),
             (
-                ServiceError::Forbidden("denied".into()),
+                ServiceError::NotAllowed("denied".into()),
                 ErrorCode::SpaceAccessDenied,
                 "denied",
                 None,
@@ -377,7 +382,7 @@ mod tests {
                 None,
             ),
             (
-                ServiceError::Gone("expired".into()),
+                ServiceError::Ended("expired".into()),
                 ErrorCode::NotFound,
                 "expired",
                 None,
@@ -389,37 +394,37 @@ mod tests {
                 None,
             ),
             (
-                ServiceError::PayloadTooLarge("too big".into()),
+                ServiceError::TooLarge("too big".into()),
                 ErrorCode::InvalidInput,
                 "too big",
                 None,
             ),
             (
-                ServiceError::UnsupportedMediaType("wrong mime".into()),
+                ServiceError::WrongFileType("wrong mime".into()),
                 ErrorCode::InvalidInput,
                 "wrong mime",
                 None,
             ),
             (
-                ServiceError::UnprocessableEntity("checksum mismatch".into()),
+                ServiceError::Unusable("checksum mismatch".into()),
                 ErrorCode::InvalidInput,
                 "checksum mismatch",
                 None,
             ),
             (
-                ServiceError::TooManyRequests("slow down".into()),
+                ServiceError::LimitReached("slow down".into()),
                 ErrorCode::LockTimeout,
                 "slow down",
                 None,
             ),
             (
-                ServiceError::ServiceUnavailable("busy".into()),
+                ServiceError::Unavailable("busy".into()),
                 ErrorCode::QueryTimeout,
                 "busy",
                 None,
             ),
             (
-                ServiceError::BadGateway("upstream timeout".into()),
+                ServiceError::OtherSystemFailed("upstream timeout".into()),
                 ErrorCode::QueryTimeout,
                 "upstream timeout",
                 None,
@@ -448,18 +453,18 @@ mod tests {
         let verify_variant = |err: &ServiceError| match err {
             ServiceError::Tool { .. }
             | ServiceError::Validation(_)
-            | ServiceError::BadRequest(_)
-            | ServiceError::Unauthorized(_)
-            | ServiceError::Forbidden(_)
+            | ServiceError::Invalid(_)
+            | ServiceError::NotSignedIn(_)
+            | ServiceError::NotAllowed(_)
             | ServiceError::NotFound(_)
-            | ServiceError::Gone(_)
+            | ServiceError::Ended(_)
             | ServiceError::Conflict(_)
-            | ServiceError::PayloadTooLarge(_)
-            | ServiceError::UnsupportedMediaType(_)
-            | ServiceError::UnprocessableEntity(_)
-            | ServiceError::TooManyRequests(_)
-            | ServiceError::ServiceUnavailable(_)
-            | ServiceError::BadGateway(_)
+            | ServiceError::TooLarge(_)
+            | ServiceError::WrongFileType(_)
+            | ServiceError::Unusable(_)
+            | ServiceError::LimitReached(_)
+            | ServiceError::Unavailable(_)
+            | ServiceError::OtherSystemFailed(_)
             | ServiceError::Database(_)
             | ServiceError::Io(_)
             | ServiceError::Internal(_) => {}

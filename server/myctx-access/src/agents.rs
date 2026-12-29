@@ -217,7 +217,7 @@ pub async fn records(
         ).bind(id.as_str()).bind(page.edit).bind(page.q.trim()).bind(i64::from(page.offset))
         .fetch_optional(&mut **tx).await.map_err(from_sqlx)?;
         row.map(|r| r.0)
-            .ok_or_else(|| ServiceError::BadRequest("Unknown agent.".into()))
+            .ok_or_else(|| ServiceError::Invalid("Unknown agent.".into()))
     })).await
 }
 

@@ -164,7 +164,7 @@ impl FilesState {
                         let norm = raw.trim().to_ascii_lowercase();
                         let sha = myctx_types::Sha256Hex::try_new(&norm).map_err(
                             |_invalid| {
-                                ServiceError::BadRequest(
+                                ServiceError::Invalid(
                                     "Invalid expected_sha256 (expected 64 lowercase hexadecimal characters)."
                                         .to_string(),
                                 )
@@ -197,11 +197,11 @@ impl FilesState {
 fn is_chargeable_app_error(err: &ServiceError) -> bool {
     matches!(
         err,
-        ServiceError::BadRequest(_)
+        ServiceError::Invalid(_)
             | ServiceError::Validation(_)
-            | ServiceError::PayloadTooLarge(_)
-            | ServiceError::UnsupportedMediaType(_)
-            | ServiceError::UnprocessableEntity(_)
+            | ServiceError::TooLarge(_)
+            | ServiceError::WrongFileType(_)
+            | ServiceError::Unusable(_)
     )
 }
 
@@ -353,10 +353,10 @@ mod tests {
             UploadError::coded(UploadErrorCode::UploadAborted, "aborted"),
             UploadError::coded(UploadErrorCode::ChecksumMismatch, "mismatch"),
             UploadError::App(ServiceError::Conflict("conflict".into())),
-            UploadError::App(ServiceError::Forbidden("forbidden".into())),
+            UploadError::App(ServiceError::NotAllowed("forbidden".into())),
             UploadError::App(ServiceError::NotFound("missing".into())),
-            UploadError::App(ServiceError::Gone("expired".into())),
-            UploadError::App(ServiceError::ServiceUnavailable("busy".into())),
+            UploadError::App(ServiceError::Ended("expired".into())),
+            UploadError::App(ServiceError::Unavailable("busy".into())),
             UploadError::App(ServiceError::Internal(anyhow::anyhow!("boom"))),
             UploadError::App(ServiceError::tool(ErrorCode::QuotaExceeded, "quota")),
         ];
@@ -365,11 +365,11 @@ mod tests {
         });
 
         let chargeable = [
-            UploadError::App(ServiceError::BadRequest("bad".into())),
+            UploadError::App(ServiceError::Invalid("bad".into())),
             UploadError::App(ServiceError::from(UsernameError::InvalidCharacters)),
-            UploadError::App(ServiceError::PayloadTooLarge("big".into())),
-            UploadError::App(ServiceError::UnsupportedMediaType("mime".into())),
-            UploadError::App(ServiceError::UnprocessableEntity("invalid".into())),
+            UploadError::App(ServiceError::TooLarge("big".into())),
+            UploadError::App(ServiceError::WrongFileType("mime".into())),
+            UploadError::App(ServiceError::Unusable("invalid".into())),
         ];
         chargeable.into_iter().for_each(|err| {
             assert!(is_chargeable_upload_error(&err), "{err:?}");

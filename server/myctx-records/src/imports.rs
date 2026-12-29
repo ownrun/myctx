@@ -387,7 +387,7 @@ impl ImportLink {
         let note = note.filter(|n| !n.as_str().is_empty());
         let Some(to_id) = to_id else {
             if relation.is_some() || note.is_some() {
-                return Err(ServiceError::BadRequest(
+                return Err(ServiceError::Invalid(
                     "`link_relation` and `link_note` are only valid when `link_to_id` is provided."
                         .to_string(),
                 ));
@@ -412,7 +412,7 @@ impl ImportLink {
     ) -> Result<Option<Self>, ServiceError> {
         if to_id.is_none() {
             if relation.is_some() || note.is_some() {
-                return Err(ServiceError::BadRequest(
+                return Err(ServiceError::Invalid(
                     "`link_relation` and `link_note` are only valid when `link_to_id` is provided."
                         .to_string(),
                 ));

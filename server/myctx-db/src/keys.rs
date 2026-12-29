@@ -52,7 +52,7 @@ impl Keys {
 
     fn key(&self) -> Result<&DatabaseKey, ServiceError> {
         self.0.as_deref().ok_or_else(|| {
-            ServiceError::ServiceUnavailable(
+            ServiceError::Unavailable(
                 "This server has no key for sensitive records and logins. Its administrator can add one with `myctx db migrate`.".into(),
             )
         })

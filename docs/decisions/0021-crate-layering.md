@@ -223,8 +223,7 @@ topics. A test compares it with `cargo metadata` and with the SQL in the code.
   `myctx-options` makes only the options that the server and the owner commands both need, so the
   server does not need `myctx-admin` for them.
 - **Engines have their own errors. Services share one type** in `myctx-caller` that says
-  what happened, with a code. Some of its names still come from HTTP.
-  Only `myctx-routes` and `myctx-mcp` decide how to answer.
+  what happened, with a code. Only `myctx-routes` and `myctx-mcp` decide how to answer.
 - **Each layer has its own tests**, which do not build the layers above. The database tests
   need only `myctx-schema`. The tests of the console with a fake server become
   `myctx-console-tests` and need no server. Helpers move to `*-test-support` crates, so no crate

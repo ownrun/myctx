@@ -376,7 +376,7 @@ pub async fn text_of_contents(
         }
         Err(NoText::NoText) => return Ok(None),
         Err(NoText::Unreadable) => {
-            return Err(ServiceError::ServiceUnavailable(
+            return Err(ServiceError::Unavailable(
                 "The contents of this file cannot be read now.".into(),
             ));
         }

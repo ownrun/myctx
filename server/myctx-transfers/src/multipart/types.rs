@@ -233,7 +233,7 @@ pub fn compute_multipart_framing(
     store: &S3StoreOptions,
 ) -> Result<MultipartFraming, ServiceError> {
     if total_size_bytes > options.max_blob_bytes {
-        return Err(ServiceError::PayloadTooLarge(format!(
+        return Err(ServiceError::TooLarge(format!(
             "File exceeds maximum allowed size of {}.",
             format_bytes(options.max_blob_bytes)
         )));
@@ -449,7 +449,7 @@ pub fn storage_part_error(upload_gone: bool) -> UploadError {
             "Underlying S3 multipart upload no longer exists.",
         )
     } else {
-        ServiceError::ServiceUnavailable(
+        ServiceError::Unavailable(
             "Object storage error while uploading part; please retry this part.".to_string(),
         )
         .into()
@@ -466,15 +466,15 @@ pub fn is_definite_business_rejection(err: &UploadError) -> bool {
         UploadError::Coded { .. } => true,
         UploadError::App(app_err) => match app_err {
             ServiceError::Validation(_)
-            | ServiceError::BadRequest(_)
-            | ServiceError::Unauthorized(_)
-            | ServiceError::Forbidden(_)
+            | ServiceError::Invalid(_)
+            | ServiceError::NotSignedIn(_)
+            | ServiceError::NotAllowed(_)
             | ServiceError::NotFound(_)
-            | ServiceError::Gone(_)
+            | ServiceError::Ended(_)
             | ServiceError::Conflict(_)
-            | ServiceError::PayloadTooLarge(_)
-            | ServiceError::UnsupportedMediaType(_)
-            | ServiceError::UnprocessableEntity(_) => true,
+            | ServiceError::TooLarge(_)
+            | ServiceError::WrongFileType(_)
+            | ServiceError::Unusable(_) => true,
             ServiceError::Tool { code, .. } => !matches!(
                 code,
                 ErrorCode::QueryTimeout
@@ -483,9 +483,9 @@ pub fn is_definite_business_rejection(err: &UploadError) -> bool {
                     | ErrorCode::ApprovalRequired
                     | ErrorCode::PersonRequired
             ),
-            ServiceError::TooManyRequests(_)
-            | ServiceError::BadGateway(_)
-            | ServiceError::ServiceUnavailable(_)
+            ServiceError::LimitReached(_)
+            | ServiceError::OtherSystemFailed(_)
+            | ServiceError::Unavailable(_)
             | ServiceError::Database(_)
             | ServiceError::Io(_)
             | ServiceError::Internal(_) => false,

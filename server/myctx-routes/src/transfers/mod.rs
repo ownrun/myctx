@@ -39,7 +39,7 @@ pub(crate) fn upload_stream_error(
     maximum: u64,
     err: ServiceError,
 ) -> ServiceError {
-    if matches!(err, ServiceError::PayloadTooLarge(_)) && budget.file_limit(maximum) < maximum {
+    if matches!(err, ServiceError::TooLarge(_)) && budget.file_limit(maximum) < maximum {
         return ServiceError::quota_exceeded(QuotaResource::FileBytes);
     }
     err
@@ -55,11 +55,8 @@ mod tests {
     #[test]
     fn upload_stream_error_maps_only_quota_clamped_payload_too_large() {
         let tighter = UploadBudget::with_limits(Some(512), None);
-        let mapped = upload_stream_error(
-            tighter,
-            1024,
-            ServiceError::PayloadTooLarge("too big".to_string()),
-        );
+        let mapped =
+            upload_stream_error(tighter, 1024, ServiceError::TooLarge("too big".to_string()));
         assert_eq!(mapped.code(), ErrorCode::QuotaExceeded);
         assert_eq!(mapped.public_message(), "File storage quota exceeded.");
 
@@ -67,29 +64,29 @@ mod tests {
         let kept_limit = upload_stream_error(
             looser,
             1024,
-            ServiceError::PayloadTooLarge("exceeds server limit".to_string()),
+            ServiceError::TooLarge("exceeds server limit".to_string()),
         );
         assert!(matches!(
             kept_limit,
-            ServiceError::PayloadTooLarge(ref msg) if msg == "exceeds server limit"
+            ServiceError::TooLarge(ref msg) if msg == "exceeds server limit"
         ));
 
         let unlimited = UploadBudget::default();
         let kept_unlimited = upload_stream_error(
             unlimited,
             1024,
-            ServiceError::PayloadTooLarge("exceeds server limit".to_string()),
+            ServiceError::TooLarge("exceeds server limit".to_string()),
         );
-        assert!(matches!(kept_unlimited, ServiceError::PayloadTooLarge(_)));
+        assert!(matches!(kept_unlimited, ServiceError::TooLarge(_)));
 
         let other = upload_stream_error(
             tighter,
             1024,
-            ServiceError::BadRequest("bad framing".to_string()),
+            ServiceError::Invalid("bad framing".to_string()),
         );
         assert!(matches!(
             other,
-            ServiceError::BadRequest(ref msg) if msg == "bad framing"
+            ServiceError::Invalid(ref msg) if msg == "bad framing"
         ));
     }
 }

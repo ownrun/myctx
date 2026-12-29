@@ -50,7 +50,7 @@ pub async fn upload_part(
     if let Some(exact) = body.size_hint().exact()
         && exact > max_part_bytes
     {
-        return Err(ServiceError::PayloadTooLarge(format!(
+        return Err(ServiceError::TooLarge(format!(
             "Part payload exceeds maximum allowed size of {max_part_bytes} bytes."
         ))
         .into());
@@ -65,12 +65,12 @@ pub async fn upload_part(
 
 fn map_part_body_error(err: axum::Error, max_part_bytes: u64) -> ServiceError {
     if super::is_body_limit(&err) {
-        return ServiceError::PayloadTooLarge(format!(
+        return ServiceError::TooLarge(format!(
             "Part exceeds maximum allowed size of {}.",
             format_bytes(max_part_bytes)
         ));
     }
-    ServiceError::BadRequest(format!("Part upload stream interrupted: {err}"))
+    ServiceError::Invalid(format!("Part upload stream interrupted: {err}"))
 }
 
 #[cfg(test)]
@@ -84,12 +84,12 @@ mod tests {
         };
         assert!(matches!(
             map_part_body_error(axum::Error::new(limit), 1),
-            ServiceError::PayloadTooLarge(_)
+            ServiceError::TooLarge(_)
         ));
         let interrupted = std::io::Error::other("length limit exceeded");
         assert!(matches!(
             map_part_body_error(axum::Error::new(interrupted), 1),
-            ServiceError::BadRequest(_)
+            ServiceError::Invalid(_)
         ));
         Ok(())
     }
@@ -108,7 +108,7 @@ mod tests {
 
     #[test]
     fn busy_part_response_includes_retry_after() {
-        let resp = multipart_error_response(ServiceError::ServiceUnavailable("retry".to_string()));
+        let resp = multipart_error_response(ServiceError::Unavailable("retry".to_string()));
         assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(
             resp.headers()

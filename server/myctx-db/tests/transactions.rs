@@ -134,7 +134,7 @@ async fn a_transaction_knows_who_asks_and_a_read_changes_nothing() -> Result<()>
                         .execute(&mut **tx)
                         .await
                         .map_err(myctx_db::from_sqlx)?;
-                    Err(ServiceError::BadRequest("no".into()))
+                    Err(ServiceError::Invalid("no".into()))
                 })
             })
             .await;

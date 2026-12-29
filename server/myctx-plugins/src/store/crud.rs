@@ -224,7 +224,7 @@ pub async fn create_plugin_with_limit(
         enabled,
     } = change;
     let LoginChange::New(login) = login else {
-        return Err(ServiceError::BadRequest(
+        return Err(ServiceError::Invalid(
             "New plugins require credentials matching the kind of plugin.".into(),
         ));
     };
@@ -248,7 +248,7 @@ pub async fn create_plugin_with_limit(
         .map_err(from_sqlx)?;
 
     if current_count as usize >= max_plugins_per_user {
-        return Err(ServiceError::BadRequest(format!(
+        return Err(ServiceError::Invalid(format!(
             "Plugin limit reached (max {max_plugins_per_user} plugins per user)."
         )));
     }
@@ -311,7 +311,7 @@ fn kept_login(
         .accounts()
         .map(|accounts| (accounts, account.unwrap_or_default().trim()));
     if account.as_ref().is_some_and(|(_, name)| name.is_empty()) {
-        return Err(ServiceError::BadRequest(
+        return Err(ServiceError::Invalid(
             "Username must not be empty.".to_string(),
         ));
     }
@@ -320,7 +320,7 @@ fn kept_login(
         .and_then(|login| system.check_login(&login).map_err(service_error))
         .map_err(|err| {
             tracing::warn!(plugin_id = %binding.place().plugin, error = ?err, "failed to open the saved login");
-            ServiceError::BadRequest(system.wording().login_lost.to_string())
+            ServiceError::Invalid(system.wording().login_lost.to_string())
         })?;
     match account {
         Some((accounts, name)) => accounts.rename(&login, name).map_err(service_error),
@@ -368,7 +368,7 @@ pub async fn update_plugin_tx(
     let owner_user_id: UserId = existing_row.entity_uuid("owner_user_id")?;
     let existing_kind: PluginKind = existing_row.validated("kind")?;
     if existing_kind != kind {
-        return Err(ServiceError::BadRequest(
+        return Err(ServiceError::Invalid(
             "Cannot change the kind of a plugin.".to_string(),
         ));
     }
@@ -393,7 +393,7 @@ pub async fn update_plugin_tx(
         LoginChange::New(login) => system.check_login(&login).map_err(service_error)?,
         // Otherwise a new address could send the saved login to somebody else.
         LoginChange::Keep { .. } if endpoint_changed => {
-            return Err(ServiceError::BadRequest(
+            return Err(ServiceError::Invalid(
                 system.wording().login_for_other_server.to_string(),
             ));
         }

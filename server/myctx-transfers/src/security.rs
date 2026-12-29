@@ -23,7 +23,7 @@ pub fn resolve_upload_mime(
         let trimmed = raw.trim();
         if !trimmed.is_empty() {
             let normalized = MimeType::from_header(trimmed).map_err(|_invalid| {
-                ServiceError::BadRequest(
+                ServiceError::Invalid(
                     "Invalid mime_type format (expected lowercase type/subtype such as application/pdf or text/plain)."
                         .to_string(),
                 )
@@ -78,7 +78,7 @@ pub fn enforce_upload_mime_policy(
         let sniff_ok = sniff_mime(prefix).is_some_and(|s| s.mime == resolved_mime)
             && is_inline_preview_allowed(&resolved_mime);
         if !sniff_ok {
-            return Err(ServiceError::UnsupportedMediaType(
+            return Err(ServiceError::WrongFileType(
                 "Unsupported file type. Allowed formats: PDF, JPEG, PNG, GIF, WebP, HEIC."
                     .to_string(),
             ));
@@ -154,10 +154,10 @@ mod tests {
             resolve_upload_mime(None, plain, false)?,
             "application/octet-stream"
         );
-        // Malformed explicit MIME rejected with BadRequest
+        // Malformed explicit MIME rejected with `Invalid`
         assert!(matches!(
             resolve_upload_mime(Some("not a mime"), plain, false),
-            Err(ServiceError::BadRequest(_))
+            Err(ServiceError::Invalid(_))
         ));
         Ok(())
     }
@@ -201,7 +201,7 @@ mod tests {
         let plain_prefix = b"just plain text without magic";
         assert!(matches!(
             resolve_and_enforce_upload_policy("notes.txt", Some("text/plain"), plain_prefix, true),
-            Err(ServiceError::UnsupportedMediaType(_))
+            Err(ServiceError::WrongFileType(_))
         ));
         let (txt_name, txt_mime) = resolve_and_enforce_upload_policy(
             "notes.txt",

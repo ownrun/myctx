@@ -56,13 +56,13 @@ async fn bounded_description_reads_empty_and_rejects_oversized() -> anyhow::Resu
         .await?
         .err()
         .context("oversized description must fail")?;
-    assert!(matches!(err, ServiceError::PayloadTooLarge(_)));
+    assert!(matches!(err, ServiceError::TooLarge(_)));
     Ok(())
 }
 
 #[tokio::test]
 async fn upload_error_response_maps_read_only_forbidden_to_403_html() -> anyhow::Result<()> {
-    let resp = upload_error_response(ServiceError::Forbidden(
+    let resp = upload_error_response(ServiceError::NotAllowed(
         "You have read-only access to this document and cannot attach files.".to_string(),
     ));
     assert_eq!(resp.status(), StatusCode::FORBIDDEN);
@@ -88,14 +88,14 @@ async fn stage_raw_body_stream_rejects_empty_and_oversized_and_streams_blob() ->
         .await
         .err()
         .context("empty body must fail")?;
-    assert!(matches!(err_empty, ServiceError::BadRequest(_)));
+    assert!(matches!(err_empty, ServiceError::Invalid(_)));
 
     // 2. Oversized body -> 413 PayloadTooLarge and zero blobs written
     let err_big = stage_raw_body_stream(&store, Body::from(vec![b'A'; 2048]), "big", None, 1024)
         .await
         .err()
         .context("oversized body must fail")?;
-    assert!(matches!(err_big, ServiceError::PayloadTooLarge(_)));
+    assert!(matches!(err_big, ServiceError::TooLarge(_)));
     assert!(local_blobs.list_all_local().await?.is_empty());
 
     // 3. Valid PDF with curl default Content-Type -> upgrades MIME to application/pdf & stores blob

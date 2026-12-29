@@ -65,18 +65,18 @@ impl HttpError for ServiceError {
                 ErrorCode::QueryTimeout | ErrorCode::LockTimeout => StatusCode::SERVICE_UNAVAILABLE,
                 ErrorCode::InternalError => StatusCode::INTERNAL_SERVER_ERROR,
             },
-            Self::Validation(_) | Self::BadRequest(_) => StatusCode::BAD_REQUEST,
-            Self::Unauthorized(_) => StatusCode::UNAUTHORIZED,
-            Self::Forbidden(_) => StatusCode::FORBIDDEN,
+            Self::Validation(_) | Self::Invalid(_) => StatusCode::BAD_REQUEST,
+            Self::NotSignedIn(_) => StatusCode::UNAUTHORIZED,
+            Self::NotAllowed(_) => StatusCode::FORBIDDEN,
             Self::NotFound(_) => StatusCode::NOT_FOUND,
-            Self::Gone(_) => StatusCode::GONE,
+            Self::Ended(_) => StatusCode::GONE,
             Self::Conflict(_) => StatusCode::CONFLICT,
-            Self::PayloadTooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
-            Self::UnsupportedMediaType(_) => StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            Self::UnprocessableEntity(_) => StatusCode::UNPROCESSABLE_ENTITY,
-            Self::TooManyRequests(_) => StatusCode::TOO_MANY_REQUESTS,
-            Self::BadGateway(_) => StatusCode::BAD_GATEWAY,
-            Self::ServiceUnavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
+            Self::TooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
+            Self::WrongFileType(_) => StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            Self::Unusable(_) => StatusCode::UNPROCESSABLE_ENTITY,
+            Self::LimitReached(_) => StatusCode::TOO_MANY_REQUESTS,
+            Self::OtherSystemFailed(_) => StatusCode::BAD_GATEWAY,
+            Self::Unavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
             Self::Database(_) | Self::Io(_) | Self::Internal(_) => {
                 StatusCode::INTERNAL_SERVER_ERROR
             }
@@ -257,7 +257,7 @@ mod tests {
 
     #[tokio::test]
     async fn upload_and_gone_errors_serialize_status_headers_and_fields() -> anyhow::Result<()> {
-        let gone = ServiceError::Gone("Upload session has expired.".to_string());
+        let gone = ServiceError::Ended("Upload session has expired.".to_string());
         assert_eq!(gone.status_code(), StatusCode::GONE);
         let gone_resp = gone.into_response();
         assert_eq!(gone_resp.status(), StatusCode::GONE);
@@ -407,12 +407,12 @@ mod tests {
     #[test]
     fn blob_errors_convert_to_expected_app_error_status_and_error_code() -> anyhow::Result<()> {
         let bad_req: ServiceError = BlobError::BadRequest("bad blob uri".to_string()).into();
-        assert!(matches!(bad_req, ServiceError::BadRequest(ref m) if m == "bad blob uri"));
+        assert!(matches!(bad_req, ServiceError::Invalid(ref m) if m == "bad blob uri"));
         assert_eq!(bad_req.status_code(), StatusCode::BAD_REQUEST);
         assert_eq!(bad_req.code(), ErrorCode::InvalidInput);
 
         let forbidden: ServiceError = BlobError::Forbidden("store read-only".to_string()).into();
-        assert!(matches!(forbidden, ServiceError::Forbidden(ref m) if m == "store read-only"));
+        assert!(matches!(forbidden, ServiceError::NotAllowed(ref m) if m == "store read-only"));
         assert_eq!(forbidden.status_code(), StatusCode::FORBIDDEN);
         assert_eq!(forbidden.code(), ErrorCode::SpaceAccessDenied);
 
@@ -423,7 +423,7 @@ mod tests {
 
         let too_large: ServiceError =
             BlobError::PayloadTooLarge("exceeds limit".to_string()).into();
-        assert!(matches!(too_large, ServiceError::PayloadTooLarge(ref m) if m == "exceeds limit"));
+        assert!(matches!(too_large, ServiceError::TooLarge(ref m) if m == "exceeds limit"));
         assert_eq!(too_large.status_code(), StatusCode::PAYLOAD_TOO_LARGE);
         assert_eq!(too_large.code(), ErrorCode::InvalidInput);
 
@@ -443,7 +443,7 @@ mod tests {
             .err()
             .ok_or_else(|| anyhow::anyhow!("invalid blob URI must error"))?
             .into();
-        assert!(matches!(parse_err, ServiceError::BadRequest(_)));
+        assert!(matches!(parse_err, ServiceError::Invalid(_)));
         assert_eq!(parse_err.status_code(), StatusCode::BAD_REQUEST);
         Ok(())
     }

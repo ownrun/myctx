@@ -497,7 +497,7 @@ impl OAuthState {
         identity_id: &str,
     ) -> std::result::Result<(), ServiceError> {
         let Some((issuer, subject)) = decode_identity_id(identity_id) else {
-            return Err(ServiceError::BadRequest(
+            return Err(ServiceError::Invalid(
                 "Invalid identity identifier.".to_string(),
             ));
         };

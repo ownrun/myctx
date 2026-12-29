@@ -34,12 +34,12 @@ fn validate_email_search_term(
         return Ok(None);
     }
     if trimmed.chars().any(char::is_control) {
-        return Err(ServiceError::BadRequest(format!(
+        return Err(ServiceError::Invalid(format!(
             "Invalid `{field_name}`: control characters (including CR/LF) are not allowed."
         )));
     }
     if trimmed.chars().count() > MAX_EMAIL_SEARCH_TERM_CHARS {
-        return Err(ServiceError::BadRequest(format!(
+        return Err(ServiceError::Invalid(format!(
             "`{field_name}` exceeds maximum length of {MAX_EMAIL_SEARCH_TERM_CHARS} characters."
         )));
     }
@@ -67,7 +67,7 @@ pub fn parse_item_search(payload: ItemSearchPayload) -> Result<EmailFeedRequest,
 
 fn normalize_attachment_indices(mut indices: Vec<usize>) -> Result<Vec<usize>, ServiceError> {
     if indices.len() > MAX_EMAIL_IMPORT_ATTACHMENT_INDICES {
-        return Err(ServiceError::BadRequest(format!(
+        return Err(ServiceError::Invalid(format!(
             "Too many `attachment_indices`: maximum is {MAX_EMAIL_IMPORT_ATTACHMENT_INDICES}."
         )));
     }

@@ -202,7 +202,7 @@ impl<'a> FileLinks<'a> {
             token,
             expiry
                 .ok_or_else(|| {
-                    ServiceError::TooManyRequests(
+                    ServiceError::LimitReached(
                         "File link limit reached. Please retry shortly.".into(),
                     )
                 })?

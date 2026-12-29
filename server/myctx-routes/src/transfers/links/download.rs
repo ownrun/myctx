@@ -26,7 +26,7 @@ pub async fn program_download(
         .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
         .map(|(_, token)| token.trim());
     let (Some(token), false) = (token, headers.contains_key(header::ORIGIN)) else {
-        return ServiceError::Forbidden(
+        return ServiceError::NotAllowed(
             "Send the download token in the Authorization header, without Origin.".to_string(),
         )
         .into_response();
