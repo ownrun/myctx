@@ -10,6 +10,14 @@ use myctx_email::{
     normalize_message_id_token, normalize_thread_subject, parse_rfc5322_with_summary,
     short_sender_name, subject_has_reply_or_forward_prefix,
 };
+use myctx_plugin_imap::{
+    ImapCredentials, ImapMessageFetchRef, ImapSearchHit, ImapSearchRequest, ThreadIdMember,
+    compute_external_key, compute_external_key_from_message_id,
+    compute_thread_id_for_sorted_members, keys_of_message,
+};
+use myctx_plugin_paperless::{
+    PaperlessCredentials, format_paperless_external_key, format_paperless_external_uri,
+};
 use myctx_types::{
     AuthScope, ExternalKey, ImapFolder, ImapUidValidity, RecordUuid, SourceName, SourceUuid,
     SpaceName, UserId,
@@ -21,20 +29,15 @@ use super::cache::{
     CachedFeedPayload, ExistingDocumentInfo, FeedCacheKey, RawFeedHit, RawFeedHitPayload,
     RawImapMember,
 };
-use super::import::require_original_in_tx;
+use super::import::{parse_thread_message_keys_from_header, require_original_in_tx};
 use super::types::{
     EmailFeedCounts, EmailFeedHit, EmailFeedOutcome, EmailFeedRequest, EmailFeedSourceStatus,
     EmailImportStatus, EmailThreadMember, GetEmailOutcome, SearchEmailHit, SearchEmailsOutcome,
 };
-use crate::crypto::{ImapCredentials, PaperlessCredentials};
-use crate::email::{
-    ThreadIdMember, compute_external_key, compute_external_key_from_message_id,
-    compute_thread_id_for_sorted_members, keys_of_message, parse_thread_message_keys_from_header,
-};
-use crate::imap::{ImapMessageFetchRef, ImapSearchHit, ImapSearchRequest};
+use crate::error::service_error;
 use crate::store::{
-    PaperlessSourceConfig, SourceConfig, SourceKind, SourceRecord, format_paperless_external_key,
-    format_paperless_external_uri, get_user_source, list_dismissed_keys, list_user_sources,
+    PaperlessSourceConfig, SourceConfig, SourceKind, SourceRecord, get_user_source,
+    list_dismissed_keys, list_user_sources,
 };
 
 const MAX_FEED_CONCURRENT_SOURCES: usize = 4;
@@ -491,6 +494,7 @@ impl SourceSyncEngine {
                 &self.options.allowed_private_hosts,
             )
             .await
+            .map_err(service_error)
         {
             Ok(raw) => {
                 let source_has_more = raw.total_matches > raw.messages.len();
@@ -585,6 +589,7 @@ impl SourceSyncEngine {
                 &self.options.allowed_private_hosts,
             )
             .await
+            .map_err(service_error)
         {
             Ok(list) => {
                 let raw_hits: Vec<RawFeedHit> = list
@@ -666,7 +671,8 @@ impl SourceSyncEngine {
                 &effective_req,
                 &self.options.allowed_private_hosts,
             )
-            .await?;
+            .await
+            .map_err(service_error)?;
 
         let query_opt = effective_req
             .query
@@ -757,7 +763,8 @@ impl SourceSyncEngine {
                 self.options.max_message_bytes,
                 &self.options.allowed_private_hosts,
             )
-            .await?;
+            .await
+            .map_err(service_error)?;
 
         let max_attachment_bytes = self.max_attachment_bytes();
         let raw_bytes = fetched.raw_rfc822;

@@ -27,7 +27,7 @@ fn source_view_serializes_expected_fields_without_credentials() -> anyhow::Resul
             tls_mode: ImapTlsMode::Implicit,
             folders: vec![ImapFolder::try_new("INBOX")?],
             default_tags: vec!["email".to_string(), "personal".to_string()],
-            sender_rules: parse_sender_rules_lines("school-portal.example=school")?,
+            sender_rules: parse_sender_rules_lines("school-portal.example=school"),
             only_matching_rules: false,
             save_attachments: true,
             max_initial_messages: 50,

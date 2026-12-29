@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
 
 use jiff::Timestamp;
@@ -8,6 +8,10 @@ use myctx_db::tx::UserTx;
 use myctx_db::{Keys, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 use myctx_email::{
     AttachmentSelection, ParseEmailWithSelectionError, ParsedEmail, parse_rfc5322_with_selection,
+};
+use myctx_plugin_imap::{
+    EmailSource, PreparedEmailDocument, prepare_email_document_for_import,
+    prepare_email_thread_document_for_import,
 };
 use myctx_records::quotas::{UploadTarget, upload_budget};
 use myctx_transfers::upload::add_blob;
@@ -26,10 +30,7 @@ use super::types::{
 };
 use super::{SYNC_ACTOR, SourceSyncEngine};
 use crate::Connections;
-use crate::email::{
-    EmailSource, PreparedEmailDocument, parse_thread_message_keys_from_header,
-    prepare_email_document_for_import, prepare_email_thread_document_for_import,
-};
+use crate::error::service_error;
 use crate::store::{SourceAuditAction, SourceAuditActor};
 
 const MAX_ATTACHMENT_INDICES: usize = 64;
@@ -93,7 +94,8 @@ impl SourceSyncEngine {
                 self.options.max_message_bytes,
                 &self.options.allowed_private_hosts,
             )
-            .await?;
+            .await
+            .map_err(service_error)?;
 
         let save_attachments = req.save_attachments;
         let max_attachment_bytes = self.max_attachment_bytes();
@@ -257,7 +259,8 @@ impl SourceSyncEngine {
                 self.options.max_message_bytes,
                 &self.options.allowed_private_hosts,
             )
-            .await?;
+            .await
+            .map_err(service_error)?;
 
         let max_attachment_bytes = self.max_attachment_bytes();
         let save_attachments = req.save_attachments;
@@ -523,6 +526,22 @@ impl SourceSyncEngine {
         }
         Ok(outcome)
     }
+}
+
+/// Extract the covered individual member `external_key`s recorded in an imported thread
+/// document's Markdown header (`- **Message-Keys:** ...`).
+pub(super) fn parse_thread_message_keys_from_header(header_snippet: &str) -> HashSet<String> {
+    let mut seen = HashSet::new();
+    header_snippet
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("- **Message-Keys:**"))
+        .into_iter()
+        .flat_map(|rest| rest.split([',', ' ', '\t']))
+        .map(|raw_token| raw_token.trim().trim_matches('`').trim())
+        .filter(|token| token.starts_with("email:") && token.len() == 63 && seen.insert(*token))
+        .take(64)
+        .map(str::to_string)
+        .collect()
 }
 
 /// The attachments that an import leaves out because the caller may not add files there.
@@ -1523,6 +1542,20 @@ mod tests {
     use myctx_types::{BlobRef, Sha256Hex};
 
     use super::*;
+
+    #[test]
+    fn saved_messages_are_read_from_their_line_only() {
+        let key = |n: u8| format!("email:{}", format!("{n:x}").repeat(57));
+        let text = format!(
+            "# Lease\n- **Message-Keys:** `{}`, `{}`, `email:short`\n\n{}\n",
+            key(1),
+            key(2),
+            key(3)
+        );
+        let saved = parse_thread_message_keys_from_header(&text);
+        assert_eq!(saved, HashSet::from([key(1), key(2)]));
+        assert!(parse_thread_message_keys_from_header("# Lease").is_empty());
+    }
 
     /// Both record the contents first. The document of a mail holds the counters of the quota, which the upload
     /// needs next.

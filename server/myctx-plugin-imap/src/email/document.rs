@@ -5,7 +5,7 @@ use sha2::{Digest as _, Sha256};
 
 use super::EmailSource;
 use super::thread::keys_of_message;
-use crate::store::{ImapSourceConfig, SenderRule};
+use crate::settings::{ImapSourceConfig, SenderRule};
 
 // Part of the persisted fallback key format, independent of the displayed title.
 pub const KEY_SUBJECT_CHARS: usize = 200;
@@ -65,7 +65,7 @@ pub fn merge_email_tags<'a>(
     )
 }
 
-/// Evaluate sender/subject rules and build the final Markdown document for `context.records`.
+/// Evaluate sender/subject rules and build the final Markdown document.
 /// Returns `None` when `config.only_matching_rules` is `true` and no rule matched.
 pub fn prepare_email_document(
     source: EmailSource<'_>,

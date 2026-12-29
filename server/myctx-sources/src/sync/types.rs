@@ -5,6 +5,7 @@ use jiff::Timestamp;
 use jiff::civil::Date;
 use myctx_caller::ServiceError;
 use myctx_email::EmailAttachmentMeta;
+use myctx_plugin_imap::ImapMessageFetchRef;
 use myctx_types::{
     AuditReason, DocumentTitle, ExternalKey, ImapFolder, ImapUid, ImapUidValidity, LinkRelation,
     MAX_THREAD_IMPORT_MESSAGES, PaperlessDocId, RecordPrefix, RecordUuid, ShortDescription,
@@ -14,7 +15,6 @@ pub use myctx_types::{EmailImportStatus, ImportEmailStatus};
 use serde::Serialize;
 
 use super::SourceSyncEngine;
-use crate::imap::ImapMessageFetchRef;
 use crate::store::{SourceAuditActor, SourceKind};
 
 /// Runtime handle to enabled external source services (sync engine).

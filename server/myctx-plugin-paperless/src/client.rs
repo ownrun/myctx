@@ -5,27 +5,26 @@ use std::time::Duration;
 use jiff::Timestamp;
 use jiff::civil::DateTime;
 use jiff::tz::TimeZone;
-use myctx_caller::ServiceError;
 use myctx_outbound::resolve_public_host;
+use myctx_plugin_api::PluginError;
 use myctx_types::mime::enforce_mime_extension;
 use myctx_types::{
     BoxFuture, DocumentTitle, ExternalKey, PaperlessDocId, SourceUuid, Tag, UploadFilename,
+    ValidationError,
 };
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_DISPOSITION, HeaderValue};
 use serde::{Deserialize, Serialize};
 use tokio::time::timeout;
 use url::Url;
 
-use crate::crypto::PaperlessCredentials;
-use crate::store::{
-    PaperlessSourceConfig, format_paperless_external_key, format_paperless_external_uri,
-};
+use crate::login::PaperlessCredentials;
+use crate::settings::PaperlessSourceConfig;
 
 const PAPERLESS_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const PAPERLESS_TOTAL_TIMEOUT: Duration = Duration::from_secs(30);
 /// Hard cap on Paperless JSON API responses (`4 MiB`).
 pub const MAX_PAPERLESS_JSON_BYTES: usize = 4 * 1024 * 1024;
-/// Hard cap on downloaded Paperless PDF bytes (`25 MiB`, matching `context.record_versions` inline cap).
+/// Hard cap on downloaded Paperless PDF bytes (`25 MiB`).
 pub const MAX_PAPERLESS_PDF_BYTES: usize = 25 * 1024 * 1024;
 const MAX_PAPERLESS_URL_CHARS: usize = 512;
 const MAX_PAPERLESS_LIST_LIMIT: usize = 50;
@@ -80,7 +79,7 @@ pub struct PaperlessDownloadedPdf {
     pub bytes: Vec<u8>,
 }
 
-/// Prepared `context.records` + `context.record_versions` payload for importing a Paperless-ngx document.
+/// The document of ours that a Paperless-ngx document becomes.
 #[derive(Debug, Clone)]
 pub struct PreparedPaperlessDocument {
     pub ocr: String,
@@ -100,7 +99,7 @@ pub trait PaperlessTransport: Send + Sync {
         cfg: &'a PaperlessSourceConfig,
         creds: &'a PaperlessCredentials,
         allowed_private_hosts: &'a [String],
-    ) -> BoxFuture<'a, Result<PaperlessTestResult, ServiceError>>;
+    ) -> BoxFuture<'a, Result<PaperlessTestResult, PluginError>>;
 
     fn list_documents<'a>(
         &'a self,
@@ -109,7 +108,7 @@ pub trait PaperlessTransport: Send + Sync {
         query: Option<&'a str>,
         limit: usize,
         allowed_private_hosts: &'a [String],
-    ) -> BoxFuture<'a, Result<PaperlessListResult, ServiceError>>;
+    ) -> BoxFuture<'a, Result<PaperlessListResult, PluginError>>;
 
     fn get_document<'a>(
         &'a self,
@@ -117,7 +116,7 @@ pub trait PaperlessTransport: Send + Sync {
         creds: &'a PaperlessCredentials,
         doc_id: PaperlessDocId,
         allowed_private_hosts: &'a [String],
-    ) -> BoxFuture<'a, Result<PaperlessDocumentDetail, ServiceError>>;
+    ) -> BoxFuture<'a, Result<PaperlessDocumentDetail, PluginError>>;
 
     fn download_document_pdf<'a>(
         &'a self,
@@ -125,7 +124,7 @@ pub trait PaperlessTransport: Send + Sync {
         creds: &'a PaperlessCredentials,
         doc_id: PaperlessDocId,
         allowed_private_hosts: &'a [String],
-    ) -> BoxFuture<'a, Result<PaperlessDownloadedPdf, ServiceError>>;
+    ) -> BoxFuture<'a, Result<PaperlessDownloadedPdf, PluginError>>;
 }
 
 /// Production Paperless-ngx HTTP/REST client with SSRF IP pinning, no redirects, and strict caps.
@@ -136,7 +135,7 @@ async fn build_paperless_session(
     cfg: &PaperlessSourceConfig,
     creds: &PaperlessCredentials,
     allowed_private_hosts: &[String],
-) -> Result<(String, reqwest::Client, HeaderValue), ServiceError> {
+) -> Result<(String, reqwest::Client, HeaderValue), PluginError> {
     let base = validate_and_normalize_base_url(&cfg.base_url)?;
     let client = build_pinned_client(&base, allowed_private_hosts).await?;
     let auth = build_auth_header(creds)?;
@@ -149,7 +148,7 @@ impl PaperlessTransport for LivePaperlessTransport {
         cfg: &'a PaperlessSourceConfig,
         creds: &'a PaperlessCredentials,
         allowed_private_hosts: &'a [String],
-    ) -> BoxFuture<'a, Result<PaperlessTestResult, ServiceError>> {
+    ) -> BoxFuture<'a, Result<PaperlessTestResult, PluginError>> {
         Box::pin(async move {
             let (base, client, auth) =
                 build_paperless_session(cfg, creds, allowed_private_hosts).await?;
@@ -158,7 +157,7 @@ impl PaperlessTransport for LivePaperlessTransport {
             let docs_bytes = fetch_json_bytes(&client, &docs_url, &auth).await?;
             let docs_page: PaperlessPage<RawPaperlessDoc> = serde_json::from_slice(&docs_bytes)
                 .map_err(|_may_contain_content| {
-                    ServiceError::BadGateway(
+                    PluginError::Unavailable(
                         "Paperless-ngx returned an unexpected documents response.".to_string(),
                     )
                 })?;
@@ -182,7 +181,7 @@ impl PaperlessTransport for LivePaperlessTransport {
         query: Option<&'a str>,
         limit: usize,
         allowed_private_hosts: &'a [String],
-    ) -> BoxFuture<'a, Result<PaperlessListResult, ServiceError>> {
+    ) -> BoxFuture<'a, Result<PaperlessListResult, PluginError>> {
         Box::pin(async move {
             let (base, client, auth) =
                 build_paperless_session(cfg, creds, allowed_private_hosts).await?;
@@ -202,7 +201,7 @@ impl PaperlessTransport for LivePaperlessTransport {
                 Some(fetch_tags(&client, &base, &auth, None).await?)
             };
             let mut url = Url::parse(&format!("{base}/api/documents/")).map_err(|_not_a_url| {
-                ServiceError::BadRequest("Invalid Paperless-ngx server URL.".to_string())
+                PluginError::Invalid("Invalid Paperless-ngx server URL.".to_string())
             })?;
             {
                 let mut pairs = url.query_pairs_mut();
@@ -244,7 +243,7 @@ impl PaperlessTransport for LivePaperlessTransport {
             let types_map = names_or_empty("document_types", types_res);
             let page: PaperlessPage<RawPaperlessDoc> =
                 serde_json::from_slice(&raw_bytes).map_err(|_may_contain_content| {
-                    ServiceError::BadGateway(
+                    PluginError::Unavailable(
                         "Paperless-ngx returned an unexpected documents list response.".to_string(),
                     )
                 })?;
@@ -263,7 +262,7 @@ impl PaperlessTransport for LivePaperlessTransport {
             let mut documents = Vec::with_capacity(page.results.len());
             page.results
                 .into_iter()
-                .try_for_each(|raw| -> Result<(), ServiceError> {
+                .try_for_each(|raw| -> Result<(), PluginError> {
                     let summary = map_raw_summary(raw, &corr_map, &types_map, &tags_map)?;
                     if !wanted_tags.is_empty()
                         && !summary
@@ -292,7 +291,7 @@ impl PaperlessTransport for LivePaperlessTransport {
         creds: &'a PaperlessCredentials,
         doc_id: PaperlessDocId,
         allowed_private_hosts: &'a [String],
-    ) -> BoxFuture<'a, Result<PaperlessDocumentDetail, ServiceError>> {
+    ) -> BoxFuture<'a, Result<PaperlessDocumentDetail, PluginError>> {
         Box::pin(async move {
             let (base, client, auth) =
                 build_paperless_session(cfg, creds, allowed_private_hosts).await?;
@@ -307,7 +306,7 @@ impl PaperlessTransport for LivePaperlessTransport {
             let doc_bytes = doc_bytes_res?;
             let raw: RawPaperlessDoc =
                 serde_json::from_slice(&doc_bytes).map_err(|_may_contain_content| {
-                    ServiceError::BadGateway(
+                    PluginError::Unavailable(
                         "Paperless-ngx returned an unexpected document detail response."
                             .to_string(),
                     )
@@ -328,7 +327,7 @@ impl PaperlessTransport for LivePaperlessTransport {
         creds: &'a PaperlessCredentials,
         doc_id: PaperlessDocId,
         allowed_private_hosts: &'a [String],
-    ) -> BoxFuture<'a, Result<PaperlessDownloadedPdf, ServiceError>> {
+    ) -> BoxFuture<'a, Result<PaperlessDownloadedPdf, PluginError>> {
         Box::pin(async move {
             let (base, client, auth) =
                 build_paperless_session(cfg, creds, allowed_private_hosts).await?;
@@ -354,7 +353,7 @@ impl PaperlessTransport for LivePaperlessTransport {
                 read_bounded_body(resp, MAX_PAPERLESS_PDF_BYTES, "Paperless PDF download").await?;
 
             if !bytes.starts_with(b"%PDF-") {
-                return Err(ServiceError::UnprocessableEntity(
+                return Err(PluginError::WrongFile(
                     "Downloaded Paperless file is not a valid PDF document (missing %PDF- header)."
                         .to_string(),
                 ));
@@ -371,49 +370,49 @@ impl PaperlessTransport for LivePaperlessTransport {
 /// - non-empty host
 /// - no username/password userinfo, query string, or fragment
 /// - trimmed trailing `/`
-pub fn validate_and_normalize_base_url(raw: &str) -> Result<String, ServiceError> {
+pub fn validate_and_normalize_base_url(raw: &str) -> Result<String, PluginError> {
     let trimmed = raw.trim();
     if trimmed.is_empty()
         || trimmed.chars().count() > MAX_PAPERLESS_URL_CHARS
         || trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
     {
-        return Err(ServiceError::BadRequest(
+        return Err(PluginError::Invalid(
             "Paperless server URL must be a valid http:// or https:// URL without whitespace or control characters."
                 .to_string(),
         ));
     }
 
     let parsed = Url::parse(trimmed).map_err(|_not_a_url| {
-        ServiceError::BadRequest(
+        PluginError::Invalid(
             "Paperless server URL must be a valid http:// or https:// URL.".to_string(),
         )
     })?;
 
     if !matches!(parsed.scheme(), "http" | "https") {
-        return Err(ServiceError::BadRequest(
+        return Err(PluginError::Invalid(
             "Paperless server URL must use http:// or https://.".to_string(),
         ));
     }
 
     let Some(host) = parsed.host_str() else {
-        return Err(ServiceError::BadRequest(
+        return Err(PluginError::Invalid(
             "Paperless server URL must include a hostname.".to_string(),
         ));
     };
     if host.is_empty() {
-        return Err(ServiceError::BadRequest(
+        return Err(PluginError::Invalid(
             "Paperless server URL must include a hostname.".to_string(),
         ));
     }
 
     if !parsed.username().is_empty() || parsed.password().is_some() {
-        return Err(ServiceError::BadRequest(
+        return Err(PluginError::Invalid(
             "Paperless server URL must not contain embedded credentials.".to_string(),
         ));
     }
 
     if parsed.query().is_some() || parsed.fragment().is_some() {
-        return Err(ServiceError::BadRequest(
+        return Err(PluginError::Invalid(
             "Paperless server URL must not contain query parameters or fragments.".to_string(),
         ));
     }
@@ -426,27 +425,25 @@ pub fn validate_and_normalize_base_url(raw: &str) -> Result<String, ServiceError
 async fn build_pinned_client(
     base_url: &str,
     allowed_private_hosts: &[String],
-) -> Result<reqwest::Client, ServiceError> {
+) -> Result<reqwest::Client, PluginError> {
     let parsed = Url::parse(base_url).map_err(|_not_a_url| {
-        ServiceError::BadRequest("Paperless server URL must be a valid URL.".to_string())
+        PluginError::Invalid("Paperless server URL must be a valid URL.".to_string())
     })?;
     let host = parsed
         .host_str()
-        .ok_or_else(|| {
-            ServiceError::BadRequest("Paperless server URL must include a host.".into())
-        })?
+        .ok_or_else(|| PluginError::Invalid("Paperless server URL must include a host.".into()))?
         .trim_matches(['[', ']']);
-    let port = parsed.port_or_known_default().ok_or_else(|| {
-        ServiceError::BadRequest("Paperless server URL has no valid port.".into())
-    })?;
+    let port = parsed
+        .port_or_known_default()
+        .ok_or_else(|| PluginError::Invalid("Paperless server URL has no valid port.".into()))?;
     let addrs = resolve_public_host(host, port, allowed_private_hosts, PAPERLESS_CONNECT_TIMEOUT)
         .await
-        .map_err(|e| ServiceError::BadGateway(format!("Paperless connection failed: {e}.")))?;
+        .map_err(|e| PluginError::Unavailable(format!("Paperless connection failed: {e}.")))?;
     pinned_client(host, &addrs)
 }
 
 /// The client connects only to `addrs`, so a later DNS answer cannot redirect it.
-fn pinned_client(host: &str, addrs: &[SocketAddr]) -> Result<reqwest::Client, ServiceError> {
+fn pinned_client(host: &str, addrs: &[SocketAddr]) -> Result<reqwest::Client, PluginError> {
     let mut builder = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(PAPERLESS_CONNECT_TIMEOUT)
@@ -459,7 +456,7 @@ fn pinned_client(host: &str, addrs: &[SocketAddr]) -> Result<reqwest::Client, Se
 
     builder.build().map_err(|e| {
         tracing::error!(error = %e, "failed constructing Paperless HTTP client");
-        ServiceError::Internal(anyhow::anyhow!(
+        PluginError::Other(anyhow::anyhow!(
             "Failed initializing Paperless HTTP client."
         ))
     })
@@ -468,7 +465,7 @@ fn pinned_client(host: &str, addrs: &[SocketAddr]) -> Result<reqwest::Client, Se
 /// Names only decorate a document, so a failed lookup must not fail the request.
 fn names_or_empty(
     resource: &str,
-    names: Result<HashMap<u64, String>, ServiceError>,
+    names: Result<HashMap<u64, String>, PluginError>,
 ) -> HashMap<u64, String> {
     names.unwrap_or_else(|error| {
         tracing::warn!(resource, %error, "Paperless names unavailable; continuing without them");
@@ -476,37 +473,33 @@ fn names_or_empty(
     })
 }
 
-fn build_auth_header(creds: &PaperlessCredentials) -> Result<HeaderValue, ServiceError> {
-    creds
-        .validate()
-        .map_err(|e| ServiceError::BadRequest(e.to_string()))?;
+fn build_auth_header(creds: &PaperlessCredentials) -> Result<HeaderValue, PluginError> {
+    creds.validate()?;
     let mut val = HeaderValue::from_str(&format!("Token {}", creds.api_token.trim())).map_err(
         |_invalid| {
-            ServiceError::BadRequest(
-                "Paperless API token contains invalid HTTP header bytes.".into(),
-            )
+            PluginError::Invalid("Paperless API token contains invalid HTTP header bytes.".into())
         },
     )?;
     val.set_sensitive(true);
     Ok(val)
 }
 
-fn map_reqwest_error(err: reqwest::Error) -> ServiceError {
+fn map_reqwest_error(err: reqwest::Error) -> PluginError {
     if err.is_timeout() {
-        ServiceError::BadGateway("Paperless-ngx request timed out.".to_string())
+        PluginError::Unavailable("Paperless-ngx request timed out.".to_string())
     } else if err.is_connect() {
-        ServiceError::BadGateway("Paperless-ngx connection failed.".to_string())
+        PluginError::Unavailable("Paperless-ngx connection failed.".to_string())
     } else {
-        ServiceError::BadGateway("Paperless-ngx HTTP request failed.".to_string())
+        PluginError::Unavailable("Paperless-ngx HTTP request failed.".to_string())
     }
 }
 
-fn check_response_status(status: reqwest::StatusCode) -> Result<(), ServiceError> {
+fn check_response_status(status: reqwest::StatusCode) -> Result<(), PluginError> {
     if status.is_success() {
         return Ok(());
     }
     if status.is_redirection() {
-        return Err(ServiceError::BadGateway(
+        return Err(PluginError::Unavailable(
             "Paperless-ngx server returned an HTTP redirect; configure the final canonical server URL directly."
                 .to_string(),
         ));
@@ -515,17 +508,17 @@ fn check_response_status(status: reqwest::StatusCode) -> Result<(), ServiceError
         status,
         reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN
     ) {
-        return Err(ServiceError::BadGateway(format!(
+        return Err(PluginError::Unavailable(format!(
             "Paperless-ngx rejected the API token (HTTP {}).",
             status.as_u16()
         )));
     }
     if status == reqwest::StatusCode::NOT_FOUND {
-        return Err(ServiceError::NotFound(
+        return Err(PluginError::NotFound(
             "Paperless-ngx document not found.".to_string(),
         ));
     }
-    Err(ServiceError::BadGateway(format!(
+    Err(PluginError::Unavailable(format!(
         "Paperless-ngx request failed (HTTP {}).",
         status.as_u16()
     )))
@@ -535,11 +528,11 @@ async fn read_bounded_body(
     mut resp: reqwest::Response,
     max_bytes: usize,
     label: &str,
-) -> Result<Vec<u8>, ServiceError> {
+) -> Result<Vec<u8>, PluginError> {
     if let Some(declared) = resp.content_length()
         && declared > max_bytes as u64
     {
-        return Err(ServiceError::PayloadTooLarge(format!(
+        return Err(PluginError::TooLarge(format!(
             "{label} ({declared} bytes) exceeds maximum allowed size ({max_bytes} bytes)."
         )));
     }
@@ -551,7 +544,7 @@ async fn read_bounded_body(
     let mut out = Vec::with_capacity(initial_cap);
     while let Some(chunk) = resp.chunk().await.map_err(map_reqwest_error)? {
         if out.len().saturating_add(chunk.len()) > max_bytes {
-            return Err(ServiceError::PayloadTooLarge(format!(
+            return Err(PluginError::TooLarge(format!(
                 "{label} exceeds maximum allowed size ({max_bytes} bytes)."
             )));
         }
@@ -564,7 +557,7 @@ async fn fetch_json_bytes(
     client: &reqwest::Client,
     url: &str,
     auth: &HeaderValue,
-) -> Result<Vec<u8>, ServiceError> {
+) -> Result<Vec<u8>, PluginError> {
     let resp = client
         .get(url)
         .header(AUTHORIZATION, auth.clone())
@@ -582,7 +575,7 @@ async fn fetch_named_map(
     base_url: &str,
     resource: &str,
     auth: &HeaderValue,
-) -> Result<HashMap<u64, String>, ServiceError> {
+) -> Result<HashMap<u64, String>, PluginError> {
     let (page, _) = fetch_named_page(client, base_url, resource, auth, 1).await?;
     Ok(page.names().collect())
 }
@@ -593,11 +586,11 @@ async fn fetch_named_page(
     resource: &str,
     auth: &HeaderValue,
     page: usize,
-) -> Result<(PaperlessPage<RawNamedObject>, usize), ServiceError> {
+) -> Result<(PaperlessPage<RawNamedObject>, usize), PluginError> {
     let url = format!("{base_url}/api/{resource}/?page_size=100&page={page}");
     let bytes = fetch_json_bytes(client, &url, auth).await?;
     let page = serde_json::from_slice(&bytes).map_err(|_may_contain_content| {
-        ServiceError::BadGateway(format!(
+        PluginError::Unavailable(format!(
             "Paperless-ngx returned an unexpected {resource} response."
         ))
     })?;
@@ -619,7 +612,7 @@ async fn fetch_tags(
     base: &str,
     auth: &HeaderValue,
     mut missing: Option<BTreeSet<u64>>,
-) -> Result<HashMap<u64, String>, ServiceError> {
+) -> Result<HashMap<u64, String>, PluginError> {
     if missing.as_ref().is_some_and(BTreeSet::is_empty) {
         return Ok(HashMap::new());
     }
@@ -632,7 +625,7 @@ async fn fetch_tags(
             // Never follow the upstream next URL to another server.
             let (page, size) = fetch_named_page(client, base, "tags", auth, page_number).await?;
             remaining = remaining.checked_sub(size).ok_or_else(|| {
-                ServiceError::PayloadTooLarge(
+                PluginError::TooLarge(
                     "Paperless-ngx tag lookup exceeded the JSON size limit.".into(),
                 )
             })?;
@@ -650,7 +643,7 @@ async fn fetch_tags(
             }
             // A full catalog must contain a distinct, non-blank name entry per tag ID.
             if missing.is_none() && names.len() as u64 != seen {
-                return Err(ServiceError::BadGateway(
+                return Err(PluginError::Unavailable(
                     "Paperless-ngx returned duplicate tag IDs or missing tag names.".into(),
                 ));
             }
@@ -658,7 +651,7 @@ async fn fetch_tags(
                 return Ok(names);
             }
             if !has_more || empty || (count != 0 && seen >= count) {
-                return Err(ServiceError::BadGateway(
+                return Err(PluginError::Unavailable(
                     "Paperless-ngx returned an incomplete tag list.".into(),
                 ));
             }
@@ -666,7 +659,7 @@ async fn fetch_tags(
         }
     })
     .await
-    .map_err(|_elapsed| ServiceError::BadGateway("Paperless-ngx tag lookup timed out.".into()))?
+    .map_err(|_elapsed| PluginError::Unavailable("Paperless-ngx tag lookup timed out.".into()))?
 }
 
 #[derive(Debug, Deserialize)]
@@ -742,9 +735,9 @@ fn map_raw_summary(
     corr_map: &HashMap<u64, String>,
     types_map: &HashMap<u64, String>,
     tags_map: &HashMap<u64, String>,
-) -> Result<PaperlessDocumentSummary, ServiceError> {
+) -> Result<PaperlessDocumentSummary, PluginError> {
     let doc_id = PaperlessDocId::try_new(raw.id).map_err(|_out_of_range| {
-        ServiceError::BadGateway(
+        PluginError::Unavailable(
             "Paperless-ngx returned an invalid document ID outside 1..=999999999999.".to_string(),
         )
     })?;
@@ -782,7 +775,7 @@ fn map_raw_detail(
     corr_map: &HashMap<u64, String>,
     types_map: &HashMap<u64, String>,
     tags_map: &HashMap<u64, String>,
-) -> Result<PaperlessDocumentDetail, ServiceError> {
+) -> Result<PaperlessDocumentDetail, PluginError> {
     let content = raw.content.clone().unwrap_or_default();
     let summary = map_raw_summary(raw, corr_map, types_map, tags_map)?;
     Ok(PaperlessDocumentDetail {
@@ -824,9 +817,9 @@ pub fn prepare_paperless_document_for_import(
     doc: &PaperlessDocumentDetail,
     title_override: Option<DocumentTitle>,
     extra_tags: &[String],
-) -> Result<PreparedPaperlessDocument, ServiceError> {
+) -> Result<PreparedPaperlessDocument, PluginError> {
     let external_key = ExternalKey::try_new(format_paperless_external_key(source_id, doc.doc_id))
-        .map_err(|err| ServiceError::Internal(err.into()))?;
+        .map_err(|err| PluginError::Other(err.into()))?;
     let external_uri = format_paperless_external_uri(doc.doc_id);
 
     let title = match title_override {
@@ -836,7 +829,9 @@ pub fn prepare_paperless_document_for_import(
             if cleaned.trim().is_empty() {
                 format!("Paperless document #{}", doc.doc_id)
             } else {
-                DocumentTitle::try_truncated(cleaned)?.into_inner()
+                DocumentTitle::try_truncated(cleaned)
+                    .map_err(ValidationError::from)?
+                    .into_inner()
             }
         }
     };
@@ -909,15 +904,24 @@ pub fn prepare_paperless_document_for_import(
     })
 }
 
+/// Format the canonical source-bound Paperless `external_key`: `paperless:<source32>:<doc_id>`.
+pub fn format_paperless_external_key(source_id: SourceUuid, doc_id: PaperlessDocId) -> String {
+    format!("paperless:{}:{doc_id}", source_id.as_uuid().simple())
+}
+
+/// The address that an imported document keeps of its original: `paperless:doc/<doc_id>`.
+pub fn format_paperless_external_uri(doc_id: PaperlessDocId) -> String {
+    format!("paperless:doc/{doc_id}")
+}
+
 #[cfg(test)]
 mod tests {
     use anyhow::Context as _;
-    use myctx_types::{TagError, ValidationError};
+    use myctx_types::{SyncMode, TagError};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
     use super::*;
-    use crate::store::SyncMode;
 
     #[test]
     fn validate_and_normalize_base_url_enforces_strict_rules() -> anyhow::Result<()> {
@@ -1035,7 +1039,7 @@ mod tests {
         };
         assert!(matches!(
             prepare(&doc, &[]),
-            Err(ServiceError::Validation(ValidationError::Tag(
+            Err(PluginError::Validation(ValidationError::Tag(
                 TagError::ControlCharacters
             )))
         ));
@@ -1048,9 +1052,7 @@ mod tests {
         );
         assert!(matches!(
             prepare(&doc, &["extra".into()]),
-            Err(ServiceError::Validation(
-                ValidationError::TooManyTags { .. }
-            ))
+            Err(PluginError::Validation(ValidationError::TooManyTags { .. }))
         ));
         Ok(())
     }
@@ -1202,7 +1204,7 @@ mod tests {
                 LivePaperlessTransport
                     .list_documents(&cfg, &creds, None, 10, &allow)
                     .await,
-                Err(ServiceError::BadGateway(_))
+                Err(PluginError::Unavailable(_))
             ));
         }
         Ok(())
@@ -1252,7 +1254,7 @@ mod tests {
             transport
                 .get_document(&cfg, &creds, PaperlessDocId::try_new(2)?, &allow)
                 .await,
-            Err(ServiceError::BadGateway(_))
+            Err(PluginError::Unavailable(_))
         ));
 
         cfg.base_url = spawn_mock_paperless_server(|path, _| {
@@ -1271,22 +1273,22 @@ mod tests {
         .await?;
         assert!(matches!(
             transport.list_documents(&cfg, &creds, None, 10, &allow).await,
-            Err(ServiceError::BadGateway(msg)) if msg.contains("503")
+            Err(PluginError::Unavailable(msg)) if msg.contains("503")
         ));
         cfg.include_tags.clear();
         assert!(matches!(
             transport.list_documents(&cfg, &creds, None, 10, &allow).await,
-            Err(ServiceError::BadGateway(msg)) if msg.contains("503")
+            Err(PluginError::Unavailable(msg)) if msg.contains("503")
         ));
         assert!(matches!(
             transport.test_connection(&cfg, &creds, &allow).await,
-            Err(ServiceError::BadGateway(msg)) if msg.contains("503")
+            Err(PluginError::Unavailable(msg)) if msg.contains("503")
         ));
         assert!(matches!(
             transport
                 .get_document(&cfg, &creds, PaperlessDocId::try_new(1)?, &allow)
                 .await,
-            Err(ServiceError::BadGateway(msg)) if msg.contains("503")
+            Err(PluginError::Unavailable(msg)) if msg.contains("503")
         ));
         assert!(
             transport
@@ -1425,7 +1427,7 @@ mod tests {
         let bad_pdf = transport
             .download_document_pdf(&cfg, &creds, PaperlessDocId::try_new(419)?, &allow)
             .await;
-        assert!(matches!(bad_pdf, Err(ServiceError::UnprocessableEntity(_))));
+        assert!(matches!(bad_pdf, Err(PluginError::WrongFile(_))));
 
         // 5. Redirects are never followed
         let redirect_err = transport
@@ -1433,7 +1435,7 @@ mod tests {
             .await;
         assert!(matches!(
             redirect_err,
-            Err(ServiceError::BadGateway(ref msg)) if msg.contains("redirect")
+            Err(PluginError::Unavailable(ref msg)) if msg.contains("redirect")
         ));
 
         // 6. Wrong token returns clean 401 error without leaking token

@@ -4,6 +4,10 @@ use jiff::Timestamp;
 use myctx_caller::{AuthUser, ErrorCode, ServiceError};
 use myctx_db::from_sqlx;
 use myctx_db::tx::UserTx;
+use myctx_plugin_paperless::{
+    PaperlessCredentials, format_paperless_external_key, format_paperless_external_uri,
+    prepare_paperless_document_for_import,
+};
 use myctx_transfers::upload::add_blob;
 use myctx_types::{
     BlobPutResult, ExternalKey, IMPORTED_OCR_VERSION, PaperlessDocId, RecordPrefix, RecordUuid,
@@ -21,12 +25,8 @@ use super::types::{
     ImportEmailStatus, ImportLink, ImportOptions, ImportPaperlessOutcome, ImportPaperlessRequest,
     PaperlessPreviewOutcome, SyncAuditContext,
 };
-use crate::crypto::PaperlessCredentials;
-use crate::paperless::prepare_paperless_document_for_import;
-use crate::store::{
-    PaperlessSourceConfig, SourceAuditAction, SourceKind, SourceRecord,
-    format_paperless_external_key, format_paperless_external_uri,
-};
+use crate::error::service_error;
+use crate::store::{PaperlessSourceConfig, SourceAuditAction, SourceKind, SourceRecord};
 
 impl SourceSyncEngine {
     async fn load_enabled_paperless_source(
@@ -68,7 +68,8 @@ impl SourceSyncEngine {
         let doc = self
             .paperless
             .get_document(&pl_cfg, &creds, doc_id, &self.options.allowed_private_hosts)
-            .await?;
+            .await
+            .map_err(service_error)?;
 
         let external_key =
             ExternalKey::try_new(format_paperless_external_key(source.id, doc.doc_id))
@@ -139,7 +140,8 @@ impl SourceSyncEngine {
                 req.doc_id,
                 &self.options.allowed_private_hosts,
             )
-            .await?;
+            .await
+            .map_err(service_error)?;
 
         let prepared = prepare_paperless_document_for_import(
             source.id,
@@ -148,7 +150,8 @@ impl SourceSyncEngine {
             &doc,
             title,
             &tags,
-        )?;
+        )
+        .map_err(service_error)?;
         let effective_save_pdf = req.save_pdf.unwrap_or(pl_cfg.save_pdf);
 
         let preflight = preflight_import(
@@ -215,7 +218,8 @@ impl SourceSyncEngine {
                             doc.doc_id,
                             &self.options.allowed_private_hosts,
                         )
-                        .await?;
+                        .await
+                        .map_err(service_error)?;
                     let pdf = self
                         .blobs
                         .put(

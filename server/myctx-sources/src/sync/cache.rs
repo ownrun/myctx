@@ -3,13 +3,13 @@ use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
 use jiff::civil::Date;
+use myctx_plugin_imap::ImapSearchHit;
+use myctx_plugin_paperless::PaperlessDocumentSummary;
 use myctx_types::{
     ExternalKey, ImapFolder, ImapUidValidity, RecordUuid, SourceName, SourceUuid, SpaceName, UserId,
 };
 
 use super::types::EmailFeedSourceStatus;
-use crate::imap::ImapSearchHit;
-use crate::paperless::PaperlessDocumentSummary;
 use crate::store::SourceKind;
 
 pub const FEED_CACHE_TTL: Duration = Duration::from_secs(45);

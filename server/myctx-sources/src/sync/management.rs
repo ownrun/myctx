@@ -1,10 +1,11 @@
 use myctx_caller::{AuthUser, ServiceError};
 use myctx_db::from_sqlx;
+use myctx_plugin_imap::ImapCredentials;
+use myctx_plugin_paperless::{PaperlessCredentials, PaperlessTestResult};
 use myctx_types::{ExternalKey, SourceUuid};
 
 use super::{EmailImportStatus, SourceSyncEngine};
-use crate::crypto::{ImapCredentials, PaperlessCredentials};
-use crate::paperless::PaperlessTestResult;
+use crate::error::service_error;
 use crate::store::{
     self, AuditEvent, SourceAuditAction, SourceAuditMeta, SourceChange, SourceConfig, SourceKind,
     SourceOwner, SourceRecord, SyncMode,
@@ -132,6 +133,7 @@ impl SourceSyncEngine {
                 self.paperless
                     .test_connection(cfg, &creds, &self.options.allowed_private_hosts)
                     .await
+                    .map_err(service_error)
                     .map(ConnectionTest::Paperless)
             }
         };
