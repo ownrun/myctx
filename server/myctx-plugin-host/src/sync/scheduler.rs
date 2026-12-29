@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use jiff_sqlx::ToSqlx;
-use myctx_caller::{Caller, ServiceError};
+use myctx_caller::{AuthUser, Caller, ServiceError};
 use myctx_db::from_sqlx;
 use myctx_db::tx::UserTx;
 use myctx_plugin_api::{Draft, FIND_NEW_TIMEOUT, FindsNew, Found};
@@ -36,6 +36,19 @@ fn background_sync_scopes() -> Result<EffectiveScopes> {
         AuthScope::VaultWrite,
     ])?
     .for_background())
+}
+
+/// Nothing was synced. The text is our own, unlike that of a sync that failed.
+#[derive(Debug, thiserror::Error)]
+#[error(transparent)]
+struct NotStarted(ServiceError);
+
+fn already_syncing(plugin: &PluginRecord) -> anyhow::Error {
+    NotStarted(ServiceError::LimitReached(format!(
+        "{:?} is syncing already. Try again when it is done.",
+        plugin.name
+    )))
+    .into()
 }
 
 /// A sync acts for the owner of the plugin, whoever started it.
@@ -253,7 +266,49 @@ impl PluginSyncEngine {
     ) -> Result<SyncOutcome> {
         self.sync_plugin_record_with_shutdown(plugin, None, audit)
             .await?
-            .ok_or_else(|| anyhow::anyhow!("Plugin is disabled or no longer available"))
+            .ok_or_else(|| {
+                NotStarted(ServiceError::NotFound(
+                    "Plugin is disabled or no longer available.".into(),
+                ))
+                .into()
+            })
+    }
+
+    /// The sync that a person or their assistant asks for. Only `PluginFailed` can repeat an answer of the other system.
+    pub async fn sync_now(
+        &self,
+        auth: &AuthUser,
+        plugin: &PluginRecord,
+        audit: SyncAuditContext<'_>,
+    ) -> Result<SyncOutcome, ServiceError> {
+        self.check_may_sync(auth, self.sync_adds_files(plugin.kind, &plugin.settings))
+            .await?;
+        self.sync_plugin_record_with_audit(plugin, audit)
+            .await
+            .map_err(|err| match err.downcast() {
+                Ok(NotStarted(refusal)) => refusal,
+                Err(err) => {
+                    tracing::warn!(plugin_id = %plugin.id, error = %format!("{err:#}"), "sync failed");
+                    ServiceError::PluginFailed(err.to_string())
+                }
+            })
+    }
+
+    /// Refuse a sync that a person or their assistant asks for, if this plugin does not sync now.
+    pub fn check_syncs(&self, plugin: &PluginRecord) -> Result<(), ServiceError> {
+        let name = &plugin.name;
+        let why = if !self.can_sync(plugin.kind) {
+            format!("{name:?} never syncs. Import single items instead.")
+        } else if !plugin.enabled {
+            format!("{name:?} is paused. Resume it in the console first.")
+        } else if plugin.settings.sync_mode == SyncMode::Manual {
+            format!(
+                "{name:?} does not sync by itself. Turn on automatic sync in the console first, or import single items."
+            )
+        } else {
+            return Ok(());
+        };
+        Err(ServiceError::Invalid(why))
     }
 
     async fn sync_plugin_record_with_shutdown(
@@ -267,19 +322,13 @@ impl PluginSyncEngine {
             if scheduled {
                 return Ok(None);
             }
-            return Err(anyhow::anyhow!(
-                "sync is already in progress for plugin {:?}",
-                plugin.name
-            ));
+            return Err(already_syncing(plugin));
         };
         let Some(pg_lock) = PgAdvisoryLockGuard::try_acquire(&self.pools, plugin.id).await? else {
             if scheduled {
                 return Ok(None);
             }
-            return Err(anyhow::anyhow!(
-                "sync is already in progress for plugin {:?} in another process",
-                plugin.name
-            ));
+            return Err(already_syncing(plugin));
         };
         let result = self.sync_locked(plugin, shutdown, audit).await;
         pg_lock.release().await;
@@ -296,21 +345,18 @@ impl PluginSyncEngine {
         // Scheduled work must still be the due revision. An explicit request
         // can use the latest settings. After an ownership change the row rules hide the plugin.
         let caller = sync_caller(listed.owner_user_id)?;
-        let Some(current) = get_user_plugin(&self.connections, &caller, listed.id)
-            .await?
-            .filter(|s| s.enabled)
-        else {
+        let Some(current) = get_user_plugin(&self.connections, &caller, listed.id).await? else {
             return Ok(None);
         };
-        if audit.actor == PluginAuditActor::Scheduler && current.updated_at != listed.updated_at {
-            return Ok(None);
-        }
         if matches!(
             audit.actor,
             PluginAuditActor::McpClient(_) | PluginAuditActor::Ui
-        ) && current.settings.sync_mode == SyncMode::Manual
-        {
-            return Err(anyhow::anyhow!("Plugin is configured for on-demand access"));
+        ) {
+            self.check_syncs(&current).map_err(NotStarted)?;
+        }
+        let changed = current.updated_at != listed.updated_at;
+        if !current.enabled || audit.actor == PluginAuditActor::Scheduler && changed {
+            return Ok(None);
         }
         let plugin = &current;
         let Some(finder) = self.system(plugin.kind)?.finds_new() else {

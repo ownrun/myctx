@@ -873,6 +873,48 @@ pub async fn filtered_search(env: &TestServer) -> Result<()> {
             .await?;
         assert_eq!(page["records"][0]["id"], id.to_string(), "{filter}");
     }
+    // A conversation and a scan come from a plugin as much as a single mail.
+    for kind in ["email", "thread", "paperless"] {
+        env.ephemeral_admin_pool
+            .execute(sqlx::AssertSqlSafe(format!(
+                "ALTER TABLE context.records DISABLE TRIGGER USER;
+                 UPDATE context.records SET external_key='{kind}:'||repeat('abcdef12',4)||':1' WHERE title='Archive';
+                 ALTER TABLE context.records ENABLE TRIGGER USER"
+            )))
+            .await?;
+        for filter in [
+            "origin=email",
+            "plugin_prefix=abcdef12abcdef12abcdef12abcdef12",
+            "origin=email&query=repo%20review",
+            "plugin_prefix=abcdef12abcdef12abcdef12abcdef12&query=repo%20review",
+        ] {
+            let page = web
+                .get_json(&format!("/api/content/records?kind=document&{filter}"))
+                .await?;
+            let found = page["records"].as_array().context("records")?;
+            assert_eq!(found.len(), 1, "{kind} {filter}");
+            assert_eq!(found[0]["id"], id.to_string(), "{kind} {filter}");
+        }
+        let overview = web.get_json("/api/content/overview").await?;
+        assert_eq!(overview["email_count"], 1, "{kind}");
+    }
+    // Two scans are not similar only because both came from Paperless.
+    let mut tx = env.begin_user_tx(env.alice_id).await?;
+    let scans: Vec<uuid::Uuid> = sqlx::query_scalar(
+        "SELECT context.add_record('document',context.acting_user(),title,p_tags=>tags)
+         FROM (VALUES ('Invoice','{paperless,taxes}'::text[]),('School letter','{paperless}'),
+                      ('Receipt','{paperless,taxes}')) d(title,tags)",
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    let similar = web
+        .get_json(&format!("/api/content/records/{}/relations", scans[0]))
+        .await?;
+    let similar = similar["related"].as_array().context("related")?;
+    assert_eq!(similar.len(), 1, "{similar:?}");
+    assert_eq!(similar[0]["title"], "Receipt");
+    assert_eq!(similar[0]["shared_tags"], json!(["taxes"]));
     let args = json!({"query":"repo review","limit":1,"expiring_within_days":3});
     let found = env
         .tool_ok(&env.alice_jwt()?, "search_records", args.clone())

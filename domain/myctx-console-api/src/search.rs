@@ -81,6 +81,7 @@ pub struct ContentOverviewResponse {
     pub allowed_spaces: Vec<SpaceName>,
     pub total_documents: i64,
     pub total_files: i64,
+    /// Documents that a plugin imported.
     pub email_count: i64,
     /// Archived documents.
     pub archived_count: i64,

@@ -357,8 +357,8 @@ BEGIN
             AND (p_days IS NULL OR r.ends_on IS NOT NULL
                  AND floor(extract(epoch FROM (r.ends_on-now()))/86400)::integer<=p_days
                  AND NOT ('travel'=ANY(r.tags) AND r.ends_on<now()))
-            AND (p_origin IS NULL OR r.kind='document' AND (p_origin='email')=coalesce(starts_with(r.external_key,'email:'),false))
-            AND (p_plugin_prefix IS NULL OR starts_with(r.external_key,p_plugin_prefix))
+            AND (p_origin IS NULL OR r.kind='document' AND (p_origin='email')=(r.external_key IS NOT NULL))
+            AND (p_plugin_prefix IS NULL OR split_part(r.external_key,':',2)=p_plugin_prefix)
             AND (p_archived='include' OR (p_archived='only')=(r.archived_at IS NOT NULL))
             AND (p_sensitive IS NULL OR r.sensitive=p_sensitive)
             -- Only files fit from here on. A document that the caller cannot find has no files for them.

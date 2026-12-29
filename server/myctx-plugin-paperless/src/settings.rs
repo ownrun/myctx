@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use myctx_plugin_api::{MAX_TAGS, PluginError, Settings};
-use myctx_types::{PaperlessSettings, Tag};
+use myctx_types::{PaperlessSettings, PluginKind, Tag};
 use serde_json::Map;
 
 use crate::client::validate_and_normalize_base_url;
@@ -31,7 +31,7 @@ pub fn validate_and_normalize(server: &mut PaperlessSettings) -> Result<(), Plug
             .default_tags
             .iter()
             .map(String::as_str)
-            .chain(["paperless"]),
+            .chain(PluginKind::Paperless.own_tag()),
         MAX_TAGS,
     )?;
     server.include_tags = Tag::merge_list(&server.include_tags, MAX_TAGS)?;

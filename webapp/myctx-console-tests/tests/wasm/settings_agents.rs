@@ -108,6 +108,7 @@ async fn setup_agent_limits_routes(page: &Page) -> Result<AgentLimitsRoutes> {
                     role: myctx_types::AclRole::Owner,
                     archived: false,
                     sensitive: false,
+                    most: RecordLevel::Edit,
                     circles: vec![family_circle_route.clone()],
                 }];
                 if edit_mode {
@@ -120,6 +121,7 @@ async fn setup_agent_limits_routes(page: &Page) -> Result<AgentLimitsRoutes> {
                         role: myctx_types::AclRole::Owner,
                         archived: false,
                         sensitive: false,
+                        most: RecordLevel::Edit,
                         circles: Vec::new(),
                     });
                 }

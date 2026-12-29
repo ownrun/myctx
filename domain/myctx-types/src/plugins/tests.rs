@@ -89,10 +89,23 @@ fn imap_folder_plugin_name_and_plugin_prefix_cover_all_variants() -> Result<(), 
     );
     assert!(PluginName::try_optional(None)?.is_none());
 
-    let prefix = PluginPrefix::from_email_external_key("email:0194F0A01111:42")
-        .ok_or(PluginPrefixError::InvalidFormat)?;
-    assert_eq!(prefix, "0194f0a01111");
-    assert_eq!(prefix.email_external_key_prefix(), "email:0194f0a01111:");
+    let plugin = "0194f0a0111170008000000000000001";
+    [
+        (format!("email:{plugin}:42"), true),
+        (format!("thread:{plugin}:42"), true),
+        (format!("paperless:{plugin}:42"), true),
+        (format!("trip:{plugin}:42"), false),
+        ("email:0194f0a01111:42".to_owned(), false),
+    ]
+    .into_iter()
+    .for_each(|(key, import)| {
+        let prefix = PluginPrefix::from_import_key(&key);
+        assert_eq!(
+            prefix.as_ref().map(PluginPrefix::as_str),
+            import.then_some(plugin),
+            "{key}"
+        );
+    });
     assert_eq!(
         PluginPrefix::try_new("xyz"),
         Err(PluginPrefixError::InvalidFormat)

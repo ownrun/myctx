@@ -15,6 +15,7 @@ use serde::Deserialize;
 use sqlx::types::Json;
 
 use crate::Access;
+use crate::approvals::level_of_person;
 
 /// Notes that this assistant signed in for the person. Returns the scopes that its limits leave, with its ID.
 pub async fn observe_agent(
@@ -96,6 +97,8 @@ pub struct AgentRecordEntry {
     pub role: AclRole,
     pub archived: bool,
     pub sensitive: bool,
+    /// The most that an assistant of the person can do with it without asking.
+    pub most: RecordLevel,
     pub circles: Vec<CircleName>,
 }
 
@@ -230,18 +233,19 @@ pub async fn records(
         sqlx::query("SELECT set_config('myctx.keyword_search','on',true)")
             .execute(&mut **tx).await.map_err(from_sqlx)?;
         let row: Option<Json<AgentRecordsPage>> = sqlx::query_scalar(
-            "SELECT jsonb_build_object(
+            concat!("SELECT jsonb_build_object(
               'revision',g.access_revision,
               'circles', ARRAY(SELECT circle FROM context.my_circles()),
               'records', ARRAY(
-                SELECT jsonb_build_object('id',i.id,'kind',i.kind,'title',i.title,'space',i.space,'prefix',i.prefix,
-                  'archived',i.archived_at IS NOT NULL,'role',context.my_record_access_name(i.id),
-                  'sensitive',i.sensitive,
-                  'circles',ARRAY(SELECT ic.circle FROM context.record_circles ic WHERE ic.record_id=i.id))
-                FROM context.records i WHERE ($2 OR context.agent_includes(g.agent_id,i.id))
-                  AND ($3='' OR strpos(lower(i.title),lower($3))>0 OR strpos(lower(i.space),lower($3))>0)
-                ORDER BY i.title,i.id OFFSET $4 LIMIT 51))
-             FROM context.agents g WHERE g.agent_id=$1 AND g.last_seen IS NOT NULL"
+                SELECT jsonb_build_object('id',r.id,'kind',r.kind,'title',r.title,'space',r.space,'prefix',r.prefix,
+                  'archived',r.archived_at IS NOT NULL,'role',context.my_record_access_name(r.id),
+                  'sensitive',r.sensitive,
+                  'most',CASE WHEN r.sensitive THEN 'find' WHEN ", level_of_person!(), " = 3 THEN 'edit' ELSE 'read' END,
+                  'circles',ARRAY(SELECT ic.circle FROM context.record_circles ic WHERE ic.record_id=r.id))
+                FROM context.records r WHERE ($2 OR context.agent_includes(g.agent_id,r.id))
+                  AND ($3='' OR strpos(lower(r.title),lower($3))>0 OR strpos(lower(r.space),lower($3))>0)
+                ORDER BY r.title,r.id OFFSET $4 LIMIT 51))
+             FROM context.agents g WHERE g.agent_id=$1 AND g.last_seen IS NOT NULL")
         ).bind(id.as_str()).bind(page.edit).bind(page.q.trim()).bind(i64::from(page.offset))
         .fetch_optional(&mut **tx).await.map_err(from_sqlx)?;
         row.map(|r| r.0)
@@ -321,6 +325,7 @@ mod tests {
                 "archived": false,
                 "role": "owner",
                 "sensitive": true,
+                "most": "find",
                 "circles": ["family"]
             }]
         });

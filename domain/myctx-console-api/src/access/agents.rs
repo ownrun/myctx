@@ -47,6 +47,8 @@ pub struct AgentRecordView {
     pub role: AclRole,
     pub archived: bool,
     pub sensitive: bool,
+    /// The most that an assistant of the person can do with it without asking.
+    pub most: RecordLevel,
     #[serde(default)]
     pub circles: Vec<CircleName>,
 }

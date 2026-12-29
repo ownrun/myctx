@@ -13,6 +13,7 @@ pub use paperless::*;
 use serde::{Deserialize, Serialize};
 use strum::{AsRefStr, Display, EnumString, IntoStaticStr, VariantArray};
 
+use crate::ExternalKey;
 use crate::macros::to_ascii_lowercase_string;
 
 /// Most mails of one conversation that one import takes.
@@ -57,6 +58,15 @@ impl PluginKind {
 
     pub fn as_str(self) -> &'static str {
         self.into()
+    }
+
+    /// The tag of everything that a plugin of this kind imports.
+    pub fn own_tag(self) -> Option<&'static str> {
+        match self {
+            Self::Imap => Some("email"),
+            Self::Paperless => Some("paperless"),
+            Self::Bitwarden => None,
+        }
     }
 }
 
@@ -481,7 +491,7 @@ pub enum PluginPrefixError {
 }
 
 /// Strictly validated 8..=32-character lowercase hexadecimal plugin UUID prefix used to filter
-/// synced email documents (`/?src=<hex>` / `?plugin_prefix=<hex>`).
+/// what a plugin imported (`/?src=<hex>` / `?plugin_prefix=<hex>`).
 #[nutype(
     sanitize(trim, with = to_ascii_lowercase_string),
     validate(with = PluginPrefix::validate, error = PluginPrefixError),
@@ -521,16 +531,11 @@ impl PluginPrefix {
         self.as_ref()
     }
 
-    /// Extract a validated `PluginPrefix` from an `email:<hex>:<rest>` external key.
-    pub fn from_email_external_key(key: &str) -> Option<Self> {
-        let rest = key.trim().strip_prefix("email:")?;
-        let (prefix, _) = rest.split_once(':')?;
-        Self::try_new(prefix).ok()
-    }
-
-    /// Format as the `email:<hex>:` external-key prefix used by server-side document filtering.
-    pub fn email_external_key_prefix(&self) -> String {
-        format!("email:{}:", self.as_str())
+    /// The plugin that an import key names. A key of a person names none.
+    pub fn from_import_key(key: &str) -> Option<Self> {
+        let key = ExternalKey::try_new(key).ok()?;
+        let plugin = key.is_import().then(|| key.as_str().split(':').nth(1))??;
+        Self::try_new(plugin).ok()
     }
 }
 

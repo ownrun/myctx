@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use myctx_markdown::HeadingEntry;
-use myctx_types::{PluginPrefix, RecordKind, RecordUuid, UserId};
+use myctx_types::{RecordKind, RecordUuid, UserId};
 
 use crate::api::ApiClientError;
 use crate::editor::LocalDraftBackup;
@@ -104,12 +104,6 @@ pub(super) fn save_inspector_open_pref(open: bool) {
             "save inspector state",
         );
     }
-}
-
-/// Extract the 8..=32 lowercase hex plugin prefix from an `email:<hex>:<rest>` external key
-/// (matching server-side `/api/content/records?plugin_prefix=`).
-pub fn plugin_prefix_from_external_key(key: &str) -> Option<PluginPrefix> {
-    PluginPrefix::from_email_external_key(key)
 }
 
 pub fn format_save_conflict_message(kind: RecordKind, err: &ApiClientError) -> String {

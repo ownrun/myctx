@@ -212,12 +212,6 @@ fn wire_nutype_fields_sanitize_and_reject_invalid_values() -> TestResult {
             assert!(serde_json::from_value::<crate::plugins::ItemsPayload>(bad).is_err());
         });
 
-    let prefix = myctx_types::PluginPrefix::from_email_external_key("email:0194F0A01111:42");
-    assert_eq!(prefix.as_ref().map(|p| p.as_str()), Some("0194f0a01111"));
-    assert_eq!(
-        prefix.map(|p| p.email_external_key_prefix()).as_deref(),
-        Some("email:0194f0a01111:")
-    );
     assert!(myctx_types::PluginPrefix::try_new("xyz").is_err());
 
     let renamed: AgentNameRequest = serde_json::from_value(serde_json::json!({

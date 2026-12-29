@@ -1,7 +1,8 @@
 use myctx_email::{EmailAttachment, ParsedEmail, clean_single_line};
 use myctx_plugin_api::{Content, Draft, DraftFile, DraftMessage};
 use myctx_types::{
-    DocumentTitle, ExternalKey, MailSettings, PluginUuid, SenderRule, Tag, ValidationError,
+    DocumentTitle, ExternalKey, MailSettings, PluginKind, PluginUuid, SenderRule, Tag,
+    ValidationError,
 };
 use serde_json::Map;
 use sha2::{Digest as _, Sha256};
@@ -49,7 +50,7 @@ pub fn merge_email_tags<'a>(
             .chain(rules.flat_map(|rule| &rule.tags))
             .chain(extra_tags)
             .map(String::as_str)
-            .chain(["email"]),
+            .chain(PluginKind::Imap.own_tag()),
         Tag::MAX_PER_DOCUMENT,
     )
 }

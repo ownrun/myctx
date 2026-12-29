@@ -478,26 +478,9 @@ async fn manage_plugin_sync(
 
     let src = with_items(deps, auth, plugin_id).await?;
 
-    reject_if(
-        !enabled.sync.can_sync(src.kind),
-        format!(
-            "Plugin '{}' never syncs. Use `search_plugin_items`, `get_plugin_item`, and `import_plugin_items` instead.",
-            src.name
-        ),
-    )?;
-
-    if src.settings.sync_mode == SyncMode::Manual {
-        return Err(ServiceError::tool(
-            ErrorCode::InvalidInput,
-            format!(
-                "Plugin '{}' is configured for on-demand (manual) mode and does not bulk-sync. Use `search_plugin_items`, `get_plugin_item`, and `import_plugin_items` instead. The person can turn on automatic sync on the page `plugins` of `orient.console_pages`.",
-                src.name
-            ),
-        ));
-    }
-
-    let files = enabled.sync.sync_adds_files(src.kind, &src.settings);
-    if files {
+    // Before the scopes, so that nobody signs in again for a sync that cannot start.
+    enabled.sync.check_syncs(&src)?;
+    if enabled.sync.sync_adds_files(src.kind, &src.settings) {
         // All of them, because a new sign-in gets exactly the scopes that the error names.
         let [read, write] = WRITE;
         require_scopes(
@@ -505,10 +488,10 @@ async fn manage_plugin_sync(
             &[read, write, AuthScope::VaultRead, AuthScope::VaultWrite],
         )?;
     }
-    enabled.sync.check_may_sync(auth, files).await?;
     let outcome = enabled
         .sync
-        .sync_plugin_record_with_audit(
+        .sync_now(
+            auth,
             &src,
             SyncAuditContext {
                 actor: PluginAuditActor::McpClient(auth.caller.actor()),
@@ -517,20 +500,16 @@ async fn manage_plugin_sync(
             },
         )
         .await
-        .map_err(|err| {
-            tracing::warn!(
-                plugin_id = %src.id,
-                owner_role = %auth.db_role,
-                error = %format!("{err:#}"),
-                "MCP manage_plugin(sync) failed"
-            );
-            ServiceError::tool(
+        .map_err(|err| match err {
+            // The answer of the other server does not belong in a chat.
+            ServiceError::PluginFailed(_) => ServiceError::tool(
                 ErrorCode::InternalError,
                 format!(
                     "Sync failed for {:?}. Check /?tab=plugins for error details.",
                     src.name
                 ),
-            )
+            ),
+            err => err,
         })?;
 
     json_success(&ManagePluginSyncOutput {

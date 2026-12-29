@@ -25,7 +25,7 @@ pub struct TestFailure {
 }
 
 impl PluginSyncEngine {
-    pub fn can_sync(&self, kind: PluginKind) -> bool {
+    pub(super) fn can_sync(&self, kind: PluginKind) -> bool {
         self.system(kind)
             .is_ok_and(|system| system.finds_new().is_some())
     }
@@ -89,7 +89,11 @@ impl PluginSyncEngine {
     }
 
     /// Refuse an assistant that may not add itself what a sync adds. The sync has the rights of the person.
-    pub async fn check_may_sync(&self, auth: &AuthUser, files: bool) -> Result<(), ServiceError> {
+    pub(super) async fn check_may_sync(
+        &self,
+        auth: &AuthUser,
+        files: bool,
+    ) -> Result<(), ServiceError> {
         self.pools
             .with_read_tx(&auth.caller, move |tx| {
                 Box::pin(async move {

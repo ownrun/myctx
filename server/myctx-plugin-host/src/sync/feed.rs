@@ -557,7 +557,8 @@ impl PluginSyncEngine {
         max_chars: usize,
     ) -> Result<PreviewOutcome, ServiceError> {
         let (plugin_id, item) = open_item(item)?;
-        let (plugin, system, login) = self.open_plugin(auth, plugin_id).await?;
+        let plugin = self.plugin_of_item(auth, plugin_id).await?;
+        let (system, login) = self.open_plugin(&plugin)?;
         let mut preview = items_of(system)?
             .preview(&self.connection(&plugin, &login), &item)
             .await

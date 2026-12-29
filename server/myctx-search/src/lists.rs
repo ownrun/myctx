@@ -381,8 +381,8 @@ macro_rules! fits {
            WHERE v.record_id = i.id AND v.replaced_at IS NULL AND context.file_type(v.mime_type) = $7))
          AND ($10::boolean IS NULL OR i.sensitive = $10)
          AND ($11::text IS NULL
-           OR i.kind = 'document' AND ($11 = 'email') = coalesce(starts_with(i.external_key, 'email:'), false))
-         AND ($12::text IS NULL OR starts_with(i.external_key, $12))
+           OR i.kind = 'document' AND ($11 = 'email') = (i.external_key IS NOT NULL))
+         AND ($12::text IS NULL OR split_part(i.external_key, ':', 2) = $12)
          -- Empty for what others share with the caller.
          AND ($13::text IS NULL OR CASE WHEN $13 = ''
            THEN NOT EXISTS (SELECT FROM context.whoami() w WHERE i.space = ANY(w.allowed_spaces))
@@ -415,12 +415,7 @@ fn bind_filter<'q>(
         .bind(filter.attached)
         .bind(filter.sensitive)
         .bind(filter.origin.map(OriginFilter::as_str))
-        .bind(
-            filter
-                .plugin_prefix
-                .as_ref()
-                .map(PluginPrefix::email_external_key_prefix),
-        )
+        .bind(filter.plugin_prefix.as_ref().map(PluginPrefix::as_str))
         .bind(filter.shared_with.as_ref().map(|with| match with {
             SharedWith::Me => "",
             SharedWith::Name(name) => name.as_str(),

@@ -6,12 +6,12 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_console_api::records::ContentDocumentDetailResponse;
 use myctx_markdown::{HeadingEntry, parse_markdown_with};
-use myctx_types::{RecordKind, RecordUuid, SpaceName};
+use myctx_types::{PluginPrefix, RecordKind, RecordUuid, SpaceName};
 
 use super::email::ParsedEmailBody;
 use super::model::{
     DocPanel, build_heading_ancestors, default_inspector_open, load_initial_inspector_open,
-    plugin_prefix_from_external_key, save_inspector_open_pref,
+    save_inspector_open_pref,
 };
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::routes::{ConsoleRoute, ListFilter};
@@ -338,7 +338,7 @@ pub(super) fn ReaderInspector(
                             let ext_key = doc.external_key;
                             let src_prefix = ext_key
                                 .as_deref()
-                                .and_then(plugin_prefix_from_external_key);
+                                .and_then(PluginPrefix::from_import_key);
                             view! {
                                 <>
                                     {(file_count > 0).then(|| view! {
@@ -516,8 +516,7 @@ pub(super) fn ReaderInspector(
                                                 </span>
                                             </div>
                                             {ext_key.map(|ek| {
-                                                let is_email_key = ek.starts_with("email:");
-                                                let pfx_opt = is_email_key.then(|| src_prefix.clone()).flatten();
+                                                let pfx_opt = src_prefix.clone();
                                                 let prop_key = if pfx_opt.is_some() { "Plugin" } else { "Item key" };
                                                 view! {
                                                     <div class="insp-prop-row">
@@ -535,8 +534,7 @@ pub(super) fn ReaderInspector(
                                                                             }));
                                                                         }
                                                                     >
-                                                                        <Icon name=IconName::Mail size=IconSize::Sm />
-                                                                        <span>"Synced email"</span>
+                                                                        <span>"All from this plugin"</span>
                                                                     </button>
                                                                 }
                                                                 .into_any(),
