@@ -32,8 +32,10 @@ myctx-files = { workspace = true }
 myctx-http = { workspace = true }
 myctx-keyfiles = { workspace = true }
 myctx-oauth = { workspace = true }
+myctx-options = { workspace = true }
 myctx-search = { workspace = true }
 myctx-store = { workspace = true }
+myctx-wire = { workspace = true }
 reqwest = { workspace = true }
 rmcp = { workspace = true, features = ["transport-streamable-http-client-reqwest"] }
 rstest = { workspace = true }

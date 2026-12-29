@@ -7,6 +7,7 @@ use std::path::{Component, Path, PathBuf};
 use anyhow::{Context, Result};
 use myctx_blobs::{local_store_backup_paths, validate_local_store_dirfd_overlaps};
 use myctx_config::{Config, StoreConfig};
+use myctx_options::stores;
 use myctx_types::StoreName;
 use serde::{Deserialize, Serialize};
 
@@ -331,27 +332,29 @@ pub fn build_backup_manifest_with_env(
     let mut local_roots_for_overlap: Vec<(StoreName, PathBuf)> = Vec::new();
 
     files.stores.iter().try_for_each(|(name, store)| {
-        let (kind, root, store_id) = match store {
+        let (kind, root, encryption) = match store {
             StoreConfig::LocalPlaintext(local) => ("local_cas", &local.blob_dir, None),
             StoreConfig::LocalEncrypted(local) => (
                 "local_encrypted",
                 &local.blob_dir,
-                Some(local.encryption.require_store_id()?.to_string()),
+                Some(stores::encryption(&local.encryption)?),
             ),
             StoreConfig::S3Encrypted(_) => return anyhow::Ok(()),
         };
-        backup_paths.extend(local_store_backup_paths(name, store).with_context(|| {
-            format!(
-                "backup-manifest: local store {name:?} at {} cannot be backed up",
-                root.display()
-            )
-        })?);
+        backup_paths.extend(
+            local_store_backup_paths(name, root, encryption.as_ref()).with_context(|| {
+                format!(
+                    "backup-manifest: local store {name:?} at {} cannot be backed up",
+                    root.display()
+                )
+            })?,
+        );
         local_roots_for_overlap.push((name.clone(), root.clone()));
         local_stores.push(BackupLocalStoreEntry {
             name: name.to_string(),
             kind: kind.to_string(),
             root: root.clone(),
-            store_id,
+            store_id: encryption.map(|e| e.store_id.to_string()),
         });
         anyhow::Ok(())
     })?;

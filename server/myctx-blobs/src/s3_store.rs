@@ -7,7 +7,6 @@ use std::time::SystemTime;
 
 use anyhow::{Context as _, Result};
 use bytes::Bytes;
-use myctx_config::{FilesConfig, S3Credentials, S3StoreConfig};
 use myctx_types::blob::{
     BlobDeleteBatchResult, BlobError, BlobListEntry, BlobListPage, BlobMeta, BlobPutResult,
     BlobRef, BoxFuture, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES,
@@ -31,17 +30,16 @@ use crate::lcb2_codec::{
     open_and_validate_lcb2_footer, open_runtime_from_envelope_backend,
     verify_lcb2_blob_with_footer,
 };
+use crate::options::{S3Connection, S3Credentials, S3StoreOptions};
 use crate::s3::{CompletedPart, MAX_DELETE_OBJECTS_BATCH, PutCondition, S3Client, S3Error};
 
 /// Application-encrypted (`age 0.13` PQ + `LCB2`) S3-compatible blob store.
 #[derive(Clone)]
 pub struct S3EncryptedBlobStore {
     store_name: StoreName,
-    store_config: S3StoreConfig,
+    options: S3StoreOptions,
     client: S3Client,
     runtime: Arc<StoreKeyRuntime>,
-    upload_cutoff_bytes: u64,
-    chunks_per_part: u32,
     loaded_identity_count: usize,
     conditional_put_unsupported: Arc<AtomicBool>,
 }
@@ -50,11 +48,11 @@ impl std::fmt::Debug for S3EncryptedBlobStore {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("S3EncryptedBlobStore")
             .field("store_name", &self.store_name)
-            .field("bucket", &self.store_config.bucket)
-            .field("prefix", &self.store_config.prefix)
+            .field("bucket", &self.options.connection.bucket)
+            .field("prefix", &self.options.connection.prefix)
             .field("runtime", &self.runtime)
-            .field("upload_cutoff_bytes", &self.upload_cutoff_bytes)
-            .field("chunks_per_part", &self.chunks_per_part)
+            .field("upload_cutoff_bytes", &self.options.upload_cutoff_bytes)
+            .field("chunks_per_part", &self.options.chunks_per_part)
             .field("loaded_identity_count", &self.loaded_identity_count)
             .finish()
     }
@@ -118,54 +116,49 @@ impl Drop for MultipartAbortGuard {
 
 impl S3EncryptedBlobStore {
     /// Open an encrypted S3 store: eagerly fetch, decrypt, and commitment-verify EVERY generation
-    /// in `store_config.encryption.generations`, then immediately drop & zeroize private identities.
+    /// in `options.encryption.generations`, then immediately drop & zeroize private identities.
     pub async fn open(
         store_name: StoreName,
-        store_config: S3StoreConfig,
-        files_config: &FilesConfig,
+        options: S3StoreOptions,
         credentials: &S3Credentials,
         identities_raw: &SecretString,
     ) -> Result<Self> {
-        let client = S3Client::new(&store_config, credentials)
+        let client = S3Client::new(&options.connection, credentials)
             .with_context(|| format!("failed initializing S3 client for store {store_name:?}"))?;
-        let env_backend = S3KeyEnvelopeBackend::new(client.clone(), store_config.clone());
+        let env_backend = S3KeyEnvelopeBackend::new(client.clone(), options.connection.clone());
         let (runtime, loaded_identity_count) = open_runtime_from_envelope_backend(
             &store_name,
-            &store_config.encryption,
+            &options.encryption,
             &env_backend,
             identities_raw,
         )
         .await?;
-        let upload_cutoff_bytes = store_config.effective_upload_cutoff_bytes(files_config);
-        let chunks_per_part = store_config.effective_chunks_per_part(files_config);
 
         Ok(Self {
             store_name,
-            store_config,
+            options,
             client,
             runtime,
-            upload_cutoff_bytes,
-            chunks_per_part,
             loaded_identity_count,
             conditional_put_unsupported: Arc::new(AtomicBool::new(false)),
         })
     }
 
     pub fn key_envelope_backend(&self) -> S3KeyEnvelopeBackend {
-        S3KeyEnvelopeBackend::new(self.client.clone(), self.store_config.clone())
+        S3KeyEnvelopeBackend::new(self.client.clone(), self.options.connection.clone())
     }
 
     pub fn store_name(&self) -> &StoreName {
         &self.store_name
     }
 
-    pub fn store_config(&self) -> &S3StoreConfig {
-        &self.store_config
+    pub fn options(&self) -> &S3StoreOptions {
+        &self.options
     }
 
     #[cfg(test)]
-    pub(crate) fn set_recipient_policy(&mut self, policy: myctx_config::RecipientPolicy) {
-        self.store_config.encryption.recipient_policy = policy;
+    pub(crate) fn set_recipient_policy(&mut self, policy: crate::RecipientPolicy) {
+        self.options.encryption.recipient_policy = policy;
     }
 
     pub(crate) fn s3_client(&self) -> &S3Client {
@@ -182,14 +175,14 @@ impl S3EncryptedBlobStore {
 
     /// Strict `<prefix>/blobs/` key prefix used for `BlobStoreGc::list_page`.
     pub fn blobs_list_prefix(&self) -> String {
-        blobs_list_prefix_for(&self.store_config)
+        blobs_list_prefix_for(&self.options.connection)
     }
 
     /// Construct a least-privilege [`S3EncryptedGcStore`] handle sharing this store's `S3Client`.
     pub fn gc_store(&self) -> S3EncryptedGcStore {
         S3EncryptedGcStore::from_client(
             self.store_name.clone(),
-            self.store_config.clone(),
+            self.options.connection.clone(),
             self.client.clone(),
         )
     }
@@ -236,7 +229,7 @@ impl S3EncryptedBlobStore {
             )));
         }
 
-        let key = self.store_config.blob_object_key(blob_id);
+        let key = self.options.connection.blob_object_key(blob_id);
         let (range_header, expected_ct_len_opt) = match expected_external_size {
             Some(exp_pt_len) => {
                 let exp_ct = lcb2_ciphertext_len(exp_pt_len).ok_or_else(|| {
@@ -337,7 +330,7 @@ impl S3EncryptedBlobStore {
         footer_etag: &str,
         plan: Lcb2RangePlan,
     ) -> Result<Pin<Box<dyn AsyncRead + Send>>, BlobError> {
-        let key = self.store_config.blob_object_key(blob_id);
+        let key = self.options.connection.blob_object_key(blob_id);
         let payload_range = format!("bytes={}-{}", plan.ct_start, plan.ct_end);
         let resp = match self
             .client
@@ -416,7 +409,7 @@ impl S3EncryptedBlobStore {
     ) -> Result<BlobPutResult, BlobError> {
         let (gen_id, gen_kek) = resolve_write_gen_kek(
             &self.store_name,
-            self.store_config.encryption.recipient_policy,
+            self.options.encryption.recipient_policy,
             &self.runtime,
             Some(target_gen_id),
         )?;
@@ -433,7 +426,7 @@ impl S3EncryptedBlobStore {
     ) -> Result<BlobPutResult, BlobError> {
         let store_id = self.runtime.store_id();
         let blob_id = BlobId::now_v7();
-        let cutoff_usize = usize::try_from(self.upload_cutoff_bytes).unwrap_or(usize::MAX);
+        let cutoff_usize = usize::try_from(self.options.upload_cutoff_bytes).unwrap_or(usize::MAX);
         let mut buf = Vec::new();
         let mut scratch = vec![0u8; 64 * 1024];
         let mut hit_eof = false;
@@ -459,15 +452,15 @@ impl S3EncryptedBlobStore {
             buf.extend_from_slice(&scratch[..n]);
         }
 
-        if hit_eof && (buf.len() as u64) <= self.upload_cutoff_bytes {
-            let key = self.store_config.blob_object_key(blob_id);
+        if hit_eof && (buf.len() as u64) <= self.options.upload_cutoff_bytes {
+            let key = self.options.connection.blob_object_key(blob_id);
             let plaintext_len = buf.len() as u64;
             let (ct, plaintext_sha256) =
                 encrypt_lcb2_bytes(&buf, store_id, gen_id, &gen_kek, blob_id).map_err(|e| {
                     BlobError::Internal(anyhow::anyhow!("LCB2 encryption failed: {e}"))
                 })?;
             let ct_len = ct.len() as u64;
-            if ct_len > self.store_config.provider_max_object_bytes {
+            if ct_len > self.options.provider_max_object_bytes {
                 return Err(BlobError::PayloadTooLarge(
                     "Encrypted file exceeds S3 provider maximum object size.".to_string(),
                 ));
@@ -554,15 +547,15 @@ impl S3EncryptedBlobStore {
         gen_kek: &[u8; 32],
     ) -> Result<BlobPutResult, BlobError> {
         let store_id = self.runtime.store_id();
-        let key = self.store_config.blob_object_key(blob_id);
+        let key = self.options.connection.blob_object_key(blob_id);
         let max_chunks = if max_bytes == 0 {
             1
         } else {
             ((max_bytes - 1) / LCB2_CHUNK_BYTES) + 1
         };
         let min_k_for_10k = max_chunks.div_ceil(10_000);
-        let k = u64::from(self.chunks_per_part).max(min_k_for_10k);
-        let k_provider_max = u64::from(self.store_config.provider_max_chunks_per_part());
+        let k = u64::from(self.options.chunks_per_part).max(min_k_for_10k);
+        let k_provider_max = u64::from(self.options.provider_max_chunks_per_part);
         if k > k_provider_max {
             return Err(BlobError::PayloadTooLarge(format!(
                 "Upload limit requires {k} chunks/part, exceeding provider limit {k_provider_max}."
@@ -571,7 +564,7 @@ impl S3EncryptedBlobStore {
         let max_ct_for_limit = lcb2_ciphertext_len(max_bytes).ok_or_else(|| {
             BlobError::PayloadTooLarge("File exceeds LCB2 maximum plaintext size.".to_string())
         })?;
-        if max_ct_for_limit > self.store_config.provider_max_object_bytes {
+        if max_ct_for_limit > self.options.provider_max_object_bytes {
             return Err(BlobError::PayloadTooLarge(
                 "Upload exceeds S3 provider maximum object size.".to_string(),
             ));
@@ -621,7 +614,7 @@ impl S3EncryptedBlobStore {
                     lcb2_ciphertext_len(encryptor.plaintext_len()).ok_or_else(|| {
                         BlobError::PayloadTooLarge("File exceeds LCB2 maximum size.".to_string())
                     })?;
-                if ct_so_far > self.store_config.provider_max_object_bytes {
+                if ct_so_far > self.options.provider_max_object_bytes {
                     return Err(BlobError::PayloadTooLarge(
                         "Encrypted file exceeds S3 provider maximum object size.".to_string(),
                     ));
@@ -649,7 +642,7 @@ impl S3EncryptedBlobStore {
             }
 
             let summary = encryptor.finish(&mut part_ct)?;
-            if summary.ciphertext_len > self.store_config.provider_max_object_bytes {
+            if summary.ciphertext_len > self.options.provider_max_object_bytes {
                 return Err(BlobError::PayloadTooLarge(
                     "Encrypted file exceeds S3 provider maximum object size.".to_string(),
                 ));
@@ -712,7 +705,7 @@ impl BlobStore for S3EncryptedBlobStore {
         Box::pin(async move {
             let (gen_id, gen_kek) = resolve_write_gen_kek(
                 &self.store_name,
-                self.store_config.encryption.recipient_policy,
+                self.options.encryption.recipient_policy,
                 &self.runtime,
                 None,
             )?;
@@ -737,12 +730,12 @@ impl BlobStore for S3EncryptedBlobStore {
             // Single-trip fast path for small full-span GET (L_p <= upload_cutoff_bytes)
             if start == 0
                 && let Some(exp_pt_len) = expected_external_size
-                && exp_pt_len <= self.upload_cutoff_bytes
+                && exp_pt_len <= self.options.upload_cutoff_bytes
                 && (end_inclusive.is_none()
                     || (exp_pt_len > 0 && end_inclusive == Some(exp_pt_len - 1)))
             {
-                let key = self.store_config.blob_object_key(blob_id);
-                let max_ct = lcb2_ciphertext_len(self.upload_cutoff_bytes)
+                let key = self.options.connection.blob_object_key(blob_id);
+                let max_ct = lcb2_ciphertext_len(self.options.upload_cutoff_bytes)
                     .and_then(|n| usize::try_from(n).ok())
                     .unwrap_or(usize::MAX);
                 let resp = match self.client.get_object(&key, None, None).await {
@@ -811,7 +804,7 @@ impl BlobStore for S3EncryptedBlobStore {
         let blob_ref = blob_ref.clone();
         Box::pin(async move {
             let blob_id = self.extract_blob_id(&blob_ref)?;
-            let key = self.store_config.blob_object_key(blob_id);
+            let key = self.options.connection.blob_object_key(blob_id);
             let exists = self
                 .client
                 .head_object(&key)
@@ -838,7 +831,7 @@ impl BlobStore for S3EncryptedBlobStore {
 #[derive(Clone)]
 pub struct S3EncryptedGcStore {
     store_name: StoreName,
-    store_config: S3StoreConfig,
+    connection: S3Connection,
     client: S3Client,
 }
 
@@ -846,8 +839,8 @@ impl std::fmt::Debug for S3EncryptedGcStore {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("S3EncryptedGcStore")
             .field("store_name", &self.store_name)
-            .field("bucket", &self.store_config.bucket)
-            .field("prefix", &self.store_config.prefix)
+            .field("bucket", &self.connection.bucket)
+            .field("prefix", &self.connection.prefix)
             .finish()
     }
 }
@@ -856,28 +849,24 @@ impl S3EncryptedGcStore {
     /// Open an identity-free S3 GC handle using ONLY S3 credentials and config.
     pub fn open(
         store_name: StoreName,
-        store_config: S3StoreConfig,
+        connection: S3Connection,
         credentials: &S3Credentials,
     ) -> Result<Self> {
-        let client = S3Client::new(&store_config, credentials).with_context(|| {
+        let client = S3Client::new(&connection, credentials).with_context(|| {
             format!("failed initializing S3 GC client for store {store_name:?}")
         })?;
         Ok(Self {
             store_name,
-            store_config,
+            connection,
             client,
         })
     }
 
     /// Construct a GC handle from an already-initialized [`S3Client`].
-    pub fn from_client(
-        store_name: StoreName,
-        store_config: S3StoreConfig,
-        client: S3Client,
-    ) -> Self {
+    pub fn from_client(store_name: StoreName, connection: S3Connection, client: S3Client) -> Self {
         Self {
             store_name,
-            store_config,
+            connection,
             client,
         }
     }
@@ -886,30 +875,26 @@ impl S3EncryptedGcStore {
         &self.store_name
     }
 
-    pub fn store_config(&self) -> &S3StoreConfig {
-        &self.store_config
-    }
-
     /// Strict `<prefix>/blobs/` key prefix used for `BlobStoreGc::list_page`.
     pub fn blobs_list_prefix(&self) -> String {
-        blobs_list_prefix_for(&self.store_config)
+        blobs_list_prefix_for(&self.connection)
     }
 }
 
-fn blobs_list_prefix_for(store_config: &S3StoreConfig) -> String {
-    let base = store_config.prefix.join_key("blobs");
+fn blobs_list_prefix_for(connection: &S3Connection) -> String {
+    let base = connection.prefix.join_key("blobs");
     format!("{base}/")
 }
 
 async fn s3_list_blobs_page(
     client: &S3Client,
     store_name: &StoreName,
-    store_config: &S3StoreConfig,
+    connection: &S3Connection,
     cursor: Option<&str>,
     limit: usize,
 ) -> Result<BlobListPage, BlobError> {
     // Strictly scoped to `<prefix>/blobs/` -- NEVER lists `<prefix>/keys/`!
-    let blobs_prefix = blobs_list_prefix_for(store_config);
+    let blobs_prefix = blobs_list_prefix_for(connection);
     let page = client
         .list_objects_v2(&blobs_prefix, cursor, limit)
         .await
@@ -951,14 +936,14 @@ async fn s3_list_blobs_page(
 async fn s3_delete_blobs_batch(
     client: &S3Client,
     store_name: &StoreName,
-    store_config: &S3StoreConfig,
+    connection: &S3Connection,
     blobs: &[BlobRef],
 ) -> Result<BlobDeleteBatchResult, BlobError> {
     let mut key_to_ref: HashMap<String, BlobRef> = HashMap::with_capacity(blobs.len());
     let mut keys: Vec<String> = Vec::with_capacity(blobs.len());
     blobs.iter().try_for_each(|b| {
         let blob_id = extract_encrypted_blob_id(store_name, b)?;
-        let key = store_config.blob_object_key(blob_id);
+        let key = connection.blob_object_key(blob_id);
         if key_to_ref.insert(key.clone(), b.clone()).is_none() {
             keys.push(key);
         }
@@ -1011,7 +996,7 @@ impl BlobStoreGc for S3EncryptedGcStore {
             s3_list_blobs_page(
                 &self.client,
                 &self.store_name,
-                &self.store_config,
+                &self.connection,
                 cursor.as_deref(),
                 limit,
             )
@@ -1025,7 +1010,7 @@ impl BlobStoreGc for S3EncryptedGcStore {
     ) -> BoxFuture<'_, Result<BlobDeleteBatchResult, BlobError>> {
         let blobs: Vec<BlobRef> = blobs.iter().map(|b| b.blob_ref.clone()).collect();
         Box::pin(async move {
-            s3_delete_blobs_batch(&self.client, &self.store_name, &self.store_config, &blobs).await
+            s3_delete_blobs_batch(&self.client, &self.store_name, &self.connection, &blobs).await
         })
     }
 }
@@ -1041,7 +1026,7 @@ impl BlobStoreGc for S3EncryptedBlobStore {
             s3_list_blobs_page(
                 &self.client,
                 &self.store_name,
-                &self.store_config,
+                &self.options.connection,
                 cursor.as_deref(),
                 limit,
             )
@@ -1055,7 +1040,13 @@ impl BlobStoreGc for S3EncryptedBlobStore {
     ) -> BoxFuture<'_, Result<BlobDeleteBatchResult, BlobError>> {
         let blobs: Vec<BlobRef> = blobs.iter().map(|b| b.blob_ref.clone()).collect();
         Box::pin(async move {
-            s3_delete_blobs_batch(&self.client, &self.store_name, &self.store_config, &blobs).await
+            s3_delete_blobs_batch(
+                &self.client,
+                &self.store_name,
+                &self.options.connection,
+                &blobs,
+            )
+            .await
         })
     }
 }
@@ -1064,20 +1055,18 @@ impl BlobStoreGc for S3EncryptedBlobStore {
 mod tests {
     use std::io::Cursor;
 
-    use myctx_config::{
-        DEFAULT_S3_CONNECT_TIMEOUT, DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
-        DEFAULT_S3_PROVIDER_MAX_PART_BYTES, DEFAULT_S3_REQUEST_TIMEOUT, EncryptionMode,
-        FilesConfig, GenerationConfig, RecipientPolicy, S3Credentials, S3SseMode, S3StoreConfig,
-        StoreEncryptionConfig,
-    };
     use myctx_keyfiles::AgeRecipient;
-    use myctx_types::{S3Bucket, S3Prefix, S3Region, StoreId};
+    use myctx_types::StoreId;
     use secrecy::ExposeSecret as _;
 
     use super::*;
     use crate::crypto::{GenKekEnvelope, encrypt_gen_kek_envelope};
     use crate::mock_s3::MockS3Server;
-    use crate::test_helpers::TestS3Fixture;
+    use crate::options::RecipientPolicy;
+    use crate::test_helpers::{
+        TestS3Fixture, test_encryption_options, test_s3_connection, test_s3_credentials,
+        test_s3_store_options,
+    };
 
     async fn setup_s3_store(
         upload_cutoff_bytes: u64,
@@ -1183,7 +1172,7 @@ mod tests {
         assert!(del.failed.is_empty());
         assert!(store.stat(&put.blob_ref).await?.is_none());
         assert!(
-            mock.get_raw_object(&store.store_config().gen_key_object_key(1))
+            mock.get_raw_object(&store.options().connection.gen_key_object_key(1))
                 .is_some(),
             "keys/gen-1.age MUST remain untouched"
         );
@@ -1241,7 +1230,7 @@ mod tests {
         let BlobRef::StoreV1 { blob_id, .. } = &put.blob_ref else {
             anyhow::bail!("expected StoreV1");
         };
-        let key = store.store_config().blob_object_key(*blob_id);
+        let key = store.options().connection.blob_object_key(*blob_id);
         mock.mutate_object_bytes(&key, false, |bytes| {
             bytes[2_000_000] ^= 0x40;
         });
@@ -1285,25 +1274,17 @@ mod tests {
         assert!(store.list_page(None, 100).await?.entries.is_empty());
 
         // Corrupt gen-1.age on S3 -> reopening fails closed on commitment verification
-        let gen_key = store.store_config().gen_key_object_key(1);
+        let gen_key = store.options().connection.gen_key_object_key(1);
         mock.mutate_object_bytes(&gen_key, true, |bytes| {
             if let Some(last) = bytes.last_mut() {
                 *last ^= 0xFF;
             }
         });
         let pq_id = age::pq::Identity::generate();
-        let creds = S3Credentials {
-            access_key_id: SecretString::from("AKIA_TEST".to_string()),
-            access_key_id_path: None,
-            secret_access_key: SecretString::from("SECRET_TEST".to_string()),
-            secret_access_key_path: None,
-            session_token: None,
-            session_token_path: None,
-        };
+        let creds = test_s3_credentials("AKIA_TEST", "SECRET_TEST");
         let reopen = S3EncryptedBlobStore::open(
             store.store_name().clone(),
-            store.store_config().clone(),
-            &FilesConfig::try_default()?,
+            store.options().clone(),
             &creds,
             &SecretString::from(pq_id.to_string().expose_secret().to_string()),
         )
@@ -1326,7 +1307,7 @@ mod tests {
         let BlobRef::StoreV1 { blob_id, .. } = &put.blob_ref else {
             anyhow::bail!("expected StoreV1");
         };
-        let key = store.store_config().blob_object_key(*blob_id);
+        let key = store.options().connection.blob_object_key(*blob_id);
 
         // 1. S3 returning 200 OK on Range GET -> 500 Internal integrity error
         mock.set_ignore_range_return_200(true);
@@ -1408,56 +1389,15 @@ mod tests {
         );
 
         let store_name = StoreName::try_new("myb2")?;
-        let store_cfg = S3StoreConfig {
-            endpoint: mock.endpoint().parse()?,
-            region: S3Region::try_new("auto")?,
-            bucket: S3Bucket::try_new(mock.bucket())?,
-            prefix: S3Prefix::try_new("prod")?,
-            path_style: true,
-            allow_insecure_http: true,
-            upload_cutoff_bytes: Some(1024 * 1024),
-            chunks_per_part: Some(5),
-            provider_max_part_bytes: DEFAULT_S3_PROVIDER_MAX_PART_BYTES,
-            provider_max_object_bytes: DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
-            sse: S3SseMode::None,
-            request_timeout: DEFAULT_S3_REQUEST_TIMEOUT,
-            connect_timeout: DEFAULT_S3_CONNECT_TIMEOUT,
-            encryption: StoreEncryptionConfig {
-                mode: EncryptionMode::Encrypted,
-                store_id: Some(store_id),
-                recipient_policy: RecipientPolicy::PqRequired,
-                active_gen: Some(1),
-                min_next_gen: Some(3),
-                generations: vec![
-                    GenerationConfig {
-                        id: 1,
-                        commitment: commit1,
-                    },
-                    GenerationConfig {
-                        id: 2,
-                        commitment: commit2,
-                    },
-                ],
-                recipients: vec![recipient],
-            },
-        };
-        let creds = S3Credentials {
-            access_key_id: SecretString::from("AKIA_TEST".to_string()),
-            access_key_id_path: None,
-            secret_access_key: SecretString::from("SECRET_TEST".to_string()),
-            secret_access_key_path: None,
-            session_token: None,
-            session_token_path: None,
-        };
+        let options = test_s3_store_options(
+            test_s3_connection(&mock.endpoint(), mock.bucket(), "prod")?,
+            test_encryption_options(store_id, &[&commit1, &commit2], &[&recipient]),
+        );
+        let creds = test_s3_credentials("AKIA_TEST", "SECRET_TEST");
         let ids_raw = SecretString::from(pq_id.to_string().expose_secret().to_string());
-        let store = S3EncryptedBlobStore::open(
-            store_name.clone(),
-            store_cfg.clone(),
-            &FilesConfig::try_default()?,
-            &creds,
-            &ids_raw,
-        )
-        .await?;
+        let store =
+            S3EncryptedBlobStore::open(store_name.clone(), options.clone(), &creds, &ids_raw)
+                .await?;
 
         // Even though active_gen == 1, put_with_gen(..., 2) encrypts under gen 2 with fresh BlobId.
         let payload = b"explicit generation 2 payload".to_vec();
@@ -1490,16 +1430,9 @@ mod tests {
         assert!(matches!(missing_err, BlobError::BadRequest(_)));
 
         // LegacyReadOnly store rejects put_with_gen.
-        let mut ro_cfg = store_cfg;
+        let mut ro_cfg = options;
         ro_cfg.encryption.recipient_policy = RecipientPolicy::LegacyReadOnly;
-        let ro_store = S3EncryptedBlobStore::open(
-            store_name,
-            ro_cfg,
-            &FilesConfig::try_default()?,
-            &creds,
-            &ids_raw,
-        )
-        .await?;
+        let ro_store = S3EncryptedBlobStore::open(store_name, ro_cfg, &creds, &ids_raw).await?;
         let ro_err = ro_store
             .put_with_gen(Box::pin(Cursor::new(payload)), 1024 * 1024, 2)
             .await
@@ -1546,49 +1479,15 @@ mod tests {
         });
 
         let store_name = StoreName::try_new("noetag")?;
-        let store_cfg = S3StoreConfig {
-            endpoint: format!("http://{addr}").parse()?,
-            region: S3Region::try_new("auto")?,
-            bucket: S3Bucket::try_new("noetag-bucket")?,
-            prefix: S3Prefix::try_new("prod")?,
-            path_style: true,
-            allow_insecure_http: true,
-            upload_cutoff_bytes: Some(1024 * 1024),
-            chunks_per_part: Some(5),
-            provider_max_part_bytes: DEFAULT_S3_PROVIDER_MAX_PART_BYTES,
-            provider_max_object_bytes: DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
-            sse: S3SseMode::None,
-            request_timeout: DEFAULT_S3_REQUEST_TIMEOUT,
-            connect_timeout: DEFAULT_S3_CONNECT_TIMEOUT,
-            encryption: StoreEncryptionConfig {
-                mode: EncryptionMode::Encrypted,
-                store_id: Some(store_id),
-                recipient_policy: RecipientPolicy::PqRequired,
-                active_gen: Some(1),
-                min_next_gen: Some(2),
-                generations: vec![GenerationConfig { id: 1, commitment }],
-                recipients: vec![recipient],
-            },
-        };
-        let creds = S3Credentials {
-            access_key_id: SecretString::from("AKIA_NOETAG".to_string()),
-            access_key_id_path: None,
-            secret_access_key: SecretString::from("SECRET_NOETAG".to_string()),
-            secret_access_key_path: None,
-            session_token: None,
-            session_token_path: None,
-        };
+        let options = test_s3_store_options(
+            test_s3_connection(&format!("http://{addr}"), "noetag-bucket", "prod")?,
+            test_encryption_options(store_id, &[&commitment], &[&recipient]),
+        );
+        let creds = test_s3_credentials("AKIA_NOETAG", "SECRET_NOETAG");
         let ids_raw = SecretString::from(pq_id.to_string().expose_secret().to_string());
 
         // Runtime open MUST succeed even when GetObject omits ETag.
-        let store = S3EncryptedBlobStore::open(
-            store_name,
-            store_cfg,
-            &FilesConfig::try_default()?,
-            &creds,
-            &ids_raw,
-        )
-        .await?;
+        let store = S3EncryptedBlobStore::open(store_name, options, &creds, &ids_raw).await?;
 
         let backend = store.key_envelope_backend();
         let loaded = backend.read_envelope(1).await?;

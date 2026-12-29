@@ -4,11 +4,11 @@ use axum::Json;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
 use axum::http::{HeaderValue, StatusCode, header};
-use axum::routing::{delete, get, post};
 use myctx_caller::ServiceError;
 use myctx_oauth::db::{list_user_identities, list_user_web_sessions};
 use myctx_wire::OkResponse;
 use myctx_wire::auth::{LinkIdentityResponse, LogoutAllResponse};
+use myctx_wire::endpoints;
 
 use super::invalidate_feed_cache;
 use super::{
@@ -19,24 +19,19 @@ use super::{
 use crate::ConsoleState;
 use crate::cookies::AuthCookie;
 use crate::http::ConsoleRouter;
+use crate::http::EndpointRouter as _;
 use crate::http::{ApiResult, api_error, api_json, bad_request, parse_json, parse_uuid};
 use crate::session::Session;
 
 pub fn router() -> ConsoleRouter {
     ConsoleRouter::new()
-        .route("/api/auth/logout-all", post(post_api_auth_logout_all))
-        .route("/api/auth/sessions", get(get_api_auth_sessions))
-        .route("/api/auth/sessions/{id}", delete(delete_api_auth_session))
-        .route("/api/auth/identities", get(get_api_auth_identities))
-        .route(
-            "/api/auth/identities/link",
-            post(post_api_auth_link_identity),
-        )
-        .route(
-            "/api/auth/identities/{id}",
-            delete(delete_api_auth_identity),
-        )
-        .route("/api/auth/activity", get(get_api_auth_activity))
+        .on(endpoints::LOG_OUT_ALL, post_api_auth_logout_all)
+        .on(endpoints::LIST_SESSIONS, get_api_auth_sessions)
+        .on(endpoints::REVOKE_SESSION, delete_api_auth_session)
+        .on(endpoints::LIST_IDENTITIES, get_api_auth_identities)
+        .on(endpoints::LINK_IDENTITY, post_api_auth_link_identity)
+        .on(endpoints::UNLINK_IDENTITY, delete_api_auth_identity)
+        .on(endpoints::LIST_AUTH_ACTIVITY, get_api_auth_activity)
 }
 
 async fn get_api_auth_sessions(

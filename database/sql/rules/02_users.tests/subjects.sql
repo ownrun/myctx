@@ -82,7 +82,7 @@ BEGIN
 
     v_sqlstate := '';
     BEGIN
-      PERFORM mcp.advance_identity_tokens_valid_after(v_issuer, v_bad_sub);
+      PERFORM mcp.advance_identity_tokens_valid_after(v_issuer, v_bad_sub, now());
     EXCEPTION WHEN OTHERS THEN
       GET STACKED DIAGNOSTICS v_sqlstate = RETURNED_SQLSTATE;
     END;

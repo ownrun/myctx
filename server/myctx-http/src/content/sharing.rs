@@ -4,11 +4,11 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
-use axum::routing::{get, post};
 use myctx_search::shared::shared_with;
 use myctx_store::sharing::{list_files_to_share, own_attached, share_records, unshare_records};
 use myctx_types::{CircleAccess, MAX_BULK_ARCHIVE_IDS, RecordUuid, ShareWith, UnshareWith};
 use myctx_wire::OkResponse;
+use myctx_wire::endpoints;
 
 use super::dto::{
     AttachedRecordView, ShareRecordsRequest, SharedRecordsQuery, SharedRecordsResponse,
@@ -19,6 +19,7 @@ use super::parsing::{DEFAULT_PAGE_SIZE, MAX_DOCUMENTS_OFFSET, MAX_DOCUMENTS_PAGE
 use super::read::document_list_row_to_summary;
 use super::record_ref;
 use crate::ConsoleState;
+use crate::http::EndpointRouter as _;
 use crate::http::{
     ApiErr, ApiResult, ConsoleRouter, bad_request, no_cache_json, parse_document_id, parse_json,
     parse_query,
@@ -27,16 +28,11 @@ use crate::session::Session;
 
 pub fn router() -> ConsoleRouter {
     ConsoleRouter::new()
-        .route("/api/content/records", get(get_shared_records))
-        .route(
-            "/api/content/records/access",
-            post(share).delete(stop_sharing),
-        )
-        .route(
-            "/api/content/records/{id}/unshared-files",
-            get(get_unshared_files),
-        )
-        .route("/api/content/records/{id}/attached", get(get_attached))
+        .on(endpoints::LIST_SHARED_RECORDS, get_shared_records)
+        .on(endpoints::SHARE_RECORDS, share)
+        .on(endpoints::UNSHARE_RECORDS, stop_sharing)
+        .on(endpoints::LIST_UNSHARED_FILES, get_unshared_files)
+        .on(endpoints::LIST_ATTACHED, get_attached)
 }
 
 async fn get_shared_records(

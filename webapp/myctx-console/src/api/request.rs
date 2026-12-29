@@ -1,21 +1,14 @@
 use std::time::Duration;
 
 use myctx_types::RecordUuid;
+use myctx_wire::QueryValues;
 use myctx_wire::content::UploadedFileView;
+use myctx_wire::endpoint::{Address, Endpoint, Method, NoBody, PathValues, RawBytes};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use web_sys::Blob;
 
 use crate::api::error::{ApiClientError, Effect, parse_and_validate_uploaded_file_for_effect};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HttpMethod {
-    Get,
-    Post,
-    Put,
-    Patch,
-    Delete,
-}
 
 /// Server route timeout groups (mirroring `server/myctx-http/src/routes/`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,7 +61,6 @@ impl TimeoutPolicy {
 
 pub(crate) enum RequestBody {
     None,
-    EmptyJson,
     Json(serde_json::Result<String>),
     Blob(Blob),
     MultipartForm {
@@ -76,6 +68,25 @@ pub(crate) enum RequestBody {
         filename: Option<String>,
         description: Option<String>,
     },
+}
+
+impl RequestBody {
+    pub fn multipart_file(
+        file: &web_sys::File,
+        filename: Option<&str>,
+        description: Option<&str>,
+    ) -> Self {
+        let given = |text: Option<&str>| {
+            text.map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        };
+        Self::MultipartForm {
+            file: file.clone(),
+            filename: given(filename),
+            description: given(description),
+        }
+    }
 }
 
 pub(crate) enum ResponseDecoder<T> {
@@ -134,10 +145,10 @@ fn decode_json_response<T: DeserializeOwned>(
 
 /// Typed, pure HTTP request specification decoupled from browser execution.
 ///
-/// Constructible and inspectable in pure Rust layers and host unit tests, then executed
-/// via `ConsoleApi::call(req)`.
+/// Built from an endpoint of [`myctx_wire::endpoints`], so its address and types always fit. Can be
+/// inspected in host unit tests, then executed via `ConsoleApi::call(req)`.
 pub struct ApiRequest<T> {
-    pub(crate) method: HttpMethod,
+    pub(crate) method: Method,
     pub(crate) path: String,
     pub(crate) body: RequestBody,
     pub(crate) effect: Effect,
@@ -146,72 +157,56 @@ pub struct ApiRequest<T> {
 }
 
 impl<T: DeserializeOwned> ApiRequest<T> {
-    pub fn get(path: impl Into<String>) -> Self {
-        Self {
-            method: HttpMethod::Get,
-            path: path.into(),
-            body: RequestBody::None,
-            effect: Effect::Read,
-            route_group: RouteGroup::Api,
-            decoder: ResponseDecoder::Json(decode_json_response::<T>),
-        }
+    pub fn get<P: PathValues, Q: QueryValues>(
+        endpoint: Endpoint<P, Q, NoBody, T>,
+        path: P,
+        query: &Q,
+    ) -> Self {
+        let url = endpoint.url(&path, query);
+        Self::json_answer(endpoint.address(), url, RequestBody::None)
     }
 
-    pub fn post(path: impl Into<String>) -> Self {
-        Self {
-            method: HttpMethod::Post,
-            path: path.into(),
-            body: RequestBody::EmptyJson,
-            effect: Effect::Mutation,
-            route_group: RouteGroup::Api,
-            decoder: ResponseDecoder::Json(decode_json_response::<T>),
-        }
+    pub fn send<P: PathValues, B: Serialize>(
+        endpoint: Endpoint<P, (), B, T>,
+        path: P,
+        body: &B,
+    ) -> Self {
+        let url = endpoint.url(&path, &());
+        let body = RequestBody::Json(serde_json::to_string(body));
+        Self::json_answer(endpoint.address(), url, body)
     }
 
-    pub fn put(path: impl Into<String>) -> Self {
-        Self {
-            method: HttpMethod::Put,
-            path: path.into(),
-            body: RequestBody::EmptyJson,
-            effect: Effect::Mutation,
-            route_group: RouteGroup::Api,
-            decoder: ResponseDecoder::Json(decode_json_response::<T>),
-        }
+    /// Send the contents of a file.
+    pub fn send_bytes<P: PathValues, Q: QueryValues>(
+        endpoint: Endpoint<P, Q, RawBytes, T>,
+        path: P,
+        query: &Q,
+        body: RequestBody,
+    ) -> Self {
+        let url = endpoint.url(&path, query);
+        Self::json_answer(endpoint.address(), url, body).route_group(RouteGroup::File)
     }
 
-    pub fn patch(path: impl Into<String>) -> Self {
-        Self {
-            method: HttpMethod::Patch,
-            path: path.into(),
-            body: RequestBody::EmptyJson,
-            effect: Effect::Mutation,
-            route_group: RouteGroup::Api,
-            decoder: ResponseDecoder::Json(decode_json_response::<T>),
-        }
-    }
-
-    pub fn delete(path: impl Into<String>) -> Self {
-        Self {
-            method: HttpMethod::Delete,
-            path: path.into(),
-            body: RequestBody::EmptyJson,
-            effect: Effect::Mutation,
-            route_group: RouteGroup::Api,
-            decoder: ResponseDecoder::Json(decode_json_response::<T>),
-        }
+    fn json_answer(address: Address, path: String, body: RequestBody) -> Self {
+        Self::new(
+            address,
+            path,
+            body,
+            ResponseDecoder::Json(decode_json_response::<T>),
+        )
     }
 }
 
 impl ApiRequest<()> {
-    pub fn delete_empty(path: impl Into<String>) -> Self {
-        Self {
-            method: HttpMethod::Delete,
-            path: path.into(),
-            body: RequestBody::None,
-            effect: Effect::Mutation,
-            route_group: RouteGroup::Api,
-            decoder: ResponseDecoder::Empty(|| ()),
-        }
+    /// Neither the request nor the answer has a body.
+    pub fn send_nothing<P: PathValues>(endpoint: Endpoint<P, (), NoBody, ()>, path: P) -> Self {
+        let url = endpoint.url(&path, &());
+        Self::new(
+            endpoint.address(),
+            url,
+            RequestBody::None,
+            ResponseDecoder::Empty(|| ()),
+        )
     }
 }
 
@@ -231,34 +226,19 @@ impl ApiRequest<UploadedFileView> {
 }
 
 impl<T> ApiRequest<T> {
-    pub fn json<B: Serialize>(mut self, payload: &B) -> Self {
-        self.body = RequestBody::Json(serde_json::to_string(payload));
-        self
-    }
-
-    pub fn blob(mut self, blob: &Blob) -> Self {
-        self.body = RequestBody::Blob(blob.clone());
-        self
-    }
-
-    pub fn multipart_file(
-        mut self,
-        file: &web_sys::File,
-        filename: Option<&str>,
-        description: Option<&str>,
-    ) -> Self {
-        self.body = RequestBody::MultipartForm {
-            file: file.clone(),
-            filename: filename
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string),
-            description: description
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string),
+    fn new(address: Address, path: String, body: RequestBody, decoder: ResponseDecoder<T>) -> Self {
+        let effect = match address.method {
+            Method::Get => Effect::Read,
+            Method::Post | Method::Put | Method::Patch | Method::Delete => Effect::Mutation,
         };
-        self
+        Self {
+            method: address.method,
+            path,
+            body,
+            effect,
+            route_group: RouteGroup::Api,
+            decoder,
+        }
     }
 
     pub fn route_group(mut self, group: RouteGroup) -> Self {
@@ -272,7 +252,7 @@ impl<T> ApiRequest<T> {
     }
 
     #[cfg(test)]
-    pub fn method(&self) -> HttpMethod {
+    pub fn method(&self) -> Method {
         self.method
     }
 
@@ -292,14 +272,13 @@ impl<T> ApiRequest<T> {
     }
 
     pub fn requires_csrf(&self) -> bool {
-        !matches!(self.method, HttpMethod::Get)
+        !matches!(self.method, Method::Get)
     }
 
     #[cfg(test)]
     pub(crate) fn json_body(&self) -> Option<Result<&str, &serde_json::Error>> {
         match &self.body {
             RequestBody::Json(body) => Some(body.as_deref()),
-            RequestBody::EmptyJson => Some(Ok("{}")),
             RequestBody::None | RequestBody::Blob(_) | RequestBody::MultipartForm { .. } => None,
         }
     }
@@ -307,8 +286,10 @@ impl<T> ApiRequest<T> {
 
 #[cfg(test)]
 mod tests {
-    use myctx_types::ShortDescription;
-    use myctx_wire::circles::{CircleEnvelope, UpdateCircleRequest};
+    use myctx_types::{CircleName, ShortDescription, UploadUuid};
+    use myctx_wire::circles::{CirclesListQuery, UpdateCircleRequest};
+    use myctx_wire::endpoint::EmptyJson;
+    use myctx_wire::endpoints;
 
     use super::*;
 
@@ -332,8 +313,8 @@ mod tests {
 
     #[test]
     fn api_request_builder_exposes_pure_inspectable_contract() -> anyhow::Result<()> {
-        let get_req: ApiRequest<CircleEnvelope> = ApiRequest::get("/api/circles");
-        assert_eq!(get_req.method(), HttpMethod::Get);
+        let get_req = ApiRequest::get(endpoints::LIST_CIRCLES, (), &CirclesListQuery::default());
+        assert_eq!(get_req.method(), Method::Get);
         assert_eq!(get_req.path(), "/api/circles");
         assert_eq!(get_req.effect_kind(), Effect::Read);
         assert_eq!(get_req.group(), RouteGroup::Api);
@@ -341,14 +322,18 @@ mod tests {
         assert!(get_req.json_body().is_none());
 
         let desc = ShortDescription::try_new("Home")?;
-        let put_req: ApiRequest<CircleEnvelope> = ApiRequest::put("/api/circles/family")
-            .json(&UpdateCircleRequest {
+        let put_req = ApiRequest::send(
+            endpoints::UPDATE_CIRCLE,
+            CircleName::try_new("family")?,
+            &UpdateCircleRequest {
                 description: Some(desc),
                 auto_co_own: None,
                 reason: None,
-            })
-            .route_group(RouteGroup::Slow);
-        assert_eq!(put_req.method(), HttpMethod::Put);
+            },
+        )
+        .route_group(RouteGroup::Slow);
+        assert_eq!(put_req.path(), "/api/circles/family");
+        assert_eq!(put_req.method(), Method::Put);
         assert_eq!(put_req.effect_kind(), Effect::Mutation);
         assert_eq!(put_req.group(), RouteGroup::Slow);
         assert!(put_req.requires_csrf());
@@ -359,8 +344,11 @@ mod tests {
             ))
         ));
 
-        let del = ApiRequest::delete_empty("/api/content/records/1/files/multipart/2");
-        assert_eq!(del.method(), HttpMethod::Delete);
+        let empty = ApiRequest::send(endpoints::LOG_OUT, (), &EmptyJson {});
+        assert!(matches!(empty.json_body(), Some(Ok("{}"))));
+
+        let del = ApiRequest::send_nothing(endpoints::ABORT_UPLOAD, UploadUuid::now_v7());
+        assert_eq!(del.method(), Method::Delete);
         assert!(del.requires_csrf());
         assert!(del.json_body().is_none());
         Ok(())

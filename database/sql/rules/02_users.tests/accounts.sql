@@ -703,7 +703,7 @@ BEGIN
     AND (COALESCE(new_data::text, '') LIKE '%@example.com%' OR COALESCE(new_data::text, '') LIKE '%token_hash%');
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: sensitive email or token_hash leaked into audit_log'; END IF;
 
-  -- Test mcp.touch_identity_login(TEXT, TEXT) and mcp.advance_identity_tokens_valid_after(TEXT, TEXT)
+  -- Test mcp.touch_identity_login(TEXT, TEXT) and mcp.advance_identity_tokens_valid_after(TEXT, TEXT, TIMESTAMPTZ)
   SET LOCAL SESSION AUTHORIZATION myctx_mcp;
   PERFORM mcp.touch_identity_login('https://id.example.com', 'sub-vaulted');
   SELECT email, last_login_at INTO v_email, v_last_login
@@ -712,15 +712,20 @@ BEGIN
     RAISE EXCEPTION 'FAIL: touch_identity_login did not preserve email or set last_login_at';
   END IF;
 
-  SELECT mcp.advance_identity_tokens_valid_after('https://id.example.com', 'sub-vaulted') INTO v_tva;
+  SELECT mcp.advance_identity_tokens_valid_after('https://id.example.com', 'sub-vaulted', now()) INTO v_tva;
   IF v_tva IS NULL THEN
     RAISE EXCEPTION 'FAIL: advance_identity_tokens_valid_after returned NULL for existing identity';
   END IF;
-  SELECT mcp.advance_identity_tokens_valid_after('https://id.example.com', 'sub-vaulted') INTO v_tva_2;
+  SELECT mcp.advance_identity_tokens_valid_after('https://id.example.com', 'sub-vaulted', now()) INTO v_tva_2;
   IF v_tva_2 < v_tva + interval '1 second' THEN
     RAISE EXCEPTION 'FAIL: same-second advance_identity_tokens_valid_after did not advance monotonically (% -> %)', v_tva, v_tva_2;
   END IF;
-  IF mcp.advance_identity_tokens_valid_after('https://id.example.com', 'nonexistent-sub') IS NOT NULL THEN
+  -- A provider whose clock is ahead has dated its tokens like the logout.
+  IF mcp.advance_identity_tokens_valid_after('https://id.example.com', 'sub-vaulted', date_trunc('second', now()) + interval '20 seconds')
+     IS DISTINCT FROM date_trunc('second', now()) + interval '21 seconds' THEN
+    RAISE EXCEPTION 'FAIL: tokens from the second of the logout stay valid if the clock of the provider is ahead';
+  END IF;
+  IF mcp.advance_identity_tokens_valid_after('https://id.example.com', 'nonexistent-sub', now()) IS NOT NULL THEN
     RAISE EXCEPTION 'FAIL: advance_identity_tokens_valid_after returned non-NULL for unknown subject';
   END IF;
 

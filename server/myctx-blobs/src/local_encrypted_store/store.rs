@@ -5,7 +5,6 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use anyhow::{Context as _, Result};
-use myctx_config::{FilesConfig, LocalEncryptedConfig};
 use myctx_types::blob::{
     BlobDeleteBatchResult, BlobError, BlobListEntry, BlobListPage, BlobMeta, BlobPutResult,
     BlobRef, BoxFuture, LCB2_FOOTER_BYTES,
@@ -30,6 +29,7 @@ use crate::lcb2_codec::{
     encrypt_lcb2_stream_to_writer, open_and_validate_lcb2_footer,
     open_runtime_from_envelope_backend, verify_lcb2_blob_with_footer,
 };
+use crate::options::LocalEncryptedOptions;
 use crate::safe_fs::{
     DirIdentity, PublishMethod, SafeDir, checked_stat_effective_timestamp,
     invalid_timestamp_sentinel, sync_fd,
@@ -39,14 +39,13 @@ use crate::safe_fs::{
 #[derive(Clone)]
 pub struct LocalEncryptedBlobStore {
     store_name: StoreName,
-    store_config: LocalEncryptedConfig,
+    options: LocalEncryptedOptions,
     root_dir: SafeDir,
     blobs_dir: SafeDir,
     tmp_dir: SafeDir,
     keys_dir: SafeDir,
     marker: LocalStoreMarker,
     runtime: Arc<StoreKeyRuntime>,
-    upload_cutoff_bytes: u64,
     loaded_identity_count: usize,
 }
 
@@ -88,16 +87,16 @@ pub struct LocalEncryptedDirs {
 }
 
 impl LocalEncryptedDirs {
-    pub fn open(store_name: &StoreName, store_config: &LocalEncryptedConfig) -> Result<Self> {
+    pub fn open(store_name: &StoreName, blob_dir: &Path, store_id: StoreId) -> Result<Self> {
         let (root, marker) = open_verified_local_root(
-            &store_config.blob_dir,
+            blob_dir,
             store_name,
-            store_config.encryption.require_store_id()?,
+            store_id,
             false,
             &format!(
                 "encrypted local store {store_name:?} root {} is missing, symlinked, or not mode 0700 \
                  (serve never auto-initializes encrypted stores; run `myctx keys --store {store_name} init`)",
-                store_config.blob_dir.display(),
+                blob_dir.display(),
             ),
         )?;
         let keys = root.open_child_dir("keys", true).with_context(|| {
@@ -129,11 +128,10 @@ impl LocalEncryptedBlobStore {
     /// - Fails closed before any mutation if `sha256` exists, if `<blob_dir>` is missing/symlink/
     ///   permissive, or if `.myctx-store` is missing or has a mismatched `store_id`.
     /// - Eagerly decrypts and constant-time commitment-verifies every generation in
-    ///   `store_config.encryption.generations`, then immediately drops & zeroizes private identities.
+    ///   `options.encryption.generations`, then immediately drops & zeroizes private identities.
     pub async fn open(
         store_name: StoreName,
-        store_config: LocalEncryptedConfig,
-        files_config: &FilesConfig,
+        options: LocalEncryptedOptions,
         identities_raw: &SecretString,
     ) -> Result<Self> {
         let LocalEncryptedDirs {
@@ -142,29 +140,26 @@ impl LocalEncryptedBlobStore {
             keys: keys_dir,
             blobs: blobs_dir,
             tmp: tmp_dir,
-        } = LocalEncryptedDirs::open(&store_name, &store_config)?;
+        } = LocalEncryptedDirs::open(&store_name, &options.blob_dir, options.encryption.store_id)?;
 
         let env_backend = LocalKeyEnvelopeBackend::new(keys_dir.clone());
         let (runtime, loaded_identity_count) = open_runtime_from_envelope_backend(
             &store_name,
-            &store_config.encryption,
+            &options.encryption,
             &env_backend,
             identities_raw,
         )
         .await?;
 
-        let upload_cutoff_bytes = files_config.upload_cutoff_bytes;
-
         Ok(Self {
             store_name,
-            store_config,
+            options,
             root_dir,
             blobs_dir,
             tmp_dir,
             keys_dir,
             marker,
             runtime,
-            upload_cutoff_bytes,
             loaded_identity_count,
         })
     }
@@ -173,8 +168,8 @@ impl LocalEncryptedBlobStore {
         &self.store_name
     }
 
-    pub fn store_config(&self) -> &LocalEncryptedConfig {
-        &self.store_config
+    pub fn options(&self) -> &LocalEncryptedOptions {
+        &self.options
     }
 
     pub fn root(&self) -> &Path {
@@ -217,7 +212,11 @@ impl LocalEncryptedBlobStore {
 
     /// Construct an identity-free [`LocalEncryptedGcStore`] handle for this store.
     pub fn gc_store(&self) -> Result<LocalEncryptedGcStore> {
-        LocalEncryptedGcStore::open(self.store_name.clone(), self.store_config.clone())
+        LocalEncryptedGcStore::open(
+            self.store_name.clone(),
+            &self.options.blob_dir,
+            self.options.encryption.store_id,
+        )
     }
 
     fn extract_blob_id(&self, blob_ref: &BlobRef) -> Result<BlobId, BlobError> {
@@ -234,7 +233,7 @@ impl LocalEncryptedBlobStore {
     ) -> Result<BlobPutResult, BlobError> {
         let (gen_id, gen_kek) = resolve_write_gen_kek(
             &self.store_name,
-            self.store_config.encryption.recipient_policy,
+            self.options.encryption.recipient_policy,
             &self.runtime,
             Some(target_gen_id),
         )?;
@@ -470,7 +469,7 @@ impl BlobStore for LocalEncryptedBlobStore {
         Box::pin(async move {
             let (gen_id, gen_kek) = resolve_write_gen_kek(
                 &self.store_name,
-                self.store_config.encryption.recipient_policy,
+                self.options.encryption.recipient_policy,
                 &self.runtime,
                 None,
             )?;
@@ -506,7 +505,7 @@ impl BlobStore for LocalEncryptedBlobStore {
             // exact same pinned file descriptor before returning the stream.
             if plan.start == 0
                 && plan.content_length == footer.header.plaintext_len
-                && footer.header.plaintext_len <= self.upload_cutoff_bytes
+                && footer.header.plaintext_len <= self.options.upload_cutoff_bytes
                 && let Ok(ct_usize) = usize::try_from(total_ct_len)
             {
                 let runtime = self.runtime.clone();

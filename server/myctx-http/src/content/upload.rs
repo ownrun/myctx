@@ -11,7 +11,6 @@ use axum::extract::{Multipart, Path, Query, State};
 use axum::http::StatusCode;
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post, put};
 use myctx_blobs::BlobStore;
 use myctx_caller::{Caller, ServiceError};
 use myctx_core::db::{DbPools, UploadBudget, UploadTarget};
@@ -22,6 +21,7 @@ use myctx_files::upload::{
 };
 use myctx_oauth::WebSessionUser;
 use myctx_types::{BlobPutResult, RecordPrefix, RecordUuid, SpaceName, UploadUuid};
+use myctx_wire::endpoints;
 use serde::Deserialize;
 
 use crate::ConsoleState;
@@ -31,6 +31,7 @@ use crate::files::form::{
 };
 use crate::files::parts::{completion_status, multipart_error_response, upload_part};
 use crate::files::views::{init_view, part_view, status_view, uploaded_file_view};
+use crate::http::EndpointRouter as _;
 use crate::http::{ApiErr, ApiResult, api_error, api_json, parse_json, parse_query};
 use crate::http::{ConsoleRouter, api_error_with_code};
 use crate::http_util::apply_json_security_headers;
@@ -44,29 +45,23 @@ pub fn router(state: &Arc<ConsoleState>, file_timeout: Duration) -> ConsoleRoute
     use crate::session::protected;
 
     let control = ConsoleRouter::new()
-        .route(
-            "/api/content/files/multipart/init",
-            post(post_api_content_file_multipart_init),
+        .on(
+            endpoints::START_UPLOAD,
+            post_api_content_file_multipart_init,
         )
-        .route(
-            "/api/content/files/multipart/{upload_id}/status",
-            get(get_api_content_file_multipart_status),
+        .on(endpoints::GET_UPLOAD, get_api_content_file_multipart_status)
+        .on(
+            endpoints::COMPLETE_UPLOAD,
+            post_api_content_file_multipart_complete,
         )
-        .route(
-            "/api/content/files/multipart/{upload_id}/complete",
-            post(post_api_content_file_multipart_complete),
-        )
-        .route(
-            "/api/content/files/multipart/{upload_id}",
-            delete(delete_api_content_file_multipart_abort),
+        .on(
+            endpoints::ABORT_UPLOAD,
+            delete_api_content_file_multipart_abort,
         );
     // The multipart service bounds raw part bodies directly.
-    let parts = ConsoleRouter::new().route(
-        "/api/content/files/multipart/{upload_id}/parts/{part_number}",
-        put(put_api_content_file_multipart_part),
-    );
-    let single =
-        ConsoleRouter::new().route("/api/content/files", post(post_api_content_file_upload));
+    let parts =
+        ConsoleRouter::new().on(endpoints::UPLOAD_PART, put_api_content_file_multipart_part);
+    let single = ConsoleRouter::new().on(endpoints::UPLOAD_FILE, post_api_content_file_upload);
     let upload_timeout = file_timeout.max(Duration::from_secs(360));
     let single = protected(single, state)
         .layer(DefaultBodyLimit::max(single_shot_body_limit(

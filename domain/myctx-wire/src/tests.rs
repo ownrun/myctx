@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::time::Duration;
 
 use myctx_types::{
@@ -17,11 +18,12 @@ use crate::circles::{
     MoveDocumentSpaceRequest, SetCircleAccessRequest,
 };
 use crate::content::{
-    AgentNameRequest, CreateDocumentLinkRequest, FileStorageKind, MultipartInitRequest,
-    RecordReadView, UpdateContentDocumentRequest, UploadedFileView,
+    AgentNameRequest, CreateDocumentLinkRequest, DocumentsQuery, FileStorageKind,
+    MultipartInitRequest, RecordReadView, UpdateContentDocumentRequest, UploadFileQuery,
+    UploadedFileView,
 };
 use crate::sources::{EmailImportStatusWire, ImapTlsModeWire, SourcePayload, SyncModeWire};
-use crate::{ApiErrorBody, ApiErrorEnvelope, DeletedResponse, OkResponse};
+use crate::{ApiErrorBody, ApiErrorEnvelope, DeletedResponse, OkResponse, endpoints};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -1747,4 +1749,70 @@ fn console_flash_error_codes_roundtrip_and_reject_unknown_text() -> TestResult {
         assert!(bad.parse::<ConsoleFlashError>().is_err());
     });
     Ok(())
+}
+
+#[test]
+fn addresses_encode_the_values_in_the_path_and_query() -> TestResult {
+    let record = RecordUuid::try_new("019a2b3c-4d5e-7000-8000-000000000001")?;
+    assert_eq!(
+        endpoints::RESTORE_VERSION.url(&(record, 3), &()),
+        format!("/api/content/records/{record}/versions/3/restore")
+    );
+    assert_eq!(
+        endpoints::SET_CIRCLE_MEMBER_ROLE.url(
+            &(CircleName::try_new("family")?, Username::try_new("bob")?),
+            &()
+        ),
+        "/api/circles/family/members/bob"
+    );
+    // A value never adds another part, a query or a fragment, and never fills the name after it.
+    assert_eq!(
+        endpoints::UNLINK_IDENTITY.url(&"a/b c?d#e%2F+{id}é-._~".to_string(), &()),
+        "/api/auth/identities/a%2Fb%20c%3Fd%23e%252F%2B%7Bid%7D%C3%A9-._~"
+    );
+
+    let query = DocumentsQuery {
+        q: Some("a&b=c d+é".to_string()),
+        prefix: Some(RecordPrefix::try_new("house/boiler")?),
+        tag: Some(String::new()),
+        include_archived: Some(false),
+        ..DocumentsQuery::default()
+    };
+    assert_eq!(
+        endpoints::SEARCH_RECORDS.url(&(), &query),
+        "/api/content/search?q=a%26b%3Dc+d%2B%C3%A9&prefix=house%2Fboiler&include_archived=0"
+    );
+    assert_eq!(
+        endpoints::SEARCH_RECORDS.url(&(), &DocumentsQuery::default()),
+        "/api/content/search"
+    );
+    Ok(())
+}
+
+#[test]
+fn some_queries_also_send_empty_values() -> TestResult {
+    let upload = UploadFileQuery {
+        space: Some(SpaceName::try_new("family")?),
+        prefix: Some(RecordPrefix::default()),
+        ..UploadFileQuery::default()
+    };
+    assert_eq!(
+        endpoints::UPLOAD_FILE.url(&(), &upload),
+        "/api/content/files?space=family&prefix="
+    );
+
+    let agent = AgentId::try_new("0123456789abcdef".repeat(4))?;
+    assert_eq!(
+        endpoints::LIST_AGENT_RECORDS.url(&agent, &AgentRecordsQuery::default()),
+        format!("/api/agents/{agent}?q=&offset=0&edit=false")
+    );
+    Ok(())
+}
+
+#[test]
+fn no_endpoint_is_in_the_list_twice() {
+    let mut seen = HashSet::new();
+    endpoints::ALL.iter().for_each(|address| {
+        assert!(seen.insert(address), "{address:?} is there twice");
+    });
 }

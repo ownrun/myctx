@@ -14,8 +14,8 @@
 //! - Zero `axum`/`sqlx`/database coupling and no HTTP server framework in normal builds. `deny.toml`
 //!   rejects `sqlx` and `myctx-core`. It cannot check that `axum` stays behind the `test-util`
 //!   feature, which the mock S3 server needs.
-//! - Depends only on the leaf `myctx-types`, `myctx-keyfiles` and `myctx-config` crates; never on
-//!   `myctx-core` or any app/HTTP crate.
+//! - Depends only on the leaf `myctx-types` and `myctx-keyfiles` crates; never on `myctx-core`,
+//!   `myctx-config` or any app/HTTP crate. The caller turns its settings into the types of [`options`].
 //! - Public types and errors stay app-agnostic: no RLS, user, session, or MCP concepts, and no
 //!   app-specific error mapping (callers map errors at their own boundary).
 
@@ -30,6 +30,7 @@ pub mod local_encrypted_store;
 pub mod maintenance;
 #[cfg(any(test, feature = "test-util"))]
 pub mod mock_s3;
+pub mod options;
 pub mod registry;
 pub mod s3;
 pub mod s3_store;
@@ -77,6 +78,11 @@ pub use local_encrypted_store::{
 #[cfg(any(test, feature = "test-util"))]
 pub use mock_s3::{DEFAULT_MOCK_MIN_PART_BYTES, MockS3Server};
 pub use myctx_types::blob::BlobError;
+pub use options::{
+    EncryptedStoreOptions, EncryptionOptions, KeyLocation, KeySetupOptions, LocalEncryptedOptions,
+    MaintenanceOptions, PinnedGeneration, RecipientPolicy, S3Connection, S3Credentials, S3SseMode,
+    S3StoreOptions, StoreOptions,
+};
 pub use registry::StoreRegistry;
 pub use s3::{
     CompleteMultipartOutput, CompletedPart, ContentRangeHeader, DeleteObjectError,

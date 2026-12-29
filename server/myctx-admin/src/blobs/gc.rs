@@ -9,6 +9,7 @@ use myctx_blobs::s3_store::S3EncryptedGcStore;
 use myctx_blobs::safe_fs::validate_local_store_dirfd_overlaps;
 use myctx_config::{Config, FilesConfig, StoreConfig, normalize_database_url};
 use myctx_core::RowEntityUuid;
+use myctx_options::stores::{s3_connection, s3_credentials};
 use myctx_types::{BlobId, BlobListEntry, BlobRef, StoreId, StoreKind, StoreName};
 use serde::Serialize;
 use sqlx::Row as _;
@@ -271,7 +272,8 @@ pub async fn run_gc_blobs_with_options(
                     // `initial_store_name == store_name` match.
                     let gc_store = LocalEncryptedGcStore::open(
                         store_name.clone(),
-                        (**enc_cfg).clone(),
+                        &enc_cfg.blob_dir,
+                        enc_cfg.encryption.require_store_id()?,
                     )
                     .with_context(|| {
                         format!(
@@ -287,13 +289,14 @@ pub async fn run_gc_blobs_with_options(
                         )
                     })?;
                     // S3EncryptedGcStore requires ONLY S3 credentials -- zero `age` private decryption identities.
-                    let gc_store =
-                        S3EncryptedGcStore::open(store_name.clone(), (**s3_cfg).clone(), creds)
-                            .with_context(|| {
-                                format!(
-                                    "gc-blobs failed initializing S3 GC handle for {store_name:?}"
-                                )
-                            })?;
+                    let gc_store = S3EncryptedGcStore::open(
+                        store_name.clone(),
+                        s3_connection(s3_cfg),
+                        &s3_credentials(creds),
+                    )
+                    .with_context(|| {
+                        format!("gc-blobs failed initializing S3 GC handle for {store_name:?}")
+                    })?;
                     PreparedGcStore::S3Encrypted(Box::new(gc_store))
                 }
             };
@@ -751,69 +754,22 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use age::secrecy::ExposeSecret as _;
-    use myctx_blobs::BlobStore;
     use myctx_blobs::crypto::{GenKekEnvelope, encrypt_gen_kek_envelope};
     use myctx_blobs::mock_s3::MockS3Server;
     use myctx_blobs::s3_store::S3EncryptedBlobStore;
-    use myctx_config::{
-        DEFAULT_S3_CONNECT_TIMEOUT, DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
-        DEFAULT_S3_PROVIDER_MAX_PART_BYTES, DEFAULT_S3_REQUEST_TIMEOUT, EncryptionMode,
-        FilesConfig, GenerationConfig, RecipientPolicy, RuntimeSecrets, S3Credentials, S3SseMode,
-        S3StoreConfig, StoreConfig, StoreEncryptionConfig,
+    use myctx_blobs::test_helpers::{
+        test_encryption_options, test_s3_connection, test_s3_credentials, test_s3_store_options,
     };
+    use myctx_blobs::{BlobStore, RecipientPolicy};
+    use myctx_config::{RuntimeSecrets, StoreConfig};
     use myctx_keyfiles::AgeRecipient;
     use myctx_types::{
-        BlobDeleteBatchResult, BlobError, BlobListPage, BoxFuture, S3Bucket, S3Prefix, S3Region,
-        StoreId, StoreName,
+        BlobDeleteBatchResult, BlobError, BlobListPage, BoxFuture, StoreId, StoreName,
     };
     use secrecy::SecretString;
 
     use super::*;
-
-    fn test_s3_store_cfg(
-        endpoint: String,
-        bucket: &str,
-        prefix: &str,
-        store_id: StoreId,
-        commitment: myctx_types::GenerationCommitment,
-        recipient: AgeRecipient,
-    ) -> Result<S3StoreConfig> {
-        Ok(S3StoreConfig {
-            endpoint: endpoint.parse()?,
-            region: S3Region::try_new("auto")?,
-            bucket: S3Bucket::try_new(bucket)?,
-            prefix: S3Prefix::try_new(prefix)?,
-            path_style: true,
-            allow_insecure_http: true,
-            upload_cutoff_bytes: None,
-            chunks_per_part: None,
-            provider_max_part_bytes: DEFAULT_S3_PROVIDER_MAX_PART_BYTES,
-            provider_max_object_bytes: DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
-            sse: S3SseMode::None,
-            request_timeout: DEFAULT_S3_REQUEST_TIMEOUT,
-            connect_timeout: DEFAULT_S3_CONNECT_TIMEOUT,
-            encryption: StoreEncryptionConfig {
-                mode: EncryptionMode::Encrypted,
-                store_id: Some(store_id),
-                recipient_policy: RecipientPolicy::PqRequired,
-                active_gen: Some(1),
-                min_next_gen: Some(2),
-                generations: vec![GenerationConfig { id: 1, commitment }],
-                recipients: vec![recipient],
-            },
-        })
-    }
-
-    fn test_s3_creds() -> S3Credentials {
-        S3Credentials {
-            access_key_id: SecretString::from("AKIA_GC".to_string()),
-            access_key_id_path: None,
-            secret_access_key: SecretString::from("SECRET_GC".to_string()),
-            secret_access_key_path: None,
-            session_token: None,
-            session_token_path: None,
-        }
-    }
+    use crate::blobs::tests::test_s3_store_cfg;
 
     #[tokio::test]
     async fn sweep_respects_references_and_grace_period() -> anyhow::Result<()> {
@@ -873,20 +829,14 @@ mod tests {
         )?;
         mock.put_raw_object("prod/keys/gen-1.age", env_ct);
 
-        let store_cfg = test_s3_store_cfg(
-            mock.endpoint(),
-            "gc-s3-bucket",
-            "prod",
-            store_id,
-            commitment,
-            recipient,
-        )?;
-        let creds = test_s3_creds();
+        let options = test_s3_store_options(
+            test_s3_connection(&mock.endpoint(), "gc-s3-bucket", "prod")?,
+            test_encryption_options(store_id, &[&commitment], &[&recipient]),
+        );
         let store = S3EncryptedBlobStore::open(
             StoreName::try_new("myb2")?,
-            store_cfg,
-            &FilesConfig::try_default()?,
-            &creds,
+            options,
+            &test_s3_credentials("AKIA_GC", "SECRET_GC"),
             &SecretString::from(pq_id.to_string().expose_secret().to_string()),
         )
         .await?;
@@ -932,22 +882,16 @@ mod tests {
         mock.put_raw_object("prod/keys/gen-1.age", env_ct);
 
         let store_name = StoreName::try_new("myb2")?;
-        let store_cfg = test_s3_store_cfg(
-            mock.endpoint(),
-            "gc-store-bucket",
-            "prod",
-            store_id,
-            commitment,
-            recipient,
-        )?;
-        let creds = test_s3_creds();
+        let options = test_s3_store_options(
+            test_s3_connection(&mock.endpoint(), "gc-store-bucket", "prod")?,
+            test_encryption_options(store_id, &[&commitment], &[&recipient]),
+        );
 
         // Populate blobs using full S3EncryptedBlobStore, then drop it so GC uses S3EncryptedGcStore alone.
         let writer = S3EncryptedBlobStore::open(
             store_name.clone(),
-            store_cfg.clone(),
-            &FilesConfig::try_default()?,
-            &creds,
+            options.clone(),
+            &test_s3_credentials("AKIA_GC", "SECRET_GC"),
             &SecretString::from(pq_id.to_string().expose_secret().to_string()),
         )
         .await?;
@@ -988,9 +932,10 @@ mod tests {
             anyhow::bail!("expected StoreV1");
         };
 
-        let old_key = store_cfg.blob_object_key(old_id);
-        let fresh_key = store_cfg.blob_object_key(fresh_id);
-        let skew_key = store_cfg.blob_object_key(skew_id);
+        let connection = options.connection;
+        let old_key = connection.blob_object_key(old_id);
+        let fresh_key = connection.blob_object_key(fresh_id);
+        let skew_key = connection.blob_object_key(skew_id);
 
         assert!(
             mock.set_object_last_modified(
@@ -1003,7 +948,11 @@ mod tests {
         assert!(mock.set_object_last_modified(&skew_key, now + Duration::from_secs(3600)));
 
         // Open S3EncryptedGcStore with S3 credentials ONLY (no age private identities!).
-        let gc_store = S3EncryptedGcStore::open(store_name, store_cfg, &creds)?;
+        let gc_store = S3EncryptedGcStore::open(
+            store_name,
+            connection,
+            &test_s3_credentials("AKIA_GC", "SECRET_GC"),
+        )?;
         let mut referenced = HashSet::new();
         referenced.insert(referenced_blob.blob_ref.clone());
 
@@ -1081,21 +1030,15 @@ mod tests {
         mock.put_raw_object("vault/keys/gen-1.age", env_ct);
 
         let store_name = StoreName::try_new("myb2")?;
-        let store_cfg = test_s3_store_cfg(
-            mock.endpoint(),
-            "gc-partial-err",
-            "vault",
-            store_id,
-            commitment,
-            recipient,
-        )?;
-        let creds = test_s3_creds();
+        let options = test_s3_store_options(
+            test_s3_connection(&mock.endpoint(), "gc-partial-err", "vault")?,
+            test_encryption_options(store_id, &[&commitment], &[&recipient]),
+        );
 
         let writer = S3EncryptedBlobStore::open(
             store_name.clone(),
-            store_cfg.clone(),
-            &FilesConfig::try_default()?,
-            &creds,
+            options.clone(),
+            &test_s3_credentials("AKIA_GC", "SECRET_GC"),
             &SecretString::from(pq_id.to_string().expose_secret().to_string()),
         )
         .await?;
@@ -1116,13 +1059,18 @@ mod tests {
         else {
             anyhow::bail!("expected StoreV1");
         };
-        let ok_key = store_cfg.blob_object_key(ok_id);
-        let err_key = store_cfg.blob_object_key(err_id);
+        let connection = options.connection;
+        let ok_key = connection.blob_object_key(ok_id);
+        let err_key = connection.blob_object_key(err_id);
 
         // Inject `<DeleteResult><Error>` for `err_key` only.
         mock.set_delete_error_keys([err_key.clone()]);
 
-        let gc_store = S3EncryptedGcStore::open(store_name, store_cfg, &creds)?;
+        let gc_store = S3EncryptedGcStore::open(
+            store_name,
+            connection,
+            &test_s3_credentials("AKIA_GC", "SECRET_GC"),
+        )?;
         let future_now = SystemTime::now() + GC_GRACE_PERIOD + Duration::from_secs(60);
         let stats = sweep_unreferenced_blobs_with_options(
             &gc_store,
@@ -1536,7 +1484,7 @@ required_scopes = ["context:read"]
             .await?;
 
         // Identity-free GC handle opens with zero age identities
-        let gc_store = LocalEncryptedGcStore::open(fx.store_name.clone(), fx.config.clone())?;
+        let gc_store = LocalEncryptedGcStore::open(fx.store_name.clone(), &fx.root, fx.store_id)?;
 
         // An upload stores the contents first and saves the file later. Nothing refers to them yet.
         let during_upload = sweep_unreferenced_blobs_with_options(
@@ -1632,7 +1580,7 @@ required_scopes = ["context:read"]
                 let orphan_part = fx.root.join(".tmp/stuck.part");
                 fs::write(&orphan_part, b"stuck-orphan-bytes")?;
                 let gc_store =
-                    LocalEncryptedGcStore::open(fx.store_name.clone(), fx.config.clone())?;
+                    LocalEncryptedGcStore::open(fx.store_name.clone(), &fx.root, fx.store_id)?;
 
                 // Make `.tmp/` read-only so unlink_child fails with EACCES.
                 fs::set_permissions(fx.root.join(".tmp"), fs::Permissions::from_mode(0o500))?;

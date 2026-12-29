@@ -4,8 +4,8 @@ use axum::Json;
 use axum::body::Bytes;
 use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
+use axum::handler::Handler as _;
 use axum::http::StatusCode;
-use axum::routing::{get, post, put};
 use myctx_caller::{ErrorCode, ServiceError};
 use myctx_oauth::WebSessionUser;
 use myctx_store::MemberOrder;
@@ -23,51 +23,57 @@ use myctx_wire::circles::{
     RestoreCircleRequest, SetCircleAccessRequest, SetRoleRequest, UpdateCircleRequest,
 };
 use myctx_wire::content::{AttachedRecordChange, RecordRef};
+use myctx_wire::endpoints;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 use crate::ConsoleState;
 use crate::content::{document_circle_view, document_member_view, record_ref, seen_by_caller};
+use crate::http::EndpointRouter as _;
 use crate::http::{ApiErr, ApiResult, ConsoleRouter, parse_document_id, parse_json, parse_query};
 use crate::http::{api_error, api_json, many_ids};
 use crate::session::Session;
 
 pub fn router() -> ConsoleRouter {
     ConsoleRouter::new()
-        .route(
-            "/api/circles",
-            get(get_api_circles).post(post_api_create_circle),
+        .on(endpoints::LIST_CIRCLES, get_api_circles)
+        .on(endpoints::CREATE_CIRCLE, post_api_create_circle)
+        .on(endpoints::UPDATE_CIRCLE, put_api_update_circle)
+        .on(endpoints::ARCHIVE_CIRCLE, post_api_archive_circle)
+        .on(endpoints::RESTORE_CIRCLE, post_api_restore_circle)
+        .on(
+            endpoints::INVITE_CIRCLE_MEMBER,
+            post_api_invite_circle_member,
         )
-        .route("/api/circles/{name}", put(put_api_update_circle))
-        .route("/api/circles/{name}/archive", post(post_api_archive_circle))
-        .route("/api/circles/{name}/restore", post(post_api_restore_circle))
-        .route(
-            "/api/circles/{name}/members",
-            post(post_api_invite_circle_member),
+        .on(
+            endpoints::SET_CIRCLE_MEMBER_ROLE,
+            put_api_set_circle_member_role,
         )
-        .route(
-            "/api/circles/{name}/members/{member}",
-            put(put_api_set_circle_member_role).delete(delete_api_remove_circle_member),
+        .on(
+            endpoints::REMOVE_CIRCLE_MEMBER,
+            delete_api_remove_circle_member,
         )
-        .route(
-            "/api/content/records/{id}/space",
-            put(put_api_move_document_space).layer(many_ids()),
+        .on(
+            endpoints::MOVE_RECORD,
+            put_api_move_document_space.layer(many_ids()),
         )
-        .route(
-            "/api/content/records/{id}/members",
-            post(post_api_add_document_member),
+        .on(endpoints::ADD_RECORD_MEMBER, post_api_add_document_member)
+        .on(
+            endpoints::SET_RECORD_MEMBER_ROLE,
+            put_api_set_document_member_role,
         )
-        .route(
-            "/api/content/records/{id}/members/{member}",
-            put(put_api_set_document_member_role).delete(delete_api_remove_document_member),
+        .on(
+            endpoints::REMOVE_RECORD_MEMBER,
+            delete_api_remove_document_member,
         )
-        .route(
-            "/api/content/records/{id}/circles",
-            post(post_api_link_document_circle),
+        .on(endpoints::LINK_RECORD_CIRCLE, post_api_link_document_circle)
+        .on(
+            endpoints::SET_RECORD_CIRCLE_ACCESS,
+            put_api_set_document_circle_access,
         )
-        .route(
-            "/api/content/records/{id}/circles/{circle}",
-            put(put_api_set_document_circle_access).delete(delete_api_unlink_document_circle),
+        .on(
+            endpoints::UNLINK_RECORD_CIRCLE,
+            delete_api_unlink_document_circle,
         )
 }
 

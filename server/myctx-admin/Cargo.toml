@@ -22,6 +22,7 @@ myctx-core = { workspace = true }
 myctx-database = { workspace = true }
 myctx-keyfiles = { workspace = true }
 myctx-oauth = { workspace = true }
+myctx-options = { workspace = true }
 myctx-sealing = { workspace = true }
 myctx-search = { workspace = true }
 myctx-sources = { workspace = true }

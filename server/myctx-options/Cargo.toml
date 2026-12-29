@@ -1,0 +1,19 @@
+[package]
+name = "myctx-options"
+version = { workspace = true }
+edition = { workspace = true }
+license = { workspace = true }
+description = "Turns the settings of myctx into the options that the server and the owner commands share"
+
+[dependencies]
+anyhow = { workspace = true }
+myctx-blobs = { workspace = true }
+myctx-config = { workspace = true }
+myctx-types = { workspace = true }
+secrecy = { workspace = true }
+
+[dev-dependencies]
+myctx-keyfiles = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

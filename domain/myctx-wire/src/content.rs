@@ -82,6 +82,18 @@ pub struct FileDownloadQuery {
     pub inline: Option<bool>,
 }
 
+/// A new file, or a new version of `replace_file_id`. The server reads it with a type of its own, to say
+/// which value is wrong.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UploadFileQuery {
+    pub space: Option<SpaceName>,
+    pub prefix: Option<RecordPrefix>,
+    pub attach_to: Option<RecordUuid>,
+    pub sensitive: bool,
+    pub replace_file_id: Option<RecordUuid>,
+    pub expected_revision: Option<i32>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VersionDetailQuery {
     #[serde(default, deserialize_with = "deserialize_opt_query_i64")]

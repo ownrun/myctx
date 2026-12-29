@@ -14,7 +14,6 @@ use bytes::Bytes;
 use futures_util::TryStreamExt as _;
 use http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use md5::{Digest as _, Md5};
-use myctx_config::{S3Credentials, S3SseMode, S3StoreConfig};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use rand::RngExt as _;
 use secrecy::ExposeSecret as _;
@@ -31,6 +30,7 @@ use super::xml::{
     parse_delete_objects_xml, parse_initiate_multipart_upload_xml, parse_list_objects_v2_xml,
     try_parse_s3_xml_error,
 };
+use crate::options::{S3Connection, S3Credentials, S3SseMode};
 
 /// RFC 3986 unreserved character complement: encode everything except ALPHA / DIGIT / `-` / `.` / `_` / `~`.
 const RFC3986_ENCODE_SET: &AsciiSet = &NON_ALPHANUMERIC
@@ -70,15 +70,14 @@ impl fmt::Debug for S3Client {
 }
 
 impl S3Client {
-    /// Construct an `S3Client` from validated `S3StoreConfig` and `S3Credentials`.
-    pub fn new(config: &S3StoreConfig, credentials: &S3Credentials) -> Result<Self> {
-        let endpoint_url = Url::parse(config.canonical_endpoint()).with_context(|| {
-            format!("invalid S3 endpoint URL: {:?}", config.canonical_endpoint())
-        })?;
-        let request_timeout = config.request_timeout;
+    pub fn new(connection: &S3Connection, credentials: &S3Credentials) -> Result<Self> {
+        let endpoint = connection.endpoint.as_str().trim_end_matches('/');
+        let endpoint_url = Url::parse(endpoint)
+            .with_context(|| format!("invalid S3 endpoint URL: {endpoint:?}"))?;
+        let request_timeout = connection.request_timeout;
         let streaming_upload_timeout = request_timeout.max(MIN_STREAMING_UPLOAD_TIMEOUT);
         let http = reqwest::Client::builder()
-            .connect_timeout(config.connect_timeout)
+            .connect_timeout(connection.connect_timeout)
             // Use `read_timeout` (per-chunk idle timeout) on the shared client so large streaming
             // `GetObject` downloads are never cut off at `request_timeout`; bounded control
             // operations still enforce a total per-request `.timeout(self.request_timeout)`.
@@ -90,10 +89,10 @@ impl S3Client {
         Ok(Self {
             http,
             endpoint_url,
-            region: config.region.as_str().to_string(),
-            bucket: config.bucket.as_str().to_string(),
-            path_style: config.path_style,
-            sse: config.sse,
+            region: connection.region.as_str().to_string(),
+            bucket: connection.bucket.as_str().to_string(),
+            path_style: connection.path_style,
+            sse: connection.sse,
             request_timeout,
             streaming_upload_timeout,
             credentials: credentials.clone(),

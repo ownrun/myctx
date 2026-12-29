@@ -30,14 +30,12 @@ use myctx_admin::provision::{BootstrapArgs, cmd_bootstrap};
 use myctx_admin::trash::{empty_trash, overdue};
 use myctx_admin::users::{OwnershipArgs, UsersArgs, run_ownership_cmd, run_users_cmd};
 use myctx_blobs::maintenance::{
-    RecoverBlobFromStoreOptions, RecoverBlobOfflineOptions, open_encrypted_store_from_cli_bundle,
-    run_keys_init_encrypted, run_keys_init_recover_existing, run_keys_inspect,
-    run_keys_rewrap_encrypted, run_keys_rotate_gen_init_encrypted, run_recover_blob_from_store,
-    run_recover_blob_offline,
+    RecoverBlobFromStoreOptions, RecoverBlobOfflineOptions, run_keys_init_encrypted,
+    run_keys_init_recover_existing, run_keys_inspect, run_keys_rewrap_encrypted,
+    run_keys_rotate_gen_init_encrypted, run_recover_blob_from_store, run_recover_blob_offline,
 };
 use myctx_blobs::{
-    BlobStore, S3Client, StoreRegistry, run_local_filesystem_qualification,
-    run_s3_provider_qualification,
+    BlobStore, S3Client, run_local_filesystem_qualification, run_s3_provider_qualification,
 };
 use myctx_caller::Caller;
 use myctx_config::{Config, DbRole, resolve_config_path};
@@ -45,6 +43,7 @@ use myctx_core::db::DbPools;
 use myctx_files::FilesState;
 use myctx_keyfiles::ParsedIdentities;
 use myctx_oauth::OAuthState;
+use myctx_options::stores;
 use myctx_sources::store::{
     SourceChange, SourceOwner, create_source_with_limit, list_user_sources, update_source_tx,
 };
@@ -733,7 +732,7 @@ impl Runtime {
             .wait_for_database(|| connect_database(&config))
             .await?;
 
-        let store_registry = Arc::new(StoreRegistry::open_from_config(&config).await?);
+        let store_registry = Arc::new(stores::open_registry(&config).await?);
         let blobs: Arc<dyn BlobStore> = store_registry.clone();
         // Drop and zeroize all raw age private identities immediately after eager boot validation.
         config.secrets.drop_private_keys();
@@ -1131,7 +1130,11 @@ async fn cmd_s3_qualify(args: S3QualifyArgs) -> Result<()> {
             "`s3-qualify` only supports S3 stores (for local stores run `myctx local-qualify --store {store_name}`)"
         )
     })?;
-    let client = S3Client::new(&bundle.store, &bundle.credentials).with_context(|| {
+    let client = S3Client::new(
+        &stores::s3_connection(&bundle.store),
+        &stores::s3_credentials(&bundle.credentials),
+    )
+    .with_context(|| {
         format!(
             "failed initializing S3 client for store {:?}",
             bundle.store_name
@@ -1261,7 +1264,8 @@ async fn cmd_keys(args: KeysArgs) -> Result<()> {
                     .as_deref()
                     .context("--identity <path> is required with --recover-existing")?;
                 let bundle = Config::load_encrypted_store_for_inspect(&store_name)?;
-                let outcome = run_keys_init_recover_existing(&bundle, id_path).await?;
+                let outcome =
+                    run_keys_init_recover_existing(&stores::key_setup(&bundle), id_path).await?;
                 if outcome.marker_created {
                     eprintln!(
                         "Recovered interrupted init for store {:?}: committed missing .myctx-store (store_id={}).",
@@ -1294,8 +1298,12 @@ async fn cmd_keys(args: KeysArgs) -> Result<()> {
             } else {
                 lookup_optional_identities_from_env(&store_name)?
             };
-            let outcome =
-                run_keys_init_encrypted(&bundle, verify_identities.as_ref(), force).await?;
+            let outcome = run_keys_init_encrypted(
+                &stores::key_setup(&bundle),
+                verify_identities.as_ref(),
+                force,
+            )
+            .await?;
             drop(verify_identities);
             let verify_note = if outcome.roundtrip_verified {
                 "round-trip decryption verified"
@@ -1319,7 +1327,7 @@ async fn cmd_keys(args: KeysArgs) -> Result<()> {
         }
         KeysAction::Inspect { gen_id, identity } => {
             let bundle = Config::load_encrypted_store_for_inspect(&store_name)?;
-            let outcome = run_keys_inspect(&bundle, gen_id, &identity).await?;
+            let outcome = run_keys_inspect(&stores::key_setup(&bundle), gen_id, &identity).await?;
             let marker_note = match outcome.marker_initial_store_name {
                 Some(ref init_name) => {
                     format!("marker verified (initial_store_name={init_name:?})")
@@ -1349,7 +1357,7 @@ async fn cmd_keys(args: KeysArgs) -> Result<()> {
                 rewrap_args.target.gen_id
             };
             let outcome = run_keys_rewrap_encrypted(
-                &bundle,
+                &stores::maintenance(&bundle)?,
                 target_gen,
                 rewrap_args.identity.as_deref(),
                 rewrap_args.verify_identity.as_deref(),
@@ -1382,8 +1390,11 @@ async fn cmd_keys(args: KeysArgs) -> Result<()> {
                 };
                 // Drop raw identity secret immediately after parsing.
                 bundle.identities = None;
-                let outcome =
-                    run_keys_rotate_gen_init_encrypted(&bundle, verify_identities.as_ref()).await?;
+                let outcome = run_keys_rotate_gen_init_encrypted(
+                    &stores::maintenance(&bundle)?,
+                    verify_identities.as_ref(),
+                )
+                .await?;
                 drop(verify_identities);
                 let verify_note = if outcome.roundtrip_verified {
                     "round-trip decryption verified"
@@ -1420,7 +1431,7 @@ async fn cmd_keys(args: KeysArgs) -> Result<()> {
                     bundle.store_name.env_suffix()
                 )
             })?;
-            let opened = open_encrypted_store_from_cli_bundle(&bundle, &identities).await?;
+            let opened = stores::open_encrypted_store(&bundle, &identities).await?;
             // Drop and zeroize raw age private identities immediately after opening store.
             drop(identities);
 
@@ -1511,7 +1522,7 @@ async fn cmd_verify_blobs(args: VerifyBlobsArgs) -> Result<()> {
                 bundle.store_name.env_suffix()
             )
         })?;
-        let store = open_encrypted_store_from_cli_bundle(&bundle, &identities).await?;
+        let store = stores::open_encrypted_store(&bundle, &identities).await?;
         // Drop and zeroize raw age private identities immediately after opening store.
         drop(identities);
 
@@ -1535,7 +1546,7 @@ async fn cmd_verify_blobs(args: VerifyBlobsArgs) -> Result<()> {
     // `--all-stores`: verify every configured encrypted store (`LocalEncrypted` and `S3Encrypted`)
     // in deterministic sorted order.
     let mut config = Config::load_for_blobs_cli(&db_url, true, None)?;
-    let opened = StoreRegistry::open_encrypted_stores_from_config(&config).await?;
+    let opened = stores::open_encrypted_stores(&config).await?;
     config.secrets.drop_private_keys();
 
     let pool = connect_same_version(&db_url).await?;
@@ -1591,7 +1602,7 @@ async fn cmd_recover_blob(args: RecoverBlobArgs) -> Result<()> {
             .map_err(|e| anyhow::anyhow!("invalid --store {raw_store:?}: {e}"))?;
         let bundle = Config::load_encrypted_store_for_cli(&store_name, args.identity.is_none())?;
         run_recover_blob_from_store(
-            &bundle,
+            &stores::maintenance(&bundle)?,
             &RecoverBlobFromStoreOptions {
                 blob_id,
                 output_path: args.output,
@@ -1649,7 +1660,7 @@ async fn cmd_sync_sources(args: SyncSourcesArgs) -> Result<()> {
     config.verify_runtime_prereqs()?;
     let (pools, _enabled_users) = connect_database(&config).await?;
 
-    let blobs: Arc<dyn BlobStore> = Arc::new(StoreRegistry::open_from_config(&config).await?);
+    let blobs: Arc<dyn BlobStore> = Arc::new(stores::open_registry(&config).await?);
     // Drop and zeroize all raw age private identities immediately after eager boot validation.
     config.secrets.drop_private_keys();
     let config = Arc::new(config);

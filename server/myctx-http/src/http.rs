@@ -3,12 +3,15 @@ use std::time::Duration;
 
 use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{DefaultBodyLimit, Query};
+use axum::handler::Handler;
 use axum::http::{HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use axum::routing::{MethodFilter, on};
 use axum::{Json, Router};
 use myctx_caller::{ErrorCode, ServiceError};
 use myctx_types::{BlobError, RecordUuid};
 use myctx_wire::auth::ConsoleFlashError;
+use myctx_wire::endpoint::{Endpoint, Method};
 use myctx_wire::{ApiErrorBody, ApiErrorEnvelope};
 use serde::Serialize;
 use tower::limit::GlobalConcurrencyLimitLayer;
@@ -20,6 +23,36 @@ use crate::error::HttpError as _;
 use crate::http_util::{apply_json_security_headers, redirect_with_status};
 
 pub type ConsoleRouter = Router<Arc<ConsoleState>>;
+
+/// Serve an endpoint of [`myctx_wire::endpoints`] at its method and path.
+///
+/// The compiler does not compare the types of the endpoint with the handler: handlers read some requests
+/// with types of their own, for better messages, and answer with a finished [`Response`].
+pub trait EndpointRouter: Sized {
+    fn on<Path, Query, Body, Answer, T: 'static>(
+        self,
+        endpoint: Endpoint<Path, Query, Body, Answer>,
+        handler: impl Handler<T, Arc<ConsoleState>>,
+    ) -> Self;
+}
+
+impl EndpointRouter for ConsoleRouter {
+    fn on<Path, Query, Body, Answer, T: 'static>(
+        self,
+        endpoint: Endpoint<Path, Query, Body, Answer>,
+        handler: impl Handler<T, Arc<ConsoleState>>,
+    ) -> Self {
+        let address = endpoint.address();
+        let method = match address.method {
+            Method::Get => MethodFilter::GET,
+            Method::Post => MethodFilter::POST,
+            Method::Put => MethodFilter::PUT,
+            Method::Patch => MethodFilter::PATCH,
+            Method::Delete => MethodFilter::DELETE,
+        };
+        self.route(address.path, on(method, handler))
+    }
+}
 
 // Axum clones each layer per route. Share one semaphore across the whole group.
 pub fn limited<S: Clone + Send + Sync + 'static>(
