@@ -54,15 +54,11 @@ where
         .context("timed out waiting for database startup")
 }
 
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the schema version belongs to no person"
-)]
 pub(crate) async fn connect_database(
     config: &Config,
 ) -> Result<(DbPools, Vec<myctx_db::db::DbUser>)> {
     let pools = DbPools::connect(&pool_options(config)?).await?;
-    myctx_schema::check_version(pools.main_pool()).await?;
+    myctx_schema::check_version(pools.system()).await?;
     let enabled_users = boot_self_check(&pools).await?;
     Ok((pools, enabled_users))
 }

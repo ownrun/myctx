@@ -118,14 +118,10 @@ impl SyncTarget {
 }
 
 /// Plugins of all people, the longest overdue first.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the scheduler looks for work before it knows the person"
-)]
 pub async fn list_plugins_to_sync(pools: &DbPools) -> Result<Vec<SyncTarget>, ServiceError> {
     let rows =
         sqlx::query("SELECT plugin_id, owner_user_id, revision, due FROM ingest.plugins_to_sync()")
-            .fetch_all(pools.main_pool())
+            .fetch_all(pools.system())
             .await
             .map_err(from_sqlx)?;
     rows.into_iter()

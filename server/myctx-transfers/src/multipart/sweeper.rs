@@ -1,5 +1,3 @@
-#![expect(clippy::disallowed_methods, reason = "upload sessions live in mcp.*")]
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -44,7 +42,7 @@ impl FileTransfers {
              WHERE status = 'initializing'
                AND updated_at < now() - interval '15 minutes'",
         )
-        .execute(self.pools.main_pool())
+        .execute(self.pools.system())
         .await
         .map_err(from_sqlx)?;
         stats.initializing_aborted = init_res.rows_affected();
@@ -60,7 +58,7 @@ impl FileTransfers {
              WHERE status = 'open'
                AND expires_at < now()",
         )
-        .execute(self.pools.main_pool())
+        .execute(self.pools.system())
         .await
         .map_err(from_sqlx)?;
         stats.open_expired = open_res.rows_affected();
@@ -82,7 +80,7 @@ impl FileTransfers {
              WHERE status IN ('published', 'aborted')
                AND updated_at < now() - interval '7 days'",
         )
-        .execute(self.pools.main_pool())
+        .execute(self.pools.system())
         .await
         .map_err(from_sqlx)?;
         stats.terminal_pruned = prune_res.rows_affected();
@@ -101,7 +99,7 @@ impl FileTransfers {
              LIMIT $1"
         ))
         .bind(SWEEPER_BATCH_LIMIT)
-        .fetch_all(self.pools.main_pool())
+        .fetch_all(self.pools.system())
         .await
         .map_err(from_sqlx)?;
 
@@ -129,7 +127,7 @@ impl FileTransfers {
              RETURNING id",
         )
         .bind(session.id.as_uuid())
-        .fetch_optional(self.pools.main_pool())
+        .fetch_optional(self.pools.system())
         .await
         {
             Ok(Some(row)) => match row.entity_uuid("id") {
@@ -157,7 +155,7 @@ impl FileTransfers {
             );
             return;
         };
-        let parts = match load_completed_parts(self.pools.main_pool(), session.id).await {
+        let parts = match load_completed_parts(self.pools.system(), session.id).await {
             Ok(p) => p,
             Err(err) => {
                 tracing::warn!(upload_id = %session.id, error = %err, "sweeper failed loading parts");
@@ -176,7 +174,7 @@ impl FileTransfers {
                 )
                 .bind(session.id.as_uuid())
                 .bind(etag.as_deref())
-                .execute(self.pools.main_pool())
+                .execute(self.pools.system())
                 .await;
                 stats.completing_reconciled_committed += rows_or_warn(session.id, updated);
             }
@@ -188,7 +186,7 @@ impl FileTransfers {
                      WHERE id = $1 AND status = 'completing'",
                 )
                 .bind(session.id.as_uuid())
-                .execute(self.pools.main_pool())
+                .execute(self.pools.system())
                 .await;
                 stats.completing_aborted += rows_or_warn(session.id, updated);
             }
@@ -208,7 +206,7 @@ impl FileTransfers {
                      WHERE id = $1 AND status = 'completing'",
                 )
                 .bind(session.id.as_uuid())
-                .execute(self.pools.main_pool())
+                .execute(self.pools.system())
                 .await;
                 stats.completing_quarantined += rows_or_warn(session.id, updated);
             }
@@ -232,7 +230,7 @@ impl FileTransfers {
                      WHERE id = $1 AND status = 'completing'",
                 )
                 .bind(session.id.as_uuid())
-                .execute(self.pools.main_pool())
+                .execute(self.pools.system())
                 .await;
                 stats.completing_aborted += rows_or_warn(session.id, updated);
             }
@@ -257,7 +255,7 @@ impl FileTransfers {
              LIMIT $1"
         ))
         .bind(SWEEPER_BATCH_LIMIT)
-        .fetch_all(self.pools.main_pool())
+        .fetch_all(self.pools.system())
         .await
         .map_err(from_sqlx)?;
 
@@ -367,7 +365,7 @@ impl FileTransfers {
              LIMIT $1"
         ))
         .bind(SWEEPER_BATCH_LIMIT)
-        .fetch_all(self.pools.main_pool())
+        .fetch_all(self.pools.system())
         .await
         .map_err(from_sqlx)?;
 
@@ -378,7 +376,7 @@ impl FileTransfers {
                 "UPDATE mcp.blob_uploads SET updated_at = now() WHERE id = $1 AND status = 'abort_requested'",
             )
             .bind(session.id.as_uuid())
-            .execute(self.pools.main_pool())
+            .execute(self.pools.system())
             .await
             .map_err(from_sqlx)?;
             self.cleanup_single_abort_requested_session(&session, stats)
@@ -520,7 +518,7 @@ impl FileTransfers {
              WHERE id = $1 AND status = 'abort_requested'",
         )
         .bind(session.id.as_uuid())
-        .execute(self.pools.main_pool())
+        .execute(self.pools.system())
         .await
         {
             Ok(r) => stats.abort_requested_finalized += r.rows_affected(),

@@ -166,6 +166,8 @@ signature with whose rights it runs:
 | `SystemTx` | The server without a person. The database allows it only sign-in, links, uploads and the queues of background work | Services |
 | `OwnerTx` | The owner. The access rules do not apply | Only `myctx-admin` |
 
+- **A single statement without a person** runs through `DbPools::system`. The database allows it the
+  same as a `SystemTx`. The code gets no pool there, so it cannot begin a transaction without a type.
 - **Few places create a `Caller`:** `myctx-auth` after a sign-in, `myctx-transfers` for a file link,
   `myctx-requests` for what a person allowed, and to try a change and undo it before it asks them,
   and the jobs of the server, marked as background work. Clippy refuses it anywhere else.

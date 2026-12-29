@@ -31,13 +31,12 @@ struct Worker {
 }
 
 impl Worker {
-    #[expect(clippy::disallowed_methods, reason = "the worker queue lives in mcp.*")]
     async fn enabled(&self, pools: &DbPools) -> Result<bool, ServiceError> {
         sqlx::query_scalar("SELECT mcp.embedding_worker_enabled($1,$2,$3)")
             .bind(self.name.as_str())
             .bind(self.model.as_str())
             .bind(self.provider.accepts_protected_inputs())
-            .fetch_one(pools.main_pool())
+            .fetch_one(pools.system())
             .await
             .map_err(from_sqlx)
     }
@@ -308,7 +307,6 @@ pub async fn run_indexer(
     }
 }
 
-#[expect(clippy::disallowed_methods, reason = "the worker queue lives in mcp.*")]
 async fn run_profile(
     name: EmbeddingProfile,
     provider: EmbeddingBackend,
@@ -358,7 +356,7 @@ async fn run_profile(
             );
             if let Err(err) = sqlx::query("SELECT mcp.embedding_worker_failed($1)")
                 .bind(worker.model.as_str())
-                .execute(pools.main_pool())
+                .execute(pools.system())
                 .await
             {
                 tracing::warn!(profile = %worker.name, error = %err, "could not record embedding worker failure");
@@ -385,7 +383,6 @@ async fn wait_for_next_pass(pass: Result<Option<Progress>>, work: &mut watch::Re
     }
 }
 
-#[expect(clippy::disallowed_methods, reason = "the worker queue lives in mcp.*")]
 async fn process_next(
     worker: &Worker,
     pools: &DbPools,
@@ -400,7 +397,7 @@ async fn process_next(
             myctx_types::FILE_EXTRACTOR_VERSION,
             myctx_types::IMPORTED_OCR_VERSION,
         ])
-        .fetch_optional(pools.main_pool())
+        .fetch_optional(pools.system())
         .await?;
     let Some(job) = job else {
         return Ok(None);
@@ -423,7 +420,7 @@ async fn process_next(
     sqlx::query("SELECT mcp.finish_embedding_work($1,$2)")
         .bind(ticket)
         .bind(retry)
-        .execute(pools.main_pool())
+        .execute(pools.system())
         .await?;
     result.map(Some)
 }

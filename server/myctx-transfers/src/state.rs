@@ -85,7 +85,6 @@ impl FilesState {
         self.claim_upload(token, cap).await
     }
 
-    #[expect(clippy::disallowed_methods, reason = "upload claims live in mcp.*")]
     async fn claim_upload(
         &self,
         token: &str,
@@ -111,7 +110,7 @@ impl FilesState {
         }
         let attempt: Option<Uuid> = sqlx::query_scalar("SELECT mcp.claim_upload($1)")
             .bind(TokenHash::of(token).to_bytes())
-            .fetch_one(self.pools.main_pool())
+            .fetch_one(self.pools.system())
             .await
             .map_err(from_sqlx)?;
         Ok(ReservedUpload {
@@ -237,7 +236,6 @@ impl ReservedUpload<'_> {
         self.run_with_progress_inner(action, || false, is_chargeable_upload_error)
     }
 
-    #[expect(clippy::disallowed_methods, reason = "upload claims live in mcp.*")]
     async fn run_with_progress_inner<T, E>(
         &self,
         action: impl Future<Output = Result<T, E>>,
@@ -248,7 +246,7 @@ impl ReservedUpload<'_> {
         E: From<ServiceError>,
     {
         tokio::pin!(action);
-        let pool = self.state.pools.main_pool();
+        let db = self.state.pools.system();
         // A renewal can wait for the publication transaction to release the
         // link row. Keep polling the action so it can actually commit.
         let renew = async {
@@ -259,7 +257,7 @@ impl ReservedUpload<'_> {
                 }
                 let renewed: Option<bool> = sqlx::query_scalar("SELECT mcp.renew_upload($1)")
                     .bind(self.attempt)
-                    .fetch_one(pool)
+                    .fetch_one(db)
                     .await
                     .map_err(from_sqlx)?;
                 if renewed != Some(true) {
@@ -282,7 +280,7 @@ impl ReservedUpload<'_> {
             if let Err(release_err) = sqlx::query("SELECT mcp.release_upload($1,$2)")
                 .bind(self.attempt)
                 .bind(charge)
-                .execute(pool)
+                .execute(db)
                 .await
             {
                 tracing::warn!(

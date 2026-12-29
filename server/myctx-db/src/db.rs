@@ -9,7 +9,7 @@ use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_types::{BoxFuture, DbRole, DisplayName, RecordUuid, UserId};
 use secrecy::ExposeSecret;
 use sqlx::postgres::{PgConnectOptions, PgConnection, PgPoolOptions, PgRow};
-use sqlx::{Executor, PgPool, Row};
+use sqlx::{Executor, PgExecutor, PgPool, Row};
 use tokio::sync::{Notify, watch};
 use uuid::Uuid;
 
@@ -157,9 +157,20 @@ impl DbPools {
         self.extraction_work.notified().await;
     }
 
-    /// Raw main pool - ONLY for `mcp.*` queries, `ingest.plugins_to_sync()` and `/readyz`.
-    /// Never use this directly for `context.*` or `ingest.*` tables; use `with_read_tx` or
-    /// `with_write_tx`.
+    /// Runs single statements of the server without a person. The database allows them the same as a [`SystemTx`]. It
+    /// has no method that starts a transaction or takes a connection.
+    ///
+    /// ```compile_fail,E0599
+    /// async fn clean_up(pools: &myctx_db::db::DbPools) {
+    ///     use sqlx::Acquire as _;
+    ///     let _tx = pools.system().begin().await;
+    /// }
+    /// ```
+    pub fn system(&self) -> impl PgExecutor<'_> + Copy + use<'_> {
+        &self.main
+    }
+
+    /// The pool itself, only for a lock that needs its own connection.
     pub fn main_pool(&self) -> &PgPool {
         &self.main
     }

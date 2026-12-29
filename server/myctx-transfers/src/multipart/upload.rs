@@ -1,5 +1,3 @@
-#![expect(clippy::disallowed_methods, reason = "upload sessions live in mcp.*")]
-
 use bytes::Bytes;
 use futures_util::{Stream, StreamExt as _};
 use myctx_blobs::uploads::{
@@ -15,7 +13,7 @@ use super::FileTransfers;
 use super::session::{load_session_access, verify_live_write_authz};
 use super::types::{
     LEASE_HEARTBEAT_INTERVAL_BYTES, LeaseGuard, MultipartCaller, MultipartPartResponse,
-    UploadSessionRow, extend_fenced_lease_on_pool, parse_session_row, storage_part_error,
+    UploadSessionRow, extend_fenced_lease, parse_session_row, storage_part_error,
 };
 use crate::error::{UploadError, UploadErrorCode};
 use crate::security::enforce_upload_mime_policy;
@@ -220,10 +218,10 @@ impl FileTransfers {
 
         // Dropping this handler must not separate the commit from its guard, or nobody would
         // release the lease. A task runs to its end and then drops the guard itself.
-        let pool = self.pools.main_pool().clone();
+        let pools = self.pools.clone();
         let lease_guard = tokio::spawn(async move {
             tx.commit().await.map_err(from_sqlx)?;
-            Ok::<_, ServiceError>(LeaseGuard::new(pool, upload_id, attempt_id, lease_epoch))
+            Ok::<_, ServiceError>(LeaseGuard::new(pools, upload_id, attempt_id, lease_epoch))
         })
         .await
         .map_err(|err| ServiceError::Internal(err.into()))??;
@@ -324,7 +322,7 @@ impl FileTransfers {
                     .bind(upload_id.as_uuid())
                     .bind(claimed.attempt_id)
                     .bind(claimed.lease_epoch)
-                    .execute(self.pools.main_pool())
+                    .execute(self.pools.system())
                     .await
                     {
                         tracing::warn!(upload_id = %upload_id, error = %err, "failed to record upload state; sweeper will reconcile");
@@ -372,7 +370,6 @@ impl FileTransfers {
             }
         };
 
-        let pool = self.pools.main_pool();
         let mut emitted_since_heartbeat = 0u64;
         let extend_lease = |plaintext_bytes: u64| {
             emitted_since_heartbeat += plaintext_bytes;
@@ -384,7 +381,7 @@ impl FileTransfers {
                 if !due {
                     return Ok(());
                 }
-                match extend_fenced_lease_on_pool(pool, upload_id, attempt_id, lease_epoch).await {
+                match extend_fenced_lease(&self.pools, upload_id, attempt_id, lease_epoch).await {
                     Ok(true) => Ok(()),
                     Ok(false) => Err(UploadError::coded(
                         UploadErrorCode::LeaseExpired,

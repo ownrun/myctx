@@ -230,15 +230,11 @@ pub fn check_key_file_permissions(path: &Path, label: &str) -> Result<String> {
 }
 
 /// `[2]` Connect PostgreSQL pools and run `boot_self_check`.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the schema version belongs to no person"
-)]
 async fn check_postgres_and_rls(config: &Config) -> DoctorCheck {
     let result = async {
         let pools = DbPools::connect(&pool_options(config)?).await?;
         let check_res = async {
-            myctx_schema::check_version(pools.main_pool()).await?;
+            myctx_schema::check_version(pools.system()).await?;
             boot_self_check(&pools).await
         }
         .await;

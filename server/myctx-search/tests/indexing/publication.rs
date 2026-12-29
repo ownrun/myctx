@@ -18,10 +18,6 @@ use uuid::Uuid;
 
 use super::{StoreFixture, begin_as, protect};
 
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the embedding queue lives in mcp.*"
-)]
 pub async fn publication(env: &StoreFixture) -> Result<()> {
     enroll_embeddings(&env.ephemeral_admin_pool, env.alice_id.as_uuid()).await?;
     let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -77,7 +73,7 @@ pub async fn publication(env: &StoreFixture) -> Result<()> {
         )
         .bind(model.as_str())
         .bind([FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION])
-        .fetch_one(env.pools.main_pool())
+        .fetch_one(env.pools.system())
         .await?;
         assert_ne!(old, next);
 

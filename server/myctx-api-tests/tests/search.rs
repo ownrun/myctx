@@ -480,10 +480,6 @@ async fn exercise_hybrid(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Resul
 
 // The extractor signalled only its own process. Abandon committed claims
 // on a second connection, then let a fresh indexer discover the work by polling.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the embedding queue lives in mcp.*"
-)]
 async fn recover_indexing(env: &TestServer, backend: EmbeddingBackend) -> Result<()> {
     let mut worker = PgConnection::connect(&env.proxy_url).await?;
     let (model, _) = model_identity(&backend)?;
@@ -504,7 +500,7 @@ async fn recover_indexing(env: &TestServer, backend: EmbeddingBackend) -> Result
     let replacement = DbPools::connect(&pool_options(&env.config)?).await?;
     assert!(
         claim()
-            .fetch_optional(replacement.main_pool())
+            .fetch_optional(replacement.system())
             .await?
             .is_none()
     );
