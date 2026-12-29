@@ -10,8 +10,7 @@ pub use document::{
 use myctx_types::SourceUuid;
 pub use thread::{
     PreparedEmailThreadDocument, ThreadIdMember, compute_thread_id_for_sorted_members,
-    keys_of_message, parse_thread_message_keys_from_header,
-    prepare_email_thread_document_for_import,
+    keys_of_message, prepare_email_thread_document_for_import,
 };
 
 /// Mailbox attribution shared by single-message and thread imports.

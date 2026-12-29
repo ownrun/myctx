@@ -117,22 +117,6 @@ pub fn keys_of_message(source_id: SourceUuid, parsed: &ParsedEmail) -> Vec<Strin
         .collect()
 }
 
-/// Extract the covered individual member `external_key`s recorded in an imported thread
-/// document's Markdown header (`- **Message-Keys:** ...`).
-pub fn parse_thread_message_keys_from_header(header_snippet: &str) -> HashSet<String> {
-    let mut seen = HashSet::new();
-    header_snippet
-        .lines()
-        .find_map(|line| line.trim().strip_prefix("- **Message-Keys:**"))
-        .into_iter()
-        .flat_map(|rest| rest.split([',', ' ', '\t']))
-        .map(|raw_token| raw_token.trim().trim_matches('`').trim())
-        .filter(|token| token.starts_with("email:") && token.len() == 63 && seen.insert(*token))
-        .take(64)
-        .map(str::to_string)
-        .collect()
-}
-
 /// Build a single `PreparedEmailThreadDocument` composing a chronological (`oldest -> newest`) email
 /// chain into one clean Markdown document with deduplicated attachments (capped `<= 20`).
 pub fn prepare_email_thread_document_for_import(

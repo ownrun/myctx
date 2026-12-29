@@ -663,7 +663,7 @@ fn prepare_email_thread_composes_chronological_markdown_and_deduplicates_attachm
     assert_eq!(att_names, vec!["summary.pdf", "immunizations.pdf"]);
     assert!(!prepared.document.body.contains(".pdf"));
 
-    // Chronological sections + crisp summary header + roundtrip Message-Keys parsing
+    // Chronological sections + crisp summary header + Message-Keys
     assert!(prepared.document.body.starts_with(
         "Email thread (3 messages) between Dr. Elena Rossi, Lee - Annual Pediatric Well-Visit"
     ));
@@ -684,10 +684,16 @@ fn prepare_email_thread_composes_chronological_markdown_and_deduplicates_attachm
         .context("missing m3 section")?;
     assert!(idx_m1 < idx_m2 && idx_m2 < idx_m3);
 
-    let parsed_keys = parse_thread_message_keys_from_header(&prepared.document.body);
-    assert_eq!(parsed_keys.len(), 3);
+    // The import reads this line again to find the messages that are saved.
+    let saved = prepared
+        .document
+        .body
+        .lines()
+        .find_map(|line| line.strip_prefix("- **Message-Keys:** "))
+        .context("missing keys")?;
+    assert_eq!(prepared.member_external_keys.len(), 3);
     prepared.member_external_keys.iter().for_each(|key| {
-        assert!(parsed_keys.contains(key));
+        assert!(saved.contains(key));
     });
 
     // Attachment cap across replies: > 20 distinct attachments cap cleanly at <= 20.

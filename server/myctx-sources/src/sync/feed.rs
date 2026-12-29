@@ -13,7 +13,7 @@ use myctx_email::{
 use myctx_plugin_imap::{
     ImapCredentials, ImapMessageFetchRef, ImapSearchHit, ImapSearchRequest, ThreadIdMember,
     compute_external_key, compute_external_key_from_message_id,
-    compute_thread_id_for_sorted_members, keys_of_message, parse_thread_message_keys_from_header,
+    compute_thread_id_for_sorted_members, keys_of_message,
 };
 use myctx_plugin_paperless::{
     PaperlessCredentials, format_paperless_external_key, format_paperless_external_uri,
@@ -29,7 +29,7 @@ use super::cache::{
     CachedFeedPayload, ExistingDocumentInfo, FeedCacheKey, RawFeedHit, RawFeedHitPayload,
     RawImapMember,
 };
-use super::import::require_original_in_tx;
+use super::import::{parse_thread_message_keys_from_header, require_original_in_tx};
 use super::types::{
     EmailFeedCounts, EmailFeedHit, EmailFeedOutcome, EmailFeedRequest, EmailFeedSourceStatus,
     EmailImportStatus, EmailThreadMember, GetEmailOutcome, SearchEmailHit, SearchEmailsOutcome,
