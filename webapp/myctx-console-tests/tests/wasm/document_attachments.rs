@@ -3,12 +3,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::Result;
-use myctx_browser_tests::fixtures::{
-    DEFAULT_TIMESTAMP, api_error, api_error_with_code, asks_first, changed, content_file_view,
-    document_detail, empty_circles_response, empty_overview, empty_relations_response,
-    owner_member, shared_household_doc, signed_in_me, signed_in_me_builder, uploaded_file,
-};
-use myctx_browser_tests::{FilePayload, NameMatch, RouteAction, WasmTestEnv};
 use myctx_console_api::auth::UploadCapabilitiesView;
 use myctx_console_api::records::{
     ContentDocumentDetailResponse, ContentFileView, SetSensitiveRequest,
@@ -16,6 +10,12 @@ use myctx_console_api::records::{
 use myctx_console_api::transfers::{
     MultipartInitResponse, MultipartPartResponse, MultipartStatusResponse, MultipartUploadStatus,
 };
+use myctx_console_tests::fixtures::{
+    DEFAULT_TIMESTAMP, api_error, api_error_with_code, asks_first, changed, content_file_view,
+    document_detail, empty_circles_response, empty_overview, empty_relations_response,
+    owner_member, shared_household_doc, signed_in_me, signed_in_me_builder, uploaded_file,
+};
+use myctx_console_tests::{FilePayload, NameMatch, RouteAction, WasmTestEnv};
 use myctx_types::{RecordUuid, Sha256Hex, StoreName, UploadUuid, VersionUuid};
 use tokio::sync::{Mutex, Notify, watch};
 
@@ -43,7 +43,7 @@ fn make_file(idx: usize) -> Result<ContentFileView> {
     });
     file.version = if idx == 1 { 2 } else { 1 };
     file.revision = file.version;
-    file.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 10, 0, 0);
+    file.created_at = myctx_console_tests::fixtures::utc_ts(2026, 12, 20, 10, 0, 0);
     Ok(file)
 }
 
@@ -52,8 +52,8 @@ fn receipts_doc(
     files: Vec<ContentFileView>,
 ) -> Result<ContentDocumentDetailResponse> {
     let mut doc = document_detail(doc_id, "alice", "Receipts", "Bundle")?;
-    doc.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
-    doc.updated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
+    doc.created_at = myctx_console_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
+    doc.updated_at = myctx_console_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
     doc.members = vec![owner_member("alice")?];
     doc.files = files;
     Ok(doc)
@@ -108,7 +108,7 @@ async fn delayed_attachment_upload_guards_panel_switches_until_upload_persists_a
                         file_meta.preview_kind =
                             Some(myctx_console_api::records::PreviewKind::Text);
                         file_meta.created_at =
-                            myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 10, 0, 0);
+                            myctx_console_tests::fixtures::utc_ts(2026, 12, 20, 10, 0, 0);
                         *uploaded_file_route.lock().await = Some(file_meta);
                         return RouteAction::from_result((|| -> Result<RouteAction> {
                             Ok(RouteAction::json_status(
@@ -137,8 +137,8 @@ async fn delayed_attachment_upload_guards_panel_switches_until_upload_persists_a
                     else {
                         return RouteAction::Abort;
                     };
-                    doc.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 10, 0, 0);
-                    doc.updated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 10, 0, 0);
+                    doc.created_at = myctx_console_tests::fixtures::utc_ts(2026, 12, 20, 10, 0, 0);
+                    doc.updated_at = myctx_console_tests::fixtures::utc_ts(2026, 12, 20, 10, 0, 0);
                     doc.files = current_files;
                     return RouteAction::json(doc);
                 }
@@ -491,7 +491,7 @@ async fn attachments_panel_multipart_upload_retries_409_completion_in_progress()
                         total_parts: 2,
                         chunks_per_part: 1,
                         next_part_number: 1,
-                        expires_at: myctx_browser_tests::fixtures::utc_ts(2099, 1, 1, 0, 0, 0),
+                        expires_at: myctx_console_tests::fixtures::utc_ts(2099, 1, 1, 0, 0, 0),
                     });
                 }
                 if path.starts_with(&format!("/api/content/files/multipart/{upload_id}/parts/")) {
@@ -538,7 +538,7 @@ async fn attachments_panel_multipart_upload_retries_409_completion_in_progress()
                         content_file_view(uploaded_file_id, "chunked.txt", "text/plain");
                     added.size_bytes = Some(10);
                     added.preview_kind = Some(myctx_console_api::records::PreviewKind::Text);
-                    added.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 23, 0, 0, 0);
+                    added.created_at = myctx_console_tests::fixtures::utc_ts(2026, 12, 23, 0, 0, 0);
                     files_doc_route.lock().await.push(added);
                     return RouteAction::from_result((|| -> Result<RouteAction> {
                         Ok(RouteAction::json(uploaded_file(
@@ -671,7 +671,7 @@ async fn an_unfinished_upload_keeps_no_description_of_a_sensitive_file_in_the_br
         total_parts: 1,
         chunks_per_part: 1,
         next_part_number: 1,
-        expires_at: myctx_browser_tests::fixtures::utc_ts(2099, 1, 1, 0, 0, 0),
+        expires_at: myctx_console_tests::fixtures::utc_ts(2099, 1, 1, 0, 0, 0),
     };
     let refused = page
         .record_json_status(
@@ -701,7 +701,7 @@ async fn an_unfinished_upload_keeps_no_description_of_a_sensitive_file_in_the_br
             computed_sha256: None,
             created_at: DEFAULT_TIMESTAMP,
             updated_at: DEFAULT_TIMESTAMP,
-            expires_at: myctx_browser_tests::fixtures::utc_ts(2099, 1, 1, 0, 0, 0),
+            expires_at: myctx_console_tests::fixtures::utc_ts(2099, 1, 1, 0, 0, 0),
         },
     )
     .await?;

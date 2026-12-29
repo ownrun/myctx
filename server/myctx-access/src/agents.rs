@@ -2,16 +2,41 @@
 //! evaluate the same eligibility predicate used for the agent's requests.
 use jiff::Timestamp;
 use myctx_caller::{Caller, ServiceError};
+use myctx_db::db::DbPools;
 use myctx_db::tx::UserTx;
 use myctx_db::{from_sqlx, to_raw_uuids};
 use myctx_types::{
-    AclRole, AgentId, AuthScope, CircleName, RecordKind, RecordLevel, RecordPrefix, RecordUuid,
-    SpaceName, StoredOidcIssuer,
+    AclRole, AgentClientIdentity, AgentId, AuthScope, CircleName, EffectiveScopes, RecordKind,
+    RecordLevel, RecordPrefix, RecordUuid, SpaceName, StoredOidcIssuer,
 };
 use serde::Deserialize;
 use sqlx::types::Json;
 
 use crate::Access;
+
+/// Notes that this assistant signed in for the person. Returns the scopes that its limits leave, with its ID.
+pub async fn observe_agent(
+    pools: &DbPools,
+    caller: &Caller,
+    client: AgentClientIdentity,
+    expiry: Timestamp,
+) -> anyhow::Result<EffectiveScopes> {
+    let (id, effective): (String, Vec<String>) = pools
+        .with_write_tx(caller, move |tx| {
+            Box::pin(async move {
+                sqlx::query_as("SELECT id,effective FROM context.observe_agent($1,$2)")
+                    .bind(Json(client))
+                    .bind(expiry.as_second())
+                    .fetch_one(&mut **tx)
+                    .await
+                    .map_err(from_sqlx)
+            })
+        })
+        .await?;
+    let id = AgentId::try_new(id)
+        .map_err(|err| anyhow::anyhow!("invalid agent_id from context.observe_agent: {err}"))?;
+    Ok(EffectiveScopes::from_external_scope_str(&effective.join(" "))?.with_agent(Some(id)))
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentLimits {

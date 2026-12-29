@@ -4,12 +4,12 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use anyhow::{Context, Result};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
-use myctx_browser_tests::fixtures::{
+use myctx_console_api::auth::ConsoleFlashError;
+use myctx_console_tests::fixtures::{
     api_error, auth_provider_view, auth_providers_response, empty_overview, empty_records_response,
     signed_in_me, signed_out_me,
 };
-use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
-use myctx_console_api::auth::ConsoleFlashError;
+use myctx_console_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
 use serde_json::json;
 use sha2::{Digest as _, Sha384};
 

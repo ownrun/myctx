@@ -2998,6 +2998,7 @@ dependencies = [
  "jiff",
  "jiff-sqlx",
  "jsonwebtoken",
+ "myctx-access",
  "myctx-caller",
  "myctx-db",
  "myctx-outbound",
@@ -3067,23 +3068,12 @@ version = "0.2.0"
 dependencies = [
  "anyhow",
  "axum",
- "base64 0.23.1",
- "futures-util",
- "hex",
- "jiff",
  "myctx-api-tests",
- "myctx-console-api",
+ "myctx-console-tests",
  "myctx-test-support",
  "myctx-types",
- "serde",
  "serde_json",
- "sha2 0.11.3",
- "tempfile",
  "tokio",
- "tokio-tungstenite",
- "tracing",
- "url",
- "uuid",
 ]
 
 [[package]]
@@ -3159,6 +3149,29 @@ dependencies = [
  "url",
  "uuid",
  "zeroize",
+]
+
+[[package]]
+name = "myctx-console-tests"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "base64 0.23.1",
+ "futures-util",
+ "hex",
+ "jiff",
+ "myctx-console-api",
+ "myctx-types",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite",
+ "tracing",
+ "url",
+ "uuid",
 ]
 
 [[package]]
@@ -3523,7 +3536,6 @@ dependencies = [
  "anyhow",
  "futures-util",
  "myctx-admin",
- "myctx-config",
  "myctx-keyfiles",
  "myctx-plugins",
  "myctx-schema",

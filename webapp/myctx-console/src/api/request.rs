@@ -15,7 +15,7 @@ use crate::api::error::{ApiClientError, Effect, parse_and_validate_uploaded_file
 pub enum RouteGroup {
     /// Standard console API routes (server timeout in `server/myctx-routes/src/routes/mod.rs`).
     Api,
-    /// Slow external-plugin routes (server timeout in `server/myctx-routes/src/routes/plugins.rs`).
+    /// Slow external-plugin routes (server timeout in `server/myctx-routes/src/plugins.rs`).
     Slow,
     /// File transfers and multipart uploads (configurable server `file_request_timeout`).
     File,

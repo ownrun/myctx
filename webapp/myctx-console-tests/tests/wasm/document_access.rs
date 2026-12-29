@@ -1,18 +1,18 @@
 use std::sync::Arc;
 
 use anyhow::Result;
-use myctx_browser_tests::fixtures::{
-    AGENT_1, ALICE_USER_UUID, DEFAULT_TIMESTAMP, access_changed, api_error, asks_about, asks_first,
-    changed, circle_member_view, circle_view, content_file_view, document_detail, empty_overview,
-    empty_relations_response, future_expiry, record_ref, shared_household_doc, signed_in_me,
-};
-use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
 use myctx_console_api::access::{
     AccessChangedResponse, AccessRecordView, ChangedRecordView, CirclesListResponse,
     DocumentCircleView, DocumentMemberView, FileLeftOutView, RecordAgentView, RecordReadView,
     RecordReader, RecordRef,
 };
 use myctx_console_api::records::{AttachedRecordView, ContentDocumentDetailResponse};
+use myctx_console_tests::fixtures::{
+    AGENT_1, ALICE_USER_UUID, DEFAULT_TIMESTAMP, access_changed, api_error, asks_about, asks_first,
+    changed, circle_member_view, circle_view, content_file_view, document_detail, empty_overview,
+    empty_relations_response, future_expiry, record_ref, shared_household_doc, signed_in_me,
+};
+use myctx_console_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
 use myctx_types::{
     AclRole, AgentId, AgentName, CircleAccess, CircleName, RecordKind, RecordLevel, RecordPrefix,
     RecordUuid, Username,

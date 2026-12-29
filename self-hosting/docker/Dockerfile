@@ -50,8 +50,8 @@ RUN set -eu; \
 FROM base AS web
 ARG TARGETARCH
 COPY Cargo.toml Cargo.lock ./
-COPY --parents database/*/Cargo.toml e2e/Cargo.toml server/*/Cargo.toml webapp/myctx-browser-tests/Cargo.toml ./
-RUN for crate in database/* e2e server/* webapp/myctx-browser-tests; do mkdir -p "$crate/src" && touch "$crate/src/lib.rs"; done && \
+COPY --parents database/*/Cargo.toml e2e/Cargo.toml server/*/Cargo.toml webapp/myctx-*-tests/Cargo.toml ./
+RUN for crate in database/* e2e server/* webapp/myctx-*-tests; do mkdir -p "$crate/src" && touch "$crate/src/lib.rs"; done && \
     mkdir -p server/myctx-api-tests/benches/search && touch server/myctx-api-tests/benches/search/main.rs
 COPY domain ./domain
 COPY webapp/myctx-markdown ./webapp/myctx-markdown
@@ -85,7 +85,7 @@ COPY database/sql/rules ./database/sql/rules
 COPY domain ./domain
 COPY --parents e2e/Cargo.toml e2e/src/lib.rs ./
 COPY server ./server
-COPY --exclude=**/dist --exclude=myctx-browser-tests/tests webapp ./webapp
+COPY --exclude=**/dist --exclude=myctx-*-tests/tests webapp ./webapp
 COPY --from=web-dist / ./webapp/myctx-console/dist
 
 # Embed the console bundle into the server binary.

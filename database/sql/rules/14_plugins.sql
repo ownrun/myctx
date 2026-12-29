@@ -346,3 +346,5 @@ END;
 $$;
 CREATE TRIGGER end_password_sign_in AFTER UPDATE OF enabled, config, login, owner_user_id ON ingest.plugins
 FOR EACH ROW EXECUTE FUNCTION ingest.end_password_sign_in();
+
+-- mcp.setup_drafts has row security and no policy, so only its owner can use it.

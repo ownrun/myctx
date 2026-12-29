@@ -3,16 +3,16 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::Result;
-use myctx_browser_tests::fixtures::{
+use myctx_console_api::OkResponse;
+use myctx_console_api::records::{OverdueTrashView, WhoCanOpenResponse};
+use myctx_console_api::search::{ContentDocumentSummary, PrefixSummary, RecordsResponse};
+use myctx_console_tests::fixtures::{
     DEFAULT_TIMESTAMP, api_error_with_code, circle_member_view, circle_summary, circle_view,
     content_file_view, document_summary, empty_circles_response, empty_overview,
     empty_records_response, file_list_entry, future_expiry, signed_in_me, space_summary,
     trash_entry, trash_response,
 };
-use myctx_browser_tests::{NameMatch, Page, PageGuard, RouteAction, WasmTestEnv};
-use myctx_console_api::OkResponse;
-use myctx_console_api::records::{OverdueTrashView, WhoCanOpenResponse};
-use myctx_console_api::search::{ContentDocumentSummary, PrefixSummary, RecordsResponse};
+use myctx_console_tests::{NameMatch, Page, PageGuard, RouteAction, WasmTestEnv};
 use myctx_types::{AclRole, RecordKind, RecordPrefix, RecordUuid, SpaceName, VersionUuid};
 use serde_json::json;
 use tokio::sync::{Mutex, Notify};

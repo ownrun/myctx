@@ -3,15 +3,15 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::Result;
-use myctx_browser_tests::fixtures::{
-    AGENT_1, AGENT_2, DEFAULT_TIMESTAMP, api_error_with_code, empty_overview,
-    empty_records_response, signed_in_me,
-};
-use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
 use myctx_console_api::access::{
     ActionAssistantView, ActionEffectView, ActionRecordView, ActionView, ActionsResponse,
 };
 use myctx_console_api::records::{ChangedRecordsResponse, RecordChangeView};
+use myctx_console_tests::fixtures::{
+    AGENT_1, AGENT_2, DEFAULT_TIMESTAMP, api_error_with_code, empty_overview,
+    empty_records_response, signed_in_me,
+};
+use myctx_console_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
 use myctx_types::{AgentId, CallAction, CallUuid, LinkRelation, RecordKind, RecordUuid, Username};
 use serde_json::json;
 use tokio::sync::watch;

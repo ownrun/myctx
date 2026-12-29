@@ -9,7 +9,6 @@ description = "PostgreSQL fixtures, migration checks and transactional SQL suite
 [dependencies]
 anyhow = { workspace = true }
 futures-util = { workspace = true }
-myctx-config = { workspace = true }
 myctx-schema = { workspace = true }
 sqlx = { workspace = true, features = ["migrate", "uuid"] }
 tokio = { workspace = true, features = ["sync", "time"] }

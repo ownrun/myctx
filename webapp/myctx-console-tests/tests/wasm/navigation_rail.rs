@@ -1,14 +1,14 @@
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use myctx_browser_tests::fixtures::{
+use myctx_console_api::auth::{AuthAuditEntryView, AuthProvidersResponse};
+use myctx_console_api::records::ContentDocumentVersionsResponse;
+use myctx_console_tests::fixtures::{
     auth_info_response, auth_provider_view, auth_providers_response, circle_summary,
     document_detail, empty_overview, empty_records_response, empty_relations_response,
     open_question, question_view, signed_in_me, space_summary, tag_summary, utc_ts,
 };
-use myctx_browser_tests::{NameMatch, RouteAction, WasmTestEnv};
-use myctx_console_api::auth::{AuthAuditEntryView, AuthProvidersResponse};
-use myctx_console_api::records::ContentDocumentVersionsResponse;
+use myctx_console_tests::{NameMatch, RouteAction, WasmTestEnv};
 use myctx_types::{QuestionUuid, RecordUuid, SessionUuid};
 use serde_json::{Value, json};
 

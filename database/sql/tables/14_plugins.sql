@@ -101,3 +101,15 @@ WHERE plugin_id IS NOT null;
 ALTER TABLE ingest.audit_log ENABLE ROW LEVEL SECURITY;
 COMMENT ON TABLE ingest.audit_log IS
 'Append-only audit log for /plugins authentication, plugin mutations, and sync runs with non-secret key/session attribution. The server can only add entries; never logs passwords, cookies, or ciphertext.';
+
+CREATE TABLE mcp.setup_drafts (
+  digest context.token_hash PRIMARY KEY,
+  owner_id uuid NOT NULL REFERENCES context.users (id) ON DELETE CASCADE,
+  payload jsonb NOT NULL,
+  issued_at timestamptz NOT NULL,
+  expires_at timestamptz NOT NULL,
+  CONSTRAINT setup_drafts_check CHECK (expires_at > issued_at)
+);
+CREATE INDEX setup_drafts_owner ON mcp.setup_drafts (owner_id, issued_at);
+CREATE INDEX setup_drafts_expiry ON mcp.setup_drafts (expires_at);
+ALTER TABLE mcp.setup_drafts ENABLE ROW LEVEL SECURITY;

@@ -5,15 +5,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::Result;
-use myctx_browser_tests::fixtures::{
+use myctx_console_api::auth::UploadCapabilitiesView;
+use myctx_console_api::records::{ChangeRecordsRequest, ChangedRecordsResponse, RecordChangeView};
+use myctx_console_api::search::RecordsResponse;
+use myctx_console_tests::fixtures::{
     DEFAULT_TIMESTAMP, api_error, content_file_view, document_summary, empty_overview,
     empty_records_response, file_list_entry, signed_in_me, signed_in_me_builder, tag_summary,
     trash_response,
 };
-use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
-use myctx_console_api::auth::UploadCapabilitiesView;
-use myctx_console_api::records::{ChangeRecordsRequest, ChangedRecordsResponse, RecordChangeView};
-use myctx_console_api::search::RecordsResponse;
+use myctx_console_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
 use myctx_types::{AclRole, AuditReason, RecordUuid};
 use serde_json::json;
 use tokio::sync::{Mutex, Notify};
@@ -57,9 +57,9 @@ async fn setup_owned_and_readonly_documents(
         };
         owned.snippet = "Coverage overview text".to_string();
         owned.tags = vec!["home".to_string(), "insurance".to_string()];
-        owned.ends_on = Some(myctx_browser_tests::fixtures::utc_ts(2026, 12, 31, 0, 0, 0));
+        owned.ends_on = Some(myctx_console_tests::fixtures::utc_ts(2026, 12, 31, 0, 0, 0));
         owned.days_left = Some(11);
-        owned.updated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 10, 0, 0);
+        owned.updated_at = myctx_console_tests::fixtures::utc_ts(2026, 12, 20, 10, 0, 0);
         owned.my_access = myctx_types::AclRole::Owner;
 
         let Ok(mut read_only) = document_summary(read_only_id, "family", "Shared Read-Only Note")
@@ -68,7 +68,7 @@ async fn setup_owned_and_readonly_documents(
         };
         read_only.snippet = "Read only notes".to_string();
         read_only.tags = vec!["home".to_string()];
-        read_only.updated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 19, 10, 0, 0);
+        read_only.updated_at = myctx_console_tests::fixtures::utc_ts(2026, 12, 19, 10, 0, 0);
         read_only.my_access = myctx_types::AclRole::Read;
 
         let mut resp = empty_records_response();
@@ -105,7 +105,7 @@ async fn text_searches_request_relevance_and_browsing_keeps_the_updated_sort() -
                 return RouteAction::Abort;
             };
             doc.snippet = "Review summary".to_string();
-            doc.updated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
+            doc.updated_at = myctx_console_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
             if has_q {
                 doc.score = Some(0.9);
                 doc.match_type = Some("keyword".to_string());
@@ -198,7 +198,7 @@ async fn inline_keyword_filter_responds_to_slash_shortcut_ignores_whitespace_and
                 return RouteAction::Abort;
             };
             doc.snippet = "Matched text".to_string();
-            doc.updated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
+            doc.updated_at = myctx_console_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
             doc.score = Some(1.0);
             doc.match_type = Some("keyword".to_string());
 
@@ -300,7 +300,7 @@ async fn inline_debounce_type_and_revert_cancels_cleanly_and_failed_replacement_
                 return RouteAction::Abort;
             };
             doc.snippet = "Row body".to_string();
-            doc.updated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
+            doc.updated_at = myctx_console_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
 
             let mut resp = empty_records_response();
             resp.records = vec![doc];
@@ -433,7 +433,7 @@ async fn palette_search_resets_origin_filter_and_reuses_preview_in_one_request()
                 };
                 doc.snippet = "From plugin".to_string();
                 doc.external_key = Some("email:1".to_string());
-                doc.updated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
+                doc.updated_at = myctx_console_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
                 doc.score = Some(0.95);
                 doc.match_type = Some("keyword".to_string());
 

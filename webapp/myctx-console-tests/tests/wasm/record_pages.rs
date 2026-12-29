@@ -1,15 +1,15 @@
 //! The pages for files, the trash, what others share, questions and approvals, and old links to them.
 use anyhow::Result;
-use myctx_browser_tests::fixtures::{
+use myctx_console_api::access::{AgentRecordsView, InactiveAgentView, NewAgentDefaults};
+use myctx_console_api::records::{AttachedToView, DeleteDocumentLinkResponse};
+use myctx_console_api::search::RecordsResponse;
+use myctx_console_tests::fixtures::{
     AGENT_1, ALICE_USER_UUID, DEFAULT_TIMESTAMP, agent_view, api_error, approval_view,
     approvals_response, attached_to, content_file_view, document_detail, document_summary,
     empty_overview, empty_records_response, file_detail, open_question, question_view,
     sensitive_document, signed_in_me, trash_entry, trash_response,
 };
-use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
-use myctx_console_api::access::{AgentRecordsView, InactiveAgentView, NewAgentDefaults};
-use myctx_console_api::records::{AttachedToView, DeleteDocumentLinkResponse};
-use myctx_console_api::search::RecordsResponse;
+use myctx_console_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
 use myctx_types::{AclRole, QuestionUuid, RecordKind, RecordLevel, RecordUuid, Username};
 use serde_json::json;
 

@@ -1,7 +1,7 @@
 //! The click helper itself, on a page made for it.
 
 use anyhow::Result;
-use myctx_browser_tests::{NameMatch, RouteAction, WasmTestEnv};
+use myctx_console_tests::{NameMatch, RouteAction, WasmTestEnv};
 
 #[tokio::test]
 async fn a_click_is_repeated_if_the_page_moved_before_it_arrived() -> Result<()> {

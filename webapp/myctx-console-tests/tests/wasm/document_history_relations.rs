@@ -3,17 +3,17 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use anyhow::Result;
-use myctx_browser_tests::fixtures::{
-    DEFAULT_TIMESTAMP, api_error, document_detail, document_summary, empty_circles_response,
-    empty_overview, empty_records_response, empty_relations_response, in_version, owner_member,
-    signed_in_me,
-};
-use myctx_browser_tests::{NameMatch, RouteAction, WasmTestEnv};
 use myctx_console_api::records::{
     ContentDocumentDetailResponse, ContentDocumentLinkMutationResponse,
     ContentDocumentVersionsResponse, ContentVersionSummary, DeleteDocumentLinkResponse,
 };
 use myctx_console_api::search::{ContentDocumentLinkTarget, ContentDocumentLinkView};
+use myctx_console_tests::fixtures::{
+    DEFAULT_TIMESTAMP, api_error, document_detail, document_summary, empty_circles_response,
+    empty_overview, empty_records_response, empty_relations_response, in_version, owner_member,
+    signed_in_me,
+};
+use myctx_console_tests::{NameMatch, RouteAction, WasmTestEnv};
 use myctx_types::{RecordKind, RecordUuid, VersionUuid};
 use tokio::sync::Mutex;
 
@@ -50,11 +50,11 @@ fn boiler_guide_doc(doc_id: RecordUuid) -> Result<ContentDocumentDetailResponse>
         "Line one\nLine two updated\n",
     )?;
     doc.tags = vec!["home".to_string()];
-    doc.starts_on = Some(myctx_browser_tests::fixtures::utc_ts(2026, 2, 1, 0, 0, 0));
+    doc.starts_on = Some(myctx_console_tests::fixtures::utc_ts(2026, 2, 1, 0, 0, 0));
     doc.version = 2;
     doc.revision = 2;
-    doc.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
-    doc.updated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 21, 0, 0, 0);
+    doc.created_at = myctx_console_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
+    doc.updated_at = myctx_console_tests::fixtures::utc_ts(2026, 12, 21, 0, 0, 0);
     doc.members = vec![owner_member("alice")?];
     Ok(doc)
 }
@@ -69,7 +69,7 @@ async fn history_panel_shows_metadata_diff_and_drops_stale_cmp_on_snapshot() -> 
     let mut v1 = in_version(&doc, 1, "Line one\nLine two\n");
     v1.tags = Vec::new();
     v1.starts_on = None;
-    v1.ends_on = Some(myctx_browser_tests::fixtures::utc_ts(2026, 1, 1, 0, 0, 0));
+    v1.ends_on = Some(myctx_console_tests::fixtures::utc_ts(2026, 1, 1, 0, 0, 0));
     let v2 = in_version(&doc, 2, &doc.text);
     let versions_resp = ContentDocumentVersionsResponse {
         record_id: doc_id,
@@ -150,7 +150,7 @@ async fn relations_panel_preloads_candidates_creates_custom_link_and_unlinks_wit
     let mut candidate = document_summary(doc2_id, "alice", "Plumber Invoice")?;
     candidate.snippet = "Paid receipt".to_string();
     candidate.tags = vec!["home".to_string()];
-    candidate.updated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 21, 0, 0, 0);
+    candidate.updated_at = myctx_console_tests::fixtures::utc_ts(2026, 12, 21, 0, 0, 0);
     let mut candidates_resp = empty_records_response();
     candidates_resp.records = vec![candidate];
 
@@ -204,7 +204,7 @@ async fn relations_panel_preloads_candidates_creates_custom_link_and_unlinks_wit
                         relation: relation.clone(),
                         note: "Warranty".to_string(),
                         created_by: "alice".to_string(),
-                        created_at: myctx_browser_tests::fixtures::utc_ts(2026, 12, 22, 0, 0, 0),
+                        created_at: myctx_console_tests::fixtures::utc_ts(2026, 12, 22, 0, 0, 0),
                         document: ContentDocumentLinkTarget {
                             id: doc2_id,
                             kind: RecordKind::Document,
@@ -212,7 +212,7 @@ async fn relations_panel_preloads_candidates_creates_custom_link_and_unlinks_wit
                             title: "Plumber Invoice".to_string(),
                             external_key: None,
                             revision: 1,
-                            updated_at: myctx_browser_tests::fixtures::utc_ts(
+                            updated_at: myctx_console_tests::fixtures::utc_ts(
                                 2026, 12, 21, 0, 0, 0,
                             ),
                             archived_at: None,
@@ -225,7 +225,7 @@ async fn relations_panel_preloads_candidates_creates_custom_link_and_unlinks_wit
                         relation,
                         note: "Warranty".to_string(),
                         created_by: "alice".to_string(),
-                        created_at: myctx_browser_tests::fixtures::utc_ts(2026, 12, 22, 0, 0, 0),
+                        created_at: myctx_console_tests::fixtures::utc_ts(2026, 12, 22, 0, 0, 0),
                         cannot_see: None,
                     });
                 }
@@ -297,8 +297,8 @@ async fn history_rail_compare_with_v1_switches_to_diff_view() -> Result<()> {
     doc.tags = vec!["home".to_string()];
     doc.version = 2;
     doc.revision = 2;
-    doc.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
-    doc.updated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 22, 0, 0, 0);
+    doc.created_at = myctx_console_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
+    doc.updated_at = myctx_console_tests::fixtures::utc_ts(2026, 12, 22, 0, 0, 0);
     let v1 = in_version(&doc, 1, "Initial body");
     let v2 = in_version(&doc, 2, &doc.text);
     let versions_resp = ContentDocumentVersionsResponse {
@@ -357,8 +357,8 @@ async fn relations_document_picker_surfaces_errors_via_flash_banner() -> Result<
     doc.tags = vec!["home".to_string()];
     doc.version = 2;
     doc.revision = 2;
-    doc.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
-    doc.updated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 22, 0, 0, 0);
+    doc.created_at = myctx_console_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
+    doc.updated_at = myctx_console_tests::fixtures::utc_ts(2026, 12, 22, 0, 0, 0);
 
     page.route_json("**/api/me", signed_in_me()?).await?;
     page.route_json("**/api/content/overview*", empty_overview()?)

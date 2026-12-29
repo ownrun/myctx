@@ -94,25 +94,23 @@ layer = "database"
 question = "With whose rights does this run?"
 never_knows = "The web addresses and tools of the server"
 uses = ["myctx-caller", "myctx-keyfiles", "myctx-sealing", "myctx-types"]
-sql_exceptions."context.reserve_embedding_bytes" = "Counts what embeddings use. This belongs next to the quotas"
 
 [crates.myctx-schema]
 layer = "database"
 question = "What does the database look like?"
 never_knows = "The services that use it"
 uses = ["myctx-sealing", "myctx-types"]
-sql_exceptions."context.enable_native_embeddings" = "Adds the search by meaning after an upgrade. The owner commands should do it"
-sql_exceptions."context.enqueue_parents" = "Prepares the files for search after an upgrade. The owner commands should do it"
-sql_exceptions."context.search_set_languages" = "Fills the words for search after an upgrade. The owner commands should do it"
-sql_exceptions."mcp.database_key" = "Saves a new key in the transaction of the upgrade. The owner commands should do it"
+sql_exceptions."context.enable_native_embeddings" = "Adds the search by meaning in the transaction of an upgrade. This stays"
+sql_exceptions."context.enqueue_parents" = "Prepares the files for search in the transaction of an upgrade. This stays"
+sql_exceptions."context.search_set_languages" = "Fills the words for search in the transaction of an upgrade. This stays"
+sql_exceptions."mcp.database_key" = "Saves a new key in the transaction of an upgrade. This stays"
 
 [crates.myctx-auth]
 layer = "service"
 question = "Who is calling?"
 never_knows = "Records"
-uses = ["myctx-caller", "myctx-db", "myctx-outbound", "myctx-types"]
+uses = ["myctx-access", "myctx-caller", "myctx-db", "myctx-outbound", "myctx-types"]
 owns = ["02_users"]
-sql_exceptions."context.observe_agent" = "Notes which assistant signed in. It should ask the crate of the assistants"
 
 [crates.myctx-access]
 layer = "service"
@@ -287,7 +285,8 @@ uses = ["myctx-console-api", "myctx-markdown", "myctx-types"]
 # Crates for tests may use any crate. No crate above may use them, except in its [dev-dependencies].
 [tests]
 myctx-api-tests = "Do the web addresses and tools of the server do what they promise?"
-myctx-browser-tests = "Does the console work in a real browser?"
+myctx-browser-tests = "Does the console work with a real server?"
+myctx-console-tests = "Does the console work in a real browser, whatever the server answers?"
 myctx-e2e-tests = "Can an assistant use the published image?"
 myctx-schema-tests = "Do the access rules, migrations and upgrades of the database work?"
 myctx-test-support = "What do the tests of a running server share?"

@@ -30,7 +30,7 @@ use crate::http::ConsoleRouter;
 use crate::http::EndpointRouter as _;
 use crate::http::{api_error, api_json, api_reauth_error, redirect_found, redirect_with_err};
 use crate::options::HttpOptions;
-use crate::routes::plugins::{PluginDefaultsView, invalidate_feed_cache, load_plugin_views};
+use crate::plugins::{PluginDefaultsView, invalidate_feed_cache, load_plugin_views};
 use crate::session::{Session, submitted_csrf_header, verify_csrf};
 
 pub fn router() -> ConsoleRouter {

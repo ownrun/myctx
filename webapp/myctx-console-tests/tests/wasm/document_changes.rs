@@ -3,12 +3,6 @@
 use std::sync::Arc;
 
 use anyhow::Result;
-use myctx_browser_tests::fixtures::{
-    ALICE_USER_UUID, DEFAULT_TIMESTAMP, access_changed, api_error, api_error_with_code, asks_first,
-    changed, document_summary, empty_records_response, file_list_entry, in_version,
-    signed_in_me_builder, uploaded_file, utc_ts, version_conflict,
-};
-use myctx_browser_tests::{FilePayload, NameMatch, Page, RouteAction, WasmTestEnv};
 use myctx_console_api::access::CannotSee;
 use myctx_console_api::auth::UploadCapabilitiesView;
 use myctx_console_api::records::{
@@ -17,6 +11,12 @@ use myctx_console_api::records::{
     DeleteDocumentLinkResponse, DeleteRecordResponse,
 };
 use myctx_console_api::search::RecordsResponse;
+use myctx_console_tests::fixtures::{
+    ALICE_USER_UUID, DEFAULT_TIMESTAMP, access_changed, api_error, api_error_with_code, asks_first,
+    changed, document_summary, empty_records_response, file_list_entry, in_version,
+    signed_in_me_builder, uploaded_file, utc_ts, version_conflict,
+};
+use myctx_console_tests::{FilePayload, NameMatch, Page, RouteAction, WasmTestEnv};
 use myctx_types::{
     AclRole, CircleName, LinkRelation, RecordKind, RecordPrefix, RecordUuid, Username, VersionUuid,
 };
@@ -33,7 +33,7 @@ const GONE: &str = "01950000-0000-7000-8000-00000000dead";
 const DELETE: &str = "**/api/content/records/delete";
 const VERSION_TEXTS: [&str; 3] = ["The first text.", "The second text.", "The current text."];
 
-fn button(page: &Page, name: &str) -> myctx_browser_tests::Locator {
+fn button(page: &Page, name: &str) -> myctx_console_tests::Locator {
     page.get_by_role("button", Some(NameMatch::exact(name)))
 }
 

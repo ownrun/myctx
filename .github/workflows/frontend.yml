@@ -47,7 +47,7 @@ jobs:
         run: cargo clippy -p myctx-markdown -p myctx-console --tests --locked -- -D warnings
 
       - name: Lint the browser tests
-        run: cargo clippy -p myctx-browser-tests --all-targets --locked -- -D warnings
+        run: cargo clippy -p myctx-console-tests -p myctx-browser-tests --all-targets --locked -- -D warnings
 
       - name: Test the console without a browser
         run: cargo test -p myctx-markdown -p myctx-console --locked
@@ -107,10 +107,10 @@ jobs:
         run: trunk build --locked --release
 
       - name: Test the browser test helpers
-        run: cargo test --locked -p myctx-browser-tests --lib
+        run: cargo test --locked -p myctx-console-tests --lib
 
       - name: Test the console in Chrome without a server
-        run: cargo test --locked -p myctx-browser-tests --test wasm -- --test-threads=4
+        run: cargo test --locked -p myctx-console-tests --test wasm -- --test-threads=4
 
       - name: Test the console in Chrome with a real server and PostgreSQL
         run: cargo test --locked -p myctx-browser-tests --test e2e
