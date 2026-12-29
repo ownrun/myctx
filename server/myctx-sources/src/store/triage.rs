@@ -1,8 +1,9 @@
 use std::collections::HashSet;
 
+use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_core::RowValidated as _;
-use myctx_core::db::{DbPools, TxContext};
-use myctx_core::error::{AppError, ErrorCode};
+use myctx_core::db::DbPools;
+use myctx_core::from_sqlx;
 use myctx_types::{ExternalKey, PaperlessDocId, SourceUuid};
 use sqlx::Row;
 
@@ -25,10 +26,10 @@ const INVALID_PAPERLESS_KEY_MSG: &str =
 pub fn validate_email_external_key(
     source_id: SourceUuid,
     external_key: &str,
-) -> Result<(), AppError> {
+) -> Result<(), ServiceError> {
     let expected_prefix = format!("email:{}:", source_id.as_uuid().simple());
     let Some(suffix) = external_key.strip_prefix(&expected_prefix) else {
-        return Err(AppError::BadRequest(INVALID_EMAIL_KEY_MSG.to_string()));
+        return Err(ServiceError::BadRequest(INVALID_EMAIL_KEY_MSG.to_string()));
     };
     if external_key.len() != EMAIL_EXTERNAL_KEY_LEN
         || suffix.len() != 24
@@ -36,15 +37,17 @@ pub fn validate_email_external_key(
             .bytes()
             .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
     {
-        return Err(AppError::BadRequest(INVALID_EMAIL_KEY_MSG.to_string()));
+        return Err(ServiceError::BadRequest(INVALID_EMAIL_KEY_MSG.to_string()));
     }
     Ok(())
 }
 
 /// Validate a Paperless-ngx document ID (`1..=999_999_999_999`, matching SQL `[0-9]{1,12}`).
-pub fn validate_paperless_doc_id(doc_id: u64) -> Result<PaperlessDocId, AppError> {
+pub fn validate_paperless_doc_id(doc_id: u64) -> Result<PaperlessDocId, ServiceError> {
     PaperlessDocId::try_new(doc_id).map_err(|_out_of_range| {
-        AppError::BadRequest("Invalid `doc_id`: must be between 1 and 999999999999.".to_string())
+        ServiceError::BadRequest(
+            "Invalid `doc_id`: must be between 1 and 999999999999.".to_string(),
+        )
     })
 }
 
@@ -63,21 +66,25 @@ pub fn format_paperless_external_uri(doc_id: PaperlessDocId) -> String {
 pub fn validate_paperless_external_key(
     source_id: SourceUuid,
     external_key: &str,
-) -> Result<PaperlessDocId, AppError> {
+) -> Result<PaperlessDocId, ServiceError> {
     let expected_prefix = format!("paperless:{}:", source_id.as_uuid().simple());
     let Some(suffix) = external_key.strip_prefix(&expected_prefix) else {
-        return Err(AppError::BadRequest(INVALID_PAPERLESS_KEY_MSG.to_string()));
+        return Err(ServiceError::BadRequest(
+            INVALID_PAPERLESS_KEY_MSG.to_string(),
+        ));
     };
     if suffix.is_empty()
         || suffix.len() > 12
         || suffix.starts_with('0')
         || !suffix.bytes().all(|b| b.is_ascii_digit())
     {
-        return Err(AppError::BadRequest(INVALID_PAPERLESS_KEY_MSG.to_string()));
+        return Err(ServiceError::BadRequest(
+            INVALID_PAPERLESS_KEY_MSG.to_string(),
+        ));
     }
     let raw: u64 = suffix
         .parse()
-        .map_err(|_not_a_number| AppError::BadRequest(INVALID_PAPERLESS_KEY_MSG.to_string()))?;
+        .map_err(|_not_a_number| ServiceError::BadRequest(INVALID_PAPERLESS_KEY_MSG.to_string()))?;
     validate_paperless_doc_id(raw)
 }
 
@@ -85,7 +92,7 @@ pub fn validate_paperless_external_key(
 pub fn validate_triage_external_key(
     source_id: SourceUuid,
     external_key: &str,
-) -> Result<(), AppError> {
+) -> Result<(), ServiceError> {
     if external_key.starts_with("paperless:") {
         validate_paperless_external_key(source_id, external_key)?;
         Ok(())
@@ -110,23 +117,27 @@ pub enum TriageTarget {
 }
 
 impl TriageTarget {
-    fn into_key(self, source_id: SourceUuid, kind: SourceKind) -> Result<ExternalKey, AppError> {
+    fn into_key(
+        self,
+        source_id: SourceUuid,
+        kind: SourceKind,
+    ) -> Result<ExternalKey, ServiceError> {
         Ok(match (kind, self) {
             (SourceKind::Imap, Self::Paperless(_)) => {
-                return Err(AppError::tool(
+                return Err(ServiceError::tool(
                     ErrorCode::InvalidInput,
                     "Source is not a Paperless-ngx connector.",
                 ));
             }
             (SourceKind::Paperless, Self::Email(_)) => {
-                return Err(AppError::tool(
+                return Err(ServiceError::tool(
                     ErrorCode::InvalidInput,
                     "Source is not an IMAP email connector.",
                 ));
             }
             (SourceKind::Paperless, Self::Paperless(doc_id)) => {
                 ExternalKey::try_new(format_paperless_external_key(source_id, doc_id))
-                    .map_err(|err| AppError::Internal(err.into()))?
+                    .map_err(|err| ServiceError::Internal(err.into()))?
             }
             (SourceKind::Imap, Self::Email(key)) => {
                 validate_email_external_key(source_id, key.as_str())?;
@@ -134,11 +145,11 @@ impl TriageTarget {
             }
             (SourceKind::Imap, Self::ExternalKey(key)) => {
                 validate_email_external_key(source_id, &key)?;
-                ExternalKey::try_new(key).map_err(|err| AppError::Internal(err.into()))?
+                ExternalKey::try_new(key).map_err(|err| ServiceError::Internal(err.into()))?
             }
             (SourceKind::Paperless, Self::ExternalKey(key)) => {
                 validate_paperless_external_key(source_id, &key)?;
-                ExternalKey::try_new(key).map_err(|err| AppError::Internal(err.into()))?
+                ExternalKey::try_new(key).map_err(|err| ServiceError::Internal(err.into()))?
             }
         })
     }
@@ -147,20 +158,22 @@ impl TriageTarget {
 /// Resolve ownership before checking the key and commit the change with its audit event.
 pub async fn set_triage_with_audit(
     pools: &DbPools,
-    ctx: &TxContext,
+    caller: &Caller,
     owner: SourceOwner<'_>,
     source_id: SourceUuid,
     target: TriageTarget,
     dismiss: bool,
     audit_meta: SourceAuditMeta<'_>,
-) -> Result<ExternalKey, AppError> {
-    let mut tx = pools.begin_user_tx(ctx).await?;
+) -> Result<ExternalKey, ServiceError> {
+    let mut tx = pools.begin_write_tx(caller).await?;
     let row = sqlx::query("SELECT kind FROM ingest.sources WHERE id = $1")
         .bind(source_id.as_uuid())
         .fetch_optional(&mut *tx)
         .await
-        .map_err(AppError::from_sqlx)?
-        .ok_or_else(|| AppError::tool(ErrorCode::NotFound, "Source not found in your account."))?;
+        .map_err(from_sqlx)?
+        .ok_or_else(|| {
+            ServiceError::tool(ErrorCode::NotFound, "Source not found in your account.")
+        })?;
     let kind: SourceKind = row.validated("kind")?;
     let external_key = target.into_key(source_id, kind)?;
     let (sql, action) = if dismiss {
@@ -173,7 +186,7 @@ pub async fn set_triage_with_audit(
         .bind(external_key.as_str())
         .execute(&mut *tx)
         .await
-        .map_err(AppError::from_sqlx)?;
+        .map_err(from_sqlx)?;
 
     insert_source_audit_in_tx(
         &mut tx,
@@ -184,39 +197,39 @@ pub async fn set_triage_with_audit(
         serde_json::json!({ "external_key": external_key }),
     )
     .await?;
-    tx.commit().await.map_err(AppError::from_sqlx)?;
+    tx.commit().await.map_err(from_sqlx)?;
     Ok(external_key)
 }
 
 /// Remove any supported dismissed triage entry (`email:` or `paperless:`) from `ingest.email_triage`.
 pub async fn undismiss_triage_key(
     pools: &DbPools,
-    ctx: &TxContext,
+    caller: &Caller,
     source_id: SourceUuid,
     external_key: &str,
-) -> Result<bool, AppError> {
+) -> Result<bool, ServiceError> {
     validate_triage_external_key(source_id, external_key)?;
-    let mut tx = pools.begin_user_tx(ctx).await?;
+    let mut tx = pools.begin_write_tx(caller).await?;
     let res = sqlx::query(UNDISMISS_TRIAGE_SQL)
         .bind(source_id.as_uuid())
         .bind(external_key)
         .execute(&mut *tx)
         .await
-        .map_err(AppError::from_sqlx)?;
-    tx.commit().await.map_err(AppError::from_sqlx)?;
+        .map_err(from_sqlx)?;
+    tx.commit().await.map_err(from_sqlx)?;
     Ok(res.rows_affected() > 0)
 }
 
 /// Batch-lookup the caller's dismissed `external_key` values in a single query.
 pub async fn list_dismissed_keys(
     pools: &DbPools,
-    ctx: &TxContext,
+    caller: &Caller,
     keys: &[String],
-) -> Result<HashSet<String>, AppError> {
+) -> Result<HashSet<String>, ServiceError> {
     if keys.is_empty() {
         return Ok(HashSet::new());
     }
-    let mut tx = pools.begin_user_tx(ctx).await?;
+    let mut tx = pools.begin_read_tx(caller).await?;
     let rows = sqlx::query(
         "SELECT external_key
          FROM ingest.email_triage
@@ -225,8 +238,8 @@ pub async fn list_dismissed_keys(
     .bind(keys)
     .fetch_all(&mut *tx)
     .await
-    .map_err(AppError::from_sqlx)?;
-    tx.commit().await.map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
+    tx.commit().await.map_err(from_sqlx)?;
 
     let mut dismissed = HashSet::with_capacity(rows.len());
     rows.into_iter().for_each(|row| {

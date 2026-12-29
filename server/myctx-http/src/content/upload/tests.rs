@@ -8,8 +8,8 @@ use axum::extract::{Multipart, State};
 use axum::http::{Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use myctx_blobs::BlobStore;
-use myctx_core::db::{DbPools, TxContext};
-use myctx_core::error::AppError;
+use myctx_caller::{Caller, ServiceError};
+use myctx_core::db::DbPools;
 use myctx_files::security::resolve_and_enforce_upload_policy;
 use myctx_types::{AUDIT_ACTOR_UI, BlobRef, EffectiveScopes};
 use tokio::io::AsyncReadExt as _;
@@ -722,17 +722,16 @@ async fn single_shot_encrypted_local_store() -> anyhow::Result<()> {
         Duration::from_secs(5),
         Duration::from_secs(30),
     );
-    let write_ctx = TxContext::read_write(
+    #[expect(clippy::disallowed_methods, reason = "a caller of the test")]
+    let caller = Caller::new(
         myctx_types::UserId::from_non_nil(Uuid::now_v7())?,
         EffectiveScopes::console_full(),
-        AUDIT_ACTOR_UI.to_string(),
-        Some(parsed_for_commit_err.reason.clone()),
-        Duration::from_secs(30),
+        AUDIT_ACTOR_UI,
     );
 
     let commit_err = commit_single_shot_upload(
         failing_pools,
-        write_ctx,
+        &caller,
         UploadPlace::New {
             space: None,
             prefix: RecordPrefix::default(),
@@ -880,31 +879,31 @@ async fn single_shot_error_payload_contracts() -> anyhow::Result<()> {
     // and carry strict security headers (plus Retry-After on 503).
     for (err, expected_status) in [
         (
-            AppError::BadRequest("bad field".into()),
+            ServiceError::BadRequest("bad field".into()),
             StatusCode::BAD_REQUEST,
         ),
         (
-            AppError::Forbidden("no write".into()),
+            ServiceError::Forbidden("no write".into()),
             StatusCode::FORBIDDEN,
         ),
         (
-            AppError::NotFound("no document".into()),
+            ServiceError::NotFound("no document".into()),
             StatusCode::NOT_FOUND,
         ),
         (
-            AppError::Conflict("replace gone".into()),
+            ServiceError::Conflict("replace gone".into()),
             StatusCode::CONFLICT,
         ),
         (
-            AppError::PayloadTooLarge("too big".into()),
+            ServiceError::PayloadTooLarge("too big".into()),
             StatusCode::PAYLOAD_TOO_LARGE,
         ),
         (
-            AppError::UnsupportedMediaType("bad mime".into()),
+            ServiceError::UnsupportedMediaType("bad mime".into()),
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
         ),
         (
-            AppError::ServiceUnavailable("busy".into()),
+            ServiceError::ServiceUnavailable("busy".into()),
             StatusCode::SERVICE_UNAVAILABLE,
         ),
     ] {

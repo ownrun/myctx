@@ -1,7 +1,7 @@
 use jiff::SignedDuration;
 use jiff::Timestamp;
+use myctx_caller::ServiceError;
 use myctx_config::ProviderRegistrationMode;
-use myctx_core::error::AppError;
 use myctx_types::{AuthTransactionPurpose, OidcEmail, SessionUuid, TokenHash, UserId};
 use reqwest::header;
 use serde::Deserialize;
@@ -55,7 +55,7 @@ pub enum CallbackError {
     #[error("Sign-in failed")]
     Failed(&'static str, &'static str),
     #[error("Account operation failed")]
-    Account(&'static str, #[source] AppError),
+    Account(&'static str, #[source] ServiceError),
     #[error("Sign-in requires a redirect")]
     Redirect {
         return_to: String,

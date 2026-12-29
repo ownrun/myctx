@@ -6,8 +6,8 @@ use axum::extract::{Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::Response;
 use axum::routing::{any, get, post};
+use myctx_caller::ServiceError;
 use myctx_config::Config;
-use myctx_core::error::AppError;
 use myctx_oauth::audit::{AuthAuditRow, list_user_auth_audit_log};
 use myctx_oauth::db::{
     OidcIdentityRecord, WebSessionRecord, list_user_identities, list_user_web_sessions,
@@ -120,7 +120,7 @@ fn auth_audit_entry_view(mut r: AuthAuditRow) -> AuthAuditEntryView {
 async fn load_activity(
     state: &ConsoleState,
     session: &WebSessionUser,
-) -> Result<Vec<AuthAuditEntryView>, AppError> {
+) -> Result<Vec<AuthAuditEntryView>, ServiceError> {
     let mut entries: Vec<_> = list_user_auth_audit_log(&state.pools, session.user_id, 50)
         .await?
         .into_iter()
@@ -141,12 +141,7 @@ async fn load_activity(
         .into_iter()
         .filter_map(|id| AgentId::try_new(id).ok())
         .collect();
-    let names = state
-        .pools
-        .with_user_tx(&state.read_tx(session.user_id), move |tx| {
-            Box::pin(async move { activity_names(tx, &records, &agents).await })
-        })
-        .await?;
+    let names = activity_names(&state.pools, &session.caller(), &records, &agents).await?;
     entries
         .iter_mut()
         .filter_map(|entry| entry.details.as_object_mut())
@@ -325,7 +320,7 @@ async fn get_api_auth(
         .collect();
     let fresh_auth_until = session.fresh_auth_until(state.config.auth.sessions.fresh_auth_ttl);
     let target_space = SpaceName::try_new(session.db_role.as_str())
-        .map_err(|err| AppError::Internal(err.into()))?;
+        .map_err(|err| ServiceError::Internal(err.into()))?;
 
     Ok(api_json(
         StatusCode::OK,

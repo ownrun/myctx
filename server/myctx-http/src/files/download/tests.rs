@@ -169,7 +169,7 @@ async fn only_head_with_a_known_size_can_skip_a_busy_transfer_queue() -> anyhow:
     for (target, head) in [(&legacy, true), (&known, false)] {
         assert!(matches!(
             target.request(transfers, &headers, head, false).await,
-            Err(AppError::ServiceUnavailable(_))
+            Err(ServiceError::ServiceUnavailable(_))
         ));
     }
     drop(held);

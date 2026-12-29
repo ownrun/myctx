@@ -15,6 +15,7 @@ http = { workspace = true }
 jiff = { workspace = true }
 jsonwebtoken = { workspace = true }
 myctx-blobs = { workspace = true, features = ["test-util"] }
+myctx-caller = { workspace = true }
 myctx-config = { workspace = true }
 myctx-core = { workspace = true }
 myctx-files = { workspace = true }

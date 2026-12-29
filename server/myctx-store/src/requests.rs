@@ -3,9 +3,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::Timestamp;
-use myctx_core::db::{DbPools, TxContext};
-use myctx_core::error::{AppError, ErrorCode};
-use myctx_core::{Keys, RowEntityUuid, RowTimestamp, RowValidated, to_raw_uuids};
+use myctx_caller::{Caller, ErrorCode, ServiceError};
+use myctx_core::db::DbPools;
+use myctx_core::tx::UserTx;
+use myctx_core::{Keys, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx, to_raw_uuids};
 use myctx_types::{
     AUDIT_ACTOR_UI, AclRole, AgentId, AssistantAction, AuditReason, CircleAccess, CircleName,
     EffectiveScopes, NewLimits, QuestionUuid, RecordKind, RecordLevel, RecordUuid, RequestStatus,
@@ -13,16 +14,16 @@ use myctx_types::{
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
+use sqlx::Row;
 use sqlx::types::Json;
-use sqlx::{Postgres, Row, Transaction};
 
 use crate::agents::{self, AgentDirectoryEntry, AgentLimits};
-use crate::approvals::{self, Decided, approvals};
+use crate::approvals::{self, Decided, approvals_in_tx};
 use crate::circles::{self, InviteCircleMemberParams, MoveDocumentSpaceParams};
 use crate::documents::archive::archive_records;
-use crate::files::restore_version;
+use crate::files::restore_version_in_tx;
 use crate::sharing::{share, unshare};
-use crate::{MemberOrder, set_sensitive};
+use crate::{MemberOrder, set_sensitive_in_tx};
 
 /// The person has seen who gets access, so nothing asks again.
 const CONFIRMED: bool = true;
@@ -40,39 +41,42 @@ pub struct AskedAction {
 /// question about something that cannot work.
 pub async fn ask_action(
     pools: &DbPools,
-    ctx: &TxContext,
+    caller: &Caller,
     action: &AssistantAction,
     expected_revision: Option<i32>,
     why: &AuditReason,
-) -> Result<AskedAction, AppError> {
-    let seen = call_ask(pools, ctx, action, why, false).await?;
+) -> Result<AskedAction, ServiceError> {
+    let seen = call_ask(pools, caller, action, why, false).await?;
     if seen.status != RequestStatus::New {
         return Ok(seen);
     }
-    let person = as_person(pools, ctx);
+    #[expect(clippy::disallowed_methods, reason = "tries it out and undoes it")]
+    let person = as_person(caller);
     // Nothing commits this transaction, so it is undone.
-    let mut tx = pools.begin_user_tx(&person).await?;
-    let change = run(&mut tx, ctx.user_id, action).await?;
+    let mut tx = pools.begin_write_tx(&person).await?;
+    let change = run(&mut tx, caller.user_id(), action).await?;
     if let (Some(expected), Some(record)) = (expected_revision, change.records.first())
         && expected != record.revision
     {
-        return Err(AppError::tool(
+        return Err(ServiceError::tool(
             ErrorCode::VersionConflict,
             "The record changed. Load it again before you ask the person.",
         ));
     }
-    tx.rollback().await.map_err(AppError::from_sqlx)?;
-    call_ask(pools, ctx, action, why, true).await
+    tx.rollback().await.map_err(from_sqlx)?;
+    call_ask(pools, caller, action, why, true).await
 }
 
-/// The rights with which the server does what the person allowed.
-pub fn as_person(pools: &DbPools, ctx: &TxContext) -> TxContext {
-    TxContext::read_write(
-        ctx.user_id,
+/// The rights with which the server does what the person allowed, or tries it out before it asks them.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the person allowed it, or it is undone"
+)]
+pub fn as_person(caller: &Caller) -> Caller {
+    Caller::new(
+        caller.user_id(),
         EffectiveScopes::console_full(),
-        AUDIT_ACTOR_UI.to_string(),
-        None,
-        pools.default_statement_timeout(),
+        AUDIT_ACTOR_UI,
     )
 }
 
@@ -80,18 +84,18 @@ pub fn as_person(pools: &DbPools, ctx: &TxContext) -> TxContext {
 /// record any more.
 pub async fn take_request(
     pools: &DbPools,
-    ctx: &TxContext,
+    caller: &Caller,
     action: &AssistantAction,
-) -> Result<bool, AppError> {
+) -> Result<bool, ServiceError> {
     let action = action.clone();
     pools
-        .with_user_tx(ctx, move |tx| {
+        .with_write_tx(caller, move |tx| {
             Box::pin(async move {
                 sqlx::query_scalar("SELECT context.take_request($1)")
                     .bind(Json(&action))
                     .fetch_one(&mut **tx)
                     .await
-                    .map_err(AppError::from_sqlx)
+                    .map_err(from_sqlx)
             })
         })
         .await
@@ -100,16 +104,16 @@ pub async fn take_request(
 /// The ID of the assistant that calls, and whether the person limited it to a selection.
 pub async fn calling_assistant(
     pools: &DbPools,
-    ctx: &TxContext,
-) -> Result<(AgentId, bool), AppError> {
+    caller: &Caller,
+) -> Result<(AgentId, bool), ServiceError> {
     pools
-        .with_user_tx(ctx, |tx| {
+        .with_read_tx(caller, |tx| {
             Box::pin(async move {
                 let row = sqlx::query("SELECT current_setting('myctx.agent_id') AS id")
                     .fetch_one(&mut **tx)
                     .await
-                    .map_err(AppError::from_sqlx)?;
-                Ok((row.validated("id")?, crate::only_selected(tx).await?))
+                    .map_err(from_sqlx)?;
+                Ok((row.validated("id")?, crate::only_selected_in_tx(tx).await?))
             })
         })
         .await
@@ -117,14 +121,14 @@ pub async fn calling_assistant(
 
 async fn call_ask(
     pools: &DbPools,
-    ctx: &TxContext,
+    caller: &Caller,
     action: &AssistantAction,
     why: &AuditReason,
     create: bool,
-) -> Result<AskedAction, AppError> {
+) -> Result<AskedAction, ServiceError> {
     let (action, why) = (action.clone(), why.clone());
     pools
-        .with_user_tx(ctx, move |tx| {
+        .with_write_tx(caller, move |tx| {
             Box::pin(async move {
                 let row = sqlx::query("SELECT * FROM context.ask_action($1, $2, $3, $4, $5)")
                     .bind(Json(&action))
@@ -134,7 +138,7 @@ async fn call_ask(
                     .bind(create)
                     .fetch_one(&mut **tx)
                     .await
-                    .map_err(AppError::from_sqlx)?;
+                    .map_err(from_sqlx)?;
                 Ok(AskedAction {
                     status: row.validated("status")?,
                     ends_at: row.opt_timestamp("ends_at"),
@@ -183,20 +187,20 @@ pub struct ChangedRecord {
 
 impl Change {
     /// The answer brings this back, so the person allows only what they saw.
-    pub fn digest(&self) -> Result<Sha256Hex, AppError> {
-        let text = serde_json::to_vec(self).map_err(|err| AppError::Internal(err.into()))?;
+    pub fn digest(&self) -> Result<Sha256Hex, ServiceError> {
+        let text = serde_json::to_vec(self).map_err(|err| ServiceError::Internal(err.into()))?;
         Ok(Sha256Hex::try_new(hex::encode(Sha256::digest(text)))?)
     }
 }
 
 /// A request with what it would change now. `None` once it is answered, its time is over, or it belongs to somebody
-/// else. This makes the change and undoes it, so `ctx` must be able to write.
+/// else. This makes the change and undoes it.
 pub async fn open_request(
     pools: &DbPools,
-    ctx: &TxContext,
+    caller: &Caller,
     id: QuestionUuid,
-) -> Result<Option<Request>, AppError> {
-    let mut tx = pools.begin_user_tx(ctx).await?;
+) -> Result<Option<Request>, ServiceError> {
+    let mut tx = pools.begin_write_tx(caller).await?;
     let Some(row) = sqlx::query(
         "SELECT q.action, g.agent_id, coalesce(g.custom_name, g.default_name, 'Unidentified app') AS agent_name,
                 q.reported_name, g.client_id, g.issuer, g.client_id = 'external-as' AS unidentified, q.why, q.asked_at, q.answer_until
@@ -205,13 +209,13 @@ pub async fn open_request(
     .bind(id.as_uuid())
     .fetch_optional(&mut *tx)
     .await
-    .map_err(AppError::from_sqlx)?
+    .map_err(from_sqlx)?
     else {
         return Ok(None);
     };
     let Json(action): Json<AssistantAction> = row.get("action");
-    let change = run_if_possible(&mut tx, ctx.user_id, id, &action).await?;
-    tx.rollback().await.map_err(AppError::from_sqlx)?;
+    let change = run_if_possible(&mut tx, caller.user_id(), id, &action).await?;
+    tx.rollback().await.map_err(from_sqlx)?;
     Ok(Some(Request {
         id,
         agent_id: row.validated("agent_id")?,
@@ -231,13 +235,13 @@ pub async fn open_request(
 /// is no such open request.
 pub async fn answer_request(
     pools: &DbPools,
-    ctx: &TxContext,
+    caller: &Caller,
     id: QuestionUuid,
     seen: Option<Sha256Hex>,
-) -> Result<bool, AppError> {
-    let (user, keys, allow) = (ctx.user_id, pools.keys().clone(), seen.is_some());
+) -> Result<bool, ServiceError> {
+    let (user, keys, allow) = (caller.user_id(), pools.keys().clone(), seen.is_some());
     let answered = pools
-        .with_user_tx(ctx, move |tx| {
+        .with_write_tx(caller, move |tx| {
             Box::pin(async move {
                 let action: Option<Json<AssistantAction>> =
                     sqlx::query_scalar("SELECT context.answer_request($1, $2)")
@@ -245,7 +249,7 @@ pub async fn answer_request(
                         .bind(allow)
                         .fetch_one(&mut **tx)
                         .await
-                        .map_err(AppError::from_sqlx)?;
+                        .map_err(from_sqlx)?;
                 let Some(Json(action)) = action else {
                     return Ok(false);
                 };
@@ -259,13 +263,13 @@ pub async fn answer_request(
                         .bind(to_raw_uuids(action.records()))
                         .execute(&mut **tx)
                         .await
-                        .map_err(AppError::from_sqlx)?;
+                        .map_err(from_sqlx)?;
                 }
                 let now = run_if_possible(tx, user, id, &action).await?;
                 let digest = now.as_ref().map(Change::digest).transpose()?;
                 let Some(change) = now.filter(|_| digest == Some(seen)) else {
                     // This also undoes the change and the answer.
-                    return Err(AppError::tool(
+                    return Err(ServiceError::tool(
                         ErrorCode::VersionConflict,
                         "Something changed since you opened this. Load the page again and look once more.",
                     ));
@@ -286,11 +290,11 @@ pub async fn answer_request(
 
 /// `None` if it cannot be done any more. The log says why.
 async fn run_if_possible(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     user: UserId,
     id: QuestionUuid,
     action: &AssistantAction,
-) -> Result<Option<Change>, AppError> {
+) -> Result<Option<Change>, ServiceError> {
     match run(tx, user, action).await {
         Ok(change) => Ok(Some(change)),
         Err(err) if may_pass(&err) => Err(err),
@@ -303,23 +307,23 @@ async fn run_if_possible(
 
 /// Decrypt the records that the person saw, now that they allowed it.
 async fn make_ordinary(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     records: &[ChangedRecord],
     keys: &Keys,
-) -> Result<(), AppError> {
+) -> Result<(), ServiceError> {
     let mut records = records.iter().map(|record| (record.id, record.revision));
     let (id, revision) = records.next().ok_or_else(no_record)?;
     let also: Vec<_> = records.collect();
-    set_sensitive(tx, id, revision, false, &also, keys).await?;
+    set_sensitive_in_tx(tx, id, revision, false, &also, keys).await?;
     Ok(())
 }
 
-fn no_record() -> AppError {
-    AppError::tool(ErrorCode::InvalidInput, "Name at least one record.")
+fn no_record() -> ServiceError {
+    ServiceError::tool(ErrorCode::InvalidInput, "Name at least one record.")
 }
 
 /// Trying again can help, so this says nothing about the request.
-fn may_pass(err: &AppError) -> bool {
+fn may_pass(err: &ServiceError) -> bool {
     matches!(
         err.code(),
         ErrorCode::InternalError | ErrorCode::QueryTimeout | ErrorCode::LockTimeout
@@ -338,10 +342,7 @@ struct State {
 }
 
 /// The records that the person can see, in the order of `ids`.
-async fn states(
-    tx: &mut Transaction<'_, Postgres>,
-    ids: &[RecordUuid],
-) -> Result<Vec<State>, AppError> {
+async fn states(tx: &mut UserTx, ids: &[RecordUuid]) -> Result<Vec<State>, ServiceError> {
     sqlx::query(
         "SELECT r.id, r.kind, r.title, r.revision, r.space, (
            SELECT coalesce(jsonb_object_agg(p.name, p.level), '{}') FROM (
@@ -367,7 +368,7 @@ async fn states(
     .bind(YOU)
     .fetch_all(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?
+    .map_err(from_sqlx)?
     .into_iter()
     .map(|row| {
         let Json(people) = row.get("people");
@@ -386,22 +387,19 @@ async fn states(
 }
 
 /// `Dad (dad)`. Anyone can choose a display name, so the username is always there.
-async fn person(tx: &mut Transaction<'_, Postgres>, member: &Username) -> Result<String, AppError> {
+async fn person(tx: &mut UserTx, member: &Username) -> Result<String, ServiceError> {
     sqlx::query_scalar(
         "SELECT context.person_label(username, display_name) FROM context.user_directory WHERE username = $1",
     )
     .bind(member.as_str())
     .fetch_optional(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?
-    .ok_or_else(|| AppError::tool(ErrorCode::NotFound, "Member does not exist."))
+    .map_err(from_sqlx)?
+    .ok_or_else(|| ServiceError::tool(ErrorCode::NotFound, "Member does not exist."))
 }
 
 /// Whether there is still something to do. Somebody can have done it since the assistant asked.
-async fn is_due(
-    tx: &mut Transaction<'_, Postgres>,
-    action: &AssistantAction,
-) -> Result<bool, AppError> {
+async fn is_due(tx: &mut UserTx, action: &AssistantAction) -> Result<bool, ServiceError> {
     let (sql, name) = match action {
         AssistantAction::MarkOrdinary { .. } => (
             "SELECT EXISTS (SELECT FROM context.records WHERE id = ANY($1) AND sensitive)",
@@ -426,23 +424,23 @@ async fn is_due(
         .bind(name)
         .fetch_one(&mut **tx)
         .await
-        .map_err(AppError::from_sqlx)
+        .map_err(from_sqlx)
 }
 
 /// Make the change and say what is different afterwards. The caller commits or undoes it. Making a record ordinary is
 /// only checked here, because PostgreSQL may not get a readable text for a look, not even in what is undone. After the
 /// person allowed what they saw, [`make_ordinary`] does it.
 async fn run(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     user: UserId,
     action: &AssistantAction,
-) -> Result<Change, AppError> {
+) -> Result<Change, ServiceError> {
     let before = states(tx, action.records()).await?;
     if before.len() != action.records().len() {
-        return Err(AppError::tool(ErrorCode::NotFound, "Not found."));
+        return Err(ServiceError::tool(ErrorCode::NotFound, "Not found."));
     }
     if !is_due(tx, action).await? {
-        return Err(AppError::tool(
+        return Err(ServiceError::tool(
             ErrorCode::InvalidInput,
             "It is like this already.",
         ));
@@ -467,7 +465,7 @@ async fn run(
                     .bind(space.as_str())
                     .fetch_one(&mut **tx)
                     .await
-                    .map_err(AppError::from_sqlx)?;
+                    .map_err(from_sqlx)?;
             let from: BTreeSet<_> = before.iter().map(|state| state.space.to_string()).collect();
             let from: Vec<_> = from.into_iter().collect();
             format!("Move {what} from {} to {space}", all(&from))
@@ -484,7 +482,7 @@ async fn run(
             .bind(to_raw_uuids(ids))
             .fetch_one(&mut **tx)
             .await
-            .map_err(AppError::from_sqlx)?;
+            .map_err(from_sqlx)?;
             if approved {
                 effects.push("What you allowed an assistant for it counts again.".into());
             }
@@ -499,7 +497,7 @@ async fn run(
             .bind(version)
             .fetch_optional(&mut **tx)
             .await
-            .map_err(AppError::from_sqlx)?
+            .map_err(from_sqlx)?
             .flatten();
             effects.extend(from.map(|from| format!("That version is from {from}.")));
             effects.push("The version of today stays in the history.".into());
@@ -568,7 +566,7 @@ async fn run(
                         .bind(circle.as_str())
                         .fetch_optional(&mut **tx)
                         .await
-                        .map_err(AppError::from_sqlx)?
+                        .map_err(from_sqlx)?
                         .unwrap_or_default();
                 if co_own {
                     effects.push(format!(
@@ -598,7 +596,7 @@ async fn run(
             .bind(circle.as_str())
             .fetch_all(&mut **tx)
             .await
-            .map_err(AppError::from_sqlx)?;
+            .map_err(from_sqlx)?;
             effects
                 .extend((!members.is_empty()).then(|| format!("They are you, {}.", all(&members))));
             format!("Restore the circle {circle}")
@@ -628,7 +626,7 @@ async fn run(
         AssistantAction::EndApprovals { assistant, record } => {
             let now = assistant_now(tx, assistant).await?;
             effects.extend(
-                approvals(tx, assistant, None)
+                approvals_in_tx(tx, assistant, None)
                     .await?
                     .approvals
                     .into_iter()
@@ -636,7 +634,7 @@ async fn run(
                     .map(|approval| format!("It has to ask again for \"{}\".", approval.title)),
             );
             if effects.is_empty() {
-                return Err(AppError::tool(
+                return Err(ServiceError::tool(
                     ErrorCode::NotFound,
                     "It has no approval that could end.",
                 ));
@@ -801,23 +799,20 @@ fn moved(before: &[State], after: &[State]) -> Vec<String> {
 
 const READ_ONCE: &str = "It can read this once, in the next 10 minutes.";
 
-async fn assistant_now(
-    tx: &mut Transaction<'_, Postgres>,
-    id: &AgentId,
-) -> Result<AgentDirectoryEntry, AppError> {
+async fn assistant_now(tx: &mut UserTx, id: &AgentId) -> Result<AgentDirectoryEntry, ServiceError> {
     agents::all(tx)
         .await?
         .into_iter()
         .find(|agent| agent.id == *id)
-        .ok_or_else(|| AppError::tool(ErrorCode::NotFound, "No such assistant."))
+        .ok_or_else(|| ServiceError::tool(ErrorCode::NotFound, "No such assistant."))
 }
 
 /// The settings afterwards. Naming circles or records limits the assistant to them.
-fn merged(now: &AgentDirectoryEntry, new: &NewLimits) -> Result<AgentLimits, AppError> {
+fn merged(now: &AgentDirectoryEntry, new: &NewLimits) -> Result<AgentLimits, ServiceError> {
     let named = new.circles.is_some() || new.records.is_some();
     let selected = new.selected.unwrap_or(now.selected || named);
     if named && !selected {
-        return Err(AppError::tool(
+        return Err(ServiceError::tool(
             ErrorCode::InvalidInput,
             "Name circles and records only for an assistant that is limited to them.",
         ));
@@ -835,10 +830,10 @@ fn merged(now: &AgentDirectoryEntry, new: &NewLimits) -> Result<AgentLimits, App
 
 /// Old and new settings in words.
 async fn limit_changes(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     now: &AgentDirectoryEntry,
     next: &AgentLimits,
-) -> Result<Vec<String>, AppError> {
+) -> Result<Vec<String>, ServiceError> {
     let can = |level: RecordLevel| match level {
         RecordLevel::Find => "only find",
         RecordLevel::Read => "find and read",
@@ -894,7 +889,7 @@ async fn limit_changes(
             }
         }
         _ if same_levels => {
-            return Err(AppError::tool(
+            return Err(ServiceError::tool(
                 ErrorCode::InvalidInput,
                 "It has these settings already.",
             ));
@@ -914,10 +909,10 @@ async fn limit_changes(
 
 /// Circles and titles with their spaces, for the person, by their name or ID.
 async fn selection(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     circles: &[CircleName],
     records: &[RecordUuid],
-) -> Result<BTreeMap<String, String>, AppError> {
+) -> Result<BTreeMap<String, String>, ServiceError> {
     let found: Vec<(String, String)> = sqlx::query_as(
         "SELECT name::text, 'the circle ' || name FROM context.circles WHERE name = ANY($1)
          UNION ALL
@@ -927,7 +922,7 @@ async fn selection(
     .bind(to_raw_uuids(records))
     .fetch_all(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
     let found: BTreeMap<_, _> = found.into_iter().collect();
     let asked: BTreeSet<String> = circles
         .iter()
@@ -935,17 +930,17 @@ async fn selection(
         .chain(records.iter().map(ToString::to_string))
         .collect();
     if found.len() != asked.len() {
-        return Err(AppError::tool(ErrorCode::NotFound, "Not found."));
+        return Err(ServiceError::tool(ErrorCode::NotFound, "Not found."));
     }
     Ok(found)
 }
 
 async fn perform(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     user: UserId,
     action: &AssistantAction,
     before: &[State],
-) -> Result<(), AppError> {
+) -> Result<(), ServiceError> {
     // The first record can bring attached files.
     let mut records = before
         .iter()
@@ -978,12 +973,12 @@ async fn perform(
         }
         AssistantAction::RestoreVersion { version, .. } => {
             let (id, revision) = first()?;
-            restore_version(tx, id, revision, version).await?;
+            restore_version_in_tx(tx, id, revision, version).await?;
         }
         AssistantAction::Share { ids, with } => {
             let all = ids.len();
             if share(tx, ids, &with, CONFIRMED).await?.len() == all {
-                return Err(AppError::tool(
+                return Err(ServiceError::tool(
                     ErrorCode::ExternalKeyConflict,
                     "They have it already. Change what they can do with `set_member_role` or `set_circle_access`.",
                 ));
@@ -992,7 +987,7 @@ async fn perform(
         AssistantAction::Unshare { ids, with } => {
             let all = ids.len();
             if unshare(tx, ids, &with).await?.len() == all {
-                return Err(AppError::tool(
+                return Err(ServiceError::tool(
                     ErrorCode::NotFound,
                     "It is not shared with them directly.",
                 ));
@@ -1045,9 +1040,9 @@ async fn perform(
             .bind(id.as_uuid())
             .fetch_one(&mut **tx)
             .await
-            .map_err(AppError::from_sqlx)?;
+            .map_err(from_sqlx)?;
             if !logged {
-                return Err(AppError::tool(
+                return Err(ServiceError::tool(
                     ErrorCode::InvalidInput,
                     "Nobody can see that. The log shows only who opened a sensitive record, and only to its owners.",
                 ));

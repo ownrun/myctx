@@ -52,11 +52,7 @@ async fn get_open_questions(
     State(state): State<Arc<ConsoleState>>,
     Session(session): Session,
 ) -> ApiResult {
-    let questions: Vec<_> = state
-        .pools
-        .with_user_tx(&state.read_tx(session.user_id), move |tx| {
-            Box::pin(approvals::open_questions(tx))
-        })
+    let questions: Vec<_> = approvals::open_questions(&state.pools, &session.caller())
         .await?
         .into_iter()
         .map(open_question_view)
@@ -70,17 +66,12 @@ async fn get_question(
     Session(session): Session,
 ) -> ApiResult {
     let id: QuestionUuid = parse_uuid(&raw_id, "request")?;
-    let question = state
-        .pools
-        .with_user_tx(&state.read_tx(session.user_id), move |tx| {
-            Box::pin(approvals::question(tx, id))
-        })
-        .await?;
+    let question = approvals::question(&state.pools, &session.caller(), id).await?;
     if let Some(question) = question {
         return Ok(no_cache_json(&question_view(question)));
     }
-    let ctx = state.write_tx(session.user_id, "Looked at a request".into());
-    let request = requests::open_request(&state.pools, &ctx, id)
+    let caller = session.caller().with_reason("Looked at a request");
+    let request = requests::open_request(&state.pools, &caller, id)
         .await?
         .ok_or_else(no_question)?;
     Ok(no_cache_json(&request_view(request)?))
@@ -98,11 +89,11 @@ async fn post_answer(
         .into_iter()
         .map(|record| (record.id, record.level, record.time))
         .collect();
-    let ctx = state.write_tx(session.user_id, "Answered an assistant".into());
-    if let Some(allowed) = approvals::answer_question(&state.pools, &ctx, id, allow).await? {
+    let caller = session.caller().with_reason("Answered an assistant");
+    if let Some(allowed) = approvals::answer_question(&state.pools, &caller, id, allow).await? {
         return Ok(no_cache_json(&AnswerQuestionResponse { allowed }));
     }
-    if !requests::answer_request(&state.pools, &ctx, id, seen).await? {
+    if !requests::answer_request(&state.pools, &caller, id, seen).await? {
         return Err(no_question());
     }
     let allowed = Vec::new();
@@ -117,12 +108,7 @@ async fn get_approvals(
 ) -> ApiResult {
     let agent = parse_agent_id(agent)?;
     let limit = parse_query(query)?.limit;
-    let found = state
-        .pools
-        .with_user_tx(&state.read_tx(session.user_id), move |tx| {
-            Box::pin(async move { approvals::approvals(tx, &agent, limit).await })
-        })
-        .await?;
+    let found = approvals::approvals(&state.pools, &session.caller(), &agent, limit).await?;
     Ok(no_cache_json(&approvals_view(found)))
 }
 
@@ -160,8 +146,8 @@ async fn end_decisions(
     record: Option<RecordUuid>,
 ) -> ApiResult {
     let agent = parse_agent_id(agent)?;
-    let ctx = state.write_tx(session.user_id, "Changed approvals".into());
-    let ended = approvals::end_decisions(&state.pools, &ctx, agent, decided, record).await?;
+    let caller = session.caller().with_reason("Changed approvals");
+    let ended = approvals::end_decisions(&state.pools, &caller, agent, decided, record).await?;
     Ok(no_cache_json(&EndedApprovalsResponse {
         ended: i64::from(ended),
     }))
@@ -173,11 +159,7 @@ async fn get_record_agents(
     Session(session): Session,
 ) -> ApiResult {
     let id = parse_document_id(&raw_id)?;
-    let agents: Vec<_> = state
-        .pools
-        .with_user_tx(&state.read_tx(session.user_id), move |tx| {
-            Box::pin(approvals::record_agents(tx, id))
-        })
+    let agents: Vec<_> = approvals::record_agents(&state.pools, &session.caller(), id)
         .await?
         .ok_or_else(|| ApiErr::from(api_error(StatusCode::NOT_FOUND, "Document not found.")))?
         .into_iter()

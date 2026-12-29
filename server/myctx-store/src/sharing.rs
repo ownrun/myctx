@@ -1,24 +1,27 @@
 //! Share or change several records at once, all or none.
-use myctx_core::db::{DbPools, TxContext};
-use myctx_core::error::{AppError, ErrorCode};
-use myctx_core::{RowEntityUuid, RowValidated, to_raw_uuids};
+use std::collections::HashMap;
+
+use myctx_caller::{Caller, ErrorCode, ServiceError};
+use myctx_core::db::DbPools;
+use myctx_core::tx::UserTx;
+use myctx_core::{RowEntityUuid, RowValidated, from_sqlx, to_raw_uuids};
 use myctx_types::{
     AuthScope, CircleName, RecordKind, RecordUuid, ShareWith, SpaceName, UnshareWith, Username,
 };
-use sqlx::{Postgres, Row, Transaction};
+use sqlx::Row;
 
 use crate::circles::{self, AddDocumentMemberParams, LinkDocumentCircleParams};
-use crate::documents::{DocumentListRow, map_document_list_row};
+use crate::documents::{DocumentListRow, load_file_counts, map_document_list_row};
 use crate::files::RecordName;
 use crate::{MemberOrder, check_access_once};
 
 /// Say why an assistant may not change a record, or who can see it, although the person may. The rules in
 /// PostgreSQL refuse it as well, but they only hide the record. An approval does not count here.
 pub(crate) async fn check_assistant(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     id: RecordUuid,
     sharing: bool,
-) -> Result<(), AppError> {
+) -> Result<(), ServiceError> {
     let row = sqlx::query(
         "SELECT kind,
                 CASE WHEN $2 THEN context.may_share(id) ELSE context.may_change(id) END AS allowed,
@@ -31,7 +34,7 @@ pub(crate) async fn check_assistant(
     .bind(sharing)
     .fetch_one(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
     if row.get("allowed") {
         return Ok(());
     }
@@ -41,16 +44,16 @@ pub(crate) async fn check_assistant(
             RecordKind::File => AuthScope::VaultWrite,
         };
         let needed = [write, AuthScope::SharingWrite];
-        return Err(AppError::insufficient_scope(if sharing {
+        return Err(ServiceError::insufficient_scope(if sharing {
             &needed
         } else {
             &needed[..1]
         }));
     }
     if row.get("only_sensitive") {
-        return Err(AppError::person_required());
+        return Err(ServiceError::person_required());
     }
-    Err(AppError::tool(
+    Err(ServiceError::tool(
         ErrorCode::WriteAccessDenied,
         "The person does not let you change this kind of record. They can allow it in the console.",
     ))
@@ -59,11 +62,11 @@ pub(crate) async fn check_assistant(
 /// A document and the attached files that should change with it, in the order of the locks and with the
 /// revisions that the caller saw. The caller must own the files.
 pub(crate) async fn with_attached<R: From<i32>>(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     document: RecordUuid,
     revision: R,
     files: &[(RecordUuid, i32)],
-) -> Result<Vec<(RecordUuid, R)>, AppError> {
+) -> Result<Vec<(RecordUuid, R)>, ServiceError> {
     if files.is_empty() {
         return Ok(vec![(document, revision)]);
     }
@@ -78,12 +81,12 @@ pub(crate) async fn with_attached<R: From<i32>>(
     .bind(to_raw_uuids(&ids))
     .fetch_all(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?
+    .map_err(from_sqlx)?
     .iter()
     .map(|row| row.entity_uuid("id"))
     .collect::<Result<Vec<RecordUuid>, _>>()?;
     if ids.iter().any(|id| !found.contains(id)) {
-        return Err(AppError::tool(
+        return Err(ServiceError::tool(
             ErrorCode::InvalidInput,
             "Only attached files that you own can change together with the document.",
         ));
@@ -114,11 +117,11 @@ pub struct FileToShare {
 }
 
 pub(crate) async fn files_to_share(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     document: RecordUuid,
     member: Option<&Username>,
     circle: Option<&CircleName>,
-) -> Result<Vec<FileToShare>, AppError> {
+) -> Result<Vec<FileToShare>, ServiceError> {
     sqlx::query(
         "SELECT r.id, r.title, r.sensitive, r.revision, f.shared, f.can_stop, f.can_share,
            context.my_record_access(r.id) = 3 AS owned
@@ -131,7 +134,7 @@ pub(crate) async fn files_to_share(
     .bind(circle.map(CircleName::as_str))
     .fetch_all(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?
+    .map_err(from_sqlx)?
     .into_iter()
     .map(|row| {
         Ok(FileToShare {
@@ -162,11 +165,19 @@ pub struct AttachedRecord {
     pub shared_with: Vec<String>,
 }
 
-/// Only those that the caller owns, as [`with_attached`] accepts them.
+/// The files on a document that the caller owns, as [`with_attached`] accepts them.
 pub async fn own_attached(
-    tx: &mut Transaction<'_, Postgres>,
+    pools: &DbPools,
+    caller: &Caller,
     document: RecordUuid,
-) -> Result<Vec<AttachedRecord>, AppError> {
+) -> Result<Vec<AttachedRecord>, ServiceError> {
+    own_attached_in_tx(&mut pools.begin_read_tx(caller).await?, document).await
+}
+
+pub(crate) async fn own_attached_in_tx(
+    tx: &mut UserTx,
+    document: RecordUuid,
+) -> Result<Vec<AttachedRecord>, ServiceError> {
     sqlx::query(
         "SELECT r.id, r.title, r.sensitive, r.revision, r.archived_at IS NOT NULL AS archived,
                 ARRAY(SELECT d.title::text FROM context.record_links o JOIN context.records d ON d.id = o.from_id
@@ -186,7 +197,7 @@ pub async fn own_attached(
     .bind(document.as_uuid())
     .fetch_all(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?
+    .map_err(from_sqlx)?
     .into_iter()
     .map(|row| {
         Ok(AttachedRecord {
@@ -207,11 +218,13 @@ pub async fn own_attached(
 /// Those that the caller can share, for a dialog. It checks the access once, because a document can have thousands of
 /// files.
 pub async fn list_files_to_share(
-    tx: &mut Transaction<'_, Postgres>,
+    pools: &DbPools,
+    caller: &Caller,
     document: RecordUuid,
     member: Option<&Username>,
     circle: Option<&CircleName>,
-) -> Result<Vec<FileToShare>, AppError> {
+) -> Result<Vec<FileToShare>, ServiceError> {
+    let tx = &mut pools.begin_read_tx(caller).await?;
     check_access_once(tx).await?;
     let mut files = files_to_share(tx, document, member, circle).await?;
     files.retain(|found| found.can_share);
@@ -220,26 +233,28 @@ pub async fn list_files_to_share(
 
 /// The files that the person or circle can still see (`shared`), or cannot.
 pub(crate) async fn files_by_share(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     document: RecordUuid,
     member: Option<&Username>,
     circle: Option<&CircleName>,
     shared: bool,
-) -> Result<Vec<FileToShare>, AppError> {
+) -> Result<Vec<FileToShare>, ServiceError> {
     let mut files = files_to_share(tx, document, member, circle).await?;
     files.retain(|found| found.shared == shared);
     Ok(files)
 }
 
-/// [`shared_with`] for one person, or `None` for the caller.
+/// The records of [`shared_with`] for one person, or `None` for the caller.
 pub async fn shared_with_person(
-    tx: &mut Transaction<'_, Postgres>,
+    pools: &DbPools,
+    caller: &Caller,
     person: Option<&Username>,
     limit: i64,
     offset: i64,
-) -> Result<Vec<DocumentListRow>, AppError> {
+) -> Result<Vec<DocumentListRow>, ServiceError> {
+    let tx = &mut pools.begin_read_tx(caller).await?;
     let Some(person) = person else {
-        return shared_with(tx, None, limit, offset).await;
+        return shared_with_in_tx(tx, None, limit, offset).await;
     };
     // An empty list would say that they see nothing.
     let exists: bool = sqlx::query_scalar(
@@ -248,25 +263,40 @@ pub async fn shared_with_person(
     .bind(person.as_str())
     .fetch_one(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
     if !exists {
-        return Err(AppError::tool(
+        return Err(ServiceError::tool(
             ErrorCode::NotFound,
             format!("There is no user `{person}`."),
         ));
     }
     let space = SpaceName::try_new(person.as_str())?;
-    shared_with(tx, Some(&space), limit, offset).await
+    shared_with_in_tx(tx, Some(&space), limit, offset).await
 }
 
-/// The records of a person or circle that the caller can see too, also archived ones, newest first.
-/// Without a name, the records that others share with the caller from spaces that are not theirs.
+/// The records of a person or circle that the caller can see too, also archived ones, newest first, and how many
+/// files are on each. Without a name, the records that others share with the caller from spaces that are not theirs.
 pub async fn shared_with(
-    tx: &mut Transaction<'_, Postgres>,
+    pools: &DbPools,
+    caller: &Caller,
     with: Option<&SpaceName>,
     limit: i64,
     offset: i64,
-) -> Result<Vec<DocumentListRow>, AppError> {
+) -> Result<(Vec<DocumentListRow>, HashMap<RecordUuid, i64>), ServiceError> {
+    let mut tx = pools.begin_read_tx(caller).await?;
+    let rows = shared_with_in_tx(&mut tx, with, limit, offset).await?;
+    let ids: Vec<_> = rows.iter().map(|row| row.id).collect();
+    let files = load_file_counts(&mut tx, &ids).await?;
+    Ok((rows, files))
+}
+
+/// Only the records, without the counts of their files.
+pub async fn shared_with_in_tx(
+    tx: &mut UserTx,
+    with: Option<&SpaceName>,
+    limit: i64,
+    offset: i64,
+) -> Result<Vec<DocumentListRow>, ServiceError> {
     check_access_once(tx).await?;
     sqlx::query(
         "SELECT i.id, i.kind, i.space, i.prefix, i.title, NULL::text AS snippet, i.tags,
@@ -294,7 +324,7 @@ pub async fn shared_with(
     .bind(offset)
     .fetch_all(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?
+    .map_err(from_sqlx)?
     .into_iter()
     .map(|row| map_document_list_row(row, false))
     .collect()
@@ -309,24 +339,24 @@ fn in_lock_order(mut ids: Vec<RecordUuid>) -> Vec<RecordUuid> {
 /// Share records with one person or circle. What they have already keeps its role, and is the answer.
 pub async fn share_records(
     pools: &DbPools,
-    ctx: &TxContext,
+    caller: &Caller,
     ids: Vec<RecordUuid>,
     with: ShareWith,
     confirm_share_sensitive: bool,
-) -> Result<Vec<RecordUuid>, AppError> {
+) -> Result<Vec<RecordUuid>, ServiceError> {
     pools
-        .with_user_tx(ctx, move |tx| {
+        .with_write_tx(caller, move |tx| {
             Box::pin(async move { share(tx, ids, &with, confirm_share_sensitive).await })
         })
         .await
 }
 
 pub(crate) async fn share(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     ids: Vec<RecordUuid>,
     with: &ShareWith,
     confirm_share_sensitive: bool,
-) -> Result<Vec<RecordUuid>, AppError> {
+) -> Result<Vec<RecordUuid>, ServiceError> {
     let mut skipped = Vec::new();
     for document_id in in_lock_order(ids) {
         match with {
@@ -367,22 +397,22 @@ pub(crate) async fn share(
 /// Take records away from one person or circle. The answer is those that they do not have directly.
 pub async fn unshare_records(
     pools: &DbPools,
-    ctx: &TxContext,
+    caller: &Caller,
     ids: Vec<RecordUuid>,
     with: UnshareWith,
-) -> Result<Vec<RecordUuid>, AppError> {
+) -> Result<Vec<RecordUuid>, ServiceError> {
     pools
-        .with_user_tx(ctx, move |tx| {
+        .with_write_tx(caller, move |tx| {
             Box::pin(async move { unshare(tx, ids, &with).await })
         })
         .await
 }
 
 pub(crate) async fn unshare(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     ids: Vec<RecordUuid>,
     with: &UnshareWith,
-) -> Result<Vec<RecordUuid>, AppError> {
+) -> Result<Vec<RecordUuid>, ServiceError> {
     let mut skipped = Vec::new();
     for id in in_lock_order(ids) {
         // One that they cannot find is an error, not "not shared".

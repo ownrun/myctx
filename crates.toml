@@ -10,6 +10,12 @@
 # never_knows  What must stay out of the crate.
 # uses         All of our crates in its [dependencies]. Its [dev-dependencies] are not listed or checked.
 # exceptions   What it uses today but should not, and why. Remove entries, do not add new ones.
+# owns         Topics: names of files in database/sql/tables/ and rules/. Only the owner changes their tables and
+#              views, or calls their functions that change something. Each topic has one owner. Every crate may read.
+#              myctx-admin may change everything.
+# sql_exceptions
+#              What it changes or calls today although another crate owns it, and why. Remove entries, do not
+#              add new ones.
 
 [crates.myctx-types]
 layer = "shared"
@@ -53,39 +59,74 @@ question = "Is it safe to call this address?"
 never_knows = "Who asks, or why"
 uses = []
 
+[crates.myctx-caller]
+layer = "engine"
+question = "Who asks, and why was it refused?"
+never_knows = "The database, HTTP or MCP"
+uses = ["myctx-types"]
+
 [crates.myctx-core]
 layer = "database"
-question = "With whose rights does this run, and why was it refused?"
+question = "With whose rights does this run?"
 never_knows = "The web addresses and tools of the server"
-uses = ["myctx-keyfiles", "myctx-sealing", "myctx-types"]
+uses = ["myctx-caller", "myctx-keyfiles", "myctx-sealing", "myctx-types"]
 exceptions.myctx-config = "Reads the settings of the connections. It needs options of its own"
+sql_exceptions."context.add_blob" = "Adds the contents of a file. This and its SQL belong to the crate of the files"
+sql_exceptions."context.reserve_embedding_bytes" = "Counts what embeddings use. This belongs next to the quotas"
 
 [crates.myctx-database]
 layer = "database"
 question = "What does the database look like?"
 never_knows = "The services that use it"
 uses = ["myctx-sealing", "myctx-types"]
+sql_exceptions."context.enable_native_embeddings" = "Adds the search by meaning after an upgrade. The owner commands should do it"
+sql_exceptions."context.enqueue_parents" = "Prepares the files for search after an upgrade. The owner commands should do it"
+sql_exceptions."context.search_set_languages" = "Fills the words for search after an upgrade. The owner commands should do it"
+sql_exceptions."mcp.database_key" = "Saves a new key in the transaction of the upgrade. The owner commands should do it"
 
 [crates.myctx-oauth]
 layer = "service"
 question = "Who is calling?"
 never_knows = "Records"
-uses = ["myctx-core", "myctx-outbound", "myctx-types"]
+uses = ["myctx-caller", "myctx-core", "myctx-outbound", "myctx-types"]
 exceptions.myctx-config = "Reads the settings of sign-in. It needs options of its own"
+owns = ["02_users"]
+sql_exceptions."context.observe_agent" = "Notes which assistant signed in. It should ask the crate of the assistants"
 
 [crates.myctx-store]
 layer = "service"
 question = "Which records are there, who may open them, and how are they found?"
 never_knows = "Stored bytes and other systems"
-uses = ["myctx-core", "myctx-types"]
+uses = ["myctx-caller", "myctx-core", "myctx-types"]
 exceptions.myctx-config = "Reads the settings of embeddings. It needs options of its own"
+owns = [
+  "01_access",
+  "03_circles",
+  "04_records",
+  "05_sharing",
+  "06_links",
+  "07_history",
+  "08_files",
+  "09_agents",
+  "10_approvals",
+  "11_search",
+  "12_embeddings",
+  "13_quotas",
+  "16_trash",
+]
 
 [crates.myctx-files]
 layer = "service"
 question = "How do the bytes of a file get in and out?"
 never_knows = "The web addresses and tools of the server"
-uses = ["myctx-blobs", "myctx-core", "myctx-store", "myctx-types"]
+uses = ["myctx-blobs", "myctx-caller", "myctx-core", "myctx-store", "myctx-types"]
 exceptions.myctx-config = "Reads the settings of files and stores. It needs options of its own"
+owns = ["15_transfers"]
+sql_exceptions."context.add_record" = "Adds an uploaded file. It should ask the crate of the records"
+sql_exceptions."context.read_approved" = "Opens a sensitive file and notes it. It should ask the crate of the approvals"
+sql_exceptions."context.read_approved_pages" = "Reads the text of a sensitive file and notes it. It should ask the crate of the approvals"
+sql_exceptions."context.record_pages" = "Saves the text of a file for search. This belongs in the crate of the records"
+sql_exceptions."context.replace_file" = "Adds an uploaded version. It should ask the crate of the records"
 
 [crates.myctx-sources]
 layer = "service"
@@ -93,6 +134,7 @@ question = "Which systems is a person connected to, and what comes in?"
 never_knows = "The web addresses and tools of the server"
 uses = [
   "myctx-blobs",
+  "myctx-caller",
   "myctx-core",
   "myctx-email",
   "myctx-outbound",
@@ -100,6 +142,14 @@ uses = [
   "myctx-types",
 ]
 exceptions.myctx-config = "Reads the settings of the sync. It needs options of its own"
+owns = ["14_sources"]
+sql_exceptions."context.add_record" = "Adds what it imports. It should ask the crate of the records"
+sql_exceptions."context.read_approved" = "Reads a sensitive document to import it again and notes it. It should ask the crate of the approvals"
+sql_exceptions."context.record_links" = "Links what it imports. It should ask the crate of the records"
+sql_exceptions."context.record_pages" = "Saves the text of a Paperless document. It should ask the crate of the records"
+sql_exceptions."context.save_record" = "Updates what it imported. It should ask the crate of the records"
+sql_exceptions."mcp.issue_setup_draft" = "Starts a new connection. The drafts belong in 14_sources.sql"
+sql_exceptions."mcp.take_setup_draft" = "Finishes a new connection. The drafts belong in 14_sources.sql"
 
 [crates.myctx-http]
 layer = "surface"
@@ -107,6 +157,7 @@ question = "What does the server do for each web address, except `/mcp`?"
 never_knows = "SQL, keys and stored secrets"
 uses = [
   "myctx-blobs",
+  "myctx-caller",
   "myctx-files",
   "myctx-oauth",
   "myctx-sources",
@@ -115,7 +166,7 @@ uses = [
   "myctx-wire",
 ]
 exceptions.myctx-config = "Gets all settings with their secrets. It needs options of its own"
-exceptions.myctx-core = "Opens transactions, which belongs in the services. The caller and the errors need a crate of their own"
+exceptions.myctx-core = "Hands the pools and upload budgets to the services, until issue 396 gives these types of their own, and formats times"
 
 [crates.myctx-mcp]
 layer = "surface"
@@ -123,6 +174,7 @@ question = "What can an assistant do?"
 never_knows = "SQL, keys and stored secrets"
 uses = [
   "myctx-blobs",
+  "myctx-caller",
   "myctx-files",
   "myctx-oauth",
   "myctx-sources",
@@ -130,7 +182,7 @@ uses = [
   "myctx-types",
 ]
 exceptions.myctx-config = "Gets all settings with their secrets. It needs options of its own"
-exceptions.myctx-core = "Opens transactions, which belongs in the services. The caller and the errors need a crate of their own"
+exceptions.myctx-core = "Hands the pools to the services, until issue 396 gives these types of their own"
 
 [crates.myctx-config]
 layer = "assembly"
@@ -150,6 +202,7 @@ question = "What can the owner of the server do?"
 never_knows = "The running server, its routes and tools"
 uses = [
   "myctx-blobs",
+  "myctx-caller",
   "myctx-config",
   "myctx-core",
   "myctx-database",
@@ -161,6 +214,7 @@ uses = [
   "myctx-store",
   "myctx-types",
 ]
+owns = ["17_keys"]
 
 [crates.myctx]
 layer = "program"
@@ -169,6 +223,7 @@ never_knows = "Which records a person may see"
 uses = [
   "myctx-admin",
   "myctx-blobs",
+  "myctx-caller",
   "myctx-config",
   "myctx-core",
   "myctx-database",
@@ -182,6 +237,9 @@ uses = [
   "myctx-store",
   "myctx-types",
 ]
+sql_exceptions."context.add_record" = "Only tries it without a person, to see that the database refuses"
+sql_exceptions."context.circles" = "Only tries it without a person, to see that the database refuses"
+sql_exceptions."mcp.prune_links" = "Removes old links and drafts. It should ask the crate of the transfers"
 
 [crates.myctx-markdown]
 layer = "browser"

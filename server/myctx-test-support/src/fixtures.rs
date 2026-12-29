@@ -13,9 +13,11 @@ use futures_util::FutureExt as _;
 use http::{StatusCode, header};
 use myctx_blobs::test_helpers::TestTempDir;
 use myctx_blobs::{BlobStore, LocalPlaintextBlobStore, encode_hex_lower};
+use myctx_caller::Caller;
 use myctx_config::{Config, EmbeddingBackend, RuntimeSecrets, S3Credentials, StoreSecrets};
 use myctx_core::Keys;
 use myctx_core::db::DbPools;
+use myctx_core::tx::UserTx;
 use myctx_database_tests::{TestDatabase, begin_role_tx, isolated};
 use myctx_files::FilesState;
 use myctx_keyfiles::ParsedIdentities;
@@ -25,14 +27,15 @@ use myctx_options::stores::open_registry;
 use myctx_sealing::{SealedKey, new_identity};
 use myctx_sources::SourceSyncEngine;
 use myctx_types::{
-    BlobPutResult, EmbeddingProfile, RecordUuid, SealedValue, StoreId, StoreName, TokenHash, UserId,
+    BlobPutResult, EffectiveScopes, EmbeddingProfile, RecordUuid, SealedValue, StoreId, StoreName,
+    TokenHash, UserId,
 };
 use reqwest::redirect::Policy;
 use reqwest::{Client, Method, Response};
 use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
-use sqlx::{Executor, PgConnection, PgPool, Postgres, Transaction};
+use sqlx::{Executor, PgConnection, PgPool};
 use tokio::net::TcpListener;
 use tokio::sync::Mutex;
 use tower::ServiceExt as _;
@@ -504,8 +507,15 @@ max_initial_messages = 25
         Ok(self.web_session(self.kid_id, "rauthy-sub-kid").await?.0)
     }
 
-    pub async fn begin_user_tx(&self, user_id: UserId) -> Result<Transaction<'_, Postgres>> {
-        begin_role_tx(&self.ephemeral_admin_pool, "myctx_user", user_id).await
+    /// Work for a person on a connection of the administrator, so that a test can go back to it with `RESET ROLE`.
+    pub async fn begin_user_tx(&self, user_id: UserId) -> Result<UserTx> {
+        let timeout = Duration::from_secs(30);
+        let admin = &self.ephemeral_admin_pool;
+        let pools = DbPools::from_pools(admin.clone(), admin.clone(), timeout, timeout);
+        let scopes = EffectiveScopes::console_full().for_background();
+        #[expect(clippy::disallowed_methods, reason = "a caller of the tests")]
+        let caller = Caller::new(user_id, scopes, "test");
+        Ok(pools.begin_write_tx(&caller).await?)
     }
 
     /// Add a document through the function of the database, as the console does.

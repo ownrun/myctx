@@ -1,4 +1,8 @@
 //! SQL contracts on a disposable PostgreSQL 18 service without pgvector.
+#![expect(
+    clippy::disallowed_types,
+    reason = "the tests of the database switch between all roles"
+)]
 
 use std::env;
 use std::fs;

@@ -2,10 +2,11 @@
 use std::collections::HashMap;
 
 use jiff::Timestamp;
-use myctx_core::db::{DbPools, TxContext};
-use myctx_core::error::{AppError, ErrorCode};
+use myctx_caller::{Caller, ErrorCode, ServiceError};
+use myctx_core::db::DbPools;
+use myctx_core::tx::UserTx;
 use myctx_core::{
-    Keys, RowEntityUuid, RowTimestamp, RowValidated, collect_entity_uuids, to_raw_uuids,
+    Keys, RowEntityUuid, RowTimestamp, RowValidated, collect_entity_uuids, from_sqlx, to_raw_uuids,
 };
 use myctx_types::{
     AgentId, AgentName, ApprovalTime, AskStatus, AuditReason, AuthScope, QuestionUuid, RecordKind,
@@ -13,8 +14,8 @@ use myctx_types::{
     StoredOidcIssuer, Username, VersionUuid,
 };
 use serde::Deserialize;
+use sqlx::Row;
 use sqlx::types::Json;
-use sqlx::{Postgres, Row, Transaction};
 
 use crate::{DocumentCircleRow, DocumentMemberRow, MemberOrder, load_document_acl_rows};
 
@@ -45,14 +46,14 @@ pub struct AskedRecord {
 /// Ask the person for up to 20 records. One question covers all that are not answered yet.
 pub async fn ask_access(
     pools: &DbPools,
-    ctx: &TxContext,
+    caller: &Caller,
     read: &[RecordUuid],
     edit: &[RecordUuid],
     why: Option<AuditReason>,
-) -> Result<Vec<AskedRecord>, AppError> {
+) -> Result<Vec<AskedRecord>, ServiceError> {
     let (read, edit) = (to_raw_uuids(read), to_raw_uuids(edit));
     pools
-        .with_user_tx(ctx, move |tx| {
+        .with_write_tx(caller, move |tx| {
             Box::pin(async move {
                 let asked = sqlx::query("SELECT * FROM context.ask_access($1, $2, $3)")
                     .bind(read)
@@ -60,7 +61,7 @@ pub async fn ask_access(
                     .bind(why.as_ref().map(AuditReason::as_str))
                     .fetch_all(&mut **tx)
                     .await
-                    .map_err(AppError::from_sqlx)?
+                    .map_err(from_sqlx)?
                     .into_iter()
                     .map(|row| {
                         Ok(AskedRecord {
@@ -71,7 +72,7 @@ pub async fn ask_access(
                             question: row.opt_entity_uuid("question_id")?,
                         })
                     })
-                    .collect::<Result<Vec<_>, AppError>>()?;
+                    .collect::<Result<Vec<_>, ServiceError>>()?;
                 check_scopes(tx, &asked).await?;
                 Ok(asked)
             })
@@ -80,10 +81,7 @@ pub async fn ask_access(
 }
 
 /// Tell the assistant which scopes it has to ask for first. The error also takes back the question for the others.
-async fn check_scopes(
-    tx: &mut Transaction<'_, Postgres>,
-    asked: &[AskedRecord],
-) -> Result<(), AppError> {
+async fn check_scopes(tx: &mut UserTx, asked: &[AskedRecord]) -> Result<(), ServiceError> {
     let (ids, levels): (Vec<_>, Vec<_>) = asked
         .iter()
         .filter(|record| record.status == AskStatus::NotAllowed)
@@ -106,7 +104,7 @@ async fn check_scopes(
     .bind(levels)
     .fetch_all(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
     if missing.is_empty() {
         return Ok(());
     }
@@ -114,8 +112,8 @@ async fn check_scopes(
         .iter()
         .map(|scope| scope.parse())
         .collect::<Result<Vec<AuthScope>, _>>()
-        .map_err(|err| AppError::Internal(err.into()))?;
-    Err(AppError::insufficient_scope(&scopes))
+        .map_err(|err| ServiceError::Internal(err.into()))?;
+    Err(ServiceError::insufficient_scope(&scopes))
 }
 
 /// One version of a record that the assistant may open only with an approval.
@@ -144,24 +142,37 @@ pub struct ApprovedRecord {
     pub replaced_at: Option<Timestamp>,
 }
 
-/// Read a record with an approval that is in force, and log it. It needs a transaction that can write, and locks the
+/// Read a record with an approval that is in force, and log it.
+pub async fn open_approved(
+    pools: &DbPools,
+    caller: &Caller,
+    id: RecordOrVersionUuid,
+    version: Option<i32>,
+) -> Result<Option<ApprovedRecord>, ServiceError> {
+    let mut tx = pools.begin_write_tx(caller).await?;
+    let approved = open_approved_in_tx(&mut tx, id, version, pools.keys()).await?;
+    tx.commit().await.map_err(from_sqlx)?;
+    Ok(approved)
+}
+
+/// [`open_approved`] in the transaction of the caller. It needs a transaction that can write, and locks the
 /// approval, so call it after a save. With an approval, a version that is not there is `NOT_FOUND`.
-pub async fn read_approved(
-    tx: &mut Transaction<'_, Postgres>,
+pub(crate) async fn open_approved_in_tx(
+    tx: &mut UserTx,
     id: RecordOrVersionUuid,
     version: Option<i32>,
     keys: &Keys,
-) -> Result<Option<ApprovedRecord>, AppError> {
+) -> Result<Option<ApprovedRecord>, ServiceError> {
     let approved: Option<ApprovedRecord> =
         sqlx::query("SELECT * FROM context.read_approved($1, $2)")
             .bind(id.as_uuid())
             .bind(version)
             .fetch_optional(&mut **tx)
             .await
-            .map_err(AppError::from_sqlx)?
+            .map_err(from_sqlx)?
             .map(|row| {
                 let record_id = row.entity_uuid("record_id")?;
-                Ok::<_, AppError>(ApprovedRecord {
+                Ok::<_, ServiceError>(ApprovedRecord {
                     record_id,
                     version_id: row.entity_uuid("version_id")?,
                     version: row.get("version"),
@@ -189,9 +200,9 @@ pub async fn read_approved(
             .bind(id.as_uuid())
             .fetch_one(&mut **tx)
             .await
-            .map_err(AppError::from_sqlx)?;
+            .map_err(from_sqlx)?;
         if has_approval {
-            return Err(AppError::tool(
+            return Err(ServiceError::tool(
                 ErrorCode::NotFound,
                 "Requested version not found.",
             ));
@@ -201,15 +212,12 @@ pub async fn read_approved(
 }
 
 /// Log that somebody opened a version of a sensitive record in the console.
-pub async fn log_opened(
-    tx: &mut Transaction<'_, Postgres>,
-    version: VersionUuid,
-) -> Result<(), AppError> {
+pub(crate) async fn log_opened(tx: &mut UserTx, version: VersionUuid) -> Result<(), ServiceError> {
     sqlx::query("SELECT context.log_opened($1)")
         .bind(version.as_uuid())
         .execute(&mut **tx)
         .await
-        .map_err(AppError::from_sqlx)?;
+        .map_err(from_sqlx)?;
     Ok(())
 }
 
@@ -227,14 +235,16 @@ pub struct RecordRead {
 
 /// Who opened a sensitive record, for its owners in the console.
 pub async fn record_reads(
-    tx: &mut Transaction<'_, Postgres>,
+    pools: &DbPools,
+    caller: &Caller,
     record: RecordUuid,
-) -> Result<Vec<RecordRead>, AppError> {
+) -> Result<Vec<RecordRead>, ServiceError> {
+    let tx = &mut pools.begin_read_tx(caller).await?;
     sqlx::query("SELECT * FROM context.record_reads($1)")
         .bind(record.as_uuid())
         .fetch_all(&mut **tx)
         .await
-        .map_err(AppError::from_sqlx)?
+        .map_err(from_sqlx)?
         .into_iter()
         .map(|row| {
             Ok(RecordRead {
@@ -294,8 +304,10 @@ pub struct OpenQuestion {
 
 /// All questions that wait for the person, the newest first.
 pub async fn open_questions(
-    tx: &mut Transaction<'_, Postgres>,
-) -> Result<Vec<OpenQuestion>, AppError> {
+    pools: &DbPools,
+    caller: &Caller,
+) -> Result<Vec<OpenQuestion>, ServiceError> {
+    let tx = &mut pools.begin_read_tx(caller).await?;
     sqlx::query(
         "SELECT q.question_id, g.agent_id, coalesce(g.custom_name, g.default_name, 'Unidentified app') AS agent_name,
                 count(*) AS records, max(q.asked_at) AS asked_at, min(q.answer_until) AS answer_until
@@ -311,7 +323,7 @@ pub async fn open_questions(
     )
     .fetch_all(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?
+    .map_err(from_sqlx)?
     .into_iter()
     .map(|row| {
         Ok(OpenQuestion {
@@ -329,9 +341,11 @@ pub async fn open_questions(
 /// A question that waits for the person, with the records that they can still see. `None` once it is answered, its
 /// time is over, or it belongs to somebody else.
 pub async fn question(
-    tx: &mut Transaction<'_, Postgres>,
+    pools: &DbPools,
+    caller: &Caller,
     id: QuestionUuid,
-) -> Result<Option<Question>, AppError> {
+) -> Result<Option<Question>, ServiceError> {
+    let tx = &mut pools.begin_read_tx(caller).await?;
     let rows = sqlx::query(
         concat!(
             "SELECT g.agent_id, coalesce(g.custom_name, g.default_name, 'Unidentified app') AS agent_name,
@@ -351,7 +365,7 @@ pub async fn question(
     .bind(id.as_uuid())
     .fetch_all(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
     let Some(first) = rows.first() else {
         return Ok(None);
     };
@@ -392,12 +406,12 @@ pub async fn question(
 /// question is no longer open.
 pub async fn answer_question(
     pools: &DbPools,
-    ctx: &TxContext,
+    caller: &Caller,
     id: QuestionUuid,
     allow: Vec<(RecordUuid, RecordLevel, ApprovalTime)>,
-) -> Result<Option<Vec<RecordUuid>>, AppError> {
+) -> Result<Option<Vec<RecordUuid>>, ServiceError> {
     pools
-        .with_user_tx(ctx, move |tx| {
+        .with_write_tx(caller, move |tx| {
             Box::pin(async move {
                 let ids: Vec<_> = allow.iter().map(|(id, ..)| id.into_uuid()).collect();
                 let levels: Vec<_> = allow.iter().map(|(_, level, _)| level.as_str()).collect();
@@ -410,7 +424,7 @@ pub async fn answer_question(
                         .bind(times)
                         .fetch_one(&mut **tx)
                         .await
-                        .map_err(AppError::from_sqlx)?;
+                        .map_err(from_sqlx)?;
                 allowed.map(collect_entity_uuids).transpose()
             })
         })
@@ -440,12 +454,36 @@ pub struct Approvals {
     pub denied: Vec<Approval>,
 }
 
+/// Like [`approvals`], for several assistants in their order.
+pub async fn approvals_by_agent(
+    pools: &DbPools,
+    caller: &Caller,
+    agents: &[AgentId],
+    limit: Option<u32>,
+) -> Result<Vec<Approvals>, ServiceError> {
+    let mut tx = pools.begin_read_tx(caller).await?;
+    let mut found = Vec::with_capacity(agents.len());
+    for agent in agents {
+        found.push(approvals_in_tx(&mut tx, agent, limit).await?);
+    }
+    Ok(found)
+}
+
 /// What the person decided about an assistant and still holds, last used first. `limit` cuts only the approvals.
 pub async fn approvals(
-    tx: &mut Transaction<'_, Postgres>,
+    pools: &DbPools,
+    caller: &Caller,
     agent: &AgentId,
     limit: Option<u32>,
-) -> Result<Approvals, AppError> {
+) -> Result<Approvals, ServiceError> {
+    approvals_in_tx(&mut pools.begin_read_tx(caller).await?, agent, limit).await
+}
+
+pub(crate) async fn approvals_in_tx(
+    tx: &mut UserTx,
+    agent: &AgentId,
+    limit: Option<u32>,
+) -> Result<Approvals, ServiceError> {
     let rows = sqlx::query(
         "SELECT g.record_id, r.kind, r.title, r.space, r.sensitive, coalesce(g.level, g.asked) AS level,
                 g.denied_at IS NOT NULL AS denied,
@@ -458,7 +496,7 @@ pub async fn approvals(
     .bind(agent.as_str())
     .fetch_all(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
     let (denied, approved): (Vec<_>, Vec<_>) = rows.iter().partition(|row| row.get("denied"));
     let map = |row: &sqlx::postgres::PgRow| {
         Ok(Approval {
@@ -480,11 +518,11 @@ pub async fn approvals(
             .into_iter()
             .take(shown)
             .map(map)
-            .collect::<Result<_, AppError>>()?,
+            .collect::<Result<_, ServiceError>>()?,
         denied: denied
             .into_iter()
             .map(map)
-            .collect::<Result<_, AppError>>()?,
+            .collect::<Result<_, ServiceError>>()?,
     })
 }
 
@@ -500,24 +538,24 @@ pub enum Decided {
 /// End the decisions about an assistant for one record or for all. Returns how many there were.
 pub async fn end_decisions(
     pools: &DbPools,
-    ctx: &TxContext,
+    caller: &Caller,
     agent: AgentId,
     decided: Decided,
     record: Option<RecordUuid>,
-) -> Result<i32, AppError> {
+) -> Result<i32, ServiceError> {
     pools
-        .with_user_tx(ctx, move |tx| {
+        .with_write_tx(caller, move |tx| {
             Box::pin(async move { end(tx, &agent, decided, record).await })
         })
         .await
 }
 
 pub(crate) async fn end(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     agent: &AgentId,
     decided: Decided,
     record: Option<RecordUuid>,
-) -> Result<i32, AppError> {
+) -> Result<i32, ServiceError> {
     sqlx::query_scalar(
         "SELECT context.end_approvals(ARRAY(
            SELECT id FROM context.record_grants
@@ -529,7 +567,7 @@ pub(crate) async fn end(
     .bind(decided == Decided::Denials)
     .fetch_one(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)
+    .map_err(from_sqlx)
 }
 
 /// One of the person's assistants that can open a record.
@@ -548,14 +586,16 @@ pub struct RecordAgent {
 /// Which of the person's assistants can read or edit a record now, for the console. `None` if the person cannot see
 /// the record.
 pub async fn record_agents(
-    tx: &mut Transaction<'_, Postgres>,
+    pools: &DbPools,
+    caller: &Caller,
     record: RecordUuid,
-) -> Result<Option<Vec<RecordAgent>>, AppError> {
+) -> Result<Option<Vec<RecordAgent>>, ServiceError> {
+    let tx = &mut pools.begin_read_tx(caller).await?;
     let visible: bool = sqlx::query_scalar("SELECT context.my_record_access($1) >= 1")
         .bind(record.as_uuid())
         .fetch_one(&mut **tx)
         .await
-        .map_err(AppError::from_sqlx)?;
+        .map_err(from_sqlx)?;
     if !visible {
         return Ok(None);
     }
@@ -586,7 +626,7 @@ pub async fn record_agents(
     .bind(record.as_uuid())
     .fetch_all(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?
+    .map_err(from_sqlx)?
     .into_iter()
     .map(|row| {
         Ok(RecordAgent {
@@ -597,17 +637,19 @@ pub async fn record_agents(
             ends_at: row.opt_timestamp("ends_at"),
         })
     })
-    .collect::<Result<_, AppError>>()
+    .collect::<Result<_, ServiceError>>()
     .map(Some)
 }
 
 /// The titles of records and the names of assistants by ID, for the activity list of the person in the console.
 /// What the person cannot see is missing.
 pub async fn activity_names(
-    tx: &mut Transaction<'_, Postgres>,
+    pools: &DbPools,
+    caller: &Caller,
     records: &[RecordUuid],
     agents: &[AgentId],
-) -> Result<HashMap<String, String>, AppError> {
+) -> Result<HashMap<String, String>, ServiceError> {
+    let tx = &mut pools.begin_read_tx(caller).await?;
     let agents: Vec<&str> = agents.iter().map(AgentId::as_str).collect();
     Ok(sqlx::query_as(
         "SELECT id::text, title::text FROM context.records WHERE id = ANY($1)
@@ -618,7 +660,7 @@ pub async fn activity_names(
     .bind(agents)
     .fetch_all(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?
+    .map_err(from_sqlx)?
     .into_iter()
     .collect())
 }
@@ -627,9 +669,9 @@ pub async fn activity_names(
 /// database scopes it to the authenticated caller, independently of grants.
 pub async fn remember_client_name(
     pools: &DbPools,
-    ctx: &TxContext,
+    caller: &Caller,
     name: &str,
-) -> Result<(), AppError> {
+) -> Result<(), ServiceError> {
     let name = name.trim();
     if name.is_empty()
         || name.len() > 80
@@ -640,19 +682,19 @@ pub async fn remember_client_name(
         return Ok(());
     }
     let name = name.to_owned();
-    let query = if ctx.secret_client.is_some() {
+    let query = if caller.secret_client().is_some() {
         "SELECT context.remember_agent_name($1)"
     } else {
         "SELECT context.name_agent($1)"
     };
     pools
-        .with_user_tx(ctx, move |tx| {
+        .with_write_tx(caller, move |tx| {
             Box::pin(async move {
                 sqlx::query(query)
                     .bind(name)
                     .execute(&mut **tx)
                     .await
-                    .map_err(AppError::from_sqlx)?;
+                    .map_err(from_sqlx)?;
                 Ok(())
             })
         })
@@ -668,33 +710,33 @@ pub struct InactiveAgent {
 /// Show retained names independently of the active access directory.
 pub async fn inactive_agents(
     pools: &DbPools,
-    ctx: &TxContext,
-) -> Result<Vec<InactiveAgent>, AppError> {
-    pools.with_user_tx(ctx, |tx| Box::pin(async move {
+    caller: &Caller,
+) -> Result<Vec<InactiveAgent>, ServiceError> {
+    pools.with_read_tx(caller, |tx| Box::pin(async move {
         let rows: Vec<Json<InactiveAgent>> = sqlx::query_scalar(
             "SELECT jsonb_build_object('agent_id',g.agent_id,'name',coalesce(g.custom_name,g.default_name))
              FROM context.agents g WHERE g.default_name IS NOT NULL AND context.can_forget_agent(g.agent_id)
              ORDER BY lower(coalesce(g.custom_name,g.default_name))"
-        ).fetch_all(&mut **tx).await.map_err(AppError::from_sqlx)?;
+        ).fetch_all(&mut **tx).await.map_err(from_sqlx)?;
         Ok(rows.into_iter().map(|row| row.0).collect())
     })).await
 }
 
 pub async fn forget_agent(
     pools: &DbPools,
-    ctx: &TxContext,
+    caller: &Caller,
     agent: AgentId,
-) -> Result<(), AppError> {
+) -> Result<(), ServiceError> {
     pools
-        .with_user_tx(ctx, move |tx| {
+        .with_write_tx(caller, move |tx| {
             Box::pin(async move {
                 let removed: bool = sqlx::query_scalar("SELECT context.forget_agent($1)")
                     .bind(agent.as_str())
                     .fetch_one(&mut **tx)
                     .await
-                    .map_err(AppError::from_sqlx)?;
+                    .map_err(from_sqlx)?;
                 if !removed {
-                    return Err(AppError::Conflict(
+                    return Err(ServiceError::Conflict(
                         "Assistant changed. Refresh and review its access.".into(),
                     ));
                 }
@@ -707,15 +749,15 @@ pub async fn forget_agent(
 /// Only the name is editable. The registration key and grants stay unchanged.
 pub async fn name_agent(
     pools: &DbPools,
-    ctx: &TxContext,
+    caller: &Caller,
     agent: AgentId,
     name: AgentName,
-) -> Result<(), AppError> {
-    pools.with_user_tx(ctx, move |tx| {
+) -> Result<(), ServiceError> {
+    pools.with_write_tx(caller, move |tx| {
         Box::pin(async move {
             // Serialize with the allocation of default names for new registrations.
             sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended(context.acting_user_id()::text, 507))")
-                .execute(&mut **tx).await.map_err(AppError::from_sqlx)?;
+                .execute(&mut **tx).await.map_err(from_sqlx)?;
             let result = sqlx::query(
                 "UPDATE context.agents n SET custom_name = nullif($2, default_name)
                  WHERE agent_id = $1 AND user_id = context.acting_user_id()
@@ -727,9 +769,9 @@ pub async fn name_agent(
             )
             .bind(agent.as_str())
             .bind(name.as_str())
-            .execute(&mut **tx).await.map_err(AppError::from_sqlx)?;
+            .execute(&mut **tx).await.map_err(from_sqlx)?;
             if result.rows_affected() != 1 {
-                return Err(AppError::Conflict(
+                return Err(ServiceError::Conflict(
                     "This name is already in use or the assistant is unavailable.".into(),
                 ));
             }

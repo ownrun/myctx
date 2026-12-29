@@ -3,10 +3,10 @@ use std::io::Cursor;
 
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
-use myctx_core::db::{DbPools, TxContext, UploadTarget, add_blob};
-use myctx_core::error::{AppError, ErrorCode};
-use myctx_core::types::AuthUser;
-use myctx_core::{Keys, RowEntityUuid, RowTimestamp, RowValidated};
+use myctx_caller::{AuthUser, Caller, ErrorCode, ServiceError};
+use myctx_core::db::{DbPools, UploadTarget, add_blob};
+use myctx_core::tx::UserTx;
+use myctx_core::{Keys, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 use myctx_email::{
     AttachmentSelection, ParseEmailWithSelectionError, ParsedEmail, parse_rfc5322_with_selection,
 };
@@ -23,7 +23,7 @@ use super::types::{
     ImportEmailThreadRequest, ImportLink, ImportOptions, SourceImportStats,
     SourceImportedEmailSummary, SyncAuditContext,
 };
-use super::{SourceSyncEngine, SyncActor};
+use super::{SYNC_ACTOR, SourceSyncEngine};
 use crate::email::{
     EmailSource, PreparedEmailDocument, parse_thread_message_keys_from_header,
     prepare_email_document_for_import, prepare_email_thread_document_for_import,
@@ -46,12 +46,12 @@ impl SourceSyncEngine {
         &self,
         auth: &AuthUser,
         req: ImportEmailRequest,
-    ) -> Result<ImportEmailOutcome, AppError> {
+    ) -> Result<ImportEmailOutcome, ServiceError> {
         self.import_source_email_with_audit(
             auth,
             req,
             SyncAuditContext {
-                actor: SourceAuditActor::McpClient(&auth.actor),
+                actor: SourceAuditActor::McpClient(auth.caller.actor()),
                 auth_key_id: None,
                 session_jti: None,
             },
@@ -65,7 +65,7 @@ impl SourceSyncEngine {
         auth: &AuthUser,
         req: ImportEmailRequest,
         audit: SyncAuditContext<'_>,
-    ) -> Result<ImportEmailOutcome, AppError> {
+    ) -> Result<ImportEmailOutcome, ServiceError> {
         let ImportOptions {
             space,
             prefix,
@@ -105,7 +105,7 @@ impl SourceSyncEngine {
             )
         })
         .await
-        .map_err(|e| AppError::Internal(anyhow::anyhow!("email parser task failed: {e}")))??;
+        .map_err(|e| ServiceError::Internal(anyhow::anyhow!("email parser task failed: {e}")))??;
 
         let prepared = prepare_email_document_for_import(
             EmailSource {
@@ -152,7 +152,7 @@ impl SourceSyncEngine {
                     )
                     .await?;
                 self.clear_dismissed_triage_keys(
-                    &self.write_ctx(auth),
+                    &auth.caller,
                     source.id,
                     std::slice::from_ref(&prepared.external_key),
                     "failed auto-clearing dismissed triage row on existing email import",
@@ -186,7 +186,7 @@ impl SourceSyncEngine {
 
                 if outcome.outcome == ImportEmailStatus::Created {
                     self.record_audit(
-                        &self.write_ctx(auth),
+                        &auth.caller,
                         auth.db_role.as_str(),
                         source.id,
                         SourceAuditAction::EmailImported,
@@ -215,12 +215,12 @@ impl SourceSyncEngine {
         &self,
         auth: &AuthUser,
         req: ImportEmailThreadRequest,
-    ) -> Result<ImportEmailThreadOutcome, AppError> {
+    ) -> Result<ImportEmailThreadOutcome, ServiceError> {
         self.import_source_email_thread_with_audit(
             auth,
             req,
             SyncAuditContext {
-                actor: SourceAuditActor::McpClient(&auth.actor),
+                actor: SourceAuditActor::McpClient(auth.caller.actor()),
                 auth_key_id: None,
                 session_jti: None,
             },
@@ -234,7 +234,7 @@ impl SourceSyncEngine {
         auth: &AuthUser,
         req: ImportEmailThreadRequest,
         audit: SyncAuditContext<'_>,
-    ) -> Result<ImportEmailThreadOutcome, AppError> {
+    ) -> Result<ImportEmailThreadOutcome, ServiceError> {
         let ImportOptions {
             space,
             prefix,
@@ -272,11 +272,13 @@ impl SourceSyncEngine {
                         )?;
                         Ok((msg.folder, msg.uid, parsed))
                     })
-                    .collect::<Result<Vec<_>, AppError>>()?;
-                Ok::<_, AppError>(out)
+                    .collect::<Result<Vec<_>, ServiceError>>()?;
+                Ok::<_, ServiceError>(out)
             })
             .await
-            .map_err(|e| AppError::Internal(anyhow::anyhow!("email parser task failed: {e}")))??;
+            .map_err(|e| {
+                ServiceError::Internal(anyhow::anyhow!("email parser task failed: {e}"))
+            })??;
 
         sorted_messages.sort_by(|(_, uid_a, a), (_, uid_b, b)| {
             cmp_opt_dates_oldest_first(a.date, b.date).then_with(|| uid_a.cmp(uid_b))
@@ -330,7 +332,7 @@ impl SourceSyncEngine {
                     )
                     .await?;
                 self.clear_dismissed_triage_keys(
-                    &self.write_ctx(auth),
+                    &auth.caller,
                     source.id,
                     &member_keys,
                     "failed auto-clearing dismissed triage row after email thread import",
@@ -356,7 +358,7 @@ impl SourceSyncEngine {
                 let attachments_not_allowed = refused(can_add_files, &prepared.document);
                 let staged = stage_attachments_for_import(
                     self,
-                    &self.read_ctx(auth),
+                    &auth.caller,
                     &mut prepared.document,
                     UploadTarget::Edit(id),
                     can_add_files,
@@ -377,22 +379,22 @@ impl SourceSyncEngine {
                     keys: self.pools.keys().clone(),
                 };
                 let outcome = self
-                    .run_write_tx(
-                        SyncActor::User(auth),
-                        common.reason.into_inner(),
+                    .pools
+                    .with_write_tx(
+                        &auth.caller.with_reason(common.reason.into_inner()),
                         move |tx| Box::pin(update_existing_thread_in_tx(tx, payload)),
                     )
                     .await?;
                 self.wake_after_import(!outcome.file_ids.is_empty());
                 self.clear_dismissed_triage_keys(
-                    &self.write_ctx(auth),
+                    &auth.caller,
                     source.id,
                     &member_keys,
                     "failed auto-clearing dismissed triage row after email thread import",
                 )
                 .await;
                 self.record_audit(
-                    &self.write_ctx(auth),
+                    &auth.caller,
                     auth.db_role.as_str(),
                     source.id,
                     SourceAuditAction::EmailImported,
@@ -441,7 +443,7 @@ impl SourceSyncEngine {
 
                 if outcome.outcome == ImportEmailStatus::Created {
                     self.record_audit(
-                        &self.write_ctx(auth),
+                        &auth.caller,
                         auth.db_role.as_str(),
                         source.id,
                         SourceAuditAction::EmailImported,
@@ -471,11 +473,11 @@ impl SourceSyncEngine {
         mut document: PreparedEmailDocument,
         can_add_files: bool,
         clear_keys: &[S],
-    ) -> Result<ImportEmailOutcome, AppError> {
+    ) -> Result<ImportEmailOutcome, ServiceError> {
         let attachments_not_allowed = refused(can_add_files, &document);
         let staged = stage_attachments_for_import(
             self,
-            &self.read_ctx(auth),
+            &auth.caller,
             &mut document,
             UploadTarget::NewDocument,
             can_add_files,
@@ -495,9 +497,9 @@ impl SourceSyncEngine {
             keys: self.pools.keys().clone(),
         };
         let outcome = self
-            .run_write_tx(
-                SyncActor::User(auth),
-                common.reason.into_inner(),
+            .pools
+            .with_write_tx(
+                &auth.caller.with_reason(common.reason.into_inner()),
                 move |tx| Box::pin(insert_on_demand_email_in_tx(tx, payload)),
             )
             .await?;
@@ -510,7 +512,7 @@ impl SourceSyncEngine {
             ImportEmailStatus::Created | ImportEmailStatus::Existing
         ) {
             self.clear_dismissed_triage_keys(
-                &self.write_ctx(auth),
+                &auth.caller,
                 source_id,
                 clear_keys,
                 "failed auto-clearing dismissed triage row after email import",
@@ -540,11 +542,12 @@ impl SourceSyncEngine {
         &self,
         auth: &AuthUser,
         saved_keys: Vec<String>,
-    ) -> Result<Vec<String>, AppError> {
-        if auth.scopes.is_console_full() {
+    ) -> Result<Vec<String>, ServiceError> {
+        if auth.caller.scopes().is_console_full() {
             return Ok(saved_keys);
         }
-        self.with_conversations(auth.user_id, saved_keys).await
+        self.with_conversations(auth.caller.user_id(), saved_keys)
+            .await
     }
 
     /// Add the keys of the conversations of the person whose text lists one of these messages, if they or their files
@@ -554,7 +557,7 @@ impl SourceSyncEngine {
         &self,
         person: UserId,
         mut saved_keys: Vec<String>,
-    ) -> Result<Vec<String>, AppError> {
+    ) -> Result<Vec<String>, ServiceError> {
         // A key is `email:<source>:<message>`.
         let Some(source) = saved_keys
             .iter()
@@ -564,23 +567,22 @@ impl SourceSyncEngine {
         };
         let source = source.to_owned();
         let scopes = EffectiveScopes::from_scopes([AuthScope::ContextRead])
-            .map_err(|err| AppError::Internal(err.into()))?
+            .map_err(|err| ServiceError::Internal(err.into()))?
             .for_background();
-        let ctx = TxContext::read_only(
-            person,
-            scopes,
-            "email-sync".to_owned(),
-            self.pools.default_statement_timeout(),
-        );
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "looks for the conversation in all records of the owner, also for an assistant"
+        )]
+        let caller = Caller::new(person, scopes, SYNC_ACTOR);
         let rows = self
             .pools
-            .with_user_tx(&ctx, move |tx| {
+            .with_read_tx(&caller, move |tx| {
                 Box::pin(async move {
                     // Check the access of all records at once, and not of each one.
                     sqlx::query("SELECT set_config('myctx.keyword_search', 'on', true)")
                         .execute(&mut **tx)
                         .await
-                        .map_err(AppError::from_sqlx)?;
+                        .map_err(from_sqlx)?;
                     sqlx::query(
                         "SELECT r.id, r.external_key, t.body, t.sealed
                          FROM context.sensitive_conversations($1::uuid) c (id)
@@ -590,7 +592,7 @@ impl SourceSyncEngine {
                     .bind(source)
                     .fetch_all(&mut **tx)
                     .await
-                    .map_err(AppError::from_sqlx)
+                    .map_err(from_sqlx)
                 })
             })
             .await?;
@@ -604,7 +606,7 @@ impl SourceSyncEngine {
                     .any(|key| members.contains(key))
                     .then(|| row.get("external_key")))
             })
-            .collect::<Result<Vec<Option<String>>, AppError>>()?;
+            .collect::<Result<Vec<Option<String>>, ServiceError>>()?;
         saved_keys.extend(found.into_iter().flatten());
         Ok(saved_keys)
     }
@@ -615,11 +617,11 @@ impl SourceSyncEngine {
 /// on the record, for a caller that gets their contents. `checked` is a record that the caller may read and that keeps
 /// its files, so neither counts.
 pub(super) async fn require_original_in_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tx: &mut UserTx,
     saved_keys: &[String],
     files: bool,
     checked: Option<RecordUuid>,
-) -> Result<(), AppError> {
+) -> Result<(), ServiceError> {
     let rows = sqlx::query(
         "SELECT s.record_id, s.closed FROM context.sensitive_imports($1, $2, $3) s
          WHERE NOT EXISTS (SELECT FROM context.read_approved(s.record_id))",
@@ -629,9 +631,9 @@ pub(super) async fn require_original_in_tx(
     .bind(checked.map(|id| id.as_uuid()))
     .fetch_all(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
     if rows.iter().any(|row| row.get("closed")) {
-        return Err(AppError::tool(
+        return Err(ServiceError::tool(
             ErrorCode::DocumentArchived,
             "It is saved as a sensitive record that is archived or deleted. The person has to restore that first.",
         ));
@@ -643,7 +645,7 @@ pub(super) async fn require_original_in_tx(
     if refused.is_empty() {
         Ok(())
     } else {
-        Err(AppError::approval_required(&refused, RecordLevel::Read))
+        Err(ServiceError::approval_required(&refused, RecordLevel::Read))
     }
 }
 
@@ -655,16 +657,15 @@ pub async fn preflight_import(
     document_label: &'static str,
     thread_member_keys: Option<Vec<String>>,
     saved_keys: Vec<String>,
-) -> Result<ImportPreflight, AppError> {
+) -> Result<ImportPreflight, ServiceError> {
     let saved_keys = engine.keys_to_ask_for(auth, saved_keys).await?;
     // An approved read of a sensitive record is logged.
-    let preflight_ctx = engine.write_ctx(auth);
     let pf_key = external_key.clone();
     let pf_space = common.target_space.clone();
     let link_to_id = common.link_spec.as_ref().map(|link| link.to_id);
     let keys = engine.pools.keys().clone();
     engine.pools
-        .with_user_tx(&preflight_ctx, move |tx| {
+        .with_write_tx(&auth.caller, move |tx| {
             Box::pin(async move {
                 if let Some(existing) =
                     query_existing_document_in_tx(tx, &pf_key, thread_member_keys.is_some().then_some(&keys)).await?
@@ -679,7 +680,7 @@ pub async fn preflight_import(
                     if let Some(to_id) = link_to_id {
                         existing.check_edit(document_label)?;
                         if to_id == existing.id {
-                            return Err(AppError::tool(
+                            return Err(ServiceError::tool(
                                 ErrorCode::InvalidInput,
                                 "Cannot link a document to itself.",
                             ));
@@ -689,14 +690,14 @@ pub async fn preflight_import(
                     if let Some(member_keys) = thread_member_keys {
                         // Without the text nobody knows which messages are new.
                         let Some(header) = existing.thread_header.as_deref() else {
-                            return Err(AppError::approval_required(
+                            return Err(ServiceError::approval_required(
                                 &[existing.id],
                                 RecordLevel::Edit,
                             ));
                         };
                         let covered = parse_thread_message_keys_from_header(header);
                         if covered.is_empty() {
-                            return Err(AppError::Conflict(format!(
+                            return Err(ServiceError::Conflict(format!(
                                 "This thread is already saved as \"{}\" in `{}`, but the line `Message-Keys` with the list of its messages is gone from the text. Without it nobody knows which replies are new, so nothing was changed. Restore an earlier version of the document that has the line, or import the new messages one at a time with `folder`, `uid` and `uidvalidity`.",
                                 existing.title, existing.space
                             )));
@@ -709,14 +710,14 @@ pub async fn preflight_import(
                             if document_has_readers_outside_space_in_tx(tx, existing.id, &pf_space)
                                 .await?
                             {
-                                return Err(AppError::Conflict(format!(
+                                return Err(ServiceError::Conflict(format!(
                                     "This thread is already saved as \"{}\" in `{}`, and people who cannot read `{pf_space}` can read that record, so the new replies were not added. Confirm with the user, then import again with a destination all of them can read, or import the new messages one at a time with `folder`, `uid` and `uidvalidity`.",
                                     existing.title, existing.space
                                 )));
                             }
                             // The update rebuilds the record from this request alone.
                             if covered.iter().any(|k| !member_keys.contains(k)) {
-                                return Err(AppError::Conflict(format!(
+                                return Err(ServiceError::Conflict(format!(
                                     "This thread is already saved as \"{}\" in `{}`, and this request leaves out messages that record holds, so nothing was changed. Import the whole thread again, or import the new messages one at a time with `folder`, `uid` and `uidvalidity`.",
                                     existing.title, existing.space
                                 )));
@@ -744,7 +745,7 @@ pub async fn preflight_import(
                     .bind(pf_space.as_str())
                     .execute(&mut **tx)
                     .await
-                    .map_err(AppError::from_sqlx)?;
+                    .map_err(from_sqlx)?;
                 if let Some(to_id) = link_to_id {
                     verify_link_target_exists_in_tx(tx, to_id).await?;
                 }
@@ -757,17 +758,17 @@ pub async fn preflight_import(
 
 pub async fn stage_attachments_for_import(
     engine: &SourceSyncEngine,
-    ctx: &TxContext,
+    caller: &Caller,
     document: &mut PreparedEmailDocument,
     target: UploadTarget,
     can_add_files: bool,
-) -> Result<Vec<StagedAttachment>, AppError> {
+) -> Result<Vec<StagedAttachment>, ServiceError> {
     let attachments = std::mem::take(&mut document.attachments);
     if !can_add_files || attachments.is_empty() {
         return Ok(Vec::new());
     }
     let bytes = attachments.iter().map(|a| a.bytes.len() as u64).sum();
-    let budget = engine.pools.upload_budget(ctx, target).await?;
+    let budget = engine.pools.upload_budget(caller, target).await?;
     budget.check_content(&document.title, &document.body)?;
     budget.check_size(bytes)?;
     let mut staged = Vec::with_capacity(attachments.len());
@@ -800,8 +801,8 @@ pub async fn query_source_import_stats(
     pools: &DbPools,
     auth: &AuthUser,
     source_ids: &[SourceUuid],
-) -> Result<HashMap<SourceUuid, SourceImportStats>, AppError> {
-    if source_ids.is_empty() || !auth.scopes.has(AuthScope::ContextRead) {
+) -> Result<HashMap<SourceUuid, SourceImportStats>, ServiceError> {
+    if source_ids.is_empty() || !auth.caller.scopes().has(AuthScope::ContextRead) {
         return Ok(HashMap::new());
     }
 
@@ -816,16 +817,8 @@ pub async fn query_source_import_stats(
         }
     });
 
-    let tx_ctx = TxContext::read_only(
-        auth.user_id,
-        auth.scopes.clone(),
-        auth.actor.clone(),
-        pools.default_statement_timeout(),
-    )
-    .with_credential_id(auth.credential_id.clone());
-
     let (counts, recents) = pools
-        .with_user_tx(&tx_ctx, move |tx| {
+        .with_read_tx(&auth.caller, move |tx| {
             Box::pin(async move {
                 let count_rows = sqlx::query(
                     "SELECT split_part(external_key, ':', 2) AS src32, COUNT(*)::BIGINT AS cnt
@@ -836,7 +829,7 @@ pub async fn query_source_import_stats(
                 .bind(&patterns)
                 .fetch_all(&mut **tx)
                 .await
-                .map_err(AppError::from_sqlx)?;
+                .map_err(from_sqlx)?;
 
                 let mut counts: HashMap<String, i64> = HashMap::with_capacity(count_rows.len());
                 count_rows.into_iter().for_each(|row| {
@@ -873,12 +866,12 @@ pub async fn query_source_import_stats(
                 .bind(&patterns)
                 .fetch_all(&mut **tx)
                 .await
-                .map_err(AppError::from_sqlx)?;
+                .map_err(from_sqlx)?;
 
                 let mut recents: HashMap<String, Vec<SourceImportedEmailSummary>> = HashMap::new();
                 recent_rows
                     .into_iter()
-                    .try_for_each(|row| -> Result<(), AppError> {
+                    .try_for_each(|row| -> Result<(), ServiceError> {
                         let src32: String = row.get("src32");
                         recents
                             .entry(src32)
@@ -955,9 +948,9 @@ struct ExistingDocumentRow {
 }
 
 impl ExistingDocumentRow {
-    fn check_edit(&self, document_label: &str) -> Result<(), AppError> {
+    fn check_edit(&self, document_label: &str) -> Result<(), ServiceError> {
         if self.my_access < 2 {
-            return Err(AppError::tool(
+            return Err(ServiceError::tool(
                 ErrorCode::WriteAccessDenied,
                 format!(
                     "You have read-only access to the existing imported {document_label} and cannot change it."
@@ -965,7 +958,10 @@ impl ExistingDocumentRow {
             ));
         }
         if !self.may_edit {
-            return Err(AppError::approval_required(&[self.id], RecordLevel::Edit));
+            return Err(ServiceError::approval_required(
+                &[self.id],
+                RecordLevel::Edit,
+            ));
         }
         Ok(())
     }
@@ -1010,11 +1006,11 @@ impl CommonImportParams {
         prefix: RecordPrefix,
         link_spec: Option<ImportLink>,
         reason: AuditReason,
-    ) -> Result<Self, AppError> {
+    ) -> Result<Self, ServiceError> {
         let target_space = match space {
             Some(space) => space,
             None => SpaceName::try_new(auth.db_role.as_str())
-                .map_err(|err| AppError::Internal(err.into()))?,
+                .map_err(|err| ServiceError::Internal(err.into()))?,
         };
         Ok(Self {
             target_space,
@@ -1028,10 +1024,10 @@ impl CommonImportParams {
 // Not scoped by space on purpose: a record moved to a circle must still be found. Safe because
 // only the source owner can set a source-shaped key (context.trg_records_source_key_guard).
 async fn query_existing_document_in_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tx: &mut UserTx,
     external_key: &ExternalKey,
     thread_header_with: Option<&Keys>,
-) -> Result<Option<ExistingDocumentRow>, AppError> {
+) -> Result<Option<ExistingDocumentRow>, ServiceError> {
     let row = sqlx::query(
         "SELECT
            r.id,
@@ -1052,7 +1048,7 @@ async fn query_existing_document_in_tx(
     .bind(thread_header_with.is_some())
     .fetch_optional(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
 
     let Some(row) = row else {
         return Ok(None);
@@ -1068,7 +1064,7 @@ async fn query_existing_document_in_tx(
                 .bind(id.as_uuid())
                 .fetch_optional(&mut **tx)
                 .await
-                .map_err(AppError::from_sqlx)?;
+                .map_err(from_sqlx)?;
         if let Some(approved) = approved {
             thread_header = keys.text(id, &approved)?;
         }
@@ -1089,10 +1085,10 @@ async fn query_existing_document_in_tx(
 /// circle, or a direct grant to a user other than the caller who is not in `target_space`.
 /// (auto_co_own adds circle owners as direct members, hence the circle_members exclusion.)
 async fn document_has_readers_outside_space_in_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tx: &mut UserTx,
     document_id: RecordUuid,
     target_space: &SpaceName,
-) -> Result<bool, AppError> {
+) -> Result<bool, ServiceError> {
     sqlx::query_scalar(
         "SELECT EXISTS (
            SELECT 1 FROM context.record_circles ic
@@ -1111,20 +1107,20 @@ async fn document_has_readers_outside_space_in_tx(
     .bind(target_space.as_str())
     .fetch_one(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)
+    .map_err(from_sqlx)
 }
 
 async fn verify_link_target_exists_in_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tx: &mut UserTx,
     to_id: RecordUuid,
-) -> Result<(), AppError> {
+) -> Result<(), ServiceError> {
     let target_ok = sqlx::query("SELECT 1 FROM context.records WHERE id = $1")
         .bind(to_id.as_uuid())
         .fetch_optional(&mut **tx)
         .await
-        .map_err(AppError::from_sqlx)?;
+        .map_err(from_sqlx)?;
     if target_ok.is_none() {
-        return Err(AppError::tool(
+        return Err(ServiceError::tool(
             ErrorCode::NotFound,
             "Link target document not found or not accessible.",
         ));
@@ -1133,10 +1129,10 @@ async fn verify_link_target_exists_in_tx(
 }
 
 async fn existing_with_link(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tx: &mut UserTx,
     existing: ExistingDocumentRow,
     meta: &OnDemandDocumentMeta<'_>,
-) -> Result<OnDemandDocumentUpsert, AppError> {
+) -> Result<OnDemandDocumentUpsert, ServiceError> {
     let link_added = match meta.link {
         Some(link) => {
             existing.check_edit(meta.existing_document_label)?;
@@ -1153,9 +1149,9 @@ async fn existing_with_link(
 }
 
 pub async fn upsert_on_demand_document_in_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tx: &mut UserTx,
     meta: &OnDemandDocumentMeta<'_>,
-) -> Result<OnDemandDocumentUpsert, AppError> {
+) -> Result<OnDemandDocumentUpsert, ServiceError> {
     // Re-check across all visible spaces inside the write tx to handle concurrent imports cleanly.
     if let Some(existing) = query_existing_document_in_tx(tx, meta.external_key, None).await? {
         if existing.archived {
@@ -1180,18 +1176,20 @@ pub async fn upsert_on_demand_document_in_tx(
     .bind(meta.prefix.as_str())
     .fetch_one(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
 
     let Some(inserted) = inserted else {
         // A concurrent import or the background sync was first. Use its document.
         return match query_existing_document_in_tx(tx, meta.external_key, None).await? {
             Some(existing) if !existing.archived => existing_with_link(tx, existing, meta).await,
-            _ => Err(AppError::Conflict(meta.concurrent_conflict_msg.to_string())),
+            _ => Err(ServiceError::Conflict(
+                meta.concurrent_conflict_msg.to_string(),
+            )),
         };
     };
 
     Ok(OnDemandDocumentUpsert::Created {
-        id: RecordUuid::try_from(inserted).map_err(|err| AppError::Internal(err.into()))?,
+        id: RecordUuid::try_from(inserted).map_err(|err| ServiceError::Internal(err.into()))?,
         space: meta.target_space.clone(),
         title: meta.title.to_owned(),
     })
@@ -1212,12 +1210,12 @@ struct OnDemandEmailInsert {
 }
 
 pub async fn upsert_document_link_in_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tx: &mut UserTx,
     from_id: RecordUuid,
     link: &ImportLink,
-) -> Result<bool, AppError> {
+) -> Result<bool, ServiceError> {
     if from_id == link.to_id {
-        return Err(AppError::tool(
+        return Err(ServiceError::tool(
             ErrorCode::InvalidInput,
             "Cannot link a document to itself.",
         ));
@@ -1230,7 +1228,7 @@ pub async fn upsert_document_link_in_tx(
     .bind(link.relation.as_str())
     .fetch_optional(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
 
     sqlx::query(
         "INSERT INTO context.record_links (from_id, to_id, relation, note)
@@ -1243,15 +1241,15 @@ pub async fn upsert_document_link_in_tx(
     .bind(link.note.as_str())
     .execute(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
 
     Ok(existing_note.as_deref() != Some(link.note.as_str()))
 }
 
 async fn insert_on_demand_email_in_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tx: &mut UserTx,
     payload: OnDemandEmailInsert,
-) -> Result<ImportEmailOutcome, AppError> {
+) -> Result<ImportEmailOutcome, ServiceError> {
     add_attachment_blobs(tx, &payload.attachments).await?;
     let meta = OnDemandDocumentMeta {
         target_space: &payload.target_space,
@@ -1336,23 +1334,20 @@ struct ExistingThreadUpdate {
 }
 
 /// Whether the caller may add the attachments of an imported document to the space where it is.
-pub async fn may_add_files(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    space: &SpaceName,
-) -> Result<bool, AppError> {
+pub async fn may_add_files(tx: &mut UserTx, space: &SpaceName) -> Result<bool, ServiceError> {
     sqlx::query_scalar("SELECT context.may_add('file', $1, true)")
         .bind(space.as_str())
         .fetch_one(&mut **tx)
         .await
-        .map_err(AppError::from_sqlx)
+        .map_err(from_sqlx)
 }
 
 /// Record the contents of the attachments. This comes before the document, as in an upload. Otherwise the two can
 /// wait for each other, because a saved document holds the counters of the quota.
 pub async fn add_attachment_blobs(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tx: &mut UserTx,
     attachments: &[StagedAttachment],
-) -> Result<(), AppError> {
+) -> Result<(), ServiceError> {
     // Two imports with the same attachments must lock them in the same order.
     let mut blobs: Vec<_> = attachments.iter().map(|att| &att.blob).collect();
     blobs.sort_by(|a, b| a.sha256_hex.as_str().cmp(b.sha256_hex.as_str()));
@@ -1362,27 +1357,24 @@ pub async fn add_attachment_blobs(
     Ok(())
 }
 
-async fn is_sensitive(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    document: RecordUuid,
-) -> Result<Option<bool>, AppError> {
+async fn is_sensitive(tx: &mut UserTx, document: RecordUuid) -> Result<Option<bool>, ServiceError> {
     sqlx::query_scalar(
         "SELECT sensitive FROM context.records WHERE id = $1 AND archived_at IS NULL",
     )
     .bind(document.as_uuid())
     .fetch_optional(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)
+    .map_err(from_sqlx)
 }
 
 /// Attach files whose contents [`add_attachment_blobs`] has recorded. The transaction has added or saved the document,
 /// so nobody else can change it until the end.
 pub async fn insert_staged_attachments_in_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tx: &mut UserTx,
     document_id: RecordUuid,
     attachments: Vec<StagedAttachment>,
     keys: &Keys,
-) -> Result<Vec<RecordUuid>, AppError> {
+) -> Result<Vec<RecordUuid>, ServiceError> {
     let mut file_ids = Vec::with_capacity(attachments.len());
     // The document may be an older one that was moved or made sensitive since.
     let sensitive = is_sensitive(tx, document_id).await?.unwrap_or(false);
@@ -1405,22 +1397,23 @@ pub async fn insert_staged_attachments_in_tx(
         .bind(sensitive)
         .fetch_optional(&mut **tx)
         .await
-        .map_err(AppError::from_sqlx)?;
+        .map_err(from_sqlx)?;
         if let Some(file) = file {
-            file_ids
-                .push(RecordUuid::try_from(file).map_err(|err| AppError::Internal(err.into()))?);
+            file_ids.push(
+                RecordUuid::try_from(file).map_err(|err| ServiceError::Internal(err.into()))?,
+            );
         }
     }
     Ok(file_ids)
 }
 
 async fn update_existing_thread_in_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tx: &mut UserTx,
     payload: ExistingThreadUpdate,
-) -> Result<ImportEmailThreadOutcome, AppError> {
+) -> Result<ImportEmailThreadOutcome, ServiceError> {
     add_attachment_blobs(tx, &payload.attachments).await?;
     let conflict = || {
-        AppError::Conflict(
+        ServiceError::Conflict(
             "Email thread was archived or modified concurrently; refresh and retry.".to_string(),
         )
     };
@@ -1445,7 +1438,7 @@ async fn update_existing_thread_in_tx(
     .bind(sealed.as_ref().map(SealedValue::as_bytes))
     .fetch_optional(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
 
     let row = row.ok_or_else(conflict)?;
     let document_id: RecordUuid = row.entity_uuid("id")?;
@@ -1475,9 +1468,9 @@ async fn update_existing_thread_in_tx(
     })
 }
 
-pub fn normalize_attachment_indices(indices: &[usize]) -> Result<Vec<usize>, AppError> {
+pub fn normalize_attachment_indices(indices: &[usize]) -> Result<Vec<usize>, ServiceError> {
     if indices.len() > MAX_ATTACHMENT_INDICES {
-        return Err(AppError::tool(
+        return Err(ServiceError::tool(
             ErrorCode::InvalidInput,
             format!("Too many attachment_indices: maximum is {MAX_ATTACHMENT_INDICES}."),
         ));
@@ -1493,7 +1486,7 @@ pub fn parse_email_for_import(
     save_attachments: Option<bool>,
     attachment_indices: Option<&[usize]>,
     max_attachment_bytes: u64,
-) -> Result<ParsedEmail, AppError> {
+) -> Result<ParsedEmail, ServiceError> {
     let normalized = attachment_indices
         .map(normalize_attachment_indices)
         .transpose()?;
@@ -1504,11 +1497,13 @@ pub fn parse_email_for_import(
     };
     match parse_rfc5322_with_selection(raw_bytes, selection, max_attachment_bytes) {
         Ok((parsed, _)) => Ok(parsed),
-        Err(ParseEmailWithSelectionError::MalformedMessage) => Err(AppError::UnprocessableEntity(
-            "Unable to parse RFC 5322 email message.".to_string(),
-        )),
+        Err(ParseEmailWithSelectionError::MalformedMessage) => {
+            Err(ServiceError::UnprocessableEntity(
+                "Unable to parse RFC 5322 email message.".to_string(),
+            ))
+        }
         Err(ParseEmailWithSelectionError::InvalidAttachmentIndex { index, count }) => {
-            Err(AppError::tool(
+            Err(ServiceError::tool(
                 ErrorCode::InvalidInput,
                 format!("Invalid attachment index {index}: email has {count} attachment(s)."),
             ))
@@ -1521,7 +1516,8 @@ mod tests {
     use std::time::Duration;
 
     use anyhow::Context as _;
-    use myctx_database_tests::{begin_role_tx, isolated};
+    use myctx_core::db::DbPools;
+    use myctx_database_tests::isolated;
     use myctx_types::{BlobRef, Sha256Hex};
 
     use super::*;
@@ -1567,9 +1563,17 @@ mod tests {
                 keys: Keys::default(),
             };
 
-            let mut upload = begin_role_tx(&db.admin, "myctx_user", mom).await?;
+            let timeout = Duration::from_secs(30);
+            let pools = DbPools::from_pools(db.admin.clone(), db.admin.clone(), timeout, timeout);
+            let begin = async |user: Uuid| -> anyhow::Result<UserTx> {
+                let scopes = EffectiveScopes::console_full().for_background();
+                #[expect(clippy::disallowed_methods, reason = "a caller of the test")]
+                let caller = Caller::new(UserId::from_non_nil(user)?, scopes, "test");
+                Ok(pools.begin_write_tx(&caller).await?)
+            };
+            let mut upload = begin(mom).await?;
             add_blob(&mut upload, &blob).await?;
-            let mut import = begin_role_tx(&db.admin, "myctx_user", dad).await?;
+            let mut import = begin(dad).await?;
             let (uploaded, imported) = tokio::time::timeout(Duration::from_secs(20), async {
                 tokio::join!(
                     async {

@@ -188,8 +188,8 @@ signature with whose rights it runs:
 | `OwnerTx` | The owner. The access rules do not apply | Only `myctx-admin` |
 
 - **Few places create a `Caller`:** `myctx-auth` after a sign-in, `myctx-transfers` for a file link,
-  and the jobs of the server, marked as background work. Clippy refuses it anywhere else. Today it
-  happens in more than 15 files.
+  the service that carries out what a person allowed, and the jobs of the server, marked as background
+  work. Clippy refuses it anywhere else.
 - **A surface opens no transaction.** What must happen together is one function of one
   service. A request may call several services one after the other.
 - **Another service takes part with a borrowed `UserTx`.** For example, `myctx-transfers`
@@ -238,7 +238,7 @@ topics. A test compares it with `cargo metadata` and with the SQL in the code.
   `myctx-options` makes only the options that the server and the owner commands both need, so the
   server does not need `myctx-admin` for them.
 - **Engines have their own errors. Services share one type** in `myctx-caller` that says
-  what happened, with a code. Today it is in the crate of the database and has names from HTTP.
+  what happened, with a code. Some of its names still come from HTTP.
   Only `myctx-routes` and `myctx-mcp` decide how to answer.
 - **Each layer has its own tests**, which do not build the layers above. The database tests
   need only `myctx-schema`. The tests of the console with a fake server become

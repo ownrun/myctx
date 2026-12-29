@@ -1,11 +1,10 @@
 //! `create_approval_link`: ask the person for records that the assistant may not read or change.
-use myctx_core::error::AppError;
-use myctx_core::types::AuthUser;
+use myctx_caller::{AuthUser, ServiceError};
 use myctx_store::approvals::ask_access;
 use myctx_types::{AuditReason, AuthScope};
 use rmcp::model::CallToolResult;
 
-use super::{ToolDeps, json_success, reject_if, require_scopes, rw_ctx};
+use super::{ToolDeps, json_success, reject_if, require_scopes};
 use crate::schema::approvals::{
     AskedRecordOutput, CreateApprovalLinkInput, CreateApprovalLinkOutput,
 };
@@ -15,9 +14,9 @@ pub async fn create_approval_link(
     deps: &ToolDeps,
     auth: &AuthUser,
     input: CreateApprovalLinkInput,
-) -> Result<CallToolResult, AppError> {
+) -> Result<CallToolResult, ServiceError> {
     // Files need only the scope for files.
-    if !auth.scopes.has(AuthScope::VaultRead) {
+    if !auth.caller.scopes().has(AuthScope::VaultRead) {
         require_scopes(auth, &[AuthScope::ContextRead])?;
     }
     let parse = |ids: Option<Vec<String>>, name: &str| {
@@ -33,8 +32,8 @@ pub async fn create_approval_link(
         "Name 1 to 20 records in `read_ids` and `edit_ids`.",
     )?;
     let why = AuditReason::try_new(&input.reason)?;
-    let ctx = rw_ctx(deps, auth, why.as_str().to_string());
-    let asked = ask_access(&deps.pools, &ctx, &read, &edit, Some(why)).await?;
+    let caller = auth.caller.with_reason(why.as_str().to_string());
+    let asked = ask_access(&deps.pools, &caller, &read, &edit, Some(why)).await?;
     let base = deps.config.server.public_base_url_trimmed();
     json_success(&CreateApprovalLinkOutput {
         approval_url: asked

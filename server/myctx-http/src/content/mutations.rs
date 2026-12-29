@@ -127,11 +127,11 @@ async fn mutate_document_archive_state(
         "Restored from web console"
     };
     let reason = reason_or_default(req.reason.as_ref(), default_reason);
-    let tx_ctx = state.write_tx(session.user_id, reason);
+    let caller = session.caller().with_reason(reason);
 
     let res = set_document_archived(
         &state.pools,
-        &tx_ctx,
+        &caller,
         document_id,
         req.expected_revision,
         archive,
@@ -158,9 +158,9 @@ async fn post_api_content_bulk_archive(
     let req = parse_json(payload)?;
     let dedup_ids = validate_bulk_archive_ids(&req.ids).map_err(bad_request)?;
     let reason = reason_or_default(req.reason.as_ref(), "Bulk archived from web console");
-    let tx_ctx = state.write_tx(session.user_id, reason);
+    let caller = session.caller().with_reason(reason);
 
-    let res = bulk_archive_documents(&state.pools, &tx_ctx, dedup_ids, false).await?;
+    let res = bulk_archive_documents(&state.pools, &caller, dedup_ids, false).await?;
     Ok(api_json(
         StatusCode::OK,
         &ContentBulkArchiveResponse {
@@ -247,11 +247,11 @@ async fn post_api_content_document_link(
     let from_id = parse_document_id(&raw_id)?;
     let req = parse_json(payload)?;
     let validated = validate_create_document_link(from_id, &req).map_err(bad_request)?;
-    let tx_ctx = state.write_tx(session.user_id, validated.reason);
+    let caller = session.caller().with_reason(validated.reason);
 
     let saved = upsert_document_link(
         &state.pools,
-        &tx_ctx,
+        &caller,
         validated.from_id,
         validated.to_id,
         validated.relation,
@@ -282,11 +282,11 @@ async fn delete_api_content_document_link(
     let document_id = parse_document_id(&raw_id)?;
     let req = parse_json(payload)?;
     let validated = validate_delete_document_link(document_id, &req).map_err(bad_request)?;
-    let tx_ctx = state.write_tx(session.user_id, validated.reason);
+    let caller = session.caller().with_reason(validated.reason);
 
     delete_document_link(
         &state.pools,
-        &tx_ctx,
+        &caller,
         validated.from_id,
         validated.to_id,
         validated.relation,
@@ -311,22 +311,13 @@ async fn restore_record_version(
     let version = parse_version(&raw_version)?;
     let req = parse_json(payload)?;
     let default_reason = format!("Restored version {version}");
-    let ctx = state.write_tx(
-        session.user_id,
-        req.reason.map_or(default_reason, AuditReason::into_inner),
-    );
-    let revision = state
-        .pools
-        .with_file_user_tx(&ctx, move |tx| {
-            Box::pin(restore_version(tx, id, req.expected_revision, version))
-        })
+    let caller = session
+        .caller()
+        .with_reason(req.reason.map_or(default_reason, AuditReason::into_inner));
+    let revision = restore_version(&state.pools, &caller, id, req.expected_revision, version)
         .await
         .map_err(reload_first)?;
-    let restored = revision != req.expected_revision;
-    if restored {
-        state.pools.wake_file_indexing();
-    }
-    Ok(mutation(id, revision, restored))
+    Ok(mutation(id, revision, revision != req.expected_revision))
 }
 
 async fn put_record_sensitive(
@@ -342,23 +333,19 @@ async fn put_record_sensitive(
     } else {
         "Marked as not sensitive"
     };
-    let ctx = state.write_tx(
-        session.user_id,
-        reason_or_default(req.reason.as_ref(), default_reason),
-    );
+    let caller = session
+        .caller()
+        .with_reason(reason_or_default(req.reason.as_ref(), default_reason));
     let also = seen_by_caller(req.also);
-    let keys = state.pools.keys().clone();
-    let revision = state
-        .pools
-        .with_user_tx(&ctx, move |tx| {
-            Box::pin(async move {
-                set_sensitive(tx, id, req.expected_revision, req.sensitive, &also, &keys).await
-            })
-        })
-        .await?;
-    if !req.sensitive {
-        state.pools.wake_file_indexing();
-    }
+    let revision = set_sensitive(
+        &state.pools,
+        &caller,
+        id,
+        req.expected_revision,
+        req.sensitive,
+        &also,
+    )
+    .await?;
     Ok(mutation(id, revision, true))
 }
 

@@ -45,8 +45,10 @@ END;
 $$;
 GRANT EXECUTE ON FUNCTION context.revoke_my_sessions() TO myctx_user;
 
+-- `p_logout_at` is the time of the logout by the clock of the provider. That clock also dates the access tokens, and it
+-- can be ahead of ours.
 CREATE FUNCTION mcp.advance_identity_tokens_valid_after(
-  p_issuer text, p_subject text
+  p_issuer text, p_subject text, p_logout_at timestamp with time zone
 ) RETURNS timestamp with time zone
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, context, mcp AS $$
 DECLARE
@@ -64,7 +66,7 @@ BEGIN
   END IF;
 
   UPDATE mcp.user_identities
-  SET tokens_valid_after = mcp.next_cutoff(tokens_valid_after)
+  SET tokens_valid_after = mcp.next_cutoff(GREATEST(tokens_valid_after, p_logout_at))
   WHERE issuer = v_issuer
     AND subject = v_subject
   RETURNING tokens_valid_after INTO v_cutoff;
@@ -72,7 +74,7 @@ BEGIN
   RETURN v_cutoff;
 END;
 $$;
-GRANT EXECUTE ON FUNCTION mcp.advance_identity_tokens_valid_after(text, text) TO myctx_mcp;
+GRANT EXECUTE ON FUNCTION mcp.advance_identity_tokens_valid_after(text, text, timestamp with time zone) TO myctx_mcp;
 
 CREATE FUNCTION mcp.link_oidc_identity(
   p_user_id uuid, p_issuer text, p_subject text, p_email text DEFAULT ''::text, p_email_verified boolean

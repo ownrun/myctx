@@ -1,5 +1,5 @@
 use jiff::Timestamp;
-use myctx_core::error::{AppError, ErrorCode};
+use myctx_caller::{ErrorCode, ServiceError};
 use myctx_store::documents::RecordChange;
 use myctx_store::{DocumentCircleRow, DocumentMemberRow};
 use myctx_types::{
@@ -327,12 +327,12 @@ pub struct GetRecordOutput {
 
 /// Convert `get_record.body_offset` to a PostgreSQL `INTEGER`. One less than the largest leaves room for the
 /// first character, which PostgreSQL counts as 1.
-pub fn validate_body_offset(body_offset: u32) -> Result<i32, AppError> {
+pub fn validate_body_offset(body_offset: u32) -> Result<i32, ServiceError> {
     i32::try_from(body_offset)
         .ok()
         .filter(|offset| *offset < i32::MAX)
         .ok_or_else(|| {
-            AppError::tool(
+            ServiceError::tool(
                 ErrorCode::InvalidInput,
                 format!("`body_offset` must be between 0 and {}.", i32::MAX - 1),
             )

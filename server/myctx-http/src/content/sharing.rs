@@ -5,7 +5,6 @@ use axum::Json;
 use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
 use axum::routing::{get, post};
-use myctx_store::documents::load_file_counts;
 use myctx_store::sharing::{
     list_files_to_share, own_attached, share_records, shared_with, unshare_records,
 };
@@ -52,17 +51,14 @@ async fn get_shared_records(
         .unwrap_or(DEFAULT_PAGE_SIZE)
         .clamp(1, MAX_DOCUMENTS_PAGE_SIZE);
     let offset = query.offset.unwrap_or(0).clamp(0, MAX_DOCUMENTS_OFFSET);
-    let (mut rows, files) = state
-        .pools
-        .with_user_tx(&state.read_tx(session.user_id), move |tx| {
-            Box::pin(async move {
-                let rows = shared_with(tx, query.with.as_ref(), limit + 1, offset).await?;
-                let ids: Vec<_> = rows.iter().map(|row| row.id).collect();
-                let files = load_file_counts(tx, &ids).await?;
-                Ok((rows, files))
-            })
-        })
-        .await?;
+    let (mut rows, files) = shared_with(
+        &state.pools,
+        &session.caller(),
+        query.with.as_ref(),
+        limit + 1,
+        offset,
+    )
+    .await?;
     let next_offset = (rows.len() as i64 > limit)
         .then_some(offset + limit)
         .filter(|next| *next <= MAX_DOCUMENTS_OFFSET);
@@ -90,14 +86,14 @@ async fn get_unshared_files(
     if query.member.is_some() == query.circle.is_some() {
         return Err(one_of_two());
     }
-    let files = state
-        .pools
-        .with_user_tx(&state.read_tx(session.user_id), move |tx| {
-            Box::pin(async move {
-                list_files_to_share(tx, id, query.member.as_ref(), query.circle.as_ref()).await
-            })
-        })
-        .await?;
+    let files = list_files_to_share(
+        &state.pools,
+        &session.caller(),
+        id,
+        query.member.as_ref(),
+        query.circle.as_ref(),
+    )
+    .await?;
     Ok(no_cache_json(&UnsharedFilesResponse {
         files: files
             .into_iter()
@@ -116,12 +112,7 @@ async fn get_attached(
     Session(session): Session,
 ) -> ApiResult {
     let id = parse_document_id(&raw_id)?;
-    let found = state
-        .pools
-        .with_user_tx(&state.read_tx(session.user_id), move |tx| {
-            Box::pin(own_attached(tx, id))
-        })
-        .await?;
+    let found = own_attached(&state.pools, &session.caller(), id).await?;
     Ok(no_cache_json(
         &found
             .into_iter()
@@ -157,7 +148,7 @@ async fn share(
     let reason = reason_or_default(req.reason.as_ref(), "Shared from web console");
     share_records(
         &state.pools,
-        &state.write_tx(session.user_id, reason),
+        &session.caller().with_reason(reason),
         req.ids,
         with,
         req.confirm_share_sensitive.unwrap_or(false),
@@ -181,7 +172,7 @@ async fn stop_sharing(
     let reason = reason_or_default(req.reason.as_ref(), "Stopped sharing from web console");
     unshare_records(
         &state.pools,
-        &state.write_tx(session.user_id, reason),
+        &session.caller().with_reason(reason),
         req.ids,
         with,
     )

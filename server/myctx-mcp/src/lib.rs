@@ -10,10 +10,9 @@ use std::sync::Arc;
 use anyhow::Result;
 use http::request::Parts;
 use myctx_blobs::BlobStore;
+use myctx_caller::{AuthUser, ErrorCode, ServiceError};
 use myctx_config::Config;
 use myctx_core::db::DbPools;
-use myctx_core::error::{AppError, ErrorCode};
-use myctx_core::types::AuthUser;
 use myctx_sources::SourcesHandle;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::tool::Extension;
@@ -56,7 +55,7 @@ pub(crate) struct McpErrorPayload {
     pub(crate) details: Option<Value>,
 }
 
-pub(crate) fn mcp_error_payload(err: &AppError) -> McpErrorEnvelope {
+pub(crate) fn mcp_error_payload(err: &ServiceError) -> McpErrorEnvelope {
     McpErrorEnvelope {
         error: McpErrorPayload {
             code: err.code(),
@@ -66,18 +65,18 @@ pub(crate) fn mcp_error_payload(err: &AppError) -> McpErrorEnvelope {
     }
 }
 
-trait AppErrorMcpExt {
+trait ServiceErrorMcpExt {
     fn to_mcp_call_result(&self) -> CallToolResult;
 }
 
-impl AppErrorMcpExt for AppError {
+impl ServiceErrorMcpExt for ServiceError {
     fn to_mcp_call_result(&self) -> CallToolResult {
         self.log_hidden_cause();
         let mut envelope = mcp_error_payload(self);
         // The console shows the same errors to people, so only assistants get the tool name.
         if matches!(
             self,
-            AppError::Tool {
+            ServiceError::Tool {
                 code: ErrorCode::SpaceAccessDenied,
                 ..
             }
@@ -200,13 +199,15 @@ impl MyctxMcpServer {
         Ok(result)
     }
 
-    fn extract_auth(parts: &Parts) -> Result<&AuthUser, AppError> {
+    fn extract_auth(parts: &Parts) -> Result<&AuthUser, ServiceError> {
         parts.extensions.get::<AuthUser>().ok_or_else(|| {
-            AppError::Unauthorized("Missing authenticated user context on MCP request.".to_string())
+            ServiceError::Unauthorized(
+                "Missing authenticated user context on MCP request.".to_string(),
+            )
         })
     }
 
-    /// Resolve the authenticated caller and run one tool, mapping [`AppError`] into an MCP
+    /// Resolve the authenticated caller and run one tool, mapping [`ServiceError`] into an MCP
     /// tool-level error result (never a protocol error).
     async fn dispatch<'a, Fut>(
         &self,
@@ -214,7 +215,7 @@ impl MyctxMcpServer {
         call: impl FnOnce(&'a AuthUser) -> Fut,
     ) -> Result<CallToolResult, McpError>
     where
-        Fut: Future<Output = Result<CallToolResult, AppError>>,
+        Fut: Future<Output = Result<CallToolResult, ServiceError>>,
     {
         let auth = match Self::extract_auth(parts) {
             Ok(auth) => auth,
@@ -628,12 +629,12 @@ impl ServerHandler for MyctxMcpServer {
         let response = self.negotiate_initialize(&request)?;
         if let Some(parts) = context.extensions.get::<Parts>()
             && let Ok(auth) = Self::extract_auth(parts)
-            && (auth.secret_client.is_some() || auth.scopes.agent_id().is_some())
+            && (auth.caller.secret_client().is_some() || auth.caller.scopes().agent_id().is_some())
         {
-            let tx = tools::rw_ctx(&self.deps, auth, "MCP client display name".into());
+            let caller = auth.caller.with_reason("MCP client display name");
             if myctx_store::approvals::remember_client_name(
                 &self.deps.pools,
-                &tx,
+                &caller,
                 &request.client_info.name,
             )
             .await
@@ -974,7 +975,7 @@ mod tests {
         ]
         .into_iter()
         .try_for_each(|(code, hinted)| {
-            let result = AppError::tool(code, "Unavailable.").to_mcp_call_result();
+            let result = ServiceError::tool(code, "Unavailable.").to_mcp_call_result();
             let text = &result.content[0].as_text().context("text")?.text;
             assert!(text.contains("Unavailable."));
             assert_eq!(text.contains("orient"), hinted, "{code:?}");
@@ -984,8 +985,9 @@ mod tests {
 
     #[test]
     fn mcp_error_payload_preserves_wire_json_shape() -> anyhow::Result<()> {
-        let plain =
-            serde_json::to_value(mcp_error_payload(&AppError::NotFound("Missing.".into())))?;
+        let plain = serde_json::to_value(mcp_error_payload(&ServiceError::NotFound(
+            "Missing.".into(),
+        )))?;
         assert_eq!(
             plain,
             serde_json::json!({
@@ -997,7 +999,7 @@ mod tests {
         );
 
         let with_details =
-            serde_json::to_value(mcp_error_payload(&AppError::insufficient_scope(&[
+            serde_json::to_value(mcp_error_payload(&ServiceError::insufficient_scope(&[
                 myctx_types::AuthScope::ContextWrite,
             ])))?;
         assert_eq!(
@@ -1013,7 +1015,7 @@ mod tests {
             })
         );
 
-        let hidden = serde_json::to_value(mcp_error_payload(&AppError::Internal(
+        let hidden = serde_json::to_value(mcp_error_payload(&ServiceError::Internal(
             anyhow::anyhow!("secret db detail"),
         )))?;
         assert_eq!(
@@ -1035,7 +1037,7 @@ mod tests {
         let Err(err) = MyctxMcpServer::extract_auth(&parts) else {
             anyhow::bail!("expected UNAUTHORIZED error");
         };
-        assert!(matches!(err, AppError::Unauthorized(_)));
+        assert!(matches!(err, ServiceError::Unauthorized(_)));
         Ok(())
     }
 

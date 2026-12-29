@@ -12,9 +12,10 @@ use myctx_core::RowEntityUuid;
 use myctx_options::stores::{s3_connection, s3_credentials};
 use myctx_types::{BlobId, BlobListEntry, BlobRef, StoreId, StoreKind, StoreName};
 use serde::Serialize;
+use sqlx::Row as _;
 use sqlx::postgres::PgPoolOptions;
-use sqlx::{Postgres, Row as _, Transaction};
 
+use crate::owner::OwnerTx;
 use crate::owner::assert_owner;
 
 /// Minimum age before an unreferenced orphan blob is eligible for deletion (RFC 0001 Sec 3.2, RFC 0006 Sec 7.4).
@@ -342,8 +343,7 @@ pub async fn run_gc_blobs_with_options(
 
         // Load ALL live references and global store safety checks in ONE atomic MVCC snapshot so a
         // concurrent publish can never slip between `context.blobs` and `mcp.blob_uploads`.
-        let mut tx = pool
-            .begin()
+        let mut tx = OwnerTx::begin(&pool)
             .await
             .context("gc-blobs failed starting PostgreSQL snapshot transaction")?;
         sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
@@ -452,7 +452,7 @@ pub async fn run_gc_blobs_with_options(
 /// 2. Every non-terminal `mcp.blob_uploads` row must name a configured encrypted store AND match
 ///    that store's configured immutable `store_id`.
 async fn validate_referenced_stores_against_config(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut OwnerTx,
     config: &Config,
 ) -> Result<()> {
     let all_store_uris: Vec<String> =
@@ -518,9 +518,7 @@ async fn validate_referenced_stores_against_config(
     })
 }
 
-async fn load_local_live_references(
-    tx: &mut Transaction<'_, Postgres>,
-) -> Result<HashSet<BlobRef>> {
+async fn load_local_live_references(tx: &mut OwnerTx) -> Result<HashSet<BlobRef>> {
     // Active and archived files both keep their contents.
     let uris: Vec<String> = sqlx::query_scalar(
         "SELECT uri FROM context.blobs b WHERE starts_with(uri, 'blob:sha256/')
@@ -544,7 +542,7 @@ async fn load_local_live_references(
 }
 
 async fn load_encrypted_store_live_references(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut OwnerTx,
     store_name: &StoreName,
     expected_store_id: StoreId,
 ) -> Result<HashSet<BlobRef>> {

@@ -1,7 +1,9 @@
+#![expect(clippy::disallowed_methods, reason = "callers of the tests")]
+
 use anyhow::{Context, Result};
+use myctx_caller::{Caller, ServiceError};
 use myctx_config::{DbRole, FilesConfig};
 use myctx_core::db::DbPools;
-use myctx_core::error::AppError;
 use myctx_database_tests::isolated;
 use myctx_files::{FileLinks, MintUploadRequest, UploadPlace};
 use myctx_types::{
@@ -36,27 +38,16 @@ async fn capacity_is_shared_across_replicas() -> Result<()> {
         let a = FileLinks::new(&first, &config);
         let b = FileLinks::new(&second, &config);
         let scopes = EffectiveScopes::from_scopes([AuthScope::VaultRead])?;
+        let for_alice = Caller::new(alice_id, scopes.clone(), "test");
+        let for_bob = Caller::new(bob_id, scopes, "test");
         let (alice, bob) = tokio::join!(
-            a.mint_download(
-                VersionUuid::now_v7(),
-                alice_id,
-                DbRole::parse("alice")?,
-                "test".into(),
-                scopes.clone(),
-                None
-            ),
-            b.mint_download(
-                VersionUuid::now_v7(),
-                bob_id,
-                DbRole::parse("bob")?,
-                "test".into(),
-                scopes,
-                None
-            )
+            a.mint_download(VersionUuid::now_v7(), DbRole::parse("alice")?, &for_alice,),
+            b.mint_download(VersionUuid::now_v7(), DbRole::parse("bob")?, &for_bob,)
         );
         assert!(matches!(
             (alice, bob),
-            (Ok(_), Err(AppError::TooManyRequests(_))) | (Err(AppError::TooManyRequests(_)), Ok(_))
+            (Ok(_), Err(ServiceError::TooManyRequests(_)))
+                | (Err(ServiceError::TooManyRequests(_)), Ok(_))
         ));
         first.close().await;
         second.close().await;
@@ -80,12 +71,13 @@ async fn upload_links_validate_metadata_and_limit_scopes() -> Result<()> {
                 sensitive: false,
                 attach_to: None,
             },
-            user_id: alice_id,
+            caller: Caller::new(
+                alice_id,
+                EffectiveScopes::from_scopes([AuthScope::VaultRead, AuthScope::VaultWrite])?,
+                "claude-mcp",
+            ),
             db_role: DbRole::parse("alice")?,
-            actor: "claude-mcp".to_string(),
-            scopes: EffectiveScopes::from_scopes([AuthScope::VaultRead, AuthScope::VaultWrite])?,
             description: ShortDescription::try_new("Scan")?,
-            client: None,
             reason: AuditReason::try_optional(Some("Upload"))?,
         };
         [
@@ -95,7 +87,7 @@ async fn upload_links_validate_metadata_and_limit_scopes() -> Result<()> {
         .into_iter()
         .for_each(|bad| assert!(ShortDescription::try_new(bad).is_err()));
         let mut console = request.clone();
-        console.scopes = EffectiveScopes::console_full();
+        console.caller = Caller::new(alice_id, EffectiveScopes::console_full(), "console-ui");
         let (console_token, _) = caps.mint_upload(console).await?;
         let stored = caps
             .get_upload(&console_token)
@@ -103,13 +95,13 @@ async fn upload_links_validate_metadata_and_limit_scopes() -> Result<()> {
             .context("console link")?;
         // Never the console scope. Its page needs context:read to name people.
         assert_eq!(
-            stored.scopes.to_strings(),
+            stored.caller.scopes().to_strings(),
             ["context:read", "vault:read", "vault:write"]
         );
         assert_eq!(stored.place, request.place);
         // Attaching changes a document too.
         let mut attached = request.clone();
-        attached.scopes = EffectiveScopes::console_full();
+        attached.caller = Caller::new(alice_id, EffectiveScopes::console_full(), "console-ui");
         attached.place = UploadPlace::New {
             space: None,
             prefix: RecordPrefix::default(),
@@ -119,7 +111,7 @@ async fn upload_links_validate_metadata_and_limit_scopes() -> Result<()> {
         let (token, _) = caps.mint_upload(attached).await?;
         let stored = caps.get_upload(&token).await?.context("attaching link")?;
         assert_eq!(
-            stored.scopes.to_strings(),
+            stored.caller.scopes().to_strings(),
             ["context:read", "context:write", "vault:read", "vault:write"]
         );
         assert!(AuditReason::try_optional(Some("bad\nreason")).is_err());

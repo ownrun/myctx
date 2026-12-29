@@ -1,26 +1,27 @@
 //! Measure work in the caller's transaction. Wall time is diagnostic only.
 use anyhow::Result;
-use myctx_core::Keys;
-use myctx_core::db::TxContext;
-use myctx_core::error::AppError;
+use myctx_caller::Caller;
+use myctx_core::tx::UserTx;
+use myctx_core::{Keys, from_sqlx};
 use myctx_database_tests::{enroll_embeddings, store_blob};
 use myctx_store::circles::{CircleDetailOptions, load_circle_detail};
 use myctx_store::documents::{
     DocumentSortOrder, SEARCH_CANDIDATES, SearchDocumentsQuery, load_file_counts,
     load_search_previews, query_lexical_in_tx, relations,
 };
-use myctx_store::files::{FileFilter, FileSearch, browse_files};
-use myctx_store::sharing::shared_with;
-use myctx_store::{MemberOrder, load_my_circles, set_sensitive};
+use myctx_store::files::{FileFilter, FileSearch, browse_files_in_tx};
+use myctx_store::sharing::shared_with_in_tx;
+use myctx_store::{MemberOrder, load_my_circles, set_sensitive_in_tx};
 use myctx_types::{
     CircleName, EffectiveScopes, FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION, PageNumber,
     RecordUuid, SnippetSegment, SpaceName,
 };
 use serde_json::Value;
-use sqlx::{Connection as _, Executor as _};
+use sqlx::Executor as _;
+use sqlx::postgres::PgPoolOptions;
 use uuid::Uuid;
 
-use super::{StoreFixture, test_keys};
+use super::{StoreFixture, begin_as, test_keys};
 
 /// So many documents, and as many files.
 const DOCUMENTS: i32 = 2048;
@@ -103,25 +104,21 @@ fn relevance(text: &str, limit: i32) -> SearchDocumentsQuery {
 // Permission checks push cost estimates past the server's JIT threshold.
 // Compiling took most of a search, so user transactions must not do it.
 async fn compilation(env: &StoreFixture) -> Result<()> {
-    let ctx = TxContext::read_only(
-        env.alice_id,
-        EffectiveScopes::console_full(),
-        "jit-test".into(),
-        std::time::Duration::from_secs(30),
-    );
+    #[expect(clippy::disallowed_methods, reason = "a caller of the test")]
+    let caller = Caller::new(env.alice_id, EffectiveScopes::console_full(), "jit-test");
     let plan: Value = env
         .pools
-        .with_user_tx(&ctx, |tx| {
+        .with_read_tx(&caller, |tx| {
             Box::pin(async move {
                 tx.execute("SET LOCAL jit_above_cost=0")
                     .await
-                    .map_err(AppError::from_sqlx)?;
+                    .map_err(from_sqlx)?;
                 sqlx::query_scalar(
                     "EXPLAIN (ANALYZE, FORMAT JSON) SELECT count(*) FROM context.records",
                 )
                 .fetch_one(&mut **tx)
                 .await
-                .map_err(AppError::from_sqlx)
+                .map_err(from_sqlx)
             })
         })
         .await?;
@@ -287,10 +284,7 @@ async fn queue_work(env: &StoreFixture) -> Result<()> {
 
 // Use the worker query against a fully indexed collection. Count rows read
 // both by the outer query and by the visibility policy in the same transaction.
-async fn check_target_lookup(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    ticket: Uuid,
-) -> Result<()> {
+async fn check_target_lookup(tx: &mut UserTx, ticket: Uuid) -> Result<()> {
     tx.execute(
         "RESET ROLE;
          INSERT INTO context.record_chunks
@@ -493,22 +487,25 @@ async fn page_search(env: &StoreFixture) -> Result<()> {
 // Files checks access in one batch, never for each file or page.
 async fn files_list(env: &StoreFixture) -> Result<()> {
     // The batch mode must end with the transaction, not stay on the pooled connection. Only a commit can leak it.
-    let mut conn = env.ephemeral_admin_pool.acquire().await?;
-    let mut tx = conn.begin().await?;
-    tx.execute("SET LOCAL track_functions='all'").await?;
+    let one = PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with((*env.ephemeral_admin_pool.connect_options()).clone())
+        .await?;
+    let mut tx = begin_as(&one, env.alice_id, EffectiveScopes::console_full()).await?;
+    tx.execute("RESET ROLE; SET LOCAL track_functions='all'; SET LOCAL ROLE myctx_user")
+        .await?;
     let before = checks(&mut tx).await?;
-    sqlx::query(
-        "SELECT set_config('myctx.user_id',$1,true),set_config('myctx.scopes','console:full',true)",
-    )
-    .bind(env.alice_id.as_uuid().to_string())
-    .execute(&mut *tx)
-    .await?;
-    tx.execute("SET LOCAL ROLE myctx_user").await?;
     let search = |query: Option<&str>| {
         FileSearch::new(query.map(Into::into), FileFilter::default(), None, 20)
     };
-    assert_eq!(browse_files(&mut tx, search(None)?).await?.files.len(), 20);
-    let found = browse_files(&mut tx, search(Some("zircon"))?).await?;
+    assert_eq!(
+        browse_files_in_tx(&mut tx, search(None)?)
+            .await?
+            .files
+            .len(),
+        20
+    );
+    let found = browse_files_in_tx(&mut tx, search(Some("zircon"))?).await?;
     assert_eq!(found.files.len(), 20);
     assert!(
         found
@@ -525,12 +522,17 @@ async fn files_list(env: &StoreFixture) -> Result<()> {
         after.0 - before.0
     );
     assert!(after.1 - before.1 <= 8, "{} batches", after.1 - before.1);
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *tx)
+        .await?;
     tx.commit().await?;
-    let mode: Option<String> =
-        sqlx::query_scalar("SELECT nullif(current_setting('myctx.keyword_search',true),'')")
-            .fetch_one(&mut *conn)
-            .await?;
-    assert_eq!(mode, None);
+    let after: (i32, Option<String>) = sqlx::query_as(
+        "SELECT pg_backend_pid(), nullif(current_setting('myctx.keyword_search',true),'')",
+    )
+    .fetch_one(&one)
+    .await?;
+    assert_eq!(after, (pid, None));
+    one.close().await;
     Ok(())
 }
 
@@ -571,7 +573,7 @@ async fn one_document(env: &StoreFixture) -> Result<()> {
     );
     tx.execute("SET LOCAL myctx.keyword_search='off'").await?;
     assert!(
-        relations::load(&mut tx, id, &Keys::default())
+        relations::load_in_tx(&mut tx, id, &Keys::default())
             .await?
             .is_some()
     );
@@ -642,7 +644,8 @@ async fn circle_lists(env: &StoreFixture) -> Result<()> {
     load_circle_detail(&mut tx, &circle, env.alice_id, options).await?;
     let detail = checks(&mut tx).await?;
     tx.execute("SET LOCAL myctx.keyword_search='off'").await?;
-    let shared = shared_with(&mut tx, Some(&SpaceName::try_new("big_circle")?), 10, 0).await?;
+    let shared =
+        shared_with_in_tx(&mut tx, Some(&SpaceName::try_new("big_circle")?), 10, 0).await?;
     assert_eq!(shared.len(), 10);
     let page = checks(&mut tx).await?;
     [
@@ -676,7 +679,7 @@ async fn circle_lists(env: &StoreFixture) -> Result<()> {
         .into_iter()
         .map(|(id, revision)| Ok((RecordUuid::try_from(id)?, revision)))
         .collect::<Result<Vec<_>>>()?;
-    set_sensitive(
+    set_sensitive_in_tx(
         &mut tx,
         document.try_into()?,
         revision,

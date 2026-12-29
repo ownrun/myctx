@@ -11,6 +11,7 @@ base64 = { workspace = true }
 http = { workspace = true }
 jiff = { workspace = true }
 myctx-blobs = { workspace = true }
+myctx-caller = { workspace = true }
 myctx-config = { workspace = true }
 myctx-core = { workspace = true }
 myctx-files = { workspace = true }

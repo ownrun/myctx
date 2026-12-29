@@ -2,13 +2,14 @@
 use std::collections::{HashMap, HashSet};
 
 use jiff::Timestamp;
+use myctx_caller::{Caller, ServiceError};
 use myctx_config::Config;
-use myctx_core::db::{DbPools, TxContext};
-use myctx_core::error::AppError;
-use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
+use myctx_core::db::DbPools;
+use myctx_core::tx::UserTx;
+use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 pub use myctx_types::{ListingMode, OriginFilter};
 use myctx_types::{RecordKind, RecordPrefix, RecordUuid, SourcePrefix, SpaceName};
-use sqlx::{Postgres, Row, Transaction};
+use sqlx::Row;
 
 use super::{
     BrowseDocumentsQuery, DocumentListRow, DocumentSortOrder as SortOrder, ExpiringDocumentsQuery,
@@ -78,11 +79,13 @@ pub struct ListingParams {
 }
 
 pub async fn overview(
-    tx: &mut Transaction<'_, Postgres>,
+    pools: &DbPools,
+    caller: &Caller,
     space_filter: Option<String>,
     prefix_filter: Option<RecordPrefix>,
     tags_filter: Vec<String>,
-) -> Result<DocumentOverview, AppError> {
+) -> Result<DocumentOverview, ServiceError> {
+    let tx = &mut pools.begin_read_tx(caller).await?;
     check_access_once(tx).await?;
     let who = load_whoami(tx).await?;
     let allowed_spaces = who.allowed_spaces;
@@ -106,7 +109,7 @@ pub async fn overview(
     )
     .fetch_one(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
 
     let total_documents: i64 = counts_row.get("total_documents");
     let email_count: i64 = counts_row.get("email_count");
@@ -140,16 +143,16 @@ pub async fn overview(
     )
     .fetch_all(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
 
     let mut space_stats: HashMap<SpaceName, (i64, i64, Option<Timestamp>)> =
         HashMap::with_capacity(space_rows.len());
     let circle_spaces: Vec<SpaceName> = circles
         .iter()
         .map(|c| {
-            SpaceName::try_new(c.circle.as_str()).map_err(|err| AppError::Internal(err.into()))
+            SpaceName::try_new(c.circle.as_str()).map_err(|err| ServiceError::Internal(err.into()))
         })
-        .collect::<Result<Vec<_>, AppError>>()?;
+        .collect::<Result<Vec<_>, ServiceError>>()?;
     let mut candidate_spaces: HashSet<SpaceName> = allowed_spaces
         .iter()
         .cloned()
@@ -157,7 +160,7 @@ pub async fn overview(
         .collect();
     space_rows
         .into_iter()
-        .try_for_each(|r| -> Result<(), AppError> {
+        .try_for_each(|r| -> Result<(), ServiceError> {
             let sp: SpaceName = r.validated("space")?;
             let cnt: i64 = r.get("document_count");
             let latest: Option<Timestamp> = r.opt_timestamp("latest_updated_at");
@@ -211,7 +214,7 @@ pub async fn overview(
     .bind(prefix_filter.as_ref().map(RecordPrefix::as_str))
     .fetch_all(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
 
     let tags: Vec<TagSummary> = tag_rows
         .into_iter()
@@ -238,10 +241,10 @@ pub async fn overview(
     .bind(prefix_filter.as_ref().map(RecordPrefix::as_str))
     .fetch_one(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
 
     let prefixes = match space_filter.as_deref() {
-        Some(space) => load_prefixes(tx, Some(space)).await?,
+        Some(space) => load_prefixes_in_tx(tx, Some(space)).await?,
         None => Vec::new(),
     };
 
@@ -263,9 +266,17 @@ pub async fn overview(
 
 /// The prefixes in use, of one space or of all.
 pub async fn load_prefixes(
-    tx: &mut Transaction<'_, Postgres>,
+    pools: &DbPools,
+    caller: &Caller,
     space: Option<&str>,
-) -> Result<Vec<PrefixSummary>, AppError> {
+) -> Result<Vec<PrefixSummary>, ServiceError> {
+    load_prefixes_in_tx(&mut pools.begin_read_tx(caller).await?, space).await
+}
+
+pub(crate) async fn load_prefixes_in_tx(
+    tx: &mut UserTx,
+    space: Option<&str>,
+) -> Result<Vec<PrefixSummary>, ServiceError> {
     check_access_once(tx).await?;
     // shortcut: 500 prefixes, page them when somebody has more.
     sqlx::query(
@@ -279,7 +290,7 @@ pub async fn load_prefixes(
     .bind(space)
     .fetch_all(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?
+    .map_err(from_sqlx)?
     .into_iter()
     .map(|r| {
         Ok(PrefixSummary {
@@ -293,9 +304,9 @@ pub async fn load_prefixes(
 }
 
 async fn load_related_tags(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     params: &ListingParams,
-) -> Result<Vec<TagSummary>, AppError> {
+) -> Result<Vec<TagSummary>, ServiceError> {
     let tags = (!params.tags.is_empty()).then_some(&params.tags);
     let sql = if params.expiring_days.is_some() {
         "WITH matched AS (
@@ -383,7 +394,7 @@ async fn load_related_tags(
         .bind(params.prefix.as_ref().map(RecordPrefix::as_str))
         .fetch_all(&mut **tx)
         .await
-        .map_err(AppError::from_sqlx)?;
+        .map_err(from_sqlx)?;
 
     Ok(rows
         .into_iter()
@@ -428,13 +439,13 @@ fn search_facets(rows: &[DocumentListRow], selected: &[String]) -> Vec<TagSummar
 }
 
 async fn page(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     mode: ListingMode,
     sort: SortOrder,
     mut rows: Vec<DocumentListRow>,
     limit: usize,
     related_tags: Vec<TagSummary>,
-) -> Result<DocumentPage, AppError> {
+) -> Result<DocumentPage, ServiceError> {
     let has_more = rows.len() > limit;
     rows.truncate(limit);
     let ids: Vec<_> = rows.iter().map(|row| row.id).collect();
@@ -451,25 +462,25 @@ async fn page(
 
 pub async fn list(
     pools: &DbPools,
-    ctx: &TxContext,
+    caller: &Caller,
     config: &Config,
     params: ListingParams,
-) -> Result<DocumentPage, AppError> {
+) -> Result<DocumentPage, ServiceError> {
     let limit = usize::try_from(params.limit)
         .ok()
         .filter(|limit| *limit > 0 && *limit < usize::MAX)
-        .ok_or_else(|| AppError::BadRequest("Invalid document limit.".into()))?;
+        .ok_or_else(|| ServiceError::BadRequest("Invalid document limit.".into()))?;
     let query_limit = params
         .limit
         .checked_add(1)
-        .ok_or_else(|| AppError::BadRequest("Invalid document limit.".into()))?;
+        .ok_or_else(|| ServiceError::BadRequest("Invalid document limit.".into()))?;
     let origin = params.origin;
     let tags = (!params.tags.is_empty()).then(|| params.tags.clone());
     if let Some(query) = params.query {
         let sort = params.sort.unwrap_or(SortOrder::Relevance);
         let rows = super::query_search_documents(
             pools,
-            ctx,
+            caller,
             config,
             SearchDocumentsQuery {
                 query: Some(query),
@@ -507,13 +518,13 @@ pub async fn list(
             });
         }
         return pools
-            .with_user_tx(ctx, move |tx| {
+            .with_read_tx(caller, move |tx| {
                 Box::pin(page(tx, ListingMode::Search, sort, rows, limit, related))
             })
             .await;
     }
     pools
-        .with_user_tx(ctx, move |tx| {
+        .with_read_tx(caller, move |tx| {
             Box::pin(async move {
                 let space = params.space.as_deref();
                 let tags = tags.as_deref();
@@ -526,7 +537,7 @@ pub async fn list(
                         }
                         Some(other) => other,
                     };
-                    let rows = super::query_expiring_documents(
+                    let rows = super::query_expiring_documents_in_tx(
                         tx,
                         &ExpiringDocumentsQuery {
                             kind: Some(RecordKind::Document),
@@ -614,10 +625,10 @@ pub struct ExpiringDocumentRow {
 
 /// Load the tags of each space, and whether there are more than `limit`.
 pub async fn load_catalog(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     space: Option<&str>,
     limit: u32,
-) -> Result<(Vec<CatalogRow>, bool), AppError> {
+) -> Result<(Vec<CatalogRow>, bool), ServiceError> {
     check_access_once(tx).await?;
     let rows = sqlx::query(
         "SELECT space, tag, document_count, file_count, latest_update, next_expiry
@@ -630,7 +641,7 @@ pub async fn load_catalog(
     .bind(i64::from(limit) + 1)
     .fetch_all(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
     let has_more = rows.len() > limit as usize;
     let catalog = rows
         .into_iter()
@@ -645,16 +656,16 @@ pub async fn load_catalog(
                 next_expiry: r.opt_timestamp("next_expiry"),
             })
         })
-        .collect::<Result<Vec<_>, AppError>>()?;
+        .collect::<Result<Vec<_>, ServiceError>>()?;
     Ok((catalog, has_more))
 }
 
 /// Load the active documents changed last, in a space or linked to that circle.
 pub async fn load_recent_documents(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     space: Option<&str>,
     limit: u32,
-) -> Result<Vec<RecentDocumentRow>, AppError> {
+) -> Result<Vec<RecentDocumentRow>, ServiceError> {
     sqlx::query(
         "SELECT id, space, title, tags,
                 context.record_key(id, space, external_key) AS external_key,
@@ -675,7 +686,7 @@ pub async fn load_recent_documents(
     .bind(i64::from(limit))
     .fetch_all(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?
+    .map_err(from_sqlx)?
     .into_iter()
     .map(|r| {
         Ok(RecentDocumentRow {
@@ -694,10 +705,10 @@ pub async fn load_recent_documents(
 
 /// Load the next ten documents and files that expire within `days`, and whether there are more.
 pub async fn load_expiring_soon(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     space: Option<&str>,
     days: i32,
-) -> Result<(Vec<ExpiringDocumentRow>, bool), AppError> {
+) -> Result<(Vec<ExpiringDocumentRow>, bool), ServiceError> {
     let rows = sqlx::query(
         "SELECT id, kind, space, title, tags, starts_on, ends_on, days_left, updated_at
          FROM context.expiring_soon
@@ -717,7 +728,7 @@ pub async fn load_expiring_soon(
     .bind(space)
     .fetch_all(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
     let has_more = rows.len() > 10;
     let expiring = rows
         .into_iter()
@@ -735,6 +746,6 @@ pub async fn load_expiring_soon(
                 updated_at: r.timestamp("updated_at"),
             })
         })
-        .collect::<Result<Vec<_>, AppError>>()?;
+        .collect::<Result<Vec<_>, ServiceError>>()?;
     Ok((expiring, has_more))
 }
