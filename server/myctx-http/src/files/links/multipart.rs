@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use axum::Json;
 use axum::body::Body;
 use axum::extract::{Path, State};
@@ -9,7 +7,7 @@ use myctx_caller::ServiceError;
 use myctx_files::{LinkMultipartInput, MultipartCaller};
 use myctx_types::UploadUuid;
 
-use super::FilesState;
+use super::LinksState;
 use crate::error::HttpError as _;
 use crate::files::headers::verify_same_origin;
 use crate::files::parts::{completion_status, multipart_error_response, upload_part};
@@ -32,18 +30,19 @@ pub fn verify_capability_multipart_origin(headers: &HeaderMap, public_base_url: 
 }
 
 async fn authenticate_cap_multipart_request(
-    state: &FilesState,
+    state: &LinksState,
     headers: &HeaderMap,
     tok: &str,
     upload_id: UploadUuid,
 ) -> Result<MultipartCaller, Response> {
-    if !verify_capability_multipart_origin(headers, state.config.server.public_base_url_trimmed()) {
+    if !verify_capability_multipart_origin(headers, &state.public_base_url) {
         return Err(ServiceError::Forbidden(
             "Cross-origin requests are not allowed on upload endpoints.".to_string(),
         )
         .into_response());
     }
     state
+        .files
         .transfers
         .authenticate_capability_session(tok, upload_id)
         .await
@@ -58,20 +57,19 @@ fn secured_response(mut resp: Response) -> Response {
 /// `POST /u/{tok}/multipart/init`: reserve `UploadCap`, bind target/caller strictly from `cap`,
 /// create durable `mcp.blob_uploads` session + S3 MPU, and consume `UploadCap` once `open`.
 pub async fn post_cap_multipart_init(
-    State(state): State<Arc<FilesState>>,
+    State(state): State<LinksState>,
     Path(tok): Path<String>,
     headers: HeaderMap,
     Json(req): Json<LinkMultipartInput>,
 ) -> Response {
-    if !verify_capability_multipart_origin(&headers, state.config.server.public_base_url_trimmed())
-    {
+    if !verify_capability_multipart_origin(&headers, &state.public_base_url) {
         return ServiceError::Forbidden(
             "Cross-origin requests are not allowed on upload endpoints.".to_string(),
         )
         .into_response();
     }
 
-    match state.init_link_upload(&tok, req).await {
+    match state.files.init_link_upload(&tok, req).await {
         Ok(init_resp) => {
             secured_response((StatusCode::CREATED, Json(init_view(init_resp))).into_response())
         }
@@ -81,7 +79,7 @@ pub async fn post_cap_multipart_init(
 
 /// `PUT /u/{tok}/multipart/{upload_id}/parts/{part_number}`: stream-encrypt and upload one part.
 pub async fn put_cap_multipart_part(
-    State(state): State<Arc<FilesState>>,
+    State(state): State<LinksState>,
     Path((tok, upload_id, part_number)): Path<(String, UploadUuid, u32)>,
     headers: HeaderMap,
     body: Body,
@@ -92,8 +90,7 @@ pub async fn put_cap_multipart_part(
     };
 
     match upload_part(
-        &state.transfers,
-        state.config.files.max_proxied_plaintext_part_bytes(),
+        &state.files.transfers,
         &caller,
         upload_id,
         part_number,
@@ -110,7 +107,7 @@ pub async fn put_cap_multipart_part(
 
 /// `GET /u/{tok}/multipart/{upload_id}/status`: inspect resumable upload cursor & state.
 pub async fn get_cap_multipart_status(
-    State(state): State<Arc<FilesState>>,
+    State(state): State<LinksState>,
     Path((tok, upload_id)): Path<(String, UploadUuid)>,
     headers: HeaderMap,
 ) -> Response {
@@ -119,7 +116,7 @@ pub async fn get_cap_multipart_status(
         Err(resp) => return resp,
     };
 
-    match state.transfers.get_status(&caller, upload_id).await {
+    match state.files.transfers.get_status(&caller, upload_id).await {
         Ok(status_resp) => {
             secured_response((StatusCode::OK, Json(status_view(status_resp))).into_response())
         }
@@ -129,7 +126,7 @@ pub async fn get_cap_multipart_status(
 
 /// `POST /u/{tok}/multipart/{upload_id}/complete`: finalize S3 MPU and publish into `context.record_versions`.
 pub async fn post_cap_multipart_complete(
-    State(state): State<Arc<FilesState>>,
+    State(state): State<LinksState>,
     Path((tok, upload_id)): Path<(String, UploadUuid)>,
     headers: HeaderMap,
 ) -> Response {
@@ -138,7 +135,12 @@ pub async fn post_cap_multipart_complete(
         Err(resp) => return resp,
     };
 
-    match state.transfers.complete_upload(&caller, upload_id).await {
+    match state
+        .files
+        .transfers
+        .complete_upload(&caller, upload_id)
+        .await
+    {
         Ok((completion, result)) => secured_response(
             (
                 completion_status(completion),
@@ -152,7 +154,7 @@ pub async fn post_cap_multipart_complete(
 
 /// `DELETE /u/{tok}/multipart/{upload_id}`: abort an open/initializing multipart upload.
 pub async fn delete_cap_multipart_abort(
-    State(state): State<Arc<FilesState>>,
+    State(state): State<LinksState>,
     Path((tok, upload_id)): Path<(String, UploadUuid)>,
     headers: HeaderMap,
 ) -> Response {
@@ -161,7 +163,7 @@ pub async fn delete_cap_multipart_abort(
         Err(resp) => return resp,
     };
 
-    match state.transfers.abort_upload(&caller, upload_id).await {
+    match state.files.transfers.abort_upload(&caller, upload_id).await {
         Ok(()) => secured_response(StatusCode::NO_CONTENT.into_response()),
         Err(err) => multipart_error_response(err),
     }

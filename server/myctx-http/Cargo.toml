@@ -19,7 +19,6 @@ jiff = { workspace = true }
 myctx-access = { workspace = true }
 myctx-blobs = { workspace = true }
 myctx-caller = { workspace = true }
-myctx-config = { workspace = true }
 myctx-core = { workspace = true }
 myctx-files = { workspace = true }
 myctx-oauth = { workspace = true }
@@ -42,6 +41,7 @@ tracing = { workspace = true }
 url = { workspace = true }
 
 [dev-dependencies]
+myctx-config = { workspace = true }
 myctx-sealing = { workspace = true }
 age = { workspace = true }
 anyhow = { workspace = true }

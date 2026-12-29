@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
+use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use http::{Method, StatusCode, header};
@@ -841,6 +842,31 @@ pub async fn inline_files_and_archive(
     assert_eq!(blocks.len(), 2);
     assert_eq!(blocks[1]["type"], "image");
     assert_eq!(blocks[1]["mimeType"], "image/png");
+
+    // The switch and the limit for these images, on servers with other settings.
+    for (allowed, limit, skipped) in [
+        (true, TINY_PNG.len(), Value::Null),
+        (
+            true,
+            TINY_PNG.len() - 1,
+            json!("exceeds_inline_image_limit"),
+        ),
+        (false, TINY_PNG.len(), json!("disabled_by_config")),
+    ] {
+        let mut config = (*env.config).clone();
+        config.files.allow_inline_images = allowed;
+        config.files.max_inline_image_bytes = limit;
+        let file = env
+            .tool_on_replica(
+                Arc::new(config),
+                alice_jwt,
+                "get_file",
+                json!({ "id": inline_png_id, "inline_image": true }),
+            )
+            .await?;
+        assert_eq!(file["inline_image_included"], skipped.is_null(), "{file}");
+        assert_eq!(file["inline_image_skipped_reason"], skipped, "{file}");
+    }
 
     // Soft-archive the private document + idempotent replay
     let arch_document = env

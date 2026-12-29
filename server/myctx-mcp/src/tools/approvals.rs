@@ -34,7 +34,7 @@ pub async fn create_approval_link(
     let why = AuditReason::try_new(&input.reason)?;
     let caller = auth.caller.with_reason(why.as_str().to_string());
     let asked = ask_access(&deps.pools, &caller, &read, &edit, Some(why)).await?;
-    let base = deps.config.server.public_base_url_trimmed();
+    let base = &deps.options.public_base_url;
     json_success(&CreateApprovalLinkOutput {
         approval_url: asked
             .iter()

@@ -313,7 +313,12 @@ async fn post_api_create_source(
     let sync = require_sync(&state)?;
     let payload = parse_json(payload)?;
 
-    let parsed = parse_source_payload(&payload, &state.config, true, SyncMode::Manual)?;
+    let parsed = parse_source_payload(
+        &payload,
+        &state.options.source_defaults,
+        true,
+        SyncMode::Manual,
+    )?;
 
     let auth = web_session_auth_user(&session);
     let (created, username_for_view) = sync.create_source(&auth, parsed, ui_audit(&auth)).await?;
@@ -335,7 +340,12 @@ async fn put_api_update_source(
     let source_id = parse_uuid(&raw_id, "source")?;
 
     let preserve_existing_sync_mode = payload.sync_mode.is_none();
-    let parsed = parse_source_payload(&payload, &state.config, false, SyncMode::Manual)?;
+    let parsed = parse_source_payload(
+        &payload,
+        &state.options.source_defaults,
+        false,
+        SyncMode::Manual,
+    )?;
 
     let auth = web_session_auth_user(&session);
     let (updated, final_username) = sync

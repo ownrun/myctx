@@ -301,11 +301,11 @@ impl FileTransfers {
             &claimed.session.filename,
             claimed.session.declared_mime_type.as_deref(),
             &prefix,
-            self.config.files.multipart_strict_mime_allowlist,
+            self.options.multipart_strict_mime_allowlist,
         ) {
             Ok(v) => v,
             Err(err) => {
-                if self.config.files.multipart_strict_mime_allowlist
+                if self.options.multipart_strict_mime_allowlist
                     && matches!(err, ServiceError::UnsupportedMediaType(_))
                 {
                     // Fenced transition: open -> abort_requested (clearing nullable lease columns).

@@ -6,6 +6,7 @@ pub mod capability;
 pub mod download;
 pub mod error;
 pub mod multipart;
+pub mod options;
 pub mod security;
 mod state;
 #[cfg(any(test, feature = "test-util"))]
@@ -25,9 +26,9 @@ pub use multipart::{
 };
 use myctx_blobs::StoreRegistry;
 use myctx_caller::ServiceError;
-use myctx_config::Config;
 use myctx_core::db::DbPools;
 use myctx_types::UploadUuid;
+use options::FileOptions;
 pub use security::{
     INLINE_PREVIEW_MIMES, SniffedMime, enforce_upload_mime_policy, extract_and_validate_filename,
     format_bytes, is_inline_preview_allowed, resolve_and_enforce_upload_policy,
@@ -49,7 +50,7 @@ pub struct TransferSlot {
 /// Shared transfer budget, store registry and resumable upload locks for the
 /// file gateway, web console and background sweeper.
 pub struct FileTransfers {
-    config: Arc<Config>,
+    options: Arc<FileOptions>,
     pools: DbPools,
     registry: Option<Arc<StoreRegistry>>,
     transfer_semaphore: Arc<Semaphore>,
@@ -59,23 +60,35 @@ pub struct FileTransfers {
 impl std::fmt::Debug for FileTransfers {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("FileTransfers")
-            .field("default_store", &self.config.files.default_store)
-            .field("has_registry", &self.registry.is_some())
+            .field(
+                "default_store",
+                &self
+                    .registry
+                    .as_ref()
+                    .map(|stores| stores.default_store_name()),
+            )
             .finish()
     }
 }
 
 impl FileTransfers {
-    pub fn new(config: Arc<Config>, pools: DbPools, registry: Option<Arc<StoreRegistry>>) -> Self {
-        let transfer_semaphore =
-            Arc::new(Semaphore::new(config.files.max_concurrent_transfers.max(1)));
+    pub fn new(
+        options: Arc<FileOptions>,
+        pools: DbPools,
+        registry: Option<Arc<StoreRegistry>>,
+    ) -> Self {
+        let transfer_semaphore = Arc::new(Semaphore::new(options.max_concurrent_transfers.max(1)));
         Self {
-            config,
+            options,
             pools,
             registry,
             transfer_semaphore,
             in_process_locks: Mutex::new(HashMap::new()),
         }
+    }
+
+    pub fn options(&self) -> &Arc<FileOptions> {
+        &self.options
     }
 
     /// Optional [`StoreRegistry`] backing this multipart service.

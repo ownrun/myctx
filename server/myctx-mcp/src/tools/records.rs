@@ -227,7 +227,7 @@ pub async fn orient(
                 }
             })
             .collect();
-        let base = deps.config.server.public_base_url_trimmed();
+        let base = &deps.options.public_base_url;
         output.sources = Some(summaries);
         output.sources_console_url = Some(format!("{base}/?tab=sources"));
     }

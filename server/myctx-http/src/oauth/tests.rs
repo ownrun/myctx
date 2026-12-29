@@ -13,20 +13,23 @@ use jiff::Timestamp;
 use jsonwebtoken::jwk::{Jwk, JwkSet, KeyOperations, PublicKeyUse};
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
 use myctx_caller::{AuthUser, ErrorCode, ServiceError};
-use myctx_config::{Config, DbRole, RuntimeSecrets};
 use myctx_core::db::{DbPools, DbUser};
 use myctx_oauth::ConsoleSessionError;
 use myctx_oauth::audit::AuthAuditAction;
 use myctx_oauth::broker::{self, TestInvite};
 use myctx_oauth::db::UserIdentity;
+use myctx_oauth::options::{ExternalAsOptions, OAuthOptions, ProviderOptions, SessionOptions};
 use myctx_oauth::{encode_identity_id, probe_oidc_provider_discovery_and_jwks};
-use myctx_types::{AuthScope, TokenHash, UserId};
+use myctx_types::{
+    AuthScope, DbRole, EffectiveScopes, ProviderRegistrationMode, TokenHash, UserId,
+};
 use secrecy::SecretString;
 use sqlx::postgres::PgPoolOptions;
 use tokio::net::TcpListener;
 use tower::ServiceExt as _;
 
 use super::*;
+use crate::test_support::{test_oauth_options, test_options, test_provider};
 
 const ED25519_PKCS8_PREFIX: [u8; 16] = [
     0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20,
@@ -87,17 +90,17 @@ fn test_disabled_id() -> anyhow::Result<UserId> {
     Ok(UserId::parse("01900000-0000-7000-8000-000000000003")?)
 }
 
-fn minimal_secrets() -> RuntimeSecrets {
-    RuntimeSecrets {
-        db_url: SecretString::from("postgres://myctx_mcp:pw@127.0.0.1:5432/context".to_string()),
-        oidc_client_secrets: HashMap::new(),
-        oidc_client_secret_paths: HashMap::new(),
-        introspection_client_secret: None,
-        introspection_client_secret_path: None,
-        server_key: None,
-        server_key_path: None,
-        embedding_profiles: Default::default(),
-        store_secrets: HashMap::new(),
+const PUBLIC_BASE_URL: &str = "http://localhost:8090";
+
+fn scopes(names: &str) -> Vec<String> {
+    names.split(' ').map(str::to_owned).collect()
+}
+
+/// The routes with the same settings as the sign-in.
+fn sign_in_state(options: &OAuthOptions, oauth: Arc<OAuthState>) -> SignInState {
+    SignInState {
+        options: Arc::new(test_options(options)),
+        oauth,
     }
 }
 
@@ -163,26 +166,19 @@ async fn check_protected_resource_metadata(suffix: &str, valid: bool) -> anyhow:
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
     let server = tokio::spawn(async move { axum::serve(listener, idp).await });
-    let toml = format!(
-        r#"
-[server]
-public_base_url = "http://localhost:8090"
-
-[auth.provider]
-id = "rauthy"
-issuer = "{base}"
-internal_url = "http://{addr}"
-client_id = "myctx-console"
-
-[auth.external_as]
-provider = "rauthy"
-scopes_supported = ["openid", "context:read", "context:write", "vault:read", "vault:write", "offline_access"]
-required_scopes = ["context:read", "context:write"]
-"#
+    let options = test_oauth_options(
+        PUBLIC_BASE_URL,
+        vec![ProviderOptions {
+            internal_url: Some(format!("http://{addr}").parse()?),
+            ..test_provider("rauthy", base)?
+        }],
     );
-    let cfg = Arc::new(Config::from_toml_and_secrets(&toml, minimal_secrets())?);
+    let mut http_options = test_options(&options);
+    http_options.external_as.scopes_supported =
+        scopes("openid context:read context:write vault:read vault:write offline_access");
+    http_options.external_as.required_scopes = scopes("context:read context:write");
     let state = Arc::new(OAuthState::with_test_users(
-        oauth_options(&cfg),
+        options.clone(),
         lazy_pools()?,
         Vec::new(),
     )?);
@@ -192,13 +188,13 @@ required_scopes = ["context:read", "context:write"]
     server.abort();
     assert_eq!(discovered.is_ok(), valid);
     let app = router(SignInState {
-        config: cfg.clone(),
+        options: Arc::new(http_options.clone()),
         oauth: state.clone(),
     });
 
     // Initial 401 WWW-Authenticate requests required_scopes (NOT vault:*!).
     assert_eq!(
-        www_authenticate_header(&cfg),
+        www_authenticate_header(&http_options),
         r#"Bearer realm="myctx", resource_metadata="http://localhost:8090/.well-known/oauth-protected-resource/mcp", scope="context:read context:write""#
     );
 
@@ -346,31 +342,20 @@ async fn external_as_jwt_eddsa_es256_rs256_introspection_and_guards() -> anyhow:
     let addr = listener.local_addr()?;
     let server_task = tokio::spawn(async move { axum::serve(listener, mock_rauthy).await });
 
-    let toml = format!(
-        r#"
-[server]
-public_base_url = "http://localhost:8090"
-
-[auth.provider]
-id = "rauthy"
-issuer = "{public_issuer}"
-internal_url = "http://{addr}"
-client_id = "myctx-console"
-forward_public_host = true
-registration = "invite_only"
-
-[auth.external_as]
-provider = "rauthy"
-scopes_supported = ["openid", "context:read", "context:write", "vault:read", "offline_access"]
-required_scopes = ["context:read"]
-introspect = true
-introspection_client_id = "lc-rs"
-introspection_client_secret_env = "MYCTX_INTROSPECT_SECRET"
-"#
+    let mut options = test_oauth_options(
+        PUBLIC_BASE_URL,
+        vec![ProviderOptions {
+            internal_url: Some(format!("http://{addr}").parse()?),
+            forward_public_host: true,
+            ..test_provider("rauthy", public_issuer)?
+        }],
     );
-    let mut secrets = minimal_secrets();
-    secrets.introspection_client_secret = Some(SecretString::from("introspect-sec".to_string()));
-    let cfg = Arc::new(Config::from_toml_and_secrets(&toml, secrets)?);
+    options.external_as = ExternalAsOptions {
+        introspect: true,
+        introspection_client_id: Some("lc-rs".to_owned()),
+        introspection_client_secret: Some(SecretString::from("introspect-sec")),
+        ..options.external_as
+    };
 
     let now = Timestamp::now().as_second();
     let cutoff = Timestamp::from_second(now - 60).context("cutoff")?;
@@ -407,7 +392,7 @@ introspection_client_secret_env = "MYCTX_INTROSPECT_SECRET"
         },
     ];
     let state = Arc::new(OAuthState::with_test_users(
-        oauth_options(&cfg),
+        options.clone(),
         lazy_pools()?,
         users,
     )?);
@@ -425,10 +410,7 @@ introspection_client_secret_env = "MYCTX_INTROSPECT_SECRET"
             }),
         )
         .layer(middleware::from_fn_with_state(
-            SignInState {
-                config: cfg.clone(),
-                oauth: state.clone(),
-            },
+            sign_in_state(&options, state.clone()),
             bearer_auth_middleware,
         ));
 
@@ -724,29 +706,20 @@ async fn configured_introspection_url_may_be_private() -> anyhow::Result<()> {
     let addr = listener.local_addr()?;
     let server = tokio::spawn(async move { axum::serve(listener, idp).await });
 
-    let toml = format!(
-        r#"
-[server]
-public_base_url = "http://localhost:8090"
-
-[auth.provider]
-id = "oidc"
-issuer = "{issuer}"
-internal_url = "http://{addr}"
-client_id = "myctx-console"
-registration = "invite_only"
-
-[auth.external_as]
-scopes_supported = ["context:read"]
-required_scopes = ["context:read"]
-introspect = true
-introspection_url = "http://{addr}/introspect"
-introspection_client_id = "myctx-rs"
-introspection_client_secret_env = "MYCTX_INTROSPECT_SECRET"
-"#
+    let mut options = test_oauth_options(
+        PUBLIC_BASE_URL,
+        vec![ProviderOptions {
+            internal_url: Some(format!("http://{addr}").parse()?),
+            ..test_provider("oidc", issuer)?
+        }],
     );
-    let mut secrets = minimal_secrets();
-    secrets.introspection_client_secret = Some(SecretString::from("introspect-sec"));
+    options.external_as = ExternalAsOptions {
+        introspect: true,
+        introspection_url: Some(format!("http://{addr}/introspect").parse()?),
+        introspection_client_id: Some("myctx-rs".to_owned()),
+        introspection_client_secret: Some(SecretString::from("introspect-sec")),
+        ..options.external_as
+    };
     let user = UserIdentity {
         issuer: myctx_types::StoredOidcIssuer::try_new(issuer)?,
         subject: myctx_types::OidcSubject::try_new("alice")?,
@@ -762,19 +735,15 @@ introspection_client_secret_env = "MYCTX_INTROSPECT_SECRET"
             merged_into_user_id: None,
         },
     };
-    let cfg = Arc::new(Config::from_toml_and_secrets(&toml, secrets)?);
     let state = Arc::new(OAuthState::with_test_users(
-        oauth_options(&cfg),
+        options.clone(),
         lazy_pools()?,
         vec![user],
     )?);
     let app = Router::new()
         .route("/mcp", get(|| async {}))
         .layer(middleware::from_fn_with_state(
-            SignInState {
-                config: cfg.clone(),
-                oauth: state.clone(),
-            },
+            sign_in_state(&options, state.clone()),
             bearer_auth_middleware,
         ));
     let now = Timestamp::now().as_second();
@@ -838,28 +807,17 @@ async fn external_as_group_gate_jit_and_verified_email_guard() -> anyhow::Result
     let addr = listener.local_addr()?;
     let server_task = tokio::spawn(async move { axum::serve(listener, mock_rauthy).await });
 
-    let toml = format!(
-        r#"
-[server]
-public_base_url = "http://localhost:8090"
-
-[auth.provider]
-id = "rauthy"
-issuer = "{public_issuer}"
-internal_url = "http://{addr}"
-client_id = "myctx-console"
-forward_public_host = true
-registration = "group"
-groups_claim = "realm_access.roles"
-allowed_groups = ["myctx"]
-
-[auth.external_as]
-provider = "rauthy"
-scopes_supported = ["openid", "groups", "context:read", "context:write"]
-required_scopes = ["context:read"]
-"#
+    let options = test_oauth_options(
+        PUBLIC_BASE_URL,
+        vec![ProviderOptions {
+            internal_url: Some(format!("http://{addr}").parse()?),
+            forward_public_host: true,
+            registration: ProviderRegistrationMode::Group,
+            groups_claim: "realm_access.roles".to_owned(),
+            allowed_groups: vec!["myctx".to_owned()],
+            ..test_provider("rauthy", public_issuer)?
+        }],
     );
-    let cfg = Arc::new(Config::from_toml_and_secrets(&toml, minimal_secrets())?);
     let initial_users = vec![UserIdentity {
         issuer: myctx_types::StoredOidcIssuer::try_new(public_issuer)?,
         subject: myctx_types::OidcSubject::try_new("sub-alice")?,
@@ -876,7 +834,7 @@ required_scopes = ["context:read"]
         },
     }];
     let state = Arc::new(OAuthState::with_test_users(
-        oauth_options(&cfg),
+        options.clone(),
         lazy_pools()?,
         initial_users,
     )?);
@@ -888,10 +846,7 @@ required_scopes = ["context:read"]
             }),
         )
         .layer(middleware::from_fn_with_state(
-            SignInState {
-                config: cfg.clone(),
-                oauth: state.clone(),
-            },
+            sign_in_state(&options, state.clone()),
             bearer_auth_middleware,
         ));
 
@@ -1054,29 +1009,24 @@ async fn external_as_default_scopes_stock_idp_and_no_escalation() -> anyhow::Res
     let addr = listener.local_addr()?;
     let server_task = tokio::spawn(async move { axum::serve(listener, mock_rauthy).await });
 
-    let toml = format!(
-        r#"
-[server]
-public_base_url = "http://localhost:8090"
-
-[auth.provider]
-id = "rauthy"
-issuer = "{public_issuer}"
-internal_url = "http://{addr}"
-client_id = "myctx-console"
-forward_public_host = true
-registration = "group"
-groups_claim = "groups"
-allowed_groups = ["family"]
-
-[auth.external_as]
-provider = "rauthy"
-scopes_supported = ["openid", "email", "groups"]
-required_scopes = ["openid", "email", "groups"]
-default_scopes = ["context:read", "context:write", "vault:read", "vault:write", "sharing:write"]
-"#
+    let mut options = test_oauth_options(
+        PUBLIC_BASE_URL,
+        vec![ProviderOptions {
+            internal_url: Some(format!("http://{addr}").parse()?),
+            forward_public_host: true,
+            registration: ProviderRegistrationMode::Group,
+            allowed_groups: vec!["family".to_owned()],
+            ..test_provider("rauthy", public_issuer)?
+        }],
     );
-    let cfg = Arc::new(Config::from_toml_and_secrets(&toml, minimal_secrets())?);
+    options.external_as.required_scopes = scopes("openid email groups");
+    options.external_as.default_scopes = EffectiveScopes::from_scopes([
+        AuthScope::ContextRead,
+        AuthScope::ContextWrite,
+        AuthScope::VaultRead,
+        AuthScope::VaultWrite,
+        AuthScope::SharingWrite,
+    ])?;
     let initial_users = vec![UserIdentity {
         issuer: myctx_types::StoredOidcIssuer::try_new(public_issuer)?,
         subject: myctx_types::OidcSubject::try_new("sub-alice")?,
@@ -1093,7 +1043,7 @@ default_scopes = ["context:read", "context:write", "vault:read", "vault:write", 
         },
     }];
     let state = Arc::new(OAuthState::with_test_users(
-        oauth_options(&cfg),
+        options.clone(),
         lazy_pools()?,
         initial_users,
     )?);
@@ -1105,10 +1055,7 @@ default_scopes = ["context:read", "context:write", "vault:read", "vault:write", 
             ),
         )
         .layer(middleware::from_fn_with_state(
-            SignInState {
-                config: cfg.clone(),
-                oauth: state.clone(),
-            },
+            sign_in_state(&options, state.clone()),
             bearer_auth_middleware,
         ));
 
@@ -1326,49 +1273,37 @@ async fn console_bff_sessions_fresh_auth_link_unlink_bcl_and_invites() -> anyhow
         );
     let task = tokio::spawn(async move { axum::serve(listener, idp_app).await });
 
-    let toml = format!(
-        r#"
-[server]
-public_base_url = "http://localhost:8090"
-
-[[auth.providers]]
-id = "rauthy"
-display_name = "Rauthy"
-issuer = "{issuer1}"
-client_id = "lc-p1"
-scopes = ["openid", "profile", "email", "groups"]
-registration = "group"
-allowed_groups = ["myctx"]
-backchannel_logout = true
-rp_initiated_logout = true
-
-[[auth.providers]]
-id = "second"
-display_name = "Second"
-issuer = "{issuer2}"
-client_id = "lc-p2"
-registration = "invite_only"
-
-[auth.external_as]
-provider = "rauthy"
-
-[auth.sessions]
-idle_ttl = "1h"
-absolute_ttl = "24h"
-eligibility_recheck_ttl = "10m"
-fresh_auth_ttl = "5m"
-"#
+    let mut options = test_oauth_options(
+        PUBLIC_BASE_URL,
+        vec![
+            ProviderOptions {
+                client_id: "lc-p1".to_owned(),
+                scopes: scopes("openid profile email groups"),
+                registration: ProviderRegistrationMode::Group,
+                allowed_groups: vec!["myctx".to_owned()],
+                backchannel_logout: true,
+                rp_initiated_logout: true,
+                ..test_provider("rauthy", &issuer1)?
+            },
+            ProviderOptions {
+                display_name: "Second".to_owned(),
+                client_id: "lc-p2".to_owned(),
+                ..test_provider("second", &issuer2)?
+            },
+        ],
     );
-    let cfg = Arc::new(Config::from_toml_and_secrets(&toml, minimal_secrets())?);
+    options.sessions = SessionOptions {
+        idle_ttl: Duration::from_hours(1),
+        absolute_ttl: Duration::from_hours(24),
+        eligibility_recheck_ttl: Duration::from_mins(10),
+        fresh_auth_ttl: Duration::from_mins(5),
+    };
     let state = Arc::new(OAuthState::with_test_users(
-        oauth_options(&cfg),
+        options.clone(),
         lazy_pools()?,
         Vec::new(),
     )?);
-    let sign_in = SignInState {
-        config: cfg.clone(),
-        oauth: state.clone(),
-    };
+    let sign_in = sign_in_state(&options, state.clone());
     let app = router(sign_in.clone()).merge(invite_router(sign_in));
 
     // 1. Login with group membership -> creates durable session cookie `lc_session=lc_ws_...`.
@@ -2175,17 +2110,8 @@ async fn oidc_discovery_blocks_redirects_oversized_and_bad_jwks() -> anyhow::Res
     let l1 = TcpListener::bind("127.0.0.1:0").await?;
     let a1 = l1.local_addr()?;
     let t1 = tokio::spawn(async move { axum::serve(l1, redir_app).await });
-    let toml = format!(
-        r#"
-[server]
-public_base_url = "http://localhost:8090"
-[auth.provider]
-issuer = "http://{a1}"
-client_id = "lc"
-"#
-    );
-    let cfg = Config::from_toml_and_secrets(&toml, minimal_secrets())?;
-    let err = probe_oidc_provider_discovery_and_jwks(&oauth_options(&cfg).providers[0])
+    let provider = test_provider("default", &format!("http://{a1}"))?;
+    let err = probe_oidc_provider_discovery_and_jwks(&provider)
         .await
         .err()
         .context("expected redirect failure")?;
@@ -2259,23 +2185,7 @@ async fn jwks_slow_refresh_for_unknown_kid_does_not_block_cached_kid_reads() -> 
 
     let server_task = tokio::spawn(async move { axum::serve(listener, mock_idp).await });
 
-    let toml = format!(
-        r#"
-[server]
-public_base_url = "http://localhost:8090"
-
-[auth.provider]
-id = "rauthy"
-issuer = "{issuer}"
-client_id = "myctx-console"
-
-[auth.external_as]
-provider = "rauthy"
-scopes_supported = ["openid", "context:read"]
-required_scopes = ["context:read"]
-"#
-    );
-    let cfg = Arc::new(Config::from_toml_and_secrets(&toml, minimal_secrets())?);
+    let options = test_oauth_options(PUBLIC_BASE_URL, vec![test_provider("rauthy", &issuer)?]);
 
     let now = Timestamp::now().as_second();
     let users = vec![UserIdentity {
@@ -2294,7 +2204,7 @@ required_scopes = ["context:read"]
         },
     }];
     let state = Arc::new(OAuthState::with_test_users(
-        oauth_options(&cfg),
+        options.clone(),
         lazy_pools()?,
         users,
     )?);
@@ -2304,10 +2214,7 @@ required_scopes = ["context:read"]
             get(|Extension(u): Extension<AuthUser>| async move { u.db_role.to_string() }),
         )
         .layer(middleware::from_fn_with_state(
-            SignInState {
-                config: cfg.clone(),
-                oauth: state.clone(),
-            },
+            sign_in_state(&options, state.clone()),
             bearer_auth_middleware,
         ));
 
@@ -2453,22 +2360,8 @@ async fn sign_in_works_soon_after_a_late_start_of_the_provider() -> anyhow::Resu
         }),
     );
     let server = tokio::spawn(async move { axum::serve(listener, provider).await });
-    let toml = format!(
-        r#"
-[server]
-public_base_url = "http://localhost:8090"
-
-[auth.provider]
-id = "rauthy"
-issuer = "{issuer}"
-client_id = "myctx-console"
-
-[auth.external_as]
-provider = "rauthy"
-"#
-    );
-    let config = Config::from_toml_and_secrets(&toml, minimal_secrets())?;
-    let state = OAuthState::with_test_users(oauth_options(&config), lazy_pools()?, Vec::new())?;
+    let options = test_oauth_options(PUBLIC_BASE_URL, vec![test_provider("rauthy", &issuer)?]);
+    let state = OAuthState::with_test_users(options, lazy_pools()?, Vec::new())?;
 
     assert!(state.authorization_server_issuer().await.is_err());
     // Requests that anyone can send must not reach the provider each time.

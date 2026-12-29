@@ -3,10 +3,10 @@ use std::time::Duration;
 use axum::http::HeaderMap;
 use cookie::time::Duration as CookieDuration;
 use cookie::{Cookie, SameSite};
-use myctx_config::Config;
 use myctx_oauth::AUTH_TX_TTL;
 
 use crate::http_util::extract_cookie;
+use crate::options::HttpOptions;
 
 const INVITE_CSRF_TTL: Duration = Duration::from_secs(600);
 
@@ -44,36 +44,34 @@ impl AuthCookie {
             .to_string()
     }
 
-    pub fn read<'a>(self, config: &Config, headers: &'a HeaderMap) -> Option<&'a str> {
-        extract_cookie(headers, self.name(is_https(config)))
+    pub fn read<'a>(self, options: &HttpOptions, headers: &'a HeaderMap) -> Option<&'a str> {
+        extract_cookie(headers, self.name(is_https(options)))
     }
 
     /// The `Set-Cookie` value that stores `value` in the browser.
-    pub fn set(self, config: &Config, value: &str) -> String {
+    pub fn set(self, options: &HttpOptions, value: &str) -> String {
         let max_age = match self {
-            Self::WebSession => config.auth.sessions.absolute_ttl,
+            Self::WebSession => options.session_absolute_ttl,
             Self::AuthTx => AUTH_TX_TTL,
             Self::InviteCsrf => INVITE_CSRF_TTL,
         };
-        self.build(is_https(config), value, max_age)
+        self.build(is_https(options), value, max_age)
     }
 
     /// The `Set-Cookie` value that removes the cookie.
-    pub fn clear(self, config: &Config) -> String {
-        self.build(is_https(config), "", Duration::ZERO)
+    pub fn clear(self, options: &HttpOptions) -> String {
+        self.build(is_https(options), "", Duration::ZERO)
     }
 }
 
-fn is_https(config: &Config) -> bool {
-    config
-        .server
-        .public_base_url_trimmed()
-        .starts_with("https://")
+fn is_https(options: &HttpOptions) -> bool {
+    options.public_base_url.starts_with("https://")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{test_oauth_options, test_options, test_provider};
 
     #[test]
     fn auth_cookie_builds_exact_security_attributes_for_http_and_https() {
@@ -100,5 +98,24 @@ mod tests {
             https_clear,
             "__Host-lc_invite_csrf=; HttpOnly; SameSite=Lax; Secure; Path=/; Max-Age=0"
         );
+    }
+
+    #[test]
+    fn a_session_cookie_lasts_as_long_as_the_session() -> anyhow::Result<()> {
+        let set = |cookie: AuthCookie, address: &str| {
+            let provider = test_provider("rauthy", "https://id.example.com")?;
+            let options = test_options(&test_oauth_options(address, vec![provider]));
+            anyhow::Ok(cookie.set(&options, "abc"))
+        };
+        assert_eq!(
+            set(AuthCookie::WebSession, "https://ctx.example.com")?,
+            "__Host-lc_session=abc; HttpOnly; SameSite=Lax; Secure; Path=/; Max-Age=90000"
+        );
+        assert_eq!(
+            set(AuthCookie::WebSession, "http://localhost:8090")?,
+            "lc_session=abc; HttpOnly; SameSite=Lax; Path=/; Max-Age=90000"
+        );
+        assert!(set(AuthCookie::InviteCsrf, "http://localhost:8090")?.ends_with("Max-Age=600"));
+        Ok(())
     }
 }

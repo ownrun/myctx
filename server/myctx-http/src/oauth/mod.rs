@@ -10,7 +10,6 @@ use axum::{
     Json, Router,
     routing::{get, post},
 };
-use myctx_config::Config;
 use myctx_core::format_ts;
 use myctx_oauth::broker::{
     AccessTokenVerifyError, CallbackError, CallbackQuery, CallbackRedirectError, InviteError,
@@ -24,12 +23,10 @@ use subtle::ConstantTimeEq as _;
 use crate::cookies::AuthCookie;
 use crate::error::HttpError as _;
 use crate::http_util::{add_no_store_headers, escape_html};
+use crate::options::HttpOptions;
 
-mod options;
 #[cfg(test)]
 mod tests;
-
-pub use self::options::oauth_options;
 
 const MAX_INVITE_BODY_BYTES: usize = 4 * 1024;
 const MAX_BCL_BODY_BYTES: usize = 16 * 1024;
@@ -40,7 +37,7 @@ const PUBLIC_MCP_BODY_TIMEOUT: Duration = Duration::from_secs(2);
 /// What the routes of sign-in and the check of tokens share.
 #[derive(Clone)]
 pub struct SignInState {
-    pub config: Arc<Config>,
+    pub options: Arc<HttpOptions>,
     pub oauth: Arc<OAuthState>,
 }
 
@@ -79,7 +76,7 @@ pub fn invite_router(state: SignInState) -> Router {
 
 /// Axum middleware enforcing external-AS Bearer JWT auth on `/mcp` and injecting `AuthUser`.
 pub async fn bearer_auth_middleware(
-    State(SignInState { config, oauth }): State<SignInState>,
+    State(SignInState { options, oauth }): State<SignInState>,
     mut req: Request,
     next: Next,
 ) -> Response {
@@ -99,7 +96,7 @@ pub async fn bearer_auth_middleware(
         .map(str::to_owned);
 
     let Some(token) = token else {
-        if config.server.public_tool_list
+        if options.public_tool_list
             && req.method() == Method::POST
             && !req.headers().contains_key(header::AUTHORIZATION)
             && let Some(req) = public_mcp_request(req).await
@@ -107,7 +104,7 @@ pub async fn bearer_auth_middleware(
             // No AuthUser is attached, so a tool handler would still return an error.
             return next.run(req).await;
         }
-        return unauthorized_response(&config);
+        return unauthorized_response(&options);
     };
 
     match verify_access_token_detailed(&oauth, &token).await {
@@ -127,11 +124,11 @@ pub async fn bearer_auth_middleware(
             detail,
         }) => {
             tracing::debug!(error = %detail, "bearer token rejected due to insufficient_scope");
-            insufficient_scope_response(&config, &required_scopes)
+            insufficient_scope_response(&options, &required_scopes)
         }
         Err(AccessTokenVerifyError::InvalidToken(err)) => {
             tracing::debug!(error = %err, "bearer token rejected");
-            unauthorized_response(&config)
+            unauthorized_response(&options)
         }
     }
 }
@@ -163,16 +160,16 @@ async fn public_mcp_request(req: Request) -> Option<Request> {
 
 /// Format the RFC 9728 / RFC 6750 initial `401 WWW-Authenticate` challenge header value.
 /// Advertises `required_scopes` (initial scopes), NOT the full `scopes_supported` list.
-pub fn www_authenticate_header(config: &Config) -> String {
-    let base = config.server.public_base_url_trimmed();
-    let scopes = config.auth.external_as.required_scopes_param();
+pub fn www_authenticate_header(options: &HttpOptions) -> String {
+    let base = &options.public_base_url;
+    let scopes = options.external_as.required_scopes.join(" ");
     format!(
         r#"Bearer realm="myctx", resource_metadata="{base}/.well-known/oauth-protected-resource/mcp", scope="{scopes}""#
     )
 }
 
-fn unauthorized_response(config: &Config) -> Response {
-    let www_auth = www_authenticate_header(config);
+fn unauthorized_response(options: &HttpOptions) -> Response {
+    let www_auth = www_authenticate_header(options);
     let mut resp = (
         StatusCode::UNAUTHORIZED,
         Json(serde_json::json!({
@@ -202,8 +199,8 @@ fn access_denied_response(description: &str) -> Response {
     resp
 }
 
-fn insufficient_scope_response(config: &Config, required_scopes: &str) -> Response {
-    let base = config.server.public_base_url_trimmed();
+fn insufficient_scope_response(options: &HttpOptions, required_scopes: &str) -> Response {
+    let base = &options.public_base_url;
     let www_auth = format!(
         r#"Bearer realm="myctx", resource_metadata="{base}/.well-known/oauth-protected-resource/mcp", error="insufficient_scope", scope="{required_scopes}""#
     );
@@ -233,9 +230,8 @@ struct ProtectedResourceMetadata {
 }
 
 async fn protected_resource_metadata(
-    State(SignInState { config, oauth }): State<SignInState>,
+    State(SignInState { options, oauth }): State<SignInState>,
 ) -> Response {
-    let ext = &config.auth.external_as;
     let issuer = match oauth.authorization_server_issuer().await {
         Ok(Some(issuer)) => issuer,
         Ok(None) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
@@ -246,9 +242,9 @@ async fn protected_resource_metadata(
         }
     };
     let body = ProtectedResourceMetadata {
-        resource: config.server.mcp_resource_uri(),
+        resource: options.mcp_resource.clone(),
         authorization_servers: vec![issuer],
-        scopes_supported: ext.scopes_supported.clone(),
+        scopes_supported: options.external_as.scopes_supported.clone(),
         bearer_methods_supported: vec!["header"],
         resource_name: "myctx",
     };
@@ -262,11 +258,11 @@ async fn protected_resource_metadata(
 // ============================================================================
 
 async fn oauth_callback(
-    State(SignInState { config, oauth }): State<SignInState>,
+    State(SignInState { options, oauth }): State<SignInState>,
     headers: HeaderMap,
     Query(q): Query<CallbackQuery>,
 ) -> Response {
-    let cookie = AuthCookie::AuthTx.read(&config, &headers);
+    let cookie = AuthCookie::AuthTx.read(&options, &headers);
     let user_agent = headers
         .get(header::USER_AGENT)
         .and_then(|v| v.to_str().ok());
@@ -275,7 +271,7 @@ async fn oauth_callback(
             let mut resp = redirect_see_other(&sign_in.return_to);
             if let Some(token) = sign_in.session_token
                 && let Ok(value) =
-                    HeaderValue::from_str(&AuthCookie::WebSession.set(&config, &token))
+                    HeaderValue::from_str(&AuthCookie::WebSession.set(&options, &token))
             {
                 resp.headers_mut().append(header::SET_COOKIE, value);
             }
@@ -297,7 +293,7 @@ async fn oauth_callback(
             error_html_response(err.status_code(), title, &err.to_string())
         }
     };
-    let clear_tx_cookie = AuthCookie::AuthTx.clear(&config);
+    let clear_tx_cookie = AuthCookie::AuthTx.clear(&options);
     if let Ok(val) = HeaderValue::from_str(&clear_tx_cookie) {
         resp.headers_mut().append(header::SET_COOKIE, val);
     }
@@ -373,7 +369,7 @@ async fn backchannel_logout(
 // ============================================================================
 
 async fn invite_get(
-    State(SignInState { config, oauth }): State<SignInState>,
+    State(SignInState { options, oauth }): State<SignInState>,
     Path(token): Path<String>,
 ) -> Response {
     let trimmed = token.trim();
@@ -446,7 +442,7 @@ async fn invite_get(
             "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'",
         ),
     );
-    if let Ok(val) = HeaderValue::from_str(&AuthCookie::InviteCsrf.set(&config, &csrf_token)) {
+    if let Ok(val) = HeaderValue::from_str(&AuthCookie::InviteCsrf.set(&options, &csrf_token)) {
         resp.headers_mut().append(header::SET_COOKIE, val);
     }
     add_no_store_headers(&mut resp);
@@ -461,11 +457,11 @@ struct InviteAcceptForm {
 }
 
 async fn invite_accept(
-    State(SignInState { config, oauth }): State<SignInState>,
+    State(SignInState { options, oauth }): State<SignInState>,
     headers: HeaderMap,
     Form(form): Form<InviteAcceptForm>,
 ) -> Response {
-    let clear_csrf = AuthCookie::InviteCsrf.clear(&config);
+    let clear_csrf = AuthCookie::InviteCsrf.clear(&options);
     let attach_clear = |mut resp: Response| -> Response {
         if let Ok(val) = HeaderValue::from_str(&clear_csrf) {
             resp.headers_mut().append(header::SET_COOKIE, val);
@@ -497,7 +493,7 @@ async fn invite_accept(
             "Missing CSRF token.",
         ));
     };
-    let Some(cookie_csrf) = AuthCookie::InviteCsrf.read(&config, &headers) else {
+    let Some(cookie_csrf) = AuthCookie::InviteCsrf.read(&options, &headers) else {
         return attach_clear(error_html_response(
             StatusCode::BAD_REQUEST,
             "Invalid invite request",
@@ -547,7 +543,7 @@ async fn invite_accept(
         )),
         Ok(start) => {
             let mut resp = redirect_found(&start.authorize_url);
-            let set_tx_cookie = AuthCookie::AuthTx.set(&config, &start.tx_token);
+            let set_tx_cookie = AuthCookie::AuthTx.set(&options, &start.tx_token);
             if let Ok(val) = HeaderValue::from_str(&set_tx_cookie) {
                 resp.headers_mut().append(header::SET_COOKIE, val);
             }
@@ -571,18 +567,17 @@ async fn invite_accept(
 /// Render the self-contained HTML provider-chooser page for `/login` when multiple
 /// OIDC providers are configured and `?provider=` was omitted.
 pub fn render_web_provider_chooser_response(
-    config: &Config,
+    options: &HttpOptions,
     return_to: &str,
     fresh: bool,
 ) -> Response {
     let safe_return = sanitize_web_return_to(return_to);
-    let options: Vec<(String, String)> = config
-        .auth
-        .providers()
+    let choices: Vec<(String, String)> = options
+        .providers
         .iter()
         .map(|p| {
             let mut ser = url::form_urlencoded::Serializer::new(String::new());
-            ser.append_pair("provider", p.id_str());
+            ser.append_pair("provider", p.id.as_str());
             if safe_return != "/" {
                 ser.append_pair("return_to", &safe_return);
             }
@@ -596,7 +591,7 @@ pub fn render_web_provider_chooser_response(
     provider_chooser_html_response(
         "Sign in to myctx",
         "Choose an identity provider to sign in to the myctx console.",
-        &options,
+        &choices,
     )
 }
 

@@ -8,7 +8,7 @@ mod upload;
 use std::sync::Arc;
 
 use axum::Router;
-use axum::extract::DefaultBodyLimit;
+use axum::extract::{DefaultBodyLimit, FromRef};
 use axum::handler::Handler;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
@@ -28,6 +28,20 @@ use crate::http_util::escape_html;
 /// Multipart framing & form field overhead added on top of `files.max_blob_bytes` (`1 MiB`).
 const MULTIPART_OVERHEAD_BYTES: usize = 1_048_576;
 
+/// What the handlers of the links need. Most take only the files.
+#[derive(Clone)]
+struct LinksState {
+    files: Arc<FilesState>,
+    /// The address of the server without a slash at the end. Uploads of a browser have to come from there.
+    public_base_url: Arc<str>,
+}
+
+impl FromRef<LinksState> for Arc<FilesState> {
+    fn from_ref(state: &LinksState) -> Self {
+        state.files.clone()
+    }
+}
+
 /// Mount all server-owned mobile & programmatic file routes:
 /// - `GET` / `HEAD /f/raw`: streaming delivery for programs, with the link token in `Authorization` (no `Origin`;
 ///   `Range`/`206` for stored blobs, `200` no-`Range` for legacy `BYTEA`)
@@ -35,18 +49,22 @@ const MULTIPART_OVERHEAD_BYTES: usize = 1_048_576;
 /// - `POST /u/{tok}`: 2-phase locked streaming multipart upload (bounded `DefaultBodyLimit::max(max_blob_bytes + 1 MiB)`)
 /// - `PUT /u/{tok}/raw`: programmatic upload capped by the streaming reader (no `Origin`)
 /// - `/u/{tok}/multipart/*`: 5 resumable S3 multipart upload endpoints (init, parts, status, complete, abort)
-pub fn router(state: Arc<FilesState>) -> Router {
-    let (standard, multipart_part) = split_routers(state);
+pub fn router(files: Arc<FilesState>, public_base_url: &str) -> Router {
+    let (standard, multipart_part) = split_routers(files, public_base_url);
     standard.merge(multipart_part)
 }
 
 /// Split file gateway routes into `(standard_routes, multipart_part_route)` so callers such as
 /// `server.rs` can attach an extended timeout (`>= max(file_request_timeout, 360s)`) to
 /// `PUT /u/{tok}/multipart/{upload_id}/parts/{part_number}` without extending non-part routes.
-pub fn split_routers(state: Arc<FilesState>) -> (Router, Router) {
-    let max_body_bytes = usize::try_from(state.config.files.max_blob_bytes)
+pub fn split_routers(files: Arc<FilesState>, public_base_url: &str) -> (Router, Router) {
+    let max_body_bytes = usize::try_from(files.transfers.options().max_blob_bytes)
         .unwrap_or(usize::MAX)
         .saturating_add(MULTIPART_OVERHEAD_BYTES);
+    let state = LinksState {
+        files,
+        public_base_url: public_base_url.into(),
+    };
     let upload_post = post_upload_file.layer(DefaultBodyLimit::max(max_body_bytes));
 
     // Raw Body streams enforce file limits as they read. Only the multipart
