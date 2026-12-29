@@ -1,6 +1,6 @@
 use axum::body::Body;
 use axum::http::{StatusCode, header};
-use myctx_console_api::content::UpdateContentDocumentRequest;
+use myctx_console_api::records::UpdateContentDocumentRequest;
 use uuid::Uuid;
 
 use super::*;

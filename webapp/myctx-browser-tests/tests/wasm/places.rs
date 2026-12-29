@@ -11,9 +11,9 @@ use myctx_browser_tests::fixtures::{
 };
 use myctx_browser_tests::{NameMatch, Page, PageGuard, RouteAction, WasmTestEnv};
 use myctx_console_api::OkResponse;
-use myctx_console_api::content::{
-    ContentDocumentSummary, OverdueTrashView, PrefixSummary, PrefixesResponse,
-    SharedRecordsResponse,
+use myctx_console_api::records::OverdueTrashView;
+use myctx_console_api::search::{
+    ContentDocumentSummary, PrefixSummary, PrefixesResponse, SharedRecordsResponse,
 };
 use myctx_types::{AclRole, RecordKind, RecordPrefix, RecordUuid, SpaceName, VersionUuid};
 use serde_json::json;

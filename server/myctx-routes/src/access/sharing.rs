@@ -5,12 +5,11 @@ use axum::Json;
 use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
 use myctx_access::sharing::{list_files_to_share, share_records, unshare_records};
-use myctx_console_api::OkResponse;
-use myctx_console_api::content::{
+use myctx_console_api::access::{
     ShareRecordsRequest, UnshareRecordsRequest, UnsharedFileView, UnsharedFilesQuery,
     UnsharedFilesResponse,
 };
-use myctx_console_api::endpoints;
+use myctx_console_api::{OkResponse, endpoints};
 use myctx_types::{CircleAccess, MAX_BULK_ARCHIVE_IDS, RecordUuid, ShareWith, UnshareWith};
 
 use super::views::record_ref;

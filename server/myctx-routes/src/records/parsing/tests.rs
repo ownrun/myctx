@@ -1,4 +1,4 @@
-use myctx_console_api::content::{DocumentDetailQuery, VersionDetailQuery};
+use myctx_console_api::records::{DocumentDetailQuery, VersionDetailQuery};
 use myctx_records::documents::compute_body_pagination;
 
 use super::*;

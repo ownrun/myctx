@@ -1,15 +1,13 @@
 use myctx_access::sharing::{CannotSee, RecordName};
 use myctx_access::{DocumentCircleRow, DocumentMemberRow, agents, approvals};
 use myctx_caller::ServiceError;
-use myctx_console_api::agents::{
+use myctx_console_api::access as wire;
+use myctx_console_api::access::{
     AgentApprovalView, AgentApprovalsResponse, AgentRecordView, AgentRecordsView, AgentTokenView,
-    AgentView, ChangeView, ChangedRecordView, InactiveAgentView, OpenQuestionView,
-    QuestionRecordView, QuestionView,
+    AgentView, ChangeView, ChangedRecordView, DocumentAccessSummary, DocumentCircleView,
+    DocumentMemberView, InactiveAgentView, OpenQuestionView, QuestionRecordView, QuestionView,
+    RecordAgentView, RecordReadView, RecordReader, RecordRef,
 };
-use myctx_console_api::content::{
-    DocumentAccessSummary, RecordAgentView, RecordReadView, RecordReader, RecordRef,
-};
-use myctx_console_api::{DocumentCircleView, DocumentMemberView, content as wire};
 use myctx_types::AUDIT_ACTOR_UI;
 
 pub fn document_member_view(row: DocumentMemberRow) -> DocumentMemberView {

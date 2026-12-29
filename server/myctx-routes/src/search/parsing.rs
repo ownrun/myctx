@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use myctx_console_api::content::SnippetSegment;
+use myctx_console_api::search::SnippetSegment;
 use myctx_search::documents::catalog::{ListingParams, OriginFilter};
 use myctx_search::documents::{DocumentSortOrder as SortOrder, MAX_EXPIRING_FILTER_DAYS};
 use myctx_types::{MAX_QUERY_CHARS, RecordKind, RecordPrefix, SourcePrefix, Tag};

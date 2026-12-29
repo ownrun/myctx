@@ -9,7 +9,7 @@ use myctx_browser_tests::fixtures::{
 };
 use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
 use myctx_console_api::OkResponse;
-use myctx_console_api::agents::{
+use myctx_console_api::access::{
     AgentLimitsRequest, AgentRecordView, AgentRecordsView, AgentTokenView, AgentView,
     InactiveAgentView, NewAgentDefaults, OpenQuestionView,
 };

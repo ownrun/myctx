@@ -1,5 +1,5 @@
 use leptos::prelude::*;
-use myctx_console_api::content::ContentOverviewResponse;
+use myctx_console_api::search::ContentOverviewResponse;
 use myctx_types::{
     DocumentSortOrder, OriginFilter, RecordPrefix, RecordUuid, SourcePrefix, SourceUuid, SpaceName,
 };
@@ -7,14 +7,14 @@ use myctx_types::{
 use super::auth_views::FlashBanner;
 use super::state::{ActivePage, AppState, SignedInSession};
 use crate::components::{CommandPalette, ShortcutsModal};
-use crate::pages::circles::{CirclesCoordinator, CirclesView};
+use crate::pages::access::circles::{CirclesCoordinator, CirclesView};
+use crate::pages::access::question::QuestionView;
 use crate::pages::documents::{DocumentReaderView, DocumentsView};
 use crate::pages::feed::{FeedRouteParams, FeedView};
 use crate::pages::files::{FilePageView, FilesFilter, FilesView};
-use crate::pages::question::QuestionView;
+use crate::pages::records::trash::TrashView;
 use crate::pages::settings::SettingsView;
 use crate::pages::shared::SharedView;
-use crate::pages::trash::TrashView;
 use crate::routes::{
     CircleRouteTarget, ConsoleRoute, DocPanel, FeedStatusFilter, FlashMessage, HistoryMode,
     SettingsRoute,

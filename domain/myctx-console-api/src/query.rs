@@ -1,11 +1,9 @@
 //! How the queries of [`crate::endpoints`] are written. The server reads them with `Deserialize`.
 
-use crate::agents::{AgentApprovalsQuery, AgentRecordsQuery};
-use crate::circles::CirclesListQuery;
-use crate::content::{
-    DocumentDetailQuery, DocumentsQuery, FileDownloadQuery, FilesQuery, OverviewQuery,
-    PrefixesQuery, SharedRecordsQuery, UnsharedFilesQuery, UploadFileQuery, VersionDetailQuery,
-};
+use crate::access::{AgentApprovalsQuery, AgentRecordsQuery, CirclesListQuery, UnsharedFilesQuery};
+use crate::records::{DocumentDetailQuery, VersionDetailQuery};
+use crate::search::{DocumentsQuery, FilesQuery, OverviewQuery, PrefixesQuery, SharedRecordsQuery};
+use crate::transfers::{FileDownloadQuery, UploadFileQuery};
 
 /// `None` stays out of the address.
 type Values = Vec<(&'static str, Option<String>)>;

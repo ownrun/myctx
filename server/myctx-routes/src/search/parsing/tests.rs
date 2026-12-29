@@ -1,7 +1,8 @@
-use myctx_console_api::content::{
-    DocumentDetailQuery, DocumentsQuery, FileDownloadQuery, FilesQuery, OriginFilter,
-    OverviewQuery, RecordKind, SnippetSegment, VersionDetailQuery,
+use myctx_console_api::records::{DocumentDetailQuery, RecordKind, VersionDetailQuery};
+use myctx_console_api::search::{
+    DocumentsQuery, FilesQuery, OriginFilter, OverviewQuery, SnippetSegment,
 };
+use myctx_console_api::transfers::FileDownloadQuery;
 use myctx_search::documents::DocumentSortOrder as SortOrder;
 use myctx_types::MAX_QUERY_CHARS;
 use rstest::rstest;
@@ -294,7 +295,7 @@ fn parse_sort_param_cases(
 fn axum_query_extractors_preserve_empty_string_and_truthy_bool_semantics() -> anyhow::Result<()> {
     use axum::extract::Query;
     use axum::http::Uri;
-    use myctx_console_api::circles::CirclesListQuery;
+    use myctx_console_api::access::CirclesListQuery;
     use myctx_types::{DocumentSortOrder, FileKind, OriginFilter, SourcePrefix, SpaceName};
 
     let uri = |s: &str| -> anyhow::Result<Uri> { Ok(s.parse::<Uri>()?) };

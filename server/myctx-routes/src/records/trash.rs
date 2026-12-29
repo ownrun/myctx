@@ -5,12 +5,11 @@ use axum::Json;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
 use myctx_caller::Caller;
-use myctx_console_api::OkResponse;
-use myctx_console_api::content::{
+use myctx_console_api::records::{
     ChangeRecordsRequest, DeleteNowRequest, DeleteRecordResponse, RestoreFromTrashRequest,
     VersionMutationRequest,
 };
-use myctx_console_api::endpoints;
+use myctx_console_api::{OkResponse, endpoints};
 use myctx_oauth::WebSessionUser;
 use myctx_records::trash;
 use myctx_types::AuditReason;

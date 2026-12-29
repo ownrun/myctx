@@ -143,7 +143,7 @@ where
     Ok(opt.unwrap_or_default())
 }
 
-fn deserialize_opt_iso_date<'de, D>(deserializer: D) -> Result<Option<Date>, D::Error>
+pub(crate) fn deserialize_opt_iso_date<'de, D>(deserializer: D) -> Result<Option<Date>, D::Error>
 where
     D: Deserializer<'de>,
 {

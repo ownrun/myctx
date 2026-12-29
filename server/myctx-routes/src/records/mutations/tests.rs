@@ -1,5 +1,5 @@
 use myctx_access::access_role;
-use myctx_console_api::content::{
+use myctx_console_api::records::{
     ChangeRecordsRequest, CreateDocumentLinkRequest, DeleteDocumentLinkRequest,
     DocumentLinkDirection,
 };

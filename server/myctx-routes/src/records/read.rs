@@ -4,10 +4,10 @@ use axum::extract::rejection::QueryRejection;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use myctx_caller::ServiceError;
-use myctx_console_api::content::{
+use myctx_console_api::endpoints;
+use myctx_console_api::records::{
     AttachedRecordView, ContentVersionDetailResponse, VersionDetailQuery,
 };
-use myctx_console_api::endpoints;
 use myctx_records::documents::{compute_body_pagination, history, open_document_version};
 use myctx_records::files::own_attached;
 

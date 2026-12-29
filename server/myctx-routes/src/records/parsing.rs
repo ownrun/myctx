@@ -1,4 +1,4 @@
-use myctx_console_api::content::{DocumentDetailQuery, VersionDetailQuery};
+use myctx_console_api::records::{DocumentDetailQuery, VersionDetailQuery};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedDetailParams {

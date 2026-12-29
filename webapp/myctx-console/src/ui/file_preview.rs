@@ -4,10 +4,12 @@ use std::sync::atomic::Ordering;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_console_api::content::{ContentFileTextResponse, ContentFileView, PreviewKind};
+use myctx_console_api::records::{ContentFileView, PreviewKind};
+use myctx_console_api::transfers::ContentFileTextResponse;
 use myctx_types::{PageNumber, VersionUuid};
 
-use crate::api::{ApiClientError, ConsoleApi, build_file_download_url};
+use crate::api::transfers::build_file_download_url;
+use crate::api::{ApiClientError, ConsoleApi};
 use crate::ui::copy_button::{CopyButton, CopyFeedback};
 use crate::ui::format::format_bytes;
 use crate::ui::hooks::{
@@ -376,7 +378,7 @@ fn wrap_gallery_index(current: usize, total: usize, forward: bool) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use myctx_console_api::content::{ContentFileView, PreviewKind};
+    use myctx_console_api::records::{ContentFileView, PreviewKind};
     use myctx_types::{RecordUuid, VersionUuid};
     use uuid::Uuid;
 

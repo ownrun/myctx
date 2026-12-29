@@ -1,5 +1,5 @@
 use myctx_access::MyCircleRow;
-use myctx_console_api::content::{
+use myctx_console_api::search::{
     CircleSummary, ContentDocumentLinkTarget, ContentDocumentLinkView,
     ContentDocumentRelationsResponse, ContentOverviewResponse, PrefixSummary, RelatedDocumentView,
     SpaceSummary, TagSummary,

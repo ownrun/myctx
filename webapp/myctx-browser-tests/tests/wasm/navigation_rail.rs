@@ -8,7 +8,7 @@ use myctx_browser_tests::fixtures::{
 };
 use myctx_browser_tests::{NameMatch, RouteAction, WasmTestEnv};
 use myctx_console_api::auth::{AuthAuditEntryView, AuthProvidersResponse};
-use myctx_console_api::content::ContentDocumentVersionsResponse;
+use myctx_console_api::records::ContentDocumentVersionsResponse;
 use myctx_types::{QuestionUuid, RecordUuid, SessionUuid};
 use serde_json::{Value, json};
 

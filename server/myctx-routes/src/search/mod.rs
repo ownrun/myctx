@@ -7,12 +7,12 @@ use axum::extract::rejection::QueryRejection;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use myctx_caller::ServiceError;
-use myctx_console_api::content::{
+use myctx_console_api::endpoints;
+use myctx_console_api::search::{
     ContentDocumentSummary, ContentDocumentsResponse, FileListEntry, FilesQuery, FilesResponse,
     OverviewQuery, PrefixesQuery, PrefixesResponse, SharedRecordsQuery, SharedRecordsResponse,
     SnippetSegment,
 };
-use myctx_console_api::endpoints;
 use myctx_oauth::WebSessionUser;
 use myctx_search::documents::catalog::ListingParams;
 use myctx_search::documents::{DocumentListRow, catalog, relations};

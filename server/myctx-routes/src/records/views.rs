@@ -1,4 +1,4 @@
-use myctx_console_api::content::{
+use myctx_console_api::records::{
     ContentDocumentVersionsResponse, ContentFileView, ContentVersionSummary, OverdueTrashView,
     TrashEntryView, TrashResponse, VersionContentsView,
 };

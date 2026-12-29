@@ -1,5 +1,5 @@
 use leptos::prelude::*;
-use myctx_console_api::content::{ContentDocumentDetailResponse, UpdateContentDocumentRequest};
+use myctx_console_api::records::{ContentDocumentDetailResponse, UpdateContentDocumentRequest};
 use myctx_types::{DocumentBody, RecordPrefix, RecordTitle, Tag, UploadFilename, ValidationError};
 
 use super::FilePage;
