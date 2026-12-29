@@ -1042,6 +1042,8 @@ These keep their names:
 - **One switch for mail and password managers.** Everybody who turned it on for mail would have shown all their logins with it.
 - **An approval for some time instead of a click for each secret.** One click would open many logins, and the person would no longer know which.
 
+<a name="replaced"></a>
+
 ## 10. Consequences
 
 - The access rules stay in PostgreSQL.
