@@ -75,7 +75,7 @@ fn plugins_handle(state: &ConsoleState) -> anyhow::Result<myctx_plugins::Plugins
         sync: Arc::new(PluginSyncEngine::new(
             test_sync_options(),
             lazy_pools(TEST_DB_URL)?,
-            state.blobs.clone(),
+            state.transfers.store().clone(),
             crate::test_support::test_plugins(),
         )),
     })

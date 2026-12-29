@@ -10,27 +10,78 @@ use myctx_db::from_sqlx;
 use myctx_types::{BlobError, BlobMeta, BlobPutResult, BlobRef, BoxFuture, Sha256Hex, VersionUuid};
 use tokio::io::{AsyncRead, AsyncReadExt as _};
 
+use crate::FileStore;
+
 /// The contents of one file, wherever they are.
 pub struct StoredFile {
     pub filename: String,
     pub mime_type: String,
-    pub store: Arc<dyn BlobStore>,
-    pub blob: BlobRef,
+    store: Arc<dyn BlobStore>,
+    blob: BlobRef,
     pub size_bytes: Option<i64>,
-    pub checksum: String,
+    checksum: String,
 }
 
 impl StoredFile {
+    pub(crate) fn new(
+        filename: String,
+        mime_type: String,
+        store: Arc<dyn BlobStore>,
+        blob: BlobRef,
+        size_bytes: Option<i64>,
+        checksum: String,
+    ) -> Self {
+        Self {
+            filename,
+            mime_type,
+            store,
+            blob,
+            size_bytes,
+            checksum,
+        }
+    }
+
+    /// The size that the database knows. Old rows can lack it.
+    pub fn known_size(&self) -> Option<u64> {
+        self.size_bytes.and_then(|size| size.try_into().ok())
+    }
+
+    /// `None` if the contents are gone. It asks the store only if the database does not know the size.
+    pub async fn total_size(&self) -> Result<Option<u64>, ServiceError> {
+        match self.known_size() {
+            Some(size) => Ok(Some(size)),
+            None => Ok(self.store.stat(&self.blob).await?.map(|m| m.size_bytes)),
+        }
+    }
+
+    /// The bytes from the first to the last, both included.
+    pub async fn open_range(&self, first: u64, last: u64) -> Result<BlobRangeStream, ServiceError> {
+        Ok(self
+            .store
+            .open_range(
+                &self.blob,
+                first,
+                Some(last),
+                self.known_size(),
+                Some(&self.checksum),
+            )
+            .await?)
+    }
+
+    /// All of it, checked against its size and checksum.
+    pub async fn open_all(&self) -> Result<BlobRangeStream, ServiceError> {
+        Ok(self
+            .store
+            .open_verified_full(&self.blob, self.known_size(), Some(&self.checksum))
+            .await?)
+    }
+
     /// Read all of it, or `None` if it is larger than `max_bytes`.
     pub async fn read_all(&self, max_bytes: u64) -> Result<Option<Vec<u8>>, ServiceError> {
-        let size = self.size_bytes.and_then(|size| u64::try_from(size).ok());
-        if size.is_some_and(|size| size > max_bytes) {
+        if self.known_size().is_some_and(|size| size > max_bytes) {
             return Ok(None);
         }
-        let source = self
-            .store
-            .open_verified_full(&self.blob, size, Some(&self.checksum))
-            .await?;
+        let source = self.open_all().await?;
         if source.total_size > max_bytes {
             return Ok(None);
         }
@@ -74,7 +125,7 @@ struct FoundContents {
 /// checked and logged each time. `None` means that the file is not visible or only links to another system.
 pub async fn find_contents(
     pools: &DbPools,
-    blobs: &Arc<dyn BlobStore>,
+    store: &FileStore,
     caller: &Caller,
     file_id: VersionUuid,
 ) -> Result<Option<StoredFile>, ServiceError> {
@@ -119,7 +170,7 @@ pub async fn find_contents(
     };
     let (store, blob): (Arc<dyn BlobStore>, _) = match uri {
         Some(uri) => (
-            Arc::clone(blobs),
+            Arc::clone(store.blobs()),
             BlobRef::parse(&uri).ok_or_else(|| {
                 ServiceError::Internal(anyhow::anyhow!("invalid address of contents {checksum}"))
             })?,
@@ -138,14 +189,9 @@ pub async fn find_contents(
             )
         }
     };
-    Ok(Some(StoredFile {
-        filename,
-        mime_type,
-        store,
-        blob,
-        size_bytes,
-        checksum,
-    }))
+    Ok(Some(StoredFile::new(
+        filename, mime_type, store, blob, size_bytes, checksum,
+    )))
 }
 
 /// Older versions kept small files in the database. Read them like any other store, under the

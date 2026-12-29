@@ -141,7 +141,6 @@ question = "How do I find it? This includes the lists of documents and files."
 never_knows = "How it is changed"
 uses = [
   "myctx-access",
-  "myctx-blobs",
   "myctx-caller",
   "myctx-db",
   "myctx-keyfiles",
@@ -164,7 +163,6 @@ question = "Which systems is a person connected to, and what goes in and out?"
 never_knows = "Any single system"
 uses = [
   "myctx-access",
-  "myctx-blobs",
   "myctx-caller",
   "myctx-db",
   "myctx-plugin-api",
@@ -182,7 +180,6 @@ never_knows = "SQL, keys and stored secrets"
 uses = [
   "myctx-access",
   "myctx-auth",
-  "myctx-blobs",
   "myctx-caller",
   "myctx-console-api",
   "myctx-plugins",
@@ -199,7 +196,6 @@ question = "What can an assistant do?"
 never_knows = "SQL, keys and stored secrets"
 uses = [
   "myctx-access",
-  "myctx-blobs",
   "myctx-caller",
   "myctx-plugins",
   "myctx-records",

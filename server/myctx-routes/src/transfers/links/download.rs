@@ -54,11 +54,7 @@ async fn serve_link(
 ) -> Response {
     // The link gives no right of its own. PostgreSQL decides again, also whether an approval is still in force.
     let file_id = cap.file_id;
-    let contents = match state
-        .transfers
-        .find_contents(&state.blobs, &cap.caller, file_id)
-        .await
-    {
+    let contents = match state.transfers.find_contents(&cap.caller, file_id).await {
         Ok(Some(contents)) => contents,
         // Never leak cross-space existence or privilege details on download
         Ok(_) | Err(ServiceError::Tool { .. }) => {

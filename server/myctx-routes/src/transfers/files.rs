@@ -308,7 +308,7 @@ async fn get_api_content_file(
     // A link to another system has no contents to send.
     let stored = state
         .transfers
-        .find_contents(&state.blobs, &caller, contents.version_id)
+        .find_contents(&caller, contents.version_id)
         .await?
         .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "File not found."))?;
     let blob = ManagedBlob::of(&stored);
@@ -367,7 +367,7 @@ pub async fn text_of_contents(
     file: &FileContents,
 ) -> Result<Option<ContentsText>, ServiceError> {
     let _permit = state.transfers.acquire().await?;
-    match read_text(&state.search, &state.blobs, caller, file).await? {
+    match read_text(&state.search, &state.transfers, caller, file).await? {
         Ok(text) => {
             return Ok(Some(ContentsText {
                 text,
@@ -384,7 +384,7 @@ pub async fn text_of_contents(
     }
     let stored = state
         .transfers
-        .find_contents(&state.blobs, caller, file.version_id)
+        .find_contents(caller, file.version_id)
         .await?;
     let Some(stored) = stored else {
         return Ok(None);

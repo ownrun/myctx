@@ -360,7 +360,6 @@ recipients = [{recipients_toml}]
         "raw age private identities must be dropped from RuntimeSecrets after boot"
     );
     let s3_config = Arc::new(s3_config_mut);
-    let blobs: Arc<dyn BlobStore> = registry.clone();
     let s3_oauth = Arc::new(OAuthState::new(
         oauth_options(&s3_config),
         env.pools.clone(),
@@ -375,7 +374,6 @@ recipients = [{recipients_toml}]
         pools: env.pools.clone(),
         oauth: s3_oauth.clone(),
         files: s3_files,
-        blobs,
         plugins: None,
     })?;
     let s3_server_task = tokio::spawn(async move {

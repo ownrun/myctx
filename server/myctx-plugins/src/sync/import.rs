@@ -16,10 +16,11 @@ use myctx_records::imports::{
     remember_import, saved_messages, update_import,
 };
 use myctx_records::quotas::{UploadTarget, upload_budget};
+use myctx_transfers::Staged;
 use myctx_transfers::upload::add_blob;
 use myctx_types::{
-    AuthScope, BlobPutResult, ExternalKey, MAX_THREAD_IMPORT_MESSAGES, PluginItem, PluginKind,
-    PluginUuid, RecordLevel, RecordPrefix, RecordUuid, SpaceName,
+    AuthScope, ExternalKey, MAX_THREAD_IMPORT_MESSAGES, PluginItem, PluginKind, PluginUuid,
+    RecordLevel, RecordPrefix, RecordUuid, SpaceName,
 };
 use sqlx::Row;
 
@@ -274,8 +275,8 @@ impl PluginSyncEngine {
         };
         let blob = match bytes {
             Some(bytes) => Some(
-                self.blobs
-                    .put(Box::pin(Cursor::new(bytes)), self.options.max_blob_bytes)
+                self.store
+                    .stage(Box::pin(Cursor::new(bytes)), self.options.max_blob_bytes)
                     .await?,
             ),
             None => None,
@@ -511,7 +512,7 @@ pub(super) struct StagedFile {
     messages: Vec<usize>,
     text: String,
     /// `None` if the file stays in the other system.
-    blob: Option<BlobPutResult>,
+    blob: Option<Staged>,
 }
 
 /// Query imported-document counts and up to 5 most recent active imported documents per plugin
@@ -828,7 +829,7 @@ pub(super) async fn add_file_contents(
 ) -> Result<(), ServiceError> {
     // Two imports with the same files must lock them in the same order.
     let mut blobs: Vec<_> = files.iter().filter_map(|file| file.blob.as_ref()).collect();
-    blobs.sort_by(|a, b| a.sha256_hex.as_str().cmp(b.sha256_hex.as_str()));
+    blobs.sort_by(|a, b| a.sha256_hex().as_str().cmp(b.sha256_hex().as_str()));
     for blob in blobs {
         add_blob(tx, blob).await?;
     }
@@ -862,7 +863,7 @@ impl StagedDraft {
                 filename: &file.filename,
                 mime_type: file.mime_type,
                 description: file.description,
-                checksum: file.blob.as_ref().map(|blob| &blob.sha256_hex),
+                checksum: file.blob.as_ref().map(Staged::sha256_hex),
                 external_uri: self.external_uri.as_deref(),
                 text: &file.text,
             };
@@ -881,7 +882,7 @@ impl StagedDraft {
             .files
             .iter()
             .flat_map(|file| {
-                let contents = file.blob.as_ref().map(|blob| &blob.sha256_hex);
+                let contents = file.blob.as_ref().map(Staged::sha256_hex);
                 let messages = file.messages.iter();
                 let messages = messages.filter_map(|place| self.messages.get(*place));
                 messages.map(move |message| (contents, &message.key))
@@ -899,7 +900,8 @@ mod tests {
     use anyhow::Context as _;
     use myctx_db::db::DbPools;
     use myctx_schema_tests::isolated;
-    use myctx_types::{BlobRef, EffectiveScopes, Sha256Hex, UserId};
+    use myctx_transfers::test_support::staged;
+    use myctx_types::{EffectiveScopes, Sha256Hex, UserId};
     use sqlx::types::Uuid;
 
     use super::super::item::name_item;
@@ -957,12 +959,6 @@ mod tests {
             .fetch_one(&db.admin)
             .await?;
             let checksum = Sha256Hex::try_new("a".repeat(64))?;
-            let blob = BlobPutResult {
-                blob_ref: BlobRef::LocalSha256(checksum.clone()),
-                sha256_hex: checksum,
-                size_bytes: 5,
-                stored_size_bytes: None,
-            };
             let key = ExternalKey::try_new(format!("email:{}:{}", plugin.simple(), "0".repeat(24)))?;
             let mail = |is_conversation| anyhow::Ok(NewDocument {
                 space: SpaceName::try_new("dad")?,
@@ -988,7 +984,7 @@ mod tests {
                         description: "Email attachment",
                         messages: vec![0],
                         text: String::new(),
-                        blob: Some(blob.clone()),
+                        blob: Some(staged(checksum.clone(), 5)),
                     }],
                     not_allowed: Vec::new(),
                 },
@@ -1005,7 +1001,7 @@ mod tests {
                 Ok(pools.begin_write_tx(&caller).await?)
             };
             let mut upload = begin(mom).await?;
-            add_blob(&mut upload, &blob).await?;
+            add_blob(&mut upload, &staged(checksum.clone(), 5)).await?;
             let mut import = begin(dad).await?;
             let (uploaded, imported) = tokio::time::timeout(Duration::from_secs(20), async {
                 tokio::join!(

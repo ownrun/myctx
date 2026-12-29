@@ -24,7 +24,6 @@ pub fn app_with(env: &TestServer, config: Arc<Config>) -> Result<Router> {
         pools: env.pools.clone(),
         oauth: env.oauth.clone(),
         files: env.files.clone(),
-        blobs: env.blobs.clone(),
         plugins: Some(PluginsHandle {
             sync: env.sync_engine.clone(),
         }),

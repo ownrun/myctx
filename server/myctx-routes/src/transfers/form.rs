@@ -2,7 +2,6 @@ use axum::extract::Multipart;
 use axum::extract::multipart::{Field, MultipartError, MultipartRejection};
 use axum::http::StatusCode;
 use bytes::Bytes;
-use myctx_blobs::BlobStore;
 use myctx_caller::ServiceError;
 use myctx_console_api::transfers::NewFileDetails;
 use myctx_records::files::place::UploadPlace;
@@ -10,7 +9,8 @@ use myctx_records::quotas::UploadBudget;
 use myctx_transfers::security::{
     extract_and_validate_filename, format_bytes, resolve_and_enforce_upload_policy, sniff_mime,
 };
-use myctx_types::{AuditReason, BlobPutResult, BlobRef, DocumentBody, UploadFilename};
+use myctx_transfers::{FileStore, Staged};
+use myctx_types::{AuditReason, DocumentBody, UploadFilename};
 use tokio_util::io::StreamReader;
 
 use super::upload::file_details;
@@ -117,20 +117,20 @@ async fn read_multipart_file_prefix(
 
 /// Stream a file field into the store with bounded memory. Stops reading if the store fails.
 async fn stage_multipart_file_field(
-    blobs: &dyn BlobStore,
+    store: &FileStore,
     prefix: Vec<u8>,
     hit_eof: bool,
     mut field: Field<'_>,
     max_bytes: u64,
-) -> Result<BlobPutResult, ServiceError> {
+) -> Result<Staged, ServiceError> {
     if hit_eof {
-        return Ok(blobs
-            .put(Box::pin(std::io::Cursor::new(prefix)), max_bytes)
-            .await?);
+        return store
+            .stage(Box::pin(std::io::Cursor::new(prefix)), max_bytes)
+            .await;
     }
     let (tx, mut rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(4);
     let reader = StreamReader::new(futures_util::stream::poll_fn(move |cx| rx.poll_recv(cx)));
-    let put_fut = blobs.put(Box::pin(reader), max_bytes);
+    let stage_fut = store.stage(Box::pin(reader), max_bytes);
 
     let pump_fut = async move {
         let mut streamed_bytes = prefix.len() as u64;
@@ -196,9 +196,9 @@ async fn stage_multipart_file_field(
         Ok(())
     };
 
-    let (pump_res, put_res) = tokio::join!(pump_fut, put_fut);
+    let (pump_res, stage_res) = tokio::join!(pump_fut, stage_fut);
     pump_res?;
-    Ok(put_res?)
+    stage_res
 }
 
 /// Filename and MIME resolution policy applied to the multipart `file` field.
@@ -214,7 +214,7 @@ pub enum UploadMimePolicy {
 
 /// Caller policy for [`parse_and_stage_multipart_upload`].
 pub struct MultipartUploadOpts<'a> {
-    pub blobs: &'a dyn BlobStore,
+    pub store: &'a FileStore,
     pub budget: UploadBudget,
     pub max_bytes: u64,
     pub mime_policy: UploadMimePolicy,
@@ -238,7 +238,7 @@ pub struct ParsedUpload {
     pub reason: Option<String>,
     /// Where the file goes, if the form had details for it.
     pub place: Option<UploadPlace>,
-    pub staged: BlobPutResult,
+    pub staged: Staged,
 }
 
 fn parse_details(text: &str) -> Result<NewFileDetails, ServiceError> {
@@ -406,7 +406,7 @@ pub async fn parse_and_stage_multipart_upload(
                     )?;
 
                     let staged =
-                        stage_multipart_file_field(opts.blobs, prefix, hit_eof, field, max_bytes)
+                        stage_multipart_file_field(opts.store, prefix, hit_eof, field, max_bytes)
                             .await?;
 
                     file = Some(ParsedUpload {
@@ -430,18 +430,8 @@ pub async fn parse_and_stage_multipart_upload(
     .await;
 
     if let Err(err) = loop_res {
-        // Nothing refers to the staged file yet. Other stores name it by its contents, so it can belong to another upload.
-        if let Some(ParsedUpload {
-            staged:
-                BlobPutResult {
-                    blob_ref: blob_ref @ BlobRef::StoreV1 { .. },
-                    ..
-                },
-            ..
-        }) = &file
-            && let Err(err) = opts.blobs.delete(blob_ref).await
-        {
-            tracing::warn!(error = %err, "failed to delete staged blob");
+        if let Some(ParsedUpload { staged, .. }) = file {
+            opts.store.discard(staged).await;
         }
         return Err(crate::transfers::upload_stream_error(
             opts.budget,

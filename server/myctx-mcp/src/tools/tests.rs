@@ -4,6 +4,7 @@ use anyhow::Context as _;
 use myctx_blobs::BlobStore;
 use myctx_caller::{AuthUser, Caller, ErrorCode, ServiceError};
 use myctx_db::db::DbPools;
+use myctx_transfers::FileStore;
 use myctx_types::{AuthScope, DbRole, EffectiveScopes, RecordKind, UserId};
 use sqlx::postgres::PgPoolOptions;
 use uuid::Uuid;
@@ -32,9 +33,8 @@ pub fn deps_with(pools: &DbPools, blobs: Arc<dyn BlobStore>) -> ToolDeps {
         transfers: Arc::new(FileTransfers::new(
             Arc::new(myctx_transfers::test_support::test_options()),
             pools.clone(),
-            None,
+            FileStore::new(blobs),
         )),
-        blobs,
         plugins: None,
     }
 }

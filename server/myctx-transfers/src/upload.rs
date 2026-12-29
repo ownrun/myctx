@@ -1,6 +1,3 @@
-use std::sync::Arc;
-
-use myctx_blobs::BlobStore;
 use myctx_caller::{AuthUser, Caller, ServiceError};
 use myctx_db::Keys;
 use myctx_db::db::DbPools;
@@ -12,10 +9,10 @@ use myctx_records::quotas::check_upload;
 use myctx_types::{AuditReason, BlobPutResult, DocumentBody, UploadFilename, VersionUuid};
 use uuid::Uuid;
 
-use crate::FileTransfers;
 use crate::error::{UploadError, UploadErrorCode};
 use crate::multipart::acquire_upload_advisory_lock;
 use crate::security::{extract_and_validate_filename, format_bytes, resolve_upload_mime};
+use crate::{FileTransfers, Staged};
 
 /// A file for the MCP `upload_file` tool, with its contents in memory.
 #[derive(Debug, Clone)]
@@ -38,7 +35,7 @@ pub async fn commit_direct_upload(
     FileTransfers { pools, .. }: &FileTransfers,
     caller: &Caller,
     new: NewContents,
-    staged: BlobPutResult,
+    staged: Staged,
 ) -> Result<UploadedFileResult, ServiceError> {
     commit_upload(pools, caller, new, staged, UploadOrigin::Direct).await
 }
@@ -71,7 +68,7 @@ pub(crate) async fn commit_upload(
     pools: &DbPools,
     caller: &Caller,
     new: NewContents,
-    staged: BlobPutResult,
+    staged: Staged,
     origin: UploadOrigin,
 ) -> Result<UploadedFileResult, ServiceError> {
     let keys = pools.keys().clone();
@@ -105,7 +102,7 @@ async fn publish_multipart_upload(
             "Upload session is no longer publishable.",
         ));
     }
-    let published = publish_version(tx, new, staged, version, keys)
+    let published = publish_version(tx, new, Staged(staged), version, keys)
         .await
         .map_err(UploadError::App)?;
     sqlx::query("SELECT context.note_upload_published($1, $2)")
@@ -119,7 +116,7 @@ async fn publish_multipart_upload(
 async fn publish_upload(
     tx: &mut UserTx,
     new: NewContents,
-    staged: BlobPutResult,
+    staged: Staged,
     origin: UploadOrigin,
     keys: &Keys,
 ) -> Result<UploadedFileResult, ServiceError> {
@@ -135,7 +132,7 @@ async fn publish_upload(
 
 /// Record contents that a store has just written. Do this before anything that locks or saves a record, or two
 /// transactions can wait for each other. With several blobs, go in the order of their checksums.
-pub async fn add_blob(tx: &mut UserTx, blob: &BlobPutResult) -> Result<(), ServiceError> {
+pub async fn add_blob(tx: &mut UserTx, Staged(blob): &Staged) -> Result<(), ServiceError> {
     let size = i64::try_from(blob.size_bytes)
         .map_err(|_out_of_range| ServiceError::PayloadTooLarge("File is too large.".into()))?;
     sqlx::query("SELECT context.add_blob($1, $2, $3)")
@@ -151,18 +148,18 @@ pub async fn add_blob(tx: &mut UserTx, blob: &BlobPutResult) -> Result<(), Servi
 async fn publish_version(
     tx: &mut UserTx,
     new: NewContents,
-    staged: BlobPutResult,
+    staged: Staged,
     version: VersionUuid,
     keys: &Keys,
 ) -> Result<UploadedFileResult, ServiceError> {
     add_blob(tx, &staged).await?;
+    let Staged(staged) = staged;
     add_contents(tx, new, version, staged.sha256_hex, staged.size_bytes, keys).await
 }
 
 /// Store a direct (in-memory) file upload for the MCP `upload_file` tool.
 pub async fn store_direct_upload(
     transfers: &FileTransfers,
-    blobs: &Arc<dyn BlobStore>,
     auth: &AuthUser,
     req: DirectUploadRequest,
 ) -> Result<UploadedFileResult, ServiceError> {
@@ -199,8 +196,9 @@ pub async fn store_direct_upload(
         size_bytes,
     )
     .await?;
-    let staged = blobs
-        .put(Box::pin(std::io::Cursor::new(req.bytes)), effective_max)
+    let staged = transfers
+        .store
+        .stage(Box::pin(std::io::Cursor::new(req.bytes)), effective_max)
         .await?;
 
     let result = commit_direct_upload(
@@ -230,12 +228,15 @@ pub async fn store_direct_upload(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use anyhow::Context as _;
     use myctx_blobs::LocalPlaintextBlobStore;
     use myctx_types::{AuthScope, DbRole, EffectiveScopes};
     use sqlx::postgres::PgPoolOptions;
 
     use super::*;
+    use crate::FileStore;
     use crate::options::FileOptions;
     use crate::test_support::test_options;
 
@@ -272,7 +273,7 @@ mod tests {
             ),
             db_role: DbRole::parse("alice")?,
         };
-        let transfers = FileTransfers::new(Arc::new(options), pools, None);
+        let transfers = FileTransfers::new(Arc::new(options), pools, FileStore::new(blobs.clone()));
         Ok((transfers, blobs, auth, root))
     }
 
@@ -280,12 +281,10 @@ mod tests {
     async fn store_direct_upload_validates_inputs_before_touching_db_or_blobs() -> anyhow::Result<()>
     {
         let (transfers, local_blobs, auth, _root) = dummy_env()?;
-        let blobs: Arc<dyn BlobStore> = local_blobs.clone();
 
         // 1. Empty bytes -> 400 BadRequest
         let err = store_direct_upload(
             &transfers,
-            &blobs,
             &auth,
             DirectUploadRequest {
                 place: PlaceRequest::default(),
@@ -305,7 +304,6 @@ mod tests {
         // 2. Oversized bytes (> max_direct_upload_bytes) -> 413 PayloadTooLarge
         let err = store_direct_upload(
             &transfers,
-            &blobs,
             &auth,
             DirectUploadRequest {
                 place: PlaceRequest::default(),
@@ -325,7 +323,6 @@ mod tests {
         // 3. Traversal-only / empty filename -> 400 BadRequest
         let err = store_direct_upload(
             &transfers,
-            &blobs,
             &auth,
             DirectUploadRequest {
                 place: PlaceRequest::default(),
@@ -345,7 +342,6 @@ mod tests {
         // 4. Invalid explicit MIME type -> 400 BadRequest
         let err = store_direct_upload(
             &transfers,
-            &blobs,
             &auth,
             DirectUploadRequest {
                 place: PlaceRequest::default(),
@@ -364,7 +360,6 @@ mod tests {
 
         let result = store_direct_upload(
             &transfers,
-            &blobs,
             &auth,
             DirectUploadRequest {
                 place: PlaceRequest::default(),

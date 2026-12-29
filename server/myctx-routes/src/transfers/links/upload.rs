@@ -8,13 +8,14 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 use bytes::Bytes;
 use futures_util::StreamExt;
-use myctx_blobs::BlobStore;
 use myctx_caller::ServiceError;
 use myctx_records::files::contents::UploadedFileResult;
 use myctx_records::quotas::{UploadBudget, upload_budget};
-use myctx_transfers::ReservedUpload;
-use myctx_transfers::{extract_and_validate_filename, format_bytes, resolve_upload_mime};
-use myctx_types::{BlobPutResult, DocumentBody, MimeType, UploadFilename};
+use myctx_transfers::{
+    FileStore, ReservedUpload, Staged, extract_and_validate_filename, format_bytes,
+    resolve_upload_mime,
+};
+use myctx_types::{DocumentBody, MimeType, UploadFilename};
 use serde::Deserialize;
 use tokio_util::io::StreamReader;
 
@@ -38,13 +39,13 @@ pub struct RawUploadQuery {
 }
 
 pub async fn parse_and_stage_gateway_multipart(
-    blobs: &dyn BlobStore,
+    store: &FileStore,
     multipart: Multipart,
     budget: UploadBudget,
     max_bytes: u64,
 ) -> Result<ParsedUpload, ServiceError> {
     let opts = MultipartUploadOpts {
-        blobs,
+        store,
         budget,
         max_bytes,
         mime_policy: UploadMimePolicy::SniffedAllowlist,
@@ -180,7 +181,7 @@ code{{font-family:ui-monospace,SFMono-Regular,monospace;font-size:.84rem}}
 /// (e.g., `curl -X PUT --data-binary @scan.pdf -H "X-Filename: scan.pdf"`).
 ///
 /// Rejects any request carrying a browser `Origin` header (`403`), streams bytes in O(1) RAM
-/// into `BlobStore::put`, and returns
+/// into the store, and returns
 /// `201 Created` JSON metadata.
 pub async fn put_upload_raw(
     State(state): State<Arc<FilesState>>,
@@ -304,7 +305,7 @@ async fn upload_from_link(
     let limit = budget.file_limit(maximum);
     let (file, default_reason) = match input {
         LinkBody::Form(multipart) => (
-            parse_and_stage_gateway_multipart(state.blobs.as_ref(), multipart, budget, maximum)
+            parse_and_stage_gateway_multipart(state.transfers.store(), multipart, budget, maximum)
                 .await?,
             "Mobile file upload",
         ),
@@ -315,7 +316,7 @@ async fn upload_from_link(
             description,
         } => {
             let (filename, mime_type, staged) = stage_raw_body_stream(
-                state.blobs.as_ref(),
+                state.transfers.store(),
                 body,
                 filename.as_str(),
                 mime_type.as_deref(),
@@ -359,15 +360,15 @@ fn map_body_stream_error(err: axum::Error, max_bytes: u64) -> ServiceError {
     ServiceError::BadRequest(format!("Upload stream interrupted: {err}"))
 }
 
-/// Stream a raw HTTP request `Body` (`PUT /u/{tok}/raw`) into `BlobStore::put` (O(1) RAM)
+/// Stream a raw HTTP request `Body` (`PUT /u/{tok}/raw`) into the store (O(1) RAM)
 /// Rejects 0-byte bodies (`400`) and bodies exceeding `max_bytes` (`413`).
 pub async fn stage_raw_body_stream(
-    blobs: &dyn BlobStore,
+    store: &FileStore,
     body: Body,
     filename: &str,
     explicit_mime: Option<&str>,
     max_bytes: u64,
-) -> Result<(String, String, BlobPutResult), ServiceError> {
+) -> Result<(String, String, Staged), ServiceError> {
     let mut stream = body.into_data_stream();
 
     // Read >= 12 bytes first to reject 0-byte uploads and sniff magic bytes cleanly.
@@ -404,24 +405,24 @@ pub async fn stage_raw_body_stream(
     let filename = UploadFilename::try_with_mime(filename, &resolved_mime)?.into_inner();
 
     if hit_eof {
-        let put = blobs
-            .put(Box::pin(std::io::Cursor::new(prefix)), max_bytes)
+        let staged = store
+            .stage(Box::pin(std::io::Cursor::new(prefix)), max_bytes)
             .await?;
-        return Ok((filename, resolved_mime, put));
+        return Ok((filename, resolved_mime, staged));
     }
 
-    let staged = spill_raw_stream_to_blob_store(blobs, prefix, stream, max_bytes).await?;
+    let staged = stage_rest_of_stream(store, prefix, stream, max_bytes).await?;
     Ok((filename, resolved_mime, staged))
 }
 
-async fn spill_raw_stream_to_blob_store(
-    blobs: &dyn BlobStore,
+async fn stage_rest_of_stream(
+    store: &FileStore,
     prefix: Vec<u8>,
     stream: axum::body::BodyDataStream,
     max_bytes: u64,
-) -> Result<BlobPutResult, ServiceError> {
+) -> Result<Staged, ServiceError> {
     // Stream directly via StreamReader so any mid-stream transport or LengthLimitError
-    // propagates as an io::Error into `blobs.put` (aborting & unlinking the `.part` file
+    // propagates as an io::Error into `stage` (aborting & unlinking the `.part` file
     // immediately instead of committing a partial orphan blob on EOF).
     let captured_err: Arc<std::sync::Mutex<Option<ServiceError>>> =
         Arc::new(std::sync::Mutex::new(None));
@@ -447,15 +448,15 @@ async fn spill_raw_stream_to_blob_store(
     let combined = futures_util::stream::iter([Ok(Bytes::from(prefix))]).chain(tail);
     let reader = StreamReader::new(combined);
 
-    match blobs.put(Box::pin(reader), max_bytes).await {
-        Ok(put) => Ok(put),
-        Err(put_err) => {
+    match store.stage(Box::pin(reader), max_bytes).await {
+        Ok(staged) => Ok(staged),
+        Err(stage_err) => {
             if let Ok(mut guard) = captured_err.lock()
                 && let Some(stream_err) = guard.take()
             {
                 return Err(stream_err);
             }
-            Err(put_err.into())
+            Err(stage_err)
         }
     }
 }

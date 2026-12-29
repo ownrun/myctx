@@ -6,11 +6,9 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
 use futures_util::StreamExt as _;
-use myctx_blobs::BlobStore;
 use myctx_caller::ServiceError;
 use myctx_transfers::download::StoredFile;
 use myctx_transfers::{FileTransfers, TransferSlot};
-use myctx_types::BlobRef;
 use tokio::io::{AsyncRead, AsyncReadExt as _};
 use tokio_util::io::ReaderStream;
 use tracing::Instrument as _;
@@ -21,13 +19,8 @@ const DOWNLOAD_CHUNK_BYTES: usize = 64 * 1024;
 const DOWNLOAD_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 const SNIFF_BYTES: usize = 16;
 
-/// Authorized blob metadata. Legacy rows can lack a size or checksum.
-pub struct ManagedBlob<'a> {
-    store: &'a dyn BlobStore,
-    blob: &'a BlobRef,
-    size: Option<u64>,
-    checksum: Option<&'a str>,
-}
+/// The contents of a file that the caller may read, as an answer over HTTP.
+pub struct ManagedBlob<'a>(&'a StoredFile);
 
 /// A request prepared against the shared transfer budget.
 pub struct Download<'a>(DownloadKind<'a>);
@@ -63,27 +56,8 @@ impl<'a> Download<'a> {
 }
 
 impl<'a> ManagedBlob<'a> {
-    pub fn new(
-        store: &'a dyn BlobStore,
-        blob: &'a BlobRef,
-        size: Option<i64>,
-        checksum: &'a str,
-    ) -> Self {
-        Self {
-            store,
-            blob,
-            size: size.and_then(|n| n.try_into().ok()),
-            checksum: (!checksum.trim().is_empty()).then_some(checksum),
-        }
-    }
-
     pub fn of(file: &'a StoredFile) -> Self {
-        Self::new(
-            file.store.as_ref(),
-            &file.blob,
-            file.size_bytes,
-            &file.checksum,
-        )
+        Self(file)
     }
 
     /// A HEAD request needs a slot only for a legacy metadata lookup.
@@ -95,7 +69,7 @@ impl<'a> ManagedBlob<'a> {
         sniff: bool,
     ) -> Result<Download<'h>, ServiceError> {
         if is_head {
-            let permit = if self.size.is_none() {
+            let permit = if self.0.known_size().is_none() {
                 Some(transfers.acquire().await?)
             } else {
                 None
@@ -106,16 +80,9 @@ impl<'a> ManagedBlob<'a> {
         }
     }
 
-    async fn total_size(&self) -> Result<Option<u64>, ServiceError> {
-        match self.size {
-            Some(size) => Ok(Some(size)),
-            None => Ok(self.store.stat(self.blob).await?.map(|m| m.size_bytes)),
-        }
-    }
-
     /// Read at most the requested prefix for a text preview, with the full length for truncation.
     pub async fn preview(&self, limit: usize) -> Result<Option<Vec<u8>>, ServiceError> {
-        let Some(total) = self.total_size().await? else {
+        let Some(total) = self.0.total_size().await? else {
             return Ok(None);
         };
         self.prefix(total, limit).await.map(Some)
@@ -126,10 +93,7 @@ impl<'a> ManagedBlob<'a> {
         if len == 0 {
             return Ok(Vec::new());
         }
-        let stream = self
-            .store
-            .open_range(self.blob, 0, Some(len - 1), self.size, self.checksum)
-            .await?;
+        let stream = self.0.open_range(0, len - 1).await?;
         let mut bytes = Vec::with_capacity(len as usize);
         stream.reader.take(len).read_to_end(&mut bytes).await?;
         Ok(bytes)
@@ -142,7 +106,7 @@ impl<'a> ManagedBlob<'a> {
         request: Download<'_>,
         apply: impl FnOnce(&mut HeaderMap, u64, Option<&[u8]>),
     ) -> Result<Option<Response>, ServiceError> {
-        let Some(total) = self.total_size().await? else {
+        let Some(total) = self.0.total_size().await? else {
             return Ok(None);
         };
         let DownloadKind::Get {
@@ -176,16 +140,8 @@ impl<'a> ManagedBlob<'a> {
             None
         };
         let mut stream = match range {
-            Some((start, end, _)) => {
-                self.store
-                    .open_range(self.blob, start, Some(end), self.size, self.checksum)
-                    .await?
-            }
-            None => {
-                self.store
-                    .open_verified_full(self.blob, self.size, self.checksum)
-                    .await?
-            }
+            Some((start, end, _)) => self.0.open_range(start, end).await?,
+            None => self.0.open_all().await?,
         };
         if sniff && !separate {
             prefix = Some(read_sniff_prefix(&mut stream.reader).await?);

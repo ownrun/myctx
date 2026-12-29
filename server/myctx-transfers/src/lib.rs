@@ -9,6 +9,7 @@ pub mod multipart;
 pub mod options;
 pub mod security;
 mod state;
+mod store;
 #[cfg(any(test, feature = "test-util"))]
 pub mod test_support;
 pub mod upload;
@@ -23,7 +24,7 @@ pub use multipart::{
     MultipartCaller, MultipartInitInput, MultipartInitResponse, MultipartPartResponse,
     MultipartStatusResponse, MultipartSweepStats, UploadCompletion,
 };
-use myctx_blobs::{BlobError, BlobStore, StoreRegistry};
+use myctx_blobs::{BlobError, StoreRegistry};
 use myctx_caller::{Caller, ServiceError};
 use myctx_db::db::DbPools;
 use myctx_records::Records;
@@ -35,6 +36,7 @@ pub use security::{
     resolve_upload_mime, sniff_mime,
 };
 pub use state::{FilesState, LinkMultipartInput, ReservedUpload};
+pub use store::{FileStore, Staged};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 pub use upload::{
     DirectUploadRequest, commit_direct_upload, commit_multipart_upload, store_direct_upload,
@@ -51,12 +53,13 @@ pub struct TransferSlot {
 /// Shared transfer budget, store registry and resumable upload locks for the
 /// file gateway, web console and background sweeper.
 ///
-/// Routes and tools hold it and cannot reach the database in it. So they can only call its methods and the functions
-/// that take it.
+/// Routes and tools hold it and cannot reach the database or the stores in it. So they can only call its methods and
+/// the functions that take it.
 pub struct FileTransfers {
     options: Arc<FileOptions>,
     pools: DbPools,
     records: Records,
+    store: FileStore,
     registry: Option<Arc<StoreRegistry>>,
     transfer_semaphore: Arc<Semaphore>,
     in_process_locks: Mutex<HashMap<UploadUuid, Weak<tokio::sync::Mutex<()>>>>,
@@ -77,9 +80,24 @@ impl std::fmt::Debug for FileTransfers {
 }
 
 impl FileTransfers {
-    pub fn new(
+    /// Without uploads in parts and without the check of the stores on this machine.
+    pub fn new(options: Arc<FileOptions>, pools: DbPools, store: FileStore) -> Self {
+        Self::with(options, pools, store, None)
+    }
+
+    pub fn with_registry(
         options: Arc<FileOptions>,
         pools: DbPools,
+        registry: Arc<StoreRegistry>,
+    ) -> Self {
+        let store = FileStore::new(registry.clone());
+        Self::with(options, pools, store, Some(registry))
+    }
+
+    fn with(
+        options: Arc<FileOptions>,
+        pools: DbPools,
+        store: FileStore,
         registry: Option<Arc<StoreRegistry>>,
     ) -> Self {
         let transfer_semaphore = Arc::new(Semaphore::new(options.max_concurrent_transfers.max(1)));
@@ -87,6 +105,7 @@ impl FileTransfers {
             options,
             records: Records::new(pools.clone()),
             pools,
+            store,
             registry,
             transfer_semaphore,
             in_process_locks: Mutex::new(HashMap::new()),
@@ -106,14 +125,18 @@ impl FileTransfers {
         &self.records
     }
 
+    /// To save new contents or throw them away. Only [`download::find_contents`] reads from it.
+    pub fn store(&self) -> &FileStore {
+        &self.store
+    }
+
     /// [`download::find_contents`] for routes and tools.
     pub async fn find_contents(
         &self,
-        blobs: &Arc<dyn BlobStore>,
         caller: &Caller,
         file_id: VersionUuid,
     ) -> Result<Option<StoredFile>, ServiceError> {
-        download::find_contents(&self.pools, blobs, caller, file_id).await
+        download::find_contents(&self.pools, &self.store, caller, file_id).await
     }
 
     /// Whether the stores on this machine work. Nobody gets the stores themselves, because they hold their keys.

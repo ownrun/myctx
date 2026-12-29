@@ -69,10 +69,12 @@ struct FoundCrate {
     gives_database: Vec<(String, PathBuf)>,
 }
 
-/// Whoever holds one of these can use the database or its keys, also without a dependency on `myctx-db`. The keys of
-/// the file stores count too.
-const DATABASE: [&str; 11] = [
+/// Whoever holds one of these can use the database or its keys, also without a dependency on `myctx-db`. The file
+/// stores and their keys count too, because a store does not check who reads. All names that end with `BlobStore` belong
+/// to them.
+const DATABASE: [&str; 12] = [
     "DbPools",
+    "EncryptedStore",
     "Keys",
     "PgConnection",
     "PgPool",
@@ -263,7 +265,7 @@ fn without_tests(source: &str) -> String {
         .collect()
 }
 
-/// The public fields, types and functions that hand out the database or its keys. To take them is fine, because routes
+/// The public fields, types and functions that hand out the database, the file stores or their keys. To take them is fine, because routes
 /// and tools have none to give. This finds mistakes, not code that hides them, for example in an enum or behind an
 /// alias.
 fn gives_database(code: &str) -> Vec<String> {
@@ -308,10 +310,13 @@ fn gives_database(code: &str) -> Vec<String> {
                 if gives.contains("From<") {
                     receiver
                 } else {
-                    gives
+                    // Whoever implements a store hands out none.
+                    gives.trim_end_matches("BlobStore")
                 }
             } else if item.starts_with("pub use ")
-                && ["myctx_db", "sqlx"].iter().any(|all| item.contains(all))
+                && ["myctx_blobs", "myctx_db", "sqlx"]
+                    .iter()
+                    .any(|all| item.contains(all))
             {
                 return Some(item);
             } else if item.starts_with("pub struct ") {
@@ -321,7 +326,7 @@ fn gives_database(code: &str) -> Vec<String> {
             };
             given
                 .split(|c: char| !c.is_alphanumeric() && c != '_')
-                .any(|word| DATABASE.contains(&word))
+                .any(|word| DATABASE.contains(&word) || word.ends_with("BlobStore"))
                 .then_some(item)
         })
         .collect()
@@ -871,6 +876,11 @@ fn changes_are_found(#[case] code: &str, #[case] expected: &[&str]) {
 )]
 #[case::connection("pub async fn connection(&self) -> PoolConnection<Postgres> {", true)]
 #[case::stores("pub fn registry(&self) -> Option<&Arc<StoreRegistry>> {", true)]
+#[case::contents_of_all_files("pub blobs: Arc<dyn BlobStore>,", true)]
+#[case::one_store("pub fn s3(&self) -> Option<Arc<S3EncryptedBlobStore>> {", true)]
+#[case::all_of_the_stores("pub use myctx_blobs::*;", true)]
+#[case::own_store("impl BlobStore for DatabaseContents {", false)]
+#[case::as_ref_of_a_store("impl AsRef<dyn BlobStore> for Files {", true)]
 #[case::keys_of_a_store("pub keys: Arc<StoreKeyRuntime>,", true)]
 #[case::whole_crate("pub use sqlx;", true)]
 #[case::glob("pub use myctx_db::*;", true)]

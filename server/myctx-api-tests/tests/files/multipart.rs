@@ -9,8 +9,8 @@ use http::{StatusCode, header};
 use myctx_admin::blobs::{VerifyBlobsOptions, run_keys_drain_uploads, run_verify_blobs_encrypted};
 use myctx_auth::OAuthState;
 use myctx_blobs::MockS3Server;
+use myctx_blobs::StoreRegistry;
 use myctx_blobs::maintenance::run_keys_init_encrypted;
-use myctx_blobs::{BlobStore, StoreRegistry};
 use myctx_caller::{Caller, ServiceError};
 use myctx_config::{Config, S3Credentials, S3StoreCliConfig, StoreSecrets};
 use myctx_db::db::DbPools;
@@ -193,7 +193,6 @@ recipients = ["{pub1}", "{pub_recovery}"]
     cfg_mut.secrets.drop_private_keys();
     let config = Arc::new(cfg_mut);
 
-    let blobs: Arc<dyn BlobStore> = registry.clone();
     let oauth = Arc::new(OAuthState::new(oauth_options(&config), env.pools.clone())?);
     let files = Arc::new(FilesState::with_registry(
         Arc::new(file_options(&config)),
@@ -206,7 +205,6 @@ recipients = ["{pub1}", "{pub_recovery}"]
         pools: env.pools.clone(),
         oauth,
         files,
-        blobs,
         plugins: None,
     })?;
 

@@ -15,7 +15,7 @@ use myctx_access::Access;
 use myctx_auth::db::{NewWebSession, create_web_session};
 use myctx_auth::{OAuthState, generate_random_token};
 use myctx_blobs::test_helpers::TestTempDir;
-use myctx_blobs::{BlobStore, LocalPlaintextBlobStore, encode_hex_lower};
+use myctx_blobs::{BlobStore, encode_hex_lower};
 use myctx_caller::Caller;
 use myctx_config::{Config, EmbeddingBackend, RuntimeSecrets, S3Credentials, StoreSecrets};
 use myctx_db::Keys;
@@ -391,7 +391,7 @@ max_initial_messages = 25
         let sync_engine = Arc::new(PluginSyncEngine::new(
             sync_options(&config),
             pools.clone(),
-            blobs.clone(),
+            files.transfers.store().clone(),
             mock_plugins(),
         ));
         let http = Client::builder()
@@ -717,9 +717,8 @@ max_initial_messages = 25
             transfers: Arc::new(FileTransfers::new(
                 Arc::new(file_options(&config)),
                 self.pools.clone(),
-                None,
+                self.files.transfers.store().clone(),
             )),
-            blobs: Arc::new(LocalPlaintextBlobStore::open(self.blob_dir.clone())?),
             plugins: None,
         })?;
         let app =

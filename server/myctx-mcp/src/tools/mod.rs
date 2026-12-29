@@ -12,7 +12,6 @@ use std::sync::Arc;
 use jiff::Timestamp;
 use myctx_access::Access;
 use myctx_access::only_selected;
-use myctx_blobs::BlobStore;
 use myctx_caller::{AuthUser, ErrorCode, ServiceError};
 use myctx_plugins::{Connections, PluginsHandle};
 use myctx_records::Records;
@@ -48,7 +47,6 @@ pub struct ToolDeps {
     pub search: Search,
     pub connections: Connections,
     pub transfers: Arc<FileTransfers>,
-    pub blobs: Arc<dyn BlobStore>,
     pub plugins: Option<PluginsHandle>,
 }
 

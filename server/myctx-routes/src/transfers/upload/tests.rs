@@ -181,7 +181,7 @@ fn build_multipart_body(boundary: &str, parts: &[MultipartPartSpec<'_>]) -> Vec<
 
 #[derive(Clone)]
 struct SingleShotTestHarness {
-    blobs: Arc<dyn BlobStore>,
+    store: FileStore,
     max_bytes: u64,
     strict_mime: bool,
     captured: Option<Arc<tokio::sync::Mutex<Option<ParsedSingleShotUpload>>>>,
@@ -203,7 +203,7 @@ fn single_shot_test_router(harness: SingleShotTestHarness) -> axum::Router {
             }
         };
         match parse_and_stage_single_shot_multipart(
-            st.blobs.as_ref(),
+            &st.store,
             st.strict_mime,
             somewhere(),
             multipart,
@@ -219,9 +219,9 @@ fn single_shot_test_router(harness: SingleShotTestHarness) -> axum::Router {
                 }
                 let staged = parsed.staged;
                 let (blob_ref_uri, sha256, size_bytes) = (
-                    staged.blob_ref.to_uri(),
-                    staged.sha256_hex,
-                    staged.size_bytes,
+                    staged.blob_ref().to_uri(),
+                    staged.sha256_hex(),
+                    staged.size_bytes(),
                 );
                 api_json(
                     StatusCode::CREATED,
@@ -278,7 +278,7 @@ async fn single_shot_multipart_hygiene_limits_and_fragmented_prefix_replay() -> 
         Arc::new(LocalPlaintextBlobStore::open(tmp_dir.path().to_path_buf())?);
     let max_bytes: u64 = 256;
     let app = single_shot_test_router(SingleShotTestHarness {
-        blobs: blobs.clone(),
+        store: FileStore::new(blobs.clone()),
         max_bytes,
         strict_mime: false,
         captured: None,
@@ -587,7 +587,7 @@ async fn single_shot_encrypted_local_store() -> anyhow::Result<()> {
     let captured: Arc<tokio::sync::Mutex<Option<ParsedSingleShotUpload>>> =
         Arc::new(tokio::sync::Mutex::new(None));
     let app = single_shot_test_router(SingleShotTestHarness {
-        blobs: blobs.clone(),
+        store: FileStore::new(blobs.clone()),
         max_bytes: 1024 * 1024,
         strict_mime: true,
         captured: Some(captured.clone()),
@@ -622,12 +622,12 @@ async fn single_shot_encrypted_local_store() -> anyhow::Result<()> {
     assert_eq!(parsed.filename, "secret-doc.pdf");
     assert_eq!(parsed.mime_type, "application/pdf");
 
-    let BlobRef::StoreV1 { store, blob_id } = &parsed.staged.blob_ref else {
+    let BlobRef::StoreV1 { store, blob_id } = parsed.staged.blob_ref() else {
         anyhow::bail!("expected an encrypted blob");
     };
     assert_eq!(store.as_str(), "local_enc");
-    assert_eq!(parsed.staged.size_bytes, pdf_bytes.len() as u64);
-    let (blob_ref, blob_id) = (parsed.staged.blob_ref.clone(), *blob_id);
+    assert_eq!(parsed.staged.size_bytes(), pdf_bytes.len() as u64);
+    let (blob_ref, blob_id) = (parsed.staged.blob_ref().clone(), *blob_id);
 
     // Ciphertext on disk must NOT contain plaintext marker.
     let (hh, jj) = blob_id.shard_components();
@@ -725,7 +725,7 @@ async fn single_shot_encrypted_local_store() -> anyhow::Result<()> {
         .await
         .take()
         .context("expected staged encrypted upload for commit-error test")?;
-    let commit_err_blob_ref = parsed_for_commit_err.staged.blob_ref.clone();
+    let commit_err_blob_ref = parsed_for_commit_err.staged.blob_ref().clone();
 
     let unreachable_pool = sqlx::postgres::PgPoolOptions::new()
         .acquire_timeout(Duration::from_millis(200))
@@ -736,7 +736,11 @@ async fn single_shot_encrypted_local_store() -> anyhow::Result<()> {
         Duration::from_secs(5),
         Duration::from_secs(30),
     );
-    let failing = FileTransfers::new(Arc::new(test_options()), failing_pools, None);
+    let failing = FileTransfers::new(
+        Arc::new(test_options()),
+        failing_pools,
+        FileStore::new(blobs.clone()),
+    );
     #[expect(clippy::disallowed_methods, reason = "a caller of the test")]
     let caller = Caller::new(
         myctx_types::UserId::from_non_nil(Uuid::now_v7())?,
@@ -841,9 +845,9 @@ async fn single_shot_streaming_pump_aborts_immediately_when_blob_store_fails() -
     );
 
     for read_before_fail in [false, true] {
-        let blobs: Arc<dyn BlobStore> = Arc::new(FailAfterPrefixBlobStore { read_before_fail });
+        let store = FileStore::new(Arc::new(FailAfterPrefixBlobStore { read_before_fail }));
         let app = single_shot_test_router(SingleShotTestHarness {
-            blobs,
+            store,
             max_bytes: 1024 * 1024,
             strict_mime: false,
             captured: None,

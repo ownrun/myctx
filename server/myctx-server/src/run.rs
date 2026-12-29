@@ -3,7 +3,6 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use myctx_auth::OAuthState;
-use myctx_blobs::BlobStore;
 use myctx_config::Config;
 use myctx_db::db::DbPools;
 use myctx_options::pools::pool_options;
@@ -73,7 +72,6 @@ struct Runtime {
     config: Arc<Config>,
     pools: DbPools,
     enabled_users: Vec<myctx_db::db::DbUser>,
-    blobs: Arc<dyn BlobStore>,
     oauth: Arc<OAuthState>,
     files: Arc<FilesState>,
     sync: Option<Arc<PluginSyncEngine>>,
@@ -87,7 +85,6 @@ impl Runtime {
             wait_for_database(wait_for_db, || connect_database(&config)).await?;
 
         let store_registry = Arc::new(stores::open_registry(&config).await?);
-        let blobs: Arc<dyn BlobStore> = store_registry.clone();
         // Drop and zeroize all raw age private identities immediately after eager boot validation.
         config.secrets.drop_private_keys();
         if pools.keys().id().is_none() {
@@ -106,7 +103,7 @@ impl Runtime {
             Some(Arc::new(PluginSyncEngine::new(
                 sync_options(&config),
                 pools.clone(),
-                blobs.clone(),
+                files.transfers.store().clone(),
                 plugins(),
             )))
         } else {
@@ -116,7 +113,6 @@ impl Runtime {
             config,
             pools,
             enabled_users,
-            blobs,
             oauth,
             files,
             sync,
@@ -132,7 +128,11 @@ impl Runtime {
         let extractor = myctx_search::text::Extractor {
             embeddings: embeddings_on,
         };
-        jobs.spawn(extractor.run(pools.clone(), self.blobs.clone(), shutdown.clone()));
+        jobs.spawn(extractor.run(
+            pools.clone(),
+            self.files.transfers.store().clone(),
+            shutdown.clone(),
+        ));
         if embeddings_on {
             jobs.spawn(myctx_search::embeddings::run_indexer(
                 search.profiles,
@@ -229,7 +229,6 @@ pub async fn serve(
         config,
         pools,
         enabled_users,
-        blobs,
         oauth,
         files,
         sync,
@@ -241,7 +240,6 @@ pub async fn serve(
         pools: pools.clone(),
         oauth,
         files,
-        blobs,
         plugins: sync.map(|sync| PluginsHandle { sync }),
     })?;
 

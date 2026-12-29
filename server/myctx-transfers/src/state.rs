@@ -6,7 +6,7 @@ use myctx_caller::ServiceError;
 use myctx_db::db::DbPools;
 use myctx_db::from_sqlx;
 use myctx_records::files::contents::{NewContents, UploadedFileResult};
-use myctx_types::{BlobPutResult, TokenHash};
+use myctx_types::TokenHash;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -14,15 +14,14 @@ use uuid::Uuid;
 use crate::error::UploadError;
 use crate::options::FileOptions;
 use crate::{
-    FileLinks, FileTransfers, MultipartCaller, MultipartInitInput, MultipartInitResponse,
-    UploadCap, UploadState,
+    FileLinks, FileStore, FileTransfers, MultipartCaller, MultipartInitInput,
+    MultipartInitResponse, Staged, UploadCap, UploadState,
 };
 
 /// File services shared by link redemption and uploads.
 #[derive(Clone)]
 pub struct FilesState {
     pools: DbPools,
-    pub blobs: Arc<dyn BlobStore>,
     pub transfers: Arc<FileTransfers>,
 }
 
@@ -32,12 +31,12 @@ impl FilesState {
     }
 
     pub fn new(options: Arc<FileOptions>, pools: DbPools, blobs: Arc<dyn BlobStore>) -> Self {
-        let transfers = Arc::new(FileTransfers::new(options, pools.clone(), None));
-        Self {
-            pools,
-            blobs,
-            transfers,
-        }
+        let transfers = Arc::new(FileTransfers::new(
+            options,
+            pools.clone(),
+            FileStore::new(blobs),
+        ));
+        Self { pools, transfers }
     }
 
     /// Construct `FilesState` backed by a concrete [`StoreRegistry`] so `/u/{tok}/multipart/*`,
@@ -48,16 +47,12 @@ impl FilesState {
         pools: DbPools,
         registry: Arc<StoreRegistry>,
     ) -> Self {
-        let transfers = Arc::new(FileTransfers::new(
+        let transfers = Arc::new(FileTransfers::with_registry(
             options,
             pools.clone(),
-            Some(registry.clone()),
+            registry,
         ));
-        Self {
-            pools,
-            blobs: registry,
-            transfers,
-        }
+        Self { pools, transfers }
     }
 }
 
@@ -309,7 +304,7 @@ impl ReservedUpload<'_> {
         filename: String,
         description: Option<String>,
         mime_type: String,
-        staged: BlobPutResult,
+        staged: Staged,
         default_reason: &'static str,
     ) -> Result<UploadedFileResult, ServiceError> {
         let state = self.state;

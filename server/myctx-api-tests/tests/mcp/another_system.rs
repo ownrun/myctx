@@ -391,7 +391,7 @@ pub async fn notebooks(env: &TestServer) -> Result<()> {
     let engine = PluginSyncEngine::new(
         sync_options(&env.config),
         env.pools.clone(),
-        env.blobs.clone(),
+        env.files.transfers.store().clone(),
         plugins,
     );
     let auth = &alice(env)?;

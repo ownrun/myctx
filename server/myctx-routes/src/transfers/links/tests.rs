@@ -7,7 +7,8 @@ use axum::http::{HeaderMap, HeaderValue, Request, StatusCode, header};
 use bytes::Bytes;
 use myctx_blobs::BlobStore;
 use myctx_caller::ServiceError;
-use myctx_transfers::test_support::local_files;
+use myctx_transfers::FileStore;
+use myctx_transfers::test_support::{local_files, stored_file};
 use myctx_types::{SpaceName, UploadFilename, Username, VersionUuid};
 
 use super::download::gateway_download;
@@ -80,26 +81,20 @@ async fn stage_raw_body_stream_rejects_empty_and_oversized_and_streams_blob() ->
 
     let root = TestTempDir::uncreated("rawstream-test");
     let local_blobs = Arc::new(LocalPlaintextBlobStore::open(root.path().to_path_buf())?);
-    let blobs: Arc<dyn BlobStore> = local_blobs.clone();
+    let store = FileStore::new(local_blobs.clone());
 
     // 1. 0-byte body -> 400 BadRequest
-    let err_empty = stage_raw_body_stream(blobs.as_ref(), Body::empty(), "empty", None, 1024)
+    let err_empty = stage_raw_body_stream(&store, Body::empty(), "empty", None, 1024)
         .await
         .err()
         .context("empty body must fail")?;
     assert!(matches!(err_empty, ServiceError::BadRequest(_)));
 
     // 2. Oversized body -> 413 PayloadTooLarge and zero blobs written
-    let err_big = stage_raw_body_stream(
-        blobs.as_ref(),
-        Body::from(vec![b'A'; 2048]),
-        "big",
-        None,
-        1024,
-    )
-    .await
-    .err()
-    .context("oversized body must fail")?;
+    let err_big = stage_raw_body_stream(&store, Body::from(vec![b'A'; 2048]), "big", None, 1024)
+        .await
+        .err()
+        .context("oversized body must fail")?;
     assert!(matches!(err_big, ServiceError::PayloadTooLarge(_)));
     assert!(local_blobs.list_all_local().await?.is_empty());
 
@@ -107,19 +102,12 @@ async fn stage_raw_body_stream_rejects_empty_and_oversized_and_streams_blob() ->
     let pdf_bytes = b"%PDF-1.7\nraw put stream payload".to_vec();
     let too_long = "x".repeat(myctx_types::UploadFilename::MAX_CHARS);
     assert!(matches!(
-        stage_raw_body_stream(
-            blobs.as_ref(),
-            Body::from(pdf_bytes.clone()),
-            &too_long,
-            None,
-            4096
-        )
-        .await,
+        stage_raw_body_stream(&store, Body::from(pdf_bytes.clone()), &too_long, None, 4096).await,
         Err(ServiceError::Validation(_))
     ));
     assert!(local_blobs.list_all_local().await?.is_empty());
     let (filename, mime, staged) = stage_raw_body_stream(
-        blobs.as_ref(),
+        &store,
         Body::from(pdf_bytes.clone()),
         "scan",
         Some("application/x-www-form-urlencoded"),
@@ -128,8 +116,8 @@ async fn stage_raw_body_stream_rejects_empty_and_oversized_and_streams_blob() ->
     .await?;
     assert_eq!(filename, "scan.pdf");
     assert_eq!(mime, "application/pdf");
-    assert_eq!(staged.size_bytes, pdf_bytes.len() as u64);
-    assert!(blobs.stat(&staged.blob_ref).await?.is_some());
+    assert_eq!(staged.size_bytes(), pdf_bytes.len() as u64);
+    assert!(local_blobs.stat(staged.blob_ref()).await?.is_some());
 
     Ok(())
 }
@@ -144,14 +132,13 @@ async fn raw_put_oversized_and_broken_stream_return_413_400_with_zero_orphan_blo
 
     let root = TestTempDir::uncreated("rawlimit-test");
     let local_blobs = Arc::new(LocalPlaintextBlobStore::open(root.path().to_path_buf())?);
-    let blobs: Arc<dyn BlobStore> = local_blobs.clone();
+    let store = FileStore::new(local_blobs.clone());
     let max_blob_bytes: u64 = 1024;
 
     let handler = move |body: Body| {
-        let blobs = blobs.clone();
+        let store = store.clone();
         async move {
-            match stage_raw_body_stream(blobs.as_ref(), body, "sample", None, max_blob_bytes).await
-            {
+            match stage_raw_body_stream(&store, body, "sample", None, max_blob_bytes).await {
                 Ok(_) => StatusCode::CREATED.into_response(),
                 Err(err) => err.into_response(),
             }
@@ -276,17 +263,14 @@ async fn managed_blob_head_ignores_range_with_zero_s3_calls_and_handles_zero_byt
         .put(Box::pin(std::io::Cursor::new(payload.clone())), 4096)
         .await?;
 
+    let file = stored_file(blobs.clone(), &put, Some(put.size_bytes.try_into()?));
+
     // 1. Ranged HEAD with persisted external_size_bytes -> 200 OK (NOT 206!), full Content-Length,
     //    NO Content-Range, and ZERO S3 calls!
     mock.reset_request_count();
     let mut range_headers = HeaderMap::new();
     range_headers.insert(header::RANGE, HeaderValue::from_static("bytes=0-3"));
-    let blob = ManagedBlob::new(
-        blobs.as_ref(),
-        &put.blob_ref,
-        Some(put.size_bytes.try_into()?),
-        &put.sha256_hex,
-    );
+    let blob = ManagedBlob::of(&file);
     let request = blob.request(transfers, &range_headers, true, false).await?;
     let head_resp = gateway_download(
         blob,
@@ -311,12 +295,7 @@ async fn managed_blob_head_ignores_range_with_zero_s3_calls_and_handles_zero_byt
 
     // 2. Ranged GET -> 206 Partial Content with exact slice
     let get_range_resp = gateway_download(
-        ManagedBlob::new(
-            blobs.as_ref(),
-            &put.blob_ref,
-            Some(put.size_bytes.try_into()?),
-            &put.sha256_hex,
-        ),
+        ManagedBlob::of(&file),
         Download::get(transfers, &range_headers, false).await?,
         "doc.pdf",
         "application/pdf",
@@ -341,12 +320,7 @@ async fn managed_blob_head_ignores_range_with_zero_s3_calls_and_handles_zero_byt
     let mut requests = Vec::new();
     for sniff in [false, true] {
         mock.reset_request_count();
-        let blob = ManagedBlob::new(
-            blobs.as_ref(),
-            &put.blob_ref,
-            Some(put.size_bytes.try_into()?),
-            &put.sha256_hex,
-        );
+        let blob = ManagedBlob::of(&file);
         let response = blob
             .serve(
                 Download::get(transfers, &range_headers, sniff).await?,
@@ -369,16 +343,12 @@ async fn managed_blob_head_ignores_range_with_zero_s3_calls_and_handles_zero_byt
         .put(Box::pin(std::io::Cursor::new(Vec::new())), 4096)
         .await?;
     assert_eq!(empty_put.size_bytes, 0);
+    let empty = stored_file(blobs, &empty_put, Some(0));
 
     let mut suffix_hdrs = HeaderMap::new();
     suffix_hdrs.insert(header::RANGE, HeaderValue::from_static("bytes=-100"));
     let resp_empty_suffix = gateway_download(
-        ManagedBlob::new(
-            blobs.as_ref(),
-            &empty_put.blob_ref,
-            Some(0),
-            &empty_put.sha256_hex,
-        ),
+        ManagedBlob::of(&empty),
         Download::get(transfers, &suffix_hdrs, false).await?,
         "empty.bin",
         "application/octet-stream",
@@ -395,12 +365,7 @@ async fn managed_blob_head_ignores_range_with_zero_s3_calls_and_handles_zero_byt
     let mut zero_explicit = HeaderMap::new();
     zero_explicit.insert(header::RANGE, HeaderValue::from_static("bytes=0-0"));
     let resp_416 = gateway_download(
-        ManagedBlob::new(
-            blobs.as_ref(),
-            &empty_put.blob_ref,
-            Some(0),
-            &empty_put.sha256_hex,
-        ),
+        ManagedBlob::of(&empty),
         Download::get(transfers, &zero_explicit, false).await?,
         "empty.bin",
         "application/octet-stream",
@@ -458,18 +423,18 @@ async fn gateway_multipart_checks_framing_and_final_filename() -> anyhow::Result
     use tower::ServiceExt as _;
 
     let fixture = local_files()?;
-    let blobs: Arc<dyn BlobStore> = fixture.blobs.clone();
+    let store = FileStore::new(fixture.blobs.clone());
     let max_bytes: u64 = 128;
 
     let app = Router::new().route(
         "/upload",
         post({
-            let blobs = blobs.clone();
+            let store = store.clone();
             move |multipart: Multipart| {
-                let blobs = blobs.clone();
+                let store = store.clone();
                 async move {
                     match parse_and_stage_gateway_multipart(
-                        blobs.as_ref(),
+                        &store,
                         multipart,
                         Default::default(),
                         max_bytes,

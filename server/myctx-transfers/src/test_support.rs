@@ -3,15 +3,43 @@ use std::time::Duration;
 
 use myctx_blobs::{BlobStore, LocalPlaintextBlobStore, test_helpers::TestTempDir};
 use myctx_db::db::DbPools;
+use myctx_types::{BlobPutResult, BlobRef, Sha256Hex};
 use sqlx::postgres::PgPoolOptions;
 
-use crate::FilesState;
+use crate::download::StoredFile;
 use crate::options::FileOptions;
+use crate::{FilesState, Staged};
 
 pub struct LocalFiles {
     pub state: Arc<FilesState>,
     pub blobs: Arc<LocalPlaintextBlobStore>,
     _root: TestTempDir,
+}
+
+/// As if the database had said that a file has these contents.
+pub fn stored_file(
+    store: Arc<dyn BlobStore>,
+    put: &BlobPutResult,
+    size_bytes: Option<i64>,
+) -> StoredFile {
+    StoredFile::new(
+        "scan.pdf".into(),
+        "application/pdf".into(),
+        store,
+        put.blob_ref.clone(),
+        size_bytes,
+        put.sha256_hex.to_string(),
+    )
+}
+
+/// As if a store had just written these contents.
+pub fn staged(checksum: Sha256Hex, size_bytes: u64) -> Staged {
+    Staged(BlobPutResult {
+        blob_ref: BlobRef::LocalSha256(checksum.clone()),
+        sha256_hex: checksum,
+        size_bytes,
+        stored_size_bytes: None,
+    })
 }
 
 /// Small limits, each with another value.

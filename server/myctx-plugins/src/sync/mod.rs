@@ -11,17 +11,17 @@ mod tests;
 mod types;
 
 use std::collections::HashSet;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 use anyhow::Result;
 pub use import::query_plugin_import_stats;
 pub use management::TestFailure;
-use myctx_blobs::BlobStore;
 use myctx_caller::{AuthUser, Caller, ErrorCode, ServiceError};
 use myctx_db::db::DbPools;
 use myctx_plugin_api::{Connection, ItemRef, Items, Limits, Login, Plugin, PluginError};
 use myctx_records::Records;
 use myctx_records::imports::ImportLink;
+use myctx_transfers::FileStore;
 use myctx_types::{ExternalKey, PluginKind, PluginUuid, RecordUuid, UserId};
 pub use passwords::{
     ITEM_CHANGED, ListedSecret, PasswordAnswer, PasswordForAssistant, PasswordRequest,
@@ -64,7 +64,7 @@ pub struct PluginSyncEngine {
     pools: DbPools,
     connections: Connections,
     records: Records,
-    blobs: Arc<dyn BlobStore>,
+    store: FileStore,
     limits: Limits,
     in_flight: Mutex<HashSet<PluginUuid>>,
     feed_cache: Mutex<FeedHeaderCache>,
@@ -80,12 +80,7 @@ impl PluginSyncEngine {
         }
     }
 
-    pub fn new(
-        options: SyncOptions,
-        pools: DbPools,
-        blobs: Arc<dyn BlobStore>,
-        systems: Plugins,
-    ) -> Self {
+    pub fn new(options: SyncOptions, pools: DbPools, store: FileStore, systems: Plugins) -> Self {
         Self {
             limits: Limits {
                 allowed_private_hosts: options.allowed_private_hosts.clone(),
@@ -96,7 +91,7 @@ impl PluginSyncEngine {
             connections: Connections::new(pools.clone(), systems),
             records: Records::new(pools.clone()),
             pools,
-            blobs,
+            store,
             in_flight: Mutex::new(HashSet::new()),
             feed_cache: Mutex::new(FeedHeaderCache::new(
                 FEED_CACHE_TTL,
