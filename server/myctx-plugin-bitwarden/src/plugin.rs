@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use myctx_outbound::ResolveError;
+use myctx_net_guard::{Host, ResolveError};
 use myctx_plugin_api::{
     self as api, Accounts, Approval, Connection, Failure, Login as SavedLogin, PasswordList,
     Passwords, Plugin, PluginError, Reason, Revealed, Settings, Tested, WantedSecret, Wording,
@@ -45,7 +45,7 @@ fn login(connection: &Connection<'_>) -> Result<Login, PluginError> {
     Ok(Login::new(&settings.base_url, connection.login.read()?)?)
 }
 
-fn hosts<'a>(connection: &Connection<'a>) -> &'a [String] {
+fn hosts<'a>(connection: &Connection<'a>) -> &'a [Host] {
     &connection.limits.allowed_private_hosts
 }
 

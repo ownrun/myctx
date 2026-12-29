@@ -9,6 +9,7 @@ use axum::{Form, Json, Router};
 use http::{HeaderMap, StatusCode, header};
 use jsonwebtoken::jwk::{Jwk, PublicKeyUse};
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
+use myctx_net_guard::Host;
 use myctx_plugin_api::{
     Accounts, Answer, Approval, Connection, Login, PasswordItem, PasswordItemKind, PasswordList,
     Passwords, Plugin, PluginError, Reason, Revealed, SecretInfo, Settings, SignIn, Started,
@@ -493,7 +494,7 @@ impl ImapTransport for MockImapTransport {
         &'a self,
         _cfg: &'a MailSettings,
         creds: &'a MailLogin,
-        _allowed_private_hosts: &'a [String],
+        _allowed_private_hosts: &'a [Host],
     ) -> BoxFuture<'a, Result<Vec<String>, PluginError>> {
         Box::pin(async move {
             check_mock_imap_creds(creds)?;
@@ -508,7 +509,7 @@ impl ImapTransport for MockImapTransport {
         _folder: &'a ImapFolder,
         cursor: Option<&'a ImapCursor>,
         _max_message_bytes: usize,
-        _allowed_private_hosts: &'a [String],
+        _allowed_private_hosts: &'a [Host],
     ) -> BoxFuture<'a, Result<FolderFetchResult, PluginError>> {
         Box::pin(async move {
             check_mock_imap_creds(creds)?;
@@ -541,7 +542,7 @@ impl ImapTransport for MockImapTransport {
         _cfg: &'a MailSettings,
         creds: &'a MailLogin,
         req: &'a ImapSearchRequest,
-        _allowed_private_hosts: &'a [String],
+        _allowed_private_hosts: &'a [Host],
     ) -> BoxFuture<'a, Result<ImapSearchResult, PluginError>> {
         Box::pin(async move {
             check_mock_imap_creds(creds)?;
@@ -621,7 +622,7 @@ impl ImapTransport for MockImapTransport {
         creds: &'a MailLogin,
         message: &'a ImapMessageFetchRef,
         _max_message_bytes: usize,
-        _allowed_private_hosts: &'a [String],
+        _allowed_private_hosts: &'a [Host],
     ) -> BoxFuture<'a, Result<FetchedSingleMessage, PluginError>> {
         Box::pin(async move {
             check_mock_imap_creds(creds)?;
@@ -635,7 +636,7 @@ impl ImapTransport for MockImapTransport {
         creds: &'a MailLogin,
         refs: &'a [ImapMessageFetchRef],
         _max_message_bytes: usize,
-        _allowed_private_hosts: &'a [String],
+        _allowed_private_hosts: &'a [Host],
     ) -> BoxFuture<'a, Result<Vec<FetchedSingleMessage>, PluginError>> {
         Box::pin(async move {
             check_mock_imap_creds(creds)?;
@@ -673,7 +674,7 @@ impl PaperlessTransport for MockPaperlessTransport {
         &'a self,
         _cfg: &'a PaperlessSettings,
         creds: &'a PaperlessLogin,
-        _allowed_private_hosts: &'a [String],
+        _allowed_private_hosts: &'a [Host],
     ) -> BoxFuture<'a, Result<PaperlessTestResult, PluginError>> {
         Box::pin(async move {
             check_paperless_token(creds)?;
@@ -690,7 +691,7 @@ impl PaperlessTransport for MockPaperlessTransport {
         creds: &'a PaperlessLogin,
         query: Option<&'a str>,
         place: PaperlessPlace,
-        _allowed_private_hosts: &'a [String],
+        _allowed_private_hosts: &'a [Host],
     ) -> BoxFuture<'a, Result<PaperlessListResult, PluginError>> {
         Box::pin(async move {
             check_paperless_token(creds)?;
@@ -726,7 +727,7 @@ impl PaperlessTransport for MockPaperlessTransport {
         _cfg: &'a PaperlessSettings,
         creds: &'a PaperlessLogin,
         doc_id: PaperlessDocId,
-        _allowed_private_hosts: &'a [String],
+        _allowed_private_hosts: &'a [Host],
     ) -> BoxFuture<'a, Result<PaperlessDocumentDetail, PluginError>> {
         Box::pin(async move {
             check_paperless_token(creds)?;
@@ -751,7 +752,7 @@ impl PaperlessTransport for MockPaperlessTransport {
         _cfg: &'a PaperlessSettings,
         creds: &'a PaperlessLogin,
         doc_id: PaperlessDocId,
-        _allowed_private_hosts: &'a [String],
+        _allowed_private_hosts: &'a [Host],
     ) -> BoxFuture<'a, Result<PaperlessDownloadedPdf, PluginError>> {
         Box::pin(async move {
             check_paperless_token(creds)?;

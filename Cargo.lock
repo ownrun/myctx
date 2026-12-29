@@ -3084,6 +3084,7 @@ dependencies = [
  "jiff",
  "myctx-age-keys",
  "myctx-blobs",
+ "myctx-net-guard",
  "myctx-search",
  "myctx-test-basics",
  "myctx-types",
@@ -3220,7 +3221,7 @@ dependencies = [
  "myctx-access",
  "myctx-caller",
  "myctx-db",
- "myctx-outbound",
+ "myctx-net-guard",
  "myctx-types",
  "rand 0.10.5",
  "reqwest",
@@ -3277,11 +3278,15 @@ dependencies = [
 ]
 
 [[package]]
-name = "myctx-outbound"
+name = "myctx-net-guard"
 version = "0.2.0"
 dependencies = [
+ "anyhow",
  "ipnet",
+ "nutype",
  "rstest",
+ "rustls-pki-types",
+ "serde",
  "thiserror 2.0.24",
  "tokio",
  "tracing",
@@ -3293,6 +3298,7 @@ version = "0.2.0"
 dependencies = [
  "anyhow",
  "jiff",
+ "myctx-net-guard",
  "myctx-types",
  "serde",
  "serde_json",
@@ -3313,7 +3319,7 @@ dependencies = [
  "hkdf",
  "hmac",
  "jiff",
- "myctx-outbound",
+ "myctx-net-guard",
  "myctx-plugin-api",
  "myctx-types",
  "rand 0.10.5",
@@ -3345,6 +3351,7 @@ dependencies = [
  "myctx-blobs",
  "myctx-caller",
  "myctx-db",
+ "myctx-net-guard",
  "myctx-plugin-api",
  "myctx-records",
  "myctx-schema-tests",
@@ -3375,7 +3382,7 @@ dependencies = [
  "jiff",
  "log",
  "myctx-email",
- "myctx-outbound",
+ "myctx-net-guard",
  "myctx-plugin-api",
  "myctx-types",
  "rstest",
@@ -3394,7 +3401,7 @@ version = "0.2.0"
 dependencies = [
  "anyhow",
  "jiff",
- "myctx-outbound",
+ "myctx-net-guard",
  "myctx-plugin-api",
  "myctx-types",
  "reqwest",
@@ -3588,6 +3595,7 @@ dependencies = [
  "myctx-config",
  "myctx-db",
  "myctx-identity",
+ "myctx-net-guard",
  "myctx-plugin-api",
  "myctx-plugin-bitwarden",
  "myctx-plugin-host",

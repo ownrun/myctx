@@ -6,6 +6,7 @@ Rules for everyone who changes `myctx`, people and coding agents alike. [CONTRIB
 
 [`crates.toml`](crates.toml) says for each crate which question it answers, what must stay out of it, which of our crates it may use and which SQL topics only it may change. A [test](domain/myctx-types/tests/crates.rs) compares it with the code.
 
+- `crates/` - the new place for all our crates. They move here from the folders below, one after the other ([#390](https://github.com/ownrun/myctx/issues/390)).
 - `domain/` - what the server and the web console share. The list of all endpoints is in [`endpoints.rs`](domain/myctx-console-api/src/endpoints.rs).
 - `server/` - the server, the commands of its owner and the `myctx` program. Each system that a person can connect has a crate `myctx-plugin-*`, and `server/myctx-server/src/plugins.rs` lists them.
 - `webapp/` - the web console in WebAssembly, written with Leptos and built with Trunk. Its client for `/api/*` is in `webapp/myctx-console/src/api/`, shared widgets are in `src/ui/`. `myctx-web-server` embeds the build from `dist/`.

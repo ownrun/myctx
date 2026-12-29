@@ -1,4 +1,5 @@
 use anyhow::Result;
+use myctx_net_guard::Host;
 use myctx_plugin_api::Limits;
 use myctx_types::{ImapUid, ImapUidValidity, PluginName};
 
@@ -187,7 +188,7 @@ impl ImapTransport for Folder {
         &'a self,
         _cfg: &'a MailSettings,
         _creds: &'a MailLogin,
-        _allowed_private_hosts: &'a [String],
+        _allowed_private_hosts: &'a [Host],
     ) -> BoxFuture<'a, Result<Vec<String>, PluginError>> {
         Box::pin(async { Ok(Vec::new()) })
     }
@@ -199,7 +200,7 @@ impl ImapTransport for Folder {
         _folder: &'a ImapFolder,
         _cursor: Option<&'a ImapCursor>,
         _max_message_bytes: usize,
-        _allowed_private_hosts: &'a [String],
+        _allowed_private_hosts: &'a [Host],
     ) -> BoxFuture<'a, Result<FolderFetchResult, PluginError>> {
         Box::pin(async {
             let messages = [10, 11].into_iter().filter_map(ImapUid::new);
@@ -222,7 +223,7 @@ impl ImapTransport for Folder {
         _cfg: &'a MailSettings,
         _creds: &'a MailLogin,
         req: &'a ImapSearchRequest,
-        _allowed_private_hosts: &'a [String],
+        _allowed_private_hosts: &'a [Host],
     ) -> BoxFuture<'a, Result<ImapSearchResult, PluginError>> {
         Box::pin(async {
             let older: Vec<_> = [12, 11, 10]

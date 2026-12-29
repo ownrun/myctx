@@ -16,7 +16,7 @@ jsonwebtoken = { workspace = true }
 myctx-access = { workspace = true }
 myctx-caller = { workspace = true }
 myctx-db = { workspace = true }
-myctx-outbound = { workspace = true }
+myctx-net-guard = { workspace = true }
 myctx-types = { workspace = true }
 rand = { workspace = true }
 reqwest = { workspace = true }

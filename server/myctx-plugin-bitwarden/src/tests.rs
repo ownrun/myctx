@@ -64,7 +64,7 @@ struct State {
 
 struct Fake {
     login: Login,
-    allowed: Vec<String>,
+    allowed: Vec<myctx_net_guard::Host>,
     state: Arc<Mutex<State>>,
 }
 
@@ -86,7 +86,7 @@ impl Fake {
         });
         Ok(Self {
             login: login(&server, "alice@example.com")?,
-            allowed: vec!["127.0.0.1".into()],
+            allowed: vec!["127.0.0.1".parse()?],
             state,
         })
     }

@@ -1,17 +1,21 @@
 [package]
-name = "myctx-outbound"
+name = "myctx-net-guard"
 version = { workspace = true }
 edition = { workspace = true }
 license = { workspace = true }
-description = "Decides for myctx whether an address is safe to connect to"
+description = "Checks for myctx that a host is public, or a private one that is allowed"
 
 [dependencies]
 ipnet = { workspace = true }
+nutype = { workspace = true }
+rustls-pki-types = { workspace = true }
+serde = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["net", "time"] }
 tracing = { workspace = true }
 
 [dev-dependencies]
+anyhow = { workspace = true }
 rstest = { workspace = true }
 
 [lints]

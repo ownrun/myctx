@@ -12,6 +12,7 @@ base64 = { workspace = true }
 jiff = { workspace = true }
 myctx-age-keys = { workspace = true }
 myctx-blobs = { workspace = true }
+myctx-net-guard = { workspace = true }
 myctx-search = { workspace = true }
 myctx-types = { workspace = true }
 secrecy = { workspace = true }

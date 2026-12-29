@@ -13,7 +13,7 @@ use jsonwebtoken::jwk::{
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
 use myctx_access::agents::observe_agent;
 use myctx_caller::{AuthUser, Caller, ErrorCode, ServiceError};
-use myctx_outbound::is_non_public_ip;
+use myctx_net_guard::is_public_ip;
 use myctx_types::{
     AllowedEmailError, AuthScope, DisplayName, DisplayNameError, EffectiveScopes,
     InvalidScopeCombination, OidcEmail, OidcSubject, ProviderRegistrationMode, SERVER_ACTORS,
@@ -1217,8 +1217,8 @@ fn is_link_local_or_unspecified_ip(url: &Url) -> bool {
 fn is_non_public_ip_or_localhost(url: &Url) -> bool {
     match url.host() {
         Some(Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
-        Some(Host::Ipv4(ip)) => is_non_public_ip(ip.into()),
-        Some(Host::Ipv6(ip)) => is_non_public_ip(ip.into()),
+        Some(Host::Ipv4(ip)) => !is_public_ip(ip.into()),
+        Some(Host::Ipv6(ip)) => !is_public_ip(ip.into()),
         None => true,
     }
 }

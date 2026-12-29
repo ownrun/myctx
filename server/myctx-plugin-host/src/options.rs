@@ -2,6 +2,8 @@
 
 use std::time::Duration;
 
+use myctx_net_guard::Host;
+
 #[derive(Debug, Clone)]
 pub struct SyncOptions {
     /// How often the worker looks for plugins whose turn it is.
@@ -13,5 +15,5 @@ pub struct SyncOptions {
     /// Plugins that one person can have.
     pub max_plugins_per_user: usize,
     /// Hosts that may have a private address.
-    pub allowed_private_hosts: Vec<String>,
+    pub allowed_private_hosts: Vec<Host>,
 }

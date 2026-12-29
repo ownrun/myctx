@@ -446,7 +446,7 @@ impl Config {
         )?;
         let mut secrets = RuntimeSecrets::empty_for_db_url(db_url);
         secrets.store_secrets = store_secrets;
-        let mut cfg = Self {
+        let cfg = Self {
             server,
             auth,
             files,
@@ -455,7 +455,7 @@ impl Config {
             quotas: raw.quotas,
             secrets,
         };
-        cfg.validate_and_normalize_with_store_policy(
+        cfg.validate_with_store_policy(
             FilesValidationMode::Strict,
             require_identities,
             target_store,
