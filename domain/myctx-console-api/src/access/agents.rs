@@ -24,8 +24,7 @@ pub struct AgentView {
     pub revision: i64,
     pub selected: bool,
     /// What it may do with ordinary documents and files without asking.
-    pub documents: RecordLevel,
-    pub files: RecordLevel,
+    pub level: RecordLevel,
     #[serde(default)]
     pub records: Vec<RecordUuid>,
     #[serde(default)]
@@ -76,8 +75,7 @@ pub struct AgentNameRequest {
 pub struct AgentLimitsRequest {
     pub revision: i64,
     pub selected: bool,
-    pub documents: RecordLevel,
-    pub files: RecordLevel,
+    pub level: RecordLevel,
     pub records: Vec<RecordUuid>,
     pub circles: Vec<CircleName>,
 }

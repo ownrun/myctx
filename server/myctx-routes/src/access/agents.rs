@@ -99,8 +99,7 @@ async fn put_agent_access(
     let limits = AgentLimits {
         revision: req.revision,
         selected: req.selected,
-        documents: req.documents,
-        files: req.files,
+        level: req.level,
         records: Some(req.records),
         circles: Some(req.circles),
     };

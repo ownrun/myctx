@@ -81,7 +81,7 @@ BEGIN
         '{"client_id":"batch","issuer":"https://example.test","subject":"reader"}',
         extract(epoch FROM now())::bigint+600);
     SET LOCAL myctx.scopes='console:full';
-    IF NOT context.set_agent_access(aid,0,true,'edit','find',ARRAY[direct,combined],ARRAY['batch_small'])
+    IF NOT context.set_agent_access(aid,0,true,'edit',ARRAY[direct,combined],ARRAY['batch_small'])
         THEN RAISE EXCEPTION 'Small selection failed'; END IF;
     SET LOCAL myctx.scopes='context:read';
     PERFORM set_config('myctx.agent_id',aid,true);
@@ -101,7 +101,7 @@ BEGIN
     SET LOCAL myctx.agent_id='';
     SET LOCAL myctx.scopes='console:full';
     SET LOCAL ROLE myctx_user;
-    IF NOT context.set_agent_access(aid,1,true,'edit','find','{}',ARRAY['batch_large'])
+    IF NOT context.set_agent_access(aid,1,true,'edit','{}',ARRAY['batch_large'])
         THEN RAISE EXCEPTION 'Large circle selection failed'; END IF;
     RESET ROLE;
     PERFORM set_config('myctx.agent_id',aid,true);
@@ -112,7 +112,7 @@ BEGIN
         SET LOCAL myctx.agent_id='';
         SET LOCAL myctx.scopes='console:full';
         SET LOCAL ROLE myctx_user;
-        IF NOT context.set_agent_access(aid,revision,true,'edit','find',
+        IF NOT context.set_agent_access(aid,revision,true,'edit',
             ARRAY(SELECT id FROM context.records ORDER BY id LIMIT n),'{}')
             THEN RAISE EXCEPTION 'Selection failed at %',n; END IF;
         RESET ROLE;

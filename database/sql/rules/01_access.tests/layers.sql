@@ -94,44 +94,42 @@ BEGIN
 
   FOR item IN SELECT * FROM (VALUES
     -- The person in the console, the server without an assistant, and someone without a role or with a lower one.
-    (mom, NULL, 'console:full', NULL, NULL, 'f:find read change share d:find read change share F:find read change share D:find read change share'),
-    (mom, NULL, 'context:read,vault:read', NULL, NULL, 'f:find read d:find read F:find read D:find read'),
-    (dad, NULL, 'console:full', NULL, NULL, 'f:find read share d:find read share F:find read share D:find read share'),
-    (lee, NULL, 'console:full', NULL, NULL, 'f: d: F: D:'),
-    -- The level of an assistant limits it by kind. Sensitive records only show that they exist.
-    (mom, aid, every, 'edit', 'edit', 'f:find read change share d:find read change share F:find D:find'),
-    (mom, aid, every, 'read', 'read', 'f:find read d:find read F:find D:find'),
-    (mom, aid, every, 'find', 'find', 'f:find d:find F:find D:find'),
-    (mom, aid, every, 'edit', 'find', 'f:find d:find read change share F:find D:find'),
-    (mom, aid, every, 'find', 'edit', 'f:find read change share d:find F:find D:find'),
+    (mom, NULL, 'console:full', NULL, 'f:find read change share d:find read change share F:find read change share D:find read change share'),
+    (mom, NULL, 'context:read,vault:read', NULL, 'f:find read d:find read F:find read D:find read'),
+    (dad, NULL, 'console:full', NULL, 'f:find read share d:find read share F:find read share D:find read share'),
+    (lee, NULL, 'console:full', NULL, 'f: d: F: D:'),
+    -- The level of an assistant limits it for both kinds. Sensitive records only show that they exist.
+    (mom, aid, every, 'edit', 'f:find read change share d:find read change share F:find D:find'),
+    (mom, aid, every, 'read', 'f:find read d:find read F:find D:find'),
+    (mom, aid, every, 'find', 'f:find d:find F:find D:find'),
     -- Its sign-in limits it too. A token for files finds no documents, one for documents finds files.
-    (mom, aid, 'context:read,context:write', 'edit', 'edit', 'f:find d:find read change F:find D:find'),
-    (mom, aid, 'context:read', 'edit', 'edit', 'f:find d:find read F:find D:find'),
-    (mom, aid, 'vault:read', 'edit', 'edit', 'f:find read d: F:find D:'),
-    (mom, aid, 'vault:read,vault:write', 'edit', 'edit', 'f:find read change d: F:find D:'),
-    (mom, aid, 'sharing:write', 'edit', 'edit', 'f: d: F: D:'),
-    (mom, aid, '', 'edit', 'edit', 'f: d: F: D:'),
+    (mom, aid, 'context:read,context:write', 'edit', 'f:find d:find read change F:find D:find'),
+    (mom, aid, 'context:read', 'edit', 'f:find d:find read F:find D:find'),
+    (mom, aid, 'vault:read', 'edit', 'f:find read d: F:find D:'),
+    (mom, aid, 'vault:read,vault:write', 'edit', 'f:find read change d: F:find D:'),
+    (mom, aid, 'sharing:write', 'edit', 'f: d: F: D:'),
+    (mom, aid, '', 'edit', 'f: d: F: D:'),
     -- An assistant is never the console, and an unknown one gets nothing.
-    (mom, aid, 'console:full', 'edit', 'edit', 'f:find read change share d:find read change share F:find D:find'),
-    (mom, repeat('b', 64), every, 'edit', 'edit', 'f: d: F: D:')
-  ) c (person, agent, scopes, documents, files, expected) LOOP
+    (mom, aid, 'console:full', 'edit', 'f:find read change share d:find read change share F:find D:find'),
+    (mom, repeat('b', 64), every, 'edit', 'f: d: F: D:')
+  ) c (person, agent, scopes, level, expected) LOOP
     RESET ROLE;
-    IF item.documents IS NOT NULL THEN
-      UPDATE context.agents SET documents_level = item.documents, files_level = item.files;
+    IF item.level IS NOT NULL THEN
+      UPDATE context.agents SET level = item.level;
     END IF;
     PERFORM set_config('myctx.user_id', item.person::text, true), set_config('myctx.agent_id', item.agent, true),
       set_config('myctx.scopes', item.scopes, true);
     SET LOCAL ROLE myctx_user;
     got := pg_temp.answers();
     IF got IS DISTINCT FROM item.expected THEN
-      problems := problems || format(E'\n%s, levels %s/%s, assistant %s\n  expected %s\n  got      %s',
-        item.scopes, item.documents, item.files, left(item.agent, 3), item.expected, got);
+      problems := problems || format(E'\n%s, level %s, assistant %s\n  expected %s\n  got      %s',
+        item.scopes, item.level, left(item.agent, 3), item.expected, got);
     END IF;
   END LOOP;
 
   -- An assistant with a selection. The set form has a plan for it of its own.
   RESET ROLE;
-  UPDATE context.agents SET documents_level = 'edit', files_level = 'edit', selected_only = true;
+  UPDATE context.agents SET level = 'edit', selected_only = true;
   INSERT INTO context.agent_records SELECT mom, aid, m.id FROM made m WHERE letter IN ('d', 'F');
   PERFORM set_config('myctx.agent_id', aid, true), set_config('myctx.scopes', every, true), set_config('myctx.user_id', mom::text, true);
   SET LOCAL ROLE myctx_user;

@@ -62,27 +62,27 @@ BEGIN
   aid := current_setting('myctx.agent_id');
   PERFORM pg_temp.same('no limits', pg_temp.sees(), 'Concealed, Direct, Group note, scan.txt');
   -- An assistant cannot set limits, also not with rights for the console, and sees no settings.
-  PERFORM pg_temp.same('an assistant sets limits', context.set_agent_access(aid, 0, true, 'edit', 'edit', '{}', '{}')::text, 'false');
+  PERFORM pg_temp.same('an assistant sets limits', context.set_agent_access(aid, 0, true, 'edit', '{}', '{}')::text, 'false');
   PERFORM set_config('myctx.scopes', 'console:full', true);
   PERFORM pg_temp.same('an assistant with rights for the console',
-    concat_ws(' ', context.set_agent_access(aid, 0, true, 'edit', 'edit', '{}', '{}'), context.limit_new_agents(true), context.forget_agent(aid),
+    concat_ws(' ', context.set_agent_access(aid, 0, true, 'edit', '{}', '{}'), context.limit_new_agents(true), context.forget_agent(aid),
       context.agent_includes(aid, direct), context.new_agents_limited(), (SELECT count(*) FROM context.agents)), 'f f f f 0');
 
   -- The console takes only records and circles that the person has, and only on the settings that it showed.
   PERFORM pg_temp.console(other_uid);
-  PERFORM pg_temp.same('the assistant of another person', context.set_agent_access(aid, 0, false, 'find', 'find', '{}', '{}')::text, 'false');
+  PERFORM pg_temp.same('the assistant of another person', context.set_agent_access(aid, 0, false, 'find', '{}', '{}')::text, 'false');
   PERFORM pg_temp.console(uid);
   PERFORM pg_temp.same('a record of another person',
-    context.set_agent_access(aid, 0, true, 'edit', 'find', ARRAY[foreign_doc], '{}')::text, 'false');
+    context.set_agent_access(aid, 0, true, 'edit', ARRAY[foreign_doc], '{}')::text, 'false');
   gone := context.add_record('document', 'limit_owner', 'Deleted');
   PERFORM context.move_to_trash(gone, 1, 30);
   PERFORM pg_temp.same('a record in the trash',
-    context.set_agent_access(aid, 0, true, 'edit', 'find', ARRAY[gone], '{}')::text, 'false');
+    context.set_agent_access(aid, 0, true, 'edit', ARRAY[gone], '{}')::text, 'false');
   PERFORM pg_temp.same('a selection',
-    context.set_agent_access(aid, 0, true, 'edit', 'find', ARRAY[direct, scan], ARRAY['agent_selected'])::text, 'true');
-  PERFORM pg_temp.same('old settings', context.set_agent_access(aid, 0, false, 'edit', 'edit', '{}', '{}')::text, 'false');
+    context.set_agent_access(aid, 0, true, 'edit', ARRAY[direct, scan], ARRAY['agent_selected'])::text, 'true');
+  PERFORM pg_temp.same('old settings', context.set_agent_access(aid, 0, false, 'edit', '{}', '{}')::text, 'false');
   PERFORM pg_temp.same('a level that is none',
-    pg_temp.refusal(format('SELECT context.set_agent_access(%L, 1, false, ''all'', ''edit'', ''{}'', ''{}'')', aid)), '23514');
+    pg_temp.refusal(format('SELECT context.set_agent_access(%L, 1, false, ''all'', ''{}'', ''{}'')', aid)), '23514');
 
   PERFORM pg_temp.assistant(uid, 'app');
   PERFORM pg_temp.same('selected records', pg_temp.sees(), 'Direct, Group note, scan.txt');
@@ -94,8 +94,7 @@ BEGIN
     RAISE EXCEPTION 'FAIL: a record or circle outside the selection'; END IF;
   PERFORM pg_temp.same('log of the selected circles', (SELECT string_agg(DISTINCT concat_ws(' ', table_name, space), ', ')
     FROM context.audit_log WHERE table_name ~ 'circle'), 'context.circles agent_selected, context.record_circles agent_selected');
-  IF context.may_read(scan) OR EXISTS (SELECT FROM context.record_versions WHERE record_id = scan) OR context.has_scope('sharing:write') THEN
-    RAISE EXCEPTION 'FAIL: more than the level Find for files'; END IF;
+  IF context.has_scope('sharing:write') THEN RAISE EXCEPTION 'FAIL: a limited assistant can share'; END IF;
   UPDATE context.circles SET archived_at = now() WHERE name = 'agent_selected';
   IF FOUND THEN RAISE EXCEPTION 'FAIL: a limited assistant archived a selected circle'; END IF;
   PERFORM pg_temp.same('a new record outside the selection',
@@ -106,9 +105,15 @@ BEGIN
     GET STACKED DIAGNOSTICS detail = PG_EXCEPTION_DETAIL;
   END;
   PERFORM pg_temp.same('a move out of the selection', detail, 'sharing_scope_required');
-  -- A question cannot reach what is outside the selection either.
-  PERFORM pg_temp.same('asking', pg_temp.ask(ARRAY[direct, hidden, scan, foreign_doc]),
-    'Concealed not_found, Direct approved, Other not_found, scan.txt pending');
+  -- A lower level counts for documents and files. A question cannot reach what is outside the selection either.
+  PERFORM pg_temp.console(uid);
+  PERFORM context.set_agent_access(aid, 1, true, 'find', NULL, NULL);
+  PERFORM pg_temp.assistant(uid, 'app');
+  IF EXISTS (SELECT FROM unnest(ARRAY[direct, scan]) x (id) WHERE context.may_read(x.id))
+     OR EXISTS (SELECT FROM context.record_versions) THEN
+    RAISE EXCEPTION 'FAIL: more than the level Find'; END IF;
+  PERFORM pg_temp.same('asking', pg_temp.ask(ARRAY[hidden, scan, foreign_doc]),
+    'Concealed not_found, Other not_found, scan.txt pending');
 
   -- An approval counts beside the level. It ends when the record leaves the selection, and does not come back.
   SELECT question_id INTO STRICT question FROM context.ask_access(ARRAY[scan], NULL);
@@ -117,13 +122,13 @@ BEGIN
   PERFORM pg_temp.assistant(uid, 'app');
   PERFORM pg_temp.same('approved', (SELECT count(*)::text FROM context.read_approved(scan)), '1');
   PERFORM pg_temp.console(uid);
-  PERFORM context.set_agent_access(aid, 1, true, 'edit', 'find', ARRAY[scan], '{agent_selected}');
+  PERFORM context.set_agent_access(aid, 2, true, 'find', ARRAY[scan], '{agent_selected}');
   PERFORM pg_temp.same('still selected', (SELECT count(*)::text FROM context.record_grants), '1');
-  PERFORM context.set_agent_access(aid, 2, true, 'edit', 'find', '{}', '{agent_selected}');
+  PERFORM context.set_agent_access(aid, 3, true, 'find', '{}', '{agent_selected}');
   PERFORM pg_temp.same('no longer selected', (SELECT count(*)::text FROM context.record_grants), '0');
-  PERFORM context.set_agent_access(aid, 3, true, 'edit', 'find', ARRAY[scan], '{agent_selected}');
+  PERFORM context.set_agent_access(aid, 4, true, 'find', ARRAY[scan], '{agent_selected}');
   PERFORM pg_temp.same('selected again', (SELECT count(*)::text FROM context.record_grants), '0');
-  PERFORM pg_temp.same('only a level', context.set_agent_access(aid, 4, true, 'read', 'find', NULL, NULL)::text, 'true');
+  PERFORM pg_temp.same('only a level', context.set_agent_access(aid, 5, true, 'read', NULL, NULL)::text, 'true');
   PERFORM pg_temp.same('the selection stays', (SELECT count(*)::text FROM context.agent_records WHERE agent_id = aid)
     || (SELECT count(*)::text FROM context.agent_circles WHERE agent_id = aid), '11');
 
@@ -153,7 +158,7 @@ BEGIN
   -- An assistant with limits, a live token, an approval or a denial cannot be forgotten.
   PERFORM pg_temp.console(uid);
   PERFORM pg_temp.same('forget one with limits', context.forget_agent(aid)::text, 'false');
-  PERFORM context.set_agent_access(aid, 5, false, 'edit', 'edit', '{}', '{}');
+  PERFORM context.set_agent_access(aid, 6, false, 'edit', '{}', '{}');
   PERFORM pg_temp.same('forget one with a live token', context.forget_agent(aid)::text, 'false');
   RESET ROLE;
   UPDATE context.agent_scopes SET expires_at = now() - interval '1 second';

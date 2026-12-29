@@ -77,14 +77,14 @@ BEGIN
     END IF;
   END LOOP;
 
-  -- An assistant that can only find files, and one that is limited to a selection.
-  IF NOT context.set_agent_access(agent,0,false,'read','find','{}','{}') THEN RAISE EXCEPTION 'setup failed'; END IF;
+  -- An assistant that can only find things, and one that is limited to a selection.
+  IF NOT context.set_agent_access(agent,0,false,'find','{}','{}') THEN RAISE EXCEPTION 'setup failed'; END IF;
   PERFORM set_config('myctx.agent_id',agent,true);
   PERFORM set_config('myctx.scopes','context:read,vault:read',true);
-  IF pg_temp.seen() IS DISTINCT FROM 'Notes 1' THEN RAISE EXCEPTION 'file chunks escaped the agent limit'; END IF;
+  IF pg_temp.seen() IS NOT NULL THEN RAISE EXCEPTION 'chunks escaped the agent limit'; END IF;
   PERFORM set_config('myctx.agent_id','',true);
   PERFORM set_config('myctx.scopes','console:full',true);
-  IF NOT context.set_agent_access(agent,1,true,'read','read',ARRAY[plain],'{}') THEN RAISE EXCEPTION 'setup failed'; END IF;
+  IF NOT context.set_agent_access(agent,1,true,'read',ARRAY[plain],'{}') THEN RAISE EXCEPTION 'setup failed'; END IF;
   PERFORM set_config('myctx.agent_id',agent,true);
   PERFORM set_config('myctx.scopes','context:read,vault:read',true);
   IF pg_temp.seen() IS DISTINCT FROM 'Plain 5' THEN RAISE EXCEPTION 'chunks outside the selection'; END IF;

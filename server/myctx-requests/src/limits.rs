@@ -36,8 +36,7 @@ pub(crate) fn merged(
     Ok(AgentLimits {
         revision: now.revision,
         selected,
-        documents: new.documents.unwrap_or(now.documents),
-        files: new.files.unwrap_or(now.files),
+        level: new.level.unwrap_or(now.level),
         // What is missing stays, also if the person cannot see it now, such as an archived circle.
         records: new.records.clone(),
         circles: new.circles.clone(),
@@ -55,25 +54,19 @@ pub(crate) async fn limit_changes(
         RecordLevel::Read => "find and read",
         RecordLevel::Edit => "find, read and change",
     };
-    let same_levels = (now.documents, now.files) == (next.documents, next.files);
     // What stays matters too: the same level opens much more without a selection.
-    let mut lines: Vec<String> = [
-        ("documents", now.documents, next.documents),
-        ("files", now.files, next.files),
-    ]
-    .into_iter()
-    .map(|(kind, before, after)| {
-        if before == after {
-            format!("It can still {} ordinary {kind}.", can(after))
-        } else {
-            format!(
-                "It can {} ordinary {kind}. Until now: {}.",
-                can(after),
-                can(before)
-            )
-        }
-    })
-    .collect();
+    let mut lines = vec![if now.level == next.level {
+        format!(
+            "It can still {} ordinary documents and files.",
+            can(next.level)
+        )
+    } else {
+        format!(
+            "It can {} ordinary documents and files. Until now: {}.",
+            can(next.level),
+            can(now.level)
+        )
+    }];
     let was = selection(tx, &now.circles, &now.records).await?;
     let will = selection(
         tx,
@@ -85,8 +78,7 @@ pub(crate) async fn limit_changes(
         (true, false) => {
             lines = vec![
                 "It is no longer limited to a selection, and finds everything you can.".into(),
-                format!("It can {} ordinary documents.", can(next.documents)),
-                format!("It can {} ordinary files.", can(next.files)),
+                format!("It can {} ordinary documents and files.", can(next.level)),
                 "It can also create and share records and use your sources, as far as its sign-in allows.".into(),
             ];
         }
@@ -104,7 +96,7 @@ pub(crate) async fn limit_changes(
                 lines.push(format!("Until now it finds only {}.", all(&names(&was))));
             }
         }
-        _ if same_levels => {
+        _ if now.level == next.level => {
             return Err(ServiceError::tool(
                 ErrorCode::InvalidInput,
                 "It has these settings already.",

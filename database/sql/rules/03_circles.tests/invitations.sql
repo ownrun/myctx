@@ -24,7 +24,7 @@ BEGIN
   PERFORM pg_temp.assistant(mom, 'app');
   app := current_setting('myctx.agent_id');
   PERFORM pg_temp.console(mom);
-  PERFORM context.set_agent_access(app, access_revision, false, 'edit', 'edit', '{}', '{}')
+  PERFORM context.set_agent_access(app, access_revision, false, 'edit', '{}', '{}')
     FROM context.agents WHERE agent_id = app;
 
   FOREACH kind IN ARRAY ARRAY['document', 'file'] LOOP

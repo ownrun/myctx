@@ -128,7 +128,7 @@ BEGIN
   SELECT id INTO aid FROM context.observe_agent(
     '{"client_id":"app","issuer":"https://example.com","subject":"user"}', extract(epoch FROM now())::bigint + 600);
   PERFORM set_config('myctx.scopes', 'console:full', true);
-  IF NOT context.set_agent_access(aid, 0, true, 'read', 'read', '{}', '{m_circle}') THEN RAISE EXCEPTION 'FAIL: limit refused'; END IF;
+  IF NOT context.set_agent_access(aid, 0, true, 'read', '{}', '{m_circle}') THEN RAISE EXCEPTION 'FAIL: limit refused'; END IF;
   FOREACH n IN ARRAY '{1,0}'::integer[] LOOP
     PERFORM set_config('myctx.agent_id', aid, true);
     PERFORM set_config('myctx.scopes', 'context:read', true);

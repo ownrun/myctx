@@ -1,7 +1,7 @@
 -- Assistants, what they may do without asking, and the records that limited ones can reach.
 
 -- Access limits belong to a sign-in and OAuth registration. Display names,
--- token refreshes and approvals never change the limits. The levels are for ordinary records. The
+-- token refreshes and approvals never change the limits. The level is for ordinary records. The
 -- sign-in must allow it too.
 CREATE TABLE context.agents (
   user_id uuid NOT NULL,
@@ -14,8 +14,7 @@ CREATE TABLE context.agents (
   fallback_name boolean DEFAULT false NOT NULL,
   last_seen timestamptz,
   selected_only boolean DEFAULT false NOT NULL,
-  documents_level context.record_level DEFAULT 'edit' NOT NULL,
-  files_level context.record_level DEFAULT 'edit' NOT NULL,
+  level context.record_level DEFAULT 'edit' NOT NULL,
   access_revision bigint DEFAULT 0 NOT NULL,
   CONSTRAINT agent_names_pkey PRIMARY KEY (user_id, agent_id),
   CONSTRAINT agent_names_user_id_fkey FOREIGN KEY (user_id) REFERENCES context.users (id) ON DELETE CASCADE,

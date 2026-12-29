@@ -111,7 +111,7 @@ BEGIN
   PERFORM pg_temp.console(mom);
   PERFORM context.answer_question(question, ARRAY[passport], '{edit}', '{one_day}');
   PERFORM pg_temp.same('one approval for one record', (
-    SELECT string_agg(level, ',') FROM context.record_grants g JOIN context.agents a USING (user_id, agent_id)
+    SELECT string_agg(g.level, ',') FROM context.record_grants g JOIN context.agents a USING (user_id, agent_id)
     WHERE record_id = passport AND a.client_id = 'home'), 'edit');
 
   -- A denial, an approval and a question last as long as they say.
@@ -140,7 +140,7 @@ BEGIN
 
   -- A level below what an ordinary record needs is a reason to ask too.
   RESET ROLE;
-  UPDATE context.agents SET documents_level = 'read' WHERE user_id = mom AND client_id = 'home';
+  UPDATE context.agents SET level = 'read' WHERE user_id = mom AND client_id = 'home';
   SET LOCAL ROLE myctx_user;
   PERFORM pg_temp.assistant(mom, 'home');
   PERFORM pg_temp.same('ordinary, level read', pg_temp.ask(ARRAY[shopping]) || ', ' || pg_temp.ask(NULL, ARRAY[shopping]),

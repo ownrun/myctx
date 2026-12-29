@@ -226,17 +226,13 @@ fn wire_nutype_fields_sanitize_and_reject_invalid_values() -> TestResult {
         "seen": "2026-12-20T00:00:00Z",
         "revision": 1,
         "selected": false,
-        "documents": "read",
-        "files": "find",
+        "level": "read",
         "records": [],
         "circles": ["family"],
         "tokens": []
     }))?;
     assert_eq!(agent.id, AgentId::try_new(&digest)?);
-    assert_eq!(
-        (agent.documents, agent.files),
-        (RecordLevel::Read, RecordLevel::Find)
-    );
+    assert_eq!(agent.level, RecordLevel::Read);
 
     let mut question = serde_json::json!({
         "id": Uuid::now_v7(),

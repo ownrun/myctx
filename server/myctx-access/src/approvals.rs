@@ -624,7 +624,7 @@ pub async fn record_agents(
                SELECT ",
             most_level!(),
             " AS most, CASE WHEN r.sensitive THEN 1 ELSE array_position(
-                 '{find,read,edit}', (CASE r.kind WHEN 'file' THEN g.files_level ELSE g.documents_level END)::text) END AS chosen
+                 '{find,read,edit}', g.level::text) END AS chosen
              ) l
              CROSS JOIN LATERAL (
                SELECT least(l.most, l.chosen) AS standing, least(l.most, greatest(l.chosen, p.level)) AS level

@@ -157,23 +157,22 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 $$;
 GRANT EXECUTE ON FUNCTION context.agent_includes(text, uuid) TO myctx_user;
 
--- p_documents and p_files are what the assistant may do with ordinary records without asking: find, read or edit.
+-- p_level is what the assistant may do with ordinary records without asking: find, read or edit.
 -- p_records and groups replace the selection. NULL leaves them as they are.
 CREATE FUNCTION context.set_agent_access(
-  aid text, revision bigint, limited boolean, p_documents text, p_files text, p_records uuid[], groups text[]
+  aid text, revision bigint, limited boolean, p_level text, p_records uuid[], groups text[]
 ) RETURNS boolean
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE uid uuid := context._acting_enabled_user_id();
 BEGIN
-  IF NOT context.is_console() OR limited IS NULL OR p_documents IS NULL OR p_files IS NULL
+  IF NOT context.is_console() OR limited IS NULL OR p_level IS NULL
      OR NOT limited AND coalesce(cardinality(p_records),0)+coalesce(cardinality(groups),0)>0
      THEN RETURN false; END IF;
   PERFORM pg_advisory_xact_lock(hashtextextended(uid::text,507));
   IF EXISTS (SELECT FROM unnest(p_records) d WHERE context._record_access_for_user(d,uid) < 1)
      OR EXISTS (SELECT FROM unnest(groups) c WHERE context._circle_access_for_user(c,uid) < 1)
      THEN RETURN false; END IF;
-  UPDATE context.agents SET selected_only = limited, documents_level = p_documents, files_level = p_files,
-      access_revision = access_revision+1
+  UPDATE context.agents SET selected_only = limited, level = p_level, access_revision = access_revision+1
     WHERE user_id = uid AND agent_id = aid AND access_revision = revision AND last_seen IS NOT NULL;
   IF NOT FOUND THEN RETURN false; END IF;
   DELETE FROM context.agent_records WHERE user_id = uid AND agent_id = aid AND (p_records IS NOT NULL OR NOT limited);
@@ -187,11 +186,11 @@ BEGIN
     WHERE p.user_id = uid AND p.agent_id = aid AND NOT context.agent_allows_record(uid,aid,p.record_id)));
   INSERT INTO mcp.auth_audit_log(occurred_at,user_id,action,actor,details)
     VALUES(clock_timestamp(),uid,'agent.access','console',jsonb_build_object(
-      'agent_id',aid,'selected_only',limited,'documents_level',p_documents,'files_level',p_files,'records',p_records,'circles',groups));
+      'agent_id',aid,'selected_only',limited,'level',p_level,'records',p_records,'circles',groups));
   RETURN true;
 END;
 $$;
-GRANT EXECUTE ON FUNCTION context.set_agent_access(text, bigint, boolean, text, text, uuid[], text[]) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.set_agent_access(text, bigint, boolean, text, uuid[], text[]) TO myctx_user;
 
 -- A label reset must never remove a restriction, an approval or denial, or detach a live token.
 -- An empty selection is the starting point while the setting is on, so it does not keep an unused
@@ -204,7 +203,7 @@ BEGIN
     AND (NOT selected_only OR context.new_agents_limited()
       AND NOT EXISTS (SELECT FROM context.agent_records d WHERE d.user_id = uid AND d.agent_id = aid)
       AND NOT EXISTS (SELECT FROM context.agent_circles c WHERE c.user_id = uid AND c.agent_id = aid))
-    AND documents_level = 'edit' AND files_level = 'edit'
+    AND level = 'edit'
     AND NOT EXISTS (SELECT FROM context.agent_scopes s WHERE s.user_id = uid AND s.agent_id = aid AND s.expires_at > now())
     AND NOT EXISTS (SELECT FROM context.record_grants r WHERE r.user_id = uid AND r.agent_id = aid AND NOT context.grant_ended(r))
     AND NOT EXISTS (SELECT FROM context.action_requests q WHERE q.user_id = uid AND q.agent_id = aid

@@ -453,8 +453,7 @@ pub fn AgentsSettingsView(
         let req = AgentLimitsRequest {
             revision,
             selected: limits.selected,
-            documents: agent.documents,
-            files: agent.files,
+            level: agent.level,
             records: if limits.selected {
                 limits.records
             } else {

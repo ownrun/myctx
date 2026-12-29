@@ -496,8 +496,11 @@ pub async fn external_as(env: &TestServer) -> Result<()> {
     )?;
     let orient = srv.call_tool(&jit_read, "orient", json!({})).await?;
     assert!(!orient["is_error"].as_bool().unwrap_or(true));
-    assert_eq!(orient["payload"]["document_level"], "read");
-    assert_eq!(orient["payload"]["file_level"], "find");
+    assert_eq!(orient["payload"]["level"], "edit");
+    assert_eq!(
+        orient["payload"]["effective_scopes"],
+        json!(["context:read"])
+    );
     let jit_username = orient["payload"]["username"]
         .as_str()
         .context("missing username on JIT orient")?

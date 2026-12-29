@@ -208,7 +208,7 @@ BEGIN
   PERFORM pg_temp.page(scan, 2, 'second', 2), pg_temp.page(scan, 1, 'first', 2);
   PERFORM pg_temp.assistant(mom, 'finder');
   RESET ROLE;
-  UPDATE context.agents SET files_level = 'find' WHERE user_id = mom AND client_id = 'finder';
+  UPDATE context.agents SET level = 'find' WHERE user_id = mom AND client_id = 'finder';
   SET LOCAL ROLE myctx_user;
   PERFORM pg_temp.same('pages without an approval', context.read_approved_pages(first), NULL);
   PERFORM pg_temp.approve(scan, 'read');

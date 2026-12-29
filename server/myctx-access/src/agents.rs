@@ -18,8 +18,7 @@ pub struct AgentLimits {
     pub revision: i64,
     pub selected: bool,
     /// What it may do with ordinary records without asking.
-    pub documents: RecordLevel,
-    pub files: RecordLevel,
+    pub level: RecordLevel,
     /// Missing if they stay as they are.
     pub records: Option<Vec<RecordUuid>>,
     pub circles: Option<Vec<CircleName>>,
@@ -48,8 +47,7 @@ pub struct AgentDirectoryEntry {
     pub revision: i64,
     pub selected: bool,
     /// What it may do with ordinary records without asking.
-    pub documents: RecordLevel,
-    pub files: RecordLevel,
+    pub level: RecordLevel,
     pub records: Vec<RecordUuid>,
     pub circles: Vec<CircleName>,
     pub tokens: Vec<AgentTokenEntry>,
@@ -96,12 +94,11 @@ pub async fn set_access(
     let circles: Option<Vec<String>> = limits
         .circles
         .map(|circles| circles.into_iter().map(CircleName::into_inner).collect());
-    let saved: bool = sqlx::query_scalar("SELECT context.set_agent_access($1,$2,$3,$4,$5,$6,$7)")
+    let saved: bool = sqlx::query_scalar("SELECT context.set_agent_access($1,$2,$3,$4,$5,$6)")
         .bind(id.as_str())
         .bind(limits.revision)
         .bind(limits.selected)
-        .bind(limits.documents.as_str())
-        .bind(limits.files.as_str())
+        .bind(limits.level.as_str())
         .bind(limits.records.map(|records| to_raw_uuids(&records)))
         .bind(circles)
         .fetch_one(&mut **tx)
@@ -129,7 +126,7 @@ pub async fn all(tx: &mut UserTx) -> Result<Vec<AgentDirectoryEntry>, ServiceErr
             "SELECT jsonb_build_object(
               'id',g.agent_id,'name',coalesce(g.custom_name,g.default_name,'Unidentified apps'),
               'client',g.client_id,'issuer',g.issuer,'seen',g.last_seen,
-              'revision',g.access_revision,'selected',g.selected_only,'documents',g.documents_level,'files',g.files_level,
+              'revision',g.access_revision,'selected',g.selected_only,'level',g.level,
               'tokens',ARRAY(
                 SELECT jsonb_build_object('until',s.expires_at,
                   'scopes',context.agent_scope_subset(s.scopes,g.selected_only))
@@ -266,8 +263,7 @@ mod tests {
             "seen": "2026-12-20T12:00:00.123456+00:00",
             "revision": 3,
             "selected": true,
-            "documents": "edit",
-            "files": "find",
+            "level": "find",
             "records": [doc_id],
             "circles": ["family"],
             "tokens": [{
@@ -279,7 +275,7 @@ mod tests {
         assert_eq!(entry.id.as_str(), AGENT_HEX);
         assert_eq!(entry.circles, vec![CircleName::try_new("family")?]);
         assert_eq!(entry.records, vec![doc_id]);
-        assert_eq!(entry.files, RecordLevel::Find);
+        assert_eq!(entry.level, RecordLevel::Find);
         assert_eq!(entry.tokens.len(), 1);
         assert_eq!(entry.tokens[0].scopes, vec![AuthScope::ContextRead]);
         assert_all_required::<AgentDirectoryEntry>(&json);

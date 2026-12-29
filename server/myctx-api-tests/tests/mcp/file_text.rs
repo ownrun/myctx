@@ -126,7 +126,7 @@ pub async fn text_of_files(env: &TestServer) -> Result<()> {
     let agents = alice.get_json("/api/agents").await?;
     let agent = format!("/api/agents/{}", json_str(&agents[0], "id")?);
     let limits = json!({
-        "revision": 0, "selected": false, "documents": "find", "files": "find", "records": [], "circles": []
+        "revision": 0, "selected": false, "level": "find", "records": [], "circles": []
     });
     alice.put_status(&agent, limits, StatusCode::OK).await?;
     let withheld = read(scan, 0).await?;

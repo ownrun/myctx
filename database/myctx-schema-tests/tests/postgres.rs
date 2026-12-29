@@ -1112,7 +1112,7 @@ async fn choosing_records_for_an_assistant_locks_them_in_order() -> Result<()> {
                     leave.commit().await
                 },
                 sqlx::query_scalar::<_, bool>(
-                    "SELECT context.set_agent_access(repeat('a', 64), 0, true, 'edit', 'edit',
+                    "SELECT context.set_agent_access(repeat('a', 64), 0, true, 'edit',
                          ARRAY(SELECT id FROM context.records ORDER BY id DESC), '{}')",
                 )
                 .fetch_one(&mut *choose)

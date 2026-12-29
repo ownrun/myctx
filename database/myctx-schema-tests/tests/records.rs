@@ -278,9 +278,12 @@ async fn the_upgrade_can_be_undone_while_the_old_tables_can_hold_everything(
 ) -> Result<()> {
     exclusive(async |db| {
         old_family(db, pgvector).await?;
-        // Fields cannot go back.
+        // Fields cannot go back, and neither can the level of an assistant without files, which counts for documents too.
         db.admin
-            .execute("DELETE FROM vault.field_versions; DELETE FROM vault.entries WHERE kind = 'field'")
+            .execute(
+                "DELETE FROM vault.field_versions; DELETE FROM vault.entries WHERE kind = 'field';
+                 UPDATE vault.agents SET files_enabled = true",
+            )
             .await?;
         db.admin.execute(include_str!("upgrade/before.sql")).await?;
         look(db, "old", "old").await?;
@@ -302,8 +305,8 @@ async fn the_upgrade_can_be_undone_while_the_old_tables_can_hold_everything(
         tx.execute(include_str!("../../sql/rules/00_reset.sql")).await?;
         for change in [
             "INSERT INTO context.audit_log (table_name, action, space, record_id) VALUES ('context.records', 'UPDATE', 'mom', uuidv7())",
-            "UPDATE context.agents SET documents_level = 'read'",
-            "UPDATE context.agents SET files_level = 'read'",
+            "UPDATE context.agents SET level = 'read'",
+            "UPDATE context.agents SET level = 'find'",
             "UPDATE context.record_grants SET level = 'edit'",
             "UPDATE context.record_grants SET ends_at = now()",
             "UPDATE context.record_versions SET purge_at = now() WHERE replaced_at IS NOT NULL",
@@ -346,7 +349,7 @@ async fn the_upgrade_can_be_undone_while_the_old_tables_can_hold_everything(
                 "lost: meaning front-sharp.pdf 0 (dad, dad-home, dad-unknown)",
                 // The upgrade deletes the text of a sensitive file. The server reads it again from the file.
                 "lost: meaning front-sharp.pdf 1 (dad, dad-home)",
-                "lost: meaning lease.pdf 0 (mom, mom-home, mom-selected)",
+                "lost: meaning lease.pdf 0 (mom, mom-home, mom-nofiles, mom-selected)",
                 "lost: opened Passport dad (dad)",
                 "lost: page front-sharp.pdf 1 1 (bob, dad, lee, mom)",
                 "lost: search Passport zqfrontpage (bob, dad, dad-home, lee, mom, mom-selected)",

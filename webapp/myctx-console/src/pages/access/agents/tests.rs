@@ -15,8 +15,7 @@ fn sample_agent(selected: bool) -> anyhow::Result<AgentView> {
         seen: "2026-12-20T00:00:00Z".parse()?,
         revision: 2,
         selected,
-        documents: RecordLevel::Edit,
-        files: RecordLevel::Read,
+        level: RecordLevel::Edit,
         records: Vec::new(),
         circles: Vec::new(),
         tokens: Vec::new(),
@@ -64,6 +63,8 @@ fn validates_agent_names_and_toggles_selection_items() -> anyhow::Result<()> {
 #[test]
 fn access_to_a_record_is_the_least_of_level_role_and_scopes() -> anyhow::Result<()> {
     let agent = sample_agent(false)?;
+    let mut reader = agent.clone();
+    reader.level = RecordLevel::Read;
     let all: HashSet<AuthScope> = [
         AuthScope::ContextRead,
         AuthScope::ContextWrite,
@@ -81,7 +82,9 @@ fn access_to_a_record_is_the_least_of_level_role_and_scopes() -> anyhow::Result<
     assert_eq!(format_record_access(&agent, &all, &owned, true), "Edit");
     assert_eq!(format_record_access(&agent, &all, &read, true), "Read");
     assert_eq!(format_record_access(&agent, &all, &sensitive, true), "Find");
-    assert_eq!(format_record_access(&agent, &all, &file, true), "Read");
+    assert_eq!(format_record_access(&agent, &all, &file, true), "Edit");
+    assert_eq!(format_record_access(&reader, &all, &owned, true), "Read");
+    assert_eq!(format_record_access(&reader, &all, &file, true), "Read");
     assert_eq!(
         format_record_access(&agent, &documents_only, &owned, true),
         "Read"

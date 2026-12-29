@@ -425,7 +425,7 @@ async fn serve_agent(
                     let message = "Access changed. Refresh and review the selection.";
                     return RouteAction::json_status(409, api_error(message));
                 }
-                (agent.documents, agent.files) = (limits.documents, limits.files);
+                agent.level = limits.level;
                 agent.revision += 1;
                 return RouteAction::json(OkResponse::OK);
             }
@@ -472,7 +472,7 @@ async fn serve_agent(
 }
 
 #[tokio::test]
-async fn the_levels_of_an_assistant_are_saved_at_once_and_with_the_keyboard() -> Result<()> {
+async fn the_level_of_an_assistant_is_saved_at_once_and_with_the_keyboard() -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
     let (agent, _) = serve_agent(&page, approvals_response(Vec::new())).await?;
@@ -482,15 +482,15 @@ async fn the_levels_of_an_assistant_are_saved_at_once_and_with_the_keyboard() ->
     page.get_by_text("Nothing. It asks when it needs a record.")
         .wait_for()
         .await?;
-    let files = page
+    let level = page
         .locator(".agent-levels fieldset")
-        .filter_has_text("Ordinary files");
-    assert!(files.get_by_label("Read").is_checked().await?);
-    files.get_by_label("Read").press("ArrowLeft").await?;
+        .filter_has_text("Ordinary documents and files");
+    assert!(level.get_by_label("Edit").is_checked().await?);
+    level.get_by_label("Edit").press("ArrowLeft").await?;
     page.get_by_text("Access updated.").wait_for().await?;
-    assert_eq!(agent.lock().await.files, RecordLevel::Find);
+    assert_eq!(agent.lock().await.level, RecordLevel::Read);
     // The focus stays, so the next key works too.
-    page.keyboard().press("ArrowRight").await?;
+    page.keyboard().press("ArrowLeft").await?;
     page.keyboard().press("ArrowRight").await?;
     let _ = page
         .wait_for_function(
@@ -499,27 +499,20 @@ async fn the_levels_of_an_assistant_are_saved_at_once_and_with_the_keyboard() ->
             None,
         )
         .await?;
-    assert!(files.get_by_label("Edit").is_checked().await?);
-    let saved = agent.lock().await.clone();
-    assert_eq!(
-        (saved.documents, saved.files),
-        (RecordLevel::Edit, RecordLevel::Edit)
-    );
+    assert!(level.get_by_label("Read").is_checked().await?);
+    assert_eq!(agent.lock().await.level, RecordLevel::Read);
 
     // Somebody else changed it meanwhile, so the page shows what is true.
     {
         let mut agent = agent.lock().await;
         agent.revision += 1;
-        agent.documents = RecordLevel::Find;
+        agent.level = RecordLevel::Find;
     }
-    let documents = page
-        .locator(".agent-levels fieldset")
-        .filter_has_text("Ordinary documents");
-    documents.get_by_label("Read").click().await?;
+    level.get_by_label("Edit").click().await?;
     page.get_by_text("Access changed.").wait_for().await?;
-    assert_eq!(agent.lock().await.documents, RecordLevel::Find);
+    assert_eq!(agent.lock().await.level, RecordLevel::Find);
     // The message comes before the page has loaded the levels again.
-    documents
+    level
         .locator("label:has(input:checked)")
         .filter_has_text("Find")
         .wait_for()
