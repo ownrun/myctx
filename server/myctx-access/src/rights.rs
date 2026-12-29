@@ -97,9 +97,11 @@ pub(crate) async fn check_assistant_each(
 pub type RecordsToChange = BTreeMap<RecordUuid, Option<i32>>;
 
 /// What a call did to one of its records.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecordChange {
     pub id: RecordUuid,
+    pub kind: RecordKind,
+    pub title: String,
     /// The current one, for the next change.
     pub revision: i32,
     /// False if it was like this already.
@@ -123,6 +125,8 @@ impl<F> ChangedRecords<F> {
 #[derive(Debug)]
 pub struct OwnedRecord {
     pub id: RecordUuid,
+    kind: RecordKind,
+    title: String,
     pub(crate) space: SpaceName,
     pub revision: i32,
     pub archived: bool,
@@ -130,6 +134,19 @@ pub struct OwnedRecord {
     seen: Option<i32>,
     updated_by: String,
     updated_at: Timestamp,
+}
+
+impl OwnedRecord {
+    /// What a call did to it. A record that stays as it was keeps its revision.
+    pub fn after(&self, new_revision: Option<i32>) -> RecordChange {
+        RecordChange {
+            id: self.id,
+            kind: self.kind,
+            title: self.title.clone(),
+            revision: new_revision.unwrap_or(self.revision),
+            changed: new_revision.is_some(),
+        }
+    }
 }
 
 /// Lock the records and read them, if the caller owns all of them. An assistant that may not change one gets no lock
@@ -199,7 +216,7 @@ async fn read_found(
 ) -> Result<(Vec<OwnedRecord>, Failed), ServiceError> {
     let ids: Vec<_> = records.keys().copied().collect();
     let rows = sqlx::query(
-        "SELECT id, space, revision, archived_at IS NOT NULL AS archived, sensitive, updated_at,
+        "SELECT id, kind, title, space, revision, archived_at IS NOT NULL AS archived, sensitive, updated_at,
                 context.person_name(updated_by) AS updated_by, context.my_record_access(id) = 3 AS owned
          FROM context.records WHERE id = ANY($1) ORDER BY id",
     )
@@ -216,6 +233,8 @@ async fn read_found(
         }
         owned.push(OwnedRecord {
             id,
+            kind: row.validated("kind")?,
+            title: row.get("title"),
             space: row.validated("space")?,
             revision: row.get("revision"),
             archived: row.get("archived"),
@@ -329,7 +348,7 @@ fn is_about_one_record(code: ErrorCode) -> bool {
             | ErrorCode::OwnerAccessRequired
             | ErrorCode::CannotModifyCoOwner
             | ErrorCode::LastOwnerProtected
-            | ErrorCode::DocumentArchived
+            | ErrorCode::RecordArchived
             | ErrorCode::ExternalKeyConflict
             | ErrorCode::PersonRequired
     )

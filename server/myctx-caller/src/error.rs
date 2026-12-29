@@ -43,7 +43,7 @@ pub enum ErrorCode {
     VerifiedEmailExists,
     LastIdentityProtected,
     VersionConflict,
-    DocumentArchived,
+    RecordArchived,
     ExternalKeyConflict,
     SensitiveShareConfirmationRequired,
     /// The person must allow it first. An assistant asks with `create_approval_link`.
@@ -576,9 +576,9 @@ mod tests {
                 "VERSION_CONFLICT",
             ),
             (
-                ErrorCode::DocumentArchived,
-                "document_archived",
-                "DOCUMENT_ARCHIVED",
+                ErrorCode::RecordArchived,
+                "record_archived",
+                "RECORD_ARCHIVED",
             ),
             (
                 ErrorCode::ExternalKeyConflict,

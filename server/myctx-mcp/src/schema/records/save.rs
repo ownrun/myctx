@@ -3,11 +3,6 @@ use myctx_types::{RecordPrefix, RecordUuid};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::schema::access::sharing::CircleLinkAccess;
-
-pub const MAX_CREATE_CIRCLES: usize = 10;
-pub const MAX_CREATE_CO_OWNERS: usize = 20;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 #[schemars(inline)]
@@ -16,14 +11,6 @@ pub enum ClearableField {
     EndsOn,
     ExternalKey,
     Prefix,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-#[schemars(inline)]
-pub struct SaveRecordCircleLink {
-    pub circle: String,
-    pub access: Option<CircleLinkAccess>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -51,10 +38,6 @@ pub struct SaveRecordInput {
     pub external_key: Option<String>,
     /// Create only: encrypt the body. Later reads need approval.
     pub sensitive: Option<bool>,
-    /// Create only.
-    pub circles: Option<Vec<SaveRecordCircleLink>>,
-    /// Create only.
-    pub co_owners: Option<Vec<String>>,
     /// Update only.
     pub clear_fields: Option<Vec<ClearableField>>,
     pub reason: String,

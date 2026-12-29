@@ -52,7 +52,7 @@ impl HttpError for ServiceError {
                 | ErrorCode::InviteEmailMismatch
                 | ErrorCode::UserDisabled => StatusCode::FORBIDDEN,
                 ErrorCode::VersionConflict
-                | ErrorCode::DocumentArchived
+                | ErrorCode::RecordArchived
                 | ErrorCode::ExternalKeyConflict
                 | ErrorCode::LastOwnerProtected
                 | ErrorCode::InviteLimitExceeded

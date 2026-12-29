@@ -331,7 +331,7 @@ What happens automatically, by trigger:
 - **An owner who leaves or steps down** does not keep the record in their personal space. It moves to the personal space of an owner who is left, first the one who made the record.
 - **A member leaving or being removed** unlinks every document and file in that circle that has no direct owner among the remaining members.
 - **Creating** a record in a circle shares it with that circle. This does not need `sharing:write`.
-- **Joint ownership** makes the circle's current owners direct owners when a `write` link is added to a circle with `auto_co_own`.
+- **Joint ownership** makes the circle's current owners direct owners when a `write` link is added to a circle with joint ownership.
 
 Nothing is shared together with something else. When you share, move or archive a document with files, the console offers to do the same with its files, one by one or all. Archiving several documents in the list does not. An assistant names each document and file that should change. `manage_record_access` returns the attached files that the call did not name: after `share` and `move` those that the others cannot see, and after `unshare` those that they still can. It lists the first 100 and says how many more there are. A file in the archive is only in the list after `unshare`.
 
@@ -642,7 +642,7 @@ Every tool also needs the person's role from the tables above. A record that is 
 | `get_record` | `context:read` or `vault:read`. With only `vault:read` it opens only files, by ID, and leaves out who has access, links and circles. With only `context:read` it withholds what a file says and which type it has, even after an approval |
 | `search_records` | `context:read` or `vault:read`. With only `vault:read` it finds only files, and `kind: document`, `document_id`, `attached` and `shared_with` are refused. With only `context:read` it finds files, but neither by their text nor by their type |
 | `create_approval_link` | `context:read` or `vault:read`, and for each record what reading or editing it needs. Otherwise it names the missing scopes and asks nothing |
-| `save_record` | `context:write`. For a file, `vault:write` is enough. Adding co-owners or other circles also needs `sharing:write` |
+| `save_record` | `context:write`. For a file, `vault:write` is enough |
 | `manage_record` | `context:write` for documents, `vault:write` for files |
 | `manage_record` with several records | The same for each of them. The person has to own all of them, and one refusal changes none |
 | `manage_record_links` | `context:write`. To attach or detach a file also `vault:write` |

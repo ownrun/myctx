@@ -29,20 +29,6 @@ use uuid::Uuid;
 pub async fn wakeups(env: &TestServer) -> Result<()> {
     let jwt = env.alice_jwt()?;
     let alice = env.alice_web().await?;
-    // Applying ACLs fails after INSERT and must roll back the entire save.
-    let failure = env
-        .tool_err(
-            &jwt,
-            "save_record",
-            json!({
-                "title":"Rolled back", "co_owners":["missinguser"], "reason":"reject missing owner"
-            }),
-            "INVALID_INPUT",
-        )
-        .await?;
-    assert!(json_str(&failure["error"], "message")?.contains("does not exist"));
-    env.check_indexing_wakeups(false, false)?;
-
     let mut article = json!({"title":"Review", "external_key":"wakeups", "reason":"test indexing"});
     let created = env.tool_ok(&jwt, "save_record", article.clone()).await?;
     let id = json_str(&created, "id")?;
@@ -52,6 +38,21 @@ pub async fn wakeups(env: &TestServer) -> Result<()> {
     article["body"] = json!("New body");
     let updated = env.tool_ok(&jwt, "save_record", article).await?;
     env.check_indexing_wakeups(true, false)?;
+
+    // The key fails after the new text is saved, so both are undone.
+    let other = json!({ "title": "Other", "body": "Other body", "reason": "test" });
+    let other = env.tool_ok(&jwt, "save_record", other).await?;
+    env.check_indexing_wakeups(true, false)?;
+    let both = json!({
+        "id": other["id"], "expected_revision": 1, "body": "Rolled back", "external_key": "wakeups",
+        "reason": "test"
+    });
+    env.tool_err(&jwt, "save_record", both, "EXTERNAL_KEY_CONFLICT")
+        .await?;
+    env.check_indexing_wakeups(false, false)?;
+    let open = json!({ "id": other["id"] });
+    let kept = env.tool_ok(&jwt, "get_record", open).await?;
+    assert_eq!(kept["text"], "Other body", "{kept}");
 
     let mut revision = updated["revision"].clone();
     for (patch, embeddings, extraction) in [

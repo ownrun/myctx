@@ -193,7 +193,7 @@ pub fn from_sqlx(err: sqlx::Error) -> ServiceError {
                     ),
                     "version_replaced" => ServiceError::tool(ErrorCode::VersionConflict, REPLACED),
                     "record_archived" => ServiceError::tool(
-                        ErrorCode::DocumentArchived,
+                        ErrorCode::RecordArchived,
                         "It is archived. Restore it first.",
                     ),
                     "attachment_kind" => ServiceError::tool(

@@ -1,16 +1,15 @@
-//! Create, upsert and update documents under the caller's RLS policies, with their keys,
-//! search aliases and first ACLs.
+//! Create, upsert and update documents under the caller's RLS policies, with their keys and
+//! search aliases.
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
-use myctx_access::sharing::share_new;
 use myctx_access::{MemberOrder, load_document_acl_rows};
 use myctx_caller::{Caller, ErrorCode, ServiceError, VersionConflictDetails};
 use myctx_db::db::DbPools;
 use myctx_db::tx::UserTx;
 use myctx_db::{Keys, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 use myctx_types::{
-    CircleAccess, CircleName, DocumentBody, DocumentTitle, ExternalKey, RecordKind, RecordLevel,
-    RecordPrefix, RecordTitle, RecordUuid, SealedValue, SpaceName, Username,
+    DocumentBody, DocumentTitle, ExternalKey, RecordKind, RecordLevel, RecordPrefix, RecordTitle,
+    RecordUuid, SealedValue, SpaceName,
 };
 use serde_json::json;
 use sqlx::Row;
@@ -49,10 +48,6 @@ pub struct UpsertDocumentParams {
     /// Encrypts the text of a new document. One that is already there must be sensitive.
     pub sensitive: bool,
     pub fields: DocumentFields,
-    /// Applied only when the save creates the document.
-    pub co_owners: Vec<Username>,
-    /// Applied only when the save creates the document.
-    pub circles: Vec<(CircleName, CircleAccess)>,
 }
 
 #[derive(Debug)]
@@ -438,8 +433,6 @@ pub async fn upsert_document(
                     title,
                     sensitive,
                     fields,
-                    co_owners,
-                    circles,
                 } = params;
                 let (import_key, own_key) = split_key(fields.external_key.as_ref());
                 if let Some(key) = fields.external_key.as_ref()
@@ -505,7 +498,6 @@ pub async fn upsert_document(
                 if let Some(key) = own_key {
                     set_document_key(tx, id, Some(key)).await?;
                 }
-                share_new(tx, id, &co_owners, &circles).await?;
                 Ok(SavedRow {
                     document: load_saved(tx, id, true, true).await?,
                     tags_before: Vec::new(),

@@ -1,8 +1,5 @@
-use myctx_types::RecordUuid;
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
-
-use crate::schema::access::sharing::AttachedFilesOutput;
+use serde::Deserialize;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -30,36 +27,4 @@ pub struct ManageRecordInput {
     pub reason: String,
     /// Only get the result.
     pub request_id: Option<String>,
-}
-
-/// The documents and files of one call. The files are on them, but the call did not name them.
-#[derive(Debug, Default, Serialize)]
-pub struct ChangedRecordsOutput {
-    pub records: Vec<ChangedRecordOutput>,
-    /// After `archive`: these stay.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub files_not_archived: Option<AttachedFilesOutput>,
-    /// After `restore`: these did not come back.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub files_archived: Option<AttachedFilesOutput>,
-    /// After `mark_sensitive`: these are still ordinary.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub files_not_sensitive: Option<AttachedFilesOutput>,
-}
-
-#[derive(Debug, Serialize)]
-pub struct ChangedRecordOutput {
-    pub id: RecordUuid,
-    pub revision: i32,
-    /// False if it was like this already.
-    pub changed: bool,
-}
-
-/// A document or file after `restore_version`.
-#[derive(Debug, Serialize)]
-pub struct RestoreVersionOutput {
-    pub id: RecordUuid,
-    pub revision: i32,
-    /// False if the version holds the same as the current one.
-    pub changed: bool,
 }

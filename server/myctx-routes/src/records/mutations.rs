@@ -272,10 +272,10 @@ async fn restore_record_version(
     let caller = session
         .caller()
         .with_reason(req.reason.map_or(default_reason, AuditReason::into_inner));
-    let revision = restore_version(&state.records, &caller, id, req.expected_revision, version)
+    let restored = restore_version(&state.records, &caller, id, req.expected_revision, version)
         .await
         .map_err(reload_first)?;
-    Ok(mutation(id, revision, revision != req.expected_revision))
+    Ok(mutation(id, restored.revision, restored.changed))
 }
 
 async fn put_records_sensitive(

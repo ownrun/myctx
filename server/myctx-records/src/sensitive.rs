@@ -1,9 +1,11 @@
 //! Make records sensitive or ordinary, together with their texts.
+use std::collections::BTreeMap;
+
 use myctx_access::rights::{
     ChangedRecords, OwnedRecord, RecordChange, RecordsToChange, check_assistant_all, check_seen,
     lock_owned,
 };
-use myctx_caller::{Caller, ServiceError};
+use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_db::tx::UserTx;
 use myctx_db::{Keys, RowEntityUuid, from_sqlx, keys, to_raw_uuids};
 use myctx_types::RecordUuid;
@@ -60,22 +62,26 @@ pub async fn set_sensitive_in_tx(
     if let (Some(id), Some(revision)) = (ids.first(), revisions.first()) {
         convert_texts(tx, (*id, *revision), sensitive, (&ids, &revisions), keys).await?;
     }
-    let all: Vec<_> = records.iter().map(|record| record.id).collect();
-    sqlx::query("SELECT id, revision FROM context.records WHERE id = ANY($1) ORDER BY id")
-        .bind(to_raw_uuids(&all))
-        .fetch_all(&mut **tx)
-        .await
-        .map_err(from_sqlx)?
-        .iter()
-        .map(|row| {
-            let id = row.entity_uuid("id")?;
-            Ok(RecordChange {
-                id,
-                revision: row.get("revision"),
-                changed: ids.contains(&id),
-            })
-        })
-        .collect()
+    let now: BTreeMap<RecordUuid, i32> =
+        sqlx::query("SELECT id, revision FROM context.records WHERE id = ANY($1)")
+            .bind(to_raw_uuids(&ids))
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(from_sqlx)?
+            .iter()
+            .map(|row| Ok((row.entity_uuid("id")?, row.get("revision"))))
+            .collect::<Result<_, ServiceError>>()?;
+    let changes = records.iter().map(|record| {
+        if record.sensitive == sensitive {
+            return Ok(record.after(None));
+        }
+        // The person can take a record away from the assistant meanwhile. Then nothing changes.
+        let revision = now
+            .get(&record.id)
+            .ok_or_else(|| ServiceError::tool(ErrorCode::NotFound, "Not found."))?;
+        Ok(record.after(Some(*revision)))
+    });
+    changes.collect()
 }
 
 /// Change the records together with their texts.

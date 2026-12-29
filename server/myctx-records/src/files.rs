@@ -7,7 +7,8 @@ pub mod text;
 use jiff::Timestamp;
 use myctx_access::access_role;
 use myctx_access::approvals::{ApprovedRecord, log_opened};
-use myctx_access::sharing::RecordName;
+use myctx_access::rights::RecordChange;
+use myctx_access::sharing::{FileLeftOut, RecordName};
 use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_db::keys::sealed;
 use myctx_db::tx::UserTx;
@@ -285,6 +286,16 @@ pub struct AttachedRecord {
     pub shared_with: Vec<String>,
 }
 
+impl From<AttachedRecord> for FileLeftOut {
+    fn from(found: AttachedRecord) -> Self {
+        Self {
+            file: found.record,
+            archived_at: found.archived_at,
+            cannot_change: false,
+        }
+    }
+}
+
 /// The files on a document that the caller owns. The console offers to change them too.
 pub async fn own_attached(
     Records { pools }: &Records,
@@ -337,21 +348,32 @@ pub(crate) async fn own_attached_in_tx(
 }
 
 /// Go back to an earlier version by adding a new one like it: title, text, tags, dates and the contents of a file.
-/// Returns the new revision, or the same one if nothing changed.
 pub async fn restore_version(
     Records { pools }: &Records,
     caller: &Caller,
     id: RecordUuid,
     expected_revision: i32,
     version: i32,
-) -> Result<i32, ServiceError> {
+) -> Result<RecordChange, ServiceError> {
     let mut tx = pools.begin_file_write_tx(caller).await?;
     let revision = restore_version_in_tx(&mut tx, id, expected_revision, version).await?;
+    let row = sqlx::query("SELECT kind, title FROM context.records WHERE id = $1")
+        .bind(id.as_uuid())
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(from_sqlx)?;
+    let restored = RecordChange {
+        id,
+        kind: row.validated("kind")?,
+        title: row.get("title"),
+        revision,
+        changed: revision != expected_revision,
+    };
     tx.commit().await.map_err(from_sqlx)?;
-    if revision != expected_revision {
+    if restored.changed {
         pools.wake_file_indexing();
     }
-    Ok(revision)
+    Ok(restored)
 }
 
 async fn restore_version_in_tx(

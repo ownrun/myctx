@@ -1,6 +1,6 @@
 //! Archive and restore documents, and explain why a version-checked change was refused.
 use myctx_access::rights::{
-    ChangedRecords, RecordChange, RecordsToChange, check_assistant_all, check_seen, lock_owned,
+    ChangedRecords, RecordsToChange, check_assistant_all, check_seen, lock_owned,
 };
 use myctx_caller::{Caller, ErrorCode, ServiceError, VersionConflictDetails};
 use myctx_db::tx::UserTx;
@@ -37,7 +37,7 @@ pub(crate) async fn check_edit(
     // An approval does not work for it, so do not send the assistant to ask.
     if row.opt_timestamp("archived_at").is_some() {
         return Err(ServiceError::tool(
-            ErrorCode::DocumentArchived,
+            ErrorCode::RecordArchived,
             "It is archived and cannot be edited directly.",
         ));
     }
@@ -127,17 +127,12 @@ async fn archive_records_in_tx(
     let mut changes = Vec::with_capacity(owned.len());
     // One after the other, because of two restored records with the same key only one can keep it.
     for record in &owned {
-        let changed = record.archived != archive;
-        let revision = if changed {
-            archive_record(tx, record.id, archive).await?
+        let revision = if record.archived == archive {
+            None
         } else {
-            record.revision
+            Some(archive_record(tx, record.id, archive).await?)
         };
-        changes.push(RecordChange {
-            id: record.id,
-            revision,
-            changed,
-        });
+        changes.push(record.after(revision));
     }
     let ids: Vec<_> = records.keys().copied().collect();
     let mut files_left_out = own_attached_in_tx(tx, &ids).await?;

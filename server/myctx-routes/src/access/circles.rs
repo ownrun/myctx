@@ -461,7 +461,7 @@ async fn put_api_update_circle(
         name,
         description,
         req.auto_co_own,
-        ErrorCode::DocumentArchived,
+        ErrorCode::RecordArchived,
         CONSOLE_CIRCLE_DETAIL,
     )
     .await?;
@@ -542,7 +542,7 @@ async fn post_api_invite_circle_member(
             member: req.member,
             role,
             confirm_share_sensitive: req.confirm_share_sensitive.unwrap_or(false),
-            archived_circle_code: ErrorCode::DocumentArchived,
+            archived_circle_code: ErrorCode::RecordArchived,
         },
         CONSOLE_CIRCLE_DETAIL,
     )
@@ -574,7 +574,7 @@ async fn put_api_set_circle_member_role(
         name,
         member,
         new_role,
-        ErrorCode::DocumentArchived,
+        ErrorCode::RecordArchived,
         CONSOLE_CIRCLE_DETAIL,
     )
     .await?;
@@ -617,7 +617,7 @@ async fn delete_api_remove_circle_member(
             &caller,
             name,
             member,
-            ErrorCode::DocumentArchived,
+            ErrorCode::RecordArchived,
             CONSOLE_CIRCLE_DETAIL,
         )
         .await?;

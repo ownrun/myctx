@@ -172,7 +172,7 @@ async fn check_link_rights(
         // An approval would not help, so do not send the assistant to ask.
         if row.get("is_archived") {
             return Err(ServiceError::tool(
-                ErrorCode::DocumentArchived,
+                ErrorCode::RecordArchived,
                 "It is archived. Restore it before you change its links.",
             ));
         }

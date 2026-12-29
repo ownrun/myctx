@@ -2,7 +2,7 @@
 use std::collections::BTreeMap;
 
 use jiff::Timestamp;
-use myctx_caller::{Caller, ErrorCode, ServiceError};
+use myctx_caller::{Caller, ServiceError};
 use myctx_db::tx::UserTx;
 use myctx_db::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx, to_raw_uuids};
 use myctx_types::{
@@ -10,13 +10,12 @@ use myctx_types::{
     Username,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 use sqlx::Row;
 
 use crate::Access;
 use crate::circles::{self, AddDocumentMemberParams};
 use crate::rights::Failed;
-use crate::{MemberOrder, check_access_once, is_sensitive, resolve_enabled_user_id};
+use crate::{MemberOrder, check_access_once, resolve_enabled_user_id};
 
 /// Lock the records whose access this transaction changes, and their approvals. `circle` is one that loses them, because
 /// its owner can take out what somebody else owns.
@@ -168,24 +167,18 @@ pub(crate) async fn files_by_share(
 pub struct FileLeftOut {
     #[serde(flatten)]
     pub file: RecordName,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived_at: Option<Timestamp>,
     /// It is not theirs, or the other one keeps it as an owner or through a circle.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cannot_change: bool,
-}
-
-impl From<RecordName> for FileLeftOut {
-    fn from(file: RecordName) -> Self {
-        Self {
-            file,
-            cannot_change: false,
-        }
-    }
 }
 
 impl From<FileToShare> for FileLeftOut {
     fn from(found: FileToShare) -> Self {
         Self {
             file: found.file,
+            archived_at: found.archived_at,
             cannot_change: !found.can_share || found.shared && !found.can_stop,
         }
     }
@@ -430,67 +423,6 @@ async fn unshare(
         }
     }
     Ok(Done::Changed)
-}
-
-/// Share a record that this transaction created. It cannot be sensitive, because nobody confirmed that.
-pub async fn share_new(
-    tx: &mut UserTx,
-    record_id: RecordUuid,
-    co_owners: &[Username],
-    circles: &[(CircleName, CircleAccess)],
-) -> Result<(), ServiceError> {
-    if co_owners.is_empty() && circles.is_empty() {
-        return Ok(());
-    }
-    if is_sensitive(tx, record_id).await? {
-        return Err(circles::sensitive_confirm_err(
-            "It is sensitive. Save it without sharing it, then share it with a confirmation."
-                .into(),
-            json!({ "document_id": record_id }),
-        ));
-    }
-    for co_owner in co_owners {
-        let co_owner_id: Option<UserId> =
-            sqlx::query("SELECT context.resolve_user_id($1) AS user_id")
-                .bind(co_owner.as_str())
-                .fetch_one(&mut **tx)
-                .await
-                .map_err(from_sqlx)?
-                .opt_entity_uuid("user_id")?;
-        let Some(co_owner_id) = co_owner_id else {
-            return Err(ServiceError::tool(
-                ErrorCode::InvalidInput,
-                format!("Co-owner `{co_owner}` does not exist or is disabled."),
-            ));
-        };
-        sqlx::query(
-            "INSERT INTO context.record_members (record_id, user_id, role)
-             VALUES ($1::uuid, $2, 'owner')
-             ON CONFLICT (record_id, user_id) DO NOTHING",
-        )
-        .bind(record_id.as_uuid())
-        .bind(co_owner_id.as_uuid())
-        .execute(&mut **tx)
-        .await
-        .map_err(from_sqlx)?;
-    }
-
-    for (circle_name, access) in circles {
-        sqlx::query(
-            "INSERT INTO context.record_circles (record_id, circle, access)
-             VALUES ($1::uuid, $2, $3)
-             ON CONFLICT (record_id, circle) DO UPDATE
-               SET access = EXCLUDED.access
-               WHERE context.record_circles.access IS DISTINCT FROM EXCLUDED.access",
-        )
-        .bind(record_id.as_uuid())
-        .bind(circle_name.as_str())
-        .bind(access.as_str())
-        .execute(&mut **tx)
-        .await
-        .map_err(from_sqlx)?;
-    }
-    Ok(())
 }
 
 /// People and circles that can see a document but not a file on it. Empty for a caller who may not share the file.

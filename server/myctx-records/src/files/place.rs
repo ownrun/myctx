@@ -451,7 +451,7 @@ async fn require_edit(
     }
     if row.get("archived") {
         return Err(ServiceError::tool(
-            ErrorCode::DocumentArchived,
+            ErrorCode::RecordArchived,
             "It is archived and cannot be changed.",
         ));
     }

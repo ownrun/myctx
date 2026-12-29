@@ -738,7 +738,7 @@ async fn run_flow_15b_document_access(
         .await?;
     assert_eq!(json_arr(&alice_unlink_json, "circles")?.len(), 0);
 
-    // Archived document share rejected (`409 document_archived`)
+    // Archived document share rejected (`409 record_archived`)
     let arch_document = env
         .tool_ok(
             alice_jwt,
@@ -765,7 +765,7 @@ async fn run_flow_15b_document_access(
             &format!("/api/content/records/{arch_document_id}/members"),
             Some(json!({ "member": env.bob_role, "role": "read" })),
             StatusCode::CONFLICT,
-            "document_archived",
+            "record_archived",
         )
         .await?;
     alice
@@ -774,7 +774,7 @@ async fn run_flow_15b_document_access(
             &format!("/api/content/records/{arch_document_id}/circles"),
             Some(json!({ "circle": CIRCLE_NAME, "access": "read" })),
             StatusCode::CONFLICT,
-            "document_archived",
+            "record_archived",
         )
         .await?;
 
@@ -905,7 +905,7 @@ async fn run_flow_15d_space_move(
             .any(|c| c["circle"] == CIRCLE_NAME)
     );
 
-    // An archived document cannot move: 409 document_archived
+    // An archived document cannot move: 409 record_archived
     alice
         .post_status(
             "/api/content/records/archive",
@@ -923,7 +923,7 @@ async fn run_flow_15d_space_move(
                 json!({ "space": CIRCLE_NAME, "confirm_share_sensitive": true }),
             )),
             StatusCode::CONFLICT,
-            "document_archived",
+            "record_archived",
         )
         .await?;
 
@@ -1090,14 +1090,14 @@ async fn run_flow_15e_document_links_api(
     )
     .await?;
 
-    // 7. Archived source document -> 409 document_archived; hidden target -> 404 not_found
+    // 7. Archived source document -> 409 record_archived; hidden target -> 404 not_found
     alice
         .expect_err(
             Method::POST,
             &format!("/api/content/records/{arch_id}/links"),
             Some(json!({ "to_id": dst_id, "relation": "related_to" })),
             StatusCode::CONFLICT,
-            "document_archived",
+            "record_archived",
         )
         .await?;
     bob.expect_err(

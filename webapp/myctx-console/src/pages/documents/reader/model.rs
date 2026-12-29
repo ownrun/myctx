@@ -108,7 +108,7 @@ pub fn plugin_prefix_from_external_key(key: &str) -> Option<PluginPrefix> {
 
 pub fn format_save_conflict_message(err: &ApiClientError) -> String {
     if err.status == 409 {
-        if err.code.as_deref() == Some("document_archived") {
+        if err.code.as_deref() == Some("record_archived") {
             return "Document was archived. Reload to view.".to_string();
         }
         if let Some(details) = err

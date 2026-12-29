@@ -101,7 +101,7 @@ pub async fn orient(
                 name: r.circle.into_inner(),
                 description: r.description,
                 my_role: r.role,
-                auto_co_own: r.auto_co_own,
+                joint_ownership: r.auto_co_own,
                 member_count: r.member_count,
                 document_count: r.document_count,
                 file_count: r.file_count,

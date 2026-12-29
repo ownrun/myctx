@@ -57,8 +57,7 @@ pub(crate) async fn perform(
                 .collect();
         }
         AssistantAction::Delete { ids, version: None } => {
-            let files = attached_in_tx(tx, &ids).await?;
-            outcome.files_left_out = files.into_iter().map(Into::into).collect();
+            outcome.files_left_out = attached_in_tx(tx, &ids).await?;
             outcome.purge_at = Some(delete_in_tx(tx, &records, trash_days).await?);
         }
         AssistantAction::Delete {

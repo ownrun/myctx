@@ -2,15 +2,13 @@ use anyhow::{Context, Result};
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD as B64_STD, URL_SAFE_NO_PAD as B64_URL};
 use http::{StatusCode, header};
-use myctx_access::sharing::share_new;
-use myctx_caller::ErrorCode;
 use myctx_schema_tests::begin_role_tx;
 use myctx_test_support::fixtures::{
     TestServer, build_multipart_body, count_disk_blobs, header_str, json_arr, json_str, json_uuid,
     shown,
 };
 use myctx_test_support::mocks::TINY_PNG;
-use myctx_types::{CircleAccess, CircleName, RecordUuid, UserId, Username};
+use myctx_types::UserId;
 use serde_json::json;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -30,7 +28,7 @@ pub async fn circles_and_acls(
         .find(|c| c["name"] == "family")
         .context("family circle must appear in orient.circles")?;
     assert_eq!(fam_circle["my_role"], "owner");
-    assert_eq!(fam_circle["auto_co_own"], false);
+    assert_eq!(fam_circle["joint_ownership"], false);
     assert_eq!(fam_circle["member_count"], 3);
     let fam_members = json_arr(fam_circle, "members")?;
     assert_eq!(fam_members.len(), 3);
@@ -72,14 +70,14 @@ pub async fn circles_and_acls(
                 "action": "create",
                 "circle": "parents",
                 "description": "Parents private circle",
-                "auto_co_own": true,
+                "joint_ownership": true,
                 "reason": "create parents circle"
             }),
         )
         .await?;
     assert_eq!(parents_created["circle"], "parents");
     assert_eq!(parents_created["action"], "create");
-    assert_eq!(parents_created["auto_co_own"], true);
+    assert_eq!(parents_created["joint_ownership"], true);
     assert_eq!(parents_created["my_role"], "owner");
     assert_eq!(json_arr(&parents_created, "members")?.len(), 1);
 
@@ -141,7 +139,7 @@ pub async fn circles_and_acls(
         alice_jwt,
         "manage_circle",
         json!({
-            "action": "set_member_role",
+            "action": "set_role",
             "circle": "parents",
             "member": env.bob_role,
             "role": "write",
@@ -171,7 +169,7 @@ pub async fn circles_and_acls(
         &kid_with_files,
         "manage_circle",
         json!({
-            "action": "set_member_role",
+            "action": "set_role",
             "circle": "parents",
             "member": env.kid_role,
             "role": "owner",
@@ -186,7 +184,7 @@ pub async fn circles_and_acls(
             alice_jwt,
             "manage_circle",
             json!({
-                "action": "set_member_role",
+                "action": "set_role",
                 "circle": "parents",
                 "member": env.kid_role,
                 "role": "write",
@@ -222,7 +220,7 @@ pub async fn circles_and_acls(
             .await?;
     assert_eq!(members, 2);
 
-    // auto_co_own = true: bob keeps owner access even when `parents` is archived
+    // Joint ownership: bob keeps owner access even when `parents` is archived
     let auto_co_document = env
         .tool_ok(
             alice_jwt,
@@ -328,23 +326,25 @@ pub async fn circles_and_acls(
     env.tool_err(bob_jwt, "manage_circle", leave, "NOT_FOUND")
         .await?;
 
-    // 10.3 save_record with create-only `co_owners` + `circles`
+    // 10.3 A document with another owner, that a circle can read
     let co_created = env
         .tool_ok(
             alice_jwt,
             "save_record",
-            json!({
-                "title": "Shared Itinerary",
-                "body": "Itinerary created with co_owners and read-capped circle.",
-                "tags": ["travel"],
-                "co_owners": [env.bob_role],
-                "circles": [{ "circle": "family", "access": "read" }],
-                "reason": "create with co_owners and circles"
-            }),
+            json!({ "title": "Shared Itinerary", "tags": ["travel"], "reason": "plan the trip" }),
         )
         .await?;
     assert_eq!(co_created["space"], env.alice_role);
     let co_document_id = json_str(&co_created, "id")?.to_string();
+    for with in [
+        json!({ "ids": [co_document_id], "member": env.bob_role, "role": "owner" }),
+        json!({ "ids": [co_document_id], "circle": "family", "access": "read" }),
+    ] {
+        env.alice_web()
+            .await?
+            .post_json("/api/content/records/access", with, StatusCode::OK)
+            .await?;
+    }
 
     let co_document_got = env
         .tool_ok(alice_jwt, "get_record", json!({ "id": co_document_id }))
@@ -354,100 +354,6 @@ pub async fn circles_and_acls(
     assert_eq!(json_arr(&co_document_got, "circles")?.len(), 1);
     assert_eq!(co_document_got["circles"][0]["circle"], "family");
     assert_eq!(co_document_got["circles"][0]["access"], "read");
-
-    // One refused share takes back the document and the shares before it.
-    env.tool_ok(
-        bob_jwt,
-        "manage_circle",
-        json!({ "action": "create", "circle": "bobs_club", "reason": "a circle without alice" }),
-    )
-    .await?;
-    for (co_owners, circle, code) in [
-        (
-            vec![env.bob_role.as_str(), "missinguser"],
-            "parents",
-            "INVALID_INPUT",
-        ),
-        (
-            vec![env.bob_role.as_str()],
-            "bobs_club",
-            "SPACE_ACCESS_DENIED",
-        ),
-    ] {
-        env.tool_err(
-            alice_jwt,
-            "save_record",
-            json!({
-                "title": "Refused itinerary",
-                "co_owners": co_owners,
-                "circles": [{ "circle": "family" }, { "circle": circle }],
-                "reason": "one share is refused"
-            }),
-            code,
-        )
-        .await?;
-        let saved: i64 =
-            sqlx::query_scalar("SELECT count(*) FROM context.records WHERE title = $1")
-                .bind("Refused itinerary")
-                .fetch_one(&env.ephemeral_admin_pool)
-                .await?;
-        assert_eq!(saved, 0, "{code}");
-    }
-
-    // The tool refuses this earlier. The function also does, because nobody confirmed it.
-    let sensitive = env
-        .tool_ok(
-            alice_jwt,
-            "save_record",
-            json!({ "title": "Safe code", "body": "PIN 4826", "sensitive": true, "reason": "test" }),
-        )
-        .await?;
-    let sensitive = RecordUuid::from_non_nil(json_uuid(&sensitive, "id")?)?;
-    let bob = Username::try_new(env.bob_role.as_str())?;
-    let family = (CircleName::try_new("family")?, CircleAccess::Read);
-    for (co_owners, circles) in [(vec![bob], vec![]), (vec![], vec![family])] {
-        let mut tx = env.begin_user_tx(env.alice_id).await?;
-        let refused = share_new(&mut tx, sensitive, &co_owners, &circles).await;
-        assert_eq!(
-            refused.err().map(|err| err.code()),
-            Some(ErrorCode::SensitiveShareConfirmationRequired)
-        );
-        let (members, circles): (i64, i64) = sqlx::query_as(
-            "SELECT (SELECT count(*) FROM context.record_members WHERE record_id = $1),
-                    (SELECT count(*) FROM context.record_circles WHERE record_id = $1)",
-        )
-        .bind(sensitive.as_uuid())
-        .fetch_one(&mut *tx)
-        .await?;
-        assert_eq!((members, circles), (1, 0));
-    }
-
-    env.tool_err(
-        alice_jwt,
-        "save_record",
-        json!({
-            "id": co_document_id,
-            "expected_revision": 1,
-            "body": "updated",
-            "co_owners": [env.kid_role],
-            "reason": "must reject co_owners on update"
-        }),
-        "INVALID_INPUT",
-    )
-    .await?;
-    env.tool_err(
-        alice_jwt,
-        "save_record",
-        json!({
-            "id": co_document_id,
-            "expected_revision": 1,
-            "body": "updated",
-            "circles": [{ "circle": "parents", "access": "read" }],
-            "reason": "must reject circles on update"
-        }),
-        "INVALID_INPUT",
-    )
-    .await?;
 
     // Joint document ownership rules
     env.tool_err(
@@ -880,7 +786,7 @@ pub async fn circles_and_acls(
             "role": "read",
             "reason": "cannot share archived document"
         }),
-        "DOCUMENT_ARCHIVED",
+        "RECORD_ARCHIVED",
     )
     .await?;
     env.tool_err(
@@ -893,7 +799,7 @@ pub async fn circles_and_acls(
             "role": "read",
             "reason": "cannot link archived document"
         }),
-        "DOCUMENT_ARCHIVED",
+        "RECORD_ARCHIVED",
     )
     .await?;
 
@@ -905,7 +811,7 @@ pub async fn circles_and_acls(
             "action": "create",
             "circle": "collab",
             "description": "Temporary collaboration circle",
-            "auto_co_own": false,
+            "joint_ownership": false,
             "reason": "create collab circle"
         }),
     )
@@ -1269,7 +1175,7 @@ pub async fn mcp_uploads(
             "content_text": "unique-never-stored-archived-document",
             "reason": "archived document cannot accept upload_file"
         }),
-        "DOCUMENT_ARCHIVED",
+        "RECORD_ARCHIVED",
     )
     .await?;
     env.tool_err(

@@ -29,7 +29,7 @@ fn circle_detail_to_output(c: CircleDetail, action: &'static str) -> ManageCircl
         circle: c.name.into_inner(),
         action,
         description: Some(c.description),
-        auto_co_own: Some(c.auto_co_own),
+        joint_ownership: Some(c.auto_co_own),
         archived_at: c.archived_at,
         my_role: c.my_role,
         members: c
@@ -69,7 +69,7 @@ fn circle_to_ask(input: &ManageCircleInput) -> Option<AssistantAction> {
             member,
             role,
         }),
-        ManageCircleAction::SetMemberRole => Some(AssistantAction::SetCircleMemberRole {
+        ManageCircleAction::SetRole => Some(AssistantAction::SetCircleMemberRole {
             circle,
             member,
             role,
@@ -105,7 +105,7 @@ async fn change_circle(
         | ManageCircleAction::Archive
         | ManageCircleAction::Restore
         | ManageCircleAction::AddMember
-        | ManageCircleAction::SetMemberRole
+        | ManageCircleAction::SetRole
         | ManageCircleAction::RemoveMember => {
             // A circle gives access to documents and files.
             require_scopes(
@@ -133,7 +133,7 @@ async fn change_circle(
         .map(ShortDescription::try_new)
         .transpose()?
         .map(ShortDescription::into_inner);
-    let auto_co_own = input.auto_co_own;
+    let joint_ownership = input.joint_ownership;
     let role = input.role;
     let target_member = input
         .member
@@ -153,7 +153,7 @@ async fn change_circle(
                 &caller,
                 circle,
                 description.unwrap_or_default(),
-                auto_co_own.unwrap_or(false),
+                joint_ownership.unwrap_or(false),
                 MCP_CIRCLE_DETAIL,
             )
             .await?;
@@ -165,15 +165,15 @@ async fn change_circle(
                 "`member` and `role` are not valid for `action: \"update\"`.",
             )?;
             reject_if(
-                description.is_none() && auto_co_own.is_none(),
-                "Provide `description` and/or `auto_co_own` for `action: \"update\"`.",
+                description.is_none() && joint_ownership.is_none(),
+                "Provide `description` and/or `joint_ownership` for `action: \"update\"`.",
             )?;
             let detail = circles_domain::update_circle(
                 &deps.access,
                 &caller,
                 circle,
                 description,
-                auto_co_own,
+                joint_ownership,
                 ErrorCode::InvalidInput,
                 MCP_CIRCLE_DETAIL,
             )
@@ -183,11 +183,11 @@ async fn change_circle(
         ManageCircleAction::Archive | ManageCircleAction::Restore => {
             reject_if(
                 description.is_some()
-                    || auto_co_own.is_some()
+                    || joint_ownership.is_some()
                     || target_member.is_some()
                     || role.is_some(),
                 format!(
-                    "`description`, `auto_co_own`, `member`, and `role` are not valid for `action: \"{act}\"`."
+                    "`description`, `joint_ownership`, `member`, and `role` are not valid for `action: \"{act}\"`."
                 ),
             )?;
             let detail = circles_domain::set_circle_archived(
@@ -201,10 +201,12 @@ async fn change_circle(
             .await?;
             circle_detail_to_output(detail, act)
         }
-        ManageCircleAction::AddMember | ManageCircleAction::SetMemberRole => {
+        ManageCircleAction::AddMember | ManageCircleAction::SetRole => {
             reject_if(
-                description.is_some() || auto_co_own.is_some(),
-                format!("`description` and `auto_co_own` are not valid for `action: \"{act}\"`."),
+                description.is_some() || joint_ownership.is_some(),
+                format!(
+                    "`description` and `joint_ownership` are not valid for `action: \"{act}\"`."
+                ),
             )?;
             let (Some(member), Some(new_role)) = (target_member, role) else {
                 return Err(invalid_input(format!(
@@ -241,8 +243,8 @@ async fn change_circle(
         }
         ManageCircleAction::RemoveMember => {
             reject_if(
-                description.is_some() || auto_co_own.is_some() || role.is_some(),
-                "`description`, `auto_co_own`, and `role` are not valid for `action: \"remove_member\"`.",
+                description.is_some() || joint_ownership.is_some() || role.is_some(),
+                "`description`, `joint_ownership`, and `role` are not valid for `action: \"remove_member\"`.",
             )?;
             let member = require_field(
                 target_member,
@@ -266,17 +268,17 @@ async fn change_circle(
         ManageCircleAction::Leave => {
             reject_if(
                 description.is_some()
-                    || auto_co_own.is_some()
+                    || joint_ownership.is_some()
                     || target_member.is_some()
                     || role.is_some(),
-                "`description`, `auto_co_own`, `member`, and `role` are not valid for `action: \"leave\"`.",
+                "`description`, `joint_ownership`, `member`, and `role` are not valid for `action: \"leave\"`.",
             )?;
             let left = circles_domain::leave_circle(&deps.access, &caller, circle).await?;
             ManageCircleOutput {
                 circle: left.name.into_inner(),
                 action: act,
                 description: Some(left.description),
-                auto_co_own: Some(left.auto_co_own),
+                joint_ownership: Some(left.auto_co_own),
                 archived_at: left.archived_at,
                 my_role: None,
                 members: Vec::new(),
