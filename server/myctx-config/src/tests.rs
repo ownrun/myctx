@@ -2544,6 +2544,18 @@ fn the_old_names_of_the_plugin_settings_mean_the_new_ones() -> anyhow::Result<()
 }
 
 #[test]
+fn an_error_of_toml_says_where_it_is() {
+    let error = Config::from_toml_and_secrets("[server]\n\n  wrong = 1", minimal_secrets())
+        .err()
+        .map(|err| format!("{err:#}"))
+        .unwrap_or_default();
+    assert!(
+        error.contains("line 3, column 3: unknown field `wrong`"),
+        "{error}"
+    );
+}
+
+#[test]
 fn an_allowed_private_host_that_is_none_is_named() -> anyhow::Result<()> {
     let load = |hosts: &str| {
         let toml = format!(

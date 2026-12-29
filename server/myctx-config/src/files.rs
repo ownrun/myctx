@@ -613,14 +613,13 @@ fn canonicalize_s3_endpoint(raw: &str, allow_insecure_http: bool, label: &str) -
     if trimmed.is_empty() {
         anyhow::bail!("{label}.endpoint must not be empty");
     }
-    let parsed = Url::parse(trimmed)
-        .with_context(|| format!("invalid {label}.endpoint URL: {trimmed:?}"))?;
+    let parsed = Url::parse(trimmed).with_context(|| format!("invalid {label}.endpoint URL"))?;
     match parsed.scheme() {
         "https" => {}
         "http" if allow_insecure_http => {}
         "http" => {
             anyhow::bail!(
-                "{label}.endpoint uses insecure http:// ({trimmed}); set allow_insecure_http = true ONLY for private LAN/loopback deployments"
+                "{label}.endpoint uses insecure http://; set allow_insecure_http = true ONLY for private LAN/loopback deployments"
             );
         }
         other => {
@@ -630,16 +629,14 @@ fn canonicalize_s3_endpoint(raw: &str, allow_insecure_http: bool, label: &str) -
         }
     }
     let Some(host) = parsed.host_str() else {
-        anyhow::bail!("{label}.endpoint is missing host: {trimmed:?}");
+        anyhow::bail!("{label}.endpoint is missing host");
     };
     if !parsed.username().is_empty()
         || parsed.password().is_some()
         || parsed.query().is_some()
         || parsed.fragment().is_some()
     {
-        anyhow::bail!(
-            "{label}.endpoint must not contain userinfo, query, or fragment: {trimmed:?}"
-        );
+        anyhow::bail!("{label}.endpoint must not contain userinfo, query, or fragment");
     }
     let scheme = parsed.scheme();
     let path = parsed.path().trim_end_matches('/');
@@ -652,7 +649,7 @@ fn canonicalize_s3_endpoint(raw: &str, allow_insecure_http: bool, label: &str) -
     } else {
         format!("{authority}{path}")
     };
-    Url::parse(&canonical).with_context(|| format!("invalid {label}.endpoint URL: {trimmed:?}"))
+    Url::parse(&canonical).with_context(|| format!("invalid {label}.endpoint URL"))
 }
 
 fn prefixes_overlap(a: &S3Prefix, b: &S3Prefix) -> bool {

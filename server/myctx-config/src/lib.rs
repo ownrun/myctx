@@ -51,6 +51,7 @@ pub use secrets::{
     load_server_key, normalize_database_url, parse_32_byte_key,
 };
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 pub use server::{DEFAULT_ALLOWED_ORIGINS, OriginsBase, ServerConfig, ServerOriginsConfig};
 
 use crate::auth::{RawAuthConfig, resolve_raw_auth};
@@ -192,6 +193,20 @@ pub enum ConfigReadError {
     },
 }
 
+/// The error says where it is, but not what the line has: that can be a secret in the wrong place.
+fn parse_toml<T: DeserializeOwned>(text: &str) -> Result<T> {
+    toml::from_str(text).map_err(|mut err| {
+        let before = err
+            .span()
+            .and_then(|span| text.get(..span.start))
+            .unwrap_or_default();
+        let line = before.split('\n').count();
+        let column = before.chars().rev().take_while(|c| *c != '\n').count() + 1;
+        err.set_input(None);
+        anyhow::Error::new(err).context(format!("line {line}, column {column}"))
+    })
+}
+
 impl Config {
     fn read_config_toml() -> Result<ConfigToml, ConfigReadError> {
         Self::read_config_from(std::env::var("MYCTX_CONFIG_TOML"), resolve_config_path())
@@ -223,7 +238,7 @@ impl Config {
 
     fn read_raw() -> Result<RawConfig> {
         let ConfigToml { source, contents } = Self::read_config_toml()?;
-        toml::from_str(&contents)
+        parse_toml(&contents)
             .with_context(|| format!("failed to parse configuration from {source}"))
     }
 
@@ -244,7 +259,7 @@ impl Config {
     }
 
     pub fn from_toml_and_secrets(toml_str: &str, secrets: RuntimeSecrets) -> Result<Self> {
-        let raw: RawConfig = toml::from_str(toml_str).context("failed to parse config.toml")?;
+        let raw: RawConfig = parse_toml(toml_str).context("failed to parse config.toml")?;
         Self::resolve(raw, FilesValidationMode::Strict, |_, _| Ok(secrets))
     }
 
@@ -253,7 +268,7 @@ impl Config {
         toml_str: &str,
         secrets: RuntimeSecrets,
     ) -> Result<Self> {
-        let raw: RawConfig = toml::from_str(toml_str).context("failed to parse config.toml")?;
+        let raw: RawConfig = parse_toml(toml_str).context("failed to parse config.toml")?;
         Self::resolve(raw, FilesValidationMode::Bootstrap, |_, _| Ok(secrets))
     }
 

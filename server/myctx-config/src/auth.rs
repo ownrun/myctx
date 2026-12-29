@@ -284,7 +284,7 @@ fn validate_env_var_name(raw: &str, label: &str) -> Result<String> {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_')
     {
         anyhow::bail!(
-            "invalid {label} {trimmed:?}: must be an ASCII environment variable name (not a secret value)"
+            "invalid {label}: must be an ASCII environment variable name (not a secret value)"
         );
     }
     Ok(trimmed.to_string())
@@ -314,10 +314,10 @@ fn validate_and_build_oidc_provider(
             if trimmed.is_empty() {
                 None
             } else {
-                let parsed = Url::parse(trimmed)
-                    .with_context(|| format!("invalid {label}.internal_url: {trimmed}"))?;
+                let parsed =
+                    Url::parse(trimmed).with_context(|| format!("invalid {label}.internal_url"))?;
                 if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
-                    anyhow::bail!("{label}.internal_url must be http(s) with a host: {trimmed}");
+                    anyhow::bail!("{label}.internal_url must be http(s) with a host");
                 }
                 if !parsed.username().is_empty()
                     || parsed.password().is_some()
@@ -326,7 +326,7 @@ fn validate_and_build_oidc_provider(
                     || (parsed.path() != "/" && !parsed.path().is_empty())
                 {
                     anyhow::bail!(
-                        "{label}.internal_url must be an origin (scheme + host[:port]) without path, userinfo, query, or fragment: {trimmed}"
+                        "{label}.internal_url must be an origin (scheme + host[:port]) without path, userinfo, query, or fragment"
                     );
                 }
                 Some(parsed)
@@ -594,17 +594,14 @@ fn validate_and_build_external_as(
     let introspection_url = match raw.introspection_url {
         Some(raw_url) if !raw_url.trim().is_empty() => {
             let trimmed = raw_url.trim();
-            let parsed = Url::parse(trimmed).with_context(|| {
-                format!("invalid auth.external_as.introspection_url: {trimmed}")
-            })?;
+            let parsed =
+                Url::parse(trimmed).context("invalid auth.external_as.introspection_url")?;
             if !matches!(parsed.scheme(), "https" | "http") || parsed.host_str().is_none() {
-                anyhow::bail!(
-                    "auth.external_as.introspection_url must be http(s) with a host: {trimmed}"
-                );
+                anyhow::bail!("auth.external_as.introspection_url must be http(s) with a host");
             }
             if parsed.scheme() == "http" && !is_loopback_url(&parsed) {
                 anyhow::bail!(
-                    "auth.external_as.introspection_url must use https:// for non-loopback hosts: {trimmed}"
+                    "auth.external_as.introspection_url must use https:// for non-loopback hosts"
                 );
             }
             if !parsed.username().is_empty()
@@ -612,7 +609,7 @@ fn validate_and_build_external_as(
                 || parsed.fragment().is_some()
             {
                 anyhow::bail!(
-                    "auth.external_as.introspection_url must not contain userinfo or fragment: {trimmed}"
+                    "auth.external_as.introspection_url must not contain userinfo or fragment"
                 );
             }
             Some(parsed)
