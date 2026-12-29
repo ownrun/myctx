@@ -513,7 +513,7 @@ impl MyctxMcpServer {
 
     #[tool(
         name = "manage_plugin",
-        description = "Mailbox and Paperless connections: `setup_link` (15-min passkey link; never ask for passwords/tokens), `sync` (`auto` IMAP), `test` (lists all folders), `update` (name/sync_mode/enabled), or `dismiss`/`undismiss` `items` of a search.",
+        description = "Mailbox and Paperless connections: `setup_link` (15-min passkey link; never ask for passwords/tokens), `sync` (`auto` IMAP), `test` (lists all folders), or `dismiss`/`undismiss` `items` of a search. The person changes, pauses or deletes one on `console_pages.plugins` of `orient`.",
         annotations(
             title = "Manage Plugin",
             read_only_hint = false,

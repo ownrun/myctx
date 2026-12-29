@@ -510,6 +510,15 @@ fn unified_plugin_tool_inputs_reject_unknown_fields_and_control_chars() -> anyho
         "items": ["WyJhIl0"]
     }))?;
     assert_eq!(ms_dismiss.action, ManagePluginAction::Dismiss);
+    // Only the console changes a plugin.
+    assert!(
+        serde_json::from_value::<ManagePluginInput>(serde_json::json!({
+            "action": "update",
+            "plugin_id": "00000000-0000-0000-0000-000000000001",
+            "name": "Renamed"
+        }))
+        .is_err()
+    );
     assert!(
         serde_json::from_value::<ManagePluginInput>(serde_json::json!({
             "action": "sync",

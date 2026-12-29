@@ -655,7 +655,7 @@ Every tool also needs the person's role from the tables above. A record that is 
 | `create_upload_link`, `upload_file` | `vault:write`. For a file on a document also `context:write` |
 | `search_plugin_items`, `get_plugin_item` | `context:read` and [**Use plugins**](#use-plugins) |
 | `import_plugin_items` | `context:write` and **Use plugins**. Attachments that it may not add are left out and named |
-| `manage_plugin` | `context:write` and **Use plugins**. To sync or turn on automatic sync, also the level Edit, and `vault:write` if the plugin saves attachments |
+| `manage_plugin` | `context:write` and **Use plugins**. To sync, also the level Edit, and `vault:write` if the plugin saves attachments |
 
 Each write scope also needs its read scope, and `sharing:write` needs `context:read`. The tool list itself is the same for every assistant: the plugin tools are hidden only when the server has them turned off. An assistant that you limit to a selection of records and circles has no right to share or to use plugins, and is told so.
 
@@ -703,7 +703,7 @@ An upload in several parts belongs to one person. For each part, only the server
 
 ### 7.2 Mail and Paperless plugins
 
-A plugin belongs to one person and cannot be shared. Row rules let only that person find, change or delete it, and an assistant only with [**Use plugins**](#use-plugins). The same rules cover the position in each mailbox and the dismissed messages. PostgreSQL also checks the owner when a mail sync saves its results, when an import sets its key and when a setup link is opened. Its password or token is stored encrypted and must be entered again when the server address changes. A setup link works once, for the person who created it.
+A plugin belongs to one person and cannot be shared. Row rules let only that person find it, and an assistant only with [**Use plugins**](#use-plugins). Only the person in the console adds, changes or deletes one. An assistant can start a sync, and the server then saves its result for the person. The same rules cover the dismissed messages, which an assistant can change too. It does not see how far the sync is in each mailbox. PostgreSQL also checks the owner when a mail sync saves its results, when an import sets its key and when a setup link is opened. Its password or token is stored encrypted and must be entered again when the server address changes. A setup link works once, for the person who created it.
 
 An import that you or an assistant start uses the caller's own scopes, levels and limits, so the rules for records apply. It can save to any space where the person can write. New replies are added to a saved mail thread only if everyone who can read it can also read the chosen space. Only the server checks that.
 
@@ -734,7 +734,7 @@ The [worker](operations.md#background-jobs) does this work, with the same databa
 
 **Semantic search** covers only people and circles that an operator has enrolled, and never records tagged `no-embed`. Files need a separate enrolment. PostgreSQL checks this when indexing and again when searching.
 
-- A mail sync uses its own scopes. An assistant that starts one with `manage_plugin`, or turns on automatic sync, therefore needs the level Edit and the scopes for what the sync creates: `context:write`, and `vault:write` if the plugin saves attachments. The server asks for both before it starts, and the sync itself does not check them again.
+- A mail sync uses its own scopes. An assistant that starts one with `manage_plugin` therefore needs the level Edit and the scopes for what the sync creates: `context:write`, and `vault:write` if the plugin saves attachments. The server asks for both before it starts, and the sync itself does not check them again.
 - Background work has no assistant, so assistant limits do not apply to it. The server labels it, and PostgreSQL trusts the label.
 - `myctx gc` is not part of the worker. It runs as the [database owner](#operator-commands).
 

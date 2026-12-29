@@ -490,27 +490,6 @@ pub async fn on_demand_email(
         json!(["new"])
     );
 
-    env.tool_err(
-        alice_jwt,
-        "manage_plugin",
-        json!({ "action": "update", "plugin_id": pl_plugin_id, "sync_mode": "auto" }),
-        "INVALID_INPUT",
-    )
-    .await?;
-
-    let pl_renamed = env
-        .tool_ok(
-            alice_jwt,
-            "manage_plugin",
-            json!({
-                "action": "update",
-                "plugin_id": pl_plugin_id,
-                "name": "Home Paperless Vault"
-            }),
-        )
-        .await?;
-    assert_eq!(pl_renamed["name"], "Home Paperless Vault");
-
     let pl_preview = env
         .tool_ok(alice_jwt, "get_plugin_item", json!({ "item": scan }))
         .await?;
@@ -576,21 +555,13 @@ pub async fn on_demand_email(
     assert_eq!(reference["outcome"], "created");
     assert_eq!(reference["pdf_saved"], false);
     assert_eq!(json_arr(&reference, "file_ids")?.len(), 1);
-    env.tool_ok(
-        alice_jwt,
-        "manage_plugin",
-        json!({ "action": "update", "plugin_id": links_only_id, "enabled": false }),
-    )
-    .await?;
-
-    let pl_paused = env
-        .tool_ok(
-            alice_jwt,
-            "manage_plugin",
-            json!({ "action": "update", "plugin_id": pl_plugin_id, "enabled": false }),
-        )
-        .await?;
-    assert_eq!(pl_paused["enabled"], false);
+    for paused in [links_only_id, &pl_plugin_id] {
+        let toggle = format!("/api/plugins/{paused}/toggle");
+        let toggled = alice_web
+            .post_json(&toggle, json!({}), StatusCode::OK)
+            .await?;
+        assert_eq!(toggled["enabled"], false);
+    }
 
     // 13.8 Console HTTP Selective Email API + Feed + Triage
     let bob_web = env.bob_web().await?;
