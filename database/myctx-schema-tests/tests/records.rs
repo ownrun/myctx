@@ -7,9 +7,9 @@ use std::process::Command;
 
 use age::secrecy::ExposeSecret as _;
 use anyhow::{Context, Result};
-use myctx_database::{OldLogin, OpenField, SecretField, Secrets};
-use myctx_database_tests::{TestDatabase, describe, exclusive};
 use myctx_keyfiles::ParsedIdentities;
+use myctx_schema::{OldLogin, OpenField, SecretField, Secrets};
+use myctx_schema_tests::{TestDatabase, describe, exclusive};
 use myctx_sealing::{DatabaseKey, LoginPlace, SealedKey, new_identity};
 use myctx_types::{RecordUuid, SealedValue, SourceUuid};
 use rstest::rstest;
@@ -52,9 +52,9 @@ async fn load_old_rules(conn: &mut PgConnection) -> Result<()> {
 
 /// A database as it was before the upgrade, with a family that used everything.
 async fn old_family(db: &TestDatabase, pgvector: bool) -> Result<()> {
-    db.admin.execute(myctx_database::SETUP_SQL).await?;
+    db.admin.execute(myctx_schema::SETUP_SQL).await?;
     let mut owner = PgConnection::connect(&db.owner_url).await?;
-    myctx_database::MIGRATOR
+    myctx_schema::MIGRATOR
         .run_to(OLD_TABLES, &mut owner)
         .await?;
     load_old_rules(&mut owner).await?;
@@ -174,7 +174,7 @@ async fn upgrade(db: &TestDatabase) -> Result<ParsedIdentities> {
         seal_login: Some(&seal_login),
         new_key: Some(new_key),
     };
-    myctx_database::migrate(PgConnection::connect(&db.owner_url).await?, &secrets).await?;
+    myctx_schema::migrate(PgConnection::connect(&db.owner_url).await?, &secrets).await?;
     Ok(server_key)
 }
 
@@ -208,7 +208,7 @@ async fn everyone_keeps_what_they_had() -> Result<()> {
         assert!(found == expected, "{}", found.join("\n"));
 
         let conn = PgConnection::connect(&db.owner_url).await?;
-        let error = myctx_database::revert(conn, NEW_TABLES)
+        let error = myctx_schema::revert(conn, NEW_TABLES)
             .await
             .err()
             .context("nobody can undo the encryption")?;
@@ -240,7 +240,7 @@ async fn an_upgrade_without_the_values_of_the_fields_changes_nothing() -> Result
                 seal_login: Some(&seal_login),
                 new_key: Some(new_key()?.0),
             };
-            let error = myctx_database::migrate(conn, &secrets)
+            let error = myctx_schema::migrate(conn, &secrets)
                 .await
                 .err()
                 .context("the upgrade must fail")?;
@@ -326,7 +326,7 @@ async fn the_upgrade_can_be_undone_while_the_old_tables_can_hold_everything(
             attempt.execute("SET LOCAL session_replication_role = replica").await?;
             let changed = attempt.execute(change).await?.rows_affected();
             assert!(changed > 0, "{change}");
-            let error = myctx_database::MIGRATOR.undo(&mut *attempt, OLD_TABLES).await.err();
+            let error = myctx_schema::MIGRATOR.undo(&mut *attempt, OLD_TABLES).await.err();
             let error = format!("{error:?}");
             assert!(error.contains("55000"), "{change}: {error}");
             attempt.rollback().await?;
@@ -334,7 +334,7 @@ async fn the_upgrade_can_be_undone_while_the_old_tables_can_hold_everything(
         tx.rollback().await?;
         admin.close().await?;
 
-        myctx_database::revert(PgConnection::connect(&db.owner_url).await?, OLD_TABLES).await?;
+        myctx_schema::revert(PgConnection::connect(&db.owner_url).await?, OLD_TABLES).await?;
         load_old_rules(&mut PgConnection::connect(&db.owner_url).await?).await?;
         look(db, "back", "old").await?;
         assert_eq!(

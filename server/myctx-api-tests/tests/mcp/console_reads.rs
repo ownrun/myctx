@@ -11,7 +11,7 @@ use axum::body::{Body, to_bytes};
 use http::{StatusCode, header};
 use myctx::server::{ServerComponents, build_app};
 use myctx_blobs::{BlobStore, LocalPlaintextBlobStore};
-use myctx_core::tx::UserTx;
+use myctx_db::tx::UserTx;
 use myctx_test_support::fixtures::{
     NewFile, TestServer, WebClient, assert_no_store_headers, header_str, json_arr, json_str,
     json_uuid,
@@ -172,7 +172,7 @@ async fn seed_preview_fixtures(env: &TestServer, alice_jwt: &str) -> Result<Prev
 
     let inline_pdf_bytes: &'static [u8] = b"%PDF-1.4\n%Legacy inline preview bytes\n%%EOF\n";
     let inline =
-        myctx_database_tests::store_blob(&env.ephemeral_admin_pool, inline_pdf_bytes).await?;
+        myctx_schema_tests::store_blob(&env.ephemeral_admin_pool, inline_pdf_bytes).await?;
     let mut tx = env.begin_user_tx(env.alice_id).await?;
     let mut attached = Vec::with_capacity(2);
     for (name, checksum, uri) in [
@@ -859,8 +859,7 @@ async fn verify_preview_files_and_inline(
             ("notes.txt", "text/plain", big_text_bytes.as_slice()),
             ("binary.txt", "text/plain", b"hello\x00world".as_slice()),
         ] {
-            let checksum =
-                myctx_database_tests::store_blob(&env.ephemeral_admin_pool, data).await?;
+            let checksum = myctx_schema_tests::store_blob(&env.ephemeral_admin_pool, data).await?;
             seeded.push(
                 attach(
                     &mut tx,
@@ -1555,7 +1554,7 @@ async fn verify_preview_disabled_sources_and_triage_check(
         .connect_lazy_with((*env.pools.main_pool().connect_options()).clone());
     let disabled_app = build_app(ServerComponents {
         config: env.config.clone(),
-        pools: myctx_core::db::DbPools::from_pools(
+        pools: myctx_db::db::DbPools::from_pools(
             console_pool.clone(),
             console_pool.clone(),
             env.config.server.db_statement_timeout,

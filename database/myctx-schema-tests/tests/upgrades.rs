@@ -2,8 +2,8 @@ use anyhow::{Context, Result};
 use myctx_admin::database::{
     RevertArgs, SearchLanguagesArgs, cmd_migrate, cmd_revert, cmd_search_languages, connect,
 };
-use myctx_database::{MIGRATOR, check_version};
-use myctx_database_tests::{TestDatabase, begin_role_tx, describe, exclusive, isolated};
+use myctx_schema::{MIGRATOR, check_version};
+use myctx_schema_tests::{TestDatabase, begin_role_tx, describe, exclusive, isolated};
 use sqlx::{Connection, Executor, PgConnection, PgPool};
 
 #[tokio::test]
@@ -24,7 +24,7 @@ async fn setup_sql_sets_up_and_corrects() -> Result<()> {
                 name = db.name
             )))
             .await?;
-        db.admin.execute(myctx_database::SETUP_SQL).await?;
+        db.admin.execute(myctx_schema::SETUP_SQL).await?;
 
         let roles: Vec<String> = sqlx::query_scalar(
             "SELECT concat_ws(' ', rolname,
@@ -95,7 +95,7 @@ async fn setup_sql_checks_before_it_changes_anything() -> Result<()> {
         ] {
             conn.execute(prepare).await?;
             let error = conn
-                .execute(myctx_database::SETUP_SQL)
+                .execute(myctx_schema::SETUP_SQL)
                 .await
                 .err()
                 .context("accepted")?;
@@ -107,7 +107,7 @@ async fn setup_sql_checks_before_it_changes_anything() -> Result<()> {
         }
         conn.execute("DROP TABLE public.recipes; ALTER ROLE provider CREATEDB; SET ROLE provider")
             .await?;
-        conn.execute(myctx_database::SETUP_SQL).await?;
+        conn.execute(myctx_schema::SETUP_SQL).await?;
         let connects: bool = sqlx::query_scalar(
             "SELECT has_database_privilege(current_user, current_database(), 'CONNECT')
                     AND NOT pg_has_role(current_user, 'context', 'USAGE')
@@ -120,7 +120,7 @@ async fn setup_sql_checks_before_it_changes_anything() -> Result<()> {
             "the administrator is locked out or kept the rights of context"
         );
         // Again, now that the database belongs to context.
-        conn.execute(myctx_database::SETUP_SQL).await?;
+        conn.execute(myctx_schema::SETUP_SQL).await?;
         conn.execute("RESET ROLE; DROP OWNED BY provider; DROP ROLE provider")
             .await?;
         Ok(())
@@ -138,7 +138,7 @@ async fn migrator_and_revert() -> Result<()> {
             .context("loaded the rules without the roles")?;
         assert!(format!("{error:#}").contains("Create the roles first"));
 
-        db.admin.execute(myctx_database::SETUP_SQL).await?;
+        db.admin.execute(myctx_schema::SETUP_SQL).await?;
         // setup.sql revokes these too, but an upgrade through `db bootstrap` does not run it again.
         db.admin
             .execute(sqlx::AssertSqlSafe(format!(
@@ -537,7 +537,7 @@ async fn each_version_of_a_secret_field_becomes_a_row() -> Result<()> {
                  UPDATE vault.secret_versions SET data = '{\"pin\":\"1234\",\"code\":\"5\"}' WHERE version = 1",
             )
             .await?;
-        let up = myctx_database::up_migrations()
+        let up = myctx_schema::up_migrations()
             .find(|migration| migration.version == 20261231000006)
             .context("migration")?;
         let refused = plain.execute(up.sql.clone()).await;
@@ -573,7 +573,7 @@ async fn each_version_of_a_secret_field_becomes_a_row() -> Result<()> {
 
         // The next migration turns fields into documents, so stop before it.
         let one_row_each = 20261231000006;
-        myctx_database::MIGRATOR.run_to(one_row_each, &owner).await?;
+        myctx_schema::MIGRATOR.run_to(one_row_each, &owner).await?;
         let rows = "SELECT concat_ws(' ', e.name, v.revision, split_part(v.value,':',3),
                       CASE WHEN v.replaced_at IS NOT NULL THEN 'replaced' WHEN e.archived_at IS NULL THEN 'current'
                         ELSE 'removed' END,
@@ -623,7 +623,7 @@ async fn each_version_of_a_secret_field_becomes_a_row() -> Result<()> {
         .await?;
         assert!(kept, "the revert lost an approval or the start of access");
 
-        myctx_database::MIGRATOR.run_to(one_row_each, &owner).await?;
+        myctx_schema::MIGRATOR.run_to(one_row_each, &owner).await?;
         let again: Vec<String> = sqlx::query_scalar(rows).fetch_all(&owner).await?;
         assert_eq!(again, expected);
 

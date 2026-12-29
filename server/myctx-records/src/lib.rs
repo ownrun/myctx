@@ -9,7 +9,7 @@ pub mod quotas;
 pub mod sensitive;
 pub mod trash;
 
-use myctx_core::db::DbPools;
+use myctx_db::db::DbPools;
 
 /// The documents and files.
 ///

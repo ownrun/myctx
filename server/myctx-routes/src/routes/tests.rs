@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use axum::http::{StatusCode, header};
+use myctx_auth::options::ProviderOptions;
 use myctx_caller::{ErrorCode, ServiceError};
-use myctx_oauth::options::ProviderOptions;
 use myctx_sources::sync::SourceSyncEngine;
 use myctx_types::ProviderRegistrationMode;
 use uuid::Uuid;

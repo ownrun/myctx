@@ -5,8 +5,8 @@ use anyhow::{Context, Result};
 use myctx_admin::blobs::{
     GcBlobsOptions, MigrateBlobsOptions, run_gc_blobs, run_gc_blobs_with_options, run_migrate_blobs,
 };
-use myctx_database_tests::store_blob;
 use myctx_options::stores;
+use myctx_schema_tests::store_blob;
 use myctx_test_support::fixtures::{TestServer, json_arr, json_str};
 use myctx_types::StoreName;
 use serde_json::json;

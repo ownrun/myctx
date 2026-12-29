@@ -10,7 +10,7 @@ hex = { workspace = true }
 jiff = { workspace = true }
 myctx-access = { workspace = true }
 myctx-caller = { workspace = true }
-myctx-core = { workspace = true }
+myctx-db = { workspace = true }
 myctx-records = { workspace = true }
 myctx-types = { workspace = true }
 serde = { workspace = true }

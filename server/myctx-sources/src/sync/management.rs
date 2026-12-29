@@ -1,5 +1,5 @@
 use myctx_caller::{AuthUser, ServiceError};
-use myctx_core::from_sqlx;
+use myctx_db::from_sqlx;
 use myctx_types::{ExternalKey, SourceUuid};
 
 use super::{EmailImportStatus, SourceSyncEngine};

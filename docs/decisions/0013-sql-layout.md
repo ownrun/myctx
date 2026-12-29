@@ -27,7 +27,7 @@ it. The files in `tables/` and `rules/` have the same names, one for each topic.
   `rules/05_sharing.tests/`. They need their own folder, because the server
   embeds every SQL file that is directly in `rules/`.
 
-A [test](../../database/myctx-database-tests/tests/upgrades.rs) builds one database from the
+A [test](../../database/myctx-schema-tests/tests/upgrades.rs) builds one database from the
 migrations and one from `tables/`, loads the rules into both and compares them
 with a [query](../../database/sql/helpers/list_objects.sql) that lists all
 objects and stored rows. It names each table, column, check or rule that differs.
@@ -68,4 +68,4 @@ own.
   runs. Only a test that calls the function finds a wrong name.
 - The roles must exist before the first migration.
 - Databases from before the baseline have to reach its last migration first.
-  [`myctx-database`](../../database/myctx-database/src/lib.rs) then switches them over.
+  [`myctx-schema`](../../database/myctx-schema/src/lib.rs) then switches them over.

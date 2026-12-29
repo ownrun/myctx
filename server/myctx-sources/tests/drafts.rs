@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use anyhow::Result;
-use myctx_core::db::DbPools;
-use myctx_database_tests::isolated;
+use myctx_db::db::DbPools;
+use myctx_schema_tests::isolated;
 use myctx_sources::{Connections, SourceDraft};
 use myctx_types::UserId;
 use sqlx::PgPool;

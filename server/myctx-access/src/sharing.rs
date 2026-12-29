@@ -1,7 +1,7 @@
 //! Share records or stop it, several at once, all or none, and find the files that somebody cannot see.
 use myctx_caller::{Caller, ErrorCode, ServiceError};
-use myctx_core::tx::UserTx;
-use myctx_core::{RowEntityUuid, RowValidated, from_sqlx, to_raw_uuids};
+use myctx_db::tx::UserTx;
+use myctx_db::{RowEntityUuid, RowValidated, from_sqlx, to_raw_uuids};
 use myctx_types::{CircleAccess, CircleName, RecordUuid, ShareWith, UnshareWith, UserId, Username};
 use serde::Deserialize;
 use serde_json::json;

@@ -13,7 +13,7 @@ jiff-sqlx = { workspace = true }
 myctx-access = { workspace = true }
 myctx-blobs = { workspace = true }
 myctx-caller = { workspace = true }
-myctx-core = { workspace = true }
+myctx-db = { workspace = true }
 myctx-keyfiles = { workspace = true }
 myctx-records = { workspace = true }
 myctx-transfers = { workspace = true }
@@ -31,7 +31,7 @@ uuid = { workspace = true }
 
 [dev-dependencies]
 axum = { workspace = true }
-myctx-database-tests = { workspace = true }
+myctx-schema-tests = { workspace = true }
 myctx-sealing = { workspace = true }
 rstest = { workspace = true }
 tempfile = { workspace = true }

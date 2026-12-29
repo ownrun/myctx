@@ -65,14 +65,14 @@ question = "Who asks, and why was it refused?"
 never_knows = "The database, HTTP or MCP"
 uses = ["myctx-types"]
 
-[crates.myctx-core]
+[crates.myctx-db]
 layer = "database"
 question = "With whose rights does this run?"
 never_knows = "The web addresses and tools of the server"
 uses = ["myctx-caller", "myctx-keyfiles", "myctx-sealing", "myctx-types"]
 sql_exceptions."context.reserve_embedding_bytes" = "Counts what embeddings use. This belongs next to the quotas"
 
-[crates.myctx-database]
+[crates.myctx-schema]
 layer = "database"
 question = "What does the database look like?"
 never_knows = "The services that use it"
@@ -82,11 +82,11 @@ sql_exceptions."context.enqueue_parents" = "Prepares the files for search after 
 sql_exceptions."context.search_set_languages" = "Fills the words for search after an upgrade. The owner commands should do it"
 sql_exceptions."mcp.database_key" = "Saves a new key in the transaction of the upgrade. The owner commands should do it"
 
-[crates.myctx-oauth]
+[crates.myctx-auth]
 layer = "service"
 question = "Who is calling?"
 never_knows = "Records"
-uses = ["myctx-caller", "myctx-core", "myctx-outbound", "myctx-types"]
+uses = ["myctx-caller", "myctx-db", "myctx-outbound", "myctx-types"]
 owns = ["02_users"]
 sql_exceptions."context.observe_agent" = "Notes which assistant signed in. It should ask the crate of the assistants"
 
@@ -94,7 +94,7 @@ sql_exceptions."context.observe_agent" = "Notes which assistant signed in. It sh
 layer = "service"
 question = "Which people and assistants get access, and who decided it?"
 never_knows = "What a record says"
-uses = ["myctx-caller", "myctx-core", "myctx-types"]
+uses = ["myctx-caller", "myctx-db", "myctx-types"]
 owns = ["01_access", "03_circles", "05_sharing", "09_agents", "10_approvals"]
 sql_exceptions."context.records" = "Moves a record to another space, because this changes who can see it. This stays"
 
@@ -102,14 +102,14 @@ sql_exceptions."context.records" = "Moves a record to another space, because thi
 layer = "service"
 question = "What is there, and how does it change?"
 never_knows = "Stored bytes, other systems or lists"
-uses = ["myctx-access", "myctx-caller", "myctx-core", "myctx-types"]
+uses = ["myctx-access", "myctx-caller", "myctx-db", "myctx-types"]
 owns = ["04_records", "06_links", "07_history", "08_files", "13_quotas", "16_trash"]
 
 [crates.myctx-requests]
 layer = "service"
 question = "How is a change made that the person allowed with one click?"
 never_knows = "How the change itself works: it asks the service"
-uses = ["myctx-access", "myctx-caller", "myctx-core", "myctx-records", "myctx-types"]
+uses = ["myctx-access", "myctx-caller", "myctx-db", "myctx-records", "myctx-types"]
 
 [crates.myctx-search]
 layer = "service"
@@ -119,7 +119,7 @@ uses = [
   "myctx-access",
   "myctx-blobs",
   "myctx-caller",
-  "myctx-core",
+  "myctx-db",
   "myctx-keyfiles",
   "myctx-records",
   "myctx-transfers",
@@ -131,7 +131,7 @@ owns = ["11_search", "12_embeddings"]
 layer = "service"
 question = "How do the bytes of a file get in and out?"
 never_knows = "How bytes are encrypted and stored, or where a file may go"
-uses = ["myctx-access", "myctx-blobs", "myctx-caller", "myctx-core", "myctx-records", "myctx-types"]
+uses = ["myctx-access", "myctx-blobs", "myctx-caller", "myctx-db", "myctx-records", "myctx-types"]
 owns = ["15_transfers"]
 
 [crates.myctx-sources]
@@ -141,7 +141,7 @@ never_knows = "The web addresses and tools of the server"
 uses = [
   "myctx-blobs",
   "myctx-caller",
-  "myctx-core",
+  "myctx-db",
   "myctx-email",
   "myctx-outbound",
   "myctx-records",
@@ -165,10 +165,10 @@ question = "What does the server do for each web address, except `/mcp`?"
 never_knows = "SQL, keys and stored secrets"
 uses = [
   "myctx-access",
+  "myctx-auth",
   "myctx-blobs",
   "myctx-caller",
   "myctx-console-api",
-  "myctx-oauth",
   "myctx-records",
   "myctx-requests",
   "myctx-search",
@@ -183,9 +183,9 @@ question = "What can an assistant do?"
 never_knows = "SQL, keys and stored secrets"
 uses = [
   "myctx-access",
+  "myctx-auth",
   "myctx-blobs",
   "myctx-caller",
-  "myctx-oauth",
   "myctx-records",
   "myctx-requests",
   "myctx-search",
@@ -204,21 +204,21 @@ uses = ["myctx-keyfiles", "myctx-types"]
 layer = "assembly"
 question = "What does each part get from the settings?"
 never_knows = "Requests, the database and the rights of its owner"
-uses = ["myctx-blobs", "myctx-config", "myctx-core", "myctx-search", "myctx-types"]
+uses = ["myctx-blobs", "myctx-config", "myctx-db", "myctx-search", "myctx-types"]
 
 [crates.myctx-admin]
 layer = "assembly"
 question = "What can the owner of the server do?"
 never_knows = "The running server, its routes and tools"
 uses = [
+  "myctx-auth",
   "myctx-blobs",
   "myctx-caller",
   "myctx-config",
-  "myctx-core",
-  "myctx-database",
+  "myctx-db",
   "myctx-keyfiles",
-  "myctx-oauth",
   "myctx-options",
+  "myctx-schema",
   "myctx-sealing",
   "myctx-search",
   "myctx-sources",
@@ -233,18 +233,18 @@ never_knows = "Which records a person may see"
 uses = [
   "myctx-access",
   "myctx-admin",
+  "myctx-auth",
   "myctx-blobs",
   "myctx-caller",
   "myctx-config",
-  "myctx-core",
-  "myctx-database",
+  "myctx-db",
   "myctx-keyfiles",
   "myctx-mcp",
-  "myctx-oauth",
   "myctx-options",
   "myctx-records",
   "myctx-requests",
   "myctx-routes",
+  "myctx-schema",
   "myctx-search",
   "myctx-sources",
   "myctx-transfers",
@@ -270,6 +270,6 @@ uses = ["myctx-console-api", "myctx-markdown", "myctx-types"]
 [tests]
 myctx-api-tests = "Do the web addresses and tools of the server do what they promise?"
 myctx-browser-tests = "Does the console work in a real browser?"
-myctx-database-tests = "Do the access rules, migrations and upgrades of the database work?"
 myctx-e2e-tests = "Can an assistant use the published image?"
+myctx-schema-tests = "Do the access rules, migrations and upgrades of the database work?"
 myctx-test-support = "What do the tests of a running server share?"

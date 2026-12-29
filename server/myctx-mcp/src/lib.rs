@@ -681,7 +681,7 @@ mod tests {
     use http::{StatusCode, header};
     use myctx_blobs::BlobStore;
     use myctx_config::{Config, RuntimeSecrets};
-    use myctx_core::db::DbPools;
+    use myctx_db::db::DbPools;
     use myctx_sources::SourcesHandle;
     use rstest::rstest;
     use sqlx::postgres::PgPoolOptions;

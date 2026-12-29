@@ -69,7 +69,7 @@ struct FoundCrate {
     gives_database: Vec<(String, PathBuf)>,
 }
 
-/// Whoever holds one of these can use the database or its keys, also without a dependency on `myctx-core`. The keys of
+/// Whoever holds one of these can use the database or its keys, also without a dependency on `myctx-db`. The keys of
 /// the file stores count too.
 const DATABASE: [&str; 11] = [
     "DbPools",
@@ -311,7 +311,7 @@ fn gives_database(code: &str) -> Vec<String> {
                     gives
                 }
             } else if item.starts_with("pub use ")
-                && ["myctx_core", "sqlx"].iter().any(|all| item.contains(all))
+                && ["myctx_db", "sqlx"].iter().any(|all| item.contains(all))
             {
                 return Some(item);
             } else if item.starts_with("pub struct ") {
@@ -854,7 +854,7 @@ fn changes_are_found(#[case] code: &str, #[case] expected: &[&str]) {
 #[rstest]
 #[case::field("pub struct Files {\n    pub pools: DbPools,\n}", true)]
 #[case::field_of_a_tuple("pub struct Files(pub Arc<DbPools>);", true)]
-#[case::result("pub fn keys(&self) -> &myctx_core::Keys {", true)]
+#[case::result("pub fn keys(&self) -> &myctx_db::Keys {", true)]
 #[case::result_on_its_own_line(
     "pub async fn begin(\n    pools: &DbPools,\n) -> Result<UserTx, ServiceError> {",
     true
@@ -864,7 +864,7 @@ fn changes_are_found(#[case] code: &str, #[case] expected: &[&str]) {
     true
 )]
 #[case::reference_to_the_field("type Target = DbPools;", true)]
-#[case::other_name("pub use myctx_core::db::DbPools;", true)]
+#[case::other_name("pub use myctx_db::db::DbPools;", true)]
 #[case::pattern_on_several_lines(
     "pub async fn begin(\n    FileTransfers {\n        pools,\n        ..\n    }: &FileTransfers,\n) -> Result<UserTx, ServiceError> {",
     true
@@ -873,8 +873,8 @@ fn changes_are_found(#[case] code: &str, #[case] expected: &[&str]) {
 #[case::stores("pub fn registry(&self) -> Option<&Arc<StoreRegistry>> {", true)]
 #[case::keys_of_a_store("pub keys: Arc<StoreKeyRuntime>,", true)]
 #[case::whole_crate("pub use sqlx;", true)]
-#[case::glob("pub use myctx_core::*;", true)]
-#[case::module("pub use myctx_core::db;", true)]
+#[case::glob("pub use myctx_db::*;", true)]
+#[case::module("pub use myctx_db::db;", true)]
 #[case::as_ref("impl AsRef<DbPools> for Records {", true)]
 #[case::borrow(
     "impl<T> Borrow<DbPools>\n    for Files<T>\nwhere\n    T: Copy,\n{",

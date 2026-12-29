@@ -1,6 +1,6 @@
 use myctx_caller::{Caller, ServiceError};
-use myctx_core::from_sqlx;
-use myctx_core::tx::UserTx;
+use myctx_db::from_sqlx;
+use myctx_db::tx::UserTx;
 use myctx_types::{AUDIT_ACTOR_UI, SourceUuid, UserId};
 
 use crate::Connections;

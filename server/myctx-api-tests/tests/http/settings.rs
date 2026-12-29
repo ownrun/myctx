@@ -10,7 +10,7 @@ use jiff::{SignedDuration, Timestamp};
 use myctx::options::http_options;
 use myctx_access::Access;
 use myctx_api_tests::app_with;
-use myctx_oauth::SignIns;
+use myctx_auth::SignIns;
 use myctx_records::Records;
 use myctx_requests::Requests;
 use myctx_routes::ConsoleState;

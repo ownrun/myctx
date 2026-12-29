@@ -1,10 +1,10 @@
-//! Turns the settings of the database and the quotas into the options of `myctx-core`.
+//! Turns the settings of the database and the quotas into the options of `myctx-db`.
 
 use anyhow::Result;
 use myctx_config::{Config, QuotasConfig};
-use myctx_core::options::{PoolOptions, QuotaOptions};
+use myctx_db::options::{PoolOptions, QuotaOptions};
 
-/// The options for [`DbPools::connect`](myctx_core::db::DbPools::connect).
+/// The options for [`DbPools::connect`](myctx_db::db::DbPools::connect).
 pub fn pool_options(config: &Config) -> Result<PoolOptions> {
     Ok(PoolOptions {
         url: config.secrets.db_url.clone(),

@@ -2,8 +2,8 @@
 //! evaluate the same eligibility predicate used for the agent's requests.
 use jiff::Timestamp;
 use myctx_caller::{Caller, ServiceError};
-use myctx_core::tx::UserTx;
-use myctx_core::{RowValidated, from_sqlx, to_raw_uuids};
+use myctx_db::tx::UserTx;
+use myctx_db::{RowValidated, from_sqlx, to_raw_uuids};
 use myctx_types::{
     AclRole, AgentId, AuthScope, CircleName, RecordKind, RecordLevel, RecordPrefix, RecordUuid,
     SpaceName, StoredOidcIssuer,

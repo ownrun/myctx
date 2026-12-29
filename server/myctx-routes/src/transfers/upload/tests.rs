@@ -9,7 +9,7 @@ use axum::http::{Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use myctx_blobs::BlobStore;
 use myctx_caller::{Caller, ServiceError};
-use myctx_core::db::DbPools;
+use myctx_db::db::DbPools;
 use myctx_transfers::security::resolve_and_enforce_upload_policy;
 use myctx_transfers::test_support::test_options;
 use myctx_types::{AUDIT_ACTOR_UI, BlobRef, EffectiveScopes};

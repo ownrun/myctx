@@ -4,9 +4,9 @@ use std::time::Duration;
 
 use anyhow::Result;
 use myctx_caller::{Caller, ServiceError};
-use myctx_core::db::DbPools;
-use myctx_core::tx::UserTx;
-use myctx_core::{RowEntityUuid, collect_entity_uuids, from_sqlx};
+use myctx_db::db::DbPools;
+use myctx_db::tx::UserTx;
+use myctx_db::{RowEntityUuid, collect_entity_uuids, from_sqlx};
 use myctx_types::{
     EffectiveScopes, EmbeddingModelKey, EmbeddingProfile, RecordUuid, UserId, VersionUuid,
 };

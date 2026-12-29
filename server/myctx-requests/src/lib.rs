@@ -12,9 +12,9 @@ use myctx_access::agents::{AgentDirectoryEntry, directory};
 use myctx_access::approvals::{Approvals, RecordRead, approvals_by_agent, record_reads};
 use myctx_access::requests::{AskedAction, answer, ask, take_request};
 use myctx_caller::{Caller, ErrorCode, ServiceError};
-use myctx_core::db::DbPools;
-use myctx_core::tx::UserTx;
-use myctx_core::{Keys, RowTimestamp, RowValidated, from_sqlx, to_raw_uuids};
+use myctx_db::db::DbPools;
+use myctx_db::tx::UserTx;
+use myctx_db::{Keys, RowTimestamp, RowValidated, from_sqlx, to_raw_uuids};
 use myctx_records::sensitive::set_sensitive_in_tx;
 use myctx_types::{
     AUDIT_ACTOR_UI, AgentId, AssistantAction, AuditReason, EffectiveScopes, QuestionUuid,

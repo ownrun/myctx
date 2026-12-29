@@ -3,7 +3,7 @@ use std::sync::Arc;
 use anyhow::Context as _;
 use myctx_blobs::BlobStore;
 use myctx_caller::{AuthUser, Caller, ErrorCode, ServiceError};
-use myctx_core::db::DbPools;
+use myctx_db::db::DbPools;
 use myctx_types::{AuthScope, DbRole, EffectiveScopes, UserId};
 use sqlx::postgres::PgPoolOptions;
 use uuid::Uuid;

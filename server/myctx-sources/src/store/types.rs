@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 use myctx_caller::{AuthUser, ServiceError};
-use myctx_core::Keys;
+use myctx_db::Keys;
 use myctx_types::{
     ImapFolder, ImapUid, ImapUidValidity, SealedValue, SourceName, SourceUuid, Tag, UserId,
     Username,

@@ -76,9 +76,9 @@ FROM base AS builder
 ARG TARGETARCH
 # Copy workspace manifests and crates required to build the unified myctx binary.
 COPY Cargo.toml Cargo.lock ./
-COPY database/myctx-database ./database/myctx-database
-COPY database/myctx-database-tests/Cargo.toml ./database/myctx-database-tests/
-COPY database/myctx-database-tests/src/lib.rs ./database/myctx-database-tests/src/
+COPY database/myctx-schema ./database/myctx-schema
+COPY database/myctx-schema-tests/Cargo.toml ./database/myctx-schema-tests/
+COPY database/myctx-schema-tests/src/lib.rs ./database/myctx-schema-tests/src/
 COPY database/sql/setup.sql database/sql/check.sql ./database/sql/
 COPY database/sql/migrations ./database/sql/migrations
 COPY database/sql/rules ./database/sql/rules

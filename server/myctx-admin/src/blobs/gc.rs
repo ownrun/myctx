@@ -8,7 +8,7 @@ use myctx_blobs::local_encrypted_store::{LocalEncryptedGcStore, TmpSweepStats};
 use myctx_blobs::s3_store::S3EncryptedGcStore;
 use myctx_blobs::safe_fs::validate_local_store_dirfd_overlaps;
 use myctx_config::{Config, FilesConfig, StoreConfig, normalize_database_url};
-use myctx_core::RowEntityUuid;
+use myctx_db::RowEntityUuid;
 use myctx_options::stores::{s3_connection, s3_credentials};
 use myctx_types::{BlobId, BlobListEntry, BlobRef, StoreId, StoreKind, StoreName};
 use serde::Serialize;

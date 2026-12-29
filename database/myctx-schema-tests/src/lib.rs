@@ -299,10 +299,10 @@ impl TestDatabase {
     pub async fn prepare(&self) -> Result<String> {
         // setup.sql grants access in each database but also updates cluster-wide settings.
         let mut roles = ROLES.lock().await;
-        self.admin.execute(myctx_database::SETUP_SQL).await?;
-        myctx_database::migrate(
+        self.admin.execute(myctx_schema::SETUP_SQL).await?;
+        myctx_schema::migrate(
             PgConnection::connect(&self.owner_url).await?,
-            &myctx_database::Secrets::default(),
+            &myctx_schema::Secrets::default(),
         )
         .await?;
         if roles.proxy.is_none() {

@@ -6,9 +6,9 @@ use myctx_access::rights::check_assistant;
 use myctx_access::sharing::share_new;
 use myctx_access::{MemberOrder, load_document_acl_rows};
 use myctx_caller::{Caller, ErrorCode, ServiceError, VersionConflictDetails};
-use myctx_core::db::DbPools;
-use myctx_core::tx::UserTx;
-use myctx_core::{Keys, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
+use myctx_db::db::DbPools;
+use myctx_db::tx::UserTx;
+use myctx_db::{Keys, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 use myctx_types::{
     CircleAccess, CircleName, DocumentBody, DocumentTitle, ExternalKey, RecordKind, RecordLevel,
     RecordPrefix, RecordTitle, RecordUuid, SealedValue, SpaceName, Username,

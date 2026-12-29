@@ -5,7 +5,7 @@ use std::sync::LazyLock;
 use anyhow::{Context, Result};
 use clap::Args;
 use myctx_config::{load_old_secrets_key, load_old_sources_key, normalize_database_url};
-use myctx_database::{
+use myctx_schema::{
     MIGRATOR, OldLogin, SecretField, Secrets, applied_migrations, check_access, check_version,
     up_migrations,
 };
@@ -180,7 +180,7 @@ pub async fn cmd_migrate(pool: &PgPool, keys: &UpgradeKeyArgs) -> Result<()> {
         seal_login: Some(&seal_login),
         new_key: new_key(pool, &keys.recovery).await?,
     };
-    myctx_database::migrate(pool.acquire().await?.detach(), &secrets).await?;
+    myctx_schema::migrate(pool.acquire().await?.detach(), &secrets).await?;
     println!("Migrations and access rules are up to date.");
     cmd_status(pool).await
 }
@@ -384,7 +384,7 @@ pub async fn cmd_revert(pool: &PgPool, args: &RevertArgs) -> Result<()> {
         );
     }
 
-    myctx_database::revert(pool.acquire().await?.detach(), target).await?;
+    myctx_schema::revert(pool.acquire().await?.detach(), target).await?;
     println!(
         "Reverted {} migration(s) down to version {target}. Now nobody but the owner has access. Run `myctx db migrate` of the version you go back to.",
         to_revert.len()

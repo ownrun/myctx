@@ -5,7 +5,7 @@ use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use myctx_caller::{AuthUser, ErrorCode, ServiceError};
-use myctx_core::{RowEntityUuid as _, RowValidated as _, from_sqlx};
+use myctx_db::{RowEntityUuid as _, RowValidated as _, from_sqlx};
 use myctx_email::{
     normalize_message_id_token, normalize_thread_subject, parse_rfc5322_with_summary,
     short_sender_name, subject_has_reply_or_forward_prefix,

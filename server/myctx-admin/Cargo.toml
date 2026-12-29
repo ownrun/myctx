@@ -15,14 +15,14 @@ hex = { workspace = true }
 hmac = { workspace = true }
 jiff = { workspace = true }
 jiff-sqlx = { workspace = true }
+myctx-auth = { workspace = true }
 myctx-blobs = { workspace = true }
 myctx-caller = { workspace = true }
 myctx-config = { workspace = true }
-myctx-core = { workspace = true }
-myctx-database = { workspace = true }
+myctx-db = { workspace = true }
 myctx-keyfiles = { workspace = true }
-myctx-oauth = { workspace = true }
 myctx-options = { workspace = true }
+myctx-schema = { workspace = true }
 myctx-sealing = { workspace = true }
 myctx-search = { workspace = true }
 myctx-sources = { workspace = true }

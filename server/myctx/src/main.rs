@@ -30,6 +30,7 @@ use myctx_admin::embeddings::{EmbeddingsArgs, cmd_embeddings};
 use myctx_admin::provision::{BootstrapArgs, cmd_bootstrap};
 use myctx_admin::trash::{empty_trash, overdue};
 use myctx_admin::users::{OwnershipArgs, UsersArgs, run_ownership_cmd, run_users_cmd};
+use myctx_auth::OAuthState;
 use myctx_blobs::maintenance::{
     RecoverBlobFromStoreOptions, RecoverBlobOfflineOptions, run_keys_init_encrypted,
     run_keys_init_recover_existing, run_keys_inspect, run_keys_rewrap_encrypted,
@@ -40,9 +41,8 @@ use myctx_blobs::{
 };
 use myctx_caller::Caller;
 use myctx_config::{Config, DbRole, resolve_config_path};
-use myctx_core::db::DbPools;
+use myctx_db::db::DbPools;
 use myctx_keyfiles::ParsedIdentities;
-use myctx_oauth::OAuthState;
 use myctx_options::pools::pool_options;
 use myctx_options::search::search_options;
 use myctx_options::stores;
@@ -182,7 +182,7 @@ impl DbCommand {
         match self {
             Self::Bootstrap(args) => cmd_bootstrap(args).await,
             Self::SetupSql => {
-                print!("{}", myctx_database::SETUP_SQL);
+                print!("{}", myctx_schema::SETUP_SQL);
                 Ok(())
             }
             Self::Migrate(args) => {
@@ -573,14 +573,14 @@ async fn main() -> Result<()> {
         Command::Db(command) | Command::LegacyDb(command) => command.run().await,
         Command::Embeddings(args) => {
             with_owner_pool(args.database.database_url.as_deref(), async |pool| {
-                myctx_database::check_version(pool).await?;
+                myctx_schema::check_version(pool).await?;
                 cmd_embeddings(pool, &args).await
             })
             .await
         }
         Command::SearchLanguages(args) => {
             with_owner_pool(args.database_url.as_deref(), async |pool| {
-                myctx_database::check_version(pool).await?;
+                myctx_schema::check_version(pool).await?;
                 database::cmd_search_languages(pool, &args).await
             })
             .await
@@ -710,9 +710,9 @@ impl StartupArgs {
     clippy::disallowed_methods,
     reason = "the schema version belongs to no person"
 )]
-async fn connect_database(config: &Config) -> Result<(DbPools, Vec<myctx_core::db::DbUser>)> {
+async fn connect_database(config: &Config) -> Result<(DbPools, Vec<myctx_db::db::DbUser>)> {
     let pools = DbPools::connect(&pool_options(config)?).await?;
-    myctx_database::check_version(pools.main_pool()).await?;
+    myctx_schema::check_version(pools.main_pool()).await?;
     let enabled_users = boot_self_check(&pools).await?;
     Ok((pools, enabled_users))
 }
@@ -721,7 +721,7 @@ async fn connect_database(config: &Config) -> Result<(DbPools, Vec<myctx_core::d
 struct Runtime {
     config: Arc<Config>,
     pools: DbPools,
-    enabled_users: Vec<myctx_core::db::DbUser>,
+    enabled_users: Vec<myctx_db::db::DbUser>,
     blobs: Arc<dyn BlobStore>,
     oauth: Arc<OAuthState>,
     files: Arc<FilesState>,

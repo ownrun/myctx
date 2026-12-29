@@ -4,7 +4,7 @@ use base64::engine::general_purpose::{STANDARD as B64_STD, URL_SAFE_NO_PAD as B6
 use http::{StatusCode, header};
 use myctx_access::sharing::share_new;
 use myctx_caller::ErrorCode;
-use myctx_database_tests::begin_role_tx;
+use myctx_schema_tests::begin_role_tx;
 use myctx_test_support::fixtures::{
     TestServer, build_multipart_body, count_disk_blobs, header_str, json_arr, json_str, json_uuid,
     shown,

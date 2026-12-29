@@ -3,8 +3,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use myctx_access::agents::{self, AgentDirectoryEntry, AgentLimits};
 use myctx_caller::{ErrorCode, ServiceError};
-use myctx_core::tx::UserTx;
-use myctx_core::{from_sqlx, to_raw_uuids};
+use myctx_db::tx::UserTx;
+use myctx_db::{from_sqlx, to_raw_uuids};
 use myctx_types::{AgentId, CircleName, NewLimits, RecordLevel, RecordUuid};
 
 use crate::change::all;

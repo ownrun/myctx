@@ -1,8 +1,8 @@
 //! What an assistant may read of a file only because the person approved it. Each function logs the read, so it needs a
 //! transaction that can write. `None` without an approval in force.
 use myctx_caller::ServiceError;
-use myctx_core::from_sqlx;
-use myctx_core::tx::UserTx;
+use myctx_db::from_sqlx;
+use myctx_db::tx::UserTx;
 use myctx_types::VersionUuid;
 
 /// Where the contents of one version of a file are.

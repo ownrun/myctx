@@ -3,7 +3,7 @@ use jiff_sqlx::ToSqlx;
 use myctx_blobs::uploads::{FinishedUpload, PartUpload};
 use myctx_blobs::{CompletedPart, S3EncryptedBlobStore};
 use myctx_caller::{Caller, ServiceError};
-use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
+use myctx_db::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 use myctx_records::files::contents::{NewContents, UploadedFileResult, uploaded_file};
 use myctx_records::files::place::UploadPlace;
 use myctx_records::quotas::check_file_size;

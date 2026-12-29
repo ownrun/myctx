@@ -4,8 +4,8 @@ use anyhow::{Context, Result};
 use clap::Args;
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
-use myctx_core::RowTimestamp;
-use myctx_oauth::generate_random_token;
+use myctx_auth::generate_random_token;
+use myctx_db::RowTimestamp;
 use myctx_types::{
     CircleName, InviteTtlHours, OidcEmail, OidcIssuer, OidcSubject, TokenHash, UserId,
 };

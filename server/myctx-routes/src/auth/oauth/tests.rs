@@ -12,14 +12,14 @@ use jiff::SignedDuration;
 use jiff::Timestamp;
 use jsonwebtoken::jwk::{Jwk, JwkSet, KeyOperations, PublicKeyUse};
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
+use myctx_auth::ConsoleSessionError;
+use myctx_auth::audit::AuthAuditAction;
+use myctx_auth::broker::{self, TestInvite};
+use myctx_auth::db::UserIdentity;
+use myctx_auth::options::{ExternalAsOptions, OAuthOptions, ProviderOptions, SessionOptions};
+use myctx_auth::{encode_identity_id, probe_oidc_provider_discovery_and_jwks};
 use myctx_caller::{AuthUser, ErrorCode, ServiceError};
-use myctx_core::db::{DbPools, DbUser};
-use myctx_oauth::ConsoleSessionError;
-use myctx_oauth::audit::AuthAuditAction;
-use myctx_oauth::broker::{self, TestInvite};
-use myctx_oauth::db::UserIdentity;
-use myctx_oauth::options::{ExternalAsOptions, OAuthOptions, ProviderOptions, SessionOptions};
-use myctx_oauth::{encode_identity_id, probe_oidc_provider_discovery_and_jwks};
+use myctx_db::db::{DbPools, DbUser};
 use myctx_types::{
     AuthScope, DbRole, EffectiveScopes, ProviderRegistrationMode, TokenHash, UserId,
 };

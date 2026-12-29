@@ -1,8 +1,8 @@
 //! Where a file may go, and who will see it there.
 use myctx_access::sharing::{CannotSee, cannot_see_new};
 use myctx_caller::{Caller, ErrorCode, ServiceError};
-use myctx_core::tx::UserTx;
-use myctx_core::{Keys, RowEntityUuid, RowValidated, from_sqlx};
+use myctx_db::tx::UserTx;
+use myctx_db::{Keys, RowEntityUuid, RowValidated, from_sqlx};
 use myctx_types::{
     RecordKind, RecordLevel, RecordPrefix, RecordUuid, SealedValue, ShortDescription, SpaceName,
     Username, VersionUuid,

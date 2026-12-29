@@ -1,7 +1,5 @@
+use myctx_auth::options::{self, ExternalAsOptions, OAuthOptions, ProviderOptions, SessionOptions};
 use myctx_config::{ClientAuthMethod, Config, OidcProviderConfig};
-use myctx_oauth::options::{
-    self, ExternalAsOptions, OAuthOptions, ProviderOptions, SessionOptions,
-};
 
 pub fn oauth_options(config: &Config) -> OAuthOptions {
     let external_as = &config.auth.external_as;

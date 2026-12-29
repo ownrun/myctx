@@ -12,7 +12,7 @@ axum = { workspace = true }
 myctx = { workspace = true }
 myctx-caller = { workspace = true }
 myctx-config = { workspace = true }
-myctx-core = { workspace = true }
+myctx-db = { workspace = true }
 myctx-sources = { workspace = true }
 myctx-test-support = { workspace = true }
 myctx-types = { workspace = true }
@@ -27,15 +27,15 @@ jiff = { workspace = true }
 jsonwebtoken = { workspace = true }
 myctx-access = { workspace = true }
 myctx-admin = { workspace = true }
+myctx-auth = { workspace = true }
 myctx-blobs = { workspace = true, features = ["test-util"] }
 myctx-console-api = { workspace = true }
-myctx-database-tests = { workspace = true }
 myctx-keyfiles = { workspace = true }
-myctx-oauth = { workspace = true }
 myctx-options = { workspace = true }
 myctx-records = { workspace = true }
 myctx-requests = { workspace = true }
 myctx-routes = { workspace = true }
+myctx-schema-tests = { workspace = true }
 myctx-search = { workspace = true }
 myctx-transfers = { workspace = true }
 reqwest = { workspace = true }

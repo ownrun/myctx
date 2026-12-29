@@ -2,8 +2,8 @@
 use jiff::Timestamp;
 use myctx_access::sharing::{CannotSee, cannot_see};
 use myctx_caller::ServiceError;
-use myctx_core::tx::UserTx;
-use myctx_core::{Keys, RowTimestamp, RowValidated, from_sqlx};
+use myctx_db::tx::UserTx;
+use myctx_db::{Keys, RowTimestamp, RowValidated, from_sqlx};
 use myctx_types::{
     RecordPrefix, RecordUuid, SealedValue, Sha256Hex, SpaceName, UploadFilename, VersionUuid,
 };
