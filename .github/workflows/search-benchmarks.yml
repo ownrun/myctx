@@ -4,12 +4,12 @@ on:
   pull_request:
     paths:
       - ".github/workflows/search-benchmarks.yml"
-      - "database/sql/migrations/**"
-      - "database/sql/rules/**"
+      - "database/sql/rules/01_access.sql"
+      - "database/sql/rules/04_records.sql"
+      - "database/sql/rules/11_search.sql"
+      - "database/sql/rules/12_embeddings.sql"
       - "domain/myctx-types/src/content/search.rs"
       - "server/myctx-search/**"
-      - "server/myctx-records/src/documents.rs"
-      - "server/myctx-records/src/documents/**"
       - "server/myctx-api-tests/benches/**"
   # Pull requests can read caches from main but not from each other. This saves one with the dependencies.
   push:
@@ -50,6 +50,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: search-benchmarks
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # Service containers cannot preload pg_stat_statements.
       - name: Start PostgreSQL
         run: |

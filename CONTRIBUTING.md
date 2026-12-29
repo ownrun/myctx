@@ -24,7 +24,7 @@ cargo build --locked -p myctx
 ./target/debug/myctx --help
 ```
 
-Follow the [project rules](AGENTS.md#hard-rules). Then run the steps of the [CI](.github/workflows/ci.yml) jobs that match your change. The Rust steps are single commands you can copy. Every pull request runs all of them. Only Package starts just for the files listed there.
+Follow the [project rules](AGENTS.md#hard-rules). Then run the steps of the [CI](.github/workflows/ci.yml) jobs that match your change. The Rust steps are single commands you can copy. A pull request that changes only Markdown runs only Lint. Every other one runs all jobs except Package, which starts only for the files listed there.
 
 | You changed | CI jobs | You need |
 | --- | --- | --- |
