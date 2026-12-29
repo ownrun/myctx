@@ -197,6 +197,7 @@ fn imap_and_paperless_payload_builders_enforce_rules_and_redact_debug() -> anyho
     assert_eq!(p.name, "Personal Gmail");
     assert_eq!(p.folders, vec!["INBOX"]);
     assert_eq!(p.default_tags, vec!["email", "work"]);
+    assert!(p.only_matching_rules && p.save_attachments);
     assert_eq!(
         p.sender_rules_text,
         "bank@example.com|Statement=finance\nalerts@example.com"

@@ -27,7 +27,7 @@ use crate::run::connect_database;
 fn load_config() -> Result<Config> {
     let config = Config::load_from_env()?;
     if config.plugins.enabled == Some(false) {
-        anyhow::bail!("plugins are turned off: plugins.enabled is false in config.toml");
+        anyhow::bail!("plugins are turned off: plugins.enabled is false");
     }
     config.verify_runtime_prereqs()?;
     Ok(config)

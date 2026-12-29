@@ -203,9 +203,11 @@ pub fn from_sqlx(err: sqlx::Error) -> ServiceError {
                     "member_not_found" => {
                         ServiceError::tool(ErrorCode::InvalidInput, "Target member does not exist.")
                     }
-                    // The server did not encrypt or convert it.
+                    // The server sent it in the wrong form.
                     "text_not_sealed" => {
-                        tracing::error!("a text of a sensitive record was not encrypted");
+                        tracing::error!(
+                            "the text of a record is encrypted and should not be, or the other way round"
+                        );
                         ServiceError::Database(err.into())
                     }
                     _ => ServiceError::tool(
@@ -264,7 +266,10 @@ mod tests {
         let rules = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../database/sql/rules");
         let sql = std::fs::read_dir(rules)?
             .map(|entry| entry.map(|entry| entry.path()))
-            .filter(|path| path.as_ref().map_or(true, |path| path.is_file()))
+            .filter(|path| {
+                path.as_ref()
+                    .map_or(true, |path| path.extension() == Some("sql".as_ref()))
+            })
             .map(|path| std::fs::read_to_string(path?))
             .collect::<std::io::Result<String>>()?;
         let answers = include_str!("error.rs");

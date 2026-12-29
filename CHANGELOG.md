@@ -62,7 +62,8 @@
 - **Archiving or replacing a PDF no longer deletes the text that the former PDF service saved for it.** It is found again when you restore the file or go back to the earlier version. Text that was deleted before stays lost, but the PDF does not.
 - **A description that is too long is no longer cut when you upload a file.** The upload is refused and says how long it may be. Programs that send `X-Description` get an error too. An upload through a link that is refused this way no longer leaves its file in an encrypted store.
 - **Delete now** in the trash is only for what no other owner can restore. The rest stays until its days are over.
-- **`myctx doctor` now makes every check that the server makes when it starts.** Before, it could pass although the server did not start, for example when `mode` under `[embeddings]` was on without a provider.
+- **`myctx doctor` now checks all settings and secrets that the server checks when it starts.** Before, it could pass although the server did not start, for example with `mode = "hybrid"` under `[embeddings]` and no provider.
+- **The web API needs `expected_revision` with `replace_file_id`,** as assistants already did. The console always sends it.
 - **`myctx sync-plugins` refuses to run when `enabled = false` turns plugins off.** Before, it still imported.
 - **`myctx sync-plugins` no longer fails because of a Paperless server.** It now leaves out what finds nothing on its own. Before, it saved an error at each connected Paperless server.
 - **Mail servers:** a mail no longer goes missing from a list or an import when the server first sends a line with only its flags. If a server repeats the password when it refuses a sign-in, the error that you see leaves that answer out.

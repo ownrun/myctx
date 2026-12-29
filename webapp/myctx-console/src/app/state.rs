@@ -445,7 +445,7 @@ impl AppState {
                             }
                             Err(err) => {
                                 if is_auth_redirect_error(&err) {
-                                    let _ = self.set_me.try_set(Some(Err(err)));
+                                    self.handle_auth_error(err);
                                     return;
                                 }
                                 self.show_flash(FlashKind::Err, err.message);
@@ -465,6 +465,8 @@ impl AppState {
         clear_stored_sessions();
         crate::pages::records::page::clear_all_local_drafts();
         self.preview_handoff.clear();
+        // A message can name a file.
+        self.dismiss_flash();
         self.set_editor_unsaved.set(false);
         self.set_overview.set(None);
         self.set_plugins.set(Vec::new());
@@ -478,6 +480,7 @@ impl AppState {
         self.set_shortcuts_open.set(false);
         self.set_mobile_drawer_open.set(false);
         self.set_mobile_settings_root.set(false);
+        self.set_sidebar_collapsed.set(false);
         set_document_title("myctx");
     }
 
@@ -495,7 +498,6 @@ impl AppState {
         logout_url: Option<String>,
     ) {
         self.forget_person();
-        self.set_sidebar_collapsed.set(false);
         self.set_me.set(Some(Ok(MeResponse::SignedOut {
             authenticated: false,
             plugins_enabled,

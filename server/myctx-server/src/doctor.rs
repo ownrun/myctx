@@ -178,7 +178,7 @@ pub fn check_config_and_secrets(config: &Config) -> DoctorCheck {
             parts.push(format!("server key ok ({source})"));
         }
 
-        // Everything else that stops the server when it starts.
+        // All other settings and secrets that stop the server when it starts.
         config.verify_runtime_prereqs()?;
 
         if parts.is_empty() {

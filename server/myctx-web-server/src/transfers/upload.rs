@@ -16,7 +16,7 @@ use myctx_console_api::endpoints;
 use myctx_console_api::transfers::NewFileDetails;
 use myctx_identity::WebSessionUser;
 use myctx_records::files::contents::{NewContents, UploadedFileResult};
-use myctx_records::files::place::{self, PlaceRequest, UploadPlace};
+use myctx_records::files::place::{self, FileToReplace, PlaceRequest, UploadPlace};
 use myctx_records::quotas::{UploadBudget, upload_budget};
 use myctx_transfers::multipart::{MultipartCaller, MultipartInitInput};
 use myctx_transfers::upload::commit_direct_upload;
@@ -212,14 +212,14 @@ async fn post_api_content_file_multipart_init(
         _ => None,
     };
 
+    let replace = FileToReplace::parse(req.replace_file_id, req.expected_revision)?;
     let place = PlaceRequest {
         space: parse_given(req.space, SpaceName::try_new)?,
         prefix: parse_prefix(req.prefix)?,
         sensitive: req.sensitive,
         attach_to: req.attach_to,
         details: file_details(req.details),
-        replace_file_id: req.replace_file_id,
-        expected_revision: req.expected_revision,
+        replace,
     };
     let place = match resolve_place(&state, &session, place).await {
         Ok(place) => place,
@@ -366,8 +366,10 @@ fn parse_single_shot_place(query: SingleShotUploadQuery) -> Result<PlaceRequest,
         attach_to: id(query.attach_to, "attach_to")?,
         // They come in the form, because titles do not belong in an address.
         details: place::NewFileDetails::default(),
-        replace_file_id: id(query.replace_file_id, "replace_file_id")?,
-        expected_revision: query.expected_revision,
+        replace: FileToReplace::parse(
+            id(query.replace_file_id, "replace_file_id")?,
+            query.expected_revision,
+        )?,
     })
 }
 

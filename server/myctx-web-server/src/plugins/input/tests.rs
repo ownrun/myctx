@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use anyhow::Context as _;
@@ -288,10 +289,10 @@ fn an_import_is_checked() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A save replaces all settings, so one that the console does not know would go back to its default.
+/// A save replaces all settings, so one that is missing here would go back to its default.
 #[tokio::test]
-async fn the_console_sends_every_setting() -> anyhow::Result<()> {
-    fn names(settings: impl serde::Serialize) -> anyhow::Result<Vec<String>> {
+async fn a_save_keeps_every_setting_of_the_plugin() -> anyhow::Result<()> {
+    fn names(settings: impl serde::Serialize) -> anyhow::Result<BTreeSet<String>> {
         let settings = serde_json::to_value(settings)?;
         let settings = settings.as_object().context("settings")?;
         Ok(settings.keys().cloned().collect())
