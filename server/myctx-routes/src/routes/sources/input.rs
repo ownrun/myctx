@@ -6,8 +6,6 @@ pub use myctx_console_api::sources::{
     EmailThreadImportPayload, EmailTriagePayload, PaperlessImportPayload, PaperlessPreviewPayload,
     PaperlessTriagePayload, SourcePayload,
 };
-use myctx_sources::crypto::{ImapCredentials, PaperlessCredentials};
-use myctx_sources::imap::ImapSearchRequest;
 use myctx_sources::store::{
     CredentialUpdate, ImapSourceConfig, PaperlessSourceConfig, SourceChange, SourceConfig,
     SourceKind, SyncMode, parse_sender_rules_lines,
@@ -16,7 +14,9 @@ use myctx_sources::sync::{
     EmailFeedRequest, ImportEmailRequest, ImportEmailThreadRequest, ImportLink, ImportOptions,
     ImportPaperlessRequest, ThreadMessages,
 };
-use myctx_sources::{ImapMessageFetchRef, service_error};
+use myctx_sources::{
+    ImapCredentials, ImapMessageFetchRef, ImapSearchRequest, PaperlessCredentials, service_error,
+};
 use myctx_types::{
     AuditReason, DocumentTitle, PaperlessDocId, RecordPrefix, SourceUuid, SpaceName, Tag,
 };

@@ -19,6 +19,8 @@ pub use management::ConnectionTest;
 use myctx_blobs::BlobStore;
 use myctx_caller::{AuthUser, Caller, ErrorCode, ServiceError};
 use myctx_db::db::DbPools;
+use myctx_plugin_imap::{ImapCredentials, ImapTransport, LiveImapTransport};
+use myctx_plugin_paperless::{LivePaperlessTransport, PaperlessTransport};
 use myctx_records::Records;
 use myctx_types::{RecordUuid, SourceUuid, UserId};
 use tokio::sync::Notify;
@@ -36,10 +38,7 @@ use self::cache::{
 };
 use self::import::upsert_document_link_in_tx;
 use crate::Connections;
-use crate::crypto::ImapCredentials;
-use crate::imap::{ImapTransport, LiveImapTransport};
 use crate::options::SyncOptions;
-use crate::paperless::{LivePaperlessTransport, PaperlessTransport};
 use crate::store::{
     self, AuditEvent, SourceAuditAction, SourceKind, SourceRecord, get_user_source,
     insert_audit_event, undismiss_triage_key,

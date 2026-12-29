@@ -65,6 +65,18 @@ question = "What does every plugin have to offer?"
 never_knows = "Any single system"
 uses = ["myctx-types"]
 
+[crates.myctx-plugin-imap]
+layer = "engine"
+question = "How does this one system work?"
+never_knows = "Our database, records, settings, other plugins"
+uses = ["myctx-email", "myctx-outbound", "myctx-plugin-api", "myctx-types"]
+
+[crates.myctx-plugin-paperless]
+layer = "engine"
+question = "How does this one system work?"
+never_knows = "Our database, records, settings, other plugins"
+uses = ["myctx-outbound", "myctx-plugin-api", "myctx-types"]
+
 [crates.myctx-caller]
 layer = "engine"
 question = "Who asks, and why was it refused?"
@@ -149,8 +161,9 @@ uses = [
   "myctx-caller",
   "myctx-db",
   "myctx-email",
-  "myctx-outbound",
   "myctx-plugin-api",
+  "myctx-plugin-imap",
+  "myctx-plugin-paperless",
   "myctx-records",
   "myctx-sealing",
   "myctx-transfers",

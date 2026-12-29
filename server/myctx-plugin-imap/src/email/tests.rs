@@ -1,10 +1,13 @@
 use anyhow::Context as _;
 use myctx_email::{EmailAttachment, ParsedEmail, parse_rfc5322, parse_rfc5322_header_preview};
-use myctx_types::{DocumentTitle, ImapFolder, ImapUid, SourceUuid, Tag, TagError, ValidationError};
+use myctx_types::{
+    DocumentTitle, ImapFolder, ImapTlsMode, ImapUid, SourceUuid, Tag, TagError, ValidationError,
+};
 
 use super::document::MAX_BODY_CHARS;
+use super::thread::MAX_ATTACHMENTS_PER_THREAD;
 use super::*;
-use crate::store::{ImapSourceConfig, ImapTlsMode, SenderRule};
+use crate::settings::{ImapSourceConfig, SenderRule};
 
 #[test]
 fn prepares_plain_email_with_pdf_attachment_and_rules() -> anyhow::Result<()> {
@@ -52,7 +55,7 @@ fn prepares_plain_email_with_pdf_attachment_and_rules() -> anyhow::Result<()> {
         save_attachments: true,
         max_initial_messages: 50,
         poll_interval: std::time::Duration::from_secs(300),
-        sync_mode: crate::store::SyncMode::Auto,
+        sync_mode: myctx_types::SyncMode::Auto,
     };
 
     let src_id = SourceUuid::now_v7();
@@ -265,7 +268,7 @@ fn only_matching_rules_filters_out_non_matching_email() -> anyhow::Result<()> {
         save_attachments: false,
         max_initial_messages: 50,
         poll_interval: std::time::Duration::from_secs(300),
-        sync_mode: crate::store::SyncMode::Auto,
+        sync_mode: myctx_types::SyncMode::Auto,
     };
     assert!(
         prepare_email_document(
@@ -343,7 +346,7 @@ fn matches_subject_only_cyrillic_and_list_id_rules() -> anyhow::Result<()> {
         save_attachments: false,
         max_initial_messages: 50,
         poll_interval: std::time::Duration::from_secs(300),
-        sync_mode: crate::store::SyncMode::Auto,
+        sync_mode: myctx_types::SyncMode::Auto,
     };
 
     // 1. Subject-only rule (`|invoice=finance`)
@@ -480,7 +483,7 @@ fn truncates_80k_body() -> anyhow::Result<()> {
         save_attachments: false,
         max_initial_messages: 50,
         poll_interval: std::time::Duration::from_secs(300),
-        sync_mode: crate::store::SyncMode::Auto,
+        sync_mode: myctx_types::SyncMode::Auto,
     };
     let document = prepare_email_document(
         EmailSource {
@@ -565,7 +568,7 @@ fn prepare_email_thread_composes_chronological_markdown_and_deduplicates_attachm
         save_attachments: true,
         max_initial_messages: 50,
         poll_interval: std::time::Duration::from_secs(300),
-        sync_mode: crate::store::SyncMode::Manual,
+        sync_mode: myctx_types::SyncMode::Manual,
     };
 
     let make_msg = |from: &str,

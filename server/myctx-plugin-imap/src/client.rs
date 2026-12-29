@@ -13,22 +13,22 @@ use jiff::civil::Date;
 use myctx_email::parse_rfc5322_header_preview;
 use myctx_outbound::resolve_public_host;
 use myctx_plugin_api::PluginError;
-use myctx_types::{BoxFuture, ImapFolder, ImapUid, ImapUidValidity, ValidationError};
+use myctx_types::{BoxFuture, ImapFolder, ImapTlsMode, ImapUid, ImapUidValidity, ValidationError};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 use tokio::time::{Instant as TokioInstant, timeout, timeout_at};
 use tokio_rustls::TlsConnector;
 use tokio_rustls::rustls::{self, pki_types::ServerName};
 
-use crate::crypto::ImapCredentials;
-use crate::store::{ImapCursor, ImapSourceConfig, ImapTlsMode};
+use crate::login::ImapCredentials;
+use crate::settings::{ImapCursor, ImapSourceConfig};
 
 /// `async-imap` logs passwords and emails at trace level, so `log/max_level_debug` compiles that out.
 const _: () = assert!(!matches!(log::STATIC_MAX_LEVEL, log::LevelFilter::Trace));
 
 const IMAP_CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 const IMAP_OP_TIMEOUT: Duration = Duration::from_secs(45);
-pub(crate) const IMAP_SESSION_TIMEOUT: Duration = Duration::from_secs(180);
+pub const IMAP_SESSION_TIMEOUT: Duration = Duration::from_secs(180);
 const IMAP_FETCH_BATCH_SIZE: usize = 10;
 const MAX_LIST_FOLDERS: usize = 500;
 const MAX_SEARCH_LIMIT: usize = 50;
@@ -1783,7 +1783,7 @@ mod tests {
             save_attachments: false,
             max_initial_messages: 25,
             poll_interval: Duration::from_secs(900),
-            sync_mode: crate::store::SyncMode::Auto,
+            sync_mode: myctx_types::SyncMode::Auto,
         })
     }
 

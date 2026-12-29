@@ -9,10 +9,13 @@ use http::{HeaderMap, StatusCode, header};
 use jsonwebtoken::jwk::{Jwk, PublicKeyUse};
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use myctx_plugin_api::PluginError;
-use myctx_sources::{
+use myctx_plugin_imap::{
     FetchedMessage, FetchedSingleMessage, FolderFetchResult, ImapCredentials, ImapCursor,
     ImapMessageFetchRef, ImapSearchHit, ImapSearchRequest, ImapSearchResult, ImapSourceConfig,
-    ImapTransport, PaperlessCredentials, PaperlessDocumentDetail, PaperlessDocumentSummary,
+    ImapTransport,
+};
+use myctx_plugin_paperless::{
+    PaperlessCredentials, PaperlessDocumentDetail, PaperlessDocumentSummary,
     PaperlessDownloadedPdf, PaperlessListResult, PaperlessSourceConfig, PaperlessTestResult,
     PaperlessTransport,
 };

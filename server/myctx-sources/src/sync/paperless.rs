@@ -4,6 +4,10 @@ use jiff::Timestamp;
 use myctx_caller::{AuthUser, ErrorCode, ServiceError};
 use myctx_db::from_sqlx;
 use myctx_db::tx::UserTx;
+use myctx_plugin_paperless::{
+    PaperlessCredentials, format_paperless_external_key, format_paperless_external_uri,
+    prepare_paperless_document_for_import,
+};
 use myctx_transfers::upload::add_blob;
 use myctx_types::{
     BlobPutResult, ExternalKey, IMPORTED_OCR_VERSION, PaperlessDocId, RecordPrefix, RecordUuid,
@@ -21,13 +25,8 @@ use super::types::{
     ImportEmailStatus, ImportLink, ImportOptions, ImportPaperlessOutcome, ImportPaperlessRequest,
     PaperlessPreviewOutcome, SyncAuditContext,
 };
-use crate::crypto::PaperlessCredentials;
 use crate::error::service_error;
-use crate::paperless::prepare_paperless_document_for_import;
-use crate::store::{
-    PaperlessSourceConfig, SourceAuditAction, SourceKind, SourceRecord,
-    format_paperless_external_key, format_paperless_external_uri,
-};
+use crate::store::{PaperlessSourceConfig, SourceAuditAction, SourceKind, SourceRecord};
 
 impl SourceSyncEngine {
     async fn load_enabled_paperless_source(

@@ -17,10 +17,8 @@ use serde::{Deserialize, Serialize};
 use tokio::time::timeout;
 use url::Url;
 
-use crate::crypto::PaperlessCredentials;
-use crate::store::{
-    PaperlessSourceConfig, format_paperless_external_key, format_paperless_external_uri,
-};
+use crate::login::PaperlessCredentials;
+use crate::settings::PaperlessSourceConfig;
 
 const PAPERLESS_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const PAPERLESS_TOTAL_TIMEOUT: Duration = Duration::from_secs(30);
@@ -906,15 +904,24 @@ pub fn prepare_paperless_document_for_import(
     })
 }
 
+/// Format the canonical source-bound Paperless `external_key`: `paperless:<source32>:<doc_id>`.
+pub fn format_paperless_external_key(source_id: SourceUuid, doc_id: PaperlessDocId) -> String {
+    format!("paperless:{}:{doc_id}", source_id.as_uuid().simple())
+}
+
+/// Format the canonical Paperless `context.record_versions.external_uri`: `paperless:doc/<doc_id>`.
+pub fn format_paperless_external_uri(doc_id: PaperlessDocId) -> String {
+    format!("paperless:doc/{doc_id}")
+}
+
 #[cfg(test)]
 mod tests {
     use anyhow::Context as _;
-    use myctx_types::TagError;
+    use myctx_types::{SyncMode, TagError};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
     use super::*;
-    use crate::store::SyncMode;
 
     #[test]
     fn validate_and_normalize_base_url_enforces_strict_rules() -> anyhow::Result<()> {

@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::ops::ControlFlow;
 
-use myctx_db::format_ts;
+use jiff::Timestamp;
 use myctx_email::{
     EmailAttachment, ParsedEmail, clean_single_line, normalize_message_id_token,
     normalize_thread_subject, short_sender_name, strip_subject_prefixes_preserve_case,
@@ -14,10 +14,14 @@ use super::document::{
     KEY_SUBJECT_CHARS, PreparedEmailDocument, append_address_meta_lines, append_attachments_line,
     append_source_meta_lines, compute_external_key, matching_rules, merge_email_tags,
 };
-use crate::store::ImapSourceConfig;
+use crate::settings::ImapSourceConfig;
 
 const MAX_THREAD_BODY_CHARS: usize = 150_000;
 pub const MAX_ATTACHMENTS_PER_THREAD: usize = 20;
+
+fn whole_seconds(at: Timestamp) -> String {
+    format!("{at:.0}")
+}
 
 /// Ready-to-upsert document composed from a chronological thread of `ParsedEmail` messages.
 #[derive(Debug, Clone)]
@@ -275,12 +279,12 @@ fn format_email_thread_markdown(
         (Some(e), Some(l)) if e != l => {
             out.push_str(&format!(
                 "- **Messages:** {count} ({} to {})\n",
-                format_ts(e),
-                format_ts(l)
+                whole_seconds(e),
+                whole_seconds(l)
             ));
         }
         (Some(d), _) | (_, Some(d)) => {
-            out.push_str(&format!("- **Messages:** {count} ({})\n", format_ts(d)));
+            out.push_str(&format!("- **Messages:** {count} ({})\n", whole_seconds(d)));
         }
         (None, None) => {
             out.push_str(&format!("- **Messages:** {count}\n"));
@@ -316,7 +320,7 @@ fn format_email_thread_markdown(
             section.push_str(&format!("## {sender} ({date_label})\n\n"));
             append_address_meta_lines(&mut section, parsed);
             if let Some(dt) = parsed.date {
-                section.push_str(&format!("- **Date:** {}\n", format_ts(dt)));
+                section.push_str(&format!("- **Date:** {}\n", whole_seconds(dt)));
             }
             section.push_str(&format!("- **Subject:** {}\n", parsed.subject));
             if let Some(ref mid) = parsed.message_id {

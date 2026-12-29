@@ -4,45 +4,27 @@
 
 pub mod crypto;
 pub mod draft;
-pub mod email;
 mod error;
-pub mod imap;
 mod old_login;
 pub mod options;
-pub mod paperless;
 pub mod store;
 pub mod sync;
 
-pub use crypto::{ImapCredentials, LoginBinding, PaperlessCredentials};
+pub use crypto::LoginBinding;
 pub use draft::SourceDraft;
-pub use email::{
-    MAX_ATTACHMENTS_PER_THREAD, PreparedEmailThreadDocument, ThreadIdMember, compute_external_key,
-    compute_external_key_from_message_id, compute_thread_external_key,
-    compute_thread_id_for_sorted_members, parse_thread_message_keys_from_header,
-    prepare_email_document, prepare_email_document_for_import,
-    prepare_email_thread_document_for_import,
-};
 pub use error::service_error;
-pub use imap::{
-    FetchedMessage, FetchedSingleMessage, FolderFetchResult, ImapMessageFetchRef, ImapSearchHit,
-    ImapSearchRequest, ImapSearchResult, ImapTransport, LiveImapTransport, build_imap_search_query,
-    format_imap_date,
-};
 use myctx_db::db::DbPools;
-pub use old_login::OldLogin;
-pub use paperless::{
-    LivePaperlessTransport, MAX_PAPERLESS_JSON_BYTES, MAX_PAPERLESS_PDF_BYTES,
-    PaperlessDocumentDetail, PaperlessDocumentSummary, PaperlessDownloadedPdf, PaperlessListResult,
-    PaperlessTestResult, PaperlessTransport, PreparedPaperlessDocument, parse_paperless_datetime,
-    prepare_paperless_document_for_import, sanitize_pdf_filename, validate_and_normalize_base_url,
+pub use myctx_plugin_imap::{
+    ImapCredentials, ImapMessageFetchRef, ImapSearchRequest, ImapTransport, LiveImapTransport,
 };
+pub use myctx_plugin_paperless::{PaperlessCredentials, validate_and_normalize_base_url};
+pub use old_login::OldLogin;
 pub use store::{
     CredentialUpdate, EMAIL_EXTERNAL_KEY_LEN, ImapCursor, ImapSourceConfig, ImapTlsMode,
     PaperlessSourceConfig, SenderRule, SourceAuditAction, SourceAuditActor, SourceAuditMeta,
-    SourceConfig, SourceKind, SourceRecord, SyncMode, format_paperless_external_key,
-    format_paperless_external_uri, list_dismissed_keys, parse_sender_rules_lines,
-    undismiss_triage_key, validate_email_external_key, validate_paperless_doc_id,
-    validate_paperless_external_key, validate_triage_external_key,
+    SourceConfig, SourceKind, SourceRecord, SyncMode, list_dismissed_keys,
+    parse_sender_rules_lines, undismiss_triage_key, validate_email_external_key,
+    validate_paperless_doc_id, validate_paperless_external_key, validate_triage_external_key,
 };
 pub use sync::{
     EmailFeedCounts, EmailFeedHit, EmailFeedOutcome, EmailFeedRequest, EmailFeedSourceStatus,

@@ -9,6 +9,10 @@ use myctx_db::{Keys, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 use myctx_email::{
     AttachmentSelection, ParseEmailWithSelectionError, ParsedEmail, parse_rfc5322_with_selection,
 };
+use myctx_plugin_imap::{
+    EmailSource, PreparedEmailDocument, parse_thread_message_keys_from_header,
+    prepare_email_document_for_import, prepare_email_thread_document_for_import,
+};
 use myctx_records::quotas::{UploadTarget, upload_budget};
 use myctx_transfers::upload::add_blob;
 use myctx_types::{
@@ -26,10 +30,6 @@ use super::types::{
 };
 use super::{SYNC_ACTOR, SourceSyncEngine};
 use crate::Connections;
-use crate::email::{
-    EmailSource, PreparedEmailDocument, parse_thread_message_keys_from_header,
-    prepare_email_document_for_import, prepare_email_thread_document_for_import,
-};
 use crate::error::service_error;
 use crate::store::{SourceAuditAction, SourceAuditActor};
 

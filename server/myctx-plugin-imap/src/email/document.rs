@@ -5,7 +5,7 @@ use sha2::{Digest as _, Sha256};
 
 use super::EmailSource;
 use super::thread::keys_of_message;
-use crate::store::{ImapSourceConfig, SenderRule};
+use crate::settings::{ImapSourceConfig, SenderRule};
 
 // Part of the persisted fallback key format, independent of the displayed title.
 pub const KEY_SUBJECT_CHARS: usize = 200;

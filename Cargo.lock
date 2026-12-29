@@ -3280,6 +3280,49 @@ dependencies = [
 ]
 
 [[package]]
+name = "myctx-plugin-imap"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "async-imap",
+ "futures-util",
+ "hex",
+ "jiff",
+ "log",
+ "myctx-email",
+ "myctx-outbound",
+ "myctx-plugin-api",
+ "myctx-types",
+ "rstest",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+ "webpki-roots",
+ "zeroize",
+]
+
+[[package]]
+name = "myctx-plugin-paperless"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "jiff",
+ "myctx-outbound",
+ "myctx-plugin-api",
+ "myctx-types",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "url",
+ "zeroize",
+]
+
+[[package]]
 name = "myctx-records"
 version = "0.2.0"
 dependencies = [
@@ -3504,37 +3547,31 @@ version = "0.2.0"
 dependencies = [
  "aes-gcm",
  "anyhow",
- "async-imap",
  "base64 0.23.1",
  "futures-util",
- "hex",
  "jiff",
  "jiff-sqlx",
- "log",
  "myctx-blobs",
  "myctx-caller",
  "myctx-db",
  "myctx-email",
- "myctx-outbound",
  "myctx-plugin-api",
+ "myctx-plugin-imap",
+ "myctx-plugin-paperless",
  "myctx-records",
  "myctx-schema-tests",
  "myctx-sealing",
  "myctx-transfers",
  "myctx-types",
  "rand 0.10.5",
- "reqwest",
  "rstest",
  "serde",
  "serde_json",
  "sha2 0.11.3",
  "sqlx",
  "tokio",
- "tokio-rustls",
  "tracing",
- "url",
  "uuid",
- "webpki-roots",
  "zeroize",
 ]
 
@@ -3559,6 +3596,8 @@ dependencies = [
  "myctx-mcp",
  "myctx-options",
  "myctx-plugin-api",
+ "myctx-plugin-imap",
+ "myctx-plugin-paperless",
  "myctx-records",
  "myctx-requests",
  "myctx-routes",

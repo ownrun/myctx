@@ -6,6 +6,8 @@ use anyhow::Context as _;
 use jiff::Timestamp;
 use jiff::civil::date;
 use myctx_caller::{ErrorCode, ServiceError};
+use myctx_plugin_imap::{ImapSearchHit, compute_external_key_from_message_id};
+use myctx_plugin_paperless::{PaperlessDocumentSummary, format_paperless_external_key};
 use myctx_types::{
     ExternalKey, ImapFolder, ImapUid, ImapUidValidity, MAX_THREAD_IMPORT_MESSAGES, PaperlessDocId,
     RecordUuid, SourceName, SourceUuid, SpaceName, UserId,
@@ -24,10 +26,7 @@ use super::feed::{
 use super::import::{normalize_attachment_indices, parse_email_for_import};
 use super::locks::{InFlightGuard, advisory_lock_key};
 use super::*;
-use crate::email::compute_external_key_from_message_id;
-use crate::imap::ImapSearchHit;
-use crate::paperless::PaperlessDocumentSummary;
-use crate::store::{SourceKind, format_paperless_external_key};
+use crate::store::SourceKind;
 
 #[test]
 fn in_flight_guard_enforces_single_flight_and_releases_on_error() -> anyhow::Result<()> {
@@ -1438,7 +1437,8 @@ fn thread_messages_validate_bounds_and_deduplicate() -> Result<()> {
     [(" ", 1, 1), ("Inbox", 0, 1), ("Inbox", 1, 0)]
         .into_iter()
         .try_for_each(|(folder, uid, uidvalidity)| {
-            let Err(error) = crate::imap::ImapMessageFetchRef::try_new(folder, uid, uidvalidity)
+            let Err(error) =
+                myctx_plugin_imap::ImapMessageFetchRef::try_new(folder, uid, uidvalidity)
             else {
                 anyhow::bail!("accepted invalid message reference");
             };

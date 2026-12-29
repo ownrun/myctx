@@ -6,6 +6,8 @@ use myctx_caller::{Caller, ServiceError};
 use myctx_db::db::DbPools;
 use myctx_db::tx::UserTx;
 use myctx_db::{Keys, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
+use myctx_plugin_imap::ImapCredentials;
+use myctx_plugin_paperless::PaperlessCredentials;
 use myctx_types::{
     ImapFolder, ImapUid, ImapUidValidity, SealedValue, SourceName, SourceUuid, UserId,
 };
@@ -16,7 +18,7 @@ use super::types::{
     CredentialUpdate, ImapCursor, SourceChange, SourceConfig, SourceKind, SourceOwner, SourceRecord,
 };
 use crate::Connections;
-use crate::crypto::{ImapCredentials, LoginBinding, PaperlessCredentials};
+use crate::crypto::LoginBinding;
 use crate::error::service_error;
 
 pub const MAX_ERROR_BACKOFF: Duration = Duration::from_secs(21_600);

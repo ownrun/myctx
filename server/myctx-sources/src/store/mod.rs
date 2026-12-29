@@ -16,8 +16,7 @@ pub use crud::{
     record_sync_success, toggle_source_enabled_with_audit, update_source_tx,
 };
 pub use triage::{
-    EMAIL_EXTERNAL_KEY_LEN, TriageTarget, format_paperless_external_key,
-    format_paperless_external_uri, list_dismissed_keys, set_triage_with_audit,
+    EMAIL_EXTERNAL_KEY_LEN, TriageTarget, list_dismissed_keys, set_triage_with_audit,
     undismiss_triage_key, validate_email_external_key, validate_paperless_doc_id,
     validate_paperless_external_key, validate_triage_external_key,
 };
