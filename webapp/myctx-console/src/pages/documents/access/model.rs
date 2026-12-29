@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
+use myctx_console_api::circles::{AclRole, CircleAccess, CircleView};
+use myctx_console_api::content::ContentDocumentDetailResponse;
 use myctx_types::{CircleName, SpaceName, Username};
-use myctx_wire::circles::{AclRole, CircleAccess, CircleView};
-use myctx_wire::content::ContentDocumentDetailResponse;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct EffectivePerson {

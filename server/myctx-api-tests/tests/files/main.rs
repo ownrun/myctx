@@ -45,3 +45,8 @@ async fn download_links_stop() -> Result<()> {
 async fn who_may_upload() -> Result<()> {
     with_server(records::who_may_upload).await
 }
+
+#[tokio::test]
+async fn refused_after_storing() -> Result<()> {
+    with_server(records::refused_after_storing).await
+}

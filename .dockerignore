@@ -1,7 +1,7 @@
 .git
 target
 server/myctx-api-tests/tests
-server/myctx-files/tests
+server/myctx-transfers/tests
 server/myctx-search/tests
 server/myctx-sources/tests
 server/myctx/tests

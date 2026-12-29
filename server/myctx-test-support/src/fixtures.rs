@@ -11,6 +11,8 @@ use axum::{Router, body, middleware};
 use cookie::Cookie;
 use futures_util::FutureExt as _;
 use http::{StatusCode, header};
+use myctx::options::{file_options, http_options, mcp_options, oauth_options};
+use myctx_access::Access;
 use myctx_blobs::test_helpers::TestTempDir;
 use myctx_blobs::{BlobStore, LocalPlaintextBlobStore, encode_hex_lower};
 use myctx_caller::Caller;
@@ -19,16 +21,19 @@ use myctx_core::Keys;
 use myctx_core::db::DbPools;
 use myctx_core::tx::UserTx;
 use myctx_database_tests::{TestDatabase, begin_role_tx, isolated};
-use myctx_files::FilesState;
-use myctx_http::oauth::oauth_options;
 use myctx_keyfiles::ParsedIdentities;
+use myctx_mcp::ToolDeps;
 use myctx_oauth::db::{NewWebSession, create_web_session};
-use myctx_oauth::{OAuthState, generate_random_token};
+use myctx_oauth::{OAuthState, SignIns, generate_random_token};
 use myctx_options::pools::pool_options;
 use myctx_options::search::search_options;
 use myctx_options::stores::open_registry;
+use myctx_records::Records;
+use myctx_requests::Requests;
 use myctx_sealing::{SealedKey, new_identity};
-use myctx_sources::SourceSyncEngine;
+use myctx_search::Search;
+use myctx_sources::{Connections, SourceSyncEngine};
+use myctx_transfers::{FileTransfers, FilesState};
 use myctx_types::{
     BlobPutResult, EffectiveScopes, EmbeddingProfile, RecordUuid, SealedValue, StoreId, StoreName,
     TokenHash, UserId,
@@ -45,7 +50,7 @@ use tower::ServiceExt as _;
 use url::Url;
 use uuid::Uuid;
 
-pub use crate::client::WebClient;
+pub use crate::client::{WebClient, shown};
 use crate::mocks::{MockImapTransport, MockPaperlessTransport, MockRauthy};
 
 pub const FULL_MCP_SCOPES: &str =
@@ -381,7 +386,7 @@ max_initial_messages = 25
         let blobs: Arc<dyn BlobStore> = registry.clone();
         let oauth = Arc::new(OAuthState::new(oauth_options(&config), pools.clone())?);
         let files = Arc::new(FilesState::with_registry(
-            config.clone(),
+            Arc::new(file_options(&config)),
             pools.clone(),
             registry,
         ));
@@ -691,19 +696,31 @@ max_initial_messages = 25
 
     fn mcp_router_with(&self, config: Arc<Config>) -> Result<Router> {
         let oauth = Arc::new(OAuthState::new(oauth_options(&config), self.pools.clone())?);
-        let mcp = myctx_mcp::streamable_http_service(
-            config.clone(),
-            Arc::new(search_options(&config)),
-            self.pools.clone(),
-            Arc::new(LocalPlaintextBlobStore::open(self.blob_dir.clone())?),
-            None,
-        )?;
+        let mcp = myctx_mcp::streamable_http_service(ToolDeps {
+            options: Arc::new(mcp_options(&config)?),
+            access: Access::new(self.pools.clone()),
+            records: Records::new(self.pools.clone()),
+            requests: Requests::new(self.pools.clone()),
+            search: Search::new(Arc::new(search_options(&config)), self.pools.clone()),
+            sign_ins: SignIns::new(self.pools.clone()),
+            connections: Connections::new(self.pools.clone()),
+            transfers: Arc::new(FileTransfers::new(
+                Arc::new(file_options(&config)),
+                self.pools.clone(),
+                None,
+            )),
+            blobs: Arc::new(LocalPlaintextBlobStore::open(self.blob_dir.clone())?),
+            sources: None,
+        })?;
         let app =
             Router::new()
                 .route_service("/mcp", mcp)
                 .route_layer(middleware::from_fn_with_state(
-                    myctx_http::oauth::SignInState { config, oauth },
-                    myctx_http::oauth::bearer_auth_middleware,
+                    myctx_routes::oauth::SignInState {
+                        options: Arc::new(http_options(&config)),
+                        oauth,
+                    },
+                    myctx_routes::oauth::bearer_auth_middleware,
                 ));
         Ok(app)
     }

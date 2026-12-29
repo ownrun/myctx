@@ -2,10 +2,10 @@ use std::sync::atomic::Ordering;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use myctx_console_api::content::{AttachedRecordView, ChangeRecordsRequest};
 use myctx_types::{RecordKind, RecordUuid};
-use myctx_wire::content::{AttachedRecordView, DeleteRecordRequest};
 
-use super::access::{AlsoFiles, as_shown};
+use super::access::{AlsoFiles, shown};
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::routes::FlashMessage;
 use crate::ui::{AliveGuard, ConfirmDialogSpec, ConfirmModal, format_short_date_ts};
@@ -20,7 +20,7 @@ pub(crate) struct RecordToDelete {
     pub on_documents: Vec<String>,
 }
 
-/// Moves a document or file to the trash, a document with the files that the person ticks.
+/// Moves a document or file to the trash, and the files on it that the person ticks.
 #[component]
 pub(crate) fn DeleteRecordDialog(
     api_store: StoredValue<ConsoleApi>,
@@ -43,14 +43,16 @@ pub(crate) fn DeleteRecordDialog(
         ) else {
             return;
         };
-        let req = DeleteRecordRequest {
-            expected_revision: record.revision,
-            also: as_shown(also),
-            reason: None,
-        };
+        let ticked = also.get_untracked();
         busy.set(true);
         spawn_local(async move {
-            let res = client.delete_record(record.id, &req).await;
+            let (ids, expected_revisions) = shown((record.id, record.revision), &ticked);
+            let req = ChangeRecordsRequest {
+                ids,
+                expected_revisions,
+                reason: None,
+            };
+            let res = client.delete_records(&req).await;
             let on_page = alive_tok.load(Ordering::Acquire);
             if on_page {
                 busy.set(false);
@@ -110,6 +112,7 @@ pub(crate) fn DeleteRecordDialog(
                             legend="Also delete its files. Otherwise they stay."
                             keep=|_| true
                             also=also
+                            busy=busy
                             on_auth_err=on_auth_err
                         />
                     })}

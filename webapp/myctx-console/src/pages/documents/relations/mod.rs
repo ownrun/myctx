@@ -8,12 +8,12 @@ use std::time::Duration;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_types::{DocumentSortOrder, RecordUuid, ShortDescription};
-use myctx_wire::content::{
+use myctx_console_api::content::{
     ContentDocumentRelationsResponse, ContentDocumentSummary, CreateDocumentLinkRequest,
     DeleteDocumentLinkRequest, DocumentLinkDirection, DocumentsQuery, RelatedDocumentKind,
     RelatedDocumentView,
 };
+use myctx_types::{DocumentSortOrder, RecordUuid, ShortDescription};
 use strum::VariantArray;
 
 use self::model::{PendingUnlink, group_related_documents, relation_label};

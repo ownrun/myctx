@@ -1,9 +1,9 @@
+use myctx_console_api::auth::ConsoleFlashError;
 use myctx_types::{
     AgentId, CircleName, DocumentSortOrder, FileKind, LinkRelation, LinkRelationError,
     OidcProviderId, OriginFilter, QuestionUuid, RecordKind, RecordPrefix, RecordUuid, SourcePrefix,
     SourceUuid, SpaceName, Tag,
 };
-use myctx_wire::auth::ConsoleFlashError;
 use strum::{AsRefStr, EnumString, IntoStaticStr, VariantArray};
 use url::{Url, form_urlencoded};
 

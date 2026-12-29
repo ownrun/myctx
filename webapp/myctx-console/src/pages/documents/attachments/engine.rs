@@ -4,9 +4,9 @@ use std::sync::atomic::Ordering;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use myctx_console_api::auth::UploadCapabilitiesView;
+use myctx_console_api::content::UploadedFileView;
 use myctx_types::{RecordUuid, ShortDescription, SpaceName, UploadFilename, UploadUuid, UserId};
-use myctx_wire::auth::UploadCapabilitiesView;
-use myctx_wire::content::UploadedFileView;
 
 use super::model::{
     ActiveFileMeta, ActiveUploadKind, PendingChoiceMeta, ReplaceTarget, UploadAbortReason,
@@ -672,7 +672,8 @@ impl UploadController {
                             run.finish();
                             return;
                         }
-                        if st.status == myctx_wire::content::MultipartUploadStatus::Published {
+                        if st.status == myctx_console_api::content::MultipartUploadStatus::Published
+                        {
                             run.finish();
                             remove_stored_session(existing.upload_id);
                             let _ = active_file_handle.try_set_value(None);
@@ -685,9 +686,9 @@ impl UploadController {
                         }
                         if matches!(
                             st.status,
-                            myctx_wire::content::MultipartUploadStatus::Open
-                                | myctx_wire::content::MultipartUploadStatus::Completing
-                                | myctx_wire::content::MultipartUploadStatus::ObjectCommitted
+                            myctx_console_api::content::MultipartUploadStatus::Open
+                                | myctx_console_api::content::MultipartUploadStatus::Completing
+                                | myctx_console_api::content::MultipartUploadStatus::ObjectCommitted
                         ) {
                             existing.part_size_bytes = st.part_size_bytes;
                             existing.total_parts = st.total_parts;

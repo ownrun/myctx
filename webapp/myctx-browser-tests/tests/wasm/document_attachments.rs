@@ -1,20 +1,20 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::Result;
 use myctx_browser_tests::fixtures::{
-    DEFAULT_TIMESTAMP, api_error, api_error_with_code, content_file_view, document_detail,
+    DEFAULT_TIMESTAMP, api_error, api_error_with_code, changed, content_file_view, document_detail,
     empty_circles_response, empty_overview, empty_relations_response, owner_member,
     shared_household_doc, signed_in_me, signed_in_me_builder, uploaded_file,
 };
 use myctx_browser_tests::{FilePayload, NameMatch, RouteAction, WasmTestEnv};
-use myctx_types::{RecordUuid, StoreName, UploadUuid, VersionUuid};
-use myctx_wire::auth::UploadCapabilitiesView;
-use myctx_wire::content::{
-    ContentDocumentDetailResponse, ContentDocumentMutationResponse, ContentFileTextResponse,
-    ContentFileView, MultipartInitResponse, MultipartPartResponse, MultipartStatusResponse,
-    MultipartUploadStatus, SetSensitiveRequest,
+use myctx_console_api::auth::UploadCapabilitiesView;
+use myctx_console_api::content::{
+    ContentDocumentDetailResponse, ContentFileTextResponse, ContentFileView, MultipartInitResponse,
+    MultipartPartResponse, MultipartStatusResponse, MultipartUploadStatus, SetSensitiveRequest,
 };
+use myctx_types::{RecordUuid, StoreName, UploadUuid, VersionUuid};
 use tokio::sync::{Mutex, Notify, watch};
 
 fn make_file(idx: usize) -> Result<ContentFileView> {
@@ -35,9 +35,9 @@ fn make_file(idx: usize) -> Result<ContentFileView> {
     file.description = format!("File {idx}");
     file.sensitive = idx == 1;
     file.preview_kind = Some(if is_pdf {
-        myctx_wire::content::PreviewKind::Pdf
+        myctx_console_api::content::PreviewKind::Pdf
     } else {
-        myctx_wire::content::PreviewKind::Image
+        myctx_console_api::content::PreviewKind::Image
     });
     file.version = if idx == 1 { 2 } else { 1 };
     file.revision = file.version;
@@ -103,7 +103,8 @@ async fn delayed_attachment_upload_guards_panel_switches_until_upload_persists_a
                         let mut file_meta =
                             content_file_view(file_id, "delayed-note.txt", "text/plain");
                         file_meta.size_bytes = Some(12);
-                        file_meta.preview_kind = Some(myctx_wire::content::PreviewKind::Text);
+                        file_meta.preview_kind =
+                            Some(myctx_console_api::content::PreviewKind::Text);
                         file_meta.created_at =
                             myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 10, 0, 0);
                         *uploaded_file_route.lock().await = Some(file_meta);
@@ -315,37 +316,29 @@ async fn attachments_panel_changes_whether_a_file_is_sensitive() -> Result<()> {
     .await?;
 
     let saved_route = Arc::clone(&saved);
-    page.route(
-        format!("**/api/content/records/{file0_id}/sensitive"),
-        move |req| {
-            let files = Arc::clone(&files);
-            let saved_route = Arc::clone(&saved_route);
-            async move {
-                if req.method != "PUT" {
-                    return RouteAction::method_not_allowed(&req.method);
-                }
-                if !req.has_csrf("fixture") {
-                    return RouteAction::json_status(403, api_error("Missing CSRF token"));
-                }
-                let payload = match req.post_data_as::<SetSensitiveRequest>() {
-                    Ok(payload) => payload,
-                    Err(err) => {
-                        return RouteAction::json_status(400, api_error(err.to_string()));
-                    }
-                };
-                if let Some(first) = files.lock().await.first_mut() {
-                    first.sensitive = payload.sensitive;
-                }
-                *saved_route.lock().await = Some(payload);
-                RouteAction::json(ContentDocumentMutationResponse {
-                    id: file0_id,
-                    revision: 3,
-                    archived_at: None,
-                    changed: true,
-                })
+    page.route("**/api/content/records/sensitive", move |req| {
+        let files = Arc::clone(&files);
+        let saved_route = Arc::clone(&saved_route);
+        async move {
+            if req.method != "PUT" {
+                return RouteAction::method_not_allowed(&req.method);
             }
-        },
-    )
+            if !req.has_csrf("fixture") {
+                return RouteAction::json_status(403, api_error("Missing CSRF token"));
+            }
+            let payload = match req.post_data_as::<SetSensitiveRequest>() {
+                Ok(payload) => payload,
+                Err(err) => {
+                    return RouteAction::json_status(400, api_error(err.to_string()));
+                }
+            };
+            if let Some(first) = files.lock().await.first_mut() {
+                first.sensitive = payload.sensitive;
+            }
+            *saved_route.lock().await = Some(payload);
+            RouteAction::json(changed(file0_id, 3))
+        }
+    })
     .await?;
 
     page.goto(&env.url(&format!("/?document={doc_id}&view=files")))
@@ -370,9 +363,9 @@ async fn attachments_panel_changes_whether_a_file_is_sensitive() -> Result<()> {
     assert_eq!(
         saved.lock().await.clone(),
         Some(SetSensitiveRequest {
-            expected_revision: 2,
+            ids: vec![file0_id],
+            expected_revisions: BTreeMap::from([(file0_id, 2)]),
             sensitive: false,
-            also: Vec::new(),
             reason: None,
         })
     );
@@ -515,7 +508,7 @@ async fn attachments_panel_multipart_upload_retries_409_completion_in_progress()
                     let mut added =
                         content_file_view(uploaded_file_id, "chunked.txt", "text/plain");
                     added.size_bytes = Some(10);
-                    added.preview_kind = Some(myctx_wire::content::PreviewKind::Text);
+                    added.preview_kind = Some(myctx_console_api::content::PreviewKind::Text);
                     added.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 23, 0, 0, 0);
                     files_doc_route.lock().await.push(added);
                     return RouteAction::from_result((|| -> Result<RouteAction> {

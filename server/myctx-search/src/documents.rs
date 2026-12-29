@@ -7,11 +7,10 @@ use std::ops::Range;
 use std::time::Instant;
 
 use jiff::Timestamp;
+use myctx_access::check_access_once;
 use myctx_caller::{Caller, ServiceError};
-use myctx_core::db::DbPools;
 use myctx_core::tx::UserTx;
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx, to_raw_uuids};
-use myctx_store::check_access_once;
 pub use myctx_types::DocumentSortOrder;
 use myctx_types::{
     AclRole, OriginFilter, PageNumber, RecordKind, RecordPrefix, RecordUuid, SnippetSegment,
@@ -20,7 +19,8 @@ use myctx_types::{
 use serde::Serialize;
 use sqlx::Row;
 
-use crate::options::{EmbeddingMode, SearchOptions};
+use crate::Search;
+use crate::options::EmbeddingMode;
 
 /// An instruction for the final, version-checked read. Never includes body text.
 #[derive(Debug, Clone, Serialize)]
@@ -189,9 +189,8 @@ pub(crate) fn map_document_list_row(
 /// Each branch uses its own short user transaction. No connection is held
 /// waiting for the encoder, even when the pool has only one connection.
 pub async fn query_search_documents(
-    pools: &DbPools,
+    Search { pools, options }: &Search,
     caller: &Caller,
-    options: &SearchOptions,
     mut q: SearchDocumentsQuery,
     preview_range: Range<usize>,
 ) -> Result<Vec<DocumentListRow>, ServiceError> {
@@ -443,7 +442,7 @@ async fn lexical_with_timing(
 
 /// Records that expire soon, from `context.expiring_soon`.
 pub async fn query_expiring_documents(
-    pools: &DbPools,
+    Search { pools, .. }: &Search,
     caller: &Caller,
     q: &ExpiringDocumentsQuery<'_>,
 ) -> Result<Vec<DocumentListRow>, ServiceError> {

@@ -3,13 +3,13 @@ use std::sync::Arc;
 use anyhow::Context as _;
 use myctx_blobs::BlobStore;
 use myctx_caller::{AuthUser, Caller, ErrorCode, ServiceError};
-use myctx_config::{Config, DbRole, RuntimeSecrets};
 use myctx_core::db::DbPools;
-use myctx_types::{AuthScope, EffectiveScopes, UserId};
+use myctx_types::{AuthScope, DbRole, EffectiveScopes, UserId};
 use sqlx::postgres::PgPoolOptions;
 use uuid::Uuid;
 
 use super::*;
+use crate::options::test_options;
 use crate::schema::approvals::CreateApprovalLinkInput;
 use crate::schema::files::{GetFileInput, SearchFilesInput};
 use crate::schema::manage::{ManageRecordAction, ManageRecordInput};
@@ -21,34 +21,29 @@ use crate::schema::sharing::{
 };
 use crate::schema::uploads::{CreateUploadLinkInput, UploadFileInput};
 
+pub fn deps_with(pools: &DbPools, blobs: Arc<dyn BlobStore>) -> ToolDeps {
+    ToolDeps {
+        options: Arc::new(test_options()),
+        access: Access::new(pools.clone()),
+        records: Records::new(pools.clone()),
+        requests: Requests::new(pools.clone()),
+        search: Search::new(Arc::default(), pools.clone()),
+        sign_ins: SignIns::new(pools.clone()),
+        connections: Connections::new(pools.clone()),
+        transfers: Arc::new(FileTransfers::new(
+            Arc::new(myctx_transfers::test_support::test_options()),
+            pools.clone(),
+            None,
+        )),
+        blobs,
+        sources: None,
+    }
+}
+
 fn test_deps() -> anyhow::Result<(ToolDeps, tempfile::TempDir)> {
     let blob_dir = tempfile::Builder::new()
         .prefix("lc-mcp-tools-test-")
         .tempdir()?;
-    let toml = format!(
-        r#"
-[server]
-public_base_url = "https://ctx.example.com"
-
-[auth.provider]
-id = "rauthy"
-display_name = "Rauthy"
-issuer = "https://id.ts.example.com/auth/v1"
-client_id = "myctx-console"
-
-[auth.external_as]
-provider = "rauthy"
-scopes_supported = ["context:read", "context:write", "sharing:write", "vault:read", "vault:write", "sources:read", "sources:write"]
-required_scopes = ["context:read"]
-
-[files]
-blob_dir = "{}"
-"#,
-        blob_dir.path().display()
-    );
-    let secrets =
-        RuntimeSecrets::empty_for_db_url("postgres://myctx_mcp:pw@127.0.0.1:5432/context");
-    let config = Arc::new(Config::from_toml_and_secrets(&toml, secrets)?);
     let main_pool =
         PgPoolOptions::new().connect_lazy("postgres://myctx_mcp:pw@127.0.0.1:5432/context")?;
     let file_pool =
@@ -62,16 +57,7 @@ blob_dir = "{}"
     let blobs: Arc<dyn BlobStore> = Arc::new(myctx_blobs::LocalPlaintextBlobStore::open(
         blob_dir.path().to_path_buf(),
     )?);
-    Ok((
-        ToolDeps {
-            search: Arc::default(),
-            config,
-            pools,
-            blobs,
-            sources: None,
-        },
-        blob_dir,
-    ))
+    Ok((deps_with(&pools, blobs), blob_dir))
 }
 
 #[expect(clippy::disallowed_methods, reason = "a caller of the tests")]
@@ -229,10 +215,9 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
         &ctx_read,
         ManageRecordInput {
             action: ManageRecordAction::Archive,
-            id: Some(Uuid::now_v7().to_string()),
-            expected_revision: Some(1),
-            ids: None,
-            file_ids: None,
+            ids: Some(vec![Uuid::now_v7().to_string()]),
+            id: None,
+            expected_revision: None,
             version: None,
             target_space: None,
             reason: "test".to_string(),
@@ -243,35 +228,42 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
     .context("manage_record must reject read-only token")?;
     assert_insufficient_scope(err, &["context:read", "context:write"])?;
 
-    // A token with only the scopes for files works with files. To move one it needs `sharing:write` too.
-    let err = manage_record(
-        &deps,
-        &auth_with_scopes(&[AuthScope::VaultRead, AuthScope::VaultWrite])?,
-        ManageRecordInput {
-            action: ManageRecordAction::MoveSpace,
-            id: Some(Uuid::now_v7().to_string()),
-            expected_revision: Some(1),
-            ids: None,
-            file_ids: None,
-            version: None,
-            target_space: Some("family".to_string()),
-            reason: "test".to_string(),
-        },
-    )
-    .await
-    .err()
-    .context("moving a file must require sharing:write")?;
-    assert_insufficient_scope(err, &["vault:read", "vault:write", "sharing:write"])?;
+    // A token without a scope for documents works with files. To move one it needs `sharing:write` too,
+    // and that needs `context:read`.
+    for scopes in [
+        &[AuthScope::VaultRead][..],
+        &[AuthScope::VaultRead, AuthScope::VaultWrite],
+    ] {
+        let err = manage_record(
+            &deps,
+            &auth_with_scopes(scopes)?,
+            ManageRecordInput {
+                action: ManageRecordAction::MoveSpace,
+                ids: Some(vec![Uuid::now_v7().to_string()]),
+                id: None,
+                expected_revision: None,
+                version: None,
+                target_space: Some("family".to_string()),
+                reason: "test".to_string(),
+            },
+        )
+        .await
+        .err()
+        .context("moving a file must require sharing:write")?;
+        assert_insufficient_scope(
+            err,
+            &["context:read", "vault:read", "vault:write", "sharing:write"],
+        )?;
+    }
 
     let err = manage_record(
         &deps,
         &ctx_rw,
         ManageRecordInput {
             action: ManageRecordAction::MoveSpace,
-            id: Some(Uuid::now_v7().to_string()),
-            expected_revision: Some(1),
-            ids: None,
-            file_ids: None,
+            ids: Some(vec![Uuid::now_v7().to_string()]),
+            id: None,
+            expected_revision: None,
             version: None,
             target_space: Some("family".to_string()),
             reason: "test".to_string(),

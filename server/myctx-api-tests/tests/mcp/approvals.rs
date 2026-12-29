@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 use http::{StatusCode, header};
 use myctx_test_support::fixtures::{
-    FULL_MCP_SCOPES, NewFile, TestServer, WebClient, header_str, json_arr, json_str,
+    FULL_MCP_SCOPES, NewFile, TestServer, WebClient, header_str, json_arr, json_str, shown,
 };
 use myctx_types::{ApprovalTime, RecordUuid};
 use reqwest::Method;
@@ -677,13 +677,14 @@ pub async fn approvals_need_access(env: &TestServer) -> Result<()> {
     let asked = ask(env, &bob_jwt, &[document, alone], &[]).await?;
     assert_eq!(status(&asked, document)?, "not_found");
     assert_eq!(status(&asked, alone)?, "approved");
-    let revision = &alice
+    let revision = alice
         .get_json(&format!("/api/content/records/{alone}"))
-        .await?["revision"];
+        .await?["revision"]
+        .clone();
     alice
         .post_json(
-            &format!("/api/content/records/{alone}/delete"),
-            json!({ "expected_revision": revision }),
+            "/api/content/records/delete",
+            shown([(alone, revision)], json!({})),
             StatusCode::OK,
         )
         .await?;
@@ -825,7 +826,7 @@ pub async fn agent_names_and_limits(env: &TestServer) -> Result<()> {
         &jwt,
         "manage_record",
         json!({
-            "action": "move_space", "id": document, "expected_revision": 1, "target_space": "family",
+            "action": "move_space", "ids": [document], "target_space": "family",
             "reason": "limited agent cannot change sharing"
         }),
         "WRITE_ACCESS_DENIED",

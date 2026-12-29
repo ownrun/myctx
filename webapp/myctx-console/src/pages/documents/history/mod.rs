@@ -8,8 +8,8 @@ use std::sync::atomic::Ordering;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use myctx_console_api::content::{ContentDocumentVersionsResponse, ContentVersionDetailResponse};
 use myctx_types::RecordUuid;
-use myctx_wire::content::{ContentDocumentVersionsResponse, ContentVersionDetailResponse};
 
 pub(crate) use self::actions::{VersionChange, VersionChangeDialog};
 use self::model::{BaseVersionState, resolve_compare_base, resolve_initial_version_selection};

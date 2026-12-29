@@ -1,0 +1,128 @@
+//! Make records sensitive or ordinary, together with their texts.
+use myctx_access::rights::{
+    ChangedRecords, OwnedRecord, RecordChange, RecordsToChange, check_assistant_all, check_seen,
+    lock_owned,
+};
+use myctx_caller::{Caller, ServiceError};
+use myctx_core::tx::UserTx;
+use myctx_core::{Keys, RowEntityUuid, from_sqlx, keys, to_raw_uuids};
+use myctx_types::RecordUuid;
+use sqlx::Row;
+
+use crate::Records;
+use crate::files::{AttachedRecord, own_attached_in_tx};
+
+/// Make records sensitive or ordinary, all or none, as an owner of each. An assistant can only make them sensitive.
+/// The files that are left out are those on the records that stay ordinary.
+pub async fn set_sensitive(
+    Records { pools }: &Records,
+    caller: &Caller,
+    records: &RecordsToChange,
+    sensitive: bool,
+) -> Result<ChangedRecords<AttachedRecord>, ServiceError> {
+    let mut tx = pools.begin_write_tx(caller).await?;
+    let changes = set_sensitive_in_tx(&mut tx, records, sensitive, pools.keys()).await?;
+    let mut files_left_out = Vec::new();
+    if sensitive {
+        let ids: Vec<_> = records.keys().copied().collect();
+        files_left_out = own_attached_in_tx(&mut tx, &ids).await?;
+        files_left_out.retain(|file| !file.record.sensitive);
+    }
+    tx.commit().await.map_err(from_sqlx)?;
+    if !sensitive {
+        pools.wake_file_indexing();
+    }
+    Ok(ChangedRecords {
+        records: changes,
+        files_left_out,
+    })
+}
+
+/// [`set_sensitive`] in the transaction of the caller.
+pub async fn set_sensitive_in_tx(
+    tx: &mut UserTx,
+    records: &RecordsToChange,
+    sensitive: bool,
+    keys: &Keys,
+) -> Result<Vec<RecordChange>, ServiceError> {
+    let records = lock_owned(tx, records).await?;
+    // The others are like this already, and an assistant may not change what is sensitive.
+    let (ids, revisions): (Vec<_>, Vec<_>) = records
+        .iter()
+        .filter(|record| record.sensitive != sensitive)
+        .map(|record| (record.id, record.revision))
+        .unzip();
+    if !ids.is_empty() {
+        check_seen(&records)?;
+    }
+    let changes = |record: &OwnedRecord| record.sensitive != sensitive;
+    check_assistant_all(tx, &records, false, changes).await?;
+    if let (Some(id), Some(revision)) = (ids.first(), revisions.first()) {
+        convert_texts(tx, (*id, *revision), sensitive, (&ids, &revisions), keys).await?;
+    }
+    let all: Vec<_> = records.iter().map(|record| record.id).collect();
+    sqlx::query("SELECT id, revision FROM context.records WHERE id = ANY($1) ORDER BY id")
+        .bind(to_raw_uuids(&all))
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(from_sqlx)?
+        .iter()
+        .map(|row| {
+            let id = row.entity_uuid("id")?;
+            Ok(RecordChange {
+                id,
+                revision: row.get("revision"),
+                changed: ids.contains(&id),
+            })
+        })
+        .collect()
+}
+
+/// Change the records together with their texts.
+async fn convert_texts(
+    tx: &mut UserTx,
+    (first, first_revision): (RecordUuid, i32),
+    sensitive: bool,
+    (ids, revisions): (&[RecordUuid], &[i32]),
+    keys: &Keys,
+) -> Result<(), ServiceError> {
+    if sensitive {
+        keys.require()?;
+    }
+    // PostgreSQL has no key, so the server converts the current texts and those of all versions. This locks them.
+    let texts =
+        sqlx::query("SELECT record_id, body, sealed FROM context.texts_to_convert($1, $2, $3)")
+            .bind(to_raw_uuids(ids))
+            .bind(revisions)
+            .bind(sensitive)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(from_sqlx)?
+            .iter()
+            .map(|row| {
+                let id: RecordUuid = row.entity_uuid("record_id")?;
+                let body = keys.text(id, row)?.unwrap_or_default();
+                let sealed = match keys::sealed(row)? {
+                    Some(sealed) => sealed,
+                    None => keys.seal_text(id, &body)?,
+                };
+                Ok((id, body, sealed))
+            })
+            .collect::<Result<Vec<_>, ServiceError>>()?;
+    let records: Vec<_> = texts.iter().map(|(id, ..)| id.into_uuid()).collect();
+    let bodies: Vec<_> = texts.iter().map(|(_, body, _)| body.as_str()).collect();
+    let sealed: Vec<_> = texts.iter().map(|(.., sealed)| sealed.as_bytes()).collect();
+    sqlx::query("SELECT context.set_sensitive($1, $2, $3, $4, $5, $6, $7, $8)")
+        .bind(first.as_uuid())
+        .bind(first_revision)
+        .bind(sensitive)
+        .bind(to_raw_uuids(ids))
+        .bind(revisions)
+        .bind(records)
+        .bind(bodies)
+        .bind(sealed)
+        .execute(&mut **tx)
+        .await
+        .map_err(from_sqlx)?;
+    Ok(())
+}

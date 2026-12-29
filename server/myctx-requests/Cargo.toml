@@ -1,0 +1,26 @@
+[package]
+name = "myctx-requests"
+version = { workspace = true }
+edition = { workspace = true }
+license = { workspace = true }
+description = "Changes that an assistant of myctx asks for and the person allows"
+
+[dependencies]
+hex = { workspace = true }
+jiff = { workspace = true }
+myctx-access = { workspace = true }
+myctx-caller = { workspace = true }
+myctx-core = { workspace = true }
+myctx-records = { workspace = true }
+myctx-types = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+sqlx = { workspace = true, features = ["uuid", "json"] }
+tracing = { workspace = true }
+
+[dev-dependencies]
+anyhow = { workspace = true }
+
+[lints]
+workspace = true

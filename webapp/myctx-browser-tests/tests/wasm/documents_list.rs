@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -5,12 +6,12 @@ use std::time::Duration;
 
 use anyhow::Result;
 use myctx_browser_tests::fixtures::{
-    api_error, document_summary, empty_documents_response, empty_files_response, empty_overview,
-    signed_in_me, signed_in_me_builder, tag_summary,
+    api_error, changed, document_summary, empty_documents_response, empty_files_response,
+    empty_overview, signed_in_me, signed_in_me_builder, tag_summary,
 };
 use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
+use myctx_console_api::content::{ChangeRecordsRequest, ListingMode};
 use myctx_types::RecordUuid;
-use myctx_wire::content::{ContentBulkArchiveRequest, ContentBulkArchiveResponse, ListingMode};
 use serde_json::json;
 use tokio::sync::Mutex;
 use url::Url;
@@ -55,8 +56,8 @@ async fn setup_owned_and_readonly_documents(
             let sort = req
                 .query_param("sort")
                 .as_deref()
-                .and_then(myctx_wire::content::DocumentSortOrder::parse_case_insensitive)
-                .unwrap_or(myctx_wire::content::DocumentSortOrder::Updated);
+                .and_then(myctx_console_api::content::DocumentSortOrder::parse_case_insensitive)
+                .unwrap_or(myctx_console_api::content::DocumentSortOrder::Updated);
 
             let Ok(mut owned) = document_summary(owned_id, "alice", "Owned Policy") else {
                 return RouteAction::Abort;
@@ -128,8 +129,8 @@ async fn text_searches_request_relevance_and_browsing_keeps_the_updated_sort() -
             };
             resp.sort = sort
                 .as_deref()
-                .and_then(myctx_wire::content::DocumentSortOrder::parse_case_insensitive)
-                .unwrap_or(myctx_wire::content::DocumentSortOrder::Updated);
+                .and_then(myctx_console_api::content::DocumentSortOrder::parse_case_insensitive)
+                .unwrap_or(myctx_console_api::content::DocumentSortOrder::Updated);
             resp.documents = vec![doc];
             RouteAction::json(resp)
         }
@@ -220,7 +221,7 @@ async fn inline_keyword_filter_responds_to_slash_shortcut_ignores_whitespace_and
 
             let mut resp = empty_documents_response();
             resp.mode = ListingMode::Search;
-            resp.sort = myctx_wire::content::DocumentSortOrder::Relevance;
+            resp.sort = myctx_console_api::content::DocumentSortOrder::Relevance;
             resp.documents = vec![doc];
             RouteAction::json(resp)
         }
@@ -404,7 +405,7 @@ async fn palette_search_resets_origin_filter_and_reuses_preview_in_one_request()
                 doc.match_type = Some("keyword".to_string());
 
                 resp.mode = ListingMode::Search;
-                resp.sort = myctx_wire::content::DocumentSortOrder::Relevance;
+                resp.sort = myctx_console_api::content::DocumentSortOrder::Relevance;
                 resp.documents = vec![doc];
             }
             RouteAction::json(resp)
@@ -516,14 +517,13 @@ async fn documents_list_owner_only_select_mode_and_confirmed_bulk_archive_with_r
     let page = env.new_page().await?;
     let owned_id = RecordUuid::parse("01950000-0000-7000-8000-000000000911")?;
     let read_only_id = RecordUuid::parse("01950000-0000-7000-8000-000000000912")?;
-    let bulk_payloads: Arc<Mutex<Vec<ContentBulkArchiveRequest>>> =
-        Arc::new(Mutex::new(Vec::new()));
+    let bulk_payloads: Arc<Mutex<Vec<ChangeRecordsRequest>>> = Arc::new(Mutex::new(Vec::new()));
 
-    // Register the general documents route before the specific bulk-archive route (LIFO).
+    // Register the general documents route before the one to archive (LIFO).
     setup_owned_and_readonly_documents(&page, owned_id, read_only_id).await?;
 
     let bulk_payloads_route = Arc::clone(&bulk_payloads);
-    page.route("**/api/content/records/bulk-archive", move |req| {
+    page.route("**/api/content/records/archive", move |req| {
         let bulk_payloads_route = Arc::clone(&bulk_payloads_route);
         async move {
             if req.method != "POST" {
@@ -532,7 +532,7 @@ async fn documents_list_owner_only_select_mode_and_confirmed_bulk_archive_with_r
             if !req.has_csrf("fixture") {
                 return RouteAction::json_status(403, api_error("Missing CSRF token"));
             }
-            let payload = match req.post_data_as::<ContentBulkArchiveRequest>() {
+            let payload = match req.post_data_as::<ChangeRecordsRequest>() {
                 Ok(payload) => payload,
                 Err(err) => {
                     return RouteAction::json_status(
@@ -542,11 +542,7 @@ async fn documents_list_owner_only_select_mode_and_confirmed_bulk_archive_with_r
                 }
             };
             bulk_payloads_route.lock().await.push(payload);
-            RouteAction::json(ContentBulkArchiveResponse {
-                archived_ids: vec![owned_id],
-                already_archived_ids: Vec::new(),
-                skipped_ids: Vec::new(),
-            })
+            RouteAction::json(changed(owned_id, 2))
         }
     })
     .await?;
@@ -597,8 +593,9 @@ async fn documents_list_owner_only_select_mode_and_confirmed_bulk_archive_with_r
     let recorded_after = bulk_payloads.lock().await.clone();
     assert_eq!(
         recorded_after,
-        vec![ContentBulkArchiveRequest {
+        vec![ChangeRecordsRequest {
             ids: vec![owned_id],
+            expected_revisions: BTreeMap::new(),
             reason: Some(myctx_types::AuditReason::try_new("Expired policy")?),
         }]
     );

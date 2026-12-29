@@ -3,7 +3,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64_STD;
 use http::StatusCode;
 use myctx_sources::store::list_sources_to_sync;
-use myctx_test_support::fixtures::{TestServer, json_arr, json_str};
+use myctx_test_support::fixtures::{TestServer, json_arr, json_str, shown};
 use reqwest::Method;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -337,8 +337,7 @@ pub async fn on_demand_email(
         "manage_record",
         json!({
             "action": "archive",
-            "id": imported_email_document_id,
-            "expected_revision": 1,
+            "ids": [imported_email_document_id],
             "reason": "archive imported email"
         }),
     )
@@ -1341,14 +1340,12 @@ pub async fn on_demand_email(
         }),
     )
     .await?;
-    let (_, revision_unshared) = thread_body(alice_jwt).await?;
     env.tool_ok(
         alice_jwt,
         "manage_record",
         json!({
             "action": "move_space",
-            "id": thread_id,
-            "expected_revision": revision_unshared,
+            "ids": [thread_id],
             "target_space": "family",
             "reason": "keep the thread in the family circle"
         }),
@@ -1379,7 +1376,7 @@ pub async fn on_demand_email(
         )
         .await?;
     assert_eq!(merged_family["outcome"], "existing");
-    let (bob_body, revision_family) = thread_body(bob_jwt).await?;
+    let (bob_body, _) = thread_body(bob_jwt).await?;
     assert!(bob_body.contains("PRIVATE-REPLY-205"));
 
     // Restore the thread to Alice's space for later flows.
@@ -1388,8 +1385,7 @@ pub async fn on_demand_email(
         "manage_record",
         json!({
             "action": "move_space",
-            "id": thread_id,
-            "expected_revision": revision_family,
+            "ids": [thread_id],
             "target_space": env.alice_space,
             "reason": "restore the thread for later flows"
         }),
@@ -1399,7 +1395,7 @@ pub async fn on_demand_email(
     Ok(())
 }
 
-/// Web Content Archive/Restore/Bulk-Archive + MCP Bulk Archive & Restore
+/// Archive and restore in the console and over MCP, one record and several.
 pub async fn archive_restore(env: &TestServer, alice_jwt: &str, bob_jwt: &str) -> Result<()> {
     let alice = env.alice_web().await?;
     let bob = env.bob_web().await?;
@@ -1433,25 +1429,13 @@ pub async fn archive_restore(env: &TestServer, alice_jwt: &str, bob_jwt: &str) -
     .await?;
 
     // 14.1 Web Content API CSRF & Origin guards -> 403
-    let arch_path = format!("/api/content/records/{web_document_id}/archive");
-    let restore_path = format!("/api/content/records/{web_document_id}/restore");
+    let arch_path = "/api/content/records/archive";
+    let restore_path = "/api/content/records/restore";
+    let at = |revision: i64| shown([(&web_document_id, revision)], json!({}));
     for (path, csrf, body) in [
-        (
-            arch_path.as_str(),
-            Some("forged-csrf-token"),
-            json!({ "expected_revision": 1 }),
-        ),
-        (arch_path.as_str(), None, json!({ "expected_revision": 1 })),
-        (
-            restore_path.as_str(),
-            Some("forged-csrf-token"),
-            json!({ "expected_revision": 1 }),
-        ),
-        (
-            "/api/content/records/bulk-archive",
-            Some("forged-csrf-token"),
-            json!({ "ids": [web_document_id] }),
-        ),
+        (arch_path, Some("forged-csrf-token"), at(1)),
+        (arch_path, None, at(1)),
+        (restore_path, Some("forged-csrf-token"), at(1)),
     ] {
         assert_eq!(
             env.sources_api(Method::POST, path, Some(&alice.cookie), csrf, Some(body))
@@ -1461,20 +1445,13 @@ pub async fn archive_restore(env: &TestServer, alice_jwt: &str, bob_jwt: &str) -
         );
     }
     assert_eq!(
-        alice
-            .post_bad_origin(&arch_path, json!({ "expected_revision": 1 }))
-            .await?
-            .status(),
+        alice.post_bad_origin(arch_path, at(1)).await?.status(),
         StatusCode::FORBIDDEN
     );
 
     // 14.2 Web Content API archive & restore
-    bob.post_status(
-        &arch_path,
-        json!({ "expected_revision": 1 }),
-        StatusCode::FORBIDDEN,
-    )
-    .await?;
+    bob.post_status(arch_path, at(1), StatusCode::FORBIDDEN)
+        .await?;
 
     env.tool_ok(
         alice_jwt,
@@ -1488,49 +1465,38 @@ pub async fn archive_restore(env: &TestServer, alice_jwt: &str, bob_jwt: &str) -
         }),
     )
     .await?;
-    bob.post_status(
-        &arch_path,
-        json!({ "expected_revision": 1 }),
-        StatusCode::FORBIDDEN,
-    )
-    .await?;
+    bob.post_status(arch_path, at(1), StatusCode::FORBIDDEN)
+        .await?;
 
     alice
-        .post_status(
-            &arch_path,
-            json!({ "expected_revision": 99 }),
-            StatusCode::CONFLICT,
-        )
+        .post_status(arch_path, at(99), StatusCode::CONFLICT)
         .await?;
 
     let arch_json = alice
         .post_json(
-            &arch_path,
-            json!({ "expected_revision": 1, "reason": "web archive test" }),
+            arch_path,
+            shown(
+                [(&web_document_id, 1)],
+                json!({ "reason": "web archive test" }),
+            ),
             StatusCode::OK,
         )
         .await?;
-    assert_eq!(arch_json["id"], web_document_id);
-    assert_eq!(arch_json["changed"], true);
-    assert!(arch_json["archived_at"].is_string());
-    let web_archived_revision = arch_json["revision"]
+    let archived = &arch_json["records"][0];
+    assert_eq!(archived["id"], web_document_id);
+    assert_eq!(archived["changed"], true);
+    let web_archived_revision = archived["revision"]
         .as_i64()
         .context("missing revision on arch_json")?;
 
     assert_eq!(
-        alice
-            .post_json(
-                &arch_path,
-                json!({ "expected_revision": 1 }),
-                StatusCode::OK
-            )
-            .await?["changed"],
+        alice.post_json(arch_path, at(1), StatusCode::OK).await?["records"][0]["changed"],
         false
     );
 
     bob.post_status(
-        &restore_path,
-        json!({ "expected_revision": web_archived_revision }),
+        restore_path,
+        at(web_archived_revision),
         StatusCode::FORBIDDEN,
     )
     .await?;
@@ -1547,18 +1513,14 @@ pub async fn archive_restore(env: &TestServer, alice_jwt: &str, bob_jwt: &str) -
     )
     .await?;
     bob.post_status(
-        &restore_path,
-        json!({ "expected_revision": web_archived_revision }),
+        restore_path,
+        at(web_archived_revision),
         StatusCode::FORBIDDEN,
     )
     .await?;
 
     alice
-        .post_status(
-            &restore_path,
-            json!({ "expected_revision": 99 }),
-            StatusCode::CONFLICT,
-        )
+        .post_status(restore_path, at(99), StatusCode::CONFLICT)
         .await?;
 
     let dup_web = env
@@ -1578,14 +1540,16 @@ pub async fn archive_restore(env: &TestServer, alice_jwt: &str, bob_jwt: &str) -
 
     let res_json = alice
         .post_json(
-            &restore_path,
-            json!({ "expected_revision": web_archived_revision, "reason": "web restore test" }),
+            restore_path,
+            shown(
+                [(&web_document_id, web_archived_revision)],
+                json!({ "reason": "web restore test" }),
+            ),
             StatusCode::OK,
         )
         .await?;
-    assert_eq!(res_json["id"], web_document_id);
-    assert_eq!(res_json["changed"], true);
-    assert!(res_json["archived_at"].is_null());
+    assert_eq!(res_json["records"][0]["id"], web_document_id);
+    assert_eq!(res_json["records"][0]["changed"], true);
     // The key stays with the newer document.
     let keyed = env
         .tool_ok(
@@ -1598,22 +1562,18 @@ pub async fn archive_restore(env: &TestServer, alice_jwt: &str, bob_jwt: &str) -
     env.tool_ok(
         alice_jwt,
         "manage_record",
-        json!({ "action": "archive", "id": dup_web_id, "expected_revision": 1, "reason": "seed bulk archive" }),
+        json!({ "action": "archive", "ids": [dup_web_id], "reason": "seed bulk archive" }),
     )
     .await?;
 
     assert_eq!(
         alice
-            .post_json(
-                &restore_path,
-                json!({ "expected_revision": web_archived_revision }),
-                StatusCode::OK,
-            )
-            .await?["changed"],
+            .post_json(restore_path, at(web_archived_revision), StatusCode::OK,)
+            .await?["records"][0]["changed"],
         false
     );
 
-    // 14.3 Web Content API `POST /api/content/records/bulk-archive` (zero existence oracle)
+    // 14.3 Several records without revisions, as the list of documents sends them: all or none
     let bulk_a_id = json_str(
         &env.tool_ok(
             alice_jwt,
@@ -1669,44 +1629,37 @@ pub async fn archive_restore(env: &TestServer, alice_jwt: &str, bob_jwt: &str) -
     .await?;
     let nonexistent_id = Uuid::now_v7().to_string();
 
+    let archive_ids = |ids: &[&str]| json!({ "ids": ids, "reason": "web bulk archive" });
+    for (other, status) in [
+        (&bob_shared_ro_id, StatusCode::FORBIDDEN),
+        (&bob_priv_id, StatusCode::NOT_FOUND),
+        (&nonexistent_id, StatusCode::NOT_FOUND),
+    ] {
+        alice
+            .post_status(arch_path, archive_ids(&[&bulk_a_id, other]), status)
+            .await?;
+    }
+    let ids = [&*bulk_a_id, &bulk_b_id, &bulk_a_id, &dup_web_id];
     let wb = alice
-        .post_json(
-            "/api/content/records/bulk-archive",
-            json!({
-                "ids": [
-                    bulk_a_id,
-                    bulk_b_id,
-                    bulk_a_id,
-                    dup_web_id,
-                    bob_shared_ro_id,
-                    bob_priv_id,
-                    nonexistent_id
-                ],
-                "reason": "web bulk archive"
-            }),
-            StatusCode::OK,
-        )
+        .post_json(arch_path, archive_ids(&ids), StatusCode::OK)
         .await?;
-    let wb_archived: Vec<&str> = json_arr(&wb, "archived_ids")?
-        .iter()
-        .filter_map(|v| v.as_str())
-        .collect();
-    let wb_already: Vec<&str> = json_arr(&wb, "already_archived_ids")?
-        .iter()
-        .filter_map(|v| v.as_str())
-        .collect();
-    let wb_skipped: Vec<&str> = json_arr(&wb, "skipped_ids")?
-        .iter()
-        .filter_map(|v| v.as_str())
-        .collect();
-    assert_eq!(wb_archived.len(), 2);
-    assert!(wb_archived.contains(&bulk_a_id.as_str()));
-    assert!(wb_archived.contains(&bulk_b_id.as_str()));
-    assert_eq!(wb_already, vec![dup_web_id.as_str()]);
-    assert_eq!(wb_skipped.len(), 3);
-    assert!(wb_skipped.contains(&bob_shared_ro_id.as_str()));
-    assert!(wb_skipped.contains(&bob_priv_id.as_str()));
-    assert!(wb_skipped.contains(&nonexistent_id.as_str()));
+    // The answer is in the order of the IDs.
+    let changes = |answer: &Value| -> Result<Vec<(String, bool)>> {
+        json_arr(answer, "records")?
+            .iter()
+            .map(|record| {
+                let changed = record["changed"].as_bool().context("changed")?;
+                Ok((json_str(record, "id")?.to_owned(), changed))
+            })
+            .collect()
+    };
+    let mut expected = [
+        (bulk_a_id.clone(), true),
+        (bulk_b_id.clone(), true),
+        (dup_web_id.clone(), false),
+    ];
+    expected.sort_unstable();
+    assert_eq!(changes(&wb)?, expected);
 
     // 14.4 MCP `manage_record(archive, ids: [...])` bulk mode
     let mb1_id = json_str(
@@ -1730,22 +1683,29 @@ pub async fn archive_restore(env: &TestServer, alice_jwt: &str, bob_jwt: &str) -
     )?
     .to_string();
 
+    let archive =
+        |ids: &[&str]| json!({ "action": "archive", "ids": ids, "reason": "mcp bulk archive" });
+    for (other, code) in [
+        (&bob_shared_ro_id, "OWNER_ACCESS_REQUIRED"),
+        (&bob_priv_id, "NOT_FOUND"),
+    ] {
+        env.tool_err(alice_jwt, "manage_record", archive(&[&mb1_id, other]), code)
+            .await?;
+    }
     let mcp_bulk = env
         .tool_ok(
             alice_jwt,
             "manage_record",
-            json!({
-                "action": "archive",
-                "ids": [mb1_id, mb2_id, bulk_a_id, bob_shared_ro_id, bob_priv_id],
-                "reason": "mcp bulk archive"
-            }),
+            archive(&[&mb1_id, &mb2_id, &bulk_a_id]),
         )
         .await?;
-    assert_eq!(mcp_bulk["outcome"], "bulk_archived");
-    assert_eq!(json_arr(&mcp_bulk, "archived_ids")?.len(), 2);
-    assert_eq!(mcp_bulk["already_archived_ids"], json!([bulk_a_id]));
-    assert_eq!(json_arr(&mcp_bulk, "skipped_ids")?.len(), 2);
-    assert!(json_str(&mcp_bulk, "skipped_reason")?.contains("not yours to change"));
+    let mut expected = [
+        (mb1_id.clone(), true),
+        (mb2_id.clone(), true),
+        (bulk_a_id.clone(), false),
+    ];
+    expected.sort_unstable();
+    assert_eq!(changes(&mcp_bulk)?, expected);
 
     // 14.5 MCP `manage_record(restore)` (document mode) + 14.6 (file mode)
     let mcp_res_id = json_str(
@@ -1813,23 +1773,19 @@ pub async fn archive_restore(env: &TestServer, alice_jwt: &str, bob_jwt: &str) -
             "manage_record",
             json!({
                 "action": "archive",
-                "id": mcp_res_id,
-                "expected_revision": 1,
+                "ids": [mcp_res_id],
                 "reason": "archive for restore test"
             }),
         )
         .await?;
-    let mcp_arch_revision = mcp_arch_res["revision"]
-        .as_i64()
-        .context("missing revision on mcp_arch_res")?;
+    assert_eq!(mcp_arch_res["records"][0]["changed"], true);
 
     env.tool_err(
         bob_jwt,
         "manage_record",
         json!({
             "action": "restore",
-            "id": mcp_res_id,
-            "expected_revision": mcp_arch_revision,
+            "ids": [mcp_res_id],
             "reason": "non-owner cannot restore"
         }),
         "OWNER_ACCESS_REQUIRED",
@@ -1853,24 +1809,10 @@ pub async fn archive_restore(env: &TestServer, alice_jwt: &str, bob_jwt: &str) -
         "manage_record",
         json!({
             "action": "restore",
-            "id": mcp_res_id,
-            "expected_revision": mcp_arch_revision,
+            "ids": [mcp_res_id],
             "reason": "readonly non-owner cannot restore"
         }),
         "OWNER_ACCESS_REQUIRED",
-    )
-    .await?;
-
-    env.tool_err(
-        alice_jwt,
-        "manage_record",
-        json!({
-            "action": "restore",
-            "id": mcp_res_id,
-            "expected_revision": 99,
-            "reason": "stale version"
-        }),
-        "VERSION_CONFLICT",
     )
     .await?;
 
@@ -1880,8 +1822,7 @@ pub async fn archive_restore(env: &TestServer, alice_jwt: &str, bob_jwt: &str) -
         "manage_record",
         json!({
             "action": "archive",
-            "id": f14_file_id,
-            "expected_revision": 1,
+            "ids": [f14_file_id],
             "reason": "archive file before restore checks"
         }),
     )
@@ -1893,14 +1834,12 @@ pub async fn archive_restore(env: &TestServer, alice_jwt: &str, bob_jwt: &str) -
             "manage_record",
             json!({
                 "action": "restore",
-                "id": mcp_res_id,
-                "expected_revision": mcp_arch_revision,
+                "ids": [mcp_res_id],
                 "reason": "restore mcp_res_document"
             }),
         )
         .await?;
-    assert_eq!(restored_document["archived"], false);
-    assert_eq!(restored_document["changed"], true);
+    assert_eq!(restored_document["records"][0]["changed"], true);
 
     let restored_document_idem = env
         .tool_ok(
@@ -1908,20 +1847,17 @@ pub async fn archive_restore(env: &TestServer, alice_jwt: &str, bob_jwt: &str) -
             "manage_record",
             json!({
                 "action": "restore",
-                "id": mcp_res_id,
-                "expected_revision": mcp_arch_revision,
+                "ids": [mcp_res_id],
                 "reason": "idempotent restore"
             }),
         )
         .await?;
-    assert_eq!(restored_document_idem["archived"], false);
-    assert_eq!(restored_document_idem["changed"], false);
+    assert_eq!(restored_document_idem["records"][0]["changed"], false);
 
     // The file stays archived. Its document was shared with Bob, the file was not.
     let restore_file = json!({
         "action": "restore",
-        "id": f14_file_id,
-        "expected_revision": 2,
+        "ids": [f14_file_id],
         "reason": "restore archived file"
     });
     env.tool_err(bob_jwt, "manage_record", restore_file.clone(), "NOT_FOUND")
@@ -1959,14 +1895,12 @@ pub async fn archive_restore(env: &TestServer, alice_jwt: &str, bob_jwt: &str) -
     let file_restored = env
         .tool_ok(alice_jwt, "manage_record", restore_file.clone())
         .await?;
-    assert_eq!(file_restored["archived"], false);
-    assert_eq!(file_restored["changed"], true);
+    assert_eq!(file_restored["records"][0]["changed"], true);
 
     let file_restored_idem = env
         .tool_ok(alice_jwt, "manage_record", restore_file)
         .await?;
-    assert_eq!(file_restored_idem["archived"], false);
-    assert_eq!(file_restored_idem["changed"], false);
+    assert_eq!(file_restored_idem["records"][0]["changed"], false);
 
     Ok(())
 }

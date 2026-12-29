@@ -52,10 +52,10 @@ document and vault permissions inside the existing user transaction.
 
 | State held by the issuing process | Durable replacement |
 | --- | --- |
-| [Download links](../../server/myctx-files/src/capability.rs) | Store the token digest, file, caller, agent, original scopes, issue time and expiry. Check the token header and access on every read, including ranges. |
+| [Download links](../../server/myctx-transfers/src/capability.rs) | Store the token digest, file, caller, agent, original scopes, issue time and expiry. Check the token header and access on every read, including ranges. |
 | Approved file links | Store the approval ID and the verified agent identity and connection binding captured when MCP issued the link. |
-| [Upload reservations](../../server/myctx-files/src/capability.rs) | Persist the caller, target document and replacement, description, audit reason, retry count, claim and expiry. Apply the same rules to forms, raw uploads and multipart initialization. |
-| [Issuance windows and capacity](../../server/myctx-files/src/capability.rs) | Serialize issuance per owner in a short transaction. Keep timestamped issuance records through the rate window even after redemption, eviction or expiry. Count active links across replicas. |
+| [Upload reservations](../../server/myctx-transfers/src/capability.rs) | Persist the caller, target document and replacement, description, audit reason, retry count, claim and expiry. Apply the same rules to forms, raw uploads and multipart initialization. |
+| [Issuance windows and capacity](../../server/myctx-transfers/src/capability.rs) | Serialize issuance per owner in a short transaction. Keep timestamped issuance records through the rate window even after redemption, eviction or expiry. Count active links across replicas. |
 | [Connector setup drafts](../../server/myctx-sources/src/draft.rs) | Store non-secret fields, owner, digest and expiry. Delete and return the draft in one owner-checked statement. A wrong account cannot consume it. |
 
 Use database time for expiry and limits. Lock the owner first and check
@@ -125,7 +125,7 @@ failure. Count confirmed client errors against the retry budget. An abandoned
 lease expires without charging a restart as an attempt. Verify the live claim
 and permissions, publish the file and consume the link in one transaction.
 
-**Multipart upload.** Consume the link when the [durable session](../../server/myctx-files/src/multipart/session.rs)
+**Multipart upload.** Consume the link when the [durable session](../../server/myctx-transfers/src/multipart/session.rs)
 opens. After a lost response, look up the session by the link digest.
 Return the open session's ID for a matching file declaration. A changed
 declaration conflicts. If opening rolled back, release the link and queue
@@ -191,7 +191,7 @@ job, the next worker can reuse any committed vectors after the lease
 expires. During a rolling upgrade, this guarantee applies to all writes
 once every indexer runs the new claim check.
 
-[Text extraction](../../server/myctx-files/src/text.rs) already scans for missing
+[Text extraction](../../server/myctx-search/src/text.rs) already scans for missing
 text and rechecks the file revision before saving pages.
 
 ### 2.4 What changes for email search and sync?
@@ -227,8 +227,8 @@ work, the decision belongs in PostgreSQL.
 | --- | --- |
 | Sign-in transactions, web sessions, logout replay records, grants, audit, source schedules and cursors | Already in PostgreSQL. Keep the existing authorities. |
 | [OIDC metadata and public keys](../../server/myctx-oauth/src/broker/oidc.rs) | Refresh locally with bounded lifetimes. A cold start reloads public data. Continue verifying each token. |
-| [Upload locks](../../server/myctx-files/src/multipart/upload.rs) and [sync locks](../../server/myctx-sources/src/sync/locks.rs) | Local guards reject redundant work early. Database claims or advisory locks coordinate processes. Local guards cannot be required for correctness. |
-| [Multipart cleanup](../../server/myctx-files/src/multipart/sweeper.rs) and [auth pruning](../../server/myctx-oauth/src/broker/session.rs) | Each worker may schedule cleanup. Coordinate destructive operations in PostgreSQL and tolerate repeated cleanup. |
+| [Upload locks](../../server/myctx-transfers/src/multipart/upload.rs) and [sync locks](../../server/myctx-sources/src/sync/locks.rs) | Local guards reject redundant work early. Database claims or advisory locks coordinate processes. Local guards cannot be required for correctness. |
+| [Multipart cleanup](../../server/myctx-transfers/src/multipart/sweeper.rs) and [auth pruning](../../server/myctx-oauth/src/broker/session.rs) | Each worker may schedule cleanup. Coordinate destructive operations in PostgreSQL and tolerate repeated cleanup. |
 | Pools, HTTP clients, stream buffers, transfer slots and inference limits | Recreate on restart. Each process protects its own resources. |
 | [S3 conditional write support](../../server/myctx-blobs/src/s3_store.rs) | A replica can rediscover provider capabilities on its first write. Every staging attempt still needs its own object key. |
 | [Blob storage](../operations/storage.md) | Use shared S3 across hosts. Local stores require a common persistent root on one host. Never put local encrypted stores on a network share. |

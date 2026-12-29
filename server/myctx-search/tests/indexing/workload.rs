@@ -1,17 +1,18 @@
 //! Measure work in the caller's transaction. Wall time is diagnostic only.
 use anyhow::Result;
+use myctx_access::circles::{CircleDetailOptions, load_circle_detail};
+use myctx_access::{MemberOrder, load_my_circles};
 use myctx_caller::Caller;
 use myctx_core::tx::UserTx;
 use myctx_core::{Keys, from_sqlx};
 use myctx_database_tests::{enroll_embeddings, store_blob};
+use myctx_records::sensitive::set_sensitive_in_tx;
 use myctx_search::documents::{
     DocumentSortOrder, SEARCH_CANDIDATES, SearchDocumentsQuery, load_file_counts,
     load_search_previews, query_lexical_in_tx, relations,
 };
 use myctx_search::files::{FileFilter, FileSearch, browse_files_in_tx};
 use myctx_search::shared::shared_with_in_tx;
-use myctx_store::circles::{CircleDetailOptions, load_circle_detail};
-use myctx_store::{MemberOrder, load_my_circles, set_sensitive_in_tx};
 use myctx_types::{
     CircleName, EffectiveScopes, FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION, PageNumber,
     RecordUuid, SnippetSegment, SpaceName,
@@ -673,19 +674,12 @@ async fn circle_lists(env: &StoreFixture) -> Result<()> {
     .bind(document)
     .fetch_all(&mut *tx)
     .await?;
-    let files = files
+    let records = files
         .into_iter()
-        .map(|(id, revision)| Ok((RecordUuid::try_from(id)?, revision)))
-        .collect::<Result<Vec<_>>>()?;
-    set_sensitive_in_tx(
-        &mut tx,
-        document.try_into()?,
-        revision,
-        true,
-        &files,
-        &test_keys()?,
-    )
-    .await?;
+        .chain([(document, revision)])
+        .map(|(id, revision)| Ok((RecordUuid::try_from(id)?, Some(revision))))
+        .collect::<Result<_>>()?;
+    set_sensitive_in_tx(&mut tx, &records, true, &test_keys()?).await?;
     let (marked, rebuilt): (i64, i64) = sqlx::query_as(
         "SELECT (SELECT count(*) FROM context.records WHERE sensitive),
                 pg_stat_get_xact_function_calls('context.rebuild_vocabulary()'::regprocedure)",

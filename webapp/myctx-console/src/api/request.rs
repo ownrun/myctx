@@ -1,21 +1,21 @@
 use std::time::Duration;
 
+use myctx_console_api::QueryValues;
+use myctx_console_api::content::UploadedFileView;
+use myctx_console_api::endpoint::{Address, Endpoint, Method, NoBody, PathValues, RawBytes};
 use myctx_types::RecordUuid;
-use myctx_wire::QueryValues;
-use myctx_wire::content::UploadedFileView;
-use myctx_wire::endpoint::{Address, Endpoint, Method, NoBody, PathValues, RawBytes};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use web_sys::Blob;
 
 use crate::api::error::{ApiClientError, Effect, parse_and_validate_uploaded_file_for_effect};
 
-/// Server route timeout groups (mirroring `server/myctx-http/src/routes/`).
+/// Server route timeout groups (mirroring `server/myctx-routes/src/routes/`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RouteGroup {
-    /// Standard console API routes (server timeout in `server/myctx-http/src/routes/mod.rs`).
+    /// Standard console API routes (server timeout in `server/myctx-routes/src/routes/mod.rs`).
     Api,
-    /// Slow external-source routes (server timeout in `server/myctx-http/src/routes/sources.rs`).
+    /// Slow external-source routes (server timeout in `server/myctx-routes/src/routes/sources.rs`).
     Slow,
     /// File transfers and multipart uploads (configurable server `file_request_timeout`).
     File,
@@ -145,7 +145,7 @@ fn decode_json_response<T: DeserializeOwned>(
 
 /// Typed, pure HTTP request specification decoupled from browser execution.
 ///
-/// Built from an endpoint of [`myctx_wire::endpoints`], so its address and types always fit. Can be
+/// Built from an endpoint of [`myctx_console_api::endpoints`], so its address and types always fit. Can be
 /// inspected in host unit tests, then executed via `ConsoleApi::call(req)`.
 pub struct ApiRequest<T> {
     pub(crate) method: Method,
@@ -286,10 +286,10 @@ impl<T> ApiRequest<T> {
 
 #[cfg(test)]
 mod tests {
+    use myctx_console_api::circles::{CirclesListQuery, UpdateCircleRequest};
+    use myctx_console_api::endpoint::EmptyJson;
+    use myctx_console_api::endpoints;
     use myctx_types::{CircleName, ShortDescription, UploadUuid};
-    use myctx_wire::circles::{CirclesListQuery, UpdateCircleRequest};
-    use myctx_wire::endpoint::EmptyJson;
-    use myctx_wire::endpoints;
 
     use super::*;
 

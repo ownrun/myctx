@@ -1,6 +1,6 @@
 use leptos::prelude::*;
+use myctx_console_api::content::{CreateDocumentLinkRequest, DeleteDocumentLinkRequest, RecordRef};
 use myctx_types::{LinkRelation, RecordKind, RecordUuid};
-use myctx_wire::content::{CreateDocumentLinkRequest, DeleteDocumentLinkRequest, RecordRef};
 
 use super::FilePage;
 use crate::components::{RecordPicker, RouteLink};

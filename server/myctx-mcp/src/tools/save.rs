@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use myctx_caller::{AuthUser, Caller, ErrorCode, ServiceError};
-use myctx_store::documents::save::{
+use myctx_records::documents::save::{
     DocumentFields, RecordPatch, SavedDocument, UpdateDocumentParams, UpsertDocumentParams,
     update_document, upsert_document,
 };
@@ -168,7 +168,7 @@ async fn update_existing_document(
     }
 
     let saved = update_document(
-        &deps.pools,
+        &deps.records,
         caller,
         UpdateDocumentParams {
             document_id: id,
@@ -316,7 +316,7 @@ async fn create_or_upsert_document(
     };
 
     let saved = upsert_document(
-        &deps.pools,
+        &deps.records,
         caller,
         UpsertDocumentParams {
             space,

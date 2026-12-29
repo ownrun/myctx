@@ -1,8 +1,10 @@
 use std::collections::HashSet;
 use std::time::Duration;
 
+use myctx_console_api::agents::{
+    AgentRecordView, AgentRecordsView, AgentView, RecordKind, RecordLevel,
+};
 use myctx_types::{AgentId, AuthScope, CircleName, RecordUuid};
-use myctx_wire::agents::{AgentRecordView, AgentRecordsView, AgentView, RecordKind, RecordLevel};
 
 use crate::ui::{ConfirmDialogSpec, record_level_label};
 

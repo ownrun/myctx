@@ -2,8 +2,8 @@ use std::sync::atomic::Ordering;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use myctx_console_api::agents::{AgentLimitsRequest, AgentView, RecordKind, RecordLevel};
 use myctx_types::{AgentId, AuthScope};
-use myctx_wire::agents::{AgentLimitsRequest, AgentView, RecordKind, RecordLevel};
 
 use super::model::{active_agent_scopes, allowed_level, is_agent_connected};
 use crate::api::{ApiClientError, ConsoleApi};

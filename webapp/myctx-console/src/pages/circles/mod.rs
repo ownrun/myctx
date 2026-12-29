@@ -7,10 +7,10 @@ use std::sync::atomic::Ordering;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_types::{CircleName, ShortDescription, SpaceName, Username};
-use myctx_wire::circles::{
+use myctx_console_api::circles::{
     AclRole, CreateCircleRequest, InviteCircleMemberRequest, RestoreCircleRequest, SetRoleRequest,
 };
+use myctx_types::{CircleName, ShortDescription, SpaceName, Username};
 
 pub use self::model::CirclesCoordinator;
 use self::model::*;

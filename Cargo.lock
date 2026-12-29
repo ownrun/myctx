@@ -2839,6 +2839,7 @@ dependencies = [
  "http",
  "jiff-sqlx",
  "jsonwebtoken",
+ "myctx-access",
  "myctx-admin",
  "myctx-blobs",
  "myctx-caller",
@@ -2846,16 +2847,18 @@ dependencies = [
  "myctx-core",
  "myctx-database",
  "myctx-database-tests",
- "myctx-files",
- "myctx-http",
  "myctx-keyfiles",
  "myctx-mcp",
  "myctx-oauth",
  "myctx-options",
+ "myctx-records",
+ "myctx-requests",
+ "myctx-routes",
  "myctx-sealing",
  "myctx-search",
  "myctx-sources",
  "myctx-test-support",
+ "myctx-transfers",
  "myctx-types",
  "reqwest",
  "rstest",
@@ -2869,8 +2872,24 @@ dependencies = [
  "tower-http 0.7.1",
  "tracing",
  "tracing-subscriber",
+ "url",
  "uuid",
  "zeroize",
+]
+
+[[package]]
+name = "myctx-access"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "jiff",
+ "myctx-caller",
+ "myctx-core",
+ "myctx-types",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "uuid",
 ]
 
 [[package]]
@@ -2928,23 +2947,25 @@ dependencies = [
  "jiff",
  "jsonwebtoken",
  "myctx",
+ "myctx-access",
  "myctx-admin",
  "myctx-blobs",
  "myctx-caller",
  "myctx-config",
+ "myctx-console-api",
  "myctx-core",
  "myctx-database-tests",
- "myctx-files",
- "myctx-http",
  "myctx-keyfiles",
  "myctx-oauth",
  "myctx-options",
+ "myctx-records",
+ "myctx-requests",
+ "myctx-routes",
  "myctx-search",
  "myctx-sources",
- "myctx-store",
  "myctx-test-support",
+ "myctx-transfers",
  "myctx-types",
- "myctx-wire",
  "reqwest",
  "rmcp",
  "rstest",
@@ -3013,9 +3034,9 @@ dependencies = [
  "hex",
  "jiff",
  "myctx-api-tests",
+ "myctx-console-api",
  "myctx-test-support",
  "myctx-types",
- "myctx-wire",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -3032,6 +3053,7 @@ name = "myctx-caller"
 version = "0.2.0"
 dependencies = [
  "anyhow",
+ "jiff",
  "myctx-types",
  "secrecy",
  "serde",
@@ -3072,9 +3094,9 @@ dependencies = [
  "gloo-net 0.8.0",
  "js-sys",
  "leptos",
+ "myctx-console-api",
  "myctx-markdown",
  "myctx-types",
- "myctx-wire",
  "serde",
  "serde_json",
  "strum",
@@ -3084,6 +3106,21 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
+]
+
+[[package]]
+name = "myctx-console-api"
+version = "0.2.0"
+dependencies = [
+ "jiff",
+ "myctx-types",
+ "serde",
+ "serde_json",
+ "strum",
+ "thiserror 2.0.24",
+ "url",
+ "uuid",
+ "zeroize",
 ]
 
 [[package]]
@@ -3170,86 +3207,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "myctx-files"
-version = "0.2.0"
-dependencies = [
- "anyhow",
- "base64 0.23.1",
- "bytes",
- "futures-util",
- "jiff",
- "jiff-sqlx",
- "myctx-blobs",
- "myctx-caller",
- "myctx-config",
- "myctx-core",
- "myctx-database-tests",
- "myctx-store",
- "myctx-types",
- "rand 0.10.5",
- "rstest",
- "secrecy",
- "serde",
- "serde_json",
- "sha2 0.11.3",
- "sqlx",
- "subtle",
- "thiserror 2.0.24",
- "tokio",
- "tracing",
- "uuid",
-]
-
-[[package]]
-name = "myctx-http"
-version = "0.2.0"
-dependencies = [
- "age",
- "anyhow",
- "axum",
- "base64 0.23.1",
- "bytes",
- "cookie",
- "futures-util",
- "hex",
- "html-escape 0.3.1",
- "http-body-util",
- "http-range-header",
- "jiff",
- "jsonwebtoken",
- "myctx-blobs",
- "myctx-caller",
- "myctx-config",
- "myctx-core",
- "myctx-files",
- "myctx-keyfiles",
- "myctx-oauth",
- "myctx-sealing",
- "myctx-search",
- "myctx-sources",
- "myctx-store",
- "myctx-types",
- "myctx-wire",
- "percent-encoding",
- "rstest",
- "secrecy",
- "serde",
- "serde_json",
- "sha2 0.11.3",
- "sqlx",
- "subtle",
- "thiserror 2.0.24",
- "tokio",
- "tokio-util",
- "tower",
- "tower-http 0.7.1",
- "tracing",
- "tracing-subscriber",
- "url",
- "uuid",
-]
-
-[[package]]
 name = "myctx-keyfiles"
 version = "0.2.0"
 dependencies = [
@@ -3282,16 +3239,18 @@ dependencies = [
  "base64 0.23.1",
  "http",
  "jiff",
+ "myctx-access",
  "myctx-blobs",
  "myctx-caller",
  "myctx-config",
  "myctx-core",
- "myctx-files",
  "myctx-oauth",
+ "myctx-records",
+ "myctx-requests",
  "myctx-sealing",
  "myctx-search",
  "myctx-sources",
- "myctx-store",
+ "myctx-transfers",
  "myctx-types",
  "rmcp",
  "rstest",
@@ -3365,6 +3324,94 @@ dependencies = [
 ]
 
 [[package]]
+name = "myctx-records"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "jiff",
+ "jiff-sqlx",
+ "myctx-access",
+ "myctx-caller",
+ "myctx-core",
+ "myctx-types",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "thiserror 2.0.24",
+ "uuid",
+]
+
+[[package]]
+name = "myctx-requests"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "hex",
+ "jiff",
+ "myctx-access",
+ "myctx-caller",
+ "myctx-core",
+ "myctx-records",
+ "myctx-types",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "sqlx",
+ "tracing",
+]
+
+[[package]]
+name = "myctx-routes"
+version = "0.2.0"
+dependencies = [
+ "age",
+ "anyhow",
+ "axum",
+ "base64 0.23.1",
+ "bytes",
+ "cookie",
+ "futures-util",
+ "hex",
+ "html-escape 0.3.1",
+ "http-body-util",
+ "http-range-header",
+ "jiff",
+ "jsonwebtoken",
+ "myctx-access",
+ "myctx-blobs",
+ "myctx-caller",
+ "myctx-config",
+ "myctx-console-api",
+ "myctx-core",
+ "myctx-keyfiles",
+ "myctx-oauth",
+ "myctx-records",
+ "myctx-requests",
+ "myctx-sealing",
+ "myctx-search",
+ "myctx-sources",
+ "myctx-transfers",
+ "myctx-types",
+ "percent-encoding",
+ "rstest",
+ "secrecy",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "sqlx",
+ "subtle",
+ "thiserror 2.0.24",
+ "tokio",
+ "tokio-util",
+ "tower",
+ "tower-http 0.7.1",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "myctx-sealing"
 version = "0.2.0"
 dependencies = [
@@ -3395,12 +3442,15 @@ dependencies = [
  "hex",
  "jiff",
  "jiff-sqlx",
+ "myctx-access",
+ "myctx-blobs",
  "myctx-caller",
  "myctx-core",
  "myctx-database-tests",
  "myctx-keyfiles",
+ "myctx-records",
  "myctx-sealing",
- "myctx-store",
+ "myctx-transfers",
  "myctx-types",
  "reqwest",
  "rstest",
@@ -3437,7 +3487,9 @@ dependencies = [
  "myctx-database-tests",
  "myctx-email",
  "myctx-outbound",
+ "myctx-records",
  "myctx-sealing",
+ "myctx-transfers",
  "myctx-types",
  "rand 0.10.5",
  "reqwest",
@@ -3456,26 +3508,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "myctx-store"
-version = "0.2.0"
-dependencies = [
- "anyhow",
- "hex",
- "jiff",
- "jiff-sqlx",
- "myctx-caller",
- "myctx-core",
- "myctx-types",
- "serde",
- "serde_json",
- "sha2 0.11.3",
- "sqlx",
- "thiserror 2.0.24",
- "tracing",
- "uuid",
-]
-
-[[package]]
 name = "myctx-test-support"
 version = "0.2.0"
 dependencies = [
@@ -3486,19 +3518,24 @@ dependencies = [
  "http",
  "jiff",
  "jsonwebtoken",
+ "myctx",
+ "myctx-access",
  "myctx-blobs",
  "myctx-caller",
  "myctx-config",
  "myctx-core",
  "myctx-database-tests",
- "myctx-files",
- "myctx-http",
  "myctx-keyfiles",
  "myctx-mcp",
  "myctx-oauth",
  "myctx-options",
+ "myctx-records",
+ "myctx-requests",
+ "myctx-routes",
  "myctx-sealing",
+ "myctx-search",
  "myctx-sources",
+ "myctx-transfers",
  "myctx-types",
  "reqwest",
  "secrecy",
@@ -3509,6 +3546,37 @@ dependencies = [
  "tower",
  "tracing",
  "url",
+ "uuid",
+]
+
+[[package]]
+name = "myctx-transfers"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "base64 0.23.1",
+ "bytes",
+ "futures-util",
+ "jiff",
+ "jiff-sqlx",
+ "myctx-access",
+ "myctx-blobs",
+ "myctx-caller",
+ "myctx-core",
+ "myctx-database-tests",
+ "myctx-records",
+ "myctx-types",
+ "rand 0.10.5",
+ "rstest",
+ "secrecy",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "sqlx",
+ "subtle",
+ "thiserror 2.0.24",
+ "tokio",
+ "tracing",
  "uuid",
 ]
 
@@ -3530,21 +3598,6 @@ dependencies = [
  "toml 1.2.3+spec-1.1.0",
  "url",
  "uuid",
-]
-
-[[package]]
-name = "myctx-wire"
-version = "0.2.0"
-dependencies = [
- "jiff",
- "myctx-types",
- "serde",
- "serde_json",
- "strum",
- "thiserror 2.0.24",
- "url",
- "uuid",
- "zeroize",
 ]
 
 [[package]]

@@ -25,6 +25,7 @@ pub use imap::{
     ImapSearchRequest, ImapSearchResult, ImapTransport, LiveImapTransport, build_imap_search_query,
     format_imap_date, normalize_imap_folder,
 };
+use myctx_core::db::DbPools;
 pub use old_login::OldLogin;
 pub use paperless::{
     LivePaperlessTransport, MAX_PAPERLESS_JSON_BYTES, MAX_PAPERLESS_PDF_BYTES,
@@ -48,3 +49,17 @@ pub use sync::{
     SourceImportStats, SourceImportedEmailSummary, SourceSyncEngine, SourcesHandle,
     SyncAuditContext, SyncOutcome, query_source_import_stats,
 };
+
+/// The connections of people to other systems. It works also while the sync is off.
+///
+/// Routes and tools hold it and cannot reach the database in it. So they can only call the functions that take it.
+#[derive(Clone)]
+pub struct Connections {
+    pools: DbPools,
+}
+
+impl Connections {
+    pub fn new(pools: DbPools) -> Self {
+        Self { pools }
+    }
+}

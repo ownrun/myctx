@@ -1,5 +1,5 @@
+use myctx_console_api::Timestamp;
 use myctx_types::{RecordLevel, RecordPrefix, SpaceName};
-use myctx_wire::Timestamp;
 
 pub const fn record_level_label(level: RecordLevel) -> &'static str {
     match level {

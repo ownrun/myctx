@@ -7,9 +7,11 @@ use myctx_browser_tests::fixtures::{
     empty_documents_response, empty_overview, fresh_auth_required_error, signed_in_me,
 };
 use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
+use myctx_console_api::OkResponse;
+use myctx_console_api::auth::{
+    AuthAuditEntryView, LogoutResponse, UserIdentityView, WebSessionView,
+};
 use myctx_types::SessionUuid;
-use myctx_wire::OkResponse;
-use myctx_wire::auth::{AuthAuditEntryView, LogoutResponse, UserIdentityView, WebSessionView};
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 use url::Url;

@@ -12,11 +12,11 @@ use http::{StatusCode, header};
 use myctx::server::{ServerComponents, build_app};
 use myctx_blobs::{BlobStore, LocalPlaintextBlobStore};
 use myctx_core::tx::UserTx;
-use myctx_files::FilesState;
 use myctx_test_support::fixtures::{
     NewFile, TestServer, WebClient, assert_no_store_headers, header_str, json_arr, json_str,
     json_uuid,
 };
+use myctx_transfers::FilesState;
 use myctx_types::RecordUuid;
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
@@ -246,8 +246,7 @@ async fn seed_preview_fixtures(env: &TestServer, alice_jwt: &str) -> Result<Prev
         "manage_record",
         json!({
             "action": "archive",
-            "id": archived_document_id.to_string(),
-            "expected_revision": 1,
+            "ids": [archived_document_id.to_string()],
             "reason": "Archive for preview test"
         }),
     )
@@ -1098,8 +1097,7 @@ async fn verify_preview_facets_versions_and_relations(
         "manage_record",
         json!({
             "action": "archive",
-            "id": pred_document_id.to_string(),
-            "expected_revision": 1,
+            "ids": [pred_document_id.to_string()],
             "reason": "Archive predecessor"
         }),
     )
@@ -1547,7 +1545,7 @@ async fn verify_preview_disabled_sources_and_triage_check(
 ) -> Result<()> {
     let blobs: Arc<dyn BlobStore> = Arc::new(LocalPlaintextBlobStore::open(env.blob_dir.clone())?);
     let files = Arc::new(FilesState::new(
-        env.config.clone(),
+        env.files.transfers.options().clone(),
         env.pools.clone(),
         blobs.clone(),
     ));

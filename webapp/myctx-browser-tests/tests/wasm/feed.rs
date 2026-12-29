@@ -7,17 +7,17 @@ use myctx_browser_tests::fixtures::{
     signed_in_me_builder, space_summary,
 };
 use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
-use myctx_types::{
-    ExternalKey, ImapFolder, ImapUid, ImapUidValidity, PaperlessDocId, RecordPrefix, RecordUuid,
-    SourceUuid, SpaceName,
-};
-use myctx_wire::content::{PrefixSummary, PrefixesResponse};
-use myctx_wire::sources::{
+use myctx_console_api::content::{PrefixSummary, PrefixesResponse};
+use myctx_console_api::sources::{
     EmailAttachmentMetaView, EmailFeedCountsView, EmailFeedHitView, EmailFeedResponse,
     EmailFeedSourceStatusView, EmailImportPayload, EmailImportStatusWire, EmailPreviewPayload,
     EmailTriagePayload, EmailTriageResponse, GetEmailOutcomeView, ImportEmailOutcomeView,
     ImportEmailStatusWire, PaperlessImportPayload, PaperlessPreviewOutcomeView,
     PaperlessTriagePayload, PaperlessTriageResponse, SourceDefaultsView, SourceKindWire,
+};
+use myctx_types::{
+    ExternalKey, ImapFolder, ImapUid, ImapUidValidity, PaperlessDocId, RecordPrefix, RecordUuid,
+    SourceUuid, SpaceName,
 };
 use serde_json::json;
 use tokio::sync::Mutex;

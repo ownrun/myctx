@@ -1,16 +1,17 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
+use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use http::{Method, StatusCode, header};
+use myctx_console_api::endpoints;
 use myctx_database_tests::begin_role_tx;
 use myctx_test_support::fixtures::{
-    TestServer, build_multipart_body, count_disk_blobs, header_str, json_arr, json_str,
+    TestServer, build_multipart_body, count_disk_blobs, header_str, json_arr, json_str, shown,
 };
 use myctx_test_support::mocks::TINY_PNG;
 use myctx_types::{ApprovalTime, RecordLevel, UserId};
-use myctx_wire::endpoints;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -114,7 +115,7 @@ pub async fn tools_and_orient(env: &TestServer, alice_jwt: &str) -> Result<()> {
 fn missing_in_the_list(tools: &[Value]) -> Result<Vec<String>> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let list = fs::read_to_string(root.join("docs/actions.md"))?;
-    let code = sources(&root.join("server/myctx-http/src"))?;
+    let code = sources(&root.join("server/myctx-routes/src"))?;
     let routes: BTreeSet<&str> = code
         .iter()
         .flat_map(|text| text.split(".route(").skip(1))
@@ -398,8 +399,7 @@ pub async fn moving_a_sensitive_document(
         "manage_record",
         json!({
             "action": "move_space",
-            "id": document_id,
-            "expected_revision": 1,
+            "ids": [document_id],
             "target_space": "family",
             "reason": "share passport with family"
         }),
@@ -409,26 +409,30 @@ pub async fn moving_a_sensitive_document(
     let path = format!("/api/content/records/{document_id}");
     assert_eq!(alice.get_json(&path).await?["space"], env.alice_space);
 
-    let space = format!("{path}/space");
+    let space = "/api/content/records/space";
     alice
         .expect_err(
             Method::PUT,
-            &space,
-            Some(json!({ "space": "family", "expected_revision": 1 })),
+            space,
+            Some(shown([(&document_id, 1)], json!({ "space": "family" }))),
             StatusCode::CONFLICT,
             "sensitive_share_confirmation_required",
         )
         .await?;
     let moved = alice
         .put_json(
-            &space,
-            json!({ "space": "family", "expected_revision": 1, "confirm_share_sensitive": true }),
+            space,
+            shown(
+                [(&document_id, 1)],
+                json!({ "space": "family", "confirm_share_sensitive": true }),
+            ),
             StatusCode::OK,
         )
         .await?;
-    assert_eq!(moved["space"], "family");
-    assert_eq!(moved["sensitive"], true);
-    assert_eq!(moved["revision"], 2);
+    assert_eq!(
+        moved["records"],
+        json!([{ "id": document_id, "revision": 2, "changed": true }])
+    );
 
     // Bob and Kid can open it. Their assistants need an approval.
     let bob = env.bob_web().await?;
@@ -751,11 +755,10 @@ pub async fn file_transfers(
         .tool_ok(
             alice_jwt,
             "manage_record",
-            json!({ "action": "archive", "id": archived_file_id, "expected_revision": 1, "reason": "superseded scan" }),
+            json!({ "action": "archive", "ids": [archived_file_id], "reason": "superseded scan" }),
         )
         .await?;
-    assert_eq!(arch_f["archived"], true);
-    assert_eq!(arch_f["changed"], true);
+    assert_eq!(arch_f["records"][0]["changed"], true);
 
     assert_eq!(count_disk_blobs(&env.blob_dir), before + 2);
     Ok((priv_document_id, priv_document_uuid))
@@ -840,26 +843,49 @@ pub async fn inline_files_and_archive(
     assert_eq!(blocks[1]["type"], "image");
     assert_eq!(blocks[1]["mimeType"], "image/png");
 
+    // The switch and the limit for these images, on servers with other settings.
+    for (allowed, limit, skipped) in [
+        (true, TINY_PNG.len(), Value::Null),
+        (
+            true,
+            TINY_PNG.len() - 1,
+            json!("exceeds_inline_image_limit"),
+        ),
+        (false, TINY_PNG.len(), json!("disabled_by_config")),
+    ] {
+        let mut config = (*env.config).clone();
+        config.files.allow_inline_images = allowed;
+        config.files.max_inline_image_bytes = limit;
+        let file = env
+            .tool_on_replica(
+                Arc::new(config),
+                alice_jwt,
+                "get_file",
+                json!({ "id": inline_png_id, "inline_image": true }),
+            )
+            .await?;
+        assert_eq!(file["inline_image_included"], skipped.is_null(), "{file}");
+        assert_eq!(file["inline_image_skipped_reason"], skipped, "{file}");
+    }
+
     // Soft-archive the private document + idempotent replay
     let arch_document = env
         .tool_ok(
             alice_jwt,
             "manage_record",
-            json!({ "action": "archive", "id": priv_document_id, "expected_revision": 1, "reason": "done testing" }),
+            json!({ "action": "archive", "ids": [priv_document_id], "reason": "done testing" }),
         )
         .await?;
-    assert_eq!(arch_document["archived"], true);
-    assert_eq!(arch_document["changed"], true);
+    assert_eq!(arch_document["records"][0]["changed"], true);
 
     let arch_again = env
         .tool_ok(
             alice_jwt,
             "manage_record",
-            json!({ "action": "archive", "id": priv_document_id, "expected_revision": 1, "reason": "idempotent archive" }),
+            json!({ "action": "archive", "ids": [priv_document_id], "reason": "idempotent archive" }),
         )
         .await?;
-    assert_eq!(arch_again["archived"], true);
-    assert_eq!(arch_again["changed"], false);
+    assert_eq!(arch_again["records"][0]["changed"], false);
 
     Ok(())
 }

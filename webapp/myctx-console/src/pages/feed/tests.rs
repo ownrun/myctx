@@ -1,13 +1,13 @@
 use std::collections::{HashMap, HashSet};
 
+use myctx_console_api::Timestamp;
+use myctx_console_api::sources::{
+    EmailFeedHitView, EmailImportStatusWire, EmailThreadMemberView, GetEmailOutcomeView,
+    PaperlessPreviewOutcomeView, SourceKindWire,
+};
 use myctx_types::{
     ExternalKey, ImapFolder, ImapUid, ImapUidValidity, MAX_THREAD_IMPORT_MESSAGES, PaperlessDocId,
     RecordUuid, SourceUuid, SpaceName,
-};
-use myctx_wire::Timestamp;
-use myctx_wire::sources::{
-    EmailFeedHitView, EmailImportStatusWire, EmailThreadMemberView, GetEmailOutcomeView,
-    PaperlessPreviewOutcomeView, SourceKindWire,
 };
 use uuid::Uuid;
 
@@ -306,21 +306,21 @@ fn custom_import_fields_validate_space_title_relation_and_note() -> anyhow::Resu
 #[test]
 fn default_attachment_selection_skips_inline_and_non_importable_attachments() {
     let atts = vec![
-        myctx_wire::sources::EmailAttachmentMetaView {
+        myctx_console_api::sources::EmailAttachmentMetaView {
             filename: "invoice.pdf".to_string(),
             mime_type: "application/pdf".to_string(),
             size_bytes: 1024,
             importable: true,
             is_inline: false,
         },
-        myctx_wire::sources::EmailAttachmentMetaView {
+        myctx_console_api::sources::EmailAttachmentMetaView {
             filename: "logo.png".to_string(),
             mime_type: "image/png".to_string(),
             size_bytes: 512,
             importable: true,
             is_inline: true,
         },
-        myctx_wire::sources::EmailAttachmentMetaView {
+        myctx_console_api::sources::EmailAttachmentMetaView {
             filename: "archive.zip".to_string(),
             mime_type: "application/zip".to_string(),
             size_bytes: 2048,

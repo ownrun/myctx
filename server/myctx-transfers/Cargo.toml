@@ -1,0 +1,43 @@
+[package]
+name = "myctx-transfers"
+version = { workspace = true }
+edition = { workspace = true }
+license = { workspace = true }
+description = "File transfers and capability links for myctx"
+
+[features]
+test-util = ["myctx-blobs/test-util"]
+
+[dependencies]
+anyhow = { workspace = true }
+base64 = { workspace = true }
+bytes = { workspace = true }
+futures-util = { workspace = true }
+jiff = { workspace = true }
+jiff-sqlx = { workspace = true }
+myctx-access = { workspace = true }
+myctx-blobs = { workspace = true }
+myctx-caller = { workspace = true }
+myctx-core = { workspace = true }
+myctx-records = { workspace = true }
+myctx-types = { workspace = true }
+rand = { workspace = true }
+secrecy = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+sqlx = { workspace = true, features = ["uuid", "json"] }
+subtle = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["io-util", "sync", "time"] }
+tracing = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+myctx-blobs = { workspace = true, features = ["test-util"] }
+myctx-database-tests = { workspace = true }
+rstest = { workspace = true }
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

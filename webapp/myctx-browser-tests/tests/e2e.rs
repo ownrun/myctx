@@ -4,7 +4,7 @@ use anyhow::Result;
 use axum::http::StatusCode;
 use myctx_api_tests::with_server;
 use myctx_browser_tests::{FilePayload, Locator, NameMatch, Page, PageGuard, WasmTestEnv};
-use myctx_test_support::fixtures::{NewFile, TestServer, json_str};
+use myctx_test_support::fixtures::{NewFile, TestServer, json_str, shown};
 use myctx_types::UserId;
 use serde_json::{Value, json};
 
@@ -479,9 +479,12 @@ async fn places_and_trash(env: &TestServer) -> Result<()> {
     // Alice sees the same as he does on his page, and only she finds what she deleted.
     let clinic_path = format!("/api/content/records/{}", json_str(&clinic, "id")?);
     let revision = alice_web.get_json(&clinic_path).await?["revision"].clone();
-    let delete = json!({"expected_revision": revision, "reason": "test"});
+    let delete = shown(
+        [(json_str(&clinic, "id")?, revision)],
+        json!({"reason": "test"}),
+    );
     alice_web
-        .post_json(&format!("{clinic_path}/delete"), delete, StatusCode::OK)
+        .post_json("/api/content/records/delete", delete, StatusCode::OK)
         .await?;
     exact_button(&bob, "Trash").click().await?;
     bob.get_by_text("The trash is empty").wait_for().await?;
@@ -502,9 +505,12 @@ async fn places_and_trash(env: &TestServer) -> Result<()> {
     let revision = alice_web.get_json(&clinic_path).await?["revision"].clone();
 
     // Deleted for good, it cannot come back, also not with an old tab.
-    let delete = json!({"expected_revision": revision, "reason": "test"});
+    let delete = shown(
+        [(json_str(&clinic, "id")?, revision)],
+        json!({"reason": "test"}),
+    );
     alice_web
-        .post_json(&format!("{clinic_path}/delete"), delete, StatusCode::OK)
+        .post_json("/api/content/records/delete", delete, StatusCode::OK)
         .await?;
     alice.reload().await?;
     exact_button(&alice, "Delete Clinic visit now")

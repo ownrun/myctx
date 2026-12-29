@@ -8,6 +8,7 @@ use base64::engine::general_purpose::STANDARD as B64_STD;
 use http::{StatusCode, header};
 use myctx::blobs_cli::render_keys_init_snippet;
 use myctx::doctor::check_blob_stores;
+use myctx::options::{file_options, oauth_options};
 use myctx::server::{ServerComponents, build_app};
 use myctx_admin::blobs::{VerifyBlobsOptions, run_verify_blobs_encrypted};
 use myctx_blobs::MockS3Server;
@@ -18,8 +19,6 @@ use myctx_blobs::maintenance::{
 use myctx_blobs::test_helpers::TestTempDir;
 use myctx_blobs::{BlobStore, EncryptedStore, S3EncryptedBlobStore};
 use myctx_config::{Config, S3Credentials, StoreSecrets};
-use myctx_files::FilesState;
-use myctx_http::oauth::oauth_options;
 use myctx_keyfiles::ParsedIdentities;
 use myctx_oauth::OAuthState;
 use myctx_options::stores;
@@ -27,6 +26,7 @@ use myctx_test_support::fixtures::{
     FULL_MCP_SCOPES, TEST_OIDC_ISSUER, TestServer, build_multipart_body,
     default_test_runtime_secrets, mint_web_cookie,
 };
+use myctx_transfers::FilesState;
 use myctx_types::{BlobRef, StoreName};
 use secrecy::SecretString;
 use serde_json::{Value, json};
@@ -365,7 +365,7 @@ recipients = [{recipients_toml}]
         env.pools.clone(),
     )?);
     let s3_files = Arc::new(FilesState::with_registry(
-        s3_config.clone(),
+        Arc::new(file_options(&s3_config)),
         env.pools.clone(),
         registry.clone(),
     ));

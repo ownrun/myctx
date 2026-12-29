@@ -2,8 +2,8 @@ use std::sync::atomic::Ordering;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use myctx_console_api::content::VersionMutationRequest;
 use myctx_types::RecordUuid;
-use myctx_wire::content::VersionMutationRequest;
 
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::routes::FlashMessage;

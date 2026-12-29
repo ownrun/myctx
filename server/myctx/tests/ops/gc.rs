@@ -43,12 +43,11 @@ pub async fn local_gc(env: &TestServer) -> Result<()> {
         .tool_ok(
             &jwt,
             "manage_record",
-            json!({"action":"archive","id":archived["id"],"expected_revision":1,"reason":"retain archived file"}),
+            json!({"action":"archive","ids": [archived["id"]],"reason":"retain archived file"}),
         )
         .await?;
-    assert_eq!(result["id"], archived["id"]);
-    assert_eq!(result["archived"], true);
-    assert_eq!(result["changed"], true);
+    assert_eq!(result["records"][0]["id"], archived["id"]);
+    assert_eq!(result["records"][0]["changed"], true);
 
     let replaced = find("replaced.txt")?;
     let replaced_blob_hex = json_str(replaced, "checksum")?;

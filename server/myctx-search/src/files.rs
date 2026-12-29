@@ -3,16 +3,16 @@ use std::collections::HashMap;
 
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
+use myctx_access::{check_access_each, check_access_once};
 use myctx_caller::{Caller, ServiceError};
-use myctx_core::db::DbPools;
 use myctx_core::from_sqlx;
 use myctx_core::tx::UserTx;
-use myctx_store::files::{FileRow, map_file};
-use myctx_store::{check_access_each, check_access_once};
+use myctx_records::files::{FileRow, map_file};
 use myctx_types::{FILE_EXTRACTOR_VERSION, FileKind, PageNumber, RecordPrefix, RecordUuid};
 use sqlx::Row;
 use sqlx::types::Json;
 
+use crate::Search;
 use crate::documents::shown_page;
 
 pub struct FileMatch {
@@ -106,7 +106,7 @@ impl FileSearch {
 
 /// List files, those changed last first, or those that match a search.
 pub async fn browse_files(
-    pools: &DbPools,
+    Search { pools, .. }: &Search,
     caller: &Caller,
     search: FileSearch,
 ) -> Result<FilePage, ServiceError> {
@@ -133,7 +133,7 @@ pub async fn browse_files_in_tx(
             WHERE $1::text IS NOT NULL
          )
          SELECT h.page, h.extractor, ",
-        myctx_store::file_columns!(),
+        myctx_records::file_columns!(),
         " FROM context.records r
           LEFT JOIN hits h ON h.record_id = r.id
           LEFT JOIN context.record_versions v ON v.record_id = r.id AND v.replaced_at IS NULL

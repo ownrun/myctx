@@ -1,6 +1,7 @@
 -- What people see of a record that moves into a circle, and what it keeps when it comes home.
 BEGIN;
 \ir ../../helpers/records.sql
+\ir ../../helpers/assistants.sql
 \ir ../../helpers/blob.sql
 INSERT INTO context.users (username) VALUES ('mv_mom'), ('mv_dad');
 
@@ -12,6 +13,7 @@ DECLARE
   file uuid;
   twin uuid;
   import_key text;
+  item record;
 BEGIN
   INSERT INTO ingest.sources (owner_user_id, name, kind, config, login)
   VALUES (mom, 'Mailbox', 'imap', '{"host":"imap.example.com","port":993,"folders":["INBOX"]}',
@@ -21,6 +23,35 @@ BEGIN
   SET LOCAL ROLE myctx_user;
   INSERT INTO context.circles (name) VALUES ('mv_home');
   INSERT INTO context.circle_members (circle, user_id, role) VALUES ('mv_home', dad, 'write');
+
+  -- Whoever can move a record into a circle can lock it, others cannot. Without triggers, nothing else locks a new circle.
+  RESET ROLE;
+  FOR item IN SELECT * FROM (VALUES
+      ('mv_read', 'read', 'console', 'console:full', false, false),
+      ('mv_write', 'write', 'console', 'console:full', false, true),
+      ('mv_app', 'write', 'app', 'context:read,context:write,sharing:write', false, true),
+      ('mv_unshared', 'write', 'app', 'context:read,context:write', false, false),
+      ('mv_other', 'write', 'limited', 'context:read,context:write,sharing:write', true, false)
+    ) c (circle, role, app, scopes, limited, locks) LOOP
+    SET LOCAL session_replication_role = replica;
+    INSERT INTO context.circles (name, created_by, acl_ready) VALUES (item.circle, mom, true);
+    INSERT INTO context.circle_members (circle, user_id, role) VALUES (item.circle, dad, item.role);
+    SET LOCAL session_replication_role = origin;
+    IF item.app = 'console' THEN
+      PERFORM pg_temp.console(dad);
+    ELSE
+      PERFORM pg_temp.assistant(dad, item.app, item.scopes);
+      UPDATE context.agents SET selected_only = item.limited
+        WHERE user_id = dad AND agent_id = current_setting('myctx.agent_id');
+    END IF;
+    SET LOCAL ROLE myctx_user;
+    PERFORM context.lock_circle(item.circle);
+    RESET ROLE;
+    PERFORM pg_temp.same('locks ' || item.circle, (SELECT (xmax <> 0)::text FROM context.circles WHERE name = item.circle),
+      item.locks::text);
+  END LOOP;
+  SET LOCAL ROLE myctx_user;
+  PERFORM pg_temp.console(mom);
 
   -- She takes the password out and moves the document in the same transaction. The file does not follow.
   doc := context.add_record('document', 'mv_mom', 'Wi-Fi', 'The password is 1234.', p_key => import_key);

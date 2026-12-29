@@ -4,7 +4,7 @@ use anyhow::Result;
 use http::StatusCode;
 use myctx_admin::blobs::{GcBlobsOptions, run_gc_blobs_with_options};
 use myctx_test_support::fixtures::{TestServer, count_disk_blobs, json_uuid, sha256_hex};
-use serde_json::{Value, json};
+use serde_json::json;
 use uuid::Uuid;
 
 const TICKET: &str = "Two seats to the coast";
@@ -24,6 +24,23 @@ async fn check_opens(env: &TestServer, jwt: &str, file: Uuid) -> Result<()> {
     let response = env.download_raw(jwt, file).await?;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response.text().await?, TICKET);
+    Ok(())
+}
+
+/// The daily clean-up, for contents of any age.
+pub async fn remove_unused_contents(env: &TestServer) -> Result<()> {
+    run_gc_blobs_with_options(
+        &env.config,
+        &env.context_url,
+        GcBlobsOptions {
+            all_stores: true,
+            store: None,
+            grace_period: Some(Duration::ZERO),
+            allow_short_grace: true,
+            dry_run: false,
+        },
+    )
+    .await?;
     Ok(())
 }
 
@@ -69,25 +86,13 @@ pub async fn one_copy_serves_everyone(env: &TestServer) -> Result<()> {
     check_opens(env, &alice, first).await?;
 
     // Alice archives a file. The contents stay for the others and for a later restore.
-    let archive = |action: &str, revision: &Value| json!({"action": action, "id": first, "expected_revision": revision, "reason": "test"});
-    let archived = env
-        .tool_ok(&alice, "manage_record", archive("archive", &json!(1)))
+    let archive = |action: &str| json!({"action": action, "ids": [first], "reason": "test"});
+    env.tool_ok(&alice, "manage_record", archive("archive"))
         .await?;
-    run_gc_blobs_with_options(
-        &env.config,
-        &env.context_url,
-        GcBlobsOptions {
-            all_stores: true,
-            store: None,
-            grace_period: Some(Duration::ZERO),
-            allow_short_grace: true,
-            dry_run: false,
-        },
-    )
-    .await?;
+    remove_unused_contents(env).await?;
     check_opens(env, &alice, second).await?;
     check_opens(env, &bob, bobs).await?;
-    let restore = archive("restore", &archived["revision"]);
-    env.tool_ok(&alice, "manage_record", restore).await?;
+    env.tool_ok(&alice, "manage_record", archive("restore"))
+        .await?;
     check_opens(env, &alice, first).await
 }

@@ -1,0 +1,22 @@
+[package]
+name = "myctx-access"
+version = { workspace = true }
+edition = { workspace = true }
+license = { workspace = true }
+description = "Who can open the records of myctx: circles, sharing, assistants and approvals"
+
+[dependencies]
+jiff = { workspace = true }
+myctx-caller = { workspace = true }
+myctx-core = { workspace = true }
+myctx-types = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sqlx = { workspace = true, features = ["uuid", "json"] }
+uuid = { workspace = true }
+
+[dev-dependencies]
+anyhow = { workspace = true }
+
+[lints]
+workspace = true

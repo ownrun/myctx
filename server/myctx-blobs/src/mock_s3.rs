@@ -84,7 +84,7 @@ struct MockS3State {
 
 /// Reusable in-process Mock S3 HTTP server enforcing strict Cloudflare R2 rules.
 ///
-/// Exported for both `myctx-files` unit tests and `myctx-mcp` E2E tests.
+/// Exported for both `myctx-transfers` unit tests and `myctx-mcp` E2E tests.
 pub struct MockS3Server {
     addr: SocketAddr,
     state: MockS3State,

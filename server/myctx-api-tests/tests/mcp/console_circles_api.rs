@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use http::StatusCode;
-use myctx_test_support::fixtures::{TestServer, WebClient, json_arr, json_str};
+use myctx_test_support::fixtures::{TestServer, WebClient, json_arr, json_str, shown};
 use reqwest::Method;
 use serde_json::{Value, json};
 
@@ -755,7 +755,7 @@ async fn run_flow_15b_document_access(
     env.tool_ok(
         alice_jwt,
         "manage_record",
-        json!({ "action": "archive", "id": arch_document_id, "expected_revision": 1, "reason": "archive before share" }),
+        json!({ "action": "archive", "ids": [arch_document_id], "reason": "archive before share" }),
     )
     .await?;
 
@@ -800,7 +800,7 @@ async fn run_flow_15d_space_move(
         )
         .await?;
     let document_id = json_str(&new_document, "id")?.to_string();
-    let space_path = format!("/api/content/records/{document_id}/space");
+    let space_path = "/api/content/records/space";
 
     alice.set_sensitive(&document_id, true).await?;
 
@@ -819,8 +819,11 @@ async fn run_flow_15d_space_move(
     assert_eq!(bob_detail["sensitive"], true);
     bob.expect_err(
         Method::PUT,
-        &space_path,
-        Some(json!({ "space": CIRCLE_NAME, "expected_revision": 2, "confirm_share_sensitive": true })),
+        space_path,
+        Some(shown(
+            [(&document_id, 2)],
+            json!({ "space": CIRCLE_NAME, "confirm_share_sensitive": true }),
+        )),
         StatusCode::FORBIDDEN,
         "owner_access_required",
     )
@@ -829,8 +832,8 @@ async fn run_flow_15d_space_move(
     let move_no_confirm_json = alice
         .expect_err(
             Method::PUT,
-            &space_path,
-            Some(json!({ "space": CIRCLE_NAME, "expected_revision": 2 })),
+            space_path,
+            Some(shown([(&document_id, 2)], json!({ "space": CIRCLE_NAME }))),
             StatusCode::CONFLICT,
             "sensitive_share_confirmation_required",
         )
@@ -839,34 +842,42 @@ async fn run_flow_15d_space_move(
 
     let moved_json = alice
         .put_json(
-            &space_path,
-            json!({
-                "space": CIRCLE_NAME,
-                "expected_revision": 2,
-                "confirm_share_sensitive": true,
-                "reason": "move to flow15 circle"
-            }),
+            space_path,
+            shown(
+                [(&document_id, 2)],
+                json!({
+                    "space": CIRCLE_NAME,
+                    "confirm_share_sensitive": true,
+                    "reason": "move to flow15 circle"
+                }),
+            ),
             StatusCode::OK,
         )
         .await?;
-    assert_eq!(moved_json["record_id"], document_id);
-    assert_eq!(moved_json["space"], CIRCLE_NAME);
-    assert_eq!(moved_json["sensitive"], true);
-    assert_eq!(moved_json["my_access"], "owner");
+    assert_eq!(moved_json["records"][0]["id"], document_id);
+    assert_eq!(moved_json["records"][0]["changed"], true);
+    let page = format!("/api/content/records/{document_id}");
+    let moved = alice.get_json(&page).await?;
+    assert_eq!(moved["space"], CIRCLE_NAME);
+    assert_eq!(moved["sensitive"], true);
+    assert_eq!(moved["my_access"], "owner");
     assert!(
-        json_arr(&moved_json, "circles")?
+        json_arr(&moved, "circles")?
             .iter()
             .any(|c| c["circle"] == CIRCLE_NAME)
     );
-    let moved_revision = moved_json["revision"]
+    let moved_revision = moved_json["records"][0]["revision"]
         .as_i64()
         .context("missing revision on space move response")?;
 
     alice
         .expect_err(
             Method::PUT,
-            &space_path,
-            Some(json!({ "space": "nonexistent-circle-xyz", "expected_revision": moved_revision, "confirm_share_sensitive": true })),
+            space_path,
+            Some(shown(
+                [(&document_id, moved_revision)],
+                json!({ "space": "nonexistent-circle-xyz", "confirm_share_sensitive": true }),
+            )),
             StatusCode::FORBIDDEN,
             "space_access_denied",
         )
@@ -874,18 +885,22 @@ async fn run_flow_15d_space_move(
 
     let back_json = alice
         .put_json(
-            &space_path,
-            json!({ "space": env.alice_role, "expected_revision": moved_revision }),
+            space_path,
+            shown(
+                [(&document_id, moved_revision)],
+                json!({ "space": env.alice_role }),
+            ),
             StatusCode::OK,
         )
         .await?;
-    assert_eq!(back_json["space"], env.alice_role);
-    let back_revision = back_json["revision"]
+    let back = alice.get_json(&page).await?;
+    assert_eq!(back["space"], env.alice_role);
+    let back_revision = back_json["records"][0]["revision"]
         .as_i64()
         .context("missing revision after move back")?;
     assert!(back_revision > moved_revision);
     assert!(
-        !json_arr(&back_json, "circles")?
+        !json_arr(&back, "circles")?
             .iter()
             .any(|c| c["circle"] == CIRCLE_NAME)
     );
@@ -893,8 +908,8 @@ async fn run_flow_15d_space_move(
     // An archived document cannot move: 409 document_archived
     alice
         .post_status(
-            &format!("/api/content/records/{document_id}/archive"),
-            json!({ "expected_revision": back_revision }),
+            "/api/content/records/archive",
+            shown([(&document_id, back_revision)], json!({})),
             StatusCode::OK,
         )
         .await?;
@@ -902,8 +917,11 @@ async fn run_flow_15d_space_move(
     alice
         .expect_err(
             Method::PUT,
-            &space_path,
-            Some(json!({ "space": CIRCLE_NAME, "expected_revision": back_revision + 1, "confirm_share_sensitive": true })),
+            space_path,
+            Some(shown(
+                [(&document_id, back_revision + 1)],
+                json!({ "space": CIRCLE_NAME, "confirm_share_sensitive": true }),
+            )),
             StatusCode::CONFLICT,
             "document_archived",
         )
@@ -959,8 +977,8 @@ async fn run_flow_15e_document_links_api(
     }
     alice
         .post_status(
-            &format!("/api/content/records/{arch_id}/archive"),
-            json!({ "expected_revision": 1 }),
+            "/api/content/records/archive",
+            shown([(&arch_id, 1)], json!({})),
             StatusCode::OK,
         )
         .await?;

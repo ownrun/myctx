@@ -8,19 +8,23 @@ mod save;
 mod sharing;
 mod sources;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod uploads;
 
 use std::sync::Arc;
 
+use myctx_access::Access;
+use myctx_access::only_selected;
+use myctx_access::requests::take_request;
 use myctx_blobs::BlobStore;
 use myctx_caller::{AuthUser, ErrorCode, ServiceError};
-use myctx_config::Config;
-use myctx_core::db::DbPools;
-use myctx_search::options::SearchOptions;
-use myctx_sources::SourcesHandle;
-use myctx_store::only_selected;
-use myctx_store::requests::{ask_action, take_request};
+use myctx_oauth::SignIns;
+use myctx_records::Records;
+use myctx_requests::Requests;
+use myctx_requests::ask_action;
+use myctx_search::Search;
+use myctx_sources::{Connections, SourcesHandle};
+use myctx_transfers::FileTransfers;
 use myctx_types::{AssistantAction, AuditReason, AuthScope, RecordKind, RecordUuid, RequestStatus};
 use rmcp::model::{CallToolResult, ContentBlock};
 
@@ -35,12 +39,19 @@ pub use self::sources::{
     get_source_document, import_source_document, manage_source, search_sources,
 };
 pub use self::uploads::{create_upload_link, upload_file};
+use crate::options::McpOptions;
 
+/// All that the tools can use.
 #[derive(Clone)]
 pub struct ToolDeps {
-    pub config: Arc<Config>,
-    pub search: Arc<SearchOptions>,
-    pub pools: DbPools,
+    pub options: Arc<McpOptions>,
+    pub access: Access,
+    pub records: Records,
+    pub requests: Requests,
+    pub search: Search,
+    pub sign_ins: SignIns,
+    pub connections: Connections,
+    pub transfers: Arc<FileTransfers>,
     pub blobs: Arc<dyn BlobStore>,
     pub sources: Option<SourcesHandle>,
 }
@@ -55,7 +66,7 @@ fn json_success<T: serde::Serialize>(val: &T) -> Result<CallToolResult, ServiceE
 
 /// The page of a document or file, for the person.
 fn console_url(deps: &ToolDeps, kind: RecordKind, id: RecordUuid) -> String {
-    let base = deps.config.server.public_base_url_trimmed();
+    let base = &deps.options.public_base_url;
     format!("{base}/?{kind}={id}")
 }
 
@@ -98,7 +109,7 @@ pub(crate) async fn explain_scope_error(
     }) {
         return err;
     }
-    match only_selected(&deps.pools, &auth.caller).await {
+    match only_selected(&deps.access, &auth.caller).await {
         Ok(false) => err,
         Ok(true) => ServiceError::tool(
             ErrorCode::WriteAccessDenied,
@@ -171,7 +182,7 @@ async fn taken(
     action: &AssistantAction,
 ) -> Result<bool, ServiceError> {
     take_request(
-        &deps.pools,
+        &deps.access,
         &auth.caller.with_reason(reason.to_string()),
         action,
     )
@@ -189,7 +200,7 @@ async fn ask_person(
 ) -> Result<(), ServiceError> {
     let why = AuditReason::try_new(reason)?;
     let caller = auth.caller.with_reason(why.as_str().to_string());
-    let asked = ask_action(&deps.pools, &caller, action, expected_revision, &why).await?;
+    let asked = ask_action(&deps.requests, &caller, action, expected_revision, &why).await?;
     let message = match asked.status {
         RequestStatus::Done => return Ok(()),
         RequestStatus::Denied => {
@@ -202,7 +213,7 @@ async fn ask_person(
             "Nothing happened yet, because only the person can allow this. Give them `approval_url`. When they allow it there, the server does it. Do not poll. Repeat this call after they answer to get the result."
         }
     };
-    let base = deps.config.server.public_base_url_trimmed();
+    let base = &deps.options.public_base_url;
     let url = (asked.status == RequestStatus::Pending)
         .then_some(asked.id)
         .flatten()

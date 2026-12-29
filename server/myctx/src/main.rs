@@ -11,6 +11,7 @@ use myctx::blobs_cli::{
     render_keys_inspect_snippet, render_keys_recover_existing_snippet, render_keys_update_hint,
 };
 use myctx::doctor::{format_zero_users_hint, run_doctor};
+use myctx::options::{file_options, oauth_options};
 use myctx::self_check::boot_self_check;
 use myctx::server::{ServerComponents, build_app};
 use myctx_admin::blobs::{
@@ -40,8 +41,6 @@ use myctx_blobs::{
 use myctx_caller::Caller;
 use myctx_config::{Config, DbRole, resolve_config_path};
 use myctx_core::db::DbPools;
-use myctx_files::FilesState;
-use myctx_http::oauth::oauth_options;
 use myctx_keyfiles::ParsedIdentities;
 use myctx_oauth::OAuthState;
 use myctx_options::pools::pool_options;
@@ -52,10 +51,11 @@ use myctx_sources::store::{
     SourceChange, SourceOwner, create_source_with_limit, list_user_sources, update_source_tx,
 };
 use myctx_sources::{
-    CredentialUpdate, ImapCredentials, ImapSourceConfig, ImapTlsMode, ImapTransport as _,
-    LiveImapTransport, SourceAuditActor, SourceAuditMeta, SourceConfig, SourceSyncEngine,
-    SourcesHandle, SyncMode,
+    Connections, CredentialUpdate, ImapCredentials, ImapSourceConfig, ImapTlsMode,
+    ImapTransport as _, LiveImapTransport, SourceAuditActor, SourceAuditMeta, SourceConfig,
+    SourceSyncEngine, SourcesHandle, SyncMode,
 };
+use myctx_transfers::FilesState;
 use myctx_types::{BlobId, EffectiveScopes, S3Prefix, SourceName, StoreId, StoreName, UserId};
 use tokio::sync::{Notify, watch};
 use tokio::task::JoinSet;
@@ -748,7 +748,7 @@ impl Runtime {
         let config = Arc::new(config);
         let oauth = Arc::new(OAuthState::new(oauth_options(&config), pools.clone())?);
         let files = Arc::new(FilesState::with_registry(
-            config.clone(),
+            Arc::new(file_options(&config)),
             pools.clone(),
             store_registry,
         ));
@@ -779,7 +779,7 @@ impl Runtime {
         let search = search_options(config);
         let embeddings_on = search.mode != EmbeddingMode::Off;
         let mut jobs = JoinSet::new();
-        let extractor = myctx_files::text::Extractor {
+        let extractor = myctx_search::text::Extractor {
             embeddings: embeddings_on,
         };
         jobs.spawn(extractor.run(pools.clone(), self.blobs.clone(), shutdown.clone()));
@@ -1855,7 +1855,7 @@ async fn cmd_upsert_source(args: UpsertSourceArgs) -> Result<()> {
     )]
     let caller = Caller::new(owner_user_id, EffectiveScopes::console_full(), "sync-cli")
         .with_reason("myctx upsert-source");
-    let existing = list_user_sources(&pools, &caller)
+    let existing = list_user_sources(&Connections::new(pools.clone()), &caller)
         .await
         .map_err(|e| anyhow::anyhow!("{e}"))?
         .into_iter()

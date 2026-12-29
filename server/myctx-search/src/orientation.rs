@@ -1,15 +1,15 @@
 //! What an assistant needs to know first: who the person is, and what there is.
 use std::collections::HashMap;
 
-use myctx_caller::{Caller, ServiceError};
-use myctx_core::db::DbPools;
-use myctx_store::circles::{CircleMemberRow, load_members_by_circle};
-use myctx_store::{
+use myctx_access::circles::{CircleMemberRow, load_members_by_circle};
+use myctx_access::{
     MemberOrder, MyCircleRow, WhoamiRow, load_my_circles, load_my_levels, load_whoami,
     only_selected_in_tx,
 };
+use myctx_caller::{Caller, ServiceError};
 use myctx_types::{CircleName, RecordLevel};
 
+use crate::Search;
 use crate::documents::catalog::{
     CatalogRow, ExpiringDocumentRow, PrefixSummary, RecentDocumentRow, load_catalog,
     load_expiring_soon, load_prefixes_in_tx, load_recent_documents,
@@ -34,7 +34,7 @@ pub struct Orientation {
 
 /// `space` narrows the tags, prefixes and records. With a `recent_limit` of zero there are no recent documents.
 pub async fn orientation(
-    pools: &DbPools,
+    Search { pools, .. }: &Search,
     caller: &Caller,
     space: Option<&str>,
     tag_limit: u32,

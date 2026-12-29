@@ -1,13 +1,11 @@
 //! `manage_assistant`: what the person can also do under Assistants and Account in the console. Changes and data need
 //! their click. Another assistant is named only by its ID, so nobody can guess which ones there are.
-use myctx_caller::{AuthUser, Caller, ErrorCode, ServiceError};
+use myctx_access::agents::{AgentDirectoryEntry, calling_assistant};
+use myctx_access::approvals::{Approval, Approvals, RecordRead};
+use myctx_caller::{AuthUser, ErrorCode, ServiceError};
 use myctx_oauth::audit::list_user_sign_ins;
-use myctx_store::agents::directory;
-use myctx_store::approvals::{Approval, RecordRead, approvals_by_agent, record_reads};
-use myctx_store::requests::{as_person, calling_assistant};
-use myctx_types::{
-    AUDIT_ACTOR_UI, AgentId, AssistantAction, AuthScope, CircleName, NewLimits, RecordUuid,
-};
+use myctx_requests::{take_assistants, take_reads};
+use myctx_types::{AUDIT_ACTOR_UI, AgentId, AssistantAction, AuthScope, CircleName, NewLimits};
 use rmcp::model::CallToolResult;
 
 use super::{
@@ -43,7 +41,7 @@ pub async fn manage_assistant(
     )?;
     if input.action == ManageAssistantAction::SignOut {
         // This ends the session of the person too, and needs a new sign-in. So they do it there.
-        let base = deps.config.server.public_base_url_trimmed();
+        let base = &deps.options.public_base_url;
         return json_success(&SignOutOutput {
             console_url: format!("{base}/?tab=auth"),
             next_step: "Give the person this link. They can end single sessions there or sign out everywhere.",
@@ -65,7 +63,7 @@ pub async fn manage_assistant(
             ),
         "Only `set_access` and `end_approvals` take `assistant`.",
     )?;
-    let (own, selected_only) = calling_assistant(&deps.pools, &auth.caller).await?;
+    let (own, selected_only) = calling_assistant(&deps.access, &auth.caller).await?;
     let record = input
         .record_id
         .as_deref()
@@ -110,53 +108,57 @@ pub async fn manage_assistant(
         }
     };
     ask_person(deps, auth, &input.reason, None, &action).await?;
-    #[expect(clippy::disallowed_methods, reason = "the person allowed this")]
-    let person = as_person(&auth.caller);
-    // The data first, so that a failed read does not use up the answer.
+    let caller = auth.caller.with_reason(input.reason.clone());
+    // `None` if this answer was used already.
     let data = match &action {
-        AssistantAction::ListReads { ids: [id] } => reads(deps, &person, *id).await?,
-        AssistantAction::ListSignIns => sign_ins(deps, auth).await?,
-        AssistantAction::ListAssistants => list(deps, &person, &own, selected_only).await?,
-        _ => already_done()?,
+        AssistantAction::ListReads { ids: [id] } => take_reads(&deps.requests, &caller, *id)
+            .await?
+            .map(reads)
+            .transpose()?,
+        AssistantAction::ListAssistants => {
+            let only = selected_only.then_some(&own);
+            take_assistants(&deps.requests, &caller, only, SHOWN_APPROVALS)
+                .await?
+                .map(|found| list(found, &own))
+                .transpose()?
+        }
+        _ => {
+            // The data first, so that a failed read does not use up the answer.
+            let data = match &action {
+                AssistantAction::ListSignIns => sign_ins(deps, auth).await?,
+                _ => already_done()?,
+            };
+            taken(deps, auth, &input.reason, &action)
+                .await?
+                .then_some(data)
+        }
     };
-    if !taken(deps, auth, &input.reason, &action).await? {
-        return Err(ServiceError::tool(
+    data.ok_or_else(|| {
+        ServiceError::tool(
             ErrorCode::PersonRequired,
             "You got the answer to this already. Repeat the call to ask the person again.",
-        ));
-    }
-    Ok(data)
+        )
+    })
 }
 
-async fn list(
-    deps: &ToolDeps,
-    person: &Caller,
+fn list(
+    found: Vec<(AgentDirectoryEntry, Approvals)>,
     own: &AgentId,
-    only_own: bool,
 ) -> Result<CallToolResult, ServiceError> {
-    let mut agents = directory(&deps.pools, person).await?;
-    agents.retain(|agent| !only_own || agent.id == *own);
-    let ids: Vec<AgentId> = agents.iter().map(|agent| agent.id.clone()).collect();
-    let mut allowed = approvals_by_agent(&deps.pools, person, &ids, Some(SHOWN_APPROVALS))
-        .await?
-        .into_iter();
-    let assistants = agents
+    let assistants = found
         .into_iter()
-        .map(|agent| {
-            let allowed = allowed.next().unwrap_or_default();
-            AssistantOutput {
-                you: agent.id == *own,
-                id: agent.id,
-                name: agent.name,
-                last_seen: agent.seen,
-                document_level: agent.documents,
-                file_level: agent.files,
-                selected_only: agent.selected,
-                circles: agent.circles,
-                record_ids: agent.records,
-                approvals: allowed.approvals.into_iter().map(Into::into).collect(),
-                approvals_total: allowed.total,
-            }
+        .map(|(agent, allowed)| AssistantOutput {
+            you: agent.id == *own,
+            id: agent.id,
+            name: agent.name,
+            last_seen: agent.seen,
+            document_level: agent.documents,
+            file_level: agent.files,
+            selected_only: agent.selected,
+            circles: agent.circles,
+            record_ids: agent.records,
+            approvals: allowed.approvals.into_iter().map(Into::into).collect(),
+            approvals_total: allowed.total,
         })
         .collect();
     json_success(&AssistantsOutput { assistants })
@@ -173,13 +175,8 @@ impl From<Approval> for ApprovalOutput {
     }
 }
 
-async fn reads(
-    deps: &ToolDeps,
-    person: &Caller,
-    id: RecordUuid,
-) -> Result<CallToolResult, ServiceError> {
-    let reads = record_reads(&deps.pools, person, id)
-        .await?
+fn reads(found: Vec<RecordRead>) -> Result<CallToolResult, ServiceError> {
+    let reads = found
         .into_iter()
         .map(|read| ReadOutput {
             read_at: read.read_at,
@@ -202,7 +199,7 @@ fn reader(read: RecordRead) -> Option<String> {
 }
 
 async fn sign_ins(deps: &ToolDeps, auth: &AuthUser) -> Result<CallToolResult, ServiceError> {
-    let sign_ins = list_user_sign_ins(&deps.pools, auth.caller.user_id(), SHOWN_SIGN_INS)
+    let sign_ins = list_user_sign_ins(&deps.sign_ins, auth.caller.user_id(), SHOWN_SIGN_INS)
         .await?
         .into_iter()
         .map(|entry| SignInOutput {

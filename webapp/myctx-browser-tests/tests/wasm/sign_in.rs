@@ -9,7 +9,7 @@ use myctx_browser_tests::fixtures::{
     empty_overview, signed_in_me, signed_out_me,
 };
 use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
-use myctx_wire::auth::ConsoleFlashError;
+use myctx_console_api::auth::ConsoleFlashError;
 use serde_json::json;
 use sha2::{Digest as _, Sha384};
 
@@ -41,7 +41,7 @@ fn fingerprint_asset(prefix: &str, ext: &str, bytes: Vec<u8>) -> FingerprintedAs
     }
 }
 
-/// Mirror `server/myctx-http/src/routes/assets.rs` single-module SRI bootstrap using the real
+/// Mirror `server/myctx-routes/src/routes/assets.rs` single-module SRI bootstrap using the real
 /// `webapp/myctx-console/dist/` build artifacts.
 fn build_single_module_assets(env: &WasmTestEnv) -> Result<SingleModuleAssets> {
     let dist = env.dist_dir();

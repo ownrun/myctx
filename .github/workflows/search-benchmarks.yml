@@ -8,8 +8,8 @@ on:
       - "database/sql/rules/**"
       - "domain/myctx-types/src/content/search.rs"
       - "server/myctx-search/**"
-      - "server/myctx-store/src/documents.rs"
-      - "server/myctx-store/src/documents/**"
+      - "server/myctx-records/src/documents.rs"
+      - "server/myctx-records/src/documents/**"
       - "server/myctx-api-tests/benches/**"
   # Pull requests can read caches from main but not from each other. This saves one with the dependencies.
   push:

@@ -3,12 +3,12 @@ use std::sync::atomic::Ordering;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_types::{RecordKind, RecordUuid, SpaceName};
-use myctx_wire::content::{
-    AttachedRecordView, ContentDocumentDetailResponse, ContentDocumentMutationRequest,
+use myctx_console_api::content::{
+    AttachedRecordView, ChangeRecordsRequest, ContentDocumentDetailResponse,
 };
+use myctx_types::{RecordKind, RecordUuid, SpaceName};
 
-use super::super::access::{AlsoFiles, as_shown};
+use super::super::access::{AlsoFiles, shown};
 use super::super::delete::RecordToDelete;
 use super::model::DocPanel;
 use crate::api::{ApiClientError, ConsoleApi};
@@ -58,7 +58,7 @@ pub(super) fn ReaderTopbarAndConfirm(
     let on_open_palette = shell.on_open_palette;
 
     let link_copy = CopyFeedback::new();
-    // The files that are archived or restored with the document.
+    // The files that the person archives or restores too.
     let also = RwSignal::new(Vec::<AttachedRecordView>::new());
 
     let copy_permalink = Callback::new(move |()| {
@@ -126,18 +126,21 @@ pub(super) fn ReaderTopbarAndConfirm(
             return;
         };
         let is_archived = doc.archived_at.is_some();
-        let req = ContentDocumentMutationRequest {
-            expected_revision: doc.revision,
-            also: as_shown(also),
-            reason,
-        };
+        let ticked = also.get_untracked();
         set_lifecycle_busy.set(true);
         spawn_local(async move {
-            let res = if is_archived {
-                client.restore_document(id, &req).await
-            } else {
-                client.archive_document(id, &req).await
+            let (ids, expected_revisions) = shown((id, doc.revision), &ticked);
+            let req = ChangeRecordsRequest {
+                ids,
+                expected_revisions,
+                reason,
             };
+            let res = if is_archived {
+                client.restore_records(&req)
+            } else {
+                client.archive_records(&req)
+            }
+            .await;
             if !alive_tok.load(Ordering::Acquire) {
                 if let Err(err) = res {
                     if err.requires_auth_redirect() {
@@ -579,6 +582,7 @@ pub(super) fn ReaderTopbarAndConfirm(
                                         legend=if archived { "Restore its files too" } else { "Archive its files too" }
                                         keep=if archived { |found| found.archived } else { |found| !found.archived }
                                         also=also
+                                        busy=lifecycle_busy
                                         on_auth_err=on_auth_err
                                     />
                                 </div>

@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_wire::content::{ContentDocumentsResponse, DocumentsQuery};
+use myctx_console_api::content::{ContentDocumentsResponse, DocumentsQuery};
 
 use crate::api::{ApiClientError, ConsoleApi};
 
@@ -38,7 +38,7 @@ impl SearchPreviewHandle {
         let state_bg = state.clone();
         let req = DocumentsQuery {
             q: Some(query.clone()),
-            sort: Some(myctx_wire::content::DocumentSortOrder::Relevance),
+            sort: Some(myctx_console_api::content::DocumentSortOrder::Relevance),
             offset: Some(0),
             ..DocumentsQuery::default()
         };

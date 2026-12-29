@@ -13,7 +13,6 @@ use myctx_config::{
     verify_s3_credentials_file_modes,
 };
 use myctx_core::db::DbPools;
-use myctx_http::oauth::oauth_options;
 use myctx_keyfiles::ParsedIdentities;
 use myctx_oauth::probe_oidc_provider_discovery_and_jwks;
 use myctx_options::pools::pool_options;
@@ -21,6 +20,7 @@ use myctx_options::stores;
 use myctx_types::StoreName;
 use secrecy::ExposeSecret as _;
 
+use crate::options::oauth_options;
 use crate::self_check::boot_self_check;
 
 /// Outcome of one diagnostic check in `myctx doctor`.

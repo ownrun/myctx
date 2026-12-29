@@ -117,7 +117,7 @@ and talks to it over HTTP. The server contains its finished files and sends them
 | `myctx-transfers` | How do the bytes of a file get in and out? | Encryption and S3. Where a file may go: it asks `myctx-records` | Uploads, downloads and file links in `myctx-files` |
 | `myctx-search` | How do I find it? This includes the lists of documents and files | How it is changed | Search, lists and embeddings in `myctx-store` |
 | `myctx-plugins` | Which systems is a person connected to, and what goes in and out? | Any single system | What all systems have in common in `myctx-sources` |
-| `myctx-requests` | How is a change made that the person allowed with one click? | How the change itself works: it asks the service | `requests.rs` in `myctx-store` |
+| `myctx-requests` | How is a change made that the person allowed with one click? | How the change itself works: it asks the service | New. [#388](https://github.com/ownrun/myctx/pull/388) added it as `requests.rs` in `myctx-store` |
 | `myctx-routes` | What does the server do for each web address, except `/mcp`? | SQL, keys, secrets | `myctx-http` |
 | `myctx-mcp` | What can an assistant do? | SQL, keys, secrets | `myctx-mcp` |
 | `myctx-server` | What runs, and with which settings? | Owner rights | `build_app`, the jobs, the worker and commands that act for a person, in `myctx` |
@@ -194,8 +194,8 @@ signature with whose rights it runs:
 | `OwnerTx` | The owner. The access rules do not apply | Only `myctx-admin` |
 
 - **Few places create a `Caller`:** `myctx-auth` after a sign-in, `myctx-transfers` for a file link,
-  `myctx-requests` for what a person allowed, and the jobs of the server, marked as background
-  work. Clippy refuses it anywhere else.
+  `myctx-requests` for what a person allowed, and to try a change and undo it before it asks them,
+  and the jobs of the server, marked as background work. Clippy refuses it anywhere else.
 - **A surface opens no transaction.** What must happen together is one function of one
   service. A request may call several services one after the other.
 - **Another service takes part with a borrowed `UserTx`.** For example, `myctx-transfers`
@@ -333,8 +333,8 @@ A small public API shows that a border is right. Everything else is private.
 | `myctx-server`, `myctx-routes`, `myctx-mcp` | One function each: run it, or build its router |
 | `myctx-admin` | One function for each command |
 | `myctx-auth` | Sign in, sign out, check a token, look up a person. Each check returns a `Caller` |
-| `myctx-access` | Share, stop sharing, move to another space, circles, limits of an assistant, ask for and answer an approval |
-| `myctx-records` | Open, save, attach, archive, restore and delete by ID. Open and save also by `external_key` |
+| `myctx-access` | Share, stop sharing, move to another space, circles, limits of an assistant, ask for and answer an approval, keep the requests for one click and their answers |
+| `myctx-records` | Open, save, attach, archive, restore and delete by ID. Open and save also by `external_key`. Make a record sensitive |
 | `myctx-transfers` | Start, continue and finish an upload, open a file, create a file link |
 | `myctx-search` | Find, list, and the job that keeps the index |
 | `myctx-plugins` | Connect, browse, import, and the job that syncs |
@@ -350,8 +350,13 @@ A small public API shows that a border is right. Everything else is private.
 | `myctx-keyfiles`, `myctx-outbound` | Load a key file. Resolve an address, or refuse it |
 
 **A service has two kinds of functions.** Those for the surfaces take a `Caller` and open their own
-transaction. Those for other services take a `UserTx`. A surface cannot create one, so it cannot
-call them.
+transaction. Only a sign-in and a file link start without one, because they find out who calls.
+Those for other services take a `UserTx`. A surface cannot create one, so it cannot call them.
+
+**A surface holds one value for each service**, such as `Records`, and passes it to the functions of that
+service. The connection to the database is a private field of it. Rust lets anybody call the methods of a value
+that they hold, also without a dependency on its crate, so a private field is what stops a surface. The test
+of `crates.toml` refuses a service with a public field or function that hands the connection out.
 
 ## 3. Where does it go?
 
@@ -379,9 +384,9 @@ way, on 2026-12-28:
   other. Only the crates hide it.
 - **Search can be a crate** if all of it is above the records and the transfers. With embeddings alone there is
   a cycle.
-- **Access can be separate from records.** The list of files to share goes to the
-  records, and a few small types move down. Moving a record to another space stays with access,
-  because it changes who can see it.
+- **Access can be separate from records.** Moving a record to another space stays with access,
+  because it changes who can see it. So does the list of files that a person or circle cannot see.
+  A few small types move down, such as the details of a version conflict to `myctx-caller`.
 - **`myctx-files` does four jobs.** Only moving the bytes stays in `myctx-transfers`. Where a file
   may go and adding it as a record go to `myctx-records`. Reading its text for search goes to
   `myctx-search`. It also encrypts large uploads itself and calls S3. That goes to `myctx-blobs`.

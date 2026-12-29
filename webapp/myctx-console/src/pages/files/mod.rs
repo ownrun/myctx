@@ -12,9 +12,9 @@ use std::time::Duration;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use myctx_console_api::auth::UploadCapabilitiesView;
+use myctx_console_api::content::{ContentOverviewResponse, FileListEntry, RecordRef};
 use myctx_types::{SpaceName, UserId};
-use myctx_wire::auth::UploadCapabilitiesView;
-use myctx_wire::content::{ContentOverviewResponse, FileListEntry, RecordRef};
 
 pub use self::model::FilesFilter;
 pub use self::page::FilePageView;

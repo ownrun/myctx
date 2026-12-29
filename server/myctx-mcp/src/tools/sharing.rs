@@ -1,11 +1,12 @@
-use myctx_caller::{AuthUser, Caller, ErrorCode, ServiceError};
-use myctx_store::MemberOrder;
-use myctx_store::circles::{
-    self as circles_domain, AddDocumentMemberParams, CircleDetail, CircleDetailOptions,
-    InviteCircleMemberParams, LinkDocumentCircleParams, RecordCounts,
+use myctx_access::MemberOrder;
+use myctx_access::circles as circles_domain;
+use myctx_access::circles::{
+    AddDocumentMemberParams, CircleDetail, CircleDetailOptions, InviteCircleMemberParams,
+    LinkDocumentCircleParams, RecordCounts,
 };
-use myctx_store::documents::links::{delete_document_link, upsert_document_link};
-use myctx_store::sharing::{share_records, unshare_records};
+use myctx_access::sharing::{share_records, unshare_records};
+use myctx_caller::{AuthUser, Caller, ErrorCode, ServiceError};
+use myctx_records::documents::links::{delete_document_link, upsert_document_link};
 use myctx_types::{
     AssistantAction, AuditReason, AuthScope, CircleName, LinkRelation, RecordUuid, ShareWith,
     ShortDescription, UnshareWith,
@@ -146,7 +147,7 @@ async fn change_circle(
                 "`member` and `role` are not valid for `action: \"create\"`.",
             )?;
             let detail = circles_domain::create_circle(
-                &deps.pools,
+                &deps.access,
                 &caller,
                 circle,
                 description.unwrap_or_default(),
@@ -166,7 +167,7 @@ async fn change_circle(
                 "Provide `description` and/or `auto_co_own` for `action: \"update\"`.",
             )?;
             let detail = circles_domain::update_circle(
-                &deps.pools,
+                &deps.access,
                 &caller,
                 circle,
                 description,
@@ -188,7 +189,7 @@ async fn change_circle(
                 ),
             )?;
             let detail = circles_domain::set_circle_archived(
-                &deps.pools,
+                &deps.access,
                 &caller,
                 circle,
                 action == ManageCircleAction::Archive,
@@ -210,7 +211,7 @@ async fn change_circle(
             };
             let detail = if action == ManageCircleAction::AddMember {
                 circles_domain::invite_circle_member(
-                    &deps.pools,
+                    &deps.access,
                     &caller,
                     InviteCircleMemberParams {
                         circle,
@@ -224,7 +225,7 @@ async fn change_circle(
                 .await?
             } else {
                 circles_domain::set_circle_member_role(
-                    &deps.pools,
+                    &deps.access,
                     &caller,
                     circle,
                     member,
@@ -250,7 +251,7 @@ async fn change_circle(
                 "Use `action: \"leave\"` to leave a circle yourself.",
             )?;
             let removed = circles_domain::remove_circle_member(
-                &deps.pools,
+                &deps.access,
                 &caller,
                 circle,
                 member,
@@ -268,7 +269,7 @@ async fn change_circle(
                     || role.is_some(),
                 "`description`, `auto_co_own`, `member`, and `role` are not valid for `action: \"leave\"`.",
             )?;
-            let left = circles_domain::leave_circle(&deps.pools, &caller, circle).await?;
+            let left = circles_domain::leave_circle(&deps.access, &caller, circle).await?;
             ManageCircleOutput {
                 circle: left.name.into_inner(),
                 action: act,
@@ -293,8 +294,14 @@ async fn share_many(
     ids: Vec<RecordUuid>,
     with: ShareWith,
 ) -> Result<ShareManyOutput, ServiceError> {
-    let already =
-        share_records(&deps.pools, caller, ids.clone(), with, SENSITIVE_IS_REFUSED).await?;
+    let already = share_records(
+        &deps.access,
+        caller,
+        ids.clone(),
+        with,
+        SENSITIVE_IS_REFUSED,
+    )
+    .await?;
     Ok(ShareManyOutput {
         action,
         ids,
@@ -311,7 +318,7 @@ async fn unshare_many(
     ids: Vec<RecordUuid>,
     with: UnshareWith,
 ) -> Result<ShareManyOutput, ServiceError> {
-    let not_shared = unshare_records(&deps.pools, caller, ids.clone(), with).await?;
+    let not_shared = unshare_records(&deps.access, caller, ids.clone(), with).await?;
     Ok(ShareManyOutput {
         action,
         ids,
@@ -440,7 +447,7 @@ async fn change_access(
                 ));
             };
             circles_domain::add_document_member(
-                &deps.pools,
+                &deps.access,
                 &caller,
                 AddDocumentMemberParams {
                     document_id,
@@ -463,7 +470,7 @@ async fn change_access(
                 ));
             };
             circles_domain::set_document_member_role(
-                &deps.pools,
+                &deps.access,
                 &caller,
                 document_id,
                 member,
@@ -486,7 +493,7 @@ async fn change_access(
                 "Use `action: \"leave\"` to leave a document yourself.",
             )?;
             circles_domain::remove_document_member(
-                &deps.pools,
+                &deps.access,
                 &caller,
                 document_id,
                 member,
@@ -503,7 +510,7 @@ async fn change_access(
                 "Omit `member`, `role`, `circle`, and `access` for `action: \"leave\"`.",
             )?;
             circles_domain::leave_document(
-                &deps.pools,
+                &deps.access,
                 &caller,
                 document_id,
                 MemberOrder::UsernameAsc,
@@ -521,7 +528,7 @@ async fn change_access(
             )?;
             let link_access = access.unwrap_or(CircleLinkAccess::Write);
             circles_domain::link_document_circle(
-                &deps.pools,
+                &deps.access,
                 &caller,
                 LinkDocumentCircleParams {
                     document_id,
@@ -545,7 +552,7 @@ async fn change_access(
                 ));
             };
             circles_domain::set_document_circle_access(
-                &deps.pools,
+                &deps.access,
                 &caller,
                 document_id,
                 circle,
@@ -564,7 +571,7 @@ async fn change_access(
                 "`circle` is required for `action: \"unlink_circle\"`.",
             )?;
             circles_domain::unlink_document_circle(
-                &deps.pools,
+                &deps.access,
                 &caller,
                 document_id,
                 circle,
@@ -624,9 +631,16 @@ pub async fn manage_record_links(
 
     let output = match action {
         ManageRecordLinksAction::Link => {
-            let saved =
-                upsert_document_link(&deps.pools, &caller, from_id, to_id, relation, note, false)
-                    .await?;
+            let saved = upsert_document_link(
+                &deps.records,
+                &caller,
+                from_id,
+                to_id,
+                relation,
+                note,
+                false,
+            )
+            .await?;
             ManageRecordLinksOutput {
                 action: action.as_str(),
                 from_id: saved.from_id,
@@ -639,7 +653,7 @@ pub async fn manage_record_links(
         }
         ManageRecordLinksAction::Unlink => {
             delete_document_link(
-                &deps.pools,
+                &deps.records,
                 &caller,
                 from_id,
                 to_id,

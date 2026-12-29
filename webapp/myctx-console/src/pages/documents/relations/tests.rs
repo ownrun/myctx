@@ -1,6 +1,6 @@
+use myctx_console_api::Timestamp;
+use myctx_console_api::content::{DocumentLinkDirection, RelatedDocumentKind, RelatedDocumentView};
 use myctx_types::RecordUuid;
-use myctx_wire::Timestamp;
-use myctx_wire::content::{DocumentLinkDirection, RelatedDocumentKind, RelatedDocumentView};
 use uuid::Uuid;
 
 use super::model::{group_related_documents, relation_label};

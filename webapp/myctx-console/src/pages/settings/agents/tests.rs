@@ -1,8 +1,8 @@
 use std::time::Duration;
 
+use myctx_console_api::agents::{AgentRecordView, RecordKind, RecordLevel};
+use myctx_console_api::circles::AclRole;
 use myctx_types::{AuthScope, RecordPrefix, SpaceName, StoredOidcIssuer};
-use myctx_wire::agents::{AgentRecordView, RecordKind, RecordLevel};
-use myctx_wire::circles::AclRole;
 use uuid::Uuid;
 
 use super::*;

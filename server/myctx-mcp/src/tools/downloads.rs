@@ -2,9 +2,8 @@
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use myctx_caller::{AuthUser, Caller, ServiceError};
-use myctx_files::download::find_contents;
-use myctx_files::text::{NoText, read_text};
-use myctx_store::files::FileContents;
+use myctx_records::files::FileContents;
+use myctx_search::text::{NoText, read_text};
 use myctx_types::{FileStorageKind, RecordUuid};
 use rmcp::model::ContentBlock;
 
@@ -19,7 +18,7 @@ pub(super) async fn text_page(
     file: &FileContents,
     offset: u32,
 ) -> Result<FileTextOutput, ServiceError> {
-    let text = match read_text(&deps.pools, &deps.blobs, caller, file).await? {
+    let text = match read_text(&deps.search, &deps.blobs, caller, file).await? {
         Ok(text) => text,
         Err(text_skipped_reason) => {
             return Ok(FileTextOutput::Skipped {
@@ -52,10 +51,12 @@ pub(super) async fn download(
     file: &FileContents,
     inline_image: bool,
 ) -> Result<(DownloadInfo, Option<ContentBlock>), ServiceError> {
-    let base = deps.config.server.public_base_url_trimmed();
+    let base = &deps.options.public_base_url;
     let (token, download_expires_at) = match file.storage() {
         FileStorageKind::Blob => {
-            let (tok, exp) = myctx_files::FileLinks::new(&deps.pools, &deps.config.files)
+            let (tok, exp) = deps
+                .transfers
+                .links()
                 .mint_download(file.version_id, auth.db_role.clone(), &auth.caller)
                 .await?;
             (Some(tok), Some(exp))
@@ -67,29 +68,31 @@ pub(super) async fn download(
     let mut skipped_reason: Option<&'static str> = None;
 
     if inline_image {
-        let max_bytes = deps.config.files.max_inline_image_bytes;
-        if !deps.config.files.allow_inline_images {
+        let max_bytes = deps.options.max_inline_image_bytes;
+        if !deps.options.allow_inline_images {
             skipped_reason = Some("disabled_by_config");
         } else if !INLINE_IMAGE_MIME_TYPES.contains(&file.mime_type.as_str()) {
             skipped_reason = Some("mime_not_inlineable");
         } else if file.size_bytes().is_some_and(|sz| sz > max_bytes as u64) {
             skipped_reason = Some("exceeds_inline_image_limit");
         } else {
-            let bytes_opt =
-                match find_contents(&deps.pools, &deps.blobs, &auth.caller, file.version_id).await?
-                {
-                    Some(contents) => {
-                        let bytes = contents.read_all(max_bytes as u64).await?;
-                        if bytes.is_none() {
-                            skipped_reason = Some("exceeds_inline_image_limit");
-                        }
-                        bytes
+            let bytes_opt = match deps
+                .transfers
+                .find_contents(&deps.blobs, &auth.caller, file.version_id)
+                .await?
+            {
+                Some(contents) => {
+                    let bytes = contents.read_all(max_bytes as u64).await?;
+                    if bytes.is_none() {
+                        skipped_reason = Some("exceeds_inline_image_limit");
                     }
-                    None => {
-                        skipped_reason = Some("external_uri_only");
-                        None
-                    }
-                };
+                    bytes
+                }
+                None => {
+                    skipped_reason = Some("external_uri_only");
+                    None
+                }
+            };
 
             if let Some(bytes) = bytes_opt {
                 let encoded = BASE64_STANDARD.encode(&bytes);

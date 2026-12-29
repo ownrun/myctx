@@ -1,6 +1,6 @@
+use myctx_console_api::Timestamp;
+use myctx_console_api::content::{ContentDocumentDetailResponse, UpdateContentDocumentRequest};
 use myctx_types::{AuditReason, DocumentBody, RecordPrefix, RecordTitle, Tag, ValidationError};
-use myctx_wire::Timestamp;
-use myctx_wire::content::{ContentDocumentDetailResponse, UpdateContentDocumentRequest};
 use serde::{Deserialize, Serialize};
 
 use crate::ui::date_text;
@@ -688,8 +688,8 @@ fn same_tag_set(a: &[String], b: &[String]) -> bool {
 #[cfg(test)]
 mod tests {
     use anyhow::Context;
+    use myctx_console_api::Timestamp;
     use myctx_types::RecordUuid;
-    use myctx_wire::Timestamp;
 
     use super::*;
 
@@ -716,7 +716,7 @@ mod tests {
             updated_at: Timestamp::UNIX_EPOCH,
             archived_at: None,
             sensitive: false,
-            my_access: myctx_wire::content::AclRole::Owner,
+            my_access: myctx_console_api::content::AclRole::Owner,
             members: Vec::new(),
             circles: Vec::new(),
             files: Vec::new(),

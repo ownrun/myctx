@@ -47,7 +47,7 @@ jobs:
         run: cargo clippy -p myctx-blobs --locked -- -D warnings
 
       - name: Lint the crates shared with the console, for the browser
-        run: cargo clippy --target wasm32-unknown-unknown -p myctx-types -p myctx-wire --locked -- -D warnings
+        run: cargo clippy --target wasm32-unknown-unknown -p myctx-types -p myctx-console-api --locked -- -D warnings
 
       - name: Test the server without a database
         run: cargo test --workspace --exclude myctx-markdown --exclude myctx-console --exclude myctx-browser-tests --exclude myctx-api-tests --exclude myctx-database-tests --exclude myctx-e2e-tests --locked -- --nocapture
@@ -95,4 +95,4 @@ jobs:
       - name: Test the server with PostgreSQL
         env:
           MYCTX_TEST_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
-        run: cargo test --locked -p myctx -p myctx-api-tests -p myctx-core -p myctx-files -p myctx-search -p myctx-sources --test '*' -- --include-ignored --nocapture
+        run: cargo test --locked -p myctx -p myctx-api-tests -p myctx-core -p myctx-transfers -p myctx-search -p myctx-sources --test '*' -- --include-ignored --nocapture

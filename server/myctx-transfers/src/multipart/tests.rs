@@ -1,0 +1,235 @@
+use anyhow::{Context as _, Result};
+use myctx_blobs::test_helpers::{
+    test_encryption_options, test_s3_connection, test_s3_store_options,
+};
+use myctx_caller::{Caller, ErrorCode, ServiceError};
+use myctx_records::files::place::UploadPlace;
+use myctx_types::{
+    EffectiveScopes, GenerationCommitment, RecordLevel, RecordUuid, StoreId, UserId, Username,
+};
+use uuid::Uuid;
+
+use super::types::{compute_multipart_framing, is_definite_business_rejection};
+use super::*;
+use crate::error::{UploadError, UploadErrorCode};
+use crate::options::FileOptions;
+use crate::test_support::test_options;
+
+#[test]
+fn framing_matches_rfc_0006_r2_table_and_enforces_ceilings() -> Result<()> {
+    let options = FileOptions {
+        max_blob_bytes: 700 * 1024 * 1024 * 1024, // 700 GiB
+        max_proxied_chunks_per_part: 64,
+        ..test_options()
+    };
+
+    // Cloudflare R2, with 16 chunks in a part.
+    let commitment = GenerationCommitment::try_new("a".repeat(64))?;
+    let mut s3_r2 = test_s3_store_options(
+        test_s3_connection("https://s3.example.test", "test-bucket", "prod")?,
+        test_encryption_options(StoreId::now_v7(), &[&commitment], &[]),
+    );
+    s3_r2.chunks_per_part = 16;
+    assert_eq!(s3_r2.provider_max_chunks_per_part, 5114);
+
+    // 0-byte rejected with 400
+    let err_empty = compute_multipart_framing(0, &options, &s3_r2)
+        .err()
+        .context("0-byte must fail")?;
+    assert!(matches!(err_empty, ServiceError::BadRequest(_)));
+
+    // Exact 16 MiB (single-part MPU M=1) -> 16_778_016 B ciphertext
+    let f_16m = compute_multipart_framing(16 * 1_048_576, &options, &s3_r2)?;
+    assert_eq!(f_16m.chunks_per_part, 16);
+    assert_eq!(f_16m.part_size_bytes, 16_777_216);
+    assert_eq!(f_16m.total_parts, 1);
+    assert_eq!(f_16m.final_plaintext_bytes, 16_777_216);
+    assert_eq!(f_16m.final_chunks, 16);
+    assert_eq!(f_16m.expected_part_ciphertext_bytes(1), Some(16_778_016));
+    assert_eq!(f_16m.total_ciphertext_bytes, 16_778_016);
+
+    // 32 MiB + 1 byte (3 parts: P1=16 MiB, P2=16 MiB, P3=1 B)
+    let size_32m1 = 32 * 1_048_576 + 1;
+    let f_32m1 = compute_multipart_framing(size_32m1, &options, &s3_r2)?;
+    assert_eq!(f_32m1.chunks_per_part, 16);
+    assert_eq!(f_32m1.total_parts, 3);
+    assert_eq!(f_32m1.expected_part_plaintext_bytes(1), Some(16_777_216));
+    assert_eq!(f_32m1.expected_part_plaintext_bytes(2), Some(16_777_216));
+    assert_eq!(f_32m1.expected_part_plaintext_bytes(3), Some(1));
+    // Non-final parts MUST be 100% identical byte length (Cloudflare R2 invariant!)
+    assert_eq!(f_32m1.expected_part_ciphertext_bytes(1), Some(16_777_856));
+    assert_eq!(f_32m1.expected_part_ciphertext_bytes(2), Some(16_777_856));
+    // Final 1-byte part: 1 + 40 + 160 = 201 B
+    assert_eq!(f_32m1.expected_part_ciphertext_bytes(3), Some(201));
+    assert_eq!(
+        f_32m1.expected_part_ciphertext_bytes(1).unwrap_or(0)
+            + f_32m1.expected_part_ciphertext_bytes(2).unwrap_or(0)
+            + f_32m1.expected_part_ciphertext_bytes(3).unwrap_or(0),
+        f_32m1.total_ciphertext_bytes
+    );
+
+    // Dynamic K scaling above 156.25 GiB (10_000 * 16 MiB): 200 GiB -> K = 21 (<= 64)
+    let size_200g = 200 * 1024 * 1024 * 1024u64;
+    let f_200g = compute_multipart_framing(size_200g, &options, &s3_r2)?;
+    assert_eq!(f_200g.chunks_per_part, 21);
+    assert!(f_200g.total_parts <= 10_000);
+
+    // 625 GiB exact (10_000 * 64 MiB) -> K = 64 succeeds!
+    let size_625g = 10_000u64 * 64 * 1_048_576;
+    let f_625g = compute_multipart_framing(size_625g, &options, &s3_r2)?;
+    assert_eq!(f_625g.chunks_per_part, 64);
+    assert_eq!(f_625g.total_parts, 10_000);
+
+    // 625 GiB + 1 B requires K = 65 > max_proxied_chunks_per_part (64) -> 413!
+    let err_k = compute_multipart_framing(size_625g + 1, &options, &s3_r2)
+        .err()
+        .context("exceeding max_proxied_chunks_per_part must fail")?;
+    assert!(matches!(err_k, ServiceError::PayloadTooLarge(_)));
+
+    // Exceeding max_blob_bytes -> 413, far below the limit of the parts
+    let options = FileOptions {
+        max_blob_bytes: 100 * 1_048_576,
+        ..options
+    };
+    compute_multipart_framing(options.max_blob_bytes, &options, &s3_r2)?;
+    let err_max = compute_multipart_framing(options.max_blob_bytes + 1, &options, &s3_r2)
+        .err()
+        .context("exceeding max_blob_bytes must fail")?;
+    assert!(matches!(err_max, ServiceError::PayloadTooLarge(_)));
+
+    // Exceeding provider_max_object_bytes -> 413
+    let mut small_obj_s3 = s3_r2;
+    small_obj_s3.provider_max_object_bytes = 1024 * 1024;
+    let err_obj = compute_multipart_framing(1024 * 1024, &options, &small_obj_s3)
+        .err()
+        .context("ciphertext exceeding provider_max_object_bytes must fail")?;
+    assert!(matches!(err_obj, ServiceError::PayloadTooLarge(_)));
+    Ok(())
+}
+
+#[tokio::test]
+async fn in_process_lock_prevents_concurrent_same_upload_and_releases_cleanly() -> Result<()> {
+    let fixture = crate::test_support::local_files()?;
+    let svc = &fixture.state.transfers;
+
+    let upload_a = myctx_types::UploadUuid::now_v7();
+    let upload_b = myctx_types::UploadUuid::now_v7();
+    let g1 = svc
+        .try_acquire_in_process_lock(upload_a)
+        .context("first lock must succeed")?;
+    assert!(
+        svc.try_acquire_in_process_lock(upload_a).is_none(),
+        "second concurrent lock for same upload_id must fail"
+    );
+    let g_other = svc
+        .try_acquire_in_process_lock(upload_b)
+        .context("distinct upload_id must lock independently")?;
+    drop(g1);
+    assert!(
+        svc.try_acquire_in_process_lock(upload_a).is_some(),
+        "lock must be re-acquirable after drop"
+    );
+    drop(g_other);
+    Ok(())
+}
+
+#[tokio::test]
+#[expect(clippy::disallowed_methods, reason = "a caller of the test")]
+async fn init_upload_rejects_local_default_store_with_400_coded_error() -> Result<()> {
+    let fixture = crate::test_support::local_files()?;
+    let svc = &fixture.state.transfers;
+    assert!(!svc.is_s3_default_store());
+    assert_eq!(
+        svc.default_upload_cutoff_bytes(),
+        test_options().upload_cutoff_bytes
+    );
+
+    let caller = MultipartCaller {
+        caller: Caller::new(
+            UserId::from_non_nil(Uuid::now_v7())?,
+            EffectiveScopes::console_full(),
+            "console-ui",
+        ),
+        username: Username::parse("alice")?,
+        capability_token_hash: None,
+    };
+    let err = svc
+        .init_upload(
+            &caller,
+            MultipartInitInput {
+                place: UploadPlace::New {
+                    space: None,
+                    prefix: myctx_types::RecordPrefix::default(),
+                    sensitive: false,
+                    attach_to: None,
+                },
+                filename: "video.mp4".to_string(),
+                description: String::new(),
+                declared_mime_type: None,
+                total_size_bytes: 20 * 1_048_576,
+                expected_sha256: None,
+                reason: String::new(),
+            },
+        )
+        .await
+        .err()
+        .context("local store must reject multipart init")?;
+    assert!(matches!(
+        err,
+        UploadError::Coded {
+            code: UploadErrorCode::MultipartUnsupportedStore,
+            ..
+        }
+    ));
+
+    Ok(())
+}
+
+#[test]
+fn definite_business_rejection_never_treats_transient_db_errors_as_abortable() {
+    assert!(is_definite_business_rejection(&UploadError::coded(
+        UploadErrorCode::UploadAborted,
+        "aborted"
+    )));
+    assert!(is_definite_business_rejection(&UploadError::App(
+        ServiceError::Forbidden("no".to_string())
+    )));
+    assert!(is_definite_business_rejection(&UploadError::App(
+        ServiceError::Conflict("archived".to_string())
+    )));
+    assert!(is_definite_business_rejection(&UploadError::App(
+        ServiceError::tool(ErrorCode::DocumentArchived, "archived")
+    )));
+    assert!(!is_definite_business_rejection(&UploadError::App(
+        ServiceError::ServiceUnavailable("busy".to_string())
+    )));
+    assert!(!is_definite_business_rejection(&UploadError::App(
+        ServiceError::tool(ErrorCode::QueryTimeout, "timeout")
+    )));
+    assert!(!is_definite_business_rejection(&UploadError::App(
+        ServiceError::tool(ErrorCode::LockTimeout, "lock")
+    )));
+    // The person can give another approval while the contents wait.
+    assert!(!is_definite_business_rejection(&UploadError::App(
+        ServiceError::approval_required(&[RecordUuid::now_v7()], RecordLevel::Edit)
+    )));
+    assert!(!is_definite_business_rejection(&UploadError::App(
+        ServiceError::Internal(anyhow::anyhow!("boom"))
+    )));
+}
+
+#[test]
+fn upload_status_from_str_accepts_all_sql_states_and_rejects_unknown() -> Result<()> {
+    use myctx_types::MultipartUploadStatus;
+
+    MultipartUploadStatus::VARIANTS
+        .iter()
+        .try_for_each(|&expected| {
+            let parsed = expected.as_str().parse::<MultipartUploadStatus>()?;
+            assert_eq!(parsed, expected);
+            anyhow::Ok(())
+        })?;
+    assert!("cancelled".parse::<MultipartUploadStatus>().is_err());
+    assert!("".parse::<MultipartUploadStatus>().is_err());
+    Ok(())
+}

@@ -3,21 +3,21 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use myctx_browser_tests::fixtures::{
-    DEFAULT_TIMESTAMP, api_error, body_page, content_file_view, document_summary,
+    DEFAULT_TIMESTAMP, api_error, body_page, changed, content_file_view, document_summary,
     empty_circles_response, empty_documents_response, empty_files_response, empty_overview,
     file_detail, owner_member, record_ref, signed_in_me_builder, uploaded_file, utc_ts,
     version_conflict,
 };
 use myctx_browser_tests::{FilePayload, NameMatch, Page, RouteAction, RouteRequest, WasmTestEnv};
-use myctx_types::{
-    AclRole, CircleName, LinkRelation, RecordPrefix, RecordUuid, Username, VersionUuid,
-};
-use myctx_wire::OkResponse;
-use myctx_wire::auth::UploadCapabilitiesView;
-use myctx_wire::content::{
+use myctx_console_api::OkResponse;
+use myctx_console_api::auth::UploadCapabilitiesView;
+use myctx_console_api::content::{
     CannotSee, ContentDocumentDetailResponse, ContentDocumentLinkMutationResponse,
     ContentDocumentMutationResponse, ContentDocumentVersionsResponse, ContentVersionSummary,
     DeleteDocumentLinkResponse, DeleteRecordResponse, PreviewKind, VersionContentsView,
+};
+use myctx_types::{
+    AclRole, CircleName, LinkRelation, RecordPrefix, RecordUuid, Username, VersionUuid,
 };
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, Notify};
@@ -76,9 +76,11 @@ async fn answer(server: Shared, req: RouteRequest) -> Result<RouteAction> {
     let mut server = server.lock().await;
     let url = req.parsed_url()?;
     let id = server.file.id;
+    // Several records can be archived or deleted at once, so these paths have no ID.
     let action = url
         .path()
-        .trim_start_matches(&format!("/api/content/records/{id}"))
+        .trim_start_matches("/api/content/records")
+        .trim_start_matches(&format!("/{id}"))
         .to_string();
     if req.method == "GET" {
         return Ok(match action.as_str() {
@@ -110,7 +112,11 @@ async fn answer(server: Shared, req: RouteRequest) -> Result<RouteAction> {
         server.file.body = description;
         server.file.revision += 1;
     }
-    if let Some(expected) = body["expected_revision"].as_i64()
+    let expected = match &body["expected_revisions"] {
+        Value::Null => &body["expected_revision"],
+        several => &several[id.to_string()],
+    };
+    if let Some(expected) = expected.as_i64()
         && expected != i64::from(server.file.revision)
     {
         return Ok(RouteAction::json_status(
@@ -148,11 +154,11 @@ async fn answer(server: Shared, req: RouteRequest) -> Result<RouteAction> {
     Ok(match action.as_str() {
         "/archive" => {
             server.file.archived_at = Some(DEFAULT_TIMESTAMP);
-            RouteAction::json(mutation(&server.file))
+            RouteAction::json(changed(id, server.file.revision))
         }
         "/restore" => {
             server.file.archived_at = None;
-            RouteAction::json(mutation(&server.file))
+            RouteAction::json(changed(id, server.file.revision))
         }
         "/versions/1/restore" => {
             server.file.version += 1;
@@ -201,12 +207,14 @@ async fn open(page: &Page, file: ContentDocumentDetailResponse) -> Result<Shared
         .await?;
     page.route_json("**/api/content/files*", empty_files_response())
         .await?;
-    let shared = Arc::clone(&server);
-    page.route(format!("**/api/content/records/{id}*"), move |req| {
-        let shared = Arc::clone(&shared);
-        async move { RouteAction::from_result(answer(shared, req).await) }
-    })
-    .await?;
+    for path in [id.to_string().as_str(), "{archive,restore,delete}"] {
+        let shared = Arc::clone(&server);
+        page.route(format!("**/api/content/records/{path}*"), move |req| {
+            let shared = Arc::clone(&shared);
+            async move { RouteAction::from_result(answer(shared, req).await) }
+        })
+        .await?;
+    }
     page.goto(&env.url(&format!("/?file={id}"))).await?;
     Ok(server)
 }
@@ -596,14 +604,22 @@ async fn an_owner_archives_restores_and_deletes() -> Result<()> {
         .await?;
     page.wait_for_url(|url| url.query() == Some("tab=files"))
         .await?;
-    let sent: Vec<String> = server
-        .lock()
-        .await
+    let server = server.lock().await;
+    let id = server.file.id;
+    let sent: Vec<_> = server
         .sent
         .iter()
-        .map(|(what, _)| what.clone())
+        .map(|(what, body)| (what.as_str(), &body["ids"], &body["expected_revisions"]))
         .collect();
-    assert_eq!(sent, ["POST /archive", "POST /restore", "POST /delete"]);
+    let shown = |revision: i32| json!({ id.to_string(): revision });
+    assert_eq!(
+        sent,
+        [
+            ("POST /archive", &json!([id]), &shown(7)),
+            ("POST /restore", &json!([id]), &shown(8)),
+            ("POST /delete", &json!([id]), &shown(9)),
+        ]
+    );
     page.close().await
 }
 

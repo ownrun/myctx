@@ -1,30 +1,32 @@
 [workspace]
 members = [
   "domain/myctx-types",
-  "domain/myctx-wire",
+  "domain/myctx-console-api",
   "database/myctx-database",
   "database/myctx-database-tests",
   "e2e",
   "server/myctx",
   "server/myctx-admin",
+  "server/myctx-access",
   "server/myctx-api-tests",
   "server/myctx-blobs",
   "server/myctx-caller",
   "server/myctx-config",
   "server/myctx-core",
   "server/myctx-email",
-  "server/myctx-files",
-  "server/myctx-http",
   "server/myctx-keyfiles",
   "server/myctx-mcp",
   "server/myctx-oauth",
   "server/myctx-options",
   "server/myctx-outbound",
+  "server/myctx-records",
+  "server/myctx-requests",
+  "server/myctx-routes",
   "server/myctx-sealing",
   "server/myctx-search",
   "server/myctx-sources",
-  "server/myctx-store",
   "server/myctx-test-support",
+  "server/myctx-transfers",
   "webapp/myctx-browser-tests",
   "webapp/myctx-markdown",
   "webapp/myctx-console",
@@ -82,8 +84,6 @@ myctx-caller = { path = "server/myctx-caller" }
 myctx-config = { path = "server/myctx-config" }
 myctx-core = { path = "server/myctx-core" }
 myctx-email = { path = "server/myctx-email" }
-myctx-files = { path = "server/myctx-files" }
-myctx-http = { path = "server/myctx-http" }
 myctx-keyfiles = { path = "server/myctx-keyfiles" }
 myctx-mcp = { path = "server/myctx-mcp" }
 myctx-oauth = { path = "server/myctx-oauth" }
@@ -91,14 +91,18 @@ myctx-options = { path = "server/myctx-options" }
 myctx-outbound = { path = "server/myctx-outbound" }
 myctx-database = { path = "database/myctx-database" }
 myctx-database-tests = { path = "database/myctx-database-tests" }
+myctx-routes = { path = "server/myctx-routes" }
 myctx-sealing = { path = "server/myctx-sealing" }
 myctx-search = { path = "server/myctx-search" }
 myctx-sources = { path = "server/myctx-sources" }
-myctx-store = { path = "server/myctx-store" }
+myctx-access = { path = "server/myctx-access" }
+myctx-console-api = { path = "domain/myctx-console-api" }
+myctx-records = { path = "server/myctx-records" }
+myctx-requests = { path = "server/myctx-requests" }
 myctx-test-support = { path = "server/myctx-test-support" }
+myctx-transfers = { path = "server/myctx-transfers" }
 myctx-markdown = { path = "webapp/myctx-markdown" }
 myctx-types = { path = "domain/myctx-types" }
-myctx-wire = { path = "domain/myctx-wire" }
 mail-parser = "1"
 md-5 = "0.11"
 nutype = { version = "0.8", features = ["serde"] }

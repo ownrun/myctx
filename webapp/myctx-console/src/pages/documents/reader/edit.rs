@@ -4,10 +4,10 @@ use std::time::Duration;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_types::{RecordTitle, RecordUuid, Tag, UserId};
-use myctx_wire::content::{
+use myctx_console_api::content::{
     ContentDocumentDetailResponse, DocumentDetailQuery, UpdateContentDocumentRequest,
 };
+use myctx_types::{RecordTitle, RecordUuid, Tag, UserId};
 
 use super::model::{
     DocPanel, clear_local_draft, format_save_conflict_message, load_local_draft, save_local_draft,

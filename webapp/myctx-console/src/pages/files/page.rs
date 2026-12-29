@@ -2,13 +2,14 @@ mod details;
 mod documents;
 mod versions;
 
+use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use myctx_console_api::auth::UploadCapabilitiesView;
+use myctx_console_api::content::{ChangeRecordsRequest, ContentDocumentDetailResponse};
 use myctx_types::{RecordKind, RecordUuid, SpaceName, UserId, Username};
-use myctx_wire::auth::UploadCapabilitiesView;
-use myctx_wire::content::{ContentDocumentDetailResponse, ContentDocumentMutationRequest};
 use wasm_bindgen::JsCast;
 
 use self::details::DetailsForm;
@@ -220,9 +221,9 @@ fn FileDetails(
     let can_change = Memo::new(move |_| file.can_change());
     let is_owner = Memo::new(move |_| record.with(|record| record.my_access.is_owner()));
     let archived = Memo::new(move |_| record.with(|record| record.archived_at.is_some()));
-    let mutation = move || ContentDocumentMutationRequest {
-        expected_revision: record.with_untracked(|record| record.revision),
-        also: Vec::new(),
+    let mutation = move || ChangeRecordsRequest {
+        ids: vec![id],
+        expected_revisions: BTreeMap::from([(id, record.with_untracked(|record| record.revision))]),
         reason: None,
     };
 
@@ -288,7 +289,7 @@ fn FileDetails(
     let archive = move |_| {
         let req = mutation();
         file.run(
-            move |api| api.archive_document(id, &req),
+            move |api| api.archive_records(&req),
             "Archived. You find it among the archived files.",
             move |_| file.reload.run(()),
         );
@@ -296,7 +297,7 @@ fn FileDetails(
     let restore = move |_| {
         let req = mutation();
         file.run(
-            move |api| api.restore_document(id, &req),
+            move |api| api.restore_records(&req),
             "Restored.",
             move |_| file.reload.run(()),
         );

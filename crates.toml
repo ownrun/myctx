@@ -23,7 +23,7 @@ question = "Which values do the browser and the server share?"
 never_knows = "How the browser or the server works"
 uses = []
 
-[crates.myctx-wire]
+[crates.myctx-console-api]
 layer = "shared"
 question = "What do the console and the server send each other?"
 never_knows = "How either of them works"
@@ -70,7 +70,6 @@ layer = "database"
 question = "With whose rights does this run?"
 never_knows = "The web addresses and tools of the server"
 uses = ["myctx-caller", "myctx-keyfiles", "myctx-sealing", "myctx-types"]
-sql_exceptions."context.add_blob" = "Adds the contents of a file. This and its SQL belong to the crate of the files"
 sql_exceptions."context.reserve_embedding_bytes" = "Counts what embeddings use. This belongs next to the quotas"
 
 [crates.myctx-database]
@@ -91,44 +90,49 @@ uses = ["myctx-caller", "myctx-core", "myctx-outbound", "myctx-types"]
 owns = ["02_users"]
 sql_exceptions."context.observe_agent" = "Notes which assistant signed in. It should ask the crate of the assistants"
 
-[crates.myctx-store]
+[crates.myctx-access]
 layer = "service"
-question = "Which records are there, and who may open them?"
-never_knows = "Stored bytes, other systems, or how records are found"
+question = "Which people and assistants get access, and who decided it?"
+never_knows = "What a record says"
 uses = ["myctx-caller", "myctx-core", "myctx-types"]
-owns = [
-  "01_access",
-  "03_circles",
-  "04_records",
-  "05_sharing",
-  "06_links",
-  "07_history",
-  "08_files",
-  "09_agents",
-  "10_approvals",
-  "13_quotas",
-  "16_trash",
-]
+owns = ["01_access", "03_circles", "05_sharing", "09_agents", "10_approvals"]
+sql_exceptions."context.records" = "Moves a record to another space, because this changes who can see it. This stays"
+
+[crates.myctx-records]
+layer = "service"
+question = "What is there, and how does it change?"
+never_knows = "Stored bytes, other systems or lists"
+uses = ["myctx-access", "myctx-caller", "myctx-core", "myctx-types"]
+owns = ["04_records", "06_links", "07_history", "08_files", "13_quotas", "16_trash"]
+
+[crates.myctx-requests]
+layer = "service"
+question = "How is a change made that the person allowed with one click?"
+never_knows = "How the change itself works: it asks the service"
+uses = ["myctx-access", "myctx-caller", "myctx-core", "myctx-records", "myctx-types"]
 
 [crates.myctx-search]
 layer = "service"
 question = "How do I find it? This includes the lists of documents and files."
 never_knows = "How it is changed"
-uses = ["myctx-caller", "myctx-core", "myctx-keyfiles", "myctx-store", "myctx-types"]
+uses = [
+  "myctx-access",
+  "myctx-blobs",
+  "myctx-caller",
+  "myctx-core",
+  "myctx-keyfiles",
+  "myctx-records",
+  "myctx-transfers",
+  "myctx-types",
+]
 owns = ["11_search", "12_embeddings"]
 
-[crates.myctx-files]
+[crates.myctx-transfers]
 layer = "service"
 question = "How do the bytes of a file get in and out?"
-never_knows = "The web addresses and tools of the server"
-uses = ["myctx-blobs", "myctx-caller", "myctx-core", "myctx-store", "myctx-types"]
-exceptions.myctx-config = "Reads the settings of files and stores. It needs options of its own"
+never_knows = "How bytes are encrypted and stored, or where a file may go"
+uses = ["myctx-access", "myctx-blobs", "myctx-caller", "myctx-core", "myctx-records", "myctx-types"]
 owns = ["15_transfers"]
-sql_exceptions."context.add_record" = "Adds an uploaded file. It should ask the crate of the records"
-sql_exceptions."context.read_approved" = "Opens a sensitive file and notes it. It should ask the crate of the approvals"
-sql_exceptions."context.read_approved_pages" = "Reads the text of a sensitive file and notes it. It should ask the crate of the approvals"
-sql_exceptions."context.record_pages" = "Saves the text of a file for search. This belongs in the crate of the records"
-sql_exceptions."context.replace_file" = "Adds an uploaded version. It should ask the crate of the records"
 
 [crates.myctx-sources]
 layer = "service"
@@ -140,7 +144,9 @@ uses = [
   "myctx-core",
   "myctx-email",
   "myctx-outbound",
+  "myctx-records",
   "myctx-sealing",
+  "myctx-transfers",
   "myctx-types",
 ]
 exceptions.myctx-config = "Reads the settings of the sync. It needs options of its own"
@@ -153,40 +159,40 @@ sql_exceptions."context.save_record" = "Updates what it imported. It should ask 
 sql_exceptions."mcp.issue_setup_draft" = "Starts a new connection. The drafts belong in 14_sources.sql"
 sql_exceptions."mcp.take_setup_draft" = "Finishes a new connection. The drafts belong in 14_sources.sql"
 
-[crates.myctx-http]
+[crates.myctx-routes]
 layer = "surface"
 question = "What does the server do for each web address, except `/mcp`?"
 never_knows = "SQL, keys and stored secrets"
 uses = [
+  "myctx-access",
   "myctx-blobs",
   "myctx-caller",
-  "myctx-files",
+  "myctx-console-api",
   "myctx-oauth",
+  "myctx-records",
+  "myctx-requests",
   "myctx-search",
   "myctx-sources",
-  "myctx-store",
+  "myctx-transfers",
   "myctx-types",
-  "myctx-wire",
 ]
-exceptions.myctx-config = "Gets all settings with their secrets. It needs options of its own"
-exceptions.myctx-core = "Hands the pools and upload budgets to the services, until issue 396 gives these types of their own, and formats times"
 
 [crates.myctx-mcp]
 layer = "surface"
 question = "What can an assistant do?"
 never_knows = "SQL, keys and stored secrets"
 uses = [
+  "myctx-access",
   "myctx-blobs",
   "myctx-caller",
-  "myctx-files",
   "myctx-oauth",
+  "myctx-records",
+  "myctx-requests",
   "myctx-search",
   "myctx-sources",
-  "myctx-store",
+  "myctx-transfers",
   "myctx-types",
 ]
-exceptions.myctx-config = "Gets all settings with their secrets. It needs options of its own"
-exceptions.myctx-core = "Hands the pools to the services, until issue 396 gives these types of their own"
 
 [crates.myctx-config]
 layer = "assembly"
@@ -225,20 +231,23 @@ layer = "program"
 question = "What runs, and with which settings?"
 never_knows = "Which records a person may see"
 uses = [
+  "myctx-access",
   "myctx-admin",
   "myctx-blobs",
   "myctx-caller",
   "myctx-config",
   "myctx-core",
   "myctx-database",
-  "myctx-files",
-  "myctx-http",
   "myctx-keyfiles",
   "myctx-mcp",
   "myctx-oauth",
   "myctx-options",
+  "myctx-records",
+  "myctx-requests",
+  "myctx-routes",
   "myctx-search",
   "myctx-sources",
+  "myctx-transfers",
   "myctx-types",
 ]
 sql_exceptions."context.add_record" = "Only tries it without a person, to see that the database refuses"
@@ -255,7 +264,7 @@ uses = []
 layer = "browser"
 question = "What does a person see?"
 never_knows = "How the server works"
-uses = ["myctx-markdown", "myctx-types", "myctx-wire"]
+uses = ["myctx-console-api", "myctx-markdown", "myctx-types"]
 
 # Crates for tests may use any crate. No crate above may use them, except in its [dev-dependencies].
 [tests]

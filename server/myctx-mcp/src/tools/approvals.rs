@@ -1,6 +1,6 @@
 //! `create_approval_link`: ask the person for records that the assistant may not read or change.
+use myctx_access::approvals::ask_access;
 use myctx_caller::{AuthUser, ServiceError};
-use myctx_store::approvals::ask_access;
 use myctx_types::{AuditReason, AuthScope};
 use rmcp::model::CallToolResult;
 
@@ -33,8 +33,8 @@ pub async fn create_approval_link(
     )?;
     let why = AuditReason::try_new(&input.reason)?;
     let caller = auth.caller.with_reason(why.as_str().to_string());
-    let asked = ask_access(&deps.pools, &caller, &read, &edit, Some(why)).await?;
-    let base = deps.config.server.public_base_url_trimmed();
+    let asked = ask_access(&deps.access, &caller, &read, &edit, Some(why)).await?;
+    let base = &deps.options.public_base_url;
     json_success(&CreateApprovalLinkOutput {
         approval_url: asked
             .iter()

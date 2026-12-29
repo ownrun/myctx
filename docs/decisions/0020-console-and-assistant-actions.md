@@ -134,7 +134,7 @@ For everybody who can `write` the record, or in the space for something new.
 1. On a document, the person needs `write` there too.
 2. The person needs `read` on the other record. Only the first record counts as ordinary or sensitive.
 
-**Refused for assistants until something else is built:** detaching a sensitive file, and removing the import key of something sensitive or of a document with a
+**Refused for assistants until something else is built:** detaching a sensitive file, and changing or removing the import key of something sensitive or of a document with a
 sensitive file. The server uses both to find the original mail or scan. Once
 [it remembers by itself what it imported](0021-crate-layering.md#28-the-text-belongs-to-the-person), these are edits like the others.
 
@@ -236,7 +236,7 @@ For owners of the record.
 
 - P5 does not delete the files on a document. The page and `files_left_out` name them, and they can be named in the same call.
 - If the server is set to keep deleted records for 0 days, P5 is final. Then it is a **link** to the record.
-- P5 with `version` takes one ID, and only that earlier version goes to the trash. The answer has `purge_at`: until then an owner can restore it.
+- P5 with `version` takes one ID, and only that earlier version goes to the trash. The answer has `purge_at`: until then an owner can restore it. With 0 days it is final too.
 - For P7, `purge_at` is the date that the trash showed. The call fails if somebody restored the record and deleted it again since.
 - P7 is refused while another owner can still restore the record or that version. They have these days for it.
 
@@ -352,7 +352,7 @@ flowchart LR
   mails of one conversation, which become one document. Adding new replies to a saved conversation is an edit like W2, so a sensitive one needs an approval to edit.
 - `attachment_indices` works for one mail and uses the `index` from M3. `save_files` is about all attachments, or the PDF of Paperless.
 - `folder`, `from`, `since` and `before` work only for mailboxes. A plugin that cannot be reached is in the answer with its error.
-- `status` is `new`, `imported`, `archived` or `dismissed`. Deleting an imported record hides its item, as M10 does.
+- `status` is `new`, `imported`, `archived` or `dismissed`. Deleting an imported record hides its item: while the record is in the trash, an assistant does not see it at all (1). After that it is `dismissed`.
 - A page has a part of each plugin, and the cursor remembers the place in each of them.
 - The description of each tool starts with the words mailbox and Paperless, because many apps have plugins of their own. No action is called install or enable.
 
@@ -786,8 +786,8 @@ tool also has the standard hints of MCP. A tool that can change, replace or remo
 
 ## 7. What changes
 
-- **For assistants:** they load the list of tools again. Some apps do this by themselves, others need a new chat, or a refresh in their settings. Only an
-  assistant whose sign-in has no scopes but `sources:*` has to sign in again. Saved prompts and lists of allowed tools need the new names. Some calls that worked at once need a click now, also for something
+- **For assistants:** they load the list of tools again. Some apps do this by themselves, others need a new chat, or a refresh in their settings. An
+  assistant has to sign in again if its sign-in has scopes for mail but not those for documents that [the tools](#mcp-tools) need now. Saved prompts and lists of allowed tools need the new names. Some calls that worked at once need a click now, also for something
   ordinary: a new owner, joint ownership, leaving, stepping down, removing a member, and taking a record that the person does not own out of a circle. The
   settings of a plugin are a link now.
 - **One level for each assistant** instead of one for documents and one for files. The upgrade takes the lower of the two, so no assistant can do more than
@@ -809,7 +809,7 @@ tool also has the standard hints of MCP. A tool that can change, replace or remo
   change a proxy.
 - **Archived records:** **Shared with me** leaves them out like the other lists. The filter **Archived** has the same three choices for documents and files. An archived
   file stays on its documents, with a badge. Approvals go on while a record is archived.
-- **The upgrade ends all approvals and open requests,** because an approval allows more now: also earlier versions, and records that are archived.
+- **The upgrade ends all approvals and open requests,** because an approval allows more now: it goes on while a record is archived.
 
 <a name="plugins"></a>
 
@@ -842,7 +842,8 @@ administrator installs the new version and runs `myctx db migrate`, as always.
 | `manage_record_access`: `remove_member`, `unlink_circle` | `unshare` |
 | `manage_circle: set_member_role` | `set_role` |
 | `manage_assistant: set_access` | `manage_assistant`, without `action` |
-| `manage_assistant`: `list`, `end_approvals`, `list_reads`, `list_sign_ins`, `sign_out` | Gone. The addresses in `orient` |
+| `manage_assistant`: `list`, `end_approvals`, `list_sign_ins`, `sign_out` | Gone. The addresses in `orient` |
+| `manage_assistant`: `list_reads` | Gone. The address in `get_record` |
 | `search_sources` | `search_plugin_items` |
 | `get_source_document` | `get_plugin_item` |
 | `import_source_document` | `import_plugin_items` |
@@ -882,6 +883,7 @@ New is `delete` in `manage_record`.
 | `confirm_share_sensitive` | `seen` |
 | Nine addresses to preview, import and hide mail and Paperless documents | Four |
 | Two searches in mail and Paperless | One |
+| `DELETE /api/agents/{agent}/denials/{record}`, for one record | `DELETE /api/agents/{agent}/denials`, for all of them |
 | Sessions, linked sign-ins and events | Gone. `GET /api/auth` has them already |
 
 | "Source" before | After |

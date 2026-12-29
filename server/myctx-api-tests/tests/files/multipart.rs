@@ -6,30 +6,32 @@ use std::time::Duration;
 use age::secrecy::ExposeSecret as _;
 use anyhow::{Context, Result};
 use http::{StatusCode, header};
+use myctx::options::{file_options, oauth_options};
 use myctx::server::{ServerComponents, build_app};
 use myctx_admin::blobs::{VerifyBlobsOptions, run_keys_drain_uploads, run_verify_blobs_encrypted};
 use myctx_blobs::MockS3Server;
 use myctx_blobs::maintenance::run_keys_init_encrypted;
 use myctx_blobs::{BlobStore, StoreRegistry};
-use myctx_caller::Caller;
+use myctx_caller::{Caller, ServiceError};
 use myctx_config::{Config, S3Credentials, S3StoreCliConfig, StoreSecrets};
 use myctx_core::db::DbPools;
-use myctx_files::{
-    CommitUploadParams, FileTransfers, FilesState, MultipartCaller, UploadError, UploadErrorCode,
-    commit_multipart_upload,
-};
-use myctx_http::oauth::oauth_options;
 use myctx_keyfiles::ParsedIdentities;
 use myctx_oauth::OAuthState;
 use myctx_options::stores;
-use myctx_test_support::fixtures::with_fixture;
+use myctx_records::files::contents::NewContents;
+use myctx_records::files::place::UploadPlace;
 use myctx_test_support::fixtures::{
     FULL_MCP_SCOPES, TEST_OIDC_ISSUER, TestServer, default_test_runtime_secrets, mint_web_cookie,
     sha256_hex,
 };
+use myctx_test_support::fixtures::{shown, with_fixture};
+use myctx_transfers::{
+    FileTransfers, FilesState, MultipartCaller, MultipartInitInput, UploadError, UploadErrorCode,
+    commit_multipart_upload,
+};
 use myctx_types::{
-    BlobPutResult, BlobRef, EffectiveScopes, LCB2_FULL_RECORD_BYTES, SealedValue, StoreName,
-    TokenHash, VersionUuid, lcb2_ciphertext_len,
+    BlobPutResult, BlobRef, EffectiveScopes, LCB2_FULL_RECORD_BYTES, RecordPrefix, SealedValue,
+    StoreName, TokenHash, VersionUuid, lcb2_ciphertext_len,
 };
 use rstest::rstest;
 use secrecy::SecretString;
@@ -163,6 +165,7 @@ bucket = "{bucket}"
 prefix = "prod"
 path_style = true
 allow_insecure_http = true
+upload_cutoff_bytes = 3145728
 
 [files.stores.myb2.encryption]
 mode = "encrypted"
@@ -193,7 +196,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     let blobs: Arc<dyn BlobStore> = registry.clone();
     let oauth = Arc::new(OAuthState::new(oauth_options(&config), env.pools.clone())?);
     let files = Arc::new(FilesState::with_registry(
-        config.clone(),
+        Arc::new(file_options(&config)),
         env.pools.clone(),
         registry.clone(),
     ));
@@ -373,7 +376,8 @@ recipients = ["{pub1}", "{pub_recovery}"]
     let (alice_cookie, alice_csrf, alice_me) =
         console_session(env, &srv, env.alice_id, "rauthy-sub-alice").await?;
     assert_eq!(alice_me["uploads"]["multipart_enabled"], true);
-    assert_eq!(alice_me["uploads"]["upload_cutoff_bytes"], 2_097_152);
+    // The store has a cutoff of its own.
+    assert_eq!(alice_me["uploads"]["upload_cutoff_bytes"], 3_145_728);
     assert_eq!(alice_me["uploads"]["max_blob_bytes"], 33_554_432);
 
     let alice_jwt = env.rauthy.sign_access_token(
@@ -460,6 +464,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
 #[case::lease_recovery(lease_recovery)]
 #[case::cleanup_keeps_published_contents(cleanup_keeps_published_contents)]
 #[case::approved_replacement(approved_replacement)]
+#[case::limits_of_a_person(limits_of_a_person)]
 #[tokio::test]
 async fn upload<F>(#[case] scenario: F) -> Result<()>
 where
@@ -1785,8 +1790,8 @@ async fn publisher_and_sweeper(env: &TestServer, fixture: UploadFixture) -> Resu
     let late_res = commit_multipart_upload(
         &env.pools,
         &caller,
-        CommitUploadParams {
-            place: myctx_files::UploadPlace::New {
+        NewContents {
+            place: UploadPlace::New {
                 space: None,
                 prefix: myctx_types::RecordPrefix::default(),
                 sensitive: false,
@@ -1967,14 +1972,14 @@ async fn access_revocation(env: &TestServer, fixture: UploadFixture) -> Result<(
     let revision = &uploaded["revision"];
     let protected = env
         .http
-        .put(format!(
-            "{}/api/content/records/{id}/sensitive",
-            srv.base_url
-        ))
+        .put(format!("{}/api/content/records/sensitive", srv.base_url))
         .header(header::COOKIE, &alice_cookie)
         .header(header::ORIGIN, &srv.base_url)
         .header("x-csrf-token", &alice_csrf)
-        .json(&json!({"expected_revision": revision, "sensitive": true}))
+        .json(&shown(
+            [(id, revision.clone())],
+            json!({ "sensitive": true }),
+        ))
         .send()
         .await?;
     assert_eq!(protected.status(), StatusCode::OK);
@@ -3015,7 +3020,8 @@ async fn approved_replacement(env: &TestServer, fixture: UploadFixture) -> Resul
     let timeout = Duration::from_secs(10);
     let pools =
         DbPools::from_pools(one.clone(), one, timeout, timeout).with_keys(env.pools.keys().clone());
-    let files = FilesState::with_registry(srv.config.clone(), pools, srv.registry.clone());
+    let files =
+        FilesState::with_registry(srv.transfers.options().clone(), pools, srv.registry.clone());
     #[expect(clippy::disallowed_methods, reason = "a caller of the test")]
     let caller = MultipartCaller {
         caller: Caller::new(env.alice_id, EffectiveScopes::console_full(), "claude-mcp"),
@@ -3026,5 +3032,66 @@ async fn approved_replacement(env: &TestServer, fixture: UploadFixture) -> Resul
         .transfers
         .complete_upload(&caller, upload.parse()?)
         .await?;
+    Ok(())
+}
+
+async fn limits_of_a_person(env: &TestServer, fixture: UploadFixture) -> Result<()> {
+    let srv = fixture.srv;
+    let mut options = (**srv.transfers.options()).clone();
+    options.multipart_session_ttl = Duration::from_hours(3);
+    options.max_open_uploads_per_user = 2;
+    options.multipart_strict_mime_allowlist = true;
+    let files =
+        FilesState::with_registry(Arc::new(options), env.pools.clone(), srv.registry.clone());
+    #[expect(clippy::disallowed_methods, reason = "a caller of the test")]
+    let caller = MultipartCaller {
+        caller: Caller::new(env.alice_id, EffectiveScopes::console_full(), "console"),
+        username: myctx_types::Username::parse(&env.alice_role)?,
+        capability_token_hash: None,
+    };
+    let start = || {
+        files.transfers.init_upload(
+            &caller,
+            MultipartInitInput {
+                place: UploadPlace::New {
+                    space: None,
+                    prefix: RecordPrefix::default(),
+                    sensitive: false,
+                    attach_to: None,
+                },
+                filename: "scan.pdf".to_owned(),
+                description: String::new(),
+                declared_mime_type: None,
+                total_size_bytes: 12 * MIB as u64,
+                expected_sha256: None,
+                reason: String::new(),
+            },
+        )
+    };
+    let first = start().await?;
+    let left = first.expires_at.duration_since(jiff::Timestamp::now());
+    assert_eq!((left.as_secs() + 60) / 3600, 3);
+    start().await?;
+    assert!(matches!(
+        start().await,
+        Err(UploadError::Coded {
+            code: UploadErrorCode::TooManyOpenUploads,
+            ..
+        })
+    ));
+
+    let text = futures_util::stream::iter([Ok(b"not a type of the list".as_slice().into())]);
+    assert!(matches!(
+        files
+            .transfers
+            .upload_part_stream(&caller, first.upload_id, 1, text)
+            .await,
+        Err(UploadError::App(ServiceError::UnsupportedMediaType(_)))
+    ));
+    let status: String = sqlx::query_scalar("SELECT status FROM mcp.blob_uploads WHERE id=$1")
+        .bind(first.upload_id.as_uuid())
+        .fetch_one(&env.ephemeral_admin_pool)
+        .await?;
+    assert_eq!(status, "abort_requested");
     Ok(())
 }

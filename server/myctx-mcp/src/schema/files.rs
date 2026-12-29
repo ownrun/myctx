@@ -1,6 +1,6 @@
 use jiff::Timestamp;
-use myctx_files::text::NoText;
-use myctx_store::files::{FileContents, FileRow};
+use myctx_records::files::{FileContents, FileRow};
+use myctx_search::text::NoText;
 use myctx_types::{
     AclRole, FileKind, FileStorageKind, PageNumber, RecordPrefix, RecordUuid, Sha256Hex,
 };
