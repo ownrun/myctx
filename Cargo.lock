@@ -3453,7 +3453,6 @@ dependencies = [
  "http-body-util",
  "http-range-header",
  "jiff",
- "jsonwebtoken",
  "myctx-access",
  "myctx-auth",
  "myctx-blobs",

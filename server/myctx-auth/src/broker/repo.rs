@@ -2,17 +2,11 @@ use anyhow::{Context, Result};
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use myctx_access::agents::observe_agent;
-#[cfg(any(test, feature = "test-util"))]
-use myctx_caller::ErrorCode;
 use myctx_caller::{Caller, ServiceError};
 use myctx_db::db::DbPools;
 use myctx_db::{RowTimestamp, from_sqlx};
-#[cfg(any(test, feature = "test-util"))]
-use myctx_types::{DbRole, DisplayName, OidcSubject, StoredOidcIssuer};
 use myctx_types::{EffectiveScopes, SessionUuid, TokenHash, UserId};
 use sqlx::Row as _;
-#[cfg(any(test, feature = "test-util"))]
-use tokio::sync::RwLock;
 use uuid::Uuid;
 
 use super::session::{AuthPruneCounts, WebSessionUser};
@@ -45,108 +39,38 @@ pub struct LogoutResult {
     pub revoked_sessions: u64,
 }
 
-trait AuthRepoBackend {
-    async fn record_auth_audit(
-        &self,
-        user_id: Option<UserId>,
-        action: AuthAuditAction,
-        actor: &str,
-        provider_id: Option<&str>,
-        session_id: Option<SessionUuid>,
-        details: serde_json::Value,
-    );
-
-    async fn lookup_identity_status(
-        &self,
-        issuer: &str,
-        subject: &str,
-    ) -> Result<IdentityLookupStatus>;
-
-    async fn lookup_user_identity(
-        &self,
-        user_id: UserId,
-        issuer: &str,
-        subject: &str,
-    ) -> Result<Option<UserIdentity>>;
-
-    async fn provision_oidc_user(
-        &self,
-        params: &ProvisionOidcUserParams<'_>,
-    ) -> std::result::Result<ProvisionedUser, ServiceError>;
-
-    async fn touch_identity_login(&self, issuer: &str, subject: &str);
-
-    async fn create_auth_tx(&self, tx: &NewAuthTransaction) -> Result<AuthTransactionRecord>;
-
-    async fn consume_auth_tx(
-        &self,
-        tx_hash: &TokenHash,
-        state_hash: &TokenHash,
-    ) -> Result<Option<AuthTransactionRecord>>;
-
-    async fn insert_web_session(&self, session: &NewWebSession) -> Result<WebSessionRecord>;
-
-    async fn lookup_web_session(&self, token_hash: &TokenHash) -> Result<Option<WebSessionRecord>>;
-
-    async fn touch_web_session_row(
-        &self,
-        session_id: SessionUuid,
-        last_seen_at: Timestamp,
-        idle_expires_at: Timestamp,
-    );
-
-    async fn revoke_web_session_by_id(&self, session_id: SessionUuid) -> Result<bool>;
-
-    async fn revoke_web_session_owned(
-        &self,
-        session_id: SessionUuid,
-        user_id: UserId,
-    ) -> Result<bool>;
-
-    /// None means the notification was already applied.
-    async fn apply_logout(&self, request: &LogoutRequest<'_>) -> Result<Option<LogoutResult>>;
-
-    async fn redeem_invite_row(
-        &self,
-        token_hash: &TokenHash,
-        issuer: &str,
-        subject: &str,
-        email: &str,
-        email_verified: bool,
-    ) -> std::result::Result<RedeemedInvite, ServiceError>;
-
-    async fn link_identity_row(
-        &self,
-        user_id: UserId,
-        issuer: &str,
-        subject: &str,
-        email: &str,
-        email_verified: bool,
-    ) -> std::result::Result<(), ServiceError>;
-
-    async fn unlink_identity_row(
-        &self,
-        user_id: UserId,
-        issuer: &str,
-        subject: &str,
-    ) -> std::result::Result<(), ServiceError>;
-
-    async fn revoke_all_user_sessions(&self, session: &WebSessionUser) -> Result<(u64, Timestamp)>;
-
-    async fn lookup_pending_invite_summary(
-        &self,
-        token_hash: &TokenHash,
-    ) -> Result<Option<InviteSummary>>;
-
-    async fn prune_expired_auth_rows(&self) -> Result<AuthPruneCounts>;
-}
-
-pub struct PgAuthRepo {
+/// What sign-in reads and writes in PostgreSQL.
+pub struct AuthRepo {
     pools: DbPools,
 }
 
-impl AuthRepoBackend for PgAuthRepo {
-    async fn record_auth_audit(
+impl AuthRepo {
+    pub fn new(pools: DbPools) -> Self {
+        Self { pools }
+    }
+
+    pub async fn observe_agent(
+        &self,
+        uid: UserId,
+        scopes: EffectiveScopes,
+        client: myctx_types::AgentClientIdentity,
+        expiry: Timestamp,
+    ) -> Result<EffectiveScopes> {
+        #[expect(clippy::disallowed_methods, reason = "sign-in of an assistant")]
+        let caller = Caller::new(uid, scopes, "mcp");
+        observe_agent(&self.pools, &caller, client, expiry).await
+    }
+
+    pub async fn approval_binding_key(&self) -> Result<zeroize::Zeroizing<Vec<u8>>> {
+        let bytes = sqlx::query_scalar::<_, Vec<u8>>(
+            "SELECT key_bytes FROM mcp.approval_binding_key WHERE singleton",
+        )
+        .fetch_one(self.pools.system())
+        .await?;
+        Ok(zeroize::Zeroizing::new(bytes))
+    }
+
+    pub async fn record_auth_audit(
         &self,
         user_id: Option<UserId>,
         action: AuthAuditAction,
@@ -166,7 +90,7 @@ impl AuthRepoBackend for PgAuthRepo {
         insert_auth_audit_event(&self.pools, &event).await;
     }
 
-    async fn lookup_identity_status(
+    pub async fn lookup_identity_status(
         &self,
         issuer: &str,
         subject: &str,
@@ -176,7 +100,7 @@ impl AuthRepoBackend for PgAuthRepo {
             .context("failed querying mcp.user_identities")
     }
 
-    async fn lookup_user_identity(
+    pub async fn lookup_user_identity(
         &self,
         user_id: UserId,
         issuer: &str,
@@ -187,26 +111,26 @@ impl AuthRepoBackend for PgAuthRepo {
             .context("failed querying mcp.user_identities by user_id")
     }
 
-    async fn provision_oidc_user(
+    pub async fn provision_oidc_user(
         &self,
         params: &ProvisionOidcUserParams<'_>,
     ) -> std::result::Result<ProvisionedUser, ServiceError> {
         db::provision_oidc_user(&self.pools, params).await
     }
 
-    async fn touch_identity_login(&self, issuer: &str, subject: &str) {
+    pub async fn touch_identity_login(&self, issuer: &str, subject: &str) {
         if let Err(err) = db::touch_identity_login(&self.pools, issuer, subject).await {
             tracing::warn!(error = %err, "failed updating mcp.user_identities.last_login_at");
         }
     }
 
-    async fn create_auth_tx(&self, tx: &NewAuthTransaction) -> Result<AuthTransactionRecord> {
+    pub async fn create_auth_tx(&self, tx: &NewAuthTransaction) -> Result<AuthTransactionRecord> {
         db::create_auth_transaction(&self.pools, tx)
             .await
             .context("failed creating mcp.auth_transactions row")
     }
 
-    async fn consume_auth_tx(
+    pub async fn consume_auth_tx(
         &self,
         tx_hash: &TokenHash,
         state_hash: &TokenHash,
@@ -216,19 +140,22 @@ impl AuthRepoBackend for PgAuthRepo {
             .context("failed consuming mcp.auth_transactions row")
     }
 
-    async fn insert_web_session(&self, session: &NewWebSession) -> Result<WebSessionRecord> {
+    pub async fn insert_web_session(&self, session: &NewWebSession) -> Result<WebSessionRecord> {
         db::create_web_session(&self.pools, session)
             .await
             .context("failed creating mcp.web_sessions row")
     }
 
-    async fn lookup_web_session(&self, token_hash: &TokenHash) -> Result<Option<WebSessionRecord>> {
+    pub async fn lookup_web_session(
+        &self,
+        token_hash: &TokenHash,
+    ) -> Result<Option<WebSessionRecord>> {
         db::lookup_web_session_by_hash(&self.pools, token_hash)
             .await
             .context("failed looking up mcp.web_sessions row")
     }
 
-    async fn touch_web_session_row(
+    pub async fn touch_web_session_row(
         &self,
         session_id: SessionUuid,
         last_seen_at: Timestamp,
@@ -245,13 +172,13 @@ impl AuthRepoBackend for PgAuthRepo {
         }
     }
 
-    async fn revoke_web_session_by_id(&self, session_id: SessionUuid) -> Result<bool> {
+    pub async fn revoke_web_session_by_id(&self, session_id: SessionUuid) -> Result<bool> {
         db::revoke_web_session_by_id(&self.pools, session_id)
             .await
             .context("failed revoking web session")
     }
 
-    async fn revoke_web_session_owned(
+    pub async fn revoke_web_session_owned(
         &self,
         session_id: SessionUuid,
         user_id: UserId,
@@ -261,7 +188,8 @@ impl AuthRepoBackend for PgAuthRepo {
             .context("failed revoking owned web session")
     }
 
-    async fn apply_logout(&self, request: &LogoutRequest<'_>) -> Result<Option<LogoutResult>> {
+    /// None means the notification was already applied.
+    pub async fn apply_logout(&self, request: &LogoutRequest<'_>) -> Result<Option<LogoutResult>> {
         // A failed revocation must leave the notification available for retry.
         let mut tx = self.pools.begin_system_tx().await?;
         let fresh = sqlx::query(
@@ -317,7 +245,7 @@ impl AuthRepoBackend for PgAuthRepo {
         }))
     }
 
-    async fn redeem_invite_row(
+    pub async fn redeem_invite_row(
         &self,
         token_hash: &TokenHash,
         issuer: &str,
@@ -336,7 +264,7 @@ impl AuthRepoBackend for PgAuthRepo {
         .await
     }
 
-    async fn link_identity_row(
+    pub async fn link_identity_row(
         &self,
         user_id: UserId,
         issuer: &str,
@@ -347,7 +275,7 @@ impl AuthRepoBackend for PgAuthRepo {
         db::link_oidc_identity(&self.pools, user_id, issuer, subject, email, email_verified).await
     }
 
-    async fn unlink_identity_row(
+    pub async fn unlink_identity_row(
         &self,
         user_id: UserId,
         issuer: &str,
@@ -356,7 +284,10 @@ impl AuthRepoBackend for PgAuthRepo {
         db::unlink_oidc_identity(&self.pools, user_id, issuer, subject).await
     }
 
-    async fn revoke_all_user_sessions(&self, session: &WebSessionUser) -> Result<(u64, Timestamp)> {
+    pub async fn revoke_all_user_sessions(
+        &self,
+        session: &WebSessionUser,
+    ) -> Result<(u64, Timestamp)> {
         #[expect(clippy::disallowed_methods, reason = "the console, not a worker")]
         let caller = session
             .caller()
@@ -388,7 +319,7 @@ impl AuthRepoBackend for PgAuthRepo {
         Ok((active_before, cutoff))
     }
 
-    async fn lookup_pending_invite_summary(
+    pub async fn lookup_pending_invite_summary(
         &self,
         token_hash: &TokenHash,
     ) -> Result<Option<InviteSummary>> {
@@ -415,7 +346,7 @@ impl AuthRepoBackend for PgAuthRepo {
         }))
     }
 
-    async fn prune_expired_auth_rows(&self) -> Result<AuthPruneCounts> {
+    pub async fn prune_expired_auth_rows(&self) -> Result<AuthPruneCounts> {
         let mut counts = AuthPruneCounts::default();
         let mut errors: Vec<String> = Vec::new();
 
@@ -450,845 +381,5 @@ impl AuthRepoBackend for PgAuthRepo {
                 errors.join("; ")
             )
         }
-    }
-}
-
-pub enum AuthRepo {
-    Pg(PgAuthRepo),
-    #[cfg(any(test, feature = "test-util"))]
-    Memory(InMemoryAuthRepo),
-}
-
-macro_rules! dispatch_repo {
-    ($self:expr, $method:ident ( $($arg:expr),* $(,)? )) => {
-        match $self {
-            AuthRepo::Pg(pg) => pg.$method($($arg),*).await,
-            #[cfg(any(test, feature = "test-util"))]
-            AuthRepo::Memory(mem) => mem.$method($($arg),*).await,
-        }
-    };
-}
-
-impl AuthRepo {
-    pub async fn observe_agent(
-        &self,
-        uid: UserId,
-        scopes: EffectiveScopes,
-        client: myctx_types::AgentClientIdentity,
-        expiry: Timestamp,
-    ) -> Result<EffectiveScopes> {
-        let pg = match self {
-            Self::Pg(pg) => pg,
-            #[cfg(any(test, feature = "test-util"))]
-            Self::Memory(_) => return Ok(scopes),
-        };
-        #[expect(clippy::disallowed_methods, reason = "sign-in of an assistant")]
-        let caller = Caller::new(uid, scopes, "mcp");
-        observe_agent(&pg.pools, &caller, client, expiry).await
-    }
-
-    pub async fn approval_binding_key(&self) -> Result<zeroize::Zeroizing<Vec<u8>>> {
-        let bytes = match self {
-            Self::Pg(pg) => {
-                sqlx::query_scalar::<_, Vec<u8>>(
-                    "SELECT key_bytes FROM mcp.approval_binding_key WHERE singleton",
-                )
-                .fetch_one(pg.pools.system())
-                .await?
-            }
-            #[cfg(any(test, feature = "test-util"))]
-            Self::Memory(mem) => mem.binding_key.to_vec(),
-        };
-        Ok(zeroize::Zeroizing::new(bytes))
-    }
-
-    pub fn pg(pools: DbPools) -> Self {
-        Self::Pg(PgAuthRepo { pools })
-    }
-
-    #[cfg(any(test, feature = "test-util"))]
-    pub fn in_memory(users: Vec<UserIdentity>) -> Self {
-        Self::Memory(InMemoryAuthRepo::new(users))
-    }
-
-    #[cfg(any(test, feature = "test-util"))]
-    pub async fn set_test_invites(&self, invites: Vec<TestInvite>) {
-        if let Self::Memory(mem) = self {
-            mem.store.write().await.invites = invites;
-        }
-    }
-
-    #[cfg(any(test, feature = "test-util"))]
-    pub async fn test_store_snapshot(&self) -> TestAuthStore {
-        if let Self::Memory(mem) = self {
-            let guard = mem.store.read().await;
-            TestAuthStore {
-                users: guard.users.clone(),
-                sessions: guard.sessions.clone(),
-                auth_txs: guard.auth_txs.clone(),
-                logout_jtis: guard.logout_jtis.clone(),
-                invites: guard.invites.clone(),
-                audit_actions: guard.audit_actions.clone(),
-            }
-        } else {
-            TestAuthStore::default()
-        }
-    }
-
-    #[cfg(any(test, feature = "test-util"))]
-    pub async fn mutate_test_store<F>(&self, f: F)
-    where
-        F: FnOnce(&mut TestAuthStore),
-    {
-        if let Self::Memory(mem) = self {
-            let mut guard = mem.store.write().await;
-            f(&mut guard);
-        }
-    }
-
-    pub async fn record_auth_audit(
-        &self,
-        user_id: Option<UserId>,
-        action: AuthAuditAction,
-        actor: &str,
-        provider_id: Option<&str>,
-        session_id: Option<SessionUuid>,
-        details: serde_json::Value,
-    ) {
-        dispatch_repo!(
-            self,
-            record_auth_audit(user_id, action, actor, provider_id, session_id, details)
-        );
-    }
-
-    pub async fn lookup_identity_status(
-        &self,
-        issuer: &str,
-        subject: &str,
-    ) -> Result<IdentityLookupStatus> {
-        dispatch_repo!(self, lookup_identity_status(issuer, subject))
-    }
-
-    pub async fn lookup_user_identity(
-        &self,
-        user_id: UserId,
-        issuer: &str,
-        subject: &str,
-    ) -> Result<Option<UserIdentity>> {
-        dispatch_repo!(self, lookup_user_identity(user_id, issuer, subject))
-    }
-
-    pub async fn provision_oidc_user(
-        &self,
-        params: &ProvisionOidcUserParams<'_>,
-    ) -> std::result::Result<ProvisionedUser, ServiceError> {
-        dispatch_repo!(self, provision_oidc_user(params))
-    }
-
-    pub async fn touch_identity_login(&self, issuer: &str, subject: &str) {
-        dispatch_repo!(self, touch_identity_login(issuer, subject));
-    }
-
-    pub async fn create_auth_tx(&self, tx: &NewAuthTransaction) -> Result<AuthTransactionRecord> {
-        dispatch_repo!(self, create_auth_tx(tx))
-    }
-
-    pub async fn consume_auth_tx(
-        &self,
-        tx_hash: &TokenHash,
-        state_hash: &TokenHash,
-    ) -> Result<Option<AuthTransactionRecord>> {
-        dispatch_repo!(self, consume_auth_tx(tx_hash, state_hash))
-    }
-
-    pub async fn insert_web_session(&self, session: &NewWebSession) -> Result<WebSessionRecord> {
-        dispatch_repo!(self, insert_web_session(session))
-    }
-
-    pub async fn lookup_web_session(
-        &self,
-        token_hash: &TokenHash,
-    ) -> Result<Option<WebSessionRecord>> {
-        dispatch_repo!(self, lookup_web_session(token_hash))
-    }
-
-    pub async fn touch_web_session_row(
-        &self,
-        session_id: SessionUuid,
-        last_seen_at: Timestamp,
-        idle_expires_at: Timestamp,
-    ) {
-        dispatch_repo!(
-            self,
-            touch_web_session_row(session_id, last_seen_at, idle_expires_at)
-        );
-    }
-
-    pub async fn revoke_web_session_by_id(&self, session_id: SessionUuid) -> Result<bool> {
-        dispatch_repo!(self, revoke_web_session_by_id(session_id))
-    }
-
-    pub async fn revoke_web_session_owned(
-        &self,
-        session_id: SessionUuid,
-        user_id: UserId,
-    ) -> Result<bool> {
-        dispatch_repo!(self, revoke_web_session_owned(session_id, user_id))
-    }
-
-    pub async fn apply_logout(&self, request: &LogoutRequest<'_>) -> Result<Option<LogoutResult>> {
-        dispatch_repo!(self, apply_logout(request))
-    }
-
-    pub async fn redeem_invite_row(
-        &self,
-        token_hash: &TokenHash,
-        issuer: &str,
-        subject: &str,
-        email: &str,
-        email_verified: bool,
-    ) -> std::result::Result<RedeemedInvite, ServiceError> {
-        dispatch_repo!(
-            self,
-            redeem_invite_row(token_hash, issuer, subject, email, email_verified)
-        )
-    }
-
-    pub async fn link_identity_row(
-        &self,
-        user_id: UserId,
-        issuer: &str,
-        subject: &str,
-        email: &str,
-        email_verified: bool,
-    ) -> std::result::Result<(), ServiceError> {
-        dispatch_repo!(
-            self,
-            link_identity_row(user_id, issuer, subject, email, email_verified)
-        )
-    }
-
-    pub async fn unlink_identity_row(
-        &self,
-        user_id: UserId,
-        issuer: &str,
-        subject: &str,
-    ) -> std::result::Result<(), ServiceError> {
-        dispatch_repo!(self, unlink_identity_row(user_id, issuer, subject))
-    }
-
-    pub async fn revoke_all_user_sessions(
-        &self,
-        session: &WebSessionUser,
-    ) -> Result<(u64, Timestamp)> {
-        dispatch_repo!(self, revoke_all_user_sessions(session))
-    }
-
-    pub async fn lookup_pending_invite_summary(
-        &self,
-        token_hash: &TokenHash,
-    ) -> Result<Option<InviteSummary>> {
-        dispatch_repo!(self, lookup_pending_invite_summary(token_hash))
-    }
-
-    pub async fn prune_expired_auth_rows(&self) -> Result<AuthPruneCounts> {
-        dispatch_repo!(self, prune_expired_auth_rows())
-    }
-}
-
-#[cfg(any(test, feature = "test-util"))]
-#[derive(Debug, Clone)]
-pub struct TestInvite {
-    pub token_hash: TokenHash,
-    pub user_id: UserId,
-    pub username: DbRole,
-    pub display_name: String,
-    pub enabled: bool,
-    pub allowed_issuer: Option<String>,
-    pub expected_email: Option<String>,
-    pub expires_at: Timestamp,
-    pub redeemed_at: Option<Timestamp>,
-    pub revoked_at: Option<Timestamp>,
-}
-
-#[cfg(any(test, feature = "test-util"))]
-#[derive(Debug, Default)]
-pub struct TestAuthStore {
-    pub users: Vec<UserIdentity>,
-    pub sessions: Vec<(TokenHash, WebSessionRecord)>,
-    pub auth_txs: Vec<(TokenHash, TokenHash, AuthTransactionRecord)>,
-    pub logout_jtis: Vec<(String, String, Timestamp)>,
-    pub invites: Vec<TestInvite>,
-    pub audit_actions: Vec<AuthAuditAction>,
-}
-
-#[cfg(any(test, feature = "test-util"))]
-pub struct InMemoryAuthRepo {
-    binding_key: [u8; 32],
-    store: RwLock<TestAuthStore>,
-}
-
-#[cfg(any(test, feature = "test-util"))]
-impl InMemoryAuthRepo {
-    fn new(users: Vec<UserIdentity>) -> Self {
-        Self {
-            binding_key: rand::random(),
-            store: RwLock::new(TestAuthStore {
-                users,
-                ..Default::default()
-            }),
-        }
-    }
-}
-
-#[cfg(any(test, feature = "test-util"))]
-impl AuthRepoBackend for InMemoryAuthRepo {
-    async fn record_auth_audit(
-        &self,
-        _user_id: Option<UserId>,
-        action: AuthAuditAction,
-        _actor: &str,
-        _provider_id: Option<&str>,
-        _session_id: Option<SessionUuid>,
-        _details: serde_json::Value,
-    ) {
-        self.store.write().await.audit_actions.push(action);
-    }
-
-    async fn lookup_identity_status(
-        &self,
-        issuer: &str,
-        subject: &str,
-    ) -> Result<IdentityLookupStatus> {
-        let store = self.store.read().await;
-        Ok(
-            match store
-                .users
-                .iter()
-                .find(|u| u.issuer.as_str() == issuer && u.subject.as_str() == subject)
-            {
-                None => IdentityLookupStatus::NotFound,
-                Some(u) if !u.user.enabled => IdentityLookupStatus::Disabled,
-                Some(u) => IdentityLookupStatus::Enabled(Box::new(u.clone())),
-            },
-        )
-    }
-
-    async fn lookup_user_identity(
-        &self,
-        user_id: UserId,
-        issuer: &str,
-        subject: &str,
-    ) -> Result<Option<UserIdentity>> {
-        let store = self.store.read().await;
-        Ok(store
-            .users
-            .iter()
-            .find(|u| {
-                u.user.user_id == user_id
-                    && u.issuer.as_str() == issuer
-                    && u.subject.as_str() == subject
-                    && u.user.enabled
-            })
-            .cloned())
-    }
-
-    async fn provision_oidc_user(
-        &self,
-        params: &ProvisionOidcUserParams<'_>,
-    ) -> std::result::Result<ProvisionedUser, ServiceError> {
-        let mut store = self.store.write().await;
-        if let Some(existing) = store
-            .users
-            .iter()
-            .find(|u| u.issuer.as_str() == params.issuer && u.subject.as_str() == params.subject)
-            .cloned()
-        {
-            if !existing.user.enabled {
-                return Err(ServiceError::tool(
-                    ErrorCode::UserDisabled,
-                    "User account is disabled.",
-                ));
-            }
-            return Ok(ProvisionedUser {
-                identity: existing,
-                created: false,
-            });
-        }
-        let trimmed_email = params.email.trim();
-        if params.email_verified && !trimmed_email.is_empty() {
-            let dup = store.users.iter().any(|u| {
-                u.email_verified
-                    && !u.email.trim().is_empty()
-                    && u.email.trim().eq_ignore_ascii_case(trimmed_email)
-            });
-            if dup {
-                return Err(ServiceError::tool(
-                    ErrorCode::VerifiedEmailExists,
-                    "An account with this verified email already exists.",
-                ));
-            }
-        }
-        let base = params.preferred_username.trim();
-        let candidate = std::iter::once(base.to_string())
-            .chain((2..=u32::MAX).map(|suffix| format!("{base}_{suffix}")))
-            .find(|name| !store.users.iter().any(|u| u.user.username.as_str() == name))
-            .unwrap_or_else(|| base.to_string());
-        let user_id = UserId::from_non_nil(Uuid::now_v7())
-            .map_err(|err| ServiceError::Internal(err.into()))?;
-        let username =
-            DbRole::parse(&candidate).map_err(|err| ServiceError::Internal(err.into()))?;
-        let stored_email = if params.email_verified && !trimmed_email.is_empty() {
-            trimmed_email.to_string()
-        } else {
-            String::new()
-        };
-        let identity = UserIdentity {
-            issuer: StoredOidcIssuer::try_new(params.issuer)
-                .map_err(|err| ServiceError::Internal(err.into()))?,
-            subject: OidcSubject::try_new(params.subject)
-                .map_err(|err| ServiceError::Internal(err.into()))?,
-            email: stored_email.clone(),
-            email_verified: params.email_verified && !stored_email.is_empty(),
-            tokens_valid_after: None,
-            user: myctx_db::db::DbUser {
-                user_id,
-                username,
-                display_name: DisplayName::try_new(params.display_name)
-                    .map_err(|err| ServiceError::Internal(err.into()))?,
-                enabled: true,
-                tokens_valid_after: None,
-                merged_into_user_id: None,
-            },
-        };
-        store.users.push(identity.clone());
-        Ok(ProvisionedUser {
-            identity,
-            created: true,
-        })
-    }
-
-    async fn touch_identity_login(&self, _issuer: &str, _subject: &str) {}
-
-    async fn create_auth_tx(&self, tx: &NewAuthTransaction) -> Result<AuthTransactionRecord> {
-        let rec = AuthTransactionRecord {
-            id: tx.id,
-            purpose: tx.purpose,
-            provider_id: tx.provider_id.clone(),
-            nonce: tx.nonce.clone(),
-            pkce_verifier: tx.pkce_verifier.clone(),
-            return_to: tx.return_to.clone(),
-            invite_token_hash: tx.invite_token_hash,
-            link_user_id: tx.link_user_id,
-            require_fresh_auth: tx.require_fresh_auth,
-            created_at: Timestamp::now(),
-            expires_at: tx.expires_at,
-            consumed_at: None,
-        };
-        self.store
-            .write()
-            .await
-            .auth_txs
-            .push((tx.tx_hash, tx.state_hash, rec.clone()));
-        Ok(rec)
-    }
-
-    async fn consume_auth_tx(
-        &self,
-        tx_hash: &TokenHash,
-        state_hash: &TokenHash,
-    ) -> Result<Option<AuthTransactionRecord>> {
-        let mut store = self.store.write().await;
-        let now = Timestamp::now();
-        let found = store.auth_txs.iter_mut().find(|(th, sh, rec)| {
-            th == tx_hash && sh == state_hash && rec.consumed_at.is_none() && rec.expires_at > now
-        });
-        Ok(found.map(|(_, _, rec)| {
-            rec.consumed_at = Some(now);
-            rec.clone()
-        }))
-    }
-
-    async fn insert_web_session(&self, session: &NewWebSession) -> Result<WebSessionRecord> {
-        let rec = WebSessionRecord {
-            id: session.id,
-            user_id: session.user_id,
-            identity_issuer: session.identity_issuer.clone(),
-            identity_subject: session.identity_subject.clone(),
-            upstream_sid: session.upstream_sid.clone(),
-            csrf_secret: session.csrf_secret,
-            authenticated_at: session.authenticated_at,
-            eligibility_checked_at: session.eligibility_checked_at,
-            last_seen_at: session.last_seen_at,
-            idle_expires_at: session.idle_expires_at,
-            absolute_expires_at: session.absolute_expires_at,
-            revoked_at: None,
-            user_agent: session.user_agent.clone(),
-            created_at: Timestamp::now(),
-        };
-        self.store
-            .write()
-            .await
-            .sessions
-            .push((session.token_hash, rec.clone()));
-        Ok(rec)
-    }
-
-    async fn lookup_web_session(&self, token_hash: &TokenHash) -> Result<Option<WebSessionRecord>> {
-        let store = self.store.read().await;
-        Ok(store
-            .sessions
-            .iter()
-            .find(|(h, _)| h == token_hash)
-            .map(|(_, s)| s.clone()))
-    }
-
-    async fn touch_web_session_row(
-        &self,
-        session_id: SessionUuid,
-        last_seen_at: Timestamp,
-        idle_expires_at: Timestamp,
-    ) {
-        let mut store = self.store.write().await;
-        store
-            .sessions
-            .iter_mut()
-            .filter(|(_, s)| s.id == session_id && s.revoked_at.is_none())
-            .for_each(|(_, s)| {
-                s.last_seen_at = last_seen_at;
-                s.idle_expires_at = idle_expires_at.min(s.absolute_expires_at);
-            });
-    }
-
-    async fn revoke_web_session_by_id(&self, session_id: SessionUuid) -> Result<bool> {
-        let mut store = self.store.write().await;
-        let session = store
-            .sessions
-            .iter_mut()
-            .find(|(_, s)| s.id == session_id && s.revoked_at.is_none());
-        Ok(session
-            .map(|(_, s)| s.revoked_at = Some(Timestamp::now()))
-            .is_some())
-    }
-
-    async fn revoke_web_session_owned(
-        &self,
-        session_id: SessionUuid,
-        user_id: UserId,
-    ) -> Result<bool> {
-        let mut store = self.store.write().await;
-        let session = store
-            .sessions
-            .iter_mut()
-            .find(|(_, s)| s.id == session_id && s.user_id == user_id && s.revoked_at.is_none());
-        Ok(session
-            .map(|(_, s)| s.revoked_at = Some(Timestamp::now()))
-            .is_some())
-    }
-
-    async fn apply_logout(&self, request: &LogoutRequest<'_>) -> Result<Option<LogoutResult>> {
-        let mut store = self.store.write().await;
-        if store
-            .logout_jtis
-            .iter()
-            .any(|(issuer, jti, _)| issuer == request.issuer && jti == request.jti)
-        {
-            return Ok(None);
-        }
-        store.logout_jtis.push((
-            request.issuer.into(),
-            request.jti.into(),
-            request.expires_at,
-        ));
-        let now = Timestamp::now();
-        let revoked_sessions = store
-            .sessions
-            .iter_mut()
-            .filter(|(_, session)| {
-                session.identity_issuer.as_str() == request.issuer
-                    && session.revoked_at.is_none()
-                    && (request
-                        .sid
-                        .is_some_and(|sid| session.upstream_sid.as_deref() == Some(sid))
-                        || request.subject == Some(session.identity_subject.as_str()))
-            })
-            .fold(0, |count, (_, session)| {
-                session.revoked_at = Some(now);
-                count + 1
-            });
-        let mut user_id = None;
-        if let Some(subject) = request.subject
-            && let Some(identity) = store
-                .users
-                .iter_mut()
-                .find(|i| i.issuer.as_str() == request.issuer && i.subject.as_str() == subject)
-        {
-            let last = now
-                .max(request.issued_at)
-                .max(identity.tokens_valid_after.unwrap_or(now));
-            identity.tokens_valid_after =
-                Some(Timestamp::from_second(last.as_second() + 1).unwrap_or(last));
-            user_id = identity.user.enabled.then_some(identity.user.user_id);
-        }
-        Ok(Some(LogoutResult {
-            user_id,
-            revoked_sessions,
-        }))
-    }
-
-    async fn redeem_invite_row(
-        &self,
-        token_hash: &TokenHash,
-        issuer: &str,
-        subject: &str,
-        email: &str,
-        email_verified: bool,
-    ) -> std::result::Result<RedeemedInvite, ServiceError> {
-        let mut store = self.store.write().await;
-        let now = Timestamp::now();
-        if store
-            .users
-            .iter()
-            .any(|u| u.issuer.as_str() == issuer && u.subject.as_str() == subject)
-        {
-            return Err(ServiceError::tool(
-                ErrorCode::IdentityAlreadyLinked,
-                "This OIDC identity is already linked to another user account.",
-            ));
-        }
-        let Some(inv) = store
-            .invites
-            .iter_mut()
-            .find(|i| &i.token_hash == token_hash)
-        else {
-            return Err(ServiceError::tool(
-                ErrorCode::InviteInvalidOrExpired,
-                "Invite link is invalid, expired, revoked, or already redeemed.",
-            ));
-        };
-        if inv.revoked_at.is_some() || inv.redeemed_at.is_some() || inv.expires_at <= now {
-            return Err(ServiceError::tool(
-                ErrorCode::InviteInvalidOrExpired,
-                "Invite link is invalid, expired, revoked, or already redeemed.",
-            ));
-        }
-        if !inv.enabled {
-            return Err(ServiceError::tool(
-                ErrorCode::UserDisabled,
-                "User account is disabled.",
-            ));
-        }
-        if let Some(ref allowed_iss) = inv.allowed_issuer
-            && allowed_iss.trim_end_matches('/') != issuer.trim_end_matches('/')
-        {
-            return Err(ServiceError::tool(
-                ErrorCode::InviteIssuerMismatch,
-                "This invite link is restricted to a different identity provider.",
-            ));
-        }
-        if let Some(ref expected) = inv.expected_email
-            && (!email_verified || !email.trim().eq_ignore_ascii_case(expected.trim()))
-        {
-            return Err(ServiceError::tool(
-                ErrorCode::InviteEmailMismatch,
-                "This invite link requires a matching verified email address.",
-            ));
-        }
-        inv.redeemed_at = Some(now);
-        let display_name = DisplayName::try_new(inv.display_name.clone())
-            .map_err(|err| ServiceError::Internal(err.into()))?;
-        let out = RedeemedInvite {
-            user_id: inv.user_id,
-            username: inv.username.clone(),
-            display_name,
-        };
-        let stored_email = if email_verified {
-            email.trim().to_string()
-        } else {
-            String::new()
-        };
-        store.users.push(UserIdentity {
-            issuer: StoredOidcIssuer::try_new(issuer)
-                .map_err(|err| ServiceError::Internal(err.into()))?,
-            subject: OidcSubject::try_new(subject)
-                .map_err(|err| ServiceError::Internal(err.into()))?,
-            email: stored_email.clone(),
-            email_verified: email_verified && !stored_email.is_empty(),
-            tokens_valid_after: None,
-            user: myctx_db::db::DbUser {
-                user_id: out.user_id,
-                username: out.username.clone(),
-                display_name: out.display_name.clone(),
-                enabled: true,
-                tokens_valid_after: None,
-                merged_into_user_id: None,
-            },
-        });
-        Ok(out)
-    }
-
-    async fn link_identity_row(
-        &self,
-        user_id: UserId,
-        issuer: &str,
-        subject: &str,
-        email: &str,
-        email_verified: bool,
-    ) -> std::result::Result<(), ServiceError> {
-        let mut store = self.store.write().await;
-        let Some(existing_user) = store
-            .users
-            .iter()
-            .find(|u| u.user.user_id == user_id)
-            .map(|u| u.user.clone())
-        else {
-            return Err(ServiceError::tool(
-                ErrorCode::UserDisabled,
-                "User account is disabled.",
-            ));
-        };
-        if !existing_user.enabled {
-            return Err(ServiceError::tool(
-                ErrorCode::UserDisabled,
-                "User account is disabled.",
-            ));
-        }
-        if store.users.iter().any(|u| {
-            u.issuer.as_str() == issuer
-                && u.subject.as_str() == subject
-                && u.user.user_id != user_id
-        }) {
-            return Err(ServiceError::tool(
-                ErrorCode::IdentityAlreadyLinked,
-                "This OIDC identity is already linked to another user account.",
-            ));
-        }
-        let trimmed_email = email.trim();
-        if email_verified
-            && !trimmed_email.is_empty()
-            && store.users.iter().any(|u| {
-                u.user.user_id != user_id
-                    && u.email_verified
-                    && u.email.trim().eq_ignore_ascii_case(trimmed_email)
-            })
-        {
-            return Err(ServiceError::tool(
-                ErrorCode::VerifiedEmailExists,
-                "An account with this verified email already exists.",
-            ));
-        }
-        if !store
-            .users
-            .iter()
-            .any(|u| u.issuer.as_str() == issuer && u.subject.as_str() == subject)
-        {
-            let stored_email = if email_verified {
-                trimmed_email.to_string()
-            } else {
-                String::new()
-            };
-            store.users.push(UserIdentity {
-                issuer: StoredOidcIssuer::try_new(issuer)
-                    .map_err(|err| ServiceError::Internal(err.into()))?,
-                subject: OidcSubject::try_new(subject)
-                    .map_err(|err| ServiceError::Internal(err.into()))?,
-                email: stored_email.clone(),
-                email_verified: email_verified && !stored_email.is_empty(),
-                tokens_valid_after: None,
-                user: existing_user,
-            });
-        }
-        Ok(())
-    }
-
-    async fn unlink_identity_row(
-        &self,
-        user_id: UserId,
-        issuer: &str,
-        subject: &str,
-    ) -> std::result::Result<(), ServiceError> {
-        let mut store = self.store.write().await;
-        let count = store
-            .users
-            .iter()
-            .filter(|u| u.user.user_id == user_id)
-            .count();
-        if count <= 1 {
-            return Err(ServiceError::tool(
-                ErrorCode::LastIdentityProtected,
-                "Cannot unlink your last remaining identity; link another identity first.",
-            ));
-        }
-        let before = store.users.len();
-        store.users.retain(|u| {
-            !(u.user.user_id == user_id
-                && u.issuer.as_str() == issuer
-                && u.subject.as_str() == subject)
-        });
-        if store.users.len() == before {
-            return Err(ServiceError::tool(
-                ErrorCode::NotFound,
-                "Identity not found.",
-            ));
-        }
-        store
-            .sessions
-            .iter_mut()
-            .filter(|(_, s)| {
-                s.user_id == user_id
-                    && s.identity_issuer.as_str() == issuer
-                    && s.identity_subject.as_str() == subject
-                    && s.revoked_at.is_none()
-            })
-            .for_each(|(_, s)| s.revoked_at = Some(Timestamp::now()));
-        Ok(())
-    }
-
-    async fn revoke_all_user_sessions(&self, session: &WebSessionUser) -> Result<(u64, Timestamp)> {
-        let mut store = self.store.write().await;
-        let now = Timestamp::now();
-        let cutoff = Timestamp::from_second(now.as_second() + 1).unwrap_or(now);
-        let count = store
-            .sessions
-            .iter_mut()
-            .filter(|(_, s)| s.user_id == session.user_id && s.revoked_at.is_none())
-            .fold(0u64, |count, (_, s)| {
-                s.revoked_at = Some(now);
-                count + 1
-            });
-        store
-            .users
-            .iter_mut()
-            .filter(|u| u.user.user_id == session.user_id)
-            .for_each(|u| u.user.tokens_valid_after = Some(cutoff));
-        Ok((count, cutoff))
-    }
-
-    async fn lookup_pending_invite_summary(
-        &self,
-        token_hash: &TokenHash,
-    ) -> Result<Option<InviteSummary>> {
-        let store = self.store.read().await;
-        let now = Timestamp::now();
-        Ok(store
-            .invites
-            .iter()
-            .find(|i| {
-                &i.token_hash == token_hash
-                    && i.enabled
-                    && i.revoked_at.is_none()
-                    && i.redeemed_at.is_none()
-                    && i.expires_at > now
-            })
-            .map(|i| InviteSummary {
-                username: i.username.as_str().to_string(),
-                display_name: i.display_name.clone(),
-                allowed_issuer: i.allowed_issuer.clone(),
-                expires_at: i.expires_at,
-            }))
-    }
-
-    fn prune_expired_auth_rows(&self) -> impl Future<Output = Result<AuthPruneCounts>> {
-        std::future::ready(Ok(AuthPruneCounts::default()))
     }
 }

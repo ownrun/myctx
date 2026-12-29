@@ -1,3 +1,6 @@
+mod access_tokens;
+mod sign_in;
+
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -41,6 +44,15 @@ fn sign_jwt(kid: &str, typ: Option<&str>, enc: &EncodingKey, claims: &Value) -> 
     hdr.kid = Some(kid.to_string());
     hdr.typ = typ.map(str::to_string);
     Ok(encode(&hdr, claims, enc)?)
+}
+
+/// `claims` with the changes of `patch`. A null removes a claim.
+fn patched(mut claims: Value, patch: &Value) -> Result<Value> {
+    let all = claims.as_object_mut().context("claims object")?;
+    let changes = patch.as_object().context("patch object")?;
+    all.extend(changes.clone());
+    all.retain(|_, value| !value.is_null());
+    Ok(claims)
 }
 
 struct IdTokenParams<'a> {
@@ -903,6 +915,8 @@ pub async fn console_providers(env: &TestServer) -> Result<()> {
         .send()
         .await?;
     assert_eq!(unlink_last.status(), StatusCode::BAD_REQUEST);
+    let unlink_last: Value = unlink_last.json().await?;
+    assert_eq!(unlink_last["error"]["code"], "last_identity_protected");
 
     // 6. Back-Channel Logout revokes session + advances identity `tokens_valid_after`, and replays return 400.
     //    The clock of the provider is 20 seconds ahead, and it dates the token and the logout.
