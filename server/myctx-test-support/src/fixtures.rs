@@ -23,14 +23,14 @@ use myctx_db::db::DbPools;
 use myctx_db::tx::UserTx;
 use myctx_keyfiles::ParsedIdentities;
 use myctx_plugins::PluginSyncEngine;
-use myctx_schema_tests::{TestDatabase, begin_role_tx, isolated};
+use myctx_schema_tests::{TestDatabase, begin_role_tx, enroll_embeddings, isolated, store_blob};
 use myctx_sealing::{SealedKey, new_identity};
 use myctx_server::options::{file_options, oauth_options, pool_options, sync_options};
 use myctx_server::{ServerComponents, build_app};
 use myctx_transfers::FilesState;
 use myctx_types::{
-    BlobPutResult, EffectiveScopes, EmbeddingProfile, RecordUuid, SealedValue, StoreId, StoreName,
-    TokenHash, UserId,
+    BlobPutResult, BlobRef, EffectiveScopes, EmbeddingProfile, FILE_EXTRACTOR_VERSION, RecordUuid,
+    SealedValue, StoreId, StoreName, TokenHash, UserId,
 };
 use reqwest::redirect::Policy;
 use reqwest::{Client, Method, Response};
@@ -38,6 +38,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use sqlx::{Executor, PgConnection, PgPool};
+use tokio::io::AsyncReadExt as _;
 use tokio::net::TcpListener;
 use tokio::sync::Mutex;
 use tower::ServiceExt as _;
@@ -231,7 +232,6 @@ pub async fn mint_web_cookie(
 
 pub struct TestServer {
     pub ephemeral_admin_pool: PgPool,
-    pub db: TestDatabase,
     pub alice_id: UserId,
     pub bob_id: UserId,
     pub kid_id: UserId,
@@ -396,7 +396,6 @@ max_initial_messages = 25
         Ok((
             Self {
                 ephemeral_admin_pool,
-                db: db.clone(),
                 alice_id,
                 bob_id,
                 kid_id,
@@ -991,10 +990,90 @@ pub async fn attach_stored_file(
     Ok(())
 }
 
+/// Check that a document has this file, and that its contents in the store are the expected ones.
+pub async fn check_attachment(
+    pool: &PgPool,
+    store: &dyn BlobStore,
+    document: Uuid,
+    file: Uuid,
+    expected: &[u8],
+) -> Result<()> {
+    let uri: String = sqlx::query_scalar(
+        "SELECT b.uri FROM context.record_versions f JOIN context.blobs b ON b.sha256 = f.checksum
+         JOIN context.record_links l ON l.to_id = f.record_id AND l.relation = 'attachment'
+         WHERE f.id = $1 AND l.from_id = $2",
+    )
+    .bind(file)
+    .bind(document)
+    .fetch_one(pool)
+    .await?;
+    let mut opened = store
+        .open_verified_full(
+            &BlobRef::parse_uri(&uri).context("invalid attachment URI")?,
+            Some(expected.len() as u64),
+            Some(&sha256_hex(expected)),
+        )
+        .await?;
+    let mut data = Vec::new();
+    opened.reader.read_to_end(&mut data).await?;
+    assert_eq!(data, expected);
+    Ok(())
+}
+
 pub async fn archive_file(conn: &mut PgConnection, file: RecordUuid) -> Result<()> {
     sqlx::query("UPDATE context.records SET archived_at = now() WHERE id = $1")
         .bind(file.into_uuid())
         .execute(conn)
+        .await?;
+    Ok(())
+}
+
+/// Turn on semantic search for `mom` and add an ordinary document and file, and a sensitive one of each.
+/// A model may have three pieces: the document, the name of the file and its page.
+pub async fn add_embedding_sources(admin: &PgPool, mom: Uuid) -> Result<()> {
+    enroll_embeddings(admin, mom).await?;
+    let contents = store_blob(admin, "contents").await?;
+    let mut tx = begin_role_tx(admin, "myctx_user", mom).await?;
+    sqlx::query(
+        "SELECT context.add_record('document', 'mom', 'Note', p_sensitive => s, p_sealed => CASE WHEN s THEN $2 END),
+                context.add_record('file', 'mom', 'scan.pdf', p_sensitive => s, p_mime => 'application/pdf',
+                                   p_checksum => $1, p_sealed => CASE WHEN s THEN $2 END)
+         FROM unnest(ARRAY[false, true]) s",
+    )
+    .bind(contents)
+    // Nobody opens it here.
+    .bind([&[2_u8][..], &[0; 48]].concat())
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO context.record_pages (version_id, record_id, extractor, page_no, body)
+         SELECT id, record_id, $1, 1, 'text' FROM context.record_versions WHERE kind = 'file' AND sealed IS NULL",
+    )
+    .bind(FILE_EXTRACTOR_VERSION)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Save vectors of all models for these pieces. The page has four letters and gets vectors for three of them.
+pub async fn add_vectors_without_the_last_letter(admin: &PgPool) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO context.record_chunks
+           (version_id, record_id, model, extractor, page_no, chunk_no, start_char, end_char, embedding)
+         SELECT v.id, v.record_id, m.model, p, p, 0, 0, 3 * p, ARRAY[1, 0, 0]::real[]
+         FROM context.embedding_models m, context.record_versions v, generate_series(0, 1) p
+         WHERE p = 0 OR v.kind = 'file'",
+    )
+    .execute(admin)
+    .await?;
+    Ok(())
+}
+
+/// Add the vectors for the last letter.
+pub async fn complete_vectors(admin: &PgPool) -> Result<()> {
+    sqlx::query("UPDATE context.record_chunks SET end_char = 4 * page_no")
+        .execute(admin)
         .await?;
     Ok(())
 }

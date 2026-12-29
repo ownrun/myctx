@@ -7,7 +7,6 @@ multiple-versions = "allow"
 # neither axum, sqlx nor the server crates that use them compile for it.
 deny = [
   { crate = "axum", reason = "HTTP belongs in myctx-routes. myctx-blobs and myctx-search use axum only in tests", wrappers = [
-    "myctx",
     "myctx-api-tests",
     "myctx-blobs",
     "myctx-browser-tests",

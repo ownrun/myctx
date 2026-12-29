@@ -42,6 +42,8 @@ zeroize = { workspace = true }
 [dev-dependencies]
 age = { workspace = true }
 myctx-blobs = { workspace = true, features = ["test-util"] }
+myctx-schema-tests = { workspace = true }
+myctx-test-support = { workspace = true }
 rstest = { workspace = true }
 tokio = { workspace = true, features = ["sync"] }
 

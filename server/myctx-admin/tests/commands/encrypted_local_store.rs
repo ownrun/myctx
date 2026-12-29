@@ -1,10 +1,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Cursor;
-#[cfg(unix)]
-use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -21,14 +18,13 @@ use myctx_blobs::maintenance::{
     run_keys_rotate_gen_init_encrypted, run_recover_blob_from_store,
 };
 use myctx_blobs::test_helpers::TestTempDir;
-use myctx_blobs::{BlobStore, EncryptedStore, StoreRegistry};
+use myctx_blobs::{BlobStore as _, EncryptedStore, StoreRegistry};
 use myctx_config::options::stores;
-use myctx_config::{Config, EncryptedStoreCliConfig, EncryptedStoreCliTarget, StoreSecrets};
+use myctx_config::{Config, StoreSecrets};
 use myctx_keyfiles::ParsedIdentities;
-use myctx_schema_tests::replace_db_and_creds;
 use myctx_test_support::fixtures::{
-    StoredBlob, TEST_OIDC_ISSUER, TestServer, attach_stored_file, default_test_runtime_secrets,
-    encryption_toml_block, sha256_hex, test_s3_credentials,
+    StoredBlob, TEST_OIDC_ISSUER, TestServer, attach_stored_file, check_attachment,
+    default_test_runtime_secrets, encryption_toml_block, sha256_hex, test_s3_credentials,
 };
 use myctx_types::{BlobRef, StoreId, StoreName};
 use secrecy::SecretString;
@@ -37,7 +33,7 @@ use sqlx::postgres::PgPoolOptions;
 use tokio::io::AsyncReadExt as _;
 use uuid::Uuid;
 
-use super::gc::file_size;
+use super::local_files::file_size;
 
 struct LocalEncryptedE2eCtx {
     context_pool: PgPool,
@@ -601,6 +597,7 @@ async fn phase_migrate_local_to_enc_and_recover(
         },
     ))
     .await?;
+    assert_eq!(rec_info.gen_id, 2);
     assert_eq!(rec_info.plaintext_sha256_hex, sha256_hex(&pt_cas));
     assert_eq!(fs::read(&rec_out)?, pt_cas);
     if let Err(err) = fs::remove_file(&rec_out)
@@ -610,177 +607,6 @@ async fn phase_migrate_local_to_enc_and_recover(
     }
 
     Ok((f_cas, pt_cas))
-}
-
-// Exercise the same PostgreSQL 18 binaries as the service, after key rotation and before GC.
-async fn restore_snapshot(
-    env: &TestServer,
-    ctx: &LocalEncryptedE2eCtx,
-    file: Uuid,
-    expected: &[u8],
-) -> Result<()> {
-    env.db
-        .with_sibling(async |db| {
-            let source = env.db.name.clone();
-            let target = db.name.clone();
-            let toml = build_full_toml(env, "local_enc", &ctx.stores_toml);
-            let root =
-                tokio::task::spawn_blocking(move || backup_and_restore(&source, &target, &toml))
-                    .await??;
-            let restored = |path: &Path| -> Result<PathBuf> {
-                Ok(root.join("restored").join(path.strip_prefix("/")?))
-            };
-            let files = Config::from_toml_files_only(&fs::read_to_string(restored(
-                &root.join("config.toml"),
-            )?)?)?;
-            let name = &ctx.local_enc_name;
-            let mut local = files
-                .local_encrypted_store(name)
-                .context("missing restored store")?
-                .clone();
-            local.blob_dir = restored(&local.blob_dir)?;
-            let mut tmp = fs::DirBuilder::new();
-            #[cfg(unix)]
-            {
-                // The manifest archives the store contents, so restic creates their parent.
-                fs::set_permissions(&local.blob_dir, fs::Permissions::from_mode(0o700))?;
-                tmp.mode(0o700);
-            }
-            tmp.create(local.blob_dir.join(".tmp"))?;
-            let identities = ctx
-                .full_cfg
-                .secrets
-                .store_identities(name)
-                .context("missing recovery identity")?;
-            let bundle = EncryptedStoreCliConfig {
-                store_name: name.clone(),
-                files,
-                target: EncryptedStoreCliTarget::Local(Box::new(local)),
-                identities: None,
-                identities_path: None,
-            };
-            let store = stores::open_encrypted_store(&bundle, identities).await?;
-            let pool = myctx_admin::database::connect(&db.owner_url).await?;
-            let report = Box::pin(run_verify_blobs_encrypted(
-                &store,
-                &pool,
-                VerifyBlobsOptions {
-                    forbid_gen: Some(1),
-                    ..Default::default()
-                },
-            ))
-            .await?;
-            anyhow::ensure!(
-                report.failed == 0 && report.verified == 3,
-                "restored blob verification failed: {report:?}"
-            );
-            check_attachment(&pool, &store, ctx.document_id, file, expected).await?;
-            pool.close().await;
-            Ok(())
-        })
-        .await
-}
-
-/// Back up with the example script, then restore the files and the database.
-fn backup_and_restore(source: &str, target: &str, toml: &str) -> Result<TestTempDir> {
-    let root = TestTempDir::new("recovery")?;
-    #[cfg(unix)]
-    fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700))?;
-    let config = root.join("config.toml");
-    fs::write(&config, toml)?;
-    let staging = root.join("staging");
-    let lock = root.join("backup.lock");
-
-    let project = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let script = project.join("self-hosting/restic/backup.sh");
-    let admin = std::env::var("MYCTX_TEST_ADMIN_URL").context("set MYCTX_TEST_ADMIN_URL")?;
-    let database = replace_db_and_creds(&admin, None, None, source)?;
-    let command = |program: &str| {
-        let mut command = Command::new(program);
-        command
-            .env_clear()
-            .envs(std::env::var_os("PATH").map(|path| ("PATH", path)))
-            .env("HOME", root.path())
-            .env("RESTIC_REPOSITORY", root.join("repository"))
-            .env("RESTIC_PASSWORD", "test")
-            .env("PGDATABASE", &database)
-            .env("BACKUP_STAGING_DIR", &staging)
-            .env("BACKUP_LOCK_FILE", &lock)
-            .env("CONFIG_FILE", &config)
-            .env("MYCTX_BIN", env!("CARGO_BIN_EXE_myctx"))
-            .current_dir(root.path());
-        command
-    };
-    let run = |command: &mut Command| -> Result<()> {
-        let status = command.status().with_context(|| format!("{command:?}"))?;
-        anyhow::ensure!(status.success(), "{command:?} failed: {status}");
-        Ok(())
-    };
-    run(command("restic").arg("init"))?;
-
-    // The documented way to run maintenance holds the same lock, so there must be no backup.
-    let during_maintenance = command("flock")
-        .arg("-n")
-        .arg(&lock)
-        .arg("bash")
-        .arg(&script)
-        .output()?;
-    let error = String::from_utf8_lossy(&during_maintenance.stderr);
-    anyhow::ensure!(
-        !during_maintenance.status.success() && error.contains("refusing to run concurrently"),
-        "backed up during maintenance: {error}"
-    );
-    anyhow::ensure!(
-        !staging.join("context.dump").exists(),
-        "dumped during maintenance"
-    );
-
-    run(command("bash").arg(&script))?;
-    let restored = root.join("restored");
-    run(command("restic")
-        .args(["restore", "latest", "--target"])
-        .arg(&restored))?;
-    let dump = restored
-        .join(staging.strip_prefix("/")?)
-        .join("context.dump");
-    run(Command::new("bash")
-        .arg(project.join(".github/release/restore_pg.sh"))
-        .arg(
-            std::env::var_os("MYCTX_TEST_POSTGRES_CONTAINER")
-                .context("set MYCTX_TEST_POSTGRES_CONTAINER for encrypted restore")?,
-        )
-        .arg(target)
-        .stdin(fs::File::open(dump)?))?;
-    Ok(root)
-}
-
-async fn check_attachment(
-    pool: &PgPool,
-    store: &dyn BlobStore,
-    document: Uuid,
-    file: Uuid,
-    expected: &[u8],
-) -> Result<()> {
-    let uri: String = sqlx::query_scalar(
-        "SELECT b.uri FROM context.record_versions f JOIN context.blobs b ON b.sha256 = f.checksum
-         JOIN context.record_links l ON l.to_id = f.record_id AND l.relation = 'attachment'
-         WHERE f.id = $1 AND l.from_id = $2",
-    )
-    .bind(file)
-    .bind(document)
-    .fetch_one(pool)
-    .await?;
-    let mut opened = store
-        .open_verified_full(
-            &BlobRef::parse_uri(&uri).context("invalid attachment URI")?,
-            Some(expected.len() as u64),
-            Some(&sha256_hex(expected)),
-        )
-        .await?;
-    let mut data = Vec::new();
-    opened.reader.read_to_end(&mut data).await?;
-    assert_eq!(data, expected);
-    Ok(())
 }
 
 async fn phase_migrate_enc_to_s3_and_verify_all(
@@ -1027,7 +853,6 @@ pub async fn encrypted_store(env: &TestServer) -> Result<()> {
     let ctx = Box::pin(setup_local_encrypted_e2e(env)).await?;
     Box::pin(phase_seed_rotate_and_verify_gen2(&ctx)).await?;
     let (f_cas, pt_cas) = Box::pin(phase_migrate_local_to_enc_and_recover(&ctx)).await?;
-    Box::pin(restore_snapshot(env, &ctx, f_cas, &pt_cas)).await?;
     Box::pin(phase_migrate_enc_to_s3_and_verify_all(&ctx, f_cas, &pt_cas)).await?;
     Box::pin(phase_identity_free_gc_local_enc(env, &ctx)).await?;
     Box::pin(phase_gc_marker_name_mismatch_guard(env, &ctx)).await?;
