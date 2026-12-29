@@ -2,8 +2,8 @@ use std::sync::atomic::Ordering;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use myctx_console_api::content::{AttachedRecordView, SetSensitiveRequest};
 use myctx_types::{RecordKind, RecordUuid};
-use myctx_wire::content::{AttachedRecordView, SetSensitiveRequest};
 
 use super::offer::{AlsoFiles, shown};
 use crate::api::{ApiClientError, ConsoleApi};

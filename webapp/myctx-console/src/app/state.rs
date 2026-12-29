@@ -5,12 +5,12 @@ use std::time::Duration;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_types::{QuestionUuid, RecordKind, RecordUuid, SpaceName, UserId, Username};
-use myctx_wire::auth::{AuthProviderView, MeResponse, UploadCapabilitiesView};
-use myctx_wire::content::{
+use myctx_console_api::auth::{AuthProviderView, MeResponse, UploadCapabilitiesView};
+use myctx_console_api::content::{
     ContentDocumentSummary, ContentOverviewResponse, DocumentsQuery, PrefixSummary, TagSummary,
 };
-use myctx_wire::sources::{SourceDefaultsView, SourceView};
+use myctx_console_api::sources::{SourceDefaultsView, SourceView};
+use myctx_types::{QuestionUuid, RecordKind, RecordUuid, SpaceName, UserId, Username};
 
 use super::browser::{
     is_mobile_viewport, load_saved_theme, push_browser_route_indexed, read_browser_route,

@@ -23,7 +23,7 @@ question = "Which values do the browser and the server share?"
 never_knows = "How the browser or the server works"
 uses = []
 
-[crates.myctx-wire]
+[crates.myctx-console-api]
 layer = "shared"
 question = "What do the console and the server send each other?"
 never_knows = "How either of them works"
@@ -167,6 +167,7 @@ uses = [
   "myctx-access",
   "myctx-blobs",
   "myctx-caller",
+  "myctx-console-api",
   "myctx-oauth",
   "myctx-records",
   "myctx-requests",
@@ -174,7 +175,6 @@ uses = [
   "myctx-sources",
   "myctx-transfers",
   "myctx-types",
-  "myctx-wire",
 ]
 
 [crates.myctx-mcp]
@@ -264,7 +264,7 @@ uses = []
 layer = "browser"
 question = "What does a person see?"
 never_knows = "How the server works"
-uses = ["myctx-markdown", "myctx-types", "myctx-wire"]
+uses = ["myctx-console-api", "myctx-markdown", "myctx-types"]
 
 # Crates for tests may use any crate. No crate above may use them, except in its [dev-dependencies].
 [tests]

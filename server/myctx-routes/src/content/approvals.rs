@@ -7,12 +7,12 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use myctx_access::approvals;
 use myctx_access::approvals::Decided;
-use myctx_oauth::WebSessionUser;
-use myctx_types::{QuestionUuid, RecordUuid};
-use myctx_wire::agents::{
+use myctx_console_api::agents::{
     AgentApprovalsQuery, AnswerQuestionRequest, AnswerQuestionResponse, EndedApprovalsResponse,
 };
-use myctx_wire::endpoints;
+use myctx_console_api::endpoints;
+use myctx_oauth::WebSessionUser;
+use myctx_types::{QuestionUuid, RecordUuid};
 
 use super::agents::parse_agent_id;
 use super::dto::{

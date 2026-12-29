@@ -1,5 +1,5 @@
 use leptos::prelude::*;
-use myctx_wire::content::{
+use myctx_console_api::content::{
     ContentDocumentVersionsResponse, ContentVersionSummary, VersionMutationRequest,
 };
 

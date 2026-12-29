@@ -7,9 +7,9 @@ use std::sync::atomic::Ordering;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use myctx_console_api::auth::UploadCapabilitiesView;
+use myctx_console_api::content::{ChangeRecordsRequest, ContentDocumentDetailResponse};
 use myctx_types::{RecordKind, RecordUuid, SpaceName, UserId, Username};
-use myctx_wire::auth::UploadCapabilitiesView;
-use myctx_wire::content::{ChangeRecordsRequest, ContentDocumentDetailResponse};
 use wasm_bindgen::JsCast;
 
 use self::details::DetailsForm;

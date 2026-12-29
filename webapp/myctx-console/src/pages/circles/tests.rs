@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
-use myctx_wire::Timestamp;
-use myctx_wire::circles::{AclRole, CircleMemberView, CircleView, CirclesListResponse};
+use myctx_console_api::Timestamp;
+use myctx_console_api::circles::{AclRole, CircleMemberView, CircleView, CirclesListResponse};
 
 use super::*;
 

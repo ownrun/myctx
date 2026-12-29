@@ -9,7 +9,7 @@ use myctx_browser_tests::fixtures::{
     empty_overview, signed_in_me, signed_out_me,
 };
 use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
-use myctx_wire::auth::ConsoleFlashError;
+use myctx_console_api::auth::ConsoleFlashError;
 use serde_json::json;
 use sha2::{Digest as _, Sha384};
 

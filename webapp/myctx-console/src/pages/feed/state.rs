@@ -2,12 +2,12 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use leptos::prelude::*;
-use myctx_types::{RecordUuid, SourceUuid, SpaceName};
-use myctx_wire::Date;
-use myctx_wire::sources::{
+use myctx_console_api::Date;
+use myctx_console_api::sources::{
     EmailFeedCountsView, EmailFeedHitView, EmailFeedSourceStatusView, GetEmailOutcomeView,
     PaperlessPreviewOutcomeView, SourceKindWire, SourceView,
 };
+use myctx_types::{RecordUuid, SourceUuid, SpaceName};
 
 use super::model::{
     FeedItemKey, FeedRouteParams, FeedToast, compute_status_counts, filter_visible_hits, hit_key,

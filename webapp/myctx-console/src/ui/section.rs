@@ -1,5 +1,5 @@
 use leptos::prelude::*;
-use myctx_wire::content::ContentOverviewResponse;
+use myctx_console_api::content::ContentOverviewResponse;
 
 use crate::ui::mascot::{FolderMascot, MascotScene};
 

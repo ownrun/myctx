@@ -1,6 +1,6 @@
+use myctx_console_api::Timestamp;
+use myctx_console_api::content::{ContentFileView, PreviewKind};
 use myctx_types::{RecordUuid, VersionUuid};
-use myctx_wire::Timestamp;
-use myctx_wire::content::{ContentFileView, PreviewKind};
 use uuid::Uuid;
 
 use super::model::{

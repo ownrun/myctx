@@ -1,5 +1,5 @@
+use myctx_console_api::content::{DocumentLinkDirection, RelatedDocumentKind, RelatedDocumentView};
 use myctx_types::{LinkRelation, RecordUuid};
-use myctx_wire::content::{DocumentLinkDirection, RelatedDocumentKind, RelatedDocumentView};
 
 use crate::routes::LinkRelationPreset;
 

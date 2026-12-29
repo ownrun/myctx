@@ -1,9 +1,9 @@
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_types::RecordKind;
-use myctx_wire::content::{
+use myctx_console_api::content::{
     DeleteNowRequest, OverdueTrashView, RestoreFromTrashRequest, TrashEntryView,
 };
+use myctx_types::RecordKind;
 
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::components::{Loaded, PageFrame};

@@ -6,12 +6,12 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use myctx_caller::ServiceError;
+use myctx_console_api::auth::ConsoleFlashError;
+use myctx_console_api::endpoints;
 use myctx_oauth::{ConsoleSessionError, WebSessionUser};
 use myctx_records::files::{FileContents, FileRow, load_file, open_file_contents};
 use myctx_transfers::security::{is_inline_preview_allowed, sniff_mime};
 use myctx_types::{RecordOrVersionUuid, Sha256Hex};
-use myctx_wire::auth::ConsoleFlashError;
-use myctx_wire::endpoints;
 
 use super::dto::{ContentFileTextResponse, FileDownloadQuery};
 use super::parsing::{is_text_preview_allowed, parse_file_id};

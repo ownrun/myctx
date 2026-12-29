@@ -1,5 +1,5 @@
+use myctx_console_api::agents::{ApprovalTime, QuestionRecordView};
 use myctx_types::{RecordKind, RecordLevel, Username};
-use myctx_wire::agents::{ApprovalTime, QuestionRecordView};
 
 /// What the person can choose for one record, with the words for it.
 pub(super) fn level_choices(kind: RecordKind) -> Vec<(RecordLevel, &'static str)> {
@@ -71,9 +71,9 @@ pub(super) fn describe_record(record: &QuestionRecordView, me: &Username) -> Str
 
 #[cfg(test)]
 mod tests {
+    use myctx_console_api::content::DocumentAccessSummary;
+    use myctx_console_api::{DocumentCircleView, DocumentMemberView, Timestamp};
     use myctx_types::{AclRole, CircleAccess, CircleName, RecordPrefix, RecordUuid, SpaceName};
-    use myctx_wire::content::DocumentAccessSummary;
-    use myctx_wire::{DocumentCircleView, DocumentMemberView, Timestamp};
 
     use super::*;
 

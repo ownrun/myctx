@@ -9,12 +9,12 @@ use myctx_browser_tests::fixtures::{
     shared_household_doc, signed_in_me, signed_in_me_builder, uploaded_file,
 };
 use myctx_browser_tests::{FilePayload, NameMatch, RouteAction, WasmTestEnv};
-use myctx_types::{RecordUuid, StoreName, UploadUuid, VersionUuid};
-use myctx_wire::auth::UploadCapabilitiesView;
-use myctx_wire::content::{
+use myctx_console_api::auth::UploadCapabilitiesView;
+use myctx_console_api::content::{
     ContentDocumentDetailResponse, ContentFileTextResponse, ContentFileView, MultipartInitResponse,
     MultipartPartResponse, MultipartStatusResponse, MultipartUploadStatus, SetSensitiveRequest,
 };
+use myctx_types::{RecordUuid, StoreName, UploadUuid, VersionUuid};
 use tokio::sync::{Mutex, Notify, watch};
 
 fn make_file(idx: usize) -> Result<ContentFileView> {
@@ -35,9 +35,9 @@ fn make_file(idx: usize) -> Result<ContentFileView> {
     file.description = format!("File {idx}");
     file.sensitive = idx == 1;
     file.preview_kind = Some(if is_pdf {
-        myctx_wire::content::PreviewKind::Pdf
+        myctx_console_api::content::PreviewKind::Pdf
     } else {
-        myctx_wire::content::PreviewKind::Image
+        myctx_console_api::content::PreviewKind::Image
     });
     file.version = if idx == 1 { 2 } else { 1 };
     file.revision = file.version;
@@ -103,7 +103,8 @@ async fn delayed_attachment_upload_guards_panel_switches_until_upload_persists_a
                         let mut file_meta =
                             content_file_view(file_id, "delayed-note.txt", "text/plain");
                         file_meta.size_bytes = Some(12);
-                        file_meta.preview_kind = Some(myctx_wire::content::PreviewKind::Text);
+                        file_meta.preview_kind =
+                            Some(myctx_console_api::content::PreviewKind::Text);
                         file_meta.created_at =
                             myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 10, 0, 0);
                         *uploaded_file_route.lock().await = Some(file_meta);
@@ -507,7 +508,7 @@ async fn attachments_panel_multipart_upload_retries_409_completion_in_progress()
                     let mut added =
                         content_file_view(uploaded_file_id, "chunked.txt", "text/plain");
                     added.size_bytes = Some(10);
-                    added.preview_kind = Some(myctx_wire::content::PreviewKind::Text);
+                    added.preview_kind = Some(myctx_console_api::content::PreviewKind::Text);
                     added.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 23, 0, 0, 0);
                     files_doc_route.lock().await.push(added);
                     return RouteAction::from_result((|| -> Result<RouteAction> {

@@ -3,11 +3,11 @@ use std::sync::atomic::Ordering;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_types::{AclRole, CircleAccess, CircleName, MAX_BULK_ARCHIVE_IDS, RecordUuid, Username};
-use myctx_wire::content::{
+use myctx_console_api::content::{
     AttachedRecordView, CannotSee, RecordRef, ShareRecordsRequest, UnshareRecordsRequest,
     UnsharedFileView,
 };
+use myctx_types::{AclRole, CircleAccess, CircleName, MAX_BULK_ARCHIVE_IDS, RecordUuid, Username};
 
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::components::Loaded;

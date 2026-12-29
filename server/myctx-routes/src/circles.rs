@@ -14,17 +14,17 @@ use myctx_access::circles::{
 };
 use myctx_access::sharing::FileToShare;
 use myctx_caller::{ErrorCode, ServiceError};
-use myctx_oauth::WebSessionUser;
-use myctx_types::{AuditReason, CircleName, RecordUuid, ShortDescription, SpaceName, Username};
-use myctx_wire::circles::{
+use myctx_console_api::circles::{
     AclRole, AddDocumentMemberRequest, CircleAccess, CircleEnvelope, CircleMemberView, CircleView,
     CirclesListQuery, CirclesListResponse, CreateCircleRequest, DocumentAclMutationResponse,
     InviteCircleMemberRequest, LinkDocumentCircleRequest, MoveRecordsRequest,
     OptionalReasonRequest, RemoveCircleMemberResponse, RestoreCircleRequest,
     SetCircleAccessRequest, SetRoleRequest, UpdateCircleRequest,
 };
-use myctx_wire::content::RecordRef;
-use myctx_wire::endpoints;
+use myctx_console_api::content::RecordRef;
+use myctx_console_api::endpoints;
+use myctx_oauth::WebSessionUser;
+use myctx_types::{AuditReason, CircleName, RecordUuid, ShortDescription, SpaceName, Username};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 

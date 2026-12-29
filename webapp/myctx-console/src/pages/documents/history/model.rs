@@ -1,4 +1,4 @@
-use myctx_wire::content::{ContentVersionDetailResponse, ContentVersionSummary};
+use myctx_console_api::content::{ContentVersionDetailResponse, ContentVersionSummary};
 
 pub use crate::routes::HistoryMode;
 

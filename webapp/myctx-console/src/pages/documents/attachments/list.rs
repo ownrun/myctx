@@ -1,6 +1,6 @@
 use leptos::prelude::*;
+use myctx_console_api::content::{ContentFileView, PreviewKind, RecordRef};
 use myctx_types::RecordKind;
-use myctx_wire::content::{ContentFileView, PreviewKind, RecordRef};
 
 use super::super::access::SensitiveChange;
 use super::engine::UploadController;

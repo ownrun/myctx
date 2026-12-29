@@ -1,6 +1,8 @@
 use leptos::ev;
 use leptos::prelude::*;
-use myctx_wire::sources::{EmailFeedHitView, EmailImportStatusWire, SourceKindWire, SyncModeWire};
+use myctx_console_api::sources::{
+    EmailFeedHitView, EmailImportStatusWire, SourceKindWire, SyncModeWire,
+};
 
 use super::model::{
     FeedListEntry, FeedRouteParams, MAX_BATCH_SELECT, build_feed_list_entries_with, chain_count,
@@ -35,7 +37,7 @@ pub(super) fn FeedListPane(
             .sources
             .get()
             .iter()
-            .any(myctx_wire::sources::SourceView::is_paperless)
+            .any(myctx_console_api::sources::SourceView::is_paperless)
     });
 
     view! {

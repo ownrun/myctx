@@ -9,10 +9,10 @@ use std::sync::atomic::Ordering;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_types::{SourceUuid, SpaceName};
-use myctx_wire::sources::{
+use myctx_console_api::sources::{
     SourceDefaultsView, SourceKindWire, SourcePayload, SourceView, SyncModeWire,
 };
+use myctx_types::{SourceUuid, SpaceName};
 
 use self::imap_form::ImapSourceEditor;
 pub use self::model::*;

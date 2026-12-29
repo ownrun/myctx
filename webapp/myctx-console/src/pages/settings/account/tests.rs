@@ -1,4 +1,4 @@
-use myctx_wire::auth::{ProviderRegistrationMode, UserIdentityView};
+use myctx_console_api::auth::{ProviderRegistrationMode, UserIdentityView};
 use uuid::Uuid;
 
 use super::*;

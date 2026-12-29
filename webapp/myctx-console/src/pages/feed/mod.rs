@@ -10,8 +10,8 @@ mod tests;
 mod toolbar;
 
 use leptos::prelude::*;
+use myctx_console_api::sources::SourceView;
 use myctx_types::{RecordUuid, SourceUuid, SpaceName};
-use myctx_wire::sources::SourceView;
 
 use self::list::FeedListPane;
 pub use self::model::*;

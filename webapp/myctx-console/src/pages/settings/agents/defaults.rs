@@ -2,7 +2,7 @@ use std::sync::atomic::Ordering;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_wire::agents::NewAgentDefaults;
+use myctx_console_api::agents::NewAgentDefaults;
 
 use crate::api::{ApiCall, ApiClientError, ConsoleApi};
 use crate::ui::{AliveGuard, FlashError, ToggleSwitch};

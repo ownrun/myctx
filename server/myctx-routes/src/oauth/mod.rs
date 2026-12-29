@@ -10,12 +10,12 @@ use axum::{
     Json, Router,
     routing::{get, post},
 };
+use myctx_console_api::auth::ConsoleFlashError;
 use myctx_oauth::broker::{
     AccessTokenVerifyError, CallbackError, CallbackQuery, CallbackRedirectError, InviteError,
     LogoutError, complete_callback, sanitize_web_return_to, verify_access_token_detailed,
 };
 use myctx_oauth::{OAuthState, generate_random_token};
-use myctx_wire::auth::ConsoleFlashError;
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq as _;
 
