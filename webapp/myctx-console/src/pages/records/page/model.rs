@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use myctx_markdown::HeadingEntry;
-use myctx_types::{PluginPrefix, RecordUuid, UserId};
+use myctx_types::{PluginPrefix, RecordKind, RecordUuid, UserId};
 
 use crate::api::ApiClientError;
 use crate::editor::LocalDraftBackup;
@@ -52,6 +52,15 @@ pub(super) fn clear_local_draft(user_id: UserId, id: RecordUuid) {
 
 /// Remove all unsaved document edit drafts from browser `sessionStorage` (e.g. on sign-out).
 pub fn clear_all_local_drafts() {
+    clear_local_drafts(|_| true);
+}
+
+/// The browser keeps no text of a record that became sensitive.
+pub fn clear_local_drafts_of(ids: &[RecordUuid]) {
+    clear_local_drafts(|key| ids.iter().any(|id| key.ends_with(&format!(":{id}"))));
+}
+
+fn clear_local_drafts(chosen: impl Fn(&str) -> bool) {
     let Some(storage) = web_sys::window().and_then(|w| w.session_storage().ok().flatten()) else {
         return;
     };
@@ -59,12 +68,9 @@ pub fn clear_all_local_drafts() {
     js_sys::Object::keys(&storage)
         .iter()
         .filter_map(|key| key.as_string())
-        .filter(|key| key.starts_with(LOCAL_DRAFT_PREFIX))
+        .filter(|key| key.starts_with(LOCAL_DRAFT_PREFIX) && chosen(key))
         .for_each(|key| {
-            crate::ui::report_browser_error(
-                storage.remove_item(&key),
-                "clear local draft on sign out",
-            );
+            crate::ui::report_browser_error(storage.remove_item(&key), "clear local draft");
         });
 }
 
@@ -106,10 +112,11 @@ pub fn plugin_prefix_from_external_key(key: &str) -> Option<PluginPrefix> {
     PluginPrefix::from_email_external_key(key)
 }
 
-pub fn format_save_conflict_message(err: &ApiClientError) -> String {
+pub fn format_save_conflict_message(kind: RecordKind, err: &ApiClientError) -> String {
+    let noun = kind.as_str();
     if err.status == 409 {
         if err.code.as_deref() == Some("record_archived") {
-            return "Document was archived. Reload to view.".to_string();
+            return format!("The {noun} was archived. Reload to view.");
         }
         if let Some(details) = err
             .details
@@ -117,7 +124,7 @@ pub fn format_save_conflict_message(err: &ApiClientError) -> String {
             .and_then(serde_json::Value::as_object)
             && details.contains_key("current_revision")
         {
-            let mut parts = vec!["This document was changed".to_string()];
+            let mut parts = vec![format!("This {noun} was changed")];
             if let Some(by) = details
                 .get("updated_by")
                 .and_then(serde_json::Value::as_str)

@@ -80,8 +80,10 @@ pub(crate) struct VersionChange {
 pub(crate) fn VersionChangeDialog(
     api_store: StoredValue<ConsoleApi>,
     change: RwSignal<Option<VersionChange>>,
-    /// Gets the change that was made.
-    on_done: Callback<VersionChange>,
+    /// Runs also if the person left the history before the answer.
+    on_restored: Callback<()>,
+    /// Gets the number of the version.
+    on_deleted: Callback<i32>,
     /// The record changed meanwhile, so load its versions again.
     on_reload: Callback<()>,
     on_flash: Callback<FlashMessage>,
@@ -142,16 +144,17 @@ pub(crate) fn VersionChangeDialog(
                         }
                     })
             };
-            let on_page = alive_tok.load(Ordering::Acquire);
-            if on_page {
+            if alive_tok.load(Ordering::Acquire) {
                 busy.set(false);
                 change.set(None);
             }
             match res {
                 Ok(message) => {
                     let _ = on_flash.try_run(FlashMessage::ok(message));
-                    if on_page {
-                        let _ = on_done.try_run(asked);
+                    if delete {
+                        let _ = on_deleted.try_run(version);
+                    } else {
+                        let _ = on_restored.try_run(());
                     }
                 }
                 Err(err) if err.requires_auth_redirect() => {

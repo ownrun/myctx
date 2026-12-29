@@ -11,8 +11,7 @@ use leptos::task::spawn_local;
 use myctx_console_api::records::{ContentDocumentDetailResponse, ContentDocumentVersionsResponse};
 use myctx_types::{RecordKind, RecordUuid};
 
-use self::actions::version_buttons;
-pub(crate) use self::actions::{VersionChange, VersionChangeDialog};
+use self::actions::{VersionChange, VersionChangeDialog, version_buttons};
 use self::model::{
     BaseVersionState, changed_text, contents_change, knows_details, resolve_compare_base,
     resolve_initial_version_selection,
@@ -42,9 +41,11 @@ pub fn HistoryPanel(
     document_id: RecordUuid,
     kind: RecordKind,
     /// The person can make an earlier version the current one again.
-    can_restore: bool,
+    can_restore: Signal<bool>,
     /// The person can move an earlier version to the trash.
-    can_delete: bool,
+    can_delete: Signal<bool>,
+    /// Of the record on the page. The list loads again when it changes.
+    revision: Memo<Option<i32>>,
     initial_mode: HistoryMode,
     initial_version: Option<i32>,
     initial_compare_from: Option<i32>,
@@ -98,6 +99,24 @@ pub fn HistoryPanel(
             }
             match res {
                 Ok(mut resp) => {
+                    let asked = [selected_ver.get_untracked(), compare_from.get_untracked()];
+                    let missing: Vec<i32> = asked
+                        .into_iter()
+                        .flatten()
+                        .filter(|asked| !resp.versions.iter().any(|row| row.version == *asked))
+                        .collect();
+                    let notice = match missing.as_slice() {
+                        [] => None,
+                        [one] => Some(format!(
+                            "Version {one} is not in the list, so another one is shown."
+                        )),
+                        [first, .., last] => Some(format!(
+                            "Versions {first} and {last} are not in the list, so others are shown."
+                        )),
+                    };
+                    if let Some(notice) = notice {
+                        let _ = on_flash.try_run(FlashMessage::err(notice));
+                    }
                     let sel = resolve_initial_version_selection(
                         &mut resp.versions,
                         selected_ver.get_untracked(),
@@ -126,6 +145,14 @@ pub fn HistoryPanel(
     };
 
     Effect::new(load_versions_list);
+    Effect::new(move || {
+        let now = revision.get();
+        if versions_res.with_untracked(
+            |list| matches!(list, Some(Ok(list)) if now.is_some_and(|now| now != list.revision)),
+        ) {
+            load_versions_list();
+        }
+    });
 
     // Notify parent when history state changes so URL query params stay in sync.
     Effect::new(move || {
@@ -430,13 +457,13 @@ pub fn HistoryPanel(
                                         {hidden_earlier.then(|| view! {
                                             <div class="history-inline-notice">
                                                 <Icon name=IconName::Lock size=IconSize::Sm />
-                                                <span>"Earlier revisions before sharing are hidden."</span>
+                                                <span>"Earlier versions from before you got access are hidden."</span>
                                             </div>
                                         })}
                                         {if is_empty_list {
                                             view! {
                                                 <p class="hint">
-                                                    {format!("At v{current}. No earlier revisions.")}
+                                                    {format!("At v{current}. No earlier versions.")}
                                                 </p>
                                             }.into_any()
                                         } else {
@@ -446,7 +473,7 @@ pub fn HistoryPanel(
                             fallback=|| view! { <LoadingBox message="Loading..." /> }
                         >
                             {move || match selected_detail.get() {
-                                None => view! { <p class="hint">"Select a revision."</p> }.into_any(),
+                                None => view! { <p class="hint">"Select a version."</p> }.into_any(),
                                 Some(Err(err)) => view! {
                                     <FlashError
                                         message=err.message
@@ -612,7 +639,7 @@ pub fn HistoryPanel(
                                                 }
                                                 let heading_text = match prev.as_ref() {
                                                     Some(p) => format!("Comparing v{} \u{2192} v{}", p.version, detail.version),
-                                                    None => format!("Initial revision v{}", detail.version),
+                                                    None => format!("First version v{}", detail.version),
                                                 };
                                                 let comparison_lbl = match prev.as_ref() {
                                                     Some(p) => format!("v{} and v{}", p.version, detail.version),
@@ -864,11 +891,14 @@ pub fn HistoryPanel(
                                                         </div>
                                                     </Show>
                                                 })}
-                                                {(!is_current && (can_restore || can_delete)).then(|| view! {
+                                                {(!is_current).then(|| view! {
                                                     // On a phone, choosing a version closes this list.
-                                                    <Show when=move || is_selected() || !drawer_is_wide.get()>
+                                                    <Show when=move || {
+                                                        (can_restore.get() || can_delete.get())
+                                                            && (is_selected() || !drawer_is_wide.get())
+                                                    }>
                                                         <div class="history-rev-quick">
-                                                            {can_restore.then(|| view! {
+                                                            {move || can_restore.get().then(|| view! {
                                                                 <button
                                                                     type="button"
                                                                     class="history-rev-diff-link"
@@ -883,7 +913,7 @@ pub fn HistoryPanel(
                                                                     "Restore"
                                                                 </button>
                                                             })}
-                                                            {can_delete.then(|| view! {
+                                                            {move || can_delete.get().then(|| view! {
                                                                 <button
                                                                     type="button"
                                                                     class="history-rev-diff-link"
@@ -915,14 +945,11 @@ pub fn HistoryPanel(
             <VersionChangeDialog
                 api_store=api_store
                 change=change
-                on_done=Callback::new(move |done: VersionChange| {
-                    if !done.delete {
-                        let _ = on_restored.try_run(());
-                        return;
-                    }
+                on_restored=on_restored
+                on_deleted=Callback::new(move |version: i32| {
                     // Nothing on the page may still show or compare with the deleted version.
                     snapshot_cache.update_value(|kept| {
-                        kept.remove(&done.version);
+                        kept.remove(&version);
                     });
                     set_compare_from.set(None);
                     set_selected_ver.set(None);

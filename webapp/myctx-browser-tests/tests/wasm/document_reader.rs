@@ -672,7 +672,7 @@ async fn document_editor_formats_409_conflicts_and_reloads_latest_via_confirm_mo
     page.get_by_role("button", Some(NameMatch::exact("Done")))
         .click()
         .await?;
-    page.get_by_text(NameMatch::regex("Document was archived"))
+    page.get_by_text(NameMatch::contains("The document was archived"))
         .wait_for()
         .await?;
     assert_eq!(

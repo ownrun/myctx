@@ -43,7 +43,7 @@ pub(crate) use format::{
 pub(crate) use hooks::{
     AliveGuard, FileDropTracker, GenCounter, TimerSlot, capture_active_element, consume_spa_click,
     focus_inline_filter_input, has_blocking_dialog, is_typing_target, restore_focus_deferred,
-    scroll_into_view_deferred, trap_dialog_tab, try_focus,
+    restore_focus_or_fallback_deferred, scroll_into_view_deferred, trap_dialog_tab, try_focus,
 };
 pub(crate) use icon::{Icon, IconName, IconSize};
 pub(crate) use markdown_view::MarkdownBodyView;

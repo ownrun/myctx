@@ -2,7 +2,7 @@ use leptos::prelude::*;
 use myctx_console_api::transfers::NewFileDetails;
 use myctx_types::{DocumentBody, Tag, UploadFilename, ValidationError};
 
-use crate::editor::{EditorInputError, date_change};
+use crate::editor::{EditorInputError, alias_lines, date_change};
 use crate::ui::DateField;
 
 /// What a new file gets besides its place.
@@ -24,6 +24,7 @@ pub struct NewFileChoice {
     ends_on: RwSignal<String>,
 }
 
+/// What a person typed with commas between.
 fn listed(text: &str) -> Vec<String> {
     text.split(',')
         .map(str::trim)
@@ -82,7 +83,7 @@ impl NewFileChoice {
                 search_aliases: if sensitive {
                     Vec::new()
                 } else {
-                    self.search_aliases.with(|text| listed(text))
+                    self.search_aliases.with(|text| alias_lines(text))
                 },
             },
         })
@@ -120,7 +121,15 @@ pub fn NewFileFields(choice: NewFileChoice, sensitive: Signal<bool>) -> impl Int
             <div class="file-details-fields">
                 {text("Tags", "Such as home, contract", choice.tags)}
                 <Show when=move || !sensitive.get()>
-                    {text("Other words to find it by", "Such as flat, rent", choice.search_aliases)}
+                    <label class="field">
+                        <span>"Other words to find it by"</span>
+                        <textarea
+                            rows="2"
+                            placeholder="One on each line"
+                            prop:value=move || choice.search_aliases.get()
+                            on:input=move |ev| choice.search_aliases.set(event_target_value(&ev))
+                        ></textarea>
+                    </label>
                 </Show>
                 <DateField label="Starts on" value=choice.starts_on />
                 <DateField label="Ends on" value=choice.ends_on />
@@ -148,12 +157,17 @@ mod tests {
 
         choice.description.set(" Two years\nwith Lee ".into());
         choice.tags.set("Home, , rent".into());
-        choice.search_aliases.set("flat, ,rent paper".into());
+        choice
+            .search_aliases
+            .set("rent paper\n\nWashington, DC".into());
         choice.ends_on.set("2027-01-31".into());
         let file = choice.chosen(false)?;
         assert_eq!(file.description.as_str(), "Two years\nwith Lee");
         assert_eq!(file.details.tags, ["home", "rent"]);
-        assert_eq!(file.details.search_aliases, ["flat", "rent paper"]);
+        assert_eq!(
+            file.details.search_aliases,
+            ["rent paper", "washington, dc"]
+        );
         assert_eq!(crate::ui::date_text(file.details.ends_on), "2027-01-31");
         assert!(choice.chosen(true)?.details.search_aliases.is_empty());
 

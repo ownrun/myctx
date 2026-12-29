@@ -4,17 +4,35 @@ use std::sync::atomic::Ordering;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_console_api::records::ContentDocumentDetailResponse;
-use myctx_types::{RecordUuid, SpaceName, Username};
+use myctx_types::{RecordKind, RecordUuid, SpaceName, Username};
 
 use super::edit::EditorController;
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::components::RouteLink;
 use crate::editor::SaveBanner;
+use crate::pages::records::history::no_text;
 use crate::routes::{ConsoleRoute, FlashMessage};
 use crate::ui::{
     AliveGuard, CopyButton, CopyFeedback, GenCounter, Icon, IconName, IconSize, MarkdownBodyView,
     format_email_date_ts,
 };
+
+/// Leads back to the record whose link the person followed.
+#[component]
+pub(super) fn FollowBackButton(title: String, on_follow_back: Callback<()>) -> impl IntoView {
+    view! {
+        <button
+            type="button"
+            class="toolbar-btn traversal-back-btn"
+            on:click=move |_| {
+                let _ = on_follow_back.try_run(());
+            }
+        >
+            <Icon name=IconName::ArrowLeft size=IconSize::Sm />
+            <span class="traversal-back-label">{format!("Back to {title}")}</span>
+        </button>
+    }
+}
 
 #[component]
 pub(super) fn ReaderDocActionBar(
@@ -23,8 +41,8 @@ pub(super) fn ReaderDocActionBar(
     username_store: StoredValue<Username>,
     display_body: Signal<String>,
     body_copy: CopyFeedback,
-    previous_doc: Option<Signal<Option<(RecordUuid, String)>>>,
-    on_pop_previous_doc: Option<Callback<()>>,
+    previous_title: Signal<Option<String>>,
+    on_follow_back: Callback<()>,
     on_back: Callback<Option<SpaceName>>,
     on_copy_body: Callback<()>,
     on_navigate: Callback<ConsoleRoute>,
@@ -32,20 +50,9 @@ pub(super) fn ReaderDocActionBar(
     view! {
         <div class="reader-doc-action-bar">
             <div class="reader-doc-crumb-group">
-                {move || match previous_doc.and_then(|sig| sig.get()) {
-                    Some((_, prev_title)) => view! {
-                        <button
-                            type="button"
-                            class="toolbar-btn traversal-back-btn"
-                            on:click=move |_| {
-                                if let Some(cb) = on_pop_previous_doc {
-                                    let _ = cb.try_run(());
-                                }
-                            }
-                        >
-                            <Icon name=IconName::ArrowLeft size=IconSize::Sm />
-                            <span class="traversal-back-label">{format!("Back to {prev_title}")}</span>
-                        </button>
+                {move || match previous_title.get() {
+                    Some(prev_title) => view! {
+                        <FollowBackButton title=prev_title on_follow_back=on_follow_back />
                     }
                     .into_any(),
                     None => {
@@ -63,7 +70,10 @@ pub(super) fn ReaderDocActionBar(
                             .map(SpaceName::into_inner)
                             .unwrap_or_default();
                         view! {
-                            <nav class="topbar-breadcrumbs" aria-label="Document location">
+                            <nav class="topbar-breadcrumbs" aria-label=match edit.kind {
+                                RecordKind::Document => "Document location",
+                                RecordKind::File => "File location",
+                            }>
                                 <button
                                     type="button"
                                     class="topbar-crumb-btn"
@@ -125,8 +135,14 @@ pub(super) fn ReaderDocActionBar(
                         copied=body_copy.signal()
                         class="reader-copy-body-btn"
                         copied_class="reader-copy-body-btn-done"
-                        aria_label="Copy document body"
-                        title="Copy body"
+                        aria_label=match edit.kind {
+                            RecordKind::Document => "Copy document body",
+                            RecordKind::File => "Copy description",
+                        }
+                        title=match edit.kind {
+                            RecordKind::Document => "Copy body",
+                            RecordKind::File => "Copy description",
+                        }
                         on_click=on_copy_body
                     />
                 </Show>
@@ -141,8 +157,12 @@ pub(super) fn ReaderDocActionBar(
                             <button
                                 type="button"
                                 class="reader-mode-toggle"
-                                disabled=move || edit.loading_full.get()
-                                title="Edit document (e)"
+                                disabled=move || {
+                                    edit.loading_full.get()
+                                        || edit.reloads.get() > 0
+                                        || edit.upload_busy.get()
+                                }
+                                title=format!("Edit {} (e)", edit.kind.as_str())
                                 on:click=move |_| edit.start_edit()
                             >
                                 <Icon name=IconName::Edit size=IconSize::Sm />
@@ -169,6 +189,7 @@ pub(super) fn ReaderDocActionBar(
 #[component]
 pub(super) fn ReaderReadContent(
     id: RecordUuid,
+    kind: RecordKind,
     api_store: StoredValue<ConsoleApi>,
     alive: AliveGuard,
     load_gen: GenCounter,
@@ -183,6 +204,8 @@ pub(super) fn ReaderReadContent(
     on_navigate_href: Callback<String>,
     on_flash: Callback<FlashMessage>,
     on_auth_err: Callback<ApiClientError>,
+    /// Between the title and the text.
+    children: Children,
 ) -> impl IntoView {
     view! {
         <header class="reader-doc-header">
@@ -244,9 +267,11 @@ pub(super) fn ReaderReadContent(
             })}
         </header>
 
+        {children()}
+
         <article class="reader-prose">
             {move || if display_body.get().trim().is_empty() {
-                view! { <p class="hint">"No content."</p> }.into_any()
+                view! { <p class="hint">{no_text(kind)}</p> }.into_any()
             } else {
                 view! {
                     <MarkdownBodyView
@@ -303,7 +328,10 @@ pub(super) fn ReaderReadContent(
                             });
                         }
                     >
-                        {move || if loading_full.get() { "Loading..." } else { "Load full document" }}
+                        {move || if loading_full.get() { "Loading..." } else { match kind {
+                            RecordKind::Document => "Load full document",
+                            RecordKind::File => "Load full description",
+                        } }}
                     </button>
                 </div>
             </Show>

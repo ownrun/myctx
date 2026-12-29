@@ -23,7 +23,7 @@ fn formats_version_conflict_and_archived_conflict_messages() {
         "current_revision": 7,
         "updated_by": "alice"
     })));
-    let msg = format_save_conflict_message(&conflict);
+    let msg = format_save_conflict_message(RecordKind::Document, &conflict);
     assert!(msg.contains("was changed by alice"));
 
     let archived = ApiClientError {
@@ -37,7 +37,7 @@ fn formats_version_conflict_and_archived_conflict_messages() {
         timed_out: false,
         ambiguous: false,
     };
-    assert!(format_save_conflict_message(&archived).contains("was archived"));
+    assert!(format_save_conflict_message(RecordKind::Document, &archived).contains("was archived"));
 }
 
 #[test]

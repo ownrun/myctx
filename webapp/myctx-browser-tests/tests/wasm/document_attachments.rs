@@ -391,6 +391,22 @@ async fn attachments_panel_changes_whether_a_file_is_sensitive() -> Result<()> {
         .await?;
     page.screenshots("file-sensitive").await?;
 
+    // The draft of an edit on the page of the file goes too.
+    let key = format!("lc_doc_draft:0:{file0_id}");
+    page.eval_json(&format!("(sessionStorage.setItem('{key}', '4711'), true)"))
+        .await?;
+    page.get_by_role("dialog", None)
+        .get_by_role("button", Some(NameMatch::exact("Mark as sensitive")))
+        .click()
+        .await?;
+    page.get_by_text("The file is now sensitive.")
+        .wait_for()
+        .await?;
+    let kept = page
+        .eval_json(&format!("sessionStorage.getItem('{key}') === null"))
+        .await?;
+    assert_eq!(kept, serde_json::json!(true));
+
     page.close().await
 }
 

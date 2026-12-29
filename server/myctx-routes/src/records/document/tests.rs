@@ -48,6 +48,7 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
         prefix: None,
         starts_on: None,
         ends_on: None,
+        search_aliases: None,
         reason: None,
     })?;
     assert_eq!(
@@ -76,6 +77,7 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
         prefix: None,
         starts_on: None,
         ends_on: None,
+        search_aliases: None,
         reason: None,
     })?;
     assert_eq!(clear_tags.patch.tags, Some(vec![]));
@@ -87,6 +89,15 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
     assert_eq!(dates.patch.starts_on, None);
     assert_eq!(dates.patch.ends_on, Some(None));
     assert_eq!(dates.patch.prefix, Some(RecordPrefix::default()));
+
+    let words: RawUpdateContentDocumentInput = serde_json::from_str(
+        r#"{"expected_revision": 2, "search_aliases": [" Flat ", "rent", "flat"]}"#,
+    )?;
+    let words = validate_update_document_request(UpdateContentDocumentRequest::try_from(words)?)?;
+    assert_eq!(
+        words.patch.search_aliases,
+        Some(vec!["flat".to_string(), "rent".to_string()])
+    );
 
     // Unknown JSON fields rejected by deny_unknown_fields.
     assert!(
@@ -108,6 +119,7 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
                 prefix: None,
                 starts_on: None,
                 ends_on: None,
+                search_aliases: None,
                 reason: None,
             })
             .is_err()
@@ -124,6 +136,7 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
             prefix: None,
             starts_on: None,
             ends_on: None,
+            search_aliases: None,
             reason: Some(AuditReason::try_new("Reason without fields")?),
         })
         .is_err()
@@ -139,6 +152,7 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
             prefix: None,
             starts_on: None,
             ends_on: None,
+            search_aliases: None,
             reason: None,
         })
         .is_ok()
@@ -162,6 +176,7 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
                 prefix: None,
                 starts_on: None,
                 ends_on: None,
+                search_aliases: None,
                 reason: None,
             })
             .is_err()
@@ -181,6 +196,7 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
                     prefix: None,
                     starts_on: None,
                     ends_on: None,
+                    search_aliases: None,
                     reason: None,
                 })
                 .is_err()
@@ -200,6 +216,7 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
             prefix: None,
             starts_on: None,
             ends_on: None,
+            search_aliases: None,
             reason: None,
         })
         .is_ok()
@@ -216,6 +233,7 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
             prefix: None,
             starts_on: None,
             ends_on: None,
+            search_aliases: None,
             reason: None,
         })
         .is_err()
@@ -229,6 +247,7 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
             prefix: None,
             starts_on: None,
             ends_on: None,
+            search_aliases: None,
             reason: None,
         })
         .is_ok()
@@ -242,6 +261,7 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
             prefix: None,
             starts_on: None,
             ends_on: None,
+            search_aliases: None,
             reason: None,
         })
         .is_err()
@@ -255,6 +275,7 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
             prefix: None,
             starts_on: None,
             ends_on: None,
+            search_aliases: None,
             reason: None,
         })
         .is_err()
@@ -270,6 +291,7 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
             prefix: None,
             starts_on: None,
             ends_on: None,
+            search_aliases: None,
             reason: Some("r".repeat(501)),
         })
         .is_err()
@@ -283,6 +305,7 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
             prefix: None,
             starts_on: None,
             ends_on: None,
+            search_aliases: None,
             reason: Some("bad\nreason".to_string()),
         })
         .is_err()

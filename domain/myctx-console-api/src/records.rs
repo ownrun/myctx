@@ -43,6 +43,8 @@ pub struct ContentDocumentDetailResponse {
     /// Missing at the end, and where the rest is only in the file itself.
     pub next_text_offset: Option<i32>,
     pub tags: Vec<String>,
+    /// Missing for an earlier version.
+    pub search_aliases: Option<Vec<String>>,
     pub external_key: Option<String>,
     pub starts_on: Option<Timestamp>,
     pub ends_on: Option<Timestamp>,
@@ -119,6 +121,9 @@ pub struct UpdateContentDocumentRequest {
         deserialize_with = "deserialize_present"
     )]
     pub ends_on: Option<Option<Timestamp>>,
+    /// Refused for a sensitive record.
+    #[serde(default)]
+    pub search_aliases: Option<Vec<String>>,
     #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
     pub reason: Option<AuditReason>,
 }

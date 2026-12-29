@@ -22,7 +22,6 @@ use myctx_types::{
 };
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, Notify};
-use url::Url;
 
 /// The server with one file. It keeps each change that the page sends.
 struct Server {
@@ -34,8 +33,6 @@ struct Server {
     deleted: Option<i32>,
     /// The file is like the version that comes back.
     same: bool,
-    /// Version 1 arrives only after this.
-    late: Option<Arc<Notify>>,
 }
 
 type Shared = Arc<Mutex<Server>>;
@@ -78,20 +75,8 @@ fn version(number: i32, name: &str) -> ContentVersionSummary {
     }
 }
 
-/// The page asks for version 1.
-fn is_first(url: &Url) -> bool {
-    url.query_pairs()
-        .any(|(name, value)| name == "version" && value == "1")
-}
-
 async fn answer(server: Shared, req: RouteRequest) -> Result<RouteAction> {
     let url = req.parsed_url()?;
-    if is_first(&url) {
-        let late = server.lock().await.late.clone();
-        if let Some(late) = late {
-            late.notified().await;
-        }
-    }
     let mut server = server.lock().await;
     let id = server.file.id;
     // Several records can be archived or deleted at once, so these paths have no ID.
@@ -106,6 +91,7 @@ async fn answer(server: Shared, req: RouteRequest) -> Result<RouteAction> {
                 let offset = req.query_param("text_offset");
                 let mut file = match req.query_param("version").as_deref() {
                     Some("1") => in_version(&server.file, 1, "The unsigned lease"),
+                    Some("2") => in_version(&server.file, 2, "The signed lease"),
                     Some("3") => in_version(&server.file, 3, "Bob: it ended"),
                     _ => server.file.clone(),
                 };
@@ -123,14 +109,7 @@ async fn answer(server: Shared, req: RouteRequest) -> Result<RouteAction> {
                     .rev()
                     .filter(|number| server.deleted != Some(*number))
                     .filter(|_| server.file.my_access == AclRole::Owner)
-                    .map(|number| {
-                        let mut version = version(number, "lease.pdf");
-                        // The page has loaded this one.
-                        if let (2, Some(loaded)) = (number, &server.file.contents) {
-                            version.version_id = loaded.version_id;
-                        }
-                        version
-                    })
+                    .map(|number| version(number, "lease.pdf"))
                     .collect(),
             }),
             // Which assistants can open it, and who did.
@@ -233,7 +212,6 @@ async fn open(page: &Page, file: ContentDocumentDetailResponse) -> Result<Shared
         changed_by_bob: None,
         deleted: None,
         same: false,
-        late: None,
     }));
     let me = signed_in_me_builder()
         .with_uploads(UploadCapabilitiesView {
@@ -269,8 +247,21 @@ fn button(name: &str) -> Option<NameMatch> {
     Some(NameMatch::exact(name))
 }
 
+/// Opens the history, or another part of the page.
+async fn open_part(page: &Page, name: &str) -> Result<()> {
+    page.get_by_role("button", button(name)).click().await
+}
+
+/// Chooses an earlier version in the history.
+async fn choose_version(page: &Page, number: i32) -> Result<()> {
+    page.get_by_role("list", button("Versions"))
+        .get_by_text(NameMatch::exact(format!("v{number}")))
+        .click()
+        .await
+}
+
 #[tokio::test]
-async fn saving_details_sends_only_what_changed_and_survives_a_change_by_others() -> Result<()> {
+async fn the_editor_sends_only_what_changed() -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
     let mut file = lease()?;
@@ -279,15 +270,19 @@ async fn saving_details_sends_only_what_changed_and_survives_a_change_by_others(
     page.get_by_role("heading", Some(NameMatch::exact("lease.pdf")))
         .wait_for()
         .await?;
-    page.get_by_text("alice / House").wait_for().await?;
+    page.get_by_role("link", button("House")).wait_for().await?;
     page.get_by_text("The signed lease").wait_for().await?;
-    page.get_by_text("2027-01-31").wait_for().await?;
     page.screenshots("file-page").await?;
 
-    page.get_by_role("button", button("Edit details"))
-        .click()
-        .await?;
-    page.get_by_label(NameMatch::exact("Name"))
+    page.get_by_role("button", button("Edit")).click().await?;
+    // The contents are not a part of the text, so they are not in the editor.
+    assert_eq!(
+        page.get_by_role("button", button("Replace"))
+            .count()
+            .await?,
+        0
+    );
+    page.get_by_label(NameMatch::exact("File name"))
         .fill("lease-2026.pdf")
         .await?;
     page.get_by_label(NameMatch::exact("Prefix"))
@@ -297,51 +292,37 @@ async fn saving_details_sends_only_what_changed_and_survives_a_change_by_others(
         .fill("")
         .await?;
     page.screenshots("file-edit").await?;
+    // Everybody who finds the file could read these words.
+    let words = page.get_by_label("Other words to find it by");
+    assert_eq!(words.count().await?, 0);
     // Nothing of a sensitive file stays in the browser.
     let stored = page
         .eval_json("JSON.stringify({...localStorage}) + JSON.stringify({...sessionStorage})")
         .await?;
     assert!(!stored.to_string().contains("lease"), "{stored}");
-
-    // Bob changed something else about the file, such as its contents.
-    server.lock().await.changed_by_bob = Some("The signed lease".to_string());
-    page.get_by_role("button", button("Save")).click().await?;
-    page.get_by_text("Somebody changed this file in the meantime.")
-        .wait_for()
-        .await?;
-    assert_eq!(
-        page.get_by_label(NameMatch::exact("Name"))
-            .input_value()
-            .await?,
-        "lease-2026.pdf"
-    );
-    // The page has loaded the new state before the second try.
-    page.wait_for_function(
-        "() => ![...document.querySelectorAll('button')].some(b => b.textContent.trim() === 'Save' && b.disabled)",
-        std::time::Duration::from_millis(20),
-        None,
-    )
-    .await?;
-    page.get_by_role("button", button("Save")).click().await?;
+    page.get_by_role("button", button("Done")).click().await?;
     page.get_by_role("heading", Some(NameMatch::exact("lease-2026.pdf")))
         .wait_for()
         .await?;
-    page.get_by_text("alice / House/Lease").wait_for().await?;
+    page.get_by_role("link", button("House/Lease"))
+        .wait_for()
+        .await?;
 
-    let sent = server.lock().await.sent.clone();
-    let change = |revision: i32| {
-        json!({
-            "expected_revision": revision, "title": "lease-2026.pdf", "body": null, "tags": null,
-            "prefix": "House/Lease", "ends_on": null, "reason": null
-        })
-    };
-    assert_eq!(
-        sent,
-        [
-            ("PATCH ".to_string(), change(7)),
-            ("PATCH ".to_string(), change(8))
-        ]
+    let server = server.lock().await;
+    assert!(server.file.ends_on.is_none());
+    // The editor saves while the person types, so there can be more than one request.
+    assert!(
+        server.sent.iter().all(|(what, body)| {
+            what == "PATCH "
+                && body["body"].is_null()
+                && body["tags"].is_null()
+                && body.get("starts_on").is_none()
+                && body["reason"] == "Edited in the console"
+        }),
+        "{:?}",
+        server.sent
     );
+    drop(server);
     page.close().await
 }
 
@@ -353,55 +334,86 @@ async fn a_long_description_is_shown_and_saved_whole() -> Result<()> {
     let description = format!("{}The deposit is due in May.", "Terms. ".repeat(8_000));
     file.text = description.clone();
     let server = open(&page, file).await?;
+    page.get_by_role("button", button("Load full description"))
+        .click()
+        .await?;
     page.get_by_text("The deposit is due in May.")
         .wait_for()
         .await?;
 
-    page.get_by_role("button", button("Edit details"))
-        .click()
-        .await?;
+    // The bar at the top would cover the button.
+    page.eval_json("(window.scrollTo(0, 0), true)").await?;
+    page.get_by_role("button", button("Edit")).click().await?;
     let field = page.get_by_label(NameMatch::exact("Description"));
     assert_eq!(field.input_value().await?.len(), description.len());
     let longer = format!("{description} Paid.");
     field.fill(&longer).await?;
-    page.get_by_role("button", button("Save")).click().await?;
+    page.get_by_role("button", button("Done")).click().await?;
     page.get_by_text("The deposit is due in May. Paid.")
         .wait_for()
         .await?;
     assert!(server.lock().await.file.text == longer);
+
+    // The shortcut leads to the editor from another part of the page.
+    page.reload().await?;
+    open_part(&page, "Version history (v2)").await?;
+    page.get_by_role("list", button("Versions"))
+        .wait_for()
+        .await?;
+    page.keyboard().press("e").await?;
+    page.get_by_role("button", button("Done")).click().await?;
+
+    // Bob takes the right to write away while the page is open.
+    page.reload().await?;
+    let edit = page.get_by_role("button", button("Edit"));
+    edit.wait_for().await?;
+    server.lock().await.file.my_access = AclRole::Read;
+    edit.click().await?;
+    page.get_by_text("The deposit is due in May. Paid.")
+        .wait_for()
+        .await?;
+    assert_eq!(edit.count().await?, 0);
+    assert_eq!(page.get_by_role("button", button("Done")).count().await?, 0);
     page.close().await
 }
 
-/// The second try would overwrite what Bob wrote, so Alice first has to see it.
+/// A second try would overwrite what Bob wrote, so Alice first has to see it.
 #[tokio::test]
-async fn details_that_somebody_else_changed_are_not_overwritten_unseen() -> Result<()> {
+async fn what_somebody_else_changed_is_not_overwritten_unseen() -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
     let server = open(&page, lease()?).await?;
-    page.get_by_role("button", button("Edit details"))
-        .click()
-        .await?;
+    let (edit, done) = (
+        page.get_by_role("button", button("Edit")),
+        page.get_by_role("button", button("Done")),
+    );
+    edit.click().await?;
+    server.lock().await.changed_by_bob = Some("Bob: ends in June".to_string());
     let description = page.get_by_label(NameMatch::exact("Description"));
     description.fill("Signed in January").await?;
-    server.lock().await.changed_by_bob = Some("Bob: ends in June".to_string());
-    let save = page.get_by_role("button", button("Save"));
-    save.click().await?;
+    done.click().await?;
 
-    let show = page.get_by_role("button", button("Show the details as they are now"));
-    show.wait_for().await?;
-    assert!(save.is_disabled().await?);
+    page.get_by_text("This file was changed by bob")
+        .wait_for()
+        .await?;
     // What Alice typed is still there to copy.
     assert_eq!(description.input_value().await?, "Signed in January");
     page.screenshots("file-edit-outdated").await?;
-    show.click().await?;
-    show.wait_for_detached().await?;
-    assert_eq!(description.input_value().await?, "Bob: ends in June");
+    page.get_by_role("button", button("Reload latest"))
+        .click()
+        .await?;
+    page.get_by_role("dialog", None)
+        .get_by_role("button", button("Discard & reload"))
+        .click()
+        .await?;
+    page.get_by_text("Bob: ends in June").wait_for().await?;
 
+    edit.click().await?;
     description
         .fill("Bob: ends in June. Signed in January")
         .await?;
-    save.click().await?;
-    page.get_by_text("Saved.").wait_for().await?;
+    done.click().await?;
+    edit.wait_for().await?;
     let sent = server.lock().await.sent.clone();
     let revisions: Vec<_> = sent
         .iter()
@@ -461,7 +473,7 @@ async fn replace_keeps_the_file_and_earlier_versions_can_come_back_or_go() -> Re
         .click()
         .await?;
     page.get_by_text("Replaced lease.pdf.").wait_for().await?;
-    page.get_by_text(NameMatch::exact("Version 3"))
+    page.get_by_role("button", button("Version history (v3)"))
         .wait_for()
         .await?;
     // No place, because a new version stays where the file is.
@@ -470,21 +482,13 @@ async fn replace_keeps_the_file_and_earlier_versions_can_come_back_or_go() -> Re
         [format!("replace_file_id={id}&expected_revision=7")]
     );
 
-    page.get_by_role("link", button("Versions")).click().await?;
-    let current = page.get_by_role("button", button("Delete version 3"));
-    let earlier = page.get_by_role("button", button("Delete version 2"));
-    earlier.wait_for().await?;
-    page.screenshots("file-versions").await?;
-    // The current version goes only with the whole file.
-    assert_eq!(current.count().await?, 0);
-    let download = page.get_by_role("link", button("Download version 1"));
-    assert_eq!(
-        download.get_attribute("href").await?,
-        Some(format!("/api/content/files/{id}?version=1"))
-    );
-    // Each version has its own description, also if the contents are the same. Bob made version 3 after the page had
-    // loaded the file.
+    open_part(&page, "Version history (v3)").await?;
+    page.get_by_role("button", button("Version"))
+        .click()
+        .await?;
+    // Each version has its own description, also if the contents are the same.
     for (number, description) in [(1, "The unsigned lease"), (3, "Bob: it ended")] {
+        choose_version(&page, number).await?;
         page.get_by_role("button", button(&format!("Preview version {number}")))
             .click()
             .await?;
@@ -496,31 +500,19 @@ async fn replace_keeps_the_file_and_earlier_versions_can_come_back_or_go() -> Re
             .click()
             .await?;
     }
-    // An answer that comes late opens nothing. The page already has the description of version 2, so it asks for nothing.
-    let late = Arc::new(Notify::new());
-    server.lock().await.late = Some(Arc::clone(&late));
-    let asked = page.watch_request(|url, _| is_first(url));
-    let arrived = page.watch_response(|url, _| is_first(url));
-    page.get_by_role("button", button("Preview version 1"))
-        .click()
-        .await?;
-    asked.await?;
-    page.get_by_role("button", button("Preview version 2"))
-        .click()
-        .await?;
-    page.get_by_role("dialog", None)
-        .get_by_text("The signed lease")
-        .wait_for()
-        .await?;
-    page.get_by_role("button", button("Close preview"))
-        .click()
-        .await?;
-    late.notify_one();
-    arrived.await?;
-    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-    assert_eq!(page.get_by_role("dialog", None).count().await?, 0);
-    server.lock().await.late = None;
-
+    // The current version goes only with the whole file.
+    assert_eq!(
+        page.get_by_role("button", button("Delete version 3"))
+            .count()
+            .await?,
+        0
+    );
+    choose_version(&page, 1).await?;
+    let download = page.get_by_role("link", button("Download version 1"));
+    assert_eq!(
+        download.get_attribute("href").await?,
+        Some(format!("/api/content/files/{id}?version=1"))
+    );
     page.get_by_role("button", button("Restore version 1"))
         .click()
         .await?;
@@ -536,9 +528,10 @@ async fn replace_keeps_the_file_and_earlier_versions_can_come_back_or_go() -> Re
     page.get_by_text("Restored version 1 as a new version.")
         .wait_for()
         .await?;
-    page.get_by_text(NameMatch::contains("Version 4 \u{00B7} lease.pdf"))
-        .wait_for()
-        .await?;
+    // The page shows the file again, as it is now.
+    open_part(&page, "Version history (v4)").await?;
+    choose_version(&page, 2).await?;
+    let earlier = page.get_by_role("button", button("Delete version 2"));
     earlier.click().await?;
     page.get_by_text("The other versions stay.")
         .wait_for()
@@ -553,6 +546,7 @@ async fn replace_keeps_the_file_and_earlier_versions_can_come_back_or_go() -> Re
     earlier.wait_for_detached().await?;
 
     server.lock().await.same = true;
+    choose_version(&page, 1).await?;
     page.get_by_role("button", button("Restore version 1"))
         .click()
         .await?;
@@ -574,6 +568,12 @@ async fn replace_keeps_the_file_and_earlier_versions_can_come_back_or_go() -> Re
             ("POST /versions/1/restore".to_string(), named(9)),
         ]
     );
+    open_part(&page, "Version history (v4)").await?;
+    page.get_by_role("list", button("Versions"))
+        .wait_for()
+        .await?;
+    // Its narrow size closes the list of versions.
+    page.screenshots("file-versions").await?;
     page.close().await
 }
 
@@ -641,6 +641,7 @@ async fn attaching_shares_nothing_until_the_person_ticks_somebody() -> Result<()
     })
     .await?;
 
+    open_part(&page, "On these documents").await?;
     page.get_by_text("On no document.").wait_for().await?;
     page.get_by_role("button", button("Attach to a document"))
         .click()
@@ -675,6 +676,13 @@ async fn attaching_shares_nothing_until_the_person_ticks_somebody() -> Result<()
         .click()
         .await?;
     page.get_by_text("On no document.").wait_for().await?;
+    // The button that opened the dialog is gone, and the keyboard goes on from the start of the page.
+    page.wait_for_function(
+        "() => document.activeElement?.tagName === 'MAIN'",
+        std::time::Duration::from_millis(20),
+        None,
+    )
+    .await?;
     assert_eq!(links.lock().await.len(), 2);
     page.close().await
 }
@@ -685,7 +693,7 @@ async fn an_owner_archives_restores_and_deletes() -> Result<()> {
     let page = env.new_page().await?;
     let server = open(&page, lease()?).await?;
     let dialog = page.get_by_role("dialog", None);
-    page.get_by_role("button", button("Archive"))
+    page.get_by_role("button", button("Archive file"))
         .click()
         .await?;
     page.get_by_text("Archive \"lease.pdf\"?")
@@ -695,42 +703,48 @@ async fn an_owner_archives_restores_and_deletes() -> Result<()> {
         .get_by_label("Reason (optional)")
         .fill("Moved out")
         .await?;
-    page.screenshots("file-archive").await?;
     assert!(server.lock().await.sent.is_empty());
     dialog
         .get_by_role("button", button("Archive"))
         .click()
         .await?;
     dialog.wait_for_detached().await?;
-    page.get_by_role("button", button("Restore"))
+    page.get_by_role("button", button("Restore file"))
         .wait_for()
         .await?;
     assert_eq!(server.lock().await.sent[0].1["reason"], "Moved out");
     // An archived file does not change until it is back.
-    assert_eq!(
-        page.get_by_role("button", button("Edit details"))
-            .count()
-            .await?,
-        0
-    );
+    assert_eq!(page.get_by_role("button", button("Edit")).count().await?, 0);
     assert_eq!(
         page.get_by_role("button", button("Replace"))
             .count()
             .await?,
         0
     );
-    page.get_by_role("button", button("Restore"))
+    open_part(&page, "Version history (v2)").await?;
+    choose_version(&page, 1).await?;
+    page.get_by_role("button", button("Delete version 1"))
+        .wait_for()
+        .await?;
+    let earlier = page.get_by_role("button", button("Restore version 1"));
+    assert_eq!(earlier.count().await?, 0);
+    page.get_by_role("button", button("Restore file"))
         .click()
         .await?;
     dialog
         .get_by_role("button", button("Restore"))
         .click()
         .await?;
-    page.get_by_role("button", button("Edit details"))
+    // The history follows it.
+    earlier.wait_for().await?;
+    page.keyboard().press("1").await?;
+    page.get_by_role("button", button("Edit"))
         .wait_for()
         .await?;
 
-    page.get_by_role("button", button("Delete")).click().await?;
+    page.get_by_role("button", button("Delete file"))
+        .click()
+        .await?;
     page.get_by_text("Delete \"lease.pdf\"?").wait_for().await?;
     dialog
         .get_by_text("You can restore it for 30 days.")
@@ -741,9 +755,10 @@ async fn an_owner_archives_restores_and_deletes() -> Result<()> {
         .get_by_role("button", button("Delete"))
         .click()
         .await?;
-    page.wait_for_url(|url| url.query().is_none()).await?;
+    let id = server.lock().await.file.id;
+    page.wait_for_url(move |url| !url.as_str().contains(&id.to_string()))
+        .await?;
     let server = server.lock().await;
-    let id = server.file.id;
     let sent: Vec<_> = server
         .sent
         .iter()
@@ -780,6 +795,7 @@ async fn without_a_trash_a_deletion_is_final() -> Result<()> {
     let dialog = page.get_by_role("dialog", None);
     let delete = dialog.get_by_role("button", button("Delete"));
 
+    choose_version(&page, 1).await?;
     page.get_by_role("button", button("Delete version 1"))
         .click()
         .await?;
@@ -791,7 +807,9 @@ async fn without_a_trash_a_deletion_is_final() -> Result<()> {
         .wait_for()
         .await?;
 
-    page.get_by_role("button", button("Delete")).click().await?;
+    page.get_by_role("button", button("Delete file"))
+        .click()
+        .await?;
     page.get_by_text("Delete \"lease.pdf\" for good?")
         .wait_for()
         .await?;
@@ -818,29 +836,30 @@ async fn somebody_who_only_reads_sees_no_change_no_hidden_document_and_no_count(
     file.attached_to = vec![attached_to(RecordUuid::now_v7(), "Shared household")];
     let server = open(&page, file).await?;
 
+    let absent = async |names: &[&str]| {
+        for name in names {
+            let found = page.get_by_role("button", button(name)).count().await?;
+            anyhow::ensure!(found == 0, "{name}");
+        }
+        anyhow::Ok(())
+    };
+    page.get_by_role("link", button("Download"))
+        .wait_for()
+        .await?;
+    absent(&["Edit", "Replace", "Archive file", "Delete file"]).await?;
+    page.screenshots("file-reader").await?;
+    open_part(&page, "On these documents").await?;
     page.get_by_role("link", Some(NameMatch::exact("Shared household")))
         .wait_for()
         .await?;
-    page.get_by_role("link", button("Versions")).click().await?;
-    page.get_by_text("Versions from before you got access are not shown.")
+    open_part(&page, "Version history (v2)").await?;
+    page.get_by_text("Earlier versions from before you got access are hidden.")
         .wait_for()
         .await?;
-    for name in [
-        "Edit details",
-        "Replace",
-        "Archive",
-        "Delete",
-        "Mark as not sensitive",
-        "Restore version 1",
-        "Delete version 1",
-    ] {
-        assert_eq!(
-            page.get_by_role("button", button(name)).count().await?,
-            0,
-            "{name}"
-        );
-    }
-    page.screenshots("file-reader").await?;
+    absent(&["Restore version 1", "Delete version 1"]).await?;
+    open_part(&page, "Access and sharing").await?;
+    page.locator(".access-panel").wait_for().await?;
+    absent(&["Mark as not sensitive"]).await?;
     // Who opened it is for owners.
     assert_eq!(page.get_by_text("Who opened it").count().await?, 0);
     assert!(server.lock().await.sent.is_empty());
@@ -898,10 +917,19 @@ async fn leaving_the_page_does_not_stop_a_running_replacement() -> Result<()> {
         .wait_for()
         .await?;
     assert!(
-        page.get_by_role("button", button("Delete"))
+        page.get_by_role("button", button("Delete file"))
             .is_disabled()
             .await?
     );
+    // The editor or another part of the page would stop it too.
+    page.keyboard().press("e").await?;
+    page.get_by_text("Wait for or cancel the active upload before editing.")
+        .wait_for()
+        .await?;
+    open_part(&page, "Access and sharing").await?;
+    page.get_by_text("Wait for or cancel the active upload before switching panels.")
+        .wait_for()
+        .await?;
     let trash = page.get_by_role("button", button("Trash"));
     trash.click().await?;
     page.get_by_text("before leaving this page.")
@@ -929,7 +957,7 @@ async fn versions_of_a_file_that_is_no_longer_shared_close_the_page() -> Result<
     file.my_access = AclRole::Read;
     let id = file.id;
     open(&page, file).await?;
-    let versions = page.get_by_role("link", button("Versions"));
+    let versions = page.get_by_role("button", button("Version history (v2)"));
     versions.wait_for().await?;
     page.route(format!("**/api/content/records/{id}*"), |_| async {
         RouteAction::json_status(404, api_error("Document not found."))

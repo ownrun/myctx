@@ -144,8 +144,9 @@ pub(super) struct AppState {
     pub set_recent_documents: WriteSignal<Vec<ContentDocumentSummary>>,
     pub recent_documents_fetched: ReadSignal<bool>,
     pub set_recent_documents_fetched: WriteSignal<bool>,
-    pub doc_traversal_stack: ReadSignal<Vec<(RecordUuid, String)>>,
-    pub set_doc_traversal_stack: WriteSignal<Vec<(RecordUuid, String)>>,
+    /// The records whose links led here, with their titles.
+    pub doc_traversal_stack: ReadSignal<Vec<(ConsoleRoute, String)>>,
+    pub set_doc_traversal_stack: WriteSignal<Vec<(ConsoleRoute, String)>>,
     pub flash: ReadSignal<Option<FlashMessage>>,
     pub set_flash_state: WriteSignal<Option<FlashMessage>>,
     pub editor_unsaved: ReadSignal<bool>,
@@ -206,7 +207,7 @@ impl AppState {
         let (recent_documents, set_recent_documents) = signal(Vec::<ContentDocumentSummary>::new());
         let (recent_documents_fetched, set_recent_documents_fetched) = signal(false);
         let (doc_traversal_stack, set_doc_traversal_stack) =
-            signal(Vec::<(RecordUuid, String)>::new());
+            signal(Vec::<(ConsoleRoute, String)>::new());
         let (flash, set_flash_state) = signal(initial_flash);
         let (editor_unsaved, set_editor_unsaved) = signal(false);
         let (plugins, set_plugins) = signal(Vec::<PluginView>::new());
@@ -617,6 +618,9 @@ impl AppState {
     /// Without asking about unsaved edits.
     pub(super) fn go_to(self, next: ConsoleRoute) {
         let prev = self.route.get_untracked();
+        if ActivePage::from_route(&next) != ActivePage::from_route(&prev) {
+            self.set_doc_traversal_stack.set(Vec::new());
+        }
         if !prev.is_settings_rail_route() && next.is_settings_rail_route() {
             self.settings_return_route.set_value(prev);
         }
@@ -634,6 +638,31 @@ impl AppState {
 
     pub(super) fn navigate(self, next: ConsoleRoute) {
         let _ = self.navigate_checked(next);
+    }
+
+    /// Opens what a record links to. The button at the top and Escape lead back.
+    pub(super) fn follow_link(self, next: ConsoleRoute, title: String) {
+        let from = self.route.get_untracked();
+        let mut stack = self.doc_traversal_stack.get_untracked();
+        if self.navigate_checked(next) {
+            if stack.len() >= 10 {
+                stack.remove(0);
+            }
+            stack.push((from, title));
+            self.set_doc_traversal_stack.set(stack);
+        }
+    }
+
+    /// Back to the record whose link led here, if there is one.
+    pub(super) fn follow_back(self) -> bool {
+        let mut stack = self.doc_traversal_stack.get_untracked();
+        let Some((prev, _)) = stack.pop() else {
+            return false;
+        };
+        if self.navigate_checked(prev) {
+            self.set_doc_traversal_stack.set(stack);
+        }
+        true
     }
 
     pub(super) fn replace_route(self, next: ConsoleRoute) {
@@ -659,7 +688,6 @@ impl AppState {
             );
             return;
         }
-        self.set_doc_traversal_stack.set(Vec::new());
         let _ = self.navigate_checked(ConsoleRoute::record(id, kind));
     }
 
@@ -700,6 +728,7 @@ impl AppState {
         self.preview_handoff.clear();
         if ActivePage::from_route(&next) != ActivePage::from_route(&prev) {
             self.set_editor_unsaved.set(false);
+            self.set_doc_traversal_stack.set(Vec::new());
         }
         self.set_mobile_drawer_open.set(false);
         self.set_route.set(next);
@@ -778,22 +807,9 @@ impl AppState {
                         return;
                     }
                     match self.route.get_untracked() {
-                        ConsoleRoute::Record {
-                            kind: RecordKind::File,
-                            ..
-                        } => {
-                            ev.prevent_default();
-                            self.navigate(ConsoleRoute::all_records());
-                        }
                         ConsoleRoute::Record { .. } => {
                             ev.prevent_default();
-                            let mut popped = None;
-                            self.set_doc_traversal_stack.update(|stack| {
-                                popped = stack.pop();
-                            });
-                            if let Some((prev_id, _)) = popped {
-                                self.navigate(ConsoleRoute::document(prev_id));
-                            } else {
+                            if !self.follow_back() {
                                 self.navigate(ConsoleRoute::all_records());
                             }
                         }

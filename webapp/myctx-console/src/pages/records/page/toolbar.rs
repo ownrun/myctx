@@ -13,6 +13,7 @@ use crate::ui::{CopyButton, CopyFeedback, Icon, IconName, IconSize};
 #[component]
 pub(super) fn ReaderTopbar(
     id: RecordUuid,
+    kind: RecordKind,
     doc_state: ReadSignal<Option<Result<ContentDocumentDetailResponse, ApiClientError>>>,
     is_loaded_ok: Memo<bool>,
     active_panel: ReadSignal<DocPanel>,
@@ -36,6 +37,19 @@ pub(super) fn ReaderTopbar(
     let on_open_mobile_menu = shell.on_open_mobile_menu;
     let on_open_palette = shell.on_open_palette;
 
+    let noun = kind.as_str();
+    let back = StoredValue::new(format!("Back to {noun}"));
+    // What is attached: the files of a document, or the documents of a file.
+    let (attached_label, attached_tab, attached_icon) = match kind {
+        RecordKind::Document => ("Attached files", "Files", IconName::Paperclip),
+        RecordKind::File => ("On these documents", "Documents", IconName::FileText),
+    };
+    let attached_count = Memo::new(move |_| {
+        doc_state.with(|state| match state {
+            Some(Ok(record)) => record.files.len() + record.attached_to.len(),
+            _ => 0,
+        })
+    });
     let link_copy = CopyFeedback::new();
     let loaded = move || doc_state.get_untracked().and_then(Result::ok);
 
@@ -50,7 +64,7 @@ pub(super) fn ReaderTopbar(
         let hmode = history_mode_state.get_untracked();
         let cur_route = ConsoleRoute::Record {
             id,
-            kind: RecordKind::Document,
+            kind,
             view: panel,
             hmode: if panel == DocPanel::History {
                 hmode
@@ -111,20 +125,20 @@ pub(super) fn ReaderTopbar(
 
                 <div class="canvas-topbar-right">
                     <Show when=move || is_loaded_ok.get()>
-                        <div class="topbar-view-group" role="group" aria-label="Document sections">
+                        <div class="topbar-view-group" role="group" aria-label=format!("Sections of the {noun}")>
                             <button
                                 type="button"
                                 class="topbar-view-btn tabular"
                                 class:topbar-view-btn-active=move || active_panel.get() == DocPanel::Files
                                 aria-label=move || {
                                     if active_panel.get() == DocPanel::Files {
-                                        "Back to document"
+                                        back.get_value()
                                     } else {
-                                        "Attached files"
+                                        attached_label.to_string()
                                     }
                                 }
                                 aria-pressed=move || if active_panel.get() == DocPanel::Files { "true" } else { "false" }
-                                title="Attached files"
+                                title=attached_label
                                 on:click=move |_| {
                                     let next = if active_panel.get_untracked() == DocPanel::Files {
                                         DocPanel::Reader
@@ -134,13 +148,9 @@ pub(super) fn ReaderTopbar(
                                     let _ = on_open_panel.try_run(next);
                                 }
                             >
-                                <Icon name=IconName::Paperclip size=IconSize::Sm />
+                                <Icon name=attached_icon size=IconSize::Sm />
                                 {move || {
-                                    let count = doc_state
-                                        .get()
-                                        .and_then(Result::ok)
-                                        .map(|d| d.files.len())
-                                        .unwrap_or(0);
+                                    let count = attached_count.get();
                                     (count > 0).then(|| view! { <span>{count}</span> })
                                 }}
                             </button>
@@ -151,7 +161,7 @@ pub(super) fn ReaderTopbar(
                                 class:topbar-view-btn-active=move || active_panel.get() == DocPanel::History
                                 aria-label=move || {
                                     if active_panel.get() == DocPanel::History {
-                                        "Back to document".to_string()
+                                        back.get_value()
                                     } else {
                                         doc_state
                                             .get()
@@ -185,28 +195,30 @@ pub(super) fn ReaderTopbar(
                                 </span>
                             </button>
 
-                            <button
-                                type="button"
-                                class="topbar-view-btn tabular"
-                                class:topbar-view-btn-active=move || active_panel.get() == DocPanel::Relations
-                                aria-label="Links"
-                                aria-pressed=move || if active_panel.get() == DocPanel::Relations { "true" } else { "false" }
-                                title="Links"
-                                on:click=move |_| {
-                                    let next = if active_panel.get_untracked() == DocPanel::Relations {
-                                        DocPanel::Reader
-                                    } else {
-                                        DocPanel::Relations
-                                    };
-                                    let _ = on_open_panel.try_run(next);
-                                }
-                            >
-                                <Icon name=IconName::Link size=IconSize::Sm />
-                                {move || {
-                                    let n = inspector_links.get().len();
-                                    (n > 0).then(|| view! { <span>{n}</span> })
-                                }}
-                            </button>
+                            {(kind == RecordKind::Document).then(|| view! {
+                                <button
+                                    type="button"
+                                    class="topbar-view-btn tabular"
+                                    class:topbar-view-btn-active=move || active_panel.get() == DocPanel::Relations
+                                    aria-label="Links"
+                                    aria-pressed=move || if active_panel.get() == DocPanel::Relations { "true" } else { "false" }
+                                    title="Links"
+                                    on:click=move |_| {
+                                        let next = if active_panel.get_untracked() == DocPanel::Relations {
+                                            DocPanel::Reader
+                                        } else {
+                                            DocPanel::Relations
+                                        };
+                                        let _ = on_open_panel.try_run(next);
+                                    }
+                                >
+                                    <Icon name=IconName::Link size=IconSize::Sm />
+                                    {move || {
+                                        let n = inspector_links.get().len();
+                                        (n > 0).then(|| view! { <span>{n}</span> })
+                                    }}
+                                </button>
+                            })}
 
                             <button
                                 type="button"
@@ -214,9 +226,9 @@ pub(super) fn ReaderTopbar(
                                 class:topbar-view-btn-active=move || active_panel.get() == DocPanel::Access
                                 aria-label=move || {
                                     if active_panel.get() == DocPanel::Access {
-                                        "Back to document"
+                                        back.get_value()
                                     } else {
-                                        "Access and sharing"
+                                        "Access and sharing".to_string()
                                     }
                                 }
                                 aria-pressed=move || if active_panel.get() == DocPanel::Access { "true" } else { "false" }
@@ -256,16 +268,16 @@ pub(super) fn ReaderTopbar(
                                 class="rail-icon-btn"
                                 aria-label=move || {
                                     if doc_state.get().and_then(Result::ok).is_some_and(|d| d.archived_at.is_some()) {
-                                        "Restore document"
+                                        format!("Restore {noun}")
                                     } else {
-                                        "Archive document"
+                                        format!("Archive {noun}")
                                     }
                                 }
                                 title=move || {
                                     if doc_state.get().and_then(Result::ok).is_some_and(|d| d.archived_at.is_some()) {
-                                        "Restore document"
+                                        format!("Restore {noun}")
                                     } else {
-                                        "Archive document"
+                                        format!("Archive {noun}")
                                     }
                                 }
                                 disabled=move || blocked.get()
@@ -282,8 +294,8 @@ pub(super) fn ReaderTopbar(
                             <button
                                 type="button"
                                 class="rail-icon-btn"
-                                aria-label="Delete document"
-                                title="Delete document"
+                                aria-label=format!("Delete {noun}")
+                                title=format!("Delete {noun}")
                                 disabled=move || blocked.get()
                                 on:click=move |_| change.set(loaded().as_ref().map(RecordChange::delete))
                             >
@@ -316,7 +328,7 @@ pub(super) fn ReaderTopbar(
         </div>
 
         <Show when=move || is_loaded_ok.get()>
-            <nav class="reader-mobile-tabs" aria-label="Document sections">
+            <nav class="reader-mobile-tabs" aria-label=format!("Sections of the {noun}")>
                 <button
                     type="button"
                     class="reader-mobile-tab"
@@ -325,7 +337,12 @@ pub(super) fn ReaderTopbar(
                         let _ = on_open_panel.try_run(DocPanel::Reader);
                     }
                 >
-                    <span>"Document"</span>
+                    <span>
+                        {match kind {
+                            RecordKind::Document => "Document",
+                            RecordKind::File => "File",
+                        }}
+                    </span>
                 </button>
                 <button
                     type="button"
@@ -335,13 +352,10 @@ pub(super) fn ReaderTopbar(
                         let _ = on_open_panel.try_run(DocPanel::Files);
                     }
                 >
-                    <Icon name=IconName::Paperclip size=IconSize::Sm />
-                    <span>"Files"</span>
+                    <Icon name=attached_icon size=IconSize::Sm />
+                    <span>{attached_tab}</span>
                     {move || {
-                        let n = doc_state
-                            .get()
-                            .and_then(Result::ok)
-                            .map_or(0, |d| d.files.len());
+                        let n = attached_count.get();
                         (n > 0).then(|| view! {
                             <span class="reader-mobile-tab-count">{n}</span>
                         })
@@ -366,23 +380,25 @@ pub(super) fn ReaderTopbar(
                         }}
                     </span>
                 </button>
-                <button
-                    type="button"
-                    class="reader-mobile-tab tabular"
-                    class:reader-mobile-tab-active=move || active_panel.get() == DocPanel::Relations
-                    on:click=move |_| {
-                        let _ = on_open_panel.try_run(DocPanel::Relations);
-                    }
-                >
-                    <Icon name=IconName::Link size=IconSize::Sm />
-                    <span>"Links"</span>
-                    {move || {
-                        let n = inspector_links.get().len();
-                        (n > 0).then(|| view! {
-                            <span class="reader-mobile-tab-count">{n}</span>
-                        })
-                    }}
-                </button>
+                {(kind == RecordKind::Document).then(|| view! {
+                    <button
+                        type="button"
+                        class="reader-mobile-tab tabular"
+                        class:reader-mobile-tab-active=move || active_panel.get() == DocPanel::Relations
+                        on:click=move |_| {
+                            let _ = on_open_panel.try_run(DocPanel::Relations);
+                        }
+                    >
+                        <Icon name=IconName::Link size=IconSize::Sm />
+                        <span>"Links"</span>
+                        {move || {
+                            let n = inspector_links.get().len();
+                            (n > 0).then(|| view! {
+                                <span class="reader-mobile-tab-count">{n}</span>
+                            })
+                        }}
+                    </button>
+                })}
                 <button
                     type="button"
                     class="reader-mobile-tab"

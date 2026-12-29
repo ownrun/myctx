@@ -48,7 +48,7 @@ flowchart LR
 ```
 
 The picture shows the usual cases. The tables have all of them. The console does not have everything yet: only an assistant can write a new document, or change
-the search aliases or the `external_key` of one.
+the `external_key` of one.
 
 **Sensitive** is about assistants: they find such a record by its title, but do not read it without the person. Which people can read it depends only on sharing.
 The server encrypts its text. Every other record is **ordinary**.
@@ -124,7 +124,7 @@ For everybody who can `write` the record, or in the space for something new.
 | | Action | Console | MCP tool | Assistant: ordinary | Assistant: sensitive |
 | --- | --- | --- | --- | --- | --- |
 | W1 | Write a new document | not yet | `save_record` | yes | yes |
-| W2 | Change the text or the details | yes, but not the search aliases or `external_key` | `save_record` | yes | **approval** |
+| W2 | Change the text or the details | yes, but not the `external_key` | `save_record` | yes | **approval** |
 | W3 | Upload a file, alone or on a document (1) | asks | `upload_file`, `create_upload_link` | yes | yes. **approval** if the document is sensitive |
 | W4 | Replace a file | asks | `upload_file`, `create_upload_link` | yes | **approval** |
 | W5 | Link two records, or attach a file (2) | yes | `manage_record_links: link` | yes | **approval** |
@@ -961,7 +961,7 @@ These keep their names:
 - Apps that cannot be identified share their requests and denials.
 - A link opens a page, but not always at the one plugin or entry that it is about.
 
-**Left out for now, not on purpose:** the console cannot write a new document, or change the search aliases or `external_key` of one.
+**Left out for now, not on purpose:** the console cannot write a new document, or change the `external_key` of one.
 
 <a name="alternatives"></a>
 

@@ -71,11 +71,15 @@ async fn the_page_of_a_file_names_its_documents() -> Result<()> {
         .wait_for()
         .await?;
     address(&page, &format!("/?file={attached}")).await?;
+    page.get_by_role("button", Some(NameMatch::exact("On these documents")))
+        .click()
+        .await?;
     page.get_by_role("link", Some(NameMatch::contains("Claims")))
         .wait_for()
         .await?;
     // An archived document is marked, and keeps its files until it is restored.
-    page.get_by_text(NameMatch::exact("Archived"))
+    page.locator(".record-row")
+        .get_by_text(NameMatch::exact("Archived"))
         .wait_for()
         .await?;
     let detach = |name: &str| {
@@ -131,7 +135,8 @@ async fn an_archived_file_leaves_a_document_that_the_person_can_change() -> Resu
         )
         .await?;
 
-    page.goto(&env.url(&format!("/?file={file}"))).await?;
+    page.goto(&env.url(&format!("/?file={file}&view=documents")))
+        .await?;
     let button = |name: &str| page.get_by_role("button", Some(NameMatch::exact(name)));
     button("Detach from Home insurance").wait_for().await?;
     assert_eq!(button("Detach from Claims").count().await?, 0);

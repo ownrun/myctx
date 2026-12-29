@@ -6,7 +6,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_console_api::records::ContentDocumentDetailResponse;
 use myctx_markdown::{HeadingEntry, parse_markdown_with};
-use myctx_types::{RecordUuid, SpaceName};
+use myctx_types::{RecordKind, RecordUuid, SpaceName};
 
 use super::email::ParsedEmailBody;
 use super::model::{
@@ -31,6 +31,7 @@ pub(super) struct InspectorState {
 
 impl InspectorState {
     pub(super) fn new(
+        kind: RecordKind,
         api_store: StoredValue<ConsoleApi>,
         alive: AliveGuard,
         doc_state: ReadSignal<Option<Result<ContentDocumentDetailResponse, ApiClientError>>>,
@@ -55,6 +56,10 @@ impl InspectorState {
         let relations_gen = GenCounter::new();
 
         Effect::new(move || {
+            // A file is only attached to documents, and its page shows these.
+            if kind == RecordKind::File {
+                return;
+            }
             let _ = links_reload_nonce.get();
             let loaded = doc_state.get().and_then(Result::ok);
             let Some(doc) = loaded else {
@@ -131,7 +136,7 @@ impl InspectorState {
 
 #[component]
 pub(super) fn ReaderInspector(
-    id: RecordUuid,
+    kind: RecordKind,
     inspector: InspectorState,
     doc_state: ReadSignal<Option<Result<ContentDocumentDetailResponse, ApiClientError>>>,
     active_panel: ReadSignal<DocPanel>,
@@ -141,7 +146,6 @@ pub(super) fn ReaderInspector(
     set_collapsed_sections: WriteSignal<BTreeSet<String>>,
     on_open_panel: Callback<DocPanel>,
     on_preview: Callback<PreviewTarget>,
-    on_open_related_doc: Option<Callback<(RecordUuid, RecordUuid, String)>>,
     on_back: Callback<Option<SpaceName>>,
     on_navigate: Callback<ConsoleRoute>,
 ) -> impl IntoView {
@@ -165,6 +169,7 @@ pub(super) fn ReaderInspector(
             .collect()
     });
 
+    let noun = kind.as_str();
     let format_iso_date = |ts| -> String { format_short_date_ts(ts, None) };
 
     view! {
@@ -172,7 +177,10 @@ pub(super) fn ReaderInspector(
             open=inspector.inspector_open
             is_wide=inspector.is_wide_inspector
             title="Details"
-            aria_label="Document details"
+            aria_label=match kind {
+                RecordKind::Document => "Document details",
+                RecordKind::File => "File details",
+            }
             scrim_label="Close details inspector"
             close_label="Close details"
             on_close=Callback::new(move |()| inspector.set_inspector_open.set(false))
@@ -255,6 +263,9 @@ pub(super) fn ReaderInspector(
                                 doc.my_access.can_write() && doc.archived_at.is_none();
                             let file_count = doc.files.len();
                             let files_preview = doc.files.clone();
+                            let documents = doc.attached_to.clone();
+                            let document_count = documents.len();
+                            let contents = doc.contents.clone();
                             let space_str = doc.space.as_str().to_string();
                             let space_for_nav = Some(doc.space.clone());
                             let ver_str = format!("v{}", doc.version);
@@ -407,7 +418,45 @@ pub(super) fn ReaderInspector(
                                         </section>
                                     })}
 
-                                    <section class="insp-section" aria-label="Document properties">
+                                    {(document_count > 0).then(|| view! {
+                                        <section class="insp-section" aria-label="On these documents">
+                                            <div class="insp-head">
+                                                <span class="insp-label tabular">{format!("Documents \u{00B7} {document_count}")}</span>
+                                                <button
+                                                    type="button"
+                                                    class="insp-action-btn"
+                                                    class:insp-action-btn-active=move || active_panel.get() == DocPanel::Files
+                                                    on:click=move |_| {
+                                                        let _ = on_open_panel.try_run(DocPanel::Files);
+                                                    }
+                                                >
+                                                    "View all"
+                                                </button>
+                                            </div>
+                                            <div class="insp-link-list">
+                                                {documents
+                                                    .into_iter()
+                                                    .take(5)
+                                                    .map(|document| view! {
+                                                        <button
+                                                            type="button"
+                                                            class="insp-link-row"
+                                                            on:click=move |_| {
+                                                                let _ = on_navigate.try_run(ConsoleRoute::document(document.id));
+                                                            }
+                                                        >
+                                                            <span class="insp-link-title">{document.title}</span>
+                                                            {document.archived_at.map(|_| view! {
+                                                                <span class="insp-link-sub">"Archived"</span>
+                                                            })}
+                                                        </button>
+                                                    })
+                                                    .collect_view()}
+                                            </div>
+                                        </section>
+                                    })}
+
+                                    <section class="insp-section" aria-label=format!("Properties of the {noun}")>
                                         <div class="insp-head">
                                             <span class="insp-label">"Details"</span>
                                         </div>
@@ -434,6 +483,18 @@ pub(super) fn ReaderInspector(
                                                         {exp_info.map(|(lbl, cls)| view! { <span class=cls>{lbl}</span> })}
                                                     </span>
                                                 </div>
+                                            })}
+                                            {contents.map(|contents| view! {
+                                                <div class="insp-prop-row">
+                                                    <span class="insp-prop-key">"Type"</span>
+                                                    <span class="insp-prop-val insp-prop-muted mono-wrap">{contents.mime_type}</span>
+                                                </div>
+                                                {contents.size_bytes.map(|size| view! {
+                                                    <div class="insp-prop-row">
+                                                        <span class="insp-prop-key">"Size"</span>
+                                                        <span class="insp-prop-val insp-prop-muted tabular">{format_bytes(size)}</span>
+                                                    </div>
+                                                })}
                                             })}
                                             <div class="insp-prop-row">
                                                 <span class="insp-prop-key">"Updated"</span>
@@ -512,7 +573,7 @@ pub(super) fn ReaderInspector(
                                         })}
                                     </section>
 
-                                    <section class="insp-section" aria-label="Document access">
+                                    <section class="insp-section" aria-label=format!("Access to the {noun}")>
                                         <div class="insp-head">
                                             <span class="insp-label">"Access"</span>
                                             <button
@@ -566,16 +627,7 @@ pub(super) fn ReaderInspector(
                                                                 type="button"
                                                                 class="insp-link-row"
                                                                 on:click=move |_| {
-                                                                    if let Some(cb) = on_open_related_doc {
-                                                                        let cur_title = doc_state
-                                                                            .get_untracked()
-                                                                            .and_then(Result::ok)
-                                                                            .map(|d| d.title)
-                                                                            .unwrap_or_else(|| "Document".to_string());
-                                                                        let _ = cb.try_run((id, tid, cur_title));
-                                                                    } else {
-                                                                        let _ = on_navigate.try_run(ConsoleRoute::document(tid));
-                                                                    }
+                                                                    let _ = on_navigate.try_run(ConsoleRoute::document(tid));
                                                                 }
                                                             >
                                                                 <span class="insp-link-title">{title}</span>

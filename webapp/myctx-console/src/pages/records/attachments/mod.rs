@@ -1,5 +1,6 @@
 mod also;
 mod attach;
+mod documents;
 mod list;
 mod model;
 #[cfg(test)]
@@ -13,8 +14,8 @@ use myctx_console_api::records::ContentFileView;
 use myctx_types::{RecordUuid, SpaceName, UserId};
 
 pub(crate) use self::also::{AlsoFiles, shown};
-use self::attach::AttachExisting;
-pub(crate) use self::attach::{Detach, DetachDialog};
+use self::attach::{AttachExisting, AttachPage, Detach, DetachDialog};
+pub use self::documents::DocumentsPanel;
 use self::list::{AttachmentFilterToolbar, AttachmentsTable};
 use self::model::AttachmentKind;
 use crate::api::{ApiClientError, ConsoleApi};
@@ -126,8 +127,10 @@ pub fn AttachmentsPanel(
             <Show when=move || can_write.get()>
                 <AttachExisting
                     api_store=api_store
-                    document_id=document_id
-                    files=files
+                    page=AttachPage::Document(document_id)
+                    attached=Signal::derive(move || {
+                        files.with(|all| all.iter().map(|file| file.id).collect())
+                    })
                     offer=offer
                     on_reload_doc=on_reload_doc
                     on_changed=on_changed

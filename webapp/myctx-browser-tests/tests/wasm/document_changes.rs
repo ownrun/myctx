@@ -28,6 +28,8 @@ use super::document_access::{
     CODES, DOC, POLICY, attached, files, insurance, open_document, serve_document, shown_with,
 };
 
+/// A record that was deleted.
+const GONE: &str = "01950000-0000-7000-8000-00000000dead";
 const VERSION_TEXTS: [&str; 3] = ["The first text.", "The second text.", "The current text."];
 
 fn button(page: &Page, name: &str) -> myctx_browser_tests::Locator {
@@ -58,6 +60,9 @@ async fn accept_patches(
                         if let Some(ends_on) = change.ends_on {
                             doc.ends_on = ends_on;
                         }
+                        if change.search_aliases.is_some() {
+                            doc.search_aliases = change.search_aliases;
+                        }
                         doc.revision += 1;
                         req.post_data_json()
                     })
@@ -73,6 +78,27 @@ async fn accept_patches(
     })
     .await?;
     Ok(sent)
+}
+
+#[tokio::test]
+async fn other_words_to_find_a_document_by_can_be_changed() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let mut doc = insurance()?;
+    doc.search_aliases = Some(vec!["washington, dc".to_string()]);
+    open_document(&env, &page, &doc, "reader").await?;
+    let sent = accept_patches(&page, &doc).await?;
+    button(&page, "Edit").click().await?;
+    let words = page.get_by_label("Other words to find it by");
+    assert_eq!(words.input_value().await?, "washington, dc");
+    words.fill("washington, dc\nflat\n").await?;
+    button(&page, "Done").click().await?;
+    button(&page, "Edit").wait_for().await?;
+    let sent = sent.lock().await.clone();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0]["search_aliases"], json!(["flat", "washington, dc"]));
+    assert!(sent[0]["title"].is_null(), "{sent:?}");
+    page.close().await
 }
 
 #[tokio::test]
@@ -345,7 +371,9 @@ async fn a_document_that_is_gone_leaves_no_text_in_the_tab() -> Result<()> {
     page.get_by_label("Document Markdown body")
         .fill("The policy and a new sentence.")
         .await?;
-    page.get_by_text("Document not found.").wait_for().await?;
+    page.get_by_text("This document does not exist, or you have no access to it.")
+        .wait_for()
+        .await?;
     assert_eq!(
         page.get_by_label("Document Markdown body").count().await?,
         0
@@ -359,8 +387,9 @@ async fn a_document_that_is_gone_leaves_no_text_in_the_tab() -> Result<()> {
     page.close().await
 }
 
-async fn serve_versions(page: &Page, numbers: &[i32]) -> Result<()> {
-    let doc = insurance()?;
+async fn serve_versions(page: &Page, id: &str, numbers: &[i32]) -> Result<()> {
+    let mut doc = insurance()?;
+    doc.id = RecordUuid::parse(id)?;
     let mut versions = Vec::new();
     for number in numbers {
         let text = VERSION_TEXTS[usize::try_from(number - 1)?];
@@ -380,15 +409,15 @@ async fn serve_versions(page: &Page, numbers: &[i32]) -> Result<()> {
             contents: None,
         });
         page.route_json(
-            format!("**/api/content/records/{DOC}?version={number}&*"),
+            format!("**/api/content/records/{id}?version={number}&*"),
             in_version(&doc, *number, text),
         )
         .await?;
     }
     page.route_json(
-        format!("**/api/content/records/{DOC}/versions"),
+        format!("**/api/content/records/{id}/versions"),
         ContentDocumentVersionsResponse {
-            record_id: RecordUuid::parse(DOC)?,
+            record_id: doc.id,
             current_version: numbers[0],
             revision: 7,
             hidden_earlier_versions: false,
@@ -406,7 +435,7 @@ async fn earlier_versions_can_be_restored_and_deleted() -> Result<()> {
     doc.version = 3;
     doc.revision = 7;
     open_document(&env, &page, &doc, "reader").await?;
-    serve_versions(&page, &[3, 2, 1]).await?;
+    serve_versions(&page, DOC, &[3, 2, 1]).await?;
     let deleted = page
         .record_json(
             format!("**/api/content/records/{DOC}/versions/1/delete"),
@@ -425,7 +454,7 @@ async fn earlier_versions_can_be_restored_and_deleted() -> Result<()> {
     rail.get_by_text("v1").first().click().await?;
     page.get_by_text(VERSION_TEXTS[0]).wait_for().await?;
     button(&page, "Delete version 1").click().await?;
-    serve_versions(&page, &[3, 2]).await?;
+    serve_versions(&page, DOC, &[3, 2]).await?;
     page.get_by_role("dialog", None)
         .get_by_role("button", Some(NameMatch::exact("Delete")))
         .click()
@@ -468,6 +497,46 @@ async fn earlier_versions_can_be_restored_and_deleted() -> Result<()> {
     assert_eq!(restored.lock().await[0]["expected_revision"], 7);
 
     button(&page, "Version history (v4)").click().await?;
+    // The person leaves the history before the answer. The document is loaded again, and they stay where they are.
+    let answer = Arc::new(Notify::new());
+    let wait = Arc::clone(&answer);
+    let changed = ContentDocumentMutationResponse {
+        id: doc.id,
+        revision: 9,
+        archived_at: None,
+        changed: true,
+    };
+    page.route(
+        format!("**/api/content/records/{DOC}/versions/2/restore"),
+        move |_| {
+            let (wait, changed) = (Arc::clone(&wait), changed.clone());
+            async move {
+                wait.notified().await;
+                RouteAction::json(changed)
+            }
+        },
+    )
+    .await?;
+    doc.version = 5;
+    page.route_json(format!("**/api/content/records/{DOC}?text_of=*"), &doc)
+        .await?;
+    rail.get_by_text("v2").first().click().await?;
+    button(&page, "Restore version 2").click().await?;
+    let dialog = page.get_by_role("dialog", None);
+    let asked = page.watch_request(|url, _| url.path().ends_with("/versions/2/restore"));
+    dialog
+        .get_by_role("button", Some(NameMatch::exact("Restore")))
+        .click()
+        .await?;
+    asked.await?;
+    let links = button(&page, "Links").first();
+    links.evaluate("(button) => button.click()").await?;
+    dialog.wait_for_detached().await?;
+    answer.notify_one();
+    button(&page, "Version history (v5)").wait_for().await?;
+    assert_eq!(rail.count().await?, 0);
+
+    button(&page, "Version history (v5)").click().await?;
     page.set_viewport_size(390, 844).await?;
     button(&page, "Show details inspector").click().await?;
     // On a phone, choosing a version closes the list, so the buttons are there without it.
@@ -484,7 +553,7 @@ async fn the_history_follows_what_somebody_else_saved() -> Result<()> {
     doc.version = 2;
     doc.revision = 6;
     open_document(&env, &page, &doc, "reader").await?;
-    serve_versions(&page, &[2, 1]).await?;
+    serve_versions(&page, DOC, &[2, 1]).await?;
     page.route(
         format!("**/api/content/records/{DOC}/versions/1/restore"),
         |_| async { RouteAction::json_status(409, version_conflict(6, 7, "bob")) },
@@ -496,7 +565,7 @@ async fn the_history_follows_what_somebody_else_saved() -> Result<()> {
     rail.get_by_text("v1").first().click().await?;
     button(&page, "Restore version 1").click().await?;
     // Bob saves version 3 before the person confirms.
-    serve_versions(&page, &[3, 2, 1]).await?;
+    serve_versions(&page, DOC, &[3, 2, 1]).await?;
     doc.version = 3;
     doc.revision = 7;
     page.route_json(format!("**/api/content/records/{DOC}?text_of=*"), &doc)
@@ -518,16 +587,22 @@ async fn the_history_follows_what_somebody_else_saved() -> Result<()> {
 }
 
 #[tokio::test]
-async fn escape_on_a_file_leads_to_all_records() -> Result<()> {
+async fn links_between_records_lead_back_one_by_one() -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
     let mut doc = insurance()?;
     doc.text = format!("[Claims](/?document={CODES})");
+    doc.version = 3;
     open_document(&env, &page, &doc, "reader").await?;
+    serve_versions(&page, DOC, &[3, 2]).await?;
     let mut claims = insurance()?;
     claims.id = RecordUuid::parse(CODES)?;
     claims.title = "Claims".to_string();
-    claims.text = format!("[Scan](/?file={POLICY})");
+    claims.text = format!(
+        "[Scan](/?file={POLICY}), [the old policy](/?document={DOC}&view=history&hmode=snapshot&v=1), \
+         [what changed](/?document={DOC}&view=history&v=5&cmp=1), [the first scan](/?document={POLICY}&view=history&hmode=snapshot&v=1) \
+         and [the old claims](/?document={GONE})"
+    );
     serve_document(&page, &claims).await?;
     let mut scan = insurance()?;
     scan.id = RecordUuid::parse(POLICY)?;
@@ -535,18 +610,69 @@ async fn escape_on_a_file_leads_to_all_records() -> Result<()> {
     scan.title = "scan.pdf".to_string();
     scan.contents = scan.files.drain(..).next();
     serve_document(&page, &scan).await?;
-    let text = page.locator(".reader-prose");
-    let link = |name: &str| text.get_by_role("link", Some(NameMatch::exact(name)));
+    serve_versions(&page, POLICY, &[2, 1]).await?;
+    page.route(format!("**/api/content/records/{GONE}*"), |_| async {
+        RouteAction::json_status(404, api_error("Document not found."))
+    })
+    .await?;
+
+    let link = |name: &str| {
+        page.locator(".reader-prose")
+            .get_by_role("link", Some(NameMatch::exact(name)))
+    };
     link("Claims").click().await?;
     link("Scan").click().await?;
     page.get_by_role("heading", Some(NameMatch::contains("scan.pdf")))
         .wait_for()
         .await?;
-    // Not to the document before "Claims".
+    button(&page, "Back to Claims").click().await?;
+    link("Scan").click().await?;
+    button(&page, "Back to Claims").wait_for().await?;
     page.keyboard().press("Escape").await?;
-    page.wait_for_url(|url| !url.query().is_some_and(|query| query.contains("file=")))
+    button(&page, &format!("Back to {}", doc.title))
+        .wait_for()
         .await?;
-    assert!(!page.url().await?.contains(DOC));
+
+    // A link to a version opens the history, and says if that version is not there any more.
+    link("the old policy").click().await?;
+    page.get_by_text("Version 1 is not in the list, so another one is shown.")
+        .wait_for()
+        .await?;
+    page.get_by_text(VERSION_TEXTS[2])
+        .first()
+        .wait_for()
+        .await?;
+
+    page.keyboard().press("Escape").await?;
+    link("what changed").click().await?;
+    page.get_by_text("Versions 5 and 1 are not in the list, so others are shown.")
+        .wait_for()
+        .await?;
+    page.keyboard().press("Escape").await?;
+
+    // An old address names the file as a document. It still opens the version.
+    link("the first scan").click().await?;
+    page.get_by_text(VERSION_TEXTS[0]).wait_for().await?;
+    page.wait_for_url(|url| {
+        url.query()
+            .is_some_and(|query| query.contains(&format!("file={POLICY}")) && query.contains("v=1"))
+    })
+    .await?;
+    page.keyboard().press("Escape").await?;
+
+    // A record that is gone has the same way back.
+    link("the old claims").click().await?;
+    page.get_by_text("This document does not exist, or you have no access to it.")
+        .wait_for()
+        .await?;
+    button(&page, "Back to Claims").click().await?;
+    link("the old claims").wait_for().await?;
+
+    page.keyboard().press("Escape").await?;
+    link("Claims").wait_for().await?;
+    page.keyboard().press("Escape").await?;
+    page.wait_for_url(|url| !url.query().is_some_and(|query| query.contains("document=")))
+        .await?;
     page.close().await
 }
 

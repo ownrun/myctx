@@ -30,11 +30,11 @@ const SHORTCUTS: &[ShortcutRow] = &[
     },
     ShortcutRow {
         keys: &["e"],
-        desc: "Edit document",
+        desc: "Edit document or file",
     },
     ShortcutRow {
         keys: &["1", "2", "3", "4"],
-        desc: "Document / History / Links / Files",
+        desc: "Page / History / Links / Files",
     },
     ShortcutRow {
         keys: &["j", "k"],

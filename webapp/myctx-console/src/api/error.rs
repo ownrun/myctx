@@ -164,10 +164,6 @@ impl ApiClientError {
         }
     }
 
-    pub fn is_version_conflict(&self) -> bool {
-        self.status == 409 && self.code.as_deref() == Some("version_conflict")
-    }
-
     pub fn is_unauthorized(&self) -> bool {
         self.status == 401
     }
@@ -424,7 +420,6 @@ mod tests {
         assert_eq!(err.status, 409);
         assert_eq!(err.code.as_deref(), Some("version_conflict"));
         assert_eq!(err.message, "Version conflict");
-        assert!(err.is_version_conflict());
         assert!(!err.requires_sensitive_share_confirm());
         assert!(!err.ambiguous);
         assert!(!err.timed_out);
