@@ -65,6 +65,12 @@ question = "What does every plugin have to offer?"
 never_knows = "Any single system"
 uses = ["myctx-types"]
 
+[crates.myctx-plugin-bitwarden]
+layer = "engine"
+question = "How does this one system work?"
+never_knows = "Our database, records, settings, other plugins"
+uses = ["myctx-outbound"]
+
 [crates.myctx-plugin-imap]
 layer = "engine"
 question = "How does this one system work?"

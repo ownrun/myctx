@@ -24,6 +24,7 @@ Rules for everyone who changes `myctx`, people and coding agents alike. [CONTRIB
 - `server/myctx-email/` - reads a raw email: headers, text, attachments, message IDs and subjects (no network or database).
 - `server/myctx-outbound/` - decides if it is safe to connect to an address: the list of non-public IP ranges, and the lookup of a host that a person entered.
 - `server/myctx-plugin-api/` - what the crates of single systems share, today the error they fail with and a limit for tags.
+- `server/myctx-plugin-bitwarden/` - the protocol of Bitwarden and Vaultwarden: sign in with an API key, ask the phone of the person for approval, list the items without secrets, and read one secret (no database or settings). The server does not use it yet.
 - `server/myctx-plugin-{imap,paperless}/` - one crate for each system that a person can connect: its settings, login and protocol, and the document that a mail or a Paperless document becomes. Each gets one login and never the database, the settings of the server or our records.
 - `server/myctx-mcp/` - Streamable HTTP `/mcp` protocol and tool handlers (library only).
 - `server/myctx-access/` - which people and assistants get access, and who decided it: circles, sharing, moving to another space, assistants with their limits, questions and approvals (no texts of records).

@@ -1,0 +1,9 @@
+src/eff_large_wordlist.txt is the "EFF Large Wordlist for Passphrases" by the
+Electronic Frontier Foundation (Joseph Bonneau, 2016):
+https://www.eff.org/files/2016/07/18/eff_large_wordlist.txt
+
+It is licensed under the Creative Commons Attribution 4.0 International License:
+https://creativecommons.org/licenses/by/4.0/ and https://www.eff.org/copyright
+
+Changes: the dice numbers before the words are removed. The words and their order
+are the same.
