@@ -17,10 +17,9 @@ Add `--docs 400 --samples 2` for a smoke test. To compare two checkouts, pass
 second. The [workflow](../../../.github/workflows/search-benchmarks.yml) does
 this for pull requests that change the code or the main rules behind the
 measured requests. It copies the benchmark into the base revision, so both
-revisions answer the same requests. If it does not compile there, the base revision runs
-its own benchmark.
-Start it manually after other changes, such as a migration that changes an
-index, or to try another size.
+revisions answer the same requests. If it does not compile there, the base
+revision runs its own benchmark.
+Start it manually after other changes, or to try another size.
 
 The [fixture](search/fixture.sql) owns the data. Most documents have few
 files and a small tail holds most attached files and long extracted pages.
@@ -28,11 +27,15 @@ The encoder is a local stub, so results exclude provider latency and say
 nothing about relevance.
 
 Before timing a case, the benchmark checks its hit count and best match type
-to confirm the query took the intended path. The table shows median latency,
-shared blocks touched and temporary blocks written. A clearly slower median
-or more shared blocks raise a warning, which never fails the run. Block
-counts are the steadier signal, but can vary a little between runs of the
+to confirm the query took the intended path. The table shows the medians of the
+latency, the shared blocks touched and the temporary blocks written. The run
+fails if a request touches over 10% more shared blocks than in the base
+revision, for example because it no longer uses an index. A clearly slower
+request only raises a warning, because time varies more between runs of the
 same code.
+
+If the rise is intended, say why in the pull request. The check is not required
+to merge.
 
 ## Where checks belong
 
