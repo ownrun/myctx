@@ -4,13 +4,13 @@ mod tests;
 mod thread;
 
 pub use document::{
-    PreparedEmailDocument, compute_external_key, compute_external_key_from_message_id,
-    prepare_email_document, prepare_email_document_for_import,
+    compute_external_key, compute_external_key_from_message_id, prepare_email_document,
+    prepare_email_document_for_import,
 };
 use myctx_types::SourceUuid;
 pub use thread::{
-    PreparedEmailThreadDocument, ThreadIdMember, compute_thread_id_for_sorted_members,
-    keys_of_message, prepare_email_thread_document_for_import,
+    ThreadIdMember, compute_thread_id_for_sorted_members, keys_of_message,
+    prepare_email_thread_document_for_import,
 };
 
 /// Mailbox attribution shared by single-message and thread imports.

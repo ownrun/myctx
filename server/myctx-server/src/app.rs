@@ -40,6 +40,7 @@ use tower_http::trace::TraceLayer;
 use uuid::Uuid;
 
 use crate::options::{http_options, mcp_options};
+use crate::plugins::plugins;
 
 const HEADER_REQUEST_ID: &str = "x-request-id";
 const HEADER_MCP_PROTOCOL_VERSION: HeaderName = HeaderName::from_static("mcp-protocol-version");
@@ -102,7 +103,7 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
     let requests = Requests::new(pools.clone());
     let search = Search::new(Arc::new(search_options(&config)), pools.clone());
     let sign_ins = SignIns::new(pools.clone());
-    let connections = Connections::new(pools.clone());
+    let connections = Connections::new(pools.clone(), plugins());
     let mcp_timeout = config.server.mcp_request_timeout;
     let file_timeout = config.server.file_request_timeout;
 

@@ -32,6 +32,7 @@ myctx-blobs = { workspace = true, features = ["test-util"] }
 myctx-console-api = { workspace = true }
 myctx-keyfiles = { workspace = true }
 myctx-options = { workspace = true }
+myctx-plugin-api = { workspace = true }
 myctx-records = { workspace = true }
 myctx-requests = { workspace = true }
 myctx-routes = { workspace = true }
@@ -42,6 +43,7 @@ reqwest = { workspace = true }
 rmcp = { workspace = true, features = ["transport-streamable-http-client-reqwest"] }
 rstest = { workspace = true }
 secrecy = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
 sqlx = { workspace = true, features = ["uuid", "json"] }
 tokio = { workspace = true, features = ["io-util", "net", "sync", "time"] }

@@ -23,7 +23,7 @@ pub struct SavedImport {
     pub may_write: bool,
     /// The caller may change it now. An assistant may need an approval first.
     pub may_edit: bool,
-    /// The start of the text, if it was asked for and the caller may read it.
+    /// The whole text, if it was asked for and the caller may read it.
     pub text: Option<String>,
 }
 
@@ -43,7 +43,7 @@ pub async fn find_import(
            r.archived_at IS NOT NULL AS archived,
            context.my_record_access(r.id) >= 2 AS may_write,
            context.may_edit(r.id) AS may_edit,
-           CASE WHEN $2 THEN left(t.body, 4096) END AS body,
+           CASE WHEN $2 THEN t.body END AS body,
            CASE WHEN $2 THEN t.sealed END AS sealed
          FROM context.records r LEFT JOIN context.record_texts t ON t.record_id = r.id
          WHERE r.external_key = $1

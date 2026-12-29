@@ -4,9 +4,11 @@ use myctx_plugin_api::PluginError;
 /// What a person or an assistant hears when a plugin fails.
 pub fn service_error(err: PluginError) -> ServiceError {
     match err {
-        PluginError::Invalid(message) => ServiceError::BadRequest(message),
+        PluginError::Invalid(message) | PluginError::Refused(message) => {
+            ServiceError::BadRequest(message)
+        }
         PluginError::Validation(err) => ServiceError::Validation(err),
-        PluginError::Unavailable(message) => ServiceError::BadGateway(message),
+        PluginError::Unavailable(failure) => ServiceError::BadGateway(failure.to_string()),
         PluginError::NotFound(message) => ServiceError::NotFound(message),
         PluginError::Changed(message) => ServiceError::Conflict(message),
         PluginError::TooLarge(message) => ServiceError::PayloadTooLarge(message),
@@ -19,6 +21,8 @@ pub fn service_error(err: PluginError) -> ServiceError {
 mod tests {
     use std::mem::discriminant;
 
+    use myctx_plugin_api::Reason;
+
     use super::*;
 
     #[test]
@@ -30,11 +34,15 @@ mod tests {
                 ServiceError::BadRequest(text()),
             ),
             (
+                PluginError::Refused(text()),
+                ServiceError::BadRequest(text()),
+            ),
+            (
                 PluginError::NotFound(text()),
                 ServiceError::NotFound(text()),
             ),
             (
-                PluginError::Unavailable(text()),
+                PluginError::unavailable(Reason::Other, text()),
                 ServiceError::BadGateway(text()),
             ),
             (PluginError::Changed(text()), ServiceError::Conflict(text())),

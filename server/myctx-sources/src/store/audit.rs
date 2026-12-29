@@ -159,7 +159,7 @@ pub async fn insert_audit_event_in_tx(
 /// Emit a structured `tracing::info!(audit = true, ...)` log and append a row to `ingest.audit_log`.
 /// Never breaks auth or sync on DB write failures (logs a warning instead).
 pub async fn insert_audit_event(
-    Connections { pools }: &Connections,
+    Connections { pools, .. }: &Connections,
     caller: &Caller,
     event: &AuditEvent<'_>,
 ) {

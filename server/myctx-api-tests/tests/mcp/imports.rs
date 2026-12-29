@@ -62,7 +62,7 @@ pub async fn sync_after_deleting(env: &TestServer) -> Result<()> {
     let alice = env.alice_web().await?;
     let source = mail_source(&alice, "auto").await?;
     let sync = async || {
-        sqlx::query("DELETE FROM ingest.imap_cursors")
+        sqlx::query("DELETE FROM ingest.sync_places")
             .execute(&env.ephemeral_admin_pool)
             .await?;
         sqlx::query("UPDATE ingest.sources SET next_sync_at = NULL")
@@ -264,6 +264,14 @@ pub async fn assistants_that_import(env: &TestServer) -> Result<()> {
         "context:read context:write vault:read sharing:write sources:read sources:write",
     )?;
     no_sync(&no_files, "INSUFFICIENT_SCOPE").await?;
+    // Scans come only with an import, so nobody needs rights for files to switch the source on.
+    let set_auto = "UPDATE ingest.sources SET config = config || '{\"sync_mode\": \"auto\"}' WHERE id = $1::uuid";
+    sqlx::query(set_auto)
+        .bind(paperless)
+        .execute(&env.ephemeral_admin_pool)
+        .await?;
+    let on = json!({ "action": "update", "source_id": paperless, "enabled": true });
+    env.tool_ok(&no_files, "manage_source", on).await?;
     let mut left_out = Vec::new();
     for import in [&email, &lease] {
         let done = env
@@ -369,6 +377,23 @@ pub async fn assistants_look_into_sources(env: &TestServer) -> Result<()> {
         .await?;
     env.tool_err(&env.bob_jwt()?, "manage_source", test, "NOT_FOUND")
         .await?;
+    let wrong = json!({
+        "name": "Old password", "host": "imap.gmail.com", "username": "alice@gmail.com",
+        "password": "horse-battery", "folders": ["INBOX"], "sync_mode": "manual"
+    });
+    let wrong = alice
+        .post_json("/api/sources", wrong, StatusCode::CREATED)
+        .await?;
+    let test = json!({ "action": "test", "source_id": wrong["source"]["id"] });
+    let refused = env
+        .tool_err(&jwt, "manage_source", test, "QUERY_TIMEOUT")
+        .await?
+        .to_string();
+    let short = "Authentication failed. Check mailbox credentials in Settings.";
+    assert!(
+        refused.contains(short) && !refused.contains("LOGIN"),
+        "{refused}"
+    );
     Ok(())
 }
 
@@ -426,6 +451,20 @@ pub async fn originals_of_sensitive_records(env: &TestServer) -> Result<()> {
 
     let thread = json_str(&thread, "document_id")?;
     let scan = json_str(&scan, "id")?;
+    // The person deleted everything after the list of the messages. The last one, 206, still counts.
+    let body = record(&alice, &json!(thread)).await?;
+    let body = json_str(&body, "body")?;
+    let end = body.find("- **Message-Keys:**").context("no list")?;
+    let end = end + body[end..].find('\n').context("no end of the list")?;
+    let mut edit = env.begin_user_tx(env.alice_id).await?;
+    let set_body = "SELECT context.save_record(id, revision, starts_on, ends_on, p_body => $2)
+                FROM context.active_documents WHERE id = $1::uuid";
+    sqlx::query(set_body)
+        .bind(thread)
+        .bind(&body[..end])
+        .execute(&mut *edit)
+        .await?;
+    edit.commit().await?;
     alice.set_sensitive(thread, true).await?;
     alice.set_sensitive(scan, true).await?;
     // Also for a later reply, which is not in the document yet, and for 206, which does not name the first message.

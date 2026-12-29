@@ -20,7 +20,7 @@ BEGIN
 
   -- The server's login reaches no source, log or position directly.
   SET LOCAL ROLE myctx_mcp;
-  FOREACH tbl IN ARRAY ARRAY['sources','imap_cursors','email_triage','audit_log'] LOOP
+  FOREACH tbl IN ARRAY ARRAY['sources','sync_places','email_triage','audit_log'] LOOP
     ASSERT NOT has_table_privilege('ingest.' || tbl,'SELECT, INSERT, UPDATE, DELETE'), tbl;
   END LOOP;
 
@@ -31,20 +31,20 @@ BEGIN
   INSERT INTO ingest.sources(owner_user_id,name,kind,config,login)
     VALUES (other,'Mail','imap','{}',decode('02' || repeat('00', 48), 'hex')) RETURNING id INTO foreign_mail;
   other_key := 'email:' || replace(foreign_mail::text,'-','') || ':0123456789abcdef01234567';
-  INSERT INTO ingest.imap_cursors(source_id,folder,uidvalidity,last_uid) VALUES (foreign_mail,'INBOX',1,1);
+  INSERT INTO ingest.sync_places(source_id,part,place) VALUES (foreign_mail,'INBOX','{}');
   INSERT INTO ingest.email_triage(owner_user_id,source_id,external_key) VALUES (other,foreign_mail,other_key);
 
   PERFORM set_config('myctx.user_id',owner::text,true);
   INSERT INTO ingest.sources(owner_user_id,name,kind,config,login)
     VALUES (owner,'Mail','imap','{}',decode('02' || repeat('00', 48), 'hex')) RETURNING id INTO mail;
   key := 'email:' || replace(mail::text,'-','') || ':0123456789abcdef01234567';
-  INSERT INTO ingest.imap_cursors(source_id,folder,uidvalidity,last_uid) VALUES (mail,'INBOX',1,1);
+  INSERT INTO ingest.sync_places(source_id,part,place) VALUES (mail,'INBOX','{}');
   INSERT INTO ingest.email_triage(owner_user_id,source_id,external_key) VALUES (owner,mail,key);
   INSERT INTO ingest.audit_log(owner_user_id,owner_role,action,actor) VALUES (owner,'src_owner','source.created','test');
 
   -- Without a filter in the query, only the person's own rows come back.
   ASSERT (SELECT array_agg(id) FROM ingest.sources) = ARRAY[mail], 'sources';
-  ASSERT (SELECT array_agg(source_id) FROM ingest.imap_cursors) = ARRAY[mail], 'positions';
+  ASSERT (SELECT array_agg(source_id) FROM ingest.sync_places) = ARRAY[mail], 'positions';
   ASSERT (SELECT array_agg(source_id) FROM ingest.email_triage) = ARRAY[mail], 'dismissed';
   UPDATE ingest.sources SET name = 'Changed';
   GET DIAGNOSTICS n = ROW_COUNT; ASSERT n = 1, 'changed another source';
@@ -56,7 +56,7 @@ BEGIN
     GET DIAGNOSTICS n = ROW_COUNT; ASSERT n = 1, 'deleted another source';
     RAISE EXCEPTION 'undo' USING ERRCODE = 'P0003';
   EXCEPTION WHEN SQLSTATE 'P0003' THEN NULL; END;
-  UPDATE ingest.imap_cursors SET last_uid = 9 WHERE source_id = foreign_mail;
+  UPDATE ingest.sync_places SET place = '[9]' WHERE source_id = foreign_mail;
   GET DIAGNOSTICS n = ROW_COUNT; ASSERT n = 0, 'moved another position';
 
   BEGIN
@@ -69,7 +69,7 @@ BEGIN
     RAISE EXCEPTION 'gave a source away' USING ERRCODE = 'P0002';
   EXCEPTION WHEN insufficient_privilege THEN NULL; END;
   BEGIN
-    INSERT INTO ingest.imap_cursors(source_id,folder,uidvalidity,last_uid) VALUES (foreign_mail,'Sent',1,1);
+    INSERT INTO ingest.sync_places(source_id,part,place) VALUES (foreign_mail,'Sent','{}');
     RAISE EXCEPTION 'added a position to another source' USING ERRCODE = 'P0002';
   EXCEPTION WHEN insufficient_privilege THEN NULL; END;
   BEGIN
@@ -168,7 +168,7 @@ BEGIN
   GET DIAGNOSTICS n = ROW_COUNT; ASSERT n = 0, 'restored without sources:write';
   DELETE FROM ingest.sources;
   GET DIAGNOSTICS n = ROW_COUNT; ASSERT n = 0, 'deleted without sources:write';
-  ASSERT NOT EXISTS (SELECT FROM ingest.imap_cursors), 'positions without sources:write';
+  ASSERT NOT EXISTS (SELECT FROM ingest.sync_places), 'positions without sources:write';
   BEGIN
     INSERT INTO ingest.sources(owner_user_id,name,kind,config,login)
       VALUES (owner,'More','imap','{}',decode('02' || repeat('00', 48), 'hex'));

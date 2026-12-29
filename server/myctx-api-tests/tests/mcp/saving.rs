@@ -15,6 +15,7 @@ use myctx_test_support::fixtures::{
     FULL_MCP_SCOPES, NewFile, TestServer, WebClient, assert_no_store_headers, json_arr, json_str,
     shown,
 };
+use myctx_test_support::mocks::mock_plugins;
 use myctx_types::{ApprovalTime, RecordUuid};
 use reqwest::Method;
 use serde_json::{Value, json};
@@ -1317,7 +1318,7 @@ async fn verify_successive_edits(
         requests: Requests::new(pools.clone()),
         search: Search::new(Arc::default(), pools.clone()),
         sign_ins: SignIns::new(pools.clone()),
-        connections: Connections::new(pools.clone()),
+        connections: Connections::new(pools.clone(), mock_plugins()),
         oauth: env.oauth.clone(),
         sources: None,
         blobs: Arc::new(LocalPlaintextBlobStore::open(env.blob_dir.clone())?),

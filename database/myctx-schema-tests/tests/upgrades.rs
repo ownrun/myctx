@@ -4,7 +4,13 @@ use myctx_admin::database::{
 };
 use myctx_schema::{MIGRATOR, check_version};
 use myctx_schema_tests::{TestDatabase, begin_role_tx, describe, exclusive, isolated};
+use myctx_sources::Plugins;
 use sqlx::{Connection, Executor, PgConnection, PgPool};
+
+/// No login of these tests has to be encrypted again, so they need no system that it opens.
+async fn migrate(owner: &PgPool) -> Result<()> {
+    cmd_migrate(owner, &Default::default(), &Plugins::new([])).await
+}
 
 #[tokio::test]
 async fn setup_sql_sets_up_and_corrects() -> Result<()> {
@@ -132,7 +138,7 @@ async fn setup_sql_checks_before_it_changes_anything() -> Result<()> {
 async fn migrator_and_revert() -> Result<()> {
     exclusive(async |db| {
         let ctx_pool = connect(&db.owner_url).await?;
-        let error = cmd_migrate(&ctx_pool, &Default::default())
+        let error = migrate(&ctx_pool)
             .await
             .err()
             .context("loaded the rules without the roles")?;
@@ -146,7 +152,7 @@ async fn migrator_and_revert() -> Result<()> {
                 db.name
             )))
             .await?;
-        cmd_migrate(&ctx_pool, &Default::default()).await?;
+        migrate(&ctx_pool).await?;
         let languages: Vec<String> =
             sqlx::query_scalar("SELECT unnest(languages)::text FROM context.search_settings")
                 .fetch_all(&ctx_pool)
@@ -169,7 +175,7 @@ async fn migrator_and_revert() -> Result<()> {
                  COMMENT ON SCHEMA context IS 'other rules'",
             )
             .await?;
-        cmd_migrate(&ctx_pool, &Default::default()).await?;
+        migrate(&ctx_pool).await?;
         db.admin.execute("DROP ROLE myctx_vault").await?;
 
         // Search languages are an owner-set deployment setting; `--set` reindexes.
@@ -270,7 +276,7 @@ async fn an_upgrade_replaces_all_rules_or_none() -> Result<()> {
         owner
             .execute("CREATE VIEW public.report AS SELECT * FROM context.catalog")
             .await?;
-        let error = cmd_migrate(&owner, &Default::default())
+        let error = migrate(&owner)
             .await
             .err()
             .context("removed a view that something else uses")?;
@@ -281,7 +287,7 @@ async fn an_upgrade_replaces_all_rules_or_none() -> Result<()> {
         assert_eq!(policies(&owner).await?, expected + 1);
         owner.execute("DROP VIEW public.report").await?;
 
-        cmd_migrate(&owner, &Default::default()).await?;
+        migrate(&owner).await?;
         check_version(&owner).await?;
         assert_eq!(policies(&owner).await?, expected);
         let left: bool = sqlx::query_scalar(
@@ -344,7 +350,7 @@ async fn an_upgrade_moves_the_words_of_a_long_text_to_parts() -> Result<()> {
         assert!(before.0 > 3 && (before.1, before.2) == (1, 1), "{before:?}");
 
         cmd_revert(&owner, &to_one_row).await?;
-        cmd_migrate(&owner, &Default::default()).await?;
+        migrate(&owner).await?;
         let after: (i64, i64, i64) = sqlx::query_as(found).fetch_one(&owner).await?;
         assert_eq!(after, before);
         owner.close().await;
@@ -385,7 +391,7 @@ async fn files_with_the_same_contents_share_them_after_an_upgrade() -> Result<()
                  FROM old JOIN context.documents d USING (title)",
             )
             .await?;
-        cmd_migrate(&owner, &Default::default()).await?;
+        migrate(&owner).await?;
 
         type File = (String, String, Option<String>, Option<i64>, Option<String>, Option<Vec<u8>>);
         let files: Vec<File> = sqlx::query_as(
@@ -477,6 +483,52 @@ async fn missing_emails_and_mail_positions_have_no_value_after_an_upgrade() -> R
         MIGRATOR.undo(&owner, 20261230000001).await?;
         let before: String = sqlx::query_scalar(values).fetch_one(&owner).await?;
         assert_eq!(before, ",Alice@example.com 5/12,0/0");
+        owner.close().await;
+        Ok(())
+    })
+    .await
+}
+
+// Before, the columns were those of a mailbox. A lost place would import all mail again.
+#[tokio::test]
+async fn an_upgrade_keeps_the_places_of_the_mailboxes() -> Result<()> {
+    isolated(async |db| {
+        db.prepare().await?;
+        let owner = connect(&db.owner_url).await?;
+        let to_columns = RevertArgs {
+            database_url: None,
+            steps: None,
+            to: Some(20270104000001),
+            dry_run: false,
+            yes: true,
+        };
+        cmd_revert(&owner, &to_columns).await?;
+        owner
+            .execute(
+                "INSERT INTO context.users(username) VALUES ('alice');
+                 INSERT INTO ingest.sources(owner_user_id,name,kind,config,login)
+                 SELECT id,'Mail','imap','{}',decode('02' || repeat('00', 48), 'hex') FROM context.users;
+                 INSERT INTO ingest.imap_cursors(source_id,folder,uidvalidity,last_uid,updated_at)
+                 SELECT id, f, v, u, '2026-12-01Z'
+                 FROM ingest.sources, (VALUES ('INBOX', 4294967295, 12), ('Sent', NULL, NULL)) c(f,v,u)",
+            )
+            .await?;
+        let columns = "SELECT string_agg(concat_ws(' ', folder, uidvalidity, last_uid, updated_at AT TIME ZONE 'UTC'),
+                         ', ' ORDER BY folder) FROM ingest.imap_cursors";
+        let before: String = sqlx::query_scalar(columns).fetch_one(&owner).await?;
+        migrate(&owner).await?;
+        let places: String = sqlx::query_scalar(
+            "SELECT string_agg(part || ' ' || place, ', ' ORDER BY part) FROM ingest.sync_places",
+        )
+        .fetch_one(&owner)
+        .await?;
+        assert_eq!(
+            places,
+            r#"INBOX {"last_uid": 12, "uidvalidity": 4294967295}, Sent {"last_uid": null, "uidvalidity": null}"#
+        );
+        cmd_revert(&owner, &to_columns).await?;
+        let after: String = sqlx::query_scalar(columns).fetch_one(&owner).await?;
+        assert_eq!(after, before);
         owner.close().await;
         Ok(())
     })
@@ -988,7 +1040,7 @@ async fn an_assistant_never_gets_more_with_one_level() -> Result<()> {
         )
         .execute(&owner)
         .await?;
-        cmd_migrate(&owner, &Default::default()).await?;
+        migrate(&owner).await?;
         let denied = "SELECT (SELECT count(*) FROM context.action_requests), count(*) FILTER (WHERE denied_at IS NOT NULL)
                       FROM context.record_grants HAVING count(*) = 1";
         let left: (i64, i64) = sqlx::query_as(denied).fetch_one(&owner).await?;
@@ -1020,11 +1072,11 @@ async fn embeddings_move_to_pgvector() -> Result<()> {
         };
         check("real[]").await?;
         db.admin.execute("CREATE EXTENSION vector").await?;
-        cmd_migrate(&owner, &Default::default()).await?;
+        migrate(&owner).await?;
         check("public.vector").await?;
         // The next version loads its rules on the converted tables.
         owner.execute(OTHER_RULES).await?;
-        cmd_migrate(&owner, &Default::default()).await?;
+        migrate(&owner).await?;
         check("public.vector").await?;
         owner.close().await;
         Ok(())
@@ -1060,7 +1112,7 @@ async fn an_installation_from_before_the_baseline_keeps_its_data() -> Result<()>
                 .bind(version)
                 .execute(&owner)
                 .await?;
-            let upgraded = cmd_migrate(&owner, &Default::default()).await;
+            let upgraded = migrate(&owner).await;
             if supported {
                 upgraded?;
                 check_version(&owner).await?;

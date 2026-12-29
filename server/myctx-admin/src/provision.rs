@@ -6,6 +6,7 @@ use anyhow::{Context, Result};
 use base64::prelude::{BASE64_STANDARD, Engine as _};
 use clap::Args;
 use hmac::{Hmac, KeyInit as _, Mac as _};
+use myctx_sources::Plugins;
 use secrecy::{ExposeSecret, SecretString};
 use sha2::{Digest as _, Sha256};
 use sqlx::postgres::{PgConnectOptions, PgSslMode};
@@ -143,7 +144,7 @@ async fn set_up(admin: &mut PgConnection, owner: &str, runtime: &str) -> Result<
     Ok(())
 }
 
-pub async fn cmd_bootstrap(args: BootstrapArgs) -> Result<()> {
+pub async fn cmd_bootstrap(args: BootstrapArgs, plugins: &Plugins) -> Result<()> {
     anyhow::ensure!(
         !args.host.is_empty()
             && !args.host.contains(['/', '@', ',', '?'])
@@ -234,7 +235,7 @@ pub async fn cmd_bootstrap(args: BootstrapArgs) -> Result<()> {
         .context("runtime login failed")?
         .close()
         .await?;
-    cmd_migrate(&pool, &args.keys).await?;
+    cmd_migrate(&pool, &args.keys, plugins).await?;
     cmd_check(&pool).await?;
     pool.close().await;
     println!("Database bootstrap complete.");

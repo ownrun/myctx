@@ -1,0 +1,137 @@
+use anyhow::Context as _;
+use jiff::Timestamp;
+use jiff::civil::Date;
+use myctx_types::{ExternalKey, ImapFolder, ImapUid, ImapUidValidity};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+
+use crate::PluginError;
+
+/// Where to find one thing in the other system, such as a message. Only the plugin knows what is in it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ItemRef(Value);
+
+impl ItemRef {
+    pub fn of(item: &impl Serialize) -> Result<Self, PluginError> {
+        let json = serde_json::to_value(item).context("the reference has no JSON")?;
+        Ok(Self(json))
+    }
+
+    pub fn read<T: DeserializeOwned>(&self) -> Result<T, PluginError> {
+        T::deserialize(&self.0).map_err(|err| {
+            PluginError::Invalid(format!("This is not an item of this source: {err}."))
+        })
+    }
+}
+
+/// What to list. A plugin ignores a filter that its system does not have.
+#[derive(Clone, Default)]
+pub struct Query {
+    pub folder: Option<ImapFolder>,
+    pub text: Option<String>,
+    pub from: Option<String>,
+    pub subject: Option<String>,
+    pub since: Option<Date>,
+    pub before: Option<Date>,
+    /// Go on after a page of one mailbox.
+    pub before_uid: Option<ImapUid>,
+    pub unseen_only: bool,
+    pub limit: usize,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Page {
+    /// Newest first.
+    pub items: Vec<ListedItem>,
+    pub total: usize,
+    pub has_more: bool,
+    pub folder: Option<ImapFolder>,
+    pub uidvalidity: Option<ImapUidValidity>,
+    pub next_before_uid: Option<ImapUid>,
+}
+
+/// One row of a list: a message, a conversation, or a scan. It has no text of the item.
+#[derive(Debug, Clone)]
+pub struct ListedItem {
+    pub item: ItemRef,
+    /// The import key, if the list shows enough to know it.
+    pub key: Option<ExternalKey>,
+    pub title: String,
+    pub from: String,
+    pub to: String,
+    pub date: Option<Timestamp>,
+    /// Of two items with the same date, the one with the higher number is newer.
+    pub order: u64,
+    pub message_id: Option<String>,
+    pub size_bytes: u32,
+    pub unseen: bool,
+    pub has_files: bool,
+    /// If the row stands for several messages. The fields above are then those of the newest one.
+    pub conversation: Option<Conversation>,
+    /// If the item is a document in an archive.
+    pub document: Option<DocumentDetails>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Conversation {
+    /// The import key of the whole conversation.
+    pub key: String,
+    pub participants: Vec<String>,
+    /// Oldest first.
+    pub members: Vec<Member>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Member {
+    pub item: ItemRef,
+    pub key: Option<ExternalKey>,
+    pub from: String,
+    pub title: String,
+    pub date: Option<Timestamp>,
+    pub has_files: bool,
+    /// Whether a search found it, and not only its conversation. False if nobody searched.
+    pub matched: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct DocumentDetails {
+    pub correspondent: Option<String>,
+    pub document_type: Option<String>,
+    pub tags: Vec<String>,
+    pub original_file_name: Option<String>,
+    pub external_uri: String,
+    pub archive_serial_number: Option<i64>,
+}
+
+/// One item with its text, before anybody imports it.
+#[derive(Debug, Clone)]
+pub struct Preview {
+    pub item: ItemRef,
+    pub key: ExternalKey,
+    /// See [`crate::Draft::saved_keys`].
+    pub saved_keys: Vec<String>,
+    /// See [`crate::Draft::in_conversations`].
+    pub in_conversations: bool,
+    pub title: String,
+    pub from: String,
+    pub to: Option<String>,
+    pub cc: Option<String>,
+    pub reply_to: Option<String>,
+    pub date: Option<Timestamp>,
+    pub message_id: Option<String>,
+    pub text: String,
+    /// Whether the text is what the file says. Then it needs the same rights as the file.
+    pub text_of_file: bool,
+    pub files: Vec<FileInfo>,
+    pub document: Option<DocumentDetails>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileInfo {
+    pub filename: String,
+    pub mime_type: String,
+    pub size_bytes: usize,
+    pub importable: bool,
+    pub is_inline: bool,
+}

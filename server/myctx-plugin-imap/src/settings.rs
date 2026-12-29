@@ -1,9 +1,10 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use myctx_plugin_api::{MAX_TAGS, PluginError};
+use anyhow::Context as _;
+use myctx_plugin_api::{MAX_TAGS, PluginError, Settings};
 use myctx_types::{
-    ImapFolder, ImapTlsMode, ImapUid, ImapUidValidity, SourceUuid, SyncMode, Tag, ValidationError,
+    ImapFolder, ImapTlsMode, ImapUid, ImapUidValidity, SyncMode, SyncPart, Tag, ValidationError,
 };
 use serde::{Deserialize, Serialize};
 
@@ -97,12 +98,38 @@ fn default_sync_mode() -> SyncMode {
 }
 
 impl ImapSourceConfig {
-    /// Returns true if any IMAP connection endpoint field (`host`, `port`, `tls_mode`) differs.
-    pub fn endpoint_changed(&self, other: &Self) -> bool {
-        self.host != other.host || self.port != other.port || self.tls_mode != other.tls_mode
+    /// What everybody else needs to know of the settings.
+    pub fn settings(&self) -> Result<Settings, PluginError> {
+        let noted = [
+            ("host", self.host.as_str().into()),
+            ("port", self.port.into()),
+            ("tls_mode", self.tls_mode.as_str().into()),
+        ];
+        Ok(Settings {
+            saved: Settings::json(self)?,
+            endpoint: format!(
+                "imap:{}:{}:{}",
+                self.host.trim().to_ascii_lowercase(),
+                self.port,
+                self.tls_mode.as_str()
+            ),
+            sync_mode: self.sync_mode,
+            sync_every: self.poll_interval,
+            parts: self
+                .folders
+                .iter()
+                .map(|folder| SyncPart::try_new(folder.as_str()))
+                .collect::<Result<_, _>>()
+                .context("a folder has no part")?,
+            saves_files: self.save_attachments,
+            noted: noted
+                .map(|(name, value)| (name.to_owned(), value))
+                .into_iter()
+                .collect(),
+        })
     }
 
-    pub fn validate_and_normalize(&mut self, max_initial_cap: u32) -> Result<(), PluginError> {
+    pub fn validate_and_normalize(&mut self) -> Result<(), PluginError> {
         self.host = self.host.trim().to_ascii_lowercase();
         if self.host.is_empty()
             || self.host.len() > 253
@@ -194,71 +221,19 @@ impl ImapSourceConfig {
             ));
         }
 
-        let cap = max_initial_cap.clamp(1, 500);
-        self.max_initial_messages = self.max_initial_messages.clamp(1, cap);
+        self.max_initial_messages = self.max_initial_messages.clamp(1, 500);
         self.poll_interval = self
             .poll_interval
             .clamp(Duration::from_secs(60), Duration::from_secs(86_400));
 
         Ok(())
     }
-
-    /// Format sender rules into a compact human-editable line format (`from_contains=tag1,tag2`).
-    pub fn format_rules_lines(&self) -> String {
-        let mut lines = Vec::with_capacity(self.sender_rules.len());
-        self.sender_rules.iter().for_each(|r| {
-            let matcher = match &r.subject_contains {
-                Some(subj) if !r.from_contains.is_empty() => {
-                    format!("{}|{}", r.from_contains, subj)
-                }
-                Some(subj) => format!("|{subj}"),
-                None => r.from_contains.clone(),
-            };
-            if r.tags.is_empty() {
-                lines.push(matcher);
-            } else {
-                lines.push(format!("{}={}", matcher, r.tags.join(",")));
-            }
-        });
-        lines.join("\n")
-    }
 }
 
-/// Parse user-entered multi-line sender rules (`from_contains[|subject_contains]=tag1,tag2`).
-pub fn parse_sender_rules_lines(raw: &str) -> Vec<SenderRule> {
-    let mut rules = Vec::new();
-    raw.lines().for_each(|line| {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            return;
-        }
-        let (matcher_part, tags_part) = match trimmed.split_once('=') {
-            Some((m, t)) => (m.trim(), t.trim()),
-            None => (trimmed, ""),
-        };
-        let (from_part, subj_part) = match matcher_part.split_once('|') {
-            Some((f, s)) => (f.trim(), Some(s.trim())),
-            None => (matcher_part, None),
-        };
-        let tags: Vec<String> = tags_part
-            .split(',')
-            .map(|t| t.trim().to_string())
-            .filter(|t| !t.is_empty())
-            .collect();
-        rules.push(SenderRule {
-            from_contains: from_part.to_string(),
-            subject_contains: subj_part.filter(|s| !s.is_empty()).map(str::to_string),
-            tags,
-        });
-    });
-    rules
-}
-
-/// The last message of a folder that was imported. The caller keeps it between two syncs.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// The last message of a folder that was imported. The caller keeps it as JSON between two syncs, so the names of the
+/// fields must stay.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImapCursor {
-    pub source_id: SourceUuid,
-    pub folder: ImapFolder,
     pub uidvalidity: Option<ImapUidValidity>,
     pub last_uid: Option<ImapUid>,
 }

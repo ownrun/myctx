@@ -8,11 +8,13 @@ use myctx_auth::options::{
 use myctx_auth::{OAuthState, SignIns};
 use myctx_blobs::BlobStore;
 use myctx_db::db::DbPools;
+use myctx_plugin_imap::{LiveImapTransport, MailPlugin};
+use myctx_plugin_paperless::{LivePaperlessTransport, PaperlessPlugin};
 use myctx_records::Records;
 use myctx_requests::Requests;
 use myctx_search::Search;
-use myctx_sources::Connections;
 use myctx_sources::options::SyncOptions;
+use myctx_sources::{Connections, Plugins};
 use myctx_transfers::FileTransfers;
 use myctx_types::{EffectiveScopes, OidcIssuer, OidcProviderId, ProviderRegistrationMode};
 use sqlx::postgres::PgPoolOptions;
@@ -124,6 +126,18 @@ pub fn lazy_pools(db_url: &str) -> anyhow::Result<DbPools> {
     ))
 }
 
+pub fn test_plugins() -> Plugins {
+    Plugins::new([
+        Arc::new(MailPlugin::new(Arc::new(LiveImapTransport))) as _,
+        Arc::new(PaperlessPlugin::new(Arc::new(LivePaperlessTransport))) as _,
+    ])
+}
+
+/// Connections that only check settings. They need no database.
+pub fn test_connections() -> anyhow::Result<Connections> {
+    Ok(Connections::new(lazy_pools(TEST_DB_URL)?, test_plugins()))
+}
+
 pub fn test_state_with(oauth: OAuthOptions, db_url: &str) -> anyhow::Result<ConsoleState> {
     let pools = lazy_pools(db_url)?;
     Ok(ConsoleState {
@@ -134,7 +148,7 @@ pub fn test_state_with(oauth: OAuthOptions, db_url: &str) -> anyhow::Result<Cons
         requests: Requests::new(pools.clone()),
         search: Search::new(Arc::default(), pools.clone()),
         sign_ins: SignIns::new(pools.clone()),
-        connections: Connections::new(pools.clone()),
+        connections: Connections::new(pools.clone(), test_plugins()),
         sources: None,
         blobs: Arc::new(TestBlobStore(|| async { None })),
         transfers: Arc::new(FileTransfers::new(

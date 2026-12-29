@@ -1,39 +1,33 @@
 use anyhow::Context as _;
 use jiff::Timestamp;
-use myctx_sources::store::{
-    ImapSourceConfig, ImapTlsMode, PaperlessSourceConfig, SourceConfig, SourceKind, SourceRecord,
-    SyncMode, parse_sender_rules_lines,
-};
-use myctx_types::{ImapFolder, SealedValue, SourceName, SourceUuid, UserId};
+use myctx_types::{SealedValue, SourceName, SourceUuid};
 use uuid::Uuid;
 
 use super::*;
+use crate::test_support::test_connections;
 
 fn sealed_login() -> anyhow::Result<SealedValue> {
     Ok(SealedValue::try_new([&[2][..], &[0; 48]].concat())?)
 }
 
-#[test]
-fn source_view_serializes_expected_fields_without_credentials() -> anyhow::Result<()> {
+#[tokio::test]
+async fn source_view_serializes_expected_fields_without_credentials() -> anyhow::Result<()> {
     let owner_user_id = UserId::from_non_nil(Uuid::now_v7())?;
     let src = SourceRecord {
         id: SourceUuid::now_v7(),
         owner_user_id,
         kind: SourceKind::Imap,
         name: SourceName::try_new("Personal Gmail")?,
-        config: SourceConfig::Imap(ImapSourceConfig {
-            host: "imap.gmail.com".to_string(),
-            port: 993,
-            tls_mode: ImapTlsMode::Implicit,
-            folders: vec![ImapFolder::try_new("INBOX")?],
-            default_tags: vec!["email".to_string(), "personal".to_string()],
-            sender_rules: parse_sender_rules_lines("school-portal.example=school"),
-            only_matching_rules: false,
-            save_attachments: true,
-            max_initial_messages: 50,
-            poll_interval: std::time::Duration::from_secs(300),
-            sync_mode: SyncMode::Manual,
-        }),
+        settings: test_connections()?.check_settings(
+            SourceKind::Imap,
+            serde_json::json!({
+                "host": "imap.gmail.com",
+                "folders": ["INBOX"],
+                "default_tags": ["email", "personal"],
+                "sender_rules": [{ "from_contains": "school-portal.example", "tags": ["school"] }],
+                "sync_mode": "manual",
+            }),
+        )?,
         login: sealed_login()?,
         enabled: true,
         last_sync_at: Some(Timestamp::now()),
@@ -45,7 +39,7 @@ fn source_view_serializes_expected_fields_without_credentials() -> anyhow::Resul
         created_at: Timestamp::now(),
         updated_at: Timestamp::now(),
     };
-    let view = source_view(&src, "alice@gmail.com".to_string());
+    let view = source_view(&src, Some("alice@gmail.com".to_string()))?;
     let json = serde_json::to_value(&view)?;
     assert_eq!(json["name"], "Personal Gmail");
     assert_eq!(json["host"], "imap.gmail.com");
@@ -89,8 +83,8 @@ fn source_view_serializes_expected_fields_without_credentials() -> anyhow::Resul
     Ok(())
 }
 
-#[test]
-fn paperless_source_view_hides_credentials() -> anyhow::Result<()> {
+#[tokio::test]
+async fn paperless_source_view_hides_credentials() -> anyhow::Result<()> {
     let src_id = SourceUuid::now_v7();
     let owner_user_id = UserId::from_non_nil(Uuid::now_v7())?;
     let pl_src = SourceRecord {
@@ -98,13 +92,15 @@ fn paperless_source_view_hides_credentials() -> anyhow::Result<()> {
         owner_user_id,
         kind: SourceKind::Paperless,
         name: SourceName::try_new("Home Paperless")?,
-        config: SourceConfig::Paperless(PaperlessSourceConfig {
-            base_url: "https://paperless.example.com".to_string(),
-            default_tags: vec!["paperless".to_string(), "docs".to_string()],
-            include_tags: vec!["taxes".to_string()],
-            save_pdf: true,
-            sync_mode: SyncMode::Manual,
-        }),
+        settings: test_connections()?.check_settings(
+            SourceKind::Paperless,
+            serde_json::json!({
+                "base_url": "https://paperless.example.com",
+                "default_tags": ["docs"],
+                "include_tags": ["taxes"],
+                "save_pdf": true,
+            }),
+        )?,
         login: sealed_login()?,
         enabled: true,
         last_sync_at: None,
@@ -116,7 +112,7 @@ fn paperless_source_view_hides_credentials() -> anyhow::Result<()> {
         created_at: Timestamp::now(),
         updated_at: Timestamp::now(),
     };
-    let view = source_view(&pl_src, String::new());
+    let view = source_view(&pl_src, None)?;
     let view_json = serde_json::to_value(&view)?;
     assert_eq!(view_json["kind"], "paperless");
     assert_eq!(view_json["base_url"], "https://paperless.example.com");

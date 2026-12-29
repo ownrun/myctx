@@ -1,6 +1,5 @@
 use myctx_db::Keys;
-use myctx_plugin_imap::ImapCredentials;
-use myctx_plugin_paperless::format_paperless_external_key;
+use myctx_plugin_api::Login;
 use myctx_sealing::DatabaseKey;
 use myctx_types::{SourceUuid, UserId};
 use uuid::Uuid;
@@ -42,104 +41,6 @@ fn compute_error_backoff_cases(
 }
 
 #[test]
-fn validate_email_external_key_enforces_exact_source_bound_hash_format() {
-    let src_a = SourceUuid::now_v7();
-    let src_b = SourceUuid::now_v7();
-    let valid = format!(
-        "email:{}:0123456789abcdef01234567",
-        src_a.as_uuid().simple()
-    );
-    assert_eq!(valid.len(), EMAIL_EXTERNAL_KEY_LEN);
-    assert!(validate_email_external_key(src_a, &valid).is_ok());
-
-    // Cross-source UUID rejected
-    assert!(validate_email_external_key(src_b, &valid).is_err());
-
-    // Uppercase hex, wrong length, whitespace, control chars, raw subject rejected
-    let bad_cases = [
-        format!(
-            "email:{}:0123456789ABCDEF01234567",
-            src_a.as_uuid().simple()
-        ),
-        format!("email:{}:0123456789abcdef0123456", src_a.as_uuid().simple()),
-        format!(
-            "email:{}:0123456789abcdef012345678",
-            src_a.as_uuid().simple()
-        ),
-        format!(
-            " email:{}:0123456789abcdef01234567",
-            src_a.as_uuid().simple()
-        ),
-        format!(
-            "email:{}:0123456789abcdef01234567\n",
-            src_a.as_uuid().simple()
-        ),
-        format!(
-            "email:{}:0123456789abcdef0123456g",
-            src_a.as_uuid().simple()
-        ),
-        "Subject: Bank Statement".to_string(),
-        String::new(),
-    ];
-    bad_cases.into_iter().for_each(|bad| {
-        assert!(
-            validate_email_external_key(src_a, &bad).is_err(),
-            "expected invalid key {bad:?} to be rejected"
-        );
-    });
-}
-
-#[test]
-fn validate_paperless_external_key_and_config_roundtrip() -> anyhow::Result<()> {
-    let src_a = SourceUuid::now_v7();
-    let src_b = SourceUuid::now_v7();
-    let doc_418 = myctx_types::PaperlessDocId::try_new(418)?;
-    let valid = format_paperless_external_key(src_a, doc_418);
-    assert_eq!(valid, format!("paperless:{}:418", src_a.as_uuid().simple()));
-    assert_eq!(validate_paperless_external_key(src_a, &valid)?, doc_418);
-    assert!(validate_triage_external_key(src_a, &valid).is_ok());
-
-    // Cross-source UUID rejected
-    assert!(validate_paperless_external_key(src_b, &valid).is_err());
-
-    // Leading zero, doc_id 0, >12 digits, non-digits rejected
-    [
-        format!("paperless:{}:0", src_a.as_uuid().simple()),
-        format!("paperless:{}:0418", src_a.as_uuid().simple()),
-        format!("paperless:{}:1234567890123", src_a.as_uuid().simple()),
-        format!("paperless:{}:418abc", src_a.as_uuid().simple()),
-        format!("paperless:{}:", src_a.as_uuid().simple()),
-    ]
-    .into_iter()
-    .for_each(|bad| {
-        assert!(
-            validate_paperless_external_key(src_a, &bad).is_err(),
-            "expected invalid paperless key {bad:?} to be rejected"
-        );
-    });
-
-    // PaperlessSourceConfig validation & JSON roundtrip
-    let mut cfg = PaperlessSourceConfig {
-        base_url: "https://paperless.example.com///".to_string(),
-        default_tags: vec!["Taxes".to_string()],
-        include_tags: vec!["Important".to_string(), "important".to_string()],
-        save_pdf: true,
-        sync_mode: SyncMode::Manual,
-    };
-    cfg.validate_and_normalize()?;
-    assert_eq!(cfg.base_url, "https://paperless.example.com");
-    assert_eq!(cfg.default_tags, vec!["paperless", "taxes"]);
-    assert_eq!(cfg.include_tags, vec!["important"]);
-
-    let wrapped = SourceConfig::Paperless(cfg.clone());
-    let val = wrapped.to_json_value()?;
-    assert_eq!(val["base_url"], "https://paperless.example.com");
-    let parsed = SourceConfig::from_kind_and_json(SourceKind::Paperless, val)?;
-    assert_eq!(parsed, wrapped);
-    Ok(())
-}
-
-#[test]
 fn paperless_triage_table_defines_both_source_bound_check_patterns() {
     let sql = include_str!("../../../../database/sql/tables/14_sources.sql");
     assert!(sql.contains("kind context.source_kind"));
@@ -152,45 +53,25 @@ fn paperless_triage_table_defines_both_source_bound_check_patterns() {
 #[test]
 fn a_login_opens_only_for_its_source_owner_and_server() -> anyhow::Result<()> {
     let keys = Keys::from(DatabaseKey::new(&[7; 32])?);
-    let imap = |host: &str| {
-        SourceConfig::from_kind_and_json(
-            SourceKind::Imap,
-            serde_json::json!({ "host": host, "port": 993, "tls_mode": "implicit" }),
-        )
-    };
     let (source, owner) = (SourceUuid::now_v7(), UserId::from_non_nil(Uuid::now_v7())?);
-    let binding = LoginBinding::new(source, owner, &imap("imap.example.com")?);
-    let login = binding.seal(
-        &keys,
-        &ImapCredentials {
-            username: "alice@example.com".to_string(),
-            password: "app-password".to_string(),
-        },
-    )?;
-    let open = |source, owner, config: &SourceConfig| {
-        LoginBinding::new(source, owner, config).open::<ImapCredentials>(&keys, &login)
+    let endpoint = "imap:imap.example.com:993:implicit";
+    let binding = LoginBinding::new(source, owner, endpoint);
+    let password = Login::of(&serde_json::json!({ "password": "app-password" }))?;
+    let login = binding.seal(&keys, &password)?;
+    let open = |source, owner, endpoint: &str| {
+        LoginBinding::new(source, owner, endpoint).open(&keys, &login)
     };
-    let opened = open(source, owner, &imap("IMAP.example.com ")?)?;
-    assert_eq!(opened.password, "app-password");
-    assert!(open(SourceUuid::now_v7(), owner, &imap("imap.example.com")?).is_err());
-    assert!(
-        open(
-            source,
-            UserId::from_non_nil(Uuid::now_v7())?,
-            &imap("imap.example.com")?
-        )
-        .is_err()
-    );
-    assert!(open(source, owner, &imap("evil.example.com")?).is_err());
-    let paperless = SourceConfig::from_kind_and_json(
-        SourceKind::Paperless,
-        serde_json::json!({ "base_url": "https://imap.example.com" }),
-    )?;
-    assert!(open(source, owner, &paperless).is_err());
-    assert!(
-        binding
-            .open::<ImapCredentials>(&Keys::default(), &login)
-            .is_err()
-    );
+    let opened = open(source, owner, endpoint)?;
+    assert_eq!(opened.as_json(), password.as_json());
+    assert!(open(SourceUuid::now_v7(), owner, endpoint).is_err());
+    let other = UserId::from_non_nil(Uuid::now_v7())?;
+    assert!(open(source, other, endpoint).is_err());
+    [
+        "imap:evil.example.com:993:implicit",
+        "paperless:https://imap.example.com",
+    ]
+    .into_iter()
+    .for_each(|endpoint| assert!(open(source, owner, endpoint).is_err(), "{endpoint}"));
+    assert!(binding.open(&Keys::default(), &login).is_err());
     Ok(())
 }

@@ -24,9 +24,7 @@ CREATE DOMAIN context.external_key AS context.line CHECK (char_length(value) BET
 CREATE DOMAIN context.stored_oidc_issuer AS context.line CHECK (char_length(value) BETWEEN 1 AND 1024);
 CREATE DOMAIN context.oidc_subject AS context.line CHECK (char_length(value) BETWEEN 1 AND 512);
 CREATE DOMAIN context.embedding_model_key AS context.line CHECK (char_length(value) BETWEEN 1 AND 128);
-CREATE DOMAIN context.imap_folder AS context.line
-CHECK (char_length(value) BETWEEN 1 AND 200)
-CHECK (value = 'INBOX' OR value !~ '^[Ii][Nn][Bb][Oo][Xx]$');
+CREATE DOMAIN context.sync_part AS context.line CHECK (char_length(value) BETWEEN 1 AND 200);
 
 -- The place of a record in its space, such as Travel/2026. Empty if it has none. No part is empty, and
 -- no space touches a slash.
@@ -90,8 +88,6 @@ CREATE DOMAIN context.upload_outcome AS text CHECK (value IN ('published', 'mult
 CREATE DOMAIN context.token_hash AS bytea CHECK (octet_length(value) = 32);
 
 -- Numbers.
-CREATE DOMAIN context.imap_uid AS bigint CHECK (value BETWEEN 1 AND 4294967295);
-CREATE DOMAIN context.imap_uid_validity AS bigint CHECK (value BETWEEN 1 AND 4294967295);
 CREATE DOMAIN context.page_number AS integer CHECK (value BETWEEN 1 AND 100);
 
 CREATE FUNCTION context.valid_tags(p_tags text[]) RETURNS boolean

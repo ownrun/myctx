@@ -1,25 +1,34 @@
 use myctx_caller::{AuthUser, ServiceError};
 use myctx_db::from_sqlx;
-use myctx_plugin_imap::ImapCredentials;
-use myctx_plugin_paperless::{PaperlessCredentials, PaperlessTestResult};
-use myctx_types::{ExternalKey, SourceUuid};
+use myctx_plugin_api::{Named, Settings, Tested};
+use myctx_types::{ExternalKey, SourceKind, SourceUuid, SyncMode};
 
 use super::{EmailImportStatus, SourceSyncEngine};
 use crate::error::service_error;
 use crate::store::{
-    self, AuditEvent, SourceAuditAction, SourceAuditMeta, SourceChange, SourceConfig, SourceKind,
-    SourceOwner, SourceRecord, SyncMode,
+    self, AuditEvent, SourceAuditAction, SourceAuditMeta, SourceChange, SourceOwner, SourceRecord,
 };
 
-pub enum ConnectionTest {
-    Imap(Vec<String>),
-    Paperless(PaperlessTestResult),
+/// `error` can repeat an answer of the other system. A chat gets `short` instead.
+pub struct TestFailure {
+    pub error: ServiceError,
+    pub short: &'static str,
 }
 
 impl SourceSyncEngine {
+    fn can_sync(&self, kind: SourceKind) -> bool {
+        self.plugin(kind)
+            .is_ok_and(|plugin| plugin.finds_new().is_some())
+    }
+
+    /// Whether a sync with these settings adds files. The files of a source that never syncs come only with an import.
+    pub fn sync_adds_files(&self, kind: SourceKind, settings: &Settings) -> bool {
+        settings.saves_files && self.can_sync(kind)
+    }
+
     fn after_save(&self, source: &SourceRecord) {
         self.invalidate_feed_cache(source.owner_user_id);
-        if source.kind == SourceKind::Imap && source.config.sync_mode() == SyncMode::Auto {
+        if source.settings.sync_mode == SyncMode::Auto && self.can_sync(source.kind) {
             self.wake_scheduler();
         }
     }
@@ -29,9 +38,9 @@ impl SourceSyncEngine {
         auth: &AuthUser,
         change: SourceChange,
         audit: SourceAuditMeta<'_>,
-    ) -> Result<(SourceRecord, String), ServiceError> {
+    ) -> Result<(SourceRecord, Option<String>), ServiceError> {
         let created = store::create_source_with_limit(
-            &self.pools,
+            &self.connections,
             &auth.caller,
             SourceOwner::from(auth),
             self.options.max_sources_per_user,
@@ -53,10 +62,10 @@ impl SourceSyncEngine {
         change: SourceChange,
         preserve_sync_mode: bool,
         audit: SourceAuditMeta<'_>,
-    ) -> Result<(SourceRecord, String), ServiceError> {
+    ) -> Result<(SourceRecord, Option<String>), ServiceError> {
         let updated = store::update_source_tx(
-            self.pools.begin_write_tx(&auth.caller).await?,
-            self.pools.keys(),
+            &self.connections,
+            &auth.caller,
             SourceOwner::from(auth),
             source_id,
             change,
@@ -73,12 +82,7 @@ impl SourceSyncEngine {
     }
 
     /// Refuse an assistant that may not add itself what a sync adds. The sync has the rights of the person.
-    pub async fn check_may_sync(
-        &self,
-        auth: &AuthUser,
-        config: &SourceConfig,
-    ) -> Result<(), ServiceError> {
-        let files = matches!(config, SourceConfig::Imap(imap) if imap.save_attachments);
+    pub async fn check_may_sync(&self, auth: &AuthUser, files: bool) -> Result<(), ServiceError> {
         self.pools
             .with_read_tx(&auth.caller, move |tx| {
                 Box::pin(async move {
@@ -96,12 +100,13 @@ impl SourceSyncEngine {
             .await
     }
 
-    pub fn source_username(&self, source: &SourceRecord) -> Result<String, ServiceError> {
-        if source.imap_config().is_none() {
-            return Ok(String::new());
+    /// The name of the account in the login. `None` if logins of this kind have none.
+    pub fn source_username(&self, source: &SourceRecord) -> Result<Option<String>, ServiceError> {
+        let plugin = self.plugin(source.kind)?;
+        if plugin.accounts().is_none() {
+            return Ok(None);
         }
-        let login: ImapCredentials = source.open_login(self.pools.keys())?;
-        Ok(login.username.clone())
+        store::account_name(plugin, &source.open_login(self.pools.keys())?)
     }
 
     /// A disabled source may still be tested before it is re-enabled.
@@ -110,42 +115,40 @@ impl SourceSyncEngine {
         auth: &AuthUser,
         source_id: SourceUuid,
         audit: SourceAuditMeta<'_>,
-    ) -> Result<ConnectionTest, ServiceError> {
+    ) -> Result<Tested, TestFailure> {
         let source = store::get_user_source(&self.connections, &auth.caller, source_id)
-            .await?
-            .ok_or_else(|| ServiceError::NotFound("Source not found.".into()))?;
-        let result = match &source.config {
-            SourceConfig::Imap(cfg) => {
-                let creds: ImapCredentials = source.open_login(self.pools.keys())?;
-                self.transport
-                    .test_and_list_folders(cfg, &creds, &self.options.allowed_private_hosts)
-                    .await
-                    .map(ConnectionTest::Imap)
-                    .map_err(|err| {
-                        ServiceError::BadGateway(format!(
-                            "IMAP test failed for {:?}: {err}",
-                            source.name
-                        ))
-                    })
-            }
-            SourceConfig::Paperless(cfg) => {
-                let creds: PaperlessCredentials = source.open_login(self.pools.keys())?;
-                self.paperless
-                    .test_connection(cfg, &creds, &self.options.allowed_private_hosts)
-                    .await
-                    .map_err(service_error)
-                    .map(ConnectionTest::Paperless)
-            }
-        };
-        let details = match &result {
-            Ok(ConnectionTest::Imap(folders)) => {
-                serde_json::json!({"ok":true,"kind":"imap","folder_count":folders.len()})
-            }
-            Ok(ConnectionTest::Paperless(res)) => {
-                serde_json::json!({"ok":true,"kind":"paperless","document_count":res.document_count,"tag_count":res.tags.len()})
-            }
-            Err(_) => serde_json::json!({"ok":false,"kind":source.kind.as_str()}),
-        };
+            .await
+            .map_err(|error| TestFailure {
+                error,
+                short: "Unable to read this source. Try again.",
+            })?
+            .ok_or_else(|| TestFailure {
+                error: ServiceError::NotFound("Source not found.".into()),
+                short: "Source not found.",
+            })?;
+        let plugin = self.plugin(source.kind).map_err(|error| TestFailure {
+            error,
+            short: "This server does not know such a source.",
+        })?;
+        let login = source
+            .open_login(self.pools.keys())
+            .map_err(|error| TestFailure {
+                error,
+                short: plugin.wording().login_locked,
+            })?;
+        let result = plugin
+            .test(&self.connection(&source, &login))
+            .await
+            .map_err(|err| TestFailure {
+                short: plugin.explain(&err),
+                error: service_error(err),
+            });
+        let mut details = result
+            .as_ref()
+            .map(|tested| tested.noted.clone())
+            .unwrap_or_default();
+        details.insert("ok".to_owned(), result.is_ok().into());
+        details.insert("kind".to_owned(), source.kind.as_str().into());
         store::insert_audit_event(
             &self.connections,
             &auth.caller,
@@ -158,27 +161,29 @@ impl SourceSyncEngine {
                 auth_key_id: audit.auth_key_id,
                 session_jti: audit.session_jti,
                 enc_key_id: self.key_id().as_deref(),
-                details,
+                details: details.into(),
             },
         )
         .await;
         result
     }
 
+    /// Hide an item, or show it again. A caller that works with one kind of source passes it as `expected`.
     pub async fn set_dismissed(
         &self,
         auth: &AuthUser,
         source_id: SourceUuid,
-        target: store::TriageTarget,
+        expected: Option<SourceKind>,
+        named: &Named,
         dismiss: bool,
         audit: SourceAuditMeta<'_>,
     ) -> Result<(ExternalKey, EmailImportStatus), ServiceError> {
         let external_key = store::set_triage_with_audit(
-            &self.pools,
-            &auth.caller,
-            SourceOwner::from(auth),
+            &self.connections,
+            auth,
             source_id,
-            target,
+            expected,
+            named,
             dismiss,
             audit,
         )

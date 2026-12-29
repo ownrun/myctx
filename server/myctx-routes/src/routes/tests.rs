@@ -83,6 +83,7 @@ fn sources_handle(state: &ConsoleState) -> anyhow::Result<myctx_sources::Sources
             test_sync_options(),
             lazy_pools(TEST_DB_URL)?,
             state.blobs.clone(),
+            crate::test_support::test_plugins(),
         )),
     })
 }

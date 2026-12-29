@@ -6,6 +6,7 @@ license = { workspace = true }
 description = "HTTP API, file links, authentication routes, and embedded web UI for myctx"
 
 [dependencies]
+anyhow = { workspace = true }
 axum = { workspace = true }
 base64 = { workspace = true }
 bytes = { workspace = true }
@@ -43,11 +44,12 @@ url = { workspace = true }
 [dev-dependencies]
 myctx-db = { workspace = true }
 age = { workspace = true }
-anyhow = { workspace = true }
 jsonwebtoken = { workspace = true }
 myctx-auth = { workspace = true, features = ["test-util"] }
 myctx-blobs = { workspace = true, features = ["test-util"] }
 myctx-keyfiles = { workspace = true }
+myctx-plugin-imap = { workspace = true }
+myctx-plugin-paperless = { workspace = true }
 myctx-transfers = { workspace = true, features = ["test-util"] }
 rstest = { workspace = true }
 secrecy = { workspace = true }

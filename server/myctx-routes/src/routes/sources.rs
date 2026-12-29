@@ -1,4 +1,5 @@
 mod input;
+mod settings;
 mod views;
 
 use std::sync::Arc;
@@ -12,7 +13,7 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use axum::routing::post;
 use myctx_auth::WebSessionUser;
-use myctx_caller::AuthUser;
+use myctx_caller::{AuthUser, ServiceError};
 use myctx_console_api::DeletedResponse;
 use myctx_console_api::endpoints;
 use myctx_console_api::sources::{
@@ -23,12 +24,14 @@ use myctx_console_api::sources::{
 pub use myctx_console_api::sources::{SourceDefaultsView, SourceView};
 use myctx_sources::draft::SourceDraft;
 use myctx_sources::store::{
-    ImapTlsMode, SourceAuditActor, SourceAuditMeta, SourceConfig, SourceKind, SourceOwner,
-    SourceRecord, SyncMode, TriageTarget, delete_source_with_audit, get_user_source,
-    list_user_sources, toggle_source_enabled_with_audit,
+    SourceAuditActor, SourceAuditMeta, SourceOwner, SourceRecord, delete_source_with_audit,
+    get_user_source, list_user_sources, toggle_source_enabled_with_audit,
 };
-use myctx_sources::sync::{ConnectionTest, SourceSyncEngine, SyncAuditContext, SyncOutcome};
-use myctx_types::UserId;
+use myctx_sources::sync::old_items::scan_item;
+use myctx_sources::sync::{SourceSyncEngine, SyncAuditContext, SyncOutcome};
+use myctx_sources::{Named, Settings};
+use myctx_types::{ImapTlsMode, SourceKind, SyncMode, UserId};
+use serde::de::DeserializeOwned;
 
 use self::input::{
     EmailFeedPayload, EmailImportPayload, EmailPreviewPayload, EmailSearchPayload,
@@ -37,10 +40,8 @@ use self::input::{
     parse_email_preview_payload, parse_email_search_payload, parse_email_thread_import_payload,
     parse_paperless_import_payload, parse_paperless_preview_payload, parse_source_payload,
 };
-use self::views::{
-    email_view, feed_view, imported_email_view, imported_paperless_view, imported_thread_view,
-    paperless_view,
-};
+use self::settings::{MailSettings, PaperlessSettings, format_sender_rules};
+use self::views::{email_view, feed_view, imported_view, paperless_view, search_view};
 use crate::ConsoleState;
 use crate::http::ConsoleRouter;
 use crate::http::EndpointRouter as _;
@@ -101,67 +102,69 @@ pub fn router(state: &Arc<ConsoleState>) -> ConsoleRouter {
     ))
 }
 
-fn source_view(src: &SourceRecord, username: String) -> SourceView {
-    let last_sync_at = src.last_sync_at;
-    let last_success_at = src.last_success_at;
-    let next_sync_at = src.next_sync_at;
+fn source_view(src: &SourceRecord, username: Option<String>) -> Result<SourceView, ServiceError> {
+    let shared = SourceView {
+        id: src.id,
+        kind: src.kind,
+        name: src.name.as_str().to_string(),
+        host: String::new(),
+        port: 0,
+        tls_mode: ImapTlsMode::Implicit,
+        username: username.unwrap_or_default(),
+        folders: Vec::new(),
+        default_tags: Vec::new(),
+        sender_rules_text: String::new(),
+        only_matching_rules: false,
+        save_attachments: src.settings.saves_files,
+        max_initial_messages: 0,
+        poll_interval: Duration::ZERO,
+        sync_mode: src.settings.sync_mode,
+        base_url: None,
+        include_tags: None,
+        save_pdf: None,
+        enabled: src.enabled,
+        last_sync_at: src.last_sync_at,
+        last_success_at: src.last_success_at,
+        next_sync_at: src.next_sync_at,
+        last_sync_count: src.last_sync_count,
+        consecutive_errors: src.consecutive_errors,
+        last_error: src.last_error.clone(),
+    };
+    Ok(match src.kind {
+        SourceKind::Imap => {
+            let mail: MailSettings = read_settings(&src.settings)?;
+            SourceView {
+                host: mail.host,
+                port: mail.port,
+                tls_mode: mail.tls_mode,
+                folders: mail
+                    .folders
+                    .iter()
+                    .map(|folder| folder.as_str().to_string())
+                    .collect(),
+                default_tags: mail.default_tags,
+                sender_rules_text: format_sender_rules(&mail.sender_rules),
+                only_matching_rules: mail.only_matching_rules,
+                max_initial_messages: mail.max_initial_messages,
+                poll_interval: Duration::from_secs(mail.poll_interval_secs),
+                ..shared
+            }
+        }
+        SourceKind::Paperless => {
+            let paperless: PaperlessSettings = read_settings(&src.settings)?;
+            SourceView {
+                default_tags: paperless.default_tags,
+                base_url: Some(paperless.base_url),
+                include_tags: Some(paperless.include_tags),
+                save_pdf: Some(paperless.save_pdf),
+                ..shared
+            }
+        }
+    })
+}
 
-    match &src.config {
-        SourceConfig::Imap(cfg) => SourceView {
-            id: src.id,
-            kind: SourceKind::Imap,
-            name: src.name.as_str().to_string(),
-            host: cfg.host.clone(),
-            port: cfg.port,
-            tls_mode: cfg.tls_mode,
-            username,
-            folders: cfg.folders.iter().map(|f| f.as_str().to_string()).collect(),
-            default_tags: cfg.default_tags.clone(),
-            sender_rules_text: cfg.format_rules_lines(),
-            only_matching_rules: cfg.only_matching_rules,
-            save_attachments: cfg.save_attachments,
-            max_initial_messages: cfg.max_initial_messages,
-            poll_interval: cfg.poll_interval,
-            sync_mode: cfg.sync_mode,
-            base_url: None,
-            include_tags: None,
-            save_pdf: None,
-            enabled: src.enabled,
-            last_sync_at,
-            last_success_at,
-            next_sync_at,
-            last_sync_count: src.last_sync_count,
-            consecutive_errors: src.consecutive_errors,
-            last_error: src.last_error.clone(),
-        },
-        SourceConfig::Paperless(cfg) => SourceView {
-            id: src.id,
-            kind: SourceKind::Paperless,
-            name: src.name.as_str().to_string(),
-            host: String::new(),
-            port: 0,
-            tls_mode: ImapTlsMode::Implicit,
-            username: String::new(),
-            folders: Vec::new(),
-            default_tags: cfg.default_tags.clone(),
-            sender_rules_text: String::new(),
-            only_matching_rules: false,
-            save_attachments: cfg.save_pdf,
-            max_initial_messages: 0,
-            poll_interval: Duration::ZERO,
-            sync_mode: cfg.sync_mode,
-            base_url: Some(cfg.base_url.clone()),
-            include_tags: Some(cfg.include_tags.clone()),
-            save_pdf: Some(cfg.save_pdf),
-            enabled: src.enabled,
-            last_sync_at,
-            last_success_at,
-            next_sync_at,
-            last_sync_count: src.last_sync_count,
-            consecutive_errors: src.consecutive_errors,
-            last_error: src.last_error.clone(),
-        },
-    }
+fn read_settings<T: DeserializeOwned>(settings: &Settings) -> Result<T, ServiceError> {
+    T::deserialize(&settings.saved).map_err(|err| ServiceError::Internal(err.into()))
 }
 
 fn source_draft_view(draft: SourceDraft) -> SourceDraftView {
@@ -200,9 +203,9 @@ fn sync_outcome_view(o: &SyncOutcome) -> SyncOutcomeView {
     }
 }
 
-fn source_username(sync: &SourceSyncEngine, src: &SourceRecord) -> String {
+fn source_username(sync: &SourceSyncEngine, src: &SourceRecord) -> Option<String> {
     sync.source_username(src)
-        .unwrap_or_else(|_| "(unable to decrypt username)".to_string())
+        .unwrap_or_else(|_| Some("(unable to decrypt username)".to_string()))
 }
 
 fn ui_sync_audit(auth: &AuthUser) -> SyncAuditContext<'_> {
@@ -286,13 +289,17 @@ pub async fn load_source_views(
             )
         })?;
 
-    Ok(records
+    records
         .iter()
-        .map(|src| {
-            let username = source_username(sync, src);
-            source_view(src, username)
+        .map(|src| source_view(src, source_username(sync, src)))
+        .collect::<Result<_, _>>()
+        .map_err(|err| {
+            tracing::error!(error = %err, db_role = %session.db_role, "failed reading the settings of a source");
+            api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Failed loading your sources from the database.",
+            )
         })
-        .collect())
 }
 
 async fn get_api_sources(
@@ -314,6 +321,7 @@ async fn post_api_create_source(
     let payload = parse_json(payload)?;
 
     let parsed = parse_source_payload(
+        &state.connections,
         &payload,
         &state.options.source_defaults,
         true,
@@ -322,7 +330,7 @@ async fn post_api_create_source(
 
     let auth = web_session_auth_user(&session);
     let (created, username_for_view) = sync.create_source(&auth, parsed, ui_audit(&auth)).await?;
-    let view = source_view(&created, username_for_view);
+    let view = source_view(&created, username_for_view)?;
     Ok(api_json(
         StatusCode::CREATED,
         &SourceEnvelope { source: view },
@@ -341,6 +349,7 @@ async fn put_api_update_source(
 
     let preserve_existing_sync_mode = payload.sync_mode.is_none();
     let parsed = parse_source_payload(
+        &state.connections,
         &payload,
         &state.options.source_defaults,
         false,
@@ -357,7 +366,7 @@ async fn put_api_update_source(
             ui_audit(&auth),
         )
         .await?;
-    let view = source_view(&updated, final_username);
+    let view = source_view(&updated, final_username)?;
     Ok(api_json(StatusCode::OK, &SourceEnvelope { source: view }))
 }
 
@@ -399,15 +408,18 @@ async fn post_api_test_source(
     let source_id = parse_uuid(&raw_id, "source")?;
 
     let auth = web_session_auth_user(&session);
-    let outcome = sync.test_source(&auth, source_id, ui_audit(&auth)).await?;
-    Ok(match outcome {
-        ConnectionTest::Imap(folders) => api_json(StatusCode::OK, &ImapTestResponse { folders }),
-        ConnectionTest::Paperless(res) => api_json(
+    let outcome = sync
+        .test_source(&auth, source_id, ui_audit(&auth))
+        .await
+        .map_err(|failure| failure.error)?;
+    Ok(match outcome.folders {
+        Some(folders) => api_json(StatusCode::OK, &ImapTestResponse { folders }),
+        None => api_json(
             StatusCode::OK,
             &PaperlessTestResponse {
                 ok: true,
-                document_count: res.document_count,
-                tags: res.tags,
+                document_count: outcome.document_count.unwrap_or_default(),
+                tags: outcome.tags,
             },
         ),
     })
@@ -442,7 +454,7 @@ async fn post_api_sync_source(
         .flatten()
         .unwrap_or(src);
     let username = source_username(sync, &refreshed);
-    let view = source_view(&refreshed, username);
+    let view = source_view(&refreshed, username)?;
     Ok(api_json(
         StatusCode::OK,
         &SyncResponse {
@@ -466,9 +478,9 @@ async fn post_api_search_source_emails(
 
     let auth = web_session_auth_user(&session);
     let outcome = sync
-        .search_source_emails(&auth, source_id, &criteria)
+        .search_source(&auth, source_id, SourceKind::Imap, criteria)
         .await?;
-    Ok(api_json(StatusCode::OK, &outcome))
+    Ok(api_json(StatusCode::OK, &search_view(outcome)))
 }
 
 async fn post_api_preview_source_email(
@@ -485,9 +497,9 @@ async fn post_api_preview_source_email(
 
     let auth = web_session_auth_user(&session);
     let outcome = sync
-        .get_source_email(&auth, source_id, &message, max_body_chars)
+        .preview_item(&auth, source_id, SourceKind::Imap, &message, max_body_chars)
         .await?;
-    Ok(api_json(StatusCode::OK, &email_view(outcome)))
+    Ok(api_json(StatusCode::OK, &email_view(outcome)?))
 }
 
 async fn post_api_import_source_email(
@@ -505,10 +517,8 @@ async fn post_api_import_source_email(
     let auth = web_session_auth_user(&session);
     let audit_ctx = ui_sync_audit(&auth);
 
-    let outcome = sync
-        .import_source_email_with_audit(&auth, req, audit_ctx)
-        .await?;
-    Ok(api_json(StatusCode::OK, &imported_email_view(outcome)))
+    let outcome = sync.import_item(&auth, req, audit_ctx).await?;
+    Ok(api_json(StatusCode::OK, &imported_view(outcome)))
 }
 
 async fn post_api_import_source_email_thread(
@@ -526,10 +536,8 @@ async fn post_api_import_source_email_thread(
     let auth = web_session_auth_user(&session);
     let audit_ctx = ui_sync_audit(&auth);
 
-    let outcome = sync
-        .import_source_email_thread_with_audit(&auth, req, audit_ctx)
-        .await?;
-    Ok(api_json(StatusCode::OK, &imported_thread_view(outcome)))
+    let outcome = sync.import_item(&auth, req, audit_ctx).await?;
+    Ok(api_json(StatusCode::OK, &imported_view(outcome)))
 }
 
 async fn post_api_sources_feed(
@@ -557,13 +565,19 @@ async fn post_api_preview_paperless(
     let source_id = parse_uuid(&raw_id, "source")?;
     let payload = parse_json(payload)?;
 
-    let (doc_id, max_body_chars) = parse_paperless_preview_payload(payload)?;
+    let (scan, max_body_chars) = parse_paperless_preview_payload(payload)?;
 
     let auth = web_session_auth_user(&session);
     let outcome = sync
-        .preview_paperless_document(&auth, source_id, doc_id, max_body_chars)
+        .preview_item(
+            &auth,
+            source_id,
+            SourceKind::Paperless,
+            &scan,
+            max_body_chars,
+        )
         .await?;
-    Ok(api_json(StatusCode::OK, &paperless_view(outcome)))
+    Ok(api_json(StatusCode::OK, &paperless_view(outcome)?))
 }
 
 async fn post_api_import_paperless(
@@ -581,10 +595,8 @@ async fn post_api_import_paperless(
     let auth = web_session_auth_user(&session);
     let audit_ctx = ui_sync_audit(&auth);
 
-    let outcome = sync
-        .import_paperless_document(&auth, req, audit_ctx)
-        .await?;
-    Ok(api_json(StatusCode::OK, &imported_paperless_view(outcome)))
+    let outcome = sync.import_item(&auth, req, audit_ctx).await?;
+    Ok(api_json(StatusCode::OK, &imported_view(outcome)))
 }
 
 async fn post_api_dismiss_paperless(
@@ -621,7 +633,8 @@ async fn handle_paperless_triage_mutation(
         .set_dismissed(
             &auth,
             source_id,
-            TriageTarget::Paperless(payload.doc_id),
+            Some(SourceKind::Paperless),
+            &Named::Item(scan_item(payload.doc_id)?),
             dismiss,
             ui_audit(&auth),
         )
@@ -671,7 +684,8 @@ async fn handle_email_triage_mutation(
         .set_dismissed(
             &auth,
             source_id,
-            TriageTarget::Email(payload.external_key),
+            Some(SourceKind::Imap),
+            &Named::Key(payload.external_key.into_inner()),
             dismiss,
             ui_audit(&auth),
         )

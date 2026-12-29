@@ -18,6 +18,7 @@ use myctx_search::Search;
 use myctx_server::options::http_options;
 use myctx_sources::Connections;
 use myctx_test_support::fixtures::{TestServer, WebClient, build_multipart_body, json_str};
+use myctx_test_support::mocks::mock_plugins;
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
 
@@ -115,7 +116,7 @@ async fn uploads_need_a_store_that_accepts_files(
             requests: Requests::new(env.pools.clone()),
             search: Search::new(Arc::default(), env.pools.clone()),
             sign_ins: SignIns::new(env.pools.clone()),
-            connections: Connections::new(env.pools.clone()),
+            connections: Connections::new(env.pools.clone(), mock_plugins()),
             oauth: env.oauth.clone(),
             sources: None,
             blobs: env.blobs.clone(),

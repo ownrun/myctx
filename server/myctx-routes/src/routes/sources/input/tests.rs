@@ -3,14 +3,34 @@ use std::time::Duration;
 use anyhow::Context as _;
 use axum::http::StatusCode;
 use jiff::civil::date;
-use myctx_sources::store::{ImapSourceConfig, ImapTlsMode, SourceKind, SyncMode};
+use myctx_sources::sync::old_items::{mail_of, scan_of};
 use myctx_types::{
-    AuditReason, DocumentTitle, ImapFolder, ImapUid, ImapUidValidity, LinkRelation, RecordUuid,
-    ShortDescription, SourceName, SpaceName, Tag,
+    AuditReason, DocumentTitle, ImapFolder, ImapTlsMode, ImapUid, ImapUidValidity, LinkRelation,
+    RecordUuid, ShortDescription, SourceName, SpaceName, Tag,
 };
 
 use super::*;
 use crate::error::HttpError as _;
+use crate::test_support::test_connections;
+
+/// The settings as the checked JSON has them.
+fn saved<T: serde::de::DeserializeOwned>(change: &SourceChange) -> anyhow::Result<T> {
+    Ok(serde_json::from_value(change.settings.saved.clone())?)
+}
+
+fn item(request: &ImportRequest) -> anyhow::Result<&ItemRef> {
+    let Asked::One(item) = &request.asked else {
+        anyhow::bail!("expected one item");
+    };
+    Ok(item)
+}
+
+fn new_login(change: SourceChange) -> anyhow::Result<serde_json::Value> {
+    let LoginChange::New(login) = change.login else {
+        anyhow::bail!("expected a new login");
+    };
+    Ok(serde_json::from_slice(login.as_json())?)
+}
 
 fn sample_payload() -> anyhow::Result<SourcePayload> {
     let mut payload = SourcePayload::new(SourceName::try_new("Alice Private Inbox")?);
@@ -43,8 +63,9 @@ fn source_payload_debug_redacts_password_and_api_token() -> anyhow::Result<()> {
     Ok(())
 }
 
-#[test]
-fn parse_source_payload_validates_fields_and_password_requirement() -> anyhow::Result<()> {
+#[tokio::test]
+async fn parse_source_payload_validates_fields_and_password_requirement() -> anyhow::Result<()> {
+    let connections = test_connections()?;
     let defaults = SourceDefaults {
         max_initial_messages: 40,
         poll_interval: Duration::from_secs(420),
@@ -52,47 +73,49 @@ fn parse_source_payload_validates_fields_and_password_requirement() -> anyhow::R
 
     // Valid create payload (omitted sync_mode uses supplied default, e.g. SyncMode::Manual)
     let payload = sample_payload()?;
-    let parsed = parse_source_payload(&payload, &defaults, true, SyncMode::Manual)?;
+    let parsed = parse_source_payload(&connections, &payload, &defaults, true, SyncMode::Manual)?;
     assert_eq!(parsed.name, "Alice Private Inbox");
-    let parsed_cfg = parsed.config.as_imap().context("expected IMAP config")?;
+    let parsed_cfg: MailSettings = saved(&parsed)?;
     assert_eq!(parsed_cfg.host, "imap.gmail.com");
     assert_eq!(parsed_cfg.port, 993);
     assert_eq!(parsed_cfg.tls_mode, ImapTlsMode::Implicit);
     assert_eq!(parsed_cfg.folders, vec!["INBOX", "receipts"]);
     assert_eq!(parsed_cfg.sender_rules.len(), 2);
     assert_eq!(parsed_cfg.max_initial_messages, 25);
-    assert_eq!(
-        parsed_cfg.poll_interval,
-        std::time::Duration::from_secs(600)
-    );
+    assert_eq!(parsed_cfg.poll_interval_secs, 600);
     assert_eq!(parsed_cfg.sync_mode, SyncMode::Manual);
     assert!(parsed_cfg.save_attachments);
     assert!(!parsed_cfg.only_matching_rules);
     assert!(parsed.enabled);
-    let CredentialUpdate::Replace(creds) = parsed.credentials else {
-        anyhow::bail!("expected IMAP credentials");
-    };
-    assert_eq!(creds.username, "alice@gmail.com");
-    assert_eq!(creds.password, "super-secret-password");
+    assert_eq!(
+        new_login(parsed)?,
+        serde_json::json!({ "username": "alice@gmail.com", "password": "super-secret-password" })
+    );
 
     // Explicit sync_mode overrides default; invalid value is rejected at deserialization
     let mut auto_payload = sample_payload()?;
     auto_payload.sync_mode = Some(SyncMode::Auto);
-    let auto_parsed = parse_source_payload(&auto_payload, &defaults, true, SyncMode::Manual)?;
-    assert_eq!(auto_parsed.config.sync_mode(), SyncMode::Auto);
+    let auto_parsed = parse_source_payload(
+        &connections,
+        &auto_payload,
+        &defaults,
+        true,
+        SyncMode::Manual,
+    )?;
+    assert_eq!(auto_parsed.settings.sync_mode, SyncMode::Auto);
 
     // What the person leaves out comes from the settings, which also limit the first sync.
     let mut short = sample_payload()?;
     short.max_initial_messages = None;
     short.poll_interval = None;
-    let short = parse_source_payload(&short, &defaults, true, SyncMode::Manual)?;
-    let short = short.config.as_imap().context("expected IMAP config")?;
+    let short = parse_source_payload(&connections, &short, &defaults, true, SyncMode::Manual)?;
+    let short: MailSettings = saved(&short)?;
     assert_eq!(short.max_initial_messages, 40);
-    assert_eq!(short.poll_interval, Duration::from_secs(420));
+    assert_eq!(short.poll_interval_secs, 420);
     let mut greedy = sample_payload()?;
     greedy.max_initial_messages = Some(41);
-    let greedy = parse_source_payload(&greedy, &defaults, true, SyncMode::Manual)?;
-    let greedy = greedy.config.as_imap().context("expected IMAP config")?;
+    let greedy = parse_source_payload(&connections, &greedy, &defaults, true, SyncMode::Manual)?;
+    let greedy: MailSettings = saved(&greedy)?;
     assert_eq!(greedy.max_initial_messages, 40);
 
     assert!(
@@ -106,17 +129,22 @@ fn parse_source_payload_validates_fields_and_password_requirement() -> anyhow::R
     // Blank password rejected on create (require_secret = true), allowed on edit (require_secret = false)
     let mut blank_pw = sample_payload()?;
     blank_pw.password.clear();
-    assert!(parse_source_payload(&blank_pw, &defaults, true, SyncMode::Manual).is_err());
-    let edit_parsed = parse_source_payload(&blank_pw, &defaults, false, SyncMode::Manual)?;
+    assert!(
+        parse_source_payload(&connections, &blank_pw, &defaults, true, SyncMode::Manual).is_err()
+    );
+    let edit_parsed =
+        parse_source_payload(&connections, &blank_pw, &defaults, false, SyncMode::Manual)?;
     assert!(matches!(
-        edit_parsed.credentials,
-        CredentialUpdate::KeepExisting { .. }
+        edit_parsed.login,
+        LoginChange::Keep { account: Some(_) }
     ));
 
     // Port 0 rejected
     let mut bad_port = sample_payload()?;
     bad_port.port = 0;
-    assert!(parse_source_payload(&bad_port, &defaults, true, SyncMode::Manual).is_err());
+    assert!(
+        parse_source_payload(&connections, &bad_port, &defaults, true, SyncMode::Manual).is_err()
+    );
 
     // Invalid TLS mode rejected at deserialization
     assert!(
@@ -138,62 +166,26 @@ fn parse_source_payload_validates_fields_and_password_requirement() -> anyhow::R
         "save_pdf": true
     });
     let pl_payload: SourcePayload = serde_json::from_value(pl_json)?;
-    let pl_parsed = parse_source_payload(&pl_payload, &defaults, true, SyncMode::Manual)?;
-    let pl_cfg = pl_parsed
-        .config
-        .as_paperless()
-        .context("expected Paperless config")?;
+    let pl_parsed =
+        parse_source_payload(&connections, &pl_payload, &defaults, true, SyncMode::Manual)?;
+    let pl_cfg: PaperlessSettings = saved(&pl_parsed)?;
     assert_eq!(pl_cfg.base_url, "https://paperless.example.com");
     assert_eq!(pl_cfg.default_tags, vec!["paperless", "taxes"]);
     assert_eq!(pl_cfg.include_tags, vec!["important"]);
     assert!(pl_cfg.save_pdf);
-    let CredentialUpdate::ReplacePaperless(pl_creds) = pl_parsed.credentials else {
-        anyhow::bail!("expected Paperless credentials");
-    };
-    assert_eq!(pl_creds.api_token, "tok-12345");
+    assert_eq!(
+        new_login(pl_parsed)?,
+        serde_json::json!({ "api_token": "tok-12345" })
+    );
 
     let mut pl_no_tok = pl_payload;
     pl_no_tok.api_token.clear();
-    assert!(parse_source_payload(&pl_no_tok, &defaults, true, SyncMode::Manual).is_err());
-    let pl_edit = parse_source_payload(&pl_no_tok, &defaults, false, SyncMode::Manual)?;
-    assert!(matches!(
-        pl_edit.credentials,
-        CredentialUpdate::KeepExistingPaperless
-    ));
-    Ok(())
-}
-
-#[rstest::rstest]
-#[case::identical("imap.gmail.com", 993, ImapTlsMode::Implicit, false)]
-#[case::host_changed("evil.example", 993, ImapTlsMode::Implicit, true)]
-#[case::port_changed("imap.gmail.com", 1993, ImapTlsMode::Implicit, true)]
-#[case::tls_mode_changed("imap.gmail.com", 993, ImapTlsMode::StartTls, true)]
-fn connection_endpoint_changed_cases(
-    #[case] next_host: &str,
-    #[case] next_port: u16,
-    #[case] next_tls: ImapTlsMode,
-    #[case] expected: bool,
-) -> anyhow::Result<()> {
-    let base = ImapSourceConfig {
-        host: "imap.gmail.com".to_string(),
-        port: 993,
-        tls_mode: ImapTlsMode::Implicit,
-        folders: vec![ImapFolder::try_new("INBOX")?],
-        default_tags: vec!["email".to_string()],
-        sender_rules: vec![],
-        only_matching_rules: false,
-        save_attachments: true,
-        max_initial_messages: 50,
-        poll_interval: std::time::Duration::from_secs(300),
-        sync_mode: SyncMode::Auto,
-    };
-    let mut next = base.clone();
-    next.host = next_host.to_string();
-    next.port = next_port;
-    next.tls_mode = next_tls;
-    next.folders.push(ImapFolder::try_new("Archive")?);
-    next.poll_interval = std::time::Duration::from_secs(600);
-    assert_eq!(base.endpoint_changed(&next), expected);
+    assert!(
+        parse_source_payload(&connections, &pl_no_tok, &defaults, true, SyncMode::Manual).is_err()
+    );
+    let pl_edit =
+        parse_source_payload(&connections, &pl_no_tok, &defaults, false, SyncMode::Manual)?;
+    assert!(matches!(pl_edit.login, LoginChange::Keep { account: None }));
     Ok(())
 }
 
@@ -224,7 +216,7 @@ fn parse_email_search_payload_validates_clamps_and_rejects_bad_inputs() -> anyho
     let empty: EmailSearchPayload = serde_json::from_str("{}")?;
     let req = parse_email_search_payload(&empty)?;
     assert_eq!(req.folder, None);
-    assert!(req.query.is_none());
+    assert!(req.text.is_none());
     assert!(req.from.is_none());
     assert!(req.subject.is_none());
     assert!(req.since.is_none());
@@ -238,7 +230,7 @@ fn parse_email_search_payload_validates_clamps_and_rejects_bad_inputs() -> anyho
     )?;
     let req_low = parse_email_search_payload(&clamped_low)?;
     assert_eq!(req_low.folder, Some(ImapFolder::try_new("Receipts")?));
-    assert_eq!(req_low.query.as_deref(), Some("airline"));
+    assert_eq!(req_low.text.as_deref(), Some("airline"));
     assert_eq!(req_low.from.as_deref(), Some("ita@example.com"));
     assert_eq!(req_low.subject.as_deref(), Some("Flight"));
     assert_eq!(req_low.since, Some(date(2026, 5, 1)));
@@ -377,6 +369,7 @@ fn parse_email_preview_payload_validates_and_clamps() -> anyhow::Result<()> {
         max_body_chars: None,
     };
     let (message, max_chars) = parse_email_preview_payload(&p)?;
+    let message = mail_of(&message)?;
     assert_eq!(message.folder.as_str(), "INBOX");
     assert_eq!(message.uid.get(), 42);
     assert_eq!(message.uidvalidity.get(), 9001);
@@ -428,14 +421,15 @@ fn parse_email_import_payload_validates_defaults_tags_and_links() -> anyhow::Res
         serde_json::from_str(r#"{"folder":"INBOX","uid":7,"uidvalidity":123,"tags":null}"#)?;
     let req = parse_email_import_payload(source_id, &minimal)?;
     assert_eq!(req.source_id, source_id);
-    assert_eq!(req.message.folder.as_str(), "INBOX");
-    assert_eq!(req.message.uid.get(), 7);
-    assert_eq!(req.message.uidvalidity.get(), 123);
+    let message = mail_of(item(&req)?)?;
+    assert_eq!(message.folder.as_str(), "INBOX");
+    assert_eq!(message.uid.get(), 7);
+    assert_eq!(message.uidvalidity.get(), 123);
     assert!(req.options.space.is_none());
     assert!(req.options.title.is_none());
     assert!(req.options.tags.is_empty());
-    assert!(req.save_attachments.is_none());
-    assert!(req.attachment_indices.is_none());
+    assert!(req.files.is_none());
+    assert!(req.only_files.is_none());
     assert!(req.options.link.is_none());
     let blank_title: EmailImportPayload =
         serde_json::from_str(r#"{"folder":"INBOX","uid":7,"uidvalidity":123,"title":" \t "}"#)?;
@@ -487,8 +481,8 @@ fn parse_email_import_payload_validates_defaults_tags_and_links() -> anyhow::Res
         Some("Flight Confirmation")
     );
     assert_eq!(req_full.options.tags, vec!["italy", "travel"]);
-    assert_eq!(req_full.save_attachments, Some(false));
-    assert_eq!(req_full.attachment_indices, Some(vec![0, 1, 2]));
+    assert_eq!(req_full.files, Some(false));
+    assert_eq!(req_full.only_files, Some(vec![0, 1, 2]));
     let link = req_full
         .options
         .link
@@ -562,21 +556,21 @@ fn parse_email_import_payload_validates_attachment_indices_and_limit() -> anyhow
         r#"{"folder":"INBOX","uid":7,"uidvalidity":123,"attachment_indices":null}"#,
     )?;
     let req_null = parse_email_import_payload(source_id, &null_indices)?;
-    assert!(req_null.attachment_indices.is_none());
+    assert!(req_null.only_files.is_none());
 
     // Explicit empty array deserializes to Some(vec![])
     let empty_indices: EmailImportPayload = serde_json::from_str(
         r#"{"folder":"INBOX","uid":7,"uidvalidity":123,"attachment_indices":[]}"#,
     )?;
     let req_empty = parse_email_import_payload(source_id, &empty_indices)?;
-    assert_eq!(req_empty.attachment_indices, Some(vec![]));
+    assert_eq!(req_empty.only_files, Some(vec![]));
 
     // Deduplicates indices in deterministic ascending order
     let dup_indices: EmailImportPayload = serde_json::from_str(
         r#"{"folder":"INBOX","uid":7,"uidvalidity":123,"attachment_indices":[3,1,3,0,1]}"#,
     )?;
     let req_dup = parse_email_import_payload(source_id, &dup_indices)?;
-    assert_eq!(req_dup.attachment_indices, Some(vec![0, 1, 3]));
+    assert_eq!(req_dup.only_files, Some(vec![0, 1, 3]));
 
     // Exactly 64 entries is accepted
     let at_limit = EmailImportPayload {
@@ -595,10 +589,7 @@ fn parse_email_import_payload_validates_attachment_indices_and_limit() -> anyhow
         reason: None,
     };
     let req_limit = parse_email_import_payload(source_id, &at_limit)?;
-    assert_eq!(
-        req_limit.attachment_indices.as_ref().map(Vec::len),
-        Some(64)
-    );
+    assert_eq!(req_limit.only_files.as_ref().map(Vec::len), Some(64));
 
     // > 64 entries is rejected with 400 Bad Request even if entries are duplicates
     let over_limit = EmailImportPayload {
@@ -647,7 +638,7 @@ fn paperless_feed_kind_and_import_payload_validation() -> anyhow::Result<()> {
         "link_note": "Primary return"
     }))?;
     let parsed = parse_paperless_import_payload(src_id, &imp)?;
-    assert_eq!(parsed.doc_id.get(), 418);
+    assert_eq!(scan_of(item(&parsed)?)?.get(), 418);
     assert_eq!(
         parsed.options.space.as_ref().map(|s| s.as_str()),
         Some("family")
@@ -657,7 +648,7 @@ fn paperless_feed_kind_and_import_payload_validation() -> anyhow::Result<()> {
         Some("2025 Tax Return")
     );
     assert_eq!(parsed.options.tags, vec!["2025", "taxes"]);
-    assert_eq!(parsed.save_pdf, Some(true));
+    assert_eq!(parsed.files, Some(true));
     let link = parsed
         .options
         .link
@@ -742,10 +733,17 @@ fn parse_email_thread_import_payload_validates_bounds_dedup_and_fields() -> anyh
     }))?;
     let parsed = parse_email_thread_import_payload(source_id, &valid)?;
     assert_eq!(parsed.source_id, source_id);
-    assert_eq!(parsed.messages.as_slice().len(), 2);
-    assert_eq!(parsed.messages.as_slice()[0].folder.as_str(), "INBOX");
-    assert_eq!(parsed.messages.as_slice()[0].uid.get(), 10);
-    assert_eq!(parsed.messages.as_slice()[1].uid.get(), 11);
+    let Asked::Conversation(messages) = &parsed.asked else {
+        anyhow::bail!("expected a conversation");
+    };
+    let messages = messages
+        .iter()
+        .map(mail_of)
+        .collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[0].folder.as_str(), "INBOX");
+    assert_eq!(messages[0].uid.get(), 10);
+    assert_eq!(messages[1].uid.get(), 11);
     assert_eq!(
         parsed.options.space.as_ref().map(|s| s.as_str()),
         Some("family")
@@ -755,7 +753,7 @@ fn parse_email_thread_import_payload_validates_bounds_dedup_and_fields() -> anyh
         Some("Pediatric Well-Visit")
     );
     assert_eq!(parsed.options.tags, vec!["kids", "medical"]);
-    assert_eq!(parsed.save_attachments, Some(true));
+    assert_eq!(parsed.files, Some(true));
     let link = parsed
         .options
         .link

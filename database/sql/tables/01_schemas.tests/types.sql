@@ -32,10 +32,7 @@ BEGIN
   ('oidc_subject', ARRAY['a', repeat('é', 512)], same_text || ARRAY['', repeat('é', 513)]),
   ('embedding_model_key', ARRAY['a', repeat('é', 128)], same_text || ARRAY['', repeat('é', 129)]),
   ('document_body', ARRAY['', E' a\n\tb ', repeat('é', 250001)], ARRAY[]::text[]),
-  (
-    'imap_folder', ARRAY['a', 'INBOX', 'inbox/a', repeat('é', 200)],
-    same_text || ARRAY['', 'inbox', 'Inbox', repeat('é', 201)]
-  ),
+  ('sync_part', ARRAY['a', 'INBOX', repeat('é', 200)], same_text || ARRAY['', repeat('é', 201)]),
   ('username', ARRAY['a', 'a_1', repeat('a', 63)], same_name || ARRAY['a-b', repeat('a', 64)]),
   ('space_name', ARRAY['a', 'a_1-b', repeat('a', 63)], same_name || repeat('a', 64)),
   ('circle_name', ARRAY['a', 'a_1-b', repeat('a', 63)], same_name || repeat('a', 64)),
@@ -90,8 +87,6 @@ BEGIN
     'token_hash', ARRAY['\x' || repeat('00', 32)],
     ARRAY['', '\x' || repeat('00', 31), '\x' || repeat('00', 33)]
   ),
-  ('imap_uid', ARRAY['1', '4294967295'], ARRAY['0', '-1', '4294967296']),
-  ('imap_uid_validity', ARRAY['1', '4294967295'], ARRAY['0', '-1', '4294967296']),
   ('sealed_value', ARRAY['\x02' || repeat('00', 48), '\x02' || repeat('ff', 60)],
     ARRAY['\x02' || repeat('00', 47), '\x03' || repeat('00', 48), '', repeat('readable ', 9)]),
   ('page_number', ARRAY['1', '100'], ARRAY['0', '-1', '101']);

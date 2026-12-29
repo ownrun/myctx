@@ -5,13 +5,12 @@ use anyhow::{Context, Result};
 use myctx_types::SourceUuid;
 use zeroize::Zeroizing;
 
-use crate::store::SourceConfig;
-
 pub struct OldLogin<'a> {
     pub source: SourceUuid,
     /// The username or ID of the owner when the source was added.
     pub owner: &'a str,
-    pub config: &'a SourceConfig,
+    /// The server that gets the login, as in the settings that its plugin reads.
+    pub endpoint: &'a str,
     /// The first version did not bind the login to its server.
     pub version: i16,
     pub ciphertext: &'a [u8],
@@ -41,18 +40,14 @@ impl OldLogin<'_> {
 
     fn place(&self) -> Result<String> {
         let (owner, source) = (self.owner, self.source);
-        Ok(match (self.version, self.config) {
+        Ok(match (self.version, self.endpoint.split_once(':')) {
             (1, _) => format!("myctx:ingest.sources:v1:{owner}:{source}"),
-            (2, SourceConfig::Imap(imap)) => format!(
-                "myctx:ingest.sources:v2:{owner}:{source}:{}:{}:{}",
-                imap.host.trim().to_ascii_lowercase(),
-                imap.port,
-                imap.tls_mode.as_str(),
-            ),
-            (2, SourceConfig::Paperless(paperless)) => format!(
-                "myctx:ingest.sources:v2:paperless:{owner}:{source}:{}",
-                paperless.base_url.trim().trim_end_matches('/'),
-            ),
+            (2, Some(("imap", server))) => {
+                format!("myctx:ingest.sources:v2:{owner}:{source}:{server}")
+            }
+            (2, Some(("paperless", server))) => {
+                format!("myctx:ingest.sources:v2:paperless:{owner}:{source}:{server}")
+            }
             (version, _) => anyhow::bail!("unknown version {version} of an encrypted login"),
         })
     }
@@ -60,9 +55,7 @@ impl OldLogin<'_> {
 
 #[cfg(test)]
 mod tests {
-    use myctx_types::SourceKind;
     use rstest::rstest;
-    use serde_json::json;
 
     use super::*;
 
@@ -72,22 +65,22 @@ mod tests {
     #[rstest]
     #[case(
         1,
-        "imap",
+        "imap:imap.example.com:993:implicit",
         "myctx:ingest.sources:v1:alice:01a2d000-0000-7000-8000-000000000051"
     )]
     #[case(
         2,
-        "imap",
+        "imap:imap.example.com:993:implicit",
         "myctx:ingest.sources:v2:alice:01a2d000-0000-7000-8000-000000000051:imap.example.com:993:implicit"
     )]
     #[case(
         2,
-        "paperless",
+        "paperless:https://paperless.example.com",
         "myctx:ingest.sources:v2:paperless:alice:01a2d000-0000-7000-8000-000000000051:https://paperless.example.com"
     )]
     fn an_old_login_opens_only_at_its_place(
         #[case] version: i16,
-        #[case] kind: &str,
+        #[case] endpoint: &str,
         #[case] place: &str,
     ) -> Result<()> {
         let (key, nonce) = ([0x42; 32], [7; 12]);
@@ -100,21 +93,10 @@ mod tests {
                 },
             )
             .map_err(|e| anyhow::anyhow!("{e}"))?;
-        let config = if kind == "imap" {
-            SourceConfig::from_kind_and_json(
-                SourceKind::Imap,
-                json!({"host": "IMAP.example.com", "port": 993, "tls_mode": "implicit"}),
-            )?
-        } else {
-            SourceConfig::from_kind_and_json(
-                SourceKind::Paperless,
-                json!({"base_url": "https://paperless.example.com/"}),
-            )?
-        };
         let login = OldLogin {
             source: SourceUuid::parse(SOURCE)?,
             owner: "alice",
-            config: &config,
+            endpoint,
             version,
             ciphertext: &ciphertext,
             nonce: &nonce,

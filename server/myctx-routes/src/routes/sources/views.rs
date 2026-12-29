@@ -1,13 +1,89 @@
+use anyhow::Context as _;
+use jiff::Timestamp;
+use myctx_caller::ServiceError;
 use myctx_console_api::sources::{
     EmailAttachmentMetaView, EmailFeedCountsView, EmailFeedHitView, EmailFeedResponse,
     EmailFeedSourceStatusView, EmailThreadMemberView, GetEmailOutcomeView, ImportEmailOutcomeView,
     PaperlessPreviewOutcomeView,
 };
+use myctx_sources::sync::old_items::{mail_of, scan_of};
 use myctx_sources::sync::{
-    EmailFeedHit, EmailFeedOutcome, EmailFeedSourceStatus, EmailThreadMember, GetEmailOutcome,
-    ImportEmailOutcome, ImportEmailThreadOutcome, ImportPaperlessOutcome, PaperlessPreviewOutcome,
+    EmailFeedHit, EmailFeedOutcome, EmailFeedSourceStatus, EmailThreadMember, ImportOutcome,
+    PreviewOutcome, SearchOutcome,
 };
-use myctx_types::RecordUuid;
+use myctx_types::{
+    EmailImportStatus, ExternalKey, ImapFolder, ImapUid, ImapUidValidity, RecordUuid, SourceName,
+    SourceUuid, SpaceName,
+};
+use serde::Serialize;
+
+/// The answer of `POST /api/sources/{id}/emails/search`. The console does not use it.
+#[derive(Serialize)]
+pub struct SearchView {
+    source_id: SourceUuid,
+    source_name: SourceName,
+    folder: Option<ImapFolder>,
+    uidvalidity: Option<ImapUidValidity>,
+    total_matches: usize,
+    messages: Vec<SearchHitView>,
+    next_before_uid: Option<ImapUid>,
+}
+
+#[derive(Serialize)]
+struct SearchHitView {
+    uid: Option<ImapUid>,
+    from: String,
+    to: String,
+    subject: String,
+    date: Option<Timestamp>,
+    message_id: Option<String>,
+    size_bytes: u32,
+    unseen: bool,
+    has_attachments: bool,
+    external_key: Option<ExternalKey>,
+    import_status: EmailImportStatus,
+    existing_document_id: Option<RecordUuid>,
+    existing_space: Option<SpaceName>,
+    thread_id: Option<String>,
+    thread_count: usize,
+    thread_participants: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    thread_messages: Vec<EmailThreadMemberView>,
+}
+
+pub fn search_view(row: SearchOutcome) -> SearchView {
+    SearchView {
+        source_id: row.source_id,
+        source_name: row.source_name,
+        folder: row.folder,
+        uidvalidity: row.uidvalidity,
+        total_matches: row.total_matches,
+        messages: row.messages.into_iter().map(search_hit_view).collect(),
+        next_before_uid: row.next_before_uid,
+    }
+}
+
+fn search_hit_view(row: EmailFeedHit) -> SearchHitView {
+    SearchHitView {
+        uid: row.uid,
+        from: row.from,
+        to: row.to,
+        subject: row.subject,
+        date: row.date,
+        message_id: row.message_id,
+        size_bytes: row.size_bytes,
+        unseen: row.unseen,
+        has_attachments: row.has_attachments,
+        external_key: row.external_key,
+        import_status: row.import_status,
+        existing_document_id: row.existing_document_id,
+        existing_space: row.existing_space,
+        thread_id: row.thread_id,
+        thread_count: row.thread_count,
+        thread_participants: row.thread_participants,
+        thread_messages: thread_member_views(row.thread_messages),
+    }
+}
 
 pub fn feed_view(row: EmailFeedOutcome) -> EmailFeedResponse {
     EmailFeedResponse {
@@ -70,54 +146,57 @@ fn feed_hit_view(row: EmailFeedHit) -> EmailFeedHitView {
         thread_id: row.thread_id,
         thread_count: row.thread_count,
         thread_participants: row.thread_participants,
-        thread_messages: row
-            .thread_messages
-            .into_iter()
-            .map(thread_member_view)
-            .collect(),
+        thread_messages: thread_member_views(row.thread_messages),
     }
 }
 
-fn thread_member_view(row: EmailThreadMember) -> EmailThreadMemberView {
-    EmailThreadMemberView {
-        uid: row.uid,
-        uidvalidity: row.uidvalidity,
-        folder: row.folder,
-        from: row.from,
-        subject: row.subject,
-        date: row.date,
-        has_attachments: row.has_attachments,
-        external_key: row.external_key,
-        import_status: row.import_status,
-        existing_document_id: row.existing_document_id,
-        existing_space: row.existing_space,
-        matched: row.matched,
-    }
+/// Every message of a mailbox has a folder and a number.
+fn thread_member_views(rows: Vec<EmailThreadMember>) -> Vec<EmailThreadMemberView> {
+    rows.into_iter()
+        .filter_map(|row| {
+            Some(EmailThreadMemberView {
+                uid: row.uid?,
+                uidvalidity: row.uidvalidity?,
+                folder: row.folder?,
+                from: row.from,
+                subject: row.subject,
+                date: row.date,
+                has_attachments: row.has_attachments,
+                external_key: row.external_key,
+                import_status: row.import_status,
+                existing_document_id: row.existing_document_id,
+                existing_space: row.existing_space,
+                matched: row.matched,
+            })
+        })
+        .collect()
 }
 
-pub fn email_view(row: GetEmailOutcome) -> GetEmailOutcomeView {
-    GetEmailOutcomeView {
+pub fn email_view(row: PreviewOutcome) -> Result<GetEmailOutcomeView, ServiceError> {
+    let mail = row.preview;
+    let place = mail_of(&mail.item)?;
+    Ok(GetEmailOutcomeView {
         source_id: row.source_id,
         source_name: row.source_name.into_inner(),
-        folder: row.folder,
-        uid: row.uid,
-        uidvalidity: row.uidvalidity,
-        from: row.from,
-        to: row.to,
-        cc: row.cc,
-        reply_to: row.reply_to,
-        subject: row.subject,
-        date: row.date,
-        message_id: row.message_id,
-        external_key: row.external_key,
+        folder: place.folder,
+        uid: place.uid,
+        uidvalidity: place.uidvalidity,
+        from: mail.from,
+        to: mail.to,
+        cc: mail.cc,
+        reply_to: mail.reply_to,
+        subject: mail.title,
+        date: mail.date,
+        message_id: mail.message_id,
+        external_key: mail.key,
         import_status: row.import_status,
         existing_document_id: row.existing_document_id,
         existing_space: row.existing_space,
-        body: row.body,
-        body_total_chars: row.body_total_chars,
-        body_truncated: row.body_truncated,
-        attachments: row
-            .attachments
+        body: mail.text,
+        body_total_chars: row.total_chars,
+        body_truncated: row.truncated,
+        attachments: mail
+            .files
             .into_iter()
             .map(|file| EmailAttachmentMetaView {
                 filename: file.filename,
@@ -127,84 +206,55 @@ pub fn email_view(row: GetEmailOutcome) -> GetEmailOutcomeView {
                 is_inline: file.is_inline,
             })
             .collect(),
-    }
+    })
 }
 
-pub fn paperless_view(row: PaperlessPreviewOutcome) -> PaperlessPreviewOutcomeView {
-    PaperlessPreviewOutcomeView {
+pub fn paperless_view(row: PreviewOutcome) -> Result<PaperlessPreviewOutcomeView, ServiceError> {
+    let scan = row.preview;
+    let document = scan
+        .document
+        .context("a scan has no details of its document")
+        .map_err(ServiceError::Internal)?;
+    Ok(PaperlessPreviewOutcomeView {
         source_id: row.source_id,
         source_name: row.source_name.into_inner(),
-        doc_id: row.doc_id,
-        title: row.title,
-        correspondent: row.correspondent,
-        document_type: row.document_type,
-        tags: row.tags,
-        created: row.created,
-        archive_serial_number: row.archive_serial_number,
-        original_file_name: row.original_file_name,
-        external_key: row.external_key,
-        external_uri: row.external_uri,
-        default_save_pdf: row.default_save_pdf,
+        doc_id: scan_of(&scan.item)?,
+        title: scan.title,
+        correspondent: document.correspondent,
+        document_type: document.document_type,
+        tags: document.tags,
+        created: scan.date,
+        archive_serial_number: document.archive_serial_number,
+        original_file_name: document.original_file_name,
+        external_key: scan.key,
+        external_uri: document.external_uri,
+        default_save_pdf: row.saves_files,
         import_status: row.import_status,
         existing_document_id: row.existing_document_id,
         existing_space: row.existing_space,
-        content: row.content,
-        content_total_chars: row.content_total_chars,
-        content_truncated: row.content_truncated,
-    }
+        content: scan.text,
+        content_total_chars: row.total_chars,
+        content_truncated: row.truncated,
+    })
 }
 
-fn saved_count(files: &[RecordUuid]) -> u32 {
-    u32::try_from(files.len()).unwrap_or(u32::MAX)
-}
-
-pub fn imported_email_view(row: ImportEmailOutcome) -> ImportEmailOutcomeView {
+pub fn imported_view(row: ImportOutcome) -> ImportEmailOutcomeView {
+    let (external_uri, pdf_saved) = row
+        .original
+        .map(|original| (original.external_uri, original.file_saved))
+        .unzip();
     ImportEmailOutcomeView {
         outcome: row.outcome,
         document_id: row.document_id,
         space: row.space,
         title: row.title,
         external_key: row.external_key,
-        attachments_saved: saved_count(&row.file_ids),
+        attachments_saved: u32::try_from(row.file_ids.len()).unwrap_or(u32::MAX),
         file_ids: row.file_ids,
         attachments_not_allowed: row.attachments_not_allowed,
         link_added: row.link_added,
-        messages_imported: None,
-        pdf_saved: None,
-        external_uri: None,
-    }
-}
-
-pub fn imported_thread_view(row: ImportEmailThreadOutcome) -> ImportEmailOutcomeView {
-    ImportEmailOutcomeView {
-        outcome: row.outcome,
-        document_id: row.document_id,
-        space: row.space,
-        title: row.title,
-        external_key: row.external_key,
-        attachments_saved: saved_count(&row.file_ids),
-        file_ids: row.file_ids,
-        attachments_not_allowed: row.attachments_not_allowed,
-        link_added: row.link_added,
-        messages_imported: Some(row.messages_imported),
-        pdf_saved: None,
-        external_uri: None,
-    }
-}
-
-pub fn imported_paperless_view(row: ImportPaperlessOutcome) -> ImportEmailOutcomeView {
-    ImportEmailOutcomeView {
-        outcome: row.outcome,
-        document_id: row.document_id,
-        space: row.space,
-        title: row.title,
-        external_key: row.external_key,
-        attachments_saved: saved_count(&row.file_ids),
-        file_ids: row.file_ids,
-        attachments_not_allowed: row.attachments_not_allowed,
-        link_added: row.link_added,
-        messages_imported: None,
-        pdf_saved: Some(row.pdf_saved),
-        external_uri: Some(row.external_uri),
+        messages_imported: row.messages_imported,
+        pdf_saved,
+        external_uri,
     }
 }

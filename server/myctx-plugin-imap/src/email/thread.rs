@@ -3,16 +3,19 @@ use std::ops::ControlFlow;
 
 use jiff::Timestamp;
 use myctx_email::{
-    EmailAttachment, ParsedEmail, clean_single_line, normalize_message_id_token,
-    normalize_thread_subject, short_sender_name, strip_subject_prefixes_preserve_case,
+    ParsedEmail, clean_single_line, normalize_message_id_token, normalize_thread_subject,
+    short_sender_name, strip_subject_prefixes_preserve_case,
 };
+use myctx_plugin_api::{Draft, DraftMessage};
 use myctx_types::{DocumentTitle, ExternalKey, ImapFolder, ImapUid, SourceUuid, ValidationError};
+use serde_json::Map;
 use sha2::{Digest as _, Sha256};
 
 use super::EmailSource;
 use super::document::{
-    KEY_SUBJECT_CHARS, PreparedEmailDocument, append_address_meta_lines, append_attachments_line,
-    append_source_meta_lines, compute_external_key, matching_rules, merge_email_tags,
+    KEY_SUBJECT_CHARS, append_address_meta_lines, append_attachments_line,
+    append_source_meta_lines, compute_external_key, draft_file, draft_message, matching_rules,
+    merge_email_tags,
 };
 use crate::settings::ImapSourceConfig;
 
@@ -21,14 +24,6 @@ pub const MAX_ATTACHMENTS_PER_THREAD: usize = 20;
 
 fn whole_seconds(at: Timestamp) -> String {
     format!("{at:.0}")
-}
-
-/// Ready-to-upsert document composed from a chronological thread of `ParsedEmail` messages.
-#[derive(Debug, Clone)]
-pub struct PreparedEmailThreadDocument {
-    pub document: PreparedEmailDocument,
-    pub member_external_keys: Vec<String>,
-    pub message_count: usize,
 }
 
 /// Minimal threading metadata needed to derive a deterministic source-bound `thread_id`
@@ -117,7 +112,7 @@ pub fn keys_of_message(source_id: SourceUuid, parsed: &ParsedEmail) -> Vec<Strin
         .collect()
 }
 
-/// Build a single `PreparedEmailThreadDocument` composing a chronological (`oldest -> newest`) email
+/// Build one document composing a chronological (`oldest -> newest`) email
 /// chain into one clean Markdown document with deduplicated attachments (capped `<= 20`).
 pub fn prepare_email_thread_document_for_import(
     source: EmailSource<'_>,
@@ -125,25 +120,28 @@ pub fn prepare_email_thread_document_for_import(
     messages_oldest_first: Vec<(ImapFolder, ImapUid, ParsedEmail)>,
     title_override: Option<DocumentTitle>,
     extra_tags: &[String],
-) -> Result<PreparedEmailThreadDocument, ValidationError> {
+) -> Result<Draft<'static>, ValidationError> {
     let rules = messages_oldest_first
         .iter()
         .flat_map(|(_, _, parsed)| matching_rules(config, parsed));
     let tags = merge_email_tags(config, rules, extra_tags)?;
 
-    let member_external_keys: Vec<String> = messages_oldest_first
+    let messages = messages_oldest_first
         .iter()
-        .map(|(_, _, parsed)| compute_external_key(source.id, parsed))
-        .collect();
+        .map(|(_, _, parsed)| {
+            let key = ExternalKey::try_new(compute_external_key(source.id, parsed))?;
+            Ok(draft_message(key, parsed))
+        })
+        .collect::<Result<Vec<_>, ValidationError>>()?;
 
     let id_members: Vec<ThreadIdMember<'_>> = messages_oldest_first
         .iter()
-        .zip(member_external_keys.iter())
-        .map(|((_, uid, parsed), ek)| ThreadIdMember {
+        .zip(&messages)
+        .map(|((_, uid, parsed), message)| ThreadIdMember {
             message_id: parsed.message_id.as_deref(),
             in_reply_to: parsed.in_reply_to.first().map(String::as_str),
             references: &parsed.references,
-            external_key: Some(ek.as_str()),
+            external_key: Some(message.key.as_str()),
             subject: &parsed.subject,
             uid: *uid,
         })
@@ -173,41 +171,45 @@ pub fn prepare_email_thread_document_for_import(
     let mut seen_checksums = HashSet::new();
     let deduped_attachments: Vec<_> = messages_oldest_first
         .iter()
-        .flat_map(|(_, _, parsed)| &parsed.attachments)
-        .filter(|att| seen_checksums.insert(hex::encode(Sha256::digest(&att.bytes))))
+        .enumerate()
+        .flat_map(|(message, (_, _, parsed))| {
+            parsed.attachments.iter().map(move |att| (message, att))
+        })
+        .filter(|(_, att)| seen_checksums.insert(hex::encode(Sha256::digest(&att.bytes))))
         .take(MAX_ATTACHMENTS_PER_THREAD)
-        .cloned()
+        .map(|(message, att)| draft_file(message, att.clone()))
         .collect();
 
     let starts_on = messages_oldest_first
         .iter()
         .rev()
         .find_map(|(_, _, p)| p.date);
-    let message_count = messages_oldest_first.len();
     let body = format_email_thread_markdown(
         source,
         &title,
         &thread_external_key,
-        &member_external_keys,
-        &deduped_attachments,
+        &messages,
+        deduped_attachments.len(),
         &messages_oldest_first,
     );
 
-    Ok(PreparedEmailThreadDocument {
-        document: PreparedEmailDocument {
-            external_key: ExternalKey::try_new(thread_external_key)?,
-            saved_keys: messages_oldest_first
-                .iter()
-                .flat_map(|(_, _, parsed)| keys_of_message(source.id, parsed))
-                .collect(),
-            title,
-            body,
-            tags,
-            starts_on,
-            attachments: deduped_attachments,
-        },
-        member_external_keys,
-        message_count,
+    Ok(Draft {
+        external_key: ExternalKey::try_new(thread_external_key)?,
+        label: "email thread",
+        messages,
+        is_conversation: true,
+        saved_keys: messages_oldest_first
+            .iter()
+            .flat_map(|(_, _, parsed)| keys_of_message(source.id, parsed))
+            .collect(),
+        in_conversations: true,
+        external_uri: None,
+        title,
+        body,
+        tags,
+        starts_on,
+        files: deduped_attachments,
+        noted: Map::from_iter([("kind".to_owned(), "email_thread".into())]),
     })
 }
 
@@ -215,8 +217,8 @@ fn format_email_thread_markdown(
     source: EmailSource<'_>,
     title: &str,
     thread_external_key: &str,
-    member_external_keys: &[String],
-    deduped_attachments: &[EmailAttachment],
+    messages: &[DraftMessage],
+    file_count: usize,
     messages_oldest_first: &[(ImapFolder, ImapUid, ParsedEmail)],
 ) -> String {
     let mut out = String::new();
@@ -276,17 +278,17 @@ fn format_email_thread_markdown(
     }
     out.push_str(&format!("- **Participants:** {participants_line}\n"));
     out.push_str(&format!("- **Thread-ID:** `{thread_external_key}`\n"));
-    if !member_external_keys.is_empty() {
-        let formatted_keys: Vec<String> = member_external_keys
+    if !messages.is_empty() {
+        let formatted_keys: Vec<String> = messages
             .iter()
-            .map(|k| format!("`{k}`"))
+            .map(|message| format!("`{}`", message.key))
             .collect();
         out.push_str(&format!(
             "- **Message-Keys:** {}\n",
             formatted_keys.join(", ")
         ));
     }
-    append_attachments_line(&mut out, deduped_attachments);
+    append_attachments_line(&mut out, file_count);
 
     let mut used_chars = out.chars().count();
     let truncated = messages_oldest_first
@@ -313,7 +315,7 @@ fn format_email_thread_markdown(
                     clean_single_line(mid, 180)
                 ));
             }
-            append_attachments_line(&mut section, &parsed.attachments);
+            append_attachments_line(&mut section, parsed.attachments.len());
 
             let section_header_chars = section.chars().count();
             if used_chars.saturating_add(section_header_chars) >= MAX_THREAD_BODY_CHARS {

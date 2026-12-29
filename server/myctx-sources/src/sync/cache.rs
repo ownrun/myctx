@@ -3,14 +3,10 @@ use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
 use jiff::civil::Date;
-use myctx_plugin_imap::ImapSearchHit;
-use myctx_plugin_paperless::PaperlessDocumentSummary;
-use myctx_types::{
-    ExternalKey, ImapFolder, ImapUidValidity, RecordUuid, SourceName, SourceUuid, SpaceName, UserId,
-};
+use myctx_plugin_api::ListedItem;
+use myctx_types::{ImapFolder, RecordUuid, SourceKind, SourceName, SourceUuid, SpaceName, UserId};
 
 use super::types::EmailFeedSourceStatus;
-use crate::store::SourceKind;
 
 pub const FEED_CACHE_TTL: Duration = Duration::from_secs(45);
 pub const FEED_CACHE_MAX_GLOBAL: usize = 64;
@@ -41,93 +37,19 @@ pub struct ExistingDocumentInfo {
     pub covered_keys: Option<HashSet<String>>,
 }
 
+/// One row of a list, as its plugin gave it. It never has a text or whether the item is saved.
 #[derive(Debug, Clone)]
-pub struct RawImapMember {
-    pub folder: ImapFolder,
-    pub uidvalidity: ImapUidValidity,
-    pub hit: ImapSearchHit,
-    pub external_key: Option<ExternalKey>,
-    pub matched: bool,
-}
-
-#[derive(Debug, Clone)]
-pub enum RawFeedHitPayload {
-    Imap {
-        folder: ImapFolder,
-        uidvalidity: ImapUidValidity,
-        hit: ImapSearchHit,
-    },
-    ImapThread {
-        thread_id: String,
-        participants: Vec<String>,
-        /// Chronologically sorted (`oldest -> newest`), `len >= 2`.
-        members: Vec<RawImapMember>,
-    },
-    Paperless(PaperlessDocumentSummary),
-}
-
-/// Raw feed header hit stored inside the bounded in-memory feed cache (never bodies, credentials,
-/// or stale `import_status` annotations).
-#[derive(Debug, Clone)]
-pub struct RawFeedHit {
+pub struct FeedItem {
     pub source_id: SourceUuid,
     pub source_name: SourceName,
-    pub payload: RawFeedHitPayload,
-    pub external_key: Option<ExternalKey>,
-}
-
-impl RawFeedHit {
-    pub fn date(&self) -> Option<Timestamp> {
-        match &self.payload {
-            RawFeedHitPayload::Imap { hit, .. } => hit.date,
-            RawFeedHitPayload::ImapThread { members, .. } => {
-                members.last().and_then(|m| m.hit.date)
-            }
-            RawFeedHitPayload::Paperless(doc) => doc.created,
-        }
-    }
-
-    pub fn sort_id(&self) -> u64 {
-        match &self.payload {
-            RawFeedHitPayload::Imap { hit, .. } => u64::from(hit.uid.get()),
-            RawFeedHitPayload::ImapThread { members, .. } => {
-                members.last().map_or(0, |m| u64::from(m.hit.uid.get()))
-            }
-            RawFeedHitPayload::Paperless(doc) => doc.doc_id.get(),
-        }
-    }
-
-    pub fn collect_lookup_keys(&self, seen: &mut HashSet<String>, out: &mut Vec<String>) {
-        match &self.payload {
-            RawFeedHitPayload::Imap { .. } | RawFeedHitPayload::Paperless(_) => {
-                if let Some(ref k) = self.external_key
-                    && seen.insert(k.as_str().to_owned())
-                {
-                    out.push(k.as_str().to_owned());
-                }
-            }
-            RawFeedHitPayload::ImapThread {
-                thread_id, members, ..
-            } => {
-                if seen.insert(thread_id.clone()) {
-                    out.push(thread_id.clone());
-                }
-                members.iter().for_each(|m| {
-                    if let Some(ref k) = m.external_key
-                        && seen.insert(k.as_str().to_owned())
-                    {
-                        out.push(k.as_str().to_owned());
-                    }
-                });
-            }
-        }
-    }
+    pub kind: SourceKind,
+    pub item: ListedItem,
 }
 
 #[derive(Debug, Clone)]
 pub struct CachedFeedPayload {
     pub sources: Vec<EmailFeedSourceStatus>,
-    pub hits: Vec<RawFeedHit>,
+    pub hits: Vec<FeedItem>,
     pub any_source_has_more: bool,
     pub truncated_by_limit: bool,
 }
@@ -138,7 +60,7 @@ struct CachedFeedEntry {
     last_used_seq: u64,
 }
 
-/// Bounded, tenant-isolated in-memory TTL cache storing raw IMAP header hits ONLY.
+/// Bounded, tenant-isolated in-memory TTL cache storing raw rows of lists ONLY.
 /// Evicts expired entries first, enforces per-owner fairness cap (`max_per_owner`),
 /// and bounds total global memory (`max_global`) via LRU eviction.
 pub struct FeedHeaderCache {

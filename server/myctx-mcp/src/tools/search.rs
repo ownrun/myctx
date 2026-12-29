@@ -14,8 +14,8 @@ use myctx_search::shared::shared_with_person;
 use myctx_sources::query_source_import_stats;
 use myctx_sources::store::list_user_sources;
 use myctx_types::{
-    AuthScope, MAX_QUERY_CHARS, RecordKind, RecordPrefix, SnippetSegment, SourceUuid, SpaceName,
-    Tag,
+    AuthScope, ImapFolder, MAX_QUERY_CHARS, RecordKind, RecordPrefix, SnippetSegment, SourceKind,
+    SourceUuid, SpaceName, Tag,
 };
 use rmcp::model::CallToolResult;
 
@@ -207,9 +207,14 @@ pub async fn orient(
                 OrientSourceSummary {
                     id: src.id,
                     kind: src.kind,
-                    folders: src.imap_config().map(|imap| imap.folders.clone()),
+                    folders: (src.kind == SourceKind::Imap).then(|| {
+                        let parts = src.settings.parts.iter();
+                        parts
+                            .filter_map(|part| ImapFolder::try_new(part.as_str()).ok())
+                            .collect()
+                    }),
                     name: src.name.into_inner(),
-                    sync_mode: src.config.sync_mode(),
+                    sync_mode: src.settings.sync_mode,
                     enabled: src.enabled,
                     imported_count,
                     last_sync_at: src.last_sync_at,

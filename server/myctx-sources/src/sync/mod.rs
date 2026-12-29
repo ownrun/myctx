@@ -3,7 +3,7 @@ mod feed;
 mod import;
 mod locks;
 mod management;
-mod paperless;
+pub mod old_items;
 mod scheduler;
 #[cfg(test)]
 mod tests;
@@ -13,49 +13,45 @@ use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
-pub use feed::{sanitize_feed_source_error, sanitize_paperless_feed_error};
 pub use import::query_source_import_stats;
-pub use management::ConnectionTest;
+pub use management::TestFailure;
 use myctx_blobs::BlobStore;
 use myctx_caller::{AuthUser, Caller, ErrorCode, ServiceError};
 use myctx_db::db::DbPools;
-use myctx_plugin_imap::{ImapCredentials, ImapTransport, LiveImapTransport};
-use myctx_plugin_paperless::{LivePaperlessTransport, PaperlessTransport};
+pub use myctx_plugin_api::{Asked, ItemRef, Query};
+use myctx_plugin_api::{Connection, Limits, Login, Plugin};
 use myctx_records::Records;
 use myctx_records::imports::ImportLink;
-use myctx_types::{RecordUuid, SourceUuid, UserId};
+use myctx_types::{ExternalKey, RecordUuid, SourceKind, SourceUuid, UserId};
 use tokio::sync::Notify;
 pub use types::{
     EmailFeedCounts, EmailFeedHit, EmailFeedOutcome, EmailFeedRequest, EmailFeedSourceStatus,
-    EmailImportStatus, EmailThreadMember, GetEmailOutcome, ImportEmailOutcome, ImportEmailRequest,
-    ImportEmailStatus, ImportEmailThreadOutcome, ImportEmailThreadRequest, ImportOptions,
-    ImportPaperlessOutcome, ImportPaperlessRequest, ImportThreadMessageInput,
-    PaperlessPreviewOutcome, SearchEmailHit, SearchEmailsOutcome, SourceImportStats,
-    SourceImportedEmailSummary, SourcesHandle, SyncAuditContext, SyncOutcome, ThreadMessages,
+    EmailImportStatus, EmailThreadMember, ImportEmailStatus, ImportOptions, ImportOutcome,
+    ImportRequest, Original, PreviewOutcome, SearchOutcome, SourceImportStats,
+    SourceImportedEmailSummary, SourcesHandle, SyncAuditContext, SyncOutcome,
 };
 
 use self::cache::{
     FEED_CACHE_MAX_GLOBAL, FEED_CACHE_MAX_PER_OWNER, FEED_CACHE_TTL, FeedHeaderCache,
 };
-use crate::Connections;
 use crate::options::SyncOptions;
 use crate::store::{
-    self, AuditEvent, SourceAuditAction, SourceKind, SourceRecord, get_user_source,
-    insert_audit_event, undismiss_triage_key,
+    AuditEvent, SourceAuditAction, SourceRecord, get_user_source, insert_audit_event,
+    undismiss_triage_key,
 };
+use crate::{Connections, Plugins};
 
 /// The app that the history shows for a sync.
 const SYNC_ACTOR: &str = "email-sync";
 
-/// Coordinates per-user connector syncing and on-demand feeds/imports (IMAP & Paperless-ngx).
+/// Syncs the sources of people, and lists, previews and imports what is in them.
 pub struct SourceSyncEngine {
     options: SyncOptions,
     pools: DbPools,
     connections: Connections,
     records: Records,
     blobs: Arc<dyn BlobStore>,
-    transport: Arc<dyn ImapTransport>,
-    paperless: Arc<dyn PaperlessTransport>,
+    limits: Limits,
     in_flight: Mutex<HashSet<SourceUuid>>,
     feed_cache: Mutex<FeedHeaderCache>,
     wake: Notify,
@@ -70,46 +66,23 @@ impl SourceSyncEngine {
         }
     }
 
-    pub fn new(options: SyncOptions, pools: DbPools, blobs: Arc<dyn BlobStore>) -> Self {
-        Self::with_transports(
-            options,
-            pools,
-            blobs,
-            Arc::new(LiveImapTransport),
-            Arc::new(LivePaperlessTransport),
-        )
-    }
-
-    pub fn with_transport(
+    pub fn new(
         options: SyncOptions,
         pools: DbPools,
         blobs: Arc<dyn BlobStore>,
-        transport: Arc<dyn ImapTransport>,
-    ) -> Self {
-        Self::with_transports(
-            options,
-            pools,
-            blobs,
-            transport,
-            Arc::new(LivePaperlessTransport),
-        )
-    }
-
-    pub fn with_transports(
-        options: SyncOptions,
-        pools: DbPools,
-        blobs: Arc<dyn BlobStore>,
-        transport: Arc<dyn ImapTransport>,
-        paperless: Arc<dyn PaperlessTransport>,
+        plugins: Plugins,
     ) -> Self {
         Self {
+            limits: Limits {
+                allowed_private_hosts: options.allowed_private_hosts.clone(),
+                max_item_bytes: options.max_message_bytes,
+                max_file_bytes: options.max_blob_bytes.min(options.max_message_bytes as u64),
+            },
             options,
-            connections: Connections::new(pools.clone()),
+            connections: Connections::new(pools.clone(), plugins),
             records: Records::new(pools.clone()),
             pools,
             blobs,
-            transport,
-            paperless,
             in_flight: Mutex::new(HashSet::new()),
             feed_cache: Mutex::new(FeedHeaderCache::new(
                 FEED_CACHE_TTL,
@@ -126,12 +99,18 @@ impl SourceSyncEngine {
         cache.invalidate_owner(owner_user_id);
     }
 
-    pub fn transport(&self) -> &dyn ImapTransport {
-        self.transport.as_ref()
+    fn plugin(&self, kind: SourceKind) -> Result<&dyn Plugin, ServiceError> {
+        self.connections.plugins.get(kind)
     }
 
-    pub fn paperless(&self) -> &dyn PaperlessTransport {
-        self.paperless.as_ref()
+    fn connection<'a>(&'a self, source: &'a SourceRecord, login: &'a Login) -> Connection<'a> {
+        Connection {
+            id: source.id,
+            name: &source.name,
+            settings: &source.settings.saved,
+            login,
+            limits: &self.limits,
+        }
     }
 
     /// Names the key of the logins in the log.
@@ -141,12 +120,6 @@ impl SourceSyncEngine {
 
     pub fn wake_scheduler(&self) {
         self.wake.notify_one();
-    }
-
-    fn max_attachment_bytes(&self) -> u64 {
-        self.options
-            .max_blob_bytes
-            .min(self.options.max_message_bytes as u64)
     }
 
     async fn record_audit(
@@ -193,73 +166,48 @@ impl SourceSyncEngine {
             .await
     }
 
-    async fn clear_dismissed_triage_keys<S: AsRef<str>>(
+    /// What is saved now needs no place in the list of hidden items.
+    async fn clear_dismissed_triage_keys(
         &self,
         caller: &Caller,
         source_id: SourceUuid,
-        keys: &[S],
-        warn_context: &'static str,
+        keys: &[ExternalKey],
+        label: &str,
     ) {
         for key in keys {
-            if let Err(err) =
-                undismiss_triage_key(&self.pools, caller, source_id, key.as_ref()).await
-            {
+            if let Err(err) = undismiss_triage_key(&self.pools, caller, source_id, key).await {
                 tracing::warn!(
                     source_id = %source_id,
                     owner_user_id = %caller.user_id(),
                     error = %err,
-                    "{warn_context}"
+                    "failed auto-clearing dismissed triage row after {label} import"
                 );
             }
         }
     }
 
-    async fn load_user_source_of_kind(
+    /// The source, its plugin and its login, if the person may use it now.
+    async fn open_source(
         &self,
         auth: &AuthUser,
         source_id: SourceUuid,
-        expected_kind: SourceKind,
-        not_found_msg: &'static str,
-        wrong_kind_msg: &'static str,
-        disabled_msg: Option<&'static str>,
-    ) -> Result<SourceRecord, ServiceError> {
-        let Some(source) = get_user_source(&self.connections, &auth.caller, source_id).await?
-        else {
-            return Err(ServiceError::tool(ErrorCode::NotFound, not_found_msg));
-        };
-        if source.kind != expected_kind {
-            return Err(ServiceError::tool(ErrorCode::InvalidInput, wrong_kind_msg));
-        }
-        if let Some(msg) = disabled_msg
-            && !source.enabled
-        {
-            return Err(ServiceError::tool(ErrorCode::InvalidInput, msg));
-        }
-        Ok(source)
-    }
-
-    async fn load_enabled_user_source(
-        &self,
-        auth: &AuthUser,
-        source_id: SourceUuid,
-    ) -> Result<(SourceRecord, store::ImapSourceConfig, ImapCredentials), ServiceError> {
-        let source = self
-            .load_user_source_of_kind(
-                auth,
-                source_id,
-                SourceKind::Imap,
-                "Email source not found.",
-                "Source is not an IMAP email connector.",
-                Some("Email source is disabled; enable it in /sources before accessing emails."),
-            )
-            .await?;
-        let Some(imap_cfg) = source.imap_config().cloned() else {
+        kind: SourceKind,
+    ) -> Result<(SourceRecord, &dyn Plugin, Login), ServiceError> {
+        let plugin = self.plugin(kind)?;
+        let words = plugin.wording();
+        let source = get_user_source(&self.connections, &auth.caller, source_id)
+            .await?
+            .ok_or_else(|| ServiceError::tool(ErrorCode::NotFound, words.not_found))?;
+        if source.kind != kind {
             return Err(ServiceError::tool(
                 ErrorCode::InvalidInput,
-                "Source is not an IMAP email connector.",
+                words.other_kind,
             ));
-        };
-        let creds: ImapCredentials = source.open_login(self.pools.keys())?;
-        Ok((source, imap_cfg, creds))
+        }
+        if !source.enabled {
+            return Err(ServiceError::tool(ErrorCode::InvalidInput, words.paused));
+        }
+        let login = source.open_login(self.pools.keys())?;
+        Ok((source, plugin, login))
     }
 }

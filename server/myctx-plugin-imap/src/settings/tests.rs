@@ -1,24 +1,12 @@
 use super::*;
 
 #[test]
-fn parse_and_format_sender_rules_roundtrip() -> anyhow::Result<()> {
-    let input = "\
-# School newsletters
-school-portal.example=school,kids
-@school.edu|field trip=school,trip
-teacher@school.edu
-";
-    let rules = parse_sender_rules_lines(input);
-    assert_eq!(rules.len(), 3);
-    assert_eq!(rules[0].from_contains, "school-portal.example");
-    assert_eq!(rules[0].subject_contains, None);
-    assert_eq!(rules[0].tags, vec!["school", "kids"]);
-    assert_eq!(rules[1].from_contains, "@school.edu");
-    assert_eq!(rules[1].subject_contains.as_deref(), Some("field trip"));
-    assert_eq!(rules[1].tags, vec!["school", "trip"]);
-    assert_eq!(rules[2].from_contains, "teacher@school.edu");
-    assert!(rules[2].tags.is_empty());
-
+fn checked_settings_have_one_form() -> anyhow::Result<()> {
+    let rule = |from: &str, subject: Option<&str>, tags: &[&str]| SenderRule {
+        from_contains: from.to_string(),
+        subject_contains: subject.map(str::to_string),
+        tags: tags.iter().map(|tag| (*tag).to_string()).collect(),
+    };
     let mut cfg = ImapSourceConfig {
         host: "IMAP.GMAIL.COM".to_string(),
         port: 993,
@@ -28,22 +16,25 @@ teacher@school.edu
             ImapFolder::try_new("INBOX")?,
         ],
         default_tags: vec!["Personal".to_string()],
-        sender_rules: rules,
+        sender_rules: vec![
+            rule(" School-Portal.example ", Some(" "), &["School", "kids"]),
+            rule("", None, &["ignored"]),
+        ],
         only_matching_rules: false,
         save_attachments: true,
         max_initial_messages: 999,
         poll_interval: std::time::Duration::from_secs(10),
         sync_mode: SyncMode::Auto,
     };
-    cfg.validate_and_normalize(100)?;
+    cfg.validate_and_normalize()?;
     assert_eq!(cfg.host, "imap.gmail.com");
     assert_eq!(cfg.folders, vec![ImapFolder::try_new("INBOX")?]);
     assert_eq!(cfg.default_tags, vec!["email", "personal"]);
-    assert_eq!(cfg.max_initial_messages, 100);
+    assert_eq!(cfg.max_initial_messages, 500);
     assert_eq!(cfg.poll_interval, std::time::Duration::from_secs(60));
-    assert!(
-        cfg.format_rules_lines()
-            .contains("school-portal.example=kids,school")
+    assert_eq!(
+        cfg.sender_rules,
+        [rule("school-portal.example", None, &["kids", "school"])]
     );
     Ok(())
 }
@@ -63,7 +54,7 @@ fn config_rejects_bad_host_and_empty_matching_rules() {
         poll_interval: std::time::Duration::from_secs(300),
         sync_mode: SyncMode::Auto,
     };
-    assert!(bad_host.validate_and_normalize(50).is_err());
+    assert!(bad_host.validate_and_normalize().is_err());
 
     let mut bad_only = ImapSourceConfig {
         host: "imap.gmail.com".to_string(),
@@ -78,7 +69,7 @@ fn config_rejects_bad_host_and_empty_matching_rules() {
         poll_interval: std::time::Duration::from_secs(300),
         sync_mode: SyncMode::Auto,
     };
-    assert!(bad_only.validate_and_normalize(50).is_err());
+    assert!(bad_only.validate_and_normalize().is_err());
 }
 
 #[test]
@@ -107,7 +98,7 @@ fn config_deduplicates_inbox_case_insensitively_enforces_max_tags_and_folds_unic
         poll_interval: std::time::Duration::from_secs(300),
         sync_mode: SyncMode::Auto,
     };
-    cfg.validate_and_normalize(50)?;
+    cfg.validate_and_normalize()?;
     assert_eq!(
         cfg.folders,
         vec![
@@ -127,12 +118,12 @@ fn config_deduplicates_inbox_case_insensitively_enforces_max_tags_and_folds_unic
     //    20 distinct non-"email" tags + "email" = 21 -> rejected!
     let mut too_many = cfg.clone();
     too_many.default_tags = (0..MAX_TAGS).map(|i| format!("tag{i}")).collect();
-    assert!(too_many.validate_and_normalize(50).is_err());
+    assert!(too_many.validate_and_normalize().is_err());
 
     //    19 distinct non-"email" tags + "email" = 20 -> accepted!
     let mut exact_max = cfg;
     exact_max.default_tags = (0..(MAX_TAGS - 1)).map(|i| format!("tag{i}")).collect();
-    exact_max.validate_and_normalize(50)?;
+    exact_max.validate_and_normalize()?;
     assert_eq!(exact_max.default_tags.len(), MAX_TAGS);
     assert!(exact_max.default_tags.contains(&"email".to_string()));
     Ok(())
@@ -161,5 +152,44 @@ fn sync_mode_defaults_to_auto_and_roundtrips_manual_json() -> anyhow::Result<()>
     assert_eq!("manual".parse::<SyncMode>()?, SyncMode::Manual);
     assert_eq!("AUTO".parse::<SyncMode>()?, SyncMode::Auto);
     assert!("hourly".parse::<SyncMode>().is_err());
+    Ok(())
+}
+
+/// A saved login only opens for the server that it was saved for.
+#[test]
+fn only_the_server_changes_the_endpoint() -> anyhow::Result<()> {
+    let base = serde_json::json!({ "host": "imap.gmail.com", "folders": ["INBOX"] });
+    let endpoint = |changes: serde_json::Value| -> anyhow::Result<String> {
+        let mut settings = base.clone();
+        let fields = settings.as_object_mut().context("not an object")?;
+        fields.extend(changes.as_object().context("not an object")?.clone());
+        let mut config: ImapSourceConfig = serde_json::from_value(settings)?;
+        config.validate_and_normalize()?;
+        Ok(config.settings()?.endpoint)
+    };
+    let same = endpoint(serde_json::json!({}))?;
+    assert_eq!(same, "imap:imap.gmail.com:993:implicit");
+    let others = serde_json::json!({ "folders": ["INBOX", "Archive"], "poll_interval_secs": 600 });
+    assert_eq!(endpoint(others)?, same);
+    [
+        serde_json::json!({ "host": "evil.example" }),
+        serde_json::json!({ "port": 1993 }),
+        serde_json::json!({ "tls_mode": "starttls" }),
+    ]
+    .into_iter()
+    .try_for_each(|changes| {
+        assert_ne!(endpoint(changes)?, same);
+        Ok(())
+    })
+}
+
+/// The migration to `ingest.sync_places` wrote this JSON.
+#[test]
+fn a_place_from_the_migration_can_be_read() -> anyhow::Result<()> {
+    let migrated = serde_json::json!({ "last_uid": 12, "uidvalidity": 4294967295_u32 });
+    let cursor: ImapCursor = serde_json::from_value(migrated.clone())?;
+    assert_eq!(cursor.last_uid.map(ImapUid::get), Some(12));
+    assert_eq!(cursor.uidvalidity.map(ImapUidValidity::get), Some(u32::MAX));
+    assert_eq!(serde_json::to_value(cursor)?, migrated);
     Ok(())
 }
