@@ -2,7 +2,9 @@
 use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_db::tx::UserTx;
 use myctx_db::{RowEntityUuid, RowValidated, from_sqlx, to_raw_uuids};
-use myctx_types::{CircleAccess, CircleName, RecordUuid, ShareWith, UnshareWith, UserId, Username};
+use myctx_types::{
+    CircleAccess, CircleName, RecordUuid, ShareWith, SpaceName, UnshareWith, UserId, Username,
+};
 use serde::Deserialize;
 use serde_json::json;
 use sqlx::Row;
@@ -24,6 +26,34 @@ pub(crate) async fn lock_approvals(
         .await
         .map_err(from_sqlx)?;
     Ok(())
+}
+
+/// Whether somebody who cannot read `space` can read the document: it is in another circle, or somebody got it who is
+/// not in `space`. A circle can add its owners to each document, and they are in it.
+pub async fn has_readers_outside(
+    tx: &mut UserTx,
+    document: RecordUuid,
+    space: &SpaceName,
+) -> Result<bool, ServiceError> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (
+           SELECT 1 FROM context.record_circles ic
+           WHERE ic.record_id = $1 AND ic.circle <> $2
+         ) OR EXISTS (
+           SELECT 1 FROM context.record_members im
+           WHERE im.record_id = $1
+             AND im.user_id <> context.acting_user_id()
+             AND NOT EXISTS (
+               SELECT 1 FROM context.circle_members cm
+               WHERE cm.circle = $2 AND cm.user_id = im.user_id
+             )
+         )",
+    )
+    .bind(document.as_uuid())
+    .bind(space.as_str())
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(from_sqlx)
 }
 
 /// A document or file by name, where the rest does not matter.

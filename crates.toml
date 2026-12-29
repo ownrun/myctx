@@ -163,6 +163,7 @@ layer = "service"
 question = "Which systems is a person connected to, and what comes in?"
 never_knows = "The web addresses and tools of the server"
 uses = [
+  "myctx-access",
   "myctx-blobs",
   "myctx-caller",
   "myctx-db",
@@ -176,13 +177,6 @@ uses = [
   "myctx-types",
 ]
 owns = ["14_sources"]
-sql_exceptions."context.add_record" = "Adds what it imports. It should ask the crate of the records"
-sql_exceptions."context.read_approved" = "Reads a sensitive document to import it again and notes it. It should ask the crate of the approvals"
-sql_exceptions."context.record_links" = "Links what it imports. It should ask the crate of the records"
-sql_exceptions."context.record_pages" = "Saves the text of a Paperless document. It should ask the crate of the records"
-sql_exceptions."context.save_record" = "Updates what it imported. It should ask the crate of the records"
-sql_exceptions."mcp.issue_setup_draft" = "Starts a new connection. The drafts belong in 14_sources.sql"
-sql_exceptions."mcp.take_setup_draft" = "Finishes a new connection. The drafts belong in 14_sources.sql"
 
 [crates.myctx-routes]
 layer = "surface"

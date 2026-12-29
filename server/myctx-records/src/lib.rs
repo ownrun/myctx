@@ -5,6 +5,7 @@
 pub mod approved;
 pub mod documents;
 pub mod files;
+pub mod imports;
 pub mod quotas;
 pub mod sensitive;
 pub mod trash;
