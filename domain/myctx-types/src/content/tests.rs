@@ -86,28 +86,20 @@ fn a_record_title_has_room_for_a_file_name() {
 }
 
 #[test]
-fn short_description_only_relaxes_length_on_request() -> Result<(), ShortDescriptionError> {
+fn a_short_description_is_refused_and_never_cut() -> Result<(), ShortDescriptionError> {
     let full = "界".repeat(ShortDescription::MAX_CHARS);
-    assert_eq!(ShortDescription::try_truncated("  ")?.as_str(), "");
-    assert_eq!(ShortDescription::try_truncated(&full)?.as_str(), full);
-    let long = format!("  {full}é  ");
-    assert_eq!(ShortDescription::try_truncated(&long)?.as_str(), full);
+    assert_eq!(
+        ShortDescription::try_new(format!("  {full}  "))?.as_str(),
+        full
+    );
     assert!(matches!(
-        ShortDescription::try_new(long),
+        ShortDescription::try_new(format!("{full}é")),
         Err(ShortDescriptionError::TooLong { .. })
     ));
-    [
-        "one\ntwo".into(),
-        format!("{full}\0x"),
-        format!("{}\tx", "a".repeat(ShortDescription::MAX_CHARS - 1)),
-    ]
-    .into_iter()
-    .for_each(|invalid| {
-        assert_eq!(
-            ShortDescription::try_truncated(invalid),
-            Err(ShortDescriptionError::ControlCharacters)
-        );
-    });
+    assert_eq!(
+        ShortDescription::try_new("one\ntwo"),
+        Err(ShortDescriptionError::ControlCharacters)
+    );
     Ok(())
 }
 

@@ -513,10 +513,10 @@ async fn part_boundaries(env: &TestServer, fixture: UploadFixture) -> Result<()>
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
     let full_description = "É".repeat(500);
-    let response = init_request("Archive", &format!("{full_description}\nbad"))
-        .send()
-        .await?;
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    for invalid in [format!("{full_description}x"), "bad\ndescription".into()] {
+        let response = init_request("Archive", &invalid).send().await?;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
     let created: bool =
         sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM mcp.blob_uploads WHERE document_id=$1)")
             .bind(document_a)
@@ -525,7 +525,7 @@ async fn part_boundaries(env: &TestServer, fixture: UploadFixture) -> Result<()>
     assert!(!created, "invalid metadata created an upload session");
     let init_12m_resp = init_request(
         &format!("  {full_reason}  "),
-        &format!("  {full_description}x  "),
+        &format!("  {full_description}  "),
     )
     .send()
     .await?;
