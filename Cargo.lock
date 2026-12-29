@@ -3220,7 +3220,7 @@ dependencies = [
  "myctx-access",
  "myctx-caller",
  "myctx-db",
- "myctx-outbound",
+ "myctx-net-guard",
  "myctx-types",
  "rand 0.10.5",
  "reqwest",
@@ -3277,7 +3277,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "myctx-outbound"
+name = "myctx-net-guard"
 version = "0.2.0"
 dependencies = [
  "ipnet",
@@ -3313,7 +3313,7 @@ dependencies = [
  "hkdf",
  "hmac",
  "jiff",
- "myctx-outbound",
+ "myctx-net-guard",
  "myctx-plugin-api",
  "myctx-types",
  "rand 0.10.5",
@@ -3375,7 +3375,7 @@ dependencies = [
  "jiff",
  "log",
  "myctx-email",
- "myctx-outbound",
+ "myctx-net-guard",
  "myctx-plugin-api",
  "myctx-types",
  "rstest",
@@ -3394,7 +3394,7 @@ version = "0.2.0"
 dependencies = [
  "anyhow",
  "jiff",
- "myctx-outbound",
+ "myctx-net-guard",
  "myctx-plugin-api",
  "myctx-types",
  "reqwest",

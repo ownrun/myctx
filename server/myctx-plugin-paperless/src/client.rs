@@ -6,7 +6,7 @@ use std::time::Duration;
 use jiff::Timestamp;
 use jiff::civil::DateTime;
 use jiff::tz::TimeZone;
-use myctx_outbound::{ResolveError, resolve_public_host};
+use myctx_net_guard::{ResolveError, resolve_public_host};
 use myctx_plugin_api::{Content, Draft, DraftFile, DraftMessage, PluginError, Reason};
 use myctx_types::mime::enforce_mime_extension;
 use myctx_types::{

@@ -58,7 +58,7 @@ flowchart TB
         PIM & PPA["myctx-plugin-paperless"] & PBW["myctx-plugin-bitwarden"] --> PAPI["myctx-plugin-api"]
         BLOBS["myctx-blobs"] --> AGE["myctx-age-keys"]
         SEAL["myctx-sealing"] --> AGE
-        PIM & PPA & PBW --> OUT["myctx-outbound"]
+        PIM & PPA & PBW --> GUARD["myctx-net-guard"]
         CALLER["myctx-caller"]
     end
     subgraph P0["0 Shared with the browser"]
@@ -93,7 +93,7 @@ flowchart TB
     class ROU,MCP,WEB,MD surface
     class PLG,TRA,REC,ACC,SEA,IDN service
     class DB,SCH database
-    class PIM,PPA,PBW,PAPI,EML,BLOBS,AGE,SEAL,OUT,CALLER engine
+    class PIM,PPA,PBW,PAPI,EML,BLOBS,AGE,SEAL,GUARD,CALLER engine
     class API,TYPES shared
 ```
 
@@ -137,7 +137,7 @@ Each promise needs only the crates in the last column, not the whole code.
 | All that takes a record out of sight or brings it back is in one place | Only one service archives, deletes and restores. PostgreSQL decides who sees it then | `myctx-records`, `database/sql/rules/` |
 | The server makes a change for an assistant with the rights of the person only if the person allowed that change | One private function has these rights. It is alone in its file, and it always undoes what it tries. The click of the person makes the change, in the transaction that answers the request. PostgreSQL lets only the console answer. A file that makes a `Caller` needs an exception from Clippy, and the test of `crates.toml` refuses one that is not in its list, or that covers more than one function or statement | `changes/attempt.rs` in `myctx-records`, `context.answer_request` in `10_approvals.sql`, `disallowed_methods` in `crates.toml` |
 | Routes and tools cannot open a transaction | They cannot use `myctx-db`. They only know `myctx-caller` and the services | `crates.toml` |
-| An address that a person enters cannot reach our own network | Plugins open every connection through one crate | `myctx-outbound` |
+| An address that a person enters cannot reach our own network | Plugins open every connection through one crate | `myctx-net-guard` |
 | All tools for assistants are in one place | One crate, without SQL | `myctx-mcp` |
 | Routes and tools cannot open a stored file without a check of who asks | They have no access to the file stores. They save new bytes and get files through one service, which asks PostgreSQL first | `myctx-transfers`, `database/sql/rules/` |
 | The code for documents cannot touch stored bytes | It has no access to the file store | `myctx-records` |

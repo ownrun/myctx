@@ -13,7 +13,7 @@ use jsonwebtoken::jwk::{
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
 use myctx_access::agents::observe_agent;
 use myctx_caller::{AuthUser, Caller, ErrorCode, ServiceError};
-use myctx_outbound::is_non_public_ip;
+use myctx_net_guard::is_non_public_ip;
 use myctx_types::{
     AllowedEmailError, AuthScope, DisplayName, DisplayNameError, EffectiveScopes,
     InvalidScopeCombination, OidcEmail, OidcSubject, ProviderRegistrationMode, SERVER_ACTORS,

@@ -1,4 +1,4 @@
-use myctx_outbound::ResolveError;
+use myctx_net_guard::ResolveError;
 
 use crate::crypto::CryptoError;
 use crate::totp::TotpError;

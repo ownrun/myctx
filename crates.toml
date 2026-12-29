@@ -56,9 +56,9 @@ question = "What does this email say?"
 never_knows = "The network, the database, where a message comes from or what becomes of it"
 uses = ["myctx-types"]
 
-[crates.myctx-outbound]
+[crates.myctx-net-guard]
 layer = "engine"
-question = "Is it safe to call this address?"
+question = "Is this host public, or a private one that is allowed?"
 never_knows = "Who asks, or why"
 uses = []
 
@@ -72,19 +72,19 @@ uses = ["myctx-types"]
 layer = "engine"
 question = "How does this one system work?"
 never_knows = "Our database, records, settings, other plugins"
-uses = ["myctx-outbound", "myctx-plugin-api", "myctx-types"]
+uses = ["myctx-net-guard", "myctx-plugin-api", "myctx-types"]
 
 [crates.myctx-plugin-imap]
 layer = "engine"
 question = "How does this one system work?"
 never_knows = "Our database, records, settings, other plugins"
-uses = ["myctx-email", "myctx-outbound", "myctx-plugin-api", "myctx-types"]
+uses = ["myctx-email", "myctx-net-guard", "myctx-plugin-api", "myctx-types"]
 
 [crates.myctx-plugin-paperless]
 layer = "engine"
 question = "How does this one system work?"
 never_knows = "Our database, records, settings, other plugins"
-uses = ["myctx-outbound", "myctx-plugin-api", "myctx-types"]
+uses = ["myctx-net-guard", "myctx-plugin-api", "myctx-types"]
 
 [crates.myctx-caller]
 layer = "engine"
@@ -112,7 +112,7 @@ sql_exceptions."mcp.database_key" = "Saves a new key in the transaction of an up
 layer = "service"
 question = "Who is calling?"
 never_knows = "Records"
-uses = ["myctx-access", "myctx-caller", "myctx-db", "myctx-outbound", "myctx-types"]
+uses = ["myctx-access", "myctx-caller", "myctx-db", "myctx-net-guard", "myctx-types"]
 owns = ["02_users"]
 disallowed_methods."broker/oidc.rs" = "An assistant signed in"
 disallowed_methods."broker/session.rs" = "A person signed in, or signs out everywhere"

@@ -11,7 +11,7 @@ use futures_util::TryStreamExt;
 use jiff::Timestamp;
 use jiff::civil::Date;
 use myctx_email::parse_rfc5322_header_preview;
-use myctx_outbound::{ResolveError, resolve_public_host};
+use myctx_net_guard::{ResolveError, resolve_public_host};
 use myctx_plugin_api::{FIND_NEW_TIMEOUT, Failure, PluginError, Reason};
 use myctx_types::{
     BoxFuture, ImapFolder, ImapMessageFetchRef, ImapTlsMode, ImapUid, ImapUidValidity, MailLogin,

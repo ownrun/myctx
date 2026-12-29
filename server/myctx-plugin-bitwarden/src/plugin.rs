@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use myctx_outbound::ResolveError;
+use myctx_net_guard::ResolveError;
 use myctx_plugin_api::{
     self as api, Accounts, Approval, Connection, Failure, Login as SavedLogin, PasswordList,
     Passwords, Plugin, PluginError, Reason, Revealed, Settings, Tested, WantedSecret, Wording,

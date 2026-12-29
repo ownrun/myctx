@@ -14,7 +14,7 @@ data-encoding = { workspace = true }
 hkdf = { workspace = true }
 hmac = { workspace = true }
 jiff = { workspace = true }
-myctx-outbound = { workspace = true }
+myctx-net-guard = { workspace = true }
 myctx-plugin-api = { workspace = true }
 myctx-types = { workspace = true }
 rand = { workspace = true }

@@ -1,8 +1,8 @@
-//! Is it safe to call this address?
+//! Is this host public, or a private one that is allowed?
 //!
 //! Never knows: Who asks, or why.
 //!
-//! Keeps connections to addresses that a person entered out of our own network.
+//! Keeps connections to hosts that a person entered out of our own network.
 
 mod net;
 mod resolve;
