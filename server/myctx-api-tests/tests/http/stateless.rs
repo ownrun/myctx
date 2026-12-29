@@ -367,12 +367,12 @@ async fn shared_state(
         .await?;
     let successor = peer.reserve_upload(token).await?;
     let stale: Result<(), _> = abandoned
-        .run(async { Err(myctx_caller::ServiceError::BadRequest("late error".into())) })
+        .run(async { Err(myctx_caller::ServiceError::Invalid("late error".into())) })
         .await;
     assert!(stale.is_err());
     assert!(issuer.reserve_upload(token).await.is_err());
     let failed: Result<(), _> = successor
-        .run(async { Err(myctx_caller::ServiceError::BadRequest("retry".into())) })
+        .run(async { Err(myctx_caller::ServiceError::Invalid("retry".into())) })
         .await;
     assert!(failed.is_err());
     assert_eq!(
@@ -544,11 +544,7 @@ async fn shared_state(
     for _ in 0..5 {
         let reservation = issuer.reserve_upload(retry_token).await?;
         let err: Result<(), _> = reservation
-            .run(async {
-                Err(myctx_caller::ServiceError::BadRequest(
-                    "invalid upload".into(),
-                ))
-            })
+            .run(async { Err(myctx_caller::ServiceError::Invalid("invalid upload".into())) })
             .await;
         assert!(err.is_err());
     }

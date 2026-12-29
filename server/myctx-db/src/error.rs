@@ -18,7 +18,7 @@ pub fn from_sqlx(err: sqlx::Error) -> ServiceError {
             match code.as_ref() {
                 "57P01" | "57P02" | "57P03" | "53300" | "08006" | "08001" => {
                     tracing::error!(sqlstate = %code, "database unavailable");
-                    ServiceError::ServiceUnavailable("Database unavailable. Please retry.".into())
+                    ServiceError::Unavailable("Database unavailable. Please retry.".into())
                 }
                 "LC429" => detail.parse().map_or_else(
                     |_unknown| {
@@ -235,11 +235,11 @@ pub fn from_sqlx(err: sqlx::Error) -> ServiceError {
         }
         sqlx::Error::Io(_) | sqlx::Error::PoolClosed | sqlx::Error::Tls(_) => {
             tracing::error!(error = %err, "database unavailable");
-            ServiceError::ServiceUnavailable("Database unavailable. Please retry.".into())
+            ServiceError::Unavailable("Database unavailable. Please retry.".into())
         }
         sqlx::Error::PoolTimedOut => {
             tracing::error!("database connection pool timed out");
-            ServiceError::ServiceUnavailable("Database busy; please retry shortly.".to_string())
+            ServiceError::Unavailable("Database busy; please retry shortly.".to_string())
         }
         _ => {
             tracing::error!(error_kind = "sqlx", "unexpected database error");

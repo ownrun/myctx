@@ -157,10 +157,10 @@ impl FileTransfers {
         .await
         {
             Ok(Ok(permit)) => Ok(TransferSlot { _permit: permit }),
-            Ok(Err(_)) => Err(ServiceError::ServiceUnavailable(
+            Ok(Err(_)) => Err(ServiceError::Unavailable(
                 "Server is shutting down.".to_string(),
             )),
-            Err(_) => Err(ServiceError::ServiceUnavailable(
+            Err(_) => Err(ServiceError::Unavailable(
                 "Too many concurrent file transfers; please retry shortly.".to_string(),
             )),
         }

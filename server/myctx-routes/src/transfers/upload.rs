@@ -202,7 +202,7 @@ async fn post_api_content_file_multipart_init(
         Some(raw) if !raw.trim().is_empty() => {
             let norm = raw.trim().to_ascii_lowercase();
             let sha = myctx_types::Sha256Hex::try_new(&norm).map_err(|_invalid| {
-                ServiceError::BadRequest(
+                ServiceError::Invalid(
                     "Invalid expected_sha256 (expected 64 lowercase hexadecimal characters)."
                         .to_string(),
                 )
@@ -354,7 +354,7 @@ fn parse_single_shot_place(query: SingleShotUploadQuery) -> Result<PlaceRequest,
     let id = |raw: Option<String>, name: &'static str| {
         raw.map(|raw| {
             raw.trim().parse::<RecordUuid>().map_err(|_not_a_uuid| {
-                ServiceError::BadRequest(format!("Invalid `{name}` query parameter."))
+                ServiceError::Invalid(format!("Invalid `{name}` query parameter."))
             })
         })
         .transpose()
@@ -462,7 +462,7 @@ async fn post_api_content_file_upload(
         Err(err) => return Ok(console_multipart_err(err)),
     };
     if !state.options.accepts_files {
-        return Ok(console_multipart_err(ServiceError::Forbidden(
+        return Ok(console_multipart_err(ServiceError::NotAllowed(
             "Attachment uploads are disabled because the default blob store is read-only."
                 .to_string(),
         )));

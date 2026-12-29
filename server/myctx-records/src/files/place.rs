@@ -120,7 +120,7 @@ impl PlaceRequest {
         let uploader = require_uploader(tx, new_file).await?;
         if let Some(file) = self.replace_file_id {
             if self.attach_to.is_some() || self.space.is_some() || self.prefix.is_some() {
-                return Err(ServiceError::BadRequest(
+                return Err(ServiceError::Invalid(
                     "A new version stays where the file is. Leave out the document, space and prefix."
                         .into(),
                 ));
@@ -183,7 +183,7 @@ impl UploadPlace {
             }
             Self::Replace { .. } if given == NewFileDetails::default() => {}
             Self::Replace { .. } => {
-                return Err(ServiceError::BadRequest(
+                return Err(ServiceError::Invalid(
                     "A new version keeps the title, tags, dates and search aliases of the file. Change them on their own."
                         .into(),
                 ));

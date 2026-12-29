@@ -887,11 +887,11 @@ async fn single_shot_error_payload_contracts() -> anyhow::Result<()> {
     // and carry strict security headers (plus Retry-After on 503).
     for (err, expected_status) in [
         (
-            ServiceError::BadRequest("bad field".into()),
+            ServiceError::Invalid("bad field".into()),
             StatusCode::BAD_REQUEST,
         ),
         (
-            ServiceError::Forbidden("no write".into()),
+            ServiceError::NotAllowed("no write".into()),
             StatusCode::FORBIDDEN,
         ),
         (
@@ -903,15 +903,15 @@ async fn single_shot_error_payload_contracts() -> anyhow::Result<()> {
             StatusCode::CONFLICT,
         ),
         (
-            ServiceError::PayloadTooLarge("too big".into()),
+            ServiceError::TooLarge("too big".into()),
             StatusCode::PAYLOAD_TOO_LARGE,
         ),
         (
-            ServiceError::UnsupportedMediaType("bad mime".into()),
+            ServiceError::WrongFileType("bad mime".into()),
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
         ),
         (
-            ServiceError::ServiceUnavailable("busy".into()),
+            ServiceError::Unavailable("busy".into()),
             StatusCode::SERVICE_UNAVAILABLE,
         ),
     ] {

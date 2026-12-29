@@ -330,7 +330,7 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
     };
     let refused = |result: Result<(), ServiceError>| {
         assert!(
-            matches!(&result, Err(ServiceError::BadRequest(text)) if !text.contains("secret")),
+            matches!(&result, Err(ServiceError::Invalid(text)) if !text.contains("secret")),
             "{result:?}"
         );
     };

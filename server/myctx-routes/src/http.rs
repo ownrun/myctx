@@ -245,7 +245,7 @@ pub fn app_error_response(err: ServiceError) -> Response {
     };
     let message = err.public_message().into_owned();
     let details = err.details().cloned();
-    if matches!(err, ServiceError::BadGateway(_)) {
+    if matches!(err, ServiceError::PluginFailed(_)) {
         tracing::warn!(error = %err, "request to the server of a plugin failed");
     } else if matches!(err, ServiceError::Io(_) | ServiceError::Internal(_)) {
         err.log_hidden_cause();
@@ -320,7 +320,7 @@ mod tests {
 
         let cases = [
             (
-                ServiceError::BadRequest("bad input".into()),
+                ServiceError::Invalid("bad input".into()),
                 StatusCode::BAD_REQUEST,
                 "bad input",
             ),
@@ -340,12 +340,12 @@ mod tests {
                 "Space denied",
             ),
             (
-                ServiceError::BadGateway("Remote connection timed out".into()),
+                ServiceError::PluginFailed("Remote connection timed out".into()),
                 StatusCode::BAD_GATEWAY,
                 "Remote connection timed out",
             ),
             (
-                ServiceError::ServiceUnavailable("IMAP connection failed: timed out".into()),
+                ServiceError::Unavailable("IMAP connection failed: timed out".into()),
                 StatusCode::SERVICE_UNAVAILABLE,
                 "IMAP connection failed: timed out",
             ),

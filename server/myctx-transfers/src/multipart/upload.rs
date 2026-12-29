@@ -163,7 +163,7 @@ impl FileTransfers {
             }
         }
         if session.is_expired {
-            return Err(ServiceError::Gone("Upload session has expired.".to_string()).into());
+            return Err(ServiceError::Ended("Upload session has expired.".to_string()).into());
         }
 
         let total_parts = session.upload.total_parts_u32()?;
@@ -304,7 +304,7 @@ impl FileTransfers {
             Ok(v) => v,
             Err(err) => {
                 if self.options.multipart_strict_mime_allowlist
-                    && matches!(err, ServiceError::UnsupportedMediaType(_))
+                    && matches!(err, ServiceError::WrongFileType(_))
                 {
                     // Fenced transition: open -> abort_requested (clearing nullable lease columns).
                     if let Err(err) = sqlx::query(
@@ -440,7 +440,7 @@ impl FileTransfers {
                         );
                         storage_part_error(s3_err.is_no_such_upload())
                     }
-                    StorePartError::StorageStopped(None) => ServiceError::ServiceUnavailable(
+                    StorePartError::StorageStopped(None) => ServiceError::Unavailable(
                         "Object storage closed connection during part upload; please retry."
                             .to_string(),
                     )

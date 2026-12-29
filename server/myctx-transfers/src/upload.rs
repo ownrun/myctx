@@ -134,7 +134,7 @@ async fn publish_upload(
 /// transactions can wait for each other. With several blobs, go in the order of their checksums.
 pub async fn add_blob(tx: &mut UserTx, Staged(blob): &Staged) -> Result<(), ServiceError> {
     let size = i64::try_from(blob.size_bytes)
-        .map_err(|_out_of_range| ServiceError::PayloadTooLarge("File is too large.".into()))?;
+        .map_err(|_out_of_range| ServiceError::TooLarge("File is too large.".into()))?;
     sqlx::query("SELECT context.add_blob($1, $2, $3)")
         .bind(blob.sha256_hex.as_str())
         .bind(size)
@@ -166,13 +166,11 @@ pub async fn store_direct_upload(
     let options = transfers.options();
     let effective_max = (options.max_direct_upload_bytes as u64).min(options.max_blob_bytes);
     if req.bytes.is_empty() {
-        return Err(ServiceError::BadRequest(
-            "Uploaded file is empty.".to_string(),
-        ));
+        return Err(ServiceError::Invalid("Uploaded file is empty.".to_string()));
     }
     let size_bytes = req.bytes.len() as u64;
     if size_bytes > effective_max {
-        return Err(ServiceError::PayloadTooLarge(format!(
+        return Err(ServiceError::TooLarge(format!(
             "File exceeds maximum allowed direct upload size of {}.",
             format_bytes(effective_max)
         )));
@@ -282,7 +280,7 @@ mod tests {
     {
         let (transfers, local_blobs, auth, _root) = dummy_env()?;
 
-        // 1. Empty bytes -> 400 BadRequest
+        // 1. Empty bytes -> `Invalid`
         let err = store_direct_upload(
             &transfers,
             &auth,
@@ -299,9 +297,9 @@ mod tests {
         .await
         .err()
         .context("empty upload must fail")?;
-        assert!(matches!(err, ServiceError::BadRequest(_)));
+        assert!(matches!(err, ServiceError::Invalid(_)));
 
-        // 2. Oversized bytes (> max_direct_upload_bytes) -> 413 PayloadTooLarge
+        // 2. Oversized bytes (> max_direct_upload_bytes) -> `TooLarge`
         let err = store_direct_upload(
             &transfers,
             &auth,
@@ -318,9 +316,9 @@ mod tests {
         .await
         .err()
         .context("oversized upload must fail")?;
-        assert!(matches!(err, ServiceError::PayloadTooLarge(_)));
+        assert!(matches!(err, ServiceError::TooLarge(_)));
 
-        // 3. Traversal-only / empty filename -> 400 BadRequest
+        // 3. Traversal-only / empty filename -> `Validation`
         let err = store_direct_upload(
             &transfers,
             &auth,
@@ -339,7 +337,7 @@ mod tests {
         .context("traversal filename must fail")?;
         assert!(matches!(err, ServiceError::Validation(_)));
 
-        // 4. Invalid explicit MIME type -> 400 BadRequest
+        // 4. Invalid explicit MIME type -> `Invalid`
         let err = store_direct_upload(
             &transfers,
             &auth,
@@ -356,7 +354,7 @@ mod tests {
         .await
         .err()
         .context("invalid mime_type must fail")?;
-        assert!(matches!(err, ServiceError::BadRequest(_)));
+        assert!(matches!(err, ServiceError::Invalid(_)));
 
         let result = store_direct_upload(
             &transfers,

@@ -297,7 +297,7 @@ impl DbPools {
         {
             Ok(Some(_)) => return Ok(UserTx::new(tx)),
             Ok(None) => {
-                ServiceError::Forbidden("User account is disabled or does not exist.".to_string())
+                ServiceError::NotAllowed("User account is disabled or does not exist.".to_string())
             }
             Err(err) => from_sqlx(err),
         };
@@ -317,7 +317,7 @@ impl DbPools {
             return Ok(true);
         }
         let bytes = i64::try_from(bytes)
-            .map_err(|_out_of_range| ServiceError::BadRequest("Invalid embedding size.".into()))?;
+            .map_err(|_out_of_range| ServiceError::Invalid("Invalid embedding size.".into()))?;
         let result = self
             .with_write_tx(caller, move |tx| {
                 Box::pin(async move {

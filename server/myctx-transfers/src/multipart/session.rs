@@ -72,7 +72,7 @@ impl FileTransfers {
         }
         let is_expired: bool = row.get("is_expired");
         if is_expired {
-            return Err(ServiceError::Gone(
+            return Err(ServiceError::Ended(
                 "Upload session has expired.".to_string(),
             ));
         }
@@ -80,19 +80,19 @@ impl FileTransfers {
         let created_at: Timestamp = row.timestamp("created_at");
         let user_id: UserId = row.entity_uuid("user_id")?;
         let Some(db_user) = self.pools.lookup_user_by_id(user_id).await? else {
-            return Err(ServiceError::Forbidden(
+            return Err(ServiceError::NotAllowed(
                 "User account is disabled.".to_string(),
             ));
         };
         if !db_user.enabled {
-            return Err(ServiceError::Forbidden(
+            return Err(ServiceError::NotAllowed(
                 "User account is disabled.".to_string(),
             ));
         }
         if let Some(cutoff) = db_user.tokens_valid_after
             && created_at < cutoff
         {
-            return Err(ServiceError::Gone(
+            return Err(ServiceError::Ended(
                 "Upload session has been revoked.".to_string(),
             ));
         }
@@ -176,7 +176,7 @@ impl FileTransfers {
                 ));
             }
             if access.is_expired {
-                return Err(ServiceError::Gone(
+                return Err(ServiceError::Ended(
                     "Upload session has expired.".to_string(),
                 ));
             }
@@ -270,7 +270,7 @@ impl FileTransfers {
         let declared_mime_type = match input.declared_mime_type.as_deref() {
             Some(raw) if !raw.trim().is_empty() => {
                 let norm = MimeType::from_header(raw).map_err(|_invalid| {
-                    ServiceError::BadRequest(
+                    ServiceError::Invalid(
                         "Invalid mime_type format (expected lowercase type/subtype such as application/pdf)."
                             .to_string(),
                     )
@@ -463,7 +463,7 @@ impl FileTransfers {
                         "failed marking initializing upload aborted after S3 CreateMultipartUpload failure"
                     );
                 }
-                return Err(ServiceError::ServiceUnavailable(
+                return Err(ServiceError::Unavailable(
                     "Object storage failed to initiate multipart upload; please retry.".to_string(),
                 )
                 .into());
@@ -641,7 +641,7 @@ impl FileTransfers {
             ));
         }
         if caller.is_capability_link() && session.is_expired {
-            return Err(ServiceError::Gone(
+            return Err(ServiceError::Ended(
                 "Upload session has expired.".to_string(),
             ));
         }
@@ -717,7 +717,7 @@ impl FileTransfers {
                 }
                 if session.is_expired {
                     return Err(
-                        ServiceError::Gone("Upload session has expired.".to_string()).into(),
+                        ServiceError::Ended("Upload session has expired.".to_string()).into(),
                     );
                 }
             }
@@ -770,7 +770,7 @@ impl FileTransfers {
                 MultipartUploadStatus::Open => {
                     if session.is_expired {
                         return Err(
-                            ServiceError::Gone("Upload session has expired.".to_string()).into(),
+                            ServiceError::Ended("Upload session has expired.".to_string()).into(),
                         );
                     }
                     if session.in_flight_part.is_some() && session.lease_active {
@@ -953,7 +953,7 @@ impl FileTransfers {
                     reason = %reason,
                     "transient S3 failure during completing footer check; preserving completing status"
                 );
-                Err(ServiceError::ServiceUnavailable(
+                Err(ServiceError::Unavailable(
                     "Object storage temporarily unavailable during completion verification; please retry."
                         .to_string(),
                 )
@@ -992,7 +992,7 @@ impl FileTransfers {
                     error = %s3_err,
                     "ambiguous/transient S3 error on CompleteMultipartUpload; preserving completing status"
                 );
-                Err(ServiceError::ServiceUnavailable(
+                Err(ServiceError::Unavailable(
                     "Object storage completion status is uncertain; please retry.".to_string(),
                 )
                 .into())
@@ -1021,7 +1021,7 @@ impl FileTransfers {
                     "Upload session was aborted during completion.",
                 ))
             }
-            _ => Err(ServiceError::ServiceUnavailable(
+            _ => Err(ServiceError::Unavailable(
                 "Upload completion state changed concurrently; please retry.".to_string(),
             )
             .into()),
@@ -1327,7 +1327,7 @@ impl FileTransfers {
                 let is_expired: bool = row.get("is_expired");
                 if is_expired {
                     return Err(
-                        ServiceError::Gone("Upload session has expired.".to_string()).into(),
+                        ServiceError::Ended("Upload session has expired.".to_string()).into(),
                     );
                 }
             }

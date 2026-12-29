@@ -249,7 +249,7 @@ fn validate_update_document_request(
     req: UpdateContentDocumentRequest,
 ) -> Result<ValidatedUpdateDocument, ServiceError> {
     if req.expected_revision < 1 {
-        return Err(ServiceError::UnprocessableEntity(
+        return Err(ServiceError::Unusable(
             "expected_revision must be >= 1.".to_string(),
         ));
     }
@@ -272,7 +272,7 @@ fn validate_update_document_request(
             .transpose()?,
     };
     if patch == RecordPatch::default() {
-        return Err(ServiceError::UnprocessableEntity(
+        return Err(ServiceError::Unusable(
             "Provide at least one of title, body, tags, prefix, starts_on, ends_on or search_aliases to update."
                 .to_string(),
         ));

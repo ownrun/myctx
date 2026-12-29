@@ -36,7 +36,7 @@ async fn authenticate_cap_multipart_request(
     upload_id: UploadUuid,
 ) -> Result<MultipartCaller, Response> {
     if !verify_capability_multipart_origin(headers, &state.public_base_url) {
-        return Err(ServiceError::Forbidden(
+        return Err(ServiceError::NotAllowed(
             "Cross-origin requests are not allowed on upload endpoints.".to_string(),
         )
         .into_response());
@@ -63,7 +63,7 @@ pub async fn post_cap_multipart_init(
     Json(req): Json<LinkMultipartInput>,
 ) -> Response {
     if !verify_capability_multipart_origin(&headers, &state.public_base_url) {
-        return ServiceError::Forbidden(
+        return ServiceError::NotAllowed(
             "Cross-origin requests are not allowed on upload endpoints.".to_string(),
         )
         .into_response();

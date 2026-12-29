@@ -203,7 +203,7 @@ async fn raw_upload(
     body: Body,
 ) -> Result<Response, ServiceError> {
     if headers.contains_key(header::ORIGIN) {
-        return Err(ServiceError::Forbidden(
+        return Err(ServiceError::NotAllowed(
             "Cross-origin browser requests are not allowed on raw upload endpoints.".to_string(),
         ));
     }
@@ -235,12 +235,10 @@ impl LinkBody {
     fn raw(headers: &HeaderMap, query: RawUploadQuery, body: Body) -> Result<Self, ServiceError> {
         let name = match headers.get("x-filename") {
             Some(value) => decode_header_filename(std::str::from_utf8(value.as_bytes()).map_err(
-                |_not_text| {
-                    ServiceError::BadRequest("X-Filename header must be valid UTF-8.".into())
-                },
+                |_not_text| ServiceError::Invalid("X-Filename header must be valid UTF-8.".into()),
             )?),
             None => query.filename.ok_or_else(|| {
-                ServiceError::BadRequest(
+                ServiceError::Invalid(
                     "Missing filename: provide X-Filename header or ?filename= query parameter."
                         .into(),
                 )
@@ -249,12 +247,12 @@ impl LinkBody {
         let filename = extract_and_validate_filename(&name)?;
         let description = if let Some(value) = headers.get("x-description") {
             if value.as_bytes().len() > MAX_DESCRIPTION_BYTES {
-                return Err(ServiceError::PayloadTooLarge(format!(
+                return Err(ServiceError::TooLarge(format!(
                     "X-Description header exceeds maximum allowed size of {MAX_DESCRIPTION_BYTES} bytes."
                 )));
             }
             let text = std::str::from_utf8(value.as_bytes()).map_err(|_not_text| {
-                ServiceError::BadRequest("X-Description header must be valid UTF-8.".into())
+                ServiceError::Invalid("X-Description header must be valid UTF-8.".into())
             })?;
             Some(DocumentBody::try_new(text.trim())?)
         } else {
@@ -265,14 +263,14 @@ impl LinkBody {
                 let text = value
                     .to_str()
                     .map_err(|_not_text| {
-                        ServiceError::BadRequest("Content-Type header must be valid ASCII.".into())
+                        ServiceError::Invalid("Content-Type header must be valid ASCII.".into())
                     })?
                     .trim();
                 if text.is_empty() {
                     None
                 } else {
                     Some(MimeType::from_header(text).map(MimeType::into_inner).map_err(|_invalid| {
-                        ServiceError::BadRequest(
+                        ServiceError::Invalid(
                             "Invalid Content-Type header (expected lowercase type/subtype such as application/pdf or text/plain).".into(),
                         )
                     })?)
@@ -352,12 +350,12 @@ async fn upload_from_link(
 /// to `413 Payload Too Large` and other transport failures to `400 Bad Request`.
 fn map_body_stream_error(err: axum::Error, max_bytes: u64) -> ServiceError {
     if crate::transfers::is_body_limit(&err) {
-        return ServiceError::PayloadTooLarge(format!(
+        return ServiceError::TooLarge(format!(
             "File exceeds maximum allowed size of {}.",
             format_bytes(max_bytes)
         ));
     }
-    ServiceError::BadRequest(format!("Upload stream interrupted: {err}"))
+    ServiceError::Invalid(format!("Upload stream interrupted: {err}"))
 }
 
 /// Stream a raw HTTP request `Body` (`PUT /u/{tok}/raw`) into the store (O(1) RAM)
@@ -378,7 +376,7 @@ pub async fn stage_raw_body_stream(
         match stream.next().await {
             Some(Ok(chunk)) => {
                 if (prefix.len() as u64).saturating_add(chunk.len() as u64) > max_bytes {
-                    return Err(ServiceError::PayloadTooLarge(format!(
+                    return Err(ServiceError::TooLarge(format!(
                         "File exceeds maximum allowed size of {}.",
                         format_bytes(max_bytes)
                     )));
@@ -396,9 +394,7 @@ pub async fn stage_raw_body_stream(
     }
 
     if prefix.is_empty() {
-        return Err(ServiceError::BadRequest(
-            "Uploaded file is empty.".to_string(),
-        ));
+        return Err(ServiceError::Invalid("Uploaded file is empty.".to_string()));
     }
 
     let resolved_mime = resolve_upload_mime(explicit_mime, &prefix, false)?;
@@ -432,7 +428,7 @@ async fn stage_rest_of_stream(
         chunk.map_err(|axum_err| {
             let mapped = map_body_stream_error(axum_err, max_bytes);
             let kind = match &mapped {
-                ServiceError::PayloadTooLarge(_) => std::io::ErrorKind::InvalidData,
+                ServiceError::TooLarge(_) => std::io::ErrorKind::InvalidData,
                 _ => std::io::ErrorKind::BrokenPipe,
             };
             let msg = mapped.to_string();

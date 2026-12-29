@@ -71,8 +71,8 @@ async fn capacity_is_shared_across_replicas() -> Result<()> {
         );
         assert!(matches!(
             (alice, bob),
-            (Ok(_), Err(ServiceError::TooManyRequests(_)))
-                | (Err(ServiceError::TooManyRequests(_)), Ok(_))
+            (Ok(_), Err(ServiceError::LimitReached(_)))
+                | (Err(ServiceError::LimitReached(_)), Ok(_))
         ));
         first.close().await;
         second.close().await;

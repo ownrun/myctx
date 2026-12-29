@@ -104,7 +104,7 @@ impl PluginDraft {
         .await
         .map_err(from_sqlx)?
         .ok_or_else(|| {
-            ServiceError::TooManyRequests("Too many setup links. Try again later.".into())
+            ServiceError::LimitReached("Too many setup links. Try again later.".into())
         })?;
         Ok((token, expiry.to_jiff()))
     }

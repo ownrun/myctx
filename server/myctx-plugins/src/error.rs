@@ -5,14 +5,14 @@ use myctx_plugin_api::PluginError;
 pub fn service_error(err: PluginError) -> ServiceError {
     match err {
         PluginError::Invalid(message) | PluginError::Refused(message) => {
-            ServiceError::BadRequest(message)
+            ServiceError::Invalid(message)
         }
         PluginError::Validation(err) => ServiceError::Validation(err),
-        PluginError::Unavailable(failure) => ServiceError::BadGateway(failure.to_string()),
+        PluginError::Unavailable(failure) => ServiceError::PluginFailed(failure.to_string()),
         PluginError::NotFound => ServiceError::NotFound(err.to_string()),
         PluginError::Changed(message) => ServiceError::Conflict(message),
-        PluginError::TooLarge(message) => ServiceError::PayloadTooLarge(message),
-        PluginError::WrongFile(message) => ServiceError::UnprocessableEntity(message),
+        PluginError::TooLarge(message) => ServiceError::TooLarge(message),
+        PluginError::WrongFile(message) => ServiceError::Unusable(message),
         PluginError::Other(err) => ServiceError::Internal(err),
     }
 }
@@ -29,30 +29,24 @@ mod tests {
     fn a_failure_of_a_plugin_keeps_its_code_and_text() {
         let text = || "what happened".to_string();
         [
-            (
-                PluginError::Invalid(text()),
-                ServiceError::BadRequest(text()),
-            ),
-            (
-                PluginError::Refused(text()),
-                ServiceError::BadRequest(text()),
-            ),
+            (PluginError::Invalid(text()), ServiceError::Invalid(text())),
+            (PluginError::Refused(text()), ServiceError::Invalid(text())),
             (
                 PluginError::NotFound,
                 ServiceError::NotFound(PluginError::NotFound.to_string()),
             ),
             (
                 PluginError::unavailable(Reason::Other, text()),
-                ServiceError::BadGateway(text()),
+                ServiceError::PluginFailed(text()),
             ),
             (PluginError::Changed(text()), ServiceError::Conflict(text())),
             (
                 PluginError::TooLarge(text()),
-                ServiceError::PayloadTooLarge(text()),
+                ServiceError::TooLarge(text()),
             ),
             (
                 PluginError::WrongFile(text()),
-                ServiceError::UnprocessableEntity(text()),
+                ServiceError::Unusable(text()),
             ),
             (
                 PluginError::Other(anyhow::anyhow!(text())),
