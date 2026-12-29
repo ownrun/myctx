@@ -15,9 +15,10 @@ use myctx_auth::WebSessionUser;
 use myctx_blobs::BlobStore;
 use myctx_caller::{Caller, ServiceError};
 use myctx_console_api::endpoints;
+use myctx_console_api::transfers::NewFileDetails;
 use myctx_records::files::contents::{NewContents, UploadedFileResult};
-use myctx_records::files::place::{PlaceRequest, UploadPlace};
-use myctx_records::quotas::{UploadBudget, UploadTarget, upload_budget};
+use myctx_records::files::place::{self, PlaceRequest, UploadPlace};
+use myctx_records::quotas::{UploadBudget, upload_budget};
 use myctx_transfers::multipart::{MultipartCaller, MultipartInitInput};
 use myctx_transfers::upload::commit_direct_upload;
 use myctx_transfers::{FileTransfers, UploadError};
@@ -25,7 +26,7 @@ use myctx_types::{BlobPutResult, RecordPrefix, RecordUuid, SpaceName, UploadUuid
 use serde::Deserialize;
 
 use super::form::{
-    MultipartUploadOpts, UploadMimePolicy, map_multipart_rejection,
+    MAX_DESCRIPTION_BYTES, MultipartUploadOpts, UploadMimePolicy, map_multipart_rejection,
     parse_and_stage_multipart_upload,
 };
 use super::parts::{completion_status, multipart_error_response, upload_part};
@@ -73,7 +74,9 @@ pub fn router(state: &Arc<ConsoleState>, file_timeout: Duration) -> ConsoleRoute
             single_shot_timeout_middleware,
         ));
     limited(
-        protected(control, state).layer(DefaultBodyLimit::max(64 * 1024)),
+        // The description is JSON here, where a character can take six bytes.
+        protected(control, state)
+            .layer(DefaultBodyLimit::max(6 * MAX_DESCRIPTION_BYTES + 64 * 1024)),
         16,
         file_timeout,
     )
@@ -121,6 +124,23 @@ fn parse_prefix(raw: Option<String>) -> Result<Option<RecordPrefix>, ServiceErro
     Ok(raw.map(RecordPrefix::try_new).transpose()?)
 }
 
+fn file_details(details: NewFileDetails) -> place::NewFileDetails {
+    let NewFileDetails {
+        title,
+        tags,
+        starts_on,
+        ends_on,
+        search_aliases,
+    } = details;
+    place::NewFileDetails {
+        title,
+        tags,
+        starts_on,
+        ends_on,
+        search_aliases,
+    }
+}
+
 async fn resolve_place(
     state: &ConsoleState,
     session: &WebSessionUser,
@@ -151,6 +171,8 @@ struct RawMultipartInitInput {
     total_size_bytes: u64,
     #[serde(default)]
     description: Option<String>,
+    #[serde(default)]
+    details: NewFileDetails,
     #[serde(default)]
     mime_type: Option<String>,
     #[serde(default)]
@@ -196,6 +218,7 @@ async fn post_api_content_file_multipart_init(
         prefix: parse_prefix(req.prefix)?,
         sensitive: req.sensitive,
         attach_to: req.attach_to,
+        details: file_details(req.details),
         replace_file_id: req.replace_file_id,
         expected_revision: req.expected_revision,
     };
@@ -299,7 +322,7 @@ async fn delete_api_content_file_multipart_abort(
 // ============================================================================
 
 const SINGLE_SHOT_MULTIPART_OVERHEAD_BYTES: u64 = 256 * 1024;
-const MAX_SINGLE_SHOT_FIELDS: usize = 4;
+const MAX_SINGLE_SHOT_FIELDS: usize = 5;
 const DEFAULT_SINGLE_SHOT_UPLOAD_REASON: &str = "File upload via web console";
 
 /// Bounded route-scoped body limit (`max_blob_bytes + 256 KiB` framing headroom) for
@@ -342,6 +365,8 @@ fn parse_single_shot_place(query: SingleShotUploadQuery) -> Result<PlaceRequest,
         prefix: parse_prefix(query.prefix)?,
         sensitive: query.sensitive,
         attach_to: id(query.attach_to, "attach_to")?,
+        // They come in the form, because titles do not belong in an address.
+        details: place::NewFileDetails::default(),
         replace_file_id: id(query.replace_file_id, "replace_file_id")?,
         expected_revision: query.expected_revision,
     })
@@ -351,6 +376,7 @@ struct ParsedSingleShotUpload {
     filename: String,
     mime_type: String,
     description: String,
+    details: NewFileDetails,
     reason: String,
     staged: BlobPutResult,
 }
@@ -372,6 +398,7 @@ async fn parse_and_stage_single_shot_multipart(
         max_fields: Some(MAX_SINGLE_SHOT_FIELDS),
         reject_unnamed_fields: true,
         allow_reason: true,
+        allow_details: true,
         duplicate_file_message: "Only one file may be uploaded per request.",
     };
     let parsed = parse_and_stage_multipart_upload(opts, multipart).await?;
@@ -380,6 +407,7 @@ async fn parse_and_stage_single_shot_multipart(
         filename: parsed.filename,
         mime_type: parsed.mime_type,
         description: parsed.description.unwrap_or_default(),
+        details: parsed.details.unwrap_or_default(),
         reason: parsed
             .reason
             .filter(|s| !s.is_empty())
@@ -403,6 +431,7 @@ async fn commit_single_shot_upload(
         filename,
         mime_type,
         description,
+        details,
         reason: _,
         staged,
     } = parsed;
@@ -411,7 +440,7 @@ async fn commit_single_shot_upload(
         transfers,
         caller,
         NewContents {
-            place,
+            place: place.with_details(file_details(details))?,
             filename,
             description,
             mime_type,
@@ -446,7 +475,7 @@ async fn post_api_content_file_upload(
         Err(err) => return Ok(console_multipart_err(err)),
     };
     let maximum = state.transfers.options().max_blob_bytes;
-    let budget = match upload_budget(&state.records, &caller, UploadTarget::File).await {
+    let budget = match upload_budget(&state.records, &caller, (&place).into()).await {
         Ok(budget) => budget,
         Err(err) => return Ok(console_multipart_err(err)),
     };

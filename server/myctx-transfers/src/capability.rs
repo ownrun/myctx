@@ -10,8 +10,8 @@ use myctx_db::tx::UserTx;
 use myctx_db::{Keys, RowEntityUuid, RowValidated};
 use myctx_records::files::place::UploadPlace;
 use myctx_types::{
-    AgentId, AuditReason, AuthScope, DbRole, EffectiveScopes, FileLinkKind, RecordUuid,
-    SealedValue, ShortDescription, TokenHash, UploadOutcome, UserId, VersionUuid,
+    AgentId, AuditReason, AuthScope, DbRole, DocumentBody, EffectiveScopes, FileLinkKind,
+    RecordUuid, SealedValue, TokenHash, UploadOutcome, UserId, VersionUuid,
 };
 use rand::Rng;
 use secrecy::ExposeSecret;
@@ -53,7 +53,7 @@ pub struct MintUploadRequest {
     pub place: UploadPlace,
     pub caller: Caller,
     pub db_role: DbRole,
-    pub description: ShortDescription,
+    pub description: DocumentBody,
     pub reason: Option<AuditReason>,
 }
 
@@ -64,7 +64,7 @@ pub struct UploadCap {
     pub caller: Caller,
     pub db_role: DbRole,
     pub issued_at: Timestamp,
-    pub description: ShortDescription,
+    pub description: DocumentBody,
     pub reason: Option<AuditReason>,
     pub state: UploadState,
     pub expires_at: Timestamp,
@@ -135,15 +135,13 @@ struct SealedDescription {
 }
 
 impl SealedDescription {
-    fn open(&self, keys: &Keys) -> Result<ShortDescription, ServiceError> {
+    fn open(&self, keys: &Keys) -> Result<DocumentBody, ServiceError> {
         let bytes = URL_SAFE_NO_PAD
             .decode(&self.value)
             .map_err(|err| ServiceError::Internal(err.into()))?;
         let sealed =
             SealedValue::try_new(bytes).map_err(|err| ServiceError::Internal(err.into()))?;
-        Ok(ShortDescription::try_new(
-            keys.open_upload(self.id, &sealed)?,
-        )?)
+        Ok(DocumentBody::try_new(keys.open_upload(self.id, &sealed)?)?)
     }
 }
 
@@ -152,7 +150,7 @@ struct Upload {
     identity: Identity,
     place: UploadPlace,
     #[serde(default)]
-    description: ShortDescription,
+    description: DocumentBody,
     /// The description for a sensitive file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sealed: Option<SealedDescription>,

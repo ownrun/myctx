@@ -12,6 +12,7 @@ macro_rules! session_select_sql {
                replace_file_id,
                space,
                prefix,
+               details,
                sensitive,
                capability_token_hash,
                store_name,

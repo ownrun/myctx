@@ -1,5 +1,6 @@
 //! Add stored contents as a new file or as a new version of one.
 use jiff::Timestamp;
+use jiff_sqlx::ToSqlx;
 use myctx_access::sharing::{CannotSee, cannot_see};
 use myctx_caller::ServiceError;
 use myctx_db::tx::UserTx;
@@ -38,6 +39,7 @@ pub struct UploadedFileResult {
 /// Contents that are stored but not yet a file.
 pub struct NewContents {
     pub place: UploadPlace,
+    /// The title of a new file that has no other.
     pub filename: String,
     /// Not used for a new version, which keeps the description of the file.
     pub description: String,
@@ -60,24 +62,30 @@ pub async fn add_contents(
         description,
         mime_type,
     } = new;
-    let document_id = place.attach_to();
-    match place {
+    match &place {
         UploadPlace::New {
             space,
             prefix,
             sensitive,
             attach_to,
+            details,
         } => {
+            let title = match &details.title {
+                Some(title) => {
+                    UploadFilename::for_contents(title.as_str(), &mime_type)?.into_inner()
+                }
+                None => filename,
+            };
             // The encrypted text belongs to its record, so choose the ID here.
             let id = RecordUuid::now_v7();
-            let (body, sealed) = keys.stored_text(id, sensitive, &description)?;
+            let (body, sealed) = keys.stored_text(id, *sensitive, &description)?;
             sqlx::query(
                 "SELECT context.add_record('file', coalesce($1, context.acting_user()), $2, $3, p_prefix => $4,
                    p_sensitive => $5, p_mime => $6, p_checksum => $7, p_version => $8, p_attach_to => $9,
-                   p_id => $10, p_sealed => $11)",
+                   p_id => $10, p_sealed => $11, p_tags => $12, p_starts => $13, p_ends => $14, p_aliases => $15)",
             )
             .bind(space.as_ref().map(SpaceName::as_str))
-            .bind(filename)
+            .bind(title)
             .bind(body)
             .bind(prefix.as_str())
             .bind(sensitive)
@@ -87,12 +95,16 @@ pub async fn add_contents(
             .bind(attach_to.map(RecordUuid::into_uuid))
             .bind(id.as_uuid())
             .bind(sealed.as_ref().map(SealedValue::as_bytes))
+            .bind(&details.tags)
+            .bind(details.starts_on.map(ToSqlx::to_sqlx))
+            .bind(details.ends_on.map(ToSqlx::to_sqlx))
+            .bind(&details.search_aliases)
             .execute(&mut **tx)
             .await
             .map_err(from_sqlx)?;
         }
         UploadPlace::Replace { version: replaced } => {
-            let current = file_to_replace(tx, replaced).await?;
+            let current = file_to_replace(tx, *replaced).await?;
             let name: String =
                 sqlx::query_scalar("SELECT title FROM context.records WHERE id = $1")
                     .bind(current.id.as_uuid())
@@ -114,30 +126,29 @@ pub async fn add_contents(
             .map_err(from_sqlx)?;
         }
     }
-    uploaded_file(
-        tx,
-        version,
-        document_id,
-        mime_type,
-        size_bytes,
-        checksum,
-        keys,
-    )
-    .await
+    uploaded_file(tx, version, &place, mime_type, size_bytes, checksum, keys).await
 }
 
-/// The file of an upload that has published this version. An assistant with an approval, or one that adds a
+/// The file of an upload that has published this version. If the file had the same contents and type before, there is no
+/// new version, and its current one has them. An assistant with an approval, or one that adds a
 /// sensitive file, may not read all of it.
 pub async fn uploaded_file(
     tx: &mut UserTx,
     version: VersionUuid,
-    document_id: Option<RecordUuid>,
+    place: &UploadPlace,
     mime_type: String,
     size_bytes: u64,
     checksum: Sha256Hex,
     keys: &Keys,
 ) -> Result<UploadedFileResult, ServiceError> {
-    let file = current_file(tx, version.into_uuid()).await?;
+    let (file, version) = match (current_file(tx, version.into_uuid()).await, place) {
+        (Err(ServiceError::NotFound(_)), UploadPlace::Replace { version: replaced }) => {
+            let file = current_file(tx, replaced.into_uuid()).await?;
+            let version = file.version;
+            (file, version)
+        }
+        (file, _) => (file?, version),
+    };
     let row = sqlx::query(
         "SELECT r.space, r.prefix, r.sensitive, r.title, r.revision, v.version, t.body, t.sealed,
                 coalesce(v.created_at, r.updated_at) AS saved_at,
@@ -151,6 +162,7 @@ pub async fn uploaded_file(
     .fetch_one(&mut **tx)
     .await
     .map_err(from_sqlx)?;
+    let document_id = place.attach_to();
     let cannot_see = match document_id {
         Some(document) => cannot_see(tx, document, file.id).await?,
         None => CannotSee::default(),

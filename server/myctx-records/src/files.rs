@@ -15,7 +15,7 @@ use myctx_db::tx::UserTx;
 use myctx_db::{Keys, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx, to_raw_uuids};
 use myctx_types::{
     AclRole, FileStorageKind, RecordOrVersionUuid, RecordPrefix, RecordUuid, Sha256Hex, SpaceName,
-    UploadFilename, VersionUuid,
+    VersionUuid,
 };
 use sqlx::Row;
 use sqlx::postgres::PgRow;
@@ -25,7 +25,7 @@ use crate::Records;
 use crate::approved::open_approved_in_tx;
 use crate::documents::archive::check_edit;
 
-/// A file with one of its versions.
+/// A file as it was in one of its versions. One from the time when a version did not keep tags and dates has those of now.
 #[derive(Debug, Clone)]
 pub struct FileRow {
     pub id: RecordUuid,
@@ -96,16 +96,17 @@ impl From<ApprovedRecord> for FileContents {
 #[macro_export]
 macro_rules! file_columns {
     () => {
-        "r.id, r.space, r.prefix, coalesce(CASE WHEN v.replaced_at IS NOT NULL THEN v.title END, r.title) AS filename,
-         r.tags, r.starts_on, r.ends_on, r.sensitive, r.revision, r.updated_at, r.archived_at,
+        "r.id, r.space, r.prefix, coalesce(v.title, r.title) AS filename,
+         coalesce(v.tags, r.tags) AS tags,
+         CASE WHEN v.tags IS NULL THEN r.starts_on ELSE v.starts_on END AS starts_on,
+         CASE WHEN v.tags IS NULL THEN r.ends_on ELSE v.ends_on END AS ends_on, r.sensitive, r.revision, r.updated_at, r.archived_at,
          context.my_record_access(r.id) AS my_access,
          ARRAY(SELECT jsonb_build_object('id', d.id, 'title', d.title, 'sensitive', d.sensitive)
                FROM context.record_links l JOIN context.records d ON d.id = l.from_id
                WHERE l.to_id = r.id AND l.relation = 'attachment' AND d.archived_at IS NULL
                ORDER BY lower(d.title), d.id) AS attached_to,
          v.id AS version_id, v.version, v.replaced_at IS NULL AS is_current,
-         CASE WHEN v.replaced_at IS NULL
-           THEN (SELECT t.body FROM context.record_texts t WHERE t.record_id = r.id) ELSE v.body END AS description,
+         v.body AS description,
          v.mime_type, v.external_uri, v.size_bytes, v.checksum,
          context.person_name(v.created_by) AS created_by, v.created_at"
     };
@@ -209,8 +210,16 @@ pub async fn open_approved_file(
         .await?
         .ok_or_else(|| ServiceError::tool(ErrorCode::NotFound, "File or version not found."))?;
     tx.commit().await.map_err(from_sqlx)?;
+    // An old version of a file does not know its tags and dates.
+    let (tags, starts_on, ends_on) = match approved.tags.clone() {
+        Some(tags) => (tags, approved.starts_on, approved.ends_on),
+        None => (file.tags, file.starts_on, file.ends_on),
+    };
     Ok(Some(FileRow {
         filename: approved.title.clone(),
+        tags,
+        starts_on,
+        ends_on,
         contents: Some(approved.into()),
         ..file
     }))
@@ -225,8 +234,7 @@ pub async fn load_file_in_tx(
     let row = sqlx::query(concat!(
         "SELECT ",
         file_columns!(),
-        ", CASE WHEN v.replaced_at IS NULL
-             THEN (SELECT t.sealed FROM context.record_texts t WHERE t.record_id = r.id) ELSE v.sealed END AS sealed
+        ", v.sealed
           FROM context.records r
           LEFT JOIN context.record_versions v ON v.record_id = r.id AND v.purge_at IS NULL AND CASE
             WHEN $2::integer IS NOT NULL THEN v.version = $2
@@ -352,8 +360,8 @@ pub(crate) async fn own_attached_in_tx(
     .collect()
 }
 
-/// Make an earlier version the current one, as a new version. A file keeps its name and description, but the ending
-/// of the name follows the contents. Returns the new revision, or the same one if nothing changed.
+/// Go back to an earlier version by adding a new one like it: title, text, tags, dates and the contents of a file.
+/// Returns the new revision, or the same one if nothing changed.
 pub async fn restore_version(
     Records { pools }: &Records,
     caller: &Caller,
@@ -380,9 +388,9 @@ pub async fn restore_version_in_tx(
     if is_sensitive(tx, id).await? {
         check_assistant(tx, id, false).await?;
     }
-    let record = check_edit(tx, id, expected_revision).await?;
+    check_edit(tx, id, expected_revision).await?;
     let earlier = sqlx::query(
-        "SELECT version_id, mime_type FROM context.record_history
+        "SELECT version_id FROM context.record_history
          WHERE record_id = $1 AND version = $2 AND replaced_at IS NOT NULL",
     )
     .bind(id.as_uuid())
@@ -392,15 +400,10 @@ pub async fn restore_version_in_tx(
     .map_err(from_sqlx)?
     .ok_or_else(|| ServiceError::tool(ErrorCode::NotFound, "There is no such earlier version."))?;
     let version_id: VersionUuid = earlier.entity_uuid("version_id")?;
-    let name = earlier
-        .get::<Option<&str>, _>("mime_type")
-        .map(|mime| UploadFilename::for_contents(record.get("title"), mime))
-        .transpose()?;
-    sqlx::query_scalar("SELECT context.restore_version($1, $2, $3, $4)")
+    sqlx::query_scalar("SELECT context.restore_version($1, $2, $3)")
         .bind(id.as_uuid())
         .bind(expected_revision)
         .bind(version_id.as_uuid())
-        .bind(name.as_ref().map(UploadFilename::as_str))
         .fetch_one(&mut **tx)
         .await
         .map_err(from_sqlx)

@@ -91,7 +91,8 @@ pub async fn text_of_files(env: &TestServer) -> Result<()> {
     for (page, text) in [(2, "Second page"), (1, "First page")] {
         sqlx::query(
             "INSERT INTO context.record_pages (version_id, record_id, extractor, page_no, body)
-             SELECT id, record_id, 2, $2, $3 FROM context.record_versions WHERE record_id = $1",
+             SELECT id, record_id, 2, $2, $3 FROM context.record_versions
+             WHERE record_id = $1 AND replaced_at IS NULL",
         )
         .bind(scan.as_uuid())
         .bind(page)
@@ -205,13 +206,15 @@ pub async fn details_of_files(env: &TestServer) -> Result<()> {
             (&json!("badger-loose.txt"), &json!(5))
         ]
     );
-    // A new name is no new version.
+    // A new name is a new version with the same contents.
     let rename = json!({ "id": loose, "expected_revision": shown["revision"], "title": "sett.md", "reason": "test" });
     env.tool_ok(&jwt, "save_record", rename).await?;
     let get = json!({ "id": loose, "include_versions": true });
     let shown = env.tool_ok(&jwt, "get_record", get).await?;
     assert_eq!(shown["versions"][0]["title"], "sett.md", "{shown}");
     assert_eq!(shown["versions"][1]["title"], "badger-loose.txt");
+    assert_eq!(shown["versions"][0]["size_bytes"], 8);
+    assert_eq!(json_arr(&shown, "versions")?.len(), 3);
     let old = json!({ "id": loose, "version": 1 });
     let old = env.tool_ok(&jwt, "get_record", old).await?;
     assert_eq!(old["contents"]["size_bytes"], 5, "{old}");

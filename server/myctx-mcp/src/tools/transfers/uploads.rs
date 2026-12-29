@@ -1,18 +1,18 @@
 use myctx_caller::{AuthUser, ServiceError};
-use myctx_records::files::place::{PlaceRequest, UploadPlace};
+use myctx_records::files::place::{NewFileDetails, PlaceRequest, UploadPlace};
 use myctx_transfers::{DirectUploadRequest, MintUploadRequest, store_direct_upload};
 use myctx_types::{
-    AuditReason, AuthScope, FileStorageKind, RecordPrefix, ShortDescription, SpaceName,
+    AuditReason, AuthScope, DocumentBody, FileStorageKind, RecordPrefix, RecordTitle, SpaceName,
     UploadFilename,
 };
 use rmcp::model::CallToolResult;
 
 use crate::schema::access::sharing::CannotSeeOutput;
-use crate::schema::parse_opt_uuid;
 use crate::schema::transfers::{
     CreateUploadLinkInput, CreateUploadLinkOutput, UploadFileInput, UploadFileOutput,
     decode_upload_content,
 };
+use crate::schema::{parse_opt_timestamp, parse_opt_uuid};
 use crate::tools::{ToolDeps, json_success, reject_if, require_scopes};
 
 /// Where a tool wants to put a file, as it came in.
@@ -24,6 +24,7 @@ struct Place<'a> {
     space: Option<&'a str>,
     prefix: Option<&'a str>,
     has_description: bool,
+    details: NewFileDetails,
 }
 
 fn upload_place(auth: &AuthUser, place: Place<'_>) -> Result<PlaceRequest, ServiceError> {
@@ -55,6 +56,7 @@ fn upload_place(auth: &AuthUser, place: Place<'_>) -> Result<PlaceRequest, Servi
         prefix: place.prefix.map(RecordPrefix::try_new).transpose()?,
         sensitive: place.sensitive.unwrap_or(false),
         attach_to,
+        details: place.details,
         replace_file_id: parse_opt_uuid(place.replace_file_id, "replace_file_id")?,
         expected_revision: place.expected_revision,
     })
@@ -75,9 +77,16 @@ pub async fn create_upload_link(
             space: input.space.as_deref(),
             prefix: input.prefix.as_deref(),
             has_description: input.description.is_some(),
+            details: NewFileDetails {
+                title: input.title.map(RecordTitle::try_new).transpose()?,
+                tags: input.tags.unwrap_or_default(),
+                starts_on: parse_opt_timestamp(input.starts_on.as_deref(), "starts_on")?,
+                ends_on: parse_opt_timestamp(input.ends_on.as_deref(), "ends_on")?,
+                search_aliases: input.search_aliases.unwrap_or_default(),
+            },
         },
     )?;
-    let description = ShortDescription::try_new(input.description.unwrap_or_default())?;
+    let description = DocumentBody::try_new(input.description.unwrap_or_default().trim())?;
     let reason = AuditReason::try_new(&input.reason)?;
     let replace_file_id = request.replace_file_id;
 
@@ -141,6 +150,13 @@ pub async fn upload_file(
             space: input.space.as_deref(),
             prefix: input.prefix.as_deref(),
             has_description: input.description.is_some(),
+            details: NewFileDetails {
+                title: input.title.map(RecordTitle::try_new).transpose()?,
+                tags: input.tags.unwrap_or_default(),
+                starts_on: parse_opt_timestamp(input.starts_on.as_deref(), "starts_on")?,
+                ends_on: parse_opt_timestamp(input.ends_on.as_deref(), "ends_on")?,
+                search_aliases: input.search_aliases.unwrap_or_default(),
+            },
         },
     )?;
     let filename = UploadFilename::try_new(&input.filename)?.into_inner();

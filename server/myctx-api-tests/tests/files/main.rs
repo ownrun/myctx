@@ -22,6 +22,11 @@ async fn new_files_have_a_place() -> Result<()> {
 }
 
 #[tokio::test]
+async fn new_files_have_details() -> Result<()> {
+    with_server(records::new_files_have_details).await
+}
+
+#[tokio::test]
 async fn versions_of_a_file() -> Result<()> {
     with_server(records::versions_of_a_file).await
 }

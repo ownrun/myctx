@@ -59,7 +59,6 @@ code{font-family:ui-monospace,SFMono-Regular,monospace;font-size:.84rem}
   var maxBytes = {{MAX_BYTES}};
   var multipartEnabled = {{MULTIPART_ENABLED}};
   var uploadCutoffBytes = {{UPLOAD_CUTOFF_BYTES}};
-  var maxDescriptionChars = {{MAX_DESCRIPTION_CHARS}};
   var form = document.getElementById('upload-form');
   var baseUrl = form.getAttribute('action');
   var input = document.getElementById('file-input');
@@ -389,13 +388,6 @@ code{font-family:ui-monospace,SFMono-Regular,monospace;font-size:.84rem}
     var f = input.files && input.files[0];
     if (!f) { e.preventDefault(); showErr('Please select a file.'); return; }
     if (f.size > maxBytes) { e.preventDefault(); showErr('File is too large (max {{MAX_LABEL}}).'); return; }
-    // Not with maxlength, because the browser then cuts a longer text that is pasted.
-    descInput.value = descInput.value.trim();
-    if (Array.from(descInput.value).length > maxDescriptionChars) {
-      e.preventDefault();
-      showErr('The description is too long (max ' + maxDescriptionChars + ' characters).');
-      return;
-    }
     showErr('');
     if (multipartEnabled && f.size > uploadCutoffBytes) {
       e.preventDefault();

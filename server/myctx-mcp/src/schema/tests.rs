@@ -1,3 +1,4 @@
+use myctx_records::documents::save::normalize_search_aliases;
 use myctx_types::{
     AuditReason, ExternalKey, ImapFolder, LinkRelation, SourceUuid, SpaceName, Tag, UploadFilename,
 };
@@ -12,7 +13,6 @@ use super::access::sharing::{
 use super::records::links::{ManageRecordLinksAction, ManageRecordLinksInput};
 use super::records::manage::{ManageRecordAction, ManageRecordInput};
 use super::records::read::validate_body_offset;
-use super::records::save::normalize_search_aliases;
 use super::search::SearchFilesInput;
 use super::sources::{
     EmailSearchThreadMember, GetSourceDocumentInput, ImportSourceDocumentInput, ManageSourceAction,

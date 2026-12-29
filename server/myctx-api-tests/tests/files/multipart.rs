@@ -512,11 +512,10 @@ async fn part_boundaries(env: &TestServer, fixture: UploadFixture) -> Result<()>
         let response = init_request(&invalid, "Archive").send().await?;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
-    let full_description = "É".repeat(500);
-    for invalid in [format!("{full_description}x"), "bad\ndescription".into()] {
-        let response = init_request("Archive", &invalid).send().await?;
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    }
+    // Longer than the note of a link, and with several lines, like the text of a document.
+    let full_description = "É\n".repeat(10_000) + "end";
+    let response = init_request("Archive", "bad\0description").send().await?;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     let created: bool =
         sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM mcp.blob_uploads WHERE document_id=$1)")
             .bind(document_a)
@@ -1796,6 +1795,7 @@ async fn publisher_and_sweeper(env: &TestServer, fixture: UploadFixture) -> Resu
                 prefix: myctx_types::RecordPrefix::default(),
                 sensitive: false,
                 attach_to: Some(myctx_types::RecordUuid::from_non_nil(bob_document)?),
+                details: Default::default(),
             },
             filename: "bob-sweeper-first.pdf".to_string(),
             description: String::new(),
@@ -2849,17 +2849,21 @@ async fn cleanup_keeps_published_contents(env: &TestServer, fixture: UploadFixtu
         let mut place = json!({});
         let mut uploads = Vec::new();
         let mut file = String::new();
+        let mut late = None;
         for contents in &versions {
+            if uploads.len() == 2 {
+                // This one loses the race against the last version, so nobody needs its contents.
+                let other = make_pdf_payload(6 * MIB, 0x70 + round);
+                late = Some(alice.send_parts(place.clone(), &other).await?);
+            }
             let upload = alice.send_parts(place, contents).await?;
             let done = alice.complete(upload, StatusCode::CREATED).await?;
             file = done["file_id"].as_str().context("file_id")?.to_owned();
             place = json!({"replace_file_id": file, "expected_revision": done["revision"]});
             uploads.push(upload);
         }
-        // This one lost the race against another version, so nobody needs its contents.
-        let late = alice
-            .send_parts(place.clone(), &make_pdf_payload(6 * MIB, 0x70 + round))
-            .await?;
+        let late = late.context("late")?;
+        // The same contents again are no new version, but the upload is done all the same.
         let contents = versions.last().context("versions")?;
         let last = alice.send_parts(place, contents).await?;
         alice.complete(last, StatusCode::CREATED).await?;
@@ -2915,9 +2919,21 @@ async fn approved_replacement(env: &TestServer, fixture: UploadFixture) -> Resul
         csrf: &alice_csrf,
     };
     let first = make_pdf_payload(6 * MIB, 1);
-    let upload = alice.send_parts(json!({"sensitive": true}), &first).await?;
+    let place = json!({
+        "sensitive": true,
+        "details": {"title": "Passport", "tags": ["Travel"], "ends_on": "2031-01-01T00:00:00Z"}
+    });
+    let upload = alice.send_parts(place, &first).await?;
     let file = alice.complete(upload, StatusCode::CREATED).await?["file_id"].clone();
     let path = file.as_str().context("file_id")?.to_owned();
+    let (title, tags, dated): (String, Vec<String>, bool) = sqlx::query_as(
+        "SELECT title, tags, ends_on IS NOT NULL FROM context.records WHERE id = $1",
+    )
+    .bind(Uuid::parse_str(&path)?)
+    .fetch_one(&env.ephemeral_admin_pool)
+    .await?;
+    assert_eq!((title.as_str(), dated), ("Passport.pdf", true));
+    assert_eq!(tags, ["travel"]);
     let tool = async |name: &str, args: Value| {
         mcp_call(&env.http, &srv.base_url, &alice_jwt, name, args).await
     };
@@ -2985,7 +3001,10 @@ async fn approved_replacement(env: &TestServer, fixture: UploadFixture) -> Resul
     assert_eq!(status, StatusCode::CREATED, "{done}");
     assert_eq!(done["file_id"], file);
     assert_eq!(done["version_id"], started["version_id"]);
-    assert_eq!(alice.contents(&path).await?, (StatusCode::OK, second));
+    assert_eq!(
+        alice.contents(&path).await?,
+        (StatusCode::OK, second.clone())
+    );
     let old = alice.contents(&format!("{path}?version=1")).await?;
     assert_eq!(old, (StatusCode::OK, first));
 
@@ -3009,6 +3028,18 @@ async fn approved_replacement(env: &TestServer, fixture: UploadFixture) -> Resul
         let (status, again) = complete().await?;
         assert_eq!(status, expected, "{again}");
         assert_eq!(again["version_id"], started["version_id"]);
+    }
+
+    // The same contents in another upload change nothing, and the answer names the version that has them.
+    let place = json!({"replace_file_id": file, "expected_revision": 2});
+    let same = alice.send_parts(place, &second).await?;
+    for expected in [StatusCode::CREATED, StatusCode::OK] {
+        let done = alice.complete(same, expected).await?;
+        assert_eq!(done["version_id"], started["version_id"]);
+        assert_eq!(
+            (&done["version"], &done["revision"]),
+            (&json!(2), &json!(2))
+        );
     }
 
     // The last answer needs one connection at a time, or many of them wait for each other.
@@ -3058,6 +3089,7 @@ async fn limits_of_a_person(env: &TestServer, fixture: UploadFixture) -> Result<
                     prefix: RecordPrefix::default(),
                     sensitive: false,
                     attach_to: None,
+                    details: Default::default(),
                 },
                 filename: "scan.pdf".to_owned(),
                 description: String::new(),

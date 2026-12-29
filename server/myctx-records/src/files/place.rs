@@ -1,17 +1,31 @@
 //! Where a file may go, and who will see it there.
+use jiff::Timestamp;
 use myctx_access::sharing::{CannotSee, cannot_see_new};
 use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_db::tx::UserTx;
 use myctx_db::{Keys, RowEntityUuid, RowValidated, from_sqlx};
 use myctx_types::{
-    RecordKind, RecordLevel, RecordPrefix, RecordUuid, SealedValue, ShortDescription, SpaceName,
-    Username, VersionUuid,
+    DocumentBody, RecordKind, RecordLevel, RecordPrefix, RecordTitle, RecordUuid, SealedValue,
+    SpaceName, Tag, Username, VersionUuid,
 };
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
 use uuid::Uuid;
 
 use crate::Records;
+use crate::documents::save::{aliases_refused, normalize_search_aliases};
+
+/// What a new file can have besides its place, contents and text, like a new document.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NewFileDetails {
+    /// Without it, the file name.
+    pub title: Option<RecordTitle>,
+    pub tags: Vec<String>,
+    pub starts_on: Option<Timestamp>,
+    pub ends_on: Option<Timestamp>,
+    pub search_aliases: Vec<String>,
+}
 
 /// Where an upload goes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -23,6 +37,9 @@ pub enum UploadPlace {
         prefix: RecordPrefix,
         sensitive: bool,
         attach_to: Option<RecordUuid>,
+        /// Links from before an upgrade have none.
+        #[serde(default)]
+        details: NewFileDetails,
     },
     /// New contents for the file that has this version now. They are refused if the file got others meanwhile.
     Replace { version: VersionUuid },
@@ -35,6 +52,7 @@ pub struct PlaceRequest {
     pub prefix: Option<RecordPrefix>,
     pub sensitive: bool,
     pub attach_to: Option<RecordUuid>,
+    pub details: NewFileDetails,
     pub replace_file_id: Option<RecordUuid>,
     pub expected_revision: Option<i32>,
 }
@@ -98,9 +116,10 @@ impl PlaceRequest {
             {
                 return Err(file_replaced());
             }
-            return Ok(UploadPlace::Replace {
+            return UploadPlace::Replace {
                 version: current.version,
-            });
+            }
+            .with_details(self.details);
         }
         let document = match self.attach_to {
             Some(id) => Some(require_edit(tx, id, RecordKind::Document).await?),
@@ -116,35 +135,65 @@ impl PlaceRequest {
             .as_ref()
             .filter(|document| document.space.as_str() == place)
             .map(|document| document.prefix.clone());
-        Ok(UploadPlace::New {
+        // Nobody asks an assistant whether a file is sensitive, so it is if its document is.
+        let sensitive =
+            self.sensitive || uploader.is_assistant && document.is_some_and(|d| d.sensitive);
+        UploadPlace::New {
             prefix: self.prefix.or(beside).unwrap_or_default(),
-            // Nobody asks an assistant whether a file is sensitive, so it is if its document is.
-            sensitive: self.sensitive
-                || uploader.is_assistant && document.is_some_and(|d| d.sensitive),
+            sensitive,
             attach_to: self.attach_to,
             space,
-        })
+            details: NewFileDetails::default(),
+        }
+        .with_details(self.details)
     }
 }
 
 impl UploadPlace {
+    /// Give a new file these details. A new version keeps those of the file.
+    pub fn with_details(mut self, given: NewFileDetails) -> Result<Self, ServiceError> {
+        match &mut self {
+            Self::New {
+                sensitive, details, ..
+            } => {
+                let search_aliases = normalize_search_aliases(&given.search_aliases)?;
+                if *sensitive && !search_aliases.is_empty() {
+                    return Err(aliases_refused());
+                }
+                *details = NewFileDetails {
+                    tags: Tag::normalize_document_tags(&given.tags)?,
+                    search_aliases,
+                    ..given
+                };
+            }
+            Self::Replace { .. } if given == NewFileDetails::default() => {}
+            Self::Replace { .. } => {
+                return Err(ServiceError::BadRequest(
+                    "A new version keeps the title, tags, dates and search aliases of the file. Change them on their own."
+                        .into(),
+                ));
+            }
+        }
+        Ok(self)
+    }
+
     /// A description as the database keeps it until the file exists: readable, or encrypted for a sensitive file. A new
     /// version has none, because it keeps the one of the file. `file` stands for the file.
     pub fn store_description(
         &self,
-        description: ShortDescription,
+        description: DocumentBody,
         file: VersionUuid,
         keys: &Keys,
-    ) -> Result<(ShortDescription, Option<SealedValue>), ServiceError> {
+    ) -> Result<(DocumentBody, Option<SealedValue>), ServiceError> {
         match self {
             Self::New {
                 sensitive: true, ..
             } => Ok((
-                ShortDescription::default(),
+                DocumentBody::default(),
                 Some(keys.seal_upload(file, description.as_str())?),
             )),
             Self::New { .. } => Ok((description, None)),
-            Self::Replace { .. } => Ok((ShortDescription::default(), None)),
+            Self::Replace { .. } => Ok((DocumentBody::default(), None)),
         }
     }
 
@@ -290,16 +339,19 @@ pub(crate) struct CurrentFile {
     pub id: RecordUuid,
     pub version: VersionUuid,
     pub revision: i32,
+    /// If a version was asked for, whether its contents are still the current ones.
+    same_contents: bool,
 }
 
-/// The file that still has this version, if the caller may replace it.
+/// The file that still has the contents of this version, if the caller may replace it. Another title, text, tag or date
+/// in the meantime is no conflict, because the new version keeps them.
 pub(crate) async fn file_to_replace(
     tx: &mut UserTx,
     version: VersionUuid,
 ) -> Result<CurrentFile, ServiceError> {
     let file = current_file(tx, version.into_uuid()).await?;
     require_edit(tx, file.id, RecordKind::File).await?;
-    if file.version != version {
+    if !file.same_contents {
         return Err(file_replaced());
     }
     Ok(file)
@@ -307,17 +359,19 @@ pub(crate) async fn file_to_replace(
 
 /// The file with this ID, or with this ID of a version.
 pub(crate) async fn current_file(tx: &mut UserTx, id: Uuid) -> Result<CurrentFile, ServiceError> {
-    let row =
-        sqlx::query("SELECT record_id, version_id, revision FROM context.file_to_replace($1)")
-            .bind(id)
-            .fetch_optional(&mut **tx)
-            .await
-            .map_err(from_sqlx)?
-            .ok_or_else(unavailable)?;
+    let row = sqlx::query(
+        "SELECT record_id, version_id, revision, same_contents FROM context.file_to_replace($1)",
+    )
+    .bind(id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(from_sqlx)?
+    .ok_or_else(unavailable)?;
     Ok(CurrentFile {
         id: row.entity_uuid("record_id")?,
         version: row.entity_uuid("version_id")?,
         revision: row.get("revision"),
+        same_contents: row.get("same_contents"),
     })
 }
 

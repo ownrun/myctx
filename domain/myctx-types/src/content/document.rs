@@ -173,7 +173,8 @@ pub enum DocumentBodyError {
 /// The text of a document, of any length and kept as written.
 #[nutype(
     validate(with = DocumentBody::validate, error = DocumentBodyError),
-    derive(Debug, Clone, PartialEq, Eq, AsRef, TryFrom, Serialize, Deserialize)
+    default = "",
+    derive(Debug, Clone, PartialEq, Eq, Default, AsRef, TryFrom, Serialize, Deserialize)
 )]
 pub struct DocumentBody(String);
 

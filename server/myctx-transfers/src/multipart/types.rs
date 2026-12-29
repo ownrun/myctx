@@ -12,6 +12,7 @@ use myctx_types::{
     MultipartUploadStatus, RecordUuid, SealedValue, Sha256Hex, StoreName, TokenHash, UploadUuid,
     UserId, Username, VersionUuid,
 };
+use sqlx::types::Json;
 use sqlx::{PgConnection, Row as _};
 use uuid::Uuid;
 
@@ -377,6 +378,7 @@ pub fn parse_place(row: &sqlx::postgres::PgRow) -> Result<UploadPlace, ServiceEr
             prefix: row.validated("prefix")?,
             sensitive: row.get("sensitive"),
             attach_to: row.opt_entity_uuid("document_id")?,
+            details: row.try_get::<Json<_>, _>("details").map_err(from_sqlx)?.0,
         },
     })
 }

@@ -162,6 +162,7 @@ async fn init_upload_rejects_local_default_store_with_400_coded_error() -> Resul
                     prefix: myctx_types::RecordPrefix::default(),
                     sensitive: false,
                     attach_to: None,
+                    details: Default::default(),
                 },
                 filename: "video.mp4".to_string(),
                 description: String::new(),

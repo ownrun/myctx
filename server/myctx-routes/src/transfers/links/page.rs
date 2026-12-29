@@ -8,7 +8,6 @@ use myctx_auth::generate_random_token;
 use myctx_caller::ServiceError;
 use myctx_records::files::place::{UploadPlace, UploadReaders};
 use myctx_transfers::{UploadState, format_bytes};
-use myctx_types::ShortDescription;
 
 use super::{FilesState, apply_interstitial_headers, html_error_page, upload_error_response};
 use crate::error::HttpError as _;
@@ -41,10 +40,6 @@ pub fn render_upload_page(params: &UploadPageRenderParams<'_>) -> String {
         .replace("{{DESCRIPTION_ATTR}}", params.description_attr)
         .replace("{{ESCAPED_TOK}}", params.escaped_tok)
         .replace("{{ACCEPT_ATTR}}", params.accept_attr)
-        .replace(
-            "{{MAX_DESCRIPTION_CHARS}}",
-            &ShortDescription::MAX_CHARS.to_string(),
-        )
         .replace("{{SCRIPT_NONCE}}", params.script_nonce)
         .replace("{{MAX_BYTES}}", &params.max_bytes.to_string())
         .replace(

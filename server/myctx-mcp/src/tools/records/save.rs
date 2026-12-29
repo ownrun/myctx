@@ -3,18 +3,18 @@ use std::collections::HashSet;
 use myctx_caller::{AuthUser, Caller, ErrorCode, ServiceError};
 use myctx_records::documents::save::{
     DocumentFields, RecordPatch, SavedDocument, UpdateDocumentParams, UpsertDocumentParams,
-    update_document, upsert_document,
+    normalize_search_aliases, update_document, upsert_document,
 };
 use myctx_types::{
-    AuditReason, AuthScope, CircleName, DocumentBody, DocumentTitle, ExternalKey, RecordKind,
-    RecordPrefix, RecordTitle, RecordUuid, SpaceName, Tag, Username,
+    AuditReason, AuthScope, CircleName, DocumentBody, DocumentTitle, ExternalKey, RecordPrefix,
+    RecordTitle, RecordUuid, SpaceName, Tag, Username,
 };
 use rmcp::model::CallToolResult;
 
 use crate::schema::access::sharing::CircleLinkAccess;
 use crate::schema::records::save::{
     ClearableField, MAX_CREATE_CIRCLES, MAX_CREATE_CO_OWNERS, SaveRecordCircleLink,
-    SaveRecordInput, SaveRecordOutput, normalize_search_aliases,
+    SaveRecordInput, SaveRecordOutput,
 };
 use crate::schema::{normalize_member_role, parse_opt_timestamp, parse_opt_uuid};
 use crate::tools::{RELOAD, ToolDeps, console_url, json_success, require_scopes};
@@ -83,11 +83,10 @@ fn saved_document(deps: &ToolDeps, saved: SavedDocument) -> Result<CallToolResul
             "unchanged"
         },
         changed: saved.changed,
-        // Only documents keep their old texts. An approval does not show the version.
+        // An approval does not show the version.
         earlier_versions_kept: saved.sensitive
             && saved.changed
             && !saved.created
-            && saved.kind == RecordKind::Document
             && saved.version != Some(1),
         created_at: saved.created_at,
         updated_at: saved.updated_at,

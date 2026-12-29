@@ -4,15 +4,16 @@ use axum::http::StatusCode;
 use bytes::Bytes;
 use myctx_blobs::BlobStore;
 use myctx_caller::ServiceError;
+use myctx_console_api::transfers::NewFileDetails;
 use myctx_records::quotas::UploadBudget;
 use myctx_transfers::security::{
     extract_and_validate_filename, format_bytes, resolve_and_enforce_upload_policy, sniff_mime,
 };
-use myctx_types::{AuditReason, BlobPutResult, BlobRef, ShortDescription, UploadFilename};
+use myctx_types::{AuditReason, BlobPutResult, BlobRef, DocumentBody, UploadFilename};
 use tokio_util::io::StreamReader;
 
-/// Hard byte cap when reading the `description` form field or `X-Description` header (`4 KiB`).
-pub const MAX_DESCRIPTION_BYTES: usize = 4 * 1024;
+/// Byte cap of each text field of an upload form and of the `X-Description` header.
+pub const MAX_DESCRIPTION_BYTES: usize = 64 * 1024;
 
 /// Map an Axum `MultipartRejection` into a bounded `ServiceError` (preserving `413 Payload Too Large`).
 pub fn map_multipart_rejection(rej: MultipartRejection, max_bytes: u64) -> ServiceError {
@@ -220,6 +221,8 @@ pub struct MultipartUploadOpts<'a> {
     pub reject_unnamed_fields: bool,
     /// Accept an optional `reason` text field.
     pub allow_reason: bool,
+    /// Accept an optional `details` field with JSON.
+    pub allow_details: bool,
     /// `400` body returned when a second `file` part arrives.
     pub duplicate_file_message: &'static str,
 }
@@ -230,14 +233,20 @@ pub struct ParsedUpload {
     pub mime_type: String,
     pub description: Option<String>,
     pub reason: Option<String>,
+    pub details: Option<NewFileDetails>,
     pub staged: BlobPutResult,
 }
 
-async fn read_unique_text_field(
-    slot: &mut Option<String>,
+fn parse_details(text: &str) -> Result<NewFileDetails, ServiceError> {
+    serde_json::from_str(text)
+        .map_err(|err| ServiceError::BadRequest(format!("Invalid `details` in upload: {err}")))
+}
+
+async fn read_unique_text_field<T>(
+    slot: &mut Option<T>,
     field: Field<'_>,
     field_name: &str,
-    normalize: fn(&str) -> Result<String, ServiceError>,
+    normalize: fn(&str) -> Result<T, ServiceError>,
     max_body_bytes: u64,
 ) -> Result<(), ServiceError> {
     if slot.is_some() {
@@ -299,6 +308,7 @@ pub async fn parse_and_stage_multipart_upload(
     let mut field_count: usize = 0;
     let mut description: Option<String> = None;
     let mut reason: Option<String> = None;
+    let mut details: Option<NewFileDetails> = None;
     let mut file: Option<ParsedUpload> = None;
 
     let loop_res: Result<(), ServiceError> = async {
@@ -331,7 +341,7 @@ pub async fn parse_and_stage_multipart_upload(
                         &mut description,
                         next_field,
                         "description",
-                        |text| Ok(ShortDescription::try_new(text)?.into_inner()),
+                        |text| Ok(DocumentBody::try_new(text.trim())?.into_inner()),
                         max_bytes,
                     )
                     .await?;
@@ -346,6 +356,16 @@ pub async fn parse_and_stage_multipart_upload(
                                 .map(AuditReason::into_inner)
                                 .unwrap_or_default())
                         },
+                        max_bytes,
+                    )
+                    .await?;
+                }
+                "details" if opts.allow_details => {
+                    read_unique_text_field(
+                        &mut details,
+                        next_field,
+                        "details",
+                        parse_details,
                         max_bytes,
                     )
                     .await?;
@@ -386,6 +406,7 @@ pub async fn parse_and_stage_multipart_upload(
                         mime_type,
                         description: None,
                         reason: None,
+                        details: None,
                         staged,
                     });
                 }
@@ -430,6 +451,7 @@ pub async fn parse_and_stage_multipart_upload(
     Ok(ParsedUpload {
         description,
         reason,
+        details,
         ..file
     })
 }

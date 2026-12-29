@@ -10,7 +10,7 @@ use myctx_test_support::fixtures::{
     shown,
 };
 use myctx_test_support::mocks::TINY_PNG;
-use myctx_types::{CircleAccess, CircleName, RecordUuid, ShortDescription, UserId, Username};
+use myctx_types::{CircleAccess, CircleName, RecordUuid, UserId, Username};
 use serde_json::json;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -1313,17 +1313,7 @@ pub async fn mcp_uploads(
     let empty = env.http.put(&retry_url).body("").send().await?;
     assert_eq!(empty.status(), StatusCode::BAD_REQUEST);
 
-    // A description that is too long is refused, not cut.
-    let description = "x".repeat(ShortDescription::MAX_CHARS);
-    let too_long = env
-        .http
-        .put(&retry_url)
-        .header("x-description", format!("{description}x"))
-        .body(raw_pdf_bytes.as_slice())
-        .send()
-        .await?;
-    assert_eq!(too_long.status(), StatusCode::BAD_REQUEST);
-
+    let description = "x".repeat(2000);
     let ok_raw_put = env
         .http
         .put(&retry_url)

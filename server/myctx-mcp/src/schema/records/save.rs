@@ -1,5 +1,4 @@
 use jiff::Timestamp;
-use myctx_caller::{ErrorCode, ServiceError};
 use myctx_types::{RecordPrefix, RecordUuid};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -89,33 +88,4 @@ pub struct SaveRecordOutput {
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
     pub updated_by: String,
-}
-
-/// Aliases are phrases, independent of the catalog tag syntax.
-pub fn normalize_search_aliases(terms: &[String]) -> Result<Vec<String>, ServiceError> {
-    if terms.len() > 32 {
-        return Err(ServiceError::tool(
-            ErrorCode::InvalidInput,
-            "Provide at most 32 search aliases.",
-        ));
-    }
-    let mut result = terms.iter().map(|term| {
-        let term = term.trim().to_lowercase();
-        if !term.chars().any(char::is_alphanumeric)
-            || term.chars().any(char::is_control)
-            || term.chars().count() > 63
-            || term
-                .split(|c: char| !c.is_alphanumeric())
-                .any(|w| w.chars().count() > 40)
-        {
-            return Err(ServiceError::tool(
-                ErrorCode::InvalidInput,
-                "Use short search aliases with letters or digits (max 63 characters, 40 per word).",
-            ));
-        }
-        Ok(term)
-    }).collect::<Result<Vec<_>, _>>()?;
-    result.sort();
-    result.dedup();
-    Ok(result)
 }

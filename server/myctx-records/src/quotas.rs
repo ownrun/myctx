@@ -1,17 +1,29 @@
 //! What a person may still add, to refuse an upload before its bytes arrive.
 use myctx_caller::{Caller, ServiceError};
 use myctx_db::from_sqlx;
-use myctx_types::{QuotaResource, RecordUuid};
+use myctx_types::{QuotaResource, RecordTitle, RecordUuid};
 
 use crate::Records;
+use crate::files::place::UploadPlace;
 
 /// What an upload will publish.
 #[derive(Clone, Copy)]
 pub enum UploadTarget {
-    /// A new file or a new version of one. It counts by its contents, attached or not.
-    File,
     NewDocument,
+    /// It counts like a new document, and with its contents, attached or not.
+    NewFile,
+    /// New contents for a file. Only these count.
+    NewVersion,
     Edit(RecordUuid),
+}
+
+impl From<&UploadPlace> for UploadTarget {
+    fn from(place: &UploadPlace) -> Self {
+        match place {
+            UploadPlace::New { .. } => Self::NewFile,
+            UploadPlace::Replace { .. } => Self::NewVersion,
+        }
+    }
 }
 
 /// Snapshot for early rejection. Publication rechecks the actual deltas in SQL.
@@ -57,7 +69,8 @@ pub async fn upload_budget(
     caller: &Caller,
     target: UploadTarget,
 ) -> Result<UploadBudget, ServiceError> {
-    if !pools.has_quotas() || (!pools.limits_files() && matches!(target, UploadTarget::File)) {
+    if !pools.has_quotas() || (!pools.limits_files() && matches!(target, UploadTarget::NewVersion))
+    {
         return Ok(UploadBudget::default());
     }
     let edited = match target {
@@ -70,7 +83,10 @@ pub async fn upload_budget(
                 let (file_bytes, content_bytes) = sqlx::query_as(
                     "SELECT file_bytes, content_bytes FROM context.upload_budget($1, $2)",
                 )
-                .bind(matches!(target, UploadTarget::NewDocument))
+                .bind(matches!(
+                    target,
+                    UploadTarget::NewDocument | UploadTarget::NewFile
+                ))
                 .bind(edited)
                 .fetch_one(&mut **tx)
                 .await
@@ -87,12 +103,22 @@ pub async fn upload_budget(
         .await
 }
 
-pub async fn check_file_size(
+/// Check an upload of which everything but the contents is known.
+pub async fn check_upload(
     records: &Records,
     caller: &Caller,
+    place: &UploadPlace,
+    filename: &str,
+    description: &str,
     bytes: u64,
 ) -> Result<(), ServiceError> {
-    upload_budget(records, caller, UploadTarget::File)
-        .await?
-        .check_size(bytes)
+    let budget = upload_budget(records, caller, place.into()).await?;
+    budget.check_size(bytes)?;
+    match place {
+        UploadPlace::New { details, .. } => {
+            let title = details.title.as_ref().map_or(filename, RecordTitle::as_str);
+            budget.check_content(title, description)
+        }
+        UploadPlace::Replace { .. } => Ok(()),
+    }
 }

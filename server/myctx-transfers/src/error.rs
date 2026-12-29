@@ -2,7 +2,7 @@ use myctx_caller::ServiceError;
 use myctx_db::from_sqlx;
 use myctx_types::blob::BlobError;
 use myctx_types::{
-    AuditReasonError, MimeTypeError, Sha256HexError, ShortDescriptionError, UploadFilenameError,
+    AuditReasonError, DocumentBodyError, MimeTypeError, Sha256HexError, UploadFilenameError,
     ValidationError,
 };
 use serde::Serialize;
@@ -141,9 +141,9 @@ macro_rules! impl_from_validation_error {
 
 impl_from_validation_error!(
     AuditReasonError,
+    DocumentBodyError,
     MimeTypeError,
     Sha256HexError,
-    ShortDescriptionError,
     UploadFilenameError,
 );
 
