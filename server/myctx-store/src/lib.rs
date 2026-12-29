@@ -1,14 +1,12 @@
-//! Which records are there, who may open them, and how are they found?
+//! Which records are there, and who may open them?
 //!
-//! Never knows: Stored bytes and other systems.
+//! Never knows: Stored bytes, other systems, or how records are found.
 
 pub mod agents;
 pub mod approvals;
 pub mod circles;
 pub mod documents;
-pub mod embeddings;
 pub mod files;
-pub mod orientation;
 pub mod requests;
 pub mod sharing;
 pub mod trash;
@@ -184,7 +182,7 @@ pub async fn check_access_once(tx: &mut UserTx) -> Result<(), ServiceError> {
 }
 
 /// The opposite, for a few single records after a list.
-pub(crate) async fn check_access_each(tx: &mut UserTx) -> Result<(), ServiceError> {
+pub async fn check_access_each(tx: &mut UserTx) -> Result<(), ServiceError> {
     sqlx::query("SELECT set_config('myctx.keyword_search','off',true)")
         .execute(&mut **tx)
         .await
@@ -500,7 +498,7 @@ pub async fn only_selected(pools: &DbPools, caller: &Caller) -> Result<bool, Ser
     only_selected_in_tx(&mut pools.begin_read_tx(caller).await?).await
 }
 
-pub(crate) async fn only_selected_in_tx(tx: &mut UserTx) -> Result<bool, ServiceError> {
+pub async fn only_selected_in_tx(tx: &mut UserTx) -> Result<bool, ServiceError> {
     sqlx::query_scalar("SELECT NOT context.agent_allows_circle(NULL::text)")
         .fetch_one(&mut **tx)
         .await

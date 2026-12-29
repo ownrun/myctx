@@ -94,10 +94,9 @@ sql_exceptions."context.observe_agent" = "Notes which assistant signed in. It sh
 
 [crates.myctx-store]
 layer = "service"
-question = "Which records are there, who may open them, and how are they found?"
-never_knows = "Stored bytes and other systems"
+question = "Which records are there, and who may open them?"
+never_knows = "Stored bytes, other systems, or how records are found"
 uses = ["myctx-caller", "myctx-core", "myctx-types"]
-exceptions.myctx-config = "Reads the settings of embeddings. It needs options of its own"
 owns = [
   "01_access",
   "03_circles",
@@ -108,11 +107,17 @@ owns = [
   "08_files",
   "09_agents",
   "10_approvals",
-  "11_search",
-  "12_embeddings",
   "13_quotas",
   "16_trash",
 ]
+
+[crates.myctx-search]
+layer = "service"
+question = "How do I find it? This includes the lists of documents and files."
+never_knows = "How it is changed"
+uses = ["myctx-caller", "myctx-core", "myctx-store", "myctx-types"]
+exceptions.myctx-config = "Reads the settings of embeddings. It needs options of its own"
+owns = ["11_search", "12_embeddings"]
 
 [crates.myctx-files]
 layer = "service"
@@ -159,6 +164,7 @@ uses = [
   "myctx-caller",
   "myctx-files",
   "myctx-oauth",
+  "myctx-search",
   "myctx-sources",
   "myctx-store",
   "myctx-types",
@@ -176,6 +182,7 @@ uses = [
   "myctx-caller",
   "myctx-files",
   "myctx-oauth",
+  "myctx-search",
   "myctx-sources",
   "myctx-store",
   "myctx-types",
@@ -209,8 +216,8 @@ uses = [
   "myctx-oauth",
   "myctx-options",
   "myctx-sealing",
+  "myctx-search",
   "myctx-sources",
-  "myctx-store",
   "myctx-types",
 ]
 owns = ["17_keys"]
@@ -232,8 +239,8 @@ uses = [
   "myctx-mcp",
   "myctx-oauth",
   "myctx-options",
+  "myctx-search",
   "myctx-sources",
-  "myctx-store",
   "myctx-types",
 ]
 sql_exceptions."context.add_record" = "Only tries it without a person, to see that the database refuses"

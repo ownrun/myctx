@@ -60,7 +60,7 @@ Jina sell their own models. OpenAI works through its
 ## 4. Checking a host
 
 `myctx embeddings check` encodes fixed sentences and compares their distances
-with those from the published weights. The [reference values](../../server/myctx-store/src/embeddings/provider.rs)
+with those from the published weights. The [reference values](../../server/myctx-search/src/embeddings/provider.rs)
 were computed once on a laptop. In that run, cutting input at 512 tokens moved
 the long passage from 0.24 to 0.63, and averaging the words
 instead of using the first one moved the others by 0.06 and 0.20. The check

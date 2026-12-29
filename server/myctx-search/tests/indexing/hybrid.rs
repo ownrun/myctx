@@ -9,11 +9,11 @@ use myctx_caller::Caller;
 use myctx_config::{Config, EmbeddingBackend, EmbeddingMode, RuntimeSecrets};
 use myctx_core::db::DbPools;
 use myctx_database_tests::enroll_embeddings;
-use myctx_store::documents::{
+use myctx_search::documents::{
     DocumentListRow, DocumentSortOrder, SearchDocumentsQuery, load_search_previews,
     query_search_documents,
 };
-use myctx_store::embeddings::model_identity;
+use myctx_search::embeddings::model_identity;
 use myctx_types::{
     AgentId, EffectiveScopes, FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION, PageNumber,
 };

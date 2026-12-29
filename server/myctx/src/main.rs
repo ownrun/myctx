@@ -780,7 +780,7 @@ impl Runtime {
         };
         jobs.spawn(extractor.run(pools.clone(), self.blobs.clone(), shutdown.clone()));
         if embeddings_on {
-            jobs.spawn(myctx_store::embeddings::run_indexer(
+            jobs.spawn(myctx_search::embeddings::run_indexer(
                 config.secrets.embedding_profiles.clone(),
                 pools.clone(),
                 shutdown.clone(),

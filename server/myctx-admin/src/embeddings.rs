@@ -1,7 +1,7 @@
 use anyhow::Result;
 use clap::{Args, Subcommand};
 use myctx_config::EmbeddingBackend;
-use myctx_store::embeddings::check_provider;
+use myctx_search::embeddings::check_provider;
 use sqlx::PgPool;
 
 use super::database::DatabaseUrlArg;

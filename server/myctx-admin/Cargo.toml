@@ -24,8 +24,8 @@ myctx-keyfiles = { workspace = true }
 myctx-oauth = { workspace = true }
 myctx-options = { workspace = true }
 myctx-sealing = { workspace = true }
+myctx-search = { workspace = true }
 myctx-sources = { workspace = true }
-myctx-store = { workspace = true }
 myctx-types = { workspace = true }
 pbkdf2 = { workspace = true }
 rand = { workspace = true }

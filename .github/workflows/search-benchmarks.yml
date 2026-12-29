@@ -7,10 +7,9 @@ on:
       - "database/sql/migrations/**"
       - "database/sql/rules/**"
       - "domain/myctx-types/src/content/search.rs"
+      - "server/myctx-search/**"
       - "server/myctx-store/src/documents.rs"
       - "server/myctx-store/src/documents/**"
-      - "server/myctx-store/src/search_*.sql"
-      - "server/myctx-store/src/embeddings/**"
       - "server/myctx-api-tests/benches/**"
   # Pull requests can read caches from main but not from each other. This saves one with the dependencies.
   push:
