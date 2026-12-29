@@ -20,6 +20,7 @@ DECLARE
   mom uuid := context.resolve_user_id('r_mom');
   dad uuid := context.resolve_user_id('r_dad');
   bank uuid; visa uuid; dads uuid; scan uuid;
+  attic uuid[];
   asked uuid;
   sign_ins jsonb := '{"do":"list_sign_ins"}';
   item record;
@@ -109,6 +110,29 @@ BEGIN
     PERFORM pg_temp.same('locked by ' || item.person, (SELECT (xmax <> 0)::text FROM context.record_grants WHERE record_id = bank), item.expected);
   END LOOP;
   DELETE FROM context.record_grants WHERE record_id = bank;
+  -- The owner of a circle can also lock what others have in it, but not a file that was archived before they joined,
+  -- because they cannot find it.
+  SET LOCAL ROLE myctx_user;
+  PERFORM pg_temp.console(mom);
+  INSERT INTO context.circles (name) VALUES ('attic');
+  attic := ARRAY[context.add_record('document', 'attic', 'Lamp'),
+    context.add_record('file', 'attic', 'lamp', p_mime => 'text/plain', p_checksum => pg_temp.blob('lamp'))];
+  RESET ROLE;
+  UPDATE context.records SET archived_at = now() - interval '1 day' WHERE id = attic[2];
+  SET LOCAL ROLE myctx_user;
+  INSERT INTO context.circle_members (circle, user_id, role) VALUES ('attic', dad, 'owner');
+  RESET ROLE;
+  INSERT INTO context.record_grants (user_id, agent_id, record_id, asked)
+    SELECT mom, g.agent_id, a.id, 'read' FROM unnest(attic) a (id),
+      (SELECT agent_id FROM context.agents WHERE user_id = mom LIMIT 1) g;
+  PERFORM pg_temp.console(dad);
+  SET LOCAL ROLE myctx_user;
+  PERFORM pg_temp.same('he finds', context.my_record_access(attic[1]) || ' ' || context.my_record_access(attic[2]), '2 0');
+  PERFORM context.lock_approvals(attic, 'attic');
+  RESET ROLE;
+  PERFORM pg_temp.same('he locks', (SELECT string_agg((xmax <> 0)::text, ' ' ORDER BY array_position(attic, record_id))
+    FROM context.record_grants WHERE record_id = ANY(attic)), 'true false');
+  DELETE FROM context.record_grants WHERE record_id = ANY(attic);
   SET LOCAL ROLE myctx_user;
 
   -- A denial covers everything about the same record or circle, for this assistant.

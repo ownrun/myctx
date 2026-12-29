@@ -242,7 +242,8 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
     .context("manage_record must reject read-only token")?;
     assert_insufficient_scope(err, &["context:read", "context:write"])?;
 
-    // A token without a scope for documents works with files. To move one it needs `sharing:write` too.
+    // A token without a scope for documents works with files. To move one it needs `sharing:write` too,
+    // and that needs `context:read`.
     for scopes in [
         &[AuthScope::VaultRead][..],
         &[AuthScope::VaultRead, AuthScope::VaultWrite],
@@ -263,7 +264,10 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
         .await
         .err()
         .context("moving a file must require sharing:write")?;
-        assert_insufficient_scope(err, &["vault:read", "vault:write", "sharing:write"])?;
+        assert_insufficient_scope(
+            err,
+            &["context:read", "vault:read", "vault:write", "sharing:write"],
+        )?;
     }
 
     let err = manage_record(

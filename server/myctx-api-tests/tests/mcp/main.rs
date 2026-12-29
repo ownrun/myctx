@@ -448,6 +448,11 @@ async fn the_owner_of_a_circle_locks_in_order() -> Result<()> {
 }
 
 #[tokio::test]
+async fn taking_one_access_away_locks_the_record_first() -> Result<()> {
+    with_server(async |env| sharing::taking_one_access_away_locks_the_record_first(env).await).await
+}
+
+#[tokio::test]
 async fn a_new_owner_tries_again() -> Result<()> {
     with_server(async |env| sharing::a_new_owner_tries_again(env).await).await
 }
