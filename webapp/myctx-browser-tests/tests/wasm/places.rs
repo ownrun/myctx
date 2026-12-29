@@ -259,6 +259,12 @@ async fn a_filter_changes_only_its_part_of_the_address() -> Result<()> {
             .click()
             .await
     };
+    let sort_by_title = async || {
+        page.locator(".col-sort-btn")
+            .filter_has_text("Title")
+            .click()
+            .await
+    };
 
     choose(filter, "Archived").await?;
     let archived = "/?space=alice&prefix=Travel&q=trip&tags=home%2Cinsurance&origin=note&src=0123abcd&sort=title&archived=1";
@@ -286,10 +292,22 @@ async fn a_filter_changes_only_its_part_of_the_address() -> Result<()> {
         "/?space=alice&prefix=Travel&q=boat&tag=home&origin=note&src=0123abcd",
     )
     .await?;
+    sort_by_title().await?;
+    address(
+        &page,
+        "/?space=alice&prefix=Travel&q=boat&tag=home&origin=note&src=0123abcd&sort=title",
+    )
+    .await?;
     choose(filter, "Expiring soon").await?;
     address(
         &page,
         "/?space=alice&prefix=Travel&tag=home&origin=note&src=0123abcd&expiring=1",
+    )
+    .await?;
+    sort_by_title().await?;
+    address(
+        &page,
+        "/?space=alice&prefix=Travel&tag=home&origin=note&src=0123abcd&sort=title&expiring=1",
     )
     .await?;
     remove("Expiring soon").await?;
@@ -308,11 +326,6 @@ async fn a_filter_changes_only_its_part_of_the_address() -> Result<()> {
     address(&page, "/?space=alice&prefix=Travel&tag=home&src=0123abcd").await?;
     remove("Source: 0123abcd").await?;
     address(&page, "/?space=alice&prefix=Travel&tag=home").await?;
-    page.locator(".col-sort-btn")
-        .filter_has_text("Title")
-        .click()
-        .await?;
-    address(&page, "/?space=alice&prefix=Travel&tag=home&sort=title").await?;
 
     page.goto(&env.url(all)).await?;
     page.get_by_role("button", Some(NameMatch::contains("Clear keyword filter")))
@@ -328,6 +341,7 @@ async fn a_filter_changes_only_its_part_of_the_address() -> Result<()> {
     page.goto(&env.url(all)).await?;
     choose("Switch space scope", "alice").await?;
     address(&page, "/?space=alice&q=trip&sort=title").await?;
+    page.goto(&env.url(all)).await?;
     choose("Switch space scope", "family").await?;
     address(&page, "/?space=family").await?;
     page.close().await
