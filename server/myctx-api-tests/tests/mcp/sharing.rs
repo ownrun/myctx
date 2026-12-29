@@ -1727,14 +1727,13 @@ pub async fn a_new_owner_tries_again(env: &TestServer) -> Result<()> {
     Ok(())
 }
 
-/// Run `change`, which touches the approvals of Bob for both records, while somebody else holds one of them. It has to
+/// Run `change`, which touches the approvals of Bob for both records (`ids`, sorted), while somebody else holds one of them. It has to
 /// wait for that one without holding the other.
 async fn while_approvals_end<T>(
     env: &TestServer,
-    mut ids: Vec<RecordUuid>,
+    ids: Vec<RecordUuid>,
     change: impl Future<Output = Result<T>>,
 ) -> Result<()> {
-    ids.sort_unstable();
     // The approval of the second record comes first.
     let mut approvals = [uuid::Uuid::now_v7(), uuid::Uuid::now_v7()];
     approvals.sort_unstable();
@@ -1795,6 +1794,7 @@ pub async fn approvals_are_locked_in_one_order(env: &TestServer) -> Result<()> {
                 .await?;
             ids.push(id);
         }
+        ids.sort_unstable();
         let body = if action == "access" {
             json!({ "ids": ids, "member": env.bob_role })
         } else {
