@@ -13,13 +13,22 @@ LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog AS $$
 $$;
 GRANT EXECUTE ON FUNCTION context.assert_upload_publishable(uuid, text) TO myctx_user;
 
+-- Remember which version has the contents of an upload. It is not the one that the session reserved if the file had
+-- the same contents before. The transaction that publishes the contents calls this, so later answers name the same one.
+CREATE FUNCTION context.note_upload_published(p_file_id uuid, p_version uuid) RETURNS void
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  UPDATE mcp.blob_uploads u SET published_version_id = v.id FROM context.record_versions v
+  WHERE u.user_id = context.acting_user_id() AND u.file_id = p_file_id AND u.status = 'object_committed'
+    AND v.id = p_version AND v.checksum = u.computed_sha256;
+$$;
+GRANT EXECUTE ON FUNCTION context.note_upload_published(uuid, uuid) TO myctx_user;
+
 -- Only the upload session that reserved this ID can publish a version under it. If the file had the same contents
--- before, there is no new version, but its contents are now those that the session has stored.
+-- before, there is no new version, and the session names the one that it found.
 CREATE FUNCTION mcp.check_file_published(p_file_id uuid) RETURNS boolean
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog AS $$
   SELECT EXISTS (SELECT FROM context.record_versions WHERE id = p_file_id) OR EXISTS (
-    SELECT FROM mcp.blob_uploads u JOIN context.blobs b ON b.uri = 'store:' || u.store_name || '/v1/' || u.blob_id
-    WHERE u.file_id = p_file_id);
+    SELECT FROM mcp.blob_uploads WHERE file_id = p_file_id AND published_version_id IS NOT NULL);
 $$;
 GRANT EXECUTE ON FUNCTION mcp.check_file_published(uuid) TO myctx_mcp;
 

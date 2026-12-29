@@ -64,6 +64,7 @@ INSERT INTO open VALUES
   ('context.search(text,text,text[],boolean,integer,text,text)'), ('context.set_record_key(uuid,text)'),
   -- The server calls these with an identity or a claim of its own.
   ('context.assert_upload_publishable(uuid,text)'), ('context.lock_embedding_claim(uuid,uuid,text)'),
+  ('context.note_upload_published(uuid,uuid)'),
   ('context.lock_sync_source(uuid,timestamp with time zone,text,bigint,bigint)'), ('context.mail_is_known(text[])'),
   ('context.sensitive_conversations(uuid)'), ('context.sensitive_imports(text[],boolean,uuid)'),
   ('context.name_agent(text)'),

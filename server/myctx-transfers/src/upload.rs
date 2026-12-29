@@ -105,9 +105,15 @@ async fn publish_multipart_upload(
             "Upload session is no longer publishable.",
         ));
     }
-    publish_version(tx, new, staged, version, keys)
+    let published = publish_version(tx, new, staged, version, keys)
         .await
-        .map_err(UploadError::App)
+        .map_err(UploadError::App)?;
+    sqlx::query("SELECT context.note_upload_published($1, $2)")
+        .bind(version.as_uuid())
+        .bind(published.version_id.as_uuid())
+        .execute(&mut **tx)
+        .await?;
+    Ok(published)
 }
 
 async fn publish_upload(

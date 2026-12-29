@@ -13,7 +13,8 @@ END $$;
 -- Finished uploads only need their description as long as somebody can ask for the result.
 UPDATE mcp.blob_uploads SET description = ''
 WHERE char_length(description) > 500 OR description ~ '[[:cntrl:]]';
-ALTER TABLE mcp.blob_uploads DROP COLUMN details, ALTER COLUMN description TYPE context.short_description;
+ALTER TABLE mcp.blob_uploads DROP COLUMN details, DROP COLUMN published_version_id,
+ALTER COLUMN description TYPE context.short_description;
 
 -- Each version of a file counts, and its title and text do not.
 CREATE TEMP TABLE added ON COMMIT DROP AS

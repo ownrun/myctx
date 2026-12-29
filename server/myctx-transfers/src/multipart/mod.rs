@@ -6,6 +6,7 @@ macro_rules! session_select_sql {
             "SELECT
                id,
                file_id,
+               coalesce(published_version_id, file_id) AS version_id,
                user_id,
                actor,
                document_id,

@@ -663,7 +663,7 @@ impl FileTransfers {
 
         Ok(MultipartStatusResponse {
             upload_id: session.id,
-            version_id: session.file_id,
+            version_id: session.version_id,
             document_id: session.place.attach_to(),
             store_name: session.store_name,
             filename: session.filename,
@@ -1242,7 +1242,15 @@ impl FileTransfers {
         caller: &MultipartCaller,
         session: &UploadSessionRow,
     ) -> Result<UploadedFileResult, ServiceError> {
-        let version = session.file_id;
+        // The session was read before its version was known.
+        let version: VersionUuid = sqlx::query(
+            "SELECT coalesce(published_version_id, file_id) AS version_id FROM mcp.blob_uploads WHERE id = $1",
+        )
+        .bind(session.id.as_uuid())
+        .fetch_one(self.upload_sessions())
+        .await
+        .map_err(from_sqlx)?
+        .entity_uuid("version_id")?;
         let place = session.place.clone();
         let (Some(checksum), Some(mime_type)) = (
             session.upload.computed_sha256.clone(),

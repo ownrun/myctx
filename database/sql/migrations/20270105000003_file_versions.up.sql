@@ -135,4 +135,5 @@ ON CONFLICT (user_id, resource) DO UPDATE SET used = u.used + excluded.used;
 -- 3. A new file takes the same details as a new document, also when it is uploaded in parts.
 ALTER TABLE mcp.blob_uploads
 ADD COLUMN details jsonb DEFAULT '{}' NOT NULL,
+ADD COLUMN published_version_id uuid,
 ALTER COLUMN description TYPE context.document_body;

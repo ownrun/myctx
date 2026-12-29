@@ -81,6 +81,7 @@ INSERT INTO allowed VALUES
   ('context.ask_access(uuid[],uuid[],text)'),
   ('context.ask_action(jsonb,uuid[],text,text,boolean)'),
   ('context.assert_upload_publishable(uuid,text)'),
+  ('context.note_upload_published(uuid,uuid)'),
   ('context.circle_has_sensitive(text)'),
   ('context.clear_record_chunks()'),
   ('context.embedding_cutoff(text)'),

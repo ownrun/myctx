@@ -1,0 +1,55 @@
+-- An upload in parts remembers the version that has its contents, also if the file had them before.
+BEGIN;
+\ir ../../helpers/records.sql
+\ir ../../helpers/blob.sql
+INSERT INTO context.users (username) VALUES ('p_mom'), ('p_dad');
+CREATE FUNCTION pg_temp.upload(p_file uuid, p_replace uuid, p_sha256 text) RETURNS void
+LANGUAGE sql AS $$
+  INSERT INTO mcp.blob_uploads (file_id, user_id, actor, space, replace_file_id, store_name, store_id, blob_id, s3_key, s3_upload_id,
+    chunks_per_part, gen_id, gen_commitment, encrypted_dek, filename, reason, resolved_mime_type, computed_sha256, next_part_number,
+    total_size_bytes, part_size_bytes, total_parts, status, expires_at)
+  VALUES (p_file, context.resolve_user_id('p_mom'), 'console', 'p_mom', p_replace, 'store', gen_random_uuid(), p_file, 'k', 'u',
+    5, 1, repeat('a', 64), decode(repeat('00', 72), 'hex'), 'a.pdf', 'test', 'application/pdf', p_sha256, 2,
+    3, 5242880, 1, 'object_committed', now() + interval '1 day')
+$$;
+
+DO $$
+DECLARE
+  mom uuid := context.resolve_user_id('p_mom');
+  dad uuid := context.resolve_user_id('p_dad');
+  same uuid := gen_random_uuid();
+  failed uuid := gen_random_uuid();
+  file uuid; version uuid; other uuid;
+BEGIN
+  PERFORM set_config('myctx.user_id', mom::text, true), set_config('myctx.scopes', 'console:full', true);
+  SET LOCAL ROLE myctx_user;
+  file := context.add_record('file', 'p_mom', 'a.pdf', p_mime => 'application/pdf', p_checksum => pg_temp.blob('one'));
+  version := pg_temp.current_version(file);
+  other := pg_temp.current_version(context.add_record('file', 'p_mom', 'b.pdf', p_mime => 'application/pdf', p_checksum => pg_temp.blob('two')));
+  RESET ROLE;
+  PERFORM pg_temp.upload(same, version, encode(sha256('one'), 'hex')), pg_temp.upload(failed, version, encode(sha256('one'), 'hex'));
+
+  -- The contents that an upload has stored belong to no version of it if publishing failed.
+  SET LOCAL ROLE myctx_user;
+  PERFORM context.add_blob(encode(sha256('one'), 'hex'), 3, 'store:store/v1/' || failed);
+  SET LOCAL ROLE myctx_mcp;
+  ASSERT NOT mcp.check_file_published(failed), 'an upload that failed after it stored the contents';
+
+  SET LOCAL ROLE myctx_user;
+  -- Neither another person nor other contents count.
+  PERFORM set_config('myctx.user_id', dad::text, true);
+  PERFORM context.note_upload_published(same, version);
+  PERFORM set_config('myctx.user_id', mom::text, true);
+  PERFORM context.note_upload_published(same, other);
+  SET LOCAL ROLE myctx_mcp;
+  ASSERT NOT mcp.check_file_published(same), 'not published yet';
+
+  -- Another upload of the same contents has changed their address already.
+  SET LOCAL ROLE myctx_user;
+  PERFORM context.note_upload_published(same, version);
+  SET LOCAL ROLE myctx_mcp;
+  ASSERT mcp.check_file_published(same) AND (SELECT published_version_id FROM mcp.blob_uploads WHERE file_id = same) = version, 'published';
+  RESET ROLE;
+END $$;
+
+ROLLBACK;

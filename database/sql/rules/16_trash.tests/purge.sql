@@ -80,6 +80,9 @@ BEGIN
   INSERT INTO mcp.auth_audit_log (user_id, action, actor, details)
     VALUES (mom, 'secret.read', 'agent', jsonb_build_object('document_id', doc, 'key', pg_temp.w('zqfield', 'name of an old field')));
   PERFORM pg_temp.upload('published', version, NULL, NULL, pg_temp.w('zqupdone', 'finished upload'));
+  -- This one found that the file had its contents already, so there is no version with its own ID.
+  PERFORM pg_temp.upload('published', gen_random_uuid(), NULL, NULL, pg_temp.w('zqupsame', 'finished upload of the same contents'));
+  UPDATE mcp.blob_uploads SET published_version_id = version WHERE filename = 'zqupsame.pdf';
   PERFORM pg_temp.upload('aborted', gen_random_uuid(), doc, NULL, pg_temp.w('zqupended', 'ended upload'));
   PERFORM pg_temp.upload('object_committed', gen_random_uuid(), doc, NULL, pg_temp.w('zqupopen', 'open upload to the document'));
   PERFORM pg_temp.upload('open', gen_random_uuid(), NULL, version, pg_temp.w('zqupreplace', 'open upload that replaces the file'));

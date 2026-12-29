@@ -3042,6 +3042,25 @@ async fn approved_replacement(env: &TestServer, fixture: UploadFixture) -> Resul
         );
     }
 
+    // Somebody replaces the file since. The same answer still names the version that this upload found.
+    let place = json!({"replace_file_id": file, "expected_revision": 2});
+    let third = alice
+        .send_parts(place, &make_pdf_payload(6 * MIB, 3))
+        .await?;
+    let third = alice.complete(third, StatusCode::CREATED).await?;
+    assert_eq!(third["version"], 3, "{third}");
+    let done = alice.complete(same, StatusCode::OK).await?;
+    assert_eq!(
+        (&done["version_id"], &done["version"]),
+        (&started["version_id"], &json!(2))
+    );
+    let status = format!("/api/content/files/multipart/{same}/status");
+    let (_, status) = alice
+        .send(reqwest::Method::GET, &status, "", "application/json")
+        .await?;
+    let status: Value = serde_json::from_slice(&status)?;
+    assert_eq!(status["version_id"], started["version_id"], "{status}");
+
     // The last answer needs one connection at a time, or many of them wait for each other.
     let one = PgPoolOptions::new()
         .max_connections(1)

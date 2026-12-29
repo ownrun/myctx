@@ -49,6 +49,8 @@ CREATE TABLE mcp.blob_uploads (
   sealed_description context.sealed_value,
   -- The title, tags, dates and search aliases for a new file.
   details jsonb DEFAULT '{}' NOT NULL,
+  -- The version with these contents, once it exists. It is not file_id if the file had the same contents before.
+  published_version_id uuid,
   CONSTRAINT blob_uploads_sealed CHECK (CASE WHEN sensitive THEN description = '' ELSE sealed_description IS NULL END),
   CONSTRAINT blob_uploads_check CHECK (part_size_bytes = (chunks_per_part::bigint * 1048576)),
   CONSTRAINT blob_uploads_check1 CHECK (total_parts = ((total_size_bytes - 1) / part_size_bytes + 1)::integer),
