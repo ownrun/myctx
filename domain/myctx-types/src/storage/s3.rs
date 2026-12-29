@@ -304,7 +304,6 @@ impl_str_partial_eq! {
     GenerationCommitment,
 }
 
-#[cfg(feature = "schemars")]
 impl_json_schema_delegate! {
     S3Bucket => String,
     S3Prefix => String,

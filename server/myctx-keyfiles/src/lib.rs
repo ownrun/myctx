@@ -14,5 +14,3 @@ mod tests;
 pub use identities::{MAX_IDENTITIES_BYTES, ParsedIdentities};
 pub use mode::check_owner_only_file_mode;
 pub use recipient::{AgeRecipient, AgeRecipientError};
-#[cfg(any(test, feature = "test-util"))]
-pub use recipient::{test_classical_age_recipient, test_encode_bech32, test_pq_age_recipient};

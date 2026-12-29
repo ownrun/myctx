@@ -13,7 +13,6 @@ use futures_util::FutureExt as _;
 use http::{StatusCode, header};
 use myctx_auth::db::{NewWebSession, create_web_session};
 use myctx_auth::{OAuthState, generate_random_token};
-use myctx_blobs::test_helpers::TestTempDir;
 use myctx_blobs::{BlobStore, encode_hex_lower};
 use myctx_caller::Caller;
 use myctx_config::options::stores::open_registry;
@@ -27,6 +26,7 @@ use myctx_schema_tests::{TestDatabase, begin_role_tx, enroll_embeddings, isolate
 use myctx_sealing::{SealedKey, new_identity};
 use myctx_server::options::{file_options, oauth_options, pool_options, sync_options};
 use myctx_server::{ServerComponents, build_app};
+use myctx_test_basics::TestTempDir;
 use myctx_transfers::FilesState;
 use myctx_types::{
     BlobPutResult, BlobRef, EffectiveScopes, EmbeddingProfile, FILE_EXTRACTOR_VERSION, RecordUuid,

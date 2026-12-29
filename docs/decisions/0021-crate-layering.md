@@ -227,8 +227,8 @@ topics. A test compares it with `cargo metadata` and with the SQL in the code.
   what happened, with a code. Only `myctx-routes` and `myctx-mcp` decide how to answer.
 - **Each layer has its own tests**, which do not build the layers above. The helpers of the
   database tests need only `myctx-schema`. The tests of the console with a fake server are in
-  `myctx-console-tests` and need no server. Helpers move to `*-test-support` crates, so no crate
-  has a `test-util` feature.
+  `myctx-console-tests` and need no server. Helpers move to crates for tests, so no crate of
+  ours has Cargo features.
 
 ### 2.8 The text belongs to the person
 

@@ -745,7 +745,7 @@ blob_dir = "{}"
         let addr = listener.local_addr()?;
         let task = tokio::spawn(async move { axum::serve(listener, app).await });
 
-        let blob_dir = myctx_blobs::test_helpers::TestTempDir::uncreated("doc-jwks");
+        let blob_dir = myctx_test_basics::TestTempDir::uncreated("doc-jwks");
         let cfg = build_test_config(
             "https://ctx.example.com",
             &format!("http://{addr}"),
@@ -799,7 +799,7 @@ blob_dir = "{}"
         let addr = listener.local_addr()?;
         let task = tokio::spawn(async move { axum::serve(listener, app).await });
 
-        let blob_dir = myctx_blobs::test_helpers::TestTempDir::uncreated("doc-empty");
+        let blob_dir = myctx_test_basics::TestTempDir::uncreated("doc-empty");
         let cfg = build_test_config(
             "https://ctx.example.com",
             &format!("http://{addr}"),
@@ -820,7 +820,7 @@ blob_dir = "{}"
 
     #[test]
     fn zero_users_hint_is_registration_aware_and_never_mentions_bootstrap() -> anyhow::Result<()> {
-        let dir = myctx_blobs::test_helpers::TestTempDir::uncreated("doc-reg");
+        let dir = myctx_test_basics::TestTempDir::uncreated("doc-reg");
 
         let group_cfg = build_test_config(
             "https://ctx.example.com",
@@ -846,7 +846,7 @@ blob_dir = "{}"
 
     #[test]
     fn external_as_sanity_and_report_formatting_never_leak_secrets() -> anyhow::Result<()> {
-        let dir = myctx_blobs::test_helpers::TestTempDir::uncreated("doc-sanity");
+        let dir = myctx_test_basics::TestTempDir::uncreated("doc-sanity");
         let https_cfg = build_test_config(
             "https://ctx.example.com",
             "http://127.0.0.1:8085",
@@ -914,7 +914,7 @@ default_scopes = ["context:read", "context:write"]
     fn check_1_validates_the_server_key_and_its_file() -> anyhow::Result<()> {
         use std::os::unix::fs::PermissionsExt;
 
-        let dir = myctx_blobs::test_helpers::TestTempDir::new("doc-server-key")?;
+        let dir = myctx_test_basics::TestTempDir::new("doc-server-key")?;
         let key_file = dir.join("server_key");
         let (private, _public) = myctx_sealing::new_identity()?;
         let private = private.expose_secret().to_owned();
@@ -1015,7 +1015,7 @@ enabled = {enabled}
         use myctx_keyfiles::AgeRecipient;
         use myctx_types::StoreId;
 
-        let base = myctx_blobs::test_helpers::TestTempDir::new("doc-ro")?;
+        let base = myctx_test_basics::TestTempDir::new("doc-ro")?;
         let cas_dir = base.join("cas");
         let enc_dir = base.join("enc");
         fs::create_dir_all(cas_dir.join("sha256"))?;

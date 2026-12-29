@@ -4,9 +4,6 @@ mod lifecycle;
 mod marker;
 mod store;
 
-#[cfg(test)]
-mod tests;
-
 pub use envelopes::LocalKeyEnvelopeBackend;
 pub use gc::{LocalEncryptedGcStore, TmpSweepStats};
 pub use lifecycle::{

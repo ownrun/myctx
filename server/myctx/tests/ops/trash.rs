@@ -3,9 +3,9 @@ use std::fs;
 use std::path::PathBuf;
 
 use anyhow::Result;
-use myctx_blobs::test_helpers::TestTempDir;
 use myctx_blobs::{BlobStore as _, LocalPlaintextBlobStore};
 use myctx_schema_tests::{begin_role_tx, isolated};
+use myctx_test_basics::TestTempDir;
 use sqlx::Executor as _;
 
 use super::cli::cli_with;

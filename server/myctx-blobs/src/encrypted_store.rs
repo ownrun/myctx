@@ -622,24 +622,4 @@ mod tests {
         assert_eq!(parse_gen_envelope_filename("gen-abc.age"), None);
         assert_eq!(parse_gen_envelope_filename("keys/gen-1.age"), None);
     }
-
-    #[tokio::test]
-    async fn s3_list_generations_separates_canonical_and_non_canonical() -> Result<()> {
-        let fx = crate::test_helpers::TestS3Fixture::open_default("list-gens", "myb2").await?;
-        fx.mock.put_raw_object("keys/gen-2.age", b"dummy".to_vec());
-        fx.mock.put_raw_object("keys/gen-07.age", b"bad".to_vec());
-        fx.mock.put_raw_object("keys/gen-0.age", b"bad".to_vec());
-        fx.mock
-            .put_raw_object("keys/other.txt", b"ignored".to_vec());
-
-        let client = S3Client::new(&fx.options.connection, &fx.credentials)?;
-        let backend = S3KeyEnvelopeBackend::new(client, fx.options.connection);
-        let listed = backend.list_generations().await?;
-        assert_eq!(listed.canonical, vec![1, 2]);
-        assert_eq!(
-            listed.non_canonical,
-            vec!["gen-0.age".to_string(), "gen-07.age".to_string()]
-        );
-        Ok(())
-    }
 }

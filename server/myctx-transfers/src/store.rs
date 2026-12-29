@@ -65,7 +65,7 @@ impl FileStore {
 #[cfg(test)]
 mod tests {
     use myctx_blobs::LocalPlaintextBlobStore;
-    use myctx_blobs::test_helpers::TestTempDir;
+    use myctx_test_basics::TestTempDir;
 
     use super::*;
 

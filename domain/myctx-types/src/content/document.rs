@@ -544,7 +544,6 @@ impl_str_partial_eq! {
     AuditReason,
 }
 
-#[cfg(feature = "schemars")]
 impl_json_schema_delegate! {
     DocumentTitle => String,
     RecordTitle => String,

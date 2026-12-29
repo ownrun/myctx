@@ -1,10 +1,12 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::Context as _;
 use myctx_blobs::BlobStore;
 use myctx_caller::{AuthUser, Caller, ErrorCode, ServiceError};
 use myctx_db::db::DbPools;
 use myctx_transfers::FileStore;
+use myctx_transfers::options::FileOptions;
 use myctx_types::{AuthScope, DbRole, EffectiveScopes, RecordKind, UserId};
 use sqlx::postgres::PgPoolOptions;
 use uuid::Uuid;
@@ -22,6 +24,22 @@ use crate::schema::records::save::SaveRecordInput;
 use crate::schema::search::{OrientInput, SearchRecordsInput};
 use crate::schema::transfers::{CreateUploadLinkInput, UploadFileInput};
 
+fn test_file_options() -> FileOptions {
+    FileOptions {
+        max_blob_bytes: 1_048_576,
+        max_direct_upload_bytes: 524_288,
+        download_ttl: Duration::from_mins(5),
+        upload_ttl: Duration::from_mins(10),
+        max_capabilities: 100,
+        max_concurrent_transfers: 1,
+        upload_cutoff_bytes: 262_144,
+        max_proxied_chunks_per_part: 64,
+        multipart_session_ttl: Duration::from_hours(24),
+        max_open_uploads_per_user: 8,
+        multipart_strict_mime_allowlist: false,
+    }
+}
+
 pub fn deps_with(pools: &DbPools, blobs: Arc<dyn BlobStore>) -> ToolDeps {
     ToolDeps {
         options: Arc::new(test_options()),
@@ -31,7 +49,7 @@ pub fn deps_with(pools: &DbPools, blobs: Arc<dyn BlobStore>) -> ToolDeps {
         search: Search::new(Arc::default(), pools.clone()),
         connections: Connections::new(pools.clone(), myctx_plugins::Plugins::new([])),
         transfers: Arc::new(FileTransfers::new(
-            Arc::new(myctx_transfers::test_support::test_options()),
+            Arc::new(test_file_options()),
             pools.clone(),
             FileStore::new(blobs),
         )),
@@ -50,8 +68,8 @@ fn test_deps() -> anyhow::Result<(ToolDeps, tempfile::TempDir)> {
     let pools = DbPools::from_pools(
         main_pool,
         file_pool,
-        std::time::Duration::from_secs(10),
-        std::time::Duration::from_secs(30),
+        Duration::from_secs(10),
+        Duration::from_secs(30),
     );
     let blobs: Arc<dyn BlobStore> = Arc::new(myctx_blobs::LocalPlaintextBlobStore::open(
         blob_dir.path().to_path_buf(),

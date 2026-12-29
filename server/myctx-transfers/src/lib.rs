@@ -10,8 +10,8 @@ pub mod options;
 pub mod security;
 mod state;
 mod store;
-#[cfg(any(test, feature = "test-util"))]
-pub mod test_support;
+#[cfg(test)]
+mod test_support;
 pub mod upload;
 
 use std::collections::HashMap;

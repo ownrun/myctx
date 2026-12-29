@@ -11,7 +11,6 @@ use myctx_blobs::BlobStore;
 use myctx_caller::{Caller, ServiceError};
 use myctx_db::db::DbPools;
 use myctx_transfers::security::resolve_and_enforce_upload_policy;
-use myctx_transfers::test_support::test_options;
 use myctx_types::{AUDIT_ACTOR_UI, BlobRef, EffectiveScopes};
 use tokio::io::AsyncReadExt as _;
 use tokio_util::io::ReaderStream;
@@ -20,6 +19,7 @@ use uuid::Uuid;
 use super::*;
 use crate::error::HttpError as _;
 use crate::http::api_json;
+use crate::test_support::test_file_options;
 use crate::transfers::form::{MAX_DESCRIPTION_BYTES, map_multipart_rejection};
 
 fn somewhere() -> UploadPlace {
@@ -270,7 +270,7 @@ async fn post_multipart(
 async fn single_shot_multipart_hygiene_limits_and_fragmented_prefix_replay() -> anyhow::Result<()> {
     use axum::body::to_bytes;
     use myctx_blobs::LocalPlaintextBlobStore;
-    use myctx_blobs::test_helpers::TestTempDir;
+    use myctx_test_basics::TestTempDir;
     use tokio::io::AsyncWriteExt as _;
 
     let tmp_dir = TestTempDir::new("console-ss")?;
@@ -561,8 +561,8 @@ async fn single_shot_multipart_hygiene_limits_and_fragmented_prefix_replay() -> 
 async fn single_shot_encrypted_local_store() -> anyhow::Result<()> {
     use std::collections::BTreeMap;
 
-    use myctx_blobs::test_helpers::TestLocalEncFixture;
     use myctx_blobs::{LocalEncryptedBlobStore, RecipientPolicy, StoreRegistry};
+    use myctx_blobs_test_support::TestLocalEncFixture;
 
     let fix =
         TestLocalEncFixture::open_new("console-enc", "local_enc", RecipientPolicy::PqRequired)
@@ -737,7 +737,7 @@ async fn single_shot_encrypted_local_store() -> anyhow::Result<()> {
         Duration::from_secs(30),
     );
     let failing = FileTransfers::new(
-        Arc::new(test_options()),
+        Arc::new(test_file_options()),
         failing_pools,
         FileStore::new(blobs.clone()),
     );

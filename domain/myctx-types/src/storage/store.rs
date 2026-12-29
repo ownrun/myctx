@@ -495,7 +495,6 @@ impl_str_partial_eq! {
     StoreName,
 }
 
-#[cfg(feature = "schemars")]
 impl_json_schema_delegate! {
     StoreName => String,
     BlobId => String,

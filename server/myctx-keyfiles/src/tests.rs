@@ -1,6 +1,7 @@
 use std::fs;
 
 use anyhow::{Context as _, Result};
+use myctx_test_basics::{test_encode_bech32, test_pq_age_recipient};
 use secrecy::ExposeSecret as _;
 
 use crate::*;
@@ -59,15 +60,6 @@ fn age_recipient_validates_pq_classical_and_rejects_secret_keys()
         AgeRecipient::try_new(&bad_len_pq),
         Err(AgeRecipientError::InvalidRecipient)
     );
-    Ok(())
-}
-
-#[test]
-fn invalid_fixture_prefix_returns_the_parse_error() -> anyhow::Result<()> {
-    let Err(error) = test_encode_bech32("", &[0; 32]) else {
-        anyhow::bail!("an empty prefix was accepted");
-    };
-    assert!(error.source().is_some());
     Ok(())
 }
 

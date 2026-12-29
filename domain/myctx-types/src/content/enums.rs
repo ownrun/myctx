@@ -16,8 +16,8 @@ use strum::{AsRefStr, Display, EnumString, IntoStaticStr, VariantArray};
     Display,
     EnumString,
     VariantArray,
+    schemars::JsonSchema,
 )]
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 #[strum(serialize_all = "lowercase", ascii_case_insensitive)]
 pub enum OriginFilter {
@@ -52,8 +52,8 @@ impl OriginFilter {
     Display,
     EnumString,
     VariantArray,
+    schemars::JsonSchema,
 )]
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 #[strum(serialize_all = "lowercase", ascii_case_insensitive)]
 pub enum DocumentSortOrder {
@@ -92,8 +92,8 @@ impl DocumentSortOrder {
     Display,
     EnumString,
     VariantArray,
+    schemars::JsonSchema,
 )]
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 #[strum(serialize_all = "lowercase", ascii_case_insensitive)]
 pub enum DocumentLinkDirection {
@@ -137,8 +137,8 @@ impl<'de> Deserialize<'de> for DocumentLinkDirection {
     Display,
     EnumString,
     VariantArray,
+    schemars::JsonSchema,
 )]
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 #[strum(serialize_all = "snake_case", ascii_case_insensitive)]
 pub enum RelatedDocumentKind {
@@ -171,8 +171,9 @@ impl RelatedDocumentKind {
     Display,
     EnumString,
     VariantArray,
+    schemars::JsonSchema,
 )]
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema), schemars(inline))]
+#[schemars(inline)]
 #[serde(rename_all = "snake_case")]
 #[strum(serialize_all = "snake_case", ascii_case_insensitive)]
 pub enum ArchivedFilter {
@@ -205,8 +206,9 @@ impl ArchivedFilter {
     Display,
     EnumString,
     VariantArray,
+    schemars::JsonSchema,
 )]
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema), schemars(inline))]
+#[schemars(inline)]
 #[serde(rename_all = "snake_case")]
 #[strum(serialize_all = "snake_case")]
 pub enum RecordKind {
@@ -283,8 +285,9 @@ impl CallAction {
     Display,
     EnumString,
     VariantArray,
+    schemars::JsonSchema,
 )]
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema), schemars(inline))]
+#[schemars(inline)]
 #[serde(rename_all = "snake_case")]
 #[strum(serialize_all = "snake_case")]
 pub enum TextOf {
@@ -318,9 +321,9 @@ impl TextOf {
     Display,
     EnumString,
     VariantArray,
+    schemars::JsonSchema,
 )]
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "schemars", schemars(inline))]
+#[schemars(inline)]
 #[serde(rename_all = "snake_case")]
 #[strum(serialize_all = "snake_case")]
 pub enum RecordLevel {

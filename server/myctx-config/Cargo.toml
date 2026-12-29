@@ -23,7 +23,7 @@ url = { workspace = true }
 zeroize = { workspace = true }
 
 [dev-dependencies]
-myctx-keyfiles = { workspace = true, features = ["test-util"] }
+myctx-test-basics = { workspace = true }
 rstest = { workspace = true }
 serde_json = { workspace = true }
 tempfile = { workspace = true }

@@ -907,8 +907,9 @@ pub fn encode_hex_lower(bytes: &[u8]) -> String {
 mod tests {
     use std::io::Cursor;
 
+    use myctx_test_basics::TestTempDir;
+
     use super::*;
-    use crate::test_helpers::TestTempDir;
 
     fn temp_root(label: &str) -> TestTempDir {
         TestTempDir::uncreated(&format!("blob-test-{label}"))

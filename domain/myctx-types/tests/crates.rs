@@ -71,6 +71,8 @@ struct FoundCrate {
     gives_database: Vec<(String, PathBuf)>,
     /// Its files with an exception for `clippy::disallowed_methods`.
     disallowed_methods: BTreeSet<String>,
+    /// Cargo features. An optional dependency makes one too.
+    features: BTreeSet<String>,
 }
 
 /// Whoever holds one of these can use the database or its keys, also without a dependency on `myctx-db`. The file
@@ -95,6 +97,9 @@ const DATABASE: [&str; 14] = [
 
 /// Runs with the rights of the owner of the database, and its commands work across topics.
 const MAY_CHANGE_ALL: &str = "myctx-admin";
+
+/// A crate for tests with these words in its question must not use any of our crates.
+const USES_NONE: &str = "needs none of our crates";
 
 /// These files define no topic, only what all of them need.
 const NO_TOPIC: [&str; 2] = ["00_reset", "01_schemas"];
@@ -223,7 +228,7 @@ fn files_in(folder: &Path) -> Result<Vec<PathBuf>> {
             let path = entry?.path();
             let is_kind = |kind| path.extension().is_some_and(|found| found == kind);
             let name = path.file_stem().unwrap_or_default().to_string_lossy();
-            if matches!(&*name, "tests" | "test_support" | "test_helpers")
+            if matches!(&*name, "tests" | "test_support")
                 || name.ends_with("_tests")
                 || is_kind("tests")
             {
@@ -243,7 +248,7 @@ fn files_in(folder: &Path) -> Result<Vec<PathBuf>> {
 }
 
 /// Leaves out each item behind `#[cfg(test)]`. It ends at the first line that closes it at its own indentation, as
-/// `rustfmt` writes it. A text over several lines can end it too early, and a comment behind the last line too late.
+/// `rustfmt` writes it. A text over several lines can end it too early.
 fn without_tests(source: &str) -> String {
     let mut test_item = None;
     source
@@ -258,13 +263,9 @@ fn without_tests(source: &str) -> String {
                 }
                 return false;
             }
-            let is_test = [
-                "#[cfg(test",
-                "#[cfg(all(test",
-                "#[cfg(any(test, feature = \"test-util\")",
-            ]
-            .iter()
-            .any(|start| code.starts_with(start));
+            let is_test = ["#[cfg(test", "#[cfg(all(test"]
+                .iter()
+                .any(|start| code.starts_with(start));
             test_item = is_test.then_some(indentation);
             !is_test
         })
@@ -430,6 +431,7 @@ struct Package {
     name: String,
     dependencies: Vec<Dependency>,
     targets: Vec<Target>,
+    features: BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -472,6 +474,7 @@ fn found_crates(metadata: Metadata, sql: &Sql) -> Result<Vec<FoundCrate>> {
                     .filter(|d| d.kind.as_deref() != Some("dev") && ours.contains(&d.name))
                     .map(|d| d.name)
                     .collect(),
+                features: package.features.into_keys().collect(),
                 name: package.name,
             })
         })
@@ -514,7 +517,10 @@ fn problems(plan: &Plan, sql: &Sql, found: &[FoundCrate]) -> Vec<String> {
                 problems.extend(start_problem(c, &start));
                 problems
             } else if let Some(question) = plan.tests.get(&c.name) {
-                start_problem(c, &format!("//! {question}\n")).into_iter().collect()
+                start_problem(c, &format!("//! {question}\n"))
+                    .into_iter()
+                    .chain(alone_problem(c, question))
+                    .collect()
             } else {
                 vec![format!(
                     "{} is not in crates.toml. Add it there with its layer, its question and the crates it uses.",
@@ -522,6 +528,7 @@ fn problems(plan: &Plan, sql: &Sql, found: &[FoundCrate]) -> Vec<String> {
                 )]
             }
         })
+        .chain(found.iter().filter_map(feature_problem))
         .chain(extra)
         .chain(twice)
         .chain(owner_problems(plan, sql))
@@ -662,6 +669,29 @@ fn dependency_problems(plan: &Plan, planned: &PlannedCrate, found: &FoundCrate) 
         .collect()
 }
 
+fn feature_problem(found: &FoundCrate) -> Option<String> {
+    let features: Vec<_> = found.features.iter().map(String::as_str).collect();
+    (!features.is_empty()).then(|| {
+        format!(
+            "{} has Cargo features: {}. Remove them and make optional dependencies normal ones. Helpers for tests go to a crate in `tests` of crates.toml.",
+            found.name,
+            features.join(", ")
+        )
+    })
+}
+
+/// The tests inside a crate that it used would get a second, different copy of the types of that crate.
+fn alone_problem(found: &FoundCrate, question: &str) -> Option<String> {
+    let uses: Vec<_> = found.uses.iter().map(String::as_str).collect();
+    (question.contains(USES_NONE) && !uses.is_empty()).then(|| {
+        format!(
+            "{} uses {}, but its question in crates.toml says that it {USES_NONE}. Move what uses them to another crate in `tests`.",
+            found.name,
+            uses.join(", ")
+        )
+    })
+}
+
 fn start_problem(found: &FoundCrate, start: &str) -> Option<String> {
     (!found.source.starts_with(start)).then(|| {
         format!(
@@ -789,6 +819,7 @@ fn example_crates() -> Vec<FoundCrate> {
             .then(|| "links.rs".to_owned())
             .into_iter()
             .collect(),
+        features: BTreeSet::new(),
         source: format!("//! {question}\n//!\n//! Never knows: {never_knows}.\n\nmod a;\n"),
     })
     .into()
@@ -918,6 +949,11 @@ fn a_correct_plan_has_no_problems() -> Result<()> {
 )]
 #[case::question("Which bytes?", "Whose bytes?", "files.rs must start with")]
 #[case::never_knows(r#""People""#, r#""Places""#, "files.rs must start with")]
+#[case::test_crate_that_needs_no_other(
+    "Which fixtures?",
+    "Which fixture needs none of our crates?",
+    "fixtures uses console, files, but its question in crates.toml says that it needs none of our crates"
+)]
 #[case::question_of_tests("Which fixtures?", "What?", "fixtures.rs must start with")]
 fn a_wrong_plan_is_reported(
     #[case] correct: &str,
@@ -931,6 +967,19 @@ fn a_wrong_plan_is_reported(
         problems.iter().any(|p| p.starts_with(expected)),
         "{problems:#?}"
     );
+    Ok(())
+}
+
+#[rstest]
+#[case::normal_crate("files")]
+#[case::crate_for_tests("fixtures")]
+fn a_crate_with_a_feature_is_reported(#[case] name: &str) -> Result<()> {
+    let mut crates = example_crates();
+    let changed = crates.iter_mut().find(|c| c.name == name);
+    changed.context("no such crate")?.features = ["test-util".to_owned()].into();
+    let problems = problems(&toml::from_str(PLAN)?, &example_sql(), &crates);
+    assert_eq!(problems.len(), 1, "{problems:#?}");
+    assert!(problems[0].starts_with(&format!("{name} has Cargo features: test-util.")));
     Ok(())
 }
 
@@ -950,7 +999,7 @@ fn a_wrong_plan_is_reported(
 #[case::named_in_a_message("\"app.invite failed\"", &[])]
 #[case::comment("// Calls app.invite()", &[])]
 #[case::test_module("#[cfg(test)]\nmod tests {\n    app.invite();\n}\nfn a() { app.add_person() }", &["app.add_person"])]
-#[case::test_function("    #[cfg(any(test, feature = \"test-util\"))]\n    fn a(\n    ) {\n        app.invite();\n    }\n    fn b() { app.add_person() }\n", &["app.add_person"])]
+#[case::test_function("    #[cfg(test)]\n    fn a(\n    ) {\n        app.invite();\n    }\n    fn b() { app.add_person() }\n", &["app.add_person"])]
 #[case::other_feature("#[cfg(any(test, feature = \"x\"))]\nfn a() { app.invite() }", &["app.invite"])]
 #[case::test_import("#[cfg(test)]\nuse a::b;\nfn a() { app.invite() }", &["app.invite"])]
 fn changes_are_found(#[case] code: &str, #[case] expected: &[&str]) {

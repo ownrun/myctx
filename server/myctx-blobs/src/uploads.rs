@@ -911,4 +911,66 @@ fn is_definite_complete_rejection(err: &S3Error) -> bool {
 }
 
 #[cfg(test)]
-mod tests;
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    #[test]
+    fn definite_complete_rejection_classifies_only_non_404_429_4xx() {
+        // Definite S3 4xx rejections (must transition completing -> abort_requested + 409 UPLOAD_CONFLICT).
+        assert!(is_definite_complete_rejection(&S3Error::HttpStatus {
+            status: 400,
+            code: "InvalidPart".to_string(),
+            message: "ETag mismatch".to_string(),
+            retry_after: None,
+        }));
+        assert!(is_definite_complete_rejection(&S3Error::HttpStatus {
+            status: 400,
+            code: "EntityTooSmall".to_string(),
+            message: "too small".to_string(),
+            retry_after: None,
+        }));
+        assert!(is_definite_complete_rejection(&S3Error::HttpStatus {
+            status: 403,
+            code: "AccessDenied".to_string(),
+            message: "denied".to_string(),
+            retry_after: None,
+        }));
+
+        // Ambiguous or transient errors MUST preserve `completing` (return 503).
+        assert!(!is_definite_complete_rejection(&S3Error::HttpStatus {
+            status: 404,
+            code: "NoSuchUpload".to_string(),
+            message: "gone".to_string(),
+            retry_after: None,
+        }));
+        assert!(!is_definite_complete_rejection(&S3Error::HttpStatus {
+            status: 429,
+            code: "SlowDown".to_string(),
+            message: "rate limited".to_string(),
+            retry_after: Some(Duration::from_secs(5)),
+        }));
+        assert!(!is_definite_complete_rejection(&S3Error::HttpStatus {
+            status: 503,
+            code: "ServiceUnavailable".to_string(),
+            message: "busy".to_string(),
+            retry_after: None,
+        }));
+        assert!(!is_definite_complete_rejection(&S3Error::HttpStatus {
+            status: 200,
+            code: "AmbiguousPost200Error".to_string(),
+            message: "HTTP 200 error body".to_string(),
+            retry_after: None,
+        }));
+        assert!(!is_definite_complete_rejection(&S3Error::Protocol(
+            "malformed XML after HTTP 200".to_string()
+        )));
+        assert!(!is_definite_complete_rejection(&S3Error::Signing(
+            "clock skew".to_string()
+        )));
+        assert!(!is_definite_complete_rejection(&S3Error::NotFound {
+            key: "prod/blobs/aa/bb/id".to_string()
+        }));
+    }
+}

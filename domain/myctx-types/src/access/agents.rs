@@ -139,7 +139,6 @@ impl_str_partial_eq! {
     AgentId,
 }
 
-#[cfg(feature = "schemars")]
 impl_json_schema_delegate! {
     AgentName => String,
     AgentId => String,

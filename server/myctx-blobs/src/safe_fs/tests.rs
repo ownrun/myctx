@@ -4,6 +4,7 @@ use std::os::unix::fs::{MetadataExt as _, symlink};
 use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context as _, Result};
+use myctx_test_basics::TestTempDir;
 use myctx_types::StoreName;
 use rustix::io::Errno;
 
@@ -12,7 +13,6 @@ use super::dir::{
     open_or_create_root_dir_and_sync_parent_with, should_fallback_fullfsync_to_fsync,
 };
 use super::*;
-use crate::test_helpers::TestTempDir;
 
 fn temp_dir(label: &str) -> TestTempDir {
     TestTempDir::uncreated(&format!("safefs-{label}"))
@@ -443,7 +443,7 @@ fn open_or_create_root_dir_tracks_eexist_without_chmod_or_removal() -> Result<()
 
 #[test]
 fn pre_create_overlap_rejects_symlink_target_and_symlinked_ancestor_inside_sibling() -> Result<()> {
-    let base = crate::test_helpers::TestTempDir::new("safefs-precreate")?;
+    let base = myctx_test_basics::TestTempDir::new("safefs-precreate")?;
     let sib_root = base.join("sibling");
     let _ = create_root_dir_0700_and_sync_parent(&sib_root)?;
     let link_to_sib = base.join("link_to_sib");

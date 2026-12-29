@@ -4,7 +4,9 @@ use anyhow::Result;
 use bytes::Bytes;
 use futures_util::StreamExt as _;
 use http::{HeaderMap, HeaderValue, StatusCode};
-use myctx_types::{BlobId, S3Region};
+use myctx_blobs_test_support::MockS3Server;
+use myctx_types::{BlobId, S3Bucket, S3Prefix, S3Region};
+use secrecy::SecretString;
 use tokio::io::AsyncReadExt as _;
 use tokio::net::TcpListener;
 
@@ -17,20 +19,15 @@ use super::xml::{
     parse_list_objects_v2_xml, try_parse_s3_xml_error,
 };
 use super::*;
-use crate::options::{S3Connection, S3Credentials};
-use crate::test_helpers::{test_s3_connection, test_s3_credentials};
+use crate::options::{S3Connection, S3Credentials, S3SseMode};
 
 #[test]
 fn url_builder_handles_path_style_and_virtual_host_and_rfc3986_encoding() -> Result<()> {
-    let base = S3Connection {
-        region: S3Region::try_new("us-east-1")?,
-        ..test_s3_connection(
-            "https://s3.us-east-1.amazonaws.com",
-            "my-vault-bucket",
-            "prod",
-        )?
-    };
-    let creds = test_s3_credentials("AKIA", "SECRET");
+    let (base, creds) = test_s3_connection_and_creds(
+        "https://s3.us-east-1.amazonaws.com".to_string(),
+        "my-vault-bucket",
+        120,
+    )?;
 
     let path_client = S3Client::new(&base, &creds)?;
     let (url, host) = build_request_url_and_host_for_test(
@@ -142,7 +139,7 @@ fn xml_serde_handles_error_root_interleaved_delete_result_and_httpdate() -> Resu
 
 #[tokio::test]
 async fn conditional_put_object_does_not_retry_on_ambiguous_500() -> Result<()> {
-    let mock = crate::mock_s3::MockS3Server::start("cond-no-retry").await?;
+    let mock = MockS3Server::start("cond-no-retry").await?;
     let (connection, creds) = test_s3_connection_and_creds(mock.endpoint(), mock.bucket(), 120)?;
     let client = S3Client::new(&connection, &creds)?;
 
@@ -174,7 +171,8 @@ async fn conditional_put_object_does_not_retry_on_ambiguous_500() -> Result<()> 
 
 #[test]
 fn object_keys_start_with_the_prefix_and_spread_blobs_over_folders() -> Result<()> {
-    let connection = test_s3_connection("https://s3.example.com", "myctx-blobs", "prod")?;
+    let (connection, _creds) =
+        test_s3_connection_and_creds("https://s3.example.com".to_string(), "myctx-blobs", 120)?;
     assert_eq!(connection.gen_key_object_key(1), "prod/keys/gen-1.age");
     let blob_id = BlobId::parse("01950a1b-0000-7000-8000-00000000abef")?;
     assert_eq!(
@@ -190,11 +188,21 @@ fn test_s3_connection_and_creds(
     request_timeout_secs: u64,
 ) -> Result<(S3Connection, S3Credentials)> {
     let connection = S3Connection {
+        endpoint: endpoint.parse()?,
         region: S3Region::try_new("us-east-1")?,
+        bucket: S3Bucket::try_new(bucket)?,
+        prefix: S3Prefix::try_new("prod")?,
+        path_style: true,
+        sse: S3SseMode::None,
         request_timeout: Duration::from_secs(request_timeout_secs),
-        ..test_s3_connection(&endpoint, bucket, "prod")?
+        connect_timeout: Duration::from_secs(10),
     };
-    Ok((connection, test_s3_credentials("AKIA", "SECRET")))
+    let credentials = S3Credentials {
+        access_key_id: SecretString::from("AKIA"),
+        secret_access_key: SecretString::from("SECRET"),
+        session_token: None,
+    };
+    Ok((connection, credentials))
 }
 
 #[test]
@@ -264,59 +272,17 @@ async fn streaming_upload_part_times_out_on_stalled_body_write() -> Result<()> {
 
 #[tokio::test]
 async fn get_object_slow_drip_bounds_async_read_into_bytes_and_error_body() -> Result<()> {
-    use axum::Router;
-    use axum::body::Body;
-    use axum::response::Response;
-    use axum::routing::get;
-
-    fn trickle_body() -> Body {
-        let stream = futures_util::stream::unfold(0usize, |n| async move {
-            tokio::time::sleep(Duration::from_millis(30)).await;
-            Some((Ok::<Bytes, std::io::Error>(Bytes::from_static(b"x")), n + 1))
-        });
-        Body::from_stream(stream)
-    }
-
-    let app = Router::new()
-        .route(
-            "/test-bucket/slow-stream",
-            get(|| async {
-                Response::builder()
-                    .status(StatusCode::OK)
-                    .body(trickle_body())
-                    .unwrap_or_else(|_| Response::new(Body::empty()))
-            }),
-        )
-        .route(
-            "/test-bucket/slow-bytes",
-            get(|| async {
-                Response::builder()
-                    .status(StatusCode::OK)
-                    .body(trickle_body())
-                    .unwrap_or_else(|_| Response::new(Body::empty()))
-            }),
-        )
-        .route(
-            "/test-bucket/slow-error",
-            get(|| async {
-                Response::builder()
-                    .status(StatusCode::BAD_REQUEST)
-                    .body(trickle_body())
-                    .unwrap_or_else(|_| Response::new(Body::empty()))
-            }),
-        );
-
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let addr = listener.local_addr()?;
-    let server_task = tokio::spawn(async move { axum::serve(listener, app).await });
+    let mock = MockS3Server::start("test-bucket").await?;
+    mock.put_raw_object("slow", b"replaced".to_vec());
+    mock.set_drip_bodies(true);
 
     // 1s request_timeout > 30ms chunk interval, so reqwest per-chunk read_timeout never fires.
-    let (cfg, creds) = test_s3_connection_and_creds(format!("http://{addr}"), "test-bucket", 1)?;
+    let (cfg, creds) = test_s3_connection_and_creds(mock.endpoint(), mock.bucket(), 1)?;
     let client = S3Client::new(&cfg, &creds)?;
 
     // 1. Slow-drip streaming download terminates with TimedOut at the configured stream deadline.
     let out = client
-        .get_object("slow-stream", None, None)
+        .get_object("slow", None, None)
         .await?
         .with_stream_deadline(Duration::from_millis(150));
     let mut reader = out.into_async_read();
@@ -333,7 +299,7 @@ async fn get_object_slow_drip_bounds_async_read_into_bytes_and_error_body() -> R
     );
 
     // 2. Slow-drip into_bytes_bounded terminates at request_timeout (1s) despite 30ms chunks.
-    let out_bytes = client.get_object("slow-bytes", None, None).await?;
+    let out_bytes = client.get_object("slow", None, None).await?;
     let started = Instant::now();
     let Err(bytes_err) = out_bytes.into_bytes_bounded(64 * 1024).await else {
         anyhow::bail!("slow-drip into_bytes_bounded must time out");
@@ -349,8 +315,9 @@ async fn get_object_slow_drip_bounds_async_read_into_bytes_and_error_body() -> R
     );
 
     // 3. Slow-drip error body terminates cleanly at request_timeout (1s) instead of hanging.
+    mock.inject_next_error(StatusCode::BAD_REQUEST, "InvalidRequest", "replaced");
     let started = Instant::now();
-    let Err(err_resp) = client.get_object("slow-error", None, None).await else {
+    let Err(err_resp) = client.get_object("slow", None, None).await else {
         anyhow::bail!("slow-drip 400 response must return an error");
     };
     assert!(
@@ -362,7 +329,5 @@ async fn get_object_slow_drip_bounds_async_read_into_bytes_and_error_body() -> R
         "slow-drip error body took too long: {:?}",
         started.elapsed()
     );
-
-    server_task.abort();
     Ok(())
 }

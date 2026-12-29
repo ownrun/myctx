@@ -755,12 +755,12 @@ mod tests {
 
     use age::secrecy::ExposeSecret as _;
     use myctx_blobs::crypto::{GenKekEnvelope, encrypt_gen_kek_envelope};
-    use myctx_blobs::mock_s3::MockS3Server;
     use myctx_blobs::s3_store::S3EncryptedBlobStore;
-    use myctx_blobs::test_helpers::{
-        test_encryption_options, test_s3_connection, test_s3_credentials, test_s3_store_options,
-    };
     use myctx_blobs::{BlobStore, RecipientPolicy};
+    use myctx_blobs_test_support::{
+        MockS3Server, test_encryption_options, test_s3_connection, test_s3_credentials,
+        test_s3_store_options,
+    };
     use myctx_config::{RuntimeSecrets, StoreConfig};
     use myctx_keyfiles::AgeRecipient;
     use myctx_types::{
@@ -773,7 +773,7 @@ mod tests {
 
     #[tokio::test]
     async fn sweep_respects_references_and_grace_period() -> anyhow::Result<()> {
-        let root = myctx_blobs::test_helpers::TestTempDir::uncreated("gc-test");
+        let root = myctx_test_basics::TestTempDir::uncreated("gc-test");
         let store = LocalPlaintextBlobStore::open(root.path().to_path_buf())?;
 
         let kept = store
@@ -1467,7 +1467,7 @@ required_scopes = ["context:read"]
 
     #[tokio::test]
     async fn local_encrypted_gc_sweep_keeps_new_contents() -> Result<()> {
-        let fx = myctx_blobs::test_helpers::TestLocalEncFixture::open_new(
+        let fx = myctx_blobs_test_support::TestLocalEncFixture::open_new(
             "gc-lenc",
             "local_enc",
             RecipientPolicy::PqRequired,
@@ -1569,7 +1569,7 @@ required_scopes = ["context:read"]
         {
             use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 
-            let fx = myctx_blobs::test_helpers::TestLocalEncFixture::open_new(
+            let fx = myctx_blobs_test_support::TestLocalEncFixture::open_new(
                 "gc-tmp-fail",
                 "local_enc",
                 RecipientPolicy::PqRequired,

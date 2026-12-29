@@ -8,7 +8,6 @@ use bytes::Bytes;
 use myctx_blobs::BlobStore;
 use myctx_caller::ServiceError;
 use myctx_transfers::FileStore;
-use myctx_transfers::test_support::{local_files, stored_file};
 use myctx_types::{SpaceName, UploadFilename, Username, VersionUuid};
 
 use super::download::gateway_download;
@@ -17,6 +16,7 @@ use super::page::{UploadPageRenderParams, place_notice, render_upload_page};
 use super::upload::{parse_and_stage_gateway_multipart, stage_raw_body_stream};
 use super::*;
 use crate::error::HttpError as _;
+use crate::test_support::{local_files, stored_files};
 use crate::transfers::download::{Download, ManagedBlob};
 use crate::transfers::form::{MAX_DESCRIPTION_BYTES, read_bounded_multipart_text_field};
 
@@ -77,7 +77,7 @@ async fn upload_error_response_maps_read_only_forbidden_to_403_html() -> anyhow:
 async fn stage_raw_body_stream_rejects_empty_and_oversized_and_streams_blob() -> anyhow::Result<()>
 {
     use myctx_blobs::LocalPlaintextBlobStore;
-    use myctx_blobs::test_helpers::TestTempDir;
+    use myctx_test_basics::TestTempDir;
 
     let root = TestTempDir::uncreated("rawstream-test");
     let local_blobs = Arc::new(LocalPlaintextBlobStore::open(root.path().to_path_buf())?);
@@ -127,7 +127,7 @@ async fn raw_put_oversized_and_broken_stream_return_413_400_with_zero_orphan_blo
 -> anyhow::Result<()> {
     use axum::http::Method;
     use myctx_blobs::LocalPlaintextBlobStore;
-    use myctx_blobs::test_helpers::TestTempDir;
+    use myctx_test_basics::TestTempDir;
     use tower::ServiceExt as _;
 
     let root = TestTempDir::uncreated("rawlimit-test");
@@ -214,15 +214,16 @@ async fn raw_put_oversized_and_broken_stream_return_413_400_with_zero_orphan_blo
 }
 
 #[tokio::test]
+#[ignore = "requires disposable PostgreSQL 18"]
 async fn managed_blob_head_ignores_range_with_zero_s3_calls_and_handles_zero_byte_suffix()
 -> anyhow::Result<()> {
     use age::secrecy::ExposeSecret as _;
     use myctx_blobs::RecipientPolicy;
     use myctx_blobs::crypto::{GenKekEnvelope, encrypt_gen_kek_envelope};
-    use myctx_blobs::mock_s3::MockS3Server;
     use myctx_blobs::s3_store::S3EncryptedBlobStore;
-    use myctx_blobs::test_helpers::{
-        test_encryption_options, test_s3_connection, test_s3_credentials, test_s3_store_options,
+    use myctx_blobs_test_support::{
+        MockS3Server, test_encryption_options, test_s3_connection, test_s3_credentials,
+        test_s3_store_options,
     };
     use myctx_keyfiles::AgeRecipient;
     use myctx_types::{StoreId, StoreName};
@@ -255,7 +256,7 @@ async fn managed_blob_head_ignores_range_with_zero_s3_calls_and_handles_zero_byt
     );
     let blobs: Arc<dyn BlobStore> = s3;
     let fixture = local_files()?;
-    let transfers = &fixture.state.transfers;
+    let transfers = &fixture.transfers;
 
     // Put non-empty PDF blob
     let payload = b"%PDF-1.7 test document bytes".to_vec();
@@ -263,7 +264,15 @@ async fn managed_blob_head_ignores_range_with_zero_s3_calls_and_handles_zero_byt
         .put(Box::pin(std::io::Cursor::new(payload.clone())), 4096)
         .await?;
 
-    let file = stored_file(blobs.clone(), &put, Some(put.size_bytes.try_into()?));
+    let empty_put = blobs
+        .put(Box::pin(std::io::Cursor::new(Vec::new())), 4096)
+        .await?;
+    assert_eq!(empty_put.size_bytes, 0);
+    let contents = [
+        (&put, Some(put.size_bytes.try_into()?)),
+        (&empty_put, Some(0)),
+    ];
+    let [file, empty] = stored_files(blobs, contents).await?;
 
     // 1. Ranged HEAD with persisted external_size_bytes -> 200 OK (NOT 206!), full Content-Length,
     //    NO Content-Range, and ZERO S3 calls!
@@ -339,12 +348,6 @@ async fn managed_blob_head_ignores_range_with_zero_s3_calls_and_handles_zero_byt
     );
 
     // 3. 0-byte blob: nonzero suffix range -> authenticated empty 200 OK; bytes=0-0 -> 416
-    let empty_put = blobs
-        .put(Box::pin(std::io::Cursor::new(Vec::new())), 4096)
-        .await?;
-    assert_eq!(empty_put.size_bytes, 0);
-    let empty = stored_file(blobs, &empty_put, Some(0));
-
     let mut suffix_hdrs = HeaderMap::new();
     suffix_hdrs.insert(header::RANGE, HeaderValue::from_static("bytes=-100"));
     let resp_empty_suffix = gateway_download(

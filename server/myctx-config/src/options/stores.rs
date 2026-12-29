@@ -223,7 +223,8 @@ mod tests {
     use std::path::Path;
     use std::time::Duration;
 
-    use myctx_keyfiles::{AgeRecipient, test_pq_age_recipient};
+    use myctx_keyfiles::AgeRecipient;
+    use myctx_test_basics::test_pq_age_recipient;
     use myctx_types::{GenerationCommitment, StoreId};
     use secrecy::ExposeSecret as _;
 

@@ -2,8 +2,8 @@
 use std::fs;
 
 use anyhow::Result;
-use myctx_blobs::test_helpers::TestTempDir;
 use myctx_schema_tests::{TestDatabase, exclusive};
+use myctx_test_basics::TestTempDir;
 use sqlx::postgres::PgConnectOptions;
 use sqlx::{AssertSqlSafe, Executor};
 use tokio::process::Command;

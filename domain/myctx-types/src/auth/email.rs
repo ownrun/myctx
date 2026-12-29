@@ -208,7 +208,6 @@ impl_str_partial_eq! {
     AllowedEmail,
 }
 
-#[cfg(feature = "schemars")]
 impl_json_schema_delegate! {
     EmailDomain => String,
     OidcEmail => String,

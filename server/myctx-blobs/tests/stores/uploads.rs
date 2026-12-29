@@ -1,15 +1,22 @@
-use std::time::Duration;
+use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
-use axum::http::StatusCode;
-use futures_util::stream;
-use myctx_types::BlobRef;
+use bytes::Bytes;
+use futures_util::{StreamExt as _, stream};
+use http::StatusCode;
+use myctx_blobs::uploads::{
+    FinishedUpload, MultipartFraming, PartHash, ResumeUploadError, SavedUpload, StorePartError,
+};
+use myctx_blobs::{
+    BlobError, BlobStore as _, CompletedPart, RecipientPolicy, S3Credentials, S3EncryptedBlobStore,
+    compute_gen_kek_commitment, encode_hex_lower,
+};
+use myctx_blobs_test_support::{MockS3Server, TestS3Fixture};
+use myctx_types::blob::lcb2_ciphertext_len;
+use myctx_types::{BlobRef, Sha256Hex, StoreId};
+use secrecy::SecretString;
+use sha2::{Digest as _, Sha256};
 use tokio::io::AsyncReadExt as _;
-
-use super::*;
-use crate::blob_store::BlobStore as _;
-use crate::mock_s3::MockS3Server;
-use crate::test_helpers::TestS3Fixture;
 
 const PART: usize = 5 * 1024 * 1024;
 const MAX_PROXIED_CHUNKS: u32 = 64;
@@ -17,6 +24,8 @@ const MAX_PROXIED_CHUNKS: u32 = 64;
 struct Uploads {
     mock: MockS3Server,
     store: Arc<S3EncryptedBlobStore>,
+    credentials: S3Credentials,
+    identities: SecretString,
 }
 
 impl Uploads {
@@ -26,7 +35,20 @@ impl Uploads {
         Ok(Self {
             mock: fixture.mock,
             store: Arc::new(fixture.store),
+            credentials: fixture.credentials,
+            identities: fixture.identities_raw,
         })
+    }
+
+    /// Opens the store again, now only for reading.
+    async fn make_read_only(&mut self) -> Result<()> {
+        let mut options = self.store.options().clone();
+        options.encryption.recipient_policy = RecipientPolicy::LegacyReadOnly;
+        let name = self.store.store_name().clone();
+        let store =
+            S3EncryptedBlobStore::open(name, options, &self.credentials, &self.identities).await?;
+        self.store = Arc::new(store);
+        Ok(())
     }
 
     async fn start(&self, size: usize) -> Result<SavedUpload> {
@@ -219,8 +241,7 @@ async fn read_only_store_refuses_new_uploads_and_parts() -> Result<()> {
     let mut saved = uploads.start(contents.len()).await?;
     let parts = uploads.send_all(&mut saved, &contents).await?;
 
-    let store = Arc::get_mut(&mut uploads.store).context("the store is shared")?;
-    store.set_recipient_policy(RecipientPolicy::LegacyReadOnly);
+    uploads.make_read_only().await?;
     let framing = MultipartFraming::compute(
         contents.len() as u64,
         MAX_PROXIED_CHUNKS,
@@ -483,62 +504,4 @@ async fn abort_drops_the_parts_and_can_be_repeated() -> Result<()> {
     assert_eq!(uploads.mock.active_multipart_uploads(), 0);
     uploads.store.abort_upload(&saved.s3_key, id).await?;
     Ok(())
-}
-
-#[test]
-fn definite_complete_rejection_classifies_only_non_404_429_4xx() {
-    // Definite S3 4xx rejections (must transition completing -> abort_requested + 409 UPLOAD_CONFLICT).
-    assert!(is_definite_complete_rejection(&S3Error::HttpStatus {
-        status: 400,
-        code: "InvalidPart".to_string(),
-        message: "ETag mismatch".to_string(),
-        retry_after: None,
-    }));
-    assert!(is_definite_complete_rejection(&S3Error::HttpStatus {
-        status: 400,
-        code: "EntityTooSmall".to_string(),
-        message: "too small".to_string(),
-        retry_after: None,
-    }));
-    assert!(is_definite_complete_rejection(&S3Error::HttpStatus {
-        status: 403,
-        code: "AccessDenied".to_string(),
-        message: "denied".to_string(),
-        retry_after: None,
-    }));
-
-    // Ambiguous or transient errors MUST preserve `completing` (return 503).
-    assert!(!is_definite_complete_rejection(&S3Error::HttpStatus {
-        status: 404,
-        code: "NoSuchUpload".to_string(),
-        message: "gone".to_string(),
-        retry_after: None,
-    }));
-    assert!(!is_definite_complete_rejection(&S3Error::HttpStatus {
-        status: 429,
-        code: "SlowDown".to_string(),
-        message: "rate limited".to_string(),
-        retry_after: Some(Duration::from_secs(5)),
-    }));
-    assert!(!is_definite_complete_rejection(&S3Error::HttpStatus {
-        status: 503,
-        code: "ServiceUnavailable".to_string(),
-        message: "busy".to_string(),
-        retry_after: None,
-    }));
-    assert!(!is_definite_complete_rejection(&S3Error::HttpStatus {
-        status: 200,
-        code: "AmbiguousPost200Error".to_string(),
-        message: "HTTP 200 error body".to_string(),
-        retry_after: None,
-    }));
-    assert!(!is_definite_complete_rejection(&S3Error::Protocol(
-        "malformed XML after HTTP 200".to_string()
-    )));
-    assert!(!is_definite_complete_rejection(&S3Error::Signing(
-        "clock skew".to_string()
-    )));
-    assert!(!is_definite_complete_rejection(&S3Error::NotFound {
-        key: "prod/blobs/aa/bb/id".to_string()
-    }));
 }

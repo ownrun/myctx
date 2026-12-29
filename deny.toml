@@ -1,14 +1,11 @@
-[graph]
-all-features = true
-
 [bans]
 multiple-versions = "allow"
 # Only the listed crates may use these four directly. The crates for the browser need no rule:
 # neither axum, sqlx nor the server crates that use them compile for it.
 deny = [
-  { crate = "axum", reason = "HTTP belongs in myctx-routes. myctx-blobs and myctx-search use axum only in tests", wrappers = [
+  { crate = "axum", reason = "HTTP belongs in myctx-routes. myctx-search uses axum only in tests", wrappers = [
     "myctx-api-tests",
-    "myctx-blobs",
+    "myctx-blobs-test-support",
     "myctx-browser-tests",
     "myctx-console-tests",
     "myctx-routes",

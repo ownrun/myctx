@@ -423,25 +423,14 @@ pub async fn run_keys_rewrap_encrypted(
     outcome
 }
 
-/// Testable unified rewrap helper accepting pre-parsed decryption and optional independent
-/// verification identities.
-pub(super) async fn run_keys_rewrap_encrypted_with_parsed_identities(
+async fn run_keys_rewrap_encrypted_with_parsed_identities(
     bundle: &MaintenanceOptions,
     target_gen: Option<u32>,
     decrypt_identities: ParsedIdentities,
     verify_identities: Option<&ParsedIdentities>,
     skip_roundtrip_check: bool,
 ) -> Result<KeysRewrapOutcome> {
-    if skip_roundtrip_check && verify_identities.is_some() {
-        anyhow::bail!("--verify-identity cannot be combined with --skip-roundtrip-check");
-    }
     let enc = bundle.store.encryption();
-    if enc.recipient_policy != RecipientPolicy::PqRequired {
-        anyhow::bail!(
-            "store {:?} has recipient_policy = \"legacy-read-only\" and cannot be rewrapped",
-            bundle.store_name
-        );
-    }
     let store_id = enc.store_id;
 
     let targets: Vec<_> = match target_gen {

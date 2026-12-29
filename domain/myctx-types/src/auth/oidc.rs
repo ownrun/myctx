@@ -50,8 +50,8 @@ impl AuthTransactionPurpose {
     Display,
     EnumString,
     VariantArray,
+    schemars::JsonSchema,
 )]
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 #[strum(serialize_all = "snake_case")]
 pub enum ProviderRegistrationMode {
@@ -355,7 +355,6 @@ impl_str_partial_eq! {
     OidcProviderId,
 }
 
-#[cfg(feature = "schemars")]
 impl_json_schema_delegate! {
     OidcIssuer => String,
     StoredOidcIssuer => String,

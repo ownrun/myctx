@@ -11,9 +11,8 @@
 //! Design boundary (keep it so the crate can later be extracted and published as an independent
 //! open-source crate):
 //! - Zero `unsafe` code.
-//! - Zero `axum`/`sqlx`/database coupling and no HTTP server framework in normal builds. `deny.toml`
-//!   rejects `sqlx` and `myctx-db`. It cannot check that `axum` stays behind the `test-util`
-//!   feature, which the mock S3 server needs.
+//! - Zero `axum`/`sqlx`/database coupling and no HTTP server framework. `deny.toml` rejects `axum`,
+//!   `sqlx` and `myctx-db`.
 //! - Depends only on the leaf `myctx-types` and `myctx-keyfiles` crates; never on `myctx-db`,
 //!   `myctx-config` or any app/HTTP crate. The caller turns its settings into the types of [`options`].
 //! - Public types and errors stay app-agnostic: no RLS, user, session, or MCP concepts, and no
@@ -28,15 +27,11 @@ pub mod lcb2_codec;
 pub mod local_encrypted_store;
 #[cfg(unix)]
 pub mod maintenance;
-#[cfg(any(test, feature = "test-util"))]
-pub mod mock_s3;
 pub mod options;
 pub mod registry;
 pub mod s3;
 pub mod s3_store;
 pub mod safe_fs;
-#[cfg(any(test, feature = "test-util"))]
-pub mod test_helpers;
 pub mod uploads;
 
 pub use blob_store::{
@@ -75,8 +70,6 @@ pub use local_encrypted_store::{
     read_marker_from_dir, recover_existing_local_encrypted_store,
     run_local_filesystem_qualification,
 };
-#[cfg(any(test, feature = "test-util"))]
-pub use mock_s3::{DEFAULT_MOCK_MIN_PART_BYTES, MockS3Server};
 pub use myctx_types::blob::BlobError;
 pub use options::{
     EncryptedStoreOptions, EncryptionOptions, KeyLocation, KeySetupOptions, LocalEncryptedOptions,

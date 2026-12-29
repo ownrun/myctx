@@ -2,25 +2,26 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use myctx_keyfiles::{AgeRecipient, ParsedIdentities};
-use myctx_types::{BlobId, BlobRef, StoreId, StoreName};
-use secrecy::{ExposeSecret as _, SecretString};
-
-use super::keys::run_keys_rewrap_encrypted_with_parsed_identities;
-use super::*;
-use crate::options::{
-    EncryptedStoreOptions, EncryptionOptions, KeyLocation, KeySetupOptions, LocalEncryptedOptions,
-    MaintenanceOptions, RecipientPolicy,
+use myctx_blobs::maintenance::{
+    KeysInitOutcome, RecoverBlobFromStoreOptions, RecoverBlobOfflineOptions,
+    run_keys_init_encrypted, run_keys_init_recover_existing, run_keys_inspect,
+    run_keys_rewrap_encrypted, run_keys_rotate_gen_init_encrypted, run_recover_blob_from_store,
+    run_recover_blob_offline,
 };
-use crate::test_helpers::{
-    TestTempDir, test_encryption_options, test_s3_connection, test_s3_credentials,
+use myctx_blobs::{
+    BlobStore as _, EncryptedStore, EncryptedStoreOptions, EncryptionOptions, GenKekEnvelope,
+    KeyEnvelopeBackend as _, KeyLocation, KeySetupOptions, LocalEncryptedOptions,
+    MaintenanceOptions, RecipientPolicy, S3Client, S3KeyEnvelopeBackend, decrypt_gen_kek_envelope,
+    encrypt_gen_kek_envelope, encrypt_lcb2_bytes,
+};
+use myctx_blobs_test_support::{
+    MockS3Server, test_encryption_options, test_s3_connection, test_s3_credentials,
     test_s3_store_options,
 };
-use crate::{
-    BlobStore as _, EncryptedStore, GenKekEnvelope, KeyEnvelopeBackend as _, MockS3Server,
-    S3Client, S3KeyEnvelopeBackend, decrypt_gen_kek_envelope, encrypt_gen_kek_envelope,
-    encrypt_lcb2_bytes,
-};
+use myctx_keyfiles::{AgeRecipient, ParsedIdentities};
+use myctx_test_basics::TestTempDir;
+use myctx_types::{BlobId, BlobRef, StoreId, StoreName};
+use secrecy::{ExposeSecret as _, SecretString};
 
 fn write_0600_key(dir: &Path, filename: &str, id: &age::pq::Identity) -> Result<PathBuf> {
     let path = dir.join(filename);
@@ -618,7 +619,7 @@ async fn local_encrypted_keys_rewrap_verify_identity_and_rotate_gen_init() -> Re
 async fn local_encrypted_recover_blob_from_store_and_local_qualify() -> Result<()> {
     use std::os::unix::fs::PermissionsExt as _;
 
-    use crate::run_local_filesystem_qualification;
+    use myctx_blobs::run_local_filesystem_qualification;
 
     let base = TestTempDir::new("lc-local-rec-qual")?;
     let enc_dir = base.join("enc");
@@ -791,7 +792,7 @@ async fn keys_init_and_recover_existing_reject_stage2_symlink_dirfd_overlaps() -
 
 #[tokio::test]
 async fn auto_fallback_on_501_supports_b2_lifecycle_with_head_guards() -> Result<()> {
-    let mock = crate::mock_s3::MockS3Server::start("b2-cli-test").await?;
+    let mock = MockS3Server::start("b2-cli-test").await?;
     mock.set_reject_conditional_put(true);
 
     let id1 = age::pq::Identity::generate();
@@ -800,7 +801,6 @@ async fn auto_fallback_on_501_supports_b2_lifecycle_with_head_guards() -> Result
 
     let id2 = age::pq::Identity::generate();
     let id2_str = id2.to_string().expose_secret().to_string();
-    let both_ids = ParsedIdentities::parse(&format!("{id1_str}\n{id2_str}"), false)?;
 
     // 1. Zero-config: keys init automatically falls back on 501 and refuses duplicate overwrite.
     let boot = new_s3_store(&mock, &recipient(&id1)?)?;
@@ -817,9 +817,7 @@ async fn auto_fallback_on_501_supports_b2_lifecycle_with_head_guards() -> Result
     let encryption =
         test_encryption_options(init.store_id, &[&init.commitment], &[&recipient(&id2)?]);
     let bundle = s3_store(&mock, encryption, Some(&format!("{id1_str}\n{id2_str}")))?;
-    let rewrap =
-        run_keys_rewrap_encrypted_with_parsed_identities(&bundle, None, both_ids, None, false)
-            .await?;
+    let rewrap = run_keys_rewrap_encrypted(&bundle, None, None, None, false).await?;
     assert_eq!(rewrap.rewrapped.len(), 1);
     assert_ne!(rewrap.rewrapped[0].old_etag, rewrap.rewrapped[0].new_etag);
 
@@ -844,7 +842,7 @@ async fn auto_fallback_on_501_supports_b2_lifecycle_with_head_guards() -> Result
         backend
             .replace_envelope_cas(
                 1,
-                &crate::EnvelopeVersion::S3Etag(Some("\"stale-etag-mismatch\"".to_string())),
+                &myctx_blobs::EnvelopeVersion::S3Etag(Some("\"stale-etag-mismatch\"".to_string())),
                 b"stale",
             )
             .await

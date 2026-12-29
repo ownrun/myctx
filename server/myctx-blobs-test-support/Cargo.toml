@@ -1,0 +1,33 @@
+[package]
+name = "myctx-blobs-test-support"
+version = { workspace = true }
+edition = { workspace = true }
+license = { workspace = true }
+publish = false
+description = "A fake S3 server and encrypted stores with new keys for the tests of myctx"
+
+[dependencies]
+age = { workspace = true }
+anyhow = { workspace = true }
+axum = { workspace = true }
+base64 = { workspace = true }
+futures-util = { workspace = true }
+hex = { workspace = true }
+http-range-header = { workspace = true }
+httpdate = { workspace = true }
+jiff = { workspace = true }
+md-5 = { workspace = true }
+myctx-blobs = { workspace = true }
+myctx-keyfiles = { workspace = true }
+myctx-test-basics = { workspace = true }
+myctx-types = { workspace = true }
+quick-xml = { workspace = true }
+secrecy = { workspace = true }
+serde = { workspace = true }
+sha2 = { workspace = true }
+tokio = { workspace = true, features = ["net", "time"] }
+tracing = { workspace = true }
+uuid = { workspace = true }
+
+[lints]
+workspace = true
