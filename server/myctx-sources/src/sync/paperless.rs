@@ -2,9 +2,9 @@ use std::io::Cursor;
 
 use jiff::Timestamp;
 use myctx_caller::{AuthUser, ErrorCode, ServiceError};
-use myctx_core::db::add_blob;
 use myctx_core::from_sqlx;
 use myctx_core::tx::UserTx;
+use myctx_transfers::upload::add_blob;
 use myctx_types::{
     BlobPutResult, ExternalKey, IMPORTED_OCR_VERSION, PaperlessDocId, RecordPrefix, RecordUuid,
     SourceUuid, SpaceName, VersionUuid,

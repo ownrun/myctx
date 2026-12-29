@@ -3,6 +3,7 @@ use myctx_blobs::test_helpers::{
     test_encryption_options, test_s3_connection, test_s3_store_options,
 };
 use myctx_caller::{Caller, ErrorCode, ServiceError};
+use myctx_records::files::place::UploadPlace;
 use myctx_types::{
     EffectiveScopes, GenerationCommitment, RecordLevel, RecordUuid, StoreId, UserId, Username,
 };
@@ -156,7 +157,7 @@ async fn init_upload_rejects_local_default_store_with_400_coded_error() -> Resul
         .init_upload(
             &caller,
             MultipartInitInput {
-                place: crate::UploadPlace::New {
+                place: UploadPlace::New {
                     space: None,
                     prefix: myctx_types::RecordPrefix::default(),
                     sensitive: false,

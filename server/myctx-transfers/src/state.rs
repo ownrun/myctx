@@ -5,6 +5,7 @@ use myctx_blobs::{BlobStore, StoreRegistry};
 use myctx_caller::ServiceError;
 use myctx_core::db::DbPools;
 use myctx_core::from_sqlx;
+use myctx_records::files::contents::{NewContents, UploadedFileResult};
 use myctx_types::{BlobPutResult, TokenHash};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -13,8 +14,8 @@ use uuid::Uuid;
 use crate::error::UploadError;
 use crate::options::FileOptions;
 use crate::{
-    CommitUploadParams, FileLinks, FileTransfers, MultipartCaller, MultipartInitInput,
-    MultipartInitResponse, UploadCap, UploadState, UploadedFileResult,
+    FileLinks, FileTransfers, MultipartCaller, MultipartInitInput, MultipartInitResponse,
+    UploadCap, UploadState,
 };
 
 /// File services shared by link redemption and uploads.
@@ -314,7 +315,7 @@ impl ReservedUpload<'_> {
         let result = crate::upload::commit_upload(
             &state.pools,
             &cap.caller.with_reason(cap.reason_or(default_reason)),
-            CommitUploadParams {
+            NewContents {
                 place: cap.place.clone(),
                 filename,
                 description: description.unwrap_or_else(|| cap.description.as_str().to_owned()),

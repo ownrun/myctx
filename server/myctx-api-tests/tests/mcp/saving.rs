@@ -1203,8 +1203,8 @@ async fn verify_successive_edits(
     version: i64,
 ) -> Result<()> {
     use myctx_core::db::DbPools;
-    use myctx_files::FileTransfers;
     use myctx_http::ConsoleState;
+    use myctx_transfers::FileTransfers;
     use sqlx::postgres::PgPoolOptions;
     use tokio::sync::{Notify, Semaphore};
 

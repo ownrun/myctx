@@ -10,7 +10,7 @@ use axum::response::{IntoResponse, Response};
 use myctx_blobs::BlobStore;
 use myctx_caller::{Caller, ServiceError};
 use myctx_core::db::DbPools;
-use myctx_files::security::resolve_and_enforce_upload_policy;
+use myctx_transfers::security::resolve_and_enforce_upload_policy;
 use myctx_types::{AUDIT_ACTOR_UI, BlobRef, EffectiveScopes};
 use tokio::io::AsyncReadExt as _;
 use tokio_util::io::ReaderStream;

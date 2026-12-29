@@ -1,5 +1,5 @@
 use futures_util::FutureExt as _;
-use myctx_files::test_support::local_files;
+use myctx_transfers::test_support::local_files;
 
 use super::*;
 
@@ -117,7 +117,7 @@ async fn previews_read_the_file_prefix_and_return_exact_requested_bytes() -> any
         blob.preview(4).await?,
         Some((b"%PDF".to_vec(), payload.len() as u64))
     );
-    let fixture = myctx_files::test_support::local_files()?;
+    let fixture = myctx_transfers::test_support::local_files()?;
     for (range, expected) in [
         (None, &payload[..]),
         (Some("bytes=0-17"), &payload[..18]),
@@ -149,7 +149,7 @@ async fn previews_read_the_file_prefix_and_return_exact_requested_bytes() -> any
 
 #[tokio::test(start_paused = true)]
 async fn only_head_with_a_known_size_can_skip_a_busy_transfer_queue() -> anyhow::Result<()> {
-    let fixture = myctx_files::test_support::local_files()?;
+    let fixture = myctx_transfers::test_support::local_files()?;
     let transfers = &fixture.state.transfers;
     let put = fixture
         .blobs

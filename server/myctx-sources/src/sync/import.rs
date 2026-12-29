@@ -4,12 +4,13 @@ use std::io::Cursor;
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use myctx_caller::{AuthUser, Caller, ErrorCode, ServiceError};
-use myctx_core::db::{DbPools, UploadTarget, add_blob};
+use myctx_core::db::{DbPools, UploadTarget};
 use myctx_core::tx::UserTx;
 use myctx_core::{Keys, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 use myctx_email::{
     AttachmentSelection, ParseEmailWithSelectionError, ParsedEmail, parse_rfc5322_with_selection,
 };
+use myctx_transfers::upload::add_blob;
 use myctx_types::{
     AuditReason, AuthScope, BlobPutResult, EffectiveScopes, ExternalKey, ImapFolder, ImapUid,
     RecordLevel, RecordPrefix, RecordUuid, SealedValue, SourceUuid, SpaceName, UserId,

@@ -4,7 +4,7 @@ use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use myctx_caller::{ErrorCode, ServiceError};
-use myctx_files::{UploadError, UploadErrorKind};
+use myctx_transfers::{UploadError, UploadErrorKind};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -142,7 +142,7 @@ impl HttpError for UploadError {
 #[cfg(test)]
 mod tests {
     use axum::http::{HeaderValue, StatusCode, header};
-    use myctx_files::{UploadError, UploadErrorCode};
+    use myctx_transfers::{UploadError, UploadErrorCode};
     use myctx_types::{BlobError, UsernameError};
 
     use super::*;

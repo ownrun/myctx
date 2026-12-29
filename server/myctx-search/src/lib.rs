@@ -8,3 +8,4 @@ pub mod files;
 pub mod options;
 pub mod orientation;
 pub mod shared;
+pub mod text;

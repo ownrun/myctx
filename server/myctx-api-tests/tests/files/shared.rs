@@ -27,6 +27,23 @@ async fn check_opens(env: &TestServer, jwt: &str, file: Uuid) -> Result<()> {
     Ok(())
 }
 
+/// The daily clean-up, for contents of any age.
+pub async fn remove_unused_contents(env: &TestServer) -> Result<()> {
+    run_gc_blobs_with_options(
+        &env.config,
+        &env.context_url,
+        GcBlobsOptions {
+            all_stores: true,
+            store: None,
+            grace_period: Some(Duration::ZERO),
+            allow_short_grace: true,
+            dry_run: false,
+        },
+    )
+    .await?;
+    Ok(())
+}
+
 /// Two people have the same contents. What one of them does never closes the file of the other.
 pub async fn one_copy_serves_everyone(env: &TestServer) -> Result<()> {
     let (alice, bob) = (env.alice_jwt()?, env.bob_jwt()?);
@@ -72,18 +89,7 @@ pub async fn one_copy_serves_everyone(env: &TestServer) -> Result<()> {
     let archive = |action: &str| json!({"action": action, "ids": [first], "reason": "test"});
     env.tool_ok(&alice, "manage_record", archive("archive"))
         .await?;
-    run_gc_blobs_with_options(
-        &env.config,
-        &env.context_url,
-        GcBlobsOptions {
-            all_stores: true,
-            store: None,
-            grace_period: Some(Duration::ZERO),
-            allow_short_grace: true,
-            dry_run: false,
-        },
-    )
-    .await?;
+    remove_unused_contents(env).await?;
     check_opens(env, &alice, second).await?;
     check_opens(env, &bob, bobs).await?;
     env.tool_ok(&alice, "manage_record", archive("restore"))

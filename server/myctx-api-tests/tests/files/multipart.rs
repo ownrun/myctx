@@ -15,18 +15,20 @@ use myctx_blobs::{BlobStore, StoreRegistry};
 use myctx_caller::{Caller, ServiceError};
 use myctx_config::{Config, S3Credentials, S3StoreCliConfig, StoreSecrets};
 use myctx_core::db::DbPools;
-use myctx_files::{
-    CommitUploadParams, FileTransfers, FilesState, MultipartCaller, MultipartInitInput,
-    UploadError, UploadErrorCode, UploadPlace, commit_multipart_upload,
-};
 use myctx_keyfiles::ParsedIdentities;
 use myctx_oauth::OAuthState;
 use myctx_options::stores;
+use myctx_records::files::contents::NewContents;
+use myctx_records::files::place::UploadPlace;
 use myctx_test_support::fixtures::{
     FULL_MCP_SCOPES, TEST_OIDC_ISSUER, TestServer, default_test_runtime_secrets, mint_web_cookie,
     sha256_hex,
 };
 use myctx_test_support::fixtures::{shown, with_fixture};
+use myctx_transfers::{
+    FileTransfers, FilesState, MultipartCaller, MultipartInitInput, UploadError, UploadErrorCode,
+    commit_multipart_upload,
+};
 use myctx_types::{
     BlobPutResult, BlobRef, EffectiveScopes, LCB2_FULL_RECORD_BYTES, RecordPrefix, SealedValue,
     StoreName, TokenHash, VersionUuid, lcb2_ciphertext_len,
@@ -1788,8 +1790,8 @@ async fn publisher_and_sweeper(env: &TestServer, fixture: UploadFixture) -> Resu
     let late_res = commit_multipart_upload(
         &env.pools,
         &caller,
-        CommitUploadParams {
-            place: myctx_files::UploadPlace::New {
+        NewContents {
+            place: UploadPlace::New {
                 space: None,
                 prefix: myctx_types::RecordPrefix::default(),
                 sensitive: false,

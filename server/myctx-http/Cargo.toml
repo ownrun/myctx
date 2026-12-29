@@ -20,12 +20,12 @@ myctx-access = { workspace = true }
 myctx-blobs = { workspace = true }
 myctx-caller = { workspace = true }
 myctx-core = { workspace = true }
-myctx-files = { workspace = true }
 myctx-oauth = { workspace = true }
 myctx-records = { workspace = true }
 myctx-requests = { workspace = true }
 myctx-search = { workspace = true }
 myctx-sources = { workspace = true }
+myctx-transfers = { workspace = true }
 myctx-types = { workspace = true }
 myctx-wire = { workspace = true }
 percent-encoding = { workspace = true }
@@ -48,9 +48,9 @@ age = { workspace = true }
 anyhow = { workspace = true }
 jsonwebtoken = { workspace = true }
 myctx-blobs = { workspace = true, features = ["test-util"] }
-myctx-files = { workspace = true, features = ["test-util"] }
 myctx-keyfiles = { workspace = true }
 myctx-oauth = { workspace = true, features = ["test-util"] }
+myctx-transfers = { workspace = true, features = ["test-util"] }
 rstest = { workspace = true }
 secrecy = { workspace = true }
 sqlx = { workspace = true }

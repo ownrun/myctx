@@ -18,10 +18,10 @@ use myctx_access::requests::take_request;
 use myctx_blobs::BlobStore;
 use myctx_caller::{AuthUser, ErrorCode, ServiceError};
 use myctx_core::db::DbPools;
-use myctx_files::options::FileOptions;
 use myctx_requests::ask_action;
 use myctx_search::options::SearchOptions;
 use myctx_sources::SourcesHandle;
+use myctx_transfers::options::FileOptions;
 use myctx_types::{AssistantAction, AuditReason, AuthScope, RecordKind, RecordUuid, RequestStatus};
 use rmcp::model::{CallToolResult, ContentBlock};
 

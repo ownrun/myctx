@@ -20,7 +20,6 @@ use myctx_core::Keys;
 use myctx_core::db::DbPools;
 use myctx_core::tx::UserTx;
 use myctx_database_tests::{TestDatabase, begin_role_tx, isolated};
-use myctx_files::FilesState;
 use myctx_keyfiles::ParsedIdentities;
 use myctx_oauth::db::{NewWebSession, create_web_session};
 use myctx_oauth::{OAuthState, generate_random_token};
@@ -29,6 +28,7 @@ use myctx_options::search::search_options;
 use myctx_options::stores::open_registry;
 use myctx_sealing::{SealedKey, new_identity};
 use myctx_sources::SourceSyncEngine;
+use myctx_transfers::FilesState;
 use myctx_types::{
     BlobPutResult, EffectiveScopes, EmbeddingProfile, RecordUuid, SealedValue, StoreId, StoreName,
     TokenHash, UserId,

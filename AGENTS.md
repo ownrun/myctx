@@ -13,7 +13,7 @@ Rules for everyone who changes `myctx`, people and coding agents alike. [CONTRIB
 - `server/myctx-api-tests/` - HTTP and MCP contract tests.
 - `server/myctx-test-support/` - service fixtures, clients and test doubles for API and administrative tests.
 - `server/myctx/tests/` - CLI, administrative operations and storage recovery tests.
-- `server/myctx-{files,search,sources}/tests/` - live file link, indexing and source draft tests.
+- `server/myctx-{transfers,search,sources}/tests/` - live file link, indexing and source draft tests.
 - `server/myctx-config/` - configuration parsing, validation and runtime prerequisite checks (zero `axum`/`sqlx`/`tokio`).
 - `server/myctx-options/` - turns the settings into the options that the server and the owner commands both need, today those of the blob stores, the database pools and search (no requests or SQL).
 - `server/myctx-caller/` - who asks (`Caller`), and the error that services answer with (no database, HTTP or MCP).
@@ -26,8 +26,9 @@ Rules for everyone who changes `myctx`, people and coding agents alike. [CONTRIB
 - `server/myctx-access/` - which people and assistants get access, and who decided it: circles, sharing, moving to another space, assistants with their limits, questions and approvals (no texts of records).
 - `server/myctx-records/` - documents and files: open, save, link, archive, delete, their versions, and making them sensitive. It uses `myctx-access`, never the other way.
 - `server/myctx-requests/` - what an assistant asks for and the person allows with one click: it tries the change, shows it and makes it with the rights of the person. Only this crate has these rights. It uses `myctx-access` and `myctx-records`.
-- `server/myctx-search/` - search in documents and files, their lists, related documents, and embeddings with the job that keeps them current. It uses `myctx-records` and `myctx-access`, never the other way.
-- `server/myctx-{oauth,blobs,files,sources,http}/` - OAuth 2.1/OIDC broker with the sign-in log, PQ-encrypted blob storage engine with the care for its store keys, file transfers and capability links, external source connectors, and HTTP routes embedding the Leptos WebAssembly Console (`webapp/myctx-console/dist/`).
+- `server/myctx-search/` - search in documents and files, their lists, related documents, and the jobs that read the text of files and keep the embeddings current. It uses `myctx-transfers`, `myctx-records` and `myctx-access`, never the other way.
+- `server/myctx-transfers/` - uploads, downloads and file links. It asks `myctx-records` where a file may go and to add it.
+- `server/myctx-{oauth,blobs,sources,http}/` - OAuth 2.1/OIDC broker with the sign-in log, PQ-encrypted blob storage engine with the care for its store keys, external source connectors, and HTTP routes embedding the Leptos WebAssembly Console (`webapp/myctx-console/dist/`).
 - `webapp/` - Leptos CSR WebAssembly frontend split into `myctx-markdown` (parses Markdown into parts that are safe to show), `myctx-console` (Trunk CSR binary using `domain/myctx-types` and `domain/myctx-wire`, with the `/api/*` client in `src/api/` and shared widgets in `src/ui/`), and `myctx-browser-tests` (pure-Rust Chrome DevTools Protocol browser E2E test suite).
 - `database/sql/setup.sql` - the roles, extensions and owner of a database. An administrator runs it, or `myctx db bootstrap` does.
 - `database/sql/check.sql` - what `myctx db check` and the server require of the roles and rights. Change it with the grants in `rules/`.

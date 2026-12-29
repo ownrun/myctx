@@ -6,9 +6,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use jiff::Timestamp;
 use myctx_caller::{Caller, ErrorCode, ServiceError};
-use myctx_types::{
-    BlobPutResult, BoxFuture, DbRole, DisplayName, QuotaResource, RecordUuid, UserId,
-};
+use myctx_types::{BoxFuture, DbRole, DisplayName, QuotaResource, RecordUuid, UserId};
 use secrecy::ExposeSecret;
 use sqlx::postgres::{PgConnectOptions, PgConnection, PgPoolOptions, PgRow};
 use sqlx::{Executor, PgPool, Row};
@@ -494,21 +492,6 @@ impl DbPools {
         self.main.close().await;
         self.file.close().await;
     }
-}
-
-/// Record contents that a store has just written. Do this before anything that locks or saves a record, or two
-/// transactions can wait for each other. With several blobs, go in the order of their checksums.
-pub async fn add_blob(tx: &mut UserTx, blob: &BlobPutResult) -> Result<(), ServiceError> {
-    let size = i64::try_from(blob.size_bytes)
-        .map_err(|_out_of_range| ServiceError::PayloadTooLarge("File is too large.".into()))?;
-    sqlx::query("SELECT context.add_blob($1, $2, $3)")
-        .bind(blob.sha256_hex.as_str())
-        .bind(size)
-        .bind(blob.blob_ref.to_uri())
-        .execute(&mut **tx)
-        .await
-        .map_err(from_sqlx)?;
-    Ok(())
 }
 
 /// Parse a row that selects every `mcp.users_ro` column of `DbUser`.

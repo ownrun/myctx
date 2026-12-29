@@ -19,7 +19,6 @@ use myctx_blobs::maintenance::{
 use myctx_blobs::test_helpers::TestTempDir;
 use myctx_blobs::{BlobStore, EncryptedStore, S3EncryptedBlobStore};
 use myctx_config::{Config, S3Credentials, StoreSecrets};
-use myctx_files::FilesState;
 use myctx_keyfiles::ParsedIdentities;
 use myctx_oauth::OAuthState;
 use myctx_options::stores;
@@ -27,6 +26,7 @@ use myctx_test_support::fixtures::{
     FULL_MCP_SCOPES, TEST_OIDC_ISSUER, TestServer, build_multipart_body,
     default_test_runtime_secrets, mint_web_cookie,
 };
+use myctx_transfers::FilesState;
 use myctx_types::{BlobRef, StoreName};
 use secrecy::SecretString;
 use serde_json::{Value, json};

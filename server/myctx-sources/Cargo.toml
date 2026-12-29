@@ -22,6 +22,7 @@ myctx-core = { workspace = true }
 myctx-email = { workspace = true }
 myctx-outbound = { workspace = true }
 myctx-sealing = { workspace = true }
+myctx-transfers = { workspace = true }
 myctx-types = { workspace = true }
 rand = { workspace = true }
 reqwest = { workspace = true }

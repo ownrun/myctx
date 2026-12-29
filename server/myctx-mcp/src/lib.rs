@@ -13,9 +13,9 @@ use http::request::Parts;
 use myctx_blobs::BlobStore;
 use myctx_caller::{AuthUser, ErrorCode, ServiceError};
 use myctx_core::db::DbPools;
-use myctx_files::options::FileOptions;
 use myctx_search::options::SearchOptions;
 use myctx_sources::SourcesHandle;
+use myctx_transfers::options::FileOptions;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::tool::Extension;
 use rmcp::handler::server::wrapper::Parameters;
@@ -1068,7 +1068,7 @@ mod tests {
         let blobs: Arc<dyn BlobStore> = Arc::new(myctx_blobs::LocalPlaintextBlobStore::open(
             blob_dir.path().to_path_buf(),
         )?);
-        let files = Arc::new(myctx_files::test_support::test_options());
+        let files = Arc::new(myctx_transfers::test_support::test_options());
         let server = MyctxMcpServer::new(
             options.clone(),
             files.clone(),
@@ -1177,7 +1177,7 @@ enabled = true
             PgPoolOptions::new().connect_lazy("postgres://myctx_mcp:pw@127.0.0.1/context")?;
         let service = streamable_http_service(
             Arc::new(test_options()),
-            Arc::new(myctx_files::test_support::test_options()),
+            Arc::new(myctx_transfers::test_support::test_options()),
             Arc::default(),
             DbPools::from_pools(
                 pool.clone(),

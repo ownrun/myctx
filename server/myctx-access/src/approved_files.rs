@@ -1,0 +1,63 @@
+//! What an assistant may read of a file only because the person approved it. Each function logs the read, so it needs a
+//! transaction that can write. `None` without an approval in force.
+use myctx_caller::ServiceError;
+use myctx_core::from_sqlx;
+use myctx_core::tx::UserTx;
+use myctx_types::VersionUuid;
+
+/// Where the contents of one version of a file are.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct ApprovedContents {
+    pub filename: String,
+    pub mime_type: String,
+    pub sha256: String,
+    pub size_bytes: Option<i64>,
+    /// Missing if the database holds them.
+    pub uri: Option<String>,
+}
+
+/// Find the contents. `None` also for a file that is only a link to another system.
+pub async fn find_approved_contents(
+    tx: &mut UserTx,
+    version: VersionUuid,
+) -> Result<Option<ApprovedContents>, ServiceError> {
+    sqlx::query_as(
+        "SELECT title AS filename, mime_type, checksum AS sha256, size_bytes, uri
+         FROM context.read_approved($1) WHERE checksum IS NOT NULL",
+    )
+    .bind(version.as_uuid())
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(from_sqlx)
+}
+
+/// Read `length` bytes after the first `skip`, and the size of all, of contents that the database holds.
+pub async fn read_approved_range(
+    tx: &mut UserTx,
+    version: VersionUuid,
+    skip: i32,
+    length: i32,
+) -> Result<Option<(i64, Vec<u8>)>, ServiceError> {
+    sqlx::query_as(
+        "SELECT octet_length(data)::bigint, substring(data FROM $2 + 1 FOR $3)
+         FROM context.read_approved($1) WHERE data IS NOT NULL",
+    )
+    .bind(version.as_uuid())
+    .bind(skip)
+    .bind(length)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(from_sqlx)
+}
+
+/// Read the text that was saved for search.
+pub async fn read_approved_pages(
+    tx: &mut UserTx,
+    version: VersionUuid,
+) -> Result<Option<String>, ServiceError> {
+    sqlx::query_scalar("SELECT context.read_approved_pages($1)")
+        .bind(version.as_uuid())
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(from_sqlx)
+}

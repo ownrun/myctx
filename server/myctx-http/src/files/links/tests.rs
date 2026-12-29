@@ -7,7 +7,7 @@ use axum::http::{HeaderMap, HeaderValue, Request, StatusCode, header};
 use bytes::Bytes;
 use myctx_blobs::BlobStore;
 use myctx_caller::ServiceError;
-use myctx_files::test_support::local_files;
+use myctx_transfers::test_support::local_files;
 use myctx_types::{SpaceName, UploadFilename, Username, VersionUuid};
 
 use super::download::gateway_download;
@@ -562,7 +562,7 @@ async fn gateway_multipart_checks_framing_and_final_filename() -> anyhow::Result
 #[test]
 fn the_upload_page_names_who_can_open_the_file() -> anyhow::Result<()> {
     let readers = |others| {
-        anyhow::Ok(myctx_files::UploadReaders {
+        anyhow::Ok(myctx_records::files::place::UploadReaders {
             space: SpaceName::try_new("family")?,
             sensitive: others == 1,
             people: vec![Username::try_new("alice")?, Username::try_new("bob")?],
