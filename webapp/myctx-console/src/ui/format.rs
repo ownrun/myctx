@@ -240,7 +240,7 @@ pub fn format_relative_past(iso: Option<&str>, empty_label: &str) -> String {
 /// Format an email timestamp (`Date` header or ISO-8601 string) cleanly for display,
 /// returning invalid strings verbatim.
 #[cfg(target_arch = "wasm32")]
-pub fn format_email_date(raw: &str) -> String {
+fn format_email_date(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return String::new();
@@ -277,7 +277,7 @@ pub fn format_email_date(raw: &str) -> String {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub fn format_email_date(raw: &str) -> String {
+fn format_email_date(raw: &str) -> String {
     raw.trim().to_string()
 }
 

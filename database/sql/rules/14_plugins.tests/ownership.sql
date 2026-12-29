@@ -12,7 +12,7 @@ DECLARE
   disabled uuid := context.resolve_user_id('src_disabled');
   client jsonb := '{"client_id":"app","issuer":"https://example.test","subject":"user"}';
   mail uuid; foreign_mail uuid; hidden uuid; aid text; n bigint; tbl text; key text; other_key text; doc uuid;
-  saved text; kept uuid; scan uuid; talk text; gone uuid; menu uuid; paper text; gone_scan uuid; talk_doc uuid; mails text; imports text[]; trashed text[]; got text;
+  saved text; kept uuid; scan uuid; talk text; gone uuid; menu uuid; paper text; gone_scan uuid; talk_doc uuid; mails text; imports text[]; trashed text[];
 BEGIN
   INSERT INTO ingest.plugins(owner_user_id,name,kind,config,login)
     VALUES (disabled,'Mail','imap','{}',decode('02' || repeat('00', 48), 'hex')) RETURNING id INTO hidden;
@@ -154,19 +154,13 @@ BEGIN
   ASSERT NOT context.mail_is_known(ARRAY[other_key]), 'a mail that somebody else dismissed';
   INSERT INTO ingest.email_triage(owner_user_id,plugin_id,external_key) VALUES (owner,mail,key);
 
-  -- An assistant that may edit takes the key from an ordinary import, but not from one with a sensitive file.
+  -- An assistant that may edit takes the key from an import, also from one with a sensitive file. The original stays
+  -- protected.
   PERFORM set_config('myctx.scopes','context:read,context:write,vault:read,vault:write',true);
   SELECT id INTO aid FROM context.observe_agent(client,extract(epoch FROM now())::bigint+600);
   PERFORM set_config('myctx.agent_id',aid,true);
-  UPDATE context.records SET external_key = NULL WHERE id = menu;
-  GET DIAGNOSTICS n = ROW_COUNT; ASSERT n = 1, 'an ordinary import keeps its key';
-  BEGIN
-    UPDATE context.records SET external_key = NULL WHERE id = talk_doc;
-    RAISE EXCEPTION 'took the key' USING ERRCODE = 'P0002';
-  EXCEPTION WHEN insufficient_privilege THEN
-    GET STACKED DIAGNOSTICS got = PG_EXCEPTION_DETAIL;
-    ASSERT got = 'person_required', got;
-  END;
+  UPDATE context.records SET external_key = NULL WHERE id IN (menu, talk_doc);
+  GET DIAGNOSTICS n = ROW_COUNT; ASSERT n = 2, 'an import keeps its key';
   PERFORM set_config('myctx.agent_id','',true);
 
   -- An assistant needs the scope, and loses it when limited to selected documents.

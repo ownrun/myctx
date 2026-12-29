@@ -127,6 +127,11 @@ BEGIN
   ASSERT NOT context.has_contents(doc, pg_temp.blob('fee')), 'the file of another document';
   ASSERT (SELECT array_agg(i.external_key::text) FROM context.record_imports i WHERE i.record_id = other_scan) = mails[3:3],
     'the mails of the file of another document';
+  -- Only a document has an import key, so changing nothing is an error.
+  BEGIN
+    PERFORM context.set_import_key(other_scan, NULL);
+    RAISE EXCEPTION 'changed the import key of a file' USING ERRCODE = 'P0002';
+  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
   -- Dad attached a file that Mom cannot see. Her import says nothing about it.
   PERFORM set_config('myctx.user_id', dad::text, true);
   hidden := context.add_record('file', 'ri_dad', 'back.pdf', p_mime => 'application/pdf', p_checksum => pg_temp.blob('back'), p_attach_to => doc);

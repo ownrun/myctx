@@ -67,6 +67,14 @@ pub struct ContentDocumentDetailResponse {
     pub contents: Option<ContentFileView>,
     /// The documents that a file is attached to and that the person can see.
     pub attached_to: Vec<AttachedToView>,
+    /// The mail that a document was imported from. A change of the text does not change it.
+    pub mail: Option<MailView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MailView {
+    pub from: Option<String>,
+    pub sent_at: Option<Timestamp>,
 }
 
 /// A document that a file is on.

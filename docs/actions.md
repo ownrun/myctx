@@ -55,10 +55,10 @@ What confirms an action depends on what can go wrong:
 | Action | Console | Assistant: ordinary | Assistant: sensitive | Server | MCP |
 | --- | --- | --- | --- | --- | --- |
 | Create a document | Not built | No | No | - | `save_record` |
-| Change text, title, tags, dates, prefix or `external_key` | No, without `external_key` | No, but it cannot change the import key of a document with a sensitive file | Approval, but it cannot change the import key | `PATCH /api/content/records/{id}` | `save_record` |
+| Change text, title, tags, dates, prefix or `external_key` | No, without `external_key` | No | Approval | `PATCH /api/content/records/{id}` | `save_record` |
 | Upload or replace a file | No | No | Approval to replace one, or to add one to a sensitive document | `POST /api/content/files`, `POST /api/content/files/multipart/init`, `PUT /api/content/files/multipart/{upload_id}/parts/{part_number}`, `GET /api/content/files/multipart/{upload_id}/status`, `POST /api/content/files/multipart/{upload_id}/complete`, `DELETE /api/content/files/multipart/{upload_id}` | `upload_file`, `create_upload_link` |
 | Link two documents, or attach a file | No | No | Approval | `POST /api/content/records/{id}/links` | `manage_record_links: link` |
-| Remove a link, or detach a file | Dialog, but not on the page of a file | No, but only the person detaches a sensitive file | Approval, but only the person detaches a sensitive file | `DELETE /api/content/records/{id}/links` | `manage_record_links: unlink` |
+| Remove a link, or detach a file | Dialog, but not on the page of a file | No | Approval | `DELETE /api/content/records/{id}/links` | `manage_record_links: unlink` |
 | Go back to an earlier version | Dialog | No | Approval | `POST /api/content/records/{id}/versions/{version}/restore` | `manage_record: restore_version` |
 
 ### 2.3 Share and move

@@ -16,10 +16,12 @@ DECLARE
   n integer;
   of_file integer;
   seen integer[];
+  detail text;
   problems text := '';
 BEGIN
-  INSERT INTO context.agents (user_id, agent_id, default_name) VALUES
-    (context.resolve_user_id('fp_owner'), aid, 'Helper'), (context.resolve_user_id('fp_writer'), writers, 'Helper');
+  INSERT INTO context.agents (user_id, agent_id, issuer, subject, client_id, default_name) VALUES
+    (context.resolve_user_id('fp_owner'), aid, 'https://id.example.com', 'owner', 'known', 'Helper'),
+    (context.resolve_user_id('fp_writer'), writers, 'https://id.example.com', 'writer', 'known', 'Helper');
   PERFORM set_config('myctx.scopes', 'console:full', true);
   PERFORM set_config('myctx.user_id', context.resolve_user_id('fp_owner')::text, true);
   SET LOCAL ROLE myctx_user;
@@ -102,6 +104,40 @@ BEGIN
     problems := problems || E'\nan assistant cannot find the sensitive record it added, or reads it';
   END IF;
   PERFORM context.set_record_key(file, 'hers');
+  -- For the import key it needs an approval to edit, also without the function.
+  BEGIN
+    UPDATE context.records SET external_key = NULL WHERE id = doc AND external_key IS NOT NULL;
+    problems := problems || E'\nan assistant changed the import key of a sensitive record directly';
+  EXCEPTION WHEN insufficient_privilege THEN
+    GET STACKED DIAGNOSTICS detail = PG_EXCEPTION_DETAIL;
+    IF detail <> '' THEN problems := problems || format(E'\nthe import key asks for %s, not for an approval', detail); END IF;
+  END;
+  BEGIN
+    PERFORM context.set_import_key(doc, NULL);
+    problems := problems || E'\nan assistant changed the import key of a sensitive record without an approval';
+  EXCEPTION WHEN insufficient_privilege THEN NULL;
+  END;
+  RESET ROLE;
+  INSERT INTO context.record_grants (user_id, record_id, agent_id, asked, level, granted_at)
+    VALUES (context.resolve_user_id('fp_owner'), doc, aid, 'edit', 'edit', now());
+  SET LOCAL ROLE myctx_user;
+  -- Not while the document is archived.
+  UPDATE context.records SET archived_at = now() WHERE id = doc;
+  BEGIN
+    PERFORM context.set_import_key(doc, NULL);
+    problems := problems || E'\nthe import key of an archived record changed';
+  EXCEPTION WHEN check_violation THEN
+    GET STACKED DIAGNOSTICS detail = PG_EXCEPTION_DETAIL;
+    IF detail <> 'record_archived' THEN problems := problems || format(E'\nwrong reason: %s', detail); END IF;
+  END;
+  UPDATE context.records SET archived_at = NULL WHERE id = doc;
+  PERFORM context.set_import_key(doc, NULL);
+  IF (SELECT external_key FROM context.records WHERE id = doc) IS NOT NULL THEN
+    problems := problems || E'\nan approval to edit does not cover the import key';
+  END IF;
+  RESET ROLE;
+  DELETE FROM context.record_grants;
+  SET LOCAL ROLE myctx_user;
   PERFORM set_config('myctx.scopes', 'context:read', true);
   BEGIN
     PERFORM context.set_record_key(file, 'other');

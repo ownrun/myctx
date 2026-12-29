@@ -294,12 +294,12 @@ The **Assistant needs** column is about ordinary records. **Edit** there means t
 | [Delete, and restore from the trash](#trash) | `owner` | Delete with a [click](#requests) of the person. Restoring only in the console | Function |
 | See or use an `external_key` you set | `read` to see, `write` to save | Find to see, Edit to save | Row rule. Saving by function |
 | Set or remove your own `external_key` | `write` | Edit, or an approval to edit | Function |
-| Set a key reserved for mail or Paperless imports, or remove it | Owner of that plugin to set, `write` to remove | Edit. An approval does not count, and only a person removes it if a file on the document is sensitive | Trigger. Removing by row rule and trigger |
+| Set a key reserved for mail or Paperless imports, or remove it | Owner of that plugin to set, `write` to remove | Edit, or an approval to edit | Function, row rule and trigger |
 | Change an earlier version | Nobody | - | No right in the database |
 
 The console refuses a change if the record changed since the page showed it. That counts for the text, a replacement, an earlier version, moving, archiving, restoring, the sensitive mark and deleting, and for each file that you tick. Then nothing changes. Archiving several documents in the list skips this check. An assistant has to name the revision that it read to save by `id`, to replace a file and to go back to a version. It moves, archives, restores and marks records as they are at that moment, and so does saving again under your own `external_key`. If you allow a change that it asked for, it has to be as the page showed it to you.
 
-Only documents can have an `external_key`. Other people do not see one you set. In a circle there is one exception: if a member saves under the same key and can read your document, the save is refused and the answer names your document. While the document is archived, and after it has left the space, the key stays taken: a save under it is refused and names the document, if you can still find it. The same counts for the key of another member of the circle and for the key of an import. Set the key again by `id` to use it in the new space. Deleting the document frees the key. Keys from mail and Paperless imports are different: everyone who can find the document sees them, and anyone with `write` can remove them, except an assistant if the document or a file on it is sensitive. See [document keys](decisions/0008-document-keys.md).
+Only documents can have an `external_key`. Other people do not see one you set. In a circle there is one exception: if a member saves under the same key and can read your document, the save is refused and the answer names your document. While the document is archived, and after it has left the space, the key stays taken: a save under it is refused and names the document, if you can still find it. The same counts for the key of another member of the circle and for the key of an import. Set the key again by `id` to use it in the new space. Deleting the document frees the key. Keys from mail and Paperless imports are different: everyone who can find the document sees them, and anyone with `write` can remove them. An assistant needs an approval for that if the document is sensitive. See [document keys](decisions/0008-document-keys.md).
 
 Anyone who can edit an ordinary document can also change `search_aliases`, the extra words a document is found by. That leaves no version and no audit entry. A sensitive record cannot have them.
 
@@ -388,7 +388,7 @@ Archiving does not take away access. Everyone with `read` can still open the rec
 
 | Refused while archived | Enforced by |
 | --- | --- |
-| Changing the text, title, tags, dates or prefix, replacing a file, restoring a version | Function |
+| Changing the text, title, tags, dates, prefix or import key, replacing a file, restoring a version | Function |
 | Adding, changing or removing a link that starts from it, also detaching a file from the document | Trigger |
 | Attaching a file to the document, or attaching an archived file | Trigger |
 | Moving it, sharing it with a new person or circle | Server |
@@ -406,7 +406,7 @@ Archiving a document leaves its files active. On the page of the document, the c
 
 A link gives no access to the record at its other end. You see a link only if you can find both records. The note on it is as visible as the link.
 
-Adding, changing or removing a link needs the right to edit the record it starts from, also by an approval, and to find the other one. A file is attached by a link from the document to the file. For that, an assistant also needs `vault:write`. Row rules enforce this. Only a person can detach a sensitive file, and a trigger enforces that.
+Adding, changing or removing a link needs the right to edit the record it starts from, also by an approval, and to find the other one. A file is attached by a link from the document to the file. For that, an assistant also needs `vault:write`. Row rules enforce this.
 
 If a document has files that you cannot find, it does not say so. The console and `manage_record_access` tell the person who shares it.
 

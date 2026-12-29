@@ -1,12 +1,11 @@
 use std::collections::BTreeMap;
 
+/// What the text says about the mail. The server has the sender and the date.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EmailEnvelope {
-    pub from: Option<String>,
     pub to: Option<String>,
     pub cc: Option<String>,
     pub reply_to: Option<String>,
-    pub date: Option<String>,
     pub subject: Option<String>,
     pub source: Option<String>,
     pub source_id: Option<String>,
@@ -80,18 +79,18 @@ fn parse_source_and_folder(raw: &str) -> (Option<String>, Option<String>) {
 }
 
 /// Extract auto-generated email metadata header bullets from imported email documents,
-/// returning structured envelope headers and the clean message body.
-pub fn extract_email_envelope(raw_body: &str, external_key: Option<&str>) -> ParsedEmailBody {
-    if raw_body.is_empty() {
+/// returning structured envelope headers and the clean message body. Only if the server knows the mail (`is_email`),
+/// because the reader shows sender and date from there.
+pub fn extract_email_envelope(raw_body: &str, is_email: bool) -> ParsedEmailBody {
+    if !is_email {
         return ParsedEmailBody {
             envelope: None,
-            body: String::new(),
+            body: raw_body.to_string(),
         };
     }
 
     let normalized = raw_body.replace("\r\n", "\n").replace('\r', "\n");
     let lines: Vec<&str> = normalized.split('\n').collect();
-    let is_email_key = external_key.is_some_and(|k| k.starts_with("email:"));
 
     let skip_blank = |from: usize| {
         from + lines[from..]
@@ -108,8 +107,8 @@ pub fn extract_email_envelope(raw_body: &str, external_key: Option<&str>) -> Par
         && match_meta_line(candidate).is_none()
     {
         let first_line = candidate.trim();
-        let looks_auto_lead = first_line.starts_with("Email from ")
-            || (is_email_key && first_line.chars().count() <= 240);
+        let looks_auto_lead =
+            first_line.starts_with("Email from ") || first_line.chars().count() <= 240;
         if looks_auto_lead {
             let probe = skip_blank(idx + 1);
             if let Some(probed) = lines.get(probe)
@@ -129,7 +128,7 @@ pub fn extract_email_envelope(raw_body: &str, external_key: Option<&str>) -> Par
     let fields: BTreeMap<String, String> = matched.into_iter().collect();
 
     let has_from = fields.contains_key("from");
-    if matched_count == 0 || (!has_from && !(is_email_key && matched_count >= 2)) {
+    if matched_count == 0 || (!has_from && matched_count < 2) {
         return ParsedEmailBody {
             envelope: None,
             body: raw_body.to_string(),
@@ -155,11 +154,9 @@ pub fn extract_email_envelope(raw_body: &str, external_key: Option<&str>) -> Par
     }
 
     let envelope = EmailEnvelope {
-        from: fields.get("from").cloned(),
         to: fields.get("to").cloned(),
         cc: fields.get("cc").cloned(),
         reply_to: fields.get("reply-to").cloned(),
-        date: fields.get("date").cloned(),
         subject: fields.get("subject").cloned(),
         source,
         source_id: fields.get("source-id").map(|v| strip_ticks(v)),
@@ -212,9 +209,8 @@ Email from Lee <lee@example.com> - Dental receipt
 
 Here is the receipt body.
 ";
-        let parsed = extract_email_envelope(raw, Some("email:0194f0a01111:42"));
+        let parsed = extract_email_envelope(raw, true);
         let env = parsed.envelope.context("expected parsed email envelope")?;
-        assert_eq!(env.from.as_deref(), Some("Lee <lee@example.com>"));
         assert_eq!(env.to.as_deref(), Some("alice@example.com"));
         assert_eq!(env.source.as_deref(), Some("Personal Mail"));
         assert_eq!(env.folder.as_deref(), Some("INBOX"));
@@ -226,12 +222,18 @@ Here is the receipt body.
     #[test]
     fn leaves_plain_notes_untouched_and_preserves_custom_intro() {
         let plain = "# Policy\n\nNo headers here.";
-        let parsed = extract_email_envelope(plain, None);
+        let parsed = extract_email_envelope(plain, true);
         assert!(parsed.envelope.is_none());
         assert_eq!(parsed.body, plain);
 
+        // The server does not know who sent it, so the text stays whole.
+        let unknown = "Email from Lee\n\n- **From:** Lee\n- **Date:** 2026-12-20\n\n---\n\nHello";
+        let shown = extract_email_envelope(unknown, false);
+        assert!(shown.envelope.is_none());
+        assert_eq!(shown.body, unknown);
+
         let with_custom = "Summary note\n\n- **From:** bob@example.com\n\nActual message";
-        let parsed2 = extract_email_envelope(with_custom, Some("email:abc:1"));
+        let parsed2 = extract_email_envelope(with_custom, true);
         assert!(parsed2.envelope.is_some());
         assert_eq!(parsed2.body, "Summary note\n\nActual message");
     }
@@ -246,9 +248,8 @@ Here is the receipt body.
 - **Folder:** Receipts\r\n\
 \r\n\
 Body without separator";
-        let parsed = extract_email_envelope(crlf_raw, Some("email:0194f0a01111:7"));
+        let parsed = extract_email_envelope(crlf_raw, true);
         let env = parsed.envelope.context("expected parsed email envelope")?;
-        assert_eq!(env.from, None);
         assert_eq!(env.to.as_deref(), Some("alice@example.com"));
         assert_eq!(env.source.as_deref(), Some("Personal Mail"));
         assert_eq!(env.folder.as_deref(), Some("Receipts"));
@@ -256,7 +257,7 @@ Body without separator";
 
         // A lead line exceeding 240 chars is not treated as an email intro block.
         let long_lead = format!("{}\n\n- **From:** lee@example.com\n\nBody", "x".repeat(250));
-        let parsed_long = extract_email_envelope(&long_lead, Some("email:abc:2"));
+        let parsed_long = extract_email_envelope(&long_lead, true);
         assert!(parsed_long.envelope.is_none());
         assert_eq!(parsed_long.body, long_lead);
         Ok(())

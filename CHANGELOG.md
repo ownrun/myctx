@@ -74,6 +74,8 @@
 - **The server remembers which mails, scans and files a document was imported from.** Before, the text of a conversation listed its mails in the line `Message-Keys`. You can now edit the text, remove the import key or detach a file, and the next import still adds no copy. The sync no longer adds a mail that is saved as a part of a conversation. To import one mail of a saved conversation answers with that conversation. New documents no longer have the lines `Message-Keys`, `Thread-ID` and `Source-ID`. Documents from before keep their text.
   - **`myctx db migrate` reads the old texts once. If there are sensitive mails or conversations, it needs the server key,** in `MYCTX_SERVER_KEY_FILE` or `MYCTX_SERVER_KEY` as the server has it. Without it, it says so and changes nothing. With Docker Compose, the `admin` service has the key since you [turned on encryption](docs/operations/secrets.md#turn-on-encryption).
   - The version before cannot read this. `myctx db revert` refuses if a conversation has no list in its text, so make a backup before the upgrade.
+- **You can edit the text of an imported mail, and the console still shows who sent it and when.** Both come from the database now and not from the text.
+- **An assistant can detach a sensitive file and change an import key like anything else in a record.** It needs an approval if the document is sensitive. Before, it had to ask you to do it. The original mail or scan stays protected.
 
 ### Upgrade from v0.2.0
 

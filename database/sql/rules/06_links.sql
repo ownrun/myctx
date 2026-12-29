@@ -84,17 +84,3 @@ END;
 $$;
 CREATE TRIGGER trg_record_links_from_archived BEFORE INSERT OR UPDATE OR DELETE ON context.record_links
 FOR EACH ROW EXECUTE FUNCTION context.trg_record_links_from_archived();
-
--- By its document the server knows that a file in Paperless or a mailbox is sensitive here. See
--- context._sensitive_with_keys.
-CREATE FUNCTION context.trg_keep_sensitive_attached() RETURNS trigger
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-BEGIN
-  IF context.is_assistant() AND EXISTS (SELECT FROM context.records WHERE id = OLD.to_id AND sensitive) THEN
-    RAISE EXCEPTION 'Only a person can detach a sensitive file' USING ERRCODE = '42501', DETAIL = 'person_required';
-  END IF;
-  RETURN OLD;
-END;
-$$;
-CREATE TRIGGER trg_keep_sensitive_attached BEFORE DELETE ON context.record_links
-FOR EACH ROW WHEN (old.relation = 'attachment') EXECUTE FUNCTION context.trg_keep_sensitive_attached();

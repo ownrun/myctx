@@ -65,7 +65,8 @@ INSERT INTO open VALUES
   ('context.embedding_work_record(uuid)'), ('context.find_record_by_key(text,text)'),
   ('context.later_match(uuid,tsquery)'),
   ('context.search_records(text,text,text,text,text[],boolean,integer,text,integer,boolean,boolean,text,text,integer)'), -- noqa: LT05
-  ('context.search(text,text,text[],boolean,integer,text,text)'), ('context.set_record_key(uuid,text)'),
+  ('context.search(text,text,text[],boolean,integer,text,text)'), ('context.set_import_key(uuid,text)'),
+  ('context.set_record_key(uuid,text)'),
   -- The server calls these with an identity or a claim of its own.
   ('context.assert_upload_publishable(uuid,text)'), ('context.lock_embedding_claim(uuid,uuid,text)'),
   ('context.note_upload_published(uuid,uuid)'),

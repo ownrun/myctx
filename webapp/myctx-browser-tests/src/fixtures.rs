@@ -320,6 +320,7 @@ pub fn document_detail(
         files: Vec::new(),
         contents: None,
         attached_to: Vec::new(),
+        mail: None,
     })
 }
 

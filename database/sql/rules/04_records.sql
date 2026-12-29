@@ -226,10 +226,11 @@ BEGIN
     RAISE EXCEPTION 'Only an owner can move, archive or restore a record'
       USING ERRCODE = '42501', DETAIL = 'owner_access_required';
   END IF;
-  -- An assistant can reach a sensitive record here only to archive or restore it.
-  IF context.is_assistant() AND pg_trigger_depth() = 1 AND NEW.external_key IS DISTINCT FROM OLD.external_key
-     AND NOT context.may_change(OLD.id) THEN
-    RAISE EXCEPTION 'Only a person can do this with a sensitive record' USING ERRCODE = '42501', DETAIL = 'person_required';
+  -- The row rules let an assistant reach a sensitive record here to archive or restore it. For its key it needs an
+  -- approval to edit.
+  IF context.is_assistant() AND pg_trigger_depth() = 1
+     AND NEW.external_key IS DISTINCT FROM OLD.external_key AND NOT context.may_edit(OLD.id) THEN
+    RAISE EXCEPTION 'permission denied: cannot change the import key of %', OLD.id USING ERRCODE = '42501';
   END IF;
   NEW.revision   := OLD.revision + 1;
   NEW.updated_by := context.acting_person();
@@ -303,6 +304,23 @@ END;
 $$;
 CREATE TRIGGER trg_records_plugin_key_guard BEFORE INSERT OR UPDATE ON context.records
 FOR EACH ROW EXECUTE FUNCTION context.trg_records_plugin_key_guard();
+
+-- Change or remove the import key of a document. An approval to edit is enough, and the row rules do not count it.
+CREATE FUNCTION context.set_import_key(p_id uuid, p_key text) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  v_archived timestamptz;
+BEGIN
+  SELECT archived_at INTO v_archived FROM context.records WHERE id = p_id AND kind = 'document' FOR NO KEY UPDATE;
+  IF NOT FOUND OR NOT context.may_edit(p_id) THEN
+    RAISE EXCEPTION 'permission denied: cannot change the import key of %', p_id USING ERRCODE = '42501';
+  ELSIF v_archived IS NOT NULL THEN
+    RAISE EXCEPTION 'The record is archived' USING ERRCODE = '23514', DETAIL = 'record_archived';
+  END IF;
+  UPDATE context.records SET external_key = p_key WHERE id = p_id;
+END;
+$$;
+GRANT EXECUTE ON FUNCTION context.set_import_key(uuid, text) TO myctx_user;
 
 -- Remember what a new document was imported from, even if somebody takes its key away later.
 CREATE FUNCTION context.trg_records_remember_key() RETURNS trigger
@@ -383,23 +401,6 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   WHERE i.record_id = p_id AND i.external_key LIKE 'email:%' AND context.may_edit(p_id)
 $$;
 GRANT EXECUTE ON FUNCTION context.mails_to_update(uuid) TO myctx_user;
-
--- By this key the server knows that a mail or a Paperless document is sensitive here. See
--- context._sensitive_with_keys. A move can change the key too, so this has no exception for other triggers.
-CREATE FUNCTION context.trg_keep_sensitive_key() RETURNS trigger
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-BEGIN
-  IF context.is_assistant() AND (OLD.sensitive OR EXISTS (
-    SELECT FROM context.record_links l JOIN context.records f ON f.id = l.to_id
-    WHERE l.from_id = OLD.id AND l.relation = 'attachment' AND f.sensitive)) THEN
-    RAISE EXCEPTION 'Only a person can change the import key of something sensitive' USING ERRCODE = '42501', DETAIL = 'person_required';
-  END IF;
-  RETURN NEW;
-END;
-$$;
-CREATE TRIGGER trg_keep_sensitive_key BEFORE UPDATE OF external_key ON context.records
-FOR EACH ROW WHEN (old.external_key IS DISTINCT FROM new.external_key)
-EXECUTE FUNCTION context.trg_keep_sensitive_key();
 
 -- The person who adds a record owns it. In the space of a circle it is shared with the circle.
 CREATE FUNCTION context.trg_records_after_insert_acl() RETURNS trigger

@@ -302,6 +302,26 @@ pub async fn on_demand_email(
     assert_eq!(json_arr(&imp_got2, "files")?.len(), 1);
     assert_eq!(json_arr(&imp_got2["links"], "outgoing")?.len(), 2);
 
+    // The console shows who sent it and when, whatever a person does with the text, also while it is sensitive.
+    let url = format!("/api/content/records/{imported_email_document_id}");
+    let shown = alice_web.get_json(&url).await?;
+    let sent =
+        json!({ "from": "USCIS <no-reply@uscis.dhs.gov>", "sent_at": "2026-12-12T10:15:00Z" });
+    assert_eq!(shown["mail"], sent);
+    let edit =
+        json!({ "expected_revision": shown["revision"], "body": "A note", "reason": "shorter" });
+    let edited = alice_web
+        .req_json(Method::PATCH, &url, Some(edit), StatusCode::OK)
+        .await?;
+    assert_eq!(edited["mail"], sent);
+    for sensitive in [true, false] {
+        alice_web
+            .set_sensitive(&imported_email_document_id, sensitive)
+            .await?;
+        assert_eq!(alice_web.get_json(&url).await?["mail"], sent);
+    }
+    assert_eq!(alice_web.get_json(&thread_url).await?["mail"], Value::Null);
+
     // 13.5 Archived skip
     env.tool_ok(
         alice_jwt,
