@@ -1282,9 +1282,9 @@ fn typed_handles_connector_ids_and_poll_interval_roundtrip() -> TestResult {
         Some(ExternalKey::try_new("paperless:abc:99")?)
     );
     let serialized_hit = serde_json::to_value(&paperless_hit)?;
-    assert!(serialized_hit["folder"].is_null());
-    assert!(serialized_hit["uid"].is_null());
-    assert!(serialized_hit["uidvalidity"].is_null());
+    assert_eq!(serialized_hit.get("folder"), None);
+    assert_eq!(serialized_hit.get("uid"), None);
+    assert_eq!(serialized_hit.get("uidvalidity"), None);
     assert_eq!(
         serde_json::from_value::<EmailFeedHitView>(serialized_hit.clone())?,
         paperless_hit
@@ -1450,7 +1450,7 @@ fn tightened_wire_payloads_views_and_query_structs_roundtrip() -> TestResult {
     assert_eq!(zero_status.folder, None);
     assert_eq!(zero_status.uidvalidity, None);
     let sent = serde_json::to_value(&zero_status)?;
-    assert!(sent["folder"].is_null() && sent["uidvalidity"].is_null());
+    assert_eq!((sent.get("folder"), sent.get("uidvalidity")), (None, None));
     assert_eq!(
         serde_json::from_value::<EmailFeedSourceStatusView>(sent)?,
         zero_status

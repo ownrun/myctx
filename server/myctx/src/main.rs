@@ -2,6 +2,7 @@
 //!
 //! Never knows: Requests and SQL.
 
+use std::io::Write as _;
 use std::net::SocketAddr;
 use std::time::Duration;
 
@@ -294,12 +295,16 @@ async fn cmd_sync_sources(args: SyncSourcesArgs) -> Result<()> {
         let (results, not_loaded) = myctx_server::sync_sources(args.user.as_deref()).await?;
         failed += not_loaded;
         if not_loaded > 0 {
-            println!("[FAIL] {not_loaded} source(s) could not be loaded, see the log");
+            writeln!(
+                std::io::stderr(),
+                "[FAIL] {not_loaded} source(s) could not be loaded, see the log"
+            )?;
         } else if results.is_empty() {
             println!("No enabled email sources found.");
         }
-        results.into_iter().for_each(|(src, res)| match res {
-            Ok(outcome) => println!(
+        results.into_iter().try_for_each(|(src, res)| match res {
+            Ok(outcome) => writeln!(
+                std::io::stdout(),
                 "[OK]   {} ({}): {} imported, {} attachment(s), {} fetched, {} filtered",
                 outcome.source_name,
                 outcome.owner_role,
@@ -310,9 +315,14 @@ async fn cmd_sync_sources(args: SyncSourcesArgs) -> Result<()> {
             ),
             Err(err) => {
                 failed += 1;
-                println!("[FAIL] {} ({}): {err}", src.name, src.owner_user_id);
+                writeln!(
+                    std::io::stderr(),
+                    "[FAIL] {} ({}): {err}",
+                    src.name,
+                    src.owner_user_id
+                )
             }
-        });
+        })?;
     }
 
     if failed > 0 {

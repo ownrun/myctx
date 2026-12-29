@@ -579,9 +579,17 @@ pub struct EmailFeedSourceStatusView {
     pub source_name: String,
     #[serde(default)]
     pub kind: SourceKindWire,
-    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_blank_as_none"
+    )]
     pub folder: Option<ImapFolder>,
-    #[serde(default, deserialize_with = "deserialize_opt_zero_as_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_zero_as_none"
+    )]
     pub uidvalidity: Option<ImapUidValidity>,
     pub ok: bool,
     #[serde(default)]
@@ -634,11 +642,23 @@ pub struct EmailFeedHitView {
     pub source_name: String,
     #[serde(default)]
     pub kind: SourceKindWire,
-    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_blank_as_none"
+    )]
     pub folder: Option<ImapFolder>,
-    #[serde(default, deserialize_with = "deserialize_opt_zero_as_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_zero_as_none"
+    )]
     pub uidvalidity: Option<ImapUidValidity>,
-    #[serde(default, deserialize_with = "deserialize_opt_zero_as_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_zero_as_none"
+    )]
     pub uid: Option<ImapUid>,
     #[serde(default)]
     pub from: String,
