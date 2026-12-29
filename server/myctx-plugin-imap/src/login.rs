@@ -25,18 +25,3 @@ pub fn validate(login: &MailLogin) -> Result<(), PluginError> {
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn debug_shows_no_password() {
-        let login = MailLogin {
-            username: "alice@example.org".to_string(),
-            password: "super-secret-value".to_string(),
-        };
-        let shown = format!("{login:?}");
-        assert!(shown.contains("alice@example.org") && !shown.contains("super-secret-value"));
-    }
-}

@@ -53,7 +53,7 @@ struct MailPlace {
     before_uid: ImapUid,
 }
 
-/// What nearly every call needs, in the types of this crate.
+/// What nearly every call needs.
 fn open(connection: &Connection<'_>) -> Result<(MailSettings, MailLogin), PluginError> {
     Ok((connection.settings()?, connection.login.read()?))
 }

@@ -257,6 +257,7 @@ impl From<Error> for PluginError {
 
 #[cfg(test)]
 mod tests {
+    use myctx_types::BitwardenLogin;
     use serde_json::json;
 
     use super::*;
@@ -288,13 +289,26 @@ mod tests {
         assert!(explain(Error::Stopped).contains("Temporarily"));
     }
 
+    /// The database has keys with these names. Without its device, a key would sign in as a new device.
+    #[test]
+    fn a_key_that_was_saved_before_stays_the_same() -> anyhow::Result<()> {
+        let saved = r#"{"email":"alice@example.com","client_id":"user.00000000-0000-4000-8000-000000000001","client_secret":"SECRET","device":"00000000-0000-7000-8000-000000000002"}"#;
+        let login = SavedLogin::from_json(zeroize::Zeroizing::new(saved.as_bytes().to_vec()));
+        assert_eq!(
+            BitwardenPlugin.check_login(&login)?.as_json(),
+            saved.as_bytes()
+        );
+        Ok(())
+    }
+
     #[test]
     fn a_saved_key_keeps_its_device_and_its_account() -> anyhow::Result<()> {
         let entered = |email: &str| {
-            SavedLogin::of(&json!({
-                "email": email, "client_secret": " SECRET ",
-                "client_id": "user.00000000-0000-4000-8000-000000000001",
-            }))
+            SavedLogin::of(&BitwardenLogin {
+                email: email.to_owned(),
+                client_id: "user.00000000-0000-4000-8000-000000000001".to_owned(),
+                client_secret: " SECRET ".to_owned(),
+            })
         };
         let saved = BitwardenPlugin.check_login(&entered(" Alice@Example.com ")?)?;
         let again = BitwardenPlugin.check_login(&saved)?;

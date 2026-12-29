@@ -39,7 +39,7 @@ impl PaperlessPlugin {
     }
 }
 
-/// What every call needs, in the types of this crate.
+/// What every call needs.
 fn open(connection: &Connection<'_>) -> Result<(PaperlessSettings, PaperlessLogin), PluginError> {
     Ok((connection.settings()?, connection.login.read()?))
 }

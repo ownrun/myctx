@@ -19,14 +19,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn debug_shows_no_token() {
-        let login = PaperlessLogin {
-            api_token: "plx-secret-token".to_string(),
-        };
-        assert!(!format!("{login:?}").contains("plx-secret-token"));
-    }
-
-    #[test]
     fn a_token_must_be_one_line_of_text() {
         let check = |token: &str| {
             validate(&PaperlessLogin {
