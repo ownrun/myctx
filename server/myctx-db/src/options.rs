@@ -51,7 +51,7 @@ pub struct QuotaOptions {
     pub limits_files: bool,
 }
 
-/// The same address works in `psql` and in `sqlx`:
+/// Makes an address for `psql` work in `sqlx`. [`check_login`] then says which ones are refused.
 /// 1. Strips `sslrootcert=system` (used by `libpq`, rejected by `sqlx` + `rustls-webpki`).
 /// 2. Gives the address of a Unix socket, `postgres(ql)://<user>[:<pass>]@/<db>?...host=/...`, a host, because
 ///    `url::Url` refuses a login without one. `sqlx` then uses the socket from the setting.
@@ -92,7 +92,7 @@ fn check_login(url: &SecretText) -> Result<(), UnclearDatabaseUrl> {
         .filter_map(|setting| setting.split('=').next())
         .any(|name| {
             let name = percent_decode_str(name).decode_utf8_lossy();
-            name.to_lowercase().contains("password")
+            name.to_lowercase().ends_with("password")
         });
     if has_password || after_login.contains('@') || address.contains(['\t', '\n', '\r']) {
         return Err(UnclearDatabaseUrl);
@@ -163,6 +163,10 @@ mod tests {
     #[case::a_name_with_an_at_sign_after_the_host(
         "postgresql://db.example:5432?user=alice%40example.com&dbname=context",
         "postgresql://db.example:5432?user=alice%40example.com&dbname=context"
+    )]
+    #[case::a_setting_about_passwords(
+        "postgresql://db.example/context?options[password_encryption]=scram-sha-256",
+        "postgresql://db.example/context?options[password_encryption]=scram-sha-256"
     )]
     #[case::at_signs_in_the_login(
         "postgresql://alice@example.com:p@ss@db.example/context",
