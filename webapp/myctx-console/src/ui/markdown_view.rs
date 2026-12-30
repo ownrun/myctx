@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use leptos::ev;
 use leptos::prelude::*;
 use myctx_markdown::{
-    BlockNode, ConsoleLinks, HeadingLevel, InlineNode, LinkTarget, parse_markdown_with,
+    BlockNode, ConsoleLinks, HeadingLevel, InlineNode, Limits, LinkTarget, parse_markdown_with,
 };
 use url::{Origin, Url};
 
@@ -18,7 +18,7 @@ pub(crate) fn read_markdown(text: &str) -> Vec<BlockNode> {
         .and_then(|window| window.location().origin().ok())
         .and_then(|address| Url::parse(&address).ok())
         .map_or_else(Origin::new_opaque, |address| address.origin());
-    parse_markdown_with(text, &ConsoleLinks { origin, own_link })
+    parse_markdown_with(text, &ConsoleLinks { origin, own_link }, Limits::default())
 }
 
 /// Only its pages can be links to this console, and only with what the console knows. All else, such
@@ -433,7 +433,7 @@ mod tests {
         let console = console()?;
         let is_text = |text: &str| {
             matches!(
-                parse_markdown_with(text, &console).as_slice(),
+                parse_markdown_with(text, &console, Limits::default()).as_slice(),
                 [BlockNode::Paragraph(nodes)]
                     if matches!(nodes.as_slice(), [InlineNode::Text(_), InlineNode::Address(_)])
             )
@@ -485,7 +485,7 @@ mod tests {
                     children: vec![InlineNode::Text("Old files".to_string())],
                 };
                 assert_eq!(
-                    parse_markdown_with(&text, &console),
+                    parse_markdown_with(&text, &console, Limits::default()),
                     [BlockNode::Paragraph(vec![link])]
                 );
             });
@@ -497,6 +497,7 @@ mod tests {
         let blocks = parse_markdown_with(
             "Intro paragraph\n\n## Section A\n\nBody A\n\n### Sub A1\n\nBody A1\n\n## Section B\n\nBody B\n",
             &console()?,
+            Limits::default(),
         );
         let sections = group_collapsible_sections(blocks);
         assert_eq!(sections.len(), 3);

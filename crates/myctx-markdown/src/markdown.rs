@@ -7,15 +7,29 @@ use pulldown_cmark::{CodeBlockKind, Event, LinkType, OffsetIter, Options, Parser
 use crate::links::{ConsoleLinks, LinkTarget, address_beside, label_misleads, safe_link};
 use crate::web_addresses::mark_web_addresses;
 
-/// Reading and drawing nested parts is recursive, and the parser has no limit of its own. What is
-/// nested deeper is shown as it was written.
-const MAX_NESTING_DEPTH: usize = 8;
+/// How much of a text is read. What is over a limit still shows, but as it was written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    /// How deep quotes and lists can be in each other, and also bold text, links and the like. Each
+    /// level needs room on the stack, so a much higher number can stop the program.
+    pub nesting_depth: usize,
+    /// How many characters of a `data:` address show. A picture inside a text can have millions. The
+    /// number of the others shows too.
+    pub data_chars: usize,
+    /// How many lines without an empty line between them can have links. The parser needs quadratic
+    /// time for the lines of a link title.
+    pub lines_with_links: usize,
+}
 
-/// How much of a `data:` address shows.
-const MAX_DATA_CHARS: usize = 100;
-
-/// The parser needs quadratic time for the lines of a link title.
-const MAX_LINES_WITH_LINKS: usize = 5_000;
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            nesting_depth: 8,
+            data_chars: 100,
+            lines_with_links: 5_000,
+        }
+    }
+}
 
 pub(crate) const OPTIONS: Options = Options::ENABLE_TABLES.union(Options::ENABLE_STRIKETHROUGH);
 
@@ -75,9 +89,9 @@ pub enum BlockNode {
 /// Reads a Markdown text into parts that are safe to show. HTML in it stays text, images become
 /// text, and a link that is not allowed leaves only its label. A label that shows another address
 /// than the link opens is no link either, and the real address comes after it.
-pub fn parse_markdown_with(text: &str, console: &ConsoleLinks) -> Vec<BlockNode> {
+pub fn parse_markdown_with(text: &str, console: &ConsoleLinks, limits: Limits) -> Vec<BlockNode> {
     // shortcut: also stops a table or list that long with links, remove it when the parser is fixed.
-    if has_endless_links(text) {
+    if has_endless_links(text, limits.lines_with_links) {
         return vec![BlockNode::Code {
             lang: String::new(),
             code: text.to_string(),
@@ -90,6 +104,7 @@ pub fn parse_markdown_with(text: &str, console: &ConsoleLinks) -> Vec<BlockNode>
             .into_offset_iter()
             .peekable(),
         console,
+        limits,
         used_slugs: HashMap::new(),
         shown: 0,
     };
@@ -100,6 +115,7 @@ struct Reader<'a> {
     text: &'a str,
     events: Peekable<OffsetIter<'a>>,
     console: &'a ConsoleLinks,
+    limits: Limits,
     used_slugs: HashMap<String, usize>,
     /// Where the part of the text ends that is read and shown.
     shown: usize,
@@ -189,7 +205,9 @@ impl Reader<'_> {
             }
             Event::Start(Tag::Heading { level, .. }) => self.heading(level, depth),
             Event::Start(Tag::CodeBlock(kind)) => self.code(&kind),
-            Event::Start(Tag::BlockQuote(_) | Tag::List(_)) if depth == MAX_NESTING_DEPTH => {
+            Event::Start(Tag::BlockQuote(_) | Tag::List(_))
+                if depth == self.limits.nesting_depth =>
+            {
                 BlockNode::Paragraph(vec![InlineNode::Text(
                     self.skip_to_end(range.clone()).to_string(),
                 )])
@@ -301,7 +319,7 @@ impl Reader<'_> {
             Event::Code(code) => out.push(InlineNode::Code(code.into_string())),
             Event::SoftBreak => push_text(out, " "),
             Event::HardBreak => out.push(InlineNode::LineBreak),
-            Event::Start(_) if depth == MAX_NESTING_DEPTH => {
+            Event::Start(_) if depth == self.limits.nesting_depth => {
                 push_text(out, self.skip_to_end(range.clone()));
             }
             Event::Start(Tag::Strong) => {
@@ -323,7 +341,7 @@ impl Reader<'_> {
                     "" => push_text(out, "[Image]"),
                     name => push_text(out, &format!("[Image: {name}]")),
                 }
-                push_address(out, &dest_url);
+                self.push_address(out, &dest_url);
                 push_title(out, link_type, &title);
             }
             Event::Start(Tag::Link {
@@ -370,10 +388,28 @@ impl Reader<'_> {
             None => {
                 out.extend(label);
                 if shown != address {
-                    push_address(out, &address);
+                    self.push_address(out, &address);
                 }
             }
         }
+    }
+
+    fn push_address(&self, out: &mut Vec<InlineNode>, address: &str) {
+        if address.is_empty() {
+            return;
+        }
+        let end = address
+            .char_indices()
+            .nth(self.limits.data_chars)
+            .map(|(at, _)| at);
+        let shown = match end {
+            Some(end) if address.starts_with("data:") => {
+                let left = address[end..].chars().count();
+                format!("{}... and {left} more characters", &address[..end])
+            }
+            _ => address.to_string(),
+        };
+        out.push(InlineNode::Address(shown));
     }
 
     /// Skips the open part without recursion, and gives it as it was written. Only a bare web address
@@ -433,28 +469,12 @@ fn push_title(out: &mut Vec<InlineNode>, link_type: LinkType, title: &str) {
     }
 }
 
-/// Does the text have links in very many lines without an empty line between them?
-fn has_endless_links(text: &str) -> bool {
+/// Does the text have links in more than `most` lines without an empty line between them?
+fn has_endless_links(text: &str, most: usize) -> bool {
     let lines: Vec<&str> = text.lines().collect();
-    lines.split(|line| line.trim().is_empty()).any(|block| {
-        block.len() > MAX_LINES_WITH_LINKS && block.iter().any(|line| line.contains("]("))
-    })
-}
-
-fn push_address(out: &mut Vec<InlineNode>, address: &str) {
-    if address.is_empty() {
-        return;
-    }
-    // A picture inside the text can have millions of characters.
-    let end = address.char_indices().nth(MAX_DATA_CHARS).map(|(at, _)| at);
-    let shown = match end {
-        Some(end) if address.starts_with("data:") => {
-            let left = address[end..].chars().count();
-            format!("{}... and {left} more characters", &address[..end])
-        }
-        _ => address.to_string(),
-    };
-    out.push(InlineNode::Address(shown));
+    lines
+        .split(|line| line.trim().is_empty())
+        .any(|block| block.len() > most && block.iter().any(|line| line.contains("](")))
 }
 
 fn push_text(out: &mut Vec<InlineNode>, text: &str) {
@@ -530,7 +550,7 @@ mod tests {
     }
 
     fn parse_markdown(src: &str) -> Vec<BlockNode> {
-        parse_markdown_with(src, &console(only_space))
+        parse_markdown_with(src, &console(only_space), Limits::default())
     }
 
     fn parse_inlines(src: &str) -> Vec<InlineNode> {
@@ -784,6 +804,7 @@ print(1)
         let parsed = parse_markdown_with(
             "[ok](/?tab=docs) and [blocked](/?tab=other)",
             &console(only_docs),
+            Limits::default(),
         );
         assert!(matches!(
             parsed.first(),
@@ -1035,7 +1056,7 @@ print(1)
 
     #[test]
     fn a_link_title_with_very_many_lines_is_shown_as_written() {
-        let lines = "x\n".repeat(MAX_LINES_WITH_LINKS);
+        let lines = "x\n".repeat(Limits::default().lines_with_links);
         let hostile = format!("[a](https://example.com \"{lines}\")");
         assert_eq!(
             parse_markdown(&hostile),
@@ -1046,6 +1067,41 @@ print(1)
         );
         let apart = format!("[a](https://example.com/)\n\n{lines}");
         assert_eq!(parse_markdown(&apart).len(), 2);
+    }
+
+    #[test]
+    fn the_caller_can_change_the_limits() {
+        let read = |source: &str, limits| parse_markdown_with(source, &console(only_space), limits);
+        let shown = |source: &str, limits| format!("{:?}", read(source, limits));
+        let normal = Limits::default();
+
+        let flat = Limits {
+            nesting_depth: 1,
+            ..normal
+        };
+        assert!(!shown("> > a", normal).contains("> a"));
+        assert!(shown("> > a", flat).contains("> a"));
+
+        let short = Limits {
+            data_chars: 6,
+            ..normal
+        };
+        let picture = "![a](data:abcdef)";
+        assert!(shown(picture, normal).contains("data:abcdef"));
+        assert!(shown(picture, short).contains("data:a... and 5 more characters"));
+
+        let few = Limits {
+            lines_with_links: 2,
+            ..normal
+        };
+        let three = "[a](/?space=a)\nb\nc";
+        assert!(matches!(
+            read(three, normal).as_slice(),
+            [BlockNode::Paragraph(_)]
+        ));
+        assert!(
+            matches!(read(three, few).as_slice(), [BlockNode::Code { code, .. }] if code == three)
+        );
     }
 
     #[test]
@@ -1272,19 +1328,19 @@ print(1)
             .map(|level| format!("{}- level {level}\n", "  ".repeat(level)))
             .collect();
         let blocks = parse_markdown(&format!("{list}\nafter"));
-        assert_eq!(depth_of(&blocks), MAX_NESTING_DEPTH);
+        assert_eq!(depth_of(&blocks), Limits::default().nesting_depth);
         assert!(format!("{blocks:?}").contains("- level 11"));
         assert_eq!(blocks.last(), Some(&paragraph(vec![text("after")])));
 
         let quotes = parse_markdown(&format!("{}leaf", "> ".repeat(100_000)));
-        assert_eq!(depth_of(&quotes), MAX_NESTING_DEPTH);
+        assert_eq!(depth_of(&quotes), Limits::default().nesting_depth);
 
         let stars = format!("{}leaf{} after", "*a ".repeat(20), " b*".repeat(20));
         let inlines = parse_inlines(&stars);
         assert_eq!(inlines.last(), Some(&text(" after")));
         assert_eq!(
             plain_text(&inlines).matches('*').count(),
-            2 * (20 - MAX_NESTING_DEPTH)
+            2 * (20 - Limits::default().nesting_depth)
         );
     }
 }
