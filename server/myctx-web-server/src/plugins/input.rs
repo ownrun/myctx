@@ -5,7 +5,7 @@ use myctx_plugin_host::store::{LoginChange, PluginChange};
 use myctx_plugin_host::sync::{EmailFeedRequest, ImportOptions, ImportRequest};
 use myctx_plugin_host::{Connections, Login, service_error};
 use myctx_records::imports::ImportLink;
-use myctx_types::{AuditReason, ImapFolder, PaperlessLogin, PluginKind, Tag};
+use myctx_types::{AuditReason, ImapFolder, PluginKind, Tag};
 
 use crate::options::PluginDefaults;
 
@@ -126,22 +126,13 @@ pub fn parse_plugin_payload(
                 Some(login.username.clone()),
             )
         }
-        PluginForm::Paperless {
-            settings,
-            login: entered,
-        } => {
-            // A copy, so that both are wiped.
-            let login = PaperlessLogin {
-                api_token: entered.api_token.trim().to_owned(),
-            };
-            (
-                PluginKind::Paperless,
-                serde_json::to_value(settings),
-                Login::of(&login),
-                !login.api_token.is_empty(),
-                None,
-            )
-        }
+        PluginForm::Paperless { settings, login } => (
+            PluginKind::Paperless,
+            serde_json::to_value(settings),
+            Login::of(&login),
+            !login.api_token.as_ref().expose().is_empty(),
+            None,
+        ),
         PluginForm::Bitwarden { settings, login } => (
             PluginKind::Bitwarden,
             serde_json::to_value(settings),

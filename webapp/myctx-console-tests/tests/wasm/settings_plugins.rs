@@ -182,7 +182,7 @@ async fn plugins_settings_consumes_draft_setup_link_connects_paperless_ngx_and_d
     let PluginForm::Paperless { settings, login } = payload.system else {
         anyhow::bail!("expected a Paperless server");
     };
-    assert_eq!(login.api_token, "pl-secret-token");
+    assert_eq!(login.api_token.as_ref().expose(), "pl-secret-token");
     assert_eq!(settings.base_url, "https://paperless.example.com");
     assert_eq!(settings.default_tags, ["paperless"]);
     assert!(!settings.save_pdf);

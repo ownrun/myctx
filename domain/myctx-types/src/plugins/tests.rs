@@ -303,10 +303,12 @@ fn saved_settings_and_logins_keep_their_names() -> anyhow::Result<()> {
         serde_json::to_string(&serde_json::from_str::<MailLogin>(login)?)?,
         login
     );
-    let login = r#"{"api_token":"t"}"#;
+    // Spaces around a token are not a part of it.
     assert_eq!(
-        serde_json::to_string(&serde_json::from_str::<PaperlessLogin>(login)?)?,
-        login
+        serde_json::to_string(&serde_json::from_str::<PaperlessLogin>(
+            r#"{"api_token":" t\n"}"#
+        )?)?,
+        r#"{"api_token":"t"}"#
     );
     // Spaces around the two halves of a key are not a part of it.
     let login = r#"{"email":"alice@example.com","client_id":" i ","client_secret":"s\n"}"#;
@@ -362,7 +364,7 @@ fn a_login_shows_no_secret() {
     let shown = format!("{mail:?}");
     assert!(shown.contains("alice@example.com") && !shown.contains("secret-password"));
     let paperless = PaperlessLogin {
-        api_token: "secret-token".to_owned(),
+        api_token: PaperlessToken::new("secret-token".into()),
     };
     assert!(!format!("{paperless:?}").contains("secret-token"));
     let bitwarden = BitwardenLogin {

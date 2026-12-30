@@ -9,7 +9,8 @@ use myctx_console_api::plugins::{
 };
 use myctx_types::{
     ImapFolder, ImapFolderError, MailLogin, MailPassword, MailSettings, PaperlessLogin,
-    PaperlessSettings, PluginName, PluginNameError, PluginUuid, SenderRule, Tag, TagError,
+    PaperlessSettings, PaperlessToken, PluginName, PluginNameError, PluginUuid, SenderRule, Tag,
+    TagError,
 };
 use strum::VariantArray;
 use url::Url;
@@ -551,7 +552,7 @@ pub fn build_paperless_payload(
                 sync_mode: SyncModeWire::Manual,
             },
             login: PaperlessLogin {
-                api_token: api_token.to_string(),
+                api_token: PaperlessToken::new(api_token.into()),
             },
         },
     })

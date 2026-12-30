@@ -1,7 +1,6 @@
-use std::fmt;
-
+use myctx_secret::SecretText;
+use nutype::nutype;
 use serde::{Deserialize, Serialize};
-use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use super::SyncMode;
 
@@ -20,18 +19,19 @@ pub struct PaperlessSettings {
     pub sync_mode: SyncMode,
 }
 
-/// The login of one Paperless-ngx server. It is wiped, and the token is never shown.
-#[derive(Clone, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
-pub struct PaperlessLogin {
-    pub api_token: String,
-}
+/// Empty if a person changes a connection and keeps its saved token.
+#[nutype(
+    sanitize(with = |token: SecretText| token.expose().trim().into()),
+    derive(Debug, Clone, AsRef, Deserialize)
+)]
+pub struct PaperlessToken(SecretText);
 
-impl fmt::Debug for PaperlessLogin {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("PaperlessLogin")
-            .field("api_token", &"[REDACTED]")
-            .finish()
-    }
+/// The login of one Paperless-ngx server.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PaperlessLogin {
+    // The console sends it to the server, and the server seals the login as JSON.
+    #[serde(serialize_with = "myctx_secret::expose_in_json")]
+    pub api_token: PaperlessToken,
 }
 
 fn default_tags() -> Vec<String> {

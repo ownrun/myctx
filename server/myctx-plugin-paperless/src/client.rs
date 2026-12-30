@@ -384,11 +384,10 @@ fn names_or_empty(
 
 fn build_auth_header(creds: &PaperlessLogin) -> Result<HeaderValue, PluginError> {
     validate(creds)?;
-    let mut val = HeaderValue::from_str(&format!("Token {}", creds.api_token.trim())).map_err(
-        |_invalid| {
+    let mut val = HeaderValue::from_str(&format!("Token {}", creds.api_token.as_ref().expose()))
+        .map_err(|_invalid| {
             PluginError::Invalid("Paperless API token contains invalid HTTP header bytes.".into())
-        },
-    )?;
+        })?;
     val.set_sensitive(true);
     Ok(val)
 }
@@ -590,7 +589,7 @@ fn extract_content_disposition_filename(header_val: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use myctx_types::{DocumentTitle, PluginUuid, SyncMode};
+    use myctx_types::{DocumentTitle, PaperlessToken, PluginUuid, SyncMode};
 
     use super::*;
     use crate::draft::prepare_paperless_document_for_import;
@@ -634,7 +633,7 @@ mod tests {
         let cfg: PaperlessSettings =
             serde_json::from_value(serde_json::json!({ "base_url": base_url }))?;
         let creds = PaperlessLogin {
-            api_token: "example-token".into(),
+            api_token: PaperlessToken::new("example-token".into()),
         };
         let allow = ["127.0.0.1".parse::<Host>()?];
         let second = PaperlessPlace {
@@ -686,7 +685,7 @@ mod tests {
         let cfg: PaperlessSettings =
             serde_json::from_value(serde_json::json!({ "base_url": base_url }))?;
         let creds = PaperlessLogin {
-            api_token: "example-token".into(),
+            api_token: PaperlessToken::new("example-token".into()),
         };
         let allow = ["127.0.0.1".parse::<Host>()?];
         let transport = LivePaperlessTransport;
@@ -718,7 +717,7 @@ mod tests {
                 "base_url": base_url, "include_tags": ["missing"]
             }))?;
             let creds = PaperlessLogin {
-                api_token: "example-token".into(),
+                api_token: PaperlessToken::new("example-token".into()),
             };
             let allow = ["127.0.0.1".parse::<Host>()?];
             assert!(matches!(
@@ -754,7 +753,7 @@ mod tests {
         let mut cfg: PaperlessSettings =
             serde_json::from_value(serde_json::json!({ "base_url": base_url }))?;
         let creds = PaperlessLogin {
-            api_token: "example-token".into(),
+            api_token: PaperlessToken::new("example-token".into()),
         };
         let allow = ["127.0.0.1".parse::<Host>()?];
         let transport = LivePaperlessTransport;
@@ -863,7 +862,7 @@ mod tests {
             sync_mode: SyncMode::Manual,
         };
         let creds = PaperlessLogin {
-            api_token: "secret-paperless-tok".to_string(),
+            api_token: PaperlessToken::new("secret-paperless-tok".into()),
         };
         let allow = vec!["127.0.0.1".parse::<Host>()?];
 
@@ -961,7 +960,7 @@ mod tests {
 
         // 6. Wrong token returns clean 401 error without leaking token
         let bad_creds = PaperlessLogin {
-            api_token: "wrong-token-value".to_string(),
+            api_token: PaperlessToken::new("wrong-token-value".into()),
         };
         let auth_err = transport.test_connection(&cfg, &bad_creds, &allow).await;
         let Err(err) = auth_err else {

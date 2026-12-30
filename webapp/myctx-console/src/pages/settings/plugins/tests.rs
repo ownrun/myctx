@@ -308,7 +308,7 @@ fn imap_and_paperless_payload_builders_enforce_rules_and_redact_debug() -> anyho
     assert_eq!(settings.default_tags, vec!["paperless"]);
     assert_eq!(settings.include_tags, vec!["tax", "medical"]);
     assert!(settings.save_pdf);
-    assert_eq!(login.api_token, "super-secret-pl-token");
+    assert_eq!(login.api_token.as_ref().expose(), "super-secret-pl-token");
 
     // Paperless edit with URL change requires re-entering API token.
     let pl_url_changed = PaperlessFormInput {

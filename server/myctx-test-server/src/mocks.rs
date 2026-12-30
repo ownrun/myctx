@@ -652,7 +652,7 @@ pub struct MockPaperlessTransport;
 
 fn check_paperless_token(creds: &PaperlessLogin) -> Result<(), PluginError> {
     connects();
-    if creds.api_token != "pl-test-token-secret" {
+    if creds.api_token.as_ref().expose() != "pl-test-token-secret" {
         return Err(PluginError::unavailable(
             Reason::LoginRefused,
             "Invalid Paperless API token.",
