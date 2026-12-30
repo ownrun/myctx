@@ -64,6 +64,10 @@ pub enum S3Error {
     #[error("S3 object not found: {key}")]
     NotFound { key: String },
 
+    /// Nothing was sent to S3.
+    #[error("S3 key {key} does not belong to a file of this store")]
+    OtherKey { key: String },
+
     #[error("S3 precondition failed (HTTP {status}, code={code}): {message}")]
     PreconditionFailed {
         status: u16,
@@ -137,6 +141,7 @@ impl S3Error {
             }
             Self::Transport(err) => err.is_timeout() || err.is_connect() || err.is_request(),
             Self::NotFound { .. }
+            | Self::OtherKey { .. }
             | Self::PreconditionFailed { .. }
             | Self::RangeNotSatisfiable { .. }
             | Self::Protocol(_)

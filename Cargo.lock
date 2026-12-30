@@ -3729,7 +3729,6 @@ dependencies = [
 name = "myctx-web-server"
 version = "0.2.0"
 dependencies = [
- "age",
  "anyhow",
  "axum",
  "base64 0.23.1",
@@ -3742,7 +3741,6 @@ dependencies = [
  "http-range-header",
  "jiff",
  "myctx-access",
- "myctx-age-keys",
  "myctx-blobs",
  "myctx-caller",
  "myctx-console-api",

@@ -46,7 +46,8 @@ pub async fn cmd_s3_qualify(args: S3QualifyArgs) -> Result<()> {
         &bundle.credentials,
         &probe_prefix,
     )
-    .await?;
+    .await
+    .with_context(|| format!("failed qualifying store {:?}", bundle.store_name))?;
     println!(
         "{}",
         serde_json::to_string_pretty(&serde_json::json!({

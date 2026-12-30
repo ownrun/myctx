@@ -310,18 +310,18 @@ impl S3EncryptedBlobStore {
     }
 }
 
-/// Cleaning up needs no key of the store.
+/// Cleaning up needs no key of the store. Both refuse an `s3_key` that is not of a file of this store.
 impl S3EncryptedGcStore {
     /// Drop an unfinished upload and its parts. Succeeds if S3 no longer knows it.
     pub async fn abort_upload(&self, s3_key: &str, s3_upload_id: &str) -> Result<(), S3Error> {
         self.s3_client()
-            .abort_multipart_upload(s3_key, s3_upload_id)
+            .abort_multipart_upload(self.file_key(s3_key)?, s3_upload_id)
             .await
     }
 
     /// Delete the object of an upload. The caller must know that nothing refers to it.
     pub async fn delete_uploaded_object(&self, s3_key: &str) -> Result<(), S3Error> {
-        self.s3_client().delete_object(s3_key).await
+        self.s3_client().delete_object(self.file_key(s3_key)?).await
     }
 }
 

@@ -544,7 +544,8 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         // Create two non-terminal gen-1 `mcp.blob_uploads` rows:
         // (a) `open` with a live S3 multipart upload on `mock_b2`
         let open_size = 6 * 1024 * 1024;
-        let framing = MultipartFraming::compute(open_size, 5, s3_b2_g12.options())?;
+        let options = s3_b2_g12.options();
+        let framing = MultipartFraming::compute(open_size, options.chunks_per_part, options)?;
         let open_upload = s3_b2_g12.new_upload(&framing)?;
         let open_mpu_id = s3_b2_g12.start_upload(&open_upload).await?;
         assert_eq!(mock_b2.active_multipart_uploads(), 1);

@@ -870,6 +870,18 @@ impl S3EncryptedGcStore {
         blobs_list_prefix_for(&self.connection)
     }
 
+    /// `key`, if it is the key of a file of this store. Never a key of `<prefix>/keys/`.
+    pub(crate) fn file_key<'a>(&self, key: &'a str) -> Result<&'a str, S3Error> {
+        key.rsplit('/')
+            .next()
+            .and_then(|id| id.parse::<BlobId>().ok())
+            .filter(|id| self.connection.blob_object_key(*id) == key)
+            .map(|_own| key)
+            .ok_or_else(|| S3Error::OtherKey {
+                key: key.to_string(),
+            })
+    }
+
     pub(crate) fn s3_client(&self) -> &S3Client {
         &self.client
     }

@@ -235,7 +235,7 @@ async fn check_postgres_and_rls(config: &Config) -> DoctorCheck {
 /// - `LocalEncrypted`: verifies `root`, `keys/`, `blobs/`, `.tmp/` exist as non-symlink `0700`
 ///   dirs, no `sha256` artifact, valid `.myctx-store` (`store_id` match; warns on
 ///   `initial_store_name` mismatch), lists `keys/gen-*.age`, eagerly decrypts & commitment-verifies every
-///   allowlisted generation (immediately zeroizing KEKs), and warns on unlisted/out-of-range
+///   allowlisted generation (the keys are wiped when the check of the store ends), and warns on unlisted/out-of-range
 ///   `gen-*.age`.
 /// - `S3Encrypted`: executes `ListObjectsV2` on `<prefix>/keys/`,
 ///   eagerly decrypts & verifies every generation against its SHA-256 commitment, and warns on

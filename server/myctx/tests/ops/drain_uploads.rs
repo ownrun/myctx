@@ -60,8 +60,8 @@ allow_insecure_http = true
             .fetch_one(&db.admin)
             .await?)
         };
-        let key = "prod/blobs/unpublished";
-        let published_key = "prod/blobs/published";
+        let key = "prod/blobs/00/01/01890000-0000-7000-8000-000000000001";
+        let published_key = "prod/blobs/00/02/01890000-0000-7000-8000-000000000002";
         let published = add_upload(published_key, "published").await?;
         let unpublished = add_upload(key, "completing").await?;
 
