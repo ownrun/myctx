@@ -110,11 +110,28 @@ impl LocalPlaintextBlobStore {
             // Refuses the link. `ensure_dir_0700` would follow it and change its target.
             SafeDir::open_root(&root, true)?;
         }
+        let missing = root
+            .ancestors()
+            .take_while(|dir| !dir.as_os_str().is_empty() && !dir.exists())
+            .count();
         ensure_dir_0700(&root)?;
+        root.ancestors()
+            .take(missing)
+            .try_for_each(|dir| match sync_parent(dir) {
+                // Creating a folder there needs fewer rights than opening it for the sync.
+                Err(error) if error.kind() == ErrorKind::PermissionDenied => {
+                    tracing::warn!(path = %dir.display(), %error, "cannot sync the parent of a new folder");
+                    Ok(())
+                }
+                synced => synced
+                    .map_err(|err| DirError::io("syncing the parent of directory", dir, err)),
+            })?;
         let root_dir = SafeDir::open_root(&root, true)?;
         ensure_dir_0700(&root.join("sha256"))?;
         let tmp_dir = root.join(".tmp");
         ensure_dir_0700(&tmp_dir)?;
+        // Also if the folders were there: an earlier start may have ended before this.
+        sync_dir(&root).map_err(|err| DirError::io("syncing directory", &root, err))?;
         sweep_stale_tmp_parts(&tmp_dir, STALE_PART_MAX_AGE)?;
         Ok(Self {
             root,
@@ -598,14 +615,7 @@ impl BlobStoreGc for LocalPlaintextBlobStore {
 }
 
 fn ensure_dir_0700(path: &Path) -> Result<(), DirError> {
-    let missing = path
-        .ancestors()
-        .take_while(|dir| !dir.as_os_str().is_empty() && !dir.exists())
-        .count();
     fs::create_dir_all(path).map_err(|err| DirError::io("creating directory", path, err))?;
-    path.ancestors().take(missing).try_for_each(|dir| {
-        sync_parent(dir).map_err(|err| DirError::io("syncing the parent of directory", dir, err))
-    })?;
     let meta = fs::metadata(path)
         .map_err(|err| DirError::io("reading the mode of directory", path, err))?;
     if meta.permissions().mode() & 0o777 != 0o700 {
@@ -677,7 +687,7 @@ fn sweep_stale_tmp_parts(tmp_dir: &Path, max_age: Duration) -> Result<(), DirErr
         let entry = match entry {
             Ok(entry) => entry,
             Err(error) => {
-                tracing::warn!(%error, "failed to read an entry of the folder for unfinished uploads");
+                tracing::warn!(path = %tmp_dir.display(), %error, "failed to read an entry of the folder for unfinished uploads");
                 return;
             }
         };

@@ -1,5 +1,5 @@
 use std::fs;
-use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::{ffi::OsStrExt as _, fs::PermissionsExt as _};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -178,6 +178,17 @@ async fn recover_blob_offline_refuses_existing_output_and_writes_0600_atomically
     );
     assert!(same_err.is_err());
     assert_eq!(fs::read(&input_file)?, blob_ct);
+    let bad_name = run_recover_blob_offline(
+        &RecoverBlobOfflineOptions {
+            key_file: key_file.clone(),
+            store_id,
+            blob_id,
+            input_path: input_file.clone(),
+            output_path: dir.join(std::ffi::OsStr::from_bytes(b"\xff")),
+        },
+        parsed(id)?,
+    );
+    assert!(bad_name.is_err_and(|err| format!("{err:#}").contains("a file name in UTF-8")));
 
     // 2. Corrupted blob fails AND leaves zero partial/output files behind!
     let bad_input = dir.join("bad.lcb2");
