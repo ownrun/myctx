@@ -17,7 +17,6 @@ use myctx_identity::broker::{
     LogoutError, complete_callback, sanitize_web_return_to, verify_access_token_detailed,
 };
 use myctx_identity::{OAuthState, generate_random_token};
-use secrecy::ExposeSecret as _;
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq as _;
 
@@ -272,7 +271,7 @@ async fn oauth_callback(
             let mut resp = redirect_see_other(&sign_in.return_to);
             if let Some(token) = sign_in.session_token
                 && let Ok(mut value) = HeaderValue::from_str(
-                    &AuthCookie::WebSession.set(&options, token.as_ref().expose_secret()),
+                    &AuthCookie::WebSession.set(&options, token.as_ref().expose()),
                 )
             {
                 value.set_sensitive(true);

@@ -17,6 +17,7 @@ myctx-access = { workspace = true }
 myctx-caller = { workspace = true }
 myctx-db = { workspace = true }
 myctx-net-guard = { workspace = true }
+myctx-secret = { workspace = true }
 myctx-types = { workspace = true }
 nutype = { workspace = true }
 rand = { workspace = true }

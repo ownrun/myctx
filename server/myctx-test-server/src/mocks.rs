@@ -29,7 +29,6 @@ use myctx_types::{
     BoxFuture, ImapFolder, ImapMessageFetchRef, ImapUid, ImapUidValidity, MailLogin, MailSettings,
     PaperlessDocId, PaperlessLogin, PaperlessSettings, PluginKind, ValidationError,
 };
-use secrecy::ExposeSecret as _;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::sync::{Mutex, Notify};
@@ -317,7 +316,7 @@ pub struct MockImapTransport;
 fn check_mock_imap_creds(creds: &MailLogin) -> Result<(), PluginError> {
     connects();
     if creds.username != "alice@gmail.com"
-        || creds.password.as_ref().expose_secret() != "super-secret-app-pw"
+        || creds.password.as_ref().expose() != "super-secret-app-pw"
     {
         return Err(PluginError::unavailable(
             Reason::LoginRefused,

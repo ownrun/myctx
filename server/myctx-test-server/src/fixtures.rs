@@ -226,7 +226,7 @@ pub async fn mint_web_cookie(
     )
     .await
     .map_err(|e| anyhow::anyhow!("failed creating e2e web session: {e:?}"))?;
-    Ok(format!("lc_session={}", token.as_ref().expose_secret()))
+    Ok(format!("lc_session={}", token.as_ref().expose()))
 }
 
 pub struct TestServer {

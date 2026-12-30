@@ -1,6 +1,5 @@
 use myctx_plugin_api::PluginError;
 use myctx_types::MailLogin;
-use secrecy::ExposeSecret as _;
 
 pub fn validate(login: &MailLogin) -> Result<(), PluginError> {
     if login.username.trim().is_empty() {
@@ -11,7 +10,7 @@ pub fn validate(login: &MailLogin) -> Result<(), PluginError> {
             "username is invalid or too long".into(),
         ));
     }
-    let password = login.password.as_ref().expose_secret();
+    let password = login.password.as_ref().expose();
     if password.is_empty() {
         return Err(PluginError::Invalid("password must not be empty".into()));
     }

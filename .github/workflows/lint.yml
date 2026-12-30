@@ -102,7 +102,7 @@ jobs:
       - name: Check project rules in all crates
         run: cargo dylint --all --workspace -- --all-targets --locked
       - name: Check project rules in the crates for the browser
-        run: cargo dylint --all -p myctx-types -p myctx-console-api -p myctx-markdown -p myctx-console -- --target wasm32-unknown-unknown --locked
+        run: cargo dylint --all -p myctx-secret -p myctx-types -p myctx-console-api -p myctx-markdown -p myctx-console -- --target wasm32-unknown-unknown --locked
 
   dependencies:
     name: Dependencies and licenses

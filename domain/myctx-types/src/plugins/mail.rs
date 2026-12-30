@@ -1,8 +1,8 @@
 use std::time::Duration;
 
+use myctx_secret::SecretText;
 use nutype::nutype;
-use secrecy::{ExposeSecret as _, SecretString};
-use serde::{Deserialize, Serialize, Serializer};
+use serde::{Deserialize, Serialize};
 use zeroize::ZeroizeOnDrop;
 
 use super::{ImapFolder, ImapTlsMode, SyncMode};
@@ -52,24 +52,17 @@ pub struct SenderRule {
 }
 
 #[nutype(derive(Debug, Clone, AsRef, Deserialize))]
-pub struct MailPassword(SecretString);
+pub struct MailPassword(SecretText);
 
 /// The login of one mailbox. It is wiped. The fields keep their order, because a login that did not change must seal to
 /// the same value.
 #[derive(Debug, Clone, Serialize, Deserialize, ZeroizeOnDrop)]
 pub struct MailLogin {
     pub username: String,
-    #[serde(serialize_with = "expose_password")]
+    // The console sends it to the server, and the server seals the login as JSON.
+    #[serde(serialize_with = "myctx_secret::expose_in_json")]
     #[zeroize(skip)] // It wipes itself.
     pub password: MailPassword,
-}
-
-/// The console sends the login to the server, and the server seals it as JSON.
-fn expose_password<S: Serializer>(
-    password: &MailPassword,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    serializer.serialize_str(password.as_ref().expose_secret())
 }
 
 fn default_port() -> u16 {

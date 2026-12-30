@@ -2,7 +2,6 @@ use std::time::Duration;
 
 use myctx_console_api::plugins::{ImapTlsModeWire, PluginDraftView, PluginForm, SyncModeWire};
 use myctx_types::{ImapFolder, MailSettings, PaperlessSettings, SenderRule};
-use secrecy::ExposeSecret as _;
 use uuid::Uuid;
 
 use super::*;
@@ -249,7 +248,7 @@ fn imap_and_paperless_payload_builders_enforce_rules_and_redact_debug() -> anyho
     assert_eq!(settings.sync_mode, SyncModeWire::Manual);
     assert_eq!(login.username, "alice@gmail.com");
     assert_eq!(
-        login.password.as_ref().expose_secret(),
+        login.password.as_ref().expose(),
         "super-secret-app-password"
     );
 

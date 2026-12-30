@@ -7,6 +7,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use jiff::SignedDuration;
 use jiff::Timestamp;
 use myctx_caller::{Caller, ServiceError};
+use myctx_secret::SecretText;
 use myctx_types::{
     AUDIT_ACTOR_UI, AuthTransactionPurpose, AuthTxUuid, DbRole, EffectiveScopes, OidcProviderId,
     OidcSubject, ProviderRegistrationMode, SessionUuid, StoredOidcIssuer, TokenHash, UserId,
@@ -14,7 +15,6 @@ use myctx_types::{
 };
 use nutype::nutype;
 use rand::Rng as _;
-use secrecy::{ExposeSecret as _, SecretString};
 use sha2::{Digest as _, Sha256};
 use subtle::ConstantTimeEq as _;
 use url::Url;
@@ -51,12 +51,12 @@ const SESSION_SLIDING_DEBOUNCE: SignedDuration = SignedDuration::from_secs(300);
 
 /// Whoever has it is signed in. Only the browser keeps it, in a cookie. The database has its hash.
 #[nutype(constructor(visibility = private), derive(Debug, AsRef))]
-pub struct SessionToken(SecretString);
+pub struct SessionToken(SecretText);
 
 impl SessionToken {
     pub fn generate() -> Self {
         let random = Zeroizing::new(generate_random_bytes_32());
-        // With the right size from the start, no unwiped copy is left when it becomes a `SecretString`.
+        // It has room for all of it. If it had to grow, it could leave an unwiped copy behind.
         let mut text = String::with_capacity(WEB_SESSION_TOKEN_PREFIX.len() + RANDOM_TOKEN_CHARS);
         text.push_str(WEB_SESSION_TOKEN_PREFIX);
         URL_SAFE_NO_PAD.encode_string(random.as_slice(), &mut text);
@@ -72,7 +72,7 @@ impl SessionToken {
     }
 
     pub fn hash(&self) -> TokenHash {
-        TokenHash::of(self.as_ref().expose_secret())
+        TokenHash::of(self.as_ref().expose())
     }
 }
 
@@ -626,7 +626,7 @@ mod tests {
     #[test]
     fn a_session_token_shows_nothing_and_comes_back_from_the_cookie() -> Result<()> {
         let token = SessionToken::generate();
-        let text = token.as_ref().expose_secret();
+        let text = token.as_ref().expose();
         assert_eq!(
             text.len(),
             WEB_SESSION_TOKEN_PREFIX.len() + RANDOM_TOKEN_CHARS

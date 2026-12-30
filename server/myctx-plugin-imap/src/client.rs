@@ -17,7 +17,6 @@ use myctx_types::{
     BoxFuture, ImapFolder, ImapMessageFetchRef, ImapTlsMode, ImapUid, ImapUidValidity, MailLogin,
     MailSettings, ValidationError,
 };
-use secrecy::ExposeSecret as _;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 use tokio::time::{Instant as TokioInstant, timeout, timeout_at};
@@ -1395,7 +1394,7 @@ async fn connect_and_login(
 
     timeout_at(
         deadline,
-        client.login(&creds.username, creds.password.as_ref().expose_secret()),
+        client.login(&creds.username, creds.password.as_ref().expose()),
     )
     .await
     .context("IMAP LOGIN timed out")
@@ -1403,7 +1402,7 @@ async fn connect_and_login(
     .map_err(|(err, _client)| {
         failure(
             Reason::LoginRefused,
-            login_refused(&err.to_string(), creds.password.as_ref().expose_secret()),
+            login_refused(&err.to_string(), creds.password.as_ref().expose()),
         )
     })
 }

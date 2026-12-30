@@ -3110,7 +3110,6 @@ dependencies = [
  "myctx-console-api",
  "myctx-markdown",
  "myctx-types",
- "secrecy",
  "serde",
  "serde_json",
  "strum",
@@ -3221,6 +3220,7 @@ dependencies = [
  "myctx-caller",
  "myctx-db",
  "myctx-net-guard",
+ "myctx-secret",
  "myctx-types",
  "nutype",
  "rand 0.10.5",
@@ -3388,7 +3388,6 @@ dependencies = [
  "myctx-plugin-api",
  "myctx-types",
  "rstest",
- "secrecy",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -3527,6 +3526,21 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+]
+
+[[package]]
+name = "myctx-secret"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "nutype",
+ "rstest",
+ "secrecy",
+ "serde",
+ "serde_json",
+ "subtle",
+ "thiserror 2.0.24",
+ "zeroize",
 ]
 
 [[package]]
@@ -3687,10 +3701,10 @@ version = "0.2.0"
 dependencies = [
  "anyhow",
  "hex",
+ "myctx-secret",
  "nutype",
  "rstest",
  "schemars",
- "secrecy",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -3737,7 +3751,6 @@ dependencies = [
  "myctx-types",
  "percent-encoding",
  "rstest",
- "secrecy",
  "serde",
  "serde_json",
  "sha2 0.11.3",
