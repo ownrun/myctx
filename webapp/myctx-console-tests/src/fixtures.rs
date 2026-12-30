@@ -64,7 +64,7 @@ pub fn future_expiry_iso(secs_ahead: u64) -> String {
 }
 
 /// Builder for a signed-in [`MeResponse::SignedIn`] payload.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct SignedInMeBuilder {
     pub plugins_enabled: bool,
     pub user_id: Uuid,

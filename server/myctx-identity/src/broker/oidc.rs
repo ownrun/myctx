@@ -23,6 +23,7 @@ use myctx_types::{
 use reqwest::header;
 use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
+use serde::de::IgnoredAny;
 use sha2::{Digest as _, Sha256};
 use subtle::ConstantTimeEq as _;
 use tokio::sync::{Mutex, RwLock};
@@ -135,7 +136,7 @@ struct ExternalAccessTokenClaims {
     #[serde(default)]
     azp: Option<String>,
     #[serde(default)]
-    nonce: Option<serde_json::Value>,
+    nonce: Option<IgnoredAny>,
     #[serde(default)]
     events: Option<serde_json::Value>,
     #[serde(default)]
@@ -189,7 +190,7 @@ impl AudClaim {
 #[derive(Debug, Deserialize)]
 pub struct OidcIdTokenClaims {
     pub sub: String,
-    pub nonce: Option<String>,
+    pub nonce: Option<SecretString>,
     #[serde(default)]
     pub auth_time: Option<i64>,
     #[serde(default)]
@@ -219,7 +220,7 @@ pub struct BackchannelLogoutClaims {
     #[serde(default)]
     pub exp: Option<i64>,
     #[serde(default)]
-    pub nonce: Option<serde_json::Value>,
+    pub nonce: Option<IgnoredAny>,
     pub aud: AudClaim,
     pub events: serde_json::Value,
 }
@@ -864,8 +865,14 @@ pub async fn verify_oidc_id_token(
 
     let nonce_ok = claims
         .nonce
-        .as_deref()
-        .map(|n| bool::from(n.as_bytes().ct_eq(expected_nonce.as_bytes())))
+        .as_ref()
+        .map(|n| {
+            bool::from(
+                n.expose_secret()
+                    .as_bytes()
+                    .ct_eq(expected_nonce.as_bytes()),
+            )
+        })
         .unwrap_or(false);
     if !nonce_ok {
         return Err(anyhow::anyhow!("OIDC id_token nonce mismatch"));
