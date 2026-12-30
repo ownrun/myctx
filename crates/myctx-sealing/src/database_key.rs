@@ -31,7 +31,10 @@ pub(crate) struct KeyBytes(SecretKey<32>);
 #[nutype(constructor(visibility = private), derive(Debug, AsRef))]
 struct NonceKey(SecretKey<32>);
 
-fn derive_key(from: &Hkdf<Sha256>, purpose: &[u8]) -> Result<SecretKey<32>, InvalidLength> {
+pub(crate) fn derive_key(
+    from: &Hkdf<Sha256>,
+    purpose: &[u8],
+) -> Result<SecretKey<32>, InvalidLength> {
     let mut key = vec![0; 32];
     from.expand(purpose, &mut key)?;
     key.try_into().map_err(|_same_length| InvalidLength)
