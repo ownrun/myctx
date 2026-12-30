@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use zeroize::Zeroizing;
 
-use crate::database_key::{DatabaseKey, KeyBytes, derive_key};
+use crate::database_key::{DatabaseKey, KeyBytes};
 
 const FORMAT: u32 = 1;
 /// Far more than a sealed key needs.
@@ -224,9 +224,10 @@ impl Contents {
 }
 
 fn proof(server_key: &AgePrivateKey, sealed: &[u8]) -> Result<Hmac<Sha256>, InvalidLength> {
-    let server_key = Hkdf::<Sha256>::new(None, server_key.as_ref().expose().as_bytes());
-    let key = derive_key(&server_key, b"myctx:database-key:proof")?;
-    Ok(Hmac::<Sha256>::new_from_slice(key.expose())
+    let mut key = Zeroizing::new([0_u8; 32]);
+    Hkdf::<Sha256>::new(None, server_key.as_ref().expose().as_bytes())
+        .expand(b"myctx:database-key:proof", key.as_mut_slice())?;
+    Ok(Hmac::<Sha256>::new_from_slice(key.as_slice())
         .map_err(|_any_length_works| InvalidLength)?
         .chain_update(sealed))
 }

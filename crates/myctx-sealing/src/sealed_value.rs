@@ -10,7 +10,7 @@ const TAG_BYTES: usize = 16;
 pub struct SealedValueError;
 
 /// An encrypted text or login: one byte for the format, the ID of the key, the nonce, and the encrypted bytes with their
-/// tag. The check only keeps readable text out.
+/// tag. The check only keeps readable text out. Whether it is damaged shows when it is opened.
 #[nutype(
     validate(with = SealedValue::validate, error = SealedValueError),
     derive(Debug, Clone, PartialEq, Eq, AsRef)
@@ -18,7 +18,7 @@ pub struct SealedValueError;
 pub struct SealedValue(Vec<u8>);
 
 impl SealedValue {
-    pub(crate) const FORMAT: u8 = 2;
+    const FORMAT: u8 = 2;
     /// How much longer it is than the readable value.
     pub(crate) const EXTRA_BYTES: usize = 1 + ID_BYTES + NONCE_BYTES + TAG_BYTES;
 
@@ -27,6 +27,23 @@ impl SealedValue {
             return Err(SealedValueError);
         }
         Ok(())
+    }
+
+    /// `encrypted` ends with its tag.
+    pub(crate) fn from_parts(
+        key: &[u8; ID_BYTES],
+        nonce: &[u8; NONCE_BYTES],
+        encrypted: &[u8],
+    ) -> Result<Self, SealedValueError> {
+        Self::try_new([&[Self::FORMAT][..], key, nonce, encrypted].concat())
+    }
+
+    /// The same parts again. They are never missing, because the check wants all of them.
+    pub(crate) fn parts(&self) -> Option<(&[u8; ID_BYTES], &[u8; NONCE_BYTES], &[u8])> {
+        let (_format, rest) = self.as_bytes().split_first()?;
+        let (key, rest) = rest.split_first_chunk()?;
+        let (nonce, encrypted) = rest.split_first_chunk()?;
+        Some((key, nonce, encrypted))
     }
 
     pub fn as_bytes(&self) -> &[u8] {

@@ -13,7 +13,7 @@ use crate::sealed_value::{ID_BYTES, NONCE_BYTES, SealedValue};
 
 /// In practice this never happens: only a value of more than 200 GB is too long.
 #[derive(Debug, thiserror::Error)]
-#[error("cannot encrypt the value")]
+#[error("failed to encrypt the value")]
 pub struct SealError;
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -31,10 +31,7 @@ pub(crate) struct KeyBytes(SecretKey<32>);
 #[nutype(constructor(visibility = private), derive(Debug, AsRef))]
 struct NonceKey(SecretKey<32>);
 
-pub(crate) fn derive_key(
-    from: &Hkdf<Sha256>,
-    purpose: &[u8],
-) -> Result<SecretKey<32>, InvalidLength> {
+fn derive_key(from: &Hkdf<Sha256>, purpose: &[u8]) -> Result<SecretKey<32>, InvalidLength> {
     let mut key = vec![0; 32];
     from.expand(purpose, &mut key)?;
     key.try_into().map_err(|_same_length| InvalidLength)
@@ -169,17 +166,12 @@ impl DatabaseKey {
                 },
             )
             .map_err(|_says_nothing| SealError)?;
-        SealedValue::try_new([&[SealedValue::FORMAT], &self.id.0[..], &nonce, &encrypted].concat())
+        SealedValue::from_parts(&self.id.0, &nonce, &encrypted)
             .map_err(|_has_this_format| SealError)
     }
 
     fn open(&self, place: &[u8], sealed: &SealedValue) -> Result<SecretBytes, OpenError> {
-        let damaged = || OpenError::Damaged;
-        let (_format, rest) = sealed.as_bytes().split_first().ok_or_else(damaged)?;
-        let (id, rest) = rest.split_first_chunk::<ID_BYTES>().ok_or_else(damaged)?;
-        let (nonce, encrypted) = rest
-            .split_first_chunk::<NONCE_BYTES>()
-            .ok_or_else(damaged)?;
+        let (id, nonce, encrypted) = sealed.parts().ok_or(OpenError::Damaged)?;
         if *id != self.id.0 {
             return Err(OpenError::OtherKey {
                 value: KeyId(*id),
