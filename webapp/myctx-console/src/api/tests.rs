@@ -8,9 +8,10 @@ use myctx_console_api::plugins::{
 use myctx_console_api::records::DocumentDetailQuery;
 use myctx_console_api::search::{ArchivedFilter, RecordsQuery};
 use myctx_types::{
-    AgentId, AuditReason, BitwardenLogin, BitwardenSettings, CircleName, DocumentSortOrder,
-    FileKind, OriginFilter, PluginItem, PluginName, PluginPrefix, PluginUuid, RecordKind,
-    RecordPrefix, RecordUuid, SpaceName, TextOf, UploadUuid,
+    AgentId, AuditReason, BitwardenClientId, BitwardenClientSecret, BitwardenLogin,
+    BitwardenSettings, CircleName, DocumentSortOrder, FileKind, OriginFilter, PluginItem,
+    PluginName, PluginPrefix, PluginUuid, RecordKind, RecordPrefix, RecordUuid, SpaceName, TextOf,
+    UploadUuid,
 };
 
 use super::error::Effect;
@@ -208,8 +209,8 @@ fn console_api_builds_typed_calls_with_route_groups_and_effects() -> anyhow::Res
             },
             login: BitwardenLogin {
                 email: "alice@example.com".to_string(),
-                client_id: String::new(),
-                client_secret: String::new(),
+                client_id: BitwardenClientId::new("".into()),
+                client_secret: BitwardenClientSecret::new("".into()),
             },
         },
     };

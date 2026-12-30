@@ -146,7 +146,8 @@ pub fn parse_plugin_payload(
             PluginKind::Bitwarden,
             serde_json::to_value(settings),
             Login::of(&login),
-            !login.client_id.trim().is_empty() || !login.client_secret.trim().is_empty(),
+            !login.client_id.as_ref().expose().is_empty()
+                || !login.client_secret.as_ref().expose().is_empty(),
             Some(login.email.clone()),
         ),
     };

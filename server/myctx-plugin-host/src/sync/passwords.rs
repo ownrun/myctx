@@ -68,6 +68,7 @@ pub struct ListedSecret {
 }
 
 /// What an assistant gets for a request that the person allowed.
+#[derive(Debug)]
 pub enum PasswordForAssistant {
     /// Only this time.
     Revealed(Revealed),

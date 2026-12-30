@@ -3314,7 +3314,6 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.24",
  "uuid",
- "zeroize",
 ]
 
 [[package]]
@@ -3331,7 +3330,9 @@ dependencies = [
  "jiff",
  "myctx-net-guard",
  "myctx-plugin-api",
+ "myctx-secret",
  "myctx-types",
+ "nutype",
  "rand 0.10.5",
  "reqwest",
  "rsa",

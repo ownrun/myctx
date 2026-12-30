@@ -1,11 +1,10 @@
 use anyhow::Context as _;
 use jiff::Timestamp;
-use myctx_secret::SecretBytes;
+use myctx_secret::{SecretBytes, SecretText};
 use myctx_types::BoxFuture;
 use nutype::nutype;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
-use zeroize::Zeroizing;
 
 use crate::{Connection, PluginError};
 
@@ -51,9 +50,14 @@ pub struct WantedSecret {
     pub revision: String,
 }
 
-/// A secret that the person allowed. It has no `Debug` and is wiped, and nothing may save it.
+/// Such as a password, a one-time code or the number of a card. Nothing may save it.
+#[nutype(derive(Debug, AsRef))]
+pub struct RevealedSecret(SecretText);
+
+/// A secret that the person allowed.
+#[derive(Debug)]
 pub struct Revealed {
-    pub secret: Zeroizing<String>,
+    pub secret: RevealedSecret,
     /// Only of a one-time code.
     pub valid_until: Option<Timestamp>,
 }
@@ -78,6 +82,7 @@ impl SignIn {
 }
 
 /// What the person answered.
+#[derive(Debug)]
 pub enum Answer {
     Waiting,
     Approved(Approval),
@@ -87,18 +92,9 @@ pub enum Answer {
     Gone,
 }
 
-/// Opens the vault together with its [`SignIn`]. It is wiped, and there is no reason to save it.
-pub struct Approval(Zeroizing<String>);
-
-impl Approval {
-    pub fn new(key: Zeroizing<String>) -> Self {
-        Self(key)
-    }
-
-    pub fn into_key(self) -> Zeroizing<String> {
-        self.0
-    }
-}
+/// Opens the vault together with its [`SignIn`]. There is no reason to save it.
+#[nutype(derive(Debug, AsRef))]
+pub struct Approval(SecretText);
 
 /// The items that the person can read. They hold no secrets, but names and user names are private too. So it has no
 /// `Debug`, and belongs encrypted into a database.

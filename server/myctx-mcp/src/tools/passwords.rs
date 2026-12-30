@@ -121,7 +121,7 @@ async fn allowed_password(
     let message = match sync.password_for_assistant(auth, id).await? {
         PasswordForAssistant::Revealed(revealed) => {
             return json_success(&GetPasswordOutput {
-                secret: &revealed.secret,
+                secret: revealed.secret,
                 valid_until: revealed.valid_until,
             });
         }

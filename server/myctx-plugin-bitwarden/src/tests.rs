@@ -8,7 +8,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use myctx_plugin_api::{PasswordItem, PasswordItemKind, PasswordList};
+use myctx_plugin_api::{Answer, Approval, PasswordItem, PasswordItemKind, PasswordList, Revealed};
+use myctx_types::{BitwardenClientId, BitwardenClientSecret};
 use rsa::PublicKey;
 use rsa::pkcs8::DecodePublicKey as _;
 use rstest::rstest;
@@ -20,8 +21,7 @@ use uuid::Uuid;
 
 use crate::phrase::fingerprint;
 use crate::{
-    Answer, ApiKey, ApprovedKey, CryptoError, Error, Login, Secret, SignIn, Target, check_login,
-    list_items, reveal, start,
+    ApiKey, CryptoError, Error, Login, SignIn, Target, check_login, list_items, reveal, start,
 };
 
 const REVISION: &str = "2026-12-20T10:00:00.1234567Z";
@@ -107,9 +107,9 @@ impl Fake {
     }
 
     /// Starts, saves, lets the person approve and asks for the answer.
-    async fn approve(&self, target: Option<Target>) -> anyhow::Result<(SignIn, ApprovedKey)> {
+    async fn approve(&self, target: Option<Target>) -> anyhow::Result<(SignIn, Approval)> {
         let started = start(&self.login, target, &self.allowed).await?;
-        let sign_in = SignIn::from_bytes(&started.sign_in.to_bytes()?)?;
+        let sign_in = SignIn::from_bytes(started.sign_in.to_bytes()?.expose())?;
         self.change(|state| {
             state
                 .approved_key
@@ -122,7 +122,7 @@ impl Fake {
         }
     }
 
-    async fn reveal(&self, target: Option<Target>) -> anyhow::Result<Secret> {
+    async fn reveal(&self, target: Option<Target>) -> anyhow::Result<Revealed> {
         let (sign_in, key) = self.approve(target).await?;
         Ok(reveal(&self.login, sign_in, key, &self.allowed).await?)
     }
@@ -131,8 +131,8 @@ impl Fake {
 fn login(server: &str, email: &str) -> Result<Login, Error> {
     let key = ApiKey {
         email: email.to_owned(),
-        client_id: format!("user.{}", id(1)),
-        client_secret: "API+KEY&".to_owned(),
+        client_id: BitwardenClientId::new(format!("user.{}", id(1)).into()),
+        client_secret: BitwardenClientSecret::new("API+KEY&".into()),
         device: DEVICE,
     };
     Login::new(server, key)
@@ -256,10 +256,11 @@ fn phone_answer(state: &State, path: &str) -> (u16, String) {
     (200, answer.to_string())
 }
 
-fn text(secret: Secret) -> String {
-    match secret {
-        Secret::Text(text) => text.to_string(),
-        Secret::Code(code) => format!("code {}", code.code.len()),
+fn text(revealed: Revealed) -> String {
+    let secret = revealed.secret.as_ref().expose();
+    match revealed.valid_until {
+        None => secret.to_owned(),
+        Some(_) => format!("code {}", secret.len()),
     }
 }
 
@@ -300,7 +301,7 @@ async fn lists_items_without_secrets_after_the_person_approved() -> anyhow::Resu
         fingerprint("alice@example.com", &public_key)?
     );
 
-    let sign_in = SignIn::from_bytes(&started.sign_in.to_bytes()?)?;
+    let sign_in = SignIn::from_bytes(started.sign_in.to_bytes()?.expose())?;
     assert!(matches!(
         sign_in.poll(&fake.allowed).await?,
         Answer::Waiting
@@ -482,7 +483,7 @@ async fn refuses_items_that_are_gone_changed_or_not_the_right_one() -> anyhow::R
 async fn an_approval_fits_only_its_purpose_and_login() -> anyhow::Result<()> {
     let fake = Fake::new().await?;
     let (sign_in, key) = fake.approve(target(1, "password")).await?;
-    let copy = SignIn::from_bytes(&sign_in.to_bytes()?)?;
+    let copy = SignIn::from_bytes(sign_in.to_bytes()?.expose())?;
     let list = list_items(&fake.login, sign_in, key, &fake.allowed).await;
     assert!(matches!(list, Err(Error::OtherApproval)));
 
@@ -545,7 +546,7 @@ async fn understands_waiting_denied_and_gone() -> anyhow::Result<()> {
     let Answer::Approved(key) = sign_in.poll(&fake.allowed).await? else {
         anyhow::bail!("not approved");
     };
-    let mut saved: Value = serde_json::from_slice(&sign_in.to_bytes()?)?;
+    let mut saved: Value = serde_json::from_slice(sign_in.to_bytes()?.expose())?;
     saved["expires_at"] = json!("2026-01-01T00:00:00Z");
     let expired = SignIn::from_bytes(saved.to_string().as_bytes())?;
     assert!(matches!(expired.poll(&fake.allowed).await?, Answer::Gone));
@@ -574,7 +575,7 @@ async fn refuses_answers_that_do_not_fit_the_request(#[case] answer: Value) -> a
 async fn errors_do_not_quote_secrets() -> anyhow::Result<()> {
     let fake = Fake::new().await?;
     let sign_in = start(&fake.login, None, &fake.allowed).await?.sign_in;
-    let mut saved: Value = serde_json::from_slice(&sign_in.to_bytes()?)?;
+    let mut saved: Value = serde_json::from_slice(sign_in.to_bytes()?.expose())?;
     let code = saved["access_code"].as_str().unwrap_or_default().to_owned();
     // Nobody listens there.
     saved["server"] = json!("http://127.0.0.1:1");
@@ -682,5 +683,38 @@ async fn refuses_a_vault_with_too_many_items() -> anyhow::Result<()> {
     fake.change(|state| state.vault["ciphers"] = json!(vec![item; 20_001]));
     let refused = list_items(&fake.login, sign_in, key, &fake.allowed).await;
     assert!(matches!(refused, Err(Error::TooManyItems(20_000))));
+    Ok(())
+}
+
+#[tokio::test]
+async fn debug_shows_no_secret() -> anyhow::Result<()> {
+    let fake = Fake::new().await?;
+    let passport = || target(6, "identity.passportNumber");
+    let (sign_in, approval) = fake.approve(passport()).await?;
+    let saved: Value = serde_json::from_slice(sign_in.to_bytes()?.expose())?;
+    let client_id = id(1).to_string();
+    let sealed = approval.as_ref().expose().to_owned();
+    let revealed = fake.reveal(passport()).await?;
+    let shown = format!(
+        "{:?} {sign_in:?} {:?} {revealed:?}",
+        fake.login,
+        Answer::Approved(approval)
+    );
+    assert!(shown.contains("alice@example.com"));
+    [
+        saved["access_code"].as_str(),
+        saved["private_key"].as_str(),
+        Some(&client_id),
+        Some(&sealed),
+        Some("API+KEY&"),
+        Some(revealed.secret.as_ref().expose()),
+    ]
+    .into_iter()
+    .for_each(|secret| {
+        assert!(
+            secret.is_some_and(|secret| !shown.contains(secret)),
+            "{secret:?} in {shown}"
+        );
+    });
     Ok(())
 }

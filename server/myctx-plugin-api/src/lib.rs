@@ -22,7 +22,7 @@ pub use items::{
 pub use login::Login;
 pub use passwords::{
     Answer, Approval, PasswordItem, PasswordItemKind, PasswordList, Passwords, Revealed,
-    SecretInfo, SignIn, Started, WantedSecret,
+    RevealedSecret, SecretInfo, SignIn, Started, WantedSecret,
 };
 pub use plugin::{
     Accounts, Asked, Connection, FIND_NEW_TIMEOUT, FindsNew, Items, Limits, Plugin, Tested, Wish,
