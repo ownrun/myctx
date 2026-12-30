@@ -574,16 +574,18 @@ RESET ROLE;
 DO $$
 DECLARE
   alice uuid := context.resolve_user_id('u_alice');
-  item record; got text; upload uuid;
+  item record; got text; broken text; upload uuid;
 BEGIN
   SET LOCAL ROLE myctx_mcp;
   FOR item IN SELECT * FROM (VALUES
-    ('an encrypted one', true, '', pg_temp.seal('The code is DEMO-42'), true),
-    ('an empty one', true, '', pg_temp.seal(''), true),
-    ('none', true, '', NULL, false),
-    ('a readable one', true, 'The code is DEMO-42', NULL, false),
-    ('a readable one for an ordinary file', false, 'All the beaches', NULL, true)
-  ) x (what, sensitive, readable, sealed, fits) LOOP
+    ('an encrypted one', true, '', pg_temp.seal('The code is DEMO-42'), 'saved'),
+    ('an empty one', true, '', pg_temp.seal(''), 'saved'),
+    ('none', true, '', NULL, 'text_not_sealed'),
+    ('a readable one', true, 'The code is DEMO-42', NULL, 'text_not_sealed'),
+    ('both', true, 'The code is DEMO-42', pg_temp.seal('The code is DEMO-42'), 'blob_uploads_sealed'),
+    ('a readable one for an ordinary file', false, 'All the beaches', NULL, 'saved'),
+    ('an encrypted one for an ordinary file', false, '', pg_temp.seal('All the beaches'), 'blob_uploads_sealed')
+  ) x (what, sensitive, readable, sealed, expected) LOOP
     got := 'saved';
     BEGIN
       INSERT INTO mcp.blob_uploads (user_id, actor, space, store_name, store_id, blob_id, s3_key, chunks_per_part, gen_id,
@@ -592,13 +594,14 @@ BEGIN
       VALUES (alice, 'claude-mcp', 'u_alice', 'myb2', gen_random_uuid(), gen_random_uuid(), 'key', 16, 1, repeat('a', 64),
         decode(repeat('11', 72), 'hex'), 'codes.pdf', 'Upload', 1000, 16777216, 1, now() + interval '1 day',
         item.sensitive, item.readable, item.sealed)
-      RETURNING id INTO upload;
+      RETURNING id INTO STRICT upload;
     EXCEPTION WHEN check_violation THEN
-      GET STACKED DIAGNOSTICS got = PG_EXCEPTION_DETAIL;
+      GET STACKED DIAGNOSTICS got = PG_EXCEPTION_DETAIL, broken = CONSTRAINT_NAME;
+      got := coalesce(nullif(broken, ''), got);
     END;
-    ASSERT got = CASE WHEN item.fits THEN 'saved' ELSE 'text_not_sealed' END, format('%s: %s', item.what, got);
+    ASSERT got = item.expected, format('%s: %s', item.what, got);
     -- As the trash does it.
-    IF item.fits THEN UPDATE mcp.blob_uploads SET description = '', sealed_description = NULL WHERE id = upload; END IF;
+    IF got = 'saved' THEN UPDATE mcp.blob_uploads SET description = '', sealed_description = NULL WHERE id = upload; END IF;
   END LOOP;
 END $$;
 

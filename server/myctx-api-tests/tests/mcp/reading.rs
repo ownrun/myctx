@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use http::StatusCode;
-use myctx_records::files::load_file_in_tx;
+use myctx_records::files::{load_document_files, load_file_in_tx};
 use myctx_search::Search;
 use myctx_search::documents::{
     DocumentSortOrder, SearchDocumentsQuery, catalog, query_search_documents,
@@ -1062,6 +1062,7 @@ pub async fn lists_hide_sensitive_descriptions(env: &TestServer) -> Result<()> {
     for (title, text, sensitive) in [
         ("codes.pdf", "The door code is 1234", true),
         ("map.pdf", "All the beaches", false),
+        ("ticket.pdf", "", false),
     ] {
         let file = Seed {
             sensitive,
@@ -1098,11 +1099,28 @@ pub async fn lists_hide_sensitive_descriptions(env: &TestServer) -> Result<()> {
             files,
             [
                 (&json!("codes.pdf"), &json!("")),
-                (&json!("map.pdf"), &json!("All the beaches"))
+                (&json!("map.pdf"), &json!("All the beaches")),
+                (&json!("ticket.pdf"), &json!(""))
             ],
             "{path}"
         );
     }
+    // The console shows a hidden one like an empty one, but the server knows the difference.
+    let mut tx = env.begin_user_tx(env.bob_id).await?;
+    let (mut files, _) = load_document_files(&mut tx, trip).await?;
+    tx.rollback().await?;
+    files.sort_unstable_by(|a, b| a.filename.cmp(&b.filename));
+    let descriptions: Vec<_> = files
+        .iter()
+        .filter_map(|file| file.contents.as_ref())
+        .map(|contents| {
+            contents
+                .description
+                .as_ref()
+                .map(|text| text.as_ref().expose())
+        })
+        .collect();
+    assert_eq!(descriptions, [None, Some("All the beaches"), Some("")]);
     assert_eq!(reads().await?, 0);
     let list = alice
         .get_json("/api/content/records?kind=file&query=codes")
