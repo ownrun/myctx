@@ -87,8 +87,8 @@ pub enum BlockNode {
 }
 
 /// Reads a Markdown text into parts that are safe to show. HTML in it stays text, images become
-/// text, and a link that is not allowed leaves only its label. A label that shows another address
-/// than the link opens is no link either, and the real address comes after it.
+/// text, and a link that is not allowed leaves only its label and address. A link whose label shows
+/// the address of another website stays as it was written.
 pub fn parse_markdown_with(text: &str, console: &ConsoleLinks, limits: Limits) -> Vec<BlockNode> {
     // shortcut: also stops a table or list that long with links, remove it when the parser is fixed.
     if has_endless_links(text, limits.lines_with_links) {
@@ -356,8 +356,11 @@ impl Reader<'_> {
                     dest_url.into_string()
                 };
                 let label = self.inlines_to_end(depth + 1);
-                self.link(address, label, out);
-                push_title(out, link_type, &title);
+                if self.link(address, label, out) {
+                    push_title(out, link_type, &title);
+                } else {
+                    push_text(out, &self.text[range.clone()]);
+                }
             }
             _ => {}
         }
@@ -365,7 +368,8 @@ impl Reader<'_> {
         Some(())
     }
 
-    fn link(&self, address: String, label: Vec<InlineNode>, out: &mut Vec<InlineNode>) {
+    /// Gives nothing and `false` for a link that misleads.
+    fn link(&self, address: String, label: Vec<InlineNode>, out: &mut Vec<InlineNode>) -> bool {
         let mut label = label;
         let mut shown = plain_text(&label);
         if shown.trim().is_empty() {
@@ -374,8 +378,7 @@ impl Reader<'_> {
         }
         match safe_link(&address, self.console) {
             Some(target) if shown != address && label_misleads(&shown, &target, self.console) => {
-                out.extend(label);
-                push_text(out, &format!(" (link to {address})"));
+                return false;
             }
             Some(target) => {
                 let place = address_beside(&shown, &target);
@@ -392,6 +395,7 @@ impl Reader<'_> {
                 }
             }
         }
+        true
     }
 
     fn push_address(&self, out: &mut Vec<InlineNode>, address: &str) {
@@ -897,57 +901,46 @@ print(1)
     }
 
     #[test]
-    fn a_label_with_another_address_is_no_link() {
+    fn a_link_whose_label_shows_another_website_stays_as_written() {
         [
-            ("https://bank.example", "https://evil.example/"),
-            ("**https://bank.example**", "https://evil.example/"),
-            ("Go to HTTPS://BANK.example/a now", "https://evil.example/"),
-            ("(www.bank.example)", "https://evil.example/"),
-            ("xhttps://bank.example", "https://evil.example/"),
-            (
-                "www.bank.example/https://evil.example/",
-                "https://evil.example/",
-            ),
-            (
-                "https://evil.example/'https://bank.example",
-                "https://evil.example/",
-            ),
-            ("https://example.com/a", "https://example.com/b"),
-            ("https://example.com", "https://example.com.evil.example/"),
-            ("https://example.com/", "https://example.com@evil.example/"),
-            ("https://bank.example", "/?space=family"),
-            ("https://bank.example", "mailto:eve@evil.example"),
-            ("alice@example.com", "mailto:eve@evil.example"),
+            "[https://bank.example](https://evil.example)",
+            "[**https://bank.example**](https://evil.example/)",
+            "[Go to HTTPS://BANK.example/a now](http://evil.example/)",
+            "[xhttps://bank.example](https://evil.example/)",
+            "[https://evil.example/ https://bank.example](https://evil.example/)",
+            "[https://example.com](https://example.com.evil.example/)",
+            "[https://example.com/](https://example.com@evil.example/)",
+            "[https://bank.example:x](https://evil.example/)",
+            "[https://bank.example](/?space=family)",
+            "[https://bank.example](mailto:eve@evil.example)",
+            "[<https://bank.example>](https://evil.example/)",
+            "[https://bank.example](https://evil.example/ \"title\")",
         ]
         .into_iter()
-        .for_each(|(label, address)| {
-            let nodes = parse_inlines(&format!("[{label}]({address})"));
-            assert_eq!(hrefs(&nodes), [""; 0], "{label}");
-            let shown = format!("{} (link to {address})", label.replace("**", ""));
-            assert_eq!(plain_text(&nodes), shown);
-        });
+        .for_each(|source| assert_eq!(parse_inlines(source), [text(source)], "{source}"));
         [
-            ("https://example.com/a", "https://example.com/a"),
-            ("http://example.com/a", "https://example.com/a#part"),
-            ("www.example.com", "https://www.example.com/"),
-            ("See www.example.com.", "https://www.example.com/"),
+            ("https://example.com", "https://example.com/"),
+            ("https://example.com/~alice", "https://example.com/%7Ealice"),
+            ("http://example.com/a...", "https://example.com/a?b#part"),
+            (
+                "https://example.com/?to=https://a.example",
+                "https://example.com/",
+            ),
             (
                 "https://console.example.com/?space=family",
                 "/?space=family",
             ),
+            ("bank.example", "https://evil.example/"),
             ("Alice@example.com", "mailto:alice@example.com?subject=Hi"),
-            ("Node.js", "https://nodejs.example/"),
-            ("@alice", "https://example.com/alice"),
         ]
         .into_iter()
         .for_each(|(label, address)| {
             let nodes = parse_inlines(&format!("[{label}]({address})"));
             assert_eq!(hrefs(&nodes), [address], "{label}");
         });
-        assert_eq!(
-            hrefs(&parse_inlines("<https://example.com/a.>")),
-            ["https://example.com/a."]
-        );
+        ["<https://example.com/a.>", "<alice@www.example.com>"]
+            .into_iter()
+            .for_each(|source| assert_eq!(hrefs(&parse_inlines(source)).len(), 1, "{source}"));
     }
 
     #[test]
@@ -970,14 +963,11 @@ print(1)
             assert_eq!(hrefs(&nodes).len(), 1, "{source}");
         });
         assert_eq!(
-            parse_inlines("[<https://example.com/a>](https://example.com/b)"),
-            [
-                InlineNode::Link {
-                    target: LinkTarget::External(Url::parse(address)?),
-                    children: vec![text(address)],
-                },
-                text(" (link to https://example.com/b)"),
-            ]
+            parse_inlines("[<https://example.com/a>](https://example.com/b)").first(),
+            Some(&InlineNode::Link {
+                target: LinkTarget::External(Url::parse("https://example.com/b")?),
+                children: vec![text(address)],
+            })
         );
         Ok(())
     }

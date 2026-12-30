@@ -68,19 +68,13 @@ pub(crate) fn mark_web_addresses(text: &str) -> Cow<'_, str> {
     Cow::Owned(marked)
 }
 
-/// The first web address in each word of a label, also with `www.` instead of a scheme, and also
-/// inside a word: a person sees it there too.
-pub(crate) fn addresses_in_label(label: &str) -> impl Iterator<Item = String> {
+/// The first web address in each word of a label, also inside a word: a person sees it there too.
+pub(crate) fn addresses_in_label(label: &str) -> impl Iterator<Item = &str> {
     label.split(ends_address).filter_map(|word| {
-        let scheme = word
+        let start = word
             .match_indices("://")
-            .find_map(|(colon, _)| scheme_start(word, colon));
-        match (scheme, word.to_ascii_lowercase().find("www.")) {
-            (Some(start), None) => Some((start, "")),
-            (Some(start), Some(www)) if start < www => Some((start, "")),
-            (_, www) => www.map(|start| (start, "https://")),
-        }
-        .map(|(start, scheme)| format!("{scheme}{}", address_at_start(&word[start..])))
+            .find_map(|(colon, _)| scheme_start(word, colon))?;
+        Some(address_at_start(&word[start..]))
     })
 }
 

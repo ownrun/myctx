@@ -43,22 +43,13 @@ pub(crate) fn safe_link(raw: &str, console: &ConsoleLinks) -> Option<LinkTarget>
     Some(LinkTarget::External(url))
 }
 
-/// Does the label show an address that the link does not open? Then a person expects another website
-/// or another reader of the mail.
+/// Does the label show the address of another website than the link opens? What else a label can
+/// pretend to be, nobody can list, so `address_beside` shows where each link leads.
 pub(crate) fn label_misleads(label: &str, target: &LinkTarget, console: &ConsoleLinks) -> bool {
-    if let LinkTarget::External(url) = target
-        && url.scheme() == "mailto"
-        && label.contains('@')
-        && !label.to_lowercase().contains(&url.path().to_lowercase())
-    {
-        return true;
-    }
-    addresses_in_label(label).any(|address| match (safe_link(&address, console), target) {
-        (Some(LinkTarget::External(shown)), LinkTarget::External(url)) => {
-            let place = Position::BeforeHost..Position::AfterQuery;
-            shown[place.clone()] != url[place]
-        }
-        (shown, target) => shown.as_ref() != Some(target),
+    addresses_in_label(label).any(|address| match (Url::parse(address), target) {
+        (Ok(shown), LinkTarget::External(url)) => shown.host() != url.host(),
+        (Ok(shown), LinkTarget::Page(_)) => shown.origin() != console.origin,
+        (Err(_), _) => true,
     })
 }
 
