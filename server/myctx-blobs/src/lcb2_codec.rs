@@ -125,7 +125,8 @@ impl Lcb2StreamEncryptor {
         max_bytes: u64,
     ) -> Result<Self, BlobError> {
         let per_blob_dek = FileKey::generate();
-        let stream_key = derive_lcb2_stream_key(&per_blob_dek, blob_id)?;
+        let stream_key =
+            derive_lcb2_stream_key(&per_blob_dek, blob_id).map_err(anyhow::Error::from)?;
         Ok(Self {
             store_id,
             gen_id,
@@ -409,7 +410,8 @@ pub async fn build_lcb2_decrypt_stream(
     plan: Lcb2RangePlan,
     expected_sha256: Option<&str>,
 ) -> Result<BlobRangeStream, BlobError> {
-    let stream_key = derive_lcb2_stream_key(&footer.per_blob_dek, blob_id)?;
+    let stream_key =
+        derive_lcb2_stream_key(&footer.per_blob_dek, blob_id).map_err(anyhow::Error::from)?;
     let store_id = footer.header.store_id;
     let gen_id = footer.header.gen_id;
 
@@ -757,7 +759,8 @@ mod tests {
         gen_id: u32,
         kek: &Arc<GenerationKey>,
     ) -> Result<StoreKeyRuntime> {
-        StoreKeyRuntime::new(store_id, gen_id, HashMap::from([(gen_id, Arc::clone(kek))]))
+        let keys = HashMap::from([(gen_id, Arc::clone(kek))]);
+        Ok(StoreKeyRuntime::new(store_id, gen_id, keys)?)
     }
 
     #[tokio::test]

@@ -1,16 +1,15 @@
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::sync::Arc;
 
-use anyhow::{Context, Result};
-use chacha20poly1305::aead::{Aead, KeyInit, Payload};
+use chacha20poly1305::aead::{self, Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
-use hkdf::Hkdf;
-use myctx_secret::SecretKey;
+use hkdf::{Hkdf, InvalidLength};
+use myctx_secret::{KeyLengthError, SecretKey};
 use myctx_types::blob::{
     LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, LCB2_MAX_PLAINTEXT_BYTES,
     LCB2_RECORD_OVERHEAD_BYTES, is_valid_sha256_hex, lcb2_ciphertext_len,
 };
-use myctx_types::{BlobId, StoreId};
+use myctx_types::{BlobId, BlobIdError, StoreId, StoreIdError};
 use nutype::nutype;
 use rand::Rng as _;
 use sha2::{Digest, Sha256};
@@ -42,21 +41,93 @@ pub const LCB2_STREAM_KEY_INFO: &[u8] = b"myctx-lcb2-stream-v1";
 /// XChaCha20-Poly1305 extended nonce length (`24` bytes).
 pub const LCB2_NONCE_BYTES: usize = 24;
 
-/// Poly1305 authentication tag length (`16` bytes).
-pub const LCB2_TAG_BYTES: usize = 16;
-
 /// Exact per-record AAD length (`4 + 16 + 4 + 16 + 4 + 1 = 45` bytes).
 pub const LCB2_RECORD_AAD_BYTES: usize = 45;
 
 /// Exact EOF footer AAD prefix length (`0..52`).
 pub const LCB2_FOOTER_AAD_BYTES: usize = 52;
 
-/// Exact EOF footer `wrapped_dek_and_hash` length (`64` B plaintext + `16` B tag = `80` B).
-pub const LCB2_WRAPPED_DEK_AND_HASH_BYTES: usize = 80;
-
 // ============================================================================
 // Tier 2 / Tier 3: LCB2 Record Framing & 160-Byte Authenticated EOF Footer
 // ============================================================================
+
+/// Why a file in the `LCB2` format cannot be written or read.
+#[derive(Debug, thiserror::Error)]
+pub enum Lcb2Error {
+    #[error("LCB2 record plaintext length {0} exceeds maximum chunk size {max}", max = LCB2_CHUNK_BYTES)]
+    ChunkTooLong(usize),
+    #[error("LCB2 record must have {min} to {max} bytes, not {0}", min = LCB2_RECORD_OVERHEAD_BYTES, max = LCB2_FULL_RECORD_BYTES)]
+    RecordLength(usize),
+    #[error("XChaCha20-Poly1305 encryption failed")]
+    Encrypt(#[source] aead::Error),
+    #[error("LCB2 record authentication failed")]
+    DamagedRecord(#[source] aead::Error),
+    /// Which record it was, if a whole file is read.
+    #[error("failed opening LCB2 record {index}")]
+    Record {
+        index: u64,
+        #[source]
+        source: Box<Self>,
+    },
+    #[error("LCB2 footer must be exactly {expected} bytes (got {0})", expected = LCB2_FOOTER_BYTES)]
+    FooterLength(usize),
+    #[error("invalid LCB2 footer magic")]
+    Magic,
+    #[error("unsupported LCB2 {field} {found} (expected {expected})")]
+    Unsupported {
+        field: &'static str,
+        found: u16,
+        expected: u16,
+    },
+    #[error("invalid store_id UUIDv7 in LCB2 footer")]
+    StoreId(#[source] StoreIdError),
+    #[error("invalid blob_id UUIDv7 in LCB2 footer")]
+    BlobId(#[source] BlobIdError),
+    #[error("LCB2 gen_id must be >= 1")]
+    ZeroGeneration,
+    #[error("plaintext_len {0} exceeds LCB2_MAX_PLAINTEXT_BYTES")]
+    TooLong(u64),
+    #[error("LCB2 footer store_id mismatch: expected {expected}, got {found}")]
+    OtherStore { expected: StoreId, found: StoreId },
+    #[error("LCB2 footer blob_id mismatch: expected {expected}, got {found}")]
+    OtherBlob { expected: BlobId, found: BlobId },
+    #[error("LCB2 blob references generation {gen_id}, which is not in store {store_id} allowlist")]
+    NoKey { gen_id: u32, store_id: StoreId },
+    #[error("LCB2 EOF footer authentication failed")]
+    DamagedFooter(#[source] aead::Error),
+    #[error(transparent)]
+    Derive(#[from] InvalidLength),
+    #[error(transparent)]
+    KeyLength(#[from] KeyLengthError),
+    #[error("invalid byte range for 0-byte LCB2 blob")]
+    RangeOfEmpty,
+    #[error("range start {start} >= plaintext_len {plaintext_len}")]
+    RangeStart { start: u64, plaintext_len: u64 },
+    #[error("range end {end} < start {start}")]
+    RangeEnd { start: u64, end: u64 },
+    #[error("LCB2 ciphertext too short ({0} bytes, minimum 200)")]
+    TooShort(u64),
+    #[error(
+        "LCB2 ciphertext length mismatch: expected {expected} for plaintext_len {plaintext_len}, got {found}"
+    )]
+    Length {
+        expected: u64,
+        plaintext_len: u64,
+        found: u64,
+    },
+    #[error("LCB2 plaintext_len mismatch: footer has {found}, expected {expected}")]
+    OtherSize { expected: u64, found: u64 },
+    #[error("LCB2 plaintext_sha256 does not match expected context.record_versions checksum")]
+    OtherHash,
+    #[error("LCB2 whole-object SHA-256 mismatch against authenticated EOF footer")]
+    DamagedContents,
+    #[error("LCB2 records do not end where the footer says")]
+    RecordsEnd,
+    #[error("failed reading LCB2 input")]
+    Read(#[source] io::Error),
+    #[error("failed writing recovered plaintext")]
+    Write(#[source] io::Error),
+}
 
 /// Each file has its own. The end of the file has it, encrypted with the [`GenerationKey`] of the store.
 #[nutype(constructor(visibility = pub(crate)), derive(Debug, AsRef))]
@@ -74,7 +145,10 @@ pub struct StreamKey(SecretKey<32>);
 
 /// Derive the domain-separated 32-byte `LCB2` record stream key from `per_blob_dek` and `blob_id`:
 /// `HKDF-SHA256(ikm = per_blob_dek, salt = blob_id[16], info = b"myctx-lcb2-stream-v1")`.
-pub fn derive_lcb2_stream_key(per_blob_dek: &FileKey, blob_id: BlobId) -> Result<StreamKey> {
+pub fn derive_lcb2_stream_key(
+    per_blob_dek: &FileKey,
+    blob_id: BlobId,
+) -> Result<StreamKey, Lcb2Error> {
     let hk = Hkdf::<Sha256>::new(Some(blob_id.as_bytes()), per_blob_dek.as_ref().expose());
     let mut out = vec![0u8; 32];
     hk.expand(LCB2_STREAM_KEY_INFO, &mut out)?;
@@ -107,12 +181,9 @@ pub fn encrypt_lcb2_record_with_nonce(
     nonce: &[u8; LCB2_NONCE_BYTES],
     aad: &[u8; LCB2_RECORD_AAD_BYTES],
     plaintext: &[u8],
-) -> Result<Vec<u8>> {
+) -> Result<Vec<u8>, Lcb2Error> {
     if plaintext.len() > LCB2_CHUNK_BYTES as usize {
-        anyhow::bail!(
-            "LCB2 record plaintext length {} exceeds maximum chunk size {LCB2_CHUNK_BYTES}",
-            plaintext.len()
-        );
+        return Err(Lcb2Error::ChunkTooLong(plaintext.len()));
     }
     let cipher = XChaCha20Poly1305::new(stream_key.as_ref().expose().into());
     let xnonce = XNonce::from(*nonce);
@@ -124,7 +195,7 @@ pub fn encrypt_lcb2_record_with_nonce(
                 aad: aad.as_slice(),
             },
         )
-        .context("XChaCha20-Poly1305 record encryption failed")?;
+        .map_err(Lcb2Error::Encrypt)?;
     let mut out = Vec::with_capacity(LCB2_NONCE_BYTES + ct.len());
     out.extend_from_slice(nonce);
     out.extend_from_slice(&ct);
@@ -136,7 +207,7 @@ pub fn encrypt_lcb2_record(
     stream_key: &StreamKey,
     aad: &[u8; LCB2_RECORD_AAD_BYTES],
     plaintext: &[u8],
-) -> Result<Vec<u8>> {
+) -> Result<Vec<u8>, Lcb2Error> {
     let mut nonce = [0u8; LCB2_NONCE_BYTES];
     rand::rng().fill_bytes(&mut nonce);
     encrypt_lcb2_record_with_nonce(stream_key, &nonce, aad, plaintext)
@@ -147,22 +218,13 @@ pub fn decrypt_lcb2_record(
     stream_key: &StreamKey,
     aad: &[u8; LCB2_RECORD_AAD_BYTES],
     record: &[u8],
-) -> Result<Vec<u8>> {
-    if record.len() < LCB2_RECORD_OVERHEAD_BYTES as usize {
-        anyhow::bail!(
-            "LCB2 record too short ({} bytes, minimum {LCB2_RECORD_OVERHEAD_BYTES})",
-            record.len()
-        );
-    }
-    if record.len() > LCB2_FULL_RECORD_BYTES as usize {
-        anyhow::bail!(
-            "LCB2 record exceeds maximum length ({} bytes, maximum {LCB2_FULL_RECORD_BYTES})",
-            record.len()
-        );
-    }
-    let nonce = XNonce::try_from(&record[0..LCB2_NONCE_BYTES])
-        .context("invalid LCB2 record nonce length")?;
-    let ct_and_tag = &record[LCB2_NONCE_BYTES..];
+) -> Result<Vec<u8>, Lcb2Error> {
+    let allowed = LCB2_RECORD_OVERHEAD_BYTES as usize..=LCB2_FULL_RECORD_BYTES as usize;
+    let (nonce, ct_and_tag) = record
+        .split_first_chunk::<LCB2_NONCE_BYTES>()
+        .filter(|_| allowed.contains(&record.len()))
+        .ok_or(Lcb2Error::RecordLength(record.len()))?;
+    let nonce = XNonce::from(*nonce);
     let cipher = XChaCha20Poly1305::new(stream_key.as_ref().expose().into());
     cipher
         .decrypt(
@@ -172,7 +234,7 @@ pub fn decrypt_lcb2_record(
                 aad: aad.as_slice(),
             },
         )
-        .context("LCB2 record authentication failed")
+        .map_err(Lcb2Error::DamagedRecord)
 }
 
 /// Unauthenticated header fields parsed from bytes `0..52` of a 160-byte `LCB2` EOF footer.
@@ -209,40 +271,34 @@ impl AuthenticatedLcb2Footer {
 }
 
 /// Parse and structurally validate a 160-byte `LCB2` EOF footer prefix/suffix (before AEAD open).
-pub fn parse_lcb2_footer_header(footer_bytes: &[u8]) -> Result<Lcb2FooterHeader> {
+pub fn parse_lcb2_footer_header(footer_bytes: &[u8]) -> Result<Lcb2FooterHeader, Lcb2Error> {
     if footer_bytes.len() != LCB2_FOOTER_BYTES as usize {
-        anyhow::bail!(
-            "LCB2 footer must be exactly {LCB2_FOOTER_BYTES} bytes (got {})",
-            footer_bytes.len()
-        );
+        return Err(Lcb2Error::FooterLength(footer_bytes.len()));
     }
-    if &footer_bytes[0..4] != LCB2_MAGIC {
-        anyhow::bail!("invalid LCB2 footer leading magic");
-    }
-    if &footer_bytes[156..160] != LCB2_FOOTER_MAGIC {
-        anyhow::bail!("invalid LCB2 footer trailing magic");
+    if &footer_bytes[0..4] != LCB2_MAGIC || &footer_bytes[156..160] != LCB2_FOOTER_MAGIC {
+        return Err(Lcb2Error::Magic);
     }
     let version = u16::from_be_bytes([footer_bytes[4], footer_bytes[5]]);
-    if version != LCB2_VERSION {
-        anyhow::bail!("unsupported LCB2 version {version} (expected {LCB2_VERSION})");
-    }
-    if footer_bytes[6] != LCB2_CHUNK_LOG2 {
-        anyhow::bail!(
-            "unsupported LCB2 chunk_log2 {} (expected {LCB2_CHUNK_LOG2})",
-            footer_bytes[6]
-        );
-    }
-    if footer_bytes[7] != LCB2_FLAGS {
-        anyhow::bail!(
-            "unsupported LCB2 flags 0x{:02x} (expected 0x00)",
-            footer_bytes[7]
-        );
-    }
+    [
+        ("version", version, LCB2_VERSION),
+        ("chunk_log2", footer_bytes[6].into(), LCB2_CHUNK_LOG2.into()),
+        ("flags", footer_bytes[7].into(), LCB2_FLAGS.into()),
+    ]
+    .into_iter()
+    .try_for_each(|(field, found, expected)| {
+        if found == expected {
+            return Ok(());
+        }
+        Err(Lcb2Error::Unsupported {
+            field,
+            found,
+            expected,
+        })
+    })?;
 
     let mut store_bytes = [0u8; 16];
     store_bytes.copy_from_slice(&footer_bytes[8..24]);
-    let store_id = StoreId::from_uuid(Uuid::from_bytes(store_bytes))
-        .context("invalid store_id UUIDv7 in LCB2 footer")?;
+    let store_id = StoreId::from_uuid(Uuid::from_bytes(store_bytes)).map_err(Lcb2Error::StoreId)?;
 
     let gen_id = u32::from_be_bytes([
         footer_bytes[24],
@@ -251,13 +307,12 @@ pub fn parse_lcb2_footer_header(footer_bytes: &[u8]) -> Result<Lcb2FooterHeader>
         footer_bytes[27],
     ]);
     if gen_id == 0 {
-        anyhow::bail!("invalid gen_id 0 in LCB2 footer");
+        return Err(Lcb2Error::ZeroGeneration);
     }
 
     let mut blob_bytes = [0u8; 16];
     blob_bytes.copy_from_slice(&footer_bytes[28..44]);
-    let blob_id = BlobId::from_uuid(Uuid::from_bytes(blob_bytes))
-        .context("invalid blob_id UUIDv7 in LCB2 footer")?;
+    let blob_id = BlobId::from_uuid(Uuid::from_bytes(blob_bytes)).map_err(Lcb2Error::BlobId)?;
 
     let plaintext_len = u64::from_be_bytes([
         footer_bytes[44],
@@ -270,7 +325,7 @@ pub fn parse_lcb2_footer_header(footer_bytes: &[u8]) -> Result<Lcb2FooterHeader>
         footer_bytes[51],
     ]);
     if plaintext_len > LCB2_MAX_PLAINTEXT_BYTES {
-        anyhow::bail!("LCB2 footer plaintext_len {plaintext_len} exceeds LCB2_MAX_PLAINTEXT_BYTES");
+        return Err(Lcb2Error::TooLong(plaintext_len));
     }
 
     Ok(Lcb2FooterHeader {
@@ -288,7 +343,7 @@ pub fn seal_lcb2_footer_with_nonce(
     header: Lcb2FooterHeader,
     per_blob_dek: &FileKey,
     plaintext_sha256: &[u8; 32],
-) -> Result<[u8; LCB2_FOOTER_BYTES as usize]> {
+) -> Result<[u8; LCB2_FOOTER_BYTES as usize], Lcb2Error> {
     let Lcb2FooterHeader {
         store_id,
         gen_id,
@@ -296,10 +351,10 @@ pub fn seal_lcb2_footer_with_nonce(
         plaintext_len,
     } = header;
     if gen_id == 0 {
-        anyhow::bail!("LCB2 gen_id must be >= 1");
+        return Err(Lcb2Error::ZeroGeneration);
     }
     if plaintext_len > LCB2_MAX_PLAINTEXT_BYTES {
-        anyhow::bail!("plaintext_len {plaintext_len} exceeds LCB2_MAX_PLAINTEXT_BYTES");
+        return Err(Lcb2Error::TooLong(plaintext_len));
     }
 
     let mut footer = [0u8; LCB2_FOOTER_BYTES as usize];
@@ -327,13 +382,7 @@ pub fn seal_lcb2_footer_with_nonce(
                 aad: &footer[0..LCB2_FOOTER_AAD_BYTES],
             },
         )
-        .context("XChaCha20-Poly1305 footer encryption failed")?;
-    if wrapped.len() != LCB2_WRAPPED_DEK_AND_HASH_BYTES {
-        anyhow::bail!(
-            "unexpected wrapped_dek_and_hash length {} (expected {LCB2_WRAPPED_DEK_AND_HASH_BYTES})",
-            wrapped.len()
-        );
-    }
+        .map_err(Lcb2Error::Encrypt)?;
     footer[76..156].copy_from_slice(&wrapped);
     footer[156..160].copy_from_slice(LCB2_FOOTER_MAGIC);
     Ok(footer)
@@ -348,7 +397,7 @@ pub fn seal_lcb2_footer(
     plaintext_len: u64,
     per_blob_dek: &FileKey,
     plaintext_sha256: &[u8; 32],
-) -> Result<[u8; LCB2_FOOTER_BYTES as usize]> {
+) -> Result<[u8; LCB2_FOOTER_BYTES as usize], Lcb2Error> {
     let mut nonce = [0u8; LCB2_NONCE_BYTES];
     rand::rng().fill_bytes(&mut nonce);
     seal_lcb2_footer_with_nonce(
@@ -366,53 +415,54 @@ pub fn seal_lcb2_footer(
 }
 
 /// Open and authenticate a 160-byte `LCB2` EOF footer using a `gen_id -> gen_kek` lookup closure.
-pub fn open_lcb2_footer_with_lookup<F>(
+/// `E` is the error of the closure.
+pub fn open_lcb2_footer_with_lookup<F, E>(
     footer_bytes: &[u8],
     expected_store_id: StoreId,
     expected_blob_id: BlobId,
     lookup_kek: F,
-) -> Result<AuthenticatedLcb2Footer>
+) -> Result<AuthenticatedLcb2Footer, E>
 where
-    F: FnOnce(u32) -> Result<Arc<GenerationKey>>,
+    F: FnOnce(u32) -> Result<Arc<GenerationKey>, E>,
+    E: From<Lcb2Error>,
 {
     let header = parse_lcb2_footer_header(footer_bytes)?;
     if header.store_id != expected_store_id {
-        anyhow::bail!(
-            "LCB2 footer store_id mismatch: expected {}, got {}",
-            expected_store_id,
-            header.store_id
-        );
+        return Err(Lcb2Error::OtherStore {
+            expected: expected_store_id,
+            found: header.store_id,
+        }
+        .into());
     }
     if header.blob_id != expected_blob_id {
-        anyhow::bail!(
-            "LCB2 footer blob_id mismatch: expected {}, got {}",
-            expected_blob_id,
-            header.blob_id
-        );
+        return Err(Lcb2Error::OtherBlob {
+            expected: expected_blob_id,
+            found: header.blob_id,
+        }
+        .into());
     }
 
     let gen_kek = lookup_kek(header.gen_id)?;
     let cipher = XChaCha20Poly1305::new((*gen_kek).as_ref().expose().into());
-    let footer_nonce =
-        XNonce::try_from(&footer_bytes[52..76]).context("invalid LCB2 footer nonce length")?;
+    let mut footer_nonce = [0u8; LCB2_NONCE_BYTES];
+    footer_nonce.copy_from_slice(&footer_bytes[52..76]);
     let decrypted = Zeroizing::new(
         cipher
             .decrypt(
-                &footer_nonce,
+                &XNonce::from(footer_nonce),
                 Payload {
                     msg: &footer_bytes[76..156],
                     aad: &footer_bytes[0..LCB2_FOOTER_AAD_BYTES],
                 },
             )
-            .context("LCB2 EOF footer authentication failed")?,
+            .map_err(Lcb2Error::DamagedFooter)?,
     );
-    if decrypted.len() != 64 {
-        anyhow::bail!(
-            "LCB2 footer decrypted payload length {} != 64",
-            decrypted.len()
-        );
-    }
-    let per_blob_dek = FileKey::new(decrypted[0..32].to_vec().try_into()?);
+    let per_blob_dek = FileKey::new(
+        decrypted[0..32]
+            .to_vec()
+            .try_into()
+            .map_err(Lcb2Error::KeyLength)?,
+    );
     let mut plaintext_sha256 = [0u8; 32];
     plaintext_sha256.copy_from_slice(&decrypted[32..64]);
 
@@ -428,19 +478,19 @@ pub fn open_lcb2_footer(
     footer_bytes: &[u8],
     runtime: &StoreKeyRuntime,
     expected_blob_id: BlobId,
-) -> Result<AuthenticatedLcb2Footer> {
+) -> Result<AuthenticatedLcb2Footer, Lcb2Error> {
     open_lcb2_footer_with_lookup(
         footer_bytes,
         runtime.store_id(),
         expected_blob_id,
         |gen_id| {
-            let kek = runtime.gen_kek(gen_id).with_context(|| {
-                format!(
-                    "LCB2 blob references generation {gen_id}, which is not in store {} allowlist",
-                    runtime.store_id()
-                )
-            })?;
-            Ok(Arc::clone(kek))
+            runtime
+                .gen_kek(gen_id)
+                .map(Arc::clone)
+                .ok_or(Lcb2Error::NoKey {
+                    gen_id,
+                    store_id: runtime.store_id(),
+                })
         },
     )
 }
@@ -481,18 +531,18 @@ impl Lcb2RangePlan {
 }
 
 /// Compute `num_chunks` for `plaintext_len` (`1` for 0-byte empty file).
-pub fn lcb2_num_chunks(plaintext_len: u64) -> Result<u64> {
+pub fn lcb2_num_chunks(plaintext_len: u64) -> Result<u64, Lcb2Error> {
     if plaintext_len == 0 {
         return Ok(1);
     }
     if plaintext_len > LCB2_MAX_PLAINTEXT_BYTES {
-        anyhow::bail!("plaintext_len {plaintext_len} exceeds LCB2_MAX_PLAINTEXT_BYTES");
+        return Err(Lcb2Error::TooLong(plaintext_len));
     }
     Ok(((plaintext_len - 1) / LCB2_CHUNK_BYTES) + 1)
 }
 
 /// Compute exact encrypted record byte length for the final record (`chunk_idx = num_chunks - 1`).
-pub fn lcb2_last_record_len(plaintext_len: u64) -> Result<usize> {
+pub fn lcb2_last_record_len(plaintext_len: u64) -> Result<usize, Lcb2Error> {
     if plaintext_len == 0 {
         return Ok(LCB2_RECORD_OVERHEAD_BYTES as usize);
     }
@@ -506,15 +556,15 @@ pub fn plan_lcb2_range(
     plaintext_len: u64,
     start: u64,
     end_inclusive: Option<u64>,
-) -> Result<Lcb2RangePlan> {
-    let total_ct_len = lcb2_ciphertext_len(plaintext_len)
-        .context("plaintext_len exceeds LCB2_MAX_PLAINTEXT_BYTES")?;
+) -> Result<Lcb2RangePlan, Lcb2Error> {
+    let total_ct_len =
+        lcb2_ciphertext_len(plaintext_len).ok_or(Lcb2Error::TooLong(plaintext_len))?;
     let num_chunks = lcb2_num_chunks(plaintext_len)?;
     let last_rec_len = lcb2_last_record_len(plaintext_len)?;
 
     if plaintext_len == 0 {
         if start != 0 || end_inclusive.is_some() {
-            anyhow::bail!("invalid byte range for 0-byte LCB2 blob");
+            return Err(Lcb2Error::RangeOfEmpty);
         }
         return Ok(Lcb2RangePlan {
             plaintext_len: 0,
@@ -535,29 +585,28 @@ pub fn plan_lcb2_range(
     }
 
     if start >= plaintext_len {
-        anyhow::bail!("range start {start} >= plaintext_len {plaintext_len}");
+        return Err(Lcb2Error::RangeStart {
+            start,
+            plaintext_len,
+        });
     }
     let end = end_inclusive
         .unwrap_or(plaintext_len - 1)
         .min(plaintext_len - 1);
     if end < start {
-        anyhow::bail!("range end {end} < start {start}");
+        return Err(Lcb2Error::RangeEnd { start, end });
     }
     let content_length = end - start + 1;
     let c_first = start / LCB2_CHUNK_BYTES;
     let c_last = end / LCB2_CHUNK_BYTES;
     let skip_first = (start % LCB2_CHUNK_BYTES) as usize;
     let take_last = ((end % LCB2_CHUNK_BYTES) + 1) as usize;
-    let ct_start = c_first
-        .checked_mul(LCB2_FULL_RECORD_BYTES)
-        .context("LCB2 ct_start overflow")?;
+    // Neither can overflow: there are at most `u32::MAX` records.
+    let ct_start = c_first * LCB2_FULL_RECORD_BYTES;
     let ct_end = if c_last + 1 == num_chunks {
         total_ct_len - LCB2_FOOTER_BYTES - 1
     } else {
-        (c_last + 1)
-            .checked_mul(LCB2_FULL_RECORD_BYTES)
-            .context("LCB2 ct_end overflow")?
-            - 1
+        (c_last + 1) * LCB2_FULL_RECORD_BYTES - 1
     };
     let is_full_span = c_first == 0 && c_last + 1 == num_chunks;
 
@@ -587,10 +636,10 @@ pub fn encrypt_lcb2_bytes(
     gen_id: u32,
     gen_kek: &GenerationKey,
     blob_id: BlobId,
-) -> Result<(Vec<u8>, [u8; 32])> {
+) -> Result<(Vec<u8>, [u8; 32]), Lcb2Error> {
     let plaintext_len = plaintext.len() as u64;
     let expected_ct_len =
-        lcb2_ciphertext_len(plaintext_len).context("plaintext exceeds LCB2_MAX_PLAINTEXT_BYTES")?;
+        lcb2_ciphertext_len(plaintext_len).ok_or(Lcb2Error::TooLong(plaintext_len))?;
     let num_chunks = lcb2_num_chunks(plaintext_len)?;
 
     let per_blob_dek = FileKey::generate();
@@ -605,14 +654,15 @@ pub fn encrypt_lcb2_bytes(
         out.extend_from_slice(&rec);
     } else {
         (0..num_chunks).try_for_each(|chunk_idx| {
-            let chunk_idx_u32 = u32::try_from(chunk_idx).context("chunk_idx exceeds u32::MAX")?;
+            let chunk_idx_u32 = u32::try_from(chunk_idx)
+                .map_err(|_out_of_range| Lcb2Error::TooLong(plaintext_len))?;
             let is_final = chunk_idx + 1 == num_chunks;
             let lo = (chunk_idx * LCB2_CHUNK_BYTES) as usize;
             let hi = ((chunk_idx + 1) * LCB2_CHUNK_BYTES).min(plaintext_len) as usize;
             let aad = build_record_aad(store_id, gen_id, blob_id, chunk_idx_u32, is_final);
             let rec = encrypt_lcb2_record(&stream_key, &aad, &plaintext[lo..hi])?;
             out.extend_from_slice(&rec);
-            anyhow::Ok(())
+            Ok::<_, Lcb2Error>(())
         })?;
     }
 
@@ -638,35 +688,36 @@ pub fn decrypt_lcb2_bytes(
     expected_blob_id: BlobId,
     expected_external_size: Option<u64>,
     expected_sha256: Option<&str>,
-) -> Result<(Vec<u8>, AuthenticatedLcb2Footer)> {
+) -> Result<(Vec<u8>, AuthenticatedLcb2Footer), Lcb2Error> {
     let total_ct_len = ciphertext.len() as u64;
     if total_ct_len < LCB2_RECORD_OVERHEAD_BYTES + LCB2_FOOTER_BYTES {
-        anyhow::bail!("LCB2 ciphertext too short ({total_ct_len} bytes, minimum 200)");
+        return Err(Lcb2Error::TooShort(total_ct_len));
     }
 
     let footer_offset = ciphertext.len() - LCB2_FOOTER_BYTES as usize;
     let footer = open_lcb2_footer(&ciphertext[footer_offset..], runtime, expected_blob_id)?;
     let plaintext_len = footer.header.plaintext_len;
-    let expected_ct_len = lcb2_ciphertext_len(plaintext_len)
-        .context("LCB2 footer plaintext_len exceeds LCB2_MAX_PLAINTEXT_BYTES")?;
+    let expected_ct_len =
+        lcb2_ciphertext_len(plaintext_len).ok_or(Lcb2Error::TooLong(plaintext_len))?;
     if total_ct_len != expected_ct_len {
-        anyhow::bail!(
-            "LCB2 ciphertext length mismatch: expected {expected_ct_len} for plaintext_len {plaintext_len}, got {total_ct_len}"
-        );
+        return Err(Lcb2Error::Length {
+            expected: expected_ct_len,
+            plaintext_len,
+            found: total_ct_len,
+        });
     }
-    if let Some(exp_size) = expected_external_size
-        && plaintext_len != exp_size
+    if let Some(expected) = expected_external_size
+        && plaintext_len != expected
     {
-        anyhow::bail!(
-            "LCB2 plaintext_len mismatch: footer has {plaintext_len}, expected {exp_size}"
-        );
+        return Err(Lcb2Error::OtherSize {
+            expected,
+            found: plaintext_len,
+        });
     }
     if let Some(exp_sha) = expected_sha256
         && !footer.matches_sha256_hex(exp_sha)
     {
-        anyhow::bail!(
-            "LCB2 footer plaintext_sha256 does not match expected context.record_versions checksum"
-        );
+        return Err(Lcb2Error::OtherHash);
     }
 
     let num_chunks = lcb2_num_chunks(plaintext_len)?;
@@ -678,7 +729,8 @@ pub fn decrypt_lcb2_bytes(
     let mut offset = 0usize;
 
     (0..num_chunks).try_for_each(|chunk_idx| {
-        let chunk_idx_u32 = u32::try_from(chunk_idx).context("chunk_idx exceeds u32::MAX")?;
+        let chunk_idx_u32 =
+            u32::try_from(chunk_idx).map_err(|_out_of_range| Lcb2Error::TooLong(plaintext_len))?;
         let is_final = chunk_idx + 1 == num_chunks;
         let rec_len = if is_final {
             last_rec_len
@@ -687,7 +739,7 @@ pub fn decrypt_lcb2_bytes(
         };
         let end = offset + rec_len;
         if end > footer_offset {
-            anyhow::bail!("LCB2 record {chunk_idx} overruns EOF footer");
+            return Err(Lcb2Error::RecordsEnd);
         }
         let aad = build_record_aad(
             footer.header.store_id,
@@ -700,27 +752,21 @@ pub fn decrypt_lcb2_bytes(
         hasher.update(&pt_chunk);
         plaintext.extend_from_slice(&pt_chunk);
         offset = end;
-        anyhow::Ok(())
+        Ok(())
     })?;
 
-    if offset != footer_offset {
-        anyhow::bail!("LCB2 payload trailing bytes before footer");
-    }
-    if plaintext.len() as u64 != plaintext_len {
-        anyhow::bail!(
-            "LCB2 decrypted plaintext length {} != footer plaintext_len {plaintext_len}",
-            plaintext.len()
-        );
+    if offset != footer_offset || plaintext.len() as u64 != plaintext_len {
+        return Err(Lcb2Error::RecordsEnd);
     }
 
     let computed_sha: [u8; 32] = hasher.finalize().into();
     if !bool::from(computed_sha.ct_eq(&footer.plaintext_sha256)) {
-        anyhow::bail!("LCB2 whole-object SHA-256 mismatch against authenticated EOF footer");
+        return Err(Lcb2Error::DamagedContents);
     }
     if let Some(exp_sha) = expected_sha256 {
         let computed_hex = encode_hex_lower(&computed_sha);
         if !bool::from(computed_hex.as_bytes().ct_eq(exp_sha.as_bytes())) {
-            anyhow::bail!("LCB2 whole-object SHA-256 mismatch against expected checksum");
+            return Err(Lcb2Error::OtherHash);
         }
     }
 
@@ -742,117 +788,114 @@ pub struct RecoveredBlobInfo {
 /// Seeks to the trailing 160-byte EOF footer, authenticates `store_id`, `blob_id`, `gen_id`,
 /// `plaintext_len`, and exact ciphertext length bijection, then streams records `0..num_chunks`
 /// in O(1) RAM while holding back the final record until whole-object SHA-256 matches
-/// `footer.plaintext_sha256`. Zero PostgreSQL dependency.
-pub fn decrypt_lcb2_reader_to_writer<R, W, F>(
+/// `footer.plaintext_sha256`. Zero PostgreSQL dependency. `E` is the error of `lookup_kek`.
+pub fn decrypt_lcb2_reader_to_writer<R, W, F, E>(
     reader: &mut R,
     writer: &mut W,
     expected_store_id: StoreId,
     expected_blob_id: BlobId,
     lookup_kek: F,
-) -> Result<RecoveredBlobInfo>
+) -> Result<RecoveredBlobInfo, E>
 where
     R: Read + Seek,
     W: Write,
-    F: FnOnce(u32) -> Result<Arc<GenerationKey>>,
+    F: FnOnce(u32) -> Result<Arc<GenerationKey>, E>,
+    E: From<Lcb2Error>,
 {
-    let total_ct_len = reader
-        .seek(SeekFrom::End(0))
-        .context("failed seeking to end of LCB2 input")?;
+    let total_ct_len = reader.seek(SeekFrom::End(0)).map_err(Lcb2Error::Read)?;
     if total_ct_len < LCB2_RECORD_OVERHEAD_BYTES + LCB2_FOOTER_BYTES {
-        anyhow::bail!("LCB2 input too short ({total_ct_len} bytes, minimum 200)");
+        return Err(Lcb2Error::TooShort(total_ct_len).into());
     }
 
     let footer_offset = total_ct_len - LCB2_FOOTER_BYTES;
     reader
         .seek(SeekFrom::Start(footer_offset))
-        .context("failed seeking to LCB2 EOF footer")?;
+        .map_err(Lcb2Error::Read)?;
     let mut footer_buf = [0u8; LCB2_FOOTER_BYTES as usize];
     reader
         .read_exact(&mut footer_buf)
-        .context("failed reading 160-byte LCB2 EOF footer")?;
+        .map_err(Lcb2Error::Read)?;
 
     let footer =
         open_lcb2_footer_with_lookup(&footer_buf, expected_store_id, expected_blob_id, lookup_kek)?;
     let plaintext_len = footer.header.plaintext_len;
-    let expected_ct_len = lcb2_ciphertext_len(plaintext_len)
-        .context("LCB2 footer plaintext_len exceeds LCB2_MAX_PLAINTEXT_BYTES")?;
+    let expected_ct_len =
+        lcb2_ciphertext_len(plaintext_len).ok_or(Lcb2Error::TooLong(plaintext_len))?;
     if total_ct_len != expected_ct_len {
-        anyhow::bail!(
-            "LCB2 file length mismatch: expected {expected_ct_len} for plaintext_len {plaintext_len}, got {total_ct_len}"
-        );
+        return Err(Lcb2Error::Length {
+            expected: expected_ct_len,
+            plaintext_len,
+            found: total_ct_len,
+        }
+        .into());
     }
 
     let num_chunks = lcb2_num_chunks(plaintext_len)?;
     let last_rec_len = lcb2_last_record_len(plaintext_len)?;
     let stream_key = derive_lcb2_stream_key(&footer.per_blob_dek, expected_blob_id)?;
 
-    reader
-        .seek(SeekFrom::Start(0))
-        .context("failed rewinding LCB2 input to record 0")?;
+    reader.seek(SeekFrom::Start(0)).map_err(Lcb2Error::Read)?;
 
     let mut rec_buf = vec![0u8; LCB2_FULL_RECORD_BYTES as usize];
     let mut hasher = Sha256::new();
     let mut written_bytes = 0u64;
 
-    (0..num_chunks).find_map(|chunk_idx| {
-        let mut recover_record = || -> Result<Option<RecoveredBlobInfo>> {
-        let chunk_idx_u32 = u32::try_from(chunk_idx).context("chunk_idx exceeds u32::MAX")?;
-        let is_final = chunk_idx + 1 == num_chunks;
-        let rec_len = if is_final {
-            last_rec_len
-        } else {
-            LCB2_FULL_RECORD_BYTES as usize
-        };
-        reader
-            .read_exact(&mut rec_buf[..rec_len])
-            .with_context(|| format!("failed reading LCB2 record {chunk_idx}"))?;
-        let aad = build_record_aad(
-            footer.header.store_id,
-            footer.header.gen_id,
-            expected_blob_id,
-            chunk_idx_u32,
-            is_final,
-        );
-        let pt_chunk = decrypt_lcb2_record(&stream_key, &aad, &rec_buf[..rec_len])
-            .with_context(|| format!("failed authenticating LCB2 record {chunk_idx}"))?;
-        hasher.update(&pt_chunk);
-        written_bytes = written_bytes
-            .checked_add(pt_chunk.len() as u64)
-            .context("plaintext length overflow")?;
-
-        if is_final {
-            if written_bytes != plaintext_len {
-                anyhow::bail!(
-                    "LCB2 decrypted byte count {written_bytes} != footer plaintext_len {plaintext_len}"
+    (0..num_chunks)
+        .find_map(|chunk_idx| {
+            let in_record = |source| Lcb2Error::Record {
+                index: chunk_idx,
+                source: Box::new(source),
+            };
+            let mut recover_record = || -> Result<Option<RecoveredBlobInfo>, Lcb2Error> {
+                let chunk_idx_u32 = u32::try_from(chunk_idx)
+                    .map_err(|_out_of_range| Lcb2Error::TooLong(plaintext_len))?;
+                let is_final = chunk_idx + 1 == num_chunks;
+                let rec_len = if is_final {
+                    last_rec_len
+                } else {
+                    LCB2_FULL_RECORD_BYTES as usize
+                };
+                reader
+                    .read_exact(&mut rec_buf[..rec_len])
+                    .map_err(|err| in_record(Lcb2Error::Read(err)))?;
+                let aad = build_record_aad(
+                    footer.header.store_id,
+                    footer.header.gen_id,
+                    expected_blob_id,
+                    chunk_idx_u32,
+                    is_final,
                 );
-            }
-            let computed_sha: [u8; 32] = std::mem::take(&mut hasher).finalize().into();
-            if !bool::from(computed_sha.ct_eq(&footer.plaintext_sha256)) {
-                anyhow::bail!("LCB2 whole-object SHA-256 mismatch against authenticated EOF footer");
-            }
-            if !pt_chunk.is_empty() {
-                writer
-                    .write_all(&pt_chunk)
-                    .context("failed writing final recovered plaintext chunk")?;
-            }
-            writer
-                .flush()
-                .context("failed flushing recovered plaintext output")?;
-            return Ok(Some(RecoveredBlobInfo {
-                store_id: footer.header.store_id,
-                gen_id: footer.header.gen_id,
-                blob_id: footer.header.blob_id,
-                plaintext_len,
-                plaintext_sha256_hex: encode_hex_lower(&computed_sha),
-            }));
-        }
+                let pt_chunk = decrypt_lcb2_record(&stream_key, &aad, &rec_buf[..rec_len])
+                    .map_err(in_record)?;
+                hasher.update(&pt_chunk);
+                written_bytes += pt_chunk.len() as u64;
 
-        writer
-            .write_all(&pt_chunk)
-            .with_context(|| format!("failed writing recovered chunk {chunk_idx}"))?;
-        Ok(None)
-        };
-        recover_record().transpose()
-    })
-    .context("LCB2 stream ended without final record")?
+                if is_final {
+                    if written_bytes != plaintext_len {
+                        return Err(Lcb2Error::RecordsEnd);
+                    }
+                    let computed_sha: [u8; 32] = std::mem::take(&mut hasher).finalize().into();
+                    if !bool::from(computed_sha.ct_eq(&footer.plaintext_sha256)) {
+                        return Err(Lcb2Error::DamagedContents);
+                    }
+                    if !pt_chunk.is_empty() {
+                        writer.write_all(&pt_chunk).map_err(Lcb2Error::Write)?;
+                    }
+                    writer.flush().map_err(Lcb2Error::Write)?;
+                    return Ok(Some(RecoveredBlobInfo {
+                        store_id: footer.header.store_id,
+                        gen_id: footer.header.gen_id,
+                        blob_id: footer.header.blob_id,
+                        plaintext_len,
+                        plaintext_sha256_hex: encode_hex_lower(&computed_sha),
+                    }));
+                }
+
+                writer.write_all(&pt_chunk).map_err(Lcb2Error::Write)?;
+                Ok(None)
+            };
+            recover_record().transpose()
+        })
+        .unwrap_or(Err(Lcb2Error::RecordsEnd))
+        .map_err(E::from)
 }

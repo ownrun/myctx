@@ -160,10 +160,7 @@ pub(crate) fn resolve_write_gen_kek(
             };
             Ok((gen_id, Arc::clone(gen_kek)))
         }
-        None => {
-            let (gen_id, gen_kek) = runtime.active_gen_kek().map_err(BlobError::Internal)?;
-            Ok((gen_id, Arc::clone(gen_kek)))
-        }
+        None => Ok(runtime.active_gen_kek()),
     }
 }
 

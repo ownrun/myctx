@@ -20,7 +20,7 @@ pub(crate) use lcb2::{
     build_record_aad, derive_lcb2_stream_key, encrypt_lcb2_record, open_lcb2_footer,
     seal_lcb2_footer,
 };
-pub use session::wrap_session_dek;
+pub use session::{CheckpointError, wrap_session_dek};
 pub(crate) use session::{
     SHA256_CHECKPOINT_BYTES, deserialize_sha256_checkpoint, serialize_sha256_checkpoint,
     unwrap_session_dek,
