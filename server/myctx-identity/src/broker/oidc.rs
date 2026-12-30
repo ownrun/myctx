@@ -587,8 +587,8 @@ pub async fn verify_access_token_detailed(
                 let mac = mac.chain_update(token.as_bytes()).finalize();
                 Some(hex::encode(mac.into_bytes()))
             }),
-            Err(_) => {
-                tracing::warn!("secret approval binding key unavailable");
+            Err(err) => {
+                tracing::warn!(error = %err, "secret approval binding key unavailable");
                 None
             }
         }

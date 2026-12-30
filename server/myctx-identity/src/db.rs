@@ -4,7 +4,7 @@ use jiff_sqlx::ToSqlx;
 use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_db::db::{DbPools, DbUser, parse_db_user_row};
 use myctx_db::{RowEntityUuid, RowTimestamp, from_sqlx};
-use myctx_secret::{KeyLengthError, SecretBytes};
+use myctx_secret::{KeyLengthError, SecretKey};
 use myctx_types::{
     AuthTransactionPurpose, AuthTxUuid, CircleName, DbRole, DisplayName, OidcProviderId,
     OidcSubject, SessionUuid, StoredOidcIssuer, TokenHash, UserId,
@@ -873,7 +873,7 @@ pub(crate) async fn prune_expired_logout_token_jtis(pools: &DbPools) -> Result<u
 
 /// Ties the approvals of an assistant to its exact token.
 #[nutype(constructor(visibility = private), derive(Debug, AsRef))]
-pub(crate) struct ApprovalBindingKey(SecretBytes);
+pub(crate) struct ApprovalBindingKey(SecretKey<32>);
 
 pub(crate) async fn approval_binding_key(pools: &DbPools) -> anyhow::Result<ApprovalBindingKey> {
     let bytes = sqlx::query_scalar::<_, Vec<u8>>(
@@ -881,7 +881,7 @@ pub(crate) async fn approval_binding_key(pools: &DbPools) -> anyhow::Result<Appr
     )
     .fetch_one(pools.system())
     .await?;
-    Ok(ApprovalBindingKey::new(bytes.into()))
+    Ok(ApprovalBindingKey::new(bytes.try_into()?))
 }
 
 fn parse_user_identity_row(row: PgRow) -> Result<UserIdentity, ServiceError> {

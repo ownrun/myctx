@@ -82,7 +82,7 @@ pub async fn reveal(
             .ok_or(Error::NoSuchSecret)?;
         let text = keys.of_item(&item)?.open_text(secret.value)?;
         if secret.key == "totp" {
-            return Ok(text.expose_to(|text| code_at(text, Timestamp::now()))?);
+            return Ok(code_at(&text, Timestamp::now())?);
         }
         Ok(Revealed {
             secret: RevealedSecret::new(text),
