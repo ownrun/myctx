@@ -11,7 +11,7 @@ use myctx_admin::blobs::{
     RotateGenReencryptOptions, VerifyBlobsOptions, run_keys_rotate_gen_reencrypt_encrypted,
     run_verify_blobs_encrypted,
 };
-use myctx_admin::database::connect;
+use myctx_admin::database::{DatabaseUrl, connect};
 use myctx_age_keys::{AgeIdentities, ClassicalKeys};
 use myctx_blobs::maintenance::{run_keys_init_encrypted, run_keys_rotate_gen_init_encrypted};
 use myctx_blobs::{BlobStore as _, LocalPlaintextBlobStore};
@@ -149,7 +149,7 @@ prefix = "prod"
             )
             .await?;
         }
-        let owner = connect(&db.owner_url).await?;
+        let owner = connect(&DatabaseUrl::new(db.owner_url.as_str().into())).await?;
         let options = RotateGenReencryptOptions {
             from_gen: 1,
             to_gen: 2,
@@ -202,7 +202,7 @@ prefix = "prod"
                 identities: None,
             };
             let store = stores::open_encrypted_store(&bundle, &identities).await?;
-            let pool = connect(&restored_db.owner_url).await?;
+            let pool = connect(&DatabaseUrl::new(restored_db.owner_url.as_str().into())).await?;
             let options = VerifyBlobsOptions {
                 forbid_gen: Some(1),
                 ..Default::default()

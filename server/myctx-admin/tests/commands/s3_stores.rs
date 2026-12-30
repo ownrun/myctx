@@ -13,6 +13,7 @@ use myctx_admin::blobs::{
     render_keys_update_hint, run_gc_blobs_with_options, run_keys_drain_uploads,
     run_keys_rotate_gen_reencrypt_encrypted, run_migrate_blobs, run_verify_blobs_encrypted,
 };
+use myctx_admin::database::DatabaseUrl;
 use myctx_age_keys::{AgeIdentities, ClassicalKeys};
 use myctx_blobs::maintenance::{
     RecoverBlobFromStoreOptions, run_keys_init_encrypted, run_keys_rotate_gen_init_encrypted,
@@ -226,7 +227,7 @@ max_proxied_chunks_per_part = 16
         rauthy = env.rauthy.addr,
     );
 
-    let mut secrets = RuntimeSecrets::empty_for_db_url(env.proxy_url.clone());
+    let mut secrets = RuntimeSecrets::empty_for_db_url(env.proxy_url.clone().into());
     secrets.store_secrets = store_secrets;
 
     Config::from_toml_and_secrets(&toml, secrets)
@@ -248,7 +249,7 @@ max_proxied_chunks_per_part = 16
 pub async fn s3_operations(env: &TestServer) -> Result<()> {
     let context_pool = PgPoolOptions::new()
         .max_connections(4)
-        .connect(&env.context_url)
+        .connect(env.context_url.as_ref().expose())
         .await
         .context("failed connecting as DB owner `context`")?;
 
@@ -1638,7 +1639,7 @@ default_store = "my_gc"
         );
         let gc_missing_store_cfg = Config::from_toml_for_blobs_cli_with_env(
             &gc_only_toml,
-            &env.context_url,
+            env.context_url.as_ref().clone(),
             false,
             Some(&gc_name),
             |v| match v {
@@ -1699,7 +1700,7 @@ default_store = "my_gc"
         );
         let gc_identity_free_cfg = Config::from_toml_for_blobs_cli_with_env(
             &gc_full_cli_toml,
-            &env.context_url,
+            env.context_url.as_ref().clone(),
             false,
             Some(&gc_name),
             |v| match v {
@@ -1725,7 +1726,7 @@ default_store = "my_gc"
         // 3c. Verify running GC as proxy role `myctx_mcp` fails closed!
         let proxy_err = run_gc_blobs_with_options(
             &gc_identity_free_cfg,
-            &env.proxy_url,
+            &DatabaseUrl::new(env.proxy_url.as_str().into()),
             GcBlobsOptions {
                 store: Some(gc_name.clone()),
                 all_stores: false,

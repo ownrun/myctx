@@ -4,17 +4,19 @@ use std::sync::LazyLock;
 
 use anyhow::{Context, Result};
 use clap::{Args, Subcommand};
-use myctx_config::{load_old_secrets_key, load_old_sources_key, normalize_database_url};
+use myctx_config::{load_old_secrets_key, load_old_sources_key};
+pub use myctx_db::options::DatabaseUrl;
 use myctx_plugin_host::{LoginBinding, Plugins};
 use myctx_schema::{
     MIGRATOR, OldLogin, SETUP_SQL, SecretField, Secrets, applied_migrations, check_access,
     check_version, up_migrations,
 };
 use myctx_sealing::DatabaseKey;
+use myctx_secret::SecretText;
 use myctx_types::{PluginUuid, SealedValue, UserId};
-use secrecy::{ExposeSecret, SecretString};
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{PgPool, Row};
+use zeroize::Zeroizing;
 
 use super::database_key::{KeyArgs, RecoveryRecipientArg, cmd_key, keys_for_upgrade};
 use super::old_login::OldLogin as OpenOldLogin;
@@ -86,7 +88,7 @@ impl DbCommand {
 pub struct DatabaseUrlArg {
     /// PostgreSQL owner (`context`) connection URL (defaults to DATABASE_URL or DATABASE_URL_FILE)
     #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
-    pub(crate) database_url: Option<SecretString>,
+    pub(crate) database_url: Option<SecretText>,
 }
 
 #[derive(Debug, Clone, Default, Args)]
@@ -115,7 +117,7 @@ pub struct MigrateArgs {
 pub struct SearchLanguagesArgs {
     /// PostgreSQL owner (`context`) connection URL (defaults to DATABASE_URL or DATABASE_URL_FILE)
     #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
-    pub database_url: Option<SecretString>,
+    pub database_url: Option<SecretText>,
     /// Replace the search languages with this comma-separated list of PostgreSQL text search
     /// configurations and reindex every document (pass an empty value for unstemmed matching only)
     #[arg(long, value_delimiter = ',')]
@@ -126,7 +128,7 @@ pub struct SearchLanguagesArgs {
 pub struct RevertArgs {
     /// PostgreSQL owner (`context`) connection URL (defaults to DATABASE_URL or DATABASE_URL_FILE)
     #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
-    pub database_url: Option<SecretString>,
+    pub database_url: Option<SecretText>,
     /// Number of most-recently applied migrations to revert (default: 1; conflicts with --to)
     #[arg(long, conflicts_with = "to")]
     pub steps: Option<usize>,
@@ -142,35 +144,35 @@ pub struct RevertArgs {
 }
 
 /// Resolve an owner database URL from an explicit CLI option, `DATABASE_URL`, or `DATABASE_URL_FILE`.
-pub(super) fn resolve_owner_database_url(explicit: Option<&SecretString>) -> Result<String> {
-    if let Some(raw) = explicit.map(ExposeSecret::expose_secret)
+pub(super) fn resolve_owner_database_url(explicit: Option<&SecretText>) -> Result<DatabaseUrl> {
+    if let Some(raw) = explicit.map(SecretText::expose)
         && !raw.trim().is_empty()
     {
-        return Ok(normalize_database_url(raw.trim()));
+        return Ok(DatabaseUrl::new(raw.trim().into()));
     }
     if let Ok(path) = std::env::var("DATABASE_URL_FILE")
         && !path.trim().is_empty()
     {
         let contents = fs::read_to_string(path.trim())
+            .map(Zeroizing::new)
             .with_context(|| format!("failed to read DATABASE_URL_FILE at {}", path.trim()))?;
         let trimmed = contents.trim();
         if trimmed.is_empty() {
             anyhow::bail!("DATABASE_URL_FILE at {} is empty", path.trim());
         }
-        return Ok(normalize_database_url(trimmed));
+        return Ok(DatabaseUrl::new(trimmed.into()));
     }
-    if let Ok(raw) = std::env::var("DATABASE_URL")
+    if let Ok(raw) = std::env::var("DATABASE_URL").map(Zeroizing::new)
         && !raw.trim().is_empty()
     {
-        return Ok(normalize_database_url(raw.trim()));
+        return Ok(DatabaseUrl::new(raw.trim().into()));
     }
     anyhow::bail!("missing --database-url, DATABASE_URL, or DATABASE_URL_FILE")
 }
 
-pub async fn connect(database_url: &str) -> Result<PgPool> {
-    let url = normalize_database_url(database_url);
+pub async fn connect(url: &DatabaseUrl) -> Result<PgPool> {
     let pool = owner_pool_options()
-        .connect(&url)
+        .connect(url.as_ref().expose())
         .await
         .context("failed to connect to PostgreSQL")?;
     assert_owner(&pool).await?;
@@ -179,14 +181,14 @@ pub async fn connect(database_url: &str) -> Result<PgPool> {
 
 /// Connect for work on the data. Refuses the database of another version, because that version may
 /// keep its data elsewhere. `gc-blobs` would then delete files that are in use.
-pub(super) async fn connect_same_version(database_url: &str) -> Result<PgPool> {
-    let pool = connect(database_url).await?;
+pub(super) async fn connect_same_version(url: &DatabaseUrl) -> Result<PgPool> {
+    let pool = connect(url).await?;
     check_version(&pool).await?;
     Ok(pool)
 }
 
 pub(super) async fn with_owner_pool(
-    database_url: Option<&SecretString>,
+    database_url: Option<&SecretText>,
     run: impl AsyncFnOnce(&PgPool) -> Result<()>,
 ) -> Result<()> {
     let url = resolve_owner_database_url(database_url)?;
@@ -565,7 +567,9 @@ mod tests {
     #[test]
     fn no_text_shows_the_password_of_the_database() -> Result<()> {
         let arg: DatabaseUrlArg = read(&[])?;
-        assert_eq!(resolve_owner_database_url(arg.database_url.as_ref())?, URL);
+        let url = resolve_owner_database_url(arg.database_url.as_ref())?;
+        assert_eq!(url.as_ref().expose(), URL);
+        check_hidden(&url);
         check_hidden(&arg);
         check_hidden(&read::<SearchLanguagesArgs>(&[])?);
         check_hidden(&read::<RevertArgs>(&[])?);

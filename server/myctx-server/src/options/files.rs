@@ -57,7 +57,9 @@ multipart_strict_mime_allowlist = true
     fn options_have_every_value_of_the_settings() -> anyhow::Result<()> {
         let config = Config::from_toml_and_secrets(
             SETTINGS,
-            RuntimeSecrets::empty_for_db_url("postgres://myctx_mcp:db-password@127.0.0.1/context"),
+            RuntimeSecrets::empty_for_db_url(
+                "postgres://myctx_mcp:db-password@127.0.0.1/context".into(),
+            ),
         )?;
         let options = file_options(&config);
         // The largest part that the settings allow. It does not fit into 32 bits.

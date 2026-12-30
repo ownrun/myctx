@@ -5,7 +5,7 @@ use std::time::Duration;
 use anyhow::{Context as _, Result};
 use myctx_caller::{Caller, ServiceError};
 use myctx_db::db::DbPools;
-use myctx_db::options::{PoolOptions, QuotaOptions};
+use myctx_db::options::{DatabaseUrl, PoolOptions, QuotaOptions};
 use myctx_db::tx::UserTx;
 use myctx_schema_tests::isolated;
 use myctx_types::{AgentId, AuthScope, EffectiveScopes, UserId};
@@ -162,7 +162,7 @@ async fn a_transaction_knows_who_asks_and_a_read_changes_nothing() -> Result<()>
 async fn the_pools_use_both_time_limits_of_their_options() -> Result<()> {
     isolated(async |db| {
         let pools = DbPools::connect(&PoolOptions {
-            url: db.prepare().await?.into(),
+            url: DatabaseUrl::new(db.prepare().await?.into()),
             max_connections: 1,
             file_max_connections: 1,
             statement_timeout: Duration::from_secs(11),

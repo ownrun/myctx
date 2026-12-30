@@ -105,7 +105,9 @@ max_initial_messages = 44
     fn config() -> anyhow::Result<Config> {
         Config::from_toml_and_secrets(
             SETTINGS,
-            RuntimeSecrets::empty_for_db_url("postgres://myctx_mcp:db-password@127.0.0.1/context"),
+            RuntimeSecrets::empty_for_db_url(
+                "postgres://myctx_mcp:db-password@127.0.0.1/context".into(),
+            ),
         )
     }
 

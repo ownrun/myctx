@@ -237,8 +237,9 @@ mod tests {
     const S3_ID: &str = "01950a1b-0000-7000-8000-000000000002";
 
     fn config(files: &str, store_secrets: HashMap<StoreName, StoreSecrets>) -> Result<Config> {
-        let mut secrets =
-            RuntimeSecrets::empty_for_db_url("postgres://myctx_mcp:pw@127.0.0.1:5432/context");
+        let mut secrets = RuntimeSecrets::empty_for_db_url(
+            "postgres://myctx_mcp:pw@127.0.0.1:5432/context".into(),
+        );
         secrets.store_secrets = store_secrets;
         crate::tests::test_config("", files, secrets)
     }

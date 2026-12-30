@@ -290,7 +290,7 @@ pub async fn cmd_verify_blobs(args: VerifyBlobsArgs) -> Result<()> {
 
     // `--all-stores`: verify every configured encrypted store (`LocalEncrypted` and `S3Encrypted`)
     // in deterministic sorted order.
-    let mut config = Config::load_for_blobs_cli(&db_url, true, None)?;
+    let mut config = Config::load_for_blobs_cli(db_url.as_ref().clone(), true, None)?;
     let opened = stores::open_encrypted_stores(&config).await?;
     config.secrets.drop_private_keys();
 

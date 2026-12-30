@@ -867,7 +867,7 @@ async fn part_boundaries(env: &TestServer, fixture: UploadFixture) -> Result<()>
         .context("missing encrypted store myb2")?;
     let owner_pool = PgPoolOptions::new()
         .max_connections(2)
-        .connect(&env.context_url)
+        .connect(env.context_url.as_ref().expose())
         .await?;
     let verify_report =
         run_verify_blobs_encrypted(&enc_store, &owner_pool, VerifyBlobsOptions::default()).await?;
@@ -2826,7 +2826,7 @@ async fn cleanup_keeps_published_contents(env: &TestServer, fixture: UploadFixtu
     };
     let owner = PgPoolOptions::new()
         .max_connections(2)
-        .connect(&env.context_url)
+        .connect(env.context_url.as_ref().expose())
         .await?;
     let object = async |upload: Uuid| {
         let key: String = sqlx::query_scalar("SELECT s3_key FROM mcp.blob_uploads WHERE id = $1")

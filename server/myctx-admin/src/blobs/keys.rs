@@ -12,8 +12,8 @@ use myctx_blobs::maintenance::{
 };
 use myctx_config::stores;
 use myctx_config::{Config, load_store_identities};
+use myctx_secret::SecretText;
 use myctx_types::StoreName;
-use secrecy::SecretString;
 
 use crate::blobs::drain::run_keys_drain_uploads;
 use crate::blobs::keys_text::{
@@ -97,7 +97,7 @@ struct KeysRotateGenArgs {
     dry_run: bool,
     /// PostgreSQL owner (`context`) connection URL for `--from`/`--to` mode (defaults to DATABASE_URL or DATABASE_URL_FILE)
     #[arg(long, conflicts_with = "init_only")]
-    database_url: Option<SecretString>,
+    database_url: Option<SecretText>,
 }
 
 #[derive(Args)]

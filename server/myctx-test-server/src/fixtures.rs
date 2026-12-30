@@ -18,6 +18,7 @@ use myctx_config::stores::open_registry;
 use myctx_config::{Config, EmbeddingBackend, RuntimeSecrets, StoreSecrets};
 use myctx_db::Keys;
 use myctx_db::db::DbPools;
+use myctx_db::options::DatabaseUrl;
 use myctx_db::tx::UserTx;
 use myctx_identity::db::{NewWebSession, create_web_session};
 use myctx_identity::{CsrfSecret, OAuthState, SessionToken};
@@ -239,7 +240,7 @@ pub struct TestServer {
     pub kid_role: String,
     pub alice_space: String,
     pub proxy_url: String,
-    pub context_url: String,
+    pub context_url: DatabaseUrl,
     pub blob_dir: PathBuf,
     _blob_dir_guard: TestTempDir,
     pub base_url: String,
@@ -312,7 +313,7 @@ impl TestServer {
             tx.commit().await?;
         }
 
-        let context_url = db.owner_url.clone();
+        let context_url = DatabaseUrl::new(db.owner_url.as_str().into());
 
         let rauthy = MockRauthy::start().await?;
         let paperless_url = start_paperless().await?;
@@ -815,7 +816,7 @@ pub fn default_test_runtime_secrets(
     db_url: String,
     store_secrets: HashMap<StoreName, StoreSecrets>,
 ) -> RuntimeSecrets {
-    let mut secrets = RuntimeSecrets::empty_for_db_url(db_url);
+    let mut secrets = RuntimeSecrets::empty_for_db_url(db_url.into());
     secrets.store_secrets = store_secrets;
     secrets
 }

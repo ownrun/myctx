@@ -2,12 +2,12 @@
 
 use anyhow::Result;
 use myctx_config::{Config, QuotasConfig};
-use myctx_db::options::{PoolOptions, QuotaOptions};
+use myctx_db::options::{DatabaseUrl, PoolOptions, QuotaOptions};
 
 /// The options for [`DbPools::connect`](myctx_db::db::DbPools::connect).
 pub fn pool_options(config: &Config) -> Result<PoolOptions> {
     Ok(PoolOptions {
-        url: config.secrets.db_url.clone(),
+        url: DatabaseUrl::new(config.secrets.db_url.clone()),
         max_connections: config.server.db_max_connections.into_inner(),
         file_max_connections: config.server.db_file_pool_connections.into_inner(),
         statement_timeout: config.server.db_statement_timeout.into_inner(),
@@ -64,7 +64,7 @@ client_id = "first-client"
 
     /// No value here is the default, so a setting that gets lost on its way changes the result.
     fn options(server_key: &AgeIdentities) -> Result<PoolOptions> {
-        let mut secrets = RuntimeSecrets::empty_for_db_url(URL);
+        let mut secrets = RuntimeSecrets::empty_for_db_url(URL.into());
         secrets.server_key = Some(server_key.clone());
         pool_options(&test_config(
             r#"
@@ -107,7 +107,7 @@ content_bytes = 70
             private.expose_secret(),
             ClassicalKeys::Refused,
         )?)?;
-        assert_eq!(url.expose_secret(), URL);
+        assert_eq!(url.as_ref().expose(), URL);
         assert_eq!((max_connections, file_max_connections), (9, 3));
         assert_eq!(statement_timeout, Duration::from_secs(11));
         assert_eq!(file_statement_timeout, Duration::from_secs(47));
@@ -131,7 +131,7 @@ content_bytes = 70
         #[case] settings: &str,
         #[case] expected: (bool, bool),
     ) -> Result<()> {
-        let config = test_config("", settings, RuntimeSecrets::empty_for_db_url(URL))?;
+        let config = test_config("", settings, RuntimeSecrets::empty_for_db_url(URL.into()))?;
         let quotas = pool_options(&config)?.quotas;
         assert_eq!((quotas.limits_embeddings, quotas.limits_files), expected);
         assert_eq!(quotas.policy.is_empty(), settings.is_empty());

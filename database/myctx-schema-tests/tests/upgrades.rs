@@ -1,6 +1,7 @@
 use anyhow::{Context, Result};
 use myctx_admin::database::{
-    RevertArgs, SearchLanguagesArgs, cmd_migrate, cmd_revert, cmd_search_languages, connect,
+    DatabaseUrl, RevertArgs, SearchLanguagesArgs, cmd_migrate, cmd_revert, cmd_search_languages,
+    connect,
 };
 use myctx_plugin_host::Plugins;
 use myctx_schema::{MIGRATOR, Secrets, check_version};
@@ -10,6 +11,10 @@ use myctx_schema_tests::{
 use myctx_types::{RecordUuid, SealedValue};
 use sqlx::types::Uuid;
 use sqlx::{Connection, Executor, PgConnection, PgPool};
+
+async fn connect_owner(db: &TestDatabase) -> Result<PgPool> {
+    connect(&DatabaseUrl::new(db.owner_url.as_str().into())).await
+}
 
 /// No login of these tests has to be encrypted again, so they need no system that it opens.
 async fn migrate(owner: &PgPool) -> Result<()> {
@@ -141,7 +146,7 @@ async fn setup_sql_checks_before_it_changes_anything() -> Result<()> {
 #[tokio::test]
 async fn migrator_and_revert() -> Result<()> {
     exclusive(async |db| {
-        let ctx_pool = connect(&db.owner_url).await?;
+        let ctx_pool = connect_owner(db).await?;
         let error = migrate(&ctx_pool)
             .await
             .err()
@@ -264,7 +269,7 @@ const OTHER_RULES: &str = "COMMENT ON SCHEMA context IS 'access rules of another
 async fn an_upgrade_replaces_all_rules_or_none() -> Result<()> {
     isolated(async |db| {
         db.prepare().await?;
-        let owner = connect(&db.owner_url).await?;
+        let owner = connect_owner(db).await?;
         let expected = policies(&owner).await?;
         owner
             .execute(
@@ -331,7 +336,7 @@ async fn silently(db: &TestDatabase, sql: &'static str) -> Result<()> {
 async fn an_upgrade_moves_the_words_of_a_long_text_to_parts() -> Result<()> {
     isolated(async |db| {
         db.prepare().await?;
-        let owner = connect(&db.owner_url).await?;
+        let owner = connect_owner(db).await?;
         let to_one_row = RevertArgs {
             database_url: None,
             steps: None,
@@ -368,7 +373,7 @@ async fn an_upgrade_moves_the_words_of_a_long_text_to_parts() -> Result<()> {
 async fn files_with_the_same_contents_share_them_after_an_upgrade() -> Result<()> {
     isolated(async |db| {
         db.prepare().await?;
-        let owner = connect(&db.owner_url).await?;
+        let owner = connect_owner(db).await?;
         let to_separate_copies = RevertArgs {
             database_url: None,
             steps: None,
@@ -454,7 +459,7 @@ async fn files_with_the_same_contents_share_them_after_an_upgrade() -> Result<()
 async fn missing_emails_and_mail_positions_have_no_value_after_an_upgrade() -> Result<()> {
     isolated(async |db| {
         db.prepare().await?;
-        let owner = connect(&db.owner_url).await?;
+        let owner = connect_owner(db).await?;
         let to_text = RevertArgs {
             database_url: None,
             steps: None,
@@ -498,7 +503,7 @@ async fn missing_emails_and_mail_positions_have_no_value_after_an_upgrade() -> R
 async fn an_upgrade_keeps_the_places_of_the_mailboxes() -> Result<()> {
     isolated(async |db| {
         db.prepare().await?;
-        let owner = connect(&db.owner_url).await?;
+        let owner = connect_owner(db).await?;
         let to_columns = RevertArgs {
             database_url: None,
             steps: None,
@@ -724,7 +729,7 @@ const FIELDS: &str = "
 async fn each_version_of_a_secret_field_becomes_a_row() -> Result<()> {
     isolated(async |db| {
         db.prepare().await?;
-        let owner = connect(&db.owner_url).await?;
+        let owner = connect_owner(db).await?;
         let to_old_tables = RevertArgs {
             database_url: None,
             steps: None,
@@ -862,7 +867,7 @@ async fn each_version_of_a_secret_field_becomes_a_row() -> Result<()> {
 async fn files_keep_their_ids_and_versions_after_an_upgrade() -> Result<()> {
     isolated(async |db| {
         db.prepare().await?;
-        let owner = connect(&db.owner_url).await?;
+        let owner = connect_owner(db).await?;
         let to_one_table = RevertArgs {
             database_url: None,
             steps: None,
@@ -972,7 +977,7 @@ async fn the_present_state_of_each_file_becomes_a_version() -> Result<()> {
         FROM context.quota_usage q LEFT JOIN context.users u ON u.id = q.user_id WHERE q.used > 0";
     isolated(async |db| {
         db.prepare().await?;
-        let owner = connect(&db.owner_url).await?;
+        let owner = connect_owner(db).await?;
         let to_before = RevertArgs {
             database_url: None,
             steps: None,
@@ -1101,7 +1106,7 @@ async fn an_archived_sensitive_file_opens_for_nobody_new_after_an_upgrade() -> R
         FROM context.records r";
     isolated(async |db| {
         db.prepare().await?;
-        let owner = connect(&db.owner_url).await?;
+        let owner = connect_owner(db).await?;
         let to_before = RevertArgs {
             database_url: None,
             steps: None,
@@ -1207,7 +1212,7 @@ async fn an_archived_sensitive_file_opens_for_nobody_new_after_an_upgrade() -> R
 async fn an_old_row_of_a_key_does_not_block_it_after_an_upgrade() -> Result<()> {
     isolated(async |db| {
         db.prepare().await?;
-        let owner = connect(&db.owner_url).await?;
+        let owner = connect_owner(db).await?;
         let to_before = RevertArgs {
             database_url: None,
             steps: None,
@@ -1273,7 +1278,7 @@ async fn an_old_row_of_a_key_does_not_block_it_after_an_upgrade() -> Result<()> 
 async fn an_assistant_never_gets_more_with_one_level() -> Result<()> {
     isolated(async |db| {
         db.prepare().await?;
-        let owner = connect(&db.owner_url).await?;
+        let owner = connect_owner(db).await?;
         let to_two_levels = RevertArgs {
             database_url: None,
             steps: None,
@@ -1395,7 +1400,7 @@ async fn an_assistant_never_gets_more_with_one_level() -> Result<()> {
 async fn the_older_server_gets_no_request_for_plugins_or_passwords() -> Result<()> {
     isolated(async |db| {
         db.prepare().await?;
-        let owner = connect(&db.owner_url).await?;
+        let owner = connect_owner(db).await?;
         sqlx::raw_sql(
             "INSERT INTO context.users (username) VALUES ('alice');
              INSERT INTO context.agents (user_id, agent_id, default_name)
@@ -1435,7 +1440,7 @@ async fn the_older_server_gets_no_request_for_plugins_or_passwords() -> Result<(
 async fn the_older_server_gets_no_request_for_a_secret() -> Result<()> {
     isolated(async |db| {
         db.prepare().await?;
-        let owner = connect(&db.owner_url).await?;
+        let owner = connect_owner(db).await?;
         let requests = "SELECT string_agg(action ->> 'do', ',') FROM context.action_requests";
         let sign_ins = "SELECT count(*) FROM ingest.password_sign_ins";
         sqlx::raw_sql(
@@ -1468,7 +1473,7 @@ async fn the_older_server_gets_no_request_for_a_secret() -> Result<()> {
         owner.close().await;
         // The request for the list is still there after the next upgrade.
         db.prepare().await?;
-        let owner = connect(&db.owner_url).await?;
+        let owner = connect_owner(db).await?;
         let left: i64 = sqlx::query_scalar(sign_ins).fetch_one(&owner).await?;
         assert_eq!(left, 1);
         owner.close().await;
@@ -1482,7 +1487,7 @@ async fn the_older_server_gets_no_request_for_a_secret() -> Result<()> {
 async fn requests_of_the_old_rules_end() -> Result<()> {
     isolated(async |db| {
         db.prepare().await?;
-        let owner = connect(&db.owner_url).await?;
+        let owner = connect_owner(db).await?;
         let before = RevertArgs {
             database_url: None,
             steps: None,
@@ -1537,7 +1542,7 @@ async fn requests_of_the_old_rules_end() -> Result<()> {
 async fn older_entries_name_no_assistant() -> Result<()> {
     isolated(async |db| {
         db.prepare().await?;
-        let owner = connect(&db.owner_url).await?;
+        let owner = connect_owner(db).await?;
         let change = "SELECT set_config('myctx.agent_id', repeat('a', 64), true);
             INSERT INTO context.audit_log (table_name, action, record_id, space) VALUES ('context.records', 'UPDATE', uuidv7(), 'mom')";
         let named = async || -> Result<Vec<i32>> {
@@ -1571,7 +1576,7 @@ async fn older_entries_name_no_assistant() -> Result<()> {
 async fn embeddings_move_to_pgvector() -> Result<()> {
     isolated(async |db| {
         db.prepare().await?;
-        let owner = connect(&db.owner_url).await?;
+        let owner = connect_owner(db).await?;
         owner.execute(EMBEDDINGS).await?;
         let check = async |storage: &str| -> Result<()> {
             let preserved: bool = sqlx::query_scalar(
@@ -1603,7 +1608,7 @@ async fn embeddings_move_to_pgvector() -> Result<()> {
 async fn an_installation_from_before_the_baseline_keeps_its_data() -> Result<()> {
     isolated(async |db| {
         db.prepare().await?;
-        let owner = connect(&db.owner_url).await?;
+        let owner = connect_owner(db).await?;
         db.create_user("ana").await?;
         let key = "SELECT encode(key_bytes, 'hex') FROM mcp.approval_binding_key";
         let before: String = sqlx::query_scalar(key).fetch_one(&owner).await?;
