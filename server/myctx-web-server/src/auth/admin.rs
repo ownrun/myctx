@@ -9,9 +9,10 @@ use myctx_console_api::OkResponse;
 use myctx_console_api::auth::{LinkIdentityResponse, LogoutAllResponse};
 use myctx_console_api::endpoints;
 
-use super::invalidate_feed_cache;
-use super::{LinkIdentityPayload, attach_session_clear_headers, require_fresh_auth};
 use crate::ConsoleState;
+use crate::auth::{
+    LinkIdentityPayload, attach_session_clear_headers, invalidate_feed_cache, require_fresh_auth,
+};
 use crate::cookies::AuthCookie;
 use crate::http::ConsoleRouter;
 use crate::http::EndpointRouter as _;
