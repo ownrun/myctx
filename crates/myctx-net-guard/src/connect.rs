@@ -1,7 +1,9 @@
+use std::future::ready;
 use std::io;
 use std::net::SocketAddr;
 use std::time::Duration;
 
+use reqwest::dns::{Name, Resolve, Resolving};
 use reqwest::redirect::Policy;
 use reqwest::{Client, ClientBuilder, Url};
 use tokio::net::TcpStream;
@@ -19,9 +21,9 @@ pub enum ConnectError {
     InvalidUrl,
     #[error(transparent)]
     Address(#[from] ResolveError),
-    #[error("TCP connect to {host}:{port} timed out")]
+    #[error("TCP connect to {} timed out", host_and_port(.host, *.port))]
     TimedOut { host: Host, port: Port },
-    #[error("TCP connect to {host}:{port} failed")]
+    #[error("TCP connect to {} failed", host_and_port(.host, *.port))]
     Tcp {
         host: Host,
         port: Port,
@@ -35,6 +37,14 @@ impl ConnectError {
             self,
             Self::Address(ResolveError::TimedOut(_)) | Self::TimedOut { .. }
         )
+    }
+}
+
+/// An IPv6 address has brackets here, or its end looks like a port.
+fn host_and_port(host: &Host, port: Port) -> String {
+    match host {
+        Host::Ip(ip) => SocketAddr::new(*ip, port.into_inner()).to_string(),
+        Host::Name(name) => format!("{name}:{port}"),
     }
 }
 
@@ -61,7 +71,8 @@ pub async fn connect_tcp(
 
 /// For a client of the server of `url`, which a person entered. It connects only to the checked addresses, follows no
 /// redirects and ignores the proxy of the environment. The timeouts are defaults that the caller can change. Use the
-/// client only for URLs on that server: it does not check others.
+/// client only for URLs on that server: it refuses every other name, but it connects to any IP address in a URL without
+/// a check.
 pub async fn http_client_builder(
     url: &Url,
     allowed_private_hosts: &[Host],
@@ -78,11 +89,25 @@ pub async fn http_client_builder(
     Ok(pinned(&host, &addrs))
 }
 
+/// `reqwest` asks it only for names that have no checked address.
+struct RefuseOtherNames;
+
+#[derive(Debug, thiserror::Error)]
+#[error("this client is for another server than {0}")]
+struct OtherName(String);
+
+impl Resolve for RefuseOtherNames {
+    fn resolve(&self, name: Name) -> Resolving {
+        Box::pin(ready(Err(OtherName(name.as_str().to_owned()).into())))
+    }
+}
+
 /// Only to `addrs`, so a later DNS answer cannot lead the client elsewhere.
 fn pinned(host: &Host, addrs: &[SocketAddr]) -> ClientBuilder {
     let builder = Client::builder()
         .redirect(Policy::none())
         .no_proxy()
+        .dns_resolver(RefuseOtherNames)
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(30));
     match host {
@@ -154,6 +179,38 @@ mod tests {
     async fn http_needs_a_host_and_a_port(#[case] url: &str) -> anyhow::Result<()> {
         let refused = http_client_builder(&Url::parse(url)?, &[]).await;
         assert!(matches!(refused, Err(ConnectError::InvalidUrl)));
+        Ok(())
+    }
+
+    /// Such as a link to our own network in an answer of the server.
+    #[rstest]
+    #[case::of_a_name("server.invalid")]
+    #[case::of_an_ip("127.0.0.1")]
+    #[tokio::test]
+    async fn client_refuses_other_names(#[case] server: &str) -> anyhow::Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let client = pinned(&server.parse()?, &[addr]).build()?;
+        let link = format!("http://localhost:{}/", addr.port());
+        let answer = timeout(DEADLINE, client.get(link).send()).await?;
+        assert!(answer.is_err_and(|error| error.is_dns()));
+        Ok(())
+    }
+
+    #[rstest]
+    #[case("mail.example", "mail.example:993")]
+    #[case("10.0.0.7", "10.0.0.7:993")]
+    #[case("::1", "[::1]:993")]
+    fn errors_name_the_host_and_the_port(
+        #[case] host: &str,
+        #[case] expected: &str,
+    ) -> anyhow::Result<()> {
+        let (host, port) = (host.parse()?, Port::try_new(993)?);
+        let error = ConnectError::TimedOut { host, port };
+        assert_eq!(
+            error.to_string(),
+            format!("TCP connect to {expected} timed out")
+        );
         Ok(())
     }
 
