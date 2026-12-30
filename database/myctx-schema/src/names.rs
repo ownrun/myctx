@@ -6,8 +6,9 @@ use myctx_hidden_text::mark_hidden;
 use myctx_types::RecordPrefix;
 use sqlx::{AssertSqlSafe, PgConnection};
 
-/// Raise this when `myctx-hidden-text` hides or marks something else, so that the next upgrade reads all names again.
-pub(crate) const RULE: &str = "hidden text 2";
+/// Stands for what `myctx-hidden-text` hides and marks. A test fails when that changes and says the new value. Then the
+/// next upgrade reads all names again.
+pub(crate) const RULE: &str = "hidden text 35e2b4d5ed214233";
 
 const OTHER_THAN_ASCII: &str = r"~ '[^\u0001-\u007f]'";
 
@@ -128,4 +129,72 @@ fn marked_name(old: &str) -> Result<String> {
 /// Without its noise, a folder can have an empty part, which its type removes.
 fn marked_prefix(old: &str) -> Result<String> {
     Ok(RecordPrefix::try_new(mark_hidden(old))?.into_inner())
+}
+
+#[cfg(test)]
+mod tests {
+    use sha2::{Digest as _, Sha256};
+
+    use super::*;
+
+    /// One of each kind that the rule treats in its own way.
+    const PIECES: &[&str] = &[
+        "a",
+        "1",
+        " ",
+        "\n",
+        "\u{5D0}",
+        "\u{5B7}",
+        "\u{645}",
+        "\u{915}",
+        "\u{E01}",
+        "\u{4E2D}",
+        "\u{1820}",
+        "\u{2764}",
+        "\u{2764}\u{FE0F}",
+        "\u{1F3F4}",
+        "\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}",
+        "\u{20E3}",
+        "\u{34F}",
+        "\u{AD}",
+        "\u{180B}",
+        "\u{180E}",
+        "\u{200B}",
+        "\u{200C}",
+        "\u{200D}",
+        "\u{200E}",
+        "\u{200F}",
+        "\u{202B}",
+        "\u{202C}",
+        "\u{202E}",
+        "\u{2067}",
+        "\u{2069}",
+        "\u{FE00}",
+        "\u{FE0F}",
+        "\u{E0067}",
+        "\u{E0100}",
+    ];
+
+    #[test]
+    fn a_new_rule_for_hidden_characters_has_a_new_name() {
+        // Unicode has no characters between these two, and after them only private ones.
+        let alone = ('\0'..='\u{3FFFF}')
+            .chain('\u{E0000}'..='\u{E0FFF}')
+            .map(|ch| format!("a{ch}b{ch}\u{FE00}{ch}\u{FE0F}{ch}\u{E0100}"));
+        let together = PIECES.iter().flat_map(|first| {
+            PIECES.iter().flat_map(move |second| {
+                PIECES.iter().flat_map(move |third| {
+                    ["", "\u{5D0} b"].map(|start| format!("{start}{first}{second}{third}b"))
+                })
+            })
+        });
+        let marked = alone.chain(together).fold(Sha256::new(), |hash, text| {
+            hash.chain_update(mark_hidden(&text))
+        });
+        let rule = format!("hidden text {}", hex::encode(&marked.finalize()[..8]));
+        assert_eq!(
+            RULE, rule,
+            "the rule has changed, so `RULE` must be {rule:?}"
+        );
+    }
 }

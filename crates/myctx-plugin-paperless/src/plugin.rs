@@ -128,10 +128,6 @@ impl Items for PaperlessPlugin {
         &["paperless"]
     }
 
-    fn imported_twice(&self) -> &'static str {
-        "Paperless-ngx document was concurrently imported in this space; retry to inspect the existing document."
-    }
-
     fn list<'a>(
         &'a self,
         connection: &'a Connection<'a>,

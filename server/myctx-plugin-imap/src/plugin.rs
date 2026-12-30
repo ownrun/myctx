@@ -143,10 +143,6 @@ impl Items for MailPlugin {
         &["email", "thread"]
     }
 
-    fn imported_twice(&self) -> &'static str {
-        "Email was concurrently imported in this space; retry to inspect the existing document."
-    }
-
     fn can_filter(&self) -> bool {
         true
     }
