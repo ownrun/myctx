@@ -44,7 +44,7 @@ In the middle columns, "Yes" works today, "New" comes with [the steps](#building
 offer other actions, and says for each one if it asks.
 
 **The action decides if the assistant asks.** There are no sensitive folders, senders or tags to set up. There is one exception: what the user marked as
-sensitive in myctx [asks before it is read](#rules), as today.
+sensitive in myctx [asks before it is read](#rules), as today. Before the first use of a password manager, the assistant also [asks for access](#boundary).
 
 ### 1.2 What does asking mean?
 
@@ -73,14 +73,26 @@ flowchart TB
 
 ### 1.3 What may an assistant do by default?
 
-**Every assistant can use every account, also an assistant or an account that comes later.** The user connects the account to myctx, not to an assistant, so
-there is nothing to assign. Only an app that does not tell myctx which one it is uses no accounts, as today. This is the boundary:
+**Every assistant sees which accounts are connected,** also those that it cannot use: the name and the kind, but nothing from inside. So it can tell the user
+that the answer may be in the mailbox from work, and ask for access.
+
+| Account | Can an assistant use it? |
+| --- | --- |
+| Mailbox, Paperless | Yes, each assistant, also one that comes later. The user can block one |
+| Password manager | After the user allowed it once for this assistant, because the names of all logins say a lot about a person |
+
+**To ask for access,** the assistant returns a link, and the user allows this one account with one click. That stays until the user blocks the assistant. After a no,
+it cannot ask about this account again for [one day](../permissions.md#requests).
+
+An assistant that the user limited to some records sees and uses no accounts. The same goes for an app that does not tell myctx which one it is.
+
+**This is the boundary** for an account that the assistant can use:
 
 | | What |
 | --- | --- |
 | **Allowed at once** | Find and read everything in a mailbox or Paperless, also private mails and login codes, except what the user marked as sensitive in myctx. Find the entries of a password manager, without their secrets. Pull a thread, import, archive, save a draft, upload |
-| **Only if the user allows it** | Each time: move something to the trash, send a mail, see a secret from a password manager. For a time that the user chooses: read what is marked as sensitive |
-| **Only the user, by hand** | Enter the password of an account, change its settings, disconnect it, block an assistant or end the block |
+| **Only if the user allows it** | Once: use a password manager, or an account from which it is blocked. Each time: move something to the trash, send a mail, see a secret from a password manager. For a time that the user chooses: read what is marked as sensitive |
+| **Only the user, by hand** | Enter the password of an account, change its settings, disconnect it, block an assistant |
 | **Not possible through myctx** | See the password with which myctx signs in to an account, delete for good, empty the trash of the other system, change its filters or forwarding, and all that is not in the table in [1.1](#11-what-a-connector-offers) |
 
 The server checks this, so an assistant cannot cross the boundary only because a mail tells it to. Two things are outside of what myctx can check: what an
@@ -90,7 +102,7 @@ assistant does elsewhere with something that it has read, and who clicks, if an 
 
 | To do this | The user |
 | --- | --- |
-| Keep one assistant out of one account | Blocks it on the page of the account |
+| Keep one assistant out of one account | Blocks it on the page of the account. It still sees that the account exists, and can ask |
 | Let an assistant find and read, but change nothing | Sets its [level](../permissions.md#levels) to Find or Read |
 | Keep an assistant out of all accounts | [Limits it to some records](../permissions.md#limits-set-by-the-person) |
 | Keep out all assistants that come later, until the user allows more | Turns on [**Limit new assistants**](../sharing.md#agent-access) |
@@ -147,9 +159,8 @@ Others who use the same mailbox or Paperless can see a draft or an upload.
 
 | Decision | Rule until now | New rule |
 | --- | --- | --- |
-| [0020, 1 and 4](0020-console-and-assistant-actions.md#plugins) | "Use plugins" and "Use passwords" each open all accounts of their kind to an assistant, and are off at first | All assistants can use an account, unless the user blocks one there |
+| [0020, 1 and 4](0020-console-and-assistant-actions.md#plugins) | "Use plugins" and "Use passwords" each open all accounts of their kind to an assistant, and are off at first | Each assistant sees all accounts. It can use a mailbox or Paperless unless the user blocks it there, and a password manager after one click. Access is for one account |
 | [0020, 1](0020-console-and-assistant-actions.md#decision) | Nothing else asks than what the five rules name | Sending a mail asks too |
-| [0020, 2.2](0020-console-and-assistant-actions.md#limited) | An assistant can always ask for more rights | Not for an account that it is blocked from. Only the user can end the block |
 | [0020, 2.5](0020-console-and-assistant-actions.md#actions-list) | Each entry in the list leads to where it can be undone | A mail that was sent cannot be taken back |
 | [0020, 3](0020-console-and-assistant-actions.md#one-click) | For most changes, the page shows what the server tried, and all of it happens or nothing | A change in another system cannot be tried, and each item has its own result |
 | [0021, 2.3](0021-crate-layering.md#23-what-a-person-can-check) | A plugin never sees our records | It gets the one text or file that goes to the other system |
@@ -159,8 +170,8 @@ Others who use the same mailbox or Paperless can see a draft or an upload.
 **After an upgrade,** for the accounts that are connected already:
 
 - An assistant that had the switch on can use them as before.
-- An assistant that had the switch off is blocked from them, until the user ends that. It can use accounts that are connected later.
-- An assistant that connects later can use them.
+- An assistant that had the switch off is blocked from them, but sees them and can ask. Mailboxes and Paperless servers that are connected later are open to it.
+- For an assistant that connects later, the table in [1.3](#boundary) counts.
 - The new actions start when the user has opened the page of the account, which explains them.
 - Open requests to turn on a switch end.
 
@@ -168,7 +179,8 @@ Others who use the same mailbox or Paperless can see a draft or an upload.
 
 ## 5. Alternatives
 
-- **An approval for each account and assistant.** With six assistants and five accounts there would be 30 questions.
+- **An approval for each account and assistant.** With six assistants and five accounts there would be 30 questions. Only a password manager needs one.
+- **Hide the accounts that an assistant cannot use.** Then it would say that it found nothing, and the user would not know why.
 - **Sensitive folders and senders.** A mailbox does not say what is sensitive, so the user would have to sort their mail a second time, and an assistant would ask again and
   again. Who does not want an assistant to read a mailbox blocks it there.
 - **Copy everything into myctx when connecting.** Most mails are never needed again. The assistant finds them in the mailbox, and imports what matters.
@@ -185,7 +197,7 @@ Others who use the same mailbox or Paperless can see a draft or an upload.
 Each step is useful alone:
 
 1. **The new words,** before version 1.0. The old names of the tools are refused, and the answer says the new ones.
-2. **All assistants can use an account, and the user can block one.** The two switches go away. The boundary in
+2. **Assistants see all accounts, can use them or ask, and the user can block one.** The two switches go away. The boundary in
    [1.3](#boundary) then moves to [permissions](../permissions.md), which says what is true today.
 3. **Mail:** pull a whole thread, archive, delete, save a draft. Today an assistant reads a thread mail by mail.
 4. **Paperless:** upload and delete.
