@@ -58,7 +58,7 @@ impl<'a> Attachment<'a> {
         })
     }
 
-    /// The number of bytes, without decoding them.
+    /// The number of decoded bytes. For damaged base64 this decodes them, so ask only once.
     pub fn size(&self) -> usize {
         self.0.decoded_len()
     }
