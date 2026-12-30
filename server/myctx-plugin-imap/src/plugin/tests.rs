@@ -126,6 +126,54 @@ fn selective_attachment_indices_filtering_validation_and_backward_compat() -> Re
     Ok(())
 }
 
+/// A person chooses files by their number in the preview.
+#[test]
+fn a_file_has_the_same_number_in_the_preview_and_the_import() -> Result<()> {
+    let part = |name: usize| {
+        let (kind, bytes) = match name % 3 {
+            0 => ("application/octet-stream", "TVqQAAMAAAA="),
+            _ => ("application/pdf", "JVBERi0xLjQKJSB0ZXN0Cg=="),
+        };
+        format!(
+            "--B\r\nContent-Type: {kind}; name=\"{name}\"\r\nContent-Transfer-Encoding: base64\r\n\r\n{bytes}\r\n"
+        )
+    };
+    let raw = format!(
+        "Content-Type: multipart/mixed; boundary=B\r\n\r\n--B\r\n\r\nHi\r\n{}--B--\r\n",
+        (0..25).map(part).collect::<String>()
+    );
+    let raw = raw.as_bytes();
+    let names = |only: Option<&[usize]>| -> Result<Vec<String>> {
+        let files = parse(raw, None, only)?.attachments;
+        Ok(files.into_iter().map(|file| file.filename).collect())
+    };
+    let (_, shown) = parse_rfc5322_with_summary(raw, false, 1024).context("expected email")?;
+    let shown: Vec<_> = shown
+        .into_iter()
+        .map(|file| (file.filename, file.importable, file.size_bytes))
+        .collect();
+    let expected: Vec<_> = (0..20)
+        .map(|name| match name % 3 {
+            0 => (name.to_string(), false, 8),
+            _ => (format!("{name}.pdf"), true, 16),
+        })
+        .collect();
+    assert_eq!(shown, expected);
+    // Only 20 have a number, and at most 10 are saved.
+    assert_eq!(names(Some(&[0, 1, 19]))?, ["1.pdf", "19.pdf"]);
+    let refused = parse(raw, None, Some(&[20])).map(|_| ());
+    assert!(
+        matches!(&refused, Err(PluginError::Invalid(text)) if text.contains("20 attachment(s)")),
+        "{refused:?}"
+    );
+    let ten =
+        ["1", "2", "4", "5", "7", "8", "10", "11", "13", "14"].map(|name| format!("{name}.pdf"));
+    assert_eq!(names(None)?, ten);
+    let all: Vec<usize> = (0..20).collect();
+    assert_eq!(names(Some(&all))?, ten);
+    Ok(())
+}
+
 #[test]
 fn an_item_of_a_list_knows_its_import_key() -> Result<()> {
     let mailbox = PluginUuid::now_v7();

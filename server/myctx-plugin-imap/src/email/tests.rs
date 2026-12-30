@@ -4,8 +4,9 @@ use myctx_types::{
     DocumentTitle, ImapFolder, ImapTlsMode, ImapUid, MailSettings, PluginUuid, SenderRule, Tag,
     TagError, ValidationError,
 };
+use rstest::rstest;
 
-use super::document::MAX_BODY_CHARS;
+use super::document::{MAX_BODY_CHARS, matching_rules};
 use super::thread::MAX_ATTACHMENTS_PER_THREAD;
 use super::*;
 use crate::settings::validate_and_normalize;
@@ -728,5 +729,297 @@ fn prepare_email_thread_composes_chronological_markdown_and_deduplicates_attachm
         &[],
     )?;
     assert_eq!(capped.files.len(), MAX_ATTACHMENTS_PER_THREAD);
+    Ok(())
+}
+
+/// The mailbox of the tests with fixed keys.
+const MAILBOX: &str = "0190a5d0-ac96-774b-bcce-b302099a8057";
+
+fn read(raw: &str) -> anyhow::Result<ParsedEmail> {
+    parse_rfc5322(raw.as_bytes(), true, 1024).context("expected email")
+}
+
+fn mailbox() -> anyhow::Result<EmailSource<'static>> {
+    Ok(EmailSource {
+        id: MAILBOX.parse()?,
+        name: "Inbox",
+        account_username: "alice@example.com",
+    })
+}
+
+/// The ends of the keys of a mail: its own, the one of its conversation when it is imported, and that one in a list.
+fn key_ends(raw: &str) -> anyhow::Result<[String; 3]> {
+    let source = mailbox()?;
+    let uid = ImapUid::try_new(7)?;
+    let parsed = read(raw)?;
+    let own = compute_external_key(source.id, &parsed);
+    let cfg: MailSettings = serde_json::from_str(r#"{"host":"imap.example.com"}"#)?;
+    let messages = vec![(ImapFolder::try_new("INBOX")?, uid, parsed)];
+    let imported =
+        prepare_email_thread_document_for_import(source, &cfg, messages, None, &[])?.external_key;
+    let head = parse_rfc5322_header_preview(raw.as_bytes());
+    let own_in_list = head
+        .message_id
+        .as_deref()
+        .and_then(|id| compute_external_key_from_message_id(source.id, id));
+    let in_list = compute_thread_id_for_sorted_members(
+        source.id,
+        &[ThreadIdMember {
+            message_id: head.message_id.as_deref(),
+            in_reply_to: head.in_reply_to.as_deref(),
+            references: &head.references,
+            external_key: own_in_list.as_deref(),
+            subject: &head.subject,
+            uid,
+        }],
+    );
+    let end = |key: &str| key.rsplit(':').next().unwrap_or_default().to_owned();
+    Ok([end(&own), end(&imported), end(&in_list)])
+}
+
+/// The keys are in the database. If one of them changes, a sync imports the same mail again.
+#[rstest]
+#[case::message_id("From: Lee <lee@example.com>\r\nMessage-ID: <Tax-2026@Example.COM>\r\n\r\nHi", ["eabc42af32d5bb13cac03dc8", "ac2bd568ac0139f318d14408", "ac2bd568ac0139f318d14408"])]
+#[case::message_id_without_brackets("Message-ID: Tax-2026@Example.COM\r\n\r\nHi", ["eabc42af32d5bb13cac03dc8", "ac2bd568ac0139f318d14408", "ac2bd568ac0139f318d14408"])]
+#[case::message_id_over_two_lines("Message-ID: <Tax  2026\r\n @Example.COM>\r\n\r\nHi", ["87a442b4332de656956374f7", "229d60cafa1ee22fe071114e", "229d60cafa1ee22fe071114e"])]
+#[case::references_come_first("Message-ID: <c@example.com>\r\nIn-Reply-To: <B@example.com>\r\nReferences: <A@example.com> <B@example.com>\r\n\r\nHi", ["854e118927e60aec4b61b5ea", "1aa5666d81f917c8ac4a5c68", "1aa5666d81f917c8ac4a5c68"])]
+#[case::reply_without_references("Message-ID: <c@example.com>\r\nIn-Reply-To: <B@example.com>\r\n\r\nHi", ["854e118927e60aec4b61b5ea", "12133742a1b033cd239635f3", "12133742a1b033cd239635f3"])]
+#[case::reply_without_an_id_of_its_own("From: lee@example.com\r\nIn-Reply-To: <B@example.com>\r\n\r\nHi", ["5a61c9ed23d01efc5641767a", "12133742a1b033cd239635f3", "12133742a1b033cd239635f3"])]
+#[case::nothing_but_text("X-Test: 1\r\n\r\nHi", ["5be875a9e16e9f3b6d412b5f", "2f3f432d5939a0c78cf0bbc4", "d792e132870f28d184f23219"])]
+#[case::everything_but_an_id("From: \"Lee M.\" <Lee@Example.com>\r\nSubject: Re: [School]  Trip\r\nDate: Fri, 11 Dec 2026 10:00:00 -0230\r\n\r\nSee  you\r\n\r\n\r\n there ", ["76565a8ab141bf3658b1fc7f", "24d57022116ad0f167711d9e", "14287d207374f9e2b69c1d8e"])]
+#[case::two_senders("From: Bob <BOB@Example.com>, alice@example.com, Lee\r\n\r\nHi", ["2483e5c381c5bf240ea1002b", "4f7faaec4ac6a4342b770d3d", "d792e132870f28d184f23219"])]
+#[case::a_group_of_senders("From: Family: Bob <bob@example.com>, alice@example.com;\r\n\r\nHi", ["2483e5c381c5bf240ea1002b", "4f7faaec4ac6a4342b770d3d", "d792e132870f28d184f23219"])]
+#[case::a_list("From: Lee <lee@example.com>\r\nList-Id: \"PTA News\" <PTA.school.example>\r\n\r\nHi", ["50fcf84092caa516c3d38051", "2cfd300225824bd425aa1d92", "d792e132870f28d184f23219"])]
+#[case::a_list_without_a_sender("List-Id: <pta.school.example>\r\n\r\nHi", ["1600e3f8f3ec62c3908c3607", "8ddd35e271eaf280efbcd93c", "d792e132870f28d184f23219"])]
+#[case::other_letters("From: =?UTF-8?B?0KjQutC+0LvQsA==?= <news@school.example>\r\nSubject: =?UTF-8?B?0KDQsNGB0L/QuNGB0LDQvdC40LU=?=\r\n\r\nHi", ["7e2dd86a514260d04e6602ab", "9a21f55d84ddb660a6069613", "814bfec1d828bddd9115e75f"])]
+#[case::rare_characters("From: lee@example.com\r\nSubject: a\u{202e}b\u{200b}c\r\nContent-Type: text/plain; charset=utf-8\r\n\r\na\u{202e}b\u{200b}c", ["0f90244a69ce005146c80b30", "c7cc360bd9414bc173203633", "76c7fac9680e22d4d64264d0"])]
+#[case::only_html("From: lee@example.com\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<style>p{}</style><p>a &amp; b\u{200b}<ul><li>c</ul>", ["247d1f8a9cf1fa884cf47a83", "2388830af741331402c9cc19", "d792e132870f28d184f23219"])]
+#[case::html_with_an_empty_text("From: lee@example.com\r\nContent-Type: multipart/alternative; boundary=B\r\n\r\n--B\r\nContent-Type: text/plain\r\n\r\n \r\n--B\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<style>p{}</style><p>a &amp; b\u{200b}<ul><li>c</ul>\r\n--B--\r\n", ["9321bae7237162aec8a30c4a", "6b8b8f5add03cf80e737622b", "d792e132870f28d184f23219"])]
+#[case::two_texts("From: lee@example.com\r\nContent-Type: multipart/mixed; boundary=B\r\n\r\n--B\r\n\r\none\r\n--B\r\n\r\ntwo\r\n--B--\r\n", ["d3e5cd8d58de2733447f3853", "c2bc6e58075ff0f7b32eac6e", "d792e132870f28d184f23219"])]
+#[case::a_year_that_does_not_exist("From: lee@example.com\r\nDate: Fri, 31 Dec 9999 23:59:59 +0000\r\n\r\nHi", ["5a61c9ed23d01efc5641767a", "da2610182029e38d12dd723b", "d792e132870f28d184f23219"])]
+fn the_same_mail_keeps_its_keys(
+    #[case] raw: &str,
+    #[case] expected: [&str; 3],
+) -> anyhow::Result<()> {
+    assert_eq!(key_ends(raw)?, expected);
+    Ok(())
+}
+
+/// The limits for the length of these values are a part of the format of the keys.
+#[rstest]
+#[case::subject("From: lee@example.com\r\nSubject: ", "s", 200, "\r\n\r\nHi", ["9729dbb8a76fdaae547175ef", "b3411a6eb594b6392b90c5ad", "8ce2cce7d3eec2283cead861"])]
+#[case::sender("From: ", "a", 180, "@example.com\r\n\r\nHi", ["5598cef4b8594cfdf8578045", "9a9e5f73c20d470ccf8d7938", "d792e132870f28d184f23219"])]
+#[case::text("From: lee@example.com\r\n\r\n", "t", 256, "", ["85f5cd7b5e088e5f37413165", "1e9bfa55c08dc109b42d5d64", "d792e132870f28d184f23219"])]
+#[case::message_id("Message-ID: <", "i", 256, "@example.com>\r\n\r\nHi", ["ed1b61d00396dc984e2e33a8", "9e33073715e30a96a3b90f96", "9e33073715e30a96a3b90f96"])]
+#[case::reference("From: lee@example.com\r\nReferences: <", "r", 180, "@example.com>\r\n\r\nHi", ["5a61c9ed23d01efc5641767a", "c0de4ca5e7d0f2546014272c", "ccf8c60f0325e0f27c0b1a8c"])]
+fn long_values_keep_their_keys(
+    #[case] before: &str,
+    #[case] letter: &str,
+    #[case] limit: usize,
+    #[case] after: &str,
+    #[case] expected: [&str; 3],
+) -> anyhow::Result<()> {
+    let raw = format!("{before}{}{after}", letter.repeat(limit + 10));
+    assert_eq!(key_ends(&raw)?, expected);
+    Ok(())
+}
+
+/// A sync looks for a mail under all of these keys.
+#[test]
+fn a_mail_is_known_under_the_keys_of_its_conversations() -> anyhow::Result<()> {
+    let raw = "Message-ID: <c@example.com>\r\nIn-Reply-To: <B@example.com>\r\nReferences: <A@example.com> <B@example.com>\r\n\r\nHi";
+    let keys = keys_of_message(mailbox()?.id, &read(raw)?);
+    let id = MAILBOX.replace('-', "");
+    let expected = [
+        format!("thread:{id}:1aa5666d81f917c8ac4a5c68"),
+        format!("thread:{id}:12133742a1b033cd239635f3"),
+        format!("thread:{id}:12133742a1b033cd239635f3"),
+        format!("thread:{id}:2009e2ac8a09485a9362e944"),
+        format!("thread:{id}:4ab43bee222815d691dae515"),
+        format!("email:{id}:854e118927e60aec4b61b5ea"),
+    ];
+    assert_eq!(keys, expected);
+    // The import reads 20 references and 5 replies.
+    let ids: String = (0..40).map(|i| format!("<{i}@example.com>")).collect();
+    let raw = format!("References: {ids}\r\nIn-Reply-To: {ids}\r\n\r\nHi");
+    assert_eq!(keys_of_message(mailbox()?.id, &read(&raw)?).len(), 27);
+    Ok(())
+}
+
+#[rstest]
+#[case::address("From: Lee <LEE@School.example>", "lee@school.example", true)]
+#[case::name("From: Lee M. <a@example.com>", "lee m", true)]
+#[case::name_that_looks_like_an_address(
+    "From: \"school.example\" <a@evil.example>",
+    "school.example",
+    false
+)]
+#[case::name_without_an_address("From: Lee", "lee", true)]
+#[case::second_sender(
+    "From: a@example.com, Lee <lee@school.example>",
+    "lee@school.example",
+    true
+)]
+#[case::other_letters("From: =?UTF-8?B?0KjQmtCe0JvQkA==?= <a@example.com>", "школа", true)]
+#[case::reply_to(
+    "From: a@example.com\r\nReply-To: lee@school.example",
+    "school.example",
+    false
+)]
+#[case::list_id(
+    "From: a@example.com\r\nList-Id: PTA <pta.school.example>",
+    "pta.school.example",
+    true
+)]
+#[case::name_of_a_list(
+    "From: a@example.com\r\nList-Id: PTA News <pta.school.example>",
+    "pta news",
+    true
+)]
+#[case::no_sender("Subject: Hi", "unknown", false)]
+fn a_sender_rule_finds_the_same_mails(
+    #[case] head: &str,
+    #[case] from_contains: &str,
+    #[case] found: bool,
+) -> anyhow::Result<()> {
+    assert_eq!(rule_finds(head, from_contains, None)?, found);
+    Ok(())
+}
+
+#[test]
+fn a_sender_rule_reads_only_the_start_of_long_values() -> anyhow::Result<()> {
+    // The last address that counts is number 50, and an address counts up to its character 180.
+    let senders = |n: usize| {
+        let others = "a@example.com, ".repeat(n - 1);
+        format!("From: {others}lee@school.example")
+    };
+    assert!(rule_finds(&senders(50), "lee@school.example", None)?);
+    assert!(!rule_finds(&senders(51), "lee@school.example", None)?);
+    let long = |n: usize| format!("From: {}@school.example", "a".repeat(n));
+    assert!(rule_finds(&long(165), "@school.example", None)?);
+    assert!(!rule_finds(&long(166), "@school.example", None)?);
+    let name = |n: usize| format!("From: {}lee <a@example.com>", "b".repeat(n));
+    assert!(rule_finds(&name(97), "lee", None)?);
+    assert!(!rule_finds(&name(98), "lee", None)?);
+    let subject = |n: usize| format!("Subject: {}trip", "c".repeat(n));
+    assert!(rule_finds(&subject(296), "", Some("trip"))?);
+    assert!(!rule_finds(&subject(297), "", Some("trip"))?);
+    assert!(rule_finds("X-Test: 1", "", Some("(no subject)"))?);
+    Ok(())
+}
+
+fn rule_finds(head: &str, from: &str, subject: Option<&str>) -> anyhow::Result<bool> {
+    let mut cfg: MailSettings = serde_json::from_str(r#"{"host":"imap.example.com"}"#)?;
+    cfg.sender_rules = vec![SenderRule {
+        from_contains: from.to_owned(),
+        subject_contains: subject.map(str::to_owned),
+        tags: Vec::new(),
+    }];
+    let parsed = read(&format!("{head}\r\n\r\nHi"))?;
+    Ok(matching_rules(&cfg, &parsed).next().is_some())
+}
+
+/// If this text changes, mails that did not change look edited.
+#[test]
+fn the_saved_text_of_a_mail_stays_the_same() -> anyhow::Result<()> {
+    let cfg: MailSettings = serde_json::from_str(r#"{"host":"imap.example.com"}"#)?;
+    let full = concat!(
+        "From: \"Lee M.\" <Lee@Example.com>, bob@example.com\r\n",
+        "Reply-To: office@school.example\r\n",
+        "To: Alice <alice@example.com>\r\n",
+        "Cc: Bob <bob@example.com>\r\n",
+        "Subject: Re: [School]  Trip\r\n",
+        "Date: Fri, 11 Dec 2026 10:00:00 -0230\r\n",
+        "Message-ID: <C  1@Example.com>\r\n",
+        "In-Reply-To: <B@Example.com>\r\n",
+        "References: <A@Example.com> <A@Example.com> <B@Example.com>\r\n",
+        "\r\n",
+        "See you\r\n",
+    );
+    let saved = |raw: &str| -> anyhow::Result<[String; 4]> {
+        let inbox = ImapFolder::try_new("INBOX")?;
+        let one = prepare_email_document(mailbox()?, "INBOX", &cfg, read(raw)?)?
+            .context("expected document")?;
+        let messages = vec![(inbox, ImapUid::try_new(7)?, read(raw)?)];
+        let thread =
+            prepare_email_thread_document_for_import(mailbox()?, &cfg, messages, None, &[])?;
+        Ok([one.title, one.body, thread.title, thread.body])
+    };
+    assert_eq!(
+        saved(full)?,
+        [
+            "Re: [School] Trip",
+            concat!(
+                "Email from Lee M. <Lee@Example.com>, bob@example.com - Re: [School] Trip\n",
+                "\n",
+                "- **Source:** Inbox (`INBOX`)\n",
+                "- **Account:** `alice@example.com`\n",
+                "- **From:** Lee M. <Lee@Example.com>, bob@example.com\n",
+                "- **Reply-To:** office@school.example\n",
+                "- **To:** Alice <alice@example.com>\n",
+                "- **Cc:** Bob <bob@example.com>\n",
+                "- **Date:** 2026-12-11T12:30:00+00:00\n",
+                "- **Message-ID:** `<C 1@Example.com>`\n",
+                "- **In-Reply-To:** `<B@Example.com>`\n",
+                "- **References:** `<A@Example.com> <A@Example.com> <B@Example.com>`\n",
+                "\n",
+                "---\n",
+                "\n",
+                "See you"
+            ),
+            "Trip",
+            concat!(
+                "Email thread (1 message) between Lee M. - Trip\n",
+                "\n",
+                "- **Source:** Inbox (`INBOX`)\n",
+                "- **Account:** `alice@example.com`\n",
+                "- **Messages:** 1 (2026-12-11T12:30:00Z)\n",
+                "- **Participants:** Lee M.\n",
+                "\n",
+                "---\n",
+                "\n",
+                "## Lee M. (2026-12-11 12:30 UTC)\n",
+                "\n",
+                "- **From:** Lee M. <Lee@Example.com>, bob@example.com\n",
+                "- **Reply-To:** office@school.example\n",
+                "- **To:** Alice <alice@example.com>\n",
+                "- **Cc:** Bob <bob@example.com>\n",
+                "- **Date:** 2026-12-11T12:30:00Z\n",
+                "- **Subject:** Re: [School] Trip\n",
+                "- **Message-ID:** `<C 1@Example.com>`\n",
+                "\n",
+                "See you\n"
+            )
+        ]
+    );
+    assert_eq!(
+        saved("X-Test: 1\r\n\r\n")?,
+        [
+            "(No subject)",
+            concat!(
+                "Email from Unknown - (No subject)\n",
+                "\n",
+                "- **Source:** Inbox (`INBOX`)\n",
+                "- **Account:** `alice@example.com`\n",
+                "- **From:** Unknown\n"
+            ),
+            "(No subject)",
+            concat!(
+                "Email thread (1 message) between Unknown - (No subject)\n",
+                "\n",
+                "- **Source:** Inbox (`INBOX`)\n",
+                "- **Account:** `alice@example.com`\n",
+                "- **Messages:** 1\n",
+                "- **Participants:** Unknown\n",
+                "\n",
+                "---\n",
+                "\n",
+                "## Unknown (Unknown date)\n",
+                "\n",
+                "- **From:** Unknown\n",
+                "- **Subject:** (No subject)\n"
+            )
+        ]
+    );
     Ok(())
 }
