@@ -33,16 +33,13 @@ pub async fn cmd_s3_qualify(args: S3QualifyArgs) -> Result<()> {
             "`s3-qualify` only supports S3 stores (for local stores run `myctx local-qualify --store {store_name}`)"
         )
     })?;
-    let client = S3Client::new(
-        &stores::s3_connection(&bundle.store),
-        &stores::s3_credentials(&bundle.credentials),
-    )
-    .with_context(|| {
-        format!(
-            "failed initializing S3 client for store {:?}",
-            bundle.store_name
-        )
-    })?;
+    let client = S3Client::new(&stores::s3_connection(&bundle.store), &bundle.credentials)
+        .with_context(|| {
+            format!(
+                "failed initializing S3 client for store {:?}",
+                bundle.store_name
+            )
+        })?;
     let probe_prefix = match args.prefix {
         Some(ref raw) => {
             let validated = S3Prefix::try_new(raw)

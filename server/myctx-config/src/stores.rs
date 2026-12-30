@@ -83,9 +83,12 @@ fn store_options(config: &Config, name: &StoreName, store: &StoreConfig) -> Resu
         },
         StoreConfig::S3Encrypted(s3) => StoreOptions::Encrypted {
             store: EncryptedStoreOptions::S3 {
-                credentials: s3_credentials(secrets.s3_credentials(name).with_context(|| {
-                    format!("missing S3 credentials for configured store {name:?}")
-                })?),
+                credentials: secrets
+                    .s3_credentials(name)
+                    .with_context(|| {
+                        format!("missing S3 credentials for configured store {name:?}")
+                    })?
+                    .clone(),
                 store: Box::new(s3_store(s3, &config.files)?),
             },
             identities: secrets
@@ -117,7 +120,7 @@ pub fn key_setup(bundle: &EncryptedStoreBootstrapConfig) -> KeySetupOptions {
             },
             EncryptedStoreCliTarget::S3 { store, credentials } => KeyLocation::S3 {
                 connection: Box::new(s3_connection(store)),
-                credentials: s3_credentials(credentials),
+                credentials: S3Credentials::clone(credentials),
             },
         },
         recipient_policy: recipient_policy(encryption.recipient_policy),
@@ -141,7 +144,7 @@ fn encrypted_store(
         }
         EncryptedStoreCliTarget::S3 { store, credentials } => EncryptedStoreOptions::S3 {
             store: Box::new(s3_store(store, files)?),
-            credentials: s3_credentials(credentials),
+            credentials: S3Credentials::clone(credentials),
         },
     })
 }
@@ -182,14 +185,6 @@ pub fn s3_connection(store: &S3StoreConfig) -> S3Connection {
     }
 }
 
-pub fn s3_credentials(credentials: &crate::S3Credentials) -> S3Credentials {
-    S3Credentials {
-        access_key_id: credentials.access_key_id.clone(),
-        secret_access_key: credentials.secret_access_key.clone(),
-        session_token: credentials.session_token.clone(),
-    }
-}
-
 /// Fails if the store has no keys yet.
 pub fn encryption(encryption: &StoreEncryptionConfig) -> Result<EncryptionOptions> {
     Ok(EncryptionOptions {
@@ -223,9 +218,9 @@ mod tests {
     use std::time::Duration;
 
     use myctx_age_keys::AgeRecipient;
+    use myctx_blobs::options::{S3AccessKeyId, S3SecretAccessKey, S3SessionToken};
     use myctx_test_basics::test_pq_age_recipient;
     use myctx_types::{GenerationCommitment, StoreId};
-    use secrecy::{ExposeSecret as _, SecretString};
 
     use super::*;
     use crate::{RuntimeSecrets, StoreSecrets};
@@ -243,10 +238,10 @@ mod tests {
     /// The stores `local`, `local_enc` and `myb2` (S3), all with settings that are not the defaults.
     fn three_stores() -> Result<Config> {
         let recipient = test_pq_age_recipient(81)?;
-        let s3 = crate::S3Credentials {
-            access_key_id: SecretString::from("AKIA_TEST"),
-            secret_access_key: SecretString::from("SECRET_TEST"),
-            session_token: Some(SecretString::from("SESSION_TEST")),
+        let s3 = S3Credentials {
+            access_key_id: S3AccessKeyId::new("AKIA_TEST".into()),
+            secret_access_key: S3SecretAccessKey::new("SECRET_TEST".into()),
+            session_token: Some(S3SessionToken::new("SESSION_TEST".into())),
         };
         let secrets = |s3| {
             let identities = Some(crate::tests::test_identities()?);
@@ -369,13 +364,16 @@ recipients = ["{recipient}"]
             anyhow::bail!("expected an S3 store");
         };
         assert_eq!(identities.recipients()?, configured_keys("myb2")?);
-        assert_eq!(credentials.access_key_id.expose_secret(), "AKIA_TEST");
-        assert_eq!(credentials.secret_access_key.expose_secret(), "SECRET_TEST");
+        assert_eq!(credentials.access_key_id.as_ref().expose(), "AKIA_TEST");
+        assert_eq!(
+            credentials.secret_access_key.as_ref().expose(),
+            "SECRET_TEST"
+        );
         assert_eq!(
             credentials
                 .session_token
                 .as_ref()
-                .map(|t| t.expose_secret()),
+                .map(|t| t.as_ref().expose()),
             Some("SESSION_TEST")
         );
         assert_eq!(

@@ -22,7 +22,6 @@ myctx-blobs = { workspace = true }
 myctx-test-basics = { workspace = true }
 myctx-types = { workspace = true }
 quick-xml = { workspace = true }
-secrecy = { workspace = true }
 serde = { workspace = true }
 sha2 = { workspace = true }
 tokio = { workspace = true, features = ["net", "time"] }

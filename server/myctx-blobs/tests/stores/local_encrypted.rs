@@ -3,6 +3,7 @@ use std::fs;
 use std::io::Cursor;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use anyhow::{Context as _, Result};
@@ -131,6 +132,7 @@ async fn put_range_stat_verify_and_offline_recover_interop() -> Result<()> {
             AgeIdentities::parse(pq_id.to_string().expose_secret(), ClassicalKeys::Refused)?;
         let (_env, gen_kek, _comm) =
             decrypt_gen_kek_envelope_bootstrap(&gen1_bytes, &parsed_ids, Some(1))?;
+        let gen_kek = Arc::new(gen_kek);
         let mut recovered = Vec::new();
         let info = decrypt_lcb2_reader_to_writer(
             &mut Cursor::new(ct_bytes),
@@ -139,7 +141,7 @@ async fn put_range_stat_verify_and_offline_recover_interop() -> Result<()> {
             *blob_id,
             |g| {
                 assert_eq!(g, 1);
-                Ok(gen_kek.clone())
+                Ok(Arc::clone(&gen_kek))
             },
         )?;
         assert_eq!(recovered, payload);

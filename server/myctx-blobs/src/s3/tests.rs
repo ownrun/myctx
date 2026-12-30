@@ -6,7 +6,6 @@ use futures_util::StreamExt as _;
 use http::{HeaderMap, HeaderValue, StatusCode};
 use myctx_test_stores::MockS3Server;
 use myctx_types::{BlobId, S3Bucket, S3Prefix, S3Region};
-use secrecy::SecretString;
 use tokio::io::AsyncReadExt as _;
 use tokio::net::TcpListener;
 
@@ -19,7 +18,7 @@ use super::xml::{
     parse_list_objects_v2_xml, try_parse_s3_xml_error,
 };
 use super::*;
-use crate::options::{S3Connection, S3Credentials, S3SseMode};
+use crate::options::{S3AccessKeyId, S3Connection, S3Credentials, S3SecretAccessKey, S3SseMode};
 
 #[test]
 fn url_builder_handles_path_style_and_virtual_host_and_rfc3986_encoding() -> Result<()> {
@@ -198,8 +197,8 @@ fn test_s3_connection_and_creds(
         connect_timeout: Duration::from_secs(10),
     };
     let credentials = S3Credentials {
-        access_key_id: SecretString::from("AKIA"),
-        secret_access_key: SecretString::from("SECRET"),
+        access_key_id: S3AccessKeyId::new("AKIA".into()),
+        secret_access_key: S3SecretAccessKey::new("SECRET".into()),
         session_token: None,
     };
     Ok((connection, credentials))

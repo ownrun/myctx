@@ -12,7 +12,6 @@ use myctx_types::blob::{
 };
 use myctx_types::{BlobId, StoreId, StoreName};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncSeekExt as _};
-use zeroize::Zeroizing;
 
 use super::envelopes::LocalKeyEnvelopeBackend;
 use super::gc::{
@@ -21,7 +20,7 @@ use super::gc::{
 };
 use super::marker::{LocalStoreMarker, read_and_validate_marker};
 use crate::blob_store::{BlobRangeStream, BlobStore, BlobStoreGc};
-use crate::crypto::{AuthenticatedLcb2Footer, StoreKeyRuntime, plan_lcb2_range};
+use crate::crypto::{AuthenticatedLcb2Footer, GenerationKey, StoreKeyRuntime, plan_lcb2_range};
 use crate::encrypted_store::{extract_encrypted_blob_id, resolve_write_gen_kek};
 use crate::layout::check_local_encrypted_no_cas_artifacts;
 use crate::lcb2_codec::{
@@ -246,7 +245,7 @@ impl LocalEncryptedBlobStore {
         reader: Pin<Box<dyn AsyncRead + Send>>,
         max_bytes: u64,
         gen_id: u32,
-        gen_kek: Zeroizing<[u8; 32]>,
+        gen_kek: Arc<GenerationKey>,
     ) -> Result<BlobPutResult, BlobError> {
         let store_id = self.runtime.store_id();
         let blob_id = BlobId::now_v7();

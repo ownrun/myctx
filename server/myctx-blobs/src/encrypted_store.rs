@@ -8,10 +8,9 @@ use myctx_age_keys::AgeIdentities;
 use myctx_types::blob::{BlobError, BlobMeta, BlobPutResult, BlobRef, BoxFuture};
 use myctx_types::{BlobId, StoreId, StoreName};
 use tokio::io::AsyncRead;
-use zeroize::Zeroizing;
 
 use crate::blob_store::{BlobRangeStream, BlobStore, BlobStoreGc};
-use crate::crypto::{MAX_GEN_ENVELOPE_BYTES, StoreKeyRuntime};
+use crate::crypto::{GenerationKey, MAX_GEN_ENVELOPE_BYTES, StoreKeyRuntime};
 use crate::lcb2_codec::VerifiedBlobReport;
 use crate::local_encrypted_store::LocalEncryptedBlobStore;
 use crate::options::{EncryptedStoreOptions, EncryptionOptions, RecipientPolicy, S3Connection};
@@ -146,7 +145,7 @@ pub(crate) fn resolve_write_gen_kek(
     policy: RecipientPolicy,
     runtime: &StoreKeyRuntime,
     target_gen_id: Option<u32>,
-) -> Result<(u32, Zeroizing<[u8; 32]>), BlobError> {
+) -> Result<(u32, Arc<GenerationKey>), BlobError> {
     if policy == RecipientPolicy::LegacyReadOnly {
         return Err(BlobError::Forbidden(format!(
             "Encrypted store {store_name:?} is legacy-read-only and cannot accept writes."
@@ -154,16 +153,16 @@ pub(crate) fn resolve_write_gen_kek(
     }
     match target_gen_id {
         Some(gen_id) => {
-            let Some(gen_kek_ref) = runtime.gen_kek(gen_id) else {
+            let Some(gen_kek) = runtime.gen_kek(gen_id) else {
                 return Err(BlobError::BadRequest(format!(
                     "Generation {gen_id} is not loaded in encrypted store {store_name:?}."
                 )));
             };
-            Ok((gen_id, Zeroizing::new(*gen_kek_ref)))
+            Ok((gen_id, Arc::clone(gen_kek)))
         }
         None => {
-            let (gen_id, gen_kek_ref) = runtime.active_gen_kek().map_err(BlobError::Internal)?;
-            Ok((gen_id, Zeroizing::new(*gen_kek_ref)))
+            let (gen_id, gen_kek) = runtime.active_gen_kek().map_err(BlobError::Internal)?;
+            Ok((gen_id, Arc::clone(gen_kek)))
         }
     }
 }

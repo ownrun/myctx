@@ -20,13 +20,14 @@ http = { workspace = true }
 httpdate = { workspace = true }
 jiff = { workspace = true }
 myctx-age-keys = { workspace = true }
+myctx-secret = { workspace = true }
 myctx-types = { workspace = true }
 md-5 = { workspace = true }
+nutype = { workspace = true }
 percent-encoding = { workspace = true }
 quick-xml = { workspace = true }
 rand = { workspace = true }
 reqwest = { workspace = true }
-secrecy = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
@@ -46,6 +47,7 @@ rustix = { workspace = true }
 myctx-test-basics = { workspace = true }
 myctx-test-stores = { workspace = true }
 rstest = { workspace = true }
+secrecy = { workspace = true }
 tokio = { workspace = true, features = ["net"] }
 
 [lints]

@@ -4,8 +4,9 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use myctx_age_keys::{AgeIdentities, AgeRecipient};
+use myctx_secret::SecretText;
 use myctx_types::{BlobId, GenerationCommitment, S3Bucket, S3Prefix, S3Region, StoreId, StoreName};
-use secrecy::SecretString;
+use nutype::nutype;
 use url::Url;
 
 /// Which keys may open an encrypted store, and whether it takes new files.
@@ -85,11 +86,21 @@ impl S3Connection {
     }
 }
 
+#[nutype(derive(Debug, Clone, AsRef))]
+pub struct S3AccessKeyId(SecretText);
+
+#[nutype(derive(Debug, Clone, AsRef))]
+pub struct S3SecretAccessKey(SecretText);
+
+/// Only a login that ends by itself has one.
+#[nutype(derive(Debug, Clone, AsRef))]
+pub struct S3SessionToken(SecretText);
+
 #[derive(Debug, Clone)]
 pub struct S3Credentials {
-    pub access_key_id: SecretString,
-    pub secret_access_key: SecretString,
-    pub session_token: Option<SecretString>,
+    pub access_key_id: S3AccessKeyId,
+    pub secret_access_key: S3SecretAccessKey,
+    pub session_token: Option<S3SessionToken>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

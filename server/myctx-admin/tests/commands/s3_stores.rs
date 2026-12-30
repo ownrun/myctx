@@ -14,6 +14,7 @@ use myctx_admin::blobs::{
     run_keys_rotate_gen_reencrypt_encrypted, run_migrate_blobs, run_verify_blobs_encrypted,
 };
 use myctx_age_keys::{AgeIdentities, ClassicalKeys};
+use myctx_blobs::crypto::{FileKey, GenerationKey};
 use myctx_blobs::maintenance::{
     RecoverBlobFromStoreOptions, run_keys_init_encrypted, run_keys_rotate_gen_init_encrypted,
     run_recover_blob_from_store,
@@ -26,10 +27,9 @@ use myctx_config::stores;
 use myctx_config::{Config, RuntimeSecrets, StoreSecrets};
 use myctx_test_basics::TestTempDir;
 use myctx_test_server::fixtures::{
-    StoredBlob, TEST_OIDC_ISSUER, TestServer, attach_stored_file, encryption_toml_block,
-    sha256_hex, test_s3_credentials,
+    StoredBlob, TEST_OIDC_ISSUER, TestServer, attach_stored_file, encryption_toml_block, sha256_hex,
 };
-use myctx_test_stores::MockS3Server;
+use myctx_test_stores::{MockS3Server, test_s3_credentials};
 use myctx_types::{BlobId, BlobRef, StoreId, StoreName};
 use serde_json::json;
 use sqlx::Row as _;
@@ -47,7 +47,7 @@ struct UploadRow<'a> {
     s3_key: &'a str,
     s3_upload_id: &'a str,
     gen_id: u32,
-    gen_kek: &'a [u8; 32],
+    gen_kek: &'a GenerationKey,
     total_size_bytes: u64,
     status: &'a str,
     computed_sha256: Option<&'a str>,
@@ -72,8 +72,14 @@ async fn insert_blob_upload_row(pool: &sqlx::PgPool, row: UploadRow<'_>) -> Resu
     } = row;
     let upload_id = Uuid::now_v7();
     let commitment = compute_gen_kek_commitment(store_id, gen_id, gen_kek)?;
-    let dek = [0x42u8; 32];
-    let wrapped_dek = wrap_session_dek(gen_kek, store_id, gen_id, blob_id, total_size_bytes, &dek)?;
+    let wrapped_dek = wrap_session_dek(
+        gen_kek,
+        store_id,
+        gen_id,
+        blob_id,
+        total_size_bytes,
+        &FileKey::generate(),
+    )?;
     let part_size_bytes: i64 = 5 * 1024 * 1024;
     let total_parts: i32 = i32::try_from(((total_size_bytes - 1) / (part_size_bytes as u64)) + 1)?;
     let (s3_upload_id_opt, next_part_number, resolved_mime, comp_sha) = match status {
@@ -340,10 +346,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
                 }
             })?;
         let (b2_boot_store, b2_boot_creds) = b2_boot.target.clone().into_s3(&myb2_name)?;
-        let qualify_client = S3Client::new(
-            &stores::s3_connection(&b2_boot_store),
-            &stores::s3_credentials(&b2_boot_creds),
-        )?;
+        let qualify_client = S3Client::new(&stores::s3_connection(&b2_boot_store), &b2_boot_creds)?;
         let probe_prefix = b2_boot_store.prefix.join_key("_qualify");
         run_s3_provider_qualification(&qualify_client, &probe_prefix).await?;
         let leftover_probes = qualify_client
@@ -458,7 +461,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         let s3_b2_g12 = S3EncryptedBlobStore::open(
             myb2_name.clone(),
             stores::s3_store(&b2_g12_store_cfg, &b2_cli_g12_enc.files)?,
-            &stores::s3_credentials(&b2_g12_creds),
+            &b2_g12_creds,
             &parsed_srv,
         )
         .await?;
@@ -562,10 +565,12 @@ recipients = ["{pub_srv}", "{pub_rec}"]
 
         // Create two non-terminal gen-1 `mcp.blob_uploads` rows:
         // (a) `open` with a live S3 multipart upload on `mock_b2`
-        let g1_kek = *s3_b2_g12
-            .key_runtime()
-            .gen_kek(1)
-            .context("missing gen 1 kek")?;
+        let g1_kek = Arc::clone(
+            s3_b2_g12
+                .key_runtime()
+                .gen_kek(1)
+                .context("missing gen 1 kek")?,
+        );
         let open_blob_id = BlobId::now_v7();
         let open_key = b2_connection.blob_object_key(open_blob_id);
         let open_mpu_id = qualify_client
@@ -735,7 +740,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         let s3_b2_g123 = S3EncryptedBlobStore::open(
             myb2_name.clone(),
             stores::s3_store(&b2_cli_g123.store, &b2_cli_g123.files)?,
-            &stores::s3_credentials(&b2_cli_g123.credentials),
+            &b2_cli_g123.credentials,
             &parsed_srv,
         )
         .await?;
@@ -968,7 +973,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         let s3_b2_g23 = S3EncryptedBlobStore::open(
             myb2_name.clone(),
             stores::s3_store(&b2_g23_store_cfg, &b2_cli_g23.files)?,
-            &stores::s3_credentials(&b2_g23_creds),
+            &b2_g23_creds,
             &parsed_srv,
         )
         .await?;
@@ -1424,7 +1429,7 @@ recipients = ["{pub_srv}"]
             build_full_config(env, "my_gc", false, &gc_store_block, gc_secrets_with_id)?;
         let gc_reg = stores::open_registry(&gc_cfg_writer).await?;
         let gc_s3 = gc_reg.s3_store(&gc_name).context("missing my_gc store")?;
-        let gc_kek = *gc_s3.key_runtime().gen_kek(1).context("missing gc kek")?;
+        let gc_kek = Arc::clone(gc_s3.key_runtime().gen_kek(1).context("missing gc kek")?);
 
         // Upload 6 distinct blobs to `my_gc`:
         // 1. Active `context.record_versions` row

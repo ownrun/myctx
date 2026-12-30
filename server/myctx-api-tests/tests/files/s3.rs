@@ -16,7 +16,7 @@ use myctx_blobs::maintenance::{
 };
 use myctx_blobs::{BlobStore, EncryptedStore, S3EncryptedBlobStore};
 use myctx_config::stores;
-use myctx_config::{Config, S3Credentials, StoreSecrets};
+use myctx_config::{Config, StoreSecrets};
 use myctx_identity::OAuthState;
 use myctx_server::check_blob_stores;
 use myctx_server::options::{file_options, oauth_options};
@@ -26,10 +26,9 @@ use myctx_test_server::fixtures::{
     FULL_MCP_SCOPES, TEST_OIDC_ISSUER, TestServer, build_multipart_body,
     default_test_runtime_secrets, mint_web_cookie,
 };
-use myctx_test_stores::MockS3Server;
+use myctx_test_stores::{MockS3Server, test_s3_credentials};
 use myctx_transfers::FilesState;
 use myctx_types::{BlobRef, StoreName};
-use secrecy::SecretString;
 use serde_json::{Value, json};
 use sqlx::Row as _;
 use sqlx::postgres::PgPoolOptions;
@@ -188,11 +187,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
         store_secrets.insert(
             store_name.clone(),
             StoreSecrets {
-                s3: Some(S3Credentials {
-                    access_key_id: SecretString::from(access_key.to_string()),
-                    secret_access_key: SecretString::from(secret_key.to_string()),
-                    session_token: None,
-                }),
+                s3: Some(test_s3_credentials(access_key, secret_key)),
                 identities: Some(identities.clone()),
             },
         );
@@ -915,14 +910,12 @@ recipients = [{recipients_toml}]
             .context("missing myb2 s3 store")?,
         &s3_cfg_v2.files,
     )?;
-    let creds_v2 = stores::s3_credentials(
-        s3_cfg_v2
-            .secrets
-            .s3_credentials(&store_name)
-            .context("missing myb2 creds")?,
-    );
+    let creds_v2 = s3_cfg_v2
+        .secrets
+        .s3_credentials(&store_name)
+        .context("missing myb2 creds")?;
     let s3_store_v2 =
-        S3EncryptedBlobStore::open(store_name.clone(), options_v2.clone(), &creds_v2, &keys2)
+        S3EncryptedBlobStore::open(store_name.clone(), options_v2.clone(), creds_v2, &keys2)
             .await?;
     let mut reopened_stream = s3_store_v2
         .open_verified_full(
@@ -943,7 +936,7 @@ recipients = [{recipients_toml}]
 
     // Reopening with ONLY retired `id1` MUST fail closed!
     assert!(
-        S3EncryptedBlobStore::open(store_name.clone(), options_v2, &creds_v2, &keys1)
+        S3EncryptedBlobStore::open(store_name.clone(), options_v2, creds_v2, &keys1)
             .await
             .is_err(),
         "reopening with retired id1 after keys rewrap must fail closed"

@@ -16,7 +16,6 @@ use http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use md5::{Digest as _, Md5};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use rand::RngExt as _;
-use secrecy::ExposeSecret as _;
 use url::Url;
 
 use super::types::{
@@ -659,12 +658,12 @@ impl S3Client {
         signable_body: SignableBody<'_>,
     ) -> Result<HeaderMap, S3Error> {
         let creds = Credentials::new(
-            self.credentials.access_key_id.expose_secret(),
-            self.credentials.secret_access_key.expose_secret(),
+            self.credentials.access_key_id.as_ref().expose(),
+            self.credentials.secret_access_key.as_ref().expose(),
             self.credentials
                 .session_token
                 .as_ref()
-                .map(|t| t.expose_secret().to_string()),
+                .map(|t| t.as_ref().expose().to_string()),
             None,
             "myctx-s3",
         );

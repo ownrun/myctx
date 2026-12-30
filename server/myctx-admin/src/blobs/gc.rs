@@ -7,7 +7,7 @@ use myctx_blobs::blob_store::{BlobStoreGc, LocalPlaintextBlobStore};
 use myctx_blobs::local_encrypted_store::{LocalEncryptedGcStore, TmpSweepStats};
 use myctx_blobs::s3_store::S3EncryptedGcStore;
 use myctx_blobs::safe_fs::validate_local_store_dirfd_overlaps;
-use myctx_config::stores::{s3_connection, s3_credentials};
+use myctx_config::stores::s3_connection;
 use myctx_config::{Config, FilesConfig, StoreConfig, normalize_database_url};
 use myctx_db::RowEntityUuid;
 use myctx_types::{BlobId, BlobListEntry, BlobRef, StoreId, StoreKind, StoreName};
@@ -289,14 +289,13 @@ pub async fn run_gc_blobs_with_options(
                         )
                     })?;
                     // S3EncryptedGcStore requires ONLY S3 credentials -- zero `age` private decryption identities.
-                    let gc_store = S3EncryptedGcStore::open(
-                        store_name.clone(),
-                        s3_connection(s3_cfg),
-                        &s3_credentials(creds),
-                    )
-                    .with_context(|| {
-                        format!("gc-blobs failed initializing S3 GC handle for {store_name:?}")
-                    })?;
+                    let gc_store =
+                        S3EncryptedGcStore::open(store_name.clone(), s3_connection(s3_cfg), creds)
+                            .with_context(|| {
+                                format!(
+                                    "gc-blobs failed initializing S3 GC handle for {store_name:?}"
+                                )
+                            })?;
                     PreparedGcStore::S3Encrypted(Box::new(gc_store))
                 }
             };

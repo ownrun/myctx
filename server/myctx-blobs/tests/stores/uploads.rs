@@ -5,6 +5,7 @@ use bytes::Bytes;
 use futures_util::{StreamExt as _, stream};
 use http::StatusCode;
 use myctx_age_keys::AgeIdentities;
+use myctx_blobs::crypto::GenerationKey;
 use myctx_blobs::uploads::{
     FinishedUpload, MultipartFraming, PartHash, ResumeUploadError, SavedUpload, StorePartError,
 };
@@ -406,7 +407,7 @@ async fn resume_refuses_another_store_or_key() -> Result<()> {
         }),
         Some(ResumeUploadError::InvalidCommitment)
     ));
-    let other_key = compute_gen_kek_commitment(saved.store_id, 1, &[7; 32])?;
+    let other_key = compute_gen_kek_commitment(saved.store_id, 1, &GenerationKey::generate())?;
     assert!(matches!(
         resume(SavedUpload {
             gen_commitment: other_key.as_hex().to_string(),

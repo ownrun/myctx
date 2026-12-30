@@ -6,6 +6,8 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use base64::Engine as _;
 use myctx_age_keys::{AgeIdentities, ClassicalKeys};
+use myctx_blobs::options::{S3AccessKeyId, S3Credentials, S3SecretAccessKey, S3SessionToken};
+use myctx_secret::SecretText;
 use myctx_types::{EmbeddingProfile, StoreName};
 use secrecy::{ExposeSecret, SecretString};
 use zeroize::Zeroizing;
@@ -13,27 +15,6 @@ use zeroize::Zeroizing;
 use crate::auth::{AuthConfig, ClientAuthMethod};
 use crate::embeddings::EmbeddingBackend;
 use crate::secret_file::{SecretFileError, read_secret_file};
-
-/// S3 credentials loaded strictly from environment variables or `*_FILE` paths for a single store.
-#[derive(Clone)]
-pub struct S3Credentials {
-    pub access_key_id: SecretString,
-    pub secret_access_key: SecretString,
-    pub session_token: Option<SecretString>,
-}
-
-impl fmt::Debug for S3Credentials {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("S3Credentials")
-            .field("access_key_id", &"[REDACTED]")
-            .field("secret_access_key", &"[REDACTED]")
-            .field(
-                "session_token",
-                &self.session_token.as_ref().map(|_| "[REDACTED]"),
-            )
-            .finish()
-    }
-}
 
 /// Per-store secret bundle (S3 credentials and `age` private identities, never persisted in TOML).
 #[derive(Clone, Default)]
@@ -461,14 +442,17 @@ fn resolve_store_secrets_with(
     lookup_var: &impl Fn(&str) -> Option<String>,
 ) -> Result<StoreSecrets> {
     let upper = store_name.env_suffix();
+    let load = |var: &str| -> Result<Option<SecretText>> {
+        Ok(load_secret(var, lookup_var)?.map(|secret| secret.expose_secret().into()))
+    };
     let s3 = if is_s3_store {
         let per_ak_var = format!("MYCTX_STORE_{upper}_ACCESS_KEY_ID");
         let per_sk_var = format!("MYCTX_STORE_{upper}_SECRET_ACCESS_KEY");
         let per_st_var = format!("MYCTX_STORE_{upper}_SESSION_TOKEN");
 
-        let per_ak = load_secret(&per_ak_var, lookup_var)?;
-        let per_sk = load_secret(&per_sk_var, lookup_var)?;
-        let per_st = load_secret(&per_st_var, lookup_var)?;
+        let per_ak = load(&per_ak_var)?;
+        let per_sk = load(&per_sk_var)?;
+        let per_st = load(&per_st_var)?;
 
         if per_ak.is_some() || per_sk.is_some() || per_st.is_some() {
             let Some(access_key_id) = per_ak else {
@@ -482,14 +466,14 @@ fn resolve_store_secrets_with(
                 );
             };
             Some(S3Credentials {
-                access_key_id,
-                secret_access_key,
-                session_token: per_st,
+                access_key_id: S3AccessKeyId::new(access_key_id),
+                secret_access_key: S3SecretAccessKey::new(secret_access_key),
+                session_token: per_st.map(S3SessionToken::new),
             })
         } else if single_s3_store {
-            let fb_ak = load_secret("MYCTX_S3_ACCESS_KEY_ID", lookup_var)?;
-            let fb_sk = load_secret("MYCTX_S3_SECRET_ACCESS_KEY", lookup_var)?;
-            let fb_st = load_secret("MYCTX_S3_SESSION_TOKEN", lookup_var)?;
+            let fb_ak = load("MYCTX_S3_ACCESS_KEY_ID")?;
+            let fb_sk = load("MYCTX_S3_SECRET_ACCESS_KEY")?;
+            let fb_st = load("MYCTX_S3_SESSION_TOKEN")?;
             if fb_ak.is_some() || fb_sk.is_some() || fb_st.is_some() {
                 let Some(access_key_id) = fb_ak else {
                     anyhow::bail!(
@@ -502,9 +486,9 @@ fn resolve_store_secrets_with(
                     );
                 };
                 Some(S3Credentials {
-                    access_key_id,
-                    secret_access_key,
-                    session_token: fb_st,
+                    access_key_id: S3AccessKeyId::new(access_key_id),
+                    secret_access_key: S3SecretAccessKey::new(secret_access_key),
+                    session_token: fb_st.map(S3SessionToken::new),
                 })
             } else {
                 None

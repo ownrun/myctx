@@ -13,18 +13,17 @@ use myctx_types::blob::{
     lcb2_ciphertext_len,
 };
 use myctx_types::{BlobId, Sha256Hex, StoreId, StoreName};
-use rand::Rng as _;
 use sha2::{Digest as _, Sha256};
 use subtle::ConstantTimeEq as _;
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio_util::io::StreamReader;
-use zeroize::Zeroizing;
 
 use crate::blob_store::{BlobRangeStream, encode_hex_lower};
 use crate::crypto::{
-    AuthenticatedLcb2Footer, Lcb2RangePlan, StoreKeyRuntime, build_record_aad,
-    decrypt_gen_kek_envelope, decrypt_lcb2_bytes, decrypt_lcb2_record, derive_lcb2_stream_key,
-    encrypt_lcb2_record, open_lcb2_footer, plan_lcb2_range, seal_lcb2_footer,
+    AuthenticatedLcb2Footer, FileKey, GenerationKey, Lcb2RangePlan, StoreKeyRuntime, StreamKey,
+    build_record_aad, decrypt_gen_kek_envelope, decrypt_lcb2_bytes, decrypt_lcb2_record,
+    derive_lcb2_stream_key, encrypt_lcb2_record, open_lcb2_footer, plan_lcb2_range,
+    seal_lcb2_footer,
 };
 use crate::encrypted_store::KeyEnvelopeBackend;
 use crate::options::EncryptionOptions;
@@ -91,7 +90,7 @@ pub async fn open_runtime_from_envelope_backend(
                 gen_cfg.id
             )
         })?;
-        gen_keks.insert(gen_cfg.id, kek);
+        gen_keks.insert(gen_cfg.id, Arc::new(kek));
     }
 
     let runtime = Arc::new(StoreKeyRuntime::new(
@@ -110,10 +109,10 @@ pub async fn open_runtime_from_envelope_backend(
 pub struct Lcb2StreamEncryptor {
     store_id: StoreId,
     gen_id: u32,
-    gen_kek: Zeroizing<[u8; 32]>,
+    gen_kek: Arc<GenerationKey>,
     blob_id: BlobId,
-    per_blob_dek: Zeroizing<[u8; 32]>,
-    stream_key: Zeroizing<[u8; 32]>,
+    per_blob_dek: FileKey,
+    stream_key: StreamKey,
     max_bytes: u64,
     plaintext_len: u64,
     ciphertext_len: u64,
@@ -127,14 +126,12 @@ impl Lcb2StreamEncryptor {
     pub fn new(
         store_id: StoreId,
         gen_id: u32,
-        gen_kek: Zeroizing<[u8; 32]>,
+        gen_kek: Arc<GenerationKey>,
         blob_id: BlobId,
         max_bytes: u64,
     ) -> Result<Self, BlobError> {
-        let mut per_blob_dek = Zeroizing::new([0u8; 32]);
-        rand::rng().fill_bytes(&mut *per_blob_dek);
-        let stream_key =
-            derive_lcb2_stream_key(&per_blob_dek, blob_id).map_err(anyhow::Error::from)?;
+        let per_blob_dek = FileKey::generate();
+        let stream_key = derive_lcb2_stream_key(&per_blob_dek, blob_id)?;
         Ok(Self {
             store_id,
             gen_id,
@@ -293,7 +290,7 @@ pub async fn encrypt_lcb2_stream_to_writer<R, W>(
     mut writer: W,
     store_id: StoreId,
     gen_id: u32,
-    gen_kek: Zeroizing<[u8; 32]>,
+    gen_kek: Arc<GenerationKey>,
     blob_id: BlobId,
     max_bytes: u64,
 ) -> Result<Lcb2EncryptedStreamSummary, BlobError>
@@ -396,7 +393,7 @@ pub fn validate_authenticated_footer(
 
 struct Lcb2StreamDecryptState {
     upstream: Pin<Box<dyn AsyncRead + Send>>,
-    stream_key: Zeroizing<[u8; 32]>,
+    stream_key: StreamKey,
     store_id: StoreId,
     gen_id: u32,
     blob_id: BlobId,
@@ -426,8 +423,7 @@ pub async fn build_lcb2_decrypt_stream(
     plan: Lcb2RangePlan,
     expected_sha256: Option<&str>,
 ) -> Result<BlobRangeStream, BlobError> {
-    let stream_key =
-        derive_lcb2_stream_key(&footer.per_blob_dek, blob_id).map_err(anyhow::Error::from)?;
+    let stream_key = derive_lcb2_stream_key(&footer.per_blob_dek, blob_id)?;
     let store_id = footer.header.store_id;
     let gen_id = footer.header.gen_id;
 
@@ -770,18 +766,20 @@ mod tests {
     use super::*;
     use crate::crypto::{decrypt_lcb2_bytes, encrypt_lcb2_bytes, open_lcb2_footer};
 
-    fn make_runtime(store_id: StoreId, gen_id: u32, kek: [u8; 32]) -> Result<StoreKeyRuntime> {
-        let mut map = HashMap::new();
-        map.insert(gen_id, Zeroizing::new(kek));
-        StoreKeyRuntime::new(store_id, gen_id, map)
+    fn make_runtime(
+        store_id: StoreId,
+        gen_id: u32,
+        kek: &Arc<GenerationKey>,
+    ) -> Result<StoreKeyRuntime> {
+        StoreKeyRuntime::new(store_id, gen_id, HashMap::from([(gen_id, Arc::clone(kek))]))
     }
 
     #[tokio::test]
     async fn stream_encryptor_matches_one_shot_format_across_boundaries() -> Result<()> {
         let store_id = StoreId::now_v7();
         let gen_id = 1u32;
-        let kek = [0x42u8; 32];
-        let runtime = make_runtime(store_id, gen_id, kek)?;
+        let kek = Arc::new(GenerationKey::generate());
+        let runtime = make_runtime(store_id, gen_id, &kek)?;
 
         let chunk = LCB2_CHUNK_BYTES as usize;
         let sizes = [0usize, 1, 17, chunk - 1, chunk, chunk + 1, chunk * 2 + 123];
@@ -796,7 +794,7 @@ mod tests {
                 &mut ct_stream,
                 store_id,
                 gen_id,
-                Zeroizing::new(kek),
+                Arc::clone(&kek),
                 blob_id,
                 (size as u64).max(1024),
             )
@@ -848,8 +846,8 @@ mod tests {
     async fn decrypt_stream_rejects_trailing_junk_and_truncation() -> Result<()> {
         let store_id = StoreId::now_v7();
         let gen_id = 1u32;
-        let kek = [0x99u8; 32];
-        let runtime = make_runtime(store_id, gen_id, kek)?;
+        let kek = Arc::new(GenerationKey::generate());
+        let runtime = make_runtime(store_id, gen_id, &kek)?;
         let blob_id = BlobId::now_v7();
         let plaintext = b"hello trailing junk test".to_vec();
         let (ct, sha) = encrypt_lcb2_bytes(&plaintext, store_id, gen_id, &kek, blob_id)?;

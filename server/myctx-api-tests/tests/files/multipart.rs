@@ -12,7 +12,7 @@ use myctx_blobs::StoreRegistry;
 use myctx_blobs::maintenance::run_keys_init_encrypted;
 use myctx_caller::{Caller, ServiceError};
 use myctx_config::stores;
-use myctx_config::{Config, S3Credentials, S3StoreCliConfig, StoreSecrets};
+use myctx_config::{Config, S3StoreCliConfig, StoreSecrets};
 use myctx_db::db::DbPools;
 use myctx_identity::OAuthState;
 use myctx_records::files::contents::NewContents;
@@ -24,7 +24,7 @@ use myctx_test_server::fixtures::{
     mint_web_cookie, sha256_hex,
 };
 use myctx_test_server::fixtures::{shown, with_fixture};
-use myctx_test_stores::MockS3Server;
+use myctx_test_stores::{MockS3Server, test_s3_credentials};
 use myctx_transfers::{
     FileTransfers, FilesState, MultipartCaller, MultipartInitInput, UploadError, UploadErrorCode,
     commit_multipart_upload,
@@ -34,7 +34,6 @@ use myctx_types::{
     StoreName, TokenHash, VersionUuid, lcb2_ciphertext_len,
 };
 use rstest::rstest;
-use secrecy::SecretString;
 use serde_json::{Value, json};
 use sqlx::Row as _;
 use sqlx::postgres::PgPoolOptions;
@@ -104,11 +103,7 @@ async fn start_s3_server(
     store_secrets.insert(
         opts.store_name.clone(),
         StoreSecrets {
-            s3: Some(S3Credentials {
-                access_key_id: SecretString::from(opts.access_key.to_string()),
-                secret_access_key: SecretString::from(opts.secret_key.to_string()),
-                session_token: None,
-            }),
+            s3: Some(test_s3_credentials(opts.access_key, opts.secret_key)),
             identities: Some(opts.server_keys.clone()),
         },
     );

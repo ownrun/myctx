@@ -445,7 +445,7 @@ async fn check_s3_store(
         .with_context(|| format!("missing S3 credentials for store {store_name:?}"))?;
 
     let connection = stores::s3_connection(store_cfg);
-    let client = S3Client::new(&connection, &stores::s3_credentials(creds))
+    let client = S3Client::new(&connection, creds)
         .with_context(|| format!("failed initializing S3 client for store {store_name:?}"))?;
     let backend = S3KeyEnvelopeBackend::new(client, connection);
     let mut warnings = Vec::new();
