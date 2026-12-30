@@ -4,10 +4,9 @@ use jiff_sqlx::ToSqlx;
 use myctx_access::sharing::{CannotSee, cannot_see};
 use myctx_caller::ServiceError;
 use myctx_db::tx::UserTx;
-use myctx_db::{Keys, RowTimestamp, RowValidated, from_sqlx};
+use myctx_db::{Keys, RowTimestamp, RowValidated, SealedValue, from_sqlx};
 use myctx_types::{
-    RecordPrefix, RecordText, RecordUuid, SealedValue, Sha256Hex, SpaceName, UploadFilename,
-    VersionUuid,
+    RecordPrefix, RecordText, RecordUuid, Sha256Hex, SpaceName, UploadFilename, VersionUuid,
 };
 use sqlx::Row;
 

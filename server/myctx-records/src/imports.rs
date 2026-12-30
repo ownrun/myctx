@@ -3,10 +3,10 @@ use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use myctx_caller::{ErrorCode, ServiceError};
 use myctx_db::tx::UserTx;
-use myctx_db::{Keys, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
+use myctx_db::{Keys, RowEntityUuid, RowTimestamp, RowValidated, SealedValue, from_sqlx};
 use myctx_types::{
     ExternalKey, IMPORTED_OCR_VERSION, LinkRelation, RecordPrefix, RecordText, RecordUuid,
-    SealedValue, Sha256Hex, ShortDescription, SpaceName, VersionUuid,
+    Sha256Hex, ShortDescription, SpaceName, VersionUuid,
 };
 use sqlx::Row;
 use sqlx::types::Uuid;

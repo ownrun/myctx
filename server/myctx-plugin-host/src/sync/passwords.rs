@@ -9,9 +9,8 @@ use myctx_db::{RowTimestamp as _, from_sqlx};
 use myctx_plugin_api::{
     Answer, Login, PasswordItem, PasswordList, Passwords, Revealed, SignIn, WantedSecret,
 };
-use myctx_types::{
-    AskedSecret, AssistantAction, PluginName, PluginUuid, QuestionUuid, SealedValue,
-};
+use myctx_sealing::SealedValue;
+use myctx_types::{AskedSecret, AssistantAction, PluginName, PluginUuid, QuestionUuid};
 use serde_json::json;
 use sqlx::Row as _;
 use sqlx::postgres::PgRow;

@@ -5,8 +5,8 @@ use anyhow::{Context as _, Result};
 use futures_util::TryStreamExt as _;
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx as _;
-use myctx_sealing::DatabaseKey;
-use myctx_types::{RecordText, RecordUuid, SealedValue, ShortDescription};
+use myctx_sealing::{DatabaseKey, SealedValue};
+use myctx_types::{RecordText, RecordUuid, ShortDescription};
 use sqlx::types::Uuid;
 use sqlx::{Executor as _, PgConnection};
 

@@ -32,7 +32,7 @@ jobs:
         uses: ownrun/dbtype-lint@b2ca5db598e914c0ef0bca680a9dd6c3587bcce7 # v0.4.0
         with:
           sql: database/sql/tables
-          rust: domain/myctx-types
+          rust: domain/myctx-types crates/myctx-sealing
           known: database/unnamed-columns.txt
 
   test:

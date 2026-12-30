@@ -5,12 +5,11 @@ use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use hkdf::{Hkdf, InvalidLength};
 use hmac::{Hmac, Mac as _};
 use myctx_secret::{SecretBytes, SecretKey};
-use myctx_types::{PluginUuid, RecordText, RecordUuid, SealedValue, UserId, VersionUuid};
+use myctx_types::{PluginUuid, RecordText, RecordUuid, UserId, VersionUuid};
 use nutype::nutype;
 use sha2::Sha256;
 
-const ID_BYTES: usize = 8;
-const NONCE_BYTES: usize = 24;
+use crate::sealed_value::{ID_BYTES, NONCE_BYTES, SealedValue};
 
 /// In practice this never happens: only a value of more than 200 GB is too long.
 #[derive(Debug, thiserror::Error)]

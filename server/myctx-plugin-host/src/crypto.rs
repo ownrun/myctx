@@ -3,9 +3,9 @@
 use myctx_caller::ServiceError;
 use myctx_db::Keys;
 use myctx_plugin_api::Login;
-use myctx_sealing::LoginPlace;
+use myctx_sealing::{LoginPlace, SealedValue};
 use myctx_secret::SecretBytes;
-use myctx_types::{PluginUuid, SealedValue, UserId};
+use myctx_types::{PluginUuid, UserId};
 
 /// Whose login it is and where it is sent. A login opens only for the same plugin, owner and server, so a changed row
 /// cannot send a password elsewhere.

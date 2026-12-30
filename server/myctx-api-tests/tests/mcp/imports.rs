@@ -4,11 +4,12 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use http::StatusCode;
 use myctx_admin::database::{RevertArgs, cmd_migrate, cmd_revert, connect};
+use myctx_db::SealedValue;
 use myctx_plugin_host::{LoginBinding, Plugins};
 use myctx_test_server::fixtures::{
     FULL_MCP_SCOPES, TestServer, WebClient, count_disk_blobs, json_arr, json_str, shown,
 };
-use myctx_types::{ApprovalTime, PluginUuid, SealedValue};
+use myctx_types::{ApprovalTime, PluginUuid};
 use reqwest::Method;
 use serde_json::{Value, json};
 

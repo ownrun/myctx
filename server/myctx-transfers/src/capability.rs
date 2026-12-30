@@ -7,12 +7,12 @@ use myctx_caller::{Caller, SecretClient, ServiceError};
 use myctx_db::db::DbPools;
 use myctx_db::from_sqlx;
 use myctx_db::tx::UserTx;
-use myctx_db::{Keys, RowEntityUuid, RowValidated};
+use myctx_db::{Keys, RowEntityUuid, RowValidated, SealedValue};
 use myctx_records::files::place::UploadPlace;
 use myctx_secret::SecretText;
 use myctx_types::{
     AgentId, AuditReason, AuthScope, DbRole, EffectiveScopes, FileLinkKind, RecordText, RecordUuid,
-    SealedValue, TokenHash, UploadOutcome, UserId, VersionUuid,
+    TokenHash, UploadOutcome, UserId, VersionUuid,
 };
 use nutype::nutype;
 use serde::{Deserialize, Serialize};
@@ -140,14 +140,16 @@ impl Identity {
     }
 }
 
+/// The encrypted description of a sensitive file, as the JSON of an upload link keeps it.
 #[derive(Serialize, Deserialize)]
-struct SealedDescription {
+struct LinkDescription {
     /// Stands for the file, which has no ID yet.
     id: VersionUuid,
+    /// A [`SealedValue`] in Base64.
     value: String,
 }
 
-impl SealedDescription {
+impl LinkDescription {
     fn open(&self, keys: &Keys) -> Result<RecordText, ServiceError> {
         let bytes = URL_SAFE_NO_PAD
             .decode(&self.value)
@@ -166,7 +168,7 @@ struct Upload {
     description: RecordText,
     /// The description for a sensitive file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    sealed: Option<SealedDescription>,
+    sealed: Option<LinkDescription>,
     reason: Option<AuditReason>,
 }
 
@@ -270,7 +272,7 @@ impl<'a> FileLinks<'a> {
             identity: Identity::new(req.db_role, &req.caller, allowed),
             place: req.place,
             description,
-            sealed: sealed.map(|sealed| SealedDescription {
+            sealed: sealed.map(|sealed| LinkDescription {
                 id,
                 value: URL_SAFE_NO_PAD.encode(sealed.as_bytes()),
             }),

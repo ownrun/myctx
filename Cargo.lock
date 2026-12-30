@@ -3475,10 +3475,12 @@ dependencies = [
  "myctx-hidden-text",
  "myctx-sealing",
  "myctx-types",
+ "nutype",
  "rand 0.10.5",
  "serde_json",
  "sha2 0.11.3",
  "sqlx",
+ "thiserror 2.0.24",
  "zeroize",
 ]
 

@@ -9,7 +9,8 @@ use myctx_schema::{MIGRATOR, Secrets, check_version};
 use myctx_schema_tests::{
     TestDatabase, begin_role_tx, describe, exclusive, isolated, new_database_key,
 };
-use myctx_types::{RecordUuid, SealedValue};
+use myctx_sealing::SealedValue;
+use myctx_types::RecordUuid;
 use sqlx::types::Uuid;
 use sqlx::{Connection, Executor, PgConnection, PgPool};
 

@@ -16,10 +16,10 @@ use myctx_blobs::BlobStore;
 use myctx_caller::Caller;
 use myctx_config::stores::open_registry;
 use myctx_config::{Config, EmbeddingBackend, RuntimeSecrets, StoreSecrets};
-use myctx_db::Keys;
 use myctx_db::db::DbPools;
 use myctx_db::options::DatabaseUrl;
 use myctx_db::tx::UserTx;
+use myctx_db::{Keys, SealedValue};
 use myctx_identity::db::{NewWebSession, create_web_session};
 use myctx_identity::{CsrfSecret, OAuthState, SessionToken};
 use myctx_plugin_host::PluginSyncEngine;
@@ -32,7 +32,7 @@ use myctx_test_basics::TestTempDir;
 use myctx_transfers::FilesState;
 use myctx_types::{
     BlobPutResult, BlobRef, EffectiveScopes, EmbeddingProfile, FILE_EXTRACTOR_VERSION, RecordUuid,
-    SealedValue, StoreId, StoreName, UserId,
+    StoreId, StoreName, UserId,
 };
 use reqwest::redirect::Policy;
 use reqwest::{Client, Method, Response};

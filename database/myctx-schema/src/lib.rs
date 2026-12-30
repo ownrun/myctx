@@ -8,8 +8,9 @@ use std::collections::HashMap;
 use std::ops::RangeInclusive;
 
 use anyhow::{Context as _, Result};
-use myctx_sealing::{DatabaseKey, SealedKey};
-use myctx_types::{EncryptedValue, RecordUuid, SealedValue, VersionUuid};
+use myctx_sealing::{DatabaseKey, SealedKey, SealedValue};
+use myctx_types::{RecordUuid, VersionUuid};
+use nutype::nutype;
 use sha2::{Digest as _, Sha256};
 use sqlx::migrate::{Migration, Migrator};
 use sqlx::types::Uuid;
@@ -54,6 +55,37 @@ pub struct SecretField {
     pub document: RecordUuid,
     pub name: String,
     pub value: EncryptedValue,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("the secret value is not encrypted")]
+pub struct EncryptedValueError;
+
+/// The value of a [`SecretField`]: `v1:<key ID>:<nonce and ciphertext>`. The check only keeps plain text out.
+#[nutype(
+    validate(with = EncryptedValue::validate, error = EncryptedValueError),
+    derive(Debug, AsRef, FromStr)
+)]
+pub struct EncryptedValue(String);
+
+impl EncryptedValue {
+    const MIN_CHARS: usize = 21;
+
+    fn validate(text: &str) -> Result<(), EncryptedValueError> {
+        if !text.starts_with("v1:")
+            || text.chars().count() < Self::MIN_CHARS
+            || !text
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ':'))
+        {
+            return Err(EncryptedValueError);
+        }
+        Ok(())
+    }
+
+    pub fn as_str(&self) -> &str {
+        self.as_ref()
+    }
 }
 
 /// Decrypts a field and returns the text that people see.
@@ -529,6 +561,23 @@ async fn adopt_baseline(conn: &mut PgConnection) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_encrypted_values_can_be_stored() {
+        assert!(
+            "v1:0123456789abcdef:aZ9_-"
+                .parse::<EncryptedValue>()
+                .is_ok()
+        );
+        [
+            "a password that is long enough",
+            "v1:0123456789abcdef:",
+            "v2:0123456789abcdef:x",
+            "v1:0123456789abcdef:a b",
+        ]
+        .iter()
+        .for_each(|text| assert!(text.parse::<EncryptedValue>().is_err(), "accepted {text}"));
+    }
 
     #[test]
     fn migrator_has_exact_one_to_one_up_and_down_pairs() {

@@ -6,11 +6,11 @@ use myctx_access::{MemberOrder, load_document_acl_rows};
 use myctx_caller::{Caller, ErrorCode, ServiceError, VersionConflictDetails};
 use myctx_db::db::DbPools;
 use myctx_db::tx::UserTx;
-use myctx_db::{Keys, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
+use myctx_db::{Keys, RowEntityUuid, RowTimestamp, RowValidated, SealedValue, from_sqlx};
 use myctx_hidden_text::{first_hidden, without_noise};
 use myctx_types::{
     DocumentTitle, ExternalKey, RecordKind, RecordLevel, RecordPrefix, RecordText, RecordTitle,
-    RecordUuid, SealedValue, SpaceName,
+    RecordUuid, SpaceName,
 };
 use serde_json::json;
 use sqlx::Row;

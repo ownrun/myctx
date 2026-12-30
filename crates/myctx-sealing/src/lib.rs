@@ -16,6 +16,8 @@
 
 mod database_key;
 mod sealed_key;
+mod sealed_value;
 
 pub use database_key::{DatabaseKey, KeyId, LoginPlace, OpenError, SealError};
 pub use sealed_key::{OpenedKey, SealedKey, SealedKeyError};
+pub use sealed_value::{SealedValue, SealedValueError};

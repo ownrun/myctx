@@ -239,10 +239,11 @@ mod tests {
     use anyhow::{Context as _, Result};
     use myctx_age_keys::{ClassicalKeys, new_identity};
     use myctx_test_basics::test_encode_bech32;
-    use myctx_types::{RecordUuid, SealedValue};
+    use myctx_types::RecordUuid;
     use rstest::rstest;
 
     use super::*;
+    use crate::sealed_value::SealedValue;
 
     struct Person {
         opens: AgeIdentities,

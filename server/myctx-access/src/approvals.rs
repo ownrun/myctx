@@ -6,12 +6,13 @@ use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_db::keys::sealed;
 use myctx_db::tx::UserTx;
 use myctx_db::{
-    RowEntityUuid, RowTimestamp, RowValidated, collect_entity_uuids, from_sqlx, to_raw_uuids,
+    RowEntityUuid, RowTimestamp, RowValidated, SealedValue, collect_entity_uuids, from_sqlx,
+    to_raw_uuids,
 };
 use myctx_types::{
     AgentId, AgentName, ApprovalTime, AskStatus, AuditReason, AuthScope, CircleName, QuestionUuid,
-    RecordKind, RecordLevel, RecordPrefix, RecordText, RecordUuid, SealedValue, Sha256Hex,
-    SpaceName, StoredOidcIssuer, Username, VersionUuid,
+    RecordKind, RecordLevel, RecordPrefix, RecordText, RecordUuid, Sha256Hex, SpaceName,
+    StoredOidcIssuer, Username, VersionUuid,
 };
 use serde::Deserialize;
 use sqlx::Row;

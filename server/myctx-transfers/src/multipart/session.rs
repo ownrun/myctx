@@ -3,7 +3,7 @@ use jiff_sqlx::ToSqlx;
 use myctx_blobs::S3EncryptedBlobStore;
 use myctx_blobs::uploads::{CompletedPart, FinishedUpload, PartUpload};
 use myctx_caller::{Caller, ServiceError};
-use myctx_db::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
+use myctx_db::{RowEntityUuid, RowTimestamp, RowValidated, SealedValue, from_sqlx};
 use myctx_records::files::contents::{
     NewContents, PublishedUpload, UploadedFileResult, uploaded_file,
 };
@@ -11,8 +11,8 @@ use myctx_records::files::place::{NewFileDetails, UploadPlace};
 use myctx_records::quotas::check_upload;
 use myctx_types::{
     AgentId, AuditReason, AuthScope, BlobPutResult, BlobRef, EffectiveScopes, MimeType,
-    MultipartUploadStatus, RecordText, RecordUuid, SealedValue, SpaceName, StoreName, TokenHash,
-    UploadUuid, UserId, VersionUuid,
+    MultipartUploadStatus, RecordText, RecordUuid, SpaceName, StoreName, TokenHash, UploadUuid,
+    UserId, VersionUuid,
 };
 use sqlx::Row as _;
 use sqlx::types::Json;
