@@ -1,27 +1,21 @@
 use std::fmt;
 
-use chacha20poly1305::aead::{self, Aead as _, KeyInit as _, Payload};
+use chacha20poly1305::aead::{Aead as _, KeyInit as _, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use hkdf::{Hkdf, InvalidLength};
-use hmac::{Hmac, Mac as _, digest};
+use hmac::{Hmac, Mac as _};
 use myctx_secret::{SecretBytes, SecretKey};
-use myctx_types::{PluginUuid, RecordText, RecordUuid, SealedValue, SealedValueError, VersionUuid};
+use myctx_types::{PluginUuid, RecordText, RecordUuid, SealedValue, UserId, VersionUuid};
 use nutype::nutype;
 use sha2::Sha256;
 
 const ID_BYTES: usize = 8;
 const NONCE_BYTES: usize = 24;
 
-/// Why a value cannot be encrypted. In practice it always can.
+/// In practice this never happens: only a value of more than 200 GB is too long.
 #[derive(Debug, thiserror::Error)]
-pub enum SealError {
-    #[error("cannot make the nonce")]
-    Nonce(#[from] digest::InvalidLength),
-    #[error("the value is too long to encrypt")]
-    TooLong(#[from] aead::Error),
-    #[error(transparent)]
-    Value(#[from] SealedValueError),
-}
+#[error("cannot encrypt the value")]
+pub struct SealError;
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum OpenError {
@@ -68,8 +62,11 @@ impl fmt::Debug for KeyId {
 #[derive(Debug, Clone, Copy)]
 pub struct LoginPlace<'a> {
     pub plugin: PluginUuid,
-    pub owner: &'a str,
+    pub owner: UserId,
+    /// The one of the settings of the plugin. It must start with the kind of the plugin, such as `imap:`.
     pub endpoint: &'a str,
+    /// What else it is that belongs to the plugin, such as its list of passwords. Missing for the login itself.
+    pub part: Option<&'a str>,
 }
 
 /// The key for sensitive texts and logins.
@@ -137,6 +134,7 @@ impl DatabaseKey {
         readable(&self.open(&upload_place(file), sealed)?)
     }
 
+    /// Encrypt a login, or another part of a plugin.
     pub fn seal_login(
         &self,
         place: &LoginPlace<'_>,
@@ -156,16 +154,18 @@ impl DatabaseKey {
     /// One byte for the format, the ID of the key, the nonce and the encrypted bytes.
     fn seal(&self, place: &[u8], data: &[u8]) -> Result<SealedValue, SealError> {
         let nonce = self.nonce(place, data)?;
-        let encrypted = self.cipher.encrypt(
-            &XNonce::from(nonce),
-            Payload {
-                msg: data,
-                aad: place,
-            },
-        )?;
-        Ok(SealedValue::try_new(
-            [&[SealedValue::FORMAT], &self.id.0[..], &nonce, &encrypted].concat(),
-        )?)
+        let encrypted = self
+            .cipher
+            .encrypt(
+                &XNonce::from(nonce),
+                Payload {
+                    msg: data,
+                    aad: place,
+                },
+            )
+            .map_err(|_says_nothing| SealError)?;
+        SealedValue::try_new([&[SealedValue::FORMAT], &self.id.0[..], &nonce, &encrypted].concat())
+            .map_err(|_has_this_format| SealError)
     }
 
     fn open(&self, place: &[u8], sealed: &SealedValue) -> Result<SecretBytes, OpenError> {
@@ -193,8 +193,9 @@ impl DatabaseKey {
             .map_err(|_wrong| OpenError::Damaged)
     }
 
-    fn nonce(&self, place: &[u8], data: &[u8]) -> Result<[u8; NONCE_BYTES], digest::InvalidLength> {
-        let digest: [u8; 32] = Hmac::<Sha256>::new_from_slice(self.nonce_key.as_ref().expose())?
+    fn nonce(&self, place: &[u8], data: &[u8]) -> Result<[u8; NONCE_BYTES], SealError> {
+        let digest: [u8; 32] = Hmac::<Sha256>::new_from_slice(self.nonce_key.as_ref().expose())
+            .map_err(|_any_length_works| SealError)?
             .chain_update((place.len() as u64).to_be_bytes())
             .chain_update(place)
             .chain_update(data)
@@ -222,13 +223,18 @@ fn upload_place(file: VersionUuid) -> Vec<u8> {
     format!("myctx:upload:{file}").into_bytes()
 }
 
-/// Two places never look the same, because the owner comes with its length and the endpoint is last.
+/// Two places never look the same as long as each address starts with the kind of its plugin, such as `imap:`, and no
+/// name of a part has that in it. The plugins write the addresses, and `myctx-plugin-host` the names of the parts.
 fn login_place(place: &LoginPlace<'_>) -> Vec<u8> {
+    let owner = place.owner.to_string();
+    let part = place
+        .part
+        .map(|part| format!(" {part} "))
+        .unwrap_or_default();
     format!(
-        "myctx:login:{}:{}:{}:{}",
+        "myctx:login:{}:{}:{owner}:{part}{}",
         place.plugin,
-        place.owner.len(),
-        place.owner,
+        owner.len(),
         place.endpoint
     )
     .into_bytes()
@@ -337,12 +343,13 @@ mod tests {
     }
 
     #[test]
-    fn a_login_opens_only_for_its_plugin_owner_and_server() -> Result<()> {
+    fn a_login_opens_only_for_its_plugin_owner_server_and_part() -> Result<()> {
         let key = database_key(7)?;
         let place = LoginPlace {
             plugin: PluginUuid::parse("01a2d000-0000-7000-8000-000000000051")?,
-            owner: "alice",
+            owner: UserId::parse("01a2d000-0000-7000-8000-000000000001")?,
             endpoint: "imap.example.com:993",
+            part: None,
         };
         let sealed = key.seal_login(&place, &SecretBytes::from(b"secret".to_vec()))?;
         assert_eq!(key.open_login(&place, &sealed)?.expose(), b"secret");
@@ -352,17 +359,15 @@ mod tests {
                 ..place
             },
             LoginPlace {
-                owner: "bob",
+                owner: UserId::parse("01a2d000-0000-7000-8000-000000000002")?,
                 ..place
             },
             LoginPlace {
                 endpoint: "imap.example.org:993",
                 ..place
             },
-            // The same characters, cut at another point.
             LoginPlace {
-                owner: "alice:imap.example.com",
-                endpoint: "993",
+                part: Some("password list"),
                 ..place
             },
         ]
@@ -389,8 +394,9 @@ mod tests {
         );
         let place = LoginPlace {
             plugin: PluginUuid::parse("01a2d000-0000-7000-8000-000000000051")?,
-            owner: "01a2d000-0000-7000-8000-000000000001",
+            owner: UserId::parse("01a2d000-0000-7000-8000-000000000001")?,
             endpoint: "imap:imap.example.com:993:implicit",
+            part: None,
         };
         assert_eq!(
             hex::encode(
@@ -399,6 +405,57 @@ mod tests {
             ),
             "022894b141ad2818b2b4ce9424f9e5191d3b8121d53475f383af17464b7b7b4e303d0fe3e00abcfb7f8a3df5c8eff9d4f87d53b818"
         );
-        Ok(())
+        [
+            (
+                "password list",
+                "022894b141ad2818b2feef62b3f2dbeb499d0644328046a6b2da1150d8f352a49120046ebf0bce3ccc39d35fdfb7e602afd1313c4b",
+            ),
+            (
+                "password sign-in",
+                "022894b141ad2818b216acfe921762b8b97b67e37180039f882f83963e001a65be24e753a4409242fcd8fdcd82bf5c556e24345c7b",
+            ),
+            (
+                "password sign-in 01a2d000-0000-7000-8000-000000000071",
+                "022894b141ad2818b252c92942c7ee0ee9c2bce5c52f477fa3c28b493d04d4bc62e5962a7df6b2c1328f42136e357e06d2a9101039",
+            ),
+        ]
+        .into_iter()
+        .try_for_each(|(part, expected)| {
+            let place = LoginPlace {
+                endpoint: "bitwarden:https://vault.example.com",
+                part: Some(part),
+                ..place
+            };
+            let sealed = key.seal_login(&place, &SecretBytes::from(b"DEMO".to_vec()))?;
+            assert_eq!(hex::encode(sealed.as_bytes()), expected, "{part}");
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn a_part_of_a_plugin_opens_only_as_itself() -> Result<()> {
+        let key = database_key(7)?;
+        let at = |part| -> Result<LoginPlace<'_>> {
+            Ok(LoginPlace {
+                plugin: PluginUuid::parse("01a2d000-0000-7000-8000-000000000051")?,
+                owner: UserId::parse("01a2d000-0000-7000-8000-000000000001")?,
+                endpoint: "bitwarden:https://vault.example.com",
+                part,
+            })
+        };
+        let parts = [
+            None,
+            Some("password list"),
+            Some("password sign-in"),
+            Some("password sign-in 01a2d000-0000-7000-8000-000000000071"),
+        ];
+        parts.into_iter().try_for_each(|part| {
+            let sealed = key.seal_login(&at(part)?, &SecretBytes::from(b"DEMO".to_vec()))?;
+            parts.into_iter().try_for_each(|other| {
+                let opens = key.open_login(&at(other)?, &sealed).is_ok();
+                assert_eq!(opens, other == part, "{part:?} as {other:?}");
+                Ok(())
+            })
+        })
     }
 }

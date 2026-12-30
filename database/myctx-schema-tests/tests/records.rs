@@ -10,7 +10,7 @@ use myctx_age_keys::AgeIdentities;
 use myctx_schema::{OldLogin, OpenField, SecretField, Secrets};
 use myctx_schema_tests::{TestDatabase, describe, exclusive, new_database_key};
 use myctx_sealing::{DatabaseKey, LoginPlace, SealedKey};
-use myctx_types::{PluginUuid, RecordUuid, SealedValue};
+use myctx_types::{PluginUuid, RecordUuid, SealedValue, UserId};
 use rstest::rstest;
 use sqlx::types::Uuid;
 use sqlx::{AssertSqlSafe, Connection as _, Executor as _, PgConnection};
@@ -97,8 +97,9 @@ async fn differences(db: &TestDatabase, old: &str, new: &str) -> Result<Vec<Stri
 fn login_place(old: &OldLogin) -> Result<LoginPlace<'static>> {
     Ok(LoginPlace {
         plugin: PluginUuid::from_non_nil(old.id)?,
-        owner: "",
+        owner: UserId::parse("01a2d000-0000-7000-8000-000000000001")?,
         endpoint: "imap.example.com:993",
+        part: None,
     })
 }
 
