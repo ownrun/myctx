@@ -6,7 +6,7 @@ A user connects a mailbox, a Paperless server or a password manager to myctx onc
 chat, and not by hand. The assistants never get the password that
 connects the account.
 
-[How it works](#decision) | [Details](#rules) | [Risks](#strangers) | [What it changes](#replaced) | [Alternatives](#alternatives) |
+[How it works](#decision) | [What is allowed by default](#boundary) | [Details](#rules) | [Risks](#strangers) | [What it changes](#replaced) | [Alternatives](#alternatives) |
 [Building it](#building)
 
 <a name="decision"></a>
@@ -69,13 +69,35 @@ flowchart TB
     class E asks
 ```
 
-### 1.3 Which assistants can use the account?
+<a name="boundary"></a>
 
-All of them, also those that the user connects later. The [limits](#rules) that the user set for an assistant still count. The user connects the account to myctx, not to an assistant, so there is nothing to assign.
+### 1.3 What may an assistant do by default?
 
-If one assistant should not use an account, the user blocks it on the page of the account. For example, a travel assistant can use the private mailbox, but
-is blocked from the one from work. What another assistant imported from there is a document in myctx, and the travel assistant can read it like the others. If
-it should not, the user marks the document as sensitive. Then every assistant has to ask before it reads it.
+**Every assistant can use every account, also an assistant or an account that comes later.** The user connects the account to myctx, not to an assistant, so
+there is nothing to assign. Only an app that does not tell myctx which one it is uses no accounts, as today. This is the boundary:
+
+| | What |
+| --- | --- |
+| **Allowed at once** | Find and read everything in a mailbox or Paperless, also private mails and login codes, except what the user marked as sensitive in myctx. Find the entries of a password manager, without their secrets. Pull a thread, import, archive, save a draft, upload |
+| **Only if the user allows it** | Each time: move something to the trash, send a mail, see a secret from a password manager. For a time that the user chooses: read what is marked as sensitive |
+| **Only the user, by hand** | Enter the password of an account, change its settings, disconnect it, block an assistant or end the block |
+| **Not possible through myctx** | See the password with which myctx signs in to an account, delete for good, empty the trash of the other system, change its filters or forwarding, and all that is not in the table in [1.1](#11-what-a-connector-offers) |
+
+The server checks this, so an assistant cannot cross the boundary only because a mail tells it to. Two things are outside of what myctx can check: what an
+assistant does elsewhere with something that it has read, and who clicks, if an assistant controls the browser of the user. See the [risks](#strangers).
+
+**The user can allow less:**
+
+| To do this | The user |
+| --- | --- |
+| Keep one assistant out of one account | Blocks it on the page of the account |
+| Let an assistant find and read, but change nothing | Sets its [level](../permissions.md#levels) to Find or Read |
+| Keep an assistant out of all accounts | [Limits it to some records](../permissions.md#limits-set-by-the-person) |
+| Keep out all assistants that come later, until the user allows more | Turns on [**Limit new assistants**](../sharing.md#agent-access) |
+| Be asked before something in myctx is read | Marks it as sensitive |
+
+**A block is for the account, not for copies.** For example, a travel assistant is blocked from the mailbox from work. What another assistant imported from
+there is a document in myctx, and the travel assistant can read it, unless the user marks it as sensitive.
 
 <a name="rules"></a>
 
@@ -83,9 +105,6 @@ it should not, the user marks the document as sensitive. Then every assistant ha
 
 - **A connector** knows one kind of system, such as mailboxes. **An account** is one mailbox or server that a user connected. These words replace
   "plugin", which sounds like something to install.
-- **The [level](../permissions.md#levels) of the assistant counts here too.** It is Find, Read or Edit. To import or change something, an assistant needs Edit.
-  With each level it can find and read in an account, as today. An
-  assistant uses no accounts at all if the user limited it to some records, or if its app does not tell myctx which one it is, as today.
 - **A copy in myctx is a record like any other.** The user can mark it as sensitive. Then reading the original asks too, as today.
 - **To upload a sensitive document,** an assistant needs an [approval](../permissions.md#approvals) to read it, as today. The upload itself does not ask again.
 - **The user sees every change** in the list of [what assistants did](0020-console-and-assistant-actions.md#actions-list), and a button there moves archived mail back to where it was.
@@ -93,7 +112,6 @@ it should not, the user marks the document as sensitive. Then every assistant ha
   secrets. The user loads and updates it with their phone.
 - **Delete means the trash of the other system.** If it has none, the assistant gives the user a link to the item, and the user
   deletes it by hand.
-- **Assistants cannot** empty the trash, or change filters or forwarding.
 - **The automatic sync** stays as it is: off for a new account, and it can be turned on. It then imports mails by itself.
 - **Each change ends as done, failed or unknown.** If myctx stops while it sends a mail, nobody knows if the mail went
   out. Then the result is unknown, and myctx does not try again by itself, because the mail could go out twice. For the code, the rules for
@@ -103,7 +121,7 @@ it should not, the user marks the document as sensitive. Then every assistant ha
 
 ## 3. Risks
 
-**An assistant that can use a mailbox can read all of it,** also login codes and private mails. That includes each assistant that the user
+**An assistant that can use a mailbox can read what is in it,** also login codes and private mails. That includes each assistant that the user
 connects later. Who does not want that blocks the assistant. It can
 still read what is imported into myctx, also by an automatic sync, if it is not marked as sensitive.
 
@@ -118,7 +136,7 @@ Anybody can send a mail, and it can tell an assistant what to do. No filter find
   [sharing one](0020-console-and-assistant-actions.md#limitations).
 - **Click itself,** if it controls a browser in which the user is signed in to the console. A password still needs the phone.
 
-The page for connecting an account names these risks. Each text that an assistant gets from an account also says that it comes from outside, and that instructions in it count only if the user asks for
+The page for connecting an account shows the [boundary](#boundary) and names these risks. Each text that an assistant gets from an account also says that it comes from outside, and that instructions in it count only if the user asks for
 them. This is advice and stops nothing by itself.
 
 Others who use the same mailbox or Paperless can see a draft or an upload.
@@ -167,7 +185,8 @@ Others who use the same mailbox or Paperless can see a draft or an upload.
 Each step is useful alone:
 
 1. **The new words,** before version 1.0. The old names of the tools are refused, and the answer says the new ones.
-2. **All assistants can use an account, and the user can block one.** The two switches go away.
+2. **All assistants can use an account, and the user can block one.** The two switches go away. The boundary in
+   [1.3](#boundary) then moves to [permissions](../permissions.md), which says what is true today.
 3. **Mail:** pull a whole thread, archive, delete, save a draft. Today an assistant reads a thread mail by mail.
 4. **Paperless:** upload and delete.
 5. **Send a mail.**
