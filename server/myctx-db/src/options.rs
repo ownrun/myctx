@@ -6,7 +6,9 @@ use std::time::Duration;
 use myctx_age_keys::AgeIdentities;
 use myctx_secret::SecretText;
 use nutype::nutype;
-use percent_encoding::{AsciiSet, CONTROLS, percent_decode_str, utf8_percent_encode};
+use percent_encoding::{
+    AsciiSet, CONTROLS, PercentDecode, percent_decode_str, utf8_percent_encode,
+};
 use zeroize::Zeroizing;
 
 /// All settings in an address that `sqlx` 0.9 reads, besides `options[...]`. Compare it with `parse_from_url` there
@@ -70,8 +72,8 @@ pub struct QuotaOptions {
 ///    into `postgres(ql):///<db>?user=<user>&...` because `url::Url` rejects userinfo with an empty host.
 ///    `sqlx` reads the query like a web form, so what has a meaning there is escaped.
 /// 3. Escapes `?`, `#` and `/` in the password, see [`split_password`].
-/// 4. Drops the settings that `sqlx` does not know. It would log them with their value, which can be a part of a
-///    password that it reads wrongly.
+/// 4. Drops the settings that `sqlx` does not know, and replaces a wrong `sslmode`. It would show their values in the
+///    log or in an error, and they can be a part of a password that it reads wrongly.
 fn normalize(raw: &str) -> SecretText {
     // Without `%`: the login may be escaped already.
     const IN_QUERY: &AsciiSet = &CONTROLS.add(b'&').add(b'+').add(b'#');
@@ -82,12 +84,19 @@ fn normalize(raw: &str) -> SecretText {
     let (scheme, login, rest) = login_without_host(raw)
         .filter(|(_, _, rest)| has_socket(rest))
         .unwrap_or(("", "", raw));
-    let Some((path, query)) = rest.split_once('?') else {
+    let Some((path, query)) = split_query(rest) else {
         return raw.into();
     };
     let (kept, unknown): (Vec<&str>, Vec<&str>) = query
         .split('&')
         .filter(|kv| *kv != "sslrootcert=system" && !kv.is_empty())
+        .map(|kv| {
+            if has_wrong_sslmode(kv) {
+                "sslmode=not-a-mode"
+            } else {
+                kv
+            }
+        })
         .partition(|kv| is_sqlx_setting(kv));
     if !unknown.is_empty() {
         tracing::warn!(
@@ -189,12 +198,46 @@ fn without_query(address: &str) -> &str {
 }
 
 fn is_sqlx_setting(setting: &str) -> bool {
-    let name = setting.split_once('=').map_or(setting, |(name, _)| name);
-    let name = percent_decode_str(name);
+    let (name, _) = split_setting(setting);
     SQLX_SETTINGS
         .iter()
         .any(|known| name.clone().eq(known.bytes()))
         || name.take(8).eq(*b"options[")
+}
+
+fn has_wrong_sslmode(setting: &str) -> bool {
+    let (name, value) = split_setting(setting);
+    let is_sslmode = ["sslmode", "ssl-mode"]
+        .iter()
+        .any(|known| name.clone().eq(known.bytes()));
+    let is_right = [
+        "disable",
+        "allow",
+        "prefer",
+        "require",
+        "verify-ca",
+        "verify-full",
+    ]
+    .iter()
+    .any(|mode| {
+        value
+            .clone()
+            .map(|byte| byte.to_ascii_lowercase())
+            .eq(mode.bytes())
+    });
+    is_sslmode && !is_right
+}
+
+/// The name and the value, without their escapes.
+fn split_setting(setting: &str) -> (PercentDecode<'_>, PercentDecode<'_>) {
+    let (name, value) = setting.split_once('=').unwrap_or((setting, ""));
+    (percent_decode_str(name), percent_decode_str(value))
+}
+
+/// The path and the query, without the fragment after a `#`, which `sqlx` ignores.
+fn split_query(address: &str) -> Option<(&str, &str)> {
+    let (address, _) = address.split_once('#').unwrap_or((address, ""));
+    address.split_once('?')
 }
 
 fn split_scheme(raw: &str) -> Option<(&str, &str)> {
@@ -205,8 +248,9 @@ fn split_scheme(raw: &str) -> Option<(&str, &str)> {
 }
 
 fn has_socket(address: &str) -> bool {
-    address
-        .split(['?', '&'])
+    let (_, query) = split_query(address).unwrap_or_default();
+    query
+        .split('&')
         .filter_map(|setting| setting.strip_prefix("host="))
         .any(|host| {
             ["/", "%2F", "%2f"]
@@ -225,6 +269,7 @@ fn login_without_host(raw: &str) -> Option<(&str, &str, &str)> {
 
 #[cfg(test)]
 mod tests {
+    use anyhow::Context as _;
     use rstest::rstest;
     use sqlx::ConnectOptions as _;
     use sqlx::postgres::PgConnectOptions;
@@ -308,6 +353,18 @@ mod tests {
         "postgresql://a?b:pass@/context?user=alice",
         "postgresql://a"
     )]
+    #[case::a_setting_after_the_fragment_does_not_count(
+        "postgresql://alice:pass@db.example/context?abc=job#note&dbname=archive",
+        "postgresql://alice:pass@db.example/context"
+    )]
+    #[case::a_host_in_the_name_of_a_database_is_no_socket(
+        "postgresql://alice@/db&host=/run/postgresql?application_name=myctx",
+        "postgresql://alice@/db&host=/run/postgresql?application_name=myctx"
+    )]
+    #[case::sslmode_in_capitals(
+        "postgresql://db.example/context?sslmode=VERIFY-FULL&ssl-mode=verify%2Dca",
+        "postgresql://db.example/context?sslmode=VERIFY-FULL&ssl-mode=verify%2Dca"
+    )]
     #[case::a_part_of_a_password(
         "postgresql://alice:12?user=x&abc@db.example/context",
         "postgresql://alice:12?user=x"
@@ -342,6 +399,20 @@ mod tests {
         let read = read.to_url_lossy();
         let found = percent_decode_str(read.password().unwrap_or_default()).decode_utf8()?;
         assert_eq!(found, password);
+        Ok(())
+    }
+
+    #[test]
+    fn a_wrong_sslmode_is_refused_without_its_value() -> anyhow::Result<()> {
+        let raw = "postgresql://alice:12?sslmode=horse@db.example/context";
+        let url = DatabaseUrl::new(raw.into());
+        let error = url
+            .as_ref()
+            .expose()
+            .parse::<PgConnectOptions>()
+            .err()
+            .context("a wrong mode was accepted")?;
+        assert!(!format!("{error} {error:?}").contains("horse"), "{error}");
         Ok(())
     }
 
