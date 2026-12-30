@@ -57,3 +57,22 @@ pub(crate) fn label_misleads(label: &str, target: &LinkTarget, console: &Console
         (shown, target) => shown.as_ref() != Some(target),
     })
 }
+
+/// Where a link to the outside leads, if its label does not start with that.
+pub(crate) fn address_beside(label: &str, target: &LinkTarget) -> Option<String> {
+    let LinkTarget::External(url) = target else {
+        return None;
+    };
+    let place = url
+        .host_str()
+        .unwrap_or(&url[Position::BeforePath..Position::AfterQuery]);
+    let label = label.trim().to_lowercase();
+    let label = ["https://", "http://"]
+        .into_iter()
+        .find_map(|scheme| label.strip_prefix(scheme))
+        .unwrap_or(&label);
+    let shown = label
+        .strip_prefix(&place.to_lowercase())
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '?', '#', ':']));
+    (!shown).then(|| place.to_string())
+}

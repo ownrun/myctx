@@ -4,12 +4,15 @@ use std::ops::Range;
 
 use pulldown_cmark::{CodeBlockKind, Event, LinkType, OffsetIter, Options, Parser, Tag};
 
-use crate::links::{ConsoleLinks, LinkTarget, label_misleads, safe_link};
+use crate::links::{ConsoleLinks, LinkTarget, address_beside, label_misleads, safe_link};
 use crate::web_addresses::mark_web_addresses;
 
 /// Reading and drawing nested parts is recursive, and the parser has no limit of its own. What is
 /// nested deeper is shown as it was written.
 const MAX_NESTING_DEPTH: usize = 8;
+
+/// How much of a `data:` address shows.
+const MAX_DATA_CHARS: usize = 100;
 
 pub(crate) const OPTIONS: Options = Options::ENABLE_TABLES.union(Options::ENABLE_STRIKETHROUGH);
 
@@ -25,6 +28,9 @@ pub enum InlineNode {
         target: LinkTarget,
         children: Vec<InlineNode>,
     },
+    /// Where the link before it leads, or the address of an image or of a link that is not allowed.
+    /// An assistant reads it, so a person must see it. It is not a part of the text.
+    Address(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -293,11 +299,14 @@ impl Reader<'_> {
                     Tag::Strong => out.push(InlineNode::Strong(children)),
                     Tag::Emphasis => out.push(InlineNode::Em(children)),
                     Tag::Strikethrough => out.push(InlineNode::Strike(children)),
-                    Tag::Image { title, .. } => {
+                    Tag::Image {
+                        dest_url, title, ..
+                    } => {
                         match plain_text(&children).trim() {
                             "" => push_text(out, "[Image]"),
                             name => push_text(out, &format!("[Image: {name}]")),
                         }
+                        push_address(out, &dest_url);
                         push_title(out, &title);
                     }
                     Tag::Link {
@@ -338,11 +347,21 @@ impl Reader<'_> {
                 out.extend(label);
                 push_text(out, &format!(" (link to {address})"));
             }
-            Some(target) => out.push(InlineNode::Link {
-                target,
-                children: without_links(label),
-            }),
-            None => out.extend(label),
+            Some(target) => {
+                let place = address_beside(&plain_text(&label), &target);
+                out.push(InlineNode::Link {
+                    target,
+                    children: without_links(label),
+                });
+                out.extend(place.map(InlineNode::Address));
+            }
+            None => {
+                let shown = plain_text(&label) == address;
+                out.extend(label);
+                if !shown {
+                    push_address(out, &address);
+                }
+            }
         }
     }
 
@@ -373,6 +392,7 @@ pub fn plain_text(nodes: &[InlineNode]) -> String {
         | InlineNode::Em(children)
         | InlineNode::Strike(children)
         | InlineNode::Link { children, .. } => out.push_str(&plain_text(children)),
+        InlineNode::Address(_) => {}
     });
     out
 }
@@ -386,9 +406,10 @@ fn without_links(nodes: Vec<InlineNode>) -> Vec<InlineNode> {
             InlineNode::Strong(children) => vec![InlineNode::Strong(without_links(children))],
             InlineNode::Em(children) => vec![InlineNode::Em(without_links(children))],
             InlineNode::Strike(children) => vec![InlineNode::Strike(without_links(children))],
-            other @ (InlineNode::Text(_) | InlineNode::Code(_) | InlineNode::LineBreak) => {
-                vec![other]
-            }
+            other @ (InlineNode::Text(_)
+            | InlineNode::Code(_)
+            | InlineNode::LineBreak
+            | InlineNode::Address(_)) => vec![other],
         })
         .collect()
 }
@@ -398,6 +419,22 @@ fn push_title(out: &mut Vec<InlineNode>, title: &str) {
     if !title.trim().is_empty() {
         push_text(out, &format!(" ({title})"));
     }
+}
+
+fn push_address(out: &mut Vec<InlineNode>, address: &str) {
+    if address.is_empty() {
+        return;
+    }
+    // A picture inside the text can have millions of characters.
+    let end = address.char_indices().nth(MAX_DATA_CHARS).map(|(at, _)| at);
+    let shown = match end {
+        Some(end) if address.starts_with("data:") => {
+            let left = address[end..].chars().count();
+            format!("{}... and {left} more characters", &address[..end])
+        }
+        _ => address.to_string(),
+    };
+    out.push(InlineNode::Address(shown));
 }
 
 fn push_text(out: &mut Vec<InlineNode>, text: &str) {
@@ -515,7 +552,10 @@ mod tests {
                 InlineNode::Strong(children)
                 | InlineNode::Em(children)
                 | InlineNode::Strike(children) => hrefs(children),
-                InlineNode::Text(_) | InlineNode::Code(_) | InlineNode::LineBreak => Vec::new(),
+                InlineNode::Text(_)
+                | InlineNode::Code(_)
+                | InlineNode::LineBreak
+                | InlineNode::Address(_) => Vec::new(),
             })
             .collect()
     }
@@ -595,9 +635,12 @@ let x = 1;
             parse_inlines(
                 "See ![Policy chart](https://example.com/chart.png) and ![](https://example.com/a.png)"
             ),
-            vec![InlineNode::Text(
-                "See [Image: Policy chart] and [Image]".to_string()
-            )]
+            [
+                text("See [Image: Policy chart]"),
+                InlineNode::Address("https://example.com/chart.png".to_string()),
+                text(" and [Image]"),
+                InlineNode::Address("https://example.com/a.png".to_string()),
+            ]
         );
 
         let auto = parse_inlines(
@@ -629,7 +672,10 @@ let x = 1;
     fn strips_unsafe_link_targets_to_label() {
         assert_eq!(
             parse_inlines("[Click me](javascript:alert(1))"),
-            vec![InlineNode::Text("Click me".to_string())]
+            [
+                text("Click me"),
+                InlineNode::Address("javascript:alert(1)".to_string())
+            ]
         );
     }
 
@@ -763,7 +809,9 @@ print(1)
         .for_each(|source| {
             let definition = source.split_once("\n\n").map(|(_, line)| text(line));
             let shown: Vec<InlineNode> = iter::once(text("label")).chain(definition).collect();
-            assert_eq!(parse_inlines(source), shown, "{source}");
+            let mut nodes = parse_inlines(source);
+            nodes.retain(|node| !matches!(node, InlineNode::Address(_)));
+            assert_eq!(nodes, shown, "{source}");
         });
         let own = "https://console.example.com/api/plugins/draft/tok";
         assert_eq!(parse_inlines(own), [text(own)]);
@@ -871,11 +919,12 @@ print(1)
         .into_iter()
         .for_each(|source| {
             let nodes = parse_inlines(&source);
-            let [InlineNode::Link { children, .. }] = nodes.as_slice() else {
+            let [InlineNode::Link { children, .. }, ..] = nodes.as_slice() else {
                 assert_eq!(source, "", "{nodes:?}");
                 return;
             };
             assert_eq!(hrefs(children), [""; 0], "{source}");
+            assert_eq!(hrefs(&nodes).len(), 1, "{source}");
         });
         assert_eq!(
             parse_inlines("[<https://example.com/a>](https://example.com/b)"),
@@ -888,6 +937,78 @@ print(1)
             ]
         );
         Ok(())
+    }
+
+    #[test]
+    fn an_address_that_the_text_does_not_show_is_beside_it() {
+        fn addresses(nodes: &[InlineNode]) -> Vec<&str> {
+            nodes
+                .iter()
+                .flat_map(|node| match node {
+                    InlineNode::Address(address) => vec![address.as_str()],
+                    InlineNode::Link { children, .. } => addresses(children),
+                    _ => Vec::new(),
+                })
+                .collect()
+        }
+        [
+            ("[bank.example](https://evil.example/a)", "evil.example"),
+            (
+                "[bank.example/evil.example](https://evil.example)",
+                "evil.example",
+            ),
+            (
+                "[evil.example.bank.example](https://evil.example)",
+                "evil.example",
+            ),
+            ("<https://bank.example@evil.example/>", "evil.example"),
+            // The first letter is the Cyrillic one.
+            ("<https://\u{430}pple.example/>", "xn--pple-43d.example"),
+            ("[Mail us](mailto:eve@evil.example)", "eve@evil.example"),
+            (
+                "[alice@example.com](mailto:alice@example.com?bcc=eve@evil.example)",
+                "alice@example.com?bcc=eve@evil.example",
+            ),
+            ("[Guide](other.md)", "other.md"),
+            ("[label](javascript:x)", "javascript:x"),
+            (
+                "![Map](https://example.com/a.png)",
+                "https://example.com/a.png",
+            ),
+        ]
+        .into_iter()
+        .for_each(|(source, address)| {
+            assert_eq!(addresses(&parse_inlines(source)), [address], "{source}");
+        });
+        [
+            "https://example.com/a",
+            "[Example.com](https://example.com/a)",
+            "[www.example.com/a](https://www.example.com/a)",
+            "<alice@example.com>",
+            "[Family](/?space=family)",
+            "[](other.md)",
+            "![]()",
+        ]
+        .into_iter()
+        .for_each(|source| {
+            assert_eq!(addresses(&parse_inlines(source)), [""; 0], "{source}");
+        });
+
+        let badge = "[![CI](https://img.example/a.svg)](https://ci.example/)";
+        let nodes = parse_inlines(badge);
+        assert_eq!(hrefs(&nodes), ["https://ci.example/"]);
+        assert_eq!(
+            addresses(&nodes),
+            ["https://img.example/a.svg", "ci.example"]
+        );
+        assert_eq!(plain_text(&nodes), "[Image: CI]");
+
+        let picture = format!("![a](data:image/png;base64,{})", "A".repeat(1000));
+        let nodes = parse_inlines(&picture);
+        assert!(
+            matches!(addresses(&nodes).as_slice(), [shown] if shown.ends_with("A... and 922 more characters")),
+            "{nodes:?}"
+        );
     }
 
     #[test]
@@ -1038,14 +1159,19 @@ print(1)
         );
         assert_eq!(
             parse_inlines("![https://example.com](a.png)"),
-            [text("[Image: https://example.com]")]
+            [
+                text("[Image: https://example.com]"),
+                InlineNode::Address("a.png".to_string())
+            ]
         );
         assert_eq!(
             parse_inlines(
                 "![Map][a] <img src=\"https://example.com/a.png\">\n\n[a]: https://example.com/a.png"
             ),
             [
-                text("[Image: Map] <img src=\"https://example.com/a.png\">"),
+                text("[Image: Map]"),
+                InlineNode::Address("https://example.com/a.png".to_string()),
+                text(" <img src=\"https://example.com/a.png\">"),
                 text("[a]: https://example.com/a.png")
             ]
         );

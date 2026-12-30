@@ -375,6 +375,10 @@ fn render_inlines(inlines: Vec<InlineNode>, on_navigate_href: Callback<String>) 
             InlineNode::Text(t) => view! { <span>{t}</span> }.into_any(),
             InlineNode::Code(c) => view! { <code class="md-inline-code">{c}</code> }.into_any(),
             InlineNode::LineBreak => view! { <br /> }.into_any(),
+            InlineNode::Address(address) => view! {
+                <span class="md-address">" (" {address} ")"</span>
+            }
+            .into_any(),
             InlineNode::Strong(children) => view! {
                 <strong>{render_inlines(children, on_navigate_href)}</strong>
             }
@@ -439,9 +443,13 @@ mod tests {
     #[test]
     fn no_link_to_the_console_carries_the_secret_of_a_draft() -> anyhow::Result<()> {
         let console = console()?;
-        let label = [BlockNode::Paragraph(vec![InlineNode::Text(
-            "label".to_string(),
-        )])];
+        let is_text = |text: &str| {
+            matches!(
+                parse_markdown_with(text, &console).as_slice(),
+                [BlockNode::Paragraph(nodes)]
+                    if matches!(nodes.as_slice(), [InlineNode::Text(_), InlineNode::Address(_)])
+            )
+        };
         [
             "",
             "/",
@@ -463,12 +471,9 @@ mod tests {
         .into_iter()
         .for_each(|rest| {
             let text = format!("[label](https://console.example.com{rest})");
-            assert_eq!(parse_markdown_with(&text, &console), label, "{rest}");
+            assert!(is_text(&text), "{rest}");
         });
-        assert_eq!(
-            parse_markdown_with("[label](/?draft=secret)", &console),
-            label
-        );
+        assert!(is_text("[label](/?draft=secret)"));
 
         let file = Url::parse("https://console.example.com/download/file.pdf")?;
         assert_eq!(own_link(&file), Some(LinkTarget::External(file)));
