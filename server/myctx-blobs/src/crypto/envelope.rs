@@ -7,7 +7,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use jiff::Timestamp;
 use myctx_age_keys::{AgeIdentities, AgeRecipient, AgeRecipientError};
-use myctx_secret::{SecretKey, SecretText};
+use myctx_secret::{KeyLengthError, SecretKey, SecretText};
 use myctx_types::blob::MAX_STORE_RECIPIENTS;
 use myctx_types::{GenerationCommitment, GenerationCommitmentError, StoreId};
 use nutype::nutype;
@@ -27,7 +27,7 @@ pub const GEN_KEK_ENVELOPE_ALGORITHM: &str = "lcb2-xchacha20poly1305-v1";
 /// Domain tag for the SHA-256 generation KEK commitment.
 pub const GEN_KEK_COMMITMENT_DOMAIN: &[u8] = b"myctx-gen-kek-v1";
 
-/// Hard upper bound (`64 KiB`) on `<prefix>/keys/gen-<N>.age` ciphertexts and decrypted JSON.
+/// Hard upper bound (`64 KiB`) on `<prefix>/keys/gen-<N>.age` ciphertexts.
 pub const MAX_GEN_ENVELOPE_BYTES: usize = 64 * 1024;
 
 /// Why a file with a [`GenerationKey`] cannot be written, opened or used.
@@ -59,17 +59,18 @@ pub enum KeyFileError {
     CannotOpen(#[source] DecryptError),
     #[error("failed reading decrypted generation KEK envelope")]
     Read(#[source] io::Error),
-    #[error("decrypted generation KEK envelope exceeds {max} bytes", max = MAX_GEN_ENVELOPE_BYTES)]
-    ContentsTooLong,
     /// Has no cause, because that error can repeat a part of the key. The same goes for [`Self::Key`].
     #[error("failed to parse decrypted generation KEK JSON")]
     Json,
     #[error("invalid generation KEK in envelope")]
     Key,
+    #[error(transparent)]
+    KeyLength(#[from] KeyLengthError),
     #[error("unsupported generation KEK envelope version {0} (expected {expected})", expected = GEN_KEK_ENVELOPE_VERSION)]
     Version(u32),
-    #[error("unsupported generation KEK envelope algorithm {0:?} (expected {expected:?})", expected = GEN_KEK_ENVELOPE_ALGORITHM)]
-    Algorithm(String),
+    /// Does not say what was found, because in a damaged file that can be the key.
+    #[error("unsupported generation KEK envelope algorithm (expected {expected:?})", expected = GEN_KEK_ENVELOPE_ALGORITHM)]
+    Algorithm,
     #[error("generation KEK envelope gen_id mismatch: expected {expected}, got {found}")]
     OtherGeneration { expected: u32, found: u32 },
     #[error("generation KEK envelope store_id mismatch: expected {expected}, got {found}")]
@@ -153,13 +154,12 @@ impl GenKekEnvelope {
             return Err(KeyFileError::ZeroGeneration);
         }
         if self.algorithm != GEN_KEK_ENVELOPE_ALGORITHM {
-            return Err(KeyFileError::Algorithm(self.algorithm.clone()));
+            return Err(KeyFileError::Algorithm);
         }
         let kek = BASE64_STANDARD
             .decode(self.kek_b64.as_ref().expose().trim())
             .map_err(|_may_repeat_the_key| KeyFileError::Key)?
-            .try_into()
-            .map_err(|_wrong_length| KeyFileError::Key)?;
+            .try_into()?;
         Ok(GenerationKey::new(kek))
     }
 }
@@ -257,13 +257,10 @@ pub fn decrypt_gen_kek_envelope_bootstrap(
         .map_err(KeyFileError::CannotOpen)?;
 
     let mut plaintext = Zeroizing::new(Vec::new());
-    let mut bounded = (&mut reader).take((MAX_GEN_ENVELOPE_BYTES as u64) + 1);
-    bounded
+    // Needs no limit: the contents are always shorter than `ciphertext`.
+    reader
         .read_to_end(&mut plaintext)
         .map_err(KeyFileError::Read)?;
-    if plaintext.len() > MAX_GEN_ENVELOPE_BYTES {
-        return Err(KeyFileError::ContentsTooLong);
-    }
 
     let envelope: GenKekEnvelope =
         serde_json::from_slice(&plaintext).map_err(|_may_repeat_the_key| KeyFileError::Json)?;

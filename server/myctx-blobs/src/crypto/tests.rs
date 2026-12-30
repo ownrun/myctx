@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::error::Error as _;
 use std::io::Cursor;
 use std::sync::Arc;
 
@@ -13,8 +14,8 @@ use sha2::{Digest, Sha256};
 
 use super::envelope::KeyFileError;
 use super::lcb2::{
-    Lcb2Error, Lcb2FooterHeader, encrypt_lcb2_record_with_nonce, parse_lcb2_footer_header,
-    seal_lcb2_footer_with_nonce,
+    Lcb2Error, Lcb2FooterHeader, RangeError, encrypt_lcb2_record_with_nonce,
+    parse_lcb2_footer_header, seal_lcb2_footer_with_nonce,
 };
 use super::session::{SessionKeyError, build_session_dek_aad, wrap_session_dek_with_nonce};
 use super::*;
@@ -486,6 +487,16 @@ fn lcb2_rejects_tampering_reorder_truncation_extension_and_cross_domain() -> Res
         Err(Lcb2Error::Magic)
     ));
 
+    // Each mark of the footer is checked
+    [ct.len() - 160, ct.len() - 1].into_iter().for_each(|mark| {
+        let mut damaged = ct.clone();
+        damaged[mark] ^= 0x01;
+        assert!(matches!(
+            decrypt_lcb2_bytes(&damaged, &runtime, blob_id, None, None),
+            Err(Lcb2Error::Magic)
+        ));
+    });
+
     // 6. Cross-blob swap
     assert!(matches!(
         decrypt_lcb2_bytes(&ct, &runtime, BlobId::now_v7(), None, None),
@@ -510,6 +521,19 @@ fn lcb2_rejects_tampering_reorder_truncation_extension_and_cross_domain() -> Res
     assert!(matches!(
         decrypt_lcb2_bytes(&ct, &runtime, blob_id, None, Some(&"0".repeat(64))),
         Err(Lcb2Error::OtherHash)
+    ));
+    Ok(())
+}
+
+#[rstest]
+#[case::too_short(39)]
+#[case::too_long(1_048_617)]
+fn a_record_of_a_wrong_length_is_refused(#[case] length: usize) -> Result<()> {
+    let stream_key = derive_lcb2_stream_key(&fixed_file_key()?, test_blob_id())?;
+    let aad = build_record_aad(test_store_id(), 1, test_blob_id(), 0, true);
+    assert!(matches!(
+        decrypt_lcb2_record(&stream_key, &aad, &vec![0; length]),
+        Err(Lcb2Error::RecordLength(found)) if found == length
     ));
     Ok(())
 }
@@ -554,7 +578,15 @@ fn lcb2_range_plan_matches_rfc_boundary_table() -> Result<()> {
     // Past EOF rejected
     assert!(matches!(
         plan_lcb2_range(2_500_000, 2_500_000, Some(2_500_099)),
-        Err(Lcb2Error::RangeStart { .. })
+        Err(RangeError::Start { .. })
+    ));
+    assert!(matches!(
+        plan_lcb2_range(2_500_000, 2, Some(1)),
+        Err(RangeError::End { .. })
+    ));
+    assert!(matches!(
+        plan_lcb2_range(0, 0, Some(0)),
+        Err(RangeError::OfEmpty)
     ));
     Ok(())
 }
@@ -831,26 +863,31 @@ fn an_error_about_a_damaged_key_does_not_show_it() -> Result<()> {
         AgeIdentities::parse(identity.to_string().expose_secret(), ClassicalKeys::Refused)?;
     let store_id = test_store_id();
     let key = "AxQlNkdYaXqLnK2+z+DxAhMkNUZXaHmKm6y9zt/wARI=";
-    let contents = |version: &str, key: &str| {
+    let algorithm = "lcb2-xchacha20poly1305-v1";
+    let contents = |version: &str, algorithm: &str, key: &str| {
         format!(
-            r#"{{"version":{version},"store_id":"{store_id}","gen_id":1,"algorithm":"lcb2-xchacha20poly1305-v1","created_at":"2026-12-10T09:00:00Z","kek_b64":"{key}"}}"#
+            r#"{{"version":{version},"store_id":"{store_id}","gen_id":1,"algorithm":"{algorithm}","created_at":"2026-12-10T09:00:00Z","kek_b64":"{key}"}}"#
         )
     };
     let open = |contents: String| -> Result<_> {
         let file = age::encrypt(&identity.to_public(), contents.as_bytes())?;
         Ok(decrypt_gen_kek_envelope_bootstrap(&file, &identities, None))
     };
-    assert!(open(contents("3", key))?.is_ok());
-    let in_wrong_place = open(contents(&format!("\"{key}\""), key))?;
+    assert!(open(contents("3", algorithm, key))?.is_ok());
+    let in_wrong_place = open(contents(&format!("\"{key}\""), algorithm, key))?;
     assert!(matches!(in_wrong_place, Err(KeyFileError::Json)));
-    let not_base64 = open(contents("3", &key.replace('+', "!")))?;
+    let as_algorithm = open(contents("3", key, key))?;
+    assert!(matches!(as_algorithm, Err(KeyFileError::Algorithm)));
+    let not_base64 = open(contents("3", algorithm, &key.replace('+', "!")))?;
     assert!(matches!(not_base64, Err(KeyFileError::Key)));
-    let too_short = open(contents("3", &key[4..]))?;
-    assert!(matches!(too_short, Err(KeyFileError::Key)));
-    [in_wrong_place, not_base64, too_short]
+    let too_short = open(contents("3", algorithm, &key[4..]))?;
+    assert!(matches!(too_short, Err(KeyFileError::KeyLength(_))));
+    [in_wrong_place, as_algorithm, not_base64, too_short]
         .into_iter()
         .filter_map(Result::err)
         .for_each(|err| {
+            // The causes from JSON and Base64 can show single characters of the key.
+            assert!(err.source().is_none(), "{err:?}");
             let shown = format!("{err:?}") + &format!("{:#}", anyhow::Error::from(err));
             assert!(!shown.contains(&key[4..12]), "{shown}");
         });

@@ -99,12 +99,6 @@ pub enum Lcb2Error {
     Derive(#[from] InvalidLength),
     #[error(transparent)]
     KeyLength(#[from] KeyLengthError),
-    #[error("invalid byte range for 0-byte LCB2 blob")]
-    RangeOfEmpty,
-    #[error("range start {start} >= plaintext_len {plaintext_len}")]
-    RangeStart { start: u64, plaintext_len: u64 },
-    #[error("range end {end} < start {start}")]
-    RangeEnd { start: u64, end: u64 },
     #[error("LCB2 ciphertext too short ({0} bytes, minimum 200)")]
     TooShort(u64),
     #[error(
@@ -117,7 +111,7 @@ pub enum Lcb2Error {
     },
     #[error("LCB2 plaintext_len mismatch: footer has {found}, expected {expected}")]
     OtherSize { expected: u64, found: u64 },
-    #[error("LCB2 plaintext_sha256 does not match expected context.record_versions checksum")]
+    #[error("LCB2 plaintext_sha256 does not match the expected checksum")]
     OtherHash,
     #[error("LCB2 whole-object SHA-256 mismatch against authenticated EOF footer")]
     DamagedContents,
@@ -127,6 +121,19 @@ pub enum Lcb2Error {
     Read(#[source] io::Error),
     #[error("failed writing recovered plaintext")]
     Write(#[source] io::Error),
+}
+
+/// Why a part of a file cannot be read. It is about the question and not about the file.
+#[derive(Debug, thiserror::Error)]
+pub enum RangeError {
+    #[error("plaintext_len {0} exceeds LCB2_MAX_PLAINTEXT_BYTES")]
+    TooLong(u64),
+    #[error("invalid byte range for 0-byte LCB2 blob")]
+    OfEmpty,
+    #[error("range start {start} >= plaintext_len {plaintext_len}")]
+    Start { start: u64, plaintext_len: u64 },
+    #[error("range end {end} < start {start}")]
+    End { start: u64, end: u64 },
 }
 
 /// Each file has its own. The end of the file has it, encrypted with the [`GenerationKey`] of the store.
@@ -556,15 +563,15 @@ pub fn plan_lcb2_range(
     plaintext_len: u64,
     start: u64,
     end_inclusive: Option<u64>,
-) -> Result<Lcb2RangePlan, Lcb2Error> {
-    let total_ct_len =
-        lcb2_ciphertext_len(plaintext_len).ok_or(Lcb2Error::TooLong(plaintext_len))?;
-    let num_chunks = lcb2_num_chunks(plaintext_len)?;
-    let last_rec_len = lcb2_last_record_len(plaintext_len)?;
+) -> Result<Lcb2RangePlan, RangeError> {
+    let too_long = || RangeError::TooLong(plaintext_len);
+    let total_ct_len = lcb2_ciphertext_len(plaintext_len).ok_or_else(too_long)?;
+    let num_chunks = lcb2_num_chunks(plaintext_len).map_err(|_too_long| too_long())?;
+    let last_rec_len = lcb2_last_record_len(plaintext_len).map_err(|_too_long| too_long())?;
 
     if plaintext_len == 0 {
         if start != 0 || end_inclusive.is_some() {
-            return Err(Lcb2Error::RangeOfEmpty);
+            return Err(RangeError::OfEmpty);
         }
         return Ok(Lcb2RangePlan {
             plaintext_len: 0,
@@ -585,7 +592,7 @@ pub fn plan_lcb2_range(
     }
 
     if start >= plaintext_len {
-        return Err(Lcb2Error::RangeStart {
+        return Err(RangeError::Start {
             start,
             plaintext_len,
         });
@@ -594,7 +601,7 @@ pub fn plan_lcb2_range(
         .unwrap_or(plaintext_len - 1)
         .min(plaintext_len - 1);
     if end < start {
-        return Err(Lcb2Error::RangeEnd { start, end });
+        return Err(RangeError::End { start, end });
     }
     let content_length = end - start + 1;
     let c_first = start / LCB2_CHUNK_BYTES;
