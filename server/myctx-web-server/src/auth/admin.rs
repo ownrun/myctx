@@ -13,7 +13,7 @@ use crate::ConsoleState;
 use crate::auth::{
     LinkIdentityPayload, attach_session_clear_headers, invalidate_feed_cache, require_fresh_auth,
 };
-use crate::cookies::AuthCookie;
+use crate::cookies::set_auth_tx_token;
 use crate::http::ConsoleRouter;
 use crate::http::EndpointRouter as _;
 use crate::http::{ApiResult, api_error, api_json, bad_request, parse_json, parse_uuid};
@@ -103,7 +103,7 @@ async fn post_api_auth_link_identity(
             authorize_url: start.authorize_url,
         },
     );
-    AuthCookie::AuthTx.set(&state.options, resp.headers_mut(), start.tx_token.as_ref());
+    set_auth_tx_token(&state.options, resp.headers_mut(), &start.tx_token);
     Ok(resp)
 }
 

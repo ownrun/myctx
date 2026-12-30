@@ -23,7 +23,7 @@ use myctx_identity::{ConsoleSessionError, WebSessionUser, encode_identity_id};
 use myctx_types::{AgentId, RecordUuid, SessionUuid, SpaceName};
 
 use crate::ConsoleState;
-use crate::cookies::{AuthCookie, read_session_token};
+use crate::cookies::{AuthCookie, read_session_token, set_auth_tx_token};
 use crate::headers::verify_same_origin;
 use crate::http::ApiResult;
 use crate::http::ConsoleRouter;
@@ -31,7 +31,7 @@ use crate::http::EndpointRouter as _;
 use crate::http::{api_error, api_json, api_reauth_error, redirect_found, redirect_with_err};
 use crate::options::HttpOptions;
 use crate::plugins::{PluginDefaultsView, invalidate_feed_cache, load_plugin_views};
-use crate::session::{Session, submitted_csrf_header, verify_csrf};
+use crate::session::{Session, verify_csrf};
 
 pub fn router() -> ConsoleRouter {
     ConsoleRouter::new()
@@ -243,7 +243,7 @@ async fn get_console_login(
     match login_res {
         Ok(start) => {
             let mut resp = redirect_found(&start.authorize_url);
-            AuthCookie::AuthTx.set(&state.options, resp.headers_mut(), start.tx_token.as_ref());
+            set_auth_tx_token(&state.options, resp.headers_mut(), &start.tx_token);
             resp
         }
         Err(err) => {
@@ -426,7 +426,7 @@ async fn post_api_logout(State(state): State<Arc<ConsoleState>>, headers: Header
     if let Some(token) = read_session_token(&state.options, &headers)
         && let Ok(session) = state.oauth.verify_web_session(&token).await
     {
-        if !verify_csrf(&session, submitted_csrf_header(&headers)) {
+        if !verify_csrf(&session, &headers) {
             return api_error(
                 StatusCode::FORBIDDEN,
                 "Session security token expired or invalid. Please reload and retry.",

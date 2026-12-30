@@ -30,9 +30,9 @@ use zeroize::Zeroizing;
 
 use crate::audit::AuthAuditAction;
 use crate::broker::OAuthState;
-use crate::broker::session::SignInNonce;
 use crate::db::{self, IdentityLookupStatus, ProvisionOidcUserParams};
 use crate::options::{ClientAuthMethod, ExternalAsOptions, ProviderOptions};
+use crate::tokens::SignInNonce;
 
 pub const BCL_EVENT_URI: &str = "http://schemas.openid.net/event/backchannel-logout";
 pub const MAX_OIDC_RESPONSE_BYTES: usize = 256 * 1024;

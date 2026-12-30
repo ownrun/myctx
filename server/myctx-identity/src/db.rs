@@ -13,8 +13,8 @@ use sqlx::Row;
 use sqlx::postgres::PgRow;
 use uuid::Uuid;
 
-use crate::broker::{PkceVerifier, SignInNonce};
-use crate::{CsrfSecret, SignIns};
+use crate::SignIns;
+use crate::tokens::{CsrfSecret, PkceVerifier, SignInNonce};
 
 /// Validated external OIDC identity joined with `mcp.users_ro`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -133,7 +133,7 @@ pub struct ActiveWebSession {
 }
 
 /// Durable OIDC PKCE / invite / link / reauth transaction stored in `mcp.auth_transactions`.
-#[derive(Debug)]
+/// It has no `Debug`, because `return_to` can have the token of a draft.
 pub struct AuthTransactionRecord {
     pub id: AuthTxUuid,
     pub purpose: AuthTransactionPurpose,
@@ -150,7 +150,7 @@ pub struct AuthTransactionRecord {
 }
 
 /// Parameters for creating a new durable row in `mcp.auth_transactions`.
-#[derive(Debug)]
+/// It has no `Debug`, because `return_to` can have the token of a draft.
 pub struct NewAuthTransaction {
     pub id: AuthTxUuid,
     pub tx_hash: TokenHash,
@@ -1001,7 +1001,6 @@ mod tests {
         let user_id = UserId::from_non_nil(Uuid::now_v7())?;
         let issuer = StoredOidcIssuer::try_new("https://auth.example.com")?;
         let subject = OidcSubject::try_new("alice")?;
-        let provider_id = OidcProviderId::try_new("example")?;
         let new_session = NewWebSession {
             id: SessionUuid::now_v7(),
             token_hash: TokenHash::of("token"),
@@ -1033,42 +1032,9 @@ mod tests {
             user_agent: String::new(),
             created_at: now,
         };
-        let new_sign_in = NewAuthTransaction {
-            id: AuthTxUuid::now_v7(),
-            tx_hash: TokenHash::of("cookie"),
-            purpose: AuthTransactionPurpose::Login,
-            provider_id: provider_id.clone(),
-            state_hash: TokenHash::of("state"),
-            nonce: SignInNonce::new("secret-nonce".into()),
-            pkce_verifier: PkceVerifier::new("secret-verifier".into()),
-            return_to: "/".to_owned(),
-            invite_token_hash: None,
-            link_user_id: None,
-            require_fresh_auth: false,
-            expires_at: now,
-        };
-        let sign_in = AuthTransactionRecord {
-            id: new_sign_in.id,
-            purpose: AuthTransactionPurpose::Login,
-            provider_id,
-            nonce: SignInNonce::new("secret-nonce".into()),
-            pkce_verifier: PkceVerifier::new("secret-verifier".into()),
-            return_to: "/".to_owned(),
-            invite_token_hash: None,
-            link_user_id: None,
-            require_fresh_auth: false,
-            created_at: now,
-            expires_at: now,
-            consumed_at: None,
-        };
         [format!("{new_session:?}"), format!("{session:?}")]
             .iter()
             .for_each(|text| assert!(text.contains("CsrfSecret([REDACTED])"), "{text}"));
-        [format!("{new_sign_in:?}"), format!("{sign_in:?}")]
-            .iter()
-            .for_each(|text| {
-                assert!(!text.contains("secret-"), "{text}");
-            });
         Ok(())
     }
 }
