@@ -3,7 +3,7 @@ use std::io::{self, Read as _};
 use std::path::Path;
 use std::str::Utf8Error;
 
-use secrecy::SecretString;
+use myctx_secret::SecretText;
 use zeroize::Zeroizing;
 
 const MAX_SECRET_FILE_BYTES: usize = 64 * 1024;
@@ -25,7 +25,7 @@ pub enum SecretFileError {
 
 /// Read a file with a key, password or token that only its owner may use. The check and the text are from the same
 /// open file, so nobody can swap the file in between.
-pub fn read_secret_file(path: &Path) -> Result<SecretString, SecretFileError> {
+pub fn read_secret_file(path: &Path) -> Result<SecretText, SecretFileError> {
     let file = File::open(path)?;
     #[cfg(unix)]
     {
@@ -43,7 +43,7 @@ pub fn read_secret_file(path: &Path) -> Result<SecretString, SecretFileError> {
     if bytes.len() > MAX_SECRET_FILE_BYTES {
         return Err(SecretFileError::TooLarge);
     }
-    Ok(SecretString::from(std::str::from_utf8(&bytes)?))
+    Ok(std::str::from_utf8(&bytes)?.into())
 }
 
 #[cfg(all(test, unix))]
@@ -53,7 +53,6 @@ mod tests {
 
     use anyhow::{Context as _, Result};
     use rstest::rstest;
-    use secrecy::ExposeSecret as _;
 
     use super::*;
 
@@ -76,7 +75,7 @@ mod tests {
         [&file, &link].into_iter().try_for_each(|path| {
             let read = read_secret_file(path);
             if allowed {
-                assert_eq!(read?.expose_secret(), "DEMO-key\n");
+                assert_eq!(read?.expose(), "DEMO-key\n");
             } else {
                 let error = read.err().context("a file that others can use was read")?;
                 assert!(
@@ -103,7 +102,7 @@ mod tests {
         };
         write(&vec![b'a'; MAX_SECRET_FILE_BYTES])?;
         assert_eq!(
-            read_secret_file(&file)?.expose_secret().len(),
+            read_secret_file(&file)?.expose().len(),
             MAX_SECRET_FILE_BYTES
         );
         write(&vec![b'a'; MAX_SECRET_FILE_BYTES + 1])?;

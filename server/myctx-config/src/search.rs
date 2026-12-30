@@ -5,10 +5,10 @@ use std::path::Path;
 
 use anyhow::{Context as _, Result};
 use myctx_search::options::{
-    BgeM3Host, EmbeddingBackend, EmbeddingMode, EncoderPlace, SearchOptions, TokenFile,
+    BgeM3Host, EmbeddingBackend, EmbeddingMode, EmbeddingToken, EncoderPlace, SearchOptions,
+    TokenFile,
 };
 use myctx_types::EmbeddingProfile;
-use secrecy::{ExposeSecret as _, SecretString};
 
 use crate::{Config, read_secret_file};
 
@@ -33,16 +33,16 @@ pub fn embedding_profiles(
         .collect()
 }
 
-pub(crate) fn read_token_file(path: &Path) -> Result<SecretString> {
+pub(crate) fn read_token_file(path: &Path) -> Result<EmbeddingToken> {
     let token = read_secret_file(path)
         .with_context(|| format!("failed to read the embedding token at {}", path.display()))?;
-    let token = token.expose_secret().trim();
+    let token = token.expose().trim();
     anyhow::ensure!(
         !token.is_empty(),
         "the embedding token at {} is empty",
         path.display()
     );
-    Ok(token.into())
+    Ok(EmbeddingToken::new(token.into()))
 }
 
 fn token_file(path: &Path) -> TokenFile {
@@ -60,7 +60,7 @@ pub fn embedding_backend(backend: &crate::EmbeddingBackend) -> EmbeddingBackend 
             account_id,
             token_file: path,
         } => EmbeddingBackend::Cloudflare {
-            account_id: SecretString::from(account_id.as_str()),
+            account_id: account_id.clone(),
             token_file: token_file(path),
         },
         Settings::BgeM3 {
@@ -104,6 +104,7 @@ fn bge_m3_host(host: crate::BgeM3Host) -> BgeM3Host {
 
 #[cfg(test)]
 mod tests {
+    use myctx_search::options::CloudflareAccountId;
     use rstest::rstest;
 
     use super::*;
@@ -120,7 +121,7 @@ mod tests {
             (
                 "default".parse()?,
                 Settings::Cloudflare {
-                    account_id: ACCOUNT.into(),
+                    account_id: CloudflareAccountId::try_new(ACCOUNT.into())?,
                     token_file: "/keys/cloudflare".into(),
                 },
             ),
@@ -160,7 +161,7 @@ mod tests {
         else {
             anyhow::bail!("another service");
         };
-        assert_eq!(account_id.expose_secret(), ACCOUNT);
+        assert_eq!(account_id.as_ref().expose(), ACCOUNT);
         assert_eq!(token_file.path, Path::new("/keys/cloudflare"));
 
         let EmbeddingBackend::BgeM3 { host, token_file } = &profiles["hosted"] else {

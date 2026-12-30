@@ -2,6 +2,7 @@
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
 use anyhow::{Context, Result};
+use myctx_config::OldSourcesKey;
 use myctx_secret::SecretBytes;
 use myctx_types::PluginUuid;
 
@@ -19,12 +20,12 @@ pub struct OldLogin<'a> {
 
 impl OldLogin<'_> {
     /// Returns the JSON of the login.
-    pub fn open(&self, key: &[u8; 32]) -> Result<SecretBytes> {
+    pub fn open(&self, key: &OldSourcesKey) -> Result<SecretBytes> {
         let nonce: [u8; 12] = self
             .nonce
             .try_into()
             .with_context(|| format!("invalid nonce length {}", self.nonce.len()))?;
-        Aes256Gcm::new(key.into())
+        Aes256Gcm::new(key.as_ref().expose().into())
             .decrypt(
                 &Nonce::from(nonce),
                 Payload {
@@ -83,8 +84,9 @@ mod tests {
         #[case] endpoint: &str,
         #[case] place: &str,
     ) -> Result<()> {
-        let (key, nonce) = ([0x42; 32], [7; 12]);
-        let ciphertext = Aes256Gcm::new(&key.into())
+        let (key, nonce) = (OldSourcesKey::new(vec![0x42; 32].try_into()?), [7; 12]);
+        let other_key = OldSourcesKey::new(vec![0x99; 32].try_into()?);
+        let ciphertext = Aes256Gcm::new(key.as_ref().expose().into())
             .encrypt(
                 &Nonce::from(nonce),
                 Payload {
@@ -102,7 +104,7 @@ mod tests {
             nonce: &nonce,
         };
         assert_eq!(login.open(&key)?.expose(), b"{}");
-        assert!(login.open(&[0x99; 32]).is_err(), "another key");
+        assert!(login.open(&other_key).is_err());
         assert!(
             OldLogin {
                 owner: "bob",

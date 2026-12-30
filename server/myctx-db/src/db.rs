@@ -7,7 +7,6 @@ use anyhow::{Context, Result};
 use jiff::Timestamp;
 use myctx_caller::{Caller, ServiceError};
 use myctx_types::{BoxFuture, DbRole, DisplayName, UserId};
-use secrecy::ExposeSecret;
 use sqlx::postgres::{PgConnectOptions, PgConnection, PgPoolOptions, PgRow};
 use sqlx::{Executor, PgExecutor, PgPool, Row};
 use tokio::sync::{Notify, watch};
@@ -284,7 +283,7 @@ impl DbPools {
         .bind(
             caller
                 .secret_client()
-                .map(|v| v.expose_secret())
+                .map(|client| client.as_ref().expose())
                 .unwrap_or_default(),
         )
         .bind(caller.scopes().agent_id().map(myctx_types::AgentId::as_str))

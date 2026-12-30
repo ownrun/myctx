@@ -7,8 +7,13 @@ mod error;
 
 pub use conflict::VersionConflictDetails;
 pub use error::{ErrorCode, ServiceError};
+use myctx_secret::SecretText;
 use myctx_types::{DbRole, EffectiveScopes, UserId, Username};
-use secrecy::SecretString;
+use nutype::nutype;
+
+/// The verified app and its sign-in as JSON. It has no token, only a code that is made from one.
+#[nutype(derive(Debug, Clone, AsRef))]
+pub struct SecretClient(SecretText);
 
 /// Who asks: a person, or an assistant, a link or background work for them. The database applies the access rules to
 /// this, so nobody outside can change the person or the scopes. A service decides itself whether it only reads.
@@ -19,7 +24,7 @@ pub struct Caller {
     actor: String,
     reason: Option<String>,
     credential_id: Option<String>,
-    secret_client: Option<SecretString>,
+    secret_client: Option<SecretClient>,
 }
 
 impl Caller {
@@ -62,9 +67,9 @@ impl Caller {
         self
     }
 
-    /// The verified app and its sign-in. An approval for an app that cannot be identified holds only for that sign-in.
+    /// An approval for an app that cannot be identified holds only for that sign-in.
     #[must_use]
-    pub fn with_secret_client(mut self, secret_client: Option<SecretString>) -> Self {
+    pub fn with_secret_client(mut self, secret_client: Option<SecretClient>) -> Self {
         self.secret_client = secret_client;
         self
     }
@@ -89,7 +94,7 @@ impl Caller {
         self.credential_id.as_deref()
     }
 
-    pub fn secret_client(&self) -> Option<&SecretString> {
+    pub fn secret_client(&self) -> Option<&SecretClient> {
         self.secret_client.as_ref()
     }
 }

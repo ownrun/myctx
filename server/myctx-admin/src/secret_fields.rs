@@ -3,6 +3,7 @@ use aes_gcm::{Aes256Gcm, Nonce};
 use anyhow::{Context as _, Result};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use myctx_config::OldSecretsKey;
 use myctx_types::{EncryptedValue, RecordUuid};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
@@ -18,13 +19,13 @@ pub struct SecretCipher {
 }
 
 impl SecretCipher {
-    pub fn new(key: &[u8; 32]) -> Self {
+    pub fn new(key: &OldSecretsKey) -> Self {
         let digest = Sha256::new()
             .chain_update(b"myctx:secrets-key-id:v1:")
-            .chain_update(key)
+            .chain_update(key.as_ref().expose())
             .finalize();
         Self {
-            cipher: Aes256Gcm::new(&(*key).into()),
+            cipher: Aes256Gcm::new(key.as_ref().expose().into()),
             key_id: hex::encode(&digest[..8]),
         }
     }
@@ -82,7 +83,7 @@ mod tests {
     fn a_value_opens_only_with_its_key_document_and_field() -> Result<()> {
         let document = RecordUuid::parse("01a2d000-0000-7000-8000-000000000042")?;
         let other = RecordUuid::parse("01a2d000-0000-7000-8000-000000000043")?;
-        let cipher = SecretCipher::new(&[0xde; 32]);
+        let cipher = SecretCipher::new(&OldSecretsKey::new(vec![0xde; 32].try_into()?));
         let wifi = "v1:9b3738f3e41c42d4:TipvQSNOwr09WNrdWuqgKxzk4bBWzhlknG4MveESNhotl1OvAbWIMiukdw";
         let pin = "v1:9b3738f3e41c42d4:XQBI7VvfrpWMfRZpKq1JWpgjSchixZxHNvCcGjSE4KrWl9uIziAQlSx4";
         assert_eq!(
@@ -96,7 +97,7 @@ mod tests {
 
         assert!(cipher.open(other, "router_pin", &pin.parse()?).is_err());
         assert!(cipher.open(document, "code", &pin.parse()?).is_err());
-        let wrong_key = SecretCipher::new(&[8; 32]);
+        let wrong_key = SecretCipher::new(&OldSecretsKey::new(vec![8; 32].try_into()?));
         assert!(
             wrong_key
                 .open(document, "router_pin", &pin.parse()?)

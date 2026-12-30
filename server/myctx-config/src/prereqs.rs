@@ -1,5 +1,4 @@
 use anyhow::Result;
-use secrecy::ExposeSecret;
 
 use crate::Config;
 use crate::auth::ClientAuthMethod;
@@ -26,7 +25,7 @@ impl Config {
                 let secret = self
                     .secrets
                     .oidc_client_secret(provider.id_str())
-                    .filter(|s| !s.expose_secret().trim().is_empty());
+                    .filter(|s| !s.expose().trim().is_empty());
                 if secret.is_none() {
                     anyhow::bail!(
                         "provider {:?} uses client_auth = {:?} but its client secret is missing or empty",
@@ -42,7 +41,7 @@ impl Config {
             let secret = self
                 .secrets
                 .introspection_client_secret()
-                .filter(|s| !s.expose_secret().trim().is_empty());
+                .filter(|s| !s.expose().trim().is_empty());
             if secret.is_none() {
                 anyhow::bail!(
                     "auth.external_as.introspect = true requires a non-empty introspection client secret"

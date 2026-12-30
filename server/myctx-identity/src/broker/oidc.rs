@@ -12,7 +12,7 @@ use jsonwebtoken::jwk::{
 };
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
 use myctx_access::agents::observe_agent;
-use myctx_caller::{AuthUser, Caller, ErrorCode, ServiceError};
+use myctx_caller::{AuthUser, Caller, ErrorCode, SecretClient, ServiceError};
 use myctx_net_guard::is_public_ip;
 use myctx_types::{
     AllowedEmailError, AuthScope, DisplayName, DisplayNameError, EffectiveScopes,
@@ -20,7 +20,6 @@ use myctx_types::{
     Username, is_loopback_url,
 };
 use reqwest::header;
-use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
 use tokio::sync::{Mutex, RwLock};
@@ -606,7 +605,7 @@ pub async fn verify_access_token_detailed(
             })
             .ok()
         })
-        .map(SecretString::from);
+        .map(|text| SecretClient::new(text.into()));
 
     #[expect(clippy::disallowed_methods, reason = "a signed-in assistant")]
     let caller = Caller::new(identity.user.user_id, effective_scopes, actor)
@@ -636,7 +635,7 @@ async fn verify_token_introspection(
 
     let enc_id: String = url::form_urlencoded::byte_serialize(client_id.as_bytes()).collect();
     let enc_secret: Zeroizing<String> = Zeroizing::new(
-        url::form_urlencoded::byte_serialize(secret.expose_secret().as_bytes()).collect(),
+        url::form_urlencoded::byte_serialize(secret.as_ref().expose().as_bytes()).collect(),
     );
     let raw_creds = Zeroizing::new(format!("{enc_id}:{}", enc_secret.as_str()));
     let auth_hdr = Zeroizing::new(format!("Basic {}", STANDARD.encode(raw_creds.as_bytes())));
@@ -1472,7 +1471,7 @@ pub fn apply_oidc_token_client_auth(
             let enc_id: String =
                 url::form_urlencoded::byte_serialize(provider.client_id.as_bytes()).collect();
             let enc_secret: Zeroizing<String> = Zeroizing::new(
-                url::form_urlencoded::byte_serialize(secret.expose_secret().as_bytes()).collect(),
+                url::form_urlencoded::byte_serialize(secret.as_ref().expose().as_bytes()).collect(),
             );
             let raw_creds = Zeroizing::new(format!("{enc_id}:{}", enc_secret.as_str()));
             let creds = Zeroizing::new(STANDARD.encode(raw_creds.as_bytes()));
@@ -1485,7 +1484,7 @@ pub fn apply_oidc_token_client_auth(
                 .as_ref()
                 .context("missing OIDC client secret for client_auth = \"client_secret_post\"")?;
             form.append_pair("client_id", provider.client_id.as_str());
-            form.append_pair("client_secret", secret.expose_secret());
+            form.append_pair("client_secret", secret.as_ref().expose());
         }
     }
     Ok(req)

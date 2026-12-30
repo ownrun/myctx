@@ -15,7 +15,7 @@ use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
 use myctx_access::Access;
 use myctx_caller::AuthUser;
 use myctx_identity::audit::AuthAuditAction;
-use myctx_identity::options::OAuthOptions;
+use myctx_identity::options::{IntrospectionClientSecret, OAuthOptions};
 use myctx_identity::{OAuthState, SignIns};
 use myctx_plugin_host::Connections;
 use myctx_records::Records;
@@ -26,7 +26,6 @@ use myctx_test_server::fixtures::TestServer;
 use myctx_test_server::mocks::{TEST_E2E_ES256_PEM, ed25519_test_key, mock_plugins};
 use myctx_types::{AuthScope, EffectiveScopes, OidcIssuer, ProviderRegistrationMode, UserId};
 use myctx_web_server::{Readiness, WebServer, router};
-use secrecy::SecretString;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tower::ServiceExt as _;
@@ -253,7 +252,8 @@ async fn algorithms_introspection_and_guards(env: &TestServer) -> Result<()> {
     let mut options = options(env, ISSUER, provider.addr)?;
     options.external_as.introspect = true;
     options.external_as.introspection_client_id = Some("lc-rs".to_owned());
-    options.external_as.introspection_client_secret = Some(SecretString::from("introspect-sec"));
+    options.external_as.introspection_client_secret =
+        Some(IntrospectionClientSecret::new("introspect-sec".into()));
     let (base, resource) = (
         options.public_base_url.clone(),
         options.mcp_resource.clone(),
@@ -424,7 +424,8 @@ async fn private_introspection_url(env: &TestServer) -> Result<()> {
     options.external_as.introspect = true;
     options.external_as.introspection_url = Some(format!("http://{addr}/introspect").parse()?);
     options.external_as.introspection_client_id = Some("myctx-rs".to_owned());
-    options.external_as.introspection_client_secret = Some(SecretString::from("introspect-sec"));
+    options.external_as.introspection_client_secret =
+        Some(IntrospectionClientSecret::new("introspect-sec".into()));
     let resource = options.mcp_resource.clone();
     let app = protected(env, options)?;
     add_person(env, "alice", issuer, "alice").await?;

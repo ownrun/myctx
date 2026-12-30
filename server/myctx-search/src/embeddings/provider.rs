@@ -4,7 +4,6 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use myctx_types::{EmbeddingModelKey, EmbeddingModelKeyError};
 use reqwest::Client;
-use secrecy::ExposeSecret as _;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use sha2::{Digest, Sha256};
@@ -248,7 +247,7 @@ async fn send(
         EmbeddingBackend::Cloudflare { account_id, .. } => client
             .post(format!(
                 "https://api.cloudflare.com/client/v4/accounts/{}/ai/run/{MODEL}",
-                account_id.expose_secret()
+                account_id.as_ref().expose()
             ))
             .json(&serde_json::json!({"text":texts})),
         EmbeddingBackend::BgeM3 { host, .. } => client
@@ -262,7 +261,7 @@ async fn send(
     };
     if let Some(file) = backend.token_file().cloned() {
         let token = tokio::task::spawn_blocking(move || (file.read)(&file.path)).await??;
-        request = request.bearer_auth(token.expose_secret());
+        request = request.bearer_auth(token.as_ref().expose());
     }
     // The URL can hold an account ID, and this error is logged.
     let mut response = request
@@ -295,15 +294,15 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
-    use crate::options::{EncoderPlace, TokenFile};
+    use crate::options::{CloudflareAccountId, EmbeddingToken, EncoderPlace, TokenFile};
 
     static READS: AtomicUsize = AtomicUsize::new(0);
 
     fn token_file() -> TokenFile {
-        fn read(path: &Path) -> Result<secrecy::SecretString> {
+        fn read(path: &Path) -> Result<EmbeddingToken> {
             assert_eq!(path, Path::new("/token"));
             READS.fetch_add(1, Ordering::Relaxed);
-            Ok("DEMO-token".into())
+            Ok(EmbeddingToken::new("DEMO-token".into()))
         }
         TokenFile {
             path: "/token".into(),
@@ -351,9 +350,9 @@ mod tests {
     }
 
     #[test]
-    fn hosts_of_one_model_share_its_stored_vectors() {
+    fn hosts_of_one_model_share_its_stored_vectors() -> Result<()> {
         let cloudflare = EmbeddingBackend::Cloudflare {
-            account_id: "0".repeat(32).into(),
+            account_id: CloudflareAccountId::try_new("0".repeat(32).into())?,
             token_file: token_file(),
         };
         HOSTS.into_iter().for_each(|host| {
@@ -363,6 +362,7 @@ mod tests {
             };
             assert_eq!(model_identity(&backend), model_identity(&cloudflare));
         });
+        Ok(())
     }
 
     #[test]

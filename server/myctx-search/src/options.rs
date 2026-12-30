@@ -3,9 +3,10 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use myctx_secret::SecretText;
 use myctx_types::EmbeddingProfile;
+use nutype::nutype;
 use reqwest::Url;
-use secrecy::SecretString;
 
 /// The default finds by words only.
 #[derive(Debug, Clone, Default)]
@@ -76,19 +77,30 @@ pub enum EncoderPlace {
     TrustedLocal,
 }
 
+/// Of the service that turns texts into vectors.
+#[nutype(derive(Debug, AsRef))]
+pub struct EmbeddingToken(SecretText);
+
+/// It is part of the address of Workers AI. It opens nothing, but it should not be in a log.
+#[nutype(
+    validate(predicate = |id| id.expose().len() == 32 && id.expose().bytes().all(|b| b.is_ascii_hexdigit())),
+    derive(Debug, Clone, AsRef)
+)]
+pub struct CloudflareAccountId(SecretText);
+
 /// A token that is read for each request, so that somebody can replace the file without a restart.
 #[derive(Debug, Clone)]
 pub struct TokenFile {
     pub path: PathBuf,
     /// Also checks who else may use the file, and that it has a token. This crate only calls it.
-    pub read: fn(&Path) -> anyhow::Result<SecretString>,
+    pub read: fn(&Path) -> anyhow::Result<EmbeddingToken>,
 }
 
 /// A service that turns texts into vectors.
 #[derive(Debug, Clone)]
 pub enum EmbeddingBackend {
     Cloudflare {
-        account_id: SecretString,
+        account_id: CloudflareAccountId,
         token_file: TokenFile,
     },
     BgeM3 {
@@ -144,6 +156,13 @@ mod tests {
         }
     }
 
+    fn cloudflare() -> Result<EmbeddingBackend> {
+        Ok(EmbeddingBackend::Cloudflare {
+            account_id: CloudflareAccountId::try_new("0".repeat(32).into())?,
+            token_file: token_file(),
+        })
+    }
+
     fn own(place: EncoderPlace) -> Result<EmbeddingBackend> {
         Ok(EmbeddingBackend::OpenAiCompatible {
             endpoint: "http://127.0.0.1:8080/v1".parse()?,
@@ -155,10 +174,17 @@ mod tests {
     }
 
     #[rstest]
-    #[case::cloudflare(
-        Ok(EmbeddingBackend::Cloudflare { account_id: "0".into(), token_file: token_file() }),
-        (false, false)
-    )]
+    #[case("0123456789abcdefABCDEF0123456789", true)]
+    #[case("0123456789abcdefABCDEF012345678", false)]
+    #[case("0123456789abcdefABCDEF01234567890", false)]
+    // It would lead to another address.
+    #[case("0123456789abcdefABCDEF01234567/.", false)]
+    fn an_account_id_has_32_hex_characters(#[case] id: &str, #[case] valid: bool) {
+        assert_eq!(CloudflareAccountId::try_new(id.into()).is_ok(), valid);
+    }
+
+    #[rstest]
+    #[case::cloudflare(cloudflare(), (false, false))]
     #[case::hosted(
         Ok(EmbeddingBackend::BgeM3 { host: BgeM3Host::Novita, token_file: token_file() }),
         (false, false)
