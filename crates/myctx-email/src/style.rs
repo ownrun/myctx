@@ -23,11 +23,64 @@ pub(crate) struct Style {
     invisible: Option<bool>,
     see_through: Option<bool>,
     tiny: Option<bool>,
-    flat: Option<bool>,
+    no_height: Option<bool>,
+    no_max_height: Option<bool>,
     clips: Option<bool>,
-    outside: Option<bool>,
+    left_outside: Option<bool>,
+    top_outside: Option<bool>,
+    indent_outside: Option<bool>,
+    margin_outside: Option<bool>,
     color: Option<Color>,
     background: Option<Color>,
+    /// It is above the color of the background.
+    picture: Option<bool>,
+}
+
+/// What a `style` attribute or a rule says. In a browser, each `!important` wins over all others.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Declared {
+    normal: Style,
+    important: Style,
+}
+
+impl Declared {
+    fn parse(declarations: &str) -> Self {
+        declarations
+            .split(';')
+            .filter_map(|declaration| declaration.split_once(':'))
+            .fold(Self::default(), |mut all, (property, value)| {
+                let value = value.to_ascii_lowercase();
+                let (value, mark) = value.split_once('!').unwrap_or((&value, ""));
+                let style = Style::declared(property.trim(), value.trim());
+                if mark.trim() == "important" {
+                    all.important = all.important.and(style);
+                } else {
+                    all.normal = all.normal.and(style);
+                }
+                all
+            })
+    }
+
+    /// Both together. What `later` says wins.
+    fn and(self, later: Self) -> Self {
+        Self {
+            normal: self.normal.and(later.normal),
+            important: self.important.and(later.important),
+        }
+    }
+
+    /// Only that the background is not clear, if this says something about it.
+    fn only_unclear_background(self) -> Self {
+        let style = self.normal.and(self.important);
+        let has_background = style.background.is_some() || style.picture.is_some();
+        Self {
+            important: Style {
+                picture: has_background.then_some(true),
+                ..Style::default()
+            },
+            ..Self::default()
+        }
+    }
 }
 
 /// How the text inside an element looks.
@@ -60,15 +113,19 @@ impl Look {
             hidden: self.hidden
                 || is(style.display_none)
                 || is(style.see_through)
-                || is(style.outside)
-                || (is(style.flat) && is(style.clips)),
+                || is(style.left_outside)
+                || is(style.top_outside)
+                || is(style.indent_outside)
+                || is(style.margin_outside)
+                || (is(style.clips) && (is(style.no_height) || is(style.no_max_height))),
             invisible: style.invisible.unwrap_or(self.invisible),
             tiny: style.tiny.unwrap_or(self.tiny),
             color: style.color.unwrap_or(self.color),
-            background: style
-                .background
-                .filter(|color| *color != Color::Clear)
-                .unwrap_or(self.background),
+            background: match style.background {
+                _ if is(style.picture) => Color::Unknown,
+                None | Some(Color::Clear) => self.background,
+                Some(color) => color,
+            },
         }
     }
 
@@ -90,20 +147,20 @@ impl Style {
     pub(crate) fn of<'a>(
         name: &str,
         attributes: impl Iterator<Item = (&'a str, &'a str)>,
-        rules: &HashMap<String, Self>,
+        rules: &HashMap<String, Declared>,
     ) -> Self {
         let mut from_rules = rules.get(name).copied().unwrap_or_default();
         let mut old_attributes = Self::default();
-        let mut own = Self::default();
+        let mut own = Declared::default();
         attributes.for_each(|(attribute, value)| {
             let value = html_escape::decode_html_entities(value);
             match attribute.to_ascii_lowercase().as_str() {
                 "hidden" => old_attributes.display_none = Some(true),
                 "bgcolor" => old_attributes.background = Some(old_color(&value)),
-                "background" => old_attributes.background = Some(Color::Unknown),
+                "background" => old_attributes.picture = Some(true),
                 "color" if name == "font" => old_attributes.color = Some(old_color(&value)),
                 "text" if name == "body" => old_attributes.color = Some(old_color(&value)),
-                "style" => own = Self::parse(&without_comments(&value)),
+                "style" => own = Declared::parse(&without_comments(&value)),
                 "id" => {
                     let rule = rules.get(&format!("#{}", value.to_ascii_lowercase()));
                     from_rules = from_rules.and(rule.copied().unwrap_or_default());
@@ -119,18 +176,8 @@ impl Style {
                 _ => {}
             }
         });
-        old_attributes.and(from_rules).and(own)
-    }
-
-    fn parse(declarations: &str) -> Self {
-        declarations
-            .split(';')
-            .filter_map(|declaration| declaration.split_once(':'))
-            .fold(Self::default(), |style, (property, value)| {
-                let value = value.to_ascii_lowercase();
-                let value = value.split('!').next().unwrap_or_default().trim();
-                style.and(Self::declared(property.trim(), value))
-            })
+        let all = from_rules.and(own);
+        old_attributes.and(all.normal).and(all.important)
     }
 
     fn declared(property: &str, value: &str) -> Self {
@@ -149,23 +196,20 @@ impl Style {
                     .find(|part| part.starts_with(|c: char| c.is_ascii_digit() || c == '.'));
                 style.tiny = size.map(is_tiny);
             }
-            "height" | "max-height" => {
-                style.flat = Some(pixels(value).is_some_and(|height| height <= MAX_HIDDEN_SIZE));
-            }
+            "height" => style.no_height = Some(is_tiny(value)),
+            "max-height" => style.no_max_height = Some(is_tiny(value)),
             "overflow" | "overflow-y" => style.clips = Some(matches!(value, "hidden" | "clip")),
-            "left" | "top" | "text-indent" | "margin-left" => {
-                style.outside = Some(pixels(value).is_some_and(|place| place <= OUTSIDE));
-            }
+            "left" => style.left_outside = Some(is_outside(value)),
+            "top" => style.top_outside = Some(is_outside(value)),
+            "text-indent" => style.indent_outside = Some(is_outside(value)),
+            "margin-left" => style.margin_outside = Some(is_outside(value)),
             "color" => style.color = Some(color(value)),
             "background-color" => style.background = Some(color(value)),
             "background" => {
-                let is_picture = value.contains("url(") || value.contains("gradient(");
-                style.background = Some(match is_picture {
-                    true => Color::Unknown,
-                    false => color(value),
-                });
+                style.picture = Some(value.contains("url(") || value.contains("gradient("));
+                style.background = Some(color(value));
             }
-            "background-image" if value != "none" => style.background = Some(Color::Unknown),
+            "background-image" => style.picture = Some(value != "none"),
             _ => {}
         }
         style
@@ -178,24 +222,29 @@ impl Style {
             invisible: later.invisible.or(self.invisible),
             see_through: later.see_through.or(self.see_through),
             tiny: later.tiny.or(self.tiny),
-            flat: later.flat.or(self.flat),
+            no_height: later.no_height.or(self.no_height),
+            no_max_height: later.no_max_height.or(self.no_max_height),
             clips: later.clips.or(self.clips),
-            outside: later.outside.or(self.outside),
+            left_outside: later.left_outside.or(self.left_outside),
+            top_outside: later.top_outside.or(self.top_outside),
+            indent_outside: later.indent_outside.or(self.indent_outside),
+            margin_outside: later.margin_outside.or(self.margin_outside),
             color: later.color.or(self.color),
             background: later.background.or(self.background),
+            picture: later.picture.or(self.picture),
         }
     }
 }
 
 /// The rules for one tag, class or ID, such as `p`, `.note`, `p.note` or `#note`. Others would need the whole page, so
 /// of them we only remember that the background is not known. Rules for some screens only, such as phones, are left out.
-pub(crate) fn rules(css: &str) -> HashMap<String, Style> {
+pub(crate) fn rules(css: &str) -> HashMap<String, Declared> {
     let css = without_comments(css);
-    let mut rules: HashMap<String, Style> = HashMap::new();
+    let mut rules: HashMap<String, Declared> = HashMap::new();
     blocks(&css)
         .filter(|(selectors, _)| !selectors.contains('@'))
         .for_each(|(selectors, declarations)| {
-            let style = Style::parse(declarations);
+            let declared = Declared::parse(declarations);
             selectors
                 .to_ascii_lowercase()
                 .split(',')
@@ -206,16 +255,13 @@ pub(crate) fn rules(css: &str) -> HashMap<String, Style> {
                         .rsplit(|c: char| c.is_ascii_whitespace() || matches!(c, '>' | '+' | '~'))
                         .next()
                         .unwrap_or_default();
-                    let style = if last == selector && is_simple(selector) {
-                        style
+                    let declared = if last == selector && is_simple(selector) {
+                        declared
                     } else {
-                        Style {
-                            background: style.background.map(|_| Color::Unknown),
-                            ..Style::default()
-                        }
+                        declared.only_unclear_background()
                     };
                     let all = rules.entry(last.to_owned()).or_default();
-                    *all = all.and(style);
+                    *all = all.and(declared);
                 });
         });
     rules
@@ -267,6 +313,10 @@ fn without_comments(css: &str) -> String {
 
 fn is_tiny(size: &str) -> bool {
     pixels(size).is_some_and(|size| size <= MAX_HIDDEN_SIZE)
+}
+
+fn is_outside(place: &str) -> bool {
+    pixels(place).is_some_and(|place| place <= OUTSIDE)
 }
 
 /// About so many pixels. `None` for a unit that we do not know.

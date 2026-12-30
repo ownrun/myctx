@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::ops::ControlFlow;
 
-use crate::style::{Look, Style, rules};
+use crate::style::{Declared, Look, Style, rules};
 
 /// So many open elements are remembered. A mail that people write has far fewer.
 const MAX_OPEN: usize = 10_000;
@@ -91,7 +91,7 @@ fn style_sheets(html: &str) -> String {
 }
 
 struct Page {
-    rules: HashMap<String, Style>,
+    rules: HashMap<String, Declared>,
     open: Vec<Open>,
 }
 
@@ -347,6 +347,15 @@ mod tests {
     #[case::font("<span style='font:0/0 a'>no</span>")]
     #[case::height("<div style='max-height:0;overflow:hidden'>no</div>")]
     #[case::outside("<div style='position:absolute;left:-9999px'>no</div>")]
+    #[case::outside_only_to_the_left("<div style='position:absolute;left:-9999px;top:0'>no</div>")]
+    #[case::important("<p style='display:none !important;display:block'>no</p>")]
+    #[case::important_rule(
+        "<style>.x{display:none!important}</style><p class=x style='display:block'>no</p>"
+    )]
+    #[case::max_height("<p style='max-height:0;overflow:hidden;height:auto'>no</p>")]
+    #[case::white_after_a_picture_ends(
+        "<p style='background-image:url(a);background:#fff;color:#fff'>no</p>"
+    )]
     #[case::white("<p style='color:#FFF'>no</p>")]
     #[case::almost_white("<p style='color:rgb(254, 254, 250)'>no</p>")]
     #[case::white_font("<font color=white>no</font>")]
@@ -378,6 +387,12 @@ mod tests {
     #[case::white_on_dark("<table bgcolor=black><tr><td style='color:white'>yes</td></tr></table>")]
     #[case::white_on_a_picture(
         "<div style='background:url(a.png)'><p style='color:#fff'>yes</p></div>"
+    )]
+    #[case::white_on_a_picture_and_a_color(
+        "<div style='background-image:url(a.png);background-color:#fff'><p style='color:#fff'>yes</p></div>"
+    )]
+    #[case::white_on_an_old_picture(
+        "<table background='a.png' style='background-color:#fff'><td style='color:#fff'>yes</table>"
     )]
     #[case::white_on_an_unclear_rule(
         "<style>table td{background:#000}</style><table><td style='color:#fff'>yes</table>"
