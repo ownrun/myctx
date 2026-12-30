@@ -4,7 +4,7 @@ use anyhow::{Context, Result};
 use clap::{Args, Subcommand, ValueEnum};
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
-use myctx_age_keys::ParsedIdentities;
+use myctx_age_keys::AgeIdentities;
 use myctx_caller::ServiceError;
 use myctx_config::load_server_key;
 use myctx_db::{Keys, RowTimestamp, RowValidated, format_ts};
@@ -1330,7 +1330,7 @@ async fn retire_merged_source_user_and_audit(
 pub async fn merge_users(
     pool: &PgPool,
     args: &UsersMergeArgs,
-    server_key: Option<&ParsedIdentities>,
+    server_key: Option<&AgeIdentities>,
     systems: &Plugins,
 ) -> Result<MergeReport> {
     assert_owner(pool).await?;

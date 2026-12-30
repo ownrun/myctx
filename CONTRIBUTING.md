@@ -121,7 +121,7 @@ Go through these questions in this order, with your whole diff and the code that
 - **Does the error say what this reader can do?** Who uses the server cannot change its settings, so the text says to ask the administrator.
 - **Does an error about a limit say what is allowed and what was entered?** For example: `must be between 1m and 24h, not 30s`. This holds for settings too, because whoever reads the log did not enter the value just now. Write a value as the reader would: `7d` and not `168h`, `more than 0` and not `at least 1ns`. The limit of an integer type is not a rule, so do not show it as one.
 - **Can the error show a secret?** Name the setting, the line or the entry. Show a value only if it cannot be a secret in the wrong place. The same goes for the causes of the error, because a library can quote its input.
-- **Can a log line show a secret?** A type with a key, password or token never derives `Debug`. Write its `Debug` and its `Display` yourself, without the secret, also if nothing prints it yet: the next person who needs one would derive it. `ParsedIdentities` in `myctx-age-keys` is an example. A `SecretString` hides itself.
+- **Can a log line show a secret?** A type with a key, password or token never derives `Debug`. Write its `Debug` and its `Display` yourself, without the secret, also if nothing prints it yet: the next person who needs one would derive it. `AgeIdentities` in `myctx-age-keys` is an example. A `SecretString` hides itself.
 - **Does something stop working?** The changelog says what, and what to do instead.
 
 ### Is it proven?

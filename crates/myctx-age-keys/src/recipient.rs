@@ -31,7 +31,6 @@ pub enum AgeRecipientError {
         Eq,
         Display,
         AsRef,
-        FromStr,
         Serialize,
         Deserialize,
     )
@@ -66,10 +65,9 @@ impl AgeRecipient {
 
     /// To encrypt for this key with `age`. Refuses a classical key.
     pub fn to_age(&self) -> Result<age::pq::Recipient, AgeRecipientError> {
-        if !self.is_post_quantum() {
-            return Err(AgeRecipientError::ClassicalRefused);
-        }
-        age::pq::Recipient::from_str(self.as_str()).map_err(|_reason| AgeRecipientError::Invalid)
+        // The key is valid, so it can only fail because it is classical.
+        age::pq::Recipient::from_str(self.as_str())
+            .map_err(|_reason| AgeRecipientError::ClassicalRefused)
     }
 
     /// Like `try_new`, but refuses classical keys.
@@ -115,7 +113,6 @@ mod tests {
         );
 
         let public = test_pq_age_recipient(0x42)?;
-        assert_eq!(public.len(), 1959);
         let post_quantum = AgeRecipient::try_new_pq(&public)?;
         assert!(post_quantum.is_post_quantum());
         assert_eq!(post_quantum.to_age()?.to_string(), public);

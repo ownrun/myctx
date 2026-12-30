@@ -1,7 +1,7 @@
 use std::io::Cursor;
 
 use anyhow::{Context as _, Result};
-use myctx_age_keys::{AgeRecipient, ClassicalKeys, ParsedIdentities};
+use myctx_age_keys::{AgeIdentities, AgeRecipient, ClassicalKeys};
 use myctx_blobs::{
     BlobError, BlobStore as _, BlobStoreGc as _, EnvelopeVersion, GenKekEnvelope,
     KeyEnvelopeBackend as _, RecipientPolicy, S3Client, S3EncryptedBlobStore, S3KeyEnvelopeBackend,
@@ -234,7 +234,7 @@ async fn s3_blob_store_aborts_multipart_on_oversized_stream_and_rejects_bad_comm
         store.store_name().clone(),
         store.options().clone(),
         &creds,
-        &ParsedIdentities::parse(pq_id.to_string().expose_secret(), ClassicalKeys::Refused)?,
+        &AgeIdentities::parse(pq_id.to_string().expose_secret(), ClassicalKeys::Refused)?,
     )
     .await;
     assert!(reopen.is_err());
@@ -343,7 +343,7 @@ async fn s3_blob_store_put_with_gen_targets_explicit_generation_and_rejects_inva
     );
     let creds = test_s3_credentials("AKIA_TEST", "SECRET_TEST");
     let identities =
-        ParsedIdentities::parse(pq_id.to_string().expose_secret(), ClassicalKeys::Refused)?;
+        AgeIdentities::parse(pq_id.to_string().expose_secret(), ClassicalKeys::Refused)?;
     let store =
         S3EncryptedBlobStore::open(store_name.clone(), options.clone(), &creds, &identities)
             .await?;
@@ -414,7 +414,7 @@ async fn s3_runtime_open_succeeds_without_envelope_etag_while_cas_replace_requir
     );
     let creds = test_s3_credentials("AKIA_NOETAG", "SECRET_NOETAG");
     let identities =
-        ParsedIdentities::parse(pq_id.to_string().expose_secret(), ClassicalKeys::Refused)?;
+        AgeIdentities::parse(pq_id.to_string().expose_secret(), ClassicalKeys::Refused)?;
 
     // Runtime open MUST succeed even when GetObject omits ETag.
     let store = S3EncryptedBlobStore::open(store_name, options, &creds, &identities).await?;

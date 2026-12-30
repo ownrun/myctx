@@ -5,7 +5,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::process::Command;
 
 use anyhow::{Context as _, Result};
-use myctx_age_keys::{ClassicalKeys, ParsedIdentities};
+use myctx_age_keys::{AgeIdentities, ClassicalKeys};
 use myctx_blobs::BlobStore as _;
 use myctx_config::{Config, stores};
 use myctx_test_basics::TestTempDir;
@@ -118,7 +118,7 @@ async fn each_command_uses_the_key_file_that_was_named() -> Result<()> {
     let loaded = Config::from_toml_for_encrypted_cli_with_env(&config, &name, false, |_| None)?;
     let opened = stores::open_encrypted_store(
         &loaded,
-        &ParsedIdentities::parse(&old_text, ClassicalKeys::Refused)?,
+        &AgeIdentities::parse(&old_text, ClassicalKeys::Refused)?,
     )
     .await?;
     let put = opened

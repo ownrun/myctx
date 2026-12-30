@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use myctx_age_keys::ParsedIdentities;
+use myctx_age_keys::AgeIdentities;
 use myctx_types::{GenerationCommitment, StoreId, StoreName};
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
@@ -90,7 +90,7 @@ pub struct KeysInitOutcome {
 /// - If `verify_identities` is supplied, verifies round-trip decryption & commitment match BEFORE commit.
 pub async fn run_keys_init_encrypted(
     bundle: &KeySetupOptions,
-    verify_identities: Option<&ParsedIdentities>,
+    verify_identities: Option<&AgeIdentities>,
     force: bool,
 ) -> Result<KeysInitOutcome> {
     if bundle.recipient_policy != RecipientPolicy::PqRequired {
@@ -212,7 +212,7 @@ pub struct KeysRecoverExistingOutcome {
 /// `config.toml` automatically (RFC 0008 Section 5.5).
 pub async fn run_keys_init_recover_existing(
     bundle: &KeySetupOptions,
-    identities: &ParsedIdentities,
+    identities: &AgeIdentities,
 ) -> Result<KeysRecoverExistingOutcome> {
     let KeyLocation::Local { blob_dir } = &bundle.location else {
         anyhow::bail!(
@@ -260,7 +260,7 @@ pub struct KeysInspectOutcome {
 pub async fn run_keys_inspect(
     bundle: &KeySetupOptions,
     gen_id: u32,
-    identities: &ParsedIdentities,
+    identities: &AgeIdentities,
 ) -> Result<KeysInspectOutcome> {
     if gen_id == 0 {
         anyhow::bail!("--gen must be >= 1");
@@ -349,8 +349,8 @@ pub struct KeysRewrapOutcome {
 pub async fn run_keys_rewrap_encrypted(
     bundle: &MaintenanceOptions,
     target_gen: Option<u32>,
-    decrypt_identities: &ParsedIdentities,
-    verify_identities: Option<&ParsedIdentities>,
+    decrypt_identities: &AgeIdentities,
+    verify_identities: Option<&AgeIdentities>,
     skip_roundtrip_check: bool,
 ) -> Result<KeysRewrapOutcome> {
     if skip_roundtrip_check && verify_identities.is_some() {
@@ -495,7 +495,7 @@ pub async fn run_keys_rewrap_encrypted(
 /// arithmetic so retired generation IDs are never reused and `u32::MAX` exhaustion fails closed.
 pub async fn run_keys_rotate_gen_init_encrypted(
     bundle: &MaintenanceOptions,
-    verify_identities: Option<&ParsedIdentities>,
+    verify_identities: Option<&AgeIdentities>,
 ) -> Result<KeysInitOutcome> {
     let enc = bundle.store.encryption();
     if enc.recipient_policy != RecipientPolicy::PqRequired {

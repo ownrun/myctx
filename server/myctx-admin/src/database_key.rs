@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use clap::{Args, Subcommand};
-use myctx_age_keys::{AgeRecipient, ClassicalKeys, ParsedIdentities, new_identity};
+use myctx_age_keys::{AgeIdentities, AgeRecipient, ClassicalKeys, new_identity};
 use myctx_config::load_server_key;
 use myctx_sealing::{DatabaseKey, SealedKey, SealedKeyInfo};
 use secrecy::ExposeSecret as _;
@@ -73,11 +73,11 @@ enum KeyAction {
     },
 }
 
-fn server_identities() -> Result<ParsedIdentities> {
+fn server_identities() -> Result<AgeIdentities> {
     load_server_key()?.context("missing MYCTX_SERVER_KEY_FILE or MYCTX_SERVER_KEY")
 }
 
-fn recipients(server: &ParsedIdentities, recovery: AgeRecipient) -> Result<Vec<AgeRecipient>> {
+fn recipients(server: &AgeIdentities, recovery: AgeRecipient) -> Result<Vec<AgeRecipient>> {
     let mut all = server.recipients()?;
     anyhow::ensure!(
         !all.contains(&recovery),
@@ -151,7 +151,7 @@ fn describe(key: &DatabaseKey, info: &SealedKeyInfo) {
 
 fn open_with_recovery_key(
     sealed: &SealedKey,
-    recovery: &ParsedIdentities,
+    recovery: &AgeIdentities,
 ) -> Result<(DatabaseKey, SealedKeyInfo)> {
     let (key, info) = sealed
         .open_with_recovery_key(recovery)

@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use myctx_age_keys::{ClassicalKeys, ParsedIdentities};
+use myctx_age_keys::{AgeIdentities, ClassicalKeys};
 use myctx_blobs::MAX_GEN_ENVELOPE_BYTES;
 use myctx_blobs::maintenance::{KeysInitOutcome, run_keys_init_encrypted};
 use myctx_config::Config;
@@ -76,7 +76,7 @@ impl TestLocalEncFixture {
         let id1 = age::pq::Identity::generate();
         let pub1 = id1.to_public().to_string();
         let parsed_id1 =
-            ParsedIdentities::parse(id1.to_string().expose_secret(), ClassicalKeys::Refused)?;
+            AgeIdentities::parse(id1.to_string().expose_secret(), ClassicalKeys::Refused)?;
         let store_name = StoreName::parse_strict("local_enc")?;
         let boot_toml = local_enc_toml("local_enc", &enc_dir, None, &[&pub1], None, None);
         let boot =

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use anyhow::{Context as _, Result};
 use bytes::Bytes;
 use futures_util::stream;
-use myctx_age_keys::ParsedIdentities;
+use myctx_age_keys::AgeIdentities;
 use myctx_types::blob::{
     BlobError, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, is_valid_sha256_hex,
     lcb2_ciphertext_len,
@@ -62,7 +62,7 @@ pub async fn open_runtime_from_envelope_backend(
     store_name: &StoreName,
     encryption: &EncryptionOptions,
     backend: &dyn KeyEnvelopeBackend,
-    identities: &ParsedIdentities,
+    identities: &AgeIdentities,
 ) -> Result<(Arc<StoreKeyRuntime>, usize)> {
     let store_id = encryption.store_id;
     if encryption.generations.is_empty() {

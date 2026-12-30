@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use anyhow::{Context as _, Result};
-use myctx_age_keys::ParsedIdentities;
+use myctx_age_keys::AgeIdentities;
 use myctx_types::blob::{
     BlobDeleteBatchResult, BlobError, BlobListEntry, BlobListPage, BlobMeta, BlobPutResult,
     BlobRef, BoxFuture, LCB2_FOOTER_BYTES,
@@ -132,7 +132,7 @@ impl LocalEncryptedBlobStore {
     pub async fn open(
         store_name: StoreName,
         options: LocalEncryptedOptions,
-        identities: &ParsedIdentities,
+        identities: &AgeIdentities,
     ) -> Result<Self> {
         let LocalEncryptedDirs {
             root: root_dir,

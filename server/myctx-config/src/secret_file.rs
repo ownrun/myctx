@@ -3,9 +3,10 @@ use std::io::{self, Read as _};
 use std::path::Path;
 use std::str::Utf8Error;
 
-use myctx_age_keys::MAX_IDENTITIES_BYTES;
 use secrecy::SecretString;
 use zeroize::Zeroizing;
+
+const MAX_SECRET_FILE_BYTES: usize = 64 * 1024;
 
 /// Why a file with a secret was refused. The caller names the file.
 #[derive(Debug, thiserror::Error)]
@@ -16,7 +17,7 @@ pub enum SecretFileError {
         "its mode is {mode:04o}, so others can use it. Only the user that runs myctx may have access: make them the owner and set mode 0600 or 0400"
     )]
     OpenToOthers { mode: u32 },
-    #[error("it can have at most {} KiB, but has more", MAX_IDENTITIES_BYTES / 1024)]
+    #[error("it can have at most {} KiB, but has more", MAX_SECRET_FILE_BYTES / 1024)]
     TooLarge,
     #[error("it is not text")]
     NotText(#[from] Utf8Error),
@@ -36,10 +37,10 @@ pub fn read_secret_file(path: &Path) -> Result<SecretString, SecretFileError> {
         }
     }
     // As large as the text can get, because a buffer that grows leaves copies that nobody wipes.
-    let mut bytes = Zeroizing::new(Vec::with_capacity(MAX_IDENTITIES_BYTES + 1));
-    file.take(MAX_IDENTITIES_BYTES as u64 + 1)
+    let mut bytes = Zeroizing::new(Vec::with_capacity(MAX_SECRET_FILE_BYTES + 1));
+    file.take(MAX_SECRET_FILE_BYTES as u64 + 1)
         .read_to_end(&mut bytes)?;
-    if bytes.len() > MAX_IDENTITIES_BYTES {
+    if bytes.len() > MAX_SECRET_FILE_BYTES {
         return Err(SecretFileError::TooLarge);
     }
     Ok(SecretString::from(std::str::from_utf8(&bytes)?))
@@ -100,18 +101,18 @@ mod tests {
             fs::set_permissions(&file, Permissions::from_mode(0o600))?;
             Ok(())
         };
-        write(&vec![b'a'; MAX_IDENTITIES_BYTES])?;
+        write(&vec![b'a'; MAX_SECRET_FILE_BYTES])?;
         assert_eq!(
             read_secret_file(&file)?.expose_secret().len(),
-            MAX_IDENTITIES_BYTES
+            MAX_SECRET_FILE_BYTES
         );
-        write(&vec![b'a'; MAX_IDENTITIES_BYTES + 1])?;
+        write(&vec![b'a'; MAX_SECRET_FILE_BYTES + 1])?;
         assert!(matches!(
             read_secret_file(&file),
             Err(SecretFileError::TooLarge)
         ));
         // The limit cuts the last letter in two.
-        write(&[&vec![b'a'; MAX_IDENTITIES_BYTES], "\u{e9}".as_bytes()].concat())?;
+        write(&[&vec![b'a'; MAX_SECRET_FILE_BYTES], "\u{e9}".as_bytes()].concat())?;
         assert!(matches!(
             read_secret_file(&file),
             Err(SecretFileError::TooLarge)

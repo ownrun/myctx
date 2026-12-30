@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::io::Cursor;
 
 use anyhow::{Context, Result};
-use myctx_age_keys::{AgeRecipient, ClassicalKeys, ParsedIdentities};
+use myctx_age_keys::{AgeIdentities, AgeRecipient, ClassicalKeys};
 use myctx_test_basics::{test_classical_age_recipient, test_encode_bech32};
 use myctx_types::blob::{LCB2_FULL_RECORD_BYTES, lcb2_ciphertext_len};
 use myctx_types::{BlobId, StoreId};
@@ -95,7 +95,7 @@ fn pq_gen_kek_envelope_roundtrip_and_policy_enforcement() -> Result<()> {
         id2.to_string().expose_secret(),
         id2.to_string().expose_secret()
     );
-    let parsed = ParsedIdentities::parse(&id_text, ClassicalKeys::Refused)?;
+    let parsed = AgeIdentities::parse(&id_text, ClassicalKeys::Refused)?;
     assert_eq!(parsed.count(), 1);
 
     let recovered = decrypt_gen_kek_envelope(&ct, &parsed, store_id, 1, &commitment)?;
@@ -132,8 +132,8 @@ fn pq_gen_kek_envelope_roundtrip_and_policy_enforcement() -> Result<()> {
     assert!(encrypt_gen_kek_envelope(&env, &[classical_rec], RecipientPolicy::PqRequired).is_err());
 
     let classical_secret = test_encode_bech32("age-secret-key-", &[0x42; 32])?.to_ascii_uppercase();
-    assert!(ParsedIdentities::parse(&classical_secret, ClassicalKeys::Refused).is_err());
-    let legacy_parsed = ParsedIdentities::parse(&classical_secret, ClassicalKeys::Allowed)?;
+    assert!(AgeIdentities::parse(&classical_secret, ClassicalKeys::Refused).is_err());
+    let legacy_parsed = AgeIdentities::parse(&classical_secret, ClassicalKeys::Allowed)?;
     assert_eq!(legacy_parsed.count(), 1);
     Ok(())
 }

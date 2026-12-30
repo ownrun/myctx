@@ -567,7 +567,7 @@ mod tests {
     use axum::{Json, Router};
     use jsonwebtoken::jwk::{Jwk, PublicKeyUse};
     use jsonwebtoken::{Algorithm, EncodingKey};
-    use myctx_age_keys::{AgeRecipient, ClassicalKeys, ParsedIdentities, new_identity};
+    use myctx_age_keys::{AgeIdentities, AgeRecipient, ClassicalKeys, new_identity};
     use myctx_config::RuntimeSecrets;
     use rstest::rstest;
     use secrecy::{ExposeSecret as _, SecretString};
@@ -919,9 +919,9 @@ default_scopes = ["context:read", "context:write"]
     fn check_1_needs_a_server_key_for_plugins() -> anyhow::Result<()> {
         let dir = myctx_test_basics::TestTempDir::new("doc-server-key")?;
         let (private, _public) = new_identity()?;
-        let server_key = ParsedIdentities::parse(private.expose_secret(), ClassicalKeys::Refused)?;
+        let server_key = AgeIdentities::parse(private.expose_secret(), ClassicalKeys::Refused)?;
 
-        let make_cfg = |enabled: bool, server_key: Option<ParsedIdentities>| {
+        let make_cfg = |enabled: bool, server_key: Option<AgeIdentities>| {
             let toml = format!(
                 r#"
 [server]
@@ -1069,7 +1069,7 @@ recipients = ["{pub_rec}"]
                 sname,
                 StoreSecrets {
                     s3: None,
-                    identities: Some(ParsedIdentities::parse(
+                    identities: Some(AgeIdentities::parse(
                         id.to_string().expose_secret(),
                         ClassicalKeys::Refused,
                     )?),

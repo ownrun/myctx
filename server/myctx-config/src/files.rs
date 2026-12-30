@@ -5,7 +5,7 @@ use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use myctx_age_keys::{AgeRecipient, ClassicalKeys, ParsedIdentities};
+use myctx_age_keys::{AgeIdentities, AgeRecipient, ClassicalKeys};
 use myctx_types::blob::{
     LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, MAX_STORE_RECIPIENTS, lcb2_ciphertext_len,
 };
@@ -536,7 +536,7 @@ pub struct S3StoreCliConfig {
     pub files: FilesConfig,
     pub store: S3StoreConfig,
     pub credentials: S3Credentials,
-    pub identities: Option<ParsedIdentities>,
+    pub identities: Option<AgeIdentities>,
 }
 
 /// Backend-specific target for an encrypted-store CLI operation (`LocalEncrypted` or `S3Encrypted`).
@@ -588,7 +588,7 @@ pub struct EncryptedStoreCliConfig {
     pub store_name: StoreName,
     pub files: FilesConfig,
     pub target: EncryptedStoreCliTarget,
-    pub identities: Option<ParsedIdentities>,
+    pub identities: Option<AgeIdentities>,
 }
 
 /// Bootstrap bundle for `myctx local-qualify --store <name>` on any local store

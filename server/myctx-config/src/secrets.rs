@@ -5,7 +5,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 use base64::Engine as _;
-use myctx_age_keys::{ClassicalKeys, ParsedIdentities};
+use myctx_age_keys::{AgeIdentities, ClassicalKeys};
 use myctx_types::{EmbeddingProfile, StoreName};
 use secrecy::{ExposeSecret, SecretString};
 use zeroize::Zeroizing;
@@ -39,7 +39,7 @@ impl fmt::Debug for S3Credentials {
 #[derive(Clone, Default)]
 pub struct StoreSecrets {
     pub s3: Option<S3Credentials>,
-    pub identities: Option<ParsedIdentities>,
+    pub identities: Option<AgeIdentities>,
 }
 
 impl fmt::Debug for StoreSecrets {
@@ -64,7 +64,7 @@ pub struct RuntimeSecrets {
     /// Optional RFC 7662 token introspection client secret.
     pub introspection_client_secret: Option<SecretString>,
     /// The private `age` key that opens the key for sensitive texts and logins in the database.
-    pub server_key: Option<ParsedIdentities>,
+    pub server_key: Option<AgeIdentities>,
     /// Per-store S3 credentials and `age` private identities keyed by `StoreName`.
     pub store_secrets: HashMap<StoreName, StoreSecrets>,
 }
@@ -138,7 +138,7 @@ impl RuntimeSecrets {
     }
 
     /// The private `age` keys of an encrypted store.
-    pub fn store_identities(&self, store: &StoreName) -> Option<&ParsedIdentities> {
+    pub fn store_identities(&self, store: &StoreName) -> Option<&AgeIdentities> {
         self.store_secrets
             .get(store)
             .and_then(|s| s.identities.as_ref())
@@ -162,18 +162,16 @@ impl RuntimeSecrets {
 }
 
 /// The key that `myctx db migrate` and the other commands of the database owner use.
-pub fn load_server_key() -> Result<Option<ParsedIdentities>> {
+pub fn load_server_key() -> Result<Option<AgeIdentities>> {
     find_server_key(&|name: &str| std::env::var(name).ok())
 }
 
-fn find_server_key(
-    lookup_var: &impl Fn(&str) -> Option<String>,
-) -> Result<Option<ParsedIdentities>> {
+fn find_server_key(lookup_var: &impl Fn(&str) -> Option<String>) -> Result<Option<AgeIdentities>> {
     load_identities("MYCTX_SERVER_KEY", ClassicalKeys::Refused, lookup_var)
 }
 
 /// The private `age` keys for a new encrypted store, for a command that can do without them.
-pub fn load_store_identities(store_name: &StoreName) -> Result<Option<ParsedIdentities>> {
+pub fn load_store_identities(store_name: &StoreName) -> Result<Option<AgeIdentities>> {
     find_store_identities(store_name, ClassicalKeys::Refused, &|name: &str| {
         std::env::var(name).ok()
     })
@@ -426,9 +424,9 @@ fn load_identities(
     var: &str,
     classical_keys: ClassicalKeys,
     lookup_var: &impl Fn(&str) -> Option<String>,
-) -> Result<Option<ParsedIdentities>> {
+) -> Result<Option<AgeIdentities>> {
     load_secret(var, lookup_var)?
-        .map(|text| ParsedIdentities::parse(text.expose_secret(), classical_keys))
+        .map(|text| AgeIdentities::parse(text.expose_secret(), classical_keys))
         .transpose()
         .with_context(|| {
             let file_var = format!("{var}_FILE");
@@ -446,7 +444,7 @@ fn find_store_identities(
     store_name: &StoreName,
     classical_keys: ClassicalKeys,
     lookup_var: &impl Fn(&str) -> Option<String>,
-) -> Result<Option<ParsedIdentities>> {
+) -> Result<Option<AgeIdentities>> {
     let own = format!("MYCTX_STORE_{}_IDENTITIES", store_name.env_suffix());
     [own.as_str(), "MYCTX_BLOBS_IDENTITIES"]
         .into_iter()

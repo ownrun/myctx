@@ -7,7 +7,7 @@ use std::time::SystemTime;
 
 use anyhow::{Context as _, Result};
 use bytes::Bytes;
-use myctx_age_keys::ParsedIdentities;
+use myctx_age_keys::AgeIdentities;
 use myctx_types::blob::{
     BlobDeleteBatchResult, BlobError, BlobListEntry, BlobListPage, BlobMeta, BlobPutResult,
     BlobRef, BoxFuture, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES,
@@ -121,7 +121,7 @@ impl S3EncryptedBlobStore {
         store_name: StoreName,
         options: S3StoreOptions,
         credentials: &S3Credentials,
-        identities: &ParsedIdentities,
+        identities: &AgeIdentities,
     ) -> Result<Self> {
         let client = S3Client::new(&options.connection, credentials)
             .with_context(|| format!("failed initializing S3 client for store {store_name:?}"))?;

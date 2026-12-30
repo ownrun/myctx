@@ -13,7 +13,7 @@ use myctx_admin::blobs::{
     render_keys_update_hint, run_gc_blobs_with_options, run_keys_drain_uploads,
     run_keys_rotate_gen_reencrypt_encrypted, run_migrate_blobs, run_verify_blobs_encrypted,
 };
-use myctx_age_keys::{ClassicalKeys, ParsedIdentities};
+use myctx_age_keys::{AgeIdentities, ClassicalKeys};
 use myctx_blobs::maintenance::{
     RecoverBlobFromStoreOptions, run_keys_init_encrypted, run_keys_rotate_gen_init_encrypted,
     run_recover_blob_from_store,
@@ -269,7 +269,7 @@ pub async fn s3_operations(env: &TestServer) -> Result<()> {
     let pub_rec = id_rec.to_public().to_string();
     let id_srv_str = id_srv.to_string().expose_secret().to_string();
     let id_rec_str = id_rec.to_string().expose_secret().to_string();
-    let parsed_srv = ParsedIdentities::parse(&id_srv_str, ClassicalKeys::Refused)?;
+    let parsed_srv = AgeIdentities::parse(&id_srv_str, ClassicalKeys::Refused)?;
 
     let b2_ak = "AKIAP3B2KEY";
     let b2_sk = "p3-b2-secret-key";
@@ -1000,7 +1000,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         let rec_dir = TestTempDir::new("p3-e2e-recover")?;
         let rec_out = rec_dir.join("recovered-g3.pdf");
         let recovery = stores::maintenance(&b2_cli_g23)?;
-        let recovery_key = ParsedIdentities::parse(&id_rec_str, ClassicalKeys::Refused)?;
+        let recovery_key = AgeIdentities::parse(&id_rec_str, ClassicalKeys::Refused)?;
         let rec_info = run_recover_blob_from_store(
             &recovery,
             recovery_key.clone(),

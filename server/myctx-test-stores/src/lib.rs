@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use age::secrecy::ExposeSecret as _;
 use anyhow::Result;
-use myctx_age_keys::{AgeRecipient, ClassicalKeys, ParsedIdentities};
+use myctx_age_keys::{AgeIdentities, AgeRecipient, ClassicalKeys};
 use myctx_blobs::crypto::{GenKekEnvelope, encrypt_gen_kek_envelope};
 #[cfg(unix)]
 use myctx_blobs::local_encrypted_store::{LocalEncryptedBlobStore, init_local_encrypted_store};
@@ -120,7 +120,7 @@ pub struct TestLocalEncFixture {
     pub pq_id: age::pq::Identity,
     pub recipient: AgeRecipient,
     pub commitment: GenerationCommitment,
-    pub identities: ParsedIdentities,
+    pub identities: AgeIdentities,
     pub store: LocalEncryptedBlobStore,
 }
 
@@ -157,7 +157,7 @@ impl TestLocalEncFixture {
             upload_cutoff_bytes: 8 * 1024 * 1024,
         };
         let identities =
-            ParsedIdentities::parse(pq_id.to_string().expose_secret(), ClassicalKeys::Refused)?;
+            AgeIdentities::parse(pq_id.to_string().expose_secret(), ClassicalKeys::Refused)?;
         let store =
             LocalEncryptedBlobStore::open(store_name.clone(), options.clone(), &identities).await?;
         Ok(Self {
@@ -199,7 +199,7 @@ pub struct TestS3Fixture {
     pub store_name: StoreName,
     pub options: S3StoreOptions,
     pub credentials: S3Credentials,
-    pub identities: ParsedIdentities,
+    pub identities: AgeIdentities,
     pub store: S3EncryptedBlobStore,
 }
 
@@ -264,7 +264,7 @@ impl TestS3Fixture {
         mock.put_raw_object(&options.connection.gen_key_object_key(1), env_ct);
 
         let identities =
-            ParsedIdentities::parse(pq_id.to_string().expose_secret(), ClassicalKeys::Refused)?;
+            AgeIdentities::parse(pq_id.to_string().expose_secret(), ClassicalKeys::Refused)?;
         let store = S3EncryptedBlobStore::open(
             store_name.clone(),
             options.clone(),

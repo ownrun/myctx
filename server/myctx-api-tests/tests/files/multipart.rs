@@ -7,7 +7,7 @@ use age::secrecy::ExposeSecret as _;
 use anyhow::{Context, Result};
 use http::{StatusCode, header};
 use myctx_admin::blobs::{VerifyBlobsOptions, run_keys_drain_uploads, run_verify_blobs_encrypted};
-use myctx_age_keys::{ClassicalKeys, ParsedIdentities};
+use myctx_age_keys::{AgeIdentities, ClassicalKeys};
 use myctx_blobs::StoreRegistry;
 use myctx_blobs::maintenance::run_keys_init_encrypted;
 use myctx_caller::{Caller, ServiceError};
@@ -86,7 +86,7 @@ struct S3ServerOpts {
     commitment: String,
     pub1: String,
     pub_recovery: String,
-    server_keys: ParsedIdentities,
+    server_keys: AgeIdentities,
     access_key: &'static str,
     secret_key: &'static str,
 }
@@ -312,7 +312,7 @@ async fn setup(env: &TestServer) -> Result<UploadFixture> {
     let pub1 = id1.to_public().to_string();
     let pub_recovery = recovery_id.to_public().to_string();
     let server_keys =
-        ParsedIdentities::parse(id1.to_string().expose_secret(), ClassicalKeys::Refused)?;
+        AgeIdentities::parse(id1.to_string().expose_secret(), ClassicalKeys::Refused)?;
     let access_key = "AKIAE2EPHASE2KEY";
     let secret_key = "e2e-phase2-super-secret-s3-key";
 
@@ -346,8 +346,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
                 _ => None,
             }
         })?;
-    let parsed_id1 =
-        ParsedIdentities::parse(id1.to_string().expose_secret(), ClassicalKeys::Refused)?;
+    let parsed_id1 = AgeIdentities::parse(id1.to_string().expose_secret(), ClassicalKeys::Refused)?;
     let init_outcome = run_keys_init_encrypted(
         &stores::key_setup(&bootstrap_bundle),
         Some(&parsed_id1),

@@ -6,15 +6,10 @@ use secrecy::SecretString;
 
 use crate::{AgeRecipient, AgeRecipientError};
 
-/// The limit for the text with all private keys (RFC 0006 Section 2.1).
-pub const MAX_IDENTITIES_BYTES: usize = 64 * 1024;
-
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum AgeIdentitiesError {
     #[error("there is no private age key (AGE-SECRET-KEY-...)")]
     Empty,
-    #[error("private age keys can have at most {} KiB, but these have more", MAX_IDENTITIES_BYTES / 1024)]
-    TooLarge,
     #[error("line {line} is not a private age key (AGE-SECRET-KEY-...)")]
     NotAKey { line: usize },
     #[error("line {line} is not a valid private age key: {reason}")]
@@ -41,36 +36,32 @@ pub fn new_identity() -> Result<(SecretString, AgeRecipient), AgeRecipientError>
 
 /// Private keys. `age` wipes them when they are dropped.
 #[derive(Clone)]
-pub struct ParsedIdentities {
+pub struct AgeIdentities {
     pq: Vec<age::pq::Identity>,
     classical: Vec<age::x25519::Identity>,
 }
 
-impl fmt::Debug for ParsedIdentities {
+impl fmt::Debug for AgeIdentities {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ParsedIdentities")
+        f.debug_struct("AgeIdentities")
             .field("pq_count", &self.pq.len())
             .field("classical_count", &self.classical.len())
             .finish()
     }
 }
 
-impl fmt::Display for ParsedIdentities {
+impl fmt::Display for AgeIdentities {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Debug::fmt(self, f)
     }
 }
 
-impl ParsedIdentities {
+impl AgeIdentities {
     /// One key on each line. Blank lines, lines with `#` and repeated keys do not count.
     pub fn parse(
         contents: &str,
         classical_keys: ClassicalKeys,
     ) -> Result<Self, AgeIdentitiesError> {
-        if contents.len() > MAX_IDENTITIES_BYTES {
-            return Err(AgeIdentitiesError::TooLarge);
-        }
-
         let mut pq = Vec::new();
         let mut classical = Vec::new();
         let mut seen = HashSet::new();
@@ -114,18 +105,17 @@ impl ParsedIdentities {
         self.pq.len() + self.classical.len()
     }
 
-    /// The private keys as text, in the same order, without classical ones.
-    pub fn secrets(&self) -> Vec<SecretString> {
+    /// The private keys as text, without classical ones.
+    pub fn private_keys(&self) -> Vec<SecretString> {
         self.pq.iter().map(age::pq::Identity::to_string).collect()
     }
 
     /// All keys, to open something with `age`.
-    pub fn as_dyn_identities(&self) -> Vec<&dyn age::Identity> {
+    pub fn iter(&self) -> impl Iterator<Item = &dyn age::Identity> {
         self.pq
             .iter()
             .map(|id| id as &dyn age::Identity)
             .chain(self.classical.iter().map(|id| id as &dyn age::Identity))
-            .collect()
     }
 }
 
@@ -145,20 +135,16 @@ mod tests {
         let classical = test_encode_bech32("age-secret-key-", &[0x42; 32])?.to_ascii_uppercase();
 
         let text = format!("# offline copy\n\n{first}\n  {second}\n{first}\n");
-        let keys = ParsedIdentities::parse(&text, ClassicalKeys::Refused)?;
+        let keys = AgeIdentities::parse(&text, ClassicalKeys::Refused)?;
         assert_eq!(keys.count(), 2);
         assert_eq!(keys.recipients()?, [first_public, second_public]);
 
         let mixed = format!("{classical}\n{first}");
-        let keys = ParsedIdentities::parse(&mixed, ClassicalKeys::Allowed)?;
+        let keys = AgeIdentities::parse(&mixed, ClassicalKeys::Allowed)?;
         assert_eq!((keys.count(), keys.recipients()?.len()), (2, 1));
 
         [
             ("# nothing\n", AgeIdentitiesError::Empty),
-            (
-                &"#".repeat(MAX_IDENTITIES_BYTES + 1),
-                AgeIdentitiesError::TooLarge,
-            ),
             ("DEMO", AgeIdentitiesError::NotAKey { line: 1 }),
             (
                 &format!("#\n{classical}"),
@@ -168,7 +154,7 @@ mod tests {
         .into_iter()
         .for_each(|(text, expected)| {
             assert_eq!(
-                ParsedIdentities::parse(text, ClassicalKeys::Refused).err(),
+                AgeIdentities::parse(text, ClassicalKeys::Refused).err(),
                 Some(expected)
             );
         });
@@ -181,8 +167,8 @@ mod tests {
         let secret = secret.expose_secret();
         let broken = secret.get(..secret.len() - 1).context("a short key")?;
 
-        let keys = ParsedIdentities::parse(secret, ClassicalKeys::Refused)?;
-        let error = ParsedIdentities::parse(broken, ClassicalKeys::Refused)
+        let keys = AgeIdentities::parse(secret, ClassicalKeys::Refused)?;
+        let error = AgeIdentities::parse(broken, ClassicalKeys::Refused)
             .err()
             .context("a broken key was accepted")?;
         assert!(matches!(error, AgeIdentitiesError::Invalid { line: 1, .. }));

@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 
 use anyhow::{Context as _, Result};
-use myctx_age_keys::ParsedIdentities;
+use myctx_age_keys::AgeIdentities;
 use myctx_blobs::{
     EncryptedStore, EncryptedStoreOptions, EncryptionOptions, KeyLocation, KeySetupOptions,
     LocalEncryptedOptions, MaintenanceOptions, PinnedGeneration, RecipientPolicy, S3Connection,
@@ -49,7 +49,7 @@ pub async fn open_encrypted_stores(config: &Config) -> Result<Vec<(StoreName, En
 /// Open the one store of a command.
 pub async fn open_encrypted_store(
     bundle: &EncryptedStoreCliConfig,
-    identities: &ParsedIdentities,
+    identities: &AgeIdentities,
 ) -> Result<EncryptedStore> {
     let options = encrypted_store(&bundle.target, &bundle.files)?;
     EncryptedStore::open(bundle.store_name.clone(), options, identities).await

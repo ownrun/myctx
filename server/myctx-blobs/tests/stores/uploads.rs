@@ -4,7 +4,7 @@ use anyhow::{Context as _, Result};
 use bytes::Bytes;
 use futures_util::{StreamExt as _, stream};
 use http::StatusCode;
-use myctx_age_keys::ParsedIdentities;
+use myctx_age_keys::AgeIdentities;
 use myctx_blobs::uploads::{
     FinishedUpload, MultipartFraming, PartHash, ResumeUploadError, SavedUpload, StorePartError,
 };
@@ -25,7 +25,7 @@ struct Uploads {
     mock: MockS3Server,
     store: Arc<S3EncryptedBlobStore>,
     credentials: S3Credentials,
-    identities: ParsedIdentities,
+    identities: AgeIdentities,
 }
 
 impl Uploads {

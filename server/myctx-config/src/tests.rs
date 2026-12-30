@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use base64::Engine as _;
-use myctx_age_keys::{AgeRecipient, ClassicalKeys, ParsedIdentities, new_identity};
+use myctx_age_keys::{AgeIdentities, AgeRecipient, ClassicalKeys, new_identity};
 use myctx_types::{AuthScope, StoreId, StoreName};
 use rstest::rstest;
 use secrecy::{ExposeSecret, SecretString};
@@ -27,16 +27,16 @@ fn secret_file(dir: &tempfile::TempDir, name: &str, text: &str) -> Result<String
     Ok(path.to_str().context("path")?.to_owned())
 }
 
-pub(crate) fn test_identities() -> Result<ParsedIdentities> {
+pub(crate) fn test_identities() -> Result<AgeIdentities> {
     let (private, _public) = new_identity()?;
-    Ok(ParsedIdentities::parse(
+    Ok(AgeIdentities::parse(
         private.expose_secret(),
         ClassicalKeys::Refused,
     )?)
 }
 
 /// The public keys tell which private ones were loaded.
-fn public_keys(identities: Option<&ParsedIdentities>) -> Result<Vec<AgeRecipient>> {
+fn public_keys(identities: Option<&AgeIdentities>) -> Result<Vec<AgeRecipient>> {
     Ok(identities.context("no private keys")?.recipients()?)
 }
 

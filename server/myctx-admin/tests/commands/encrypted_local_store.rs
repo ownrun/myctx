@@ -12,7 +12,7 @@ use myctx_admin::blobs::{
     run_gc_blobs_with_options, run_keys_rotate_gen_reencrypt_encrypted, run_migrate_blobs,
     run_verify_blobs_encrypted, validate_all_referenced_encrypted_stores,
 };
-use myctx_age_keys::{ClassicalKeys, ParsedIdentities};
+use myctx_age_keys::{AgeIdentities, ClassicalKeys};
 use myctx_blobs::maintenance::{
     KeysInitOutcome, RecoverBlobFromStoreOptions, run_keys_init_encrypted,
     run_keys_rotate_gen_init_encrypted, run_recover_blob_from_store,
@@ -153,12 +153,12 @@ fn build_full_config(
     Config::from_toml_and_secrets(&toml, secrets)
 }
 
-fn generate_pq_test_identity() -> Result<(String, String, ParsedIdentities)> {
+fn generate_pq_test_identity() -> Result<(String, String, AgeIdentities)> {
     let id1 = age::pq::Identity::generate();
     let pub1 = id1.to_public().to_string();
     let id1_str = id1.to_string().expose_secret().to_string();
     drop(id1);
-    let parsed_id1 = ParsedIdentities::parse(&id1_str, ClassicalKeys::Refused)?;
+    let parsed_id1 = AgeIdentities::parse(&id1_str, ClassicalKeys::Refused)?;
     Ok((pub1, id1_str, parsed_id1))
 }
 
@@ -168,7 +168,7 @@ async fn init_stores_and_gen2(
     local_enc_name: &StoreName,
     s3_name: &StoreName,
     pub1: &str,
-    parsed_id1: &ParsedIdentities,
+    parsed_id1: &AgeIdentities,
 ) -> Result<(KeysInitOutcome, KeysInitOutcome, KeysInitOutcome)> {
     // 1. Initialize `local_enc` and `myb2` via unified `run_keys_init_encrypted`
     let enc_boot_toml = format!(
@@ -577,7 +577,7 @@ async fn phase_migrate_local_to_enc_and_recover(
     )?;
     let rec_info = Box::pin(run_recover_blob_from_store(
         &stores::maintenance(&enc_g2_cli)?,
-        ParsedIdentities::parse(&ctx.id1_str, ClassicalKeys::Refused)?,
+        AgeIdentities::parse(&ctx.id1_str, ClassicalKeys::Refused)?,
         &RecoverBlobFromStoreOptions {
             blob_id: migrated_blob_id,
             output_path: rec_out.clone(),

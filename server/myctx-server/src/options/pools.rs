@@ -33,7 +33,7 @@ mod tests {
     use std::time::Duration;
 
     use anyhow::Context as _;
-    use myctx_age_keys::{ClassicalKeys, ParsedIdentities, new_identity};
+    use myctx_age_keys::{AgeIdentities, ClassicalKeys, new_identity};
     use myctx_config::RuntimeSecrets;
     use rstest::rstest;
     use secrecy::ExposeSecret as _;
@@ -63,7 +63,7 @@ client_id = "first-client"
     }
 
     /// No value here is the default, so a setting that gets lost on its way changes the result.
-    fn options(server_key: &ParsedIdentities) -> Result<PoolOptions> {
+    fn options(server_key: &AgeIdentities) -> Result<PoolOptions> {
         let mut secrets = RuntimeSecrets::empty_for_db_url(URL);
         secrets.server_key = Some(server_key.clone());
         pool_options(&test_config(
@@ -103,7 +103,7 @@ content_bytes = 70
                     limits_embeddings,
                     limits_files,
                 },
-        } = options(&ParsedIdentities::parse(
+        } = options(&AgeIdentities::parse(
             private.expose_secret(),
             ClassicalKeys::Refused,
         )?)?;
@@ -141,7 +141,7 @@ content_bytes = 70
     #[test]
     fn debug_output_has_no_secret() -> Result<()> {
         let (private, _public) = new_identity()?;
-        let server_key = ParsedIdentities::parse(private.expose_secret(), ClassicalKeys::Refused)?;
+        let server_key = AgeIdentities::parse(private.expose_secret(), ClassicalKeys::Refused)?;
         let shown = format!("{:?}", options(&server_key)?);
         assert!(shown.contains("file_max_connections: 3"), "{shown}");
         ["db-password", private.expose_secret()]

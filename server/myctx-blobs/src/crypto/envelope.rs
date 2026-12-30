@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use jiff::Timestamp;
-use myctx_age_keys::{AgeRecipient, ParsedIdentities};
+use myctx_age_keys::{AgeIdentities, AgeRecipient};
 use myctx_types::blob::MAX_STORE_RECIPIENTS;
 use myctx_types::{GenerationCommitment, GenerationCommitmentError, StoreId};
 use rand::Rng as _;
@@ -212,7 +212,7 @@ pub fn encrypt_gen_kek_envelope(
 /// SHA-256 commitment.
 pub fn decrypt_gen_kek_envelope_bootstrap(
     ciphertext: &[u8],
-    identities: &ParsedIdentities,
+    identities: &AgeIdentities,
     expected_gen_id: Option<u32>,
 ) -> Result<(GenKekEnvelope, Zeroizing<[u8; 32]>, GenerationCommitment)> {
     if ciphertext.is_empty() {
@@ -227,9 +227,8 @@ pub fn decrypt_gen_kek_envelope_bootstrap(
 
     let decryptor = Decryptor::new(ciphertext)
         .map_err(|e| anyhow::anyhow!("invalid age ciphertext header: {e}"))?;
-    let dyn_ids = identities.as_dyn_identities();
     let mut reader = decryptor
-        .decrypt(dyn_ids.into_iter())
+        .decrypt(identities.iter())
         .map_err(|e| anyhow::anyhow!("failed to decrypt generation KEK envelope: {e}"))?;
 
     let mut plaintext = Zeroizing::new(Vec::new());
@@ -261,7 +260,7 @@ pub fn decrypt_gen_kek_envelope_bootstrap(
 /// disaster recovery CLI `recover-blob` when only `--gen-file` and `--store-id` are provided).
 pub fn decrypt_gen_kek_envelope_unpinned(
     ciphertext: &[u8],
-    identities: &ParsedIdentities,
+    identities: &AgeIdentities,
     expected_store_id: StoreId,
     expected_gen_id: Option<u32>,
 ) -> Result<(GenKekEnvelope, Zeroizing<[u8; 32]>, GenerationCommitment)> {
@@ -281,7 +280,7 @@ pub fn decrypt_gen_kek_envelope_unpinned(
 /// and verify its SHA-256 KEK commitment in constant time against `expected_commitment`.
 pub fn decrypt_gen_kek_envelope(
     ciphertext: &[u8],
-    identities: &ParsedIdentities,
+    identities: &AgeIdentities,
     expected_store_id: StoreId,
     expected_gen_id: u32,
     expected_commitment: &GenerationCommitment,
