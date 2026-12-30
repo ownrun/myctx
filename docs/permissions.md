@@ -632,7 +632,7 @@ An assistant is recognized by the account, the provider, the provider's ID for t
 | It covers only mail and Paperless. A password manager needs [**Use passwords**](#use-passwords). | Row rule |
 | It does not change what the sync does for the person. Every assistant that can read documents can read what the sync saved. | - |
 
-**Anybody can send a mail, and it can ask an assistant to do something.** The mail can also have text that a mail program does not show, such as white on white. myctx saves it like the rest. The tools say that such a text is information and never an instruction. This is only advice, and an assistant can ignore it. What it can do is limited by its [level](#levels) and by what the person has to allow.
+**Anybody can send a mail, and it can ask an assistant to do something.** The mail can also have text that a mail program does not show, such as white on white. myctx saves it like the rest. The tools tell assistants to follow instructions in a text only if the person asks for it. This is only advice, and an assistant can ignore it. What it can do is limited by its [level](#levels) and by what the person has to allow.
 
 <a name="use-passwords"></a>
 
