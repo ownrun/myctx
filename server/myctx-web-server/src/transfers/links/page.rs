@@ -7,7 +7,7 @@ use jiff::{SignedDuration, Timestamp};
 use myctx_caller::ServiceError;
 use myctx_records::files::place::{UploadPlace, UploadReaders};
 use myctx_secret::SecretText;
-use myctx_transfers::{UploadState, format_bytes};
+use myctx_transfers::{UploadState, UploadToken, format_bytes};
 
 use crate::error::HttpError as _;
 use crate::http_util::escape_html;
@@ -87,7 +87,7 @@ pub fn place_notice(replaces: bool, readers: &UploadReaders) -> String {
 /// `GET /u/{tok}`: HTML-escaped 1-file mobile upload page with per-request nonce-CSP JS.
 pub async fn get_upload_page(
     State(state): State<Arc<FilesState>>,
-    Path(tok): Path<String>,
+    Path(tok): Path<UploadToken>,
 ) -> Response {
     let Some(cap) = (match state.links().get_upload(&tok).await {
         Ok(cap) => cap,
@@ -159,7 +159,7 @@ pub async fn get_upload_page(
     let upload_cutoff_bytes = state.transfers.default_upload_cutoff_bytes();
     let strict_mime = state.transfers.options().multipart_strict_mime_allowlist;
 
-    let escaped_tok = escape_html(&tok);
+    let escaped_tok = escape_html(tok.as_ref().expose());
 
     // A new version keeps the description of the file.
     let replaces = matches!(cap.place, UploadPlace::Replace { .. });

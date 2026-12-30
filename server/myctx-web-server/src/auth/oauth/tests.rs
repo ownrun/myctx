@@ -163,10 +163,10 @@ async fn slow_anonymous_mcp_body_is_dropped() -> anyhow::Result<()> {
 #[test]
 fn no_text_shows_the_tokens_of_an_invite() {
     let form = InviteAcceptForm {
-        token: Some("secret".to_owned()),
-        csrf: Some("secret".to_owned()),
+        token: Some("secret".into()),
+        csrf: Some("secret".into()),
         provider: None,
     };
-    let text = format!("{form:?} {form}");
+    let text = format!("{form:?}");
     assert!(!text.contains("secret"), "{text}");
 }

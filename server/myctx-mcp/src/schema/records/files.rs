@@ -1,8 +1,8 @@
-use std::fmt;
-
 use jiff::Timestamp;
 use myctx_records::files::{FileContents, FileRow};
+use myctx_secret::SecretText;
 use myctx_types::{AclRole, FileStorageKind, RecordPrefix, RecordUuid, Sha256Hex};
+use nutype::nutype;
 use serde::Serialize;
 
 pub const INLINE_IMAGE_MIME_TYPES: &[&str] =
@@ -127,31 +127,20 @@ pub struct FileLinkInfo {
     pub file: FileDetails,
 }
 
+/// It has the token that opens the file.
+#[nutype(derive(Debug, AsRef))]
+pub struct DownloadHeader(SecretText);
+
 /// Links to the contents, for `file_as: download`.
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 pub struct DownloadInfo {
     /// For a person. Holds no token, so it needs a sign-in and access to the file.
     pub download_url: String,
     /// For programs, with `raw_download_header` until `download_expires_at`.
     pub raw_download_url: String,
-    pub raw_download_header: String,
+    #[serde(serialize_with = "myctx_secret::expose_in_json")]
+    pub raw_download_header: DownloadHeader,
     pub download_expires_at: Timestamp,
-}
-
-/// Leaves out the header, because its token opens the file.
-impl fmt::Debug for DownloadInfo {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("DownloadInfo")
-            .field("download_url", &self.download_url)
-            .field("download_expires_at", &self.download_expires_at)
-            .finish_non_exhaustive()
-    }
-}
-
-impl fmt::Display for DownloadInfo {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Debug::fmt(self, f)
-    }
 }
 
 #[cfg(test)]
@@ -159,14 +148,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn no_text_shows_the_token_of_a_download() {
+    fn only_the_answer_shows_the_token_of_a_download() -> anyhow::Result<()> {
         let info = DownloadInfo {
             download_url: "https://example.com/files/1".to_owned(),
             raw_download_url: "https://example.com/f/raw".to_owned(),
-            raw_download_header: "Authorization: Bearer secret".to_owned(),
+            raw_download_header: DownloadHeader::new("Authorization: Bearer secret".into()),
             download_expires_at: Timestamp::UNIX_EPOCH,
         };
-        let text = format!("{info:?} {info}");
+        let text = format!("{info:?}");
         assert!(!text.contains("secret"), "{text}");
+        let json = serde_json::to_value(&info)?;
+        assert_eq!(json["raw_download_header"], "Authorization: Bearer secret");
+        Ok(())
     }
 }

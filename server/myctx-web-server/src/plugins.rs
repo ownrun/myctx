@@ -21,7 +21,7 @@ use myctx_console_api::plugins::{
 pub use myctx_console_api::plugins::{PluginDefaultsView, PluginView};
 use myctx_identity::WebSessionUser;
 use myctx_plugin_host::Settings;
-use myctx_plugin_host::draft::PluginDraft;
+use myctx_plugin_host::draft::{DraftToken, PluginDraft};
 use myctx_plugin_host::store::{
     PluginAuditActor, PluginAuditMeta, PluginOwner, PluginRecord, delete_plugin_with_audit,
     get_user_plugin, list_user_plugins, toggle_plugin_enabled_with_audit,
@@ -189,15 +189,14 @@ pub fn invalidate_feed_cache(state: &ConsoleState, user_id: UserId) {
 
 async fn get_api_draft(
     State(state): State<Arc<ConsoleState>>,
-    Path(tok): Path<String>,
+    Path(tok): Path<DraftToken>,
     Session(session): Session,
 ) -> ApiResult {
     state
         .plugins
         .as_ref()
         .ok_or_else(plugins_disabled_response)?;
-    match myctx_plugin_host::PluginDraft::consume(&state.connections, session.user_id, &tok).await?
-    {
+    match PluginDraft::consume(&state.connections, session.user_id, &tok).await? {
         Some(draft) => Ok(api_json(
             StatusCode::OK,
             &DraftEnvelope {

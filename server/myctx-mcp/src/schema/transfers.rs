@@ -3,7 +3,9 @@ use std::fmt;
 use base64::Engine as _;
 use jiff::Timestamp;
 use myctx_caller::{ErrorCode, ServiceError};
+use myctx_secret::SecretText;
 use myctx_types::{FileStorageKind, RecordPrefix, RecordUuid, Sha256Hex, VersionUuid};
+use nutype::nutype;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -90,10 +92,16 @@ impl fmt::Debug for UploadFileInput {
     }
 }
 
-#[derive(Serialize)]
+/// Whoever has it can upload.
+#[nutype(derive(Debug, AsRef))]
+pub struct UploadUrl(SecretText);
+
+#[derive(Debug, Serialize)]
 pub struct CreateUploadLinkOutput {
-    pub upload_url: String,
-    pub raw_upload_url: String,
+    #[serde(serialize_with = "myctx_secret::expose_in_json")]
+    pub upload_url: UploadUrl,
+    #[serde(serialize_with = "myctx_secret::expose_in_json")]
+    pub raw_upload_url: UploadUrl,
     pub expires_at: Timestamp,
     pub ttl_secs: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -109,23 +117,6 @@ pub struct CreateUploadLinkOutput {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cannot_see: Option<CannotSeeOutput>,
     pub max_bytes: u64,
-}
-
-/// Leaves out the links, because whoever has one can upload.
-impl fmt::Debug for CreateUploadLinkOutput {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("CreateUploadLinkOutput")
-            .field("expires_at", &self.expires_at)
-            .field("document_id", &self.document_id)
-            .field("replace_file_id", &self.replace_file_id)
-            .finish_non_exhaustive()
-    }
-}
-
-impl fmt::Display for CreateUploadLinkOutput {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Debug::fmt(self, f)
-    }
 }
 
 #[derive(Debug, Serialize)]
@@ -244,10 +235,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn no_text_shows_an_upload_link() {
+    fn only_the_answer_shows_an_upload_link() -> anyhow::Result<()> {
         let output = CreateUploadLinkOutput {
-            upload_url: "https://example.com/u/secret".to_owned(),
-            raw_upload_url: "https://example.com/u/secret/raw".to_owned(),
+            upload_url: UploadUrl::new("https://example.com/u/secret".into()),
+            raw_upload_url: UploadUrl::new("https://example.com/u/secret/raw".into()),
             expires_at: Timestamp::UNIX_EPOCH,
             ttl_secs: 60,
             document_id: None,
@@ -257,7 +248,11 @@ mod tests {
             cannot_see: None,
             max_bytes: 1,
         };
-        let text = format!("{output:?} {output}");
+        let text = format!("{output:?}");
         assert!(!text.contains("secret"), "{text}");
+        let json = serde_json::to_value(&output)?;
+        assert_eq!(json["upload_url"], "https://example.com/u/secret");
+        assert_eq!(json["raw_upload_url"], "https://example.com/u/secret/raw");
+        Ok(())
     }
 }

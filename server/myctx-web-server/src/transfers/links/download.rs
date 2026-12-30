@@ -4,7 +4,7 @@ use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, Method, header};
 use axum::response::Response;
 use myctx_caller::ServiceError;
-use myctx_transfers::DownloadCap;
+use myctx_transfers::{DownloadCap, DownloadToken};
 use myctx_types::VersionUuid;
 
 use super::FilesState;
@@ -24,23 +24,23 @@ pub async fn program_download(
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.split_once(' '))
         .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
-        .map(|(_, token)| token.trim());
+        .map(|(_, token)| DownloadToken::new(token.trim().into()));
     let (Some(token), false) = (token, headers.contains_key(header::ORIGIN)) else {
         return ServiceError::NotAllowed(
             "Send the download token in the Authorization header, without Origin.".to_string(),
         )
         .into_response();
     };
-    match link(&state, token).await {
+    match link(&state, &token).await {
         Ok(cap) => serve_link(&state, cap, &headers, method == Method::HEAD).await,
         Err(err) => err.into_response(),
     }
 }
 
-async fn link(state: &FilesState, tok: &str) -> Result<DownloadCap, ServiceError> {
+async fn link(state: &FilesState, token: &DownloadToken) -> Result<DownloadCap, ServiceError> {
     state
         .links()
-        .get_download(tok)
+        .get_download(token)
         .await?
         .ok_or_else(|| ServiceError::NotFound("Download link is invalid or expired.".to_string()))
 }

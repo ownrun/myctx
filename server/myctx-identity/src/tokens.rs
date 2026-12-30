@@ -1,4 +1,4 @@
-//! The secrets of a sign-in and of a session in the browser.
+//! The secrets of an invite, of a sign-in and of a session in the browser.
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -53,6 +53,22 @@ fn with_prefix(prefix: &str, value: &str) -> Option<SecretText> {
     value.starts_with(prefix).then(|| value.into())
 }
 
+/// The part of an invite link that lets the first one who opens it sign in as the invited person. The database has its
+/// hash.
+#[nutype(constructor(visibility = private), derive(Debug, AsRef))]
+pub struct InviteToken(SecretText);
+
+impl InviteToken {
+    /// What a request sends in the address or in a form. `None` if it is empty.
+    pub fn from_request(value: &str) -> Option<Self> {
+        not_empty(value).map(Self::new)
+    }
+
+    pub(crate) fn hash(&self) -> TokenHash {
+        TokenHash::of(self.as_ref().expose())
+    }
+}
+
 /// Makes a [`CsrfToken`]. The database keeps the one of each session.
 #[nutype(constructor(visibility = pub(crate)), derive(Debug, AsRef))]
 pub struct CsrfSecret(SecretKey<32>);
@@ -74,9 +90,13 @@ pub struct CsrfToken(SecretText);
 impl CsrfToken {
     /// What a request sends in a header, a form or a cookie. `None` if it is empty.
     pub fn from_request(value: &str) -> Option<Self> {
-        let value = value.trim();
-        (!value.is_empty()).then(|| Self::new(value.into()))
+        not_empty(value).map(Self::new)
     }
+}
+
+fn not_empty(value: &str) -> Option<SecretText> {
+    let value = value.trim();
+    (!value.is_empty()).then(|| value.into())
 }
 
 /// The provider repeats it in its answer, which shows that the answer belongs to this sign-in.
@@ -121,6 +141,14 @@ mod tests {
         assert_eq!(cookie.hash(), token.hash());
         assert!(SessionToken::from_cookie(text).is_none());
         assert!(AuthTxToken::from_cookie(SessionToken::generate().as_ref().expose()).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn an_empty_text_is_no_token_of_an_invite() -> Result<()> {
+        assert!(InviteToken::from_request("  ").is_none());
+        let token = InviteToken::from_request(" abc ").context("a token")?;
+        assert_eq!(token.hash(), TokenHash::of("abc"));
         Ok(())
     }
 

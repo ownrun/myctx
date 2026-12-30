@@ -27,6 +27,7 @@ use super::types::{
     compute_multipart_framing, is_definite_business_rejection, load_completed_parts, parse_place,
     parse_session_row,
 };
+use crate::capability::UploadToken;
 use crate::error::{UploadError, UploadErrorCode};
 use crate::security::extract_and_validate_filename;
 use crate::upload::commit_multipart_upload;
@@ -37,10 +38,10 @@ impl FileTransfers {
     /// enforces `expires_at > now()`, and verifies the user is still enabled in `mcp.users_ro`.
     pub async fn authenticate_capability_session(
         &self,
-        tok: &str,
+        tok: &UploadToken,
         upload_id: UploadUuid,
     ) -> Result<MultipartCaller, ServiceError> {
-        let provided_hash = TokenHash::of(tok);
+        let provided_hash = tok.hash();
         let row = sqlx::query(
             "SELECT
                user_id,
@@ -196,7 +197,7 @@ impl FileTransfers {
     /// Recover the open session by digest, then repeat normal session authorization.
     pub(crate) async fn resume_link_init(
         &self,
-        token: &str,
+        token: &UploadToken,
         declaration: [u8; 32],
     ) -> Result<MultipartInitResponse, UploadError> {
         let row = sqlx::query(
@@ -204,7 +205,7 @@ impl FileTransfers {
            WHERE capability_token_hash=$1 AND status<>'aborted'
              ORDER BY created_at DESC LIMIT 1",
         )
-        .bind(TokenHash::of(token).to_bytes())
+        .bind(token.hash().to_bytes())
         .fetch_optional(self.pools.system())
         .await?;
         let row =
