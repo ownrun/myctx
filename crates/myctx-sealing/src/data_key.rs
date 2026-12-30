@@ -18,13 +18,13 @@ pub struct SealError;
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum OpenError {
-    #[error("the value was encrypted with database key {value}, but the server has key {server}")]
+    #[error("the value was encrypted with data key {value}, but the server has key {server}")]
     OtherKey { value: KeyId, server: KeyId },
     #[error("the encrypted value is damaged or belongs to another place")]
     Damaged,
 }
 
-/// The random bytes that a [`DatabaseKey`] is made from. They never leave this crate unsealed.
+/// The random bytes that a [`DataKey`] is made from. They never leave this crate unsealed.
 #[nutype(constructor(visibility = pub(crate)), derive(Debug, AsRef))]
 pub(crate) struct KeyBytes(SecretKey<32>);
 
@@ -43,7 +43,7 @@ pub(crate) fn derive_key(
     key.try_into().map_err(|_same_length| InvalidLength)
 }
 
-/// Names a database key. It says nothing about the key itself.
+/// Names a data key. It says nothing about the key itself.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct KeyId([u8; ID_BYTES]);
 
@@ -75,24 +75,25 @@ pub struct LoginPlace<'a> {
 ///
 /// The same text at the same place always gives the same encrypted value, because the nonce comes from the text and
 /// a key of its own. So PostgreSQL sees that a save changed nothing, and no random number can be used twice.
-pub struct DatabaseKey {
+pub struct DataKey {
     id: KeyId,
     encryption_key: EncryptionKey,
     nonce_key: NonceKey,
 }
 
-impl fmt::Debug for DatabaseKey {
+impl fmt::Debug for DataKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("DatabaseKey").field(&self.id).finish()
+        f.debug_tuple("DataKey").field(&self.id).finish()
     }
 }
 
-impl DatabaseKey {
+impl DataKey {
     /// Only [`SealedKey`](crate::SealedKey) makes and opens keys.
     pub(crate) fn new(key: &KeyBytes) -> Result<Self, InvalidLength> {
         key.as_ref().expose_to(|key| {
             let derived = Hkdf::<Sha256>::new(None, key);
             let mut id = [0; ID_BYTES];
+            // The earlier name of the key. Saved values open only with it.
             derived.expand(b"myctx:database-key:id", &mut id)?;
             Ok(Self {
                 id: KeyId(id),
@@ -273,14 +274,14 @@ mod tests {
         ))?)
     }
 
-    fn database_key(byte: u8) -> Result<DatabaseKey> {
+    fn data_key(byte: u8) -> Result<DataKey> {
         let bytes = KeyBytes::new(vec![byte; 32].try_into()?);
-        Ok(DatabaseKey::new(&bytes)?)
+        Ok(DataKey::new(&bytes)?)
     }
 
     #[test]
     fn a_text_opens_only_with_its_key_at_its_record() -> Result<()> {
-        let key = database_key(7)?;
+        let key = data_key(7)?;
         let sealed = key.seal_text(record('1')?, &"The door code is DEMO-42".parse()?)?;
         assert_eq!(
             key.open_text(record('1')?, &sealed)?.as_ref().expose(),
@@ -290,7 +291,7 @@ mod tests {
             key.open_text(record('2')?, &sealed),
             Err(OpenError::Damaged)
         );
-        let other = database_key(8)?;
+        let other = data_key(8)?;
         assert_eq!(
             other.open_text(record('1')?, &sealed),
             Err(OpenError::OtherKey {
@@ -303,7 +304,7 @@ mod tests {
 
     #[test]
     fn a_changed_byte_is_noticed_everywhere() -> Result<()> {
-        let key = database_key(7)?;
+        let key = data_key(7)?;
         let sealed = key.seal_text(record('1')?, &"DEMO".parse()?)?;
         (1..sealed.as_bytes().len()).try_for_each(|at| {
             let mut bytes = sealed.as_bytes().to_vec();
@@ -321,7 +322,7 @@ mod tests {
 
     #[test]
     fn the_text_of_a_record_does_not_open_as_an_upload() -> Result<()> {
-        let key = database_key(7)?;
+        let key = data_key(7)?;
         let record = record('1')?;
         let file = VersionUuid::from_non_nil(record.into_uuid())?;
         let text = key.seal_text(record, &"DEMO".parse()?)?;
@@ -334,7 +335,7 @@ mod tests {
 
     #[test]
     fn what_is_no_text_of_a_record_is_damaged() -> Result<()> {
-        let key = database_key(7)?;
+        let key = data_key(7)?;
         let sealed = key.seal(&text_place(record('1')?), b"a\0b")?;
         assert_eq!(
             key.open_text(record('1')?, &sealed),
@@ -346,7 +347,7 @@ mod tests {
     /// PostgreSQL compares encrypted texts of one record to see whether a save changed something.
     #[test]
     fn the_same_text_looks_the_same_only_in_one_record() -> Result<()> {
-        let key = database_key(7)?;
+        let key = data_key(7)?;
         let sealed = key.seal_text(record('1')?, &"DEMO".parse()?)?;
         assert_eq!(key.seal_text(record('1')?, &"DEMO".parse()?)?, sealed);
         assert_ne!(key.seal_text(record('1')?, &"DEMO!".parse()?)?, sealed);
@@ -366,7 +367,7 @@ mod tests {
 
     #[test]
     fn a_login_opens_only_for_its_plugin_owner_and_server() -> Result<()> {
-        let key = database_key(7)?;
+        let key = data_key(7)?;
         let place = LoginPlace {
             plugin: PluginUuid::parse("01a2d000-0000-7000-8000-000000000051")?,
             owner: UserId::parse("01a2d000-0000-7000-8000-000000000001")?,
@@ -399,7 +400,7 @@ mod tests {
     /// Stored values must open after every change of this file.
     #[test]
     fn the_format_stays_the_same() -> Result<()> {
-        let key = database_key(7)?;
+        let key = data_key(7)?;
         assert_eq!(key.id().to_string(), "2894b141ad2818b2");
         assert_eq!(
             hex::encode(key.seal_text(record('1')?, &"DEMO".parse()?)?.as_bytes()),
@@ -452,7 +453,7 @@ mod tests {
 
     #[test]
     fn a_part_of_a_plugin_opens_only_as_itself() -> Result<()> {
-        let key = database_key(7)?;
+        let key = data_key(7)?;
         let at = |part| -> Result<LoginPlace<'_>> {
             Ok(LoginPlace {
                 plugin: PluginUuid::parse("01a2d000-0000-7000-8000-000000000051")?,

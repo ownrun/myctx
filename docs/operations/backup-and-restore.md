@@ -187,7 +187,7 @@ When everything works, run `DROP DATABASE context_empty` as `postgres`.
 ### 2.3 Before starting myctx
 
 - **Keys and S3:** Restore matching S3 objects and dated `keys/` snapshots; verify envelopes against `config.toml` ([Storage operations](storage.md)). `min_next_gen` must exceed every generation ID ever issued, even ones retired after the snapshot; never lower it. Reconcile unfinished S3 uploads as database owner: `myctx keys --store STORE drain-uploads --all-gens`.
-- **Sensitive records:** `myctx db key show` must open the key of the database. If the server key is gone, [use the recovery key](secrets.md#lost-server-key). An encrypted file store [needs it too](storage.md#recover-a-lost-server-identity).
+- **Sensitive records:** `myctx db key show` must open the data key. If the server key is gone, [use the recovery key](secrets.md#lost-server-key). An encrypted file store [needs it too](storage.md#recover-a-lost-server-identity).
 - **Embeddings:** Keep `[embeddings]` disabled during drills so nothing reaches an external encoder; review [enrollments](search.md#manage-enrollment) before re-enabling.
 
 <a name="test-access"></a>

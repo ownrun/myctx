@@ -3,7 +3,7 @@ name = "myctx-db"
 version = { workspace = true }
 edition = { workspace = true }
 license = { workspace = true }
-description = "PostgreSQL pools and transactions, the database key, row decoding and error mapping for myctx"
+description = "PostgreSQL pools and transactions, the data key, row decoding and error mapping for myctx"
 
 [dependencies]
 anyhow = { workspace = true }

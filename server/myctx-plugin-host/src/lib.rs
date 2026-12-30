@@ -2,7 +2,7 @@
 //!
 //! Never knows: Any single system.
 //!
-//! A connection belongs to one person and has settings and a login. The login is encrypted with the database key, and
+//! A connection belongs to one person and has settings and a login. The login is encrypted with the data key, and
 //! opens only for the same connection, person and server. A plugin gets it for one call and saves nothing itself. This
 //! crate saves what the plugin returns.
 

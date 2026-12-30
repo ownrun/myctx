@@ -7,7 +7,7 @@ use myctx_hidden_text::mark_hidden;
 use myctx_plugin_host::Plugins;
 use myctx_schema::{MIGRATOR, Secrets, check_version};
 use myctx_schema_tests::{
-    TestDatabase, begin_role_tx, describe, exclusive, isolated, new_database_key,
+    TestDatabase, begin_role_tx, describe, exclusive, isolated, new_data_key,
 };
 use myctx_sealing::SealedValue;
 use myctx_types::RecordUuid;
@@ -553,7 +553,7 @@ async fn an_upgrade_remembers_the_mails_of_the_imports() -> Result<()> {
     isolated(async |db| {
         db.prepare().await?;
         myctx_schema::revert(PgConnection::connect(&db.owner_url).await?, BEFORE).await?;
-        let (sealed_key, key, server_key) = new_database_key()?;
+        let (sealed_key, key, server_key) = new_data_key()?;
         let name = |n: u128| RecordUuid::from_non_nil(Uuid::from_u128(n));
         let mail = |n: u8| format!("email:{}:{}", "a".repeat(32), n.to_string().repeat(24));
         let list = |mails: &[u8]| {
@@ -639,7 +639,7 @@ async fn an_upgrade_remembers_the_mails_of_the_imports() -> Result<()> {
         assert!(!started, "changed something before it refused");
 
         let secrets = Secrets {
-            database_key: Some(sealed_key.open(&server_key)?.key),
+            data_key: Some(sealed_key.open(&server_key)?.key),
             ..Secrets::default()
         };
         myctx_schema::migrate(PgConnection::connect(&db.owner_url).await?, &secrets).await?;

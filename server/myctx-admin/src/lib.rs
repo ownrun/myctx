@@ -9,8 +9,8 @@
 
 pub mod auth;
 pub mod blobs;
+mod data_key;
 pub mod database;
-mod database_key;
 pub mod embedding_models;
 pub mod embeddings;
 pub mod gc;

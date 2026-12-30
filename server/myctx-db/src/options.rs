@@ -36,7 +36,7 @@ pub struct PoolOptions {
     pub statement_timeout: Duration,
     /// The same for a transaction with a file.
     pub file_statement_timeout: Duration,
-    /// The private `age` key that opens the key of the database.
+    /// The private `age` key that opens the data key.
     pub server_key: Option<AgeIdentities>,
     pub quotas: QuotaOptions,
 }

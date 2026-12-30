@@ -8,8 +8,8 @@ use std::process::Command;
 use anyhow::{Context, Result};
 use myctx_age_keys::AgeIdentities;
 use myctx_schema::{OldLogin, OpenField, SecretField, Secrets};
-use myctx_schema_tests::{TestDatabase, describe, exclusive, new_database_key};
-use myctx_sealing::{DatabaseKey, LoginPlace, SealedKey, SealedValue};
+use myctx_schema_tests::{TestDatabase, describe, exclusive, new_data_key};
+use myctx_sealing::{DataKey, LoginPlace, SealedKey, SealedValue};
 use myctx_types::{PluginUuid, RecordUuid, UserId};
 use rstest::rstest;
 use sqlx::types::Uuid;
@@ -104,7 +104,7 @@ fn login_place(old: &OldLogin) -> Result<LoginPlace<'static>> {
 }
 
 /// Encrypts the bytes that the old column has, instead of decrypting them first.
-fn seal_login(key: &DatabaseKey, old: &OldLogin) -> Result<SealedValue> {
+fn seal_login(key: &DataKey, old: &OldLogin) -> Result<SealedValue> {
     Ok(key.seal_login(&login_place(old)?, &old.credentials_enc.as_slice().into())?)
 }
 
@@ -160,12 +160,12 @@ async fn upgrade(db: &TestDatabase) -> Result<AgeIdentities> {
             .cloned()
             .context("the value, name and document do not belong together")
     };
-    let (sealed, key, server_key) = new_database_key()?;
+    let (sealed, key, server_key) = new_data_key()?;
     let secrets = Secrets {
         open_field: Some(&open),
         seal_login: Some(&seal_login),
         new_key: Some((sealed, key)),
-        database_key: None,
+        data_key: None,
     };
     myctx_schema::migrate(PgConnection::connect(&db.owner_url).await?, &secrets).await?;
     Ok(server_key)
@@ -228,12 +228,12 @@ async fn an_upgrade_without_the_values_of_the_fields_changes_nothing() -> Result
         ];
         for (open_field, reason) in attempts {
             let conn = PgConnection::connect(&db.owner_url).await?;
-            let (sealed, key, _) = new_database_key()?;
+            let (sealed, key, _) = new_data_key()?;
             let secrets = Secrets {
                 open_field,
                 seal_login: Some(&seal_login),
                 new_key: Some((sealed, key)),
-                database_key: None,
+                data_key: None,
             };
             let error = myctx_schema::migrate(conn, &secrets)
                 .await

@@ -7,7 +7,7 @@ use jiff::Timestamp;
 use myctx_caller::{Caller, ServiceError};
 use myctx_db::db::DbPools;
 use myctx_records::files::place::UploadPlace;
-use myctx_schema_tests::{isolated, new_database_key};
+use myctx_schema_tests::{isolated, new_data_key};
 use myctx_transfers::options::FileOptions;
 use myctx_transfers::{FileLinks, MintUploadRequest};
 use myctx_types::{
@@ -165,7 +165,7 @@ async fn upload_links_validate_metadata_and_limit_scopes() -> Result<()> {
 #[ignore = "requires disposable PostgreSQL 18"]
 async fn a_link_for_a_sensitive_file_keeps_its_description_encrypted() -> Result<()> {
     isolated(async |db| {
-        let (_, key, _) = new_database_key()?;
+        let (_, key, _) = new_data_key()?;
         let pools = replica(&db.prepare().await?).await?.with_keys(key.into());
         let alice_id = UserId::from_non_nil(db.create_user("alice").await?)?;
         let options = options();

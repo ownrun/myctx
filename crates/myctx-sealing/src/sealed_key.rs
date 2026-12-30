@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use zeroize::Zeroizing;
 
-use crate::database_key::{DatabaseKey, KeyBytes, derive_key};
+use crate::data_key::{DataKey, KeyBytes, derive_key};
 
 const FORMAT: u32 = 1;
 /// Far more than a sealed key needs.
@@ -21,14 +21,14 @@ const MAX_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, thiserror::Error)]
 pub enum SealedKeyError {
-    #[error("the database key was not sealed by a server with this server key")]
+    #[error("the data key was not sealed by a server with this server key")]
     OtherServer,
-    #[error("this key cannot open the database key")]
+    #[error("this key cannot open the data key")]
     CannotOpen(#[source] DecryptError),
     /// Has no cause if it is too long, or if the contents are wrong: that error can repeat a part of the key.
-    #[error("the sealed database key is damaged")]
+    #[error("the sealed data key is damaged")]
     Damaged(#[source] Option<DecryptError>),
-    #[error("the sealed database key has format {0}, which this version does not know")]
+    #[error("the sealed data key has format {0}, which this version does not know")]
     UnknownFormat(u32),
     #[error("this is the server key, not the recovery key")]
     NotRecoveryKey,
@@ -38,13 +38,13 @@ pub enum SealedKeyError {
     ServerKeys(usize),
     #[error(transparent)]
     Recipient(#[from] AgeRecipientError),
-    #[error("failed to seal the database key")]
+    #[error("failed to seal the data key")]
     Seal(#[from] EncryptError),
     #[error("failed to derive a key")]
     Derive(#[from] InvalidLength),
 }
 
-/// The database key as the database holds it.
+/// The data key as the database holds it.
 #[derive(Debug)]
 pub struct SealedKey {
     /// An `age` file for the server key and the recovery key.
@@ -54,10 +54,10 @@ pub struct SealedKey {
     pub proof: Vec<u8>,
 }
 
-/// The database key, and what it says about itself. Only someone who can open it can read this.
+/// The data key, and what it says about itself. Only someone who can open it can read this.
 #[derive(Debug)]
 pub struct OpenedKey {
-    pub key: DatabaseKey,
+    pub key: DataKey,
     pub created_at: Timestamp,
     /// The server key, and the recovery key at the end.
     pub recipients: Vec<AgeRecipient>,
@@ -85,11 +85,11 @@ struct Contents {
 }
 
 impl SealedKey {
-    /// Make a new random database key, which the server key and the recovery key open.
+    /// Make a new random data key, which the server key and the recovery key open.
     pub fn generate(
         server: &AgeIdentities,
         recovery: &AgeRecipient,
-    ) -> Result<(Self, DatabaseKey), SealedKeyError> {
+    ) -> Result<(Self, DataKey), SealedKeyError> {
         let bytes = KeyBytes::new(SecretKey::generate());
         let (sealed, opened) = Self::seal(&bytes, Timestamp::now(), server, recovery)?;
         Ok((sealed, opened.key))
@@ -154,7 +154,7 @@ impl SealedKey {
             .map(KeyBytes::new)
             .ok_or(SealedKeyError::Damaged(None))?;
         Ok(OpenedKey {
-            key: DatabaseKey::new(&bytes)?,
+            key: DataKey::new(&bytes)?,
             created_at,
             recipients,
             bytes,

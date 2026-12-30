@@ -827,7 +827,7 @@ for them, and does the upgrade. **These parts are only proposed and come later.*
 what must be settled before it is built:
 
 - [A new installation makes its server key](#server-key-by-default)
-- A [new database key](#new-database-key) after a leak
+- A [new data key](#new-data-key) after a leak
 - The [key keeper](#key-keeper)
 - The page that [makes the recovery key](#make-the-recovery-key)
 
@@ -892,11 +892,11 @@ method that [encrypted file stores](0003-blob-encryption.md) have today, now als
 ```mermaid
 flowchart LR
     accTitle: Keys for sensitive texts, logins and files
-    accDescr: The server key and the recovery key each open two data keys. The database key opens sensitive texts and logins, and the files key opens files.
+    accDescr: The server key and the recovery key each open the data key and the files key. The data key opens sensitive texts and logins, and the files key opens files.
     SK["Server key<br/>on the server"]
     RK["Recovery key<br/>offline, with a person"]
-    subgraph sealed["Data keys, sealed for both"]
-        D["Database key"]
+    subgraph sealed["Sealed for both"]
+        D["Data key"]
         G["Files key"]
     end
     SK --> D & G
@@ -916,10 +916,10 @@ flowchart LR
 | --- | --- | --- |
 | Server key | `age` identity, MLKEM768-X25519 | A file on the server, or [handed over](#key-keeper) after each start. Never in the database or a backup |
 | Recovery key | `age` identity, MLKEM768-X25519 | With the person, in two places. The server has only its public half |
-| Database key | 32 random bytes. The key for encryption and the one for nonces are made from it | In the database, sealed for the server key and the recovery key |
+| Data key | 32 random bytes. The key for encryption and the one for nonces are made from it | In the database, sealed for the server key and the recovery key |
 | Files key | 32 random bytes | In the file store, sealed in the same way, as today |
 
-- **`age` only seals the data keys, and XChaCha20-Poly1305 encrypts the data.** myctx uses no other encryption for
+- **`age` only seals the data key and the files keys, and XChaCha20-Poly1305 encrypts the data.** myctx uses no other encryption for
   data of its own. `age` cannot bind a text to its record, and it would add some kilobytes to every value.
 - **One files key covers a whole store.** It opens the key that each file has of its own. The
   [storage guide](../operations/storage.md) and the commands call it the generation key, because a new
@@ -932,40 +932,40 @@ flowchart LR
   only when it is needed. Now this is a command, `myctx db key test`, and the guide asks for it. The
   [page](#make-the-recovery-key) will require it before the first record can be sensitive.
 - Someone with an encrypted file store can use the same two keys.
-- **The server proves that it sealed the database key.** Beside the sealed key is a proof that only the server key can
+- **The server proves that it sealed the data key.** Beside the sealed key is a proof that only the server key can
   make, and the server refuses a sealed key without it. So nobody who can write to the database can put in a key of
   their own. The proof does not say that a sealed key is the newest one. **So whenever the recovery key or the database
   key is replaced, the server key is replaced too, and the server keeps only the new one.** Otherwise someone could put
-  back the old row, and the server would accept it: with a leaked database key in it, or sealed for the old recovery
+  back the old row, and the server would accept it: with a leaked data key in it, or sealed for the old recovery
   key, so that the new one does not open the next backup. Everything stays in one row, and no setting has to match it.
   File stores keep the commitments in their settings, as today. With only the recovery key there is nothing to check the
   proof with, so after a lost server key the person has to trust the backup that they restore.
-- The sealed database key lists inside for whom it is sealed. Otherwise nobody can see from outside whether the recovery
+- The sealed data key lists inside for whom it is sealed. Otherwise nobody can see from outside whether the recovery
   key can open it. File stores get the same later.
 - **Texts and logins share one key.** A password and a passport number need the same protection, and the same
   server opens both. A second key would help only if logins were used by a separate process that cannot open
   texts. The worker already is a process of its own that uses logins, and the [key keeper](#key-keeper) can limit what
   each process opens without a second key. The price of one key: after a leak, texts and logins are both encrypted
   again. Each value names its key, so this can change later.
-- `myctx db key new` makes the server key and the recovery key, before the upgrade. The upgrade makes the database key.
+- `myctx db key new` makes the server key and the recovery key, before the upgrade. The upgrade makes the data key.
 - The keys of today are not needed after the upgrade. Old fields and all logins, also of sources that are
-  turned off, are encrypted again with the database key. If a login cannot be opened, the upgrade names the source,
+  turned off, are encrypted again with the data key. If a login cannot be opened, the upgrade names the source,
   stops and changes nothing. The person deletes that source in the old version and connects it again afterwards.
   Backups from before the upgrade still need the old keys.
 
 | What happened | What to do | Data afterwards |
 | --- | --- | --- |
-| Server key lost | Make a new one and seal the data keys again with the recovery key: `myctx db key reseal --recovery-key-file` for the database, and [another command for each encrypted file store](../operations/storage.md#recover-a-lost-server-identity) | Readable |
-| Recovery key lost | Make a new one and a new server key, seal the data keys again, also in every encrypted file store, and make a new backup | Readable. Older backups can be opened only with the server key of their time |
+| Server key lost | Make a new one and seal the data key and the files keys again with the recovery key: `myctx db key reseal --recovery-key-file` for the database, and [another command for each encrypted file store](../operations/storage.md#recover-a-lost-server-identity) | Readable |
+| Recovery key lost | Make a new one and a new server key, seal the data key and the files key of every encrypted file store again, and make a new backup | Readable. Older backups can be opened only with the server key of their time |
 | Both lost | Nothing helps | Sensitive texts, logins and encrypted files are lost |
-| One of them leaked | Replace it, and the server key in any case. Make new data keys and encrypt the data again, [also in every file store](../operations/storage.md#respond-to-a-key-compromise). Change the passwords. Make a new backup and test it, and only then delete the old ones | Readable. Copies that were already taken stay open. In the first version, later ones too |
+| One of them leaked | Replace it, and the server key in any case. Make a new data key and new files keys, and encrypt the data again, [also in every file store](../operations/storage.md#respond-to-a-key-compromise). Change the passwords. Make a new backup and test it, and only then delete the old ones | Readable. Copies that were already taken stay open. In the first version, later ones too |
 
-- **The first version cannot make a new database key.** After a leak, the person makes a new server key, and a new
-  recovery key if that one leaked, and seals the database key for them. Then they change the passwords, make and test
-  a new backup, and delete the old ones. **That does not lock a thief out.** The database key stays
+- **The first version cannot make a new data key.** After a leak, the person makes a new server key, and a new
+  recovery key if that one leaked, and seals the data key for them. Then they change the passwords, make and test
+  a new backup, and delete the old ones. **That does not lock a thief out.** The data key stays
   the same, so whoever opened it once, with a stolen key and a copy of the database, can open every copy, also a later
   one with the changed passwords in it. The guide must say so.
-- A backup from before a leak brings the leaked data keys back, and only the old server key or the recovery key of
+- A backup from before a leak brings the leaked keys back, and only the old server key or the recovery key of
   that time opens them. After restoring one, they are replaced again.
 
 <a name="server-key-by-default"></a>
@@ -983,7 +983,7 @@ itself, and only the first sensitive record should need a recovery key.**
 | The server key and the recovery key | Work | Work |
 
 - **Why the two differ.** If the server key is lost and there is no recovery key, everything that was encrypted is lost.
-  People can enter a login again, but nothing brings back a text. So the database key may be sealed for the server key
+  People can enter a login again, but nothing brings back a text. So the data key may be sealed for the server key
   alone, but then it encrypts only logins.
 - **Who makes the server key.** `myctx db bootstrap` or `myctx db migrate`, if the settings name a file for it and there
   is none. The container setups keep that file in a volume of its own, apart from the database, the files and their
@@ -991,9 +991,9 @@ itself, and only the first sensitive record should need a recovery key.**
 - **A lost server key is not replaced silently.** If the database already has a key, the setup makes no new server key
   and says what is missing.
 - **The recovery key can come later.** The person sets its public half, and the next `myctx db migrate` seals the same
-  database key for it too. In the container setups that run `myctx db bootstrap` at each start, a new start is enough.
+  data key for it too. In the container setups that run `myctx db bootstrap` at each start, a new start is enough.
 - **Adding the first recovery key does not replace the server key.** So someone who can write to the database could put
-  back the row from before. The database key in it is the same, so they learn nothing. At its next start the server sees
+  back the row from before. The data key in it is the same, so they learn nothing. At its next start the server sees
   that the recovery key is missing, refuses new sensitive texts and says so in its log. The next `myctx db migrate` adds
   the recovery key again. Replacing one recovery key by another still needs a new server key.
 - **Mail and Paperless are on if the database has a key.** Nobody has to turn them on in the settings any more.
@@ -1001,9 +1001,9 @@ itself, and only the first sensitive record should need a recovery key.**
 - **The upgrade of old secret fields and secret files still needs both keys,** because they become sensitive.
 
 If the server key is lost before there was a recovery key, only the logins are lost. The person removes them together
-with the database key, the setup makes new keys, and people connect their services again. Imported documents stay.
+with the data key, the setup makes new keys, and people connect their services again. Imported documents stay.
 
-This replaces two sentences of this section: that a database key cannot be made without a recovery key
+This replaces two sentences of this section: that a data key cannot be made without a recovery key
 ([8.4](#three-things)), and that `myctx db key new` always makes the server key. Not chosen:
 
 - **Asking for the recovery key during the setup.** Many people would skip it or save it on the server, and mail does
@@ -1012,15 +1012,15 @@ This replaces two sentences of this section: that a database key cannot be made 
 - **Allowing sensitive records with only the server key.** One lost volume would lose the texts for good.
 
 To test: several setup jobs at the same time make one key. A login can be saved without a recovery key, and nothing can
-become sensitive. A recovery key that is added later opens the same database key. A lost server key is not replaced
+become sensitive. A recovery key that is added later opens the same data key. A lost server key is not replaced
 while the database has a key.
 
-<a name="new-database-key"></a>
+<a name="new-data-key"></a>
 
-#### A new database key
+#### A new data key
 
 **Proposed.** Everything that writes is stopped: the server, the worker and the admin commands. A command makes a new
-database key, always for a new server key. It encrypts again: all texts and versions, all logins, and the descriptions
+data key, always for a new server key. It encrypts again: all texts and versions, all logins, and the descriptions
 in unfinished uploads and upload links. The old key is removed only after everything was opened with the new one. The
 person makes and tests a new backup before they delete the old ones.
 
@@ -1042,19 +1042,19 @@ it over a local socket.
 ```mermaid
 flowchart LR
     accTitle: The key keeper
-    accDescr: The server key comes from a file or from the command myctx keys unlock. The key keeper opens the data keys with it and keeps them in memory. The web part asks the key keeper to open one text, login or file key at a time.
-    F["Key file"] --> K["Key keeper<br/>data keys in memory"]
+    accDescr: The server key comes from a file or from the command myctx keys unlock. The key keeper opens the data key and the files keys with it and keeps them in memory. The web part asks the key keeper to open one text, login or file key at a time.
+    F["Key file"] --> K["Key keeper<br/>data key and files keys in memory"]
     U["myctx keys unlock"] --> K
     W["Web part<br/>no keys"] -- "open one text" --> K
 ```
 
-- It encrypts or opens one text, one login, or the key of one file. It never gives out the database key or a files key.
+- It encrypts or opens one text, one login, or the key of one file. It never gives out the data key or a files key.
   The key of a single file does leave it, and opens every copy of that file.
 - It writes a log without texts, and limits how much can be opened in a minute. **So someone who takes over the web part
-  cannot take everything at once, and cannot take a data key away.** They can still ask for texts slowly, and they see
+  cannot take everything at once, and cannot take the data key or a files key away.** They can still ask for texts slowly, and they see
   everything that people save or open in that time.
 - It does not check who may read a record. PostgreSQL does that before, as for every read.
-- It reads the server key once, opens the data keys and wipes the server key from memory.
+- It reads the server key once, opens the data key and the files keys, and wipes the server key from memory.
 - **The server key comes in one of two ways:** from a file at the start, or later from `myctx keys unlock`, which
   reads it from its input. With the second, the disk of the server holds no key. Another machine or a person brings it
   after each start. myctx does not fetch it, because the login for that would be on the same disk.
@@ -1087,7 +1087,7 @@ public half. But people should not need another program or a terminal for this. 
    one.
 2. The page behind the link makes the recovery key in the browser, also on a phone. The person saves it as a
    file or in a password manager, and prints it. It is one line of text.
-3. The server gets only the public half, and seals the data keys for it.
+3. The server gets only the public half, and seals the data key and the files keys for it.
 4. The page asks for the saved key again and opens the sealed keys with it, still in the browser. Only when that worked,
    the new key counts, and records can be sensitive. Until then, an earlier recovery key keeps working.
 
@@ -1108,7 +1108,7 @@ public half. But people should not need another program or a terminal for this. 
 password. Ordinary texts are readable in a dump, so the backup must be encrypted. The
 [guide](../operations/backup-and-restore.md) says what an empty server needs:
 
-- the database, which holds the sealed database key
+- the database, which holds the sealed data key
 - the settings, which hold the commitments of the file stores
 - the files of all stores, together with their sealed keys
 - the data of the bundled sign-in and its key
@@ -1139,7 +1139,7 @@ and unused space in its files, until they are written over. **A password that le
 
 A lost note is worse than a readable one. **Encryption is not released without all three.** All of them are there.
 
-1. **The recovery is tested, not assumed.** A database key cannot be made without a recovery key, and `myctx db key show`
+1. **The recovery is tested, not assumed.** A data key cannot be made without a recovery key, and `myctx db key show`
    lists the public halves to compare with the paper copy. `myctx doctor` does the same later for file stores. Neither
    can know whether the person still has their key, so the guide asks them to test it regularly. A restore on an empty
    server is part of the tests.
@@ -1186,13 +1186,13 @@ server can then encrypt the texts again with new keys. Old backups would still o
 - With only the recovery key and a backup, an empty server works again, with its files and sign-in. With only the
   recovery key and a dump, a sensitive text and a login can be read. With only the dump, neither.
 - The private half of the recovery key is in no request to the server.
-- The web part cannot get a data key from the key keeper, and too many requests are refused.
+- The web part cannot get the data key or a files key from the key keeper, and too many requests are refused.
 - With the key keeper and without the server key, myctx starts, ordinary texts work, and nothing sensitive is saved.
   After `myctx keys unlock` everything works. Without both, myctx does not start.
 - The worker cannot make a request to the key keeper that it does not need. A record with more versions than the limit
   can still become sensitive and ordinary.
-- A new database key that is interrupted at any step leaves every text and login readable for the server.
-- A sealed database key without the right proof is refused, also the one from before a new database key. So is a files
+- A new data key that is interrupted at any step leaves every text and login readable for the server.
+- A sealed data key without the right proof is refused, also the one from before a new data key. So is a files
   key that does not match its commitment.
-- After a lost server key, a new one opens everything. After a leak, the old data keys open nothing new.
+- After a lost server key, a new one opens everything. After a leak, the old data key and files keys open nothing new.
 - Making a record sensitive and ordinary again keeps every version of its text.

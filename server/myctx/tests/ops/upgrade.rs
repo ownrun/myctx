@@ -180,14 +180,14 @@ async fn an_upgrade_needs_the_key_of_secret_fields_and_keeps_all_contents() -> R
                 .fetch_one(&db.admin)
                 .await?;
         // The recovery key alone opens everything.
-        let database_key = async || -> Result<_> {
+        let data_key = async || -> Result<_> {
             let (sealed, proof) = sqlx::query_as("SELECT sealed, proof FROM mcp.database_key")
                 .fetch_one(&db.admin)
                 .await?;
             let recovery = AgeIdentities::parse(&fs::read_to_string(&recovery_file)?.into(), ClassicalKeys::Refused)?;
             Ok(SealedKey { sealed, proof }.open_with_recovery_key(&recovery)?.key)
         };
-        let key = database_key().await?;
+        let key = data_key().await?;
         let text = key.open_text(RecordUuid::parse(DOCUMENT)?, &SealedValue::try_new(sealed_text)?)?;
         let text = text.as_ref().expose();
         assert!(text.contains("DEMO-maple-42") && text.contains("DEMO-private"), "{text}");
@@ -205,7 +205,7 @@ async fn an_upgrade_needs_the_key_of_secret_fields_and_keeps_all_contents() -> R
         };
         assert_eq!(key.open_login(&place, &SealedValue::try_new(login)?)?.expose(), LOGIN);
 
-        // The fields are gone, so the key can go too. A later upgrade keeps the key of the database.
+        // The fields are gone, so the key can go too. A later upgrade keeps the data key.
         let gone = [("MYCTX_SECRETS_KEY_FILE", "/gone"), ("MYCTX_SOURCES_KEY_FILE", "/gone")];
         cli_with(db, &gone, &migrate, None)?;
         let shown = cli_with(db, &[server_key], &["db", "key", "show"], None)?;
@@ -216,7 +216,7 @@ async fn an_upgrade_needs_the_key_of_secret_fields_and_keeps_all_contents() -> R
         let new_key = ("MYCTX_SERVER_KEY_FILE", new_file.as_str());
         let test = |file| ["db", "key", "test", "--recovery-key-file", file];
         cli_with(db, &[], &test(&recovery_file), None)?;
-        cli_with(db, &[], &test(&new_file), Some("does not open the key of the database"))?;
+        cli_with(db, &[], &test(&new_file), Some("does not open the data key"))?;
         cli_with(db, &[], &test(&server_file), Some("not the recovery key"))?;
         let warned = cli_with(db, &[new_key], &migrate, None)?;
         assert!(warned.contains("Warning: this server key does not open"), "{warned}");
@@ -259,7 +259,7 @@ async fn an_upgrade_needs_the_key_of_secret_fields_and_keeps_all_contents() -> R
         cli_with(db, &[new_key, recovery], &reseal, None)?;
         let shown = cli_with(db, &[new_key], &["db", "key", "show"], None)?;
         assert!(shown.contains(&new_public) && !shown.contains(&server_public), "{shown}");
-        assert_eq!(database_key().await?.id(), key.id());
+        assert_eq!(data_key().await?.id(), key.id());
         cli_with(db, &[], &["db", "check"], None)?;
 
         // The clean-up needs the store of an unfinished upload, and this one never existed.

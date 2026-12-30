@@ -11,14 +11,14 @@ use myctx_schema::{
     MIGRATOR, OldLogin, SETUP_SQL, SecretField, Secrets, applied_migrations, check_access,
     check_version, up_migrations,
 };
-use myctx_sealing::{DatabaseKey, SealedValue};
+use myctx_sealing::{DataKey, SealedValue};
 use myctx_secret::SecretText;
 use myctx_types::{PluginUuid, UserId};
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{PgPool, Row};
 use zeroize::Zeroizing;
 
-use super::database_key::{KeyArgs, RecoveryRecipientArg, cmd_key, keys_for_upgrade};
+use super::data_key::{KeyArgs, RecoveryRecipientArg, cmd_key, keys_for_upgrade};
 use super::old_login::OldLogin as OpenOldLogin;
 use super::provision::{BootstrapArgs, cmd_bootstrap};
 use super::secret_fields::SecretCipher;
@@ -98,7 +98,7 @@ pub struct UpgradeKeyArgs {
     #[arg(long)]
     secrets_key_file: Option<String>,
     /// File with the key of the logins of connected services that older versions had. The upgrade encrypts them with the
-    /// key of the database and needs the old key once (defaults to MYCTX_SOURCES_KEY_FILE or MYCTX_SOURCES_KEY)
+    /// data key and needs the old key once (defaults to MYCTX_SOURCES_KEY_FILE or MYCTX_SOURCES_KEY)
     #[arg(long)]
     sources_key_file: Option<String>,
     #[command(flatten)]
@@ -242,7 +242,7 @@ pub async fn cmd_migrate(pool: &PgPool, keys: &UpgradeKeyArgs, plugins: &Plugins
         Ok(text)
     };
     let sources_key = LazyLock::new(|| load_old_sources_key(keys.sources_key_file.as_deref()));
-    let seal_login = |key: &DatabaseKey, old: &OldLogin| {
+    let seal_login = |key: &DataKey, old: &OldLogin| {
         let old_key = match &*sources_key {
             Ok(Some(old_key)) => old_key,
             Ok(None) => anyhow::bail!(
@@ -252,12 +252,12 @@ pub async fn cmd_migrate(pool: &PgPool, keys: &UpgradeKeyArgs, plugins: &Plugins
         };
         reseal_login(key, old_key, old, plugins)
     };
-    let (new_key, database_key) = keys_for_upgrade(pool, &keys.recovery).await?;
+    let (new_key, data_key) = keys_for_upgrade(pool, &keys.recovery).await?;
     let secrets = Secrets {
         open_field: Some(&open_field),
         seal_login: Some(&seal_login),
         new_key,
-        database_key,
+        data_key,
     };
     myctx_schema::migrate(pool.acquire().await?.detach(), &secrets).await?;
     println!("Migrations and access rules are up to date.");
@@ -265,7 +265,7 @@ pub async fn cmd_migrate(pool: &PgPool, keys: &UpgradeKeyArgs, plugins: &Plugins
 }
 
 fn reseal_login(
-    key: &DatabaseKey,
+    key: &DataKey,
     old_key: &OldSourcesKey,
     old: &OldLogin,
     plugins: &Plugins,
