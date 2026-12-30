@@ -4,8 +4,8 @@ use myctx_caller::ServiceError;
 use myctx_db::Keys;
 use myctx_plugin_api::Login;
 use myctx_sealing::LoginPlace;
+use myctx_secret::SecretBytes;
 use myctx_types::{PluginUuid, SealedValue, UserId};
-use zeroize::Zeroizing;
 
 /// Whose login it is and where it is sent. A login opens only for the same plugin, owner and server, so a changed row
 /// cannot send a password elsewhere.
@@ -35,7 +35,7 @@ impl LoginBinding {
     }
 
     pub fn seal(&self, keys: &Keys, login: &Login) -> Result<SealedValue, ServiceError> {
-        keys.seal_login(&self.place(), login.as_json())
+        keys.seal_login(&self.place(), login.as_ref())
     }
 
     pub fn open(&self, keys: &Keys, sealed: &SealedValue) -> Result<Login, ServiceError> {
@@ -54,7 +54,7 @@ impl LoginBinding {
         &self,
         keys: &Keys,
         name: &str,
-        data: &[u8],
+        data: &SecretBytes,
     ) -> Result<SealedValue, ServiceError> {
         keys.seal_login(&self.part(name).place(), data)
     }
@@ -64,7 +64,7 @@ impl LoginBinding {
         keys: &Keys,
         name: &str,
         sealed: &SealedValue,
-    ) -> Result<Zeroizing<Vec<u8>>, ServiceError> {
+    ) -> Result<SecretBytes, ServiceError> {
         keys.open_login(&self.part(name).place(), sealed)
     }
 }

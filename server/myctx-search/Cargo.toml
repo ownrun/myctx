@@ -30,7 +30,6 @@ uuid = { workspace = true }
 [dev-dependencies]
 axum = { workspace = true }
 myctx-schema-tests = { workspace = true }
-myctx-sealing = { workspace = true }
 rstest = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }

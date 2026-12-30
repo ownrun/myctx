@@ -186,7 +186,7 @@ async fn an_upgrade_needs_the_key_of_secret_fields_and_keeps_all_contents() -> R
                 .fetch_one(&db.admin)
                 .await?;
             let recovery = AgeIdentities::parse(&fs::read_to_string(&recovery_file)?, ClassicalKeys::Refused)?;
-            Ok(SealedKey { sealed, proof }.open_with_recovery_key(&recovery)?.0)
+            Ok(SealedKey { sealed, proof }.open_with_recovery_key(&recovery)?.key)
         };
         let key = database_key().await?;
         let text = key.open_text(RecordUuid::parse(DOCUMENT)?, &SealedValue::try_new(sealed_text)?)?;
@@ -202,7 +202,7 @@ async fn an_upgrade_needs_the_key_of_secret_fields_and_keeps_all_contents() -> R
             owner: &mom.to_string(),
             endpoint: "imap:imap.example.com:993:implicit",
         };
-        assert_eq!(key.open_login(&place, &SealedValue::try_new(login)?)?.as_slice(), LOGIN);
+        assert_eq!(key.open_login(&place, &SealedValue::try_new(login)?)?.expose(), LOGIN);
 
         // The fields are gone, so the key can go too. A later upgrade keeps the key of the database.
         let gone = [("MYCTX_SECRETS_KEY_FILE", "/gone"), ("MYCTX_SOURCES_KEY_FILE", "/gone")];
@@ -226,10 +226,10 @@ async fn an_upgrade_needs_the_key_of_secret_fields_and_keeps_all_contents() -> R
         let real: (Vec<u8>, Vec<u8>) = sqlx::query_as("SELECT sealed, proof FROM mcp.database_key")
             .fetch_one(&db.admin)
             .await?;
-        let (thief, thief_public) = new_identity()?;
+        let (thief, _) = new_identity()?;
         let (forged, _) = SealedKey::generate(
-            &[AgeRecipient::try_new(&server_public)?, AgeRecipient::try_new(&recovery_public)?, thief_public],
             &AgeIdentities::parse(thief.expose_secret(), ClassicalKeys::Refused)?,
+            &AgeRecipient::try_new(&server_public)?,
         )?;
         let put = async |(sealed, proof): (Vec<u8>, Vec<u8>)| {
             sqlx::query("UPDATE mcp.database_key SET sealed = $1, proof = $2")

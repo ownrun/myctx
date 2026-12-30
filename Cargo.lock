@@ -3169,6 +3169,7 @@ dependencies = [
  "myctx-caller",
  "myctx-schema-tests",
  "myctx-sealing",
+ "myctx-secret",
  "myctx-types",
  "secrecy",
  "sqlx",
@@ -3358,6 +3359,7 @@ dependencies = [
  "myctx-records",
  "myctx-schema-tests",
  "myctx-sealing",
+ "myctx-secret",
  "myctx-test-basics",
  "myctx-transfers",
  "myctx-types",
@@ -3370,7 +3372,6 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
- "zeroize",
 ]
 
 [[package]]
@@ -3457,7 +3458,6 @@ dependencies = [
 name = "myctx-schema-tests"
 version = "0.2.0"
 dependencies = [
- "age",
  "anyhow",
  "futures-util",
  "myctx-admin",
@@ -3468,6 +3468,7 @@ dependencies = [
  "myctx-types",
  "percent-encoding",
  "rstest",
+ "secrecy",
  "sqlx",
  "tokio",
  "url",
@@ -3487,9 +3488,10 @@ dependencies = [
  "hmac",
  "jiff",
  "myctx-age-keys",
+ "myctx-secret",
  "myctx-test-basics",
  "myctx-types",
- "rand 0.10.5",
+ "nutype",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -3511,7 +3513,6 @@ dependencies = [
  "myctx-db",
  "myctx-records",
  "myctx-schema-tests",
- "myctx-sealing",
  "myctx-transfers",
  "myctx-types",
  "reqwest",
@@ -3620,7 +3621,6 @@ dependencies = [
  "myctx-plugin-imap",
  "myctx-plugin-paperless",
  "myctx-schema-tests",
- "myctx-sealing",
  "myctx-server",
  "myctx-test-basics",
  "myctx-transfers",

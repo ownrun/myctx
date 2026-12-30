@@ -18,6 +18,7 @@ myctx-net-guard = { workspace = true }
 myctx-plugin-api = { workspace = true }
 myctx-records = { workspace = true }
 myctx-sealing = { workspace = true }
+myctx-secret = { workspace = true }
 myctx-transfers = { workspace = true }
 myctx-types = { workspace = true }
 rand = { workspace = true }
@@ -28,7 +29,6 @@ sqlx = { workspace = true, features = ["uuid", "json"] }
 tokio = { workspace = true, features = ["sync", "time"] }
 tracing = { workspace = true }
 uuid = { workspace = true }
-zeroize = { workspace = true }
 
 [dev-dependencies]
 myctx-blobs = { workspace = true }

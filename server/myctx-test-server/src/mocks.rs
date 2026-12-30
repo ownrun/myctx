@@ -178,7 +178,7 @@ impl Passwords for MockBitwarden {
             };
             let key = format!("KEY-FOR-THE-ANSWER-{number}/{target}");
             Ok(Started {
-                sign_in: SignIn::from_bytes(key.into_bytes().into()),
+                sign_in: SignIn::new(key.into_bytes().into()),
                 words: "alpha-bravo-charlie-delta-echo".to_owned(),
                 ends_at: jiff::Timestamp::now() + jiff::SignedDuration::from_mins(15),
             })

@@ -5,11 +5,10 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::process::Command;
 
-use age::secrecy::ExposeSecret as _;
 use anyhow::{Context, Result};
-use myctx_age_keys::{AgeIdentities, ClassicalKeys, new_identity};
+use myctx_age_keys::AgeIdentities;
 use myctx_schema::{OldLogin, OpenField, SecretField, Secrets};
-use myctx_schema_tests::{TestDatabase, describe, exclusive};
+use myctx_schema_tests::{TestDatabase, describe, exclusive, new_database_key};
 use myctx_sealing::{DatabaseKey, LoginPlace, SealedKey};
 use myctx_types::{PluginUuid, RecordUuid, SealedValue};
 use rstest::rstest;
@@ -95,14 +94,6 @@ async fn differences(db: &TestDatabase, old: &str, new: &str) -> Result<Vec<Stri
         .await?)
 }
 
-/// A key for the database, and the server key that opens it.
-fn new_key() -> Result<((SealedKey, DatabaseKey), AgeIdentities)> {
-    let (secret, server) = new_identity()?;
-    let (_, recovery) = new_identity()?;
-    let opens = AgeIdentities::parse(secret.expose_secret(), ClassicalKeys::Refused)?;
-    Ok((SealedKey::generate(&[server, recovery], &opens)?, opens))
-}
-
 fn login_place(old: &OldLogin) -> Result<LoginPlace<'static>> {
     Ok(LoginPlace {
         plugin: PluginUuid::from_non_nil(old.id)?,
@@ -113,7 +104,7 @@ fn login_place(old: &OldLogin) -> Result<LoginPlace<'static>> {
 
 /// Encrypts the bytes that the old column has, instead of decrypting them first.
 fn seal_login(key: &DatabaseKey, old: &OldLogin) -> Result<SealedValue> {
-    Ok(key.seal_login(&login_place(old)?, &old.credentials_enc)?)
+    Ok(key.seal_login(&login_place(old)?, &old.credentials_enc.as_slice().into())?)
 }
 
 /// What the server reads from the database after the upgrade.
@@ -121,7 +112,7 @@ async fn open_texts(db: &TestDatabase, server_key: &AgeIdentities) -> Result<()>
     let (sealed, proof) = sqlx::query_as("SELECT sealed, proof FROM mcp.sealed_database_key()")
         .fetch_one(&db.admin)
         .await?;
-    let (key, _) = SealedKey { sealed, proof }.open(server_key)?;
+    let key = SealedKey { sealed, proof }.open(server_key)?.key;
     db.admin
         .execute("CREATE TABLE test.opened (sealed bytea PRIMARY KEY, body text)")
         .await?;
@@ -168,11 +159,11 @@ async fn upgrade(db: &TestDatabase) -> Result<AgeIdentities> {
             .cloned()
             .context("the value, name and document do not belong together")
     };
-    let (new_key, server_key) = new_key()?;
+    let (sealed, key, server_key) = new_database_key()?;
     let secrets = Secrets {
         open_field: Some(&open),
         seal_login: Some(&seal_login),
-        new_key: Some(new_key),
+        new_key: Some((sealed, key)),
         database_key: None,
     };
     myctx_schema::migrate(PgConnection::connect(&db.owner_url).await?, &secrets).await?;
@@ -236,10 +227,11 @@ async fn an_upgrade_without_the_values_of_the_fields_changes_nothing() -> Result
         ];
         for (open_field, reason) in attempts {
             let conn = PgConnection::connect(&db.owner_url).await?;
+            let (sealed, key, _) = new_database_key()?;
             let secrets = Secrets {
                 open_field,
                 seal_login: Some(&seal_login),
-                new_key: Some(new_key()?.0),
+                new_key: Some((sealed, key)),
                 database_key: None,
             };
             let error = myctx_schema::migrate(conn, &secrets)

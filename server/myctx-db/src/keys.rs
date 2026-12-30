@@ -4,7 +4,8 @@ use std::sync::Arc;
 use anyhow::Context as _;
 use myctx_age_keys::AgeIdentities;
 use myctx_caller::ServiceError;
-use myctx_sealing::{DatabaseKey, KeyError, LoginPlace, SealedKey};
+use myctx_sealing::{DatabaseKey, LoginPlace, SealedKey};
+use myctx_secret::SecretBytes;
 use myctx_types::{RecordUuid, SealedValue, VersionUuid};
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row as _};
@@ -43,8 +44,7 @@ impl Keys {
         let server_key = server_key.context(
             "the database has encrypted texts or logins, but MYCTX_SERVER_KEY_FILE and MYCTX_SERVER_KEY are missing",
         )?;
-        let (key, _info) = SealedKey { sealed, proof }.open(server_key)?;
-        Ok(key.into())
+        Ok(SealedKey { sealed, proof }.open(server_key)?.key.into())
     }
 
     fn key(&self) -> Result<&DatabaseKey, ServiceError> {
@@ -110,7 +110,7 @@ impl Keys {
     pub fn seal_login(
         &self,
         place: &LoginPlace<'_>,
-        login: &[u8],
+        login: &SecretBytes,
     ) -> Result<SealedValue, ServiceError> {
         self.key()?.seal_login(place, login).map_err(failed)
     }
@@ -119,7 +119,7 @@ impl Keys {
         &self,
         place: &LoginPlace<'_>,
         sealed: &SealedValue,
-    ) -> Result<Zeroizing<Vec<u8>>, ServiceError> {
+    ) -> Result<SecretBytes, ServiceError> {
         self.key()?.open_login(place, sealed).map_err(failed)
     }
 
@@ -159,7 +159,7 @@ impl Keys {
     }
 }
 
-fn failed(err: KeyError) -> ServiceError {
+fn failed(err: impl Into<anyhow::Error>) -> ServiceError {
     ServiceError::Internal(err.into())
 }
 
@@ -173,11 +173,13 @@ pub fn sealed(row: &PgRow) -> Result<Option<SealedValue>, ServiceError> {
 
 #[cfg(test)]
 mod tests {
+    use myctx_schema_tests::new_database_key;
+
     use super::*;
 
     #[test]
     fn a_sensitive_text_is_never_stored_readable() -> anyhow::Result<()> {
-        let keys = Keys::from(DatabaseKey::new(&[7; 32])?);
+        let keys = Keys::from(new_database_key()?.1);
         let record = RecordUuid::now_v7();
         let (readable, sealed) = keys.stored_text(record, true, "DEMO")?;
         let sealed = sealed.context("not encrypted")?;
