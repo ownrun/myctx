@@ -1,3 +1,4 @@
+use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -448,12 +449,26 @@ async fn invite_get(
     resp
 }
 
-/// It has no `Debug`, because it has tokens.
 #[derive(Deserialize)]
 struct InviteAcceptForm {
     token: Option<String>,
     csrf: Option<String>,
     provider: Option<String>,
+}
+
+/// Leaves out both tokens.
+impl fmt::Debug for InviteAcceptForm {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("InviteAcceptForm")
+            .field("provider", &self.provider)
+            .finish_non_exhaustive()
+    }
+}
+
+impl fmt::Display for InviteAcceptForm {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(self, f)
+    }
 }
 
 async fn invite_accept(

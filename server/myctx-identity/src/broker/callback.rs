@@ -1,3 +1,5 @@
+use std::fmt;
+
 use anyhow::Context as _;
 use jiff::SignedDuration;
 use jiff::Timestamp;
@@ -72,12 +74,28 @@ fn retry(return_to: &str, error: CallbackRedirectError) -> CallbackError {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 pub struct CallbackQuery {
     code: Option<String>,
     state: Option<String>,
     iss: Option<String>,
     error: Option<String>,
+}
+
+/// Leaves out the code and the state, which finish the sign-in.
+impl fmt::Debug for CallbackQuery {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CallbackQuery")
+            .field("iss", &self.iss)
+            .field("error", &self.error)
+            .finish_non_exhaustive()
+    }
+}
+
+impl fmt::Display for CallbackQuery {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(self, f)
+    }
 }
 
 struct VerifiedCallbackTx<'a> {
@@ -657,4 +675,26 @@ async fn mint_callback_web_session(
         return_to: ctx.tx.return_to.clone(),
         session_token: Some(raw_session_token),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use anyhow::Result;
+
+    use super::*;
+
+    #[test]
+    fn no_text_shows_the_code_or_the_state() -> Result<()> {
+        let query: CallbackQuery = serde_json::from_value(serde_json::json!({
+            "code": "secret-code",
+            "state": "secret-state",
+            "error": "access_denied",
+        }))?;
+        let text = format!("{query:?} {query}");
+        assert!(
+            !text.contains("secret") && text.contains("access_denied"),
+            "{text}"
+        );
+        Ok(())
+    }
 }

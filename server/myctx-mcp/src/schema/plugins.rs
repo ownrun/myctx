@@ -1,3 +1,5 @@
+use std::fmt;
+
 use jiff::Timestamp;
 use jiff::civil::Date;
 use myctx_caller::{ErrorCode, ServiceError};
@@ -281,13 +283,30 @@ pub struct ManagePluginInput {
     pub items: Option<Vec<String>>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Serialize)]
 pub struct ManagePluginSetupLinkOutput {
     pub action: &'static str,
     pub url: String,
     pub expires_at: Timestamp,
     pub mode: &'static str,
     pub instructions: String,
+}
+
+/// Leaves out the link, because it has a token.
+impl fmt::Debug for ManagePluginSetupLinkOutput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ManagePluginSetupLinkOutput")
+            .field("action", &self.action)
+            .field("expires_at", &self.expires_at)
+            .field("mode", &self.mode)
+            .finish_non_exhaustive()
+    }
+}
+
+impl fmt::Display for ManagePluginSetupLinkOutput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(self, f)
+    }
 }
 
 /// The connection works.
@@ -372,4 +391,22 @@ pub fn validate_imap_search_term(
         ));
     }
     Ok(Some(trimmed.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_text_shows_a_setup_link() {
+        let output = ManagePluginSetupLinkOutput {
+            action: "create_setup_link",
+            url: "https://example.com/setup/secret".to_owned(),
+            expires_at: Timestamp::UNIX_EPOCH,
+            mode: "create",
+            instructions: "Open https://example.com/setup/secret".to_owned(),
+        };
+        let text = format!("{output:?} {output}");
+        assert!(!text.contains("secret"), "{text}");
+    }
 }

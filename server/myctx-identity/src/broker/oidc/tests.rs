@@ -482,3 +482,12 @@ async fn sign_in_works_soon_after_a_late_start_of_the_provider() -> Result<()> {
     assert_eq!(state.authorization_server_issuer().await?, Some(issuer));
     Ok(())
 }
+
+#[test]
+fn no_text_shows_the_token_of_the_provider() {
+    let response = OidcTokenResponse {
+        id_token: Some("secret".to_owned()),
+    };
+    let text = format!("{response:?} {response}");
+    assert!(!text.contains("secret"), "{text}");
+}

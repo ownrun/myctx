@@ -1,3 +1,5 @@
+use std::fmt;
+
 use jiff::Timestamp;
 pub use myctx_types::ProviderRegistrationMode;
 use myctx_types::{
@@ -170,7 +172,7 @@ pub struct UploadCapabilitiesView {
     pub max_blob_bytes: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum MeResponse {
     SignedIn {
@@ -193,4 +195,23 @@ pub enum MeResponse {
         plugins_enabled: bool,
         oidc_display_name: String,
     },
+}
+
+/// Leaves out the token against forged requests.
+impl fmt::Debug for MeResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::SignedIn { user_id, .. } => f
+                .debug_struct("SignedIn")
+                .field("user_id", user_id)
+                .finish_non_exhaustive(),
+            Self::SignedOut { .. } => f.debug_struct("SignedOut").finish_non_exhaustive(),
+        }
+    }
+}
+
+impl fmt::Display for MeResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(self, f)
+    }
 }

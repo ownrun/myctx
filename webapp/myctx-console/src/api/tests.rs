@@ -344,3 +344,10 @@ fn owned_api_call_propagates_timeout_policy() -> anyhow::Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn no_text_shows_the_token_against_forged_requests() {
+    let api = ConsoleApi::new("secret");
+    let text = format!("{api:?} {api}");
+    assert!(!text.contains("secret"), "{text}");
+}
