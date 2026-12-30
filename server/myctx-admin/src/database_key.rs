@@ -166,7 +166,7 @@ fn open_with_recovery_key(
 }
 
 async fn open(database: &DatabaseUrlArg) -> Result<(PgPool, SealedKey)> {
-    let url = resolve_owner_database_url(database.database_url.as_deref())?;
+    let url = resolve_owner_database_url(database.database_url.as_ref())?;
     let pool = connect_same_version(&url).await?;
     let sealed = sealed_key(&pool)
         .await?

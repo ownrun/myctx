@@ -12,6 +12,7 @@ use myctx_schema::{
 };
 use myctx_sealing::DatabaseKey;
 use myctx_types::{PluginUuid, SealedValue, UserId};
+use secrecy::{ExposeSecret, SecretString};
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{PgPool, Row};
 
@@ -63,16 +64,16 @@ impl DbCommand {
                 Ok(())
             }
             Self::Migrate(args) => {
-                with_owner_pool(args.database.database_url.as_deref(), async |pool| {
+                with_owner_pool(args.database.database_url.as_ref(), async |pool| {
                     cmd_migrate(pool, &args.keys, plugins).await
                 })
                 .await
             }
             Self::Key(args) => cmd_key(args).await,
-            Self::Status(arg) => with_owner_pool(arg.database_url.as_deref(), cmd_status).await,
-            Self::Check(arg) => with_owner_pool(arg.database_url.as_deref(), cmd_check).await,
+            Self::Status(arg) => with_owner_pool(arg.database_url.as_ref(), cmd_status).await,
+            Self::Check(arg) => with_owner_pool(arg.database_url.as_ref(), cmd_check).await,
             Self::Revert(args) => {
-                with_owner_pool(args.database_url.as_deref(), async |pool| {
+                with_owner_pool(args.database_url.as_ref(), async |pool| {
                     cmd_revert(pool, &args).await
                 })
                 .await
@@ -85,7 +86,7 @@ impl DbCommand {
 pub struct DatabaseUrlArg {
     /// PostgreSQL owner (`context`) connection URL (defaults to DATABASE_URL or DATABASE_URL_FILE)
     #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
-    pub(crate) database_url: Option<String>,
+    pub(crate) database_url: Option<SecretString>,
 }
 
 #[derive(Debug, Clone, Default, Args)]
@@ -114,7 +115,7 @@ pub struct MigrateArgs {
 pub struct SearchLanguagesArgs {
     /// PostgreSQL owner (`context`) connection URL (defaults to DATABASE_URL or DATABASE_URL_FILE)
     #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
-    pub database_url: Option<String>,
+    pub database_url: Option<SecretString>,
     /// Replace the search languages with this comma-separated list of PostgreSQL text search
     /// configurations and reindex every document (pass an empty value for unstemmed matching only)
     #[arg(long, value_delimiter = ',')]
@@ -125,7 +126,7 @@ pub struct SearchLanguagesArgs {
 pub struct RevertArgs {
     /// PostgreSQL owner (`context`) connection URL (defaults to DATABASE_URL or DATABASE_URL_FILE)
     #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
-    pub database_url: Option<String>,
+    pub database_url: Option<SecretString>,
     /// Number of most-recently applied migrations to revert (default: 1; conflicts with --to)
     #[arg(long, conflicts_with = "to")]
     pub steps: Option<usize>,
@@ -141,8 +142,8 @@ pub struct RevertArgs {
 }
 
 /// Resolve an owner database URL from an explicit CLI option, `DATABASE_URL`, or `DATABASE_URL_FILE`.
-pub(super) fn resolve_owner_database_url(explicit: Option<&str>) -> Result<String> {
-    if let Some(raw) = explicit
+pub(super) fn resolve_owner_database_url(explicit: Option<&SecretString>) -> Result<String> {
+    if let Some(raw) = explicit.map(ExposeSecret::expose_secret)
         && !raw.trim().is_empty()
     {
         return Ok(normalize_database_url(raw.trim()));
@@ -185,7 +186,7 @@ pub(super) async fn connect_same_version(database_url: &str) -> Result<PgPool> {
 }
 
 pub(super) async fn with_owner_pool(
-    database_url: Option<&str>,
+    database_url: Option<&SecretString>,
     run: impl AsyncFnOnce(&PgPool) -> Result<()>,
 ) -> Result<()> {
     let url = resolve_owner_database_url(database_url)?;
@@ -283,7 +284,7 @@ fn reseal_login(
 }
 
 pub async fn run_search_languages_cmd(args: SearchLanguagesArgs) -> Result<()> {
-    with_owner_pool(args.database_url.as_deref(), async |pool| {
+    with_owner_pool(args.database_url.as_ref(), async |pool| {
         check_version(pool).await?;
         cmd_search_languages(pool, &args).await
     })
@@ -534,4 +535,42 @@ pub(super) async fn cmd_check(pool: &PgPool) -> Result<()> {
         anyhow::bail!("Database check failed");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fmt::Debug;
+
+    use clap::Command;
+
+    use super::*;
+    use crate::users::{OwnershipArgs, UsersArgs};
+
+    const URL: &str = "postgresql://context:secret@db.example.com/context";
+
+    fn read<T: Args>(command: &[&str]) -> Result<T> {
+        let line = ["myctx", "--database-url", URL].iter().chain(command);
+        let matches = T::augment_args(Command::new("myctx")).try_get_matches_from(line)?;
+        Ok(T::from_arg_matches(&matches)?)
+    }
+
+    fn check_hidden(args: &impl Debug) {
+        let text = format!("{args:?}");
+        assert!(
+            text.contains("REDACTED") && !text.contains("secret@"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn no_text_shows_the_password_of_the_database() -> Result<()> {
+        let arg: DatabaseUrlArg = read(&[])?;
+        assert_eq!(resolve_owner_database_url(arg.database_url.as_ref())?, URL);
+        check_hidden(&arg);
+        check_hidden(&read::<SearchLanguagesArgs>(&[])?);
+        check_hidden(&read::<RevertArgs>(&[])?);
+        check_hidden(&read::<UsersArgs>(&["list"])?);
+        check_hidden(&read::<OwnershipArgs>(&["orphans"])?);
+        Ok(())
+    }
 }

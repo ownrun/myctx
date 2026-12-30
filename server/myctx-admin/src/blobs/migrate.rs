@@ -595,7 +595,7 @@ pub async fn cmd_migrate_blobs(args: MigrateBlobsArgs) -> Result<()> {
         .map_err(|e| anyhow::anyhow!("invalid --from {:?}: {e}", args.from))?;
     let to_store = StoreName::parse_strict(&args.to)
         .map_err(|e| anyhow::anyhow!("invalid --to {:?}: {e}", args.to))?;
-    let url = resolve_owner_database_url(args.db.database_url.as_deref())?;
+    let url = resolve_owner_database_url(args.db.database_url.as_ref())?;
 
     let verify_opt = if args.verify {
         Some(true)

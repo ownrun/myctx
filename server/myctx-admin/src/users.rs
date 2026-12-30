@@ -11,6 +11,7 @@ use myctx_db::{Keys, RowTimestamp, RowValidated, format_ts};
 use myctx_plugin_host::store::{PluginRecord, parse_plugin_row};
 use myctx_plugin_host::{LoginBinding, Plugins};
 use myctx_types::{CircleName, DisplayName, OidcIssuer, OidcSubject, RecordKind, UserId, Username};
+use secrecy::SecretString;
 use serde::Serialize;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
@@ -30,7 +31,7 @@ pub const USERS_LOCK_KEY: i64 = 7104;
 pub struct UsersArgs {
     /// PostgreSQL owner (`context`) connection URL (defaults to DATABASE_URL or DATABASE_URL_FILE)
     #[arg(long, global = true, env = "DATABASE_URL", hide_env_values = true)]
-    pub database_url: Option<String>,
+    pub database_url: Option<SecretString>,
 
     #[command(subcommand)]
     pub command: UsersCommand,
@@ -129,7 +130,7 @@ pub struct UsersMergeArgs {
 pub struct OwnershipArgs {
     /// PostgreSQL owner (`context`) connection URL (defaults to DATABASE_URL or DATABASE_URL_FILE)
     #[arg(long, global = true, env = "DATABASE_URL", hide_env_values = true)]
-    pub database_url: Option<String>,
+    pub database_url: Option<SecretString>,
 
     #[command(subcommand)]
     pub command: OwnershipCommand,
@@ -1754,7 +1755,7 @@ pub async fn ownership_transfer_document(
 }
 
 pub async fn run_users_cmd(args: UsersArgs, systems: &Plugins) -> Result<()> {
-    let url = resolve_owner_database_url(args.database_url.as_deref())?;
+    let url = resolve_owner_database_url(args.database_url.as_ref())?;
     let pool = connect_same_version(&url).await?;
     let res = match args.command {
         UsersCommand::List(list_args) => {
@@ -1911,7 +1912,7 @@ pub async fn run_users_cmd(args: UsersArgs, systems: &Plugins) -> Result<()> {
 }
 
 pub async fn run_ownership_cmd(args: OwnershipArgs) -> Result<()> {
-    let url = resolve_owner_database_url(args.database_url.as_deref())?;
+    let url = resolve_owner_database_url(args.database_url.as_ref())?;
     let pool = connect_same_version(&url).await?;
     let res = match args.command {
         OwnershipCommand::Orphans(o_args) => {
