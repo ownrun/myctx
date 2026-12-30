@@ -6,7 +6,7 @@ use nutype::nutype;
 use rustls_pki_types::DnsName;
 use serde::Deserialize;
 
-/// Where a person wants to connect. Two spellings of the same host are equal.
+/// Where a person wants to connect. Upper and lower case, and the spellings of an IPv6 address, make no difference.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "String")]
 pub enum Host {
@@ -26,19 +26,17 @@ pub struct HostName(String);
 fn check_name(name: &str) -> Result<(), InvalidHost> {
     DnsName::try_from_str(name)
         .map(|_valid| ())
-        .map_err(|_no_reason| InvalidHost(name.to_owned()))
+        .map_err(|_no_reason| InvalidHost)
 }
 
 /// The port of a server, never 0.
-#[nutype(
-    validate(greater_or_equal = 1),
-    derive(Clone, Copy, Debug, PartialEq, Eq)
-)]
+#[nutype(validate(greater_or_equal = 1), derive(Clone, Copy))]
 pub struct Port(u16);
 
+/// It does not show what was entered, because a web address in the wrong place can have a password.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
-#[error("{0:?} is not a host: it must be a name or an IP address")]
-pub struct InvalidHost(String);
+#[error("a host must be a name or an IP address")]
+pub struct InvalidHost;
 
 impl FromStr for Host {
     type Err = InvalidHost;
@@ -53,7 +51,7 @@ impl FromStr for Host {
             return ip
                 .parse::<Ipv6Addr>()
                 .map(|ip| Self::Ip(ip.into()))
-                .map_err(|_not_ipv6| InvalidHost(host.to_owned()));
+                .map_err(|_not_ipv6| InvalidHost);
         }
         host.parse()
             .map(Self::Ip)
@@ -119,10 +117,7 @@ mod tests {
     #[case("10.0.0.7 10.0.0.8")]
     #[case("mail..example")]
     fn refuses_what_is_not_a_host(#[case] entered: &str) {
-        assert_eq!(
-            entered.parse::<Host>(),
-            Err(InvalidHost(entered.trim().to_owned()))
-        );
+        assert_eq!(entered.parse::<Host>(), Err(InvalidHost));
     }
 
     #[test]

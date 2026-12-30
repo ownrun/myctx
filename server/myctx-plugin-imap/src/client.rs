@@ -1457,7 +1457,10 @@ mod tests {
         let Err(err) = connect_and_login(&cfg, &creds, &["::1".parse()?]).await else {
             anyhow::bail!("nothing listens there");
         };
-        assert!(err.to_string().contains("TCP connect"), "{err}");
+        assert!(
+            matches!(err.error.downcast_ref(), Some(ConnectError::Tcp(_))),
+            "{err}"
+        );
         Ok(())
     }
 

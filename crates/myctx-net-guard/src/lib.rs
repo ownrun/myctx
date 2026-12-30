@@ -3,12 +3,14 @@
 //! Never knows: Who asks, or why.
 //!
 //! Only to public addresses, and to private hosts that the administrator allowed.
+//!
+//! It uses the network, but no files, and it does not log. No error shows the address that a name led to.
 
 mod connect;
 mod host;
 mod net;
 mod resolve;
 
-pub use connect::{ConnectError, connect_tcp, http_client_builder};
+pub use connect::{ConnectError, connect_tcp, host_and_port, http_client_builder};
 pub use host::{Host, HostName, InvalidHost, Port, PortError};
 pub use net::is_public_ip;

@@ -5,8 +5,8 @@ use std::time::Duration;
 use jiff::Timestamp;
 use jiff::civil::DateTime;
 use jiff::tz::TimeZone;
-use myctx_net_guard::{ConnectError, Host, http_client_builder};
-use myctx_plugin_api::{Content, Draft, DraftFile, DraftMessage, PluginError, Reason};
+use myctx_net_guard::{ConnectError, Host, host_and_port, http_client_builder};
+use myctx_plugin_api::{Content, Draft, DraftFile, DraftMessage, Failure, PluginError, Reason};
 use myctx_types::mime::enforce_mime_extension;
 use myctx_types::{
     BoxFuture, DocumentTitle, ExternalKey, PaperlessDocId, PaperlessLogin, PaperlessSettings,
@@ -369,7 +369,7 @@ impl PaperlessTransport for LivePaperlessTransport {
 
 /// Validate and normalize a Paperless-ngx base URL:
 /// - `http://` or `https://` scheme only
-/// - non-empty host
+/// - a host and port that `myctx-net-guard` accepts
 /// - no username/password userinfo, query string, or fragment
 /// - trimmed trailing `/`
 pub fn validate_and_normalize_base_url(raw: &str) -> Result<String, PluginError> {
@@ -396,16 +396,9 @@ pub fn validate_and_normalize_base_url(raw: &str) -> Result<String, PluginError>
         ));
     }
 
-    let Some(host) = parsed.host_str() else {
-        return Err(PluginError::Invalid(
-            "Paperless server URL must include a hostname.".to_string(),
-        ));
-    };
-    if host.is_empty() {
-        return Err(PluginError::Invalid(
-            "Paperless server URL must include a hostname.".to_string(),
-        ));
-    }
+    host_and_port(&parsed).map_err(|_invalid_url| {
+        PluginError::Invalid("Paperless server URL must have a valid host and port.".to_string())
+    })?;
 
     if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err(PluginError::Invalid(
@@ -416,12 +409,6 @@ pub fn validate_and_normalize_base_url(raw: &str) -> Result<String, PluginError>
     if parsed.query().is_some() || parsed.fragment().is_some() {
         return Err(PluginError::Invalid(
             "Paperless server URL must not contain query parameters or fragments.".to_string(),
-        ));
-    }
-
-    if parsed.port() == Some(0) {
-        return Err(PluginError::Invalid(
-            "Paperless server URL must not have port 0.".to_string(),
         ));
     }
 
@@ -440,15 +427,14 @@ async fn client_for(
         .await
         .map_err(|error| {
             let reason = match error {
-                ConnectError::InvalidUrl => {
-                    return PluginError::Invalid(
-                        "Paperless server URL has no valid host and port.".into(),
-                    );
-                }
                 ConnectError::TimedOut => Reason::TimedOut,
                 _ => Reason::Other,
             };
-            PluginError::unavailable(reason, format!("Paperless connection failed: {error}."))
+            let text = format!("Paperless connection failed: {error}.");
+            PluginError::Unavailable(Failure {
+                reason,
+                error: anyhow::Error::new(error).context(text),
+            })
         })?
         .timeout(PAPERLESS_TOTAL_TIMEOUT)
         .build()
@@ -969,6 +955,7 @@ mod tests {
             "https://paperless.example.com?foo=bar",
             "https://paperless.example.com#section",
             "https://paperless.example.com:0",
+            "https://paperless..example.com",
             "https://paperless.example.com/\r\nX-Injected: 1",
             "https://paperless.example.com/with space",
             "paperless.example.com",

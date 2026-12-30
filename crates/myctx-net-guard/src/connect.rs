@@ -17,10 +17,8 @@ const LOOKUP_TIMEOUT: Duration = Duration::from_secs(10);
 pub enum ConnectError {
     #[error("the URL has no valid host and port")]
     InvalidUrl,
-    #[error("DNS resolution failed")]
+    #[error("could not look up the host: check its name")]
     Lookup(#[source] io::Error),
-    #[error("DNS resolution returned no addresses")]
-    NoAddresses,
     #[error(
         "refusing to connect to private/reserved address for host {0}. If this is intended, ask the administrator of the server to allow this host"
     )]
@@ -28,7 +26,7 @@ pub enum ConnectError {
     /// The lookup or the connection took too long.
     #[error("could not connect in time")]
     TimedOut,
-    #[error("TCP connect failed")]
+    #[error("could not connect: check the host and the port")]
     Tcp(#[source] io::Error),
 }
 
@@ -49,6 +47,16 @@ pub async fn connect_tcp(
     .map_err(|_elapsed| ConnectError::TimedOut)?
 }
 
+/// Where [`http_client_builder`] connects for `url`. A plugin also calls it when somebody saves a URL, so that it does not
+/// save one that can never work.
+pub fn host_and_port(url: &Url) -> Result<(Host, Port), ConnectError> {
+    let host = url.host_str().and_then(|host| host.parse().ok());
+    let port = url
+        .port_or_known_default()
+        .and_then(|port| Port::try_new(port).ok());
+    host.zip(port).ok_or(ConnectError::InvalidUrl)
+}
+
 /// For a client of the server of `url`, which a person entered. It connects only to the checked addresses, follows no
 /// redirects and ignores the proxy of the environment. The caller can change the timeouts of the client. Use it only for
 /// URLs on that server: it does not check others.
@@ -56,14 +64,7 @@ pub async fn http_client_builder(
     url: &Url,
     allowed_private_hosts: &[Host],
 ) -> Result<ClientBuilder, ConnectError> {
-    let host: Host = url
-        .host_str()
-        .and_then(|host| host.parse().ok())
-        .ok_or(ConnectError::InvalidUrl)?;
-    let port = url
-        .port_or_known_default()
-        .and_then(|port| Port::try_new(port).ok())
-        .ok_or(ConnectError::InvalidUrl)?;
+    let (host, port) = host_and_port(url)?;
     let lookup = resolve_allowed(&host, port, allowed_private_hosts);
     let addrs = timeout(LOOKUP_TIMEOUT, lookup)
         .await

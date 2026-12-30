@@ -795,7 +795,7 @@ blob_dir = "{}"
     }
 
     #[test]
-    fn the_report_names_the_wrong_entry_of_the_settings() -> anyhow::Result<()> {
+    fn the_report_says_where_a_wrong_entry_of_the_settings_is() -> anyhow::Result<()> {
         let dir = myctx_test_basics::TestTempDir::uncreated("doc-wrong-entry");
         let Err(err) = build_test_config(
             "https://ctx.example.com",
@@ -807,7 +807,7 @@ blob_dir = "{}"
         };
         let report = config_not_loaded(&err).format_report();
         assert!(
-            report.contains("\"mail.example:993\" is not a host"),
+            report.contains("line 16, column 25: a host must be a name or an IP address"),
             "{report}"
         );
         Ok(())

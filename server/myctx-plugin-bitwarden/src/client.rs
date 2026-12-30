@@ -1,6 +1,6 @@
 //! The connection to the server.
 
-use myctx_net_guard::{Host, http_client_builder};
+use myctx_net_guard::{Host, host_and_port, http_client_builder};
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use reqwest::{Client, RequestBuilder, Response};
 use serde::de::DeserializeOwned;
@@ -81,12 +81,11 @@ pub(crate) fn normalize(server: &str) -> Result<String, Error> {
     let server = server.trim();
     let url = Url::parse(server).map_err(|_not_an_address| Error::InvalidAddress)?;
     let is_plain = matches!(url.scheme(), "http" | "https")
-        && url.has_host()
+        && host_and_port(&url).is_ok()
         && url.username().is_empty()
         && url.password().is_none()
         && url.query().is_none()
-        && url.fragment().is_none()
-        && url.port() != Some(0);
+        && url.fragment().is_none();
     // Not the length that was entered: `Url` writes some characters with more bytes.
     let server_url = url.as_str().trim_end_matches('/');
     if !is_plain || server_url.len() > MAX_TEXT || server.contains(char::is_control) {
@@ -105,8 +104,7 @@ impl Connection {
         // Again, because it can come from saved data.
         let server = normalize(server)?;
         let url = Url::parse(&server).map_err(|_not_an_address| Error::InvalidAddress)?;
-        let host = url.host_str().ok_or(Error::InvalidAddress)?;
-        let host = host.parse().map_err(|_not_a_host| Error::InvalidAddress)?;
+        let (host, _port) = host_and_port(&url)?;
         if url.scheme() != "https" && !allowed_private_hosts.contains(&host) {
             return Err(Error::NotHttps);
         }
@@ -288,6 +286,7 @@ mod tests {
     #[case("https://vault.example.com?a=b")]
     #[case("https://vault.example.com#a")]
     #[case("https://vault.example.com:0")]
+    #[case("https://vault..example.com")]
     #[case("https://vault.example.com/\r\nX-Other: 1")]
     fn refuses_other_addresses(#[case] server: &str) {
         let refused = login(server, "alice@example.com", CLIENT_ID, "secret");

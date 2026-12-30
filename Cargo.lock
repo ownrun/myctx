@@ -3289,7 +3289,6 @@ dependencies = [
  "serde",
  "thiserror 2.0.24",
  "tokio",
- "tracing",
 ]
 
 [[package]]

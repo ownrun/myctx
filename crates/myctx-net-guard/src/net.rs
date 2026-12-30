@@ -5,6 +5,7 @@ use ipnet::{Ipv4Net, Ipv6Net};
 /// Whether `ip` is on the public internet: not private, loopback, link-local, Tailscale/CGNAT,
 /// multicast, or otherwise special-purpose in the IANA registries. An IPv4 address that is written
 /// as IPv6, such as `::ffff:10.0.0.7`, counts as IPv4. Other ranges that embed or tunnel to one are refused whole.
+/// It does not know our own network: a device there with a public IPv6 address counts as public.
 pub fn is_public_ip(ip: IpAddr) -> bool {
     match ip.to_canonical() {
         IpAddr::V4(ip) => !NON_PUBLIC_IPV4_NETS.iter().any(|net| net.contains(&ip)),
@@ -84,13 +85,13 @@ mod tests {
     #[case::v4_cgnat_mid("100.64.0.10", false)]
     #[case::v4_cgnat_end("100.127.255.255", false)]
     #[case::v4_above_cgnat("100.128.0.0", true)]
-    // Special-purpose IPv4 special-purpose prefixes
+    // Special-purpose IPv4 prefixes
     #[case::v4_ietf_protocol("192.0.0.1", false)]
     #[case::v4_6to4_relay("192.88.99.1", false)]
     #[case::v4_benchmark("198.18.0.1", false)]
     #[case::v4_multicast("224.0.0.1", false)]
     #[case::v4_reserved("240.0.0.1", false)]
-    // Special-purpose IPv6 special-purpose prefixes
+    // Special-purpose IPv6 prefixes
     #[case::v6_unspecified("::", false)]
     #[case::v6_loopback("::1", false)]
     #[case::v6_ula("fc00::1", false)]
