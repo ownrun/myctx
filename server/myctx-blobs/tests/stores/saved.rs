@@ -8,12 +8,17 @@ use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use bytes::Bytes;
+use chacha20poly1305::XChaCha20Poly1305;
+use chacha20poly1305::aead::{Aead as _, KeyInit as _, Payload};
 use futures_util::stream;
+use hkdf::Hkdf;
 use myctx_age_keys::{AgeIdentities, ClassicalKeys};
 use myctx_blobs::options::{EncryptionOptions, PinnedGeneration};
-use myctx_blobs::uploads::{PartHash, SavedUpload};
-use myctx_blobs::{BlobStore, LocalPlaintextBlobStore, S3EncryptedBlobStore};
+use myctx_blobs::uploads::{FinishedUpload, PartHash, SavedUpload};
+use myctx_blobs::{BlobStore, LocalPlaintextBlobStore, S3Client, S3EncryptedBlobStore};
 use myctx_test_basics::TestTempDir;
 use myctx_test_stores::{
     DEFAULT_MOCK_MIN_PART_BYTES, MockS3Server, test_encryption_options, test_s3_connection,
@@ -23,32 +28,91 @@ use myctx_types::{BlobId, BlobRef, GenerationCommitment, StoreId, StoreName};
 use sha2::{Digest as _, Sha256};
 use tokio::io::AsyncReadExt as _;
 
-const GENERATION_KEY: &[u8] = include_bytes!("saved/gen-7.age");
-const COMMITMENT: &str = "7a28428a1835b63cfb9d8691bdfb23a6fb371f7fe84ad868a19f15335a0367ff";
+const COMMITMENT: &str = "abeee73af2e9a29be16b897758443d5409e664424bd9eed8b46280c7da5cca93";
 const STORE_ID: &str = "01950a1b-0000-7000-8000-000000000001";
+const BLOCK: usize = 1024 * 1024;
 
 /// An encrypted file, where it is in a store, and what is in it.
 struct SavedFile {
     id: &'static str,
     path: &'static str,
-    encrypted: &'static [u8],
-    contents: &'static [u8],
+    encrypted: Vec<u8>,
+    contents: Vec<u8>,
 }
 
-const FILES: [SavedFile; 2] = [
-    SavedFile {
+fn saved_files() -> Result<[SavedFile; 3]> {
+    let small = SavedFile {
         id: "01950a1b-0000-7000-8000-00000000a1b2",
         path: "blobs/a1/b2/01950a1b-0000-7000-8000-00000000a1b2",
-        encrypted: include_bytes!("saved/small.lcb2"),
-        contents: b"deterministic LCB2 vector payload",
-    },
-    SavedFile {
-        id: "01950a1b-0000-7000-8000-00000000c3d4",
-        path: "blobs/c3/d4/01950a1b-0000-7000-8000-00000000c3d4",
-        encrypted: include_bytes!("saved/empty.lcb2"),
-        contents: b"",
-    },
-];
+        encrypted: include_bytes!("saved/small.lcb2").to_vec(),
+        contents: b"deterministic LCB2 vector payload".to_vec(),
+    };
+    let empty = SavedFile {
+        id: "01950a1b-0000-7000-8000-00000000010a",
+        path: "blobs/01/0a/01950a1b-0000-7000-8000-00000000010a",
+        encrypted: include_bytes!("saved/empty.lcb2").to_vec(),
+        contents: Vec::new(),
+    };
+    let id = "01950a1b-0000-7000-8000-00000000f7e8";
+    let contents: Vec<u8> = (0..BLOCK + 17).map(|i| (i % 251) as u8).collect();
+    let mut encrypted = encrypt_blocks(id, &contents, true)?;
+    encrypted.extend(include_bytes!("saved/two-blocks.footer"));
+    assert_eq!(
+        hex::encode(Sha256::digest(&encrypted)),
+        "37dcbd33ba52c00fef77a33d85eb979addc58da0e09df1160f6bdf7c973ccf27"
+    );
+    let two_blocks = SavedFile {
+        id,
+        path: "blobs/f7/e8/01950a1b-0000-7000-8000-00000000f7e8",
+        encrypted,
+        contents,
+    };
+    Ok([small, empty, two_blocks])
+}
+
+fn fixed<const N: usize>(first: usize, step: usize) -> [u8; N] {
+    std::array::from_fn(|i| (first + i * step) as u8)
+}
+
+/// Encrypts without the code of the crate, so that no large file has to be saved here. The callers compare the
+/// result with the hash of what the crate wrote.
+fn encrypt_blocks(id: &str, contents: &[u8], has_last: bool) -> Result<Vec<u8>> {
+    let blob_id = BlobId::parse(id)?;
+    let file_key: [u8; 32] = fixed(0xE1, 251);
+    let mut stream_key = [0; 32];
+    Hkdf::<Sha256>::new(Some(blob_id.as_bytes()), &file_key)
+        .expand(b"myctx-lcb2-stream-v1", &mut stream_key)?;
+    let cipher = XChaCha20Poly1305::new(&stream_key.into());
+    let count = contents.len().div_ceil(BLOCK);
+    contents
+        .chunks(BLOCK)
+        .enumerate()
+        .try_fold(Vec::new(), |mut file, (index, block)| {
+            let aad = [
+                b"LCB2",
+                StoreId::parse(STORE_ID)?.as_bytes().as_slice(),
+                &7u32.to_be_bytes(),
+                blob_id.as_bytes(),
+                &u32::try_from(index)?.to_be_bytes(),
+                &[u8::from(has_last && index + 1 == count)],
+            ]
+            .concat();
+            let nonce: [u8; 24] = fixed(0x51 + index, 7);
+            let payload = Payload {
+                msg: block,
+                aad: &aad,
+            };
+            file.extend(nonce);
+            file.extend(cipher.encrypt(&nonce.into(), payload)?);
+            Ok(file)
+        })
+}
+
+/// The file `gen-7.age`, saved as text.
+fn generation_key() -> Result<Vec<u8>> {
+    let text = include_str!("saved/gen-7.age.base64");
+    Ok(BASE64_STANDARD.decode(text.trim())?)
+}
 
 fn identities() -> Result<AgeIdentities> {
     let key = include_str!("saved/key.txt");
@@ -75,9 +139,9 @@ async fn open_s3_store(prefix: &str) -> Result<(MockS3Server, S3EncryptedBlobSto
     } else {
         format!("{prefix}/")
     };
-    mock.put_raw_object(&format!("{folder}keys/gen-7.age"), GENERATION_KEY.to_vec());
-    FILES.iter().for_each(|file| {
-        mock.put_raw_object(&format!("{folder}{}", file.path), file.encrypted.to_vec());
+    mock.put_raw_object(&format!("{folder}keys/gen-7.age"), generation_key()?);
+    saved_files()?.into_iter().for_each(|file| {
+        mock.put_raw_object(&format!("{folder}{}", file.path), file.encrypted);
     });
     let connection = test_s3_connection(&mock.endpoint(), mock.bucket(), prefix)?;
     let store = S3EncryptedBlobStore::open(
@@ -93,29 +157,44 @@ async fn open_s3_store(prefix: &str) -> Result<(MockS3Server, S3EncryptedBlobSto
 async fn read(
     store: &dyn BlobStore,
     file: &BlobRef,
-    start: u64,
-    size: Option<u64>,
+    start: usize,
+    end: Option<usize>,
+    size: Option<usize>,
 ) -> Result<Vec<u8>> {
-    let mut opened = store.open_range(file, start, None, size, None).await?;
+    let end = end.map(|end| end as u64);
+    let size = size.map(|size| size as u64);
+    let mut opened = store
+        .open_range(file, start as u64, end, size, None)
+        .await?;
     let mut contents = Vec::new();
     opened.reader.read_to_end(&mut contents).await?;
     Ok(contents)
 }
 
-/// Reads the files in each way that a store has: in one request, by the size in the file, and from the middle.
+/// Reads a file in each way that a store has: in one request, by the size in the file, and in parts. The parts are
+/// from the first block, across the border and from the second block, if the file is so long.
+async fn check_file(store: &dyn BlobStore, id: &str, contents: &[u8]) -> Result<()> {
+    let file = BlobRef::StoreV1 {
+        store: StoreName::try_new("photos")?,
+        blob_id: BlobId::parse(id)?,
+    };
+    let size = contents.len();
+    assert!(read(store, &file, 0, None, Some(size)).await? == contents);
+    assert!(read(store, &file, 0, None, None).await? == contents);
+    let starts = [5, BLOCK - 3, BLOCK + 5];
+    for start in starts.into_iter().filter(|start| start + 7 < size) {
+        let to_the_end = read(store, &file, start, None, Some(size)).await?;
+        assert!(to_the_end == contents[start..], "from {start} of {id}");
+        let end = start + 7;
+        let part = read(store, &file, start, Some(end), Some(size)).await?;
+        assert_eq!(part, contents[start..=end], "from {start} of {id}");
+    }
+    Ok(())
+}
+
 async fn check_files(store: &dyn BlobStore) -> Result<()> {
-    for file in FILES {
-        let blob_ref = BlobRef::StoreV1 {
-            store: StoreName::try_new("photos")?,
-            blob_id: BlobId::parse(file.id)?,
-        };
-        let size = file.contents.len() as u64;
-        assert_eq!(read(store, &blob_ref, 0, Some(size)).await?, file.contents);
-        assert_eq!(read(store, &blob_ref, 0, None).await?, file.contents);
-        if size > 5 {
-            let end = read(store, &blob_ref, 5, Some(size)).await?;
-            assert_eq!(end, file.contents[5..]);
-        }
+    for file in saved_files()? {
+        check_file(store, file.id, &file.contents).await?;
     }
     Ok(())
 }
@@ -149,8 +228,8 @@ async fn a_local_store_opens_saved_files() -> Result<()> {
     use std::fs;
     use std::os::unix::fs::PermissionsExt as _;
 
-    use myctx_blobs::LocalEncryptedBlobStore;
     use myctx_blobs::options::LocalEncryptedOptions;
+    use myctx_blobs::{LocalEncryptedBlobStore, local_store_backup_paths};
 
     let dir = TestTempDir::new("saved-store")?;
     let set_mode = |path: &Path, mode| fs::set_permissions(path, fs::Permissions::from_mode(mode));
@@ -165,8 +244,10 @@ async fn a_local_store_opens_saved_files() -> Result<()> {
         "blobs",
         "blobs/a1",
         "blobs/a1/b2",
-        "blobs/c3",
-        "blobs/c3/d4",
+        "blobs/01",
+        "blobs/01/0a",
+        "blobs/f7",
+        "blobs/f7/e8",
     ]
     .iter()
     .try_for_each(|folder| {
@@ -174,10 +255,10 @@ async fn a_local_store_opens_saved_files() -> Result<()> {
         set_mode(&dir.join(folder), 0o700)
     })?;
     save(".myctx-store", include_bytes!("saved/marker.json"))?;
-    save("keys/gen-7.age", GENERATION_KEY)?;
-    FILES
+    save("keys/gen-7.age", &generation_key()?)?;
+    saved_files()?
         .iter()
-        .try_for_each(|file| save(file.path, file.encrypted))?;
+        .try_for_each(|file| save(file.path, &file.encrypted))?;
 
     let options = LocalEncryptedOptions {
         blob_dir: dir.path().to_path_buf(),
@@ -185,6 +266,10 @@ async fn a_local_store_opens_saved_files() -> Result<()> {
         upload_cutoff_bytes: 1024 * 1024,
     };
     let name = StoreName::try_new("photos")?;
+    assert_eq!(
+        local_store_backup_paths(&name, dir.path(), Some(&options.encryption))?,
+        [".myctx-store", "keys", "blobs"].map(|path| dir.join(path))
+    );
     let store = LocalEncryptedBlobStore::open(name, options, &identities()?).await?;
     check_files(&store).await?;
     let new = store.put(Box::pin(Cursor::new(b"abc")), 1024).await?;
@@ -196,31 +281,47 @@ async fn a_local_store_opens_saved_files() -> Result<()> {
 async fn a_store_without_encryption_names_files_by_their_hash() -> Result<()> {
     let dir = TestTempDir::new("saved-plain")?;
     let store = LocalPlaintextBlobStore::open(dir.path().to_path_buf())?;
-    store.put(Box::pin(Cursor::new(b"abc")), 1024).await?;
-    let path = "sha256/ba/78/ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
-    assert_eq!(std::fs::read(dir.join(path))?, b"abc");
+    let new = store.put(Box::pin(Cursor::new(b"abc")), 1024).await?;
+    let hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    assert_eq!(new.blob_ref.to_uri(), format!("blob:sha256/{hash}"));
+    assert_eq!(
+        std::fs::read(dir.join(format!("sha256/ba/78/{hash}")))?,
+        b"abc"
+    );
+
+    // SHA-256 of "saved before".
+    let uri = "blob:sha256/aa11908bdc5a1f6b9994e5dd0d768b49773822fcccb2de5d0c11cd5b65fdf4b2";
+    std::fs::create_dir_all(dir.join("sha256/aa/11"))?;
+    std::fs::write(
+        dir.join("sha256/aa/11/aa11908bdc5a1f6b9994e5dd0d768b49773822fcccb2de5d0c11cd5b65fdf4b2"),
+        b"saved before",
+    )?;
+    let old = BlobRef::parse(uri).context("other URI")?;
+    assert_eq!(read(&store, &old, 0, None, None).await?, b"saved before");
     Ok(())
 }
 
-/// The first part, 5 MiB, was stored by an older version.
+/// An older version stored the first part of 5 MiB. Its hash state and its key are saved, and this version stores the
+/// rest.
 #[tokio::test]
-async fn a_saved_upload_goes_on() -> Result<()> {
-    let (_mock, store) = open_s3_store("").await?;
+async fn a_saved_upload_becomes_a_readable_file() -> Result<()> {
+    let (mock, store) = open_s3_store("").await?;
     let store = Arc::new(store);
-    let contents: Vec<u8> = (0..5_242_980usize)
+    let id = "01950a1b-0000-7000-8000-00000000c5d6";
+    let contents: Vec<u8> = (0..5 * BLOCK + 100)
         .map(|i| ((i * 31 + 7) & 0xFF) as u8)
         .collect();
     let mut saved = SavedUpload {
         store_id: StoreId::parse(STORE_ID)?,
-        blob_id: BlobId::parse("01950a1b-0000-7000-8000-00000000a1b2")?,
-        s3_key: "blobs/a1/b2/01950a1b-0000-7000-8000-00000000a1b2".to_owned(),
+        blob_id: BlobId::parse(id)?,
+        s3_key: format!("blobs/c5/d6/{id}"),
         s3_upload_id: None,
         chunks_per_part: 5,
         gen_id: 7,
         gen_commitment: COMMITMENT.to_owned(),
         encrypted_dek: Some(hex::decode(
-            "333333333333333333333333333333333333333333333333988655ab5a492115a0b60a86eccfdcf4\
-             a9655edc6e9156aec946b458b235dd633ad1f577530935ecc4f11f6a4cc0e841",
+            "51585f666d747b828990979ea5acb3bac1c8cfd6dde4ebf2bb6cc4b65d730e5364a2f1edb6bf9953\
+             70ad86a9998b3c833f598ffce9bcd804757aa78bb651c559bc4b91c09698b9c3",
         )?),
         total_size_bytes: 5_242_980,
         part_size_bytes: 5_242_880,
@@ -232,19 +333,35 @@ async fn a_saved_upload_goes_on() -> Result<()> {
         )?),
         computed_sha256: None,
     };
-    saved.s3_upload_id = Some(store.start_upload(&saved).await?);
+    let upload_id = store.start_upload(&saved).await?;
+    saved.s3_upload_id = Some(upload_id.clone());
 
-    let last = contents[5_242_880..].to_vec();
-    let stored = store
-        .resume_upload(&saved)?
+    let (first, last) = contents.split_at(5 * BLOCK);
+    let first = encrypt_blocks(id, first, false)?;
+    assert_eq!(
+        hex::encode(Sha256::digest(&first)),
+        "aa13fb6cd73c20b8632656e77ee420a8803cc8f6782ac8a89c690c1d222d8d9b"
+    );
+    let client = S3Client::new(
+        &test_s3_connection(&mock.endpoint(), mock.bucket(), "")?,
+        &test_s3_credentials("AKIA_TEST", "SECRET_TEST"),
+    )?;
+    let first = client
+        .upload_part(&saved.s3_key, &upload_id, 1, first.into())
+        .await?;
+
+    let upload = store.resume_upload(&saved)?;
+    let last = upload
         .part(2)?
         .store(
-            last,
+            last.to_vec(),
             None::<stream::Empty<Result<Bytes, std::io::Error>>>,
             |_| async { Ok(()) },
         )
         .await?;
     let hash = hex::encode(Sha256::digest(&contents));
-    assert_eq!(stored.hash, PartHash::Final(hash));
-    Ok(())
+    assert_eq!(last.hash, PartHash::Final(hash));
+    let finished = upload.finish(&[first, last.completed]).await;
+    assert!(matches!(finished, FinishedUpload::Stored { .. }));
+    check_file(store.as_ref(), id, &contents).await
 }
