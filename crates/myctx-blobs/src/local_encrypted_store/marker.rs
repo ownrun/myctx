@@ -16,7 +16,7 @@ pub const LOCAL_MARKER_FORMAT: &str = "local-lcb2-v1";
 const MAX_MARKER_BYTES: usize = 16 * 1024;
 
 /// Immutable operational identity marker written as the final commit step of
-/// `myctx keys --store <name> init` (RFC 0008 Section 3.3).
+/// `myctx keys --store <name> init`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LocalStoreMarker {

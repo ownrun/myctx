@@ -18,10 +18,10 @@ use zeroize::Zeroizing;
 
 use crate::options::RecipientPolicy;
 
-/// Current Tier 1 JSON generation KEK envelope schema version (RFC 0006 Section 2.1).
+/// Current JSON generation KEK envelope schema version.
 pub const GEN_KEK_ENVELOPE_VERSION: u32 = 3;
 
-/// Canonical algorithm tag stored in Tier 1 generation KEK envelopes (RFC 0006 Section 2.1).
+/// Canonical algorithm tag stored in generation KEK envelopes.
 pub const GEN_KEK_ENVELOPE_ALGORITHM: &str = "lcb2-xchacha20poly1305-v1";
 
 /// Domain tag for the SHA-256 generation KEK commitment.
@@ -113,7 +113,7 @@ pub struct GenKekEnvelope {
 }
 
 impl GenKekEnvelope {
-    /// Construct a new Tier 1 generation KEK envelope from an explicit 32-byte KEK.
+    /// Construct a new generation KEK envelope from an explicit 32-byte KEK.
     pub fn new(
         store_id: StoreId,
         gen_id: u32,
@@ -194,7 +194,7 @@ pub fn verify_gen_kek_commitment(
     Ok(bool::from(actual_bytes.ct_eq(&expected_bytes)))
 }
 
-/// Encrypt a Tier 1 `GenKekEnvelope` to 1..=16 hybrid post-quantum `age 0.13` recipients.
+/// Encrypt a `GenKekEnvelope` to 1..=16 hybrid post-quantum `age 0.13` recipients.
 ///
 /// Strictly forbids `RecipientPolicy::LegacyReadOnly` as a writer and rejects classical or mixed
 /// classical+PQ recipient sets.
@@ -233,7 +233,7 @@ pub fn encrypt_gen_kek_envelope(
 }
 
 /// Bootstrap-only decryption of a `keys/gen-<N>.age` envelope without a pre-pinned `store_id` or
-/// commitment (RFC 0008 Section 5.5).
+/// commitment.
 ///
 /// Strictly intended for `keys init --recover-existing` and `keys inspect` when reconstructing the
 /// initial trust-on-first-use TOML snippet after an interrupted `keys init` or lost terminal

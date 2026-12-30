@@ -30,7 +30,7 @@ use crate::safe_fs::{
     sync_fd,
 };
 
-/// Application-encrypted (`age 0.13` PQ + `LCB2`) local filesystem blob store (RFC 0008 Section 5).
+/// Application-encrypted (`age 0.13` PQ + `LCB2`) local filesystem blob store.
 #[derive(Clone)]
 pub struct LocalEncryptedBlobStore {
     store_name: StoreName,
@@ -173,7 +173,7 @@ impl LocalEncryptedBlobStore {
         LocalKeyEnvelopeBackend::new(self.keys_dir.clone())
     }
 
-    /// Mount-aware readiness check for `/readyz` (RFC 0008 Section 6.3): re-stats `<blob_dir>` to assert
+    /// Mount-aware readiness check for `/readyz`: re-stats `<blob_dir>` to assert
     /// `(st_dev, st_ino)` matches the pinned boot descriptor and confirms `.myctx-store` is
     /// still readable with matching `store_id`.
     pub(crate) fn verify_health(&self) -> Result<(), LocalStoreError> {
@@ -192,7 +192,7 @@ impl LocalEncryptedBlobStore {
     }
 
     /// Encrypt and publish a stream explicitly under `target_gen_id`, allocating a fresh UUIDv7
-    /// `BlobId` and fresh 32-byte OS CSPRNG `per_blob_dek` (RFC 0008 Section 5.3).
+    /// `BlobId` and fresh 32-byte OS CSPRNG `per_blob_dek`.
     pub async fn put_with_gen(
         &self,
         reader: Pin<Box<dyn AsyncRead + Send>>,

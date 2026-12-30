@@ -35,7 +35,7 @@ const MIN_CHUNKS_PER_PART: u64 = 5;
 /// S3 / Cloudflare R2 maximum number of multipart upload parts (`10_000`).
 const MAX_S3_MULTIPART_PARTS: u64 = 10_000;
 
-/// R2-compliant framing plan computed for a resumable `LCB2` multipart upload (RFC 0006 Section 4.1).
+/// R2-compliant framing plan computed for a resumable `LCB2` multipart upload.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MultipartFraming {
     pub total_size_bytes: u64,
@@ -45,7 +45,7 @@ pub struct MultipartFraming {
 }
 
 impl MultipartFraming {
-    /// Compute and validate the R2-compliant `LCB2` multipart framing plan (RFC 0006 Section 4.1).
+    /// Compute and validate the R2-compliant `LCB2` multipart framing plan.
     ///
     /// Guarantees every non-final S3 part carries identical `K * 1_048_616` ciphertext bytes,
     /// total parts fit in `1..=10_000`, `K <= max_proxied_chunks_per_part`, `K <= K_provider_max`,
@@ -144,22 +144,22 @@ pub struct SavedUpload {
 impl SavedUpload {
     pub fn total_size_u64(&self) -> anyhow::Result<u64> {
         u64::try_from(self.total_size_bytes)
-            .map_err(|_out_of_range| anyhow::anyhow!("negative total_size_bytes in DB row"))
+            .map_err(|_out_of_range| anyhow::anyhow!("negative total_size_bytes of a saved upload"))
     }
 
     pub fn part_size_u64(&self) -> anyhow::Result<u64> {
         u64::try_from(self.part_size_bytes)
-            .map_err(|_out_of_range| anyhow::anyhow!("negative part_size_bytes in DB row"))
+            .map_err(|_out_of_range| anyhow::anyhow!("negative part_size_bytes of a saved upload"))
     }
 
     pub fn total_parts_u32(&self) -> anyhow::Result<u32> {
         u32::try_from(self.total_parts)
-            .map_err(|_out_of_range| anyhow::anyhow!("invalid total_parts in DB row"))
+            .map_err(|_out_of_range| anyhow::anyhow!("invalid total_parts of a saved upload"))
     }
 
     fn chunks_per_part_u32(&self) -> anyhow::Result<u32> {
         u32::try_from(self.chunks_per_part)
-            .map_err(|_out_of_range| anyhow::anyhow!("invalid chunks_per_part in DB row"))
+            .map_err(|_out_of_range| anyhow::anyhow!("invalid chunks_per_part of a saved upload"))
     }
 }
 

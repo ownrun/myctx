@@ -184,7 +184,7 @@ impl StoreRegistry {
             }
         }
 
-        // Stage 2 dirfd `(st_dev, st_ino)` overlap validation across all opened local stores.
+        // Dirfd `(st_dev, st_ino)` overlap validation across all opened local stores.
         validate_local_store_dirfd_overlaps(&local_roots)?;
 
         if !stores.contains_key(&default_store) {
@@ -245,7 +245,7 @@ impl StoreRegistry {
     }
 
     /// Mount-aware readiness check across ALL registered local stores (`LocalPlaintext` and
-    /// `LocalEncrypted`) for `/readyz` (RFC 0008 Section 6.3).
+    /// `LocalEncrypted`) for `/readyz`.
     ///
     /// Re-stats every local root to confirm `(st_dev, st_ino)` matches the pinned boot descriptor,
     /// and verifies `.myctx-store` readability + `store_id` on every `LocalEncrypted` store.

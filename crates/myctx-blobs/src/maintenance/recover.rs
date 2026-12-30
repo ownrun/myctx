@@ -19,7 +19,6 @@ use crate::crypto::{
 use crate::encrypted_store::EncryptedStore;
 use crate::options::MaintenanceOptions;
 
-/// `flush` + `sync_all`, atomic `hard_link`, automatic cleanup on any error or unwind).
 /// RAII guard for atomic no-clobber `0600` file writes (`create_new(true)` sibling temp file,
 /// `flush` + `sync_all`, atomic `hard_link`, automatic cleanup on any error or unwind).
 struct AtomicNoClobberFile {

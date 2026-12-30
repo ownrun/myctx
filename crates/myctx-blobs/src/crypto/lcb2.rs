@@ -46,10 +46,6 @@ pub const LCB2_RECORD_AAD_BYTES: usize = 45;
 /// Exact EOF footer AAD prefix length (`0..52`).
 pub const LCB2_FOOTER_AAD_BYTES: usize = 52;
 
-// ============================================================================
-// Tier 2 / Tier 3: LCB2 Record Framing & 160-Byte Authenticated EOF Footer
-// ============================================================================
-
 /// Why a file in the `LCB2` format cannot be written or read.
 #[derive(Debug, thiserror::Error)]
 pub enum Lcb2Error {
@@ -779,7 +775,7 @@ pub fn decrypt_lcb2_bytes(
     Ok((plaintext, footer))
 }
 
-/// Summary returned by standalone offline [`decrypt_lcb2_reader_to_writer`].
+/// Summary returned by standalone offline `decrypt_lcb2_reader_to_writer`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecoveredBlobInfo {
     pub store_id: StoreId,
@@ -789,7 +785,7 @@ pub struct RecoveredBlobInfo {
     pub plaintext_sha256_hex: String,
 }
 
-/// Standalone O(1)-RAM offline `LCB2` decryptor for Phase 1 `recover-blob` CLI.
+/// Standalone O(1)-RAM offline `LCB2` decryptor for `recover-blob`.
 ///
 /// Seeks to the trailing 160-byte EOF footer, authenticates `store_id`, `blob_id`, `gen_id`,
 /// `plaintext_len`, and exact ciphertext length bijection, then streams records `0..num_chunks`
