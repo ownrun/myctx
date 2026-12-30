@@ -1,6 +1,6 @@
 # Guide for coding agents
 
-The rules are in [CONTRIBUTING.md](CONTRIBUTING.md), for people and agents alike. Read the part for your task before you start.
+The rules are in [CONTRIBUTING.md](CONTRIBUTING.md), for people and agents alike. Before you start, read every part that matches your task.
 
 | For this | Use this |
 | --- | --- |

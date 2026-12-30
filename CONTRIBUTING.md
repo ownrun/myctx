@@ -29,11 +29,11 @@ For substantial changes, outline the problem, alternatives, trade-offs and open 
 | Tests of file links, indexing and plugin drafts with a database | `tests/` of `myctx-transfers`, `myctx-search` and `myctx-plugin-host` |
 | Tests of the published image, over MCP as an agent | `e2e/`. It uses no other crate and no demo |
 | Roles, extensions and owner of a database | `database/sql/setup.sql`. An administrator or `myctx db bootstrap` runs it |
-| What `myctx db check` and the server require of roles and rights | `database/sql/check.sql`. Change it with the grants in `rules/` |
+| What `myctx db check` and the server require of roles and rights | `database/sql/check.sql` |
 | Functions, policies, triggers, views and grants | `database/sql/rules/`, by topic. `myctx db migrate` loads them as the owner `context` |
 | Tables as they are now, for reading | `database/sql/tables/`. A test compares them with the migrations |
 | Changes of tables and data | `database/sql/migrations/`, for PostgreSQL 18 |
-| SQL tests | `<topic>.tests/` next to the file that they test. Every rules file needs some |
+| SQL tests | `<topic>.tests/` next to the file that they test |
 | Manual SQL benchmarks | `database/sql/benchmarks/` |
 | The code that loads the SQL files, and its tests | `myctx-schema` and `myctx-schema-tests` |
 | Guides, [decisions](docs/decisions/) and research | `docs/` |
@@ -41,7 +41,7 @@ For substantial changes, outline the problem, alternatives, trade-offs and open 
 | What people need to run a server | `self-hosting/`. `installer/` sets one up without a checkout |
 | Checks and steps of a release | `.github/release/` |
 
-Modules have the name of their topic: `auth`, `access`, `records`, `transfers`, `search` or `plugins`. [Decision 0021](docs/decisions/0021-crate-layering.md#25-one-name-for-a-topic-everywhere) lists the SQL files of each topic. A page with several topics, such as `documents` or `settings`, has the name that a person sees.
+A topic has the same module name in every crate: `auth`, `access`, `records`, `transfers`, `search` and `plugins`. [Decision 0021](docs/decisions/0021-crate-layering.md#25-one-name-for-a-topic-everywhere) lists the SQL files of each topic. A page with several topics, such as `documents` or `settings`, has the name that a person sees.
 
 <a name="rules"></a>
 
@@ -62,8 +62,8 @@ They apply to people and coding agents alike.
 - **Lints:** No `unsafe`. No `unwrap` or `expect` outside tests. No `#[allow(...)]`: fix the cause.
 - **Loops:** Use iterators or streams. `for`, `while` and `while let` are only for loops that `.await` in each iteration.
 - **Errors:** Return a typed error that implements `std::error::Error`, or `anyhow::Result` where the application only adds context. Never use `String`, `&str` or `()` as an error. Keep the underlying error. Match its variants, not its text.
-- **Types:** Give a type to IDs, units (`Duration`, `Timestamp`), closed choices, names and handles that route or protect something (`SpaceName`, `Username`, `ExternalKey`, `Sha256Hex`) and everything that is written. This holds for `myctx-types`, `myctx-console-api` and rows from SQL (`RowValidated`). Text that is only shown, such as `title` or `last_error`, stays a `String`.
-- **`nutype`:** Make a text or number that has a rule with `#[nutype]`, not as a struct of your own. `sanitize` brings it into one form, `validate` refuses the rest with a typed error, and `derive` has only what is used. Use an enum for different cases. The type owns its text, and functions borrow it, such as `&Host`. Short examples are `HostName`, `Port` and `Host` in [`host.rs`](crates/myctx-net-guard/src/host.rs).
+- **Types:** Give a type to IDs, units (`Duration`, `Timestamp`), closed choices, names and handles that route or protect something (`SpaceName`, `Username`, `ExternalKey`, `Sha256Hex`) and input that is saved. This holds for `myctx-types`, `myctx-console-api` and rows from SQL (`RowValidated`). Text that is only shown, such as `title` or `last_error`, stays a `String`.
+- **`nutype`:** If no type exists for a text or number with a rule, make one with `#[nutype]`, not as a struct of your own. `sanitize` brings it into one form, `validate` refuses the rest with a typed error, and `derive` has only what is used. Use an enum for different cases. The type owns its text, and functions borrow it, such as `&Host`. Short examples are `HostName`, `Port` and `Host` in [`host.rs`](crates/myctx-net-guard/src/host.rs).
 - **No Cargo features** in our crates, not even for tests. Helpers for tests go to a crate in `[tests]` of [`crates.toml`](crates.toml).
 - **Macros:** Call those in [`dylint.toml`](dylint.toml) by full path, such as `anyhow::bail!`.
 - **Format:** Use the nightly from the formatting step of the [CI](.github/workflows/ci.yml). Imports have three groups with a blank line between them: `std`, other crates, then `crate`, `super` and `self`.
@@ -74,7 +74,7 @@ They apply to people and coding agents alike.
 
 ### Rules for SQL and access
 
-- **PostgreSQL decides who may do what,** with row-level security for the role `myctx_user`. Never check access only in the application, and never grant `myctx_mcp` `USAGE` on `context`. Test allowed and denied access.
+- **PostgreSQL decides who may do what,** with row-level security for the role `myctx_user`. Never check access only in the application, and never grant `myctx_mcp` `USAGE` on `context`. Test allowed and denied access. Every file in `database/sql/rules/` needs tests, and a change of its grants also changes `check.sql`.
 - **Transactions:** A service function takes a `Caller` and opens a `UserTx` with `with_read_tx` or `with_write_tx`. Only the files under `disallowed_methods` in [`crates.toml`](crates.toml) create a `Caller`.
 - **Finding and reading are two layers of tables.** Never return a text through the first one. PostgreSQL never gets the readable text of a sensitive record or a login ([decision 0019](docs/decisions/0019-standalone-files.md)).
 - **Only [`16_trash.sql`](database/sql/rules/16_trash.sql) deletes** a record or version for good.
@@ -220,8 +220,10 @@ Release builds and browser tests need the console built first.
 
 ## 5. Review the change
 
-No tool checks these rules. Before you open or update a pull request, read your whole diff against them. An agent does this as its last step, without being asked: it fixes what it finds, and says in the pull request what it left and why. Use the same rules to review the change of somebody else.
+Tools cannot check these rules for you. Before you open or update a pull request, read your whole diff and the code that calls it against them. An agent does this without being asked. Fix what you find, run the checks again, and say in the pull request what you left and why. Use the same rules to review the change of somebody else.
 
+- **Who needs this?** Ask it for each type, field, function, error and public item, before you ask whether it has a good name. Read the callers. Delete it if nothing breaks without it and no rule or decision requires it. Look also at what your change leaves behind. If somebody asks what a thing is, first see whether it can go.
+- **A protection stops something that can happen,** and has no easy way around it. Otherwise leave it out. If you remove one, say so in the pull request.
 - **A name says what you get or which rule applies,** and promises no more than the code does. `refuse_private` says its rule, `check_addresses` did not. Words such as `check`, `safe`, `handle` or `process` alone say nothing. Ask the positive question: `is_public_ip`, not `is_non_public_ip`.
 - **Text becomes a type once, where it comes in.** The check and the use get the same value, not two readings of one text. A setting has its type from the file to the place that uses it. [`nutype`](#rules-for-rust) makes such types.
 - **A wrong value is refused early.** Refuse it when somebody saves it, not only when it is used. A wrong setting stops the start. Never drop or ignore it.
@@ -230,10 +232,11 @@ No tool checks these rules. Before you open or update a pull request, read your 
 - **Do not count on callers to remember a step.** If a check must come before an action, one function does both, and Clippy refuses the way around it. [`myctx-net-guard`](crates/myctx-net-guard/src/connect.rs) checks a host and connects, and [a list for Clippy](guarded-network.clippy.toml) refuses other connections in the plugins.
 - **Show as little as possible.** Keep a function private. Use `pub(crate)` if another module needs it, and `pub` only if another crate does.
 - **The caller can set a timeout,** or gets a default.
-- **An error helps without giving a secret away.** Name the setting, the line or the entry. Show the value only if it cannot be a secret in the wrong place. This includes the causes below the error, because a library can quote its input. Log an error that you cannot return.
-- **An error says what this reader can do.** Somebody who uses the server cannot change its settings, so the text says to ask the administrator.
+- **An error has only what the caller or the reader needs.** Do not repeat what the caller has just passed in. Say what this reader can do: somebody who uses the server cannot change its settings, so the text says to ask the administrator. Log an error that you cannot return.
+- **An error gives no secret away.** Name the setting, the line or the entry. Show the value only if it cannot be a secret in the wrong place. Look at the causes below the error too, because a library can quote its input.
+- **A comment is true.** Read the comments next to your change again. They promise no more than the code does, and say what it does not cover.
 - **The changelog says what stops working.** If something worked before and is refused now, such as a value in the settings, say so and what to write instead.
-- **A test fails without the change.** Try it. For a range, test the first and last value and both neighbours. Tests that can fail return `anyhow::Result<()>` and use `?`.
+- **A new test fails without the change.** Try it. For a range, test the first and last value and the neighbours that exist. Tests that can fail return `anyhow::Result<()>` and use `?`.
 
 <a name="send-the-change"></a>
 
