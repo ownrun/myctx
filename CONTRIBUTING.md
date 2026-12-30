@@ -231,7 +231,7 @@ Tools cannot check these rules for you. Before you open or update a pull request
 - **Do not wrap what a library already has.** Return its own type, such as `reqwest::ClientBuilder`, instead of a struct of options that repeats its methods.
 - **Do not count on callers to remember a step.** If a check must come before an action, one function does both, and Clippy refuses the way around it. [`myctx-net-guard`](crates/myctx-net-guard/src/connect.rs) checks a host and connects, and [a list for Clippy](guarded-network.clippy.toml) refuses other connections in the plugins.
 - **Show as little as possible.** Keep a function private. Use `pub(crate)` if another module needs it, and `pub` only if another crate does.
-- **The caller can set a timeout,** or gets a default.
+- **The caller can set a timeout,** or gets a default. It covers the whole call, not each step inside.
 - **An error has only what the caller or the reader needs.** Do not repeat what the caller has just passed in. Say what this reader can do: somebody who uses the server cannot change its settings, so the text says to ask the administrator. Log an error that you cannot return.
 - **An error gives no secret away.** Name the setting, the line or the entry. Show the value only if it cannot be a secret in the wrong place. Look at the causes below the error too, because a library can quote its input.
 - **A comment is true.** Read the comments next to your change again. They promise no more than the code does, and say what it does not cover.
