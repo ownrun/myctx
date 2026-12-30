@@ -97,12 +97,14 @@ fn check_failed(name: &StoreName, path: &Path) -> impl FnOnce(DirError) -> Overl
 /// `lstat ENOENT`; fails closed on symlinks, dangling symlinks, non-directories, or I/O errors).
 #[cfg(unix)]
 fn open_dir_for_overlap(name: &StoreName, path: &Path) -> Result<Option<SafeDir>, OverlapError> {
-    match SafeDir::open_root(path, false) {
-        Ok(dir) => Ok(Some(dir)),
-        Err(_) if fs::symlink_metadata(path).is_err_and(|e| e.kind() == ErrorKind::NotFound) => {
-            Ok(None)
-        }
-        Err(source) => Err(check_failed(name, path)(source)),
+    let source = match SafeDir::open_root(path, false) {
+        Ok(dir) => return Ok(Some(dir)),
+        Err(err) => err,
+    };
+    match fs::symlink_metadata(path) {
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
+        Ok(found) if found.is_symlink() => Err(OverlapError::Symlink(StoreFolder::new(name, path))),
+        _ => Err(check_failed(name, path)(source)),
     }
 }
 

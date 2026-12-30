@@ -376,7 +376,7 @@ fn probe_publish_between(src_dir: &SafeDir, dst_dir: &SafeDir, label: &str) -> L
             Some(&mut g_s1),
         ) {
             Ok(m) => m,
-            Err(DirError::Io { source, .. })
+            Err(DirError::Publish { source, .. })
                 if source.raw_os_error() == Some(Errno::XDEV.raw_os_error()) =>
             {
                 g_dst.disarm();

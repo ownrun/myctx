@@ -62,6 +62,27 @@ fn pinned_directory_identity_rejects_a_symlink_back_to_the_same_directory() -> R
 }
 
 #[test]
+fn a_taken_name_keeps_its_file_and_leaves_no_staging_file() -> Result<()> {
+    let base = TestTempDir::new("safefs-publish")?;
+    let dir = create_root_dir_0700_and_sync_parent(&base.join("root"))?;
+    dir.write_and_publish_no_replace_0600(".new", "key", b"first")?;
+    assert!(matches!(
+        dir.write_and_publish_no_replace_0600(".new", "key", b"second"),
+        Err(DirError::Exists(path)) if path == dir.path().join("key")
+    ));
+    assert_eq!(fs::read(dir.path().join("key"))?, b"first");
+    assert_eq!(dir.read_dir_names()?, ["key"]);
+
+    // Without its staging file, the error names both files.
+    assert!(matches!(
+        SafeDir::publish_no_replace(&dir, ".new", &dir, "other"),
+        Err(DirError::Publish { from, to, source })
+            if from.ends_with(".new") && to.ends_with("other") && source.kind() == ErrorKind::NotFound
+    ));
+    Ok(())
+}
+
+#[test]
 fn what_others_can_read_and_what_is_too_long_is_refused() -> Result<()> {
     let base = TestTempDir::new("safefs-owner-only")?;
     let safe = create_root_dir_0700_and_sync_parent(&base.join("root"))?;
@@ -179,7 +200,19 @@ fn stage2_overlap_detects_identical_nested_and_symlink_aliases() -> Result<()> {
             (name_a.clone(), dir_a.clone()),
             (name_b.clone(), alias),
         ]),
-        Err(OverlapError::Check { .. })
+        Err(OverlapError::Symlink(_))
+    ));
+
+    // A file instead of a folder fails, and the error says why
+    let file = base.join("file");
+    fs::write(&file, "")?;
+    assert!(matches!(
+        validate_local_store_dirfd_overlaps(&[
+            (name_a.clone(), dir_a.clone()),
+            (name_b.clone(), file.clone()),
+        ]),
+        Err(OverlapError::Check { store, source: DirError::Io { .. } })
+            if store.name == name_b && store.path == file
     ));
 
     // Symlink ancestor aliasing nested path fails
@@ -270,7 +303,7 @@ fn stage2_post_open_overlap_validates_target_and_siblings() -> Result<()> {
             &target_safe,
             &[(sib_name.clone(), dangling)],
         ),
-        Err(OverlapError::Check { .. })
+        Err(OverlapError::Symlink(_))
     ));
 
     // Target opened via symlinked ancestor aliasing sibling fails.

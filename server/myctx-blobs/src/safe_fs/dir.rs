@@ -14,8 +14,8 @@ use std::time::{Duration, SystemTime};
 
 #[cfg(unix)]
 use rustix::fs::{
-    AtFlags, CWD, Dir, FileType, Mode, OFlags, RawMode, Stat, fchmod, fstat, linkat, mkdirat,
-    openat, renameat, statat, unlinkat,
+    AtFlags, CWD, Dir, FileType, Mode, OFlags, Stat, fchmod, fstat, linkat, mkdirat, openat,
+    renameat, statat, unlinkat,
 };
 #[cfg(target_os = "linux")]
 use rustix::fs::{RenameFlags, renameat_with};
@@ -65,6 +65,21 @@ pub enum DirError {
         #[source]
         source: io::Error,
     },
+    #[error("failed publishing {} -> {}", from.display(), to.display())]
+    Publish {
+        from: PathBuf,
+        to: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    /// The new file is in its place, but its temporary file is there too.
+    #[error("published {} but failed removing staging file {}", published.display(), staging.display())]
+    StagingLeft {
+        published: PathBuf,
+        staging: PathBuf,
+        #[source]
+        source: io::Error,
+    },
     #[error("refusing to overwrite existing {}", .0.display())]
     Exists(PathBuf),
     #[error("path {} is not a directory", .0.display())]
@@ -72,7 +87,7 @@ pub enum DirError {
     #[error("directory {} has mode {mode:04o} (expected 0700)", path.display())]
     Mode { path: PathBuf, mode: u32 },
     #[error("file {} has overly permissive mode {mode:04o} (expected 0600 or 0400)", path.display())]
-    FileMode { path: PathBuf, mode: RawMode },
+    FileMode { path: PathBuf, mode: u32 },
     #[error("file {} exceeds maximum allowed size of {max} bytes", path.display())]
     FileTooLong { path: PathBuf, max: usize },
     #[error(
@@ -104,13 +119,12 @@ impl DirError {
         }
     }
 
-    /// For a file that only one can create.
-    fn create(action: &'static str, path: PathBuf, source: impl Into<io::Error>) -> Self {
-        let source = source.into();
-        if source.kind() == ErrorKind::AlreadyExists {
-            return Self::Exists(path);
+    /// `mode` as `fstat` gives it. It has 16 bits on macOS and 32 on Linux.
+    fn file_mode(path: PathBuf, mode: impl Into<u32>) -> Self {
+        Self::FileMode {
+            path,
+            mode: mode.into() & 0o777,
         }
-        Self::io(action, path, source)
     }
 }
 
@@ -415,10 +429,7 @@ impl SafeDir {
             return Ok(None);
         };
         if (st.st_mode & 0o077) != 0 {
-            return Err(DirError::FileMode {
-                path: self.path.join(name),
-                mode: st.st_mode & 0o777,
-            });
+            return Err(DirError::file_mode(self.path.join(name), st.st_mode));
         }
         let mut bytes = Vec::new();
         (&mut file)
@@ -494,7 +505,17 @@ impl SafeDir {
         dst_dir: &Self,
         dst_name: &str,
     ) -> Result<PublishMethod, DirError> {
-        let publishing = |err| DirError::create("publishing", dst_dir.path.join(dst_name), err);
+        let publishing = |source: io::Error| {
+            let to = dst_dir.path.join(dst_name);
+            if source.kind() == ErrorKind::AlreadyExists {
+                return DirError::Exists(to);
+            }
+            DirError::Publish {
+                from: src_dir.path.join(src_name),
+                to,
+                source,
+            }
+        };
         validate_single_component(src_name).map_err(publishing)?;
         validate_single_component(dst_name).map_err(publishing)?;
         match linkat(
@@ -549,13 +570,13 @@ impl SafeDir {
         dst_dir.synced()?;
         match method {
             PublishMethod::HardLink => {
-                src_dir.unlink_child(src_name).map_err(|err| {
-                    DirError::io(
-                        "removing the staging file of a published file",
-                        src_dir.path.join(src_name),
-                        err,
-                    )
-                })?;
+                src_dir
+                    .unlink_child(src_name)
+                    .map_err(|source| DirError::StagingLeft {
+                        published: dst_dir.path.join(dst_name),
+                        staging: src_dir.path.join(src_name),
+                        source,
+                    })?;
                 if let Some(guard) = guard {
                     guard.disarm();
                 }
@@ -607,8 +628,13 @@ impl SafeDir {
     }
 
     fn create_staging_file(&self, name: &str) -> Result<(File, SafeEntryGuard), DirError> {
-        self.create_exclusive_temp_file_0600(name)
-            .map_err(|err| DirError::create("creating staging file", self.path.join(name), err))
+        self.create_exclusive_temp_file_0600(name).map_err(|err| {
+            let path = self.path.join(name);
+            if err.kind() == ErrorKind::AlreadyExists {
+                return DirError::Exists(path);
+            }
+            DirError::io("creating staging file", path, err)
+        })
     }
 
     /// Write and sync a file of [`Self::create_staging_file`], and close it.
@@ -620,8 +646,9 @@ impl SafeDir {
     ) -> Result<(), DirError> {
         file.write_all(payload)
             .and_then(|()| file.flush())
-            .and_then(|()| sync_fd(&file))
-            .map_err(|err| DirError::io("writing staging file", self.path.join(name), err))
+            .map_err(|err| DirError::io("writing staging file", self.path.join(name), err))?;
+        sync_fd(&file)
+            .map_err(|err| DirError::io("syncing staging file", self.path.join(name), err))
     }
 
     /// Unlink a direct child file (`Ok(false)` on `ENOENT`).
