@@ -2,18 +2,18 @@
 
 use jiff::Timestamp;
 use myctx_net_guard::Host;
+use myctx_plugin_api::{Approval, Revealed, RevealedSecret};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
-use zeroize::Zeroizing;
 
 use crate::client::{Login, MAX_ANSWER_BYTES, MAX_TEXT, Session};
 use crate::error::Error;
 use crate::items::{Keys, RawItem, RawProfile};
-use crate::sign_in::{ApprovedKey, SignIn, run_blocking};
-use crate::totp::{OneTimeCode, code_at};
+use crate::sign_in::{SignIn, run_blocking};
+use crate::totp::code_at;
 
 /// The one secret that the person is asked for.
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Target {
     pub item: Uuid,
     /// The key of the secret in the list of items.
@@ -21,12 +21,6 @@ pub struct Target {
     /// The revision in the list of items. If the item changed since, nothing is shown: `custom.1` could be another
     /// field now, and the person saw the old name.
     pub revision: String,
-}
-
-/// What the person approved. It has no `Debug` and is wiped.
-pub enum Secret {
-    Text(Zeroizing<String>),
-    Code(OneTimeCode),
 }
 
 impl Target {
@@ -66,9 +60,9 @@ impl Target {
 pub async fn reveal(
     login: &Login,
     sign_in: SignIn,
-    key: ApprovedKey,
+    approval: Approval,
     allowed_private_hosts: &[Host],
-) -> Result<Secret, Error> {
+) -> Result<Revealed, Error> {
     let target = sign_in.target().cloned().ok_or(Error::OtherApproval)?;
     let session = sign_in.open_session(login, allowed_private_hosts).await?;
     let item = target.fetch(&session).await?;
@@ -80,7 +74,7 @@ pub async fn reveal(
         let organization = profile
             .organizations()
             .find(|organization| Some(organization.id) == item.organization_id);
-        let keys = Keys::open(sign_in.open_key(&key)?, &profile, organization)?;
+        let keys = Keys::open(sign_in.open_key(&approval)?, &profile, organization)?;
         let secrets = item.secrets();
         let secret = secrets
             .iter()
@@ -88,9 +82,12 @@ pub async fn reveal(
             .ok_or(Error::NoSuchSecret)?;
         let text = keys.of_item(&item)?.open_text(secret.value)?;
         if secret.key == "totp" {
-            return Ok(Secret::Code(code_at(&text, Timestamp::now())?));
+            return Ok(code_at(text.expose(), Timestamp::now())?);
         }
-        Ok(Secret::Text(text))
+        Ok(Revealed {
+            secret: RevealedSecret::new(text),
+            valid_until: None,
+        })
     })
     .await
 }

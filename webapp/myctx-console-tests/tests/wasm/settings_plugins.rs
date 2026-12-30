@@ -461,8 +461,8 @@ async fn a_password_manager_is_read_after_a_click_on_the_phone() -> Result<()> {
     };
     assert_eq!(settings.base_url, "https://vault.example.com");
     assert_eq!(login.email, "alice@example.com");
-    assert_eq!(login.client_id, CLIENT_ID);
-    assert_eq!(login.client_secret, "API-SECRET");
+    assert_eq!(login.client_id.as_ref().expose(), CLIENT_ID);
+    assert_eq!(login.client_secret.as_ref().expose(), "API-SECRET");
     assert_eq!(
         page.locator("#bw-client-secret").input_value().await?,
         "",
@@ -559,8 +559,8 @@ async fn a_password_manager_is_read_after_a_click_on_the_phone() -> Result<()> {
         anyhow::bail!("expected Bitwarden");
     };
     assert_eq!(login.email, "alice@example.com");
-    assert_eq!(login.client_id, CLIENT_ID);
-    assert_eq!(login.client_secret, "NEW-SECRET");
+    assert_eq!(login.client_id.as_ref().expose(), CLIENT_ID);
+    assert_eq!(login.client_secret.as_ref().expose(), "NEW-SECRET");
     page.locator(".plugin-row-trigger").click().await?;
     page.get_by_text("Nothing read yet").wait_for().await?;
     for field in key {

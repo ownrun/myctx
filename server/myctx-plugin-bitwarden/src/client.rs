@@ -1,13 +1,16 @@
 //! The connection to the server.
 
 use myctx_net_guard::{Host, http_client_builder};
+use myctx_secret::SecretText;
+use myctx_types::{BitwardenClientId, BitwardenClientSecret};
+use nutype::nutype;
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use reqwest::{Client, RequestBuilder, Response};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use url::{Url, form_urlencoded};
 use uuid::Uuid;
-use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
+use zeroize::{ZeroizeOnDrop, Zeroizing};
 
 use crate::error::Error;
 
@@ -23,18 +26,24 @@ const DEVICE_NAME: &str = "myctx";
 const CLIENT_VERSION: &str = "2026.10.0";
 
 /// Where the vault is, and the personal API key of its owner.
+#[derive(Debug)]
 pub struct Login {
     pub(crate) server: String,
     pub(crate) key: ApiKey,
 }
 
-/// The personal API key of an account. It has no `Debug`, and is wiped.
-#[derive(Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
+/// The personal API key of an account. It is wiped.
+#[derive(Debug, Serialize, Deserialize, ZeroizeOnDrop)]
 pub struct ApiKey {
     /// It must come from the person: [`crate::start`] says why.
     pub email: String,
-    pub client_id: String,
-    pub client_secret: String,
+    // The server seals the key as JSON.
+    #[serde(serialize_with = "myctx_secret::expose_in_json")]
+    #[zeroize(skip)] // It wipes itself.
+    pub client_id: BitwardenClientId,
+    #[serde(serialize_with = "myctx_secret::expose_in_json")]
+    #[zeroize(skip)]
+    pub client_secret: BitwardenClientSecret,
     /// A random ID that stays the same for a key, because the server lists each one as a device of the account.
     #[serde(default = "Uuid::now_v7")]
     #[zeroize(skip)]
@@ -53,17 +62,16 @@ impl ApiKey {
             return Err(Error::InvalidEmail);
         }
         // The key of an organization starts with "organization." and opens no vault.
-        self.client_id = self.client_id.trim().to_owned();
         let is_personal = self
             .client_id
+            .as_ref()
+            .expose()
             .strip_prefix("user.")
             .is_some_and(|user| Uuid::parse_str(user).is_ok());
-        let secret = Zeroizing::new(self.client_secret.trim().to_owned());
+        let secret = self.client_secret.as_ref().expose();
         if !is_personal || secret.is_empty() || secret.len() > MAX_TEXT {
             return Err(Error::InvalidApiKey);
         }
-        self.client_secret.zeroize();
-        self.client_secret.push_str(&secret);
         Ok(self)
     }
 }
@@ -93,6 +101,10 @@ pub(crate) fn normalize(server: &str) -> Result<String, Error> {
     Ok(url.as_str().trim_end_matches('/').to_owned())
 }
 
+/// Reads everything that the server has of the account, but all of it is encrypted.
+#[nutype(constructor(visibility = private), derive(Debug, AsRef, Deserialize))]
+struct AccessToken(SecretText);
+
 pub(crate) struct Connection {
     server: String,
     client: Client,
@@ -118,9 +130,9 @@ impl Connection {
 
     /// The person made the API key for this. It gives everything the server has, but all of it is encrypted.
     pub(crate) async fn sign_in(self, login: &Login) -> Result<Session, Error> {
-        #[derive(Deserialize, Zeroize, ZeroizeOnDrop)]
+        #[derive(Debug, Deserialize)]
         struct Token {
-            access_token: String,
+            access_token: AccessToken,
         }
         #[derive(Default, Deserialize)]
         struct Refusal {
@@ -133,8 +145,8 @@ impl Connection {
             .extend_pairs([
                 ("grant_type", "client_credentials"),
                 ("scope", "api"),
-                ("client_id", login.key.client_id.as_str()),
-                ("client_secret", login.key.client_secret.as_str()),
+                ("client_id", login.key.client_id.as_ref().expose()),
+                ("client_secret", login.key.client_secret.as_ref().expose()),
                 ("deviceType", DEVICE_TYPE),
                 ("deviceIdentifier", device.as_str()),
                 ("deviceName", DEVICE_NAME),
@@ -155,7 +167,7 @@ impl Connection {
             });
         }
         let token: Token = read_success(response, MAX_ANSWER_BYTES).await?;
-        let token = Zeroizing::new(format!("Bearer {}", token.access_token));
+        let token = Zeroizing::new(format!("Bearer {}", token.access_token.as_ref().expose()));
         let mut token =
             HeaderValue::from_str(&token).map_err(|_not_a_token| Error::UnexpectedAnswer)?;
         token.set_sensitive(true);
@@ -260,8 +272,8 @@ mod tests {
     fn login(server: &str, email: &str, client_id: &str, secret: &str) -> Result<Login, Error> {
         let key = ApiKey {
             email: email.to_owned(),
-            client_id: client_id.to_owned(),
-            client_secret: secret.to_owned(),
+            client_id: BitwardenClientId::new(client_id.into()),
+            client_secret: BitwardenClientSecret::new(secret.into()),
             device: Uuid::nil(),
         };
         Login::new(server, key)

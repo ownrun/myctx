@@ -1,5 +1,5 @@
 use jiff::Timestamp;
-use myctx_plugin_host::PasswordItemKind;
+use myctx_plugin_host::{PasswordItemKind, RevealedSecret};
 use myctx_types::{PluginName, PluginUuid};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -63,10 +63,10 @@ pub struct GetPasswordInput {
     pub request_id: Option<String>,
 }
 
-/// It has no `Debug`, so that nothing logs it.
-#[derive(Serialize)]
-pub struct GetPasswordOutput<'a> {
-    pub secret: &'a str,
+#[derive(Debug, Serialize)]
+pub struct GetPasswordOutput {
+    #[serde(serialize_with = "myctx_secret::expose_in_json")]
+    pub secret: RevealedSecret,
     /// Only of a one-time code.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub valid_until: Option<Timestamp>,

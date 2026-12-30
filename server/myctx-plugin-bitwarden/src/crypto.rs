@@ -10,6 +10,8 @@ use aes::cipher::{BlockModeDecrypt as _, KeyIvInit as _};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use hmac::{Hmac, KeyInit as _, Mac as _};
+use myctx_secret::{SecretBytes, SecretKey, SecretText};
+use nutype::nutype;
 use rsa::PrivateKey;
 use rsa::pkcs8::{DecodePrivateKey as _, EncodePrivateKey as _, EncodePublicKey as _};
 use sha1::Sha1;
@@ -37,20 +39,17 @@ pub enum CryptoError {
 }
 
 /// The key of an account, an organization or a single item: 32 bytes for AES, then 32 bytes for the MAC.
-#[derive(Clone)]
-pub(crate) struct SymmetricKey(Zeroizing<[u8; 64]>);
+#[nutype(constructor(visibility = private), derive(Debug, AsRef))]
+pub(crate) struct SymmetricKey(SecretKey<64>);
 
 impl SymmetricKey {
-    fn from_bytes(raw: &[u8]) -> Result<Self, CryptoError> {
-        let mut key = Zeroizing::new([0; 64]);
-        if raw.len() != key.len() {
-            return Err(CryptoError::InvalidContent);
-        }
-        key.copy_from_slice(raw);
-        Ok(Self(key))
+    fn from_bytes(raw: Vec<u8>) -> Result<Self, CryptoError> {
+        SecretKey::try_from(raw)
+            .map(Self::new)
+            .map_err(|_wrong_length| CryptoError::InvalidContent)
     }
 
-    fn open(&self, sealed: &str) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
+    fn open(&self, sealed: &str) -> Result<SecretBytes, CryptoError> {
         let parts = content(sealed, AES_CBC_HMAC)?
             .split('|')
             .map(|part| BASE64.decode(part))
@@ -58,7 +57,7 @@ impl SymmetricKey {
             .map_err(|_not_base64| CryptoError::Malformed)?;
         let [iv, encrypted, tag] =
             <[_; 3]>::try_from(parts).map_err(|_other_count| CryptoError::Malformed)?;
-        let (aes_key, mac_key) = self.0.split_at(32);
+        let (aes_key, mac_key) = self.as_ref().expose().split_at(32);
 
         let mut mac = Hmac::<Sha256>::new_from_slice(mac_key)
             .map_err(|_wrong_length| CryptoError::InvalidContent)?;
@@ -71,24 +70,24 @@ impl SymmetricKey {
         cbc::Decryptor::<Aes256>::new_from_slices(aes_key, &iv)
             .map_err(|_wrong_length| CryptoError::Malformed)?
             .decrypt_padded_vec::<Pkcs7>(&encrypted)
-            .map(Zeroizing::new)
+            .map(SecretBytes::from)
             .map_err(|_bad_padding| CryptoError::Malformed)
     }
 
-    pub(crate) fn open_text(&self, sealed: &str) -> Result<Zeroizing<String>, CryptoError> {
+    pub(crate) fn open_text(&self, sealed: &str) -> Result<SecretText, CryptoError> {
         let bytes = self.open(sealed)?;
-        str::from_utf8(&bytes)
-            .map(|text| Zeroizing::new(text.to_owned()))
+        str::from_utf8(bytes.expose())
+            .map(SecretText::from)
             .map_err(|_not_text| CryptoError::InvalidContent)
     }
 
     /// The key of a single item, sealed with the key of its account or organization.
     pub(crate) fn open_key(&self, sealed: &str) -> Result<Self, CryptoError> {
-        Self::from_bytes(&self.open(sealed)?)
+        Self::from_bytes(self.open(sealed)?.expose().to_vec())
     }
 
     pub(crate) fn open_private_key(&self, sealed: &str) -> Result<PrivateKey, CryptoError> {
-        PrivateKey::from_pkcs8_der(&self.open(sealed)?)
+        PrivateKey::from_pkcs8_der(self.open(sealed)?.expose())
             .map_err(|_not_a_key| CryptoError::InvalidContent)
     }
 
@@ -99,9 +98,8 @@ impl SymmetricKey {
             .map_err(|_not_base64| CryptoError::Malformed)?;
         let raw = private_key
             .oaep_decrypt::<Sha1>(&encrypted)
-            .map(Zeroizing::new)
             .map_err(|_other_key| CryptoError::WrongKey)?;
-        Self::from_bytes(&raw)
+        Self::from_bytes(raw)
     }
 }
 
@@ -114,10 +112,23 @@ fn content<'a>(sealed: &'a str, expected_type: &str) -> Result<&'a str, CryptoEr
     }
 }
 
+/// Opens the answer of the phone to one request. PKCS #8 in Base64, so that it can be saved with the request.
+#[nutype(constructor(visibility = private), derive(Debug, AsRef, Deserialize))]
+pub(crate) struct RequestKey(SecretText);
+
+impl RequestKey {
+    pub(crate) fn open(&self) -> Result<PrivateKey, CryptoError> {
+        let der = BASE64
+            .decode(self.as_ref().expose())
+            .map(Zeroizing::new)
+            .map_err(|_not_base64| CryptoError::Malformed)?;
+        PrivateKey::from_pkcs8_der(&der).map_err(|_not_a_key| CryptoError::InvalidContent)
+    }
+}
+
 /// A key pair for one approval. The phone seals the key of the account for it.
 pub(crate) struct NewKeyPair {
-    /// PKCS #8 in Base64.
-    pub(crate) private_key: Zeroizing<String>,
+    pub(crate) private_key: RequestKey,
     /// The `SubjectPublicKeyInfo`, as the server and the fingerprint phrase expect it.
     pub(crate) public_key: Vec<u8>,
 }
@@ -135,18 +146,10 @@ impl NewKeyPair {
             .to_pkcs8_der()
             .map_err(|_not_encoded| CryptoError::NoNewKey)?;
         Ok(Self {
-            private_key: Zeroizing::new(BASE64.encode(private_key.as_bytes())),
+            private_key: RequestKey::new(BASE64.encode(private_key.as_bytes()).into()),
             public_key: public_key.as_bytes().to_vec(),
         })
     }
-}
-
-pub(crate) fn private_key_from_base64(encoded: &str) -> Result<PrivateKey, CryptoError> {
-    let der = BASE64
-        .decode(encoded)
-        .map(Zeroizing::new)
-        .map_err(|_not_base64| CryptoError::Malformed)?;
-    PrivateKey::from_pkcs8_der(&der).map_err(|_not_a_key| CryptoError::InvalidContent)
 }
 
 #[cfg(test)]
@@ -160,12 +163,12 @@ mod tests {
     const HELLO: &str = "2.paWlpaWlpaWlpaWlpaWlpQ==|x9wkZl+tgJU5dZeLY40TMg==|TpdKdG7Ppe/0bvBU/N0m+d/e8DJrLBSxyXz4R3EYF8E=";
 
     fn user_key() -> Result<SymmetricKey, CryptoError> {
-        SymmetricKey::from_bytes(&user_key_bytes())
+        SymmetricKey::from_bytes(user_key_bytes().to_vec())
     }
 
     #[test]
     fn opens_a_text_from_another_implementation() -> anyhow::Result<()> {
-        assert_eq!(*user_key()?.open_text(HELLO)?, "Gr\u{fc}\u{df}e");
+        assert_eq!(user_key()?.open_text(HELLO)?.expose(), "Gr\u{fc}\u{df}e");
         Ok(())
     }
 
@@ -201,7 +204,7 @@ mod tests {
             user_key()?.open_text(&without_mac).err(),
             Some(CryptoError::WrongKey)
         );
-        let other = SymmetricKey::from_bytes(&organization_key_bytes())?;
+        let other = SymmetricKey::from_bytes(organization_key_bytes().to_vec())?;
         assert_eq!(other.open_text(HELLO).err(), Some(CryptoError::WrongKey));
         Ok(())
     }
@@ -247,7 +250,7 @@ mod tests {
         let private_key = user_key()?.open_private_key(sealed("/profile/privateKey"))?;
         let organization =
             SymmetricKey::from_shared(sealed("/profile/organizations/0/key"), &private_key)?;
-        assert_eq!(*organization.0, organization_key_bytes());
+        assert_eq!(organization.as_ref().expose(), &organization_key_bytes());
 
         // The same key sealed with SHA-256: refused by its type, and it does not open under the other name.
         let sha256 = sealed("/profile/organizations/1/key");
@@ -266,7 +269,7 @@ mod tests {
     fn a_key_needs_its_full_length() {
         [0, 32, 63, 65].into_iter().for_each(|length| {
             assert_eq!(
-                SymmetricKey::from_bytes(&vec![0; length]).err(),
+                SymmetricKey::from_bytes(vec![0; length]).err(),
                 Some(CryptoError::InvalidContent)
             );
         });

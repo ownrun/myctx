@@ -12,8 +12,8 @@ use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use myctx_net_guard::Host;
 use myctx_plugin_api::{
     Accounts, Answer, Approval, Connection, Login, PasswordItem, PasswordItemKind, PasswordList,
-    Passwords, Plugin, PluginError, Reason, Revealed, SecretInfo, Settings, SignIn, Started,
-    Tested, WantedSecret, Wording,
+    Passwords, Plugin, PluginError, Reason, Revealed, RevealedSecret, SecretInfo, Settings, SignIn,
+    Started, Tested, WantedSecret, Wording,
 };
 use myctx_plugin_bitwarden::BitwardenPlugin;
 use myctx_plugin_host::Plugins;
@@ -210,7 +210,7 @@ impl Passwords for MockBitwarden {
                 (_, Some(NO_THEN_NOTHING)) => Answer::Waiting,
                 ("waiting@example.com", _) | (_, Some(NOT_ANSWERED)) => Answer::Waiting,
                 ("denied@example.com", _) | (_, Some(NOT_ALLOWED)) => Answer::Denied,
-                _ => Answer::Approved(Approval::new("KEY-OF-THE-VAULT".to_owned().into())),
+                _ => Answer::Approved(Approval::new("KEY-OF-THE-VAULT".into())),
             })
         })
     }
@@ -229,7 +229,7 @@ impl Passwords for MockBitwarden {
             {
                 wait_in_slow_call().await;
             }
-            assert_eq!(approval.into_key().as_str(), "KEY-OF-THE-VAULT");
+            assert_eq!(approval.as_ref().expose(), "KEY-OF-THE-VAULT");
             let items = VAULT.into_iter().map(|(id, name)| PasswordItem {
                 id: uuid::Uuid::from_u128(id),
                 kind: PasswordItemKind::Login,
@@ -256,7 +256,7 @@ impl Passwords for MockBitwarden {
         approval: Approval,
     ) -> BoxFuture<'a, Result<Revealed, PluginError>> {
         Box::pin(async move {
-            assert_eq!(approval.into_key().as_str(), "KEY-OF-THE-VAULT");
+            assert_eq!(approval.as_ref().expose(), "KEY-OF-THE-VAULT");
             let (item, key) = wanted(&sign_in)?.context("asked for the list")?;
             SECRETS_READ.fetch_add(1, Ordering::Relaxed);
             if item == LIBRARY {
@@ -266,7 +266,7 @@ impl Passwords for MockBitwarden {
                 return Err(PluginError::Changed("the item changed".to_owned()));
             }
             Ok(Revealed {
-                secret: format!("SECRET-{key}-OF-{item}").into(),
+                secret: RevealedSecret::new(format!("SECRET-{key}-OF-{item}").into()),
                 valid_until: None,
             })
         })

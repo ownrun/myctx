@@ -1,7 +1,10 @@
 use leptos::ev;
 use leptos::prelude::*;
 use myctx_console_api::plugins::{PluginForm, PluginKindWire, PluginPayload, PluginView};
-use myctx_types::{BitwardenLogin, BitwardenSettings, PluginName, PluginUuid};
+use myctx_types::{
+    BitwardenClientId, BitwardenClientSecret, BitwardenLogin, BitwardenSettings, PluginName,
+    PluginUuid,
+};
 
 use super::actions::PluginActions;
 use super::model::BusyAction;
@@ -90,8 +93,8 @@ pub(super) fn BitwardenPluginEditor(
                         },
                         login: BitwardenLogin {
                             email: email.get().trim().to_string(),
-                            client_id: client_id.get().trim().to_string(),
-                            client_secret: client_secret.get().trim().to_string(),
+                            client_id: BitwardenClientId::new(client_id.get().into()),
+                            client_secret: BitwardenClientSecret::new(client_secret.get().into()),
                         },
                     },
                 };

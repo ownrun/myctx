@@ -1,9 +1,10 @@
 //! What the items of a vault are, without their secrets.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use myctx_net_guard::Host;
-use myctx_plugin_api::{PasswordItem, PasswordItemKind, PasswordList, SecretInfo};
+use myctx_plugin_api::{Approval, PasswordItem, PasswordItemKind, PasswordList, SecretInfo};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 use serde_json::Value;
@@ -12,7 +13,7 @@ use uuid::Uuid;
 use crate::client::Login;
 use crate::crypto::{CryptoError, SymmetricKey};
 use crate::error::Error;
-use crate::sign_in::{ApprovedKey, SignIn, run_blocking};
+use crate::sign_in::{SignIn, run_blocking};
 use crate::website::website;
 
 const MAX_VAULT_BYTES: usize = 32 * 1024 * 1024;
@@ -27,7 +28,7 @@ const REGULAR_EXPRESSION: u8 = 4;
 pub async fn list_items(
     login: &Login,
     sign_in: SignIn,
-    key: ApprovedKey,
+    approval: Approval,
     allowed_private_hosts: &[Host],
 ) -> Result<PasswordList, Error> {
     if sign_in.target().is_some() {
@@ -42,7 +43,7 @@ pub async fn list_items(
     }
     run_blocking(move || {
         let organizations = vault.profile.organizations().take(MAX_ORGANIZATIONS);
-        let keys = Keys::open(sign_in.open_key(&key)?, &vault.profile, organizations)?;
+        let keys = Keys::open(sign_in.open_key(&approval)?, &vault.profile, organizations)?;
         Ok(vault.open(&keys))
     })
     .await
@@ -50,8 +51,8 @@ pub async fn list_items(
 
 /// The keys of the account and its organizations.
 pub(crate) struct Keys {
-    account: SymmetricKey,
-    organizations: HashMap<Uuid, SymmetricKey>,
+    account: Arc<SymmetricKey>,
+    organizations: HashMap<Uuid, Arc<SymmetricKey>>,
 }
 
 impl Keys {
@@ -71,16 +72,16 @@ impl Keys {
                         tracing::warn!(organization = %organization.id, %error, "cannot open the key of an organization");
                     })
                     .ok()
-                    .map(|key| (organization.id, key))
+                    .map(|key| (organization.id, key.into()))
             })
             .collect();
         Ok(Self {
-            account,
+            account: account.into(),
             organizations,
         })
     }
 
-    fn of_owner(&self, organization: Option<Uuid>) -> Result<&SymmetricKey, CryptoError> {
+    fn of_owner(&self, organization: Option<Uuid>) -> Result<&Arc<SymmetricKey>, CryptoError> {
         match organization {
             Some(id) => self.organizations.get(&id).ok_or(CryptoError::WrongKey),
             None => Ok(&self.account),
@@ -88,11 +89,12 @@ impl Keys {
     }
 
     /// Newer items have a key of their own.
-    pub(crate) fn of_item(&self, item: &RawItem) -> Result<SymmetricKey, CryptoError> {
+    pub(crate) fn of_item(&self, item: &RawItem) -> Result<Arc<SymmetricKey>, CryptoError> {
         let owner = self.of_owner(item.organization_id)?;
-        item.key
-            .as_deref()
-            .map_or_else(|| Ok(owner.clone()), |key| owner.open_key(key))
+        item.key.as_deref().map_or_else(
+            || Ok(owner.clone()),
+            |key| owner.open_key(key).map(Arc::new),
+        )
     }
 }
 
@@ -263,7 +265,7 @@ impl RawItem {
             _ => return Err(CryptoError::UnsupportedType),
         };
         let key = keys.of_item(self)?;
-        let open = |sealed: &str| key.open_text(sealed).map(|text| text.to_string());
+        let open = |sealed: &str| key.open_text(sealed).map(|text| text.expose().to_owned());
         let optional = |sealed: Option<&str>| {
             sealed
                 .filter(|sealed| !sealed.is_empty())
@@ -278,7 +280,7 @@ impl RawItem {
             .filter(|uri| uri.rule != Some(REGULAR_EXPRESSION))
             .filter_map(|uri| uri.uri.as_deref())
             .filter(|uri| !uri.is_empty())
-            .map(|uri| Ok(website(&key.open_text(uri)?)))
+            .map(|uri| Ok(website(key.open_text(uri)?.expose())))
             .collect::<Result<Vec<_>, CryptoError>>()?;
         Ok(PasswordItem {
             id: self.id,
@@ -339,7 +341,7 @@ impl RawVault {
                         tracing::warn!(group = %group.id, %error, "cannot read the name of a folder or collection");
                     })
                     .ok()
-                    .map(|name| (group.id, name.to_string()))
+                    .map(|name| (group.id, name.expose().to_owned()))
             })
             .collect();
         let present: Vec<_> = self

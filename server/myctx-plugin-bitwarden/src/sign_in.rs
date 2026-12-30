@@ -4,15 +4,18 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use jiff::{SignedDuration, Timestamp};
 use myctx_net_guard::Host;
+use myctx_plugin_api::Approval;
+use myctx_secret::{SecretBytes, SecretText};
+use nutype::nutype;
 use rand::distr::{Alphanumeric, SampleString as _};
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use tokio::task::spawn_blocking;
 use uuid::Uuid;
-use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
+use zeroize::{ZeroizeOnDrop, Zeroizing};
 
 use crate::client::{Connection, Login, MAX_ANSWER_BYTES, Session, fetch};
-use crate::crypto::{NewKeyPair, SymmetricKey, private_key_from_base64};
+use crate::crypto::{NewKeyPair, RequestKey, SymmetricKey};
 use crate::error::Error;
 use crate::phrase::fingerprint;
 use crate::reveal::Target;
@@ -84,7 +87,8 @@ pub async fn start(
         email: &'a str,
         device_identifier: Uuid,
         public_key: String,
-        access_code: &'a str,
+        #[serde(serialize_with = "myctx_secret::expose_in_json")]
+        access_code: &'a AccessCode,
     }
 
     // Signing in also makes this a known device of the account. The server refuses requests from others.
@@ -96,8 +100,7 @@ pub async fn start(
 
     let keys = run_blocking(|| Ok(NewKeyPair::generate()?)).await?;
     let phrase = fingerprint(&login.key.email, &keys.public_key)?;
-    let access_code =
-        Zeroizing::new(Alphanumeric.sample_string(&mut rand::rng(), ACCESS_CODE_LENGTH));
+    let access_code = AccessCode::generate();
     let request = session
         .connection
         .post("/api/auth-requests")
@@ -117,8 +120,8 @@ pub async fn start(
             server: login.server.clone(),
             email: login.key.email.clone(),
             request: created.id,
-            access_code: access_code.to_string(),
-            private_key: keys.private_key.to_string(),
+            access_code,
+            private_key: keys.private_key,
             expires_at,
             target,
         }),
@@ -127,20 +130,36 @@ pub async fn start(
     })
 }
 
-/// A request to the phone, with the key that opens the answer. It has no `Debug` and is wiped.
+/// Whoever has it can ask the server for the answer to one request.
+#[nutype(constructor(visibility = private), derive(Debug, AsRef, Deserialize))]
+struct AccessCode(SecretText);
+
+impl AccessCode {
+    fn generate() -> Self {
+        let code = Alphanumeric.sample_string(&mut rand::rng(), ACCESS_CODE_LENGTH);
+        Self::new(code.into())
+    }
+}
+
+/// A request to the phone, with the key that opens the answer. It is wiped.
 ///
 /// It only fits the login and the target it was made for.
+#[derive(Debug)]
 pub struct SignIn(Saved);
 
 /// Apart from [`SignIn`], so that only [`SignIn::to_bytes`] can write it.
-#[derive(Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
+#[derive(Debug, Serialize, Deserialize, ZeroizeOnDrop)]
 struct Saved {
     server: String,
     email: String,
     #[zeroize(skip)]
     request: Uuid,
-    access_code: String,
-    private_key: String,
+    #[serde(serialize_with = "myctx_secret::expose_in_json")]
+    #[zeroize(skip)] // It wipes itself.
+    access_code: AccessCode,
+    #[serde(serialize_with = "myctx_secret::expose_in_json")]
+    #[zeroize(skip)]
+    private_key: RequestKey,
     #[zeroize(skip)]
     expires_at: Timestamp,
     #[zeroize(skip)]
@@ -148,9 +167,11 @@ struct Saved {
 }
 
 /// What the person answered.
+#[derive(Debug)]
 pub enum Answer {
     Waiting,
-    Approved(ApprovedKey),
+    /// With the key of the vault, still sealed for the [`SignIn`].
+    Approved(Approval),
     /// The person said no.
     Denied,
     /// There will be no answer, and we cannot know why. Ask the person to start again. The request expired
@@ -159,15 +180,12 @@ pub enum Answer {
     Gone,
 }
 
-/// The key of the vault, still sealed for the [`SignIn`]. There is no way to save it.
-pub struct ApprovedKey(pub(crate) Zeroizing<String>);
-
 impl SignIn {
     /// Save these bytes encrypted.
-    pub fn to_bytes(&self) -> Result<Zeroizing<Vec<u8>>, Error> {
+    pub fn to_bytes(&self) -> Result<SecretBytes, Error> {
         let mut bytes = Zeroizing::new(Vec::with_capacity(SAVED_BYTES));
         serde_json::to_writer(&mut *bytes, &self.0).map_err(|_not_json| Error::InvalidSavedData)?;
-        Ok(bytes)
+        Ok(bytes.as_slice().into())
     }
 
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, Error> {
@@ -184,7 +202,7 @@ impl SignIn {
             id: Uuid,
             request_approved: Option<bool>,
             response_date: Option<IgnoredAny>,
-            key: Option<String>,
+            key: Option<Approval>,
         }
 
         if self.is_expired() {
@@ -193,7 +211,8 @@ impl SignIn {
         let connection = Connection::open(&self.0.server, allowed_private_hosts).await?;
         let path = Zeroizing::new(format!(
             "/api/auth-requests/{}/response?code={}",
-            self.0.request, self.0.access_code
+            self.0.request,
+            self.0.access_code.as_ref().expose()
         ));
         let request: Request = match fetch(connection.get(&path), MAX_ANSWER_BYTES).await {
             Err(Error::Status(429)) => return Ok(Answer::Waiting),
@@ -203,9 +222,9 @@ impl SignIn {
         if request.id != self.0.request {
             return Err(Error::UnexpectedAnswer);
         }
-        let key = request.key.filter(|key| !key.is_empty());
+        let key = request.key.filter(|key| !key.as_ref().expose().is_empty());
         match (request.request_approved, key) {
-            (Some(true), Some(key)) => Ok(Answer::Approved(ApprovedKey(Zeroizing::new(key)))),
+            (Some(true), Some(key)) => Ok(Answer::Approved(key)),
             // Both servers also say `false` while they wait. Only an answer has a date.
             (Some(false) | None, _) if request.response_date.is_none() => Ok(Answer::Waiting),
             (Some(false), _) => Ok(Answer::Denied),
@@ -234,9 +253,12 @@ impl SignIn {
     }
 
     /// Slow. Call it outside the async runtime.
-    pub(crate) fn open_key(&self, key: &ApprovedKey) -> Result<SymmetricKey, Error> {
-        let private_key = private_key_from_base64(&self.0.private_key)?;
-        Ok(SymmetricKey::from_shared(&key.0, &private_key)?)
+    pub(crate) fn open_key(&self, approval: &Approval) -> Result<SymmetricKey, Error> {
+        let private_key = self.0.private_key.open()?;
+        Ok(SymmetricKey::from_shared(
+            approval.as_ref().expose(),
+            &private_key,
+        )?)
     }
 
     fn is_expired(&self) -> bool {

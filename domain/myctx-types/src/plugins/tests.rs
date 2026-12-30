@@ -308,10 +308,11 @@ fn saved_settings_and_logins_keep_their_names() -> anyhow::Result<()> {
         serde_json::to_string(&serde_json::from_str::<PaperlessLogin>(login)?)?,
         login
     );
-    let login = r#"{"email":"alice@example.com","client_id":"i","client_secret":"s"}"#;
+    // Spaces around the two halves of a key are not a part of it.
+    let login = r#"{"email":"alice@example.com","client_id":" i ","client_secret":"s\n"}"#;
     assert_eq!(
         serde_json::to_string(&serde_json::from_str::<BitwardenLogin>(login)?)?,
-        login
+        r#"{"email":"alice@example.com","client_id":"i","client_secret":"s"}"#
     );
     Ok(())
 }
@@ -366,8 +367,8 @@ fn a_login_shows_no_secret() {
     assert!(!format!("{paperless:?}").contains("secret-token"));
     let bitwarden = BitwardenLogin {
         email: "alice@example.com".to_owned(),
-        client_id: "secret-id".to_owned(),
-        client_secret: "secret-key".to_owned(),
+        client_id: BitwardenClientId::new("secret-id".into()),
+        client_secret: BitwardenClientSecret::new("secret-key".into()),
     };
     let shown = format!("{bitwarden:?}");
     assert!(shown.contains("alice@example.com") && !shown.contains("secret-"));

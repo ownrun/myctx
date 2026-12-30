@@ -5,6 +5,9 @@
 use data_encoding::Specification;
 use hmac::{Hmac, KeyInit, Mac};
 use jiff::Timestamp;
+use myctx_plugin_api::{Revealed, RevealedSecret};
+use myctx_secret::SecretBytes;
+use nutype::nutype;
 use sha1::Sha1;
 use sha2::{Sha256, Sha512};
 use url::form_urlencoded;
@@ -29,10 +32,30 @@ pub enum TotpError {
     InvalidTime,
 }
 
-/// A one-time code. The secret behind it never leaves this crate.
-pub struct OneTimeCode {
-    pub code: Zeroizing<String>,
-    pub valid_until: Timestamp,
+/// What the one-time codes are made of. It never leaves this crate.
+#[nutype(constructor(visibility = private), derive(Debug, AsRef))]
+struct TotpSecret(SecretBytes);
+
+impl TotpSecret {
+    /// Websites show secrets in groups, in small letters, and without the padding.
+    fn from_base32(secret: &str) -> Result<Self, TotpError> {
+        let mut base32 = Specification::new();
+        base32.symbols.push_str("ABCDEFGHIJKLMNOPQRSTUVWXYZ234567");
+        // Some websites leave bits in the last letter that mean nothing.
+        base32.check_trailing_bits = false;
+        base32.ignore.push_str(" -=");
+        base32.translate.from.push_str("abcdefghijklmnopqrstuvwxyz");
+        base32.translate.to.push_str("ABCDEFGHIJKLMNOPQRSTUVWXYZ");
+        base32
+            .encoding()
+            .map_err(|_fixed_and_valid| TotpError::InvalidSecret)?
+            .decode(secret.as_bytes())
+            .map(SecretBytes::from)
+            .ok()
+            .filter(|secret| !secret.expose().is_empty())
+            .map(Self::new)
+            .ok_or(TotpError::InvalidSecret)
+    }
 }
 
 enum Hash {
@@ -42,31 +65,32 @@ enum Hash {
 }
 
 struct Config {
-    secret: Zeroizing<Vec<u8>>,
+    secret: TotpSecret,
     hash: Hash,
     digits: u32,
     period: i64,
     steam: bool,
 }
 
-pub(crate) fn code_at(config: &str, now: Timestamp) -> Result<OneTimeCode, TotpError> {
+pub(crate) fn code_at(config: &str, now: Timestamp) -> Result<Revealed, TotpError> {
     let config = Config::parse(config.trim())?;
     if now < Timestamp::UNIX_EPOCH {
         return Err(TotpError::InvalidTime);
     }
     let step = now.as_second() / config.period;
     let counter = step.unsigned_abs();
+    let secret = config.secret.as_ref().expose();
     let mac = match config.hash {
-        Hash::Sha1 => mac::<Hmac<Sha1>>(&config.secret, counter),
-        Hash::Sha256 => mac::<Hmac<Sha256>>(&config.secret, counter),
-        Hash::Sha512 => mac::<Hmac<Sha512>>(&config.secret, counter),
+        Hash::Sha1 => mac::<Hmac<Sha1>>(secret, counter),
+        Hash::Sha256 => mac::<Hmac<Sha256>>(secret, counter),
+        Hash::Sha512 => mac::<Hmac<Sha512>>(secret, counter),
     }?;
     // RFC 4226, section 5.3: the last four bits say where the four bytes of the code start.
     let start = usize::from(mac.last().copied().unwrap_or_default() & 0x0f);
     let bytes = mac[start..].first_chunk().ok_or(TotpError::InvalidSecret)?;
     let number = u32::from_be_bytes(*bytes) & 0x7fff_ffff;
 
-    let code = if config.steam {
+    let code: String = if config.steam {
         (0..STEAM_LENGTH)
             .scan(number, |rest, _| {
                 let letter = STEAM_LETTERS[(*rest % 26) as usize];
@@ -78,10 +102,12 @@ pub(crate) fn code_at(config: &str, now: Timestamp) -> Result<OneTimeCode, TotpE
         let width = config.digits as usize;
         format!("{:0width$}", u64::from(number) % 10_u64.pow(config.digits))
     };
-    Ok(OneTimeCode {
-        code: Zeroizing::new(code),
-        valid_until: Timestamp::from_second((step + 1) * config.period)
-            .map_err(|_too_late| TotpError::InvalidTime)?,
+    Ok(Revealed {
+        secret: RevealedSecret::new(code.into()),
+        valid_until: Some(
+            Timestamp::from_second((step + 1) * config.period)
+                .map_err(|_too_late| TotpError::InvalidTime)?,
+        ),
     })
 }
 
@@ -133,7 +159,7 @@ impl Config {
 
     fn plain(secret: &str) -> Result<Self, TotpError> {
         Ok(Self {
-            secret: decode_base32(secret)?,
+            secret: TotpSecret::from_base32(secret)?,
             hash: Hash::Sha1,
             digits: 6,
             period: 30,
@@ -158,25 +184,6 @@ fn strip_prefix<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
     start.eq_ignore_ascii_case(prefix).then_some(rest)
 }
 
-/// Websites show secrets in groups, in small letters, and without the padding.
-fn decode_base32(secret: &str) -> Result<Zeroizing<Vec<u8>>, TotpError> {
-    let mut base32 = Specification::new();
-    base32.symbols.push_str("ABCDEFGHIJKLMNOPQRSTUVWXYZ234567");
-    // Some websites leave bits in the last letter that mean nothing.
-    base32.check_trailing_bits = false;
-    base32.ignore.push_str(" -=");
-    base32.translate.from.push_str("abcdefghijklmnopqrstuvwxyz");
-    base32.translate.to.push_str("ABCDEFGHIJKLMNOPQRSTUVWXYZ");
-    base32
-        .encoding()
-        .map_err(|_fixed_and_valid| TotpError::InvalidSecret)?
-        .decode(secret.as_bytes())
-        .map(Zeroizing::new)
-        .ok()
-        .filter(|secret| !secret.is_empty())
-        .ok_or(TotpError::InvalidSecret)
-}
-
 #[cfg(test)]
 mod tests {
     use rstest::rstest;
@@ -190,7 +197,7 @@ mod tests {
 
     fn code(config: &str, second: i64) -> anyhow::Result<String> {
         let now = Timestamp::from_second(second)?;
-        Ok(code_at(config, now)?.code.to_string())
+        Ok(code_at(config, now)?.secret.as_ref().expose().to_owned())
     }
 
     #[rstest]
@@ -241,7 +248,7 @@ mod tests {
     fn a_code_ends_with_its_period() -> anyhow::Result<()> {
         let config = format!("otpauth://totp/Shop?secret={SHA1}&period=60");
         let code = code_at(&config, Timestamp::from_second(119)?)?;
-        assert_eq!(code.valid_until, Timestamp::from_second(120)?);
+        assert_eq!(code.valid_until, Some(Timestamp::from_second(120)?));
         Ok(())
     }
 
