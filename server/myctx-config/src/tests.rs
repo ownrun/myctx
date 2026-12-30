@@ -2780,6 +2780,22 @@ fn a_setting_of_a_store_has_a_limit(
     })
 }
 
+#[rstest]
+#[case("active_gen = 1", "active_gen = 0", "active_gen")]
+#[case("id = 1", "id = 0", "generations[].id")]
+fn a_generation_is_not_0(
+    #[case] from: &str,
+    #[case] to: &str,
+    #[case] setting: &str,
+) -> Result<()> {
+    let error = s3_store_changed(from, to).err().context("accepted")?;
+    assert_eq!(
+        format!("{error:?}"),
+        format!("files.stores.myb2.encryption.{setting} must be at least 1, not 0")
+    );
+    Ok(())
+}
+
 #[test]
 fn the_smallest_part_has_room_for_five_chunks() -> Result<()> {
     let load = |bytes: u64| {
@@ -2799,6 +2815,10 @@ fn the_smallest_part_has_room_for_five_chunks() -> Result<()> {
 
 /// The settings with an S3 store that has these lines.
 fn s3_store_with(lines: &str) -> Result<Config> {
+    s3_store_changed("type = \"s3\"", &format!("type = \"s3\"\n{lines}"))
+}
+
+fn s3_store_changed(from: &str, to: &str) -> Result<Config> {
     let recipient = myctx_test_basics::test_pq_age_recipient(42)?;
     let id = StoreId::now_v7().to_string();
     let block = s3_store_block(
@@ -2809,7 +2829,7 @@ fn s3_store_with(lines: &str) -> Result<Config> {
         &id,
         &recipient,
     );
-    let block = block.replacen("type = \"s3\"", &format!("type = \"s3\"\n{lines}"), 1);
+    let block = block.replacen(from, to, 1);
     let sections = format!("[files]\ndefault_store = \"myb2\"\n{block}");
     test_config("", &sections, s3_test_secrets(&["myb2"])?)
 }

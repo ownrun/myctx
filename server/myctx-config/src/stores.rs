@@ -202,7 +202,7 @@ pub fn encryption(encryption: &StoreEncryptionConfig) -> Result<EncryptionOption
             .generations
             .iter()
             .map(|generation| PinnedGeneration {
-                id: generation.id,
+                id: generation.id.get(),
                 commitment: generation.commitment.clone(),
             })
             .collect(),

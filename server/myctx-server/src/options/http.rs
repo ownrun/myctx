@@ -43,6 +43,7 @@ pub fn http_options(config: &Config) -> HttpOptions {
 
 #[cfg(test)]
 mod tests {
+    use std::num::NonZeroU32;
     use std::time::Duration;
 
     use myctx_config::{
@@ -191,7 +192,7 @@ max_initial_messages = 44
                 recipient_policy: RecipientPolicy::LegacyReadOnly,
                 recipients: vec![],
                 store_id: Some(StoreId::now_v7()),
-                active_gen: Some(1),
+                active_gen: Some(NonZeroU32::MIN),
                 min_next_gen: Some(2),
                 generations: vec![],
             },

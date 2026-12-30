@@ -1,3 +1,4 @@
+use std::num::NonZeroU32;
 use std::path::Path;
 
 use anyhow::Result;
@@ -39,9 +40,12 @@ pub(super) fn test_s3_store_cfg(
             mode: EncryptionMode::Encrypted,
             store_id: Some(store_id),
             recipient_policy: RecipientPolicy::PqRequired,
-            active_gen: Some(1),
+            active_gen: Some(NonZeroU32::MIN),
             min_next_gen: Some(2),
-            generations: vec![GenerationConfig { id: 1, commitment }],
+            generations: vec![GenerationConfig {
+                id: NonZeroU32::MIN,
+                commitment,
+            }],
             recipients: vec![recipient],
         },
     })

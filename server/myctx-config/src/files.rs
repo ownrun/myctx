@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
+use std::num::NonZeroU32;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
@@ -109,7 +110,7 @@ pub enum RecipientPolicy {
 /// Single pinned generation entry in `[files.stores.<name>.encryption].generations`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GenerationConfig {
-    pub id: u32,
+    pub id: NonZeroU32,
     pub commitment: GenerationCommitment,
 }
 
@@ -121,7 +122,7 @@ pub struct StoreEncryptionConfig {
     pub store_id: Option<StoreId>,
     pub recipient_policy: RecipientPolicy,
     /// Pinned active write generation (`Some` in strict mode; optional in bootstrap mode).
-    pub active_gen: Option<u32>,
+    pub active_gen: Option<NonZeroU32>,
     /// Durable monotonic lower bound for next allocated generation (`Some` in strict mode; optional in bootstrap mode).
     pub min_next_gen: Option<u32>,
     /// Explicit allowlist of accepted generations with trusted SHA-256 KEK commitments.
@@ -140,6 +141,7 @@ impl StoreEncryptionConfig {
     /// Return the configured `active_gen` or fail if absent (strict mode guarantees `Some`).
     pub fn require_active_gen(&self) -> Result<u32> {
         self.active_gen
+            .map(NonZeroU32::get)
             .context("encrypted store encryption.active_gen is not configured")
     }
 
@@ -884,10 +886,10 @@ fn validate_store_encryption(
     let mut seen_gen_ids = HashSet::with_capacity(raw.generations.len());
     let mut max_gen_id: Option<u32> = None;
     raw.generations.into_iter().try_for_each(|g| {
-        if g.id == 0 {
-            anyhow::bail!("{label}.encryption.generations[].id must be >= 1");
-        }
-        if !seen_gen_ids.insert(g.id) {
+        let id = NonZeroU32::new(g.id).with_context(|| {
+            format!("{label}.encryption.generations[].id must be at least 1, not 0")
+        })?;
+        if !seen_gen_ids.insert(id) {
             anyhow::bail!(
                 "duplicate generation id {} in {label}.encryption.generations",
                 g.id
@@ -900,22 +902,24 @@ fn validate_store_encryption(
             )
         })?;
         max_gen_id = Some(max_gen_id.map_or(g.id, |m| m.max(g.id)));
-        generations.push(GenerationConfig {
-            id: g.id,
-            commitment,
-        });
+        generations.push(GenerationConfig { id, commitment });
         anyhow::Ok(())
     })?;
 
-    if let Some(active_gen) = raw.active_gen {
-        if active_gen == 0 {
-            anyhow::bail!("{label}.encryption.active_gen must be >= 1");
-        }
-        if !generations.is_empty() && !seen_gen_ids.contains(&active_gen) {
-            anyhow::bail!(
-                "{label}.encryption.active_gen ({active_gen}) is not present in {label}.encryption.generations"
-            );
-        }
+    let active_gen = raw
+        .active_gen
+        .map(|entered| {
+            NonZeroU32::new(entered)
+                .with_context(|| format!("{label}.encryption.active_gen must be at least 1, not 0"))
+        })
+        .transpose()?;
+    if let Some(active_gen) = active_gen
+        && !generations.is_empty()
+        && !seen_gen_ids.contains(&active_gen)
+    {
+        anyhow::bail!(
+            "{label}.encryption.active_gen ({active_gen}) is not present in {label}.encryption.generations"
+        );
     }
 
     if let (Some(min_next), Some(max_id)) = (raw.min_next_gen, max_gen_id)
@@ -937,7 +941,7 @@ fn validate_store_encryption(
                 "{label}.encryption.generations must contain at least one pinned generation"
             );
         }
-        if raw.active_gen.is_none() {
+        if active_gen.is_none() {
             anyhow::bail!("missing {label}.encryption.active_gen");
         }
         if raw.min_next_gen.is_none() {
@@ -949,7 +953,7 @@ fn validate_store_encryption(
         mode: raw.mode,
         store_id,
         recipient_policy: raw.recipient_policy,
-        active_gen: raw.active_gen,
+        active_gen,
         min_next_gen: raw.min_next_gen,
         generations,
         recipients,

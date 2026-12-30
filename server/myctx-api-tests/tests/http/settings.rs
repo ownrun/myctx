@@ -1,4 +1,5 @@
 //! Settings that are not the defaults reach the routes that use them.
+use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -110,7 +111,7 @@ async fn uploads_need_a_store_that_accepts_files(
                     recipient_policy: RecipientPolicy::LegacyReadOnly,
                     recipients: vec![],
                     store_id: Some(StoreId::now_v7()),
-                    active_gen: Some(1),
+                    active_gen: Some(NonZeroU32::MIN),
                     min_next_gen: Some(2),
                     generations: vec![],
                 },

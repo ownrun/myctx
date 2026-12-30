@@ -178,7 +178,7 @@ mod tests {
         let enc = files
             .encrypted_store(&enc_name)
             .context("expected local_enc in parsed snippet config")?;
-        assert_eq!(enc.active_gen, Some(2));
+        assert_eq!(enc.require_active_gen()?, 2);
         assert_eq!(enc.min_next_gen, Some(3));
         Ok(())
     }
