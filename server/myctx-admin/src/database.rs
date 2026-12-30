@@ -148,7 +148,8 @@ pub(super) fn resolve_owner_database_url(explicit: Option<&SecretText>) -> Resul
     if let Some(raw) = explicit.map(SecretText::expose)
         && !raw.trim().is_empty()
     {
-        return DatabaseUrl::try_new(raw.trim().into()).context("cannot use --database-url");
+        return DatabaseUrl::try_new(raw.trim().into())
+            .context("cannot use --database-url or DATABASE_URL");
     }
     if let Ok(path) = std::env::var("DATABASE_URL_FILE")
         && !path.trim().is_empty()

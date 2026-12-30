@@ -23,7 +23,7 @@ use myctx_types::{
 };
 use zeroize::Zeroizing;
 
-use crate::options::sync_options;
+use crate::options::{pool_options, sync_options};
 use crate::plugins::plugins;
 use crate::run::connect_database;
 
@@ -38,7 +38,7 @@ fn load_config() -> Result<Config> {
 
 async fn start_engine() -> Result<(DbPools, PluginSyncEngine)> {
     let mut config = load_config()?;
-    let (pools, _enabled_users) = connect_database(&config).await?;
+    let (pools, _enabled_users) = connect_database(&pool_options(&config)?).await?;
 
     let store = FileStore::new(Arc::new(stores::open_registry(&config).await?));
     // Drop and zeroize all private age keys immediately after eager boot validation.
@@ -147,7 +147,7 @@ pub async fn upsert_plugin(args: ImapPlugin, password: impl Read) -> Result<Upse
     check_login(&creds)?;
 
     let config = Arc::new(load_config()?);
-    let (pools, enabled_users) = connect_database(&config).await?;
+    let (pools, enabled_users) = connect_database(&pool_options(&config)?).await?;
     // Before the login goes to the other server.
     pools.keys().require()?;
 

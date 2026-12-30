@@ -23,7 +23,7 @@ pub struct DatabaseUrl(SecretText);
 /// Does not show the address, because it has the password in it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error(
-    "the address of the database must look like postgresql://user:password@host/database. Write %40 for every other @. In the password, also write %2F for /, %3F for ?, %23 for # and %25 for %"
+    "the address of the database must look like postgresql://user:password@host/database, without tabs and line breaks. Write %40 for every other @. In the password, also write %2F for /, %3F for ?, %23 for # and %25 for %"
 )]
 pub struct UnclearDatabaseUrl;
 
@@ -109,14 +109,15 @@ fn normalize(raw: &str) -> SecretText {
 }
 
 /// For `sqlx`, a `/`, `?` or `#` ends the login. If one of them is in the password, the `@` before the host comes after
-/// it.
+/// it. Without `//` there is no login, and `sqlx` takes all of it for the name of the database. It also drops tabs and
+/// line breaks without a word, which would change the password.
 fn check_login(url: &SecretText) -> Result<(), UnclearDatabaseUrl> {
-    let url = url.expose();
-    let (_, address) = split_scheme(url).unwrap_or(("", url));
-    match address.split_once(['/', '?', '#']) {
-        Some((_, after_login)) if after_login.contains('@') => Err(UnclearDatabaseUrl),
-        _ => Ok(()),
+    let (_, address) = split_scheme(url.expose()).ok_or(UnclearDatabaseUrl)?;
+    let (_, after_login) = address.split_once(['/', '?', '#']).unwrap_or_default();
+    if after_login.contains('@') || address.contains(['\t', '\n', '\r']) {
+        return Err(UnclearDatabaseUrl);
     }
+    Ok(())
 }
 
 /// For `psql`, a login goes up to the first `@` before a `/`. For `sqlx`, a `?` or `#` also ends it.
@@ -252,7 +253,12 @@ mod tests {
     #[case::two_possible_hosts("postgresql://alice:pass@db.example/report@archive.example/2025")]
     #[case::a_setting("postgresql://db.example:5432?user=alice@example.com")]
     #[case::a_setting_after_an_ipv6_host("postgresql://[::1]?user=alice@example.com")]
-    #[case::a_number_sign_without_a_scheme("alice:12#horse@db.example/context")]
+    #[case::a_number_sign("postgresql://db.example#note@example.com")]
+    #[case::no_slashes("postgresql:alice:horse@db.example/context")]
+    #[case::no_scheme("alice:horse@db.example/context")]
+    #[case::a_line_break("postgresql://alice:12\nhorse@db.example/context")]
+    #[case::a_carriage_return("postgresql://alice:12\rhorse@db.example/context")]
+    #[case::a_tab("postgresql://alice:12\thorse@db.example/context")]
     fn an_unclear_address_is_refused(#[case] raw: &str) {
         assert_eq!(
             DatabaseUrl::try_new(raw.into()).err(),
