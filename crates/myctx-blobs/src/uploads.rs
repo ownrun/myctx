@@ -514,7 +514,9 @@ impl PartUpload {
         let etag = resp.etag.clone();
         let footer_bytes = match resp.into_bytes_bounded(LCB2_FOOTER_BYTES as usize).await {
             Ok(b) => b,
-            Err(S3Error::Transport(e)) => return FinishedUpload::Unchecked(e.to_string()),
+            Err(e @ (S3Error::Transport(_) | S3Error::AnswerTimeout(_))) => {
+                return FinishedUpload::Unchecked(e.to_string());
+            }
             Err(e) => return FinishedUpload::Damaged(e.to_string()),
         };
         if footer_bytes.len() != LCB2_FOOTER_BYTES as usize {
@@ -931,6 +933,9 @@ mod tests {
         )));
         assert!(!is_definite_complete_rejection(&S3Error::Signing(
             "clock skew".to_string()
+        )));
+        assert!(!is_definite_complete_rejection(&S3Error::AnswerTimeout(
+            Duration::from_secs(120)
         )));
         assert!(!is_definite_complete_rejection(&S3Error::NotFound {
             key: "prod/blobs/aa/bb/id".to_string()

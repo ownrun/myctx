@@ -94,6 +94,10 @@ pub enum S3Error {
 
     #[error("S3 transport error: {0}")]
     Transport(#[from] reqwest::Error),
+
+    /// S3 answered, but its answer did not arrive completely in time.
+    #[error("S3 answer did not arrive within {0:?}")]
+    AnswerTimeout(Duration),
 }
 
 impl S3Error {
@@ -141,7 +145,8 @@ impl S3Error {
             | Self::PreconditionFailed { .. }
             | Self::RangeNotSatisfiable { .. }
             | Self::Protocol(_)
-            | Self::Signing(_) => false,
+            | Self::Signing(_)
+            | Self::AnswerTimeout(_) => false,
         }
     }
 
@@ -333,12 +338,7 @@ impl GetObjectOutput {
             Ok(Bytes::from(out))
         })
         .await
-        .map_err(|_elapsed| {
-            S3Error::Protocol(format!(
-                "S3 response body read timed out after {}ms",
-                body_timeout.as_millis()
-            ))
-        })?
+        .map_err(|_elapsed| S3Error::AnswerTimeout(body_timeout))?
     }
 
     /// Convert the streaming HTTP response body into an `AsyncRead + Send` bounded by an

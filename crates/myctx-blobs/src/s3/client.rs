@@ -940,12 +940,7 @@ async fn read_bounded_xml_body(
         })
     })
     .await
-    .map_err(|_elapsed| {
-        S3Error::Protocol(format!(
-            "S3 XML response body timed out after {}ms",
-            body_timeout.as_millis()
-        ))
-    })?
+    .map_err(|_elapsed| S3Error::AnswerTimeout(body_timeout))?
 }
 
 async fn parse_error_response(

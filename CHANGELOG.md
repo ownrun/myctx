@@ -117,6 +117,7 @@
 - **Only a page of the console can be a link to the console itself.** Any other address of it, such as one to upload a file, stays text with the address after it.
 - **The previews in lists read Markdown like the document itself.** Signs that are no formatting, such as `|` or `*` in a sentence, stay. A document that a search finds only by its title no longer shows the formatting signs. A preview that starts or ends in the middle of a table, bold text or code can still show some. The reason that the console writes for a change no longer takes a comment in code for a new heading. Assistants now get previews without a marked word with their line breaks.
 - **A database password with `&`, `+`, `#` or `?` now works before the `@` in an address for a Unix socket,** such as `postgresql://context:a&b@/context?host=/run/postgresql`. Before, the server read only a part of it, or a `+` as a space, and the rest could get into the log. If the password in such an address has a `&` or `?`, change it. Nothing changes for a password in the query: in `?password=a+b` the `+` is still a space, and `%2B` works.
+- **An upload in several parts no longer fails because S3 answers slowly at the end.** If S3 had already joined the parts and the server checked the result again, an answer that took longer than `request_timeout` ended the upload as damaged. Now you can try again, or the server finishes it later.
 
 ### Upgrade from v0.2.0
 
