@@ -337,10 +337,12 @@ impl Reader<'_> {
                 title,
                 ..
             }) => {
-                match plain_text(&self.inlines_to_end(depth + 1)).trim() {
+                let children = self.inlines_to_end(depth + 1);
+                match plain_text(&children).trim() {
                     "" => push_text(out, "[Image]"),
                     name => push_text(out, &format!("[Image: {name}]")),
                 }
+                out.extend(inner_addresses(&children).map(InlineNode::Address));
                 self.push_address(out, &dest_url);
                 push_title(out, link_type, &title);
             }
@@ -373,7 +375,7 @@ impl Reader<'_> {
         let mut label = label;
         let mut shown = plain_text(&label);
         if shown.trim().is_empty() {
-            label = vec![InlineNode::Text(address.clone())];
+            label = vec![InlineNode::Text(self.shorten(&address))];
             shown.clone_from(&address);
         }
         match safe_link(&address, self.console) {
@@ -399,21 +401,22 @@ impl Reader<'_> {
     }
 
     fn push_address(&self, out: &mut Vec<InlineNode>, address: &str) {
-        if address.is_empty() {
-            return;
+        if !address.is_empty() {
+            out.push(InlineNode::Address(self.shorten(address)));
         }
-        let end = address
-            .char_indices()
-            .nth(self.limits.data_chars)
-            .map(|(at, _)| at);
-        let shown = match end {
-            Some(end) if address.starts_with("data:") => {
+    }
+
+    fn shorten(&self, address: &str) -> String {
+        let is_data = address
+            .get(..5)
+            .is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:"));
+        match address.char_indices().nth(self.limits.data_chars) {
+            Some((end, _)) if is_data => {
                 let left = address[end..].chars().count();
                 format!("{}... and {left} more characters", &address[..end])
             }
             _ => address.to_string(),
-        };
-        out.push(InlineNode::Address(shown));
+        }
     }
 
     /// Skips the open part without recursion, and gives it as it was written. Only a bare web address
@@ -465,6 +468,26 @@ fn without_links(nodes: Vec<InlineNode>) -> Vec<InlineNode> {
         .collect()
 }
 
+/// The addresses of images and links in the text of an image, which has no parts of its own.
+fn inner_addresses(nodes: &[InlineNode]) -> impl Iterator<Item = String> {
+    nodes.iter().flat_map(|node| match node {
+        InlineNode::Address(address) => vec![address.clone()],
+        InlineNode::Link { target, children } => {
+            let address = match target {
+                LinkTarget::Page(href) => href.clone(),
+                LinkTarget::External(url) => url.to_string(),
+            };
+            inner_addresses(children)
+                .chain(iter::once(address))
+                .collect()
+        }
+        InlineNode::Strong(children) | InlineNode::Em(children) | InlineNode::Strike(children) => {
+            inner_addresses(children).collect()
+        }
+        InlineNode::Text(_) | InlineNode::Code(_) | InlineNode::LineBreak => Vec::new(),
+    })
+}
+
 /// A person must see the title of a link or image, because an assistant reads it too.
 /// The line that defines a named link shows its title already.
 fn push_title(out: &mut Vec<InlineNode>, link_type: LinkType, title: &str) {
@@ -475,9 +498,11 @@ fn push_title(out: &mut Vec<InlineNode>, link_type: LinkType, title: &str) {
 
 /// Does the text have links in more than `most` lines without an empty line between them?
 fn has_endless_links(text: &str, most: usize) -> bool {
-    let lines: Vec<&str> = text.lines().collect();
+    // Lines and empty lines as the parser sees them.
+    let text = text.replace("\r\n", "\n");
+    let lines: Vec<&str> = text.split(['\r', '\n']).collect();
     lines
-        .split(|line| line.trim().is_empty())
+        .split(|line| line.trim_matches([' ', '\t']).is_empty())
         .any(|block| block.len() > most && block.iter().any(|line| line.contains("](")))
 }
 
@@ -1027,6 +1052,17 @@ print(1)
             assert_eq!(addresses(&parse_inlines(source)), [""; 0], "{source}");
         });
 
+        assert_eq!(
+            addresses(&parse_inlines("![Map ![Key](key.png)](map.png)")),
+            ["key.png", "map.png"]
+        );
+        assert_eq!(
+            addresses(&parse_inlines(
+                "![**[x](https://evil.example/a)** [y](z.md)](a.png)"
+            )),
+            ["https://evil.example/a", "evil.example", "z.md", "a.png"]
+        );
+
         let badge = "[![CI](https://img.example/a.svg)](https://ci.example/)";
         let nodes = parse_inlines(badge);
         assert_eq!(hrefs(&nodes), ["https://ci.example/"]);
@@ -1042,6 +1078,9 @@ print(1)
             matches!(addresses(&nodes).as_slice(), [shown] if shown.ends_with("A... and 922 more characters")),
             "{nodes:?}"
         );
+        let unnamed = parse_inlines(&picture.replace("![a]", "[]"));
+        assert!(plain_text(&unnamed).ends_with("A... and 922 more characters"));
+        assert_eq!(unnamed.len(), 1);
     }
 
     #[test]
@@ -1055,6 +1094,19 @@ print(1)
                 code: hostile.clone(),
             }]
         );
+        [
+            ("\r", true),
+            ("\r\n", true),
+            ("\n\u{a0}\n", true),
+            ("\n \t\n", false),
+            ("\r\r", false),
+            ("\r\n\r\n", false),
+        ]
+        .into_iter()
+        .for_each(|(end, over)| {
+            let source = ["[a](b \"x", "x", "x\")"].join(end);
+            assert_eq!(has_endless_links(&source, 2), over, "{source:?}");
+        });
         let apart = format!("[a](https://example.com/)\n\n{lines}");
         assert_eq!(parse_markdown(&apart).len(), 2);
     }
