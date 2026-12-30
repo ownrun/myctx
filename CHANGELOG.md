@@ -130,6 +130,7 @@
 - **An upload in several parts to S3 now also works with a slow connection.** A part may take 6 minutes, as intended. Before, it was cut off after `request_timeout`, 2 minutes by default, and so was each new attempt.
 - **A passing error at the end of an upload in several parts no longer throws the parts away,** such as an access key or a policy that was wrong for a moment. You can finish the upload after about 15 minutes, until it expires. If the error does not pass, the upload now ends when it expires. Before, one could stay forever and count in the limit of open uploads.
 - **A small upload to S3 is sent again after a passing error,** like a part of a large one. Before, one error 500 of S3 ended it.
+- **A new file in an unencrypted store is now safe from a power cut as soon as the upload is done.** Before, the folders around it could still be missing on the disk, and then the file was lost. A file that `myctx recover-blob` writes is now safe in the same way, and the command also works on a disk without hard links, such as exFAT on Linux.
 - **Errors of a file store now say why.** If S3 cannot be reached, the log has the reason, such as a refused connection, a name that does not exist or a bad certificate. `verify-blobs` says what is wrong with each file, and `gc-blobs` why it could not delete one. Before, they often said only `internal error`, `i/o error` or `error sending request`.
 
 ### Upgrade from v0.2.0

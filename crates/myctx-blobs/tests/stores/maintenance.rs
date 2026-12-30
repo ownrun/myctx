@@ -196,25 +196,30 @@ async fn recover_blob_offline_refuses_existing_output_and_writes_0600_atomically
     );
     assert!(bad_res.is_err());
     assert!(!output_file.exists());
-    let leftover_partials: Vec<_> = fs::read_dir(dir.path())?
-        .filter_map(|e| e.ok())
-        .filter(|e| e.file_name().to_string_lossy().contains(".partial-"))
-        .collect();
-    assert!(leftover_partials.is_empty());
+    let partials = || -> Result<usize> {
+        Ok(fs::read_dir(dir.path())?
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains(".partial-"))
+            .count())
+    };
+    assert_eq!(partials()?, 0);
 
-    // 3. Valid recovery writes exact plaintext with mode 0600 on Unix!
+    // 3. Valid recovery writes exact plaintext with mode 0600 on Unix! The folder can be a link.
+    let link = dir.join("link");
+    std::os::unix::fs::symlink(dir.path(), &link)?;
     let info = run_recover_blob_offline(
         &RecoverBlobOfflineOptions {
             key_file,
             store_id,
             blob_id,
             input_path: input_file,
-            output_path: output_file.clone(),
+            output_path: link.join("recovered.bin"),
         },
         parsed(id)?,
     )?;
     assert_eq!(info.plaintext_len, plaintext.len() as u64);
     assert_eq!(fs::read(&output_file)?, plaintext);
+    assert_eq!(partials()?, 0);
     let mode = fs::metadata(&output_file)?.permissions().mode() & 0o777;
     assert_eq!(mode, 0o600, "recovered plaintext must have mode 0600");
     Ok(())

@@ -213,6 +213,10 @@ impl LocalPlaintextBlobStore {
         tokio::fs::rename(&moved, &path)
             .await
             .map_err(BlobError::Io)?;
+        // After a power cut it could be in `.tmp` again, where it is lost.
+        if let Some(dir) = path.parent() {
+            sync_dir_async(dir.to_path_buf()).await?;
+        }
         Ok(false)
     }
 
@@ -594,7 +598,14 @@ impl BlobStoreGc for LocalPlaintextBlobStore {
 }
 
 fn ensure_dir_0700(path: &Path) -> Result<(), DirError> {
+    let missing = path
+        .ancestors()
+        .take_while(|dir| !dir.as_os_str().is_empty() && !dir.exists())
+        .count();
     fs::create_dir_all(path).map_err(|err| DirError::io("creating directory", path, err))?;
+    path.ancestors().take(missing).try_for_each(|dir| {
+        sync_parent(dir).map_err(|err| DirError::io("syncing the parent of directory", dir, err))
+    })?;
     let meta = fs::metadata(path)
         .map_err(|err| DirError::io("reading the mode of directory", path, err))?;
     if meta.permissions().mode() & 0o777 != 0o700 {
@@ -628,7 +639,8 @@ async fn ensure_shard_dirs_async(level1: &Path, level2: &Path) -> Result<(), Blo
             if meta.permissions().mode() & 0o777 != 0o700 {
                 fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
             }
-            Ok(())
+            // Also if the folder was there: another upload may have created it and not synced it yet.
+            sync_parent(dir)
         })
     })
     .await
@@ -637,13 +649,24 @@ async fn ensure_shard_dirs_async(level1: &Path, level2: &Path) -> Result<(), Blo
 }
 
 async fn sync_dir_async(dir: PathBuf) -> Result<(), BlobError> {
-    tokio::task::spawn_blocking(move || -> std::io::Result<()> {
-        let f = fs::File::open(&dir)?;
-        f.sync_all()
-    })
-    .await
-    .context("dir fsync task failed")?
-    .map_err(BlobError::Io)
+    tokio::task::spawn_blocking(move || sync_dir(&dir))
+        .await
+        .context("dir fsync task failed")?
+        .map_err(BlobError::Io)
+}
+
+/// Without this, a power cut can lose what was created in `dir` or moved there.
+fn sync_dir(dir: &Path) -> std::io::Result<()> {
+    fs::File::open(dir)?.sync_all()
+}
+
+/// A folder itself is an entry of its parent.
+fn sync_parent(dir: &Path) -> std::io::Result<()> {
+    match dir.parent() {
+        Some(parent) if parent.as_os_str().is_empty() => sync_dir(Path::new(".")),
+        Some(parent) => sync_dir(parent),
+        None => Ok(()),
+    }
 }
 
 fn sweep_stale_tmp_parts(tmp_dir: &Path, max_age: Duration) -> Result<(), DirError> {
@@ -651,15 +674,25 @@ fn sweep_stale_tmp_parts(tmp_dir: &Path, max_age: Duration) -> Result<(), DirErr
     let entries =
         fs::read_dir(tmp_dir).map_err(|err| DirError::io("reading directory", tmp_dir, err))?;
     entries.into_iter().for_each(|entry| {
-        let Ok(entry) = entry else {
-            return;
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                tracing::warn!(%error, "failed to read an entry of the folder for unfinished uploads");
+                return;
+            }
         };
         let path = entry.path();
         if path.extension().and_then(|s| s.to_str()) != Some("part") {
             return;
         }
-        let Ok(meta) = fs::symlink_metadata(&path) else {
-            return;
+        let meta = match fs::symlink_metadata(&path) {
+            Ok(meta) => meta,
+            Err(error) => {
+                if error.kind() != ErrorKind::NotFound {
+                    tracing::warn!(path = %path.display(), %error, "failed to look at an unfinished upload");
+                }
+                return;
+            }
         };
         if !meta.file_type().is_file() {
             return;

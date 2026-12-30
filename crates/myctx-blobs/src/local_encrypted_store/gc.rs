@@ -264,8 +264,12 @@ pub fn delete_local_encrypted_blobs_batch_sync(
     });
 
     synced_shards.into_iter().try_for_each(|(hh, jj)| {
-        if let Ok(Some(hh_dir)) = blobs_dir.open_child_dir_optional(&hh, false)
-            && let Ok(Some(jj_dir)) = hh_dir.open_child_dir_optional(&jj, false)
+        if let Some(hh_dir) = blobs_dir
+            .open_child_dir_optional(&hh, false)
+            .map_err(anyhow::Error::from)?
+            && let Some(jj_dir) = hh_dir
+                .open_child_dir_optional(&jj, false)
+                .map_err(anyhow::Error::from)?
         {
             jj_dir.sync().map_err(BlobError::Io)?;
         }
