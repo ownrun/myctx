@@ -44,7 +44,7 @@ Some checks run differently on your machine:
 
 ## PostgreSQL
 
-The database tests create databases and change cluster roles, so use a [disposable PostgreSQL 18 cluster](setup.md#prepare-postgresql) with a UTF-8 `LC_CTYPE`, such as `en_US.UTF-8`. Connect over TCP as an administrator, and run one Cargo command at a time:
+The database tests create databases and change cluster roles, so use a [disposable PostgreSQL 18 cluster](server-installation.md#prepare-postgresql) with a UTF-8 `LC_CTYPE`, such as `en_US.UTF-8`. Connect over TCP as an administrator, and run one Cargo command at a time:
 
 ```sh
 export MYCTX_TEST_ADMIN_URL=postgresql://postgres:postgres@127.0.0.1:5432/postgres

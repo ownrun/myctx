@@ -1,5 +1,5 @@
 # Optional encrypted "myb2" store in self-hosting/config.toml.
-# See docs/setup.md#encrypted-s3-storage before starting the app.
+# See docs/server-installation.md#encrypted-s3-storage before starting the app.
 services:
   myctx: &myctx
     environment:

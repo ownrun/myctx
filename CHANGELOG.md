@@ -34,7 +34,7 @@
 - When an assistant shares a document or moves it to a circle, it hears which attached files the new readers cannot see, and which ones only you can share. When you limited it to a selection, it says so instead of asking you to sign in again.
 - **An assistant can read the text of a file**: of text files, and of scans that came from Paperless with their text. Other PDFs are still only links. Reading a file needs the same rights and approvals as before.
 - It can share up to 100 documents and files in one call, stop sharing them, or mark them as sensitive, all or none. It can also move, archive or restore up to 100 of them in one call. Documents and files are in one list, whether they are attached or not.
-- **An assistant has one search for documents and files.** It now also finds files by their type, on one document or on none, and only what is archived. Without a filter it lists files too. It lists what one person or circle can open of what you can open, or what others share with you. An app that may only read files can search and open them too, and finds nothing else. For such apps, [the server must not require `context:read`](docs/setup.md#register-the-oidc-client) at sign-in.
+- **An assistant has one search for documents and files.** It now also finds files by their type, on one document or on none, and only what is archived. Without a filter it lists files too. It lists what one person or circle can open of what you can open, or what others share with you. An app that may only read files can search and open them too, and finds nothing else. For such apps, [the server must not require `context:read`](docs/server-installation.md#register-the-oidc-client) at sign-in.
 - **The console has one list for documents and files**, under **All records**. Under **Filter** you choose documents or files, types of files, files on no document, and what is sensitive or archived. The counts of tags and **Expiring soon** now include files. Titles in the list are links, so you can open them in a new tab. Old links to the lists still work, but a link to the list of documents now shows files too.
 - **A file has the same page as a document in the console**, with the same buttons, the same history that compares two versions, and an editor that saves while you type. Who has access, and the documents that the file is on, open with the buttons at the top. The history of a document now also says what each version changed.
 - **The console now shows and changes the search aliases of a document or file.** They are under **Other words to find it by** when you edit it. Before, only an assistant could change them.
@@ -359,7 +359,7 @@ A source no longer reports "already in progress in another process" for a while 
 ### Keys in memory
 
 - Every myctx command turns off its own core dumps, because its memory can hold keys. On Linux, only root can attach a debugger to it.
-- The systemd units keep myctx out of swap. If you have your own copies, add `MemorySwapMax=0` and `LimitCORE=0` to them, then [make the unit of the worker again](docs/setup.md#systemd-worker). On a Docker host, [turn off swap or encrypt it](docs/operations/storage.md#protect-store-credentials).
+- The systemd units keep myctx out of swap. If you have your own copies, add `MemorySwapMax=0` and `LimitCORE=0` to them, then [make the unit of the worker again](docs/server-installation.md#systemd-worker). On a Docker host, [turn off swap or encrypt it](docs/operations/storage.md#protect-store-credentials).
 
 ### Sign-in
 
@@ -403,13 +403,13 @@ If the space runs out, the migration fails and nothing is changed. PostgreSQL it
   | Setup | [Worker](docs/operations.md#background-jobs) | [Daily clean-up](docs/operations.md#daily-clean-up) |
   | --- | --- | --- |
   | Compose | Service `worker` | Service `gc` |
-  | systemd | [Add the unit](docs/setup.md#systemd-worker), or add `--with-worker` after `serve` in the unit you have | [Add the timer](docs/setup.md#systemd-gc) |
+  | systemd | [Add the unit](docs/server-installation.md#systemd-worker), or add `--with-worker` after `serve` in the unit you have | [Add the timer](docs/server-installation.md#systemd-gc) |
   | One-click Compose, Coolify, Dokploy | Nothing to do | Service `gc` in the new Compose file |
   | Railway | Add `--with-worker` after `serve` | Service `gc`, [with a limit](docs/operations.md#daily-clean-up) |
   | Your own | Run `myctx worker`, or add `--with-worker` after `serve` | Run `myctx gc` once a day |
 
   Settings that you added to `myctx` in an override file of your own also belong to `worker`. Settings of file stores also belong to `gc`.
-- If your proxy limits the size of requests, copy the new routes from the [example rules](docs/setup.md#enable-https). Otherwise uploads and long notes can fail.
+- If your proxy limits the size of requests, copy the new routes from the [example rules](docs/server-installation.md#enable-https). Otherwise uploads and long notes can fail.
 - Stop your own scheduled jobs that run `myctx gc-blobs`, and make sure that your backup job and the new daily clean-up [never overlap](docs/operations/backup-and-restore.md#back-up-the-instance).
 - If another login uses the database, for example for backups or monitoring, run `GRANT CONNECT ON DATABASE context TO` that login once after the migration.
 
@@ -723,7 +723,7 @@ Rust callers now mount file links through `myctx_http::file_links` and authentic
 
 Attachment text search now indexes extracted file pages with trigrams and defers document previews until after pagination. Embedding models can be registered and backfilled before switching semantic search over to the new model.
 
-**Compose upgrade:** The example stack now requires an explicit `MYCTX_IMAGE`. If you used the automatic `latest` fallback, [select the image](docs/setup.md#choose-an-image) for your current version in `.env` before replacing the Compose file. Follow the [upgrade guide](docs/operations.md#upgrade) when ready to change versions.
+**Compose upgrade:** The example stack now requires an explicit `MYCTX_IMAGE`. If you used the automatic `latest` fallback, [select the image](docs/server-installation.md#choose-an-image) for your current version in `.env` before replacing the Compose file. Follow the [upgrade guide](docs/operations.md#upgrade) when ready to change versions.
 
 Registration, identity linking and invitations validate verified OIDC addresses before storing them. Existing users can still sign in by issuer and subject if their provider sends an unusable email address. Oversized addresses are rejected instead of shortened. Local sign-in addresses at `localhost` remain supported.
 
@@ -754,4 +754,4 @@ Initial public release of `myctx`.
 - **Vault secrets and per-assistant approvals:** Protect secret fields and secret files behind explicit Web Console approvals (one-time or persistent per OAuth client), with optional per-assistant document and circle scoping. See [vault access and attachments](docs/sharing.md#vault-access-and-attachments).
 - **Post-quantum encrypted blob storage:** Store attachments locally or on S3-compatible object storage with hybrid PQ `age` envelope encryption (`LCB2`), online key rotation, verification, and garbage collection. See [encrypted blob storage](docs/operations/storage.md).
 - **Unified lexical and semantic search:** Search across document titles, bodies, filenames, descriptions, secret field names, and extracted text, with optional `pgvector` embeddings and local PDF/OCR extraction. See [search, OCR, and semantic search](docs/operations/search.md).
-- **External OAuth 2.1 / OIDC and connectors:** Authenticate MCP clients and Web Console users via an external OAuth 2.1 / OIDC provider, and import threads or documents from IMAP and Paperless-ngx sources. See [setup](docs/setup.md).
+- **External OAuth 2.1 / OIDC and connectors:** Authenticate MCP clients and Web Console users via an external OAuth 2.1 / OIDC provider, and import threads or documents from IMAP and Paperless-ngx sources. See [setup](docs/server-installation.md).

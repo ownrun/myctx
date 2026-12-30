@@ -1,4 +1,4 @@
-# Optional overlay for a fresh install. See docs/setup.md#compose-with-semantic-search.
+# Optional overlay for a fresh install. See docs/server-installation.md#compose-with-semantic-search.
 # Set the three variables in .env. Use an HTTPS endpoint reachable from the app.
 services:
   postgres:

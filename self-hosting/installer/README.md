@@ -1,6 +1,6 @@
 # Deploy myctx without a checkout
 
-Start with empty volumes. Choose a guide below. These stacks run a dedicated PostgreSQL container. For pgvector, follow [manual setup](../../docs/setup.md#embeddings-and-semantic-search).
+Start with empty volumes. Choose a guide below. These stacks run a dedicated PostgreSQL container. For pgvector, follow [manual setup](../../docs/server-installation.md#embeddings-and-semantic-search).
 
 **Linux server.** Use an existing OIDC provider or bundle Rauthy and Caddy for sign-in and automatic HTTPS.
 
@@ -15,9 +15,9 @@ Start with empty volumes. Choose a guide below. These stacks run a dedicated Pos
 
 <a name="image-compatibility"></a>
 
-**Check the image before provisioning.** Run `docker run --rm --pull always ghcr.io/ownrun/myctx:latest serve --help` locally. Look for `MYCTX_CONFIG_TOML`. If missing, use [manual installation](../../docs/setup.md) until a compatible release is available. The installer checks this before starting the stack. For a platform import, check the image yourself.
+**Check the image before provisioning.** Run `docker run --rm --pull always ghcr.io/ownrun/myctx:latest serve --help` locally. Look for `MYCTX_CONFIG_TOML`. If missing, use [manual installation](../../docs/server-installation.md) until a compatible release is available. The installer checks this before starting the stack. For a platform import, check the image yourself.
 
-Follow [host and DNS preparation](../../docs/setup.md#prepare-the-host-and-dns) up to the Git step. For existing sign-in, complete [OIDC registration](../../docs/setup.md#register-the-oidc-client) with a public client and the group and scopes in the linked configuration. For bundled sign-in, point a second name at the same host. Replace the example names and email throughout.
+Follow [host and DNS preparation](../../docs/server-installation.md#prepare-the-host-and-dns) up to the Git step. For existing sign-in, complete [OIDC registration](../../docs/server-installation.md#register-the-oidc-client) with a public client and the group and scopes in the linked configuration. For bundled sign-in, point a second name at the same host. Replace the example names and email throughout.
 
 ## 1. Linux VM
 
@@ -34,7 +34,7 @@ Run **one** command. The bundled option configures Rauthy with a console client,
 python3 install.py ctx.example.com --login auth.example.com --email alice@example.com
 ```
 
-With existing sign-in, use your exact issuer and public client ID. Append `--external-proxy` to omit Caddy if you already operate the [HTTPS proxy](../../docs/setup.md#enable-https).
+With existing sign-in, use your exact issuer and public client ID. Append `--external-proxy` to omit Caddy if you already operate the [HTTPS proxy](../../docs/server-installation.md#enable-https).
 
 ```sh
 python3 install.py ctx.example.com --issuer https://id.example.com --client myctx-console
@@ -66,11 +66,11 @@ For a standalone Docker endpoint, paste [compose.yaml](compose.yaml) into the st
 | `OIDC_ISSUER`, `OIDC_CLIENT_ID` | Registered issuer and client |
 | `POSTGRES_PASSWORD`, `CONTEXT_OWNER_PASSWORD`, `MYCTX_MCP_PASSWORD` | Run `openssl rand -hex 32` independently for each and save the values privately |
 
-Route the host's loopback port from the [proxy](../../docs/setup.md#enable-https). For a containerized proxy, use a shared private network with the app service and remove the host port mapping. For Dockge on a dedicated VM you can also prepare the bundled stack inside its stacks directory and import the directory with its Compose file selection intact.
+Route the host's loopback port from the [proxy](../../docs/server-installation.md#enable-https). For a containerized proxy, use a shared private network with the app service and remove the host port mapping. For Dockge on a dedicated VM you can also prepare the bundled stack inside its stacks directory and import the directory with its Compose file selection intact.
 
 ## 4. Dokploy and Coolify
 
-These are manual imports for an existing sign-in provider. Route only the `myctx` service. Apply the [proxy requirements](../../docs/setup.md#enable-https), including blocking public readiness. Configure the final HTTPS domain before starting. The bootstrap job should exit successfully. Exclude it from ongoing platform health monitoring.
+These are manual imports for an existing sign-in provider. Route only the `myctx` service. Apply the [proxy requirements](../../docs/server-installation.md#enable-https), including blocking public readiness. Configure the final HTTPS domain before starting. The bootstrap job should exit successfully. Exclude it from ongoing platform health monitoring.
 
 - **Dokploy**. Paste [docker-compose.yml](providers/dokploy/blueprints/myctx/docker-compose.yml) into a Compose project and set the [stack variables](#3-portainer-and-dockge). Enable HTTPS on the domain and keep `PUBLIC_URL` in sync. For a [catalog import](#7-template-maintenance), use the exported blueprint. It generates independent database passwords. Fill in the blank issuer and client fields.
 - **Coolify**. Paste [myctx.yaml](providers/coolify/myctx.yaml) into a Docker Compose Empty service. Assign the domain to the app's internal port shown in the template. Set `OIDC_ISSUER` and `OIDC_CLIENT_ID`. Check the [generated variables](https://coolify.io/docs/services/configuration/docker-compose) for an HTTPS origin without the internal port and distinct passwords before deploying.
@@ -81,7 +81,7 @@ The [Railway definition and draft guide](providers/railway/README.md) are for ma
 
 ## 6. First access and recovery
 
-Run commands inside the deployment directory. Check `docker compose ps -a` and `docker compose logs bootstrap`. The [database setup job](../../docs/setup.md#database-bootstrap) runs once before the restricted app starts. The app reads its public configuration inline. Anyone with Docker or platform environment access can inspect credentials. Protect that access and keep `.env` private.
+Run commands inside the deployment directory. Check `docker compose ps -a` and `docker compose logs bootstrap`. The [database setup job](../../docs/server-installation.md#database-bootstrap) runs once before the restricted app starts. The app reads its public configuration inline. Anyone with Docker or platform environment access can inspect credentials. Protect that access and keep `.env` private.
 
 For bundled sign-in, retrieve the initial password privately from `RAUTHY_ADMIN_PASSWORD` in `.env`. Visit `https://auth.example.com/auth/v1/account` and enroll a passkey. Open `https://auth.example.com/auth/v1/admin`, change the initial password and assign the `myctx` group to the account you will use. The login site includes the admin UI. Keep admin MFA enabled. Configure mail delivery before relying on email recovery. No demo users are created.
 
@@ -89,7 +89,7 @@ Keep passwords and door codes in a sensitive document. These are off until you [
 
 The `gc` service deletes old records from the trash and their files once a day.
 
-[Verify the public endpoint](../../docs/setup.md#42-verify-the-public-endpoint) and complete [first sign-in](../../docs/setup.md#first-sign-in). Add rate limiting at the edge as described in setup. The supplied Caddy overlay handles certificates and readiness filtering.
+[Verify the public endpoint](../../docs/server-installation.md#42-verify-the-public-endpoint) and complete [first sign-in](../../docs/server-installation.md#first-sign-in). Add rate limiting at the edge as described in setup. The supplied Caddy overlay handles certificates and readiness filtering.
 
 If startup was interrupted, fix the cause and run `docker compose up -d --wait` from the same directory. For a changed issuer or client, recreate the app with the updated configuration. Preserve the project name and volumes. Never delete volumes to retry. Follow [backup and restore](../../docs/operations/backup-and-restore.md) and [upgrade](../../docs/operations.md#upgrade). For owner commands, use a separate administration job with the owner connection from your secret store.
 

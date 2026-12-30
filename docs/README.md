@@ -24,9 +24,9 @@
 
 | I want to | Guide |
 | --- | --- |
-| Set up my own server | [Install myctx](setup.md) |
+| Set up my own server | [Install myctx](server-installation.md) |
 | Try myctx with fictional data | [Run the local demo](../demo/README.md) |
-| Use an existing server | [Connect my agent](agent-setup.md) |
+| Use an existing server | [Connect my agent](connect-assistant.md) |
 | Save, find and share notes | [Use myctx across chats](using.md) |
 | See or limit what an assistant can access | [Assistants](sharing.md#agent-access) |
 | Keep a password, and let an assistant ask for it | [Sensitive notes and files](using.md#keep-a-password) |
