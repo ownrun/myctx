@@ -1,0 +1,17 @@
+# For the plugins. They connect to servers that a person entered, so only myctx-net-guard opens their connections
+# (decision 0021, section 2.3). Each has a link to this file as its clippy.toml, which replaces the one in the root folder.
+disallowed-methods = [
+  # As in the root folder.
+  { path = "myctx_caller::Caller::new", reason = "it gives any rights to any person: take the caller of the request. crates.toml lists the only files that make one, and why" },
+  { path = "myctx_caller::Caller::with_actor", reason = "some operations are only for the worker with that name: use only a name that the server knows" },
+  { path = "reqwest::get", reason = "it can reach our own network: use myctx_net_guard::http_client" },
+  { path = "reqwest::Client::builder", reason = "it can reach our own network: use myctx_net_guard::http_client" },
+  { path = "reqwest::Client::new", reason = "it can reach our own network: use myctx_net_guard::http_client" },
+  { path = "reqwest::ClientBuilder::new", reason = "it can reach our own network: use myctx_net_guard::http_client" },
+  { path = "std::net::TcpStream::connect", reason = "it can reach our own network: use myctx_net_guard::connect_tcp" },
+  { path = "std::net::TcpStream::connect_timeout", reason = "it can reach our own network: use myctx_net_guard::connect_tcp" },
+  { path = "std::net::UdpSocket::bind", reason = "it can reach our own network" },
+  { path = "tokio::net::TcpSocket::connect", reason = "it can reach our own network: use myctx_net_guard::connect_tcp" },
+  { path = "tokio::net::TcpStream::connect", reason = "it can reach our own network: use myctx_net_guard::connect_tcp" },
+  { path = "tokio::net::UdpSocket::bind", reason = "it can reach our own network" },
+]

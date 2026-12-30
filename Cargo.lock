@@ -3284,6 +3284,7 @@ dependencies = [
  "anyhow",
  "ipnet",
  "nutype",
+ "reqwest",
  "rstest",
  "rustls-pki-types",
  "serde",

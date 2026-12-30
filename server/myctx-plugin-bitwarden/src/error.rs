@@ -1,4 +1,4 @@
-use myctx_net_guard::ResolveError;
+use myctx_net_guard::ConnectError;
 
 use crate::crypto::CryptoError;
 use crate::totp::TotpError;
@@ -17,7 +17,7 @@ pub enum Error {
     #[error("this is not the personal API key of an account")]
     InvalidApiKey,
     #[error(transparent)]
-    Address(#[from] ResolveError),
+    Address(#[from] ConnectError),
     #[error("the connection to the server failed")]
     Connection(#[source] reqwest::Error),
     #[error("the server sent a redirect: use the address that it leads to")]
