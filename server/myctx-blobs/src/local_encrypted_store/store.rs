@@ -77,12 +77,12 @@ pub fn open_verified_local_root(
 pub fn open_store_folder(
     root: &SafeDir,
     store_name: &StoreName,
-    folder: &'static str,
+    folder: &str,
 ) -> Result<SafeDir, LocalStoreError> {
     root.open_child_dir(folder, true)
         .map_err(|source| LocalStoreError::Folder {
             name: store_name.clone(),
-            folder,
+            path: root.path().join(folder),
             source,
         })
 }

@@ -146,7 +146,7 @@ mod tests {
     #[rstest]
     #[case::version("\"marker_version\": 1", "\"marker_version\": 2", |err: &LocalStoreError| matches!(err, LocalStoreError::MarkerVersion { found: 2, .. }))]
     #[case::format("local-lcb2-v1", "local-lcb2-v2", |err: &LocalStoreError| matches!(err, LocalStoreError::MarkerFormat { found, .. } if found == "local-lcb2-v2"))]
-    #[case::unknown_field("\"format\"", "\"other\"", |err: &LocalStoreError| matches!(err, LocalStoreError::MarkerJson { .. }))]
+    #[case::unknown_field("{", "{ \"other\": 1,", |err: &LocalStoreError| matches!(err, LocalStoreError::MarkerJson { .. }))]
     #[case::id("-000000000001", "-000000000002", |err: &LocalStoreError| matches!(err, LocalStoreError::OtherId { .. }))]
     #[case::name("photos", "scans", |err: &LocalStoreError| matches!(err, LocalStoreError::Renamed { initial, .. } if initial == "scans"))]
     fn a_marker_that_does_not_fit_is_refused(

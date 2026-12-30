@@ -33,9 +33,9 @@ pub enum LocalStoreError {
     )]
     PlaintextEntry(PathBuf),
     #[error(
-        "encrypted local store {name:?} root {} is missing, symlinked, or not mode 0700 (only \
-         `myctx keys --store {name} init` initializes an encrypted store)",
-        root.display()
+        "the folder {} of encrypted local store {name:?} cannot be opened{}",
+        root.display(),
+        if source.is_missing() { not_a_store_hint(name) } else { String::new() }
     )]
     Root {
         name: StoreName,
@@ -45,23 +45,25 @@ pub enum LocalStoreError {
     },
     // A backup does not contain `.tmp`.
     #[error(
-        "encrypted local store {name:?} missing 0700 {folder}/ directory{}",
-        if *folder == ".tmp" {
-            " (after a restore, recreate it empty while stopped, owned by the service account)"
+        "the folder {} of encrypted local store {name:?} cannot be opened{}",
+        path.display(),
+        if source.is_missing() && path.ends_with(".tmp") {
+            ". After a restore, stop the server and create it empty, with the mode 0700 and the \
+             owner of the other folders"
         } else {
             ""
         }
     )]
     Folder {
         name: StoreName,
-        folder: &'static str,
+        path: PathBuf,
         #[source]
         source: DirError,
     },
     #[error(
-        "encrypted local store {name:?} at {} is missing {LOCAL_STORE_MARKER_FILE} (uninitialized \
-         root or missing mount; run `myctx keys --store {name} init` first)",
-        root.display()
+        "the folder {} of encrypted local store {name:?} has no {LOCAL_STORE_MARKER_FILE}{}",
+        root.display(),
+        not_a_store_hint(name)
     )]
     NoMarker { name: StoreName, root: PathBuf },
     #[error("failed parsing JSON in {}", marker.display())]
@@ -110,6 +112,14 @@ pub enum LocalStoreError {
         .0.display()
     )]
     KeyTooLong(PathBuf),
+}
+
+/// The empty folder below a disk that is not mounted looks like a new store.
+fn not_a_store_hint(name: &StoreName) -> String {
+    format!(
+        ". Check that its disk is mounted and the path is right. Only if this is a new store, run \
+         `myctx keys --store {name} init`"
+    )
 }
 
 /// Also true for a symlink that points nowhere. Any other error stops the caller.

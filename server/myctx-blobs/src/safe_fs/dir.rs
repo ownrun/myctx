@@ -119,6 +119,10 @@ impl DirError {
         }
     }
 
+    pub(crate) fn is_missing(&self) -> bool {
+        matches!(self, Self::Io { source, .. } if source.kind() == ErrorKind::NotFound)
+    }
+
     /// `mode` as `fstat` gives it. It has 16 bits on macOS and 32 on Linux.
     fn file_mode(path: PathBuf, mode: impl Into<u32>) -> Self {
         Self::FileMode {

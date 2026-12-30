@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io::Cursor;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -249,11 +249,13 @@ async fn fail_closed_on_missing_marker_sha256_mismatched_store_id_and_gc_rename(
     fs::set_permissions(&open_to_others, fs::Permissions::from_mode(0o755))?;
     let plaintext = folder("plaintext")?;
     symlink("/nonexistent/target", plaintext.join("sha256"))?;
-    for (blob_dir, reason) in [
-        (link, "O_NOFOLLOW"),
-        (open_to_others, "expected 0700"),
-        (folder("empty")?, ".myctx-store"),
-        (plaintext, "sha256"),
+    // The empty folder below a disk that is not mounted looks like a new store.
+    for (blob_dir, reason, may_be_new) in [
+        (link, "O_NOFOLLOW", false),
+        (open_to_others, "expected 0700", false),
+        (folder("empty")?, ".myctx-store", true),
+        (base.join("missing"), "No such file", true),
+        (plaintext, "sha256", false),
     ] {
         let options = LocalEncryptedOptions {
             blob_dir,
@@ -263,7 +265,14 @@ async fn fail_closed_on_missing_marker_sha256_mismatched_store_id_and_gc_rename(
             .await
             .err()
             .with_context(|| format!("expected an error with {reason}"))?;
-        assert!(format!("{error:#}").contains(reason), "{error:#}");
+        let shown = format!("{error:#}");
+        assert!(shown.contains(reason), "{shown}");
+        [
+            "Check that its disk is mounted",
+            "Only if this is a new store, run `myctx keys",
+        ]
+        .into_iter()
+        .for_each(|hint| assert_eq!(shown.contains(hint), may_be_new, "{shown}"));
     }
 
     // Mismatched store_id fails closed
@@ -292,16 +301,26 @@ async fn fail_closed_on_missing_marker_sha256_mismatched_store_id_and_gc_rename(
     );
 
     // A backup does not contain `.tmp`, so only its error says how to add it after a restore
-    for (missing, has_hint) in [("blobs", false), (".tmp", true)] {
-        let moved = fx.root.join("moved");
-        fs::rename(fx.root.join(missing), &moved)?;
+    let check_folder = |folder: &Path, has_hint| -> Result<()> {
         let error = LocalEncryptedGcStore::open(fx.store_name.clone(), &fx.root, fx.store_id)
             .err()
-            .with_context(|| format!("opened a store without {missing}"))?;
-        assert!(matches!(&error, LocalStoreError::Folder { folder, .. } if *folder == missing));
-        assert_eq!(error.to_string().contains("after a restore"), has_hint);
-        fs::rename(&moved, fx.root.join(missing))?;
-    }
+            .with_context(|| format!("opened a store with a wrong {}", folder.display()))?;
+        assert!(matches!(&error, LocalStoreError::Folder { path, .. } if path == folder));
+        assert_eq!(error.to_string().contains("After a restore"), has_hint);
+        Ok(())
+    };
+    [("blobs", false), (".tmp", true)]
+        .into_iter()
+        .try_for_each(|(name, has_hint)| -> Result<()> {
+            let folder = fx.root.join(name);
+            fs::set_permissions(&folder, fs::Permissions::from_mode(0o755))?;
+            check_folder(&folder, false)?;
+            fs::set_permissions(&folder, fs::Permissions::from_mode(0o700))?;
+            let moved = fx.root.join("moved");
+            fs::rename(&folder, &moved)?;
+            check_folder(&folder, has_hint)?;
+            Ok(fs::rename(&moved, &folder)?)
+        })?;
 
     // Presence of sha256 (even dangling symlink) fails closed before mutation
     let sha_root = TestTempDir::new("local-enc-has-sha256")?;
