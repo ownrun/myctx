@@ -1,25 +1,9 @@
-use std::io;
 use std::net::SocketAddr;
 use std::time::Duration;
 
 use tokio::time::timeout;
 
-use crate::{Host, HostName, Port, is_public_ip};
-
-/// Messages reach the user, so they never contain the resolved address.
-#[derive(Debug, thiserror::Error)]
-pub enum ResolveError {
-    #[error("DNS resolution for {0} timed out")]
-    TimedOut(HostName),
-    #[error("DNS resolution for {host} failed")]
-    Lookup { host: HostName, source: io::Error },
-    #[error("DNS resolution for {0} returned no addresses")]
-    NoAddresses(Host),
-    #[error(
-        "refusing to connect to private/reserved address for host {0}. If this is intended, ask the administrator of the server to allow this host"
-    )]
-    NonPublic(Host),
-}
+use crate::{ConnectError, Host, HostName, Port, is_public_ip};
 
 /// Resolve a host that a user supplied. One non-public address refuses the whole host, unless it is
 /// in `allowed_private_hosts`. Connect only to the returned addresses, or DNS rebinding gets past
@@ -28,11 +12,11 @@ pub(crate) async fn resolve_allowed(
     host: &Host,
     port: Port,
     allowed_private_hosts: &[Host],
-    deadline: Duration,
-) -> Result<Vec<SocketAddr>, ResolveError> {
+    time_limit: Duration,
+) -> Result<Vec<SocketAddr>, ConnectError> {
     let addrs = match host {
         Host::Ip(ip) => vec![SocketAddr::new(*ip, port.into_inner())],
-        Host::Name(name) => look_up(name, port, deadline).await?,
+        Host::Name(name) => look_up(name, port, time_limit).await?,
     };
     refuse_private(host, addrs, allowed_private_hosts)
 }
@@ -40,18 +24,15 @@ pub(crate) async fn resolve_allowed(
 async fn look_up(
     name: &HostName,
     port: Port,
-    deadline: Duration,
-) -> Result<Vec<SocketAddr>, ResolveError> {
+    time_limit: Duration,
+) -> Result<Vec<SocketAddr>, ConnectError> {
     let lookup = tokio::net::lookup_host((name.as_ref(), port.into_inner()));
-    let addrs = timeout(deadline, lookup)
+    let addrs = timeout(time_limit, lookup)
         .await
-        .map_err(|_elapsed| ResolveError::TimedOut(name.clone()))?
+        .map_err(|_elapsed| ConnectError::LookupTimedOut)?
         .map_err(|source| {
             tracing::warn!(host = %name, error = %source, "host lookup failed");
-            ResolveError::Lookup {
-                host: name.clone(),
-                source,
-            }
+            ConnectError::Lookup(source)
         })?
         .collect();
     Ok(addrs)
@@ -61,16 +42,16 @@ fn refuse_private(
     host: &Host,
     addrs: Vec<SocketAddr>,
     allowed_private_hosts: &[Host],
-) -> Result<Vec<SocketAddr>, ResolveError> {
+) -> Result<Vec<SocketAddr>, ConnectError> {
     if addrs.is_empty() {
-        return Err(ResolveError::NoAddresses(host.clone()));
+        return Err(ConnectError::NoAddresses);
     }
 
     if !allowed_private_hosts.contains(host)
         && let Some(addr) = addrs.iter().find(|addr| !is_public_ip(addr.ip()))
     {
         tracing::warn!(%host, resolved_ip = %addr.ip(), "refusing connection to non-public IP");
-        return Err(ResolveError::NonPublic(host.clone()));
+        return Err(ConnectError::NonPublic(host.clone()));
     }
     Ok(addrs)
 }
@@ -81,7 +62,7 @@ mod tests {
 
     use super::*;
 
-    const DEADLINE: Duration = Duration::from_secs(10);
+    const TIME_LIMIT: Duration = Duration::from_secs(10);
 
     #[rstest]
     #[case("127.0.0.1")]
@@ -97,10 +78,10 @@ mod tests {
             &host,
             Port::try_new(1)?,
             &["other.example".parse()?],
-            DEADLINE,
+            TIME_LIMIT,
         )
         .await;
-        assert!(matches!(&result, Err(ResolveError::NonPublic(refused)) if *refused == host));
+        assert!(matches!(&result, Err(ConnectError::NonPublic(refused)) if *refused == host));
         if entered == "localhost" {
             let message = result.map_or_else(|e| e.to_string(), |_| String::new());
             assert!(
@@ -129,7 +110,7 @@ mod tests {
             &host.parse()?,
             Port::try_new(1)?,
             &[allowed.parse()?],
-            DEADLINE,
+            TIME_LIMIT,
         )
         .await;
         assert!(result.is_ok_and(|addrs| {
@@ -146,7 +127,7 @@ mod tests {
         let host = "mail.example".parse()?;
         assert!(matches!(
             refuse_private(&host, addrs.clone(), &[]),
-            Err(ResolveError::NonPublic(_))
+            Err(ConnectError::NonPublic(_))
         ));
         let allowed = refuse_private(&host, addrs.clone(), std::slice::from_ref(&host));
         assert!(allowed.is_ok_and(|checked| checked == addrs));
@@ -168,7 +149,7 @@ mod tests {
             Vec::new(),
             &["mail.example".parse()?],
         );
-        assert!(matches!(result, Err(ResolveError::NoAddresses(_))));
+        assert!(matches!(result, Err(ConnectError::NoAddresses)));
         Ok(())
     }
 }

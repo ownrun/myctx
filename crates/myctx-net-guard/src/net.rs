@@ -3,8 +3,8 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use ipnet::{Ipv4Net, Ipv6Net};
 
 /// Whether `ip` is on the public internet: not private, loopback, link-local, Tailscale/CGNAT,
-/// multicast, or otherwise special-purpose in the IANA registries. Ranges that embed or tunnel to
-/// an IPv4 address are refused whole.
+/// multicast, or otherwise special-purpose in the IANA registries. An IPv4 address that is written
+/// as IPv6, such as `::ffff:10.0.0.7`, counts as IPv4. Other ranges that embed or tunnel to one are refused whole.
 pub fn is_public_ip(ip: IpAddr) -> bool {
     match ip.to_canonical() {
         IpAddr::V4(ip) => !NON_PUBLIC_IPV4_NETS.iter().any(|net| net.contains(&ip)),

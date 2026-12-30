@@ -128,6 +128,6 @@ mod tests {
     #[test]
     fn a_port_is_never_zero() {
         assert!(Port::try_new(0).is_err());
-        assert!(Port::try_new(993).is_ok_and(|port| port.into_inner() == 993));
+        assert!(Port::try_new(1).is_ok_and(|port| port.into_inner() == 1));
     }
 }
