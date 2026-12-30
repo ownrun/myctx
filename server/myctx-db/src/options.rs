@@ -108,7 +108,9 @@ fn escape_login(raw: &str) -> Zeroizing<String> {
     let is_host_with_query = |login: &str| {
         login.split_once('?').is_some_and(|(host, query)| {
             let port = host.rsplit_once(':').map_or("", |(_, port)| port);
-            query.contains('=') && port.bytes().all(|byte| byte.is_ascii_digit())
+            // An address of IPv6 has a `:` itself.
+            let is_host = host.starts_with('[') || port.bytes().all(|byte| byte.is_ascii_digit());
+            query.contains('=') && is_host
         })
     };
     let (scheme, login, rest) = split_scheme(raw)
@@ -197,6 +199,10 @@ mod tests {
     #[case::a_query_after_the_host_is_no_login(
         "postgresql://db.example:5432?user=alice@example.com&dbname=context",
         "postgresql://db.example:5432?user=alice@example.com&dbname=context"
+    )]
+    #[case::nor_is_one_after_an_ipv6_host(
+        "postgresql://[::1]?user=alice@example.com",
+        "postgresql://[::1]?user=alice@example.com"
     )]
     #[case::non_socket_empty_host_untouched(
         "postgresql://context@/context",
