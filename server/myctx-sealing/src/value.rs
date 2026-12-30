@@ -338,6 +338,20 @@ mod tests {
             hex::encode(key.seal_text(record('1')?, "DEMO")?.as_bytes()),
             "022894b141ad2818b2595c2d8ec4553b7f54b8c8caa065776632fcc060c70a15652104d917fa84b487024e6e6c06c701b4bf6fcc72"
         );
+        let file = VersionUuid::parse("01a2d000-0000-7000-8000-000000000061")?;
+        assert_eq!(
+            hex::encode(key.seal_upload(file, "DEMO")?.as_bytes()),
+            "022894b141ad2818b2fa0c8acf3b474a5d5a56e47e19296fadc200b0c5a325a8051e4d276d9a955f506e9ffebb016d33cc56570aef"
+        );
+        let place = LoginPlace {
+            plugin: PluginUuid::parse("01a2d000-0000-7000-8000-000000000051")?,
+            owner: "01a2d000-0000-7000-8000-000000000001",
+            endpoint: "imap:imap.example.com:993:implicit",
+        };
+        assert_eq!(
+            hex::encode(key.seal_login(&place, b"DEMO")?.as_bytes()),
+            "022894b141ad2818b2b4ce9424f9e5191d3b8121d53475f383af17464b7b7b4e303d0fe3e00abcfb7f8a3df5c8eff9d4f87d53b818"
+        );
         Ok(())
     }
 }

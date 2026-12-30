@@ -196,7 +196,8 @@ fn proof(server_key: &str, sealed: &[u8]) -> Result<Hmac<Sha256>> {
 #[cfg(test)]
 mod tests {
     use myctx_age_keys::{ClassicalKeys, new_identity};
-    use myctx_types::RecordUuid;
+    use myctx_test_basics::test_encode_bech32;
+    use myctx_types::{RecordUuid, SealedValue};
 
     use super::*;
 
@@ -210,6 +211,80 @@ mod tests {
         Ok(Person {
             opens: AgeIdentities::parse(secret.expose_secret(), ClassicalKeys::Refused)?,
             public,
+        })
+    }
+
+    /// Always the same person for the same number.
+    fn fixed_person(number: u8) -> Result<Person> {
+        let secret = test_encode_bech32("age-secret-key-pq-", &[number; 32])?.to_ascii_uppercase();
+        let opens = AgeIdentities::parse(&secret, ClassicalKeys::Refused)?;
+        let public = opens.recipients()?.remove(0);
+        Ok(Person { opens, public })
+    }
+
+    /// What the fixed server saved, sealed for the fixed recovery key too.
+    fn saved_before() -> Result<SealedKey> {
+        Ok(SealedKey {
+            sealed: include_bytes!("sealed_key_format_1.age").to_vec(),
+            proof: hex::decode("84d3a51f8f4b304f1c8282458118f093d79c277d095b9b2ba1ad378b7d9b392f")
+                .map_err(anyhow::Error::msg)?,
+        })
+    }
+
+    /// Every database holds one, so it must open after every change of this file.
+    #[test]
+    fn a_key_that_was_sealed_before_still_opens() -> Result<()> {
+        let (server, recovery) = (fixed_person(1)?, fixed_person(2)?);
+        let saved = saved_before()?;
+        let record = RecordUuid::parse("01a2d000-0000-7000-8000-000000000041")?;
+        let text = SealedValue::try_new(hex::decode(
+            "022894b141ad2818b2595c2d8ec4553b7f54b8c8caa065776632fcc060c70a15652104d917fa84b487024e6e6c06c701b4bf6fcc72",
+        ).map_err(anyhow::Error::msg)?)?;
+
+        let (key, info) = saved.open(&server.opens)?;
+        assert_eq!(key.open_text(record, &text)?, "DEMO");
+        assert_eq!(info.created_at, "2026-12-27T00:00:00Z".parse()?);
+        assert_eq!(
+            info.recipients,
+            [server.public.clone(), recovery.public.clone()]
+        );
+        let (key, _) = saved.open_with_recovery_key(&recovery.opens)?;
+        assert_eq!(key.open_text(record, &text)?, "DEMO");
+
+        // The server key was replaced, with the old one or with the recovery key.
+        let new = person()?;
+        [server.opens, recovery.opens].iter().try_for_each(|opens| {
+            let recipients = [new.public.clone(), recovery.public.clone()];
+            let (key, info) = saved
+                .reseal(opens, &recipients, &new.opens)?
+                .open(&new.opens)?;
+            assert_eq!(key.open_text(record, &text)?, "DEMO");
+            assert_eq!(info.created_at, "2026-12-27T00:00:00Z".parse()?);
+            anyhow::Ok(())
+        })
+    }
+
+    /// An older version must open what this one seals, because a person can go back to it.
+    #[test]
+    fn the_contents_stay_the_same() -> Result<()> {
+        let (server, recovery) = (fixed_person(1)?, fixed_person(2)?);
+        let sealed_now = SealedKey::seal(
+            &[7; 32],
+            "2026-12-27T00:00:00Z".parse()?,
+            &[server.public.clone(), recovery.public.clone()],
+            &server.opens,
+        )?;
+        let expected = format!(
+            r#"{{"version":1,"created_at":"2026-12-27T00:00:00Z","recipients":["{}","{}"],"key":"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc="}}"#,
+            server.public, recovery.public
+        );
+        [sealed_now, saved_before()?].iter().try_for_each(|key| {
+            let mut json = String::new();
+            Decryptor::new(key.sealed.as_slice())?
+                .decrypt(server.opens.iter())?
+                .read_to_string(&mut json)?;
+            assert_eq!(json, expected);
+            Ok(())
         })
     }
 
