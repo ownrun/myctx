@@ -27,7 +27,6 @@ use myctx_test_server::fixtures::{
 };
 use myctx_test_stores::MockS3Server;
 use myctx_types::{BlobRef, StoreId, StoreName};
-use secrecy::SecretString;
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
 use tokio::io::AsyncReadExt as _;
@@ -154,14 +153,13 @@ fn build_full_config(
     Config::from_toml_and_secrets(&toml, secrets)
 }
 
-fn generate_pq_test_identity() -> Result<(String, String, SecretString, ParsedIdentities)> {
+fn generate_pq_test_identity() -> Result<(String, String, ParsedIdentities)> {
     let id1 = age::pq::Identity::generate();
     let pub1 = id1.to_public().to_string();
     let id1_str = id1.to_string().expose_secret().to_string();
     drop(id1);
-    let id1_secret = SecretString::from(id1_str.clone());
     let parsed_id1 = ParsedIdentities::parse(&id1_str, ClassicalKeys::Refused)?;
-    Ok((pub1, id1_str, id1_secret, parsed_id1))
+    Ok((pub1, id1_str, parsed_id1))
 }
 
 async fn init_stores_and_gen2(
@@ -272,7 +270,7 @@ async fn setup_local_encrypted_e2e(env: &TestServer) -> Result<Box<LocalEncrypte
     let enc_root = enc_root_guard.path().to_path_buf();
     let mock_s3 = MockS3Server::start("lc-e2e-local-enc-s3").await?;
 
-    let (pub1, id1_str, id1_secret, parsed_id1) = generate_pq_test_identity()?;
+    let (pub1, id1_str, parsed_id1) = generate_pq_test_identity()?;
 
     let local_name = StoreName::parse_strict("local")?;
     let local_enc_name = StoreName::parse_strict("local_enc")?;
@@ -287,7 +285,6 @@ async fn setup_local_encrypted_e2e(env: &TestServer) -> Result<Box<LocalEncrypte
         &parsed_id1,
     ))
     .await?;
-    drop(parsed_id1);
 
     // Build full config with `local`, `local_enc` (gens 1 & 2, active_gen = 2), and `myb2` (gen 1)
     let stores_toml = format!(
@@ -319,14 +316,14 @@ async fn setup_local_encrypted_e2e(env: &TestServer) -> Result<Box<LocalEncrypte
         local_enc_name.clone(),
         StoreSecrets {
             s3: None,
-            identities: Some(id1_secret.clone()),
+            identities: Some(parsed_id1.clone()),
         },
     );
     store_secrets.insert(
         s3_name.clone(),
         StoreSecrets {
             s3: Some(test_s3_credentials("AKIAE2E", "secrete2e")),
-            identities: Some(id1_secret),
+            identities: Some(parsed_id1),
         },
     );
     let full_cfg = build_full_config(env, "local_enc", &stores_toml, store_secrets)?;
@@ -580,7 +577,7 @@ async fn phase_migrate_local_to_enc_and_recover(
     )?;
     let rec_info = Box::pin(run_recover_blob_from_store(
         &stores::maintenance(&enc_g2_cli)?,
-        SecretString::from(ctx.id1_str.as_str()),
+        ParsedIdentities::parse(&ctx.id1_str, ClassicalKeys::Refused)?,
         &RecoverBlobFromStoreOptions {
             blob_id: migrated_blob_id,
             output_path: rec_out.clone(),
@@ -906,7 +903,7 @@ fn local_encrypted_e2e_futures_stay_under_stack_budget() -> Result<()> {
                 .enable_all()
                 .build()?;
             rt.block_on(async {
-                let (pub1, id1_str, id1_secret, parsed_id1) = generate_pq_test_identity()?;
+                let (pub1, id1_str, parsed_id1) = generate_pq_test_identity()?;
                 let root_dir = TestTempDir::uncreated("stack-probe");
                 let root = root_dir.path().to_path_buf();
                 let store_name = StoreName::parse_strict("local_enc")?;
@@ -969,7 +966,7 @@ fn local_encrypted_e2e_futures_stay_under_stack_budget() -> Result<()> {
                         _ => None,
                     },
                 )?;
-                let store = stores::open_encrypted_store(&g2_cli, &id1_secret).await?;
+                let store = stores::open_encrypted_store(&g2_cli, &parsed_id1).await?;
                 let put = store
                     .put(Box::pin(Cursor::new(b"stack probe payload".to_vec())), 4096)
                     .await?;

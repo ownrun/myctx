@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use myctx_age_keys::ParsedIdentities;
 use secrecy::SecretString;
 
 #[derive(Debug, Clone)]
@@ -14,7 +15,7 @@ pub struct PoolOptions {
     /// The same for a transaction with a file.
     pub file_statement_timeout: Duration,
     /// The private `age` key that opens the key of the database.
-    pub server_key: Option<SecretString>,
+    pub server_key: Option<ParsedIdentities>,
     pub quotas: QuotaOptions,
 }
 

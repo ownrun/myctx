@@ -71,6 +71,14 @@ impl AgeRecipient {
         self.as_str().starts_with(PQ_PREFIX)
     }
 
+    /// To encrypt for this key with `age`. Refuses a classical key.
+    pub fn to_age(&self) -> Result<age::pq::Recipient, AgeRecipientError> {
+        if !self.is_post_quantum() {
+            return Err(AgeRecipientError::ClassicalRefused);
+        }
+        age::pq::Recipient::from_str(self.as_str()).map_err(|_reason| AgeRecipientError::Invalid)
+    }
+
     /// Like `try_new`, but refuses classical keys.
     pub fn try_new_pq(raw: impl Into<String>) -> Result<Self, AgeRecipientError> {
         let recipient = Self::try_new(raw)?;
@@ -115,7 +123,13 @@ mod tests {
 
         let public = test_pq_age_recipient(0x42)?;
         assert_eq!(public.len(), 1959);
-        assert!(AgeRecipient::try_new_pq(&public)?.is_post_quantum());
+        let post_quantum = AgeRecipient::try_new_pq(&public)?;
+        assert!(post_quantum.is_post_quantum());
+        assert_eq!(post_quantum.to_age()?.to_string(), public);
+        assert_eq!(
+            classical.to_age().err(),
+            Some(AgeRecipientError::ClassicalRefused)
+        );
 
         let wrong_checksum = |key: &str| {
             let mut wrong = key.to_owned();

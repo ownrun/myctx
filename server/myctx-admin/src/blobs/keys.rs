@@ -5,15 +5,14 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use clap::{ArgGroup, Args, Subcommand};
-use myctx_age_keys::{ClassicalKeys, ParsedIdentities};
+use myctx_age_keys::ClassicalKeys;
 use myctx_blobs::maintenance::{
     run_keys_init_encrypted, run_keys_init_recover_existing, run_keys_inspect,
     run_keys_rewrap_encrypted, run_keys_rotate_gen_init_encrypted,
 };
 use myctx_config::stores;
-use myctx_config::{Config, load_store_identities, store_identities_source};
+use myctx_config::{Config, load_store_identities};
 use myctx_types::StoreName;
-use secrecy::{ExposeSecret as _, SecretString};
 
 use crate::blobs::drain::run_keys_drain_uploads;
 use crate::blobs::keys_text::{
@@ -145,15 +144,6 @@ struct KeysRewrapTarget {
     all: bool,
 }
 
-fn parse_configured(store_name: &StoreName, identities: &SecretString) -> Result<ParsedIdentities> {
-    ParsedIdentities::parse(identities.expose_secret(), ClassicalKeys::Refused).with_context(|| {
-        format!(
-            "invalid age private identities for store {store_name:?} in {}",
-            store_identities_source(store_name)
-        )
-    })
-}
-
 pub async fn cmd_keys(args: KeysArgs) -> Result<()> {
     // Only text for config.toml goes to stdout.
     let mut notes = std::io::stderr();
@@ -205,9 +195,7 @@ pub async fn cmd_keys(args: KeysArgs) -> Result<()> {
             let bundle = Config::load_encrypted_store_for_keys_init(&store_name)?;
             let verify_identities = match &identity {
                 Some(path) => Some(read_identities("--identity", path, ClassicalKeys::Refused)?),
-                None => load_store_identities(&store_name)?
-                    .map(|raw| parse_configured(&store_name, &raw))
-                    .transpose()?,
+                None => load_store_identities(&store_name)?,
             };
             let outcome = run_keys_init_encrypted(
                 &stores::key_setup(&bundle),
@@ -276,7 +264,7 @@ pub async fn cmd_keys(args: KeysArgs) -> Result<()> {
             };
             let decrypt_identities = match &rewrap_args.identity {
                 Some(path) => read_identities("--identity", path, ClassicalKeys::Refused)?,
-                None => parse_configured(&store_name, &take_identities(&mut bundle)?)?,
+                None => take_identities(&mut bundle)?,
             };
             let verify_identities = rewrap_args
                 .verify_identity
@@ -303,11 +291,7 @@ pub async fn cmd_keys(args: KeysArgs) -> Result<()> {
                     Some(path) => {
                         Some(read_identities("--identity", path, ClassicalKeys::Refused)?)
                     }
-                    None => bundle
-                        .identities
-                        .take()
-                        .map(|raw| parse_configured(&store_name, &raw))
-                        .transpose()?,
+                    None => bundle.identities.take(),
                 };
                 let outcome = run_keys_rotate_gen_init_encrypted(
                     &stores::maintenance(&bundle)?,
@@ -352,7 +336,7 @@ pub async fn cmd_keys(args: KeysArgs) -> Result<()> {
                 )
             })?;
             let opened = stores::open_encrypted_store(&bundle, &identities).await?;
-            // Drop and zeroize raw age private identities immediately after opening store.
+            // Drop and zeroize the private age keys immediately after opening store.
             drop(identities);
 
             let db_url = resolve_owner_database_url(rotate_args.database_url.as_deref())?;

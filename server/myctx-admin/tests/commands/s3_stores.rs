@@ -31,7 +31,6 @@ use myctx_test_server::fixtures::{
 };
 use myctx_test_stores::MockS3Server;
 use myctx_types::{BlobId, BlobRef, StoreId, StoreName};
-use secrecy::SecretString;
 use serde_json::json;
 use sqlx::Row as _;
 use sqlx::postgres::PgPoolOptions;
@@ -270,7 +269,6 @@ pub async fn s3_operations(env: &TestServer) -> Result<()> {
     let pub_rec = id_rec.to_public().to_string();
     let id_srv_str = id_srv.to_string().expose_secret().to_string();
     let id_rec_str = id_rec.to_string().expose_secret().to_string();
-    let id_srv_secret = SecretString::from(id_srv_str.clone());
     let parsed_srv = ParsedIdentities::parse(&id_srv_str, ClassicalKeys::Refused)?;
 
     let b2_ak = "AKIAP3B2KEY";
@@ -461,7 +459,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
             myb2_name.clone(),
             stores::s3_store(&b2_g12_store_cfg, &b2_cli_g12_enc.files)?,
             &stores::s3_credentials(&b2_g12_creds),
-            &id_srv_secret,
+            &parsed_srv,
         )
         .await?;
 
@@ -738,7 +736,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
             myb2_name.clone(),
             stores::s3_store(&b2_cli_g123.store, &b2_cli_g123.files)?,
             &stores::s3_credentials(&b2_cli_g123.credentials),
-            &id_srv_secret,
+            &parsed_srv,
         )
         .await?;
 
@@ -971,7 +969,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
             myb2_name.clone(),
             stores::s3_store(&b2_g23_store_cfg, &b2_cli_g23.files)?,
             &stores::s3_credentials(&b2_g23_creds),
-            &id_srv_secret,
+            &parsed_srv,
         )
         .await?;
         let enc_b2_g23 = EncryptedStore::S3(Arc::new(s3_b2_g23.clone()));
@@ -1002,7 +1000,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         let rec_dir = TestTempDir::new("p3-e2e-recover")?;
         let rec_out = rec_dir.join("recovered-g3.pdf");
         let recovery = stores::maintenance(&b2_cli_g23)?;
-        let recovery_key = SecretString::from(id_rec_str.as_str());
+        let recovery_key = ParsedIdentities::parse(&id_rec_str, ClassicalKeys::Refused)?;
         let rec_info = run_recover_blob_from_store(
             &recovery,
             recovery_key.clone(),
@@ -1131,14 +1129,14 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         myb2_name.clone(),
         StoreSecrets {
             s3: Some(test_s3_credentials(b2_ak, b2_sk)),
-            identities: Some(id_srv_secret.clone()),
+            identities: Some(parsed_srv.clone()),
         },
     );
     store_secrets.insert(
         myr2_name.clone(),
         StoreSecrets {
             s3: Some(test_s3_credentials(r2_ak, r2_sk)),
-            identities: Some(id_srv_secret.clone()),
+            identities: Some(parsed_srv.clone()),
         },
     );
     let full_cfg = build_full_config(env, "myb2", true, &stores_toml, store_secrets.clone())?;
@@ -1419,7 +1417,7 @@ recipients = ["{pub_srv}"]
             gc_name.clone(),
             StoreSecrets {
                 s3: Some(test_s3_credentials(gc_ak, gc_sk)),
-                identities: Some(id_srv_secret.clone()),
+                identities: Some(parsed_srv.clone()),
             },
         );
         let gc_cfg_writer =

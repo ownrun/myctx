@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use myctx_age_keys::ParsedIdentities;
 use myctx_types::{BlobId, BlobRef, StoreId};
-use secrecy::SecretString;
 use sha2::{Digest as _, Sha256};
 use tokio::io::AsyncReadExt as _;
 use uuid::Uuid;
@@ -219,7 +218,7 @@ pub struct RecoverBlobFromStoreOptions {
 /// - Tries to remove the temp file on every error path, and logs a warning if that fails.
 pub async fn run_recover_blob_from_store(
     bundle: &MaintenanceOptions,
-    identities: SecretString,
+    identities: ParsedIdentities,
     opts: &RecoverBlobFromStoreOptions,
 ) -> Result<RecoveredBlobInfo> {
     if opts.output_path.exists() {

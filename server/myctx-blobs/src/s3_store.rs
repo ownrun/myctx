@@ -7,13 +7,13 @@ use std::time::SystemTime;
 
 use anyhow::{Context as _, Result};
 use bytes::Bytes;
+use myctx_age_keys::ParsedIdentities;
 use myctx_types::blob::{
     BlobDeleteBatchResult, BlobError, BlobListEntry, BlobListPage, BlobMeta, BlobPutResult,
     BlobRef, BoxFuture, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES,
     is_valid_sha256_hex, lcb2_ciphertext_len,
 };
 use myctx_types::{BlobId, StoreName};
-use secrecy::SecretString;
 use tokio::io::{AsyncRead, AsyncReadExt as _};
 use zeroize::Zeroizing;
 
@@ -116,12 +116,12 @@ impl Drop for MultipartAbortGuard {
 
 impl S3EncryptedBlobStore {
     /// Open an encrypted S3 store: eagerly fetch, decrypt, and commitment-verify EVERY generation
-    /// in `options.encryption.generations`, then immediately drop & zeroize private identities.
+    /// in `options.encryption.generations`, and do not keep the private keys.
     pub async fn open(
         store_name: StoreName,
         options: S3StoreOptions,
         credentials: &S3Credentials,
-        identities_raw: &SecretString,
+        identities: &ParsedIdentities,
     ) -> Result<Self> {
         let client = S3Client::new(&options.connection, credentials)
             .with_context(|| format!("failed initializing S3 client for store {store_name:?}"))?;
@@ -130,7 +130,7 @@ impl S3EncryptedBlobStore {
             &store_name,
             &options.encryption,
             &env_backend,
-            identities_raw,
+            identities,
         )
         .await?;
 

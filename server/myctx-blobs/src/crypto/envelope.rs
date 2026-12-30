@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::io::{Read, Write};
-use std::str::FromStr;
 
 use age::{Decryptor, Encryptor};
 use anyhow::{Context, Result};
@@ -179,17 +178,10 @@ pub fn encrypt_gen_kek_envelope(
     // Validate envelope fields before encryption
     let _kek = envelope.decode_kek()?;
 
-    let pq_recipients = recipients.iter().map(|recipient| {
-        if !recipient.is_post_quantum() {
-            anyhow::bail!(
-                "classical age recipient is forbidden under recipient_policy = \"pq-required\" (mixing PQ and classical recipients is prohibited)"
-            );
-        }
-        let parsed = age::pq::Recipient::from_str(recipient.as_str()).map_err(|e| {
-            anyhow::anyhow!("invalid post-quantum age recipient {recipient:?}: {e}")
-        })?;
-        Ok(parsed)
-    }).collect::<Result<Vec<_>>>()?;
+    let pq_recipients = recipients
+        .iter()
+        .map(AgeRecipient::to_age)
+        .collect::<Result<Vec<_>, _>>()?;
 
     let plaintext = Zeroizing::new(
         serde_json::to_vec(envelope).context("failed to serialize generation KEK envelope")?,

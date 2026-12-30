@@ -5,7 +5,7 @@ use std::path::Path;
 use anyhow::{Context as _, Result};
 use myctx_age_keys::{ClassicalKeys, ParsedIdentities};
 use myctx_config::{EncryptedStoreCliConfig, read_secret_file};
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::ExposeSecret as _;
 
 pub(crate) fn read_identities(
     option: &str,
@@ -24,7 +24,7 @@ pub(crate) fn read_identities(
 }
 
 /// Takes the private keys of a store that came from the environment, for a command that also has `--identity`.
-pub(crate) fn take_identities(bundle: &mut EncryptedStoreCliConfig) -> Result<SecretString> {
+pub(crate) fn take_identities(bundle: &mut EncryptedStoreCliConfig) -> Result<ParsedIdentities> {
     bundle.identities.take().with_context(|| {
         format!(
             "missing age private identities for store {:?} (set MYCTX_STORE_{}_IDENTITIES_FILE, MYCTX_BLOBS_IDENTITIES_FILE, or pass --identity <path>)",

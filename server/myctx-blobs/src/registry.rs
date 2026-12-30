@@ -4,9 +4,9 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
+use myctx_age_keys::ParsedIdentities;
 use myctx_types::StoreName;
 use myctx_types::blob::{BlobError, BlobMeta, BlobPutResult, BlobRef, BoxFuture};
-use secrecy::SecretString;
 use tokio::io::AsyncRead;
 
 use crate::blob_store::{BlobRangeStream, BlobStore, BlobStoreGc, LocalPlaintextBlobStore};
@@ -70,7 +70,7 @@ impl From<EncryptedStore> for ManagedStore {
 async fn open_encrypted(
     name: &StoreName,
     store: EncryptedStoreOptions,
-    identities: &SecretString,
+    identities: &ParsedIdentities,
 ) -> Result<EncryptedStore> {
     let kind = match store {
         EncryptedStoreOptions::Local(_) => "local encrypted",

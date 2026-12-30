@@ -5,12 +5,11 @@ use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use myctx_age_keys::{AgeRecipient, ClassicalKeys};
+use myctx_age_keys::{AgeRecipient, ClassicalKeys, ParsedIdentities};
 use myctx_types::blob::{
     LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, MAX_STORE_RECIPIENTS, lcb2_ciphertext_len,
 };
 use myctx_types::{GenerationCommitment, S3Bucket, S3Prefix, S3Region, StoreId, StoreName};
-use secrecy::SecretString;
 use serde::Deserialize;
 use url::Url;
 
@@ -247,11 +246,6 @@ impl StoreConfig {
         matches!(self, Self::LocalPlaintext(_))
     }
 
-    /// Return `true` iff this store is application-encrypted (`LocalEncrypted` or `S3Encrypted`).
-    pub fn is_encrypted(&self) -> bool {
-        self.encryption().is_some()
-    }
-
     /// Return `true` iff this store accepts new writes (`false` when `recipient_policy == LegacyReadOnly`).
     pub fn is_writable(&self) -> bool {
         !self
@@ -456,12 +450,14 @@ impl FilesConfig {
         self.stores.get(name).and_then(StoreConfig::encryption)
     }
 
-    /// Return all configured encrypted store names (`LocalEncrypted` + `S3Encrypted`) in deterministic order.
-    pub fn encrypted_store_names(&self) -> Vec<StoreName> {
+    /// All encrypted stores, sorted by name, and whether each may have classical keys.
+    pub fn encrypted_stores(&self) -> BTreeMap<StoreName, ClassicalKeys> {
         self.stores
             .iter()
-            .filter(|(_, cfg)| cfg.is_encrypted())
-            .map(|(name, _)| name.clone())
+            .filter_map(|(name, store)| {
+                let policy = store.encryption()?.recipient_policy;
+                Some((name.clone(), policy.classical_keys()))
+            })
             .collect()
     }
 
@@ -540,7 +536,7 @@ pub struct S3StoreCliConfig {
     pub files: FilesConfig,
     pub store: S3StoreConfig,
     pub credentials: S3Credentials,
-    pub identities: Option<SecretString>,
+    pub identities: Option<ParsedIdentities>,
 }
 
 /// Backend-specific target for an encrypted-store CLI operation (`LocalEncrypted` or `S3Encrypted`).
@@ -592,7 +588,7 @@ pub struct EncryptedStoreCliConfig {
     pub store_name: StoreName,
     pub files: FilesConfig,
     pub target: EncryptedStoreCliTarget,
-    pub identities: Option<SecretString>,
+    pub identities: Option<ParsedIdentities>,
 }
 
 /// Bootstrap bundle for `myctx local-qualify --store <name>` on any local store

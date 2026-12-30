@@ -23,7 +23,6 @@ use myctx_test_server::fixtures::{
     StoredBlob, attach_stored_file, check_attachment, encryption_toml_block, sha256_hex,
 };
 use myctx_types::{StoreId, StoreName};
-use secrecy::SecretString;
 use uuid::Uuid;
 
 use crate::cli::cli_with;
@@ -116,8 +115,8 @@ prefix = "prod"
             ),
         );
         let readable = LocalPlaintextBlobStore::open(dir.join("readable"))?;
-        let secret = SecretString::from(private.clone());
-        let store = stores::open_encrypted_store(&load(&toml)?, &secret).await?;
+        let identities = ParsedIdentities::parse(&private, ClassicalKeys::Refused)?;
+        let store = stores::open_encrypted_store(&load(&toml)?, &identities).await?;
 
         let mut tx = begin_role_tx(&db.admin, "myctx_user", mom).await?;
         let document: Uuid =
@@ -202,7 +201,7 @@ prefix = "prod"
                 target: EncryptedStoreCliTarget::Local(Box::new(local)),
                 identities: None,
             };
-            let store = stores::open_encrypted_store(&bundle, &secret).await?;
+            let store = stores::open_encrypted_store(&bundle, &identities).await?;
             let pool = connect(&restored_db.owner_url).await?;
             let options = VerifyBlobsOptions {
                 forbid_gen: Some(1),

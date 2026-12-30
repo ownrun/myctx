@@ -5,11 +5,11 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::process::Command;
 
 use anyhow::{Context as _, Result};
+use myctx_age_keys::{ClassicalKeys, ParsedIdentities};
 use myctx_blobs::BlobStore as _;
 use myctx_config::{Config, stores};
 use myctx_test_basics::TestTempDir;
 use myctx_types::{BlobRef, StoreName};
-use secrecy::SecretString;
 
 const STORE_KEYS: &str = "MYCTX_STORE_LOCAL_ENC_IDENTITIES_FILE";
 
@@ -116,8 +116,11 @@ async fn each_command_uses_the_key_file_that_was_named() -> Result<()> {
 
     let name = StoreName::parse_strict("local_enc")?;
     let loaded = Config::from_toml_for_encrypted_cli_with_env(&config, &name, false, |_| None)?;
-    let opened =
-        stores::open_encrypted_store(&loaded, &SecretString::from(old_text.as_str())).await?;
+    let opened = stores::open_encrypted_store(
+        &loaded,
+        &ParsedIdentities::parse(&old_text, ClassicalKeys::Refused)?,
+    )
+    .await?;
     let put = opened
         .put(Box::pin(Cursor::new(b"DEMO".to_vec())), 64)
         .await?;

@@ -1,7 +1,7 @@
 use std::io::Cursor;
 
 use anyhow::{Context as _, Result};
-use myctx_age_keys::AgeRecipient;
+use myctx_age_keys::{AgeRecipient, ClassicalKeys, ParsedIdentities};
 use myctx_blobs::{
     BlobError, BlobStore as _, BlobStoreGc as _, EnvelopeVersion, GenKekEnvelope,
     KeyEnvelopeBackend as _, RecipientPolicy, S3Client, S3EncryptedBlobStore, S3KeyEnvelopeBackend,
@@ -13,7 +13,7 @@ use myctx_test_stores::{
 };
 use myctx_types::blob::lcb2_ciphertext_len;
 use myctx_types::{BlobRef, StoreId, StoreName};
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::ExposeSecret as _;
 use tokio::io::AsyncReadExt as _;
 
 async fn setup_s3_store(
@@ -234,7 +234,7 @@ async fn s3_blob_store_aborts_multipart_on_oversized_stream_and_rejects_bad_comm
         store.store_name().clone(),
         store.options().clone(),
         &creds,
-        &SecretString::from(pq_id.to_string().expose_secret().to_string()),
+        &ParsedIdentities::parse(pq_id.to_string().expose_secret(), ClassicalKeys::Refused)?,
     )
     .await;
     assert!(reopen.is_err());
@@ -342,9 +342,11 @@ async fn s3_blob_store_put_with_gen_targets_explicit_generation_and_rejects_inva
         test_encryption_options(store_id, &[&commit1, &commit2], &[&recipient]),
     );
     let creds = test_s3_credentials("AKIA_TEST", "SECRET_TEST");
-    let ids_raw = SecretString::from(pq_id.to_string().expose_secret().to_string());
+    let identities =
+        ParsedIdentities::parse(pq_id.to_string().expose_secret(), ClassicalKeys::Refused)?;
     let store =
-        S3EncryptedBlobStore::open(store_name.clone(), options.clone(), &creds, &ids_raw).await?;
+        S3EncryptedBlobStore::open(store_name.clone(), options.clone(), &creds, &identities)
+            .await?;
 
     // Even though active_gen == 1, put_with_gen(..., 2) encrypts under gen 2 with fresh BlobId.
     let payload = b"explicit generation 2 payload".to_vec();
@@ -379,7 +381,7 @@ async fn s3_blob_store_put_with_gen_targets_explicit_generation_and_rejects_inva
     // LegacyReadOnly store rejects put_with_gen.
     let mut ro_cfg = options;
     ro_cfg.encryption.recipient_policy = RecipientPolicy::LegacyReadOnly;
-    let ro_store = S3EncryptedBlobStore::open(store_name, ro_cfg, &creds, &ids_raw).await?;
+    let ro_store = S3EncryptedBlobStore::open(store_name, ro_cfg, &creds, &identities).await?;
     let ro_err = ro_store
         .put_with_gen(Box::pin(Cursor::new(payload)), 1024 * 1024, 2)
         .await
@@ -411,10 +413,11 @@ async fn s3_runtime_open_succeeds_without_envelope_etag_while_cas_replace_requir
         test_encryption_options(store_id, &[&commitment], &[&recipient]),
     );
     let creds = test_s3_credentials("AKIA_NOETAG", "SECRET_NOETAG");
-    let ids_raw = SecretString::from(pq_id.to_string().expose_secret().to_string());
+    let identities =
+        ParsedIdentities::parse(pq_id.to_string().expose_secret(), ClassicalKeys::Refused)?;
 
     // Runtime open MUST succeed even when GetObject omits ETag.
-    let store = S3EncryptedBlobStore::open(store_name, options, &creds, &ids_raw).await?;
+    let store = S3EncryptedBlobStore::open(store_name, options, &creds, &identities).await?;
 
     let backend = store.key_envelope_backend();
     let loaded = backend.read_envelope(1).await?;

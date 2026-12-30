@@ -336,7 +336,7 @@ async fn fail_closed_on_missing_marker_sha256_mismatched_store_id_and_gc_rename(
         LocalEncryptedBlobStore::open(
             StoreName::try_new("local_enc")?,
             missing_cfg,
-            &fx.identities_raw
+            &fx.identities
         )
         .await
         .is_err()
@@ -378,20 +378,16 @@ async fn fail_closed_on_missing_marker_sha256_mismatched_store_id_and_gc_rename(
     let mut bad_id_cfg = fx.options.clone();
     bad_id_cfg.encryption.store_id = StoreId::now_v7();
     assert!(
-        LocalEncryptedBlobStore::open(
-            StoreName::try_new("local_enc")?,
-            bad_id_cfg,
-            &fx.identities_raw
-        )
-        .await
-        .is_err()
+        LocalEncryptedBlobStore::open(StoreName::try_new("local_enc")?, bad_id_cfg, &fx.identities)
+            .await
+            .is_err()
     );
 
     // Renamed store_name: GcStore FAILS CLOSED, while runtime opener succeeds with warning
     let renamed = StoreName::try_new("renamed_store")?;
     assert!(LocalEncryptedGcStore::open(renamed.clone(), &fx.root, fx.store_id).is_err());
     let opened_renamed =
-        LocalEncryptedBlobStore::open(renamed, fx.options.clone(), &fx.identities_raw).await?;
+        LocalEncryptedBlobStore::open(renamed, fx.options.clone(), &fx.identities).await?;
     assert_eq!(opened_renamed.marker().store_id, fx.store_id);
 
     // Presence of sha256 (even dangling symlink) fails closed before mutation
@@ -638,7 +634,7 @@ async fn tamper_truncation_fifo_symlink_oversize_mount_replacement_and_readonly_
     let mut ro_cfg = fx.options.clone();
     ro_cfg.encryption.recipient_policy = RecipientPolicy::LegacyReadOnly;
     let ro_store =
-        LocalEncryptedBlobStore::open(fx.store_name.clone(), ro_cfg, &fx.identities_raw).await?;
+        LocalEncryptedBlobStore::open(fx.store_name.clone(), ro_cfg, &fx.identities).await?;
     let ro_err = ro_store
         .put(Box::pin(Cursor::new(b"nope".to_vec())), 1024)
         .await

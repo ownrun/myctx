@@ -218,7 +218,7 @@ async fn raw_put_oversized_and_broken_stream_return_413_400_with_zero_orphan_blo
 async fn managed_blob_head_ignores_range_with_zero_s3_calls_and_handles_zero_byte_suffix()
 -> anyhow::Result<()> {
     use age::secrecy::ExposeSecret as _;
-    use myctx_age_keys::AgeRecipient;
+    use myctx_age_keys::{AgeRecipient, ClassicalKeys, ParsedIdentities};
     use myctx_blobs::RecipientPolicy;
     use myctx_blobs::crypto::{GenKekEnvelope, encrypt_gen_kek_envelope};
     use myctx_blobs::s3_store::S3EncryptedBlobStore;
@@ -227,7 +227,6 @@ async fn managed_blob_head_ignores_range_with_zero_s3_calls_and_handles_zero_byt
         test_s3_store_options,
     };
     use myctx_types::{StoreId, StoreName};
-    use secrecy::SecretString;
 
     let mock = MockS3Server::start("head-test").await?;
     let pq_id = age::pq::Identity::generate();
@@ -250,7 +249,7 @@ async fn managed_blob_head_ignores_range_with_zero_s3_calls_and_handles_zero_byt
             StoreName::try_new("myb2")?,
             options,
             &test_s3_credentials("AKIA_HEAD", "SECRET_HEAD"),
-            &SecretString::from(pq_id.to_string().expose_secret().to_string()),
+            &ParsedIdentities::parse(pq_id.to_string().expose_secret(), ClassicalKeys::Refused)?,
         )
         .await?,
     );

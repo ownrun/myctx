@@ -238,7 +238,6 @@ question = "What runs, and with which settings?"
 never_knows = "The rights of the owner of the database"
 uses = [
   "myctx-access",
-  "myctx-age-keys",
   "myctx-blobs",
   "myctx-caller",
   "myctx-config",

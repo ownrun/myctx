@@ -40,6 +40,7 @@ pub fn new_identity() -> Result<(SecretString, AgeRecipient), AgeRecipientError>
 }
 
 /// Private keys. `age` wipes them when they are dropped.
+#[derive(Clone)]
 pub struct ParsedIdentities {
     pq: Vec<age::pq::Identity>,
     classical: Vec<age::x25519::Identity>,

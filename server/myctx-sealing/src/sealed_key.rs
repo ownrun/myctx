@@ -1,5 +1,4 @@
 use std::io::{Read as _, Write as _};
-use std::str::FromStr as _;
 
 use age::secrecy::ExposeSecret as _;
 use age::{Decryptor, Encryptor};
@@ -154,12 +153,8 @@ impl SealedKey {
         );
         let parsed = recipients
             .iter()
-            .map(|recipient| {
-                age::pq::Recipient::from_str(recipient.as_str()).map_err(|e| {
-                    anyhow::anyhow!("{recipient:?} is not a post-quantum age key: {e}")
-                })
-            })
-            .collect::<Result<Vec<_>>>()?;
+            .map(AgeRecipient::to_age)
+            .collect::<Result<Vec<_>, _>>()?;
         let json = Zeroizing::new(serde_json::to_vec(&Contents {
             version: FORMAT,
             created_at,

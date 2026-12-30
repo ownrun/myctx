@@ -74,14 +74,7 @@ enum KeyAction {
 }
 
 fn server_identities() -> Result<ParsedIdentities> {
-    find_server_identities()?.context("missing MYCTX_SERVER_KEY_FILE or MYCTX_SERVER_KEY")
-}
-
-fn find_server_identities() -> Result<Option<ParsedIdentities>> {
-    load_server_key()?
-        .map(|key| ParsedIdentities::parse(key.expose_secret(), ClassicalKeys::Refused))
-        .transpose()
-        .context("invalid MYCTX_SERVER_KEY_FILE or MYCTX_SERVER_KEY")
+    load_server_key()?.context("missing MYCTX_SERVER_KEY_FILE or MYCTX_SERVER_KEY")
 }
 
 fn recipients(server: &ParsedIdentities, recovery: AgeRecipient) -> Result<Vec<AgeRecipient>> {
@@ -112,7 +105,7 @@ pub(super) async fn keys_for_upgrade(
         sqlx::query_scalar("SELECT to_regclass('mcp.database_key') IS NOT NULL")
             .fetch_one(pool)
             .await?;
-    let server = find_server_identities()?;
+    let server = load_server_key()?;
     if may_have_one && let Some(present) = sealed_key(pool).await? {
         // `reseal` needs a database of this version, so this must not stop the migration.
         let opened = server.map(|server| present.open(&server));

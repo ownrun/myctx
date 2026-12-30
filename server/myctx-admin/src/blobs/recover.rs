@@ -4,15 +4,13 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use clap::{ArgGroup, Args};
-use myctx_age_keys::{ClassicalKeys, ParsedIdentities};
+use myctx_age_keys::ClassicalKeys;
 use myctx_blobs::maintenance::{
     RecoverBlobFromStoreOptions, RecoverBlobOfflineOptions, run_recover_blob_from_store,
     run_recover_blob_offline,
 };
-use myctx_config::stores;
-use myctx_config::{Config, read_secret_file};
+use myctx_config::{Config, stores};
 use myctx_types::{BlobId, StoreId, StoreName};
-use secrecy::ExposeSecret as _;
 
 use crate::key_file::{read_identities, take_identities};
 
@@ -74,13 +72,8 @@ pub async fn cmd_recover_blob(args: RecoverBlobArgs) -> Result<()> {
         };
         let identities = match &args.identity {
             Some(path) => {
-                let with_file = || format!("cannot use --identity {}", path.display());
-                let text = read_secret_file(path).with_context(with_file)?;
-                // The store takes the text. This only names the file if it has no valid keys.
                 let classical_keys = bundle.target.encryption().recipient_policy.classical_keys();
-                ParsedIdentities::parse(text.expose_secret(), classical_keys)
-                    .with_context(with_file)?;
-                text
+                read_identities("--identity", path, classical_keys)?
             }
             None => take_identities(&mut bundle)?,
         };

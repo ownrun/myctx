@@ -883,19 +883,17 @@ pub struct NewFile<'a> {
 }
 
 /// Give the database a key, and return the server key that opens it.
-pub async fn add_database_key(admin: &PgPool) -> Result<SecretString> {
+pub async fn add_database_key(admin: &PgPool) -> Result<ParsedIdentities> {
     let (private, server) = new_identity()?;
     let (_, recovery) = new_identity()?;
-    let (key, _) = SealedKey::generate(
-        &[server, recovery],
-        &ParsedIdentities::parse(private.expose_secret(), ClassicalKeys::Refused)?,
-    )?;
+    let server_key = ParsedIdentities::parse(private.expose_secret(), ClassicalKeys::Refused)?;
+    let (key, _) = SealedKey::generate(&[server, recovery], &server_key)?;
     sqlx::query("INSERT INTO mcp.database_key (sealed, proof) VALUES ($1, $2)")
         .bind(key.sealed)
         .bind(key.proof)
         .execute(admin)
         .await?;
-    Ok(private)
+    Ok(server_key)
 }
 
 /// What the database gets as the text and the encrypted text of a record.

@@ -66,8 +66,8 @@ pub async fn s3_files(env: &TestServer) -> Result<()> {
     let pub1 = id1.to_public().to_string();
     let pub2 = id2.to_public().to_string();
     let pub_recovery = recovery_id.to_public().to_string();
-    let id1_raw = SecretString::from(id1.to_string().expose_secret().to_string());
-    let id2_raw = SecretString::from(id2.to_string().expose_secret().to_string());
+    let keys1 = ParsedIdentities::parse(id1.to_string().expose_secret(), ClassicalKeys::Refused)?;
+    let keys2 = ParsedIdentities::parse(id2.to_string().expose_secret(), ClassicalKeys::Refused)?;
     let recovery_raw = recovery_id.to_string().expose_secret().to_string();
 
     let access_key = "AKIAE2EPHASE1KEY";
@@ -187,7 +187,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     // ------------------------------------------------------------------------
     // 3. Verify remote-only S3 config starts with ZERO local `blob_dir`
     // ------------------------------------------------------------------------
-    let build_s3_secrets = |id_secret: &SecretString| {
+    let build_s3_secrets = |identities: &ParsedIdentities| {
         let mut store_secrets = HashMap::new();
         store_secrets.insert(
             store_name.clone(),
@@ -197,7 +197,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
                     secret_access_key: SecretString::from(secret_key.to_string()),
                     session_token: None,
                 }),
-                identities: Some(id_secret.clone()),
+                identities: Some(identities.clone()),
             },
         );
         let mut secrets = default_test_runtime_secrets(env.proxy_url.clone(), HashMap::new());
@@ -254,7 +254,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
         commitment = init_outcome.commitment,
     );
     let remote_only_cfg =
-        Config::from_toml_and_secrets(&remote_only_toml, build_s3_secrets(&id1_raw))?;
+        Config::from_toml_and_secrets(&remote_only_toml, build_s3_secrets(&keys1))?;
     remote_only_cfg.verify_runtime_prereqs()?;
     let remote_only_reg = stores::open_registry(&remote_only_cfg).await?;
     assert!(remote_only_reg.local_store().is_none());
@@ -336,8 +336,7 @@ recipients = [{recipients_toml}]
     };
 
     let dual_toml_v1 = make_dual_store_toml(&format!("\"{pub1}\", \"{pub_recovery}\""));
-    let mut s3_config_mut =
-        Config::from_toml_and_secrets(&dual_toml_v1, build_s3_secrets(&id1_raw))?;
+    let mut s3_config_mut = Config::from_toml_and_secrets(&dual_toml_v1, build_s3_secrets(&keys1))?;
     s3_config_mut.verify_runtime_prereqs()?;
     let registry = Arc::new(stores::open_registry(&s3_config_mut).await?);
     assert!(
@@ -352,7 +351,7 @@ recipients = [{recipients_toml}]
             .secrets
             .store_identities(&store_name)
             .is_none(),
-        "raw age private identities must be dropped from RuntimeSecrets after boot"
+        "private age keys must be dropped from RuntimeSecrets after boot"
     );
     let s3_config = Arc::new(s3_config_mut);
     let s3_oauth = Arc::new(OAuthState::new(
@@ -912,7 +911,7 @@ recipients = [{recipients_toml}]
     );
 
     // Reopen `S3EncryptedBlobStore` with ONLY `id2` -> reads existing blobs seamlessly!
-    let s3_cfg_v2 = Config::from_toml_and_secrets(&dual_toml_v2, build_s3_secrets(&id2_raw))?;
+    let s3_cfg_v2 = Config::from_toml_and_secrets(&dual_toml_v2, build_s3_secrets(&keys2))?;
     let options_v2 = stores::s3_store(
         s3_cfg_v2
             .files
@@ -927,7 +926,7 @@ recipients = [{recipients_toml}]
             .context("missing myb2 creds")?,
     );
     let s3_store_v2 =
-        S3EncryptedBlobStore::open(store_name.clone(), options_v2.clone(), &creds_v2, &id2_raw)
+        S3EncryptedBlobStore::open(store_name.clone(), options_v2.clone(), &creds_v2, &keys2)
             .await?;
     let mut reopened_stream = s3_store_v2
         .open_verified_full(
@@ -948,7 +947,7 @@ recipients = [{recipients_toml}]
 
     // Reopening with ONLY retired `id1` MUST fail closed!
     assert!(
-        S3EncryptedBlobStore::open(store_name.clone(), options_v2, &creds_v2, &id1_raw)
+        S3EncryptedBlobStore::open(store_name.clone(), options_v2, &creds_v2, &keys1)
             .await
             .is_err(),
         "reopening with retired id1 after keys rewrap must fail closed"

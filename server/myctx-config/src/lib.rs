@@ -42,17 +42,14 @@ pub use files::{
 pub use limits::{
     EmbeddingDimensions, FreshAuthTtl, InitialMessages, PollInterval, PoolConnections,
 };
-use myctx_age_keys::MAX_IDENTITIES_BYTES;
 use myctx_net_guard::Host;
 use myctx_types::StoreName;
 pub use myctx_types::{DbRole, Username};
 pub use quotas::{QuotaLimits, QuotaPeriod, QuotasConfig};
-use secrecy::ExposeSecret;
 pub use secret_file::read_secret_file;
 pub use secrets::{
     RuntimeSecrets, S3Credentials, StoreSecrets, load_old_secrets_key, load_old_sources_key,
     load_server_key, load_store_identities, normalize_database_url, parse_32_byte_key,
-    store_identities_source,
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -257,7 +254,7 @@ impl Config {
             RuntimeSecrets::load_from_env_for_auth_and_stores(
                 auth,
                 &files.s3_store_names(),
-                &files.encrypted_store_names(),
+                &files.encrypted_stores(),
             )
         })
     }
@@ -339,21 +336,16 @@ impl Config {
             anyhow::Ok(())
         })?;
         if files_mode == FilesValidationMode::Strict && require_identities {
-            self.files.encrypted_store_names().into_iter().try_for_each(|name| {
+            self.files.encrypted_stores().into_keys().try_for_each(|name| {
                 if let Some(filter) = target_store
                     && &name != filter
                 {
                     return anyhow::Ok(());
                 }
-                let Some(identities) = self.secrets.store_identities(&name) else {
+                if self.secrets.store_identities(&name).is_none() {
                     let upper = name.env_suffix();
                     anyhow::bail!(
                         "missing age private identities for encrypted store {name:?}: set MYCTX_STORE_{upper}_IDENTITIES_FILE (or MYCTX_BLOBS_IDENTITIES_FILE)"
-                    );
-                };
-                if identities.expose_secret().len() > MAX_IDENTITIES_BYTES {
-                    anyhow::bail!(
-                        "age identities for store {name:?} exceed maximum size of {MAX_IDENTITIES_BYTES} bytes"
                     );
                 }
                 anyhow::Ok(())

@@ -2,7 +2,6 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
-use myctx_age_keys::{ClassicalKeys, ParsedIdentities};
 use myctx_blobs::{
     KeyEnvelopeBackend, LocalEncryptedDirs, LocalKeyEnvelopeBackend, LocalPlaintextBlobStore,
     S3Client, S3KeyEnvelopeBackend, decrypt_gen_kek_envelope, validate_local_store_dirfd_overlaps,
@@ -15,7 +14,6 @@ use myctx_config::{
 use myctx_db::db::DbPools;
 use myctx_identity::probe_oidc_provider_discovery_and_jwks;
 use myctx_types::StoreName;
-use secrecy::ExposeSecret as _;
 
 use crate::options::oauth_options;
 use crate::options::pool_options;
@@ -160,9 +158,7 @@ pub fn check_config_and_secrets(config: &Config) -> DoctorCheck {
         }
 
         // 3. The key that opens the key of the database
-        if let Some(key) = &config.secrets.server_key {
-            ParsedIdentities::parse(key.expose_secret(), ClassicalKeys::Refused)
-                .context("invalid MYCTX_SERVER_KEY_FILE or MYCTX_SERVER_KEY")?;
+        if config.secrets.server_key.is_some() {
             parts.push("server key ok".to_string());
         }
 
@@ -342,13 +338,10 @@ async fn verify_encrypted_store_keys(
     location_label: &str,
     warnings: &mut Vec<String>,
 ) -> Result<String> {
-    let identities_raw = config
+    let identities = config
         .secrets
         .store_identities(store_name)
         .with_context(|| format!("missing age identities for encrypted store {store_name:?}"))?;
-    let classical_keys = enc.recipient_policy.classical_keys();
-    let identities = ParsedIdentities::parse(identities_raw.expose_secret(), classical_keys)
-        .with_context(|| format!("failed parsing age identities for store {store_name:?}"))?;
     let loaded_identity_count = identities.count();
 
     let store_id = enc.require_store_id()?;
@@ -374,7 +367,7 @@ async fn verify_encrypted_store_keys(
             )
         })?;
         let kek =
-            decrypt_gen_kek_envelope(&versioned.bytes, &identities, store_id, id, &g.commitment)
+            decrypt_gen_kek_envelope(&versioned.bytes, identities, store_id, id, &g.commitment)
                 .with_context(|| {
                     format!(
                         "generation {id} verification failed for {}",
@@ -384,7 +377,6 @@ async fn verify_encrypted_store_keys(
         drop(kek);
     }
     let verified_gens = configured_gen_ids.len();
-    drop(identities);
 
     listed.canonical.into_iter().for_each(|gen_id| {
         if !configured_gen_ids.contains(&gen_id) {
@@ -575,9 +567,10 @@ mod tests {
     use axum::{Json, Router};
     use jsonwebtoken::jwk::{Jwk, PublicKeyUse};
     use jsonwebtoken::{Algorithm, EncodingKey};
+    use myctx_age_keys::{AgeRecipient, ClassicalKeys, ParsedIdentities, new_identity};
     use myctx_config::RuntimeSecrets;
     use rstest::rstest;
-    use secrecy::SecretString;
+    use secrecy::{ExposeSecret as _, SecretString};
     use tokio::net::TcpListener;
 
     use super::*;
@@ -923,11 +916,12 @@ default_scopes = ["context:read", "context:write"]
     }
 
     #[test]
-    fn check_1_validates_the_server_key() -> anyhow::Result<()> {
+    fn check_1_needs_a_server_key_for_plugins() -> anyhow::Result<()> {
         let dir = myctx_test_basics::TestTempDir::new("doc-server-key")?;
-        let (private, _public) = myctx_age_keys::new_identity()?;
+        let (private, _public) = new_identity()?;
+        let server_key = ParsedIdentities::parse(private.expose_secret(), ClassicalKeys::Refused)?;
 
-        let make_cfg = |enabled: bool, server_key: Option<SecretString>| {
+        let make_cfg = |enabled: bool, server_key: Option<ParsedIdentities>| {
             let toml = format!(
                 r#"
 [server]
@@ -971,18 +965,11 @@ enabled = {enabled}
         assert!(c_missing.detail.contains("MYCTX_SERVER_KEY"));
 
         // 2. plugins.enabled = true with a key -> PASS
-        let c_ok = check_config_and_secrets(&make_cfg(true, Some(private))?);
+        let c_ok = check_config_and_secrets(&make_cfg(true, Some(server_key))?);
         assert!(c_ok.passed, "expected pass, got: {}", c_ok.detail);
         assert!(c_ok.detail.contains("server key ok"));
 
-        // 3. plugins.enabled = false with an invalid server key -> FAIL, and says why without the key
-        let c_disabled_bad =
-            check_config_and_secrets(&make_cfg(false, Some("not-a-valid-key".into()))?);
-        assert!(!c_disabled_bad.passed);
-        assert!(c_disabled_bad.detail.contains("line 1"));
-        assert!(!c_disabled_bad.detail.contains("not-a-valid-key"));
-
-        // 4. What only the start of the server checks -> FAIL
+        // 3. What only the start of the server checks -> FAIL
         let mut no_provider = make_cfg(false, None)?;
         no_provider.embeddings.mode = myctx_config::EmbeddingMode::Hybrid;
         let c_no_provider = check_config_and_secrets(&no_provider);
@@ -1002,8 +989,6 @@ enabled = {enabled}
         use std::collections::HashMap;
         use std::os::unix::fs::PermissionsExt as _;
 
-        use age::secrecy::ExposeSecret as _;
-        use myctx_age_keys::AgeRecipient;
         use myctx_blobs::{GenKekEnvelope, encrypt_gen_kek_envelope, init_local_encrypted_store};
         use myctx_config::StoreSecrets;
         use myctx_types::StoreId;
@@ -1084,9 +1069,10 @@ recipients = ["{pub_rec}"]
                 sname,
                 StoreSecrets {
                     s3: None,
-                    identities: Some(SecretString::from(
-                        id.to_string().expose_secret().to_string(),
-                    )),
+                    identities: Some(ParsedIdentities::parse(
+                        id.to_string().expose_secret(),
+                        ClassicalKeys::Refused,
+                    )?),
                 },
             );
             let mut secrets =

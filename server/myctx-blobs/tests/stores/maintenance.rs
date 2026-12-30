@@ -21,7 +21,7 @@ use myctx_test_stores::{
     test_s3_store_options,
 };
 use myctx_types::{BlobId, BlobRef, StoreId, StoreName};
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::ExposeSecret as _;
 
 fn parsed(id: &age::pq::Identity) -> Result<ParsedIdentities> {
     Ok(ParsedIdentities::parse(
@@ -94,7 +94,7 @@ async fn open_store(options: &MaintenanceOptions, identities: &str) -> Result<En
     EncryptedStore::open(
         options.store_name.clone(),
         options.store.clone(),
-        &SecretString::from(identities),
+        &ParsedIdentities::parse(identities, ClassicalKeys::Refused)?,
     )
     .await
 }
@@ -409,7 +409,7 @@ async fn recover_blob_from_s3_streams_verifies_0600_and_refuses_clobber() -> Res
     let out_path = dir.join("recovered-s3.bin");
     let info = run_recover_blob_from_store(
         &bundle,
-        SecretString::from(id1_str.as_str()),
+        ParsedIdentities::parse(&id1_str, ClassicalKeys::Refused)?,
         &RecoverBlobFromStoreOptions {
             blob_id,
             output_path: out_path.clone(),
@@ -433,7 +433,7 @@ async fn recover_blob_from_s3_streams_verifies_0600_and_refuses_clobber() -> Res
     assert!(
         run_recover_blob_from_store(
             &bundle,
-            SecretString::from(id1_str.as_str()),
+            ParsedIdentities::parse(&id1_str, ClassicalKeys::Refused)?,
             &RecoverBlobFromStoreOptions {
                 blob_id,
                 output_path: out_path,
@@ -634,7 +634,7 @@ async fn local_encrypted_recover_blob_from_store_and_local_qualify() -> Result<(
     let out_path = base.join("recovered-local.bin");
     let info = run_recover_blob_from_store(
         &cli_bundle,
-        SecretString::from(id1_str.as_str()),
+        ParsedIdentities::parse(&id1_str, ClassicalKeys::Refused)?,
         &RecoverBlobFromStoreOptions {
             blob_id,
             output_path: out_path.clone(),
@@ -653,7 +653,7 @@ async fn local_encrypted_recover_blob_from_store_and_local_qualify() -> Result<(
     assert!(
         run_recover_blob_from_store(
             &cli_bundle,
-            SecretString::from(id1_str.as_str()),
+            ParsedIdentities::parse(&id1_str, ClassicalKeys::Refused)?,
             &RecoverBlobFromStoreOptions {
                 blob_id,
                 output_path: out_path,
