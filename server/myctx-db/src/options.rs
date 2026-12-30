@@ -252,7 +252,7 @@ mod tests {
     #[case::two_possible_hosts("postgresql://alice:pass@db.example/report@archive.example/2025")]
     #[case::a_setting("postgresql://db.example:5432?user=alice@example.com")]
     #[case::a_setting_after_an_ipv6_host("postgresql://[::1]?user=alice@example.com")]
-    #[case::no_scheme("alice:12?horse@db.example/context")]
+    #[case::a_number_sign_without_a_scheme("alice:12#horse@db.example/context")]
     fn an_unclear_address_is_refused(#[case] raw: &str) {
         assert_eq!(
             DatabaseUrl::try_new(raw.into()).err(),
