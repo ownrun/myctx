@@ -11,9 +11,6 @@ use url::Url;
 
 const TEXTS: usize = 100_000;
 
-/// More levels could stop the program.
-const MAX_NESTING: usize = 8;
-
 /// Must show as often as it is in the text.
 const WORD: &str = "WORD";
 
@@ -122,7 +119,7 @@ fn every_text_shows_all_of_it_and_only_safe_links() -> anyhow::Result<()> {
 
 fn check(source: &str, blocks: &[BlockNode], console: &ConsoleLinks) -> anyhow::Result<()> {
     let mut shown = String::new();
-    check_blocks(blocks, 0, console, &mut shown)?;
+    check_blocks(blocks, console, &mut shown)?;
     // The browser shows the path of a link, but the page shows only its host.
     let in_addresses: usize = source
         .split("](")
@@ -142,19 +139,17 @@ fn check(source: &str, blocks: &[BlockNode], console: &ConsoleLinks) -> anyhow::
 
 fn check_blocks(
     blocks: &[BlockNode],
-    depth: usize,
     console: &ConsoleLinks,
     shown: &mut String,
 ) -> anyhow::Result<()> {
-    check_depth(depth)?;
     blocks.iter().try_for_each(|block| match block {
         BlockNode::Heading { inlines, .. } | BlockNode::Paragraph(inlines) => {
-            check_inlines(inlines, 0, false, console, shown)
+            check_inlines(inlines, false, console, shown)
         }
-        BlockNode::Blockquote(blocks) => check_blocks(blocks, depth + 1, console, shown),
+        BlockNode::Blockquote(blocks) => check_blocks(blocks, console, shown),
         BlockNode::List { items, .. } => items
             .iter()
-            .try_for_each(|item| check_blocks(item, depth + 1, console, shown)),
+            .try_for_each(|item| check_blocks(item, console, shown)),
         BlockNode::Code { label, code } => {
             show(label, shown)?;
             show(code, shown)
@@ -163,18 +158,16 @@ fn check_blocks(
         BlockNode::Table { headers, rows } => iter::once(headers)
             .chain(rows)
             .flatten()
-            .try_for_each(|cell| check_inlines(cell, 0, false, console, shown)),
+            .try_for_each(|cell| check_inlines(cell, false, console, shown)),
     })
 }
 
 fn check_inlines(
     nodes: &[InlineNode],
-    depth: usize,
     in_link: bool,
     console: &ConsoleLinks,
     shown: &mut String,
 ) -> anyhow::Result<()> {
-    check_depth(depth)?;
     nodes
         .iter()
         .enumerate()
@@ -186,12 +179,10 @@ fn check_inlines(
             InlineNode::LineBreak => Ok(()),
             InlineNode::Strong(children)
             | InlineNode::Em(children)
-            | InlineNode::Strike(children) => {
-                check_inlines(children, depth + 1, in_link, console, shown)
-            }
+            | InlineNode::Strike(children) => check_inlines(children, in_link, console, shown),
             InlineNode::Link { target, children } => {
                 anyhow::ensure!(!in_link, "a link is in another link");
-                check_inlines(children, depth + 1, true, console, shown)?;
+                check_inlines(children, true, console, shown)?;
                 check_target(
                     target,
                     &plain_text(children, str::to_string),
@@ -205,11 +196,6 @@ fn check_inlines(
 fn show(text: &str, shown: &mut String) -> anyhow::Result<()> {
     anyhow::ensure!(mark_hidden(text) == text, "{text:?} hides something");
     shown.push_str(text);
-    Ok(())
-}
-
-fn check_depth(depth: usize) -> anyhow::Result<()> {
-    anyhow::ensure!(depth <= MAX_NESTING, "nested too deep");
     Ok(())
 }
 

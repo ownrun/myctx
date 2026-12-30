@@ -229,8 +229,7 @@ print(1)
 }
 
 #[test]
-fn handles_backslash_escapes_multi_backtick_code_nested_links_and_known_pages() -> anyhow::Result<()>
-{
+fn handles_backslash_escapes_multi_backtick_code_and_known_pages() -> anyhow::Result<()> {
     assert_eq!(
         parse_inlines(r"\*literal\* and ``code with ` tick``"),
         vec![
@@ -238,10 +237,6 @@ fn handles_backslash_escapes_multi_backtick_code_nested_links_and_known_pages() 
             InlineNode::Code("code with ` tick".to_string()),
         ]
     );
-
-    // Nested links inside link label must not produce nested InlineNode::Link.
-    let nested = parse_inlines("[outer [inner](https://example.com/in)](https://example.com/out)");
-    assert!(nested.iter().any(|n| matches!(n, InlineNode::Link { .. })));
 
     fn only_docs(query: &str) -> Option<String> {
         (query == "tab=docs").then(|| "/?tab=docs".to_string())

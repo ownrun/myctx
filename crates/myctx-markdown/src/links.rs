@@ -1,5 +1,6 @@
 use url::{Origin, Position, Url};
 
+use crate::hidden::mark_hidden;
 use crate::web_addresses::addresses_in_label;
 
 /// What only the console knows about links to itself.
@@ -23,8 +24,9 @@ pub enum LinkTarget {
 /// `mailto:` and `/?...` can be links. Of its own address, only a page that the console knows can be
 /// one: not a link to upload a file or the secret of a plugin draft.
 pub(crate) fn allowed_target(raw: &str, console: &ConsoleLinks) -> Option<LinkTarget> {
-    let raw = raw.trim();
-    if raw.contains('\\') {
+    let raw = mark_hidden(raw.trim());
+    // With a mark in the place of a hidden character, it would be another address.
+    if raw.contains(['\\', '\u{FFFD}']) {
         return None;
     }
     if raw.starts_with("/?") {
@@ -32,7 +34,7 @@ pub(crate) fn allowed_target(raw: &str, console: &ConsoleLinks) -> Option<LinkTa
         return own_page(&url, console);
     }
     // Refuses what has no scheme, such as `//host` and `/api`.
-    let url = Url::parse(raw).ok()?;
+    let url = Url::parse(&raw).ok()?;
     // Before the origin, because `blob:https://...` has the origin of the address in it.
     if !matches!(url.scheme(), "https" | "http" | "mailto") {
         return None;
@@ -135,6 +137,22 @@ mod tests {
             internal,
             Some(LinkTarget::Page("/?space=family".to_string()))
         );
+        Ok(())
+    }
+
+    #[test]
+    fn an_address_with_a_hidden_character_is_refused() -> anyhow::Result<()> {
+        [
+            "https://example.com/\u{202E}a",
+            "https://example.com/\u{E0041}",
+            "https://example.com/a\u{FE0F}\u{FE0F}",
+            "https://example.com/\u{FFFD}a",
+            "/?space=family\u{202E}",
+            "mailto:alice@example.com?subject=\u{202E}a",
+        ]
+        .into_iter()
+        .for_each(|link| assert_eq!(target(link), None, "{link:?}"));
+        assert!(target("https://example.com/\u{2764}\u{FE0F}").is_some());
         Ok(())
     }
 

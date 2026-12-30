@@ -1,3 +1,5 @@
+use pulldown_cmark::HeadingLevel;
+
 use crate::links::LinkTarget;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,16 +27,6 @@ pub enum InlineNode {
         /// How many more characters it has, if it is too long to show.
         left_out: usize,
     },
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum HeadingLevel {
-    H1 = 1,
-    H2,
-    H3,
-    H4,
-    H5,
-    H6,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

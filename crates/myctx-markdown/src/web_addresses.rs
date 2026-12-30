@@ -6,11 +6,11 @@ use crate::markdown::OPTIONS;
 
 /// Puts bare web addresses into angle brackets, because the parser makes links only of those. This
 /// happens before the text is read, so that `https://example.com/_a_/b` stays in one piece.
-pub(crate) fn mark_web_addresses(text: &str) -> Cow<'_, str> {
+pub(crate) fn bracket_web_addresses(text: &str) -> Cow<'_, str> {
     if !text.contains("://") {
         return Cow::Borrowed(text);
     }
-    let mut marked = String::with_capacity(text.len());
+    let mut bracketed = String::with_capacity(text.len());
     let mut copied = 0;
     let mut seen = 0;
     // Where an address must end in each open part. It is 0 where none may become a link.
@@ -54,18 +54,18 @@ pub(crate) fn mark_web_addresses(text: &str) -> Cow<'_, str> {
                         seen = start + address.len();
                         // Angle brackets would show the backslash of `\_`.
                         if !address.contains('\\') {
-                            marked.push_str(&text[copied..start]);
-                            marked.push('<');
-                            marked.push_str(address);
-                            marked.push('>');
+                            bracketed.push_str(&text[copied..start]);
+                            bracketed.push('<');
+                            bracketed.push_str(address);
+                            bracketed.push('>');
                             copied = seen;
                         }
                     });
             }
             _ => {}
         });
-    marked.push_str(&text[copied..]);
-    Cow::Owned(marked)
+    bracketed.push_str(&text[copied..]);
+    Cow::Owned(bracketed)
 }
 
 /// The first web address in each word of a label, also inside a word: a person sees it there too.
@@ -141,7 +141,7 @@ mod tests {
             ),
         ]
         .into_iter()
-        .for_each(|(source, marked)| assert_eq!(mark_web_addresses(source), marked));
+        .for_each(|(source, bracketed)| assert_eq!(bracket_web_addresses(source), bracketed));
         [
             "example.com",
             "<https://example.com/a>",
@@ -152,7 +152,7 @@ mod tests {
             r"https://a\_b",
         ]
         .into_iter()
-        .for_each(|source| assert_eq!(mark_web_addresses(source), source));
+        .for_each(|source| assert_eq!(bracket_web_addresses(source), source));
         Ok(())
     }
 

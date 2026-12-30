@@ -2,12 +2,14 @@ use std::collections::HashMap;
 use std::iter::{self, Peekable};
 use std::ops::Range;
 
-use pulldown_cmark::{CodeBlockKind, Event, LinkType, OffsetIter, Options, Parser, Tag};
+use pulldown_cmark::{
+    CodeBlockKind, Event, HeadingLevel, LinkType, OffsetIter, Options, Parser, Tag,
+};
 
 use crate::hidden::{is_variation_selector, mark_hidden};
 use crate::links::{ConsoleLinks, LinkTarget, address_beside, allowed_target, label_misleads};
-use crate::parts::{BlockNode, HeadingLevel, InlineNode, plain_text};
-use crate::web_addresses::mark_web_addresses;
+use crate::parts::{BlockNode, InlineNode, plain_text};
+use crate::web_addresses::bracket_web_addresses;
 
 /// How deep quotes and lists can be in each other, and also bold text, links and the like. What is
 /// deeper shows as it was written. Each level needs room on the stack, so a much higher number can
@@ -26,8 +28,8 @@ pub(crate) const OPTIONS: Options = Options::ENABLE_TABLES.union(Options::ENABLE
 
 /// Reads a Markdown text into parts that are safe to show. HTML in it stays text, images become
 /// text, and a link that is not allowed leaves only its label and address. A link whose label shows
-/// the address of another website stays as it was written. Hidden
-/// characters are marked as in [`mark_hidden`], also those written as `&#x202E;`.
+/// the address of another website stays as it was written.
+/// Hidden characters are marked as in [`mark_hidden`], also those written as `&#x202E;`.
 pub fn parse_markdown(text: &str, console: &ConsoleLinks) -> Vec<BlockNode> {
     let text = mark_hidden(text);
     // shortcut: also stops a real table, list or block of code of that size, until the parser is faster.
@@ -37,7 +39,7 @@ pub fn parse_markdown(text: &str, console: &ConsoleLinks) -> Vec<BlockNode> {
             code: text,
         }];
     }
-    let text = mark_web_addresses(&text);
+    let text = bracket_web_addresses(&text);
     let mut reader = Reader {
         text: &text,
         events: Parser::new_ext(&text, OPTIONS)
@@ -198,19 +200,12 @@ impl Reader<'_> {
         cells
     }
 
-    fn heading(&mut self, level: pulldown_cmark::HeadingLevel, depth: usize) -> BlockNode {
+    fn heading(&mut self, level: HeadingLevel, depth: usize) -> BlockNode {
         let inlines = self.inlines_to_end(0);
         BlockNode::Heading {
             id: (depth == 0)
                 .then(|| slugify_heading(&plain_text(&inlines, image_in_id), &mut self.used_slugs)),
-            level: match level {
-                pulldown_cmark::HeadingLevel::H1 => HeadingLevel::H1,
-                pulldown_cmark::HeadingLevel::H2 => HeadingLevel::H2,
-                pulldown_cmark::HeadingLevel::H3 => HeadingLevel::H3,
-                pulldown_cmark::HeadingLevel::H4 => HeadingLevel::H4,
-                pulldown_cmark::HeadingLevel::H5 => HeadingLevel::H5,
-                pulldown_cmark::HeadingLevel::H6 => HeadingLevel::H6,
-            },
+            level,
             inlines,
         }
     }
@@ -293,7 +288,8 @@ impl Reader<'_> {
                     dest_url.into_string()
                 };
                 let label = self.inlines_to_end(depth + 1);
-                if self.link(address, label, out) {
+                if let Some(link) = self.link(address, label) {
+                    out.extend(link);
                     push_title(out, link_type, &title);
                 } else {
                     push_text(out, &self.text[range.clone()]);
@@ -305,9 +301,8 @@ impl Reader<'_> {
         Some(())
     }
 
-    /// Gives nothing and `false` for a link that misleads.
-    fn link(&self, address: String, label: Vec<InlineNode>, out: &mut Vec<InlineNode>) -> bool {
-        let mut label = label;
+    /// What to show of a link, or nothing if its label misleads.
+    fn link(&self, address: String, mut label: Vec<InlineNode>) -> Option<Vec<InlineNode>> {
         let mut shown = plain_text(&label, image_in_id);
         if shown.trim().is_empty() {
             label = vec![match shorten(&address) {
@@ -318,24 +313,23 @@ impl Reader<'_> {
         }
         match allowed_target(&address, self.console) {
             Some(target) if shown != address && label_misleads(&shown, &target, self.console) => {
-                return false;
+                None
             }
             Some(target) => {
                 let place = address_beside(&shown, &target);
-                out.push(InlineNode::Link {
+                let link = InlineNode::Link {
                     target,
                     children: without_links(label),
-                });
-                out.extend(place.map(whole_address));
+                };
+                Some(iter::once(link).chain(place.map(whole_address)).collect())
             }
             None => {
-                out.extend(label);
                 if shown != address {
-                    push_address(out, &address);
+                    push_address(&mut label, &address);
                 }
+                Some(label)
             }
         }
-        true
     }
 
     /// Skips the open part without recursion, and gives it as it was written. Only a bare web address
