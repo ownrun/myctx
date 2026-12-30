@@ -155,7 +155,8 @@ pub async fn remember_import(
             let Some(sender) = sender.filter(|sender| !sender.as_str().is_empty()) else {
                 return Ok((None, None));
             };
-            let (text, sealed) = keys.stored_text(document, sensitive, sender.as_str())?;
+            let sender: RecordText = sender.as_str().parse()?;
+            let (text, sealed) = keys.stored_text(document, sensitive, &sender)?;
             Ok(match sealed {
                 Some(sealed) => (None, Some(sealed.as_bytes().to_vec())),
                 None => (Some(text.to_owned()), None),
@@ -210,7 +211,7 @@ pub struct NewImport<'a> {
     pub space: &'a SpaceName,
     pub prefix: &'a RecordPrefix,
     pub title: &'a str,
-    pub body: &'a str,
+    pub body: &'a RecordText,
     pub tags: &'a [String],
     pub starts_on: Option<Timestamp>,
     pub external_key: &'a ExternalKey,
@@ -226,7 +227,7 @@ pub async fn add_import(
     )
     .bind(new.space.as_str())
     .bind(new.title)
-    .bind(new.body)
+    .bind(new.body.as_ref().expose())
     .bind(new.tags)
     .bind(new.starts_on.map(ToSqlx::to_sqlx))
     .bind(new.external_key.as_str())
@@ -246,7 +247,7 @@ pub struct ImportUpdate<'a> {
     pub id: RecordUuid,
     pub revision: i32,
     pub title: &'a str,
-    pub body: &'a str,
+    pub body: &'a RecordText,
     pub tags: &'a [String],
     pub starts_on: Option<Timestamp>,
 }
@@ -325,7 +326,8 @@ pub async fn attach_import(
     let id = RecordUuid::now_v7();
     let version = VersionUuid::now_v7();
     let checksum = file.checksum.map(Sha256Hex::as_str);
-    let (description, sealed) = keys.stored_text(id, sensitive, file.description)?;
+    let description: RecordText = file.description.parse()?;
+    let (description, sealed) = keys.stored_text(id, sensitive, &description)?;
     let added = sqlx::query(
         "SELECT context.add_record('file', d.space, $2, $5, p_prefix => d.prefix, p_sensitive => $8, p_mime => $3,
                   p_checksum => $4, p_uri => $9, p_version => $10, p_attach_to => d.id, p_id => $6, p_sealed => $7)

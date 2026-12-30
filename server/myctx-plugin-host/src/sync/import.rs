@@ -21,7 +21,7 @@ use myctx_transfers::Staged;
 use myctx_transfers::upload::add_blob;
 use myctx_types::{
     AuthScope, ExternalKey, MAX_THREAD_IMPORT_MESSAGES, PluginItem, PluginKind, PluginUuid,
-    RecordLevel, RecordPrefix, RecordUuid, SpaceName,
+    RecordLevel, RecordPrefix, RecordText, RecordUuid, SpaceName,
 };
 use sqlx::Row;
 
@@ -225,7 +225,7 @@ impl PluginSyncEngine {
     ) -> Result<StagedDraft, ServiceError> {
         // Nobody can correct a mail or a scan, so it is not refused.
         let title = mark_hidden(&draft.title);
-        let body = mark_hidden(&draft.body);
+        let body: RecordText = mark_hidden(&draft.body).parse()?;
         let (files, not_allowed) = if can_add_files {
             (draft.files, Vec::new())
         } else {
@@ -242,7 +242,7 @@ impl PluginSyncEngine {
             .collect();
         if !sizes.is_empty() {
             let budget = upload_budget(&self.records, caller, target).await?;
-            budget.check_content(&title, &body)?;
+            budget.check_content(&title, body.as_ref().expose())?;
             budget.check_size(sizes.iter().sum())?;
         }
         let mut staged = Vec::with_capacity(files.len());
@@ -495,7 +495,7 @@ impl PluginSyncEngine {
 pub(super) struct StagedDraft {
     pub kind: PluginKind,
     pub title: String,
-    pub body: String,
+    pub body: RecordText,
     pub tags: Vec<String>,
     pub starts_on: Option<Timestamp>,
     pub external_key: ExternalKey,
@@ -978,7 +978,7 @@ mod tests {
                 staged: StagedDraft {
                     kind: PluginKind::Imap,
                     title: "Invoice".into(),
-                    body: "Paid".into(),
+                    body: "Paid".parse()?,
                     tags: Vec::new(),
                     starts_on: None,
                     external_key: key.clone(),

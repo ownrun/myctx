@@ -13,8 +13,7 @@ use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use zeroize::Zeroizing;
 
-use crate::DatabaseKey;
-use crate::database_key::{KeyBytes, derive_key};
+use crate::database_key::{DatabaseKey, KeyBytes, derive_key};
 
 const FORMAT: u32 = 1;
 /// Far more than a sealed key needs.
@@ -66,7 +65,7 @@ pub struct OpenedKey {
 }
 
 /// The bytes of the key in Base64.
-#[nutype(constructor(visibility = private), derive(AsRef, Deserialize))]
+#[nutype(constructor(visibility = private), derive(Debug, AsRef, Deserialize))]
 struct KeyText(SecretText);
 
 /// Read before the [`Contents`], which a newer format can change.
@@ -75,7 +74,7 @@ struct Format {
     version: u32,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Contents {
     version: u32,
@@ -364,7 +363,7 @@ mod tests {
         let (server, recovery, other) = (person()?, person()?, person()?);
         let (sealed, key) = SealedKey::generate(&server.opens, &recovery.public)?;
         let record = RecordUuid::parse("01a2d000-0000-7000-8000-000000000041")?;
-        let text = key.seal_text(record, "DEMO")?;
+        let text = key.seal_text(record, &"DEMO".parse()?)?;
         [
             sealed.open(&server.opens)?,
             sealed.open_with_recovery_key(&recovery.opens)?,

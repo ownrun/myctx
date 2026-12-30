@@ -110,7 +110,7 @@ async fn convert_texts(
                 let body = keys.text(id, row)?.unwrap_or_default();
                 let sealed = match keys::sealed(row)? {
                     Some(sealed) => sealed,
-                    None => keys.seal_text(id, body.as_ref().expose())?,
+                    None => keys.seal_text(id, &body)?,
                 };
                 Ok((id, body, sealed))
             })
