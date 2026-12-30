@@ -243,7 +243,6 @@ fn union_find_groups_multi_reply_chains_and_subject_fallbacks() -> Result<()> {
     Ok(())
 }
 
-/// Some programs write `References` without brackets.
 /// How many mails each row of the list has. Each mail is only its headers, and none has a subject.
 fn row_sizes(mails: &[String]) -> Result<Vec<usize>> {
     let mailbox = PluginUuid::now_v7();
@@ -270,6 +269,7 @@ fn ids_connect_messages() -> Result<()> {
     let long = format!("{}@example.com", "a".repeat(200));
     let many: String = (0..20).map(|n| format!("visit-{n}@example.com ")).collect();
     let cases = [
+        // Some programs write `References` without brackets.
         (
             "<b@example.com>".to_owned(),
             "a@example.com B@example.com".to_owned(),
@@ -297,11 +297,21 @@ fn ids_connect_messages() -> Result<()> {
 
 #[test]
 fn a_sentence_does_not_connect_messages() -> Result<()> {
-    let monday = "In-Reply-To: Your message of Monday".to_owned();
-    let friday = "In-Reply-To: Your message of Friday".to_owned();
-    assert_eq!(row_sizes(&[monday.clone(), friday])?, [1, 1]);
-    assert_eq!(row_sizes(&[monday.clone(), monday])?, [1, 1]);
-    Ok(())
+    [
+        ("Your message of Monday", "Your message of Friday"),
+        ("Your message of Monday", "Your message of Monday"),
+        (
+            "Your message from lee@example.com of Monday",
+            "Your message from lee@example.com of Friday",
+        ),
+        ("<order 1@example.com>", "<ticket 1@example.com>"),
+    ]
+    .iter()
+    .try_for_each(|(one, other)| {
+        let mails = [one, other].map(|text| format!("In-Reply-To: {text}"));
+        assert_eq!(row_sizes(&mails)?, [1, 1], "{one}, {other}");
+        Ok(())
+    })
 }
 
 #[test]

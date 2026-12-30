@@ -12,7 +12,7 @@ use crate::client::ImapSearchHit;
 use crate::email::{
     MailHead, ThreadIdMember, compute_external_key_from_message_id,
     compute_thread_id_for_sorted_members, normalize_message_id_token, normalize_thread_subject,
-    short_sender_name, subject_has_reply_or_forward_prefix,
+    short_sender_name, shown_id, subject_has_reply_or_forward_prefix,
 };
 
 /// The own ID, the one that the mail answers, and 32 earlier ones.
@@ -94,7 +94,7 @@ impl Listed {
             to: head.to_display,
             date: head.date,
             order: uid.get().into(),
-            message_id: head.message_id.map(MessageId::into_inner),
+            message_id: head.message_id.map(|id| shown_id(id.as_ref())),
             size_bytes,
             unseen,
             has_files: head.has_attachments,
@@ -115,9 +115,10 @@ fn conversation_ids(headers: &Headers) -> Vec<String> {
         .chain(&headers.references);
     let mut seen = HashSet::new();
     let before = before.map(MessageId::as_ref).flat_map(|text| {
-        // Without brackets, several IDs are one text here. It can also be a sentence, and its words are no IDs.
+        // Without brackets, several IDs are one text here. A sentence is one text too, but its words are no IDs.
+        let is_list = text.split_whitespace().all(|word| word.contains('@'));
         let is_id = text.contains('@') || !text.contains(char::is_whitespace);
-        let words = text.split_whitespace().filter(|word| word.contains('@'));
+        let words = text.split_whitespace().filter(move |_| is_list);
         words.chain(is_id.then_some(text))
     });
     own.into_iter()
@@ -259,7 +260,7 @@ pub fn group_into_conversations(
                 in_reply_to: m.head.in_reply_to.first().map(String::as_str),
                 references: &m.head.references,
                 external_key: m.key.as_ref().map(ExternalKey::as_str),
-                subject: &m.head.subject,
+                subject: &m.head.raw_subject,
                 uid: m.uid,
             })
             .collect();

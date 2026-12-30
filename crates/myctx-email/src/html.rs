@@ -4,6 +4,7 @@ pub fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
     &s[..s.floor_char_boundary(max_bytes)]
 }
 
+/// Not all hidden characters, see `visible`. The keys of saved mails need exactly these.
 fn is_invisible_or_bidi(c: char) -> bool {
     matches!(
         c as u32,

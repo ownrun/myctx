@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 
-use myctx_email::{Attachment, Email};
+use myctx_email::{Attachment, Email, visible};
 use myctx_plugin_api::{FileInfo, PluginError, Wish};
 use myctx_types::mime::{SniffedMime, enforce_mime_extension, sanitize_filename, sniff_mime};
 
@@ -88,8 +88,10 @@ pub fn list_files(email: &Email<'_>, max_bytes: u64) -> Vec<FileInfo> {
                 None => {
                     let declared = attachment
                         .declared_type()
+                        .map(|declared| visible(&declared))
+                        .filter(|declared| !declared.is_empty())
                         .unwrap_or_else(|| "application/octet-stream".to_owned());
-                    (sanitize_filename(name(&attachment), &declared), declared)
+                    (sanitize_filename(&name(&attachment), &declared), declared)
                 }
             };
             FileInfo {
@@ -119,12 +121,12 @@ fn importable<'a>(
     Some((bytes, sniffed))
 }
 
-fn name<'a>(attachment: &Attachment<'a>) -> &'a str {
-    attachment.name().unwrap_or("attachment")
+fn name(attachment: &Attachment<'_>) -> String {
+    visible(attachment.name().unwrap_or("attachment"))
 }
 
 fn importable_name(attachment: &Attachment<'_>, mime: &str) -> String {
-    enforce_mime_extension(&sanitize_filename(name(attachment), mime), mime)
+    enforce_mime_extension(&sanitize_filename(&name(attachment), mime), mime)
 }
 
 #[cfg(test)]
@@ -166,6 +168,17 @@ mod tests {
         let too_large = &list_files(&email, size - 1)[0];
         assert!(!too_large.importable);
         assert_eq!(too_large.size_bytes, PDF.len());
+        Ok(())
+    }
+
+    #[test]
+    fn a_type_that_nobody_sees_is_no_type() -> anyhow::Result<()> {
+        let raw = mail(&[("notes.txt", "Hi")]).replace("application/pdf", "\u{200b}");
+        let email = Email::parse(raw.as_bytes()).context("expected an email")?;
+        assert_eq!(
+            list_files(&email, 1024)[0].mime_type,
+            "application/octet-stream"
+        );
         Ok(())
     }
 

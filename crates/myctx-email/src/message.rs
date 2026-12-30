@@ -23,7 +23,7 @@ impl<'a> Email<'a> {
         Headers::of(&self.0)
     }
 
-    /// The text without HTML. Of each part of a message, only the first megabyte counts.
+    /// The text without HTML, but with hidden characters. Of each part of a message, only the first megabyte counts.
     pub fn text(&self) -> String {
         let texts = join(self.0.text_bodies(), normalize_whitespace);
         if !texts.is_empty() {
