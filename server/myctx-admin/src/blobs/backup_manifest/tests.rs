@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use age::secrecy::ExposeSecret as _;
 use anyhow::{Context, Result};
 use myctx_age_keys::{AgeIdentities, ClassicalKeys};
-use myctx_blobs::maintenance::{KeysInitOutcome, run_keys_init_encrypted};
+use myctx_blobs::maintenance::{NewGeneration, init_keys};
 use myctx_config::Config;
 use myctx_config::stores;
 use myctx_test_basics::TestTempDir;
@@ -64,7 +64,7 @@ struct TestLocalEncFixture {
     base: TestTempDir,
     enc_dir: PathBuf,
     pub1: String,
-    init: KeysInitOutcome,
+    init: NewGeneration,
 }
 
 #[cfg(unix)]
@@ -82,8 +82,7 @@ impl TestLocalEncFixture {
         let boot_toml = local_enc_toml("local_enc", &enc_dir, None, &[&pub1], None, None);
         let boot =
             Config::from_toml_for_encrypted_keys_init_with_env(&boot_toml, &store_name, |_| None)?;
-        let init =
-            run_keys_init_encrypted(&stores::key_setup(&boot), Some(&parsed_id1), false).await?;
+        let init = init_keys(&stores::key_setup(&boot), Some(&parsed_id1), false).await?;
         Ok(Self {
             base,
             enc_dir,

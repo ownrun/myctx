@@ -250,26 +250,6 @@ pub struct GetObjectOutput {
     response: reqwest::Response,
 }
 
-pub fn new_get_object_output(
-    status: StatusCode,
-    etag: Option<String>,
-    content_length: Option<u64>,
-    content_range: Option<ContentRangeHeader>,
-    request_timeout: Duration,
-    response: reqwest::Response,
-) -> GetObjectOutput {
-    let stream_timeout = compute_stream_download_timeout(request_timeout, content_length);
-    GetObjectOutput {
-        status,
-        etag,
-        content_length,
-        content_range,
-        request_timeout,
-        stream_timeout,
-        response,
-    }
-}
-
 impl fmt::Debug for GetObjectOutput {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("GetObjectOutput")
@@ -306,6 +286,26 @@ impl AsyncRead for DeadlineReader {
 }
 
 impl GetObjectOutput {
+    pub fn new(
+        status: StatusCode,
+        etag: Option<String>,
+        content_length: Option<u64>,
+        content_range: Option<ContentRangeHeader>,
+        request_timeout: Duration,
+        response: reqwest::Response,
+    ) -> Self {
+        let stream_timeout = compute_stream_download_timeout(request_timeout, content_length);
+        Self {
+            status,
+            etag,
+            content_length,
+            content_range,
+            request_timeout,
+            stream_timeout,
+            response,
+        }
+    }
+
     /// Override the wall-clock deadline enforced by [`Self::into_async_read`].
     #[cfg(test)]
     pub fn with_stream_deadline(mut self, timeout: Duration) -> Self {

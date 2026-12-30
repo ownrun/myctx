@@ -9,19 +9,19 @@ use crate::key_files::{
     KeyFileVersion, KeyFiles, KeyStoreError, ListedGenerations, VersionedKeyFile,
     classify_key_file_name, parse_key_file_name,
 };
-use crate::pinned_dir::{DirError, SafeDir};
+use crate::pinned_dir::{DirError, PinnedDir};
 
-/// [`KeyFiles`] implementation backed by `<blob_dir>/keys/` via [`SafeDir`].
+/// [`KeyFiles`] implementation backed by `<blob_dir>/keys/` via [`PinnedDir`].
 ///
 /// Stages all temporary files strictly inside `keys/` so separate `keys/` mounts never
 /// fail with `EXDEV`.
 #[derive(Clone, Debug)]
 pub struct LocalKeyFiles {
-    keys_dir: SafeDir,
+    keys_dir: PinnedDir,
 }
 
 impl LocalKeyFiles {
-    pub fn new(keys_dir: SafeDir) -> Self {
+    pub fn new(keys_dir: PinnedDir) -> Self {
         Self { keys_dir }
     }
 

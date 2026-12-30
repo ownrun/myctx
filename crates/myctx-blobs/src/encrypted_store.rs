@@ -119,28 +119,18 @@ impl EncryptedStore {
     pub async fn verify_blob(
         &self,
         blob_id: BlobId,
-        expected_external_size: Option<u64>,
+        expected_size: Option<u64>,
         expected_sha256: Option<&str>,
-        headers_only: bool,
+        footer_only: bool,
     ) -> Result<VerifiedBlobReport, BlobError> {
         match self {
             Self::S3(s) => {
-                s.verify_blob(
-                    blob_id,
-                    expected_external_size,
-                    expected_sha256,
-                    headers_only,
-                )
-                .await
+                s.verify_blob(blob_id, expected_size, expected_sha256, footer_only)
+                    .await
             }
             Self::Local(l) => {
-                l.verify_blob(
-                    blob_id,
-                    expected_external_size,
-                    expected_sha256,
-                    headers_only,
-                )
-                .await
+                l.verify_blob(blob_id, expected_size, expected_sha256, footer_only)
+                    .await
             }
         }
     }
@@ -163,7 +153,7 @@ impl BlobStore for EncryptedStore {
         blob_ref: &BlobRef,
         start: u64,
         end_inclusive: Option<u64>,
-        expected_external_size: Option<u64>,
+        expected_size: Option<u64>,
         expected_sha256: Option<&str>,
     ) -> BoxFuture<'_, Result<BlobRangeStream, BlobError>> {
         match self {
@@ -171,14 +161,14 @@ impl BlobStore for EncryptedStore {
                 blob_ref,
                 start,
                 end_inclusive,
-                expected_external_size,
+                expected_size,
                 expected_sha256,
             ),
             Self::Local(l) => l.open_range(
                 blob_ref,
                 start,
                 end_inclusive,
-                expected_external_size,
+                expected_size,
                 expected_sha256,
             ),
         }

@@ -13,7 +13,7 @@ use myctx_admin::blobs::{
 };
 use myctx_admin::database::{DatabaseUrl, connect};
 use myctx_age_keys::{AgeIdentities, ClassicalKeys};
-use myctx_blobs::maintenance::{run_keys_init_encrypted, run_keys_rotate_gen_init_encrypted};
+use myctx_blobs::maintenance::{add_generation, init_keys};
 use myctx_blobs::{BlobStore as _, LocalPlaintextBlobStore};
 use myctx_config::stores;
 use myctx_config::{Config, EncryptedStoreCliConfig, EncryptedStoreCliTarget};
@@ -58,8 +58,7 @@ async fn a_restored_backup_opens_all_files() -> Result<()> {
         );
         let new_store =
             Config::from_toml_for_encrypted_keys_init_with_env(&new_store, &name, |_| None)?;
-        let first =
-            run_keys_init_encrypted(&stores::key_setup(&new_store), Some(&parsed), false).await?;
+        let first = init_keys(&stores::key_setup(&new_store), Some(&parsed), false).await?;
         let generations = |active, all: &[(u32, &str)]| {
             encryption_toml_block(
                 "local_enc",
@@ -72,9 +71,7 @@ async fn a_restored_backup_opens_all_files() -> Result<()> {
         };
         let first_key = (1, first.commitment.as_str());
         let with_first = load(&format!("{encrypted}\n{}", generations(1, &[first_key])))?;
-        let second =
-            run_keys_rotate_gen_init_encrypted(&stores::maintenance(&with_first)?, Some(&parsed))
-                .await?;
+        let second = add_generation(&stores::maintenance(&with_first)?, Some(&parsed)).await?;
         // Without the store in S3, because a migration opens all stores.
         let on_disk = format!(
             r#"

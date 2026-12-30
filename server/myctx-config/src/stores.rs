@@ -161,7 +161,7 @@ fn local_store(local: &LocalEncryptedConfig, files: &FilesConfig) -> Result<Loca
     Ok(LocalEncryptedOptions {
         blob_dir: local.blob_dir.clone(),
         encryption: encryption(&local.encryption)?,
-        upload_cutoff_bytes: files.upload_cutoff_bytes.into_inner(),
+        max_bytes_in_memory: files.upload_cutoff_bytes.into_inner(),
     })
 }
 
@@ -361,7 +361,7 @@ recipients = ["{recipient}"]
                     ],
                     recipients: recipients.clone(),
                 },
-                upload_cutoff_bytes: 2_097_152,
+                max_bytes_in_memory: 2_097_152,
             }
         );
 

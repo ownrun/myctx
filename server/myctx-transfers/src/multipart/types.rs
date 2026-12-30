@@ -2,7 +2,7 @@ use std::ops::DerefMut;
 
 use jiff::Timestamp;
 use myctx_blobs::options::S3StoreOptions;
-use myctx_blobs::uploads::{CompletedPart, MultipartFraming, PartUpload, SavedUpload};
+use myctx_blobs::uploads::{CompletedPart, MultipartFraming, ResumedUpload, SavedUpload};
 use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_db::db::DbPools;
 use myctx_db::tx::{SystemTx, UserTx};
@@ -312,7 +312,7 @@ impl UploadSessionRow {
 pub enum CompletePhaseAction {
     RunS3Complete {
         session: Box<UploadSessionRow>,
-        upload: Box<PartUpload>,
+        upload: Box<ResumedUpload>,
         parts: Vec<CompletedPart>,
     },
     RunPublish {

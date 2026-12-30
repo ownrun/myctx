@@ -1,6 +1,6 @@
 //! What `myctx keys` prints for `config.toml`.
 
-use myctx_blobs::maintenance::{KeysInitOutcome, KeysInspectOutcome, KeysRecoverExistingOutcome};
+use myctx_blobs::maintenance::{FinishedInit, InspectedKey, NewGeneration};
 use myctx_config::{RecipientPolicy, StoreEncryptionConfig};
 use myctx_types::{GenerationCommitment, StoreId, StoreName};
 
@@ -39,7 +39,7 @@ fn render_encryption_toml_snippet(
 
 /// Render the exact copy-paste TOML snippet for `[files.stores.<name>.encryption]`.
 pub fn render_keys_init_snippet(
-    outcome: &KeysInitOutcome,
+    outcome: &NewGeneration,
     encryption: &StoreEncryptionConfig,
 ) -> String {
     render_encryption_toml_snippet(
@@ -53,7 +53,7 @@ pub fn render_keys_init_snippet(
 }
 
 /// Render the exact TOML update hint for `[files.stores.<name>.encryption]`.
-pub fn render_keys_update_hint(outcome: &KeysInitOutcome) -> String {
+pub fn render_keys_update_hint(outcome: &NewGeneration) -> String {
     format!(
         "# Update [files.stores.{}.encryption] in config.toml:\n\
          # 1. Keep existing generations during migration and add the new generation:\n\
@@ -71,7 +71,7 @@ pub fn render_keys_update_hint(outcome: &KeysInitOutcome) -> String {
 
 /// Render the trust-on-first-use TOML snippet for `[files.stores.<name>.encryption]`.
 pub fn render_keys_recover_existing_snippet(
-    outcome: &KeysRecoverExistingOutcome,
+    outcome: &FinishedInit,
     encryption: &StoreEncryptionConfig,
 ) -> String {
     render_encryption_toml_snippet(
@@ -86,7 +86,7 @@ pub fn render_keys_recover_existing_snippet(
 
 /// Render the trust-on-first-use TOML snippet for `[files.stores.<name>.encryption]`.
 pub fn render_keys_inspect_snippet(
-    outcome: &KeysInspectOutcome,
+    outcome: &InspectedKey,
     encryption: &StoreEncryptionConfig,
 ) -> String {
     format!(
@@ -135,7 +135,7 @@ mod tests {
     #[test]
     fn keys_inspect_snippet_includes_multigen_merge_note_and_parses_as_toml() -> Result<()> {
         let (_private, recipient) = new_identity()?;
-        let outcome = KeysInspectOutcome {
+        let outcome = InspectedKey {
             store_name: StoreName::parse_strict("local_enc")?,
             store_id: StoreId::now_v7(),
             gen_id: 2,
@@ -169,7 +169,7 @@ mod tests {
     fn printed_settings_keep_the_policy_of_the_store() -> Result<()> {
         let old_key = "age1pyhcel9ehjhzuztkfgh0aepk8ld627m2403x2qfts9s3dad5gqjscvjkxu";
         let name = StoreName::parse_strict("old")?;
-        let outcome = KeysInspectOutcome {
+        let outcome = InspectedKey {
             store_name: name.clone(),
             store_id: StoreId::now_v7(),
             gen_id: 1,
@@ -199,15 +199,15 @@ mod tests {
 
     #[test]
     fn keys_update_hint_names_the_new_generation() -> Result<()> {
-        let out = KeysInitOutcome {
+        let out = NewGeneration {
             store_name: StoreName::parse_strict("myb2")?,
             store_id: StoreId::now_v7(),
             gen_id: 5,
             min_next_gen: 6,
             commitment: GenerationCommitment::try_new("c".repeat(64))?,
-            object_key: "prod/keys/gen-5.age".to_string(),
-            etag: "etag".to_string(),
-            envelope_bytes: 1,
+            location: "prod/keys/gen-5.age".to_string(),
+            version: "etag".to_string(),
+            key_file_bytes: 1,
             recipient_count: 1,
             roundtrip_verified: true,
         };

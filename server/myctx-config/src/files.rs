@@ -241,8 +241,8 @@ impl StoreConfig {
         }
     }
 
-    /// Return `true` iff this store uses the legacy plaintext content-addressed `blob:sha256/*` format.
-    pub fn uses_legacy_cas(&self) -> bool {
+    /// Whether this is the store that keeps files unencrypted, with references `blob:sha256/*`.
+    pub fn is_plaintext(&self) -> bool {
         matches!(self, Self::LocalPlaintext(_))
     }
 
@@ -423,7 +423,7 @@ pub struct FilesConfig {
 
 impl FilesConfig {
     /// Return the single configured legacy `LocalPlaintext` store, if any.
-    pub fn legacy_cas_store(&self) -> Option<(&StoreName, &LocalPlaintextConfig)> {
+    pub fn plaintext_store(&self) -> Option<(&StoreName, &LocalPlaintextConfig)> {
         self.stores.iter().find_map(|(name, cfg)| match cfg {
             StoreConfig::LocalPlaintext(local) => Some((name, local)),
             StoreConfig::LocalEncrypted(_) | StoreConfig::S3Encrypted(_) => None,

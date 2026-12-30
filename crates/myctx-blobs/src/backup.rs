@@ -6,12 +6,11 @@ use myctx_types::StoreName;
 
 use crate::crypto::MAX_KEY_FILE_BYTES;
 use crate::layout::{
-    LOCAL_STORE_MARKER_FILE, LocalStoreError, check_local_encrypted_no_cas_artifacts,
-    check_local_plaintext_no_encrypted_artifacts,
+    LOCAL_STORE_MARKER_FILE, LocalStoreError, refuse_encrypted_store, refuse_plaintext_store,
 };
 use crate::local_encrypted_store::read_and_validate_marker;
 use crate::options::EncryptionOptions;
-use crate::pinned_dir::{DirError, SafeDir};
+use crate::pinned_dir::{DirError, PinnedDir};
 
 /// Check a local store without changing it, and return what a backup must contain. A plaintext store
 /// has no `encryption`.
@@ -21,12 +20,12 @@ pub fn local_store_backup_paths(
     encryption: Option<&EncryptionOptions>,
 ) -> Result<Vec<PathBuf>, LocalStoreError> {
     let Some(encryption) = encryption else {
-        check_local_plaintext_no_encrypted_artifacts(blob_dir)?;
-        SafeDir::open_root(blob_dir, false)?.open_child_dir("sha256", false)?;
+        refuse_encrypted_store(blob_dir)?;
+        PinnedDir::open_root(blob_dir, false)?.open_child_dir("sha256", false)?;
         return Ok(vec![blob_dir.join("sha256")]);
     };
-    check_local_encrypted_no_cas_artifacts(blob_dir)?;
-    let root = SafeDir::open_root(blob_dir, false)?;
+    refuse_plaintext_store(blob_dir)?;
+    let root = PinnedDir::open_root(blob_dir, false)?;
     read_and_validate_marker(&root, encryption.store_id, name, false)?;
     let keys = root.open_child_dir("keys", false)?;
     root.open_child_dir("blobs", false)?;

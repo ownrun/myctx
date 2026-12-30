@@ -6,8 +6,8 @@ use anyhow::{Context, Result};
 use clap::{ArgGroup, Args};
 use myctx_age_keys::ClassicalKeys;
 use myctx_blobs::maintenance::{
-    RecoverBlobFromStoreOptions, RecoverBlobOfflineOptions, run_recover_blob_from_store,
-    run_recover_blob_offline,
+    RecoverBlobFromFileOptions, RecoverBlobFromStoreOptions, recover_blob_from_file,
+    recover_blob_from_store,
 };
 use myctx_config::{Config, stores};
 use myctx_types::{BlobId, StoreId, StoreName};
@@ -77,7 +77,7 @@ pub async fn cmd_recover_blob(args: RecoverBlobArgs) -> Result<()> {
             }
             None => take_identities(&mut bundle)?,
         };
-        run_recover_blob_from_store(&stores::maintenance(&bundle)?, identities, &options).await?
+        recover_blob_from_store(&stores::maintenance(&bundle)?, identities, &options).await?
     } else {
         let key_file = args
             .key_file
@@ -96,8 +96,8 @@ pub async fn cmd_recover_blob(args: RecoverBlobArgs) -> Result<()> {
 
         // Also with classical keys, so that old archived stores stay recoverable.
         let identities = read_identities("--identity", &identity, ClassicalKeys::Allowed)?;
-        run_recover_blob_offline(
-            &RecoverBlobOfflineOptions {
+        recover_blob_from_file(
+            &RecoverBlobFromFileOptions {
                 key_file,
                 store_id,
                 blob_id,

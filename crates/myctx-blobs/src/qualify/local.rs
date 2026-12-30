@@ -6,14 +6,12 @@ use rustix::io::Errno;
 use serde::Serialize;
 use uuid::Uuid;
 
-use crate::layout::{
-    check_local_encrypted_no_cas_artifacts, check_local_plaintext_no_encrypted_artifacts,
-};
+use crate::layout::{refuse_encrypted_store, refuse_plaintext_store};
 use crate::pinned_dir::{
-    DirError, PublishMethod, SafeDir, SafeEntryGuard, create_root_dir_0700_and_sync_parent, sync_fd,
+    DirError, PinnedDir, PublishMethod, RemoveOnDrop, create_root_dir_0700_and_sync_parent, sync_fd,
 };
 
-/// Individual probe outcome returned by [`run_local_filesystem_qualification`].
+/// Individual probe outcome returned by [`qualify_local_store`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LocalQualifyCheck {
     pub name: String,
@@ -38,7 +36,7 @@ impl LocalQualifyCheck {
     }
 }
 
-/// Aggregate report returned by [`run_local_filesystem_qualification`] (`myctx local-qualify`).
+/// Aggregate report returned by [`qualify_local_store`] (`myctx local-qualify`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LocalQualifyReport {
     pub root: PathBuf,
@@ -47,7 +45,11 @@ pub struct LocalQualifyReport {
     pub checks: Vec<LocalQualifyCheck>,
 }
 
-fn probe_publish_between(src_dir: &SafeDir, dst_dir: &SafeDir, label: &str) -> LocalQualifyCheck {
+fn probe_publish_between(
+    src_dir: &PinnedDir,
+    dst_dir: &PinnedDir,
+    label: &str,
+) -> LocalQualifyCheck {
     let probe_id = Uuid::now_v7();
     let res = (|| -> Result<String> {
         let s1 = format!(".qualify-src1-{probe_id}");
@@ -61,8 +63,8 @@ fn probe_publish_between(src_dir: &SafeDir, dst_dir: &SafeDir, label: &str) -> L
 
         // Arm destination cleanup guard BEFORE publish so any post-publish dir-sync or
         // source-unlink failure inside `publish_no_replace_and_sync` still removes `dst`.
-        let mut g_dst = SafeEntryGuard::file(dst_dir.clone(), dst.clone());
-        let method = match SafeDir::publish_no_replace_and_sync(
+        let mut g_dst = RemoveOnDrop::file(dst_dir.clone(), dst.clone());
+        let method = match PinnedDir::publish_no_replace_and_sync(
             src_dir,
             &s1,
             dst_dir,
@@ -97,7 +99,7 @@ fn probe_publish_between(src_dir: &SafeDir, dst_dir: &SafeDir, label: &str) -> L
         sync_fd(&f2)?;
         drop(f2);
 
-        let collision = SafeDir::publish_no_replace(src_dir, &s2, dst_dir, &dst);
+        let collision = PinnedDir::publish_no_replace(src_dir, &s2, dst_dir, &dst);
         if matches!(collision, Ok(PublishMethod::RenameNoReplace)) {
             g_s2.disarm();
         }
@@ -133,8 +135,8 @@ fn probe_publish_between(src_dir: &SafeDir, dst_dir: &SafeDir, label: &str) -> L
 }
 
 fn probe_publish_into_temp_shard(
-    src_dir: &SafeDir,
-    blobs_parent: &SafeDir,
+    src_dir: &PinnedDir,
+    blobs_parent: &PinnedDir,
     label: &str,
 ) -> LocalQualifyCheck {
     let shard_name = format!(".qualify-shard-{}", Uuid::now_v7());
@@ -152,7 +154,7 @@ fn probe_publish_into_temp_shard(
             );
         }
     };
-    let mut shard_guard = SafeEntryGuard::dir(blobs_parent.clone(), shard_name.clone());
+    let mut shard_guard = RemoveOnDrop::dir(blobs_parent.clone(), shard_name.clone());
     let mut check = probe_publish_between(src_dir, &probe_shard, label);
     drop(probe_shard);
 
@@ -185,14 +187,11 @@ fn probe_publish_into_temp_shard(
 ///
 /// Works pre-init and post-init without requiring PostgreSQL, OAuth, or `age` identities,
 /// while honoring pre-mutation downgrade guards and cleaning up all probe artifacts.
-pub fn run_local_filesystem_qualification(
-    root: &Path,
-    is_encrypted: bool,
-) -> Result<LocalQualifyReport> {
+pub fn qualify_local_store(root: &Path, is_encrypted: bool) -> Result<LocalQualifyReport> {
     if is_encrypted {
-        check_local_encrypted_no_cas_artifacts(root)?;
+        refuse_plaintext_store(root)?;
     } else {
-        check_local_plaintext_no_encrypted_artifacts(root)?;
+        refuse_encrypted_store(root)?;
     }
 
     let mut checks = Vec::new();
@@ -200,8 +199,8 @@ pub fn run_local_filesystem_qualification(
     let probe_id = Uuid::now_v7();
 
     // 1. Root 0700 dir creation/permissions
-    let safe_root = match if root_existed {
-        SafeDir::open_root(root, true)
+    let pinned_root = match if root_existed {
+        PinnedDir::open_root(root, true)
     } else {
         create_root_dir_0700_and_sync_parent(root)
     } {
@@ -230,8 +229,8 @@ pub fn run_local_filesystem_qualification(
     };
 
     let probe_dir_name = format!(".qualify-probe-{probe_id}");
-    let probe_dir = safe_root.ensure_child_dir_0700(&probe_dir_name)?;
-    let mut probe_dir_guard = SafeEntryGuard::dir(safe_root.clone(), probe_dir_name.clone());
+    let probe_dir = pinned_root.ensure_child_dir_0700(&probe_dir_name)?;
+    let mut probe_dir_guard = RemoveOnDrop::dir(pinned_root.clone(), probe_dir_name.clone());
 
     // 2. openat(O_NOFOLLOW) symlink rejection
     let symlink_check = (|| -> Result<String> {
@@ -246,7 +245,7 @@ pub fn run_local_filesystem_qualification(
             probe_dir.path().join(target_name),
             probe_dir.path().join(link_name),
         )?;
-        let mut g_link = SafeEntryGuard::file(probe_dir.clone(), link_name.to_string());
+        let mut g_link = RemoveOnDrop::file(probe_dir.clone(), link_name.to_string());
         let res = probe_dir.open_regular_file_readonly(link_name);
         probe_dir.unlink_child(link_name)?;
         g_link.disarm();
@@ -266,8 +265,8 @@ pub fn run_local_filesystem_qualification(
     if is_encrypted {
         // For initialized encrypted stores, probe staging-to-blobs publication from actual `.tmp/`
         // into a temporary probe shard beneath actual `blobs/` so cross-mount `EXDEV` is caught!
-        let blobs_target = safe_root.open_child_dir_optional("blobs", false)?;
-        let tmp_target = safe_root.open_child_dir_optional(".tmp", false)?;
+        let blobs_target = pinned_root.open_child_dir_optional("blobs", false)?;
+        let tmp_target = pinned_root.open_child_dir_optional(".tmp", false)?;
         let (staging_src, blobs_parent) = match (&tmp_target, &blobs_target) {
             (Some(tmp_dir), Some(blobs_dir)) => (tmp_dir, blobs_dir),
             (None, Some(blobs_dir)) => (&probe_dir, blobs_dir),
@@ -281,7 +280,7 @@ pub fn run_local_filesystem_qualification(
         ));
 
         // Probe inside `keys/` separately (catches separate read-only or incompatible `keys/` mount).
-        if let Some(keys_target) = safe_root.open_child_dir_optional("keys", false)? {
+        if let Some(keys_target) = pinned_root.open_child_dir_optional("keys", false)? {
             checks.push(probe_publish_between(
                 &keys_target,
                 &keys_target,
@@ -304,20 +303,20 @@ pub fn run_local_filesystem_qualification(
 
     // Explicit scope cleanup of probe directory (and newly created empty root if pre-init).
     drop(probe_dir);
-    let cleanup_res = safe_root
+    let cleanup_res = pinned_root
         .rmdir_child(&probe_dir_name)
         .with_context(|| {
             format!(
                 "failed removing qualification probe directory {}",
-                safe_root.path().join(&probe_dir_name).display()
+                pinned_root.path().join(&probe_dir_name).display()
             )
         })
         .and_then(|_| {
             probe_dir_guard.disarm();
-            safe_root.sync().with_context(|| {
+            pinned_root.sync().with_context(|| {
                 format!(
                     "failed syncing root {} after removing qualification probe directory",
-                    safe_root.path().display()
+                    pinned_root.path().display()
                 )
             })
         });

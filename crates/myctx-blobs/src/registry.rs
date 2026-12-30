@@ -13,7 +13,7 @@ use crate::encrypted_store::EncryptedStore;
 use crate::key_files::OpenStoreError;
 use crate::local_plaintext_store::LocalPlaintextBlobStore;
 use crate::options::{EncryptedStoreOptions, RecipientPolicy, StoreOptions};
-use crate::overlap::{OverlapError, validate_local_store_dirfd_overlaps};
+use crate::overlap::{OverlapError, refuse_overlapping_stores};
 use crate::s3_encrypted_store::S3EncryptedBlobStore;
 
 /// Concrete backend entry managed by [`StoreRegistry`].
@@ -75,7 +75,7 @@ async fn open_encrypted(
 #[derive(Clone, Debug)]
 pub struct StoreRegistry {
     default_store: StoreName,
-    legacy_cas_store_name: Option<StoreName>,
+    plaintext_store: Option<StoreName>,
     stores: BTreeMap<StoreName, ManagedStore>,
 }
 
@@ -124,26 +124,26 @@ impl StoreRegistry {
                 }
             }
         }
-        validate_local_store_dirfd_overlaps(&local_roots)?;
+        refuse_overlapping_stores(&local_roots)?;
         Ok(out)
     }
 
     async fn open_inner(
         default_store: StoreName,
         options: BTreeMap<StoreName, StoreOptions>,
-        cas_readonly_for: impl Fn(&StoreName) -> bool,
+        read_only: impl Fn(&StoreName) -> bool,
     ) -> Result<Self, OpenRegistryError> {
         let mut stores = BTreeMap::new();
-        let mut legacy_cas_store_name = None;
+        let mut plaintext_store = None;
         let mut local_roots: Vec<(StoreName, PathBuf)> = Vec::new();
 
         for (name, options) in options {
             match options {
                 StoreOptions::LocalPlaintext { blob_dir } => {
-                    if legacy_cas_store_name.is_some() {
+                    if plaintext_store.is_some() {
                         return Err(OpenRegistryError::TwoPlaintextStores);
                     }
-                    let local = if cas_readonly_for(&name) {
+                    let local = if read_only(&name) {
                         LocalPlaintextBlobStore::open_readonly(blob_dir)
                     } else {
                         LocalPlaintextBlobStore::open(blob_dir)
@@ -152,7 +152,7 @@ impl StoreRegistry {
                         name: name.clone(),
                         source: Box::new(err.into()),
                     })?;
-                    legacy_cas_store_name = Some(name.clone());
+                    plaintext_store = Some(name.clone());
                     local_roots.push((name.clone(), local.root().to_path_buf()));
                     stores.insert(name, ManagedStore::LocalPlaintext(Arc::new(local)));
                 }
@@ -167,7 +167,7 @@ impl StoreRegistry {
         }
 
         // Dirfd `(st_dev, st_ino)` overlap validation across all opened local stores.
-        validate_local_store_dirfd_overlaps(&local_roots)?;
+        refuse_overlapping_stores(&local_roots)?;
 
         if !stores.contains_key(&default_store) {
             return Err(OpenRegistryError::NoDefaultStore(default_store));
@@ -175,7 +175,7 @@ impl StoreRegistry {
 
         Ok(Self {
             default_store,
-            legacy_cas_store_name,
+            plaintext_store,
             stores,
         })
     }
@@ -282,7 +282,7 @@ impl StoreRegistry {
     fn resolve_for_ref(&self, blob_ref: &BlobRef) -> Result<Arc<dyn BlobStore>, BlobError> {
         match blob_ref {
             BlobRef::LocalSha256(_) => {
-                let Some(ref local_name) = self.legacy_cas_store_name else {
+                let Some(ref local_name) = self.plaintext_store else {
                     return Err(BlobError::Internal(anyhow::anyhow!(
                         "cannot access local blob:sha256 URI because no LocalPlaintext store is configured"
                     )));
@@ -326,7 +326,7 @@ impl BlobStore for StoreRegistry {
         blob_ref: &BlobRef,
         start: u64,
         end_inclusive: Option<u64>,
-        expected_external_size: Option<u64>,
+        expected_size: Option<u64>,
         expected_sha256: Option<&str>,
     ) -> BoxFuture<'_, Result<BlobRangeStream, BlobError>> {
         let blob_ref = blob_ref.clone();
@@ -338,7 +338,7 @@ impl BlobStore for StoreRegistry {
                     &blob_ref,
                     start,
                     end_inclusive,
-                    expected_external_size,
+                    expected_size,
                     expected_sha256.as_deref(),
                 )
                 .await

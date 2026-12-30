@@ -5,7 +5,7 @@ use anyhow::{Context as _, Result};
 use myctx_blobs::options::{
     RecipientPolicy, S3Connection, S3Credentials, S3SessionToken, S3SseMode,
 };
-use myctx_blobs::{run_local_filesystem_qualification, run_s3_provider_qualification};
+use myctx_blobs::{qualify_local_store, qualify_s3_store};
 use myctx_test_basics::TestTempDir;
 use myctx_test_stores::{
     MockS3Server, TestLocalEncFixture, test_s3_connection, test_s3_credentials,
@@ -33,7 +33,7 @@ async fn provider_qualification_suite_passes_against_strict_r2_mock() -> Result<
     let mock = MockS3Server::start("myctx-test").await?;
     let (connection, login) =
         connection_and_login(&mock, S3SseMode::Aes256, Some("temp-sts-token"))?;
-    let report = run_s3_provider_qualification(&connection, &login, "prod").await?;
+    let report = qualify_s3_store(&connection, &login, "prod").await?;
     assert!(report.conditional_put);
 
     assert!(!mock.seen_session_tokens().is_empty());
@@ -57,7 +57,7 @@ async fn provider_qualification_auto_falls_back_on_501_like_b2() -> Result<()> {
     // conditional_put = false, passes GetObject Range+If-Match, HeadObject, multipart,
     // ListObjectsV2, and DeleteObjects probes, and leaves zero probe keys behind.
     let (connection, login) = connection_and_login(&mock, S3SseMode::None, None)?;
-    let report = run_s3_provider_qualification(&connection, &login, "prod").await?;
+    let report = qualify_s3_store(&connection, &login, "prod").await?;
     assert!(!report.conditional_put);
     assert!(mock.list_keys().is_empty());
     assert_eq!(mock.active_multipart_uploads(), 0);
@@ -81,7 +81,7 @@ async fn a_provider_that_fails_does_not_pass_and_keeps_nothing(
     let mock = MockS3Server::start("myctx-broken").await?;
     break_provider(&mock);
     let (connection, login) = connection_and_login(&mock, S3SseMode::None, None)?;
-    let error = run_s3_provider_qualification(&connection, &login, "prod")
+    let error = qualify_s3_store(&connection, &login, "prod")
         .await
         .err()
         .context("the provider passed")?;
@@ -94,7 +94,7 @@ async fn a_provider_that_fails_does_not_pass_and_keeps_nothing(
 #[test]
 fn a_folder_can_be_checked_before_it_exists_and_is_not_made() -> Result<()> {
     let root = TestTempDir::uncreated("qualify-new");
-    let report = run_local_filesystem_qualification(root.path(), true)?;
+    let report = qualify_local_store(root.path(), true)?;
     assert!(report.passed, "{report:?}");
     assert!(!root.path().exists());
     Ok(())
@@ -109,7 +109,7 @@ async fn local_qualify_probes_tmp_to_blobs_shard_and_cleans_up_artifacts() -> Re
     )
     .await?;
 
-    let report = run_local_filesystem_qualification(&fx.root, true)?;
+    let report = qualify_local_store(&fx.root, true)?;
     assert!(report.passed, "local-qualify failed: {report:?}");
 
     let blobs_check = report
@@ -164,7 +164,7 @@ async fn local_qualify_probes_tmp_to_blobs_shard_and_cleans_up_artifacts() -> Re
         if fs::metadata(&fx.root)?.uid() != 0 {
             let blobs_dir = fx.root.join("blobs");
             fs::set_permissions(&blobs_dir, fs::Permissions::from_mode(0o500))?;
-            let ro_report = run_local_filesystem_qualification(&fx.root, true)?;
+            let ro_report = qualify_local_store(&fx.root, true)?;
             fs::set_permissions(&blobs_dir, fs::Permissions::from_mode(0o700))?;
             assert!(!ro_report.passed);
             let failed_blobs = ro_report

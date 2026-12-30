@@ -14,7 +14,7 @@ use myctx_age_keys::{AgeIdentities, AgeRecipient, ClassicalKeys};
 #[cfg(unix)]
 use myctx_blobs::LocalEncryptedBlobStore;
 use myctx_blobs::S3EncryptedBlobStore;
-use myctx_blobs::maintenance::{KeysInitOutcome, run_keys_init_encrypted};
+use myctx_blobs::maintenance::{NewGeneration, init_keys};
 use myctx_blobs::options::{
     EncryptedStoreOptions, EncryptionOptions, KeyLocation, KeySetupOptions, LocalEncryptedOptions,
     PinnedGeneration, RecipientPolicy, S3AccessKeyId, S3Connection, S3Credentials,
@@ -86,11 +86,11 @@ pub fn test_encryption_options(
 }
 
 /// Make generation 1 of a new store, as `myctx keys init` does.
-pub async fn init_keys(
+pub async fn init_test_keys(
     store_name: &StoreName,
     location: KeyLocation,
     recipient: &AgeRecipient,
-) -> Result<KeysInitOutcome> {
+) -> Result<NewGeneration> {
     let setup = KeySetupOptions {
         store_name: store_name.clone(),
         location,
@@ -99,7 +99,7 @@ pub async fn init_keys(
         has_pinned_keys: false,
         local_roots: Vec::new(),
     };
-    run_keys_init_encrypted(&setup, None, false).await
+    init_keys(&setup, None, false).await
 }
 
 /// Render a `[files.stores.<name>]` + `[files.stores.<name>.encryption]` TOML block for `LocalEncrypted`.
@@ -157,11 +157,11 @@ impl TestLocalEncFixture {
         let location = KeyLocation::Local {
             blob_dir: root.clone(),
         };
-        let KeysInitOutcome {
+        let NewGeneration {
             store_id,
             commitment,
             ..
-        } = init_keys(&store_name, location, &recipient).await?;
+        } = init_test_keys(&store_name, location, &recipient).await?;
 
         let options = LocalEncryptedOptions {
             blob_dir: root.clone(),
@@ -169,7 +169,7 @@ impl TestLocalEncFixture {
                 recipient_policy: policy,
                 ..test_encryption_options(store_id, &[&commitment], &[&recipient])
             },
-            upload_cutoff_bytes: 8 * 1024 * 1024,
+            max_bytes_in_memory: 8 * 1024 * 1024,
         };
         let identities = AgeIdentities::parse(
             &pq_id.to_string().expose_secret().into(),
@@ -263,11 +263,11 @@ impl TestS3Fixture {
             connection: Box::new(connection.clone()),
             credentials: credentials.clone(),
         };
-        let KeysInitOutcome {
+        let NewGeneration {
             store_id,
             commitment,
             ..
-        } = init_keys(&store_name, location, &recipient).await?;
+        } = init_test_keys(&store_name, location, &recipient).await?;
         mock.reset_request_count();
         let options = S3StoreOptions {
             upload_cutoff_bytes,

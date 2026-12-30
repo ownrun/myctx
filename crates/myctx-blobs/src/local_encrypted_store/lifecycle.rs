@@ -9,14 +9,14 @@ use crate::crypto::KeyFileContents;
 use crate::key_files::{KeyFileVersion, KeyFiles, LocalKeyFiles};
 use crate::layout::{
     LOCAL_MARKER_FORMAT, LOCAL_MARKER_VERSION, LOCAL_STORE_MARKER_FILE, LocalStoreError,
-    check_local_encrypted_no_cas_artifacts,
+    refuse_plaintext_store,
 };
 use crate::local_encrypted_store::marker::{
     LocalStoreMarker, open_store_folder, open_verified_local_root, read_marker_from_dir,
     write_marker_exclusive,
 };
-use crate::overlap::validate_opened_local_store_dirfd_overlaps;
-use crate::pinned_dir::{SafeDir, open_or_create_root_dir_and_sync_parent};
+use crate::overlap::refuse_overlap_of_opened;
+use crate::pinned_dir::{PinnedDir, open_or_create_root_dir_and_sync_parent};
 
 /// Result of [`recover_existing_local_encrypted_store`] (`keys init --recover-existing`).
 #[derive(Debug)]
@@ -42,9 +42,9 @@ pub struct LocalInspectResult {
 /// Initialize a new `LocalEncrypted` store root with strict commit ordering:
 /// 1. Pre-check BEFORE mutation: fail closed if `sha256` exists (including symlink).
 /// 2. Open existing `<blob_dir>` (without modifying permissions) or create `<blob_dir>` (`0700`,
-///    syncing parents), then validate the pinned [`SafeDir`] and its ancestor `(st_dev, st_ino)`
+///    syncing parents), then validate the pinned [`PinnedDir`] and its ancestor `(st_dev, st_ino)`
 ///    identities against `sibling_local_roots` BEFORE creating subdirectories or publishing artifacts.
-/// 3. Enforce `0700` on the validated `SafeDir`, create `keys/`, `blobs/` and `.tmp/` (`0700`).
+/// 3. Enforce `0700` on the validated `PinnedDir`, create `keys/`, `blobs/` and `.tmp/` (`0700`).
 /// 4. Recheck preconditions: fail closed if `sha256`, `.myctx-store`, or `keys/gen-1.age` already
 ///    exists (NEVER overwrites or regenerates, even with `--force`).
 /// 5. Commit step A: publish `keys/gen-1.age` atomically (`EEXIST` fails closed).
@@ -58,17 +58,13 @@ pub async fn init_local_encrypted_store(
     key_file: &[u8],
     sibling_local_roots: &[(StoreName, PathBuf)],
 ) -> Result<(String, KeyFileVersion)> {
-    check_local_encrypted_no_cas_artifacts(root)?;
+    refuse_plaintext_store(root)?;
 
     let mut opened_root = open_or_create_root_dir_and_sync_parent(root)?;
 
     // Post-open overlap check on the pinned `root_dir` descriptor BEFORE chmod or
     // creating any store subdirectories, `keys/gen-1.age`, or `.myctx-store`.
-    if let Err(err) = validate_opened_local_store_dirfd_overlaps(
-        store_name,
-        &opened_root.dir,
-        sibling_local_roots,
-    ) {
+    if let Err(err) = refuse_overlap_of_opened(store_name, &opened_root.dir, sibling_local_roots) {
         if let Err(err) = opened_root.remove_created_leaf()
             && err.kind() != std::io::ErrorKind::NotFound
         {
@@ -154,9 +150,9 @@ pub async fn recover_existing_local_encrypted_store(
     identities: &AgeIdentities,
     sibling_local_roots: &[(StoreName, PathBuf)],
 ) -> Result<LocalRecoverResult> {
-    check_local_encrypted_no_cas_artifacts(root)?;
+    refuse_plaintext_store(root)?;
 
-    let root_dir = SafeDir::open_root(root, true).with_context(|| {
+    let root_dir = PinnedDir::open_root(root, true).with_context(|| {
         format!(
             "cannot recover local encrypted store {:?} at {}: root missing or not 0700",
             store_name,
@@ -165,14 +161,13 @@ pub async fn recover_existing_local_encrypted_store(
     })?;
     // Post-open overlap check on the pinned `root_dir` descriptor BEFORE touching
     // subdirectories or `.myctx-store`.
-    validate_opened_local_store_dirfd_overlaps(store_name, &root_dir, sibling_local_roots)
-        .with_context(|| {
-            format!(
-                "refusing to recover local encrypted store {:?} at {}: post-open overlap check failed",
-                store_name,
-                root.display()
-            )
-        })?;
+    refuse_overlap_of_opened(store_name, &root_dir, sibling_local_roots).with_context(|| {
+        format!(
+            "refusing to recover local encrypted store {:?} at {}: post-open overlap check failed",
+            store_name,
+            root.display()
+        )
+    })?;
 
     let keys_dir = root_dir.open_child_dir("keys", true).with_context(|| {
         format!(
@@ -245,8 +240,8 @@ pub async fn inspect_local_encrypted_store(
     gen_id: u32,
     identities: &AgeIdentities,
 ) -> Result<LocalInspectResult> {
-    check_local_encrypted_no_cas_artifacts(root)?;
-    let root_dir = SafeDir::open_root(root, false).with_context(|| {
+    refuse_plaintext_store(root)?;
+    let root_dir = PinnedDir::open_root(root, false).with_context(|| {
         format!(
             "failed opening local encrypted store root {} for inspect",
             root.display()

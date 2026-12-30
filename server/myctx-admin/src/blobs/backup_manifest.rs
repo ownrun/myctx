@@ -6,7 +6,7 @@ use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result};
 use clap::Args;
-use myctx_blobs::{local_store_backup_paths, validate_local_store_dirfd_overlaps};
+use myctx_blobs::{local_store_backup_paths, refuse_overlapping_stores};
 use myctx_config::stores;
 use myctx_config::{Config, StoreConfig, resolve_config_path};
 use myctx_types::StoreName;
@@ -361,7 +361,7 @@ pub fn build_backup_manifest_with_env(
     })?;
 
     #[cfg(unix)]
-    validate_local_store_dirfd_overlaps(&local_roots_for_overlap)
+    refuse_overlapping_stores(&local_roots_for_overlap)
         .context("backup-manifest: overlapping local store roots detected")?;
 
     // Validate all configured private age identity file env vars and check fail-closed containment

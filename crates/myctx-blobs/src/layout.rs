@@ -134,9 +134,7 @@ fn exists(path: &Path) -> Result<bool, DirError> {
 }
 
 /// Refuse a plaintext store in the folder of an encrypted one. Call it before any change.
-pub(crate) fn check_local_plaintext_no_encrypted_artifacts(
-    root: &Path,
-) -> Result<(), LocalStoreError> {
+pub(crate) fn refuse_encrypted_store(root: &Path) -> Result<(), LocalStoreError> {
     [LOCAL_STORE_MARKER_FILE, "keys", "blobs"]
         .into_iter()
         .try_for_each(|entry| {
@@ -151,7 +149,7 @@ pub(crate) fn check_local_plaintext_no_encrypted_artifacts(
 }
 
 /// Refuse an encrypted store in the folder of a plaintext one. Call it before any change.
-pub(crate) fn check_local_encrypted_no_cas_artifacts(root: &Path) -> Result<(), LocalStoreError> {
+pub(crate) fn refuse_plaintext_store(root: &Path) -> Result<(), LocalStoreError> {
     if exists(&root.join("sha256"))? {
         return Err(LocalStoreError::PlaintextEntry(root.to_path_buf()));
     }

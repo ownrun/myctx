@@ -55,8 +55,7 @@ impl MigrateBlobsOptions {
         match self.verify {
             Some(explicit) => explicit,
             None => {
-                (from_cfg.uses_legacy_cas() && to_cfg.encryption().is_some())
-                    || to_cfg.uses_legacy_cas()
+                (from_cfg.is_plaintext() && to_cfg.encryption().is_some()) || to_cfg.is_plaintext()
             }
         }
     }
@@ -328,7 +327,7 @@ pub async fn run_migrate_blobs(
     assert_owner(pool).await?;
 
     let uri_prefix = from_cfg.map(|cfg| {
-        if cfg.uses_legacy_cas() {
+        if cfg.is_plaintext() {
             "blob:sha256/".to_string()
         } else {
             format!("store:{}/v1/", opts.from_store)

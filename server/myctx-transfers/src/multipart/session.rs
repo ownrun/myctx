@@ -1,7 +1,7 @@
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use myctx_blobs::S3EncryptedBlobStore;
-use myctx_blobs::uploads::{CompletedPart, FinishedUpload, PartUpload};
+use myctx_blobs::uploads::{CompletedPart, FinishedUpload, ResumedUpload};
 use myctx_caller::{Caller, ServiceError};
 use myctx_db::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 use myctx_records::files::contents::{
@@ -882,7 +882,7 @@ impl FileTransfers {
     async fn advance_completing_to_object_committed(
         &self,
         session: &UploadSessionRow,
-        upload: &PartUpload,
+        upload: &ResumedUpload,
         parts: &[CompletedPart],
     ) -> Result<(), UploadError> {
         match upload.finish(parts).await {

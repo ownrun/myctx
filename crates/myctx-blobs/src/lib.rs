@@ -43,10 +43,9 @@ pub use key_files::OpenStoreError;
 pub use layout::LocalStoreError;
 pub use local_encrypted_store::{LocalEncryptedBlobStore, LocalEncryptedGcStore, TmpSweepStats};
 pub use local_plaintext_store::LocalPlaintextBlobStore;
-pub use overlap::{OverlapError, validate_local_store_dirfd_overlaps};
+pub use overlap::{OverlapError, refuse_overlapping_stores};
 pub use qualify::{
-    LocalQualifyCheck, LocalQualifyReport, S3QualificationReport,
-    run_local_filesystem_qualification, run_s3_provider_qualification,
+    LocalQualifyCheck, LocalQualifyReport, S3QualifyReport, qualify_local_store, qualify_s3_store,
 };
 pub use registry::{OpenRegistryError, StoreRegistry};
 pub use s3_encrypted_store::{S3EncryptedBlobStore, S3EncryptedGcStore};

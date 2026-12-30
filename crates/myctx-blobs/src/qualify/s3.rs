@@ -6,9 +6,9 @@ use myctx_types::blob::LCB2_FULL_RECORD_BYTES;
 use crate::options::{S3Connection, S3Credentials};
 use crate::s3::{PutCondition, S3Client};
 
-/// Result of [`run_s3_provider_qualification`].
+/// Result of [`qualify_s3_store`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct S3QualificationReport {
+pub struct S3QualifyReport {
     /// Whether the backend enforced conditional `PutObject` headers (`If-None-Match: *` / `If-Match`).
     /// `false` when the backend returned `501 NotImplemented` (e.g. Backblaze B2), in which case
     /// key-management commands automatically fall back to `HeadObject` pre-checks.
@@ -28,11 +28,11 @@ pub struct S3QualificationReport {
 ///    + `CompleteMultipartUpload` + `AbortMultipartUpload`.
 /// 5. Paginated `ListObjectsV2` (`IsTruncated` + `continuation-token`).
 /// 6. `DeleteObjects` (`Content-MD5` + zero partial `<Error>`).
-pub async fn run_s3_provider_qualification(
+pub async fn qualify_s3_store(
     connection: &S3Connection,
     credentials: &S3Credentials,
     key_prefix: &str,
-) -> Result<S3QualificationReport> {
+) -> Result<S3QualifyReport> {
     let client = &S3Client::new(connection, credentials)?;
     let prefix = key_prefix.trim_matches('/');
     let qualify_key = |suffix: &str| {
@@ -50,7 +50,7 @@ pub async fn run_s3_provider_qualification(
     let abort_key = format!("{base_prefix}/abort.bin");
 
     let mut open_mpu: Option<(String, String)> = None;
-    let res: Result<S3QualificationReport> = async {
+    let res: Result<S3QualifyReport> = async {
         let v2_bytes = Bytes::from_static(b"0123456789abcdef");
         let stale_etag = "\"00000000000000000000000000000000\"";
 
@@ -303,7 +303,7 @@ pub async fn run_s3_provider_qualification(
                 anyhow::bail!("qualification: key {k} still exists after DeleteObjects");
             }
         }
-        Ok(S3QualificationReport { conditional_put })
+        Ok(S3QualifyReport { conditional_put })
     }
     .await;
 
