@@ -6,14 +6,12 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use jiff::SignedDuration;
 use jiff::Timestamp;
 use myctx_caller::{Caller, ServiceError};
-use myctx_secret::{SecretKey, SecretText};
+use myctx_secret::SecretText;
 use myctx_types::{
     AUDIT_ACTOR_UI, AuthTransactionPurpose, AuthTxUuid, DbRole, EffectiveScopes, OidcProviderId,
     OidcSubject, ProviderRegistrationMode, SessionUuid, StoredOidcIssuer, TokenHash, UserId,
     Username,
 };
-use nutype::nutype;
-use sha2::{Digest as _, Sha256};
 use url::Url;
 
 use crate::SignIns;
@@ -22,6 +20,7 @@ use crate::broker::OAuthState;
 use crate::broker::oidc::{OidcProviderRuntime, discover_oidc_provider};
 use crate::db::{self, NewAuthTransaction};
 use crate::options::ProviderOptions;
+use crate::tokens::{AuthTxToken, CsrfToken, PkceVerifier, SessionToken, SignInNonce};
 
 const MAX_WEB_RETURN_TO_LEN: usize = 1024;
 pub fn sanitize_web_return_to(raw: &str) -> String {
@@ -38,94 +37,8 @@ pub fn sanitize_web_return_to(raw: &str) -> String {
     trimmed.to_string()
 }
 
-const WEB_SESSION_TOKEN_PREFIX: &str = "lc_ws_";
-const AUTH_TX_TOKEN_PREFIX: &str = "lc_tx_";
 pub const AUTH_TX_TTL: Duration = Duration::from_secs(300);
 const SESSION_SLIDING_DEBOUNCE: SignedDuration = SignedDuration::from_secs(300);
-
-/// Whoever has it is signed in. Only the browser keeps it, in a cookie. The database has its hash.
-#[nutype(constructor(visibility = private), derive(Debug, AsRef))]
-pub struct SessionToken(SecretText);
-
-impl SessionToken {
-    pub fn generate() -> Self {
-        Self::new(SecretText::generate_with_prefix(WEB_SESSION_TOKEN_PREFIX))
-    }
-
-    /// `None` if the cookie cannot be one of ours.
-    pub fn from_cookie(value: &str) -> Option<Self> {
-        with_prefix(WEB_SESSION_TOKEN_PREFIX, value).map(Self::new)
-    }
-
-    pub fn hash(&self) -> TokenHash {
-        TokenHash::of(self.as_ref().expose())
-    }
-}
-
-/// Ties a sign-in to the browser that started it. That browser keeps it in a cookie, and the database has its hash.
-#[nutype(constructor(visibility = private), derive(Debug, AsRef))]
-pub struct AuthTxToken(SecretText);
-
-impl AuthTxToken {
-    fn generate() -> Self {
-        Self::new(SecretText::generate_with_prefix(AUTH_TX_TOKEN_PREFIX))
-    }
-
-    /// `None` if the cookie cannot be one of ours.
-    pub fn from_cookie(value: &str) -> Option<Self> {
-        with_prefix(AUTH_TX_TOKEN_PREFIX, value).map(Self::new)
-    }
-
-    pub(crate) fn hash(&self) -> TokenHash {
-        TokenHash::of(self.as_ref().expose())
-    }
-}
-
-fn with_prefix(prefix: &str, value: &str) -> Option<SecretText> {
-    let value = value.trim();
-    value.starts_with(prefix).then(|| value.into())
-}
-
-/// Makes a [`CsrfToken`]. The database keeps the one of each session.
-#[nutype(constructor(visibility = pub(crate)), derive(Debug, AsRef))]
-pub struct CsrfSecret(SecretKey<32>);
-
-impl CsrfSecret {
-    pub fn generate() -> Self {
-        Self::new(SecretKey::generate())
-    }
-
-    pub fn token(&self) -> CsrfToken {
-        CsrfToken::new(URL_SAFE_NO_PAD.encode(self.as_ref().expose()).into())
-    }
-}
-
-/// Shows that a request comes from our own page and not from another site.
-#[nutype(constructor(visibility = private), derive(Debug, Clone, AsRef, PartialEq))]
-pub struct CsrfToken(SecretText);
-
-impl CsrfToken {
-    /// What a request sends in a header, a form or a cookie. `None` if it is empty.
-    pub fn from_request(value: &str) -> Option<Self> {
-        let value = value.trim();
-        (!value.is_empty()).then(|| Self::new(value.into()))
-    }
-}
-
-/// The provider repeats it in its answer, which shows that the answer belongs to this sign-in.
-#[nutype(constructor(visibility = pub(crate)), derive(Debug, AsRef, PartialEq))]
-pub struct SignInNonce(SecretText);
-
-/// Shows the provider that whoever redeems the code also started the sign-in (PKCE, RFC 7636).
-#[nutype(constructor(visibility = pub(crate)), derive(Debug, AsRef))]
-pub struct PkceVerifier(SecretText);
-
-impl PkceVerifier {
-    /// The hash that the provider gets first, for the method `S256`.
-    fn challenge(&self) -> String {
-        URL_SAFE_NO_PAD.encode(Sha256::digest(self.as_ref().expose()))
-    }
-}
 
 /// Where to send the browser to sign in, and the token that ties the answer to that browser. It has no
 /// `Debug`, because the address has the state and the nonce of this sign-in.
@@ -635,43 +548,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_session_token_shows_nothing_and_comes_back_from_the_cookie() -> Result<()> {
-        let token = SessionToken::generate();
-        let text = token.as_ref().expose();
-        assert!(!format!("{token:?}").contains(text));
-        let cookie = SessionToken::from_cookie(&format!(" {text} ")).context("our own cookie")?;
-        assert_eq!(cookie.hash(), token.hash());
-        assert_ne!(SessionToken::generate().hash(), token.hash());
-        assert!(SessionToken::from_cookie("lc_tx_other").is_none());
-        Ok(())
-    }
-
-    #[test]
-    fn the_token_of_a_sign_in_is_not_one_of_a_session() -> Result<()> {
-        let token = AuthTxToken::generate();
-        let text = token.as_ref().expose();
-        assert!(!format!("{token:?}").contains(text));
-        let cookie = AuthTxToken::from_cookie(text).context("our own cookie")?;
-        assert_eq!(cookie.hash(), token.hash());
-        assert!(SessionToken::from_cookie(text).is_none());
-        assert!(AuthTxToken::from_cookie(SessionToken::generate().as_ref().expose()).is_none());
-        Ok(())
-    }
-
-    #[test]
-    fn an_empty_text_is_no_token_against_forged_requests() -> Result<()> {
-        assert!(CsrfToken::from_request("").is_none());
-        assert!(CsrfToken::from_request("  ").is_none());
-        let token = CsrfSecret::generate().token();
-        let sent = format!(" {} ", token.as_ref().expose());
-        assert_eq!(
-            CsrfToken::from_request(&sent).context("our own token")?,
-            token
-        );
-        Ok(())
-    }
-
-    #[test]
     fn no_text_shows_the_token_against_forged_requests() -> Result<()> {
         let now = Timestamp::now();
         let session = WebSessionUser {
@@ -682,7 +558,7 @@ mod tests {
             provider_id: None,
             oidc_issuer: StoredOidcIssuer::try_new("https://auth.example.com")?,
             subject: OidcSubject::try_new("alice")?,
-            csrf_token: CsrfToken::new("secret".into()),
+            csrf_token: CsrfToken::from_request("secret").context("a token")?,
             authenticated_at: now,
             eligibility_checked_at: now,
             last_seen_at: now,
@@ -692,15 +568,6 @@ mod tests {
         let text = format!("{session:?}");
         assert!(!text.contains("secret"), "{text}");
         Ok(())
-    }
-
-    #[test]
-    fn the_challenge_of_a_verifier_is_the_one_in_rfc_7636() {
-        let verifier = PkceVerifier::new("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk".into());
-        assert_eq!(
-            verifier.challenge(),
-            "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
-        );
     }
 
     #[test]
