@@ -26,6 +26,7 @@ zeroize = { workspace = true }
 [dev-dependencies]
 anyhow = { workspace = true }
 myctx-test-basics = { workspace = true }
+rstest = { workspace = true }
 
 [lints]
 workspace = true

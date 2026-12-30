@@ -210,8 +210,7 @@ pub async fn cmd_key(args: KeyArgs) -> Result<()> {
                     "this server key does not open the key of the database. Name the old one with --old-server-key-file, or the recovery key with --recovery-key-file",
                 )?
             };
-            let resealed = opened.reseal(&server, &recovery)?;
-            let opened = resealed.open(&server)?;
+            let (resealed, opened) = opened.reseal(&server, &recovery)?;
             let changed = sqlx::query(
                 "UPDATE mcp.database_key SET sealed = $1, proof = $2, updated_at = now() WHERE sealed = $3",
             )

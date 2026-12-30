@@ -15,7 +15,7 @@ use sha2::Sha256;
 use zeroize::Zeroizing;
 
 use crate::DatabaseKey;
-use crate::value::{KeyBytes, derive_key};
+use crate::database_key::{KeyBytes, derive_key};
 
 const FORMAT: u32 = 1;
 /// Far more than a sealed key needs.
@@ -47,7 +47,7 @@ pub enum SealedKeyError {
 }
 
 /// The database key as the database holds it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct SealedKey {
     /// An `age` file for the server key and the recovery key.
     pub sealed: Vec<u8>,
@@ -70,6 +70,12 @@ pub struct OpenedKey {
 #[nutype(constructor(visibility = private), derive(AsRef, Deserialize))]
 struct KeyText(SecretText);
 
+/// Read before the [`Contents`], which a newer format can change.
+#[derive(Deserialize)]
+struct Format {
+    version: u32,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Contents {
@@ -87,10 +93,8 @@ impl SealedKey {
         recovery: &AgeRecipient,
     ) -> Result<(Self, DatabaseKey), SealedKeyError> {
         let bytes = KeyBytes::new(SecretKey::generate());
-        let sealed = Self::seal(&bytes, Timestamp::now(), server, recovery)?;
-        // Read back what is saved, because nobody could open what a key encrypts that was sealed wrongly.
-        let key = sealed.open(server)?.key;
-        Ok((sealed, key))
+        let (sealed, opened) = Self::seal(&bytes, Timestamp::now(), server, recovery)?;
+        Ok((sealed, opened.key))
     }
 
     /// Open it with the server key, and only if a server with this key made it.
@@ -134,16 +138,17 @@ impl SealedKey {
             .map_err(SealedKeyError::CannotOpen)?
             .read_to_end(&mut json)
             .map_err(|err| damaged(err.into()))?;
-        let Contents {
-            version,
-            created_at,
-            recipients,
-            key,
-        } = serde_json::from_slice(&json)
-            .map_err(|_can_repeat_the_key| SealedKeyError::Damaged(None))?;
+        let wrong = |_can_repeat_the_key| SealedKeyError::Damaged(None);
+        let Format { version } = serde_json::from_slice(&json).map_err(wrong)?;
         if version != FORMAT {
             return Err(SealedKeyError::UnknownFormat(version));
         }
+        let Contents {
+            version: _,
+            created_at,
+            recipients,
+            key,
+        } = serde_json::from_slice(&json).map_err(wrong)?;
         let bytes = STANDARD
             .decode(key.as_ref().expose())
             .ok()
@@ -158,12 +163,13 @@ impl SealedKey {
         })
     }
 
+    /// Also reads back what it sealed, because a key that does not open would lose everything that it encrypts.
     fn seal(
         key: &KeyBytes,
         created_at: Timestamp,
         server: &AgeIdentities,
         recovery: &AgeRecipient,
-    ) -> Result<Self, SealedKeyError> {
+    ) -> Result<(Self, OpenedKey), SealedKeyError> {
         let secrets = server.private_keys();
         let [secret] = secrets.as_slice() else {
             return Err(SealedKeyError::ServerKeys(secrets.len()));
@@ -181,17 +187,20 @@ impl SealedKey {
         }
         .encrypt()?;
         let proof = proof(secret, &sealed)?.finalize().into_bytes().to_vec();
-        Ok(Self { sealed, proof })
+        let sealed = Self { sealed, proof };
+        let opened = sealed.open(server)?;
+        Ok((sealed, opened))
     }
 }
 
 impl OpenedKey {
-    /// Seal the same key again, after the server key or the recovery key was replaced.
+    /// Seal the same key again, after the server key or the recovery key was replaced. Also returns what the new one
+    /// opens to.
     pub fn reseal(
         self,
         server: &AgeIdentities,
         recovery: &AgeRecipient,
-    ) -> Result<SealedKey, SealedKeyError> {
+    ) -> Result<(SealedKey, Self), SealedKeyError> {
         SealedKey::seal(&self.bytes, self.created_at, server, recovery)
     }
 }
@@ -226,10 +235,14 @@ fn proof(server_key: &SecretString, sealed: &[u8]) -> Result<Hmac<Sha256>, Inval
 
 #[cfg(test)]
 mod tests {
+    use std::io::Write as _;
+    use std::iter;
+
     use anyhow::{Context as _, Result};
     use myctx_age_keys::{ClassicalKeys, new_identity};
     use myctx_test_basics::test_encode_bech32;
     use myctx_types::{RecordUuid, SealedValue};
+    use rstest::rstest;
 
     use super::*;
 
@@ -263,6 +276,19 @@ mod tests {
         })
     }
 
+    fn sealed_json(json: &str, public: &AgeRecipient) -> Result<SealedKey> {
+        let mut sealed = Vec::new();
+        let public = public.to_age()?;
+        let mut writer =
+            Encryptor::with_recipients(iter::once(&public as _))?.wrap_output(&mut sealed)?;
+        writer.write_all(json.as_bytes())?;
+        writer.finish()?;
+        Ok(SealedKey {
+            sealed,
+            proof: Vec::new(),
+        })
+    }
+
     /// Every database holds one, so it must open after every change of this file.
     #[test]
     fn a_key_that_was_sealed_before_still_opens() -> Result<()> {
@@ -292,14 +318,21 @@ mod tests {
 
         let new = person()?;
         [opened, with_recovery].into_iter().try_for_each(|opened| {
-            let resealed = opened.reseal(&new.opens, &recovery.public)?;
-            let opened = resealed.open(&new.opens)?;
-            assert_eq!(
-                opened.key.open_text(record, &text)?.as_ref().expose(),
-                "DEMO"
-            );
-            assert_eq!(opened.created_at, "2026-12-27T00:00:00Z".parse()?);
-            Ok(())
+            let (resealed, returned) = opened.reseal(&new.opens, &recovery.public)?;
+            [returned, resealed.open(&new.opens)?]
+                .iter()
+                .try_for_each(|opened| {
+                    assert_eq!(
+                        opened.key.open_text(record, &text)?.as_ref().expose(),
+                        "DEMO"
+                    );
+                    assert_eq!(opened.created_at, "2026-12-27T00:00:00Z".parse()?);
+                    assert_eq!(
+                        opened.recipients,
+                        [new.public.clone(), recovery.public.clone()]
+                    );
+                    Ok(())
+                })
         })
     }
 
@@ -307,7 +340,7 @@ mod tests {
     #[test]
     fn the_contents_stay_the_same() -> Result<()> {
         let (server, recovery) = (fixed_person(1)?, fixed_person(2)?);
-        let sealed_now = SealedKey::seal(
+        let (sealed_now, _) = SealedKey::seal(
             &KeyBytes::new(vec![7; 32].try_into()?),
             "2026-12-27T00:00:00Z".parse()?,
             &server.opens,
@@ -388,7 +421,7 @@ mod tests {
     fn a_replaced_key_opens_nothing_new() -> Result<()> {
         let (old, recovery, new) = (person()?, person()?, person()?);
         let (before, _) = SealedKey::generate(&old.opens, &recovery.public)?;
-        let after = before
+        let (after, _) = before
             .open(&old.opens)?
             .reseal(&new.opens, &recovery.public)?;
         assert!(matches!(
@@ -436,21 +469,32 @@ mod tests {
         Ok(())
     }
 
+    #[rstest]
+    #[case::same_fields(
+        r#"{"version":2,"created_at":"2026-12-27T00:00:00Z","recipients":[],"key":"BwcH"}"#
+    )]
+    #[case::other_fields(r#"{"version":2,"keys":[]}"#)]
+    fn a_newer_format_is_not_called_damaged(#[case] json: &str) -> Result<()> {
+        let server = person()?;
+        let sealed = sealed_json(json, &server.public)?;
+        let error = sealed.unseal(&server.opens).err().context("no error")?;
+        assert!(
+            matches!(error, SealedKeyError::UnknownFormat(2)),
+            "{error:?}"
+        );
+        Ok(())
+    }
+
     /// The parsers repeat what they cannot read, and here that can be the key.
-    #[test]
-    fn an_error_never_shows_the_key() -> Result<()> {
-        let (server, recovery) = (person()?, person()?);
-        let mut contents = Contents {
-            version: FORMAT,
-            created_at: Timestamp::now(),
-            recipients: vec![recovery.public],
-            key: KeyText::new("SECRET*".into()),
-        };
-        contents.recipients.push(server.public);
-        let sealed = SealedKey {
-            sealed: contents.encrypt()?,
-            proof: Vec::new(),
-        };
+    #[rstest]
+    #[case::not_base64(
+        r#"{"version":1,"created_at":"2026-12-27T00:00:00Z","recipients":[],"key":"SECRET*"}"#
+    )]
+    #[case::in_another_field(r#"{"version":1,"created_at":"SECRET","recipients":[],"key":""}"#)]
+    #[case::no_version(r#"{"SECRET":1}"#)]
+    fn an_error_never_shows_the_key(#[case] json: &str) -> Result<()> {
+        let server = person()?;
+        let sealed = sealed_json(json, &server.public)?;
         let error = sealed.unseal(&server.opens).err().context("no error")?;
         assert!(matches!(error, SealedKeyError::Damaged(None)), "{error:?}");
         Ok(())

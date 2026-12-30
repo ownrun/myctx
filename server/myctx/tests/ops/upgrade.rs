@@ -10,7 +10,7 @@ use myctx_blobs::{BlobStore as _, LocalPlaintextBlobStore};
 use myctx_schema_tests::{describe, isolated};
 use myctx_sealing::{LoginPlace, SealedKey};
 use myctx_test_basics::TestTempDir;
-use myctx_types::{PluginUuid, RecordUuid, SealedValue, VersionUuid};
+use myctx_types::{PluginUuid, RecordUuid, SealedValue, UserId, VersionUuid};
 use secrecy::ExposeSecret as _;
 use sqlx::Executor as _;
 
@@ -200,8 +200,9 @@ async fn an_upgrade_needs_the_key_of_secret_fields_and_keeps_all_contents() -> R
         assert_eq!((readable.as_str(), description.as_ref().expose()), ("", "DEMO-upload"));
         let place = LoginPlace {
             plugin: PluginUuid::parse(SOURCE)?,
-            owner: &mom.to_string(),
+            owner: UserId::from_non_nil(mom)?,
             endpoint: "imap:imap.example.com:993:implicit",
+            part: None,
         };
         assert_eq!(key.open_login(&place, &SealedValue::try_new(login)?)?.expose(), LOGIN);
 
