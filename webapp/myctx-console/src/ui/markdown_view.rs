@@ -375,12 +375,15 @@ fn render_inlines(inlines: Vec<InlineNode>, on_navigate_href: Callback<String>) 
             InlineNode::Link {
                 target: LinkTarget::External(url),
                 children,
-            } => view! {
-                <a href=String::from(url) class="md-link" target="_blank" rel="noopener noreferrer">
-                    {render_inlines(children, on_navigate_href)}
-                </a>
+            } => {
+                let href = String::from(url);
+                view! {
+                    <a href=href class="md-link" target="_blank" rel="noopener noreferrer">
+                        {render_inlines(children, on_navigate_href)}
+                    </a>
+                }
+                .into_any()
             }
-            .into_any(),
             InlineNode::Link {
                 target: LinkTarget::Page(href),
                 children,
