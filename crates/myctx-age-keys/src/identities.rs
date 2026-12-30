@@ -189,7 +189,8 @@ mod tests {
             .to_ascii_uppercase();
         let keys = AgeIdentities::parse(&text, ClassicalKeys::Allowed)?;
         assert_eq!((keys.pq.len(), keys.classical.len()), (5, 5));
-        assert_eq!((keys.pq.capacity(), keys.classical.capacity()), (10, 10));
+        // They have room for all ten lines. Lists that grew would have room for eight.
+        assert!(keys.pq.capacity() >= 10 && keys.classical.capacity() >= 10);
         Ok(())
     }
 
