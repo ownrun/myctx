@@ -281,7 +281,7 @@ async fn exchange_callback_code_for_claims(
             .append_pair("grant_type", "authorization_code")
             .append_pair("code", &ctx.upstream_code)
             .append_pair("redirect_uri", &callback_uri)
-            .append_pair("code_verifier", &ctx.tx.pkce_verifier);
+            .append_pair("code_verifier", ctx.tx.pkce_verifier.as_ref().expose());
         match apply_oidc_token_client_auth(token_req, &mut form_ser, &ctx.provider.options) {
             Ok(req) => (req, Zeroizing::new(form_ser.finish())),
             Err(err) => {

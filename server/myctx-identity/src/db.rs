@@ -1,5 +1,3 @@
-use std::fmt;
-
 use anyhow::Context as _;
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
@@ -15,6 +13,7 @@ use sqlx::Row;
 use sqlx::postgres::PgRow;
 use uuid::Uuid;
 
+use crate::broker::{PkceVerifier, SignInNonce};
 use crate::{CsrfSecret, SignIns};
 
 /// Validated external OIDC identity joined with `mcp.users_ro`.
@@ -134,13 +133,13 @@ pub struct ActiveWebSession {
 }
 
 /// Durable OIDC PKCE / invite / link / reauth transaction stored in `mcp.auth_transactions`.
-#[derive(Clone)]
+#[derive(Debug)]
 pub struct AuthTransactionRecord {
     pub id: AuthTxUuid,
     pub purpose: AuthTransactionPurpose,
     pub provider_id: OidcProviderId,
-    pub nonce: String,
-    pub pkce_verifier: String,
+    pub nonce: SignInNonce,
+    pub pkce_verifier: PkceVerifier,
     pub return_to: String,
     pub invite_token_hash: Option<TokenHash>,
     pub link_user_id: Option<UserId>,
@@ -150,55 +149,21 @@ pub struct AuthTransactionRecord {
     pub consumed_at: Option<Timestamp>,
 }
 
-/// Leaves out the nonce and the PKCE verifier.
-impl fmt::Debug for AuthTransactionRecord {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("AuthTransactionRecord")
-            .field("id", &self.id)
-            .field("purpose", &self.purpose)
-            .field("provider_id", &self.provider_id)
-            .finish_non_exhaustive()
-    }
-}
-
-impl fmt::Display for AuthTransactionRecord {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Debug::fmt(self, f)
-    }
-}
-
 /// Parameters for creating a new durable row in `mcp.auth_transactions`.
-#[derive(Clone)]
+#[derive(Debug)]
 pub struct NewAuthTransaction {
     pub id: AuthTxUuid,
     pub tx_hash: TokenHash,
     pub purpose: AuthTransactionPurpose,
     pub provider_id: OidcProviderId,
     pub state_hash: TokenHash,
-    pub nonce: String,
-    pub pkce_verifier: String,
+    pub nonce: SignInNonce,
+    pub pkce_verifier: PkceVerifier,
     pub return_to: String,
     pub invite_token_hash: Option<TokenHash>,
     pub link_user_id: Option<UserId>,
     pub require_fresh_auth: bool,
     pub expires_at: Timestamp,
-}
-
-/// Leaves out the nonce and the PKCE verifier.
-impl fmt::Debug for NewAuthTransaction {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("NewAuthTransaction")
-            .field("id", &self.id)
-            .field("purpose", &self.purpose)
-            .field("provider_id", &self.provider_id)
-            .finish_non_exhaustive()
-    }
-}
-
-impl fmt::Display for NewAuthTransaction {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Debug::fmt(self, f)
-    }
 }
 
 pub(crate) struct LogoutRequest<'a> {
@@ -787,8 +752,8 @@ pub(crate) async fn create_auth_transaction(
     .bind(tx.purpose.as_str())
     .bind(tx.provider_id.as_str())
     .bind(tx.state_hash.to_bytes())
-    .bind(&tx.nonce)
-    .bind(&tx.pkce_verifier)
+    .bind(tx.nonce.as_ref().expose())
+    .bind(tx.pkce_verifier.as_ref().expose())
     .bind(&tx.return_to)
     .bind(tx.invite_token_hash.map(TokenHash::to_bytes))
     .bind(tx.link_user_id.map(UserId::into_uuid))
@@ -1009,8 +974,8 @@ fn parse_auth_transaction_row(row: PgRow) -> Result<AuthTransactionRecord, Servi
                 ))
             },
         )?,
-        nonce: row.get("nonce"),
-        pkce_verifier: row.get("pkce_verifier"),
+        nonce: SignInNonce::new(row.get::<String, _>("nonce").into()),
+        pkce_verifier: PkceVerifier::new(row.get::<String, _>("pkce_verifier").into()),
         return_to: row.get("return_to"),
         invite_token_hash: row
             .try_get::<Option<[u8; 32]>, _>("invite_token_hash")
@@ -1074,8 +1039,8 @@ mod tests {
             purpose: AuthTransactionPurpose::Login,
             provider_id: provider_id.clone(),
             state_hash: TokenHash::of("state"),
-            nonce: "secret-nonce".to_owned(),
-            pkce_verifier: "secret-verifier".to_owned(),
+            nonce: SignInNonce::new("secret-nonce".into()),
+            pkce_verifier: PkceVerifier::new("secret-verifier".into()),
             return_to: "/".to_owned(),
             invite_token_hash: None,
             link_user_id: None,
@@ -1086,8 +1051,8 @@ mod tests {
             id: new_sign_in.id,
             purpose: AuthTransactionPurpose::Login,
             provider_id,
-            nonce: "secret-nonce".to_owned(),
-            pkce_verifier: "secret-verifier".to_owned(),
+            nonce: SignInNonce::new("secret-nonce".into()),
+            pkce_verifier: PkceVerifier::new("secret-verifier".into()),
             return_to: "/".to_owned(),
             invite_token_hash: None,
             link_user_id: None,
@@ -1099,14 +1064,11 @@ mod tests {
         [format!("{new_session:?}"), format!("{session:?}")]
             .iter()
             .for_each(|text| assert!(text.contains("CsrfSecret([REDACTED])"), "{text}"));
-        [
-            format!("{new_sign_in:?} {new_sign_in}"),
-            format!("{sign_in:?} {sign_in}"),
-        ]
-        .iter()
-        .for_each(|text| {
-            assert!(!text.contains("secret"), "{text}");
-        });
+        [format!("{new_sign_in:?}"), format!("{sign_in:?}")]
+            .iter()
+            .for_each(|text| {
+                assert!(!text.contains("secret-"), "{text}");
+            });
         Ok(())
     }
 }

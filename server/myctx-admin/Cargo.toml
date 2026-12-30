@@ -20,11 +20,11 @@ myctx-blobs = { workspace = true }
 myctx-caller = { workspace = true }
 myctx-config = { workspace = true }
 myctx-db = { workspace = true }
-myctx-identity = { workspace = true }
 myctx-plugin-host = { workspace = true }
 myctx-schema = { workspace = true }
 myctx-sealing = { workspace = true }
 myctx-search = { workspace = true }
+myctx-secret = { workspace = true }
 myctx-types = { workspace = true }
 pbkdf2 = { workspace = true }
 rand = { workspace = true }

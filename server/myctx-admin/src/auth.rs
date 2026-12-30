@@ -6,7 +6,7 @@ use clap::Args;
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use myctx_db::RowTimestamp;
-use myctx_identity::generate_random_token;
+use myctx_secret::SecretText;
 use myctx_types::{
     CircleName, InviteTtlHours, OidcEmail, OidcIssuer, OidcSubject, TokenHash, UserId,
 };
@@ -14,8 +14,8 @@ use serde::Serialize;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
-use super::users::{USERS_LOCK_KEY, resolve_user};
 use crate::owner::{assert_owner, begin_owner_tx};
+use crate::users::{USERS_LOCK_KEY, resolve_user};
 
 const INVITE_LOCK_KEY: i64 = 7103;
 
@@ -235,8 +235,8 @@ pub async fn create_user_invite(pool: &PgPool, args: &UsersInviteArgs) -> Result
     })?;
     let circles: Vec<String> = circle_set.into_iter().collect();
 
-    let token = generate_random_token();
-    let invite_url = format_invite_url(args.public_base_url.as_deref(), &token)?;
+    let token = SecretText::generate();
+    let invite_url = format_invite_url(args.public_base_url.as_deref(), token.expose())?;
 
     let mut tx = begin_owner_tx(pool, "CLI users invite").await?;
     sqlx::query("SELECT pg_catalog.pg_advisory_xact_lock($1)")
@@ -298,7 +298,7 @@ pub async fn create_user_invite(pool: &PgPool, args: &UsersInviteArgs) -> Result
          VALUES ($1, $2, $3, $4, $5, now() + make_interval(secs => $6))
          RETURNING id, expires_at",
     )
-    .bind(TokenHash::of(&token).to_bytes())
+    .bind(TokenHash::of(token.expose()).to_bytes())
     .bind(target.id.as_uuid())
     .bind(&circles)
     .bind(allowed_issuer.as_deref())
@@ -348,7 +348,7 @@ pub async fn create_user_invite(pool: &PgPool, args: &UsersInviteArgs) -> Result
         invite_id,
         user_id: target.id,
         username: target.username,
-        token,
+        token: token.expose().to_owned(),
         invite_url,
         allowed_issuer,
         expected_email,

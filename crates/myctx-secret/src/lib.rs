@@ -4,12 +4,16 @@
 //!
 //! [`SecretText`], [`SecretBytes`] and [`SecretKey`] hide themselves in `Debug`, have no `Display` and are wiped when
 //! they are dropped. Only [`Secret::expose`] shows what is in them, and nobody wipes a copy that the caller makes of
-//! that. [`SecretKey`] also makes its own random keys, so that nobody has to fill one by hand.
+//! that. `generate()` makes a random text or key, so that nobody has to do it by hand.
 //!
 //! Each secret gets a type of its own around one of them, a `nutype` in the crate that it belongs to.
 
 use std::fmt;
 
+#[cfg(not(target_arch = "wasm32"))]
+use base64::Engine as _;
+#[cfg(not(target_arch = "wasm32"))]
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 #[cfg(not(target_arch = "wasm32"))]
 use rand::Rng as _;
 use secrecy::{ExposeSecret as _, SecretBox};
@@ -111,7 +115,23 @@ impl From<Vec<u8>> for SecretBytes {
     }
 }
 
-/// The browser makes no keys, so its build needs no random numbers.
+/// The browser makes no tokens and no keys, so its build needs no random numbers.
+#[cfg(not(target_arch = "wasm32"))]
+impl SecretText {
+    /// 32 random bytes as 43 characters that need no escape in an address, a header or a page.
+    pub fn generate() -> Self {
+        Self::generate_with_prefix("")
+    }
+
+    pub fn generate_with_prefix(prefix: &str) -> Self {
+        // It has room for all of it. If it had to grow, it could leave an unwiped copy behind.
+        let mut text = String::with_capacity(prefix.len() + 43);
+        text.push_str(prefix);
+        URL_SAFE_NO_PAD.encode_string(SecretKey::<32>::generate().expose(), &mut text);
+        text.into()
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 impl<const N: usize> SecretKey<N> {
     pub fn generate() -> Self {
@@ -204,6 +224,15 @@ mod tests {
         let key = SecretKey::<32>::generate();
         assert_ne!(key.expose(), &[0; 32]);
         assert_ne!(key, SecretKey::generate());
+    }
+
+    #[test]
+    fn every_new_text_is_another_one() {
+        let text = SecretText::generate_with_prefix("lc_");
+        assert!(text.expose().starts_with("lc_"));
+        assert_eq!(text.expose().len(), 3 + 43);
+        assert_ne!(text, SecretText::generate_with_prefix("lc_"));
+        assert_eq!(SecretText::generate().expose().len(), 43);
     }
 
     #[rstest]

@@ -40,8 +40,6 @@ pub fn sanitize_web_return_to(raw: &str) -> String {
 
 const WEB_SESSION_TOKEN_PREFIX: &str = "lc_ws_";
 const AUTH_TX_TOKEN_PREFIX: &str = "lc_tx_";
-/// 32 bytes as base64 without padding.
-const RANDOM_TOKEN_CHARS: usize = 43;
 pub const AUTH_TX_TTL: Duration = Duration::from_secs(300);
 const SESSION_SLIDING_DEBOUNCE: SignedDuration = SignedDuration::from_secs(300);
 
@@ -51,7 +49,7 @@ pub struct SessionToken(SecretText);
 
 impl SessionToken {
     pub fn generate() -> Self {
-        Self::new(generate_with_prefix(WEB_SESSION_TOKEN_PREFIX))
+        Self::new(SecretText::generate_with_prefix(WEB_SESSION_TOKEN_PREFIX))
     }
 
     /// `None` if the cookie cannot be one of ours.
@@ -70,7 +68,7 @@ pub struct AuthTxToken(SecretText);
 
 impl AuthTxToken {
     pub fn generate() -> Self {
-        Self::new(generate_with_prefix(AUTH_TX_TOKEN_PREFIX))
+        Self::new(SecretText::generate_with_prefix(AUTH_TX_TOKEN_PREFIX))
     }
 
     /// `None` if the cookie cannot be one of ours.
@@ -81,14 +79,6 @@ impl AuthTxToken {
     pub fn hash(&self) -> TokenHash {
         TokenHash::of(self.as_ref().expose())
     }
-}
-
-fn generate_with_prefix(prefix: &str) -> SecretText {
-    // It has room for all of it. If it had to grow, it could leave an unwiped copy behind.
-    let mut text = String::with_capacity(prefix.len() + RANDOM_TOKEN_CHARS);
-    text.push_str(prefix);
-    URL_SAFE_NO_PAD.encode_string(SecretKey::<32>::generate().expose(), &mut text);
-    text.into()
 }
 
 fn with_prefix(prefix: &str, value: &str) -> Option<SecretText> {
@@ -114,6 +104,21 @@ impl CsrfSecret {
 #[nutype(derive(Debug, Clone, AsRef, PartialEq))]
 pub struct CsrfToken(SecretText);
 
+/// The provider repeats it in its answer, which shows that the answer belongs to this sign-in.
+#[nutype(constructor(visibility = pub(crate)), derive(Debug, AsRef, PartialEq))]
+pub struct SignInNonce(SecretText);
+
+/// Shows the provider that whoever redeems the code also started the sign-in (PKCE, RFC 7636).
+#[nutype(constructor(visibility = pub(crate)), derive(Debug, AsRef))]
+pub struct PkceVerifier(SecretText);
+
+impl PkceVerifier {
+    /// The hash that the provider gets first, for the method `S256`.
+    pub fn challenge(&self) -> String {
+        URL_SAFE_NO_PAD.encode(Sha256::digest(self.as_ref().expose()))
+    }
+}
+
 /// Where to send the browser to sign in, and the token that ties the answer to that browser. It has no
 /// `Debug`, because the address has the state and the nonce of this sign-in.
 pub struct SignInStart {
@@ -135,17 +140,6 @@ impl AuthPruneCounts {
             .saturating_add(self.auth_transactions)
             .saturating_add(self.logout_token_jtis)
     }
-}
-
-/// Generate a 256-bit OS CSPRNG opaque token encoded as 43-char URL-safe unpadded base64.
-pub fn generate_random_token() -> String {
-    URL_SAFE_NO_PAD.encode(SecretKey::<32>::generate().expose())
-}
-
-/// Compute RFC 7636 PKCE `S256` code challenge (`BASE64URL(SHA256(verifier))`).
-pub fn compute_pkce_s256(verifier: &str) -> String {
-    let digest = Sha256::digest(verifier.as_bytes());
-    URL_SAFE_NO_PAD.encode(digest)
 }
 
 /// Encode an `(issuer, subject)` pair into an opaque base64url identity handle (`b64url(issuer|subject)`).
@@ -240,11 +234,7 @@ pub async fn begin_oidc_browser_tx(
     let doc = discover_oidc_provider(state, provider).await?;
 
     let tx_token = AuthTxToken::generate();
-    let upstream_state = generate_random_token();
-    let state_hash = TokenHash::of(&upstream_state);
-    let upstream_nonce = generate_random_token();
-    let upstream_code_verifier = generate_random_token();
-    let upstream_code_challenge = compute_pkce_s256(&upstream_code_verifier);
+    let upstream_state = SecretText::generate();
     let auth_tx_ttl = SignedDuration::try_from(AUTH_TX_TTL).unwrap_or(SignedDuration::MAX);
     let expires_at = Timestamp::now() + auth_tx_ttl;
 
@@ -253,9 +243,9 @@ pub async fn begin_oidc_browser_tx(
         tx_hash: tx_token.hash(),
         purpose,
         provider_id: provider.options.id.clone(),
-        state_hash,
-        nonce: upstream_nonce.clone(),
-        pkce_verifier: upstream_code_verifier,
+        state_hash: TokenHash::of(upstream_state.expose()),
+        nonce: SignInNonce::new(SecretText::generate()),
+        pkce_verifier: PkceVerifier::new(SecretText::generate()),
         return_to: safe_return,
         invite_token_hash,
         link_user_id,
@@ -271,9 +261,9 @@ pub async fn begin_oidc_browser_tx(
         state,
         &provider.options,
         &doc.authorization_endpoint,
-        &upstream_state,
-        &upstream_nonce,
-        &upstream_code_challenge,
+        upstream_state.expose(),
+        new_tx.nonce.as_ref().expose(),
+        &new_tx.pkce_verifier.challenge(),
         max_age,
     )?;
     Ok(SignInStart {
@@ -640,10 +630,6 @@ mod tests {
     fn a_session_token_shows_nothing_and_comes_back_from_the_cookie() -> Result<()> {
         let token = SessionToken::generate();
         let text = token.as_ref().expose();
-        assert_eq!(
-            text.len(),
-            WEB_SESSION_TOKEN_PREFIX.len() + RANDOM_TOKEN_CHARS
-        );
         assert!(!format!("{token:?}").contains(text));
         let cookie = SessionToken::from_cookie(&format!(" {text} ")).context("our own cookie")?;
         assert_eq!(cookie.hash(), token.hash());
@@ -685,5 +671,42 @@ mod tests {
         let text = format!("{session:?}");
         assert!(!text.contains("secret"), "{text}");
         Ok(())
+    }
+
+    #[test]
+    fn the_challenge_of_a_verifier_is_the_one_in_rfc_7636() {
+        let verifier = PkceVerifier::new("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk".into());
+        assert_eq!(
+            verifier.challenge(),
+            "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+        );
+    }
+
+    #[test]
+    fn identity_id_roundtrip() {
+        let encoded = encode_identity_id("https://auth.example.com/auth/v1", "user-sub-123");
+        assert_eq!(
+            decode_identity_id(&encoded),
+            Some((
+                "https://auth.example.com/auth/v1".to_string(),
+                "user-sub-123".to_string()
+            ))
+        );
+        assert!(decode_identity_id("not-valid-base64!!!").is_none());
+        assert!(decode_identity_id("").is_none());
+        assert!(
+            decode_identity_id(&encode_identity_id(
+                "https://auth.example.com/auth/v1",
+                "user-sub-123 "
+            ))
+            .is_none()
+        );
+        assert!(
+            decode_identity_id(&encode_identity_id(
+                "https://auth.example.com/auth/v1",
+                " user-sub-123"
+            ))
+            .is_none()
+        );
     }
 }
