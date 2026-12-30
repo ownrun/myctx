@@ -28,6 +28,7 @@ use crate::settings::ImapCursor;
 /// `async-imap` logs passwords and emails at trace level, so `log/max_level_debug` compiles that out.
 const _: () = assert!(!matches!(log::STATIC_MAX_LEVEL, log::LevelFilter::Trace));
 
+/// For all steps to a session together: the connection, TLS and the sign-in.
 const IMAP_CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 const IMAP_OP_TIMEOUT: Duration = Duration::from_secs(45);
 const IMAP_SESSION_TIMEOUT: Duration = FIND_NEW_TIMEOUT;
@@ -1278,14 +1279,16 @@ fn failure(reason: Reason, error: impl Into<anyhow::Error>) -> Failure {
     }
 }
 
-/// One step on the way to a session. `reason` is for a server that answers in time, but not with a yes.
+/// One step on the way to a session. `deadline` is the same for all of them. `reason` is for a server that answers in
+/// time, but not with a yes.
 async fn step<T, E: Into<anyhow::Error>>(
+    deadline: TokioInstant,
     reason: Reason,
     name: &str,
     failed: String,
     work: impl Future<Output = Result<T, E>>,
 ) -> Result<T, Failure> {
-    timeout(IMAP_CONNECT_TIMEOUT, work)
+    timeout_at(deadline, work)
         .await
         .map_err(|elapsed| {
             failure(
@@ -1301,6 +1304,7 @@ async fn connect_and_login(
     creds: &MailLogin,
     allowed_private_hosts: &[Host],
 ) -> Result<ImapSession, Failure> {
+    let deadline = TokioInstant::now() + IMAP_CONNECT_TIMEOUT;
     let host: Host = cfg
         .host
         .parse()
@@ -1325,6 +1329,7 @@ async fn connect_and_login(
         ImapTlsMode::Implicit => {
             let name = format!("TLS handshake with {}", cfg.host);
             let tls_stream = step(
+                deadline,
                 Reason::Tls,
                 &name,
                 format!("{name} failed"),
@@ -1338,6 +1343,7 @@ async fn connect_and_login(
             ));
             let name = "IMAP greeting";
             let greeting = step(
+                deadline,
                 Reason::Other,
                 name,
                 format!("{name} read failed"),
@@ -1352,6 +1358,7 @@ async fn connect_and_login(
             let mut plain_client = async_imap::Client::new(BoundedStream::new(tcp, 64 * 1024));
             let name = "IMAP STARTTLS greeting";
             let greeting = step(
+                deadline,
                 Reason::Tls,
                 name,
                 format!("{name} read failed"),
@@ -1362,6 +1369,7 @@ async fn connect_and_login(
                 .map_err(|error| failure(Reason::Tls, error))?;
 
             step(
+                deadline,
                 Reason::Tls,
                 "IMAP STARTTLS command",
                 "IMAP server rejected STARTTLS upgrade".into(),
@@ -1372,6 +1380,7 @@ async fn connect_and_login(
             let plain_tcp = plain_client.into_inner().inner;
             let name = format!("STARTTLS handshake with {}", cfg.host);
             let tls_stream = step(
+                deadline,
                 Reason::Tls,
                 &name,
                 format!("{name} failed"),
@@ -1383,19 +1392,16 @@ async fn connect_and_login(
         }
     };
 
-    timeout(
-        IMAP_CONNECT_TIMEOUT,
-        client.login(&creds.username, &creds.password),
-    )
-    .await
-    .context("IMAP LOGIN timed out")
-    .map_err(|error| failure(Reason::TimedOut, error))?
-    .map_err(|(err, _client)| {
-        failure(
-            Reason::LoginRefused,
-            login_refused(&err.to_string(), &creds.password),
-        )
-    })
+    timeout_at(deadline, client.login(&creds.username, &creds.password))
+        .await
+        .context("IMAP LOGIN timed out")
+        .map_err(|error| failure(Reason::TimedOut, error))?
+        .map_err(|(err, _client)| {
+            failure(
+                Reason::LoginRefused,
+                login_refused(&err.to_string(), &creds.password),
+            )
+        })
 }
 
 /// People see this text, so it must not repeat the password if the server did.
@@ -1461,6 +1467,26 @@ mod tests {
             matches!(err.error.downcast_ref(), Some(ConnectError::Tcp { .. })),
             "{err}"
         );
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn all_steps_share_one_time_limit() -> anyhow::Result<()> {
+        let start = TokioInstant::now();
+        let deadline = start + IMAP_CONNECT_TIMEOUT;
+        let slow = async {
+            tokio::time::sleep(IMAP_CONNECT_TIMEOUT / 2).await;
+            anyhow::Ok(())
+        };
+        let answered = step(deadline, Reason::Tls, "greeting", String::new(), slow).await;
+        assert!(answered.is_ok());
+        let silent = std::future::pending::<anyhow::Result<()>>();
+        let Err(late) = step(deadline, Reason::Tls, "sign-in", String::new(), silent).await else {
+            anyhow::bail!("nobody answers");
+        };
+        assert!(matches!(late.reason, Reason::TimedOut));
+        assert_eq!(late.to_string(), "sign-in timed out");
+        assert_eq!(start.elapsed().as_secs(), IMAP_CONNECT_TIMEOUT.as_secs());
         Ok(())
     }
 
