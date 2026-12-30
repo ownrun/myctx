@@ -4,6 +4,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use anyhow::{Context as _, Result};
+use axum::extract::{Query, Request};
+use axum::middleware::{Next, from_fn};
+use axum::response::IntoResponse as _;
 use axum::routing::{get, post};
 use axum::{Form, Json, Router};
 use http::{HeaderMap, StatusCode, header};
@@ -21,23 +24,20 @@ use myctx_plugin_imap::{
     FetchedMessage, FetchedSingleMessage, FolderFetchResult, ImapCursor, ImapSearchHit,
     ImapSearchRequest, ImapSearchResult, ImapTransport, MailPlugin,
 };
-use myctx_plugin_paperless::{
-    PaperlessDocumentDetail, PaperlessDocumentSummary, PaperlessDownloadedPdf, PaperlessListResult,
-    PaperlessPlace, PaperlessPlugin, PaperlessTestResult, PaperlessTransport,
-};
+use myctx_plugin_paperless::PaperlessPlugin;
 use myctx_types::{
     BoxFuture, ImapFolder, ImapMessageFetchRef, ImapUid, ImapUidValidity, MailLogin, MailSettings,
-    PaperlessDocId, PaperlessLogin, PaperlessSettings, PluginKind, ValidationError,
+    PluginKind, ValidationError,
 };
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::sync::{Mutex, Notify};
 
-/// The plugins of the server, without a network.
+/// The plugins of the server. Only Paperless uses the network: see [`start_paperless`].
 pub fn mock_plugins() -> Plugins {
     Plugins::new([
         Arc::new(MailPlugin::new(Arc::new(MockImapTransport))) as _,
-        Arc::new(PaperlessPlugin::new(Arc::new(MockPaperlessTransport))) as _,
+        Arc::new(PaperlessPlugin) as _,
         Arc::new(MockBitwarden(BitwardenPlugin)) as _,
     ])
 }
@@ -306,7 +306,7 @@ pub fn ed25519_test_key(seed: [u8; 32], kid: &str) -> Result<(EncodingKey, Jwk)>
     Ok((enc, jwk))
 }
 
-/// The tests count these events, because each call opens one connection.
+/// The tests count these events. Each call to a mailbox opens one connection, and Paperless gets several requests.
 fn connects() {
     tracing::debug!(target: "mock::connection", "connected");
 }
@@ -648,124 +648,69 @@ impl ImapTransport for MockImapTransport {
     }
 }
 
-pub struct MockPaperlessTransport;
-
-fn check_paperless_token(creds: &PaperlessLogin) -> Result<(), PluginError> {
-    connects();
-    if creds.api_token != "pl-test-token-secret" {
-        return Err(PluginError::unavailable(
-            Reason::LoginRefused,
-            "Invalid Paperless API token.",
-        ));
-    }
-    Ok(())
-}
-
-fn check_paperless_doc_id(doc_id: PaperlessDocId) -> Result<(), PluginError> {
-    if doc_id.get() != 418 {
-        return Err(PluginError::NotFound);
-    }
-    Ok(())
-}
-
-fn mock_paperless_doc_id() -> Result<PaperlessDocId, PluginError> {
-    PaperlessDocId::try_new(418).map_err(|err| PluginError::Other(err.into()))
-}
-
-impl PaperlessTransport for MockPaperlessTransport {
-    fn test_connection<'a>(
-        &'a self,
-        _cfg: &'a PaperlessSettings,
-        creds: &'a PaperlessLogin,
-        _allowed_private_hosts: &'a [Host],
-    ) -> BoxFuture<'a, Result<PaperlessTestResult, PluginError>> {
-        Box::pin(async move {
-            check_paperless_token(creds)?;
-            Ok(PaperlessTestResult {
-                document_count: 1,
-                tags: vec!["housing".to_string(), "lease".to_string()],
-            })
-        })
-    }
-
-    fn list_documents<'a>(
-        &'a self,
-        _cfg: &'a PaperlessSettings,
-        creds: &'a PaperlessLogin,
-        query: Option<&'a str>,
-        place: PaperlessPlace,
-        _allowed_private_hosts: &'a [Host],
-    ) -> BoxFuture<'a, Result<PaperlessListResult, PluginError>> {
-        Box::pin(async move {
-            check_paperless_token(creds)?;
-            let title = "2026 Lease Agreement";
-            let matches = query.is_none_or(|q| {
-                let ql = q.to_ascii_lowercase();
-                title.to_ascii_lowercase().contains(&ql)
-                    || "oakwood realty".contains(&ql)
-                    || "lease".contains(&ql)
-            });
-            let mut documents = Vec::new();
-            if matches && place.size > 0 {
-                documents.push(PaperlessDocumentSummary {
-                    doc_id: mock_paperless_doc_id()?,
-                    title: title.to_string(),
-                    correspondent: Some("Oakwood Realty".to_string()),
-                    document_type: Some("Contract".to_string()),
-                    tags: vec!["housing".to_string(), "lease".to_string()],
-                    created: "2026-12-10T09:00:00Z".parse().ok(),
-                    archive_serial_number: Some(42),
-                    original_file_name: Some("lease-2026.pdf".to_string()),
-                });
+/// Starts a Paperless-ngx server with one document and returns its address.
+pub async fn start_paperless() -> Result<String> {
+    let lease = json!({
+        "id": 418, "title": "2026 Lease Agreement", "correspondent": 1, "document_type": 1,
+        "tags": [1, 2], "created": "2026-12-10T09:00:00Z", "archive_serial_number": 42,
+        "original_file_name": "lease-2026.pdf",
+        "content": "Signed 2026 lease agreement for 123 Main St. Monthly rent $2,500."
+    });
+    let list = lease.clone();
+    let names = |names: &[&str]| {
+        let names: Vec<_> = (1..)
+            .zip(names)
+            .map(|(id, name)| json!({ "id": id, "name": name }))
+            .collect();
+        let page = json!({ "count": names.len(), "next": null, "results": names });
+        get(async move || Json(page))
+    };
+    let app = Router::new()
+        .route(
+            "/api/documents/",
+            get(async move |Query(asked): Query<HashMap<String, String>>| {
+                let text = asked.get("query").map(|text| text.to_ascii_lowercase());
+                let has_text =
+                    text.is_none_or(|text| "2026 lease agreement, oakwood realty".contains(&text));
+                let has_tag = asked
+                    .get("tags__id__in")
+                    .is_none_or(|ids| ids.split(',').any(|id| matches!(id, "1" | "2")));
+                let found: Vec<_> = (has_text && has_tag).then_some(list).into_iter().collect();
+                Json(json!({ "count": found.len(), "next": null, "results": found }))
+            }),
+        )
+        .route("/api/documents/418/", get(async move || Json(lease)))
+        .route(
+            "/api/documents/418/download/",
+            get(async || {
+                (
+                    [(
+                        header::CONTENT_DISPOSITION,
+                        r#"attachment; filename="lease-2026.pdf""#,
+                    )],
+                    "%PDF-1.4\n%mock-paperless-lease-418\n%%EOF\n",
+                )
+            }),
+        )
+        .route("/api/correspondents/", names(&["Oakwood Realty"]))
+        .route("/api/document_types/", names(&["Contract"]))
+        .route("/api/tags/", names(&["housing", "lease"]))
+        .layer(from_fn(async |request: Request, next: Next| {
+            connects();
+            let sent = request.headers().get(header::AUTHORIZATION);
+            if sent.is_none_or(|sent| sent != "Token pl-test-token-secret") {
+                return StatusCode::UNAUTHORIZED.into_response();
             }
-            Ok(PaperlessListResult {
-                has_more: false,
-                documents,
-            })
-        })
-    }
-
-    fn get_document<'a>(
-        &'a self,
-        _cfg: &'a PaperlessSettings,
-        creds: &'a PaperlessLogin,
-        doc_id: PaperlessDocId,
-        _allowed_private_hosts: &'a [Host],
-    ) -> BoxFuture<'a, Result<PaperlessDocumentDetail, PluginError>> {
-        Box::pin(async move {
-            check_paperless_token(creds)?;
-            check_paperless_doc_id(doc_id)?;
-            Ok(PaperlessDocumentDetail {
-                doc_id: mock_paperless_doc_id()?,
-                title: "2026 Lease Agreement".to_string(),
-                content: "Signed 2026 lease agreement for 123 Main St. Monthly rent $2,500."
-                    .to_string(),
-                correspondent: Some("Oakwood Realty".to_string()),
-                document_type: Some("Contract".to_string()),
-                tags: vec!["housing".to_string(), "lease".to_string()],
-                created: "2026-12-10T09:00:00Z".parse().ok(),
-                archive_serial_number: Some(42),
-                original_file_name: Some("lease-2026.pdf".to_string()),
-            })
-        })
-    }
-
-    fn download_document_pdf<'a>(
-        &'a self,
-        _cfg: &'a PaperlessSettings,
-        creds: &'a PaperlessLogin,
-        doc_id: PaperlessDocId,
-        _allowed_private_hosts: &'a [Host],
-    ) -> BoxFuture<'a, Result<PaperlessDownloadedPdf, PluginError>> {
-        Box::pin(async move {
-            check_paperless_token(creds)?;
-            check_paperless_doc_id(doc_id)?;
-            Ok(PaperlessDownloadedPdf {
-                filename: "lease-2026.pdf".to_string(),
-                bytes: b"%PDF-1.4\n%mock-paperless-lease-418\n%%EOF\n".to_vec(),
-            })
-        })
-    }
+            next.run(request).await
+        }));
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let address = format!("http://{}", listener.local_addr()?);
+    tokio::spawn(async move {
+        if let Err(error) = axum::serve(listener, app).await {
+            tracing::error!(%error, "the Paperless server for the tests failed");
+        }
+    });
+    Ok(address)
 }
 
 pub struct MockRauthyIdentity {

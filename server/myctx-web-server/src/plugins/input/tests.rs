@@ -3,7 +3,8 @@ use std::time::Duration;
 use anyhow::Context as _;
 use myctx_types::{
     AuditReason, EmailImportStatus, ImapFolder, ImapTlsMode, MailLogin, MailPassword, MailSettings,
-    PaperlessLogin, PaperlessSettings, PluginName, RecordUuid, SenderRule, SyncMode,
+    PaperlessLogin, PaperlessSettings, PaperlessToken, PluginName, RecordUuid, SenderRule,
+    SyncMode,
 };
 
 use super::*;
@@ -72,7 +73,7 @@ fn paperless(api_token: &str) -> anyhow::Result<PluginPayload> {
                 sync_mode: SyncMode::Manual,
             },
             login: PaperlessLogin {
-                api_token: api_token.to_string(),
+                api_token: PaperlessToken::new(api_token.into()),
             },
         },
     })

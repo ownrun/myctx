@@ -81,7 +81,7 @@ pub async fn work_for_plugins(env: &TestServer) -> Result<()> {
         Ok(json_str(&created["plugin"], "id")?.to_owned())
     };
     let mailbox = plugin(mail_payload("Mail", "super-secret-app-pw", "auto")).await?;
-    let scans = plugin(paperless_payload("Scans")).await?;
+    let scans = plugin(paperless_payload(env, "Scans")).await?;
 
     let search = "/api/plugins/items/search";
     let listed = alice.post_json(search, json!({}), StatusCode::OK).await?;
@@ -97,9 +97,10 @@ pub async fn work_for_plugins(env: &TestServer) -> Result<()> {
     let item = |uid: u32| json!({ "item": mail(&mailbox, uid) });
     let items = |uids: &[u32]| json!({ "items": mails(&mailbox, uids) });
     let scan = lease(&scans);
-    // The most connections and queries of each request. Raise a number only for work that people need.
+    // The most connections and queries of each request. Raise a number only for work that people need. For Paperless,
+    // each request to it counts: the document, its correspondent, its type, its tags, and the PDF.
     let requests = [
-        ("search", json!({ "refresh": true }), (2, 11)),
+        ("search", json!({ "refresh": true }), (5, 11)),
         ("search", json!({}), (0, 11)),
         (
             "search",
@@ -118,10 +119,10 @@ pub async fn work_for_plugins(env: &TestServer) -> Result<()> {
         ("import", items(&[207]), (1, 11)),
         ("import", items(&[202, 203]), (1, 27)),
         ("import", items(&[202, 203, 204]), (1, 32)),
-        ("preview", json!({ "item": scan }), (1, 14)),
+        ("preview", json!({ "item": scan }), (4, 14)),
         ("dismiss", json!({ "items": [scan] }), (0, 15)),
-        ("import", json!({ "items": [scan] }), (2, 25)),
-        ("import", json!({ "items": [scan] }), (1, 11)),
+        ("import", json!({ "items": [scan] }), (5, 25)),
+        ("import", json!({ "items": [scan] }), (4, 11)),
     ];
     for (path, body, limit) in requests {
         work.take();

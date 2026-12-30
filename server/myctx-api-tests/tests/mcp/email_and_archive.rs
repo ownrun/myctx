@@ -19,8 +19,8 @@ fn manual_imap_payload(name: &str, default_tags: &[&str]) -> Value {
 }
 
 /// Only links to the documents, without a copy of the PDF.
-fn paperless_links(name: &str) -> Value {
-    let mut payload = paperless_payload(name);
+fn paperless_links(env: &TestServer, name: &str) -> Value {
+    let mut payload = paperless_payload(env, name);
     payload["system"]["paperless"]["settings"]["save_pdf"] = json!(false);
     payload
 }
@@ -438,7 +438,7 @@ pub async fn on_demand_email(
     let pl_created = alice_web
         .post_json(
             "/api/plugins",
-            paperless_links("Home Paperless"),
+            paperless_links(env, "Home Paperless"),
             StatusCode::CREATED,
         )
         .await?;
@@ -561,7 +561,7 @@ pub async fn on_demand_email(
     let links_only = alice_web
         .post_json(
             "/api/plugins",
-            paperless_links("Paperless links"),
+            paperless_links(env, "Paperless links"),
             StatusCode::CREATED,
         )
         .await?;

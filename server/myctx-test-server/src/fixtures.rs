@@ -46,7 +46,7 @@ use url::Url;
 use uuid::Uuid;
 
 pub use crate::client::{RECORD_ACCESS, WebClient, named, shown};
-use crate::mocks::{MockRauthy, mock_plugins};
+use crate::mocks::{MockRauthy, mock_plugins, start_paperless};
 
 pub const FULL_MCP_SCOPES: &str = "context:read context:write sharing:write vault:read vault:write";
 pub const NO_VAULT_MCP_SCOPES: &str = "context:read context:write sharing:write";
@@ -249,6 +249,7 @@ pub struct TestServer {
     embedding_work: Mutex<tokio::sync::watch::Receiver<()>>,
     pub oauth: Arc<OAuthState>,
     pub rauthy: MockRauthy,
+    pub paperless_url: String,
     pub files: Arc<FilesState>,
     pub blobs: Arc<dyn BlobStore>,
     pub http: Client,
@@ -314,6 +315,7 @@ impl TestServer {
         let context_url = db.owner_url.clone();
 
         let rauthy = MockRauthy::start().await?;
+        let paperless_url = start_paperless().await?;
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let bind_addr = listener.local_addr()?;
         let base_url = format!("http://{bind_addr}");
@@ -360,6 +362,7 @@ enabled = true
 poll_tick = "1m"
 default_poll_interval = "5m"
 max_initial_messages = 25
+allowed_private_hosts = ["127.0.0.1"]
 
 {extra_config}
 "#,
@@ -413,6 +416,7 @@ max_initial_messages = 25
                 pools,
                 oauth,
                 rauthy,
+                paperless_url,
                 files,
                 blobs,
                 http,
