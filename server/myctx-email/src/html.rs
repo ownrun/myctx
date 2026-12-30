@@ -142,6 +142,7 @@ pub fn normalize_single_line(raw: &str) -> String {
     cleaned.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// The text on one line, without control characters, and not longer than `max_chars`.
 pub fn clean_single_line(raw: &str, max_chars: usize) -> String {
     normalize_single_line(raw).chars().take(max_chars).collect()
 }

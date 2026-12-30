@@ -2,19 +2,16 @@
 //!
 //! Never knows: The network, the database, where a message comes from or what becomes of it.
 //!
-//! Turns the raw bytes of a message into plain values, so reading a strange email cannot load anything.
+//! [`Email`] reads a whole message, and [`Headers`] also only its headers, as a list of mails has them. Both turn bytes
+//! into plain values, so reading a strange email cannot load anything.
+//!
+//! Strangers write emails, so nothing here is checked: anybody can write any sender, and the type and name of an
+//! attachment can be wrong. The caller decides which attachments it takes, and how large they may be.
 
 mod headers;
 mod html;
 mod message;
 
-pub use headers::{
-    normalize_message_id_token, normalize_thread_subject, short_sender_name,
-    strip_subject_prefixes_preserve_case, subject_has_reply_or_forward_prefix,
-};
+pub use headers::{Address, Headers, MessageId, MessageIdError};
 pub use html::clean_single_line;
-pub use message::{
-    AttachmentSelection, EmailAttachment, EmailAttachmentMeta, EmailHeaderPreview,
-    ParseEmailWithSelectionError, ParsedEmail, parse_rfc5322, parse_rfc5322_header_preview,
-    parse_rfc5322_with_selection, parse_rfc5322_with_summary,
-};
+pub use message::{Attachment, Email};

@@ -3201,8 +3201,8 @@ dependencies = [
  "html-escape 0.3.1",
  "jiff",
  "mail-parser",
- "myctx-types",
- "thiserror 2.0.24",
+ "nutype",
+ "rstest",
 ]
 
 [[package]]
