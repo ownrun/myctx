@@ -488,17 +488,21 @@ async fn a_footer_that_comes_too_slowly_does_not_end_the_upload() -> Result<()> 
     let stored = uploads.finish(&saved, &parts).await?;
     assert!(matches!(stored, FinishedUpload::Stored { .. }));
 
+    let usual = uploads.store.options().connection.request_timeout;
     uploads
-        .reopen(|options| options.connection.request_timeout = Duration::from_millis(300))
+        .reopen(|options| options.connection.request_timeout = Duration::from_secs(1))
         .await?;
     uploads.mock.set_drip_bodies(true);
     let unchecked = uploads.finish(&saved, &parts).await?;
     assert!(
-        matches!(unchecked, FinishedUpload::Unchecked(_)),
+        matches!(&unchecked, FinishedUpload::Unchecked(reason) if reason.contains("did not arrive within")),
         "{unchecked:?}"
     );
 
     uploads.mock.set_drip_bodies(false);
+    uploads
+        .reopen(|options| options.connection.request_timeout = usual)
+        .await?;
     let stored = uploads.finish(&saved, &parts).await?;
     assert!(matches!(stored, FinishedUpload::Stored { .. }));
     Ok(())
