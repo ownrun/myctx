@@ -143,9 +143,9 @@ fn check_status(status: StatusCode) -> Result<(), PluginError> {
             Reason::Redirected,
             "Paperless-ngx server returned an HTTP redirect; configure the final canonical server URL directly.",
         )),
-        // The token is valid, but its user lacks a right, for example to see tags.
+        // Paperless-ngx answers a wrong token with 401. This is a user without a right, for example to see tags, or a proxy.
         StatusCode::FORBIDDEN => Err(PluginError::Refused(format!(
-            "Paperless-ngx does not show this to the user of the API token (HTTP {code}). Change the rights of that user there, or enter the token of another user in Settings."
+            "Paperless-ngx or a proxy in front of it does not allow this (HTTP {code}). Check the rights of the user of the API token, and the proxy if there is one."
         ))),
         StatusCode::UNAUTHORIZED => Err(PluginError::unavailable(
             Reason::LoginRefused,
@@ -260,7 +260,7 @@ mod tests {
         assert!(
             PaperlessPlugin
                 .explain(&refused)
-                .contains("rights of that user")
+                .contains("the proxy if there is one")
         );
         Ok(())
     }
@@ -274,9 +274,9 @@ mod tests {
         .await?;
         assert_eq!(server.json("documents/", &[]).await?.len(), MAX_JSON_BYTES);
         let refused = server.json("tags/", &[]).await;
-        assert_eq!(
-            refused.map_err(|error| error.to_string()),
-            Err("The answer of Paperless-ngx is larger than 4 MiB.".to_owned())
+        assert!(
+            matches!(&refused, Err(PluginError::TooLarge(text)) if text.contains("larger than 4 MiB")),
+            "{refused:?}"
         );
         Ok(())
     }
@@ -299,9 +299,9 @@ mod tests {
         let refused = server.pdf(PaperlessDocId::try_new(419)?, 8).await;
         assert!(matches!(refused, Err(PluginError::WrongFile(_))));
         let refused = server.pdf(PaperlessDocId::try_new(418)?, 7).await;
-        assert_eq!(
-            refused.map_err(|error| error.to_string()),
-            Err("The PDF is larger than 7 bytes. Import the document without it.".to_owned())
+        assert!(
+            matches!(&refused, Err(PluginError::TooLarge(text)) if text.contains("larger than 7 bytes")),
+            "{refused:?}"
         );
         Ok(())
     }

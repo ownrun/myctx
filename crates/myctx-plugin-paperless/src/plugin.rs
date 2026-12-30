@@ -108,7 +108,7 @@ impl Plugin for PaperlessPlugin {
                 "Check the URL and the API token of Paperless-ngx in Settings. The URL must start with https, unless the server allows its private host. If you change the URL, enter the API token again."
             }
             PluginError::Refused(_) => {
-                "Paperless-ngx does not show this to the user of the API token. Change the rights of that user there, or enter the token of another user in Settings."
+                "Paperless-ngx or a proxy in front of it does not allow this. Check the rights of the user of the API token, and the proxy if there is one."
             }
             PluginError::Validation(_)
             | PluginError::NotFound
@@ -432,6 +432,21 @@ mod tests {
         };
         let pdf = ("lease.tiff.pdf".to_owned(), b"%PDF-1.7".to_vec());
         assert_eq!(download.await?, pdf);
+
+        // The limit for files counts, and not the one for items.
+        let small = Connection {
+            limits: &Limits {
+                max_file_bytes: 7,
+                ..connection.limits.clone()
+            },
+            ..connection
+        };
+        let mut draft = PaperlessPlugin.fetch(&small, &asked, &with_pdf).await?;
+        let file = draft.files.pop().context("no file")?;
+        let Content::Download(download) = file.content else {
+            anyhow::bail!("expected a download");
+        };
+        assert!(matches!(download.await, Err(PluginError::TooLarge(_))));
 
         let mut link = PaperlessPlugin.fetch(&connection, &asked, &without).await?;
         let file = link.files.pop().context("no file")?;
