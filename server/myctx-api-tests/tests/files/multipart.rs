@@ -2549,6 +2549,28 @@ async fn lease_recovery(env: &TestServer, fixture: UploadFixture) -> Result<()> 
             .await?;
     assert_eq!(r1_status_after_def, "abort_requested");
 
+    // The sweeper keeps an upload that S3 refuses, but only until the upload expires.
+    for (expires, expected) in [("1 hour", "completing"), ("-1 hour", "aborted")] {
+        sqlx::query(
+            "UPDATE mcp.blob_uploads
+             SET status = 'completing', updated_at = now() - interval '20 minutes',
+                 expires_at = now() + $2::interval
+             WHERE id = $1",
+        )
+        .bind(up_r1)
+        .bind(expires)
+        .execute(&env.ephemeral_admin_pool)
+        .await?;
+        mock_s3.inject_next_error(StatusCode::FORBIDDEN, "AccessDenied", "key revoked");
+        srv.transfers.run_sweeper_once().await?;
+        let status: String =
+            sqlx::query_scalar("SELECT status FROM mcp.blob_uploads WHERE id = $1")
+                .bind(up_r1)
+                .fetch_one(&env.ephemeral_admin_pool)
+                .await?;
+        assert_eq!(status, expected);
+    }
+
     // R2 (P1-2a): Dropped handler future releases fenced lease immediately via RAII LeaseGuard.
     let init_r2: Value = env
         .http

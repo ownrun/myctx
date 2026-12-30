@@ -44,6 +44,7 @@ const MIN_STREAMING_UPLOAD_TIMEOUT: Duration = Duration::from_secs(360);
 #[derive(Clone)]
 pub struct S3Client {
     http: reqwest::Client,
+    streaming_upload_http: reqwest::Client,
     endpoint_url: Url,
     region: String,
     bucket: String,
@@ -71,17 +72,24 @@ impl S3Client {
     pub fn new(connection: &S3Connection, credentials: &S3Credentials) -> Result<Self, S3Error> {
         let request_timeout = connection.request_timeout;
         let streaming_upload_timeout = request_timeout.max(MIN_STREAMING_UPLOAD_TIMEOUT);
-        let http = reqwest::Client::builder()
-            .connect_timeout(connection.connect_timeout)
+        let builder = || {
+            reqwest::Client::builder()
+                .connect_timeout(connection.connect_timeout)
+                .redirect(reqwest::redirect::Policy::none())
+        };
+        // `read_timeout` also runs while a body is sent. It would end a streamed part of a person
+        // with a slow connection long before `streaming_upload_timeout`.
+        let streaming_upload_http = builder().build()?;
+        let http = builder()
             // Use `read_timeout` (per-chunk idle timeout) on the shared client so large streaming
             // `GetObject` downloads are never cut off at `request_timeout`; bounded control
             // operations still enforce a total per-request `.timeout(self.request_timeout)`.
             .read_timeout(request_timeout)
-            .redirect(reqwest::redirect::Policy::none())
             .build()?;
 
         Ok(Self {
             http,
+            streaming_upload_http,
             endpoint_url: connection.endpoint.clone(),
             region: connection.region.as_str().to_string(),
             bucket: connection.bucket.as_str().to_string(),
@@ -771,7 +779,7 @@ impl S3Client {
             extra_headers,
             SignableBody::UnsignedPayload,
         )?;
-        self.http
+        self.streaming_upload_http
             .request(method, &url)
             .headers(header_map)
             .timeout(self.streaming_upload_timeout())
@@ -946,9 +954,17 @@ async fn parse_error_response(
     body_timeout: Duration,
 ) -> S3Error {
     let retry_after = parse_retry_after(resp.headers());
-    let body = read_bounded_xml_body(resp, body_timeout)
-        .await
-        .unwrap_or_default();
+    let body = match read_bounded_xml_body(resp, body_timeout).await {
+        Ok(body) => body,
+        Err(err) => {
+            tracing::warn!(
+                %status,
+                error = %format!("{:#}", anyhow::Error::from(err)),
+                "failed to read why S3 refused a request"
+            );
+            String::new()
+        }
+    };
     if let Some(err) = try_parse_s3_xml_error(&body, status, retry_after) {
         if status == StatusCode::NOT_FOUND
             && let Some(k) = key
