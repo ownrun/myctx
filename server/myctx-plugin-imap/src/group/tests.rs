@@ -243,7 +243,6 @@ fn union_find_groups_multi_reply_chains_and_subject_fallbacks() -> Result<()> {
     Ok(())
 }
 
-/// Some programs write `References` without brackets.
 /// How many mails each row of the list has. Each mail is only its headers, and none has a subject.
 fn row_sizes(mails: &[String]) -> Result<Vec<usize>> {
     let mailbox = PluginUuid::now_v7();
@@ -270,6 +269,7 @@ fn ids_connect_messages() -> Result<()> {
     let long = format!("{}@example.com", "a".repeat(200));
     let many: String = (0..20).map(|n| format!("visit-{n}@example.com ")).collect();
     let cases = [
+        // Some programs write `References` without brackets.
         (
             "<b@example.com>".to_owned(),
             "a@example.com B@example.com".to_owned(),
