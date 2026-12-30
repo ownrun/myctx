@@ -3,7 +3,6 @@ use std::collections::HashMap;
 
 use jiff::Timestamp;
 use myctx_caller::{Caller, ErrorCode, ServiceError};
-use myctx_db::keys::sealed;
 use myctx_db::tx::UserTx;
 use myctx_db::{
     RowEntityUuid, RowTimestamp, RowValidated, SealedValue, collect_entity_uuids, from_sqlx,
@@ -197,7 +196,7 @@ pub async fn read_approved(
                 };
                 Ok::<_, ServiceError>(SealedApprovedRecord {
                     record,
-                    sealed: sealed(&row)?,
+                    sealed: row.opt_sealed("sealed")?,
                 })
             })
             .transpose()?;

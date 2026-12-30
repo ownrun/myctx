@@ -133,7 +133,7 @@ impl Keys {
         record: RecordUuid,
         row: &PgRow,
     ) -> Result<Option<RecordText>, ServiceError> {
-        match sealed(row)? {
+        match row.opt_sealed("sealed")? {
             Some(sealed) => self.open_text(record, &sealed).map(Some),
             None => row.opt_validated("body"),
         }
@@ -148,7 +148,7 @@ impl Keys {
         offset: i32,
         max: i32,
     ) -> Result<(RecordText, i32), ServiceError> {
-        let Some(sealed) = sealed(row)? else {
+        let Some(sealed) = row.opt_sealed("sealed")? else {
             return Ok((
                 row.validated("body")?,
                 row.try_get("body_total_chars").map_err(from_sqlx)?,
@@ -162,14 +162,6 @@ impl Keys {
 
 fn failed(err: impl Into<anyhow::Error>) -> ServiceError {
     ServiceError::Internal(err.into())
-}
-
-/// The column `sealed` of a row.
-pub fn sealed(row: &PgRow) -> Result<Option<SealedValue>, ServiceError> {
-    row.try_get::<Option<Vec<u8>>, _>("sealed")
-        .map_err(from_sqlx)?
-        .map(|bytes| SealedValue::try_new(bytes).map_err(|err| ServiceError::Internal(err.into())))
-        .transpose()
 }
 
 #[cfg(test)]

@@ -10,7 +10,6 @@ use myctx_access::approvals::{ApprovedRecord, log_opened};
 use myctx_access::rights::RecordChange;
 use myctx_access::sharing::{FileLeftOut, RecordName};
 use myctx_caller::{Caller, ErrorCode, ServiceError};
-use myctx_db::keys::sealed;
 use myctx_db::tx::UserTx;
 use myctx_db::{Keys, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx, to_raw_uuids};
 use myctx_types::{
@@ -229,7 +228,7 @@ pub async fn load_file_in_tx(
         return Ok(None);
     };
     let mut file = map_file(&row)?;
-    if let (Some(contents), Some(sealed)) = (&mut file.contents, sealed(&row)?) {
+    if let (Some(contents), Some(sealed)) = (&mut file.contents, row.opt_sealed("sealed")?) {
         contents.description = keys.open_text(file.id, &sealed)?;
     }
     if version.is_some() && file.contents.is_none() && may_read(tx, file.id).await? {

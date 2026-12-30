@@ -5,7 +5,6 @@ use myctx_blobs::options::S3StoreOptions;
 use myctx_blobs::uploads::{CompletedPart, MultipartFraming, PartUpload, SavedUpload};
 use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_db::db::DbPools;
-use myctx_db::keys::sealed;
 use myctx_db::tx::{SystemTx, UserTx};
 use myctx_db::{RowEntityUuid, RowTimestamp, RowValidated, SealedValue, from_sqlx};
 use myctx_records::files::place::UploadPlace;
@@ -354,7 +353,7 @@ pub fn parse_session_row(row: &sqlx::postgres::PgRow) -> Result<UploadSessionRow
         s3_etag: row.get("s3_etag"),
         filename: row.get("filename"),
         description: row.validated("description")?,
-        sealed_description: sealed(row)?,
+        sealed_description: row.opt_sealed("sealed")?,
         declared_mime_type: row.get("declared_mime_type"),
         resolved_mime_type: row.get("resolved_mime_type"),
         reason: row.get("reason"),

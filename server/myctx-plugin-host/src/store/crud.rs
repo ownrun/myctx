@@ -22,11 +22,6 @@ pub const MAX_ERROR_BACKOFF: Duration = Duration::from_secs(21_600);
 /// Advisory xact lock namespace salt for per-user plugin quota serialization (`"lcsq"`).
 const PLUGIN_QUOTA_LOCK_SALT: i64 = 0x6c63_7371;
 
-fn login(row: &sqlx::postgres::PgRow) -> Result<SealedValue, ServiceError> {
-    SealedValue::try_new(row.try_get::<Vec<u8>, _>("login").map_err(from_sqlx)?)
-        .map_err(|e| ServiceError::Internal(e.into()))
-}
-
 /// Parse a row with every column of `ingest.plugins`.
 pub fn parse_plugin_row(
     systems: &Plugins,
@@ -42,7 +37,7 @@ pub fn parse_plugin_row(
         name: row.validated("name")?,
         kind,
         settings,
-        login: login(row)?,
+        login: row.sealed("login")?,
         enabled: row.get("enabled"),
         last_sync_at: row.opt_timestamp("last_sync_at"),
         last_success_at: row.opt_timestamp("last_success_at"),
@@ -373,7 +368,7 @@ pub async fn update_plugin_tx(
     }
 
     let system = systems.get(kind)?;
-    let existing_login = login(&existing_row)?;
+    let existing_login = existing_row.sealed("login")?;
     let previous = match system.read_settings(existing_row.get("config")) {
         Ok(previous) => Some(previous),
         Err(error) => {
