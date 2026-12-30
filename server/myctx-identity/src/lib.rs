@@ -18,7 +18,7 @@ pub use broker::{
     probe_oidc_provider_discovery_and_jwks,
 };
 use myctx_db::db::DbPools;
-pub use tokens::{AuthTxToken, CsrfSecret, CsrfToken, SessionToken};
+pub use tokens::{AuthTxToken, CsrfSecret, CsrfToken, InviteToken, SessionToken};
 
 /// What people see of their own sign-ins: accounts, sessions and the log. It cannot sign anybody in or out.
 ///

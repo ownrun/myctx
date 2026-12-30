@@ -1,12 +1,12 @@
-use std::fmt;
-
 use jiff::Timestamp;
 use jiff::civil::Date;
 use myctx_caller::{ErrorCode, ServiceError};
+use myctx_secret::SecretText;
 use myctx_types::{
     EmailImportStatus, ExternalKey, ImportEmailStatus, PluginItem, PluginKind, PluginName,
     PluginStatusFilter, PluginUuid, RecordUuid, SyncMode, SyncPart,
 };
+use nutype::nutype;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use strum::IntoStaticStr;
@@ -283,30 +283,18 @@ pub struct ManagePluginInput {
     pub items: Option<Vec<String>>,
 }
 
-#[derive(Serialize)]
+/// It has the token of a draft.
+#[nutype(derive(Debug, AsRef))]
+pub struct SetupUrl(SecretText);
+
+#[derive(Debug, Serialize)]
 pub struct ManagePluginSetupLinkOutput {
     pub action: &'static str,
-    pub url: String,
+    #[serde(serialize_with = "myctx_secret::expose_in_json")]
+    pub url: SetupUrl,
     pub expires_at: Timestamp,
     pub mode: &'static str,
     pub instructions: String,
-}
-
-/// Leaves out the link, because it has a token.
-impl fmt::Debug for ManagePluginSetupLinkOutput {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ManagePluginSetupLinkOutput")
-            .field("action", &self.action)
-            .field("expires_at", &self.expires_at)
-            .field("mode", &self.mode)
-            .finish_non_exhaustive()
-    }
-}
-
-impl fmt::Display for ManagePluginSetupLinkOutput {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Debug::fmt(self, f)
-    }
 }
 
 /// The connection works.
@@ -398,15 +386,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn no_text_shows_a_setup_link() {
+    fn only_the_answer_shows_a_setup_link() -> anyhow::Result<()> {
         let output = ManagePluginSetupLinkOutput {
             action: "create_setup_link",
-            url: "https://example.com/setup/secret".to_owned(),
+            url: SetupUrl::new("https://example.com/?draft=secret".into()),
             expires_at: Timestamp::UNIX_EPOCH,
             mode: "create",
-            instructions: "Open https://example.com/setup/secret".to_owned(),
+            instructions: "Share this link with the user.".to_owned(),
         };
-        let text = format!("{output:?} {output}");
+        let text = format!("{output:?}");
         assert!(!text.contains("secret"), "{text}");
+        let json = serde_json::to_value(&output)?;
+        assert_eq!(json["url"], "https://example.com/?draft=secret");
+        Ok(())
     }
 }

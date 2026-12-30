@@ -9,7 +9,7 @@ use rmcp::model::CallToolResult;
 
 use crate::schema::access::sharing::CannotSeeOutput;
 use crate::schema::transfers::{
-    CreateUploadLinkInput, CreateUploadLinkOutput, UploadFileInput, UploadFileOutput,
+    CreateUploadLinkInput, CreateUploadLinkOutput, UploadFileInput, UploadFileOutput, UploadUrl,
     decode_upload_content,
 };
 use crate::schema::{parse_opt_timestamp, parse_opt_uuid};
@@ -119,9 +119,10 @@ pub async fn create_upload_link(
         .await?;
 
     let base = &deps.options.public_base_url;
+    let token = token.as_ref().expose();
     json_success(&CreateUploadLinkOutput {
-        upload_url: format!("{base}/u/{token}"),
-        raw_upload_url: format!("{base}/u/{token}/raw"),
+        upload_url: UploadUrl::new(format!("{base}/u/{token}").into()),
+        raw_upload_url: UploadUrl::new(format!("{base}/u/{token}/raw").into()),
         expires_at,
         ttl_secs: files.upload_ttl.as_secs(),
         document_id,

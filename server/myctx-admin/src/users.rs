@@ -1854,7 +1854,7 @@ pub async fn run_users_cmd(args: UsersArgs, systems: &Plugins) -> Result<()> {
                 println!("Starter circles:      {}", inv.starter_circles.join(", "));
             }
             println!("Expires at:           {}", format_ts(inv.expires_at));
-            println!("One-time invite URL:  {}", inv.invite_url);
+            println!("One-time invite URL:  {}", inv.invite_url.as_ref().expose());
             Ok(())
         }
         UsersCommand::Identities(id_args) => {

@@ -7,7 +7,9 @@ use myctx_transfers::download::log_unreadable;
 use myctx_types::{FileStorageKind, RecordUuid};
 use rmcp::model::ContentBlock;
 
-use crate::schema::records::files::{DownloadInfo, INLINE_IMAGE_MIME_TYPES, NoPicture};
+use crate::schema::records::files::{
+    DownloadHeader, DownloadInfo, INLINE_IMAGE_MIME_TYPES, NoPicture,
+};
 use crate::tools::ToolDeps;
 
 /// `None` if the contents are in another system. `version` is the one that the assistant named. The link keeps it, because
@@ -36,7 +38,9 @@ pub(crate) async fn download_links(
     Ok(Some(DownloadInfo {
         download_url: format!("{base}/f/{page}"),
         raw_download_url: format!("{base}/f/raw"),
-        raw_download_header: format!("Authorization: Bearer {token}"),
+        raw_download_header: DownloadHeader::new(
+            format!("Authorization: Bearer {}", token.as_ref().expose()).into(),
+        ),
         download_expires_at,
     }))
 }

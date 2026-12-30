@@ -21,7 +21,9 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-pub use capability::{DownloadCap, FileLinks, MintUploadRequest, UploadCap, UploadState};
+pub use capability::{
+    DownloadCap, DownloadToken, FileLinks, MintUploadRequest, UploadCap, UploadState, UploadToken,
+};
 pub use error::{UploadError, UploadErrorCode, UploadErrorKind};
 pub use multipart::{
     MultipartCaller, MultipartInitInput, MultipartInitResponse, MultipartPartResponse,

@@ -1,4 +1,3 @@
-use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -16,7 +15,8 @@ use myctx_identity::broker::{
     AccessTokenVerifyError, CallbackError, CallbackQuery, CallbackRedirectError, InviteError,
     LogoutError, complete_callback, sanitize_web_return_to, verify_access_token_detailed,
 };
-use myctx_identity::{CsrfSecret, CsrfToken, OAuthState};
+use myctx_identity::{CsrfSecret, CsrfToken, InviteToken, OAuthState};
+use myctx_secret::SecretText;
 use serde::{Deserialize, Serialize};
 
 use crate::cookies::{
@@ -366,17 +366,16 @@ async fn backchannel_logout(
 
 async fn invite_get(
     State(SignInState { options, oauth }): State<SignInState>,
-    Path(token): Path<String>,
+    Path(token): Path<SecretText>,
 ) -> Response {
-    let trimmed = token.trim();
-    if trimmed.is_empty() || trimmed.len() > 256 {
+    let Some(token) = InviteToken::from_request(token.expose()) else {
         return error_html_response(
             StatusCode::BAD_REQUEST,
             "Invalid invite link",
             "This invite link is malformed.",
         );
-    }
-    let invite = match oauth.pending_invite(trimmed).await {
+    };
+    let invite = match oauth.pending_invite(&token).await {
         Ok(Some(s)) => s,
         Ok(None) => {
             return error_html_response(
@@ -422,7 +421,7 @@ async fn invite_get(
         r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Accept myctx invite</title><style>body{{font-family:system-ui,-apple-system,sans-serif;max-width:460px;margin:64px auto;padding:0 20px;color:#111}}h1{{font-size:1.35rem}}p{{color:#444;line-height:1.5}}.btn{{display:block;width:100%;margin-top:12px;padding:12px 16px;border:0;border-radius:8px;background:#111;color:#fff;font-size:1rem;cursor:pointer}}</style></head><body><h1>Accept myctx invite</h1><p>Sign in to link your account for <strong>{}</strong>. Expires {}.</p><form method="post" action="/invite/accept"><input type="hidden" name="token" value="{}"><input type="hidden" name="csrf" value="{}">{}</form></body></html>"#,
         escape_html(&label),
         escape_html(&format!("{:.0}", summary.expires_at)),
-        escape_html(trimmed),
+        escape_html(token.as_ref().expose()),
         escape_html(csrf_token.as_ref().expose()),
         buttons_html
     );
@@ -443,26 +442,11 @@ async fn invite_get(
     resp
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 struct InviteAcceptForm {
-    token: Option<String>,
-    csrf: Option<String>,
+    token: Option<SecretText>,
+    csrf: Option<SecretText>,
     provider: Option<String>,
-}
-
-/// Leaves out both tokens.
-impl fmt::Debug for InviteAcceptForm {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("InviteAcceptForm")
-            .field("provider", &self.provider)
-            .finish_non_exhaustive()
-    }
-}
-
-impl fmt::Display for InviteAcceptForm {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Debug::fmt(self, f)
-    }
 }
 
 async fn invite_accept(
@@ -475,19 +459,18 @@ async fn invite_accept(
         resp
     };
 
-    let Some(token) = form
-        .token
-        .as_deref()
-        .map(str::trim)
-        .filter(|t| !t.is_empty())
-    else {
+    let submitted = form.token.as_ref();
+    let Some(token) = submitted.and_then(|token| InviteToken::from_request(token.expose())) else {
         return attach_clear(error_html_response(
             StatusCode::BAD_REQUEST,
             "Invalid invite request",
             "Missing invite token.",
         ));
     };
-    let Some(submitted_csrf) = form.csrf.as_deref().and_then(CsrfToken::from_request) else {
+    let submitted_csrf = form.csrf.as_ref();
+    let Some(submitted_csrf) =
+        submitted_csrf.and_then(|token| CsrfToken::from_request(token.expose()))
+    else {
         return attach_clear(error_html_response(
             StatusCode::BAD_REQUEST,
             "Invalid invite request",
@@ -509,7 +492,7 @@ async fn invite_accept(
         ));
     }
 
-    let invite = match oauth.pending_invite(token).await {
+    let invite = match oauth.pending_invite(&token).await {
         Ok(Some(s)) => s,
         Ok(None) => {
             return attach_clear(error_html_response(

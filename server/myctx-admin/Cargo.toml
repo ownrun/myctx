@@ -26,6 +26,7 @@ myctx-sealing = { workspace = true }
 myctx-search = { workspace = true }
 myctx-secret = { workspace = true }
 myctx-types = { workspace = true }
+nutype = { workspace = true }
 pbkdf2 = { workspace = true }
 rand = { workspace = true }
 secrecy = { workspace = true }
