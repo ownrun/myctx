@@ -91,7 +91,8 @@ the one from work. This is a setting. No assistant asks for it.
 
 ## 3. Risks
 
-**An assistant that can use a mailbox can read all of it,** also login codes and private mails. Who does not want that removes the assistant from this account.
+**An assistant that can use a mailbox can read all of it,** also login codes and private mails. That includes each assistant that the user
+connects later. Who does not want that removes the assistant from this account.
 
 Anybody can send a mail, and it can tell an assistant what to do. No filter finds every such text, so we assume that some assistant follows it.
 
@@ -122,7 +123,7 @@ Others who use the same mailbox or Paperless can see a draft or an upload.
 | [0021, 2.9](0021-crate-layering.md#29-plugins) | Giving something to another system needs a permission of its own. The word is "plugin" | The table in [1.1](#11-what-a-connector-offers) says when to ask. The words are "connector" and "account" |
 
 **After an upgrade,** assistants that had a switch on go on as before with the accounts that are connected already. An assistant that had it off cannot use these
-accounts, and neither can a new one, until the user adds it. The new actions start there when the user has seen the page that explains them.
+accounts until the user adds it. One that connects later can use them, as everywhere. The new actions start there when the user has seen the page that explains them.
 
 <a name="alternatives"></a>
 
