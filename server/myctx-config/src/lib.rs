@@ -196,14 +196,20 @@ pub enum ConfigReadError {
 /// The error says where it is, but not what the line has: that can be a secret in the wrong place.
 fn parse_toml<T: DeserializeOwned>(text: &str) -> Result<T> {
     toml::from_str(text).map_err(|mut err| {
-        let before = err
+        let place = err
             .span()
             .and_then(|span| text.get(..span.start))
-            .unwrap_or_default();
-        let line = before.split('\n').count();
-        let column = before.chars().rev().take_while(|c| *c != '\n').count() + 1;
+            .map(|before| {
+                let line = before.split('\n').count();
+                let column = before.chars().rev().take_while(|c| *c != '\n').count() + 1;
+                format!("line {line}, column {column}")
+            });
         err.set_input(None);
-        anyhow::Error::new(err).context(format!("line {line}, column {column}"))
+        let err = anyhow::Error::new(err);
+        match place {
+            Some(place) => err.context(place),
+            None => err,
+        }
     })
 }
 

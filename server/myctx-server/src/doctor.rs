@@ -871,6 +871,10 @@ blob_dir = "{}"
         "client_auth = \"client_secret_basic\"\nclient_secret_env = \"made-up-secret\"",
         "client_secret_env"
     )]
+    #[case::password_in_an_origin(
+        "[server.origins]\nadditional = [\"https://ok.example.com\", \"https://alice:made-up-secret@id.example.com/path\"]",
+        "server.origins.additional, entry 2"
+    )]
     #[case::password_in_a_url(
         "internal_url = \"https://alice:made-up-secret@id.example.com\"",
         "internal_url"

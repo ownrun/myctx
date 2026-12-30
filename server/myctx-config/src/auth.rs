@@ -305,8 +305,8 @@ fn validate_and_build_oidc_provider(
     let id = OidcProviderId::try_new(&raw_id)
         .with_context(|| format!("invalid {label}.id: {raw_id:?}"))?;
 
-    let issuer = OidcIssuer::try_new(&raw.issuer)
-        .with_context(|| format!("invalid {label}.issuer: {}", raw.issuer))?;
+    let issuer =
+        OidcIssuer::try_new(&raw.issuer).with_context(|| format!("invalid {label}.issuer"))?;
 
     let internal_url = match raw.internal_url {
         Some(raw_internal) => {

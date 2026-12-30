@@ -248,17 +248,28 @@ client_secret_env = "MYCTX_RAUTHY_SECRET"
 "#;
     let cfg = Config::from_toml_and_secrets(basic_ok, minimal_secrets())?;
     // Missing secret must fail in load_for_auth_with AND verify_runtime_prereqs.
-    assert!(
-        load_runtime_secrets_with(
-            &cfg.auth,
+    let without_secret = |auth: &AuthConfig| {
+        let loaded = load_runtime_secrets_with(
+            auth,
             &[],
             &[],
-            |k| (k == "MYCTX_DB_URL")
-                .then(|| "postgres://myctx_mcp:pw@127.0.0.1/context".to_string()),
+            |k| {
+                (k == "MYCTX_DB_URL")
+                    .then(|| "postgres://myctx_mcp:pw@127.0.0.1/context".to_string())
+            },
             |_| Err(io::Error::new(io::ErrorKind::NotFound, "missing")),
-        )
-        .is_err()
-    );
+        );
+        loaded.err().map(|err| format!("{err:#}"))
+    };
+    // The name of the variable can be the secret itself, entered in the wrong place.
+    let names_only_the_setting = |error: Option<String>, setting: &str, entered: &str| {
+        error.is_some_and(|error| error.contains(setting) && !error.contains(entered))
+    };
+    assert!(names_only_the_setting(
+        without_secret(&cfg.auth),
+        "client_secret_env",
+        "MYCTX_RAUTHY_SECRET"
+    ));
     assert!(cfg.verify_runtime_prereqs().is_err());
 
     let loaded = load_runtime_secrets_with(
@@ -310,6 +321,11 @@ introspection_client_secret_env = "MYCTX_INTROSPECT_SECRET"
     let cfg_i = Config::from_toml_and_secrets(introspect_ok, minimal_secrets())?;
     assert!(cfg_i.auth.external_as.introspect);
     assert!(cfg_i.verify_runtime_prereqs().is_err());
+    assert!(names_only_the_setting(
+        without_secret(&cfg_i.auth),
+        "introspection_client_secret_env",
+        "MYCTX_INTROSPECT_SECRET"
+    ));
     Ok(())
 }
 

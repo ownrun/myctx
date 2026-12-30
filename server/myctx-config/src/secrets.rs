@@ -279,7 +279,7 @@ where
             load_optional_var_or_file_with(env_name, &file_env_name, &lookup_var, &read_file)?;
         let Some(secret) = secret else {
             anyhow::bail!(
-                "provider {:?} uses client_auth = {:?} but neither {env_name} nor {file_env_name} is set",
+                "provider {:?} uses client_auth = {:?} but the variable that client_secret_env names is not set, nor the one with _FILE after it",
                 provider.id,
                 provider.client_auth
             );
@@ -305,7 +305,7 @@ where
             load_optional_var_or_file_with(env_name, &file_env_name, &lookup_var, &read_file)?;
         let Some(secret) = secret else {
             anyhow::bail!(
-                "auth.external_as.introspect = true requires {env_name} or {file_env_name} to be set"
+                "auth.external_as.introspect = true requires the variable that introspection_client_secret_env names, or the one with _FILE after it"
             );
         };
         (Some(secret), path)
