@@ -216,7 +216,7 @@ topics. A test compares it with `cargo metadata` and with the SQL in the code.
   the structure changes, and not only the code.
 - **Each `lib.rs` starts with the question of the crate and what it never knows.** The test
   compares it with `crates.toml`. An agent that opens a crate reads its limits first.
-- **[`AGENTS.md`](../../AGENTS.md#layout) links to it** instead of repeating the list.
+- **[`CONTRIBUTING.md`](../../CONTRIBUTING.md#layout) links to it** instead of repeating the list.
 - **`deny.toml` keeps its lists** for crates from others, such as `sqlx` and `axum`.
 
 ### 2.7 Settings, errors and tests
