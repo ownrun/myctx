@@ -1,5 +1,6 @@
 use std::collections::{BTreeSet, HashMap};
 use std::num::NonZeroU32;
+use std::time::Duration;
 
 use jiff::Timestamp;
 use jiff::civil::DateTime;
@@ -13,6 +14,9 @@ use tokio::time::timeout;
 use crate::server::{MAX_JSON_BYTES, Server, TIMEOUT};
 
 const MAX_LIST_SIZE: usize = 50;
+const NAMES_PER_PAGE: usize = 100;
+/// An assistant waits only 30 seconds for everything.
+const EXTRA_NAMES_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// One document of the server, with the names that belong to its numbers.
 pub struct Document {
@@ -40,6 +44,12 @@ pub struct Place {
 
 type Names = HashMap<u64, String>;
 
+struct DocumentNames {
+    correspondents: Names,
+    document_types: Names,
+    tags: Names,
+}
+
 impl Server {
     /// How many documents there are, and the names of all tags.
     pub async fn count_and_tags(&self) -> Result<(u64, Vec<String>), PluginError> {
@@ -47,7 +57,7 @@ impl Server {
             .json("documents/", &[("page_size", "1".to_owned())])
             .await?;
         let page: Page<RawDocument> = read(&answer, "documents")?;
-        let tags: BTreeSet<_> = self.tags(None).await?.into_values().collect();
+        let tags: BTreeSet<_> = self.names("tags", None).await?.into_values().collect();
         Ok((page.count, tags.into_iter().collect()))
     }
 
@@ -71,7 +81,7 @@ impl Server {
         let filter = if include_tags.is_empty() {
             None
         } else {
-            let tags = self.tags(None).await?;
+            let tags = self.names("tags", None).await?;
             let wanted: BTreeSet<_> = tags
                 .iter()
                 .filter(|(_, name)| include_tags.contains(&name.to_lowercase()))
@@ -80,17 +90,11 @@ impl Server {
             if wanted.is_empty() {
                 return Ok(Found::default());
             }
-            let ids: Vec<_> = wanted.iter().map(u64::to_string).collect();
-            query.push(("tags__id__in", ids.join(",")));
+            query.push(("tags__id__in", join(&wanted)));
             Some((tags, wanted))
         };
 
-        let (answer, correspondents, document_types) = tokio::join!(
-            self.json("documents/", &query),
-            self.names_if_known("correspondents"),
-            self.names_if_known("document_types"),
-        );
-        let answer = match answer {
+        let answer = match self.json("documents/", &query).await {
             // Documents were deleted since the page before.
             Err(PluginError::NotFound) if place.page > NonZeroU32::MIN => {
                 return Ok(Found::default());
@@ -98,36 +102,26 @@ impl Server {
             answer => answer?,
         };
         let mut page: Page<RawDocument> = read(&answer, "documents list")?;
-        let tags = match filter {
-            Some((tags, wanted)) => {
-                // A server or a proxy can ignore the filter, and the person must not see the other documents.
-                page.results
-                    .retain(|raw| raw.tags.iter().any(|id| wanted.contains(id)));
-                tags
-            }
-            None => {
-                let used = page.results.iter().flat_map(|raw| raw.tags.iter().copied());
-                self.tags(Some(used.collect())).await?
-            }
-        };
+        let all_tags = filter.map(|(tags, wanted)| {
+            // A server or a proxy can ignore the filter, and the person must not see the other documents.
+            page.results
+                .retain(|raw| raw.tags.iter().any(|id| wanted.contains(id)));
+            tags
+        });
+        let names = self.names_of(&page.results, all_tags).await?;
         Ok(Found {
             has_more: page.next.is_some(),
             documents: page
                 .results
                 .into_iter()
-                .map(|raw| raw.named(&correspondents, &document_types, &tags))
+                .map(|raw| raw.named(&names))
                 .collect::<Result<_, _>>()?,
         })
     }
 
     pub async fn document(&self, doc_id: PaperlessDocId) -> Result<Document, PluginError> {
         let path = format!("documents/{doc_id}/");
-        let (answer, correspondents, document_types) = tokio::join!(
-            self.json(&path, &[]),
-            self.names_if_known("correspondents"),
-            self.names_if_known("document_types"),
-        );
-        let raw: RawDocument = read(&answer?, "document detail")?;
+        let raw: RawDocument = read(&self.json(&path, &[]).await?, "document detail")?;
         if raw.id != doc_id.get() {
             return Err(PluginError::unavailable(
                 Reason::Other,
@@ -137,85 +131,154 @@ impl Server {
                 ),
             ));
         }
-        let tags = self.tags(Some(raw.tags.iter().copied().collect())).await?;
-        raw.named(&correspondents, &document_types, &tags)
+        let names = self.names_of(std::slice::from_ref(&raw), None).await?;
+        raw.named(&names)
     }
 
-    /// These names only decorate a document, so it is shown without them if the server does not say them.
-    async fn names_if_known(&self, resource: &str) -> Names {
-        match self.names(resource, 1).await {
-            Ok((page, _)) => page.names().collect(),
-            Err(error) => {
-                tracing::warn!(resource, %error, "Paperless names unavailable; continuing without them");
-                Names::new()
+    /// The names that these documents need. `all_tags` are the tags if the caller has them already.
+    async fn names_of(
+        &self,
+        documents: &[RawDocument],
+        all_tags: Option<Names>,
+    ) -> Result<DocumentNames, PluginError> {
+        let correspondents = documents.iter().filter_map(|raw| raw.correspondent);
+        let document_types = documents.iter().filter_map(|raw| raw.document_type);
+        let tags = async {
+            if let Some(tags) = all_tags {
+                return Ok(tags);
             }
-        }
+            let used: BTreeSet<_> = documents
+                .iter()
+                .flat_map(|raw| &raw.tags)
+                .copied()
+                .collect();
+            let count = used.len();
+            let tags = self.names("tags", Some(used)).await?;
+            if tags.len() < count {
+                return Err(incomplete("tags"));
+            }
+            Ok(tags)
+        };
+        let (tags, correspondents, document_types) = tokio::join!(
+            tags,
+            self.names_if_known("correspondents", correspondents.collect()),
+            self.names_if_known("document_types", document_types.collect()),
+        );
+        Ok(DocumentNames {
+            correspondents,
+            document_types,
+            tags: tags?,
+        })
     }
 
-    /// One page of names, and how many bytes it had.
+    /// These names only decorate a document, so it is shown without those that the server does not say. It also hides the
+    /// ones that the person may not see.
+    async fn names_if_known(&self, resource: &str, wanted: BTreeSet<u64>) -> Names {
+        let mut found = Names::new();
+        let reading = self.read_names(resource, Some(wanted), EXTRA_NAMES_TIMEOUT, &mut found);
+        if let Err(error) = reading.await {
+            tracing::warn!(resource, %error, "Some Paperless names unavailable; continuing without them");
+        }
+        found
+    }
+
+    /// The complete list of names, or as many of the wanted ones as the server has.
     async fn names(
         &self,
         resource: &str,
-        page: usize,
-    ) -> Result<(Page<RawName>, usize), PluginError> {
-        let query = [("page_size", "100".to_owned()), ("page", page.to_string())];
-        let answer = self.json(&format!("{resource}/"), &query).await?;
-        Ok((read(&answer, resource)?, answer.len()))
+        wanted: Option<BTreeSet<u64>>,
+    ) -> Result<Names, PluginError> {
+        let mut found = Names::new();
+        self.read_names(resource, wanted, TIMEOUT, &mut found)
+            .await?;
+        Ok(found)
     }
 
-    /// All tags, or only the wanted ones, and then no more pages than they need.
-    async fn tags(&self, mut wanted: Option<BTreeSet<u64>>) -> Result<Names, PluginError> {
-        if wanted.as_ref().is_some_and(BTreeSet::is_empty) {
-            return Ok(Names::new());
-        }
-        timeout(TIMEOUT, async {
-            let mut names = Names::new();
+    /// After an error, `found` has the names of the pages before it.
+    async fn read_names(
+        &self,
+        resource: &str,
+        mut wanted: Option<BTreeSet<u64>>,
+        time_limit: Duration,
+        found: &mut Names,
+    ) -> Result<(), PluginError> {
+        // More of them could make the address too long. Paperless-ngx before 2.0 ignores this for some lists, so the
+        // answer can still have others and more pages.
+        let only = wanted
+            .as_ref()
+            .filter(|wanted| wanted.len() <= NAMES_PER_PAGE)
+            .map(|wanted| ("id__in", join(wanted)));
+        let path = format!("{resource}/");
+        timeout(time_limit, async {
             let mut page_number = 1;
             let mut seen = 0;
             let mut remaining = MAX_JSON_BYTES;
             loop {
+                if wanted.as_ref().is_some_and(BTreeSet::is_empty) {
+                    return Ok(());
+                }
+                let mut query = vec![
+                    ("page_size", NAMES_PER_PAGE.to_string()),
+                    ("page", page_number.to_string()),
+                ];
+                query.extend(only.clone());
                 // The answer also has the address of the next page, but it can lead to another server.
-                let (page, size) = self.names("tags", page_number).await?;
-                remaining = remaining.checked_sub(size).ok_or_else(|| {
-                    PluginError::TooLarge(
-                        "Paperless-ngx tag lookup exceeded the JSON size limit.".into(),
-                    )
+                let answer = self.json(&path, &query).await?;
+                remaining = remaining.checked_sub(answer.len()).ok_or_else(|| {
+                    PluginError::TooLarge(format!(
+                        "Paperless-ngx {resource} lookup exceeded the JSON size limit."
+                    ))
                 })?;
+                let page: Page<RawName> = read(&answer, resource)?;
                 seen += page.results.len() as u64;
-                let has_more = page.next.is_some();
                 let count = page.count;
-                let empty = page.results.is_empty();
-                names.extend(
+                let is_last =
+                    page.next.is_none() || page.results.is_empty() || (count != 0 && seen >= count);
+                let has_more = page.next.is_some();
+                found.extend(
                     page.names()
                         .filter(|(id, _)| wanted.as_mut().is_none_or(|wanted| wanted.remove(id))),
                 );
-                if wanted.as_ref().is_some_and(BTreeSet::is_empty) {
-                    return Ok(names);
+                if wanted.is_none() {
+                    // A complete list has one name for each number.
+                    if found.len() as u64 != seen {
+                        return Err(PluginError::unavailable(
+                            Reason::Other,
+                            format!(
+                                "Paperless-ngx returned duplicate {resource} IDs or missing names."
+                            ),
+                        ));
+                    }
+                    if is_last && (has_more || (count != 0 && seen != count)) {
+                        return Err(incomplete(resource));
+                    }
                 }
-                // A complete list has one name for each tag.
-                if wanted.is_none() && names.len() as u64 != seen {
-                    return Err(PluginError::unavailable(
-                        Reason::Other,
-                        "Paperless-ngx returned duplicate tag IDs or missing tag names.",
-                    ));
-                }
-                if !has_more && wanted.is_none() && (count == 0 || seen == count) {
-                    return Ok(names);
-                }
-                if !has_more || empty || (count != 0 && seen >= count) {
-                    return Err(PluginError::unavailable(
-                        Reason::Other,
-                        "Paperless-ngx returned an incomplete tag list.",
-                    ));
+                if is_last {
+                    return Ok(());
                 }
                 page_number += 1;
             }
         })
         .await
         .map_err(|_elapsed| {
-            PluginError::unavailable(Reason::TimedOut, "Paperless-ngx tag lookup timed out.")
+            PluginError::unavailable(
+                Reason::TimedOut,
+                format!("Paperless-ngx {resource} lookup timed out."),
+            )
         })?
     }
+}
+
+fn incomplete(resource: &str) -> PluginError {
+    PluginError::unavailable(
+        Reason::Other,
+        format!("Paperless-ngx returned an incomplete list of {resource}."),
+    )
+}
+
+fn join(ids: &BTreeSet<u64>) -> String {
+    let ids: Vec<_> = ids.iter().map(u64::to_string).collect();
+    ids.join(",")
 }
 
 fn read<T: DeserializeOwned>(answer: &[u8], what: &str) -> Result<T, PluginError> {
@@ -276,12 +339,7 @@ struct RawDocument {
 }
 
 impl RawDocument {
-    fn named(
-        self,
-        correspondents: &Names,
-        document_types: &Names,
-        tags: &Names,
-    ) -> Result<Document, PluginError> {
+    fn named(self, names: &DocumentNames) -> Result<Document, PluginError> {
         let doc_id = PaperlessDocId::try_new(self.id).map_err(|_out_of_range| {
             PluginError::unavailable(
                 Reason::Other,
@@ -289,7 +347,11 @@ impl RawDocument {
             )
         })?;
         let title = self.title.chars().filter(|c| !c.is_control()).collect();
-        let tags: BTreeSet<_> = self.tags.iter().filter_map(|id| tags.get(id)).collect();
+        let tags: BTreeSet<_> = self
+            .tags
+            .iter()
+            .filter_map(|id| names.tags.get(id))
+            .collect();
         Ok(Document {
             doc_id,
             title: not_blank(title).unwrap_or_else(|| format!("Paperless document #{doc_id}")),
@@ -302,10 +364,10 @@ impl RawDocument {
             details: DocumentDetails {
                 correspondent: self
                     .correspondent
-                    .and_then(|id| correspondents.get(&id).cloned()),
+                    .and_then(|id| names.correspondents.get(&id).cloned()),
                 document_type: self
                     .document_type
-                    .and_then(|id| document_types.get(&id).cloned()),
+                    .and_then(|id| names.document_types.get(&id).cloned()),
                 tags: tags.into_iter().cloned().collect(),
                 original_file_name: self.original_file_name.and_then(not_blank),
                 external_uri: format!("paperless:doc/{doc_id}"),
@@ -335,6 +397,7 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    use rstest::rstest;
     use serde_json::json;
 
     use super::*;
@@ -374,8 +437,12 @@ mod tests {
     fn a_document_always_has_a_title() -> anyhow::Result<()> {
         let title = |title: &str| {
             let raw: RawDocument = serde_json::from_value(json!({ "id": 7, "title": title }))?;
-            let none = Names::new();
-            anyhow::Ok(raw.named(&none, &none, &none)?.title)
+            let none = DocumentNames {
+                correspondents: Names::new(),
+                document_types: Names::new(),
+                tags: Names::new(),
+            };
+            anyhow::Ok(raw.named(&none)?.title)
         };
         assert_eq!(title("  \nLease\t2026 ")?, "Lease2026");
         assert_eq!(title(" \n\u{7} ")?, "Paperless document #7");
@@ -531,6 +598,109 @@ mod tests {
         Ok(())
     }
 
+    /// The first page has other names, as if the server were older and ignored which ones we want.
+    #[rstest]
+    #[case::new_server(false)]
+    #[case::old_server(true)]
+    #[tokio::test]
+    async fn a_name_can_be_on_a_later_page(#[case] is_old: bool) -> anyhow::Result<()> {
+        let server = connect(move |path| {
+            ok(if path.starts_with("/api/documents/") {
+                r#"{"count":2,"results":[{"id":1,"correspondent":101,"document_type":102},{"id":2,"correspondent":103}]}"#
+            } else if is_old && !path.contains("page=2") {
+                r#"{"count":102,"next":"page2","results":[{"id":1,"name":"Another"}]}"#
+            } else if path.starts_with("/api/correspondents/") && path.contains("id__in=101%2C103") {
+                // This person may not see 103.
+                r#"{"results":[{"id":101,"name":"Oakwood Realty"}]}"#
+            } else if path.starts_with("/api/document_types/") && path.contains("id__in=102") {
+                r#"{"results":[{"id":102,"name":"Contract"}]}"#
+            } else {
+                "unexpected"
+            })
+        })
+        .await?;
+        let found = server.list(&[], None, FIRST).await?;
+        let names: Vec<_> = found
+            .documents
+            .iter()
+            .map(|one| {
+                let details = &one.details;
+                (
+                    details.correspondent.as_deref(),
+                    details.document_type.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            names,
+            [(Some("Oakwood Realty"), Some("Contract")), (None, None)]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_later_page_that_fails_leaves_the_names_before_it() -> anyhow::Result<()> {
+        let server = connect(|path| {
+            if path.contains("page=2") {
+                return (503, Vec::new());
+            }
+            ok(if path.starts_with("/api/documents/") {
+                r#"{"count":2,"results":[{"id":1,"correspondent":7},{"id":2,"correspondent":101}]}"#
+            } else {
+                r#"{"count":101,"next":"page2","results":[{"id":7,"name":"Oakwood Realty"}]}"#
+            })
+        })
+        .await?;
+        let found = server.list(&[], None, FIRST).await?;
+        let names: Vec<_> = found
+            .documents
+            .into_iter()
+            .map(|one| one.details.correspondent)
+            .collect();
+        assert_eq!(names, [Some("Oakwood Realty".to_owned()), None]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_server_that_repeats_a_page_is_not_asked_for_long() -> anyhow::Result<()> {
+        let server = connect(|_| ok(r#"{"next":"again","results":[{"id":7,"name":"Oakwood"}]}"#));
+        let server = server.await?;
+        let mut found = Names::new();
+        let wanted = Some([7, 101].into());
+        let ended = server
+            .read_names("correspondents", wanted, Duration::from_secs(1), &mut found)
+            .await;
+        assert!(
+            matches!(ended, Err(PluginError::Unavailable(why)) if why.reason == Reason::TimedOut)
+        );
+        assert_eq!(found, Names::from([(7, "Oakwood".to_owned())]));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn too_many_names_for_one_address_are_read_page_by_page() -> anyhow::Result<()> {
+        let server = connect(|path| {
+            if path.contains("id__in") {
+                return (414, Vec::new());
+            }
+            let ids = if path.contains("page=2") {
+                101..=101
+            } else {
+                1..=100
+            };
+            let names: Vec<_> = ids
+                .map(|id| json!({ "id": id, "name": format!("tag{id}") }))
+                .collect();
+            let next = (!path.contains("page=2")).then_some("page2");
+            let page = json!({ "count": 101, "next": next, "results": names });
+            (200, page.to_string().into_bytes())
+        })
+        .await?;
+        let names = server.names("tags", Some((1..=101).collect())).await?;
+        assert_eq!(names.len(), 101);
+        Ok(())
+    }
+
     #[tokio::test]
     async fn a_filter_also_works_if_the_server_ignores_it() -> anyhow::Result<()> {
         let server = connect(|path| {
@@ -573,7 +743,7 @@ mod tests {
             } else if path.starts_with("/api/documents/1/") {
                 r#"{"id":1,"tags":[1]}"#
             } else {
-                r#"{"id":2,"tags":[]}"#
+                r#"{"id":2,"correspondent":1,"document_type":1,"tags":[]}"#
             })
         })
         .await?;
@@ -583,7 +753,8 @@ mod tests {
         assert!(is_503(server.document(PaperlessDocId::try_new(1)?).await));
         // The other names are missing here too, but only decorate it.
         let untagged = server.document(PaperlessDocId::try_new(2)?).await?;
-        assert!(untagged.details.tags.is_empty());
+        let details = untagged.details;
+        assert_eq!((details.correspondent, details.document_type), (None, None));
         Ok(())
     }
 }

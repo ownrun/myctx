@@ -79,6 +79,7 @@
 - **The web API needs `expected_revision` with `replace_file_id`,** as assistants already did. The console always sends it.
 - **`myctx sync-plugins` refuses to run when `enabled = false` turns plugins off.** Before, it still imported.
 - **`myctx sync-plugins` no longer fails because of a Paperless server.** It now leaves out what finds nothing on its own. Before, it saved an error at each connected Paperless server.
+- **Documents from Paperless-ngx show their correspondent and type also if the server has more than 100 of them.** Before, a later one was missing without a word, also in the imported document.
 - **A mail server with several addresses works if the first one never answers,** for example because IPv6 is broken in your network. Before, the connection waited for the first address until its time was over.
 - **Mail servers:** a mail no longer goes missing from a list or an import when the server first sends a line with only its flags. If a server repeats the password when it refuses a sign-in, the error that you see leaves that answer out.
 - **A slow mail server gets 20 seconds for the connection, TLS and the sign-in together.** Before, each step had its own 20 seconds, so all of them could take up to 100. The error still names the step that took too long.
