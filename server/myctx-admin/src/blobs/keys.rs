@@ -184,10 +184,7 @@ pub async fn cmd_keys(args: KeysArgs) -> Result<()> {
                 )?;
                 print!(
                     "{}",
-                    render_keys_recover_existing_snippet(
-                        &outcome,
-                        &bundle.target.encryption().recipients
-                    )
+                    render_keys_recover_existing_snippet(&outcome, bundle.target.encryption())
                 );
                 return Ok(());
             }
@@ -221,7 +218,7 @@ pub async fn cmd_keys(args: KeysArgs) -> Result<()> {
             writeln!(notes, "Add the following block to config.toml:\n")?;
             print!(
                 "{}",
-                render_keys_init_snippet(&outcome, &bundle.target.encryption().recipients)
+                render_keys_init_snippet(&outcome, bundle.target.encryption())
             );
             Ok(())
         }
@@ -250,7 +247,7 @@ pub async fn cmd_keys(args: KeysArgs) -> Result<()> {
             )?;
             print!(
                 "{}",
-                render_keys_inspect_snippet(&outcome, &bundle.target.encryption().recipients)
+                render_keys_inspect_snippet(&outcome, bundle.target.encryption())
             );
             Ok(())
         }
