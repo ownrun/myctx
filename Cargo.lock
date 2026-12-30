@@ -3612,6 +3612,7 @@ dependencies = [
  "axum",
  "cookie",
  "futures-util",
+ "hex",
  "http",
  "jiff",
  "jsonwebtoken",

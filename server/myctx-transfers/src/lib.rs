@@ -29,10 +29,11 @@ pub use multipart::{
     MultipartCaller, MultipartInitInput, MultipartInitResponse, MultipartPartResponse,
     MultipartStatusResponse, MultipartSweepStats, UploadCompletion,
 };
-use myctx_blobs::{BlobError, StoreRegistry};
+use myctx_blobs::StoreRegistry;
 use myctx_caller::{Caller, ServiceError};
 use myctx_db::db::DbPools;
 use myctx_records::Records;
+use myctx_types::blob::BlobError;
 use myctx_types::{UploadUuid, VersionUuid};
 use options::FileOptions;
 pub use security::{

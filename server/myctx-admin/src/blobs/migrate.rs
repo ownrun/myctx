@@ -3,8 +3,8 @@ use std::io::Cursor;
 use anyhow::{Context as _, Result};
 use clap::Args;
 use futures_util::stream::{self, StreamExt as _};
-use myctx_blobs::blob_store::{BlobRangeStream, BlobStore as _, encode_hex_lower};
-use myctx_blobs::registry::StoreRegistry;
+use myctx_blobs::StoreRegistry;
+use myctx_blobs::{BlobRangeStream, BlobStore as _};
 use myctx_config::stores::registry_options;
 use myctx_config::{Config, StoreConfig};
 use myctx_types::{BlobPutResult, BlobRef, StoreName};
@@ -268,7 +268,7 @@ async fn verify_destination_blob(registry: &StoreRegistry, put: &BlobPutResult) 
                     put.size_bytes
                 );
             }
-            let readback_hex = encode_hex_lower(&hasher.finalize());
+            let readback_hex = hex::encode(hasher.finalize());
             if !bool::from(readback_hex.as_bytes().ct_eq(put.sha256_hex.as_bytes())) {
                 anyhow::bail!(
                     "local readback SHA-256 mismatch for {}: got {readback_hex}, expected {}",
@@ -641,9 +641,9 @@ mod tests {
     use std::fs;
     use std::sync::Arc;
 
-    use myctx_blobs::RecipientPolicy;
-    use myctx_blobs::blob_store::{BlobStore, LocalPlaintextBlobStore};
-    use myctx_blobs::s3_store::S3EncryptedBlobStore;
+    use myctx_blobs::S3EncryptedBlobStore;
+    use myctx_blobs::options::RecipientPolicy;
+    use myctx_blobs::{BlobStore, LocalPlaintextBlobStore};
     use myctx_config::{LocalPlaintextConfig, RuntimeSecrets, StoreSecrets};
     use myctx_test_stores::{DEFAULT_MOCK_MIN_PART_BYTES, MockS3Server, TestS3Fixture};
     use myctx_types::{BlobError, StoreName};
@@ -694,18 +694,18 @@ mod tests {
         let name_b = StoreName::try_new("s3_b")?;
         let name_ro = StoreName::try_new("s3_ro")?;
 
-        let registry = StoreRegistry::from_parts(
+        let registry = StoreRegistry::from_all_parts(
             local_name.clone(),
             Some((local_name.clone(), local.clone())),
+            [],
             [
                 (name_a.clone(), s3_a.clone()),
                 (name_b.clone(), s3_b.clone()),
                 (name_ro.clone(), s3_ro.clone()),
             ],
         )?;
-        assert!(registry.is_local(&local_name));
-        assert!(!registry.is_local(&name_a));
-        assert!(registry.is_s3(&name_a));
+        assert!(registry.legacy_cas_store().is_some());
+        assert!(registry.s3_store(&name_a).is_some());
 
         // Seed identical plaintext in local store
         let payload = b"%PDF-1.7 identical family tax document bytes".to_vec();

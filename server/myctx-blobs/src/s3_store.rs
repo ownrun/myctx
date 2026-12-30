@@ -40,7 +40,6 @@ pub struct S3EncryptedBlobStore {
     options: S3StoreOptions,
     client: S3Client,
     runtime: Arc<StoreKeyRuntime>,
-    loaded_identity_count: usize,
     conditional_put_unsupported: Arc<AtomicBool>,
 }
 
@@ -53,7 +52,6 @@ impl std::fmt::Debug for S3EncryptedBlobStore {
             .field("runtime", &self.runtime)
             .field("upload_cutoff_bytes", &self.options.upload_cutoff_bytes)
             .field("chunks_per_part", &self.options.chunks_per_part)
-            .field("loaded_identity_count", &self.loaded_identity_count)
             .finish()
     }
 }
@@ -126,7 +124,7 @@ impl S3EncryptedBlobStore {
         let client = S3Client::new(&options.connection, credentials)
             .with_context(|| format!("failed initializing S3 client for store {store_name:?}"))?;
         let env_backend = S3KeyEnvelopeBackend::new(client.clone(), options.connection.clone());
-        let (runtime, loaded_identity_count) = open_runtime_from_envelope_backend(
+        let runtime = open_runtime_from_envelope_backend(
             &store_name,
             &options.encryption,
             &env_backend,
@@ -139,12 +137,11 @@ impl S3EncryptedBlobStore {
             options,
             client,
             runtime,
-            loaded_identity_count,
             conditional_put_unsupported: Arc::new(AtomicBool::new(false)),
         })
     }
 
-    pub fn key_envelope_backend(&self) -> S3KeyEnvelopeBackend {
+    pub(crate) fn key_envelope_backend(&self) -> S3KeyEnvelopeBackend {
         S3KeyEnvelopeBackend::new(self.client.clone(), self.options.connection.clone())
     }
 
@@ -160,17 +157,8 @@ impl S3EncryptedBlobStore {
         &self.client
     }
 
-    pub fn key_runtime(&self) -> &Arc<StoreKeyRuntime> {
+    pub(crate) fn key_runtime(&self) -> &Arc<StoreKeyRuntime> {
         &self.runtime
-    }
-
-    pub fn loaded_identity_count(&self) -> usize {
-        self.loaded_identity_count
-    }
-
-    /// Strict `<prefix>/blobs/` key prefix used for `BlobStoreGc::list_page`.
-    pub fn blobs_list_prefix(&self) -> String {
-        blobs_list_prefix_for(&self.options.connection)
     }
 
     /// Construct a least-privilege [`S3EncryptedGcStore`] handle sharing this store's `S3Client`.
@@ -853,7 +841,11 @@ impl S3EncryptedGcStore {
     }
 
     /// Construct a GC handle from an already-initialized [`S3Client`].
-    pub fn from_client(store_name: StoreName, connection: S3Connection, client: S3Client) -> Self {
+    pub(crate) fn from_client(
+        store_name: StoreName,
+        connection: S3Connection,
+        client: S3Client,
+    ) -> Self {
         Self {
             store_name,
             connection,
@@ -863,11 +855,6 @@ impl S3EncryptedGcStore {
 
     pub fn store_name(&self) -> &StoreName {
         &self.store_name
-    }
-
-    /// Strict `<prefix>/blobs/` key prefix used for `BlobStoreGc::list_page`.
-    pub fn blobs_list_prefix(&self) -> String {
-        blobs_list_prefix_for(&self.connection)
     }
 
     /// `key`, if it is the key of a file of this store. Never a key of `<prefix>/keys/`.
@@ -1017,42 +1004,6 @@ impl BlobStoreGc for S3EncryptedGcStore {
         let blobs: Vec<BlobRef> = blobs.iter().map(|b| b.blob_ref.clone()).collect();
         Box::pin(async move {
             s3_delete_blobs_batch(&self.client, &self.store_name, &self.connection, &blobs).await
-        })
-    }
-}
-
-impl BlobStoreGc for S3EncryptedBlobStore {
-    fn list_page(
-        &self,
-        cursor: Option<&str>,
-        limit: usize,
-    ) -> BoxFuture<'_, Result<BlobListPage, BlobError>> {
-        let cursor = cursor.map(str::to_string);
-        Box::pin(async move {
-            s3_list_blobs_page(
-                &self.client,
-                &self.store_name,
-                &self.options.connection,
-                cursor.as_deref(),
-                limit,
-            )
-            .await
-        })
-    }
-
-    fn delete_batch(
-        &self,
-        blobs: &[BlobListEntry],
-    ) -> BoxFuture<'_, Result<BlobDeleteBatchResult, BlobError>> {
-        let blobs: Vec<BlobRef> = blobs.iter().map(|b| b.blob_ref.clone()).collect();
-        Box::pin(async move {
-            s3_delete_blobs_batch(
-                &self.client,
-                &self.store_name,
-                &self.options.connection,
-                &blobs,
-            )
-            .await
         })
     }
 }

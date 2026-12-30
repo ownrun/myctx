@@ -9,8 +9,9 @@ use myctx_types::StoreName;
 use rustix::io::Errno;
 
 use super::dir::{
-    checked_unix_timestamp, create_exclusive_file_0600_with_for_test,
+    DirIdentity, checked_unix_timestamp, create_exclusive_file_0600_with_for_test,
     open_or_create_root_dir_and_sync_parent_with, should_fallback_fullfsync_to_fsync,
+    validate_single_component,
 };
 use super::*;
 

@@ -562,7 +562,8 @@ async fn single_shot_multipart_hygiene_limits_and_fragmented_prefix_replay() -> 
 async fn single_shot_encrypted_local_store() -> anyhow::Result<()> {
     use std::collections::BTreeMap;
 
-    use myctx_blobs::{LocalEncryptedBlobStore, RecipientPolicy, StoreRegistry};
+    use myctx_blobs::options::RecipientPolicy;
+    use myctx_blobs::{LocalEncryptedBlobStore, StoreRegistry};
     use myctx_test_stores::TestLocalEncFixture;
 
     let fix =

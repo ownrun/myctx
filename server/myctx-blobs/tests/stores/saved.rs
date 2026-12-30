@@ -17,8 +17,8 @@ use futures_util::stream;
 use hkdf::Hkdf;
 use myctx_age_keys::{AgeIdentities, ClassicalKeys};
 use myctx_blobs::options::{EncryptionOptions, PinnedGeneration};
-use myctx_blobs::uploads::{FinishedUpload, PartHash, SavedUpload};
-use myctx_blobs::{BlobStore, LocalPlaintextBlobStore, S3Client, S3EncryptedBlobStore};
+use myctx_blobs::uploads::{CompletedPart, FinishedUpload, PartHash, SavedUpload};
+use myctx_blobs::{BlobStore, LocalPlaintextBlobStore, S3EncryptedBlobStore};
 use myctx_test_basics::TestTempDir;
 use myctx_test_stores::{
     DEFAULT_MOCK_MIN_PART_BYTES, MockS3Server, test_encryption_options, test_s3_connection,
@@ -342,13 +342,12 @@ async fn a_saved_upload_becomes_a_readable_file() -> Result<()> {
         hex::encode(Sha256::digest(&first)),
         "aa13fb6cd73c20b8632656e77ee420a8803cc8f6782ac8a89c690c1d222d8d9b"
     );
-    let client = S3Client::new(
-        &test_s3_connection(&mock.endpoint(), mock.bucket(), "")?,
-        &test_s3_credentials("AKIA_TEST", "SECRET_TEST"),
-    )?;
-    let first = client
-        .upload_part(&saved.s3_key, &upload_id, 1, first.into())
-        .await?;
+    let first = CompletedPart {
+        part_number: 1,
+        etag: mock
+            .put_raw_part(&upload_id, 1, first)
+            .context("no such upload")?,
+    };
 
     let upload = store.resume_upload(&saved)?;
     let last = upload

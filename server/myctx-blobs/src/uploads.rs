@@ -26,7 +26,7 @@ use crate::crypto::{
 };
 use crate::encrypted_store::resolve_write_gen_kek;
 use crate::options::{RecipientPolicy, S3StoreOptions};
-use crate::s3::{CompletedPart, S3Error};
+pub use crate::s3::{CompletedPart, S3Error};
 use crate::s3_store::{S3EncryptedBlobStore, S3EncryptedGcStore};
 
 /// Minimum `LCB2` chunks per non-final multipart part (`5 * 1_048_616 B = 5_243_080 B >= 5 MiB`).

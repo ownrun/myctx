@@ -7,11 +7,12 @@ use std::collections::BTreeMap;
 
 use anyhow::{Context as _, Result};
 use myctx_age_keys::AgeIdentities;
-use myctx_blobs::{
-    EncryptedStore, EncryptedStoreOptions, EncryptionOptions, KeyLocation, KeySetupOptions,
-    LocalEncryptedOptions, MaintenanceOptions, PinnedGeneration, RecipientPolicy, S3Connection,
-    S3Credentials, S3SseMode, S3StoreOptions, StoreOptions, StoreRegistry,
+use myctx_blobs::options::{
+    EncryptedStoreOptions, EncryptionOptions, KeyLocation, KeySetupOptions, LocalEncryptedOptions,
+    MaintenanceOptions, PinnedGeneration, RecipientPolicy, S3Connection, S3Credentials, S3SseMode,
+    S3StoreOptions, StoreOptions,
 };
+use myctx_blobs::{EncryptedStore, StoreRegistry};
 use myctx_types::StoreName;
 
 use crate::{

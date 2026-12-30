@@ -2,7 +2,8 @@ use std::collections::BTreeMap;
 use std::io::Cursor;
 
 use anyhow::{Context as _, Result};
-use myctx_blobs::{BlobStore as _, StoreOptions, StoreRegistry};
+use myctx_blobs::options::StoreOptions;
+use myctx_blobs::{BlobStore as _, EncryptedStore, StoreRegistry};
 use myctx_test_basics::TestTempDir;
 use myctx_test_stores::TestS3Fixture;
 use myctx_types::{BlobRef, StoreName};
@@ -42,7 +43,7 @@ async fn registry_routes_writes_to_default_s3_and_reads_coexisting_local_and_s3(
 
     // Pre-existing local blob written directly to LocalPlaintextBlobStore is readable via registry!
     let (_, local_store) = registry
-        .local_store()
+        .legacy_cas_store()
         .context("local store must be registered")?;
     let local_put = local_store
         .put(Box::pin(Cursor::new(b"hello-local-legacy".to_vec())), 1024)
@@ -84,7 +85,7 @@ async fn registry_remote_only_never_opens_or_creates_local_blob_dir() -> Result<
     let s3_fx = TestS3Fixture::open_default("remote-only", "myb2").await?;
     let stores = BTreeMap::from([(s3_fx.store_name.clone(), s3_fx.store_options())]);
     let registry = StoreRegistry::open(s3_fx.store_name.clone(), stores).await?;
-    assert!(registry.local_store().is_none());
+    assert!(registry.legacy_cas_store().is_none());
     assert!(registry.s3_store(&s3_fx.store_name).is_some());
     Ok(())
 }
@@ -92,7 +93,7 @@ async fn registry_remote_only_never_opens_or_creates_local_blob_dir() -> Result<
 #[cfg(unix)]
 #[tokio::test]
 async fn registry_three_store_coexistence_and_mount_health() -> Result<()> {
-    use myctx_blobs::RecipientPolicy;
+    use myctx_blobs::options::RecipientPolicy;
     use myctx_test_stores::TestLocalEncFixture;
 
     let s3_fx = TestS3Fixture::open_default("reg-3store", "my_s3").await?;
@@ -116,11 +117,14 @@ async fn registry_three_store_coexistence_and_mount_health() -> Result<()> {
     assert_eq!(registry.default_store_name(), &enc_fx.store_name);
     assert!(registry.uses_legacy_cas(&local_plaintext_name));
     assert!(!registry.uses_legacy_cas(&enc_fx.store_name));
-    assert!(registry.is_local_encrypted(&enc_fx.store_name));
-    assert!(registry.is_encrypted(&enc_fx.store_name));
-    assert!(registry.is_encrypted(&s3_fx.store_name));
-    assert!(registry.encrypted_store(&enc_fx.store_name).is_some());
-    assert!(registry.encrypted_store(&s3_fx.store_name).is_some());
+    assert!(matches!(
+        registry.encrypted_store(&enc_fx.store_name),
+        Some(EncryptedStore::Local(_))
+    ));
+    assert!(matches!(
+        registry.encrypted_store(&s3_fx.store_name),
+        Some(EncryptedStore::S3(_))
+    ));
 
     // Default write goes to LocalEncrypted
     let enc_put = registry

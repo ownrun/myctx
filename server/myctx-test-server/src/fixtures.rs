@@ -12,7 +12,7 @@ use cookie::Cookie;
 use futures_util::FutureExt as _;
 use http::{StatusCode, header};
 use myctx_age_keys::AgeIdentities;
-use myctx_blobs::{BlobStore, encode_hex_lower};
+use myctx_blobs::BlobStore;
 use myctx_caller::Caller;
 use myctx_config::stores::open_registry;
 use myctx_config::{Config, EmbeddingBackend, RuntimeSecrets, StoreSecrets};
@@ -804,7 +804,7 @@ max_initial_messages = 25
 }
 
 pub fn sha256_hex(data: &[u8]) -> String {
-    encode_hex_lower(&Sha256::digest(data))
+    hex::encode(Sha256::digest(data))
 }
 
 pub fn default_test_runtime_secrets(

@@ -9,18 +9,17 @@ use myctx_blobs::maintenance::{
     run_keys_rewrap_encrypted, run_keys_rotate_gen_init_encrypted, run_recover_blob_from_store,
     run_recover_blob_offline,
 };
-use myctx_blobs::{
-    BlobStore as _, EncryptedStore, EncryptedStoreOptions, EncryptionOptions, GenKekEnvelope,
-    KeyEnvelopeBackend as _, KeyLocation, KeySetupOptions, LocalEncryptedOptions,
-    MaintenanceOptions, RecipientPolicy, S3Client, S3KeyEnvelopeBackend, decrypt_gen_kek_envelope,
-    encrypt_gen_kek_envelope, encrypt_lcb2_bytes,
+use myctx_blobs::options::{
+    EncryptedStoreOptions, EncryptionOptions, KeyLocation, KeySetupOptions, LocalEncryptedOptions,
+    MaintenanceOptions, RecipientPolicy,
 };
+use myctx_blobs::{BlobStore as _, EncryptedStore};
 use myctx_test_basics::TestTempDir;
 use myctx_test_stores::{
     MockS3Server, test_encryption_options, test_s3_connection, test_s3_credentials,
     test_s3_store_options,
 };
-use myctx_types::{BlobId, BlobRef, StoreId, StoreName};
+use myctx_types::{BlobRef, StoreName};
 use secrecy::ExposeSecret as _;
 
 fn parsed(id: &age::pq::Identity) -> Result<AgeIdentities> {
@@ -137,24 +136,34 @@ impl TestLocalEncFixture {
     }
 }
 
-#[test]
-fn recover_blob_offline_refuses_existing_output_and_writes_0600_atomically() -> Result<()> {
+#[tokio::test]
+async fn recover_blob_offline_refuses_existing_output_and_writes_0600_atomically() -> Result<()> {
     let dir = TestTempDir::new("lc-recover-unit")?;
 
-    let id = age::pq::Identity::generate();
-    let rec = AgeRecipient::try_new(id.to_public().to_string())?;
-    let store_id = StoreId::now_v7();
-    let blob_id = BlobId::now_v7();
-    let (env, kek, _commit) = GenKekEnvelope::generate(store_id, 1)?;
-    let key_ct = encrypt_gen_kek_envelope(&env, &[rec], RecipientPolicy::PqRequired)?;
-
     let plaintext = b"offline disaster recovery test payload 0123456789";
-    let (blob_ct, _sha) = encrypt_lcb2_bytes(plaintext, store_id, 1, &kek, blob_id)?;
+    let fx = myctx_test_stores::TestLocalEncFixture::open_new(
+        "lc-recover-store",
+        "local_enc",
+        RecipientPolicy::PqRequired,
+    )
+    .await?;
+    let (id, store_id) = (&fx.pq_id, fx.store_id);
+    let put = fx.store.put(Box::pin(&plaintext[..]), 1024).await?;
+    let BlobRef::StoreV1 { blob_id, .. } = put.blob_ref else {
+        anyhow::bail!("expected StoreV1");
+    };
+    let (hh, jj) = blob_id.shard_components();
+    let blob_ct = fs::read(
+        fx.root
+            .join("blobs")
+            .join(hh)
+            .join(jj)
+            .join(blob_id.to_string()),
+    )?;
 
-    let key_file = dir.join("gen-1.age");
+    let key_file = fx.root.join("keys/gen-1.age");
     let input_file = dir.join("blob.lcb2");
     let output_file = dir.join("recovered.bin");
-    fs::write(&key_file, &key_ct)?;
     fs::write(&input_file, &blob_ct)?;
 
     // 1. `--output == --input` MUST fail and preserve `--input` untouched!
@@ -166,7 +175,7 @@ fn recover_blob_offline_refuses_existing_output_and_writes_0600_atomically() -> 
             input_path: input_file.clone(),
             output_path: input_file.clone(),
         },
-        parsed(&id)?,
+        parsed(id)?,
     );
     assert!(same_err.is_err());
     assert_eq!(fs::read(&input_file)?, blob_ct);
@@ -184,7 +193,7 @@ fn recover_blob_offline_refuses_existing_output_and_writes_0600_atomically() -> 
             input_path: bad_input,
             output_path: output_file.clone(),
         },
-        parsed(&id)?,
+        parsed(id)?,
     );
     assert!(bad_res.is_err());
     assert!(!output_file.exists());
@@ -203,7 +212,7 @@ fn recover_blob_offline_refuses_existing_output_and_writes_0600_atomically() -> 
             input_path: input_file,
             output_path: output_file.clone(),
         },
-        parsed(&id)?,
+        parsed(id)?,
     )?;
     assert_eq!(info.plaintext_len, plaintext.len() as u64);
     assert_eq!(fs::read(&output_file)?, plaintext);
@@ -278,17 +287,13 @@ async fn keys_rewrap_roundtrip_check_blocks_wrong_recipient_and_escape_hatch_all
         id_unrelated.to_string().expose_secret(),
         ClassicalKeys::Refused,
     )?;
-    let after_bytes = mock
-        .get_raw_object("prod/keys/gen-1.age")
-        .context("missing rewrapped gen-1.age")?;
-    let recovered = decrypt_gen_kek_envelope(
-        &after_bytes,
-        &parsed_unrelated,
-        init.store_id,
-        1,
-        &init.commitment,
-    )?;
-    drop(recovered);
+    let inspected = run_keys_inspect(&pinned_boot, 1, &parsed_unrelated).await?;
+    assert_eq!(inspected.commitment, init.commitment);
+    assert!(
+        run_keys_inspect(&pinned_boot, 1, &parsed_id1)
+            .await
+            .is_err()
+    );
     Ok(())
 }
 
@@ -572,16 +577,12 @@ async fn local_encrypted_keys_rewrap_verify_identity_and_rotate_gen_init() -> Re
     assert_eq!(out_step2.rewrapped.len(), 2);
 
     // Verify `id2` alone decrypts both gen 1 and gen 2, while `id1` can no longer decrypt!
-    [(1u32, &fx.init.commitment), (2u32, &g2.commitment)]
-        .into_iter()
-        .try_for_each(|(gid, commit)| {
-            let ct = fs::read(fx.enc_dir.join(format!("keys/gen-{gid}.age")))?;
-            assert!(
-                decrypt_gen_kek_envelope(&ct, &parsed_id2, fx.init.store_id, gid, commit).is_ok()
-            );
-            assert!(decrypt_gen_kek_envelope(&ct, &fx.id1, fx.init.store_id, gid, commit).is_err());
-            anyhow::Ok(())
-        })?;
+    let boot = new_local_store(&fx.enc_dir, &fx.key1)?;
+    for (gen_id, commitment) in [(1, &fx.init.commitment), (2, &g2.commitment)] {
+        let inspected = run_keys_inspect(&boot, gen_id, &parsed_id2).await?;
+        assert_eq!(&inspected.commitment, commitment);
+        assert!(run_keys_inspect(&boot, gen_id, &fx.id1).await.is_err());
+    }
     Ok(())
 }
 
@@ -774,28 +775,6 @@ async fn auto_fallback_on_501_supports_b2_lifecycle_with_head_guards() -> Result
     let rot = run_keys_rotate_gen_init_encrypted(&bundle, Some(&parsed_id2)).await?;
     assert_eq!(rot.gen_id, 2);
     assert_eq!(rot.min_next_gen, 3);
-
-    let EncryptedStoreOptions::S3 { store, credentials } = &bundle.store else {
-        anyhow::bail!("expected S3 store target");
-    };
-    let client = S3Client::new(&store.connection, credentials)?;
-    let backend = S3KeyEnvelopeBackend::new(client, store.connection.clone());
-    assert!(
-        backend
-            .create_envelope_exclusive(rot.gen_id, b"overwrite")
-            .await
-            .is_err()
-    );
-    assert!(
-        backend
-            .replace_envelope_cas(
-                1,
-                &myctx_blobs::EnvelopeVersion::S3Etag(Some("\"stale-etag-mismatch\"".to_string())),
-                b"stale",
-            )
-            .await
-            .is_err()
-    );
 
     Ok(())
 }

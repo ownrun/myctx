@@ -12,3 +12,5 @@ pub use recover::{
     RecoverBlobFromStoreOptions, RecoverBlobOfflineOptions, run_recover_blob_from_store,
     run_recover_blob_offline,
 };
+
+pub use crate::crypto::RecoveredBlobInfo;

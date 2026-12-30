@@ -248,7 +248,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
         Config::from_toml_and_secrets(&remote_only_toml, build_s3_secrets(&keys1))?;
     remote_only_cfg.verify_runtime_prereqs()?;
     let remote_only_reg = stores::open_registry(&remote_only_cfg).await?;
-    assert!(remote_only_reg.local_store().is_none());
+    assert!(remote_only_reg.legacy_cas_store().is_none());
     assert!(remote_only_reg.s3_store(&store_name).is_some());
 
     // ------------------------------------------------------------------------

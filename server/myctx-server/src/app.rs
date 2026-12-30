@@ -801,8 +801,8 @@ blob_dir = "{}"
 
         use age::secrecy::ExposeSecret as _;
         use myctx_age_keys::{AgeIdentities, AgeRecipient, ClassicalKeys};
-        use myctx_blobs::KeyLocation;
         use myctx_blobs::maintenance::KeysInitOutcome;
+        use myctx_blobs::options::KeyLocation;
         use myctx_config::StoreSecrets;
         use myctx_test_stores::init_keys;
         use myctx_types::StoreName;

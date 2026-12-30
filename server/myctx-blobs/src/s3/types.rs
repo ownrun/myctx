@@ -97,10 +97,6 @@ pub enum S3Error {
 }
 
 impl S3Error {
-    pub fn is_not_found(&self) -> bool {
-        matches!(self, Self::NotFound { .. })
-    }
-
     pub fn is_no_such_upload(&self) -> bool {
         matches!(self, Self::NotFound { .. })
             || matches!(self, Self::HttpStatus { code, .. } if code == "NoSuchUpload")
@@ -114,15 +110,15 @@ impl S3Error {
         }
     }
 
-    pub fn is_precondition_failed(&self) -> bool {
+    pub(crate) fn is_precondition_failed(&self) -> bool {
         matches!(self, Self::PreconditionFailed { .. })
     }
 
-    pub fn is_range_not_satisfiable(&self) -> bool {
+    pub(crate) fn is_range_not_satisfiable(&self) -> bool {
         matches!(self, Self::RangeNotSatisfiable { .. })
     }
 
-    pub fn is_not_implemented(&self) -> bool {
+    pub(crate) fn is_not_implemented(&self) -> bool {
         matches!(
             self,
             Self::HttpStatus { status, code, .. }
@@ -153,7 +149,7 @@ impl S3Error {
     /// retries definite pre-commit throttles (`429`/`503` `SlowDown`/`ServiceUnavailable`) and
     /// pre-send TCP connect failures, while NEVER retrying ambiguous transport timeouts/resets
     /// or `500`/`502`/`504` where attempt 1 may have already committed on S3.
-    pub fn is_retryable_for_conditional_write(&self) -> bool {
+    pub(crate) fn is_retryable_for_conditional_write(&self) -> bool {
         match self {
             Self::HttpStatus { status, code, .. } => {
                 matches!(*status, 429 | 503)
@@ -164,7 +160,7 @@ impl S3Error {
         }
     }
 
-    pub fn retry_after(&self) -> Option<Duration> {
+    pub(crate) fn retry_after(&self) -> Option<Duration> {
         match self {
             Self::HttpStatus { retry_after, .. } => *retry_after,
             _ => None,
@@ -299,12 +295,8 @@ impl AsyncRead for DeadlineReader {
 }
 
 impl GetObjectOutput {
-    /// Return the wall-clock deadline enforced by [`Self::into_async_read`].
-    pub fn stream_deadline(&self) -> Duration {
-        self.stream_timeout
-    }
-
     /// Override the wall-clock deadline enforced by [`Self::into_async_read`].
+    #[cfg(test)]
     pub fn with_stream_deadline(mut self, timeout: Duration) -> Self {
         self.stream_timeout = timeout;
         self
