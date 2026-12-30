@@ -24,7 +24,7 @@ pub struct Document {
     /// Never empty, and without control characters.
     pub title: String,
     pub created: Option<Timestamp>,
-    /// What the file says.
+    /// What the file says. In a list only the start of it.
     pub text: String,
     pub details: DocumentDetails,
 }
@@ -42,6 +42,11 @@ pub struct Place {
     pub size: usize,
 }
 
+/// Without this, a list has the whole text of each document, and a few long ones exceed [`MAX_JSON_BYTES`].
+fn short_texts() -> (&'static str, String) {
+    ("truncate_content", "true".to_owned())
+}
+
 type Names = HashMap<u64, String>;
 
 struct DocumentNames {
@@ -54,7 +59,10 @@ impl Server {
     /// How many documents there are, and the names of all tags.
     pub async fn count_and_tags(&self) -> Result<(u64, Vec<String>), PluginError> {
         let answer = self
-            .json("documents/", &[("page_size", "1".to_owned())])
+            .first_page(
+                "documents/",
+                &[("page_size", "1".to_owned()), short_texts()],
+            )
             .await?;
         let page: Page<RawDocument> = read(&answer, "documents")?;
         let tags: BTreeSet<_> = self.names("tags", None).await?.into_values().collect();
@@ -73,6 +81,7 @@ impl Server {
             ("ordering", "-created,-id".to_owned()),
             ("page_size", place.size.clamp(1, MAX_LIST_SIZE).to_string()),
             ("page", place.page.to_string()),
+            short_texts(),
         ];
         let text = text.map(str::trim).filter(|text| !text.is_empty());
         query.extend(text.map(|text| ("query", text.to_owned())));
@@ -94,12 +103,14 @@ impl Server {
             Some((tags, wanted))
         };
 
-        let answer = match self.json("documents/", &query).await {
-            // Documents were deleted since the page before.
-            Err(PluginError::NotFound) if place.page > NonZeroU32::MIN => {
-                return Ok(Found::default());
+        let answer = if place.page == NonZeroU32::MIN {
+            self.first_page("documents/", &query).await?
+        } else {
+            match self.json("documents/", &query).await {
+                // Documents were deleted since the page before.
+                Err(PluginError::NotFound) => return Ok(Found::default()),
+                answer => answer?,
             }
-            answer => answer?,
         };
         let mut page: Page<RawDocument> = read(&answer, "documents list")?;
         let all_tags = filter.map(|(tags, wanted)| {
@@ -223,7 +234,11 @@ impl Server {
                 ];
                 query.extend(only.clone());
                 // The answer also has the address of the next page, but it can lead to another server.
-                let answer = self.json(&path, &query).await?;
+                let answer = if page_number == 1 {
+                    self.first_page(&path, &query).await?
+                } else {
+                    self.json(&path, &query).await?
+                };
                 remaining = remaining.checked_sub(answer.len()).ok_or_else(|| {
                     PluginError::TooLarge(format!(
                         "Paperless-ngx {resource} lookup exceeded the JSON size limit."
@@ -355,11 +370,12 @@ impl RawDocument {
         Ok(Document {
             doc_id,
             title: not_blank(title).unwrap_or_else(|| format!("Paperless document #{doc_id}")),
+            // Before Paperless-ngx 2.16, `created` is midnight in the time zone of the server, often the day before in UTC.
             created: self
-                .created
+                .created_date
                 .as_deref()
                 .and_then(date)
-                .or_else(|| self.created_date.as_deref().and_then(date)),
+                .or_else(|| self.created.as_deref().and_then(date)),
             text: self.content.unwrap_or_default(),
             details: DocumentDetails {
                 correspondent: self
@@ -729,6 +745,53 @@ mod tests {
         .await?;
         let refused = server.count_and_tags().await;
         assert!(matches!(refused, Err(PluginError::Unavailable(_))));
+        Ok(())
+    }
+
+    #[rstest]
+    #[case::old_server(
+        r#"{"id":1,"created":"2026-04-12T00:00:00+02:00","created_date":"2026-04-12"}"#
+    )]
+    #[case::new_server(r#"{"id":1,"created":"2026-04-12","created_date":"2026-04-12"}"#)]
+    #[case::one_field(r#"{"id":1,"created":"2026-04-12"}"#)]
+    #[tokio::test]
+    async fn a_document_keeps_its_day(#[case] answer: &'static str) -> anyhow::Result<()> {
+        let server = connect(move |_| ok(answer)).await?;
+        let document = server.document(PaperlessDocId::try_new(1)?).await?;
+        assert_eq!(document.created, Some("2026-04-12T00:00:00Z".parse()?));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn long_texts_do_not_break_a_list() -> anyhow::Result<()> {
+        let server = connect(|path| {
+            if !path.starts_with("/api/documents/") {
+                return ok(r#"{"results":[]}"#);
+            }
+            let length = if path.contains("truncate_content=true") {
+                550
+            } else {
+                MAX_JSON_BYTES
+            };
+            let documents = [json!({ "id": 1, "content": "a".repeat(length) })];
+            let page = json!({ "count": 1, "results": documents });
+            (200, page.to_string().into_bytes())
+        })
+        .await?;
+        assert_eq!(server.list(&[], None, FIRST).await?.documents.len(), 1);
+        assert_eq!(server.count_and_tags().await?.0, 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_wrong_url_is_not_a_missing_document() -> anyhow::Result<()> {
+        let server = connect(|_| (404, Vec::new())).await?;
+        let is_wrong_url = |error: Option<PluginError>| matches!(error, Some(PluginError::Invalid(text)) if text.contains("Check the URL"));
+        assert!(is_wrong_url(server.count_and_tags().await.err()));
+        assert!(is_wrong_url(server.list(&[], None, FIRST).await.err()));
+        assert!(is_wrong_url(server.names("tags", None).await.err()));
+        let missing = server.document(PaperlessDocId::try_new(1)?).await;
+        assert!(matches!(missing, Err(PluginError::NotFound)));
         Ok(())
     }
 

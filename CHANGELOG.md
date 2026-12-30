@@ -81,6 +81,10 @@
 - **`myctx sync-plugins` no longer fails because of a Paperless server.** It now leaves out what finds nothing on its own. Before, it saved an error at each connected Paperless server.
 - **A Paperless-ngx server needs `https`, unless its host is in `allowed_private_hosts`.** Before, the API token could go to a public server without encryption. A connection to such a server stays saved, but does not work until you change its URL to `https://`. Enter the API token again when you do.
 - **Documents from Paperless-ngx show their correspondent and type also if the server has more than 100 of them.** Before, a later one was missing without a word, also in the imported document.
+- **A PDF from Paperless-ngx is saved under the name of its original file.** Before, it got a name such as `b'Lease.pdf` from older Paperless-ngx servers, and newer ones left out all letters that are not Latin. Files that you already imported keep their name.
+- **A document from a Paperless-ngx server older than 2.16 gets the right day.** Before, it was one day early if the server was east of Greenwich. Documents that you already imported keep their date.
+- **The list of a Paperless-ngx server also works if its documents have long texts.** Before, it could fail because the answer was too large.
+- **If the URL of a Paperless-ngx server leads elsewhere, the test of the connection says so.** Before, it said that a mail or document was not found.
 - **A mail server with several addresses works if the first one never answers,** for example because IPv6 is broken in your network. Before, the connection waited for the first address until its time was over.
 - **Mail servers:** a mail no longer goes missing from a list or an import when the server first sends a line with only its flags. If a server repeats the password when it refuses a sign-in, the error that you see leaves that answer out.
 - **A slow mail server gets 20 seconds for the connection, TLS and the sign-in together.** Before, each step had its own 20 seconds, so all of them could take up to 100. The error still names the step that took too long.

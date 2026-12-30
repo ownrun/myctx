@@ -682,15 +682,7 @@ pub async fn start_paperless() -> Result<String> {
         .route("/api/documents/418/", get(async move || Json(lease)))
         .route(
             "/api/documents/418/download/",
-            get(async || {
-                (
-                    [(
-                        header::CONTENT_DISPOSITION,
-                        r#"attachment; filename="lease-2026.pdf""#,
-                    )],
-                    "%PDF-1.4\n%mock-paperless-lease-418\n%%EOF\n",
-                )
-            }),
+            get(async || "%PDF-1.4\n%mock-paperless-lease-418\n%%EOF\n"),
         )
         .route("/api/correspondents/", names(&["Oakwood Realty"]))
         .route("/api/document_types/", names(&["Contract"]))
