@@ -47,7 +47,7 @@ pub(crate) use hooks::{
     scroll_into_view_deferred, trap_dialog_tab, try_focus,
 };
 pub(crate) use icon::{Icon, IconName, IconSize};
-pub(crate) use markdown_view::MarkdownBodyView;
+pub(crate) use markdown_view::{MarkdownBodyView, read_markdown};
 pub(crate) use mascot::MascotScene;
 pub(crate) use modal::{InspectorDrawerShell, ModalShell};
 pub(crate) use quiet_controls::{

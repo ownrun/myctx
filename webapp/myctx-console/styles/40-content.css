@@ -32,6 +32,8 @@
 .md-body ul, .md-body ol { margin: 0 0 13px; padding-left: 22px; }
 .md-body li { margin: 4px 0; }
 .md-body li > ul, .md-body li > ol { margin: 4px 0 0; }
+.md-body li > p { margin: 0; }
+.md-body li > * + p { margin-top: 8px; }
 .md-body blockquote {
   margin: 16px 0;
   padding: 10px 16px;

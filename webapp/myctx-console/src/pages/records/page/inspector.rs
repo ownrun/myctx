@@ -5,7 +5,7 @@ use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_console_api::records::ContentDocumentDetailResponse;
-use myctx_markdown::{HeadingEntry, parse_markdown_with};
+use myctx_markdown::HeadingEntry;
 use myctx_types::{RecordKind, RecordUuid, SpaceName};
 
 use super::email::ParsedEmailBody;
@@ -17,7 +17,7 @@ use crate::api::{ApiClientError, ConsoleApi};
 use crate::routes::{ConsoleRoute, ListFilter};
 use crate::ui::{
     AliveGuard, GenCounter, Icon, IconName, IconSize, InspectorDrawerShell, PreviewTarget,
-    format_bytes, format_relative_past_ts, format_short_date_ts, format_ts_iso,
+    format_bytes, format_relative_past_ts, format_short_date_ts, format_ts_iso, read_markdown,
 };
 
 #[derive(Clone, Copy)]
@@ -150,8 +150,7 @@ pub(super) fn ReaderInspector(
     on_navigate: Callback<ConsoleRoute>,
 ) -> impl IntoView {
     let toc_headings = Memo::new(move |_| -> Vec<HeadingEntry> {
-        let body = display_body.get();
-        parse_markdown_with(&body, ConsoleRoute::canonicalize_search)
+        read_markdown(&display_body.get())
             .headings
             .into_iter()
             .filter(|h| h.level <= 3)

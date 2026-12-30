@@ -122,6 +122,7 @@ md-5 = "0.11"
 nutype = { version = "0.8", features = ["serde"] }
 pbkdf2 = "0.13"
 percent-encoding = "2"
+pulldown-cmark = { version = "0.13", default-features = false }
 quick-xml = { version = "0.43", features = ["serialize", "overlapped-lists"] }
 rand = "0.10"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "stream"] }
