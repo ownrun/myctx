@@ -11,7 +11,7 @@ use myctx_db::{Keys, RowEntityUuid, RowValidated};
 use myctx_records::files::place::UploadPlace;
 use myctx_secret::SecretText;
 use myctx_types::{
-    AgentId, AuditReason, AuthScope, DbRole, EffectiveScopes, FileLinkKind, NewText, RecordUuid,
+    AgentId, AuditReason, AuthScope, DbRole, EffectiveScopes, FileLinkKind, RecordText, RecordUuid,
     SealedValue, TokenHash, UploadOutcome, UserId, VersionUuid,
 };
 use nutype::nutype;
@@ -63,7 +63,7 @@ pub struct MintUploadRequest {
     pub place: UploadPlace,
     pub caller: Caller,
     pub db_role: DbRole,
-    pub description: NewText,
+    pub description: RecordText,
     pub reason: Option<AuditReason>,
 }
 
@@ -74,7 +74,7 @@ pub struct UploadCap {
     pub caller: Caller,
     pub db_role: DbRole,
     pub issued_at: Timestamp,
-    pub description: NewText,
+    pub description: RecordText,
     pub reason: Option<AuditReason>,
     pub state: UploadState,
     pub expires_at: Timestamp,
@@ -148,15 +148,13 @@ struct SealedDescription {
 }
 
 impl SealedDescription {
-    fn open(&self, keys: &Keys) -> Result<NewText, ServiceError> {
+    fn open(&self, keys: &Keys) -> Result<RecordText, ServiceError> {
         let bytes = URL_SAFE_NO_PAD
             .decode(&self.value)
             .map_err(|err| ServiceError::Internal(err.into()))?;
         let sealed =
             SealedValue::try_new(bytes).map_err(|err| ServiceError::Internal(err.into()))?;
-        Ok(NewText::try_new(
-            keys.open_upload(self.id, &sealed)?.into_inner(),
-        )?)
+        keys.open_upload(self.id, &sealed)
     }
 }
 
@@ -165,7 +163,7 @@ struct Upload {
     identity: Identity,
     place: UploadPlace,
     #[serde(default, serialize_with = "myctx_secret::expose_in_json")]
-    description: NewText,
+    description: RecordText,
     /// The description for a sensitive file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sealed: Option<SealedDescription>,

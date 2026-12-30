@@ -6,8 +6,8 @@ use myctx_caller::ServiceError;
 use myctx_db::tx::UserTx;
 use myctx_db::{Keys, RowTimestamp, RowValidated, from_sqlx};
 use myctx_types::{
-    NewText, OpenedText, RecordPrefix, RecordUuid, SealedValue, Sha256Hex, SpaceName,
-    UploadFilename, VersionUuid,
+    RecordPrefix, RecordText, RecordUuid, SealedValue, Sha256Hex, SpaceName, UploadFilename,
+    VersionUuid,
 };
 use sqlx::Row;
 
@@ -27,7 +27,7 @@ pub struct UploadedFileResult {
     pub prefix: RecordPrefix,
     pub sensitive: bool,
     pub filename: String,
-    pub description: OpenedText,
+    pub description: RecordText,
     pub mime_type: String,
     pub size_bytes: u64,
     pub checksum: Sha256Hex,
@@ -43,7 +43,7 @@ pub struct NewContents {
     /// The title of a new file that has no other.
     pub filename: String,
     /// Not used for a new version, which keeps the description of the file.
-    pub description: NewText,
+    pub description: RecordText,
     pub mime_type: String,
 }
 

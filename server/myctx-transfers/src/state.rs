@@ -7,7 +7,7 @@ use myctx_db::db::DbPools;
 use myctx_db::from_sqlx;
 use myctx_records::files::contents::{NewContents, UploadedFileResult};
 use myctx_secret::SecretText;
-use myctx_types::NewText;
+use myctx_types::RecordText;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -305,7 +305,7 @@ impl ReservedUpload<'_> {
     pub async fn publish(
         &self,
         filename: String,
-        description: Option<NewText>,
+        description: Option<RecordText>,
         mime_type: String,
         staged: Staged,
         default_reason: &'static str,

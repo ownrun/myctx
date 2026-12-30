@@ -11,7 +11,7 @@ use myctx_records::files::place::{NewFileDetails, UploadPlace};
 use myctx_records::quotas::check_upload;
 use myctx_types::{
     AgentId, AuditReason, AuthScope, BlobPutResult, BlobRef, EffectiveScopes, MimeType,
-    MultipartUploadStatus, NewText, RecordUuid, SealedValue, SpaceName, StoreName, TokenHash,
+    MultipartUploadStatus, RecordText, RecordUuid, SealedValue, SpaceName, StoreName, TokenHash,
     UploadUuid, UserId, VersionUuid,
 };
 use sqlx::Row as _;
@@ -267,7 +267,7 @@ impl FileTransfers {
         };
 
         let filename = extract_and_validate_filename(&input.filename)?;
-        let description = NewText::try_new(input.description.expose().trim().into())?;
+        let description = RecordText::try_new(input.description.expose().trim().into())?;
         let declared_mime_type = match input.declared_mime_type.as_deref() {
             Some(raw) if !raw.trim().is_empty() => {
                 let norm = MimeType::from_header(raw).map_err(|_invalid| {
@@ -1132,7 +1132,7 @@ impl FileTransfers {
             NewContents {
                 place: session.place.clone(),
                 filename: session.filename.clone(),
-                description: NewText::try_new(description.into_inner())?,
+                description,
                 mime_type: resolved_mime.clone(),
             },
             BlobPutResult {

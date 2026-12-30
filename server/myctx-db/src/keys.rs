@@ -6,11 +6,12 @@ use myctx_age_keys::AgeIdentities;
 use myctx_caller::ServiceError;
 use myctx_sealing::{DatabaseKey, LoginPlace, SealedKey};
 use myctx_secret::SecretBytes;
-use myctx_types::{OpenedText, RecordUuid, SealedValue, VersionUuid};
+use myctx_types::{RecordText, RecordUuid, SealedValue, VersionUuid};
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row as _};
 
 use crate::error::from_sqlx;
+use crate::row::RowValidated as _;
 
 /// Encrypts and opens sensitive texts and logins. Without a database key the rest of the server works, and only these
 /// operations fail.
@@ -86,7 +87,7 @@ impl Keys {
         &self,
         record: RecordUuid,
         sealed: &SealedValue,
-    ) -> Result<OpenedText, ServiceError> {
+    ) -> Result<RecordText, ServiceError> {
         self.key()?.open_text(record, sealed).map_err(failed)
     }
 
@@ -102,7 +103,7 @@ impl Keys {
         &self,
         file: VersionUuid,
         sealed: &SealedValue,
-    ) -> Result<OpenedText, ServiceError> {
+    ) -> Result<RecordText, ServiceError> {
         self.key()?.open_upload(file, sealed).map_err(failed)
     }
 
@@ -127,13 +128,10 @@ impl Keys {
         &self,
         record: RecordUuid,
         row: &PgRow,
-    ) -> Result<Option<OpenedText>, ServiceError> {
+    ) -> Result<Option<RecordText>, ServiceError> {
         match sealed(row)? {
             Some(sealed) => self.open_text(record, &sealed).map(Some),
-            None => {
-                let body: Option<String> = row.try_get("body").map_err(from_sqlx)?;
-                Ok(body.map(|body| OpenedText::new(body.into())))
-            }
+            None => row.opt_validated("body"),
         }
     }
 
@@ -145,11 +143,10 @@ impl Keys {
         row: &PgRow,
         offset: i32,
         max: i32,
-    ) -> Result<(OpenedText, i32), ServiceError> {
+    ) -> Result<(RecordText, i32), ServiceError> {
         let Some(sealed) = sealed(row)? else {
-            let body: String = row.try_get("body").map_err(from_sqlx)?;
             return Ok((
-                OpenedText::new(body.into()),
+                row.validated("body")?,
                 row.try_get("body_total_chars").map_err(from_sqlx)?,
             ));
         };

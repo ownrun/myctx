@@ -215,7 +215,7 @@ fn tag_external_key_link_relation_description_and_reasons_cover_all_variants()
 }
 
 #[test]
-fn a_new_text_is_kept_as_written() -> Result<(), ValidationError> {
+fn a_text_is_kept_as_written() -> Result<(), ValidationError> {
     [
         String::new(),
         "  ## Plan\n\n- Passports\t(2)\n".to_string(),
@@ -224,12 +224,15 @@ fn a_new_text_is_kept_as_written() -> Result<(), ValidationError> {
     .into_iter()
     .try_for_each(|text| {
         assert_eq!(
-            NewText::try_new(text.as_str().into())?.as_ref().expose(),
+            RecordText::try_new(text.as_str().into())?.as_ref().expose(),
             text
         );
         Ok::<_, ValidationError>(())
     })?;
-    assert_eq!(NewText::try_new("a\0b".into()), Err(NewTextError::NulByte));
+    assert_eq!(
+        RecordText::try_new("a\0b".into()),
+        Err(RecordTextError::NulByte)
+    );
     Ok(())
 }
 
@@ -240,21 +243,19 @@ fn a_new_text_is_kept_as_written() -> Result<(), ValidationError> {
 #[case::after_the_end(8..10, "")]
 #[case::far_after_the_end(100..200, "")]
 #[case::empty(3..3, "")]
-fn a_page_is_cut_between_characters(#[case] range: std::ops::Range<usize>, #[case] page: &str) {
-    let text = OpenedText::new("Grüße \u{1F44B}!".into());
-    assert_eq!(text.page(range), (OpenedText::new(page.into()), 8));
+fn a_page_is_cut_between_characters(
+    #[case] range: std::ops::Range<usize>,
+    #[case] page: &str,
+) -> Result<(), RecordTextError> {
+    let text: RecordText = "Grüße \u{1F44B}!".parse()?;
+    assert_eq!(text.page(range), (page.parse()?, 8));
+    Ok(())
 }
 
 #[test]
 fn a_text_hides_itself() -> Result<(), ValidationError> {
-    let texts = (
-        NewText::try_new("DEMO-42".into())?,
-        OpenedText::new("DEMO-42".into()),
-    );
-    assert_eq!(
-        format!("{texts:?}"),
-        "(NewText([REDACTED]), OpenedText([REDACTED]))"
-    );
+    let text: RecordText = "DEMO-42".parse()?;
+    assert_eq!(format!("{text:?}"), "RecordText([REDACTED])");
     Ok(())
 }
 

@@ -21,7 +21,7 @@ use myctx_records::quotas::{UploadBudget, upload_budget};
 use myctx_transfers::multipart::{MultipartCaller, MultipartInitInput};
 use myctx_transfers::upload::commit_direct_upload;
 use myctx_transfers::{FileStore, FileTransfers, Staged, UploadError};
-use myctx_types::{NewText, RecordPrefix, RecordUuid, SpaceName, UploadUuid};
+use myctx_types::{RecordPrefix, RecordText, RecordUuid, SpaceName, UploadUuid};
 use serde::Deserialize;
 
 use super::form::{
@@ -376,7 +376,7 @@ fn parse_single_shot_place(query: SingleShotUploadQuery) -> Result<PlaceRequest,
 struct ParsedSingleShotUpload {
     filename: String,
     mime_type: String,
-    description: NewText,
+    description: RecordText,
     place: UploadPlace,
     reason: String,
     staged: Staged,

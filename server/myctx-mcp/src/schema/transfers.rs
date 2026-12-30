@@ -4,7 +4,7 @@ use base64::Engine as _;
 use jiff::Timestamp;
 use myctx_caller::{ErrorCode, ServiceError};
 use myctx_secret::SecretText;
-use myctx_types::{FileStorageKind, OpenedText, RecordPrefix, RecordUuid, Sha256Hex, VersionUuid};
+use myctx_types::{FileStorageKind, RecordPrefix, RecordText, RecordUuid, Sha256Hex, VersionUuid};
 use nutype::nutype;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -135,7 +135,7 @@ pub struct UploadFileOutput {
     pub sensitive: bool,
     pub filename: String,
     #[serde(serialize_with = "myctx_secret::expose_in_json")]
-    pub description: OpenedText,
+    pub description: RecordText,
     pub mime_type: String,
     pub storage: FileStorageKind,
     pub size_bytes: u64,

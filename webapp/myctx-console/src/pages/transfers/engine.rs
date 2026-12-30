@@ -6,7 +6,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_console_api::auth::UploadCapabilitiesView;
 use myctx_console_api::transfers::UploadedFileView;
-use myctx_types::{NewText, RecordUuid, SpaceName, UploadFilename, UploadUuid, UserId};
+use myctx_types::{RecordText, RecordUuid, SpaceName, UploadFilename, UploadUuid, UserId};
 
 use super::model::{
     ActiveFileMeta, ActiveUploadKind, PendingChoiceMeta, ReplaceTarget, UploadAbortReason,
@@ -330,7 +330,7 @@ impl UploadController {
                     file_id: file.id,
                     revision: file.revision,
                 },
-                NewText::default(),
+                RecordText::default(),
             ),
             (None, None) => {
                 let attach_to = self.document.get_untracked().map(|(id, _)| id);
@@ -365,7 +365,7 @@ impl UploadController {
         self,
         attach_to: Option<RecordUuid>,
         sensitive: bool,
-    ) -> Option<(UploadTarget, NewText)> {
+    ) -> Option<(UploadTarget, RecordText)> {
         let (place, file) = untrack(|| {
             Some((
                 self.place.chosen().ok()?,
@@ -401,7 +401,7 @@ impl UploadController {
         file: web_sys::File,
         target: UploadTarget,
         replace_filename: Option<String>,
-        description: NewText,
+        description: RecordText,
         resumes: Option<StoredMultipartSession>,
         reopen: Option<Callback<()>>,
     ) {

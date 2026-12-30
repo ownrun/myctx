@@ -73,7 +73,7 @@ fn multibyte_utf8_ascii_slug_inputs_report_char_errors_not_byte_length() {
 #[case::document_title(ValidationError::from(DocumentTitleError::Empty))]
 #[case::record_title(ValidationError::from(RecordTitleError::Empty))]
 #[case::record_prefix(ValidationError::from(RecordPrefixError::ControlCharacters))]
-#[case::new_text(ValidationError::from(NewTextError::NulByte))]
+#[case::record_text(ValidationError::from(RecordTextError::NulByte))]
 #[case::agent_name(ValidationError::from(AgentNameError::Empty))]
 #[case::external_key(ValidationError::from(ExternalKeyError::Empty))]
 #[case::audit_reason(ValidationError::from(AuditReasonError::Empty))]

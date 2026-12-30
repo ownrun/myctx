@@ -6,7 +6,7 @@ use futures_util::TryStreamExt as _;
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx as _;
 use myctx_sealing::DatabaseKey;
-use myctx_types::{OpenedText, RecordUuid, SealedValue, ShortDescription};
+use myctx_types::{RecordText, RecordUuid, SealedValue, ShortDescription};
 use sqlx::types::Uuid;
 use sqlx::{Executor as _, PgConnection};
 
@@ -38,7 +38,7 @@ pub async fn read_mails(conn: &mut PgConnection, key: Option<&DatabaseKey>) -> R
         while let Some((record, own_key, body, sealed)) = texts.try_next().await? {
             let id = RecordUuid::from_non_nil(record)?;
             let body = match &sealed {
-                None => OpenedText::new(body.into()),
+                None => RecordText::try_new(body.into())?,
                 Some(sealed) => key
                     .context("the database has sensitive mails, and only the server key opens them. Run this again with MYCTX_SERVER_KEY_FILE or MYCTX_SERVER_KEY as the server has it. Nothing was changed")?
                     .open_text(id, &SealedValue::try_new(sealed.clone())?)

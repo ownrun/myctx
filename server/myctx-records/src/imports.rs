@@ -5,7 +5,7 @@ use myctx_caller::{ErrorCode, ServiceError};
 use myctx_db::tx::UserTx;
 use myctx_db::{Keys, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 use myctx_types::{
-    ExternalKey, IMPORTED_OCR_VERSION, LinkRelation, OpenedText, RecordPrefix, RecordUuid,
+    ExternalKey, IMPORTED_OCR_VERSION, LinkRelation, RecordPrefix, RecordText, RecordUuid,
     SealedValue, Sha256Hex, ShortDescription, SpaceName, VersionUuid,
 };
 use sqlx::Row;
@@ -104,7 +104,7 @@ pub struct ImportedMessage<'a> {
 /// The mail that a document was imported from.
 #[derive(Debug)]
 pub struct SavedMail {
-    pub sender: Option<OpenedText>,
+    pub sender: Option<RecordText>,
     pub sent_at: Option<Timestamp>,
 }
 

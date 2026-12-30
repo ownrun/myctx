@@ -8,7 +8,7 @@ use myctx_db::db::DbPools;
 use myctx_db::tx::UserTx;
 use myctx_db::{Keys, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 use myctx_types::{
-    DocumentTitle, ExternalKey, NewText, RecordKind, RecordLevel, RecordPrefix, RecordTitle,
+    DocumentTitle, ExternalKey, RecordKind, RecordLevel, RecordPrefix, RecordText, RecordTitle,
     RecordUuid, SealedValue, SpaceName,
 };
 use serde_json::json;
@@ -22,7 +22,7 @@ use crate::Records;
 /// Fields a save under a key may leave out. An omitted field keeps its stored value.
 #[derive(Debug, Default)]
 pub struct DocumentFields {
-    pub body: Option<NewText>,
+    pub body: Option<RecordText>,
     pub tags: Option<Vec<String>>,
     pub prefix: Option<RecordPrefix>,
     pub starts_on: Option<Timestamp>,
@@ -555,7 +555,7 @@ fn key_moved() -> ServiceError {
 pub struct RecordPatch {
     pub title: Option<RecordTitle>,
     /// The text of a document or the description of a file.
-    pub body: Option<NewText>,
+    pub body: Option<RecordText>,
     pub tags: Option<Vec<String>>,
     pub prefix: Option<RecordPrefix>,
     pub starts_on: Option<Option<Timestamp>>,

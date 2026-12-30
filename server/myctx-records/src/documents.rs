@@ -14,7 +14,7 @@ use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_db::tx::UserTx;
 use myctx_db::{Keys, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 use myctx_types::{
-    AclRole, OpenedText, RecordKind, RecordPrefix, RecordUuid, SpaceName, VersionUuid,
+    AclRole, RecordKind, RecordPrefix, RecordText, RecordUuid, SpaceName, VersionUuid,
 };
 use serde::Serialize;
 use sqlx::Row;
@@ -54,7 +54,7 @@ pub struct DocumentVersionDetailRow {
     pub change_reason: Option<String>,
     pub changed_fields: Vec<String>,
     pub title: String,
-    pub body: OpenedText,
+    pub body: RecordText,
     pub body_total_chars: i32,
     /// Missing in an old version of a file, which does not know its tags and dates.
     pub tags: Option<Vec<String>>,
@@ -65,12 +65,12 @@ pub struct DocumentVersionDetailRow {
 
 /// One page of a text of a version.
 #[derive(Debug, Clone)]
-pub struct RecordText {
+pub struct TextPage {
     pub version_id: VersionUuid,
     pub version: i32,
     /// Missing for an earlier version that was approved. The approval shows only this one.
     pub latest_version: Option<i32>,
-    pub body: OpenedText,
+    pub body: RecordText,
     pub body_total_chars: i32,
     /// Only of the current version. An approved read does not return them.
     pub search_aliases: Option<Vec<String>>,
@@ -78,9 +78,9 @@ pub struct RecordText {
     pub change: Option<RecordChange>,
 }
 
-impl RecordText {
+impl TextPage {
     /// Show this page of `text`.
-    pub fn show(&mut self, text: &OpenedText, page: Range<usize>) {
+    pub fn show(&mut self, text: &RecordText, page: Range<usize>) {
         (self.body, self.body_total_chars) = text.page(page);
     }
 
@@ -115,7 +115,7 @@ pub struct DocumentDetailRecord {
     pub prefix: RecordPrefix,
     pub title: String,
     /// Missing if an assistant can only find the record.
-    pub text: Option<RecordText>,
+    pub text: Option<TextPage>,
     pub tags: Vec<String>,
     pub external_key: Option<String>,
     pub starts_on: Option<Timestamp>,
@@ -160,11 +160,11 @@ impl DocumentDetailRecord {
             self.updated_by.clone_from(&approved.changed_by);
             self.updated_at = approved.changed_at;
         }
-        let mut text = RecordText {
+        let mut text = TextPage {
             version_id: approved.version_id,
             version: approved.version,
             latest_version: is_current.then_some(approved.version),
-            body: OpenedText::default(),
+            body: RecordText::default(),
             body_total_chars: 0,
             search_aliases: None,
             change: by_number.then_some(RecordChange {
@@ -317,7 +317,7 @@ async fn get_document_detail_in_tx(
         .map(|version_id| {
             let (body, body_total_chars) =
                 keys.text_part(document_id, &row, params.body_offset, params.max_body_chars)?;
-            Ok::<_, ServiceError>(RecordText {
+            Ok::<_, ServiceError>(TextPage {
                 version_id,
                 version: row.get("version"),
                 latest_version: row.get("version"),
@@ -398,7 +398,7 @@ async fn get_document_detail_in_tx(
         )
         .await?
         .ok_or_else(|| ServiceError::tool(ErrorCode::NotFound, "Version not found."))?;
-        *text = RecordText {
+        *text = TextPage {
             version_id: ver.version_id,
             version: ver.version,
             latest_version: text.latest_version,
@@ -432,7 +432,7 @@ async fn get_document_detail_in_tx(
 #[derive(Debug)]
 pub struct OpenedRecord {
     pub record: DocumentDetailRecord,
-    pub text: RecordText,
+    pub text: TextPage,
     pub mail: Option<SavedMail>,
 }
 

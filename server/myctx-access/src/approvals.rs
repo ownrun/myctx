@@ -9,8 +9,8 @@ use myctx_db::{
     RowEntityUuid, RowTimestamp, RowValidated, collect_entity_uuids, from_sqlx, to_raw_uuids,
 };
 use myctx_types::{
-    AgentId, AgentName, ApprovalTime, AskStatus, AuditReason, AuthScope, CircleName, OpenedText,
-    QuestionUuid, RecordKind, RecordLevel, RecordPrefix, RecordUuid, SealedValue, Sha256Hex,
+    AgentId, AgentName, ApprovalTime, AskStatus, AuditReason, AuthScope, CircleName, QuestionUuid,
+    RecordKind, RecordLevel, RecordPrefix, RecordText, RecordUuid, SealedValue, Sha256Hex,
     SpaceName, StoredOidcIssuer, Username, VersionUuid,
 };
 use serde::Deserialize;
@@ -124,7 +124,7 @@ pub struct ApprovedRecord {
     pub version_id: VersionUuid,
     pub version: i32,
     pub title: String,
-    pub body: OpenedText,
+    pub body: RecordText,
     pub tags: Option<Vec<String>>,
     pub starts_on: Option<Timestamp>,
     pub ends_on: Option<Timestamp>,
@@ -151,7 +151,7 @@ impl SealedApprovedRecord {
     /// `decrypt` opens the text of the record with this ID.
     pub fn open(
         mut self,
-        decrypt: impl FnOnce(RecordUuid, &SealedValue) -> Result<OpenedText, ServiceError>,
+        decrypt: impl FnOnce(RecordUuid, &SealedValue) -> Result<RecordText, ServiceError>,
     ) -> Result<ApprovedRecord, ServiceError> {
         if let Some(sealed) = self.sealed {
             self.record.body = decrypt(self.record.record_id, &sealed)?;
@@ -180,11 +180,7 @@ pub async fn read_approved(
                     version_id: row.entity_uuid("version_id")?,
                     version: row.get("version"),
                     title: row.get("title"),
-                    body: OpenedText::new(
-                        row.get::<Option<String>, _>("body")
-                            .unwrap_or_default()
-                            .into(),
-                    ),
+                    body: row.opt_validated("body")?.unwrap_or_default(),
                     tags: row.get("tags"),
                     starts_on: row.opt_timestamp("starts_on"),
                     ends_on: row.opt_timestamp("ends_on"),

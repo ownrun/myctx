@@ -1,7 +1,7 @@
 use myctx_console_api::Timestamp;
 use myctx_console_api::records::{ContentDocumentDetailResponse, UpdateContentDocumentRequest};
 use myctx_markdown::{BlockNode, plain_text};
-use myctx_types::{AuditReason, NewText, RecordPrefix, RecordTitle, Tag, ValidationError};
+use myctx_types::{AuditReason, RecordPrefix, RecordText, RecordTitle, Tag, ValidationError};
 use serde::{Deserialize, Serialize};
 
 use crate::ui::{date_text, image_text, read_without_links};
@@ -339,7 +339,7 @@ impl EditorState {
         let title_change = (valid_title.as_str() != self.acked_title).then_some(valid_title);
 
         let body_change = if self.body_editable && self.draft_body != self.acked_body {
-            let body = NewText::try_new(self.draft_body.as_str().into());
+            let body = RecordText::try_new(self.draft_body.as_str().into());
             Some(body.map_err(ValidationError::from)?)
         } else {
             None

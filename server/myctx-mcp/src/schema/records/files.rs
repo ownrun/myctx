@@ -1,7 +1,7 @@
 use jiff::Timestamp;
 use myctx_records::files::{FileContents, FileRow};
 use myctx_secret::SecretText;
-use myctx_types::{AclRole, FileStorageKind, OpenedText, RecordPrefix, RecordUuid, Sha256Hex};
+use myctx_types::{AclRole, FileStorageKind, RecordPrefix, RecordText, RecordUuid, Sha256Hex};
 use nutype::nutype;
 use serde::Serialize;
 
@@ -38,7 +38,7 @@ pub struct FileContentsInfo {
         skip_serializing_if = "Option::is_none",
         serialize_with = "myctx_secret::expose_option_in_json"
     )]
-    pub description: Option<OpenedText>,
+    pub description: Option<RecordText>,
     /// Only the start of it. All of it is the `text` of `get_record` with `text_of: description`.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub description_truncated: bool,

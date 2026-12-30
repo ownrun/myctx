@@ -6,7 +6,7 @@ use crate::auth::{
 };
 use crate::content::{
     AuditActionError, AuditReasonError, DocumentTitleError, ExternalKeyError, LinkRelationError,
-    NewTextError, RecordPrefixError, RecordTitleError, ShortDescriptionError, TagError,
+    RecordPrefixError, RecordTextError, RecordTitleError, ShortDescriptionError, TagError,
 };
 use crate::embeddings::EmbeddingProfileError;
 use crate::ids::{
@@ -73,7 +73,7 @@ pub enum ValidationError {
     #[error(transparent)]
     RecordPrefix(#[from] RecordPrefixError),
     #[error(transparent)]
-    NewText(#[from] NewTextError),
+    RecordText(#[from] RecordTextError),
     #[error(transparent)]
     AgentName(#[from] AgentNameError),
     #[error(transparent)]

@@ -1,6 +1,6 @@
 use leptos::prelude::*;
 use myctx_console_api::transfers::NewFileDetails;
-use myctx_types::{NewText, Tag, UploadFilename, ValidationError};
+use myctx_types::{RecordText, Tag, UploadFilename, ValidationError};
 
 use crate::editor::{EditorInputError, alias_lines, date_change};
 use crate::ui::DateField;
@@ -9,7 +9,7 @@ use crate::ui::DateField;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewFile {
     pub name: UploadFilename,
-    pub description: NewText,
+    pub description: RecordText,
     pub details: NewFileDetails,
 }
 
@@ -71,7 +71,7 @@ impl NewFileChoice {
                 .map_err(ValidationError::from)?,
             description: self
                 .description
-                .with(|text| NewText::try_new(text.trim().into()))
+                .with(|text| RecordText::try_new(text.trim().into()))
                 .map_err(ValidationError::from)?,
             details: NewFileDetails {
                 title: None,
