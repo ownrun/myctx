@@ -5,7 +5,7 @@ use jiff::Timestamp;
 use jiff_sqlx::ToSqlx as _;
 use myctx_caller::{AuthUser, ErrorCode, ServiceError};
 use myctx_db::tx::UserTx;
-use myctx_db::{RowTimestamp as _, from_sqlx};
+use myctx_db::{RowTimestamp as _, RowValidated as _, from_sqlx};
 use myctx_plugin_api::{
     Answer, Login, PasswordItem, PasswordList, Passwords, Revealed, SignIn, WantedSecret,
 };
@@ -106,10 +106,6 @@ enum Poll {
     Now(SealedValue),
     TooEarly,
     Nothing,
-}
-
-fn sealed(bytes: Vec<u8>) -> Result<SealedValue, ServiceError> {
-    SealedValue::try_new(bytes).map_err(|err| ServiceError::Internal(err.into()))
 }
 
 /// Letter by letter, so that none depends on its place in a word, as the last letter of a Greek one does in lower case.
@@ -244,7 +240,7 @@ impl PluginSyncEngine {
         plugin: &PluginRecord,
         row: &PgRow,
     ) -> Result<SavedPasswordList, ServiceError> {
-        let list = sealed(row.try_get("list").map_err(from_sqlx)?)?;
+        let list = row.sealed("list")?;
         let list = plugin
             .login_binding()
             .open_part(self.pools.keys(), LIST, &list)?;
@@ -444,23 +440,23 @@ impl PluginSyncEngine {
             .with_write_tx(&auth.caller, move |tx| {
                 Box::pin(async move {
                     lock_unchanged(tx, &plugin).await?;
-                    let request: Option<Option<Vec<u8>>> = sqlx::query_scalar(
+                    let request = sqlx::query(
                         "WITH due AS (
                            UPDATE ingest.password_sign_ins s SET polled_at = now()
                            WHERE plugin_id = $1 AND request_id IS NULL AND ingest.may_poll_phone(s)
                            RETURNING sign_in)
-                         SELECT (SELECT sign_in FROM due)::bytea FROM ingest.password_sign_ins
+                         SELECT (SELECT sign_in FROM due) AS sign_in FROM ingest.password_sign_ins
                          WHERE plugin_id = $1 AND request_id IS NULL AND ends_at > now()",
                     )
                     .bind(plugin.id.as_uuid())
                     .fetch_optional(&mut **tx)
                     .await
                     .map_err(from_sqlx)?;
-                    Ok(match request {
-                        Some(Some(saved)) => Poll::Now(sealed(saved)?),
-                        Some(None) => Poll::TooEarly,
-                        None => Poll::Nothing,
-                    })
+                    let Some(request) = request else {
+                        return Ok(Poll::Nothing);
+                    };
+                    let sign_in = request.opt_sealed("sign_in")?;
+                    Ok(sign_in.map_or(Poll::TooEarly, Poll::Now))
                 })
             })
             .await
@@ -572,10 +568,9 @@ impl PluginSyncEngine {
                     let Json(AssistantAction::ShowPassword(asked)) = action else {
                         return Ok(None);
                     };
-                    let sign_in: Option<Vec<u8>> = row.get("sign_in");
                     Ok(Some((
                         asked,
-                        sign_in.map(sealed).transpose()?,
+                        row.opt_sealed("sign_in")?,
                         row.get("again_in"),
                     )))
                 })

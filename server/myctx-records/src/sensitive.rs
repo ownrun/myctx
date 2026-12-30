@@ -7,7 +7,7 @@ use myctx_access::rights::{
 };
 use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_db::tx::UserTx;
-use myctx_db::{Keys, RowEntityUuid, from_sqlx, keys, to_raw_uuids};
+use myctx_db::{Keys, RowEntityUuid, RowValidated, from_sqlx, to_raw_uuids};
 use myctx_types::RecordUuid;
 use sqlx::Row;
 
@@ -108,7 +108,7 @@ async fn convert_texts(
             .map(|row| {
                 let id: RecordUuid = row.entity_uuid("record_id")?;
                 let body = keys.text(id, row)?.unwrap_or_default();
-                let sealed = match keys::sealed(row)? {
+                let sealed = match row.opt_sealed("sealed")? {
                     Some(sealed) => sealed,
                     None => keys.seal_text(id, &body)?,
                 };
