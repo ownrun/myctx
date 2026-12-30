@@ -6,7 +6,7 @@ CREATE SCHEMA mcp;
 CREATE SCHEMA ingest;
 
 -- Types for columns. The Rust type with the same name in `myctx-types` accepts the same values:
--- `space_name` is `SpaceName`. Change both together.
+-- `space_name` is `SpaceName`. Only `SealedValue` is in `myctx-sealing`. Change both together.
 
 -- One line of text: no control characters, no space of any kind at the start or end.
 CREATE DOMAIN context.line AS text
