@@ -151,7 +151,7 @@ fn local_store(local: &LocalEncryptedConfig, files: &FilesConfig) -> Result<Loca
     Ok(LocalEncryptedOptions {
         blob_dir: local.blob_dir.clone(),
         encryption: encryption(&local.encryption)?,
-        upload_cutoff_bytes: files.upload_cutoff_bytes,
+        upload_cutoff_bytes: files.upload_cutoff_bytes.into_inner(),
     })
 }
 
@@ -178,8 +178,8 @@ pub fn s3_connection(store: &S3StoreConfig) -> S3Connection {
             crate::S3SseMode::None => S3SseMode::None,
             crate::S3SseMode::Aes256 => S3SseMode::Aes256,
         },
-        request_timeout: store.request_timeout,
-        connect_timeout: store.connect_timeout,
+        request_timeout: store.request_timeout.into_inner(),
+        connect_timeout: store.connect_timeout.into_inner(),
     }
 }
 
@@ -202,7 +202,7 @@ pub fn encryption(encryption: &StoreEncryptionConfig) -> Result<EncryptionOption
             .generations
             .iter()
             .map(|generation| PinnedGeneration {
-                id: generation.id,
+                id: generation.id.get(),
                 commitment: generation.commitment.clone(),
             })
             .collect(),

@@ -1,5 +1,4 @@
 use std::collections::HashSet;
-use std::time::Duration;
 
 use anyhow::{Context, Result};
 pub use myctx_types::ProviderRegistrationMode;
@@ -13,7 +12,7 @@ use crate::defaults::{
     default_session_absolute_ttl, default_session_eligibility_recheck_ttl,
     default_session_fresh_auth_ttl, default_session_idle_ttl,
 };
-use crate::duration::deserialize_duration;
+use crate::limits::{EligibilityRecheckTtl, FreshAuthTtl, SessionAbsoluteTtl, SessionIdleTtl};
 
 /// Default OIDC provider identifier used for single-provider `[auth.provider]` configs.
 pub const DEFAULT_OIDC_PROVIDER_ID: &str = "default";
@@ -196,26 +195,14 @@ impl Default for RawExternalAsConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SessionsConfig {
-    #[serde(
-        default = "default_session_idle_ttl",
-        deserialize_with = "deserialize_duration"
-    )]
-    pub idle_ttl: Duration,
-    #[serde(
-        default = "default_session_absolute_ttl",
-        deserialize_with = "deserialize_duration"
-    )]
-    pub absolute_ttl: Duration,
-    #[serde(
-        default = "default_session_eligibility_recheck_ttl",
-        deserialize_with = "deserialize_duration"
-    )]
-    pub eligibility_recheck_ttl: Duration,
-    #[serde(
-        default = "default_session_fresh_auth_ttl",
-        deserialize_with = "deserialize_duration"
-    )]
-    pub fresh_auth_ttl: Duration,
+    #[serde(default = "default_session_idle_ttl")]
+    pub idle_ttl: SessionIdleTtl,
+    #[serde(default = "default_session_absolute_ttl")]
+    pub absolute_ttl: SessionAbsoluteTtl,
+    #[serde(default = "default_session_eligibility_recheck_ttl")]
+    pub eligibility_recheck_ttl: EligibilityRecheckTtl,
+    #[serde(default = "default_session_fresh_auth_ttl")]
+    pub fresh_auth_ttl: FreshAuthTtl,
 }
 
 impl Default for SessionsConfig {
@@ -664,33 +651,20 @@ fn validate_and_build_external_as(
 }
 
 fn validate_sessions_config(sessions: SessionsConfig) -> Result<SessionsConfig> {
-    let min_ttl = Duration::from_secs(1);
-    if sessions.absolute_ttl < min_ttl {
-        anyhow::bail!("auth.sessions.absolute_ttl must be >= 1s");
-    }
-    if sessions.idle_ttl < min_ttl || sessions.idle_ttl > sessions.absolute_ttl {
-        anyhow::bail!(
-            "auth.sessions.idle_ttl ({:?}) must be in 1s..=absolute_ttl ({:?})",
-            sessions.idle_ttl,
-            sessions.absolute_ttl
+    let absolute_ttl = sessions.absolute_ttl.into_inner();
+    [
+        ("idle_ttl", sessions.idle_ttl.into_inner()),
+        ("fresh_auth_ttl", sessions.fresh_auth_ttl.into_inner()),
+        ("eligibility_recheck_ttl", sessions.eligibility_recheck_ttl.into_inner()),
+    ]
+    .into_iter()
+    .try_for_each(|(name, ttl)| {
+        anyhow::ensure!(
+            ttl <= absolute_ttl,
+            "auth.sessions.{name} ({ttl:?}) must be <= auth.sessions.absolute_ttl ({absolute_ttl:?})"
         );
-    }
-    if sessions.fresh_auth_ttl < min_ttl || sessions.fresh_auth_ttl > sessions.absolute_ttl {
-        anyhow::bail!(
-            "auth.sessions.fresh_auth_ttl ({:?}) must be in 1s..=absolute_ttl ({:?})",
-            sessions.fresh_auth_ttl,
-            sessions.absolute_ttl
-        );
-    }
-    if sessions.eligibility_recheck_ttl < min_ttl
-        || sessions.eligibility_recheck_ttl > sessions.absolute_ttl
-    {
-        anyhow::bail!(
-            "auth.sessions.eligibility_recheck_ttl ({:?}) must be in 1s..=absolute_ttl ({:?})",
-            sessions.eligibility_recheck_ttl,
-            sessions.absolute_ttl
-        );
-    }
+        Ok(())
+    })?;
     Ok(sessions)
 }
 

@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use base64::Engine as _;
 use myctx_types::{AuthScope, StoreId, StoreName};
@@ -10,6 +11,7 @@ use secrecy::{ExposeSecret, SecretString};
 
 use super::*;
 use crate::files::local_paths_overlap_with_case;
+use crate::limits::ProviderPartBytes;
 use crate::secrets::{load_runtime_secrets_with, resolve_all_store_secrets};
 
 fn minimal_secrets() -> RuntimeSecrets {
@@ -73,16 +75,22 @@ allowed_groups = ["myctx"]
         vec!["context:read", "context:write"]
     );
     assert_eq!(cfg.auth.external_as.required_scopes, vec!["context:read"]);
-    assert_eq!(cfg.auth.sessions.idle_ttl, Duration::from_secs(604_800));
     assert_eq!(
-        cfg.auth.sessions.absolute_ttl,
+        cfg.auth.sessions.idle_ttl.into_inner(),
+        Duration::from_secs(604_800)
+    );
+    assert_eq!(
+        cfg.auth.sessions.absolute_ttl.into_inner(),
         Duration::from_secs(2_592_000)
     );
     assert_eq!(
-        cfg.auth.sessions.eligibility_recheck_ttl,
+        cfg.auth.sessions.eligibility_recheck_ttl.into_inner(),
         Duration::from_secs(86_400)
     );
-    assert_eq!(cfg.auth.sessions.fresh_auth_ttl, Duration::from_secs(600));
+    assert_eq!(
+        cfg.auth.sessions.fresh_auth_ttl.into_inner(),
+        Duration::from_secs(600)
+    );
     Ok(())
 }
 
@@ -958,9 +966,9 @@ blob_dir = "/var/lib/myctx/blobs"
 
     // AWS 5 GiB part cap -> 5119 chunks/part
     let mut aws = myb2.clone();
-    aws.provider_max_part_bytes = 5 * 1024 * 1024 * 1024;
+    aws.provider_max_part_bytes = ProviderPartBytes::try_new(5 * 1024 * 1024 * 1024)?;
     assert_eq!(aws.provider_max_chunks_per_part(), 5119);
-    aws.provider_max_part_bytes = u64::MAX;
+    aws.provider_max_part_bytes = ProviderPartBytes::try_new(u64::MAX)?;
     assert_eq!(aws.provider_max_chunks_per_part(), u32::MAX);
     Ok(())
 }
@@ -1515,11 +1523,14 @@ blob_dir = "/tmp/lc-blobs"
     // Defaults and byte-limit helpers at K = 64
     let default_cfg = Config::from_toml_and_secrets(&base(""), minimal_secrets())?;
     assert_eq!(
-        default_cfg.files.multipart_session_ttl,
+        default_cfg.files.multipart_session_ttl.into_inner(),
         Duration::from_secs(86_400)
     );
     assert!(!default_cfg.files.multipart_strict_mime_allowlist);
-    assert_eq!(default_cfg.files.max_proxied_chunks_per_part, 64);
+    assert_eq!(
+        default_cfg.files.max_proxied_chunks_per_part.into_inner(),
+        64
+    );
 
     // Explicit valid boundary overrides
     let custom_cfg = Config::from_toml_and_secrets(
@@ -1529,11 +1540,14 @@ blob_dir = "/tmp/lc-blobs"
         minimal_secrets(),
     )?;
     assert_eq!(
-        custom_cfg.files.multipart_session_ttl,
+        custom_cfg.files.multipart_session_ttl.into_inner(),
         Duration::from_secs(60)
     );
     assert!(custom_cfg.files.multipart_strict_mime_allowlist);
-    assert_eq!(custom_cfg.files.max_proxied_chunks_per_part, 5119);
+    assert_eq!(
+        custom_cfg.files.max_proxied_chunks_per_part.into_inner(),
+        5119
+    );
 
     // Reject out-of-range TTL and chunk bounds
     [
@@ -2444,32 +2458,47 @@ poll_tick = "45s"
 default_poll_interval = "10m"
 "#;
     let cfg = Config::from_toml_and_secrets(toml, minimal_secrets())?;
-    assert_eq!(cfg.server.db_statement_timeout, Duration::from_millis(1500));
     assert_eq!(
-        cfg.server.db_file_statement_timeout,
+        cfg.server.db_statement_timeout.into_inner(),
+        Duration::from_millis(1500)
+    );
+    assert_eq!(
+        cfg.server.db_file_statement_timeout.into_inner(),
         Duration::from_secs(45)
     );
     assert_eq!(cfg.server.mcp_request_timeout, Duration::from_secs(45));
     assert_eq!(cfg.server.file_request_timeout, Duration::from_secs(180));
     assert_eq!(cfg.server.trash_days, 7);
-    assert_eq!(cfg.auth.sessions.idle_ttl, Duration::from_secs(604_800));
     assert_eq!(
-        cfg.auth.sessions.absolute_ttl,
+        cfg.auth.sessions.idle_ttl.into_inner(),
+        Duration::from_secs(604_800)
+    );
+    assert_eq!(
+        cfg.auth.sessions.absolute_ttl.into_inner(),
         Duration::from_secs(2_592_000)
     );
     assert_eq!(
-        cfg.auth.sessions.eligibility_recheck_ttl,
+        cfg.auth.sessions.eligibility_recheck_ttl.into_inner(),
         Duration::from_secs(86_400)
     );
-    assert_eq!(cfg.auth.sessions.fresh_auth_ttl, Duration::from_secs(600));
-    assert_eq!(cfg.files.download_ttl, Duration::from_secs(1_200));
+    assert_eq!(
+        cfg.auth.sessions.fresh_auth_ttl.into_inner(),
+        Duration::from_secs(600)
+    );
+    assert_eq!(
+        cfg.files.download_ttl.into_inner(),
+        Duration::from_secs(1_200)
+    );
     assert_eq!(cfg.files.upload_ttl, Duration::from_secs(900));
     assert_eq!(
-        cfg.files.multipart_session_ttl,
+        cfg.files.multipart_session_ttl.into_inner(),
         Duration::from_secs(172_800)
     );
-    assert_eq!(cfg.plugins.poll_tick, Duration::from_secs(45));
-    assert_eq!(cfg.plugins.default_poll_interval, Duration::from_secs(600));
+    assert_eq!(cfg.plugins.poll_tick.into_inner(), Duration::from_secs(45));
+    assert_eq!(
+        cfg.plugins.default_poll_interval.into_inner(),
+        Duration::from_secs(600)
+    );
 
     // Removed legacy numeric keys must fail closed under deny_unknown_fields.
     [
@@ -2546,7 +2575,7 @@ fn the_old_names_of_the_plugin_settings_mean_the_new_ones() -> anyhow::Result<()
         "enabled = false\npoll_tick = \"45s\"\nallowed_private_hosts = [\"mail.example.com\"]\n";
     let new = load(&format!("[plugins]\nmax_plugins_per_user = 7\n{rest}"))?;
     let old = load(&format!("[sources]\nmax_sources_per_user = 7\n{rest}"))?;
-    assert_eq!(new.plugins.max_plugins_per_user, 7);
+    assert_eq!(new.plugins.max_plugins_per_user.into_inner(), 7);
     assert_eq!(format!("{:?}", old.plugins), format!("{:?}", new.plugins));
 
     let both = load("[plugins]\nenabled = true\n[sources]\nenabled = true\n");
@@ -2638,4 +2667,169 @@ required_scopes = ["context:read"]
 "#
     );
     Config::from_toml_and_secrets(&toml, secrets)
+}
+
+/// What the administrator sees when the server does not start.
+fn refusal(sections: &str) -> Result<String> {
+    let refused = test_config("", sections, minimal_secrets()).err();
+    let error = refused.with_context(|| format!("accepted: {sections}"))?;
+    Ok(format!("{error:?}"))
+}
+
+/// The accepted lines are the ends of each limit, with what else they need. The refused values are
+/// just outside, with the text that says so.
+#[rstest]
+#[case("plugins", "max_message_bytes", &["65536"], &[("65535", "must be at least 65536, not 65535.")])]
+#[case("plugins", "max_initial_messages", &["1", "500"], &[("0", "must be between 1 and 500, not 0."), ("501", "must be between 1 and 500, not 501.")])]
+#[case("plugins", "max_plugins_per_user", &["1", "100"], &[("0", "must be between 1 and 100, not 0."), ("101", "must be between 1 and 100, not 101.")])]
+#[case("sources", "max_sources_per_user", &["1", "100"], &[("0", "must be between 1 and 100, not 0."), ("101", "must be between 1 and 100, not 101.")])]
+#[case("plugins", "poll_tick", &["'10s'"], &[("'9s 999ms'", "must be at least 10s, not 9s 999ms.")])]
+#[case("plugins", "default_poll_interval", &["'1m'", "'24h'"], &[("'59s'", "must be between 1m and 24h, not 59s."), ("'24h 1s'", "must be between 1m and 24h, not 24h 1s.")])]
+#[case("sources", "default_poll_interval", &["'1m'", "'1d'"], &[("'59s'", "must be between 1m and 24h, not 59s."), ("'1d 1s'", "must be between 1m and 24h, not 24h 1s.")])]
+#[case("files", "max_blob_bytes", &["1\nmax_direct_upload_bytes = 1"], &[("0", "must be at least 1, not 0.")])]
+#[case("files", "max_direct_upload_bytes", &["1"], &[("0", "must be at least 1, not 0.")])]
+#[case("files", "max_concurrent_transfers", &["1"], &[("0", "must be at least 1, not 0.")])]
+#[case("files", "max_open_uploads_per_user", &["1", "100"], &[("0", "must be between 1 and 100, not 0."), ("101", "must be between 1 and 100, not 101.")])]
+#[case("files", "upload_cutoff_bytes", &["1", "16777216"], &[("0", "must be between 1 and 16777216, not 0."), ("16777217", "must be between 1 and 16777216, not 16777217.")])]
+#[case("files", "multipart_chunks_per_part", &["5", "5119\nmax_proxied_chunks_per_part = 5119"], &[("4", "must be between 5 and 5119, not 4."), ("5120", "must be between 5 and 5119, not 5120.")])]
+#[case("files", "max_proxied_chunks_per_part", &["5\nmultipart_chunks_per_part = 5", "5119"], &[("4", "must be between 5 and 5119, not 4."), ("5120", "must be between 5 and 5119, not 5120.")])]
+#[case("files", "download_ttl", &["'1s'", "'1h'"], &[("'999ms'", "must be between 1s and 1h, not 999ms."), ("'1h 1s'", "must be between 1s and 1h, not 1h 1s.")])]
+#[case("files", "multipart_session_ttl", &["'1m'", "'7d'"], &[("'59s'", "must be between 1m and 7d, not 59s."), ("'7d 1s'", "must be between 1m and 7d, not 168h 1s.")])]
+#[case("auth.sessions", "idle_ttl", &["'1s'"], &[("'999ms'", "must be at least 1s, not 999ms.")])]
+#[case("auth.sessions", "fresh_auth_ttl", &["'1s'"], &[("'999ms'", "must be at least 1s, not 999ms.")])]
+#[case("auth.sessions", "eligibility_recheck_ttl", &["'1s'"], &[("'999ms'", "must be at least 1s, not 999ms.")])]
+#[case(
+    "auth.sessions",
+    "absolute_ttl",
+    &["'1s'\nidle_ttl = '1s'\nfresh_auth_ttl = '1s'\neligibility_recheck_ttl = '1s'"],
+    &[("'999ms'", "must be at least 1s, not 999ms.")]
+)]
+fn a_setting_has_a_limit(
+    #[case] table: &str,
+    #[case] setting: &str,
+    #[case] accepted: &[&str],
+    #[case] refused: &[(&str, &str)],
+) -> Result<()> {
+    accepted.iter().try_for_each(|value| {
+        let lines = format!("[{table}]\n{setting} = {value}");
+        test_config("", &lines, minimal_secrets()).map(drop)
+    })?;
+    refused.iter().try_for_each(|(value, text)| {
+        let error = refusal(&format!("[{table}]\n{setting} = {value}"))?;
+        assert!(error.contains(setting), "{error}");
+        assert!(error.contains(text), "{error}");
+        Ok(())
+    })
+}
+
+#[rstest]
+#[case("db_max_connections", &["1", "18"], &[("0", "must be at least 1, not 0.")])]
+#[case("db_file_pool_connections", &["1", "12"], &[("0", "must be at least 1, not 0.")])]
+#[case("db_statement_timeout", &["'0s'", "'1ms'"], &[("'999us'", "must be at least 1ms, or 0s for no limit, not 999µs.")])]
+#[case("db_file_statement_timeout", &["'0s'", "'1ms'"], &[("'999us'", "must be at least 1ms, or 0s for no limit, not 999µs.")])]
+fn a_setting_of_the_database_has_a_limit(
+    #[case] setting: &str,
+    #[case] accepted: &[&str],
+    #[case] refused: &[(&str, &str)],
+) -> Result<()> {
+    let load = |value: &str| test_config(&format!("{setting} = {value}"), "", minimal_secrets());
+    accepted
+        .iter()
+        .try_for_each(|value| load(value).map(drop))?;
+    refused.iter().try_for_each(|(value, text)| {
+        let error = format!("{:?}", load(value).err().context("accepted")?);
+        assert!(error.contains(setting), "{error}");
+        assert!(error.contains(text), "{error}");
+        Ok(())
+    })
+}
+
+#[test]
+fn both_pools_together_stay_below_the_limit_of_the_proxy() {
+    let load = |main: u32, files: u32| {
+        let server = format!("db_max_connections = {main}\ndb_file_pool_connections = {files}");
+        test_config(&server, "", minimal_secrets())
+    };
+    assert!(load(18, 2).is_ok());
+    assert!(load(18, 3).is_err());
+    assert!(load(u32::MAX, 1).is_err(), "the sum does not fit into u32");
+}
+
+#[rstest]
+#[case("upload_cutoff_bytes", &["1", "16777216"], &[("0", "must be between 1 and 16777216, not 0."), ("16777217", "must be between 1 and 16777216, not 16777217.")])]
+#[case("chunks_per_part", &["5", "64"], &[("4", "must be between 5 and 5119, not 4."), ("5120", "must be between 5 and 5119, not 5120.")])]
+#[case("request_timeout", &["'1ns'"], &[("'0m'", "must be more than 0, not 0s.")])]
+#[case("connect_timeout", &["'1ns'"], &[("'0m'", "must be more than 0, not 0s.")])]
+fn a_setting_of_a_store_has_a_limit(
+    #[case] setting: &str,
+    #[case] accepted: &[&str],
+    #[case] refused: &[(&str, &str)],
+) -> Result<()> {
+    accepted
+        .iter()
+        .try_for_each(|value| s3_store_with(&format!("{setting} = {value}")).map(drop))?;
+    refused.iter().try_for_each(|(value, text)| {
+        let refused = s3_store_with(&format!("{setting} = {value}")).err();
+        let error = format!("{:?}", refused.context("accepted")?);
+        assert!(
+            error.contains(&format!("invalid files.stores.myb2.{setting}")),
+            "{error}"
+        );
+        assert!(error.contains(text), "{error}");
+        Ok(())
+    })
+}
+
+#[rstest]
+#[case("active_gen = 1", "active_gen = 0", "active_gen")]
+#[case("id = 1", "id = 0", "generations[].id")]
+fn a_generation_is_not_0(
+    #[case] from: &str,
+    #[case] to: &str,
+    #[case] setting: &str,
+) -> Result<()> {
+    let error = s3_store_changed(from, to).err().context("accepted")?;
+    assert_eq!(
+        format!("{error:#}"),
+        format!("files.stores.myb2.encryption.{setting} must be at least 1, not 0")
+    );
+    Ok(())
+}
+
+#[test]
+fn the_smallest_part_has_room_for_five_chunks() -> Result<()> {
+    let load = |bytes: u64| {
+        s3_store_with(&format!("provider_max_part_bytes = {bytes}")).map_err(|e| format!("{e:?}"))
+    };
+    // Five chunks fit, but the default of `max_proxied_chunks_per_part` does not.
+    let error = load(5_243_240).err().context("accepted")?;
+    assert!(error.contains("provider ceiling (5)"), "{error}");
+    let error = load(5_243_239).err().context("accepted")?;
+    assert!(
+        error.contains("invalid files.stores.myb2.provider_max_part_bytes")
+            && error.contains("must be at least 5243240, not 5243239."),
+        "{error}"
+    );
+    Ok(())
+}
+
+/// The settings with an S3 store that has these lines.
+fn s3_store_with(lines: &str) -> Result<Config> {
+    s3_store_changed("type = \"s3\"", &format!("type = \"s3\"\n{lines}"))
+}
+
+fn s3_store_changed(from: &str, to: &str) -> Result<Config> {
+    let recipient = myctx_test_basics::test_pq_age_recipient(42)?;
+    let id = StoreId::now_v7().to_string();
+    let block = s3_store_block(
+        "myb2",
+        "https://s3.example.com",
+        "bkt",
+        "prod",
+        &id,
+        &recipient,
+    );
+    let block = block.replacen(from, to, 1);
+    let sections = format!("[files]\ndefault_store = \"myb2\"\n{block}");
+    test_config("", &sections, s3_test_secrets(&["myb2"])?)
 }

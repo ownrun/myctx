@@ -408,21 +408,20 @@ async fn verify_encrypted_store_keys(
     // Eagerly read, decrypt, and commitment-verify EVERY allowlisted generation (zeroizing KEKs).
     let mut configured_gen_ids: HashSet<u32> = HashSet::with_capacity(enc.generations.len());
     for g in &enc.generations {
-        configured_gen_ids.insert(g.id);
-        let versioned = backend.read_envelope(g.id).await.with_context(|| {
+        let id = g.id.get();
+        configured_gen_ids.insert(id);
+        let versioned = backend.read_envelope(id).await.with_context(|| {
             format!(
-                "failed reading generation {} envelope at {}",
-                g.id,
-                backend.envelope_location(g.id)
+                "failed reading generation {id} envelope at {}",
+                backend.envelope_location(id)
             )
         })?;
         let kek =
-            decrypt_gen_kek_envelope(&versioned.bytes, &identities, store_id, g.id, &g.commitment)
+            decrypt_gen_kek_envelope(&versioned.bytes, &identities, store_id, id, &g.commitment)
                 .with_context(|| {
                     format!(
-                        "generation {} verification failed for {}",
-                        g.id,
-                        backend.envelope_location(g.id)
+                        "generation {id} verification failed for {}",
+                        backend.envelope_location(id)
                     )
                 })?;
         drop(kek);

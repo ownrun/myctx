@@ -62,7 +62,7 @@ pub fn embedding_backend(backend: &crate::EmbeddingBackend) -> EmbeddingBackend 
                 EncoderPlace::Remote
             },
             model: model.clone(),
-            dimensions: *dimensions,
+            dimensions: dimensions.into_inner(),
             token_file: token_file.clone(),
         },
     }
@@ -88,7 +88,7 @@ mod tests {
 
     use super::*;
     use crate::tests::test_config;
-    use crate::{EmbeddingBackend as Settings, RuntimeSecrets};
+    use crate::{EmbeddingBackend as Settings, EmbeddingDimensions, RuntimeSecrets};
 
     const ACCOUNT: &str = "0123456789abcdef0123456789abcdef";
 
@@ -116,7 +116,7 @@ mod tests {
                     endpoint: "https://encoder.example.com/v1".parse()?,
                     trusted_local: false,
                     model: "green".into(),
-                    dimensions: 384,
+                    dimensions: EmbeddingDimensions::try_new(384)?,
                     token_file: Some("/keys/own".into()),
                 },
             ),
@@ -197,7 +197,7 @@ mod tests {
             endpoint: endpoint.parse().context("endpoint")?,
             trusted_local,
             model: "green".into(),
-            dimensions: 384,
+            dimensions: EmbeddingDimensions::try_new(384)?,
             token_file: None,
         });
         assert!(

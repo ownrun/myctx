@@ -3088,6 +3088,7 @@ dependencies = [
  "myctx-search",
  "myctx-test-basics",
  "myctx-types",
+ "nutype",
  "rstest",
  "secrecy",
  "serde",
