@@ -1,6 +1,10 @@
 //! Who is calling?
 //!
 //! Never knows: Records.
+//!
+//! A person signs in at an OpenID Connect provider and then has a session in the browser. An assistant sends an access
+//! token with each request. Both become a [`Caller`](myctx_caller::Caller), which says whose rights apply. The database
+//! keeps the hash of a session token and never the token.
 
 pub mod audit;
 pub mod broker;

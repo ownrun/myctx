@@ -1,6 +1,10 @@
 //! Which systems is a person connected to, and what goes in and out?
 //!
 //! Never knows: Any single system.
+//!
+//! A connection belongs to one person and has settings and a login. The login is encrypted with the database key, and
+//! opens only for the same connection, person and server. A plugin gets it for one call and saves nothing itself. This
+//! crate saves what the plugin returns.
 
 pub mod crypto;
 pub mod draft;

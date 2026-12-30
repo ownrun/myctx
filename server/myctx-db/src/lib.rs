@@ -1,6 +1,9 @@
 //! With whose rights does this run?
 //!
 //! Never knows: The web addresses and tools of the server.
+//!
+//! The type of a transaction says it: a [`UserTx`](tx::UserTx) has the rights of one person or assistant, and a
+//! [`SystemTx`](tx::SystemTx) has no person. The caller chooses the right one, and whether it only reads.
 
 pub mod db;
 mod error;
