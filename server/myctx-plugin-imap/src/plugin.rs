@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use anyhow::Context as _;
-use myctx_email::{Email, MessageId};
+use myctx_email::Email;
 use myctx_plugin_api::{
     Accounts, Asked, Connection, Draft, Failure, FindsNew, Found, ItemRef, Items, Login, NewItem,
     News, Page, Plugin, PluginError, Preview, Query, Reason, Settings, Tested, Wish, Wording,
@@ -17,7 +17,7 @@ use crate::client::{ImapSearchRequest, ImapTransport};
 use crate::email::{
     EmailSource, Files, Mail, compute_external_key, keys_of_message, list_files,
     prepare_email_document, prepare_email_document_for_import,
-    prepare_email_thread_document_for_import,
+    prepare_email_thread_document_for_import, shown_id,
 };
 use crate::group::{Listed, MailItem, group_into_conversations};
 use crate::login::validate;
@@ -262,7 +262,7 @@ impl Items for MailPlugin {
                 cc: parsed.head.cc_display,
                 reply_to: parsed.head.reply_to_display,
                 date: parsed.head.date,
-                message_id: parsed.head.message_id.map(MessageId::into_inner),
+                message_id: parsed.head.message_id.map(|id| shown_id(id.as_ref())),
                 folder: Some(fetched.folder.as_part().map_err(ValidationError::from)?),
                 text: parsed.body_text,
                 text_of_file: false,

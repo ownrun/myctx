@@ -8,7 +8,7 @@ use sha2::{Digest as _, Sha256};
 
 use crate::email::EmailSource;
 use crate::email::files::MailFile;
-use crate::email::mail::{Mail, MailHead, saved_id};
+use crate::email::mail::{Mail, MailHead, shown_id};
 use crate::email::thread::keys_of_message;
 
 // Part of the persisted fallback key format, independent of the displayed title.
@@ -22,7 +22,7 @@ pub fn matching_rules<'a>(
     config: &'a MailSettings,
     parsed: &'a Mail,
 ) -> impl Iterator<Item = &'a SenderRule> {
-    let subject_lower = parsed.head.subject.to_lowercase();
+    let subject_lower = parsed.head.raw_subject.to_lowercase();
     config.sender_rules.iter().filter(move |rule| {
         let from_pattern = rule.from_contains.to_lowercase();
         let from_ok = if from_pattern.is_empty() {
@@ -159,7 +159,7 @@ pub fn compute_external_key(plugin_id: PluginUuid, parsed: &Mail) -> String {
     hasher.update(b"\0");
     let key_subject: String = parsed
         .head
-        .subject
+        .raw_subject
         .chars()
         .take(KEY_SUBJECT_CHARS)
         .collect();
@@ -169,8 +169,7 @@ pub fn compute_external_key(plugin_id: PluginUuid, parsed: &Mail) -> String {
         hasher.update(dt.as_second().to_string().as_bytes());
     }
     hasher.update(b"\0");
-    let snippet: String = parsed.body_text.chars().take(256).collect();
-    hasher.update(snippet.as_bytes());
+    hasher.update(parsed.key_text.as_bytes());
     let digest = hasher.finalize();
     let hash_hex = hex::encode(&digest[..12]);
     let src_hex = plugin_id.as_uuid().simple();
@@ -226,7 +225,10 @@ fn format_email_markdown(source: EmailSource<'_>, folder: &str, parsed: &Mail) -
         ));
     }
     if let Some(ref mid) = parsed.head.message_id {
-        out.push_str(&format!("- **Message-ID:** `<{}>`\n", saved_id(mid)));
+        out.push_str(&format!(
+            "- **Message-ID:** `<{}>`\n",
+            shown_id(mid.as_ref())
+        ));
     }
     if !parsed.head.in_reply_to.is_empty() {
         let formatted: Vec<String> = parsed
@@ -234,7 +236,7 @@ fn format_email_markdown(source: EmailSource<'_>, folder: &str, parsed: &Mail) -
             .in_reply_to
             .iter()
             .take(MAX_IN_REPLY_TO)
-            .map(|id| format!("<{id}>"))
+            .map(|id| format!("<{}>", shown_id(id)))
             .collect();
         out.push_str(&format!("- **In-Reply-To:** `{}`\n", formatted.join(" ")));
     }
@@ -244,7 +246,7 @@ fn format_email_markdown(source: EmailSource<'_>, folder: &str, parsed: &Mail) -
             .references
             .iter()
             .take(MAX_REFERENCES)
-            .map(|id| format!("<{id}>"))
+            .map(|id| format!("<{}>", shown_id(id)))
             .collect();
         out.push_str(&format!("- **References:** `{}`\n", formatted.join(" ")));
     }

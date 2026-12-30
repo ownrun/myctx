@@ -1,9 +1,13 @@
 use jiff::Timestamp;
-use myctx_email::{Address, Email, Headers, MessageId, clean_single_line};
+use myctx_email::{Address, Email, Headers, MessageId, clean_single_line, visible};
 use myctx_plugin_api::PluginError;
 use myctx_types::DocumentTitle;
 
 use crate::email::files::{Files, MailFile};
+
+// Part of the format of the keys.
+const KEY_TEXT_CHARS: usize = 256;
+const MAX_ID_CHARS: usize = 180;
 
 /// The headers of a mail as myctx shows, saves and compares them. A list and an import get them from here, so that
 /// both know the same mail and conversation.
@@ -11,6 +15,8 @@ use crate::email::files::{Files, MailFile};
 pub struct MailHead {
     /// Not longer than the title of a document.
     pub subject: String,
+    /// The same with hidden characters, only for the keys and the sender rules.
+    pub raw_subject: String,
     pub from_display: String,
     pub reply_to_display: Option<String>,
     pub to_display: String,
@@ -33,27 +39,36 @@ pub struct MailHead {
 pub struct Mail {
     pub head: MailHead,
     pub body_text: String,
+    /// The start of the text with hidden characters, only for the key of a mail without an ID.
+    pub key_text: String,
     pub attachments: Vec<MailFile>,
 }
 
 impl Mail {
     /// Fails if `files` names a file that the mail does not have.
     pub fn of(email: &Email<'_>, files: &Files, max_file_bytes: u64) -> Result<Self, PluginError> {
+        let text = email.text();
         Ok(Self {
             attachments: files.read(email, max_file_bytes)?,
             head: email.headers().into(),
-            body_text: email.text(),
+            body_text: visible(&text),
+            key_text: text.chars().take(KEY_TEXT_CHARS).collect(),
         })
     }
 }
 
 impl From<Headers> for MailHead {
     fn from(headers: Headers) -> Self {
-        let subject = headers.subject.as_deref().unwrap_or("(No subject)");
-        Self {
-            subject: clean_single_line(subject, DocumentTitle::MAX_CHARS)
+        let cut = |subject: Option<&str>| {
+            let subject = subject.filter(|subject| !subject.is_empty());
+            clean_single_line(subject.unwrap_or("(No subject)"), DocumentTitle::MAX_CHARS)
                 .trim_end()
-                .to_owned(),
+                .to_owned()
+        };
+        let raw_subject = headers.subject.as_deref();
+        Self {
+            subject: cut(raw_subject.map(visible).as_deref()),
+            raw_subject: cut(raw_subject),
             from_display: shown(&headers.from).unwrap_or_else(|| "Unknown".to_owned()),
             reply_to_display: shown(&headers.reply_to),
             to_display: shown(&headers.to).unwrap_or_default(),
@@ -88,9 +103,14 @@ fn haystack(headers: &Headers, part: fn(&Address) -> Option<&String>) -> String 
     }
 }
 
-/// A message ID as the text of a document has it.
-pub fn saved_id(id: &MessageId) -> String {
-    clean_single_line(id.as_ref(), 180)
+/// A message ID as somebody sees it.
+pub fn shown_id(id: &str) -> String {
+    clean_single_line(&visible(id), MAX_ID_CHARS)
+}
+
+/// A message ID as the keys need it.
+fn saved_id(id: &MessageId) -> String {
+    clean_single_line(id.as_ref(), MAX_ID_CHARS)
 }
 
 fn saved_ids(ids: &[MessageId]) -> Vec<String> {

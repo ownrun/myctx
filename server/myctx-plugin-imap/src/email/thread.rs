@@ -17,7 +17,7 @@ use crate::email::document::{
     append_attachments_line, append_source_meta_lines, compute_external_key, draft_file,
     draft_message, matching_rules, merge_email_tags,
 };
-use crate::email::mail::{Mail, saved_id};
+use crate::email::mail::{Mail, shown_id};
 
 const MAX_THREAD_BODY_CHARS: usize = 150_000;
 pub const MAX_ATTACHMENTS_PER_THREAD: usize = 20;
@@ -247,7 +247,7 @@ pub fn prepare_email_thread_document_for_import(
             in_reply_to: parsed.head.in_reply_to.first().map(String::as_str),
             references: &parsed.head.references,
             external_key: Some(message.key.as_str()),
-            subject: &parsed.head.subject,
+            subject: &parsed.head.raw_subject,
             uid: *uid,
         })
         .collect();
@@ -414,7 +414,10 @@ fn format_email_thread_markdown(
             }
             section.push_str(&format!("- **Subject:** {}\n", parsed.head.subject));
             if let Some(ref mid) = parsed.head.message_id {
-                section.push_str(&format!("- **Message-ID:** `<{}>`\n", saved_id(mid)));
+                section.push_str(&format!(
+                    "- **Message-ID:** `<{}>`\n",
+                    shown_id(mid.as_ref())
+                ));
             }
             append_attachments_line(&mut section, parsed.attachments.len());
 

@@ -105,7 +105,7 @@ fn long_subjects_use_the_document_limit_without_changing_fallback_keys() -> anyh
     let parsed = read(&raw)?;
     assert_eq!(parsed.head.subject, "a".repeat(DocumentTitle::MAX_CHARS));
     let mut previous = parsed.clone();
-    previous.head.subject = "a".repeat(200);
+    previous.head.raw_subject = "a".repeat(200);
     let id = PluginUuid::now_v7();
     assert_eq!(
         compute_external_key(id, &previous),
@@ -116,7 +116,7 @@ fn long_subjects_use_the_document_limit_without_changing_fallback_keys() -> anyh
     let raw = format!("Subject: {prefix}next word\r\n\r\nHello");
     let current = read(&raw)?;
     let mut old = current.clone();
-    old.head.subject = prefix;
+    old.head.raw_subject = prefix;
     assert_eq!(
         compute_external_key(id, &old),
         compute_external_key(id, &current)
@@ -742,7 +742,7 @@ fn key_ends(raw: &str) -> anyhow::Result<[String; 3]> {
             in_reply_to: head.in_reply_to.first().map(String::as_str),
             references: &head.references,
             external_key: own_in_list.as_deref(),
-            subject: &head.subject,
+            subject: &head.raw_subject,
             uid,
         }],
     );
@@ -995,5 +995,40 @@ fn the_saved_text_of_a_mail_stays_the_same() -> anyhow::Result<()> {
             )
         ]
     );
+    Ok(())
+}
+
+/// Nobody should save or read what a person cannot see. The keys and the sender rules still use what was sent.
+#[test]
+fn hidden_characters_are_not_saved() -> anyhow::Result<()> {
+    let hidden = "\u{200b}\u{202e}\u{e0041}";
+    let raw = format!(
+        "From: L{hidden}ee <lee@ex\u{200b}ample.com>\r\nSubject: Tr{hidden}ip\r\nMessage-ID: <a{hidden}@example.com>\r\nReferences: <b{hidden}@example.com>\r\nContent-Type: multipart/mixed; boundary=B\r\n\r\n--B\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>H{hidden}\u{1b}i&#x202E;&#xE0041;</p>\r\n--B\r\nContent-Type: application/pdf; name=\"le{hidden}ase.pdf\"\r\n\r\n%PDF-1\r\n--B--\r\n"
+    );
+    let cfg: MailSettings = serde_json::from_str(r#"{"host":"imap.example.com"}"#)?;
+    let one = prepare_email_document(mailbox()?, "INBOX", &cfg, read(&raw)?)?
+        .context("expected document")?;
+    let messages = vec![(
+        ImapFolder::try_new("INBOX")?,
+        ImapUid::try_new(7)?,
+        read(&raw)?,
+    )];
+    let thread = prepare_email_thread_document_for_import(mailbox()?, &cfg, messages, None, &[])?;
+    [one, thread].into_iter().for_each(|saved| {
+        assert_eq!(saved.title, "Trip");
+        assert_eq!(saved.files[0].filename, "lease.pdf");
+        assert_eq!(
+            saved.messages[0].sender.as_deref(),
+            Some("Lee <lee@ex\u{fffd}ample.com>")
+        );
+        assert!(saved.body.trim_end().ends_with("\n\nHi"), "{}", saved.body);
+        assert!(
+            !saved
+                .body
+                .contains(['\u{200b}', '\u{202e}', '\u{e0041}', '\u{1b}']),
+            "{:?}",
+            saved.body
+        );
+    });
     Ok(())
 }

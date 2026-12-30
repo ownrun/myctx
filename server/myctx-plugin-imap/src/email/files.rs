@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 
-use myctx_email::{Attachment, Email};
+use myctx_email::{Attachment, Email, visible};
 use myctx_plugin_api::{FileInfo, PluginError, Wish};
 use myctx_types::mime::{SniffedMime, enforce_mime_extension, sanitize_filename, sniff_mime};
 
@@ -88,8 +88,9 @@ pub fn list_files(email: &Email<'_>, max_bytes: u64) -> Vec<FileInfo> {
                 None => {
                     let declared = attachment
                         .declared_type()
+                        .map(|declared| visible(&declared))
                         .unwrap_or_else(|| "application/octet-stream".to_owned());
-                    (sanitize_filename(name(&attachment), &declared), declared)
+                    (sanitize_filename(&name(&attachment), &declared), declared)
                 }
             };
             FileInfo {
@@ -119,12 +120,12 @@ fn importable<'a>(
     Some((bytes, sniffed))
 }
 
-fn name<'a>(attachment: &Attachment<'a>) -> &'a str {
-    attachment.name().unwrap_or("attachment")
+fn name(attachment: &Attachment<'_>) -> String {
+    visible(attachment.name().unwrap_or("attachment"))
 }
 
 fn importable_name(attachment: &Attachment<'_>, mime: &str) -> String {
-    enforce_mime_extension(&sanitize_filename(name(attachment), mime), mime)
+    enforce_mime_extension(&sanitize_filename(&name(attachment), mime), mime)
 }
 
 #[cfg(test)]

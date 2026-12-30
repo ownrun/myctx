@@ -12,7 +12,7 @@ use crate::client::ImapSearchHit;
 use crate::email::{
     MailHead, ThreadIdMember, compute_external_key_from_message_id,
     compute_thread_id_for_sorted_members, normalize_message_id_token, normalize_thread_subject,
-    short_sender_name, subject_has_reply_or_forward_prefix,
+    short_sender_name, shown_id, subject_has_reply_or_forward_prefix,
 };
 
 /// The own ID, the one that the mail answers, and 32 earlier ones.
@@ -94,7 +94,7 @@ impl Listed {
             to: head.to_display,
             date: head.date,
             order: uid.get().into(),
-            message_id: head.message_id.map(MessageId::into_inner),
+            message_id: head.message_id.map(|id| shown_id(id.as_ref())),
             size_bytes,
             unseen,
             has_files: head.has_attachments,
@@ -259,7 +259,7 @@ pub fn group_into_conversations(
                 in_reply_to: m.head.in_reply_to.first().map(String::as_str),
                 references: &m.head.references,
                 external_key: m.key.as_ref().map(ExternalKey::as_str),
-                subject: &m.head.subject,
+                subject: &m.head.raw_subject,
                 uid: m.uid,
             })
             .collect();

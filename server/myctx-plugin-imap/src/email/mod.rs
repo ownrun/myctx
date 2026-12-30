@@ -10,7 +10,7 @@ pub use document::{
     prepare_email_document_for_import,
 };
 pub use files::{Files, list_files};
-pub use mail::{Mail, MailHead};
+pub use mail::{Mail, MailHead, shown_id};
 use myctx_types::PluginUuid;
 pub use thread::{
     ThreadIdMember, compute_thread_id_for_sorted_members, keys_of_message,

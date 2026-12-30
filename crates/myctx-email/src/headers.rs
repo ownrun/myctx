@@ -5,6 +5,7 @@ use mail_parser::{AddressList, Message, MessageParser, TextList};
 use nutype::nutype;
 
 use crate::html::{clean_single_line, normalize_single_line};
+use crate::visible::{marked, visible};
 
 const MAX_ADDRESSES_PER_HEADER: usize = 50;
 const MAX_NAME_CHARS: usize = 100;
@@ -84,11 +85,14 @@ impl Headers {
     }
 }
 
+/// Without hidden characters in the name, and with a sign for each one in the address.
 impl fmt::Display for Address {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match (&self.name, &self.address) {
+        let name = self.name.as_deref().map(visible);
+        let name = name.filter(|name| !name.is_empty());
+        match (name, self.address.as_deref().map(marked)) {
             (Some(name), Some(address)) => write!(f, "{name} <{address}>"),
-            (Some(one), None) | (None, Some(one)) => f.write_str(one),
+            (Some(one), None) | (None, Some(one)) => f.write_str(&one),
             (None, None) => Ok(()),
         }
     }
@@ -206,6 +210,21 @@ mod tests {
             address: Some("a".repeat(MAX_ADDRESS_CHARS)),
         };
         assert_eq!(headers.to, [cut]);
+    }
+
+    #[rstest]
+    #[case::both(
+        "Pay\u{200b}pal",
+        "a@ex\u{ad}ample.com",
+        "Paypal <a@ex\u{fffd}ample.com>"
+    )]
+    #[case::only_hidden_name("\u{202e}", "a@example.com", "a@example.com")]
+    fn an_address_hides_nothing(#[case] name: &str, #[case] address: &str, #[case] shown: &str) {
+        let address = Address {
+            name: Some(name.to_owned()),
+            address: Some(address.to_owned()),
+        };
+        assert_eq!(address.to_string(), shown);
     }
 
     #[rstest]
