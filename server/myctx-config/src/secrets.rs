@@ -134,12 +134,12 @@ fn load_old_key(var: &str, option: &str, file: Option<&str>) -> Result<Option<Se
     if let Some(file) = file {
         return read_secret_file(Path::new(file))
             .map_err(anyhow::Error::from)
-            .and_then(|key| parse_32_byte_key(key.expose()))
+            .and_then(|key| key.expose_to(parse_32_byte_key))
             .with_context(|| format!("cannot use {option} {file}"))
             .map(Some);
     }
     load_secret(var, &|name: &str| std::env::var(name).ok())?
-        .map(|key| parse_32_byte_key(key.expose()))
+        .map(|key| key.expose_to(parse_32_byte_key))
         .transpose()
         .with_context(|| {
             format!("invalid {var} / {var}_FILE (expected 64 hex chars or base64-encoded 32 bytes)")

@@ -220,7 +220,7 @@ pub async fn cmd_migrate(pool: &PgPool, keys: &UpgradeKeyArgs, plugins: &Plugins
     // Read the key only for a field. Later upgrades must not fail because the key is gone.
     let cipher = LazyLock::new(|| {
         let key = load_old_secrets_key(keys.secrets_key_file.as_deref())?;
-        anyhow::Ok(key.map(|key| SecretCipher::new(&key)))
+        anyhow::Ok(key.map(SecretCipher::new))
     });
     let open_field = |field: &SecretField| {
         let cipher = match &*cipher {

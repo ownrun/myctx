@@ -14,19 +14,21 @@ const NONCE_BYTES: usize = 12;
 /// Opens the values of former secret fields, so that `myctx db migrate` can add them to the text of their document.
 /// They are encrypted with AES-256-GCM, each bound to its document and field.
 pub struct SecretCipher {
-    cipher: Aes256Gcm,
+    key: OldSecretsKey,
     key_id: String,
 }
 
 impl SecretCipher {
-    pub fn new(key: &OldSecretsKey) -> Self {
-        let digest = Sha256::new()
-            .chain_update(b"myctx:secrets-key-id:v1:")
-            .chain_update(key.as_ref().expose())
-            .finalize();
+    pub fn new(key: OldSecretsKey) -> Self {
+        let digest = key.as_ref().expose_to(|key| {
+            Sha256::new()
+                .chain_update(b"myctx:secrets-key-id:v1:")
+                .chain_update(key)
+                .finalize()
+        });
         Self {
-            cipher: Aes256Gcm::new(key.as_ref().expose().into()),
             key_id: hex::encode(&digest[..8]),
+            key,
         }
     }
 
@@ -48,14 +50,17 @@ impl SecretCipher {
             .split_first_chunk::<NONCE_BYTES>()
             .context("the stored secret value is damaged")?;
         let json = Zeroizing::new(
-            self.cipher
-                .decrypt(
-                    &Nonce::from(*nonce),
-                    Payload {
-                        msg: ciphertext,
-                        aad: binding(document, field).as_bytes(),
-                    },
-                )
+            self.key
+                .as_ref()
+                .expose_to(|key| {
+                    Aes256Gcm::new(key.into()).decrypt(
+                        &Nonce::from(*nonce),
+                        Payload {
+                            msg: ciphertext,
+                            aad: binding(document, field).as_bytes(),
+                        },
+                    )
+                })
                 .context(
                     "the stored secret value is damaged or belongs to another document or field",
                 )?,
@@ -77,7 +82,7 @@ mod tests {
     fn a_value_opens_only_with_its_key_document_and_field() -> Result<()> {
         let document = RecordUuid::parse("01a2d000-0000-7000-8000-000000000042")?;
         let other = RecordUuid::parse("01a2d000-0000-7000-8000-000000000043")?;
-        let cipher = SecretCipher::new(&OldSecretsKey::new(vec![0xde; 32].try_into()?));
+        let cipher = SecretCipher::new(OldSecretsKey::new(vec![0xde; 32].try_into()?));
         let wifi = "v1:9b3738f3e41c42d4:TipvQSNOwr09WNrdWuqgKxzk4bBWzhlknG4MveESNhotl1OvAbWIMiukdw";
         let pin = "v1:9b3738f3e41c42d4:XQBI7VvfrpWMfRZpKq1JWpgjSchixZxHNvCcGjSE4KrWl9uIziAQlSx4";
         assert_eq!(
@@ -88,7 +93,7 @@ mod tests {
 
         assert!(cipher.open(other, "router_pin", pin).is_err());
         assert!(cipher.open(document, "code", pin).is_err());
-        let wrong_key = SecretCipher::new(&OldSecretsKey::new(vec![8; 32].try_into()?));
+        let wrong_key = SecretCipher::new(OldSecretsKey::new(vec![8; 32].try_into()?));
         assert!(wrong_key.open(document, "router_pin", pin).is_err());
         // Also with a forged key ID.
         let forged = pin.replace(&cipher.key_id, &wrong_key.key_id);

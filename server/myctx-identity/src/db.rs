@@ -4,11 +4,12 @@ use jiff_sqlx::ToSqlx;
 use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_db::db::{DbPools, DbUser, parse_db_user_row};
 use myctx_db::{RowEntityUuid, RowTimestamp, from_sqlx};
-use myctx_secret::KeyLengthError;
+use myctx_secret::{KeyLengthError, SecretBytes};
 use myctx_types::{
     AuthTransactionPurpose, AuthTxUuid, CircleName, DbRole, DisplayName, OidcProviderId,
     OidcSubject, SessionUuid, StoredOidcIssuer, TokenHash, UserId,
 };
+use nutype::nutype;
 use sqlx::Row;
 use sqlx::postgres::PgRow;
 use uuid::Uuid;
@@ -870,15 +871,17 @@ pub(crate) async fn prune_expired_logout_token_jtis(pools: &DbPools) -> Result<u
     Ok(res.rows_affected())
 }
 
-pub(crate) async fn approval_binding_key(
-    pools: &DbPools,
-) -> anyhow::Result<zeroize::Zeroizing<Vec<u8>>> {
+/// Ties the approvals of an assistant to its exact token.
+#[nutype(constructor(visibility = private), derive(Debug, AsRef))]
+pub(crate) struct ApprovalBindingKey(SecretBytes);
+
+pub(crate) async fn approval_binding_key(pools: &DbPools) -> anyhow::Result<ApprovalBindingKey> {
     let bytes = sqlx::query_scalar::<_, Vec<u8>>(
         "SELECT key_bytes FROM mcp.approval_binding_key WHERE singleton",
     )
     .fetch_one(pools.system())
     .await?;
-    Ok(zeroize::Zeroizing::new(bytes))
+    Ok(ApprovalBindingKey::new(bytes.into()))
 }
 
 fn parse_user_identity_row(row: PgRow) -> Result<UserIdentity, ServiceError> {

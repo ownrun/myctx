@@ -582,9 +582,10 @@ pub async fn verify_access_token_detailed(
     // failure. Load the current deployment key, including after a restore.
     let binding = if effective_scopes.can_ask() {
         match db::approval_binding_key(&state.pools).await {
-            Ok(key) => Hmac::<Sha256>::new_from_slice(&key).ok().map(|mut mac| {
-                mac.update(token.as_bytes());
-                hex::encode(mac.finalize().into_bytes())
+            Ok(key) => key.as_ref().expose_to(|key| {
+                let mac = Hmac::<Sha256>::new_from_slice(key).ok()?;
+                let mac = mac.chain_update(token.as_bytes()).finalize();
+                Some(hex::encode(mac.into_bytes()))
             }),
             Err(_) => {
                 tracing::warn!("secret approval binding key unavailable");
