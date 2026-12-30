@@ -13,8 +13,6 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 #[cfg(unix)]
-use anyhow::{Context as _, Result};
-#[cfg(unix)]
 use rustix::fs::{
     AtFlags, CWD, Dir, FileType, Mode, OFlags, Stat, fchmod, fstat, linkat, mkdirat, openat,
     renameat, statat, unlinkat,
@@ -31,6 +29,14 @@ use rustix::io::Errno;
 /// skips deletion even when `grace_period == Duration::ZERO`.
 const FAR_FUTURE_SENTINEL_SECS: u64 = 253_402_300_799;
 
+// What failed, for `DirError::Io`.
+#[cfg(unix)]
+const OPENING: &str = "opening (O_DIRECTORY|O_NOFOLLOW) directory";
+#[cfg(unix)]
+const CREATING: &str = "creating directory";
+#[cfg(unix)]
+const FINDING: &str = "finding ancestor directory";
+
 /// Device + inode pair uniquely identifying an opened directory on POSIX filesystems.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct DirIdentity {
@@ -44,6 +50,80 @@ impl DirIdentity {
         Self {
             dev: meta.dev(),
             ino: meta.ino(),
+        }
+    }
+}
+
+/// Why a folder of a local store, or a file in it, cannot be used.
+#[cfg(unix)]
+#[derive(Debug, thiserror::Error)]
+pub enum DirError {
+    #[error("failed {action} {}", path.display())]
+    Io {
+        action: &'static str,
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error("failed publishing {} -> {}", from.display(), to.display())]
+    Publish {
+        from: PathBuf,
+        to: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    /// The new file is in its place, but its temporary file is there too.
+    #[error("published {} but failed removing staging file {}", published.display(), staging.display())]
+    StagingLeft {
+        published: PathBuf,
+        staging: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error("refusing to overwrite existing {}", .0.display())]
+    Exists(PathBuf),
+    #[error("path {} is not a directory", .0.display())]
+    NotDirectory(PathBuf),
+    #[error("directory {} has mode {mode:04o} (expected 0700)", path.display())]
+    Mode { path: PathBuf, mode: u32 },
+    #[error("file {} has overly permissive mode {mode:04o} (expected 0600 or 0400)", path.display())]
+    FileMode { path: PathBuf, mode: u32 },
+    #[error("file {} exceeds maximum allowed size of {max} bytes", path.display())]
+    FileTooLong { path: PathBuf, max: usize },
+    #[error(
+        "local store root {} mount/inode changed (expected {expected:?}, observed {found:?})",
+        path.display()
+    )]
+    Replaced {
+        path: PathBuf,
+        expected: DirIdentity,
+        found: DirIdentity,
+    },
+    #[error("encrypted local store root must be an absolute path: {}", .0.display())]
+    Relative(PathBuf),
+    #[error("encrypted local store root must not contain '.' or '..' components: {}", .0.display())]
+    DotComponents(PathBuf),
+}
+
+#[cfg(unix)]
+impl DirError {
+    pub(super) fn io(
+        action: &'static str,
+        path: impl Into<PathBuf>,
+        source: impl Into<io::Error>,
+    ) -> Self {
+        Self::Io {
+            action,
+            path: path.into(),
+            source: source.into(),
+        }
+    }
+
+    /// `mode` as `fstat` gives it. It has 16 bits on macOS and 32 on Linux.
+    fn file_mode(path: PathBuf, mode: impl Into<u32>) -> Self {
+        Self::FileMode {
+            path,
+            mode: mode.into() & 0o777,
         }
     }
 }
@@ -165,38 +245,32 @@ impl SafeDir {
     /// Open an existing root directory with `O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC`,
     /// verify via `fstat` that it is a directory (and mode `0700` when `require_mode_0700`),
     /// and pin its `(st_dev, st_ino)` identity.
-    pub fn open_root(path: &Path, require_mode_0700: bool) -> Result<Self> {
+    pub fn open_root(path: &Path, require_mode_0700: bool) -> Result<Self, DirError> {
         let fd = openat(
             CWD,
             path,
             OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
             Mode::empty(),
         )
-        .map_err(io::Error::from)
-        .with_context(|| {
-            format!(
-                "failed opening directory {} with O_DIRECTORY|O_NOFOLLOW",
-                path.display()
-            )
-        })?;
+        .map_err(|err| DirError::io(OPENING, path, err))?;
         Self::from_opened_dir_fd(fd, path.to_path_buf(), require_mode_0700)
     }
 
-    fn from_opened_dir_fd(fd: OwnedFd, path: PathBuf, require_mode_0700: bool) -> Result<Self> {
+    fn from_opened_dir_fd(
+        fd: OwnedFd,
+        path: PathBuf,
+        require_mode_0700: bool,
+    ) -> Result<Self, DirError> {
         let fd = File::from(fd);
         let metadata = fd
             .metadata()
-            .with_context(|| format!("failed fstat on directory {}", path.display()))?;
+            .map_err(|err| DirError::io("reading the mode of directory", &path, err))?;
         if !metadata.is_dir() {
-            anyhow::bail!("path {} is not a directory", path.display());
+            return Err(DirError::NotDirectory(path));
         }
         let mode = metadata.mode() & 0o777;
         if require_mode_0700 && mode != 0o700 {
-            anyhow::bail!(
-                "directory {} has mode {:04o} (expected 0700)",
-                path.display(),
-                mode
-            );
+            return Err(DirError::Mode { path, mode });
         }
         let identity = DirIdentity::from_metadata(&metadata);
         Ok(Self {
@@ -215,72 +289,44 @@ impl SafeDir {
     }
 
     /// Enforce mode `0700` on this pinned directory descriptor using `fstat` + `fchmod`.
-    pub fn ensure_mode_0700(&self) -> Result<()> {
+    pub fn ensure_mode_0700(&self) -> Result<(), DirError> {
         let metadata = self
             .fd
             .metadata()
-            .with_context(|| format!("failed fstat on directory {}", self.path.display()))?;
+            .map_err(|err| DirError::io("reading the mode of directory", &self.path, err))?;
         if !metadata.is_dir() {
-            anyhow::bail!("path {} is not a directory", self.path.display());
+            return Err(DirError::NotDirectory(self.path.clone()));
         }
         if (metadata.mode() & 0o777) != 0o700 {
             fchmod(&*self.fd, Mode::from_raw_mode(0o700))
-                .map_err(io::Error::from)
-                .with_context(|| {
-                    format!(
-                        "failed setting mode 0700 on directory {}",
-                        self.path.display()
-                    )
-                })?;
+                .map_err(|err| DirError::io("setting mode 0700 on directory", &self.path, err))?;
         }
         Ok(())
     }
 
     /// Re-stat `self.path` without following symlinks and assert `(st_dev, st_ino)` still matches
     /// the pinned directory descriptor opened at startup (detects unmounted/replaced mounts).
-    pub fn verify_mount_identity(&self) -> Result<()> {
-        let metadata = fs::symlink_metadata(&self.path).with_context(|| {
-            format!(
-                "local store root {} is no longer accessible",
-                self.path.display()
-            )
-        })?;
+    pub fn verify_mount_identity(&self) -> Result<(), DirError> {
+        let metadata = fs::symlink_metadata(&self.path)
+            .map_err(|err| DirError::io("finding local store root", &self.path, err))?;
         if !metadata.is_dir() {
-            anyhow::bail!(
-                "local store root {} is no longer a regular directory",
-                self.path.display()
-            );
+            return Err(DirError::NotDirectory(self.path.clone()));
         }
         let current = DirIdentity::from_metadata(&metadata);
         if current != self.identity {
-            anyhow::bail!(
-                "local store root {} mount/inode changed (expected {:?}, observed {:?})",
-                self.path.display(),
-                self.identity,
-                current
-            );
+            return Err(DirError::Replaced {
+                path: self.path.clone(),
+                expected: self.identity,
+                found: current,
+            });
         }
         Ok(())
     }
 
     /// Open a direct child directory using `O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC`.
-    pub fn open_child_dir(&self, name: &str, require_mode_0700: bool) -> Result<Self> {
+    pub fn open_child_dir(&self, name: &str, require_mode_0700: bool) -> Result<Self, DirError> {
         self.open_child_dir_optional(name, require_mode_0700)?
-            .ok_or_else(|| {
-                io::Error::new(
-                    ErrorKind::NotFound,
-                    format!(
-                        "child directory {} not found",
-                        self.path.join(name).display()
-                    ),
-                )
-            })
-            .with_context(|| {
-                format!(
-                    "failed opening child directory {}",
-                    self.path.join(name).display()
-                )
-            })
+            .ok_or_else(|| DirError::io(OPENING, self.path.join(name), ErrorKind::NotFound))
     }
 
     /// Open a direct child directory if it exists (`Ok(None)` on `ENOENT`).
@@ -288,9 +334,9 @@ impl SafeDir {
         &self,
         name: &str,
         require_mode_0700: bool,
-    ) -> Result<Option<Self>> {
-        validate_single_component(name)?;
+    ) -> Result<Option<Self>, DirError> {
         let child_path = self.path.join(name);
+        validate_single_component(name).map_err(|err| DirError::io(OPENING, &child_path, err))?;
         match openat(
             &*self.fd,
             name,
@@ -303,9 +349,7 @@ impl SafeDir {
                 require_mode_0700,
             )?)),
             Err(Errno::NOENT) => Ok(None),
-            Err(err) => Err(io::Error::from(err)).with_context(|| {
-                format!("failed opening child directory {}", child_path.display())
-            }),
+            Err(err) => Err(DirError::io(OPENING, child_path, err)),
         }
     }
 
@@ -314,19 +358,15 @@ impl SafeDir {
     /// Executes the concurrent shard durability barrier by syncing `self.fd` EVEN when `mkdirat`
     /// returned `EEXIST` (another concurrent writer may have created the shard dir and not yet
     /// synced its parent).
-    pub fn ensure_child_dir_0700(&self, name: &str) -> Result<Self> {
-        validate_single_component(name)?;
-        let child_path = self.path.join(name);
+    pub fn ensure_child_dir_0700(&self, name: &str) -> Result<Self, DirError> {
+        let creating = |err| DirError::io(CREATING, self.path.join(name), err);
+        validate_single_component(name).map_err(creating)?;
         match mkdirat(&*self.fd, name, Mode::from_raw_mode(0o700)) {
             Ok(()) | Err(Errno::EXIST) => {}
-            Err(err) => {
-                return Err(io::Error::from(err))
-                    .with_context(|| format!("failed mkdirat {}", child_path.display()));
-            }
+            Err(err) => return Err(creating(err.into())),
         }
         // Concurrent shard durability barrier: always sync parent dir even on EEXIST.
-        self.sync()
-            .with_context(|| format!("failed syncing parent directory {}", self.path.display()))?;
+        self.synced()?;
 
         let dir = self.open_child_dir(name, false)?;
         dir.ensure_mode_0700()?;
@@ -381,30 +421,26 @@ impl SafeDir {
         &self,
         name: &str,
         max_bytes: usize,
-    ) -> Result<Option<Vec<u8>>> {
+    ) -> Result<Option<Vec<u8>>, DirError> {
         let Some((mut file, st)) = self
             .open_regular_file_readonly(name)
-            .with_context(|| format!("failed opening {} in {}", name, self.path.display()))?
+            .map_err(|err| DirError::io("opening", self.path.join(name), err))?
         else {
             return Ok(None);
         };
         if (st.st_mode & 0o077) != 0 {
-            anyhow::bail!(
-                "file {} has overly permissive mode {:04o} (expected 0600 or 0400)",
-                self.path.join(name).display(),
-                st.st_mode & 0o777
-            );
+            return Err(DirError::file_mode(self.path.join(name), st.st_mode));
         }
         let mut bytes = Vec::new();
         (&mut file)
             .take((max_bytes as u64) + 1)
             .read_to_end(&mut bytes)
-            .with_context(|| format!("failed reading {}", self.path.join(name).display()))?;
+            .map_err(|err| DirError::io("reading", self.path.join(name), err))?;
         if bytes.len() > max_bytes {
-            anyhow::bail!(
-                "file {} exceeds maximum allowed size of {max_bytes} bytes",
-                self.path.join(name).display()
-            );
+            return Err(DirError::FileTooLong {
+                path: self.path.join(name),
+                max: max_bytes,
+            });
         }
         Ok(Some(bytes))
     }
@@ -468,9 +504,20 @@ impl SafeDir {
         src_name: &str,
         dst_dir: &Self,
         dst_name: &str,
-    ) -> io::Result<PublishMethod> {
-        validate_single_component(src_name)?;
-        validate_single_component(dst_name)?;
+    ) -> Result<PublishMethod, DirError> {
+        let publishing = |source: io::Error| {
+            let to = dst_dir.path.join(dst_name);
+            if source.kind() == ErrorKind::AlreadyExists {
+                return DirError::Exists(to);
+            }
+            DirError::Publish {
+                from: src_dir.path.join(src_name),
+                to,
+                source,
+            }
+        };
+        validate_single_component(src_name).map_err(publishing)?;
+        validate_single_component(dst_name).map_err(publishing)?;
         match linkat(
             &*src_dir.fd,
             src_name,
@@ -479,13 +526,6 @@ impl SafeDir {
             AtFlags::empty(),
         ) {
             Ok(()) => Ok(PublishMethod::HardLink),
-            Err(Errno::EXIST) => Err(io::Error::new(
-                ErrorKind::AlreadyExists,
-                format!(
-                    "refusing to overwrite existing immutable object {:?}",
-                    dst_dir.path.join(dst_name)
-                ),
-            )),
             #[cfg(target_os = "linux")]
             Err(Errno::OPNOTSUPP | Errno::PERM) => {
                 renameat_with(
@@ -495,10 +535,10 @@ impl SafeDir {
                     dst_name,
                     RenameFlags::NOREPLACE,
                 )
-                .map_err(io::Error::from)?;
+                .map_err(|err| publishing(err.into()))?;
                 Ok(PublishMethod::RenameNoReplace)
             }
-            Err(err) => Err(io::Error::from(err)),
+            Err(err) => Err(publishing(err.into())),
         }
     }
 
@@ -525,36 +565,22 @@ impl SafeDir {
         dst_dir: &Self,
         dst_name: &str,
         guard: Option<&mut SafeEntryGuard>,
-    ) -> Result<PublishMethod> {
-        let method =
-            Self::publish_no_replace(src_dir, src_name, dst_dir, dst_name).with_context(|| {
-                format!(
-                    "failed publishing {} -> {}",
-                    src_dir.path.join(src_name).display(),
-                    dst_dir.path.join(dst_name).display()
-                )
-            })?;
-        dst_dir.sync().with_context(|| {
-            format!("failed syncing destination dir {}", dst_dir.path.display())
-        })?;
+    ) -> Result<PublishMethod, DirError> {
+        let method = Self::publish_no_replace(src_dir, src_name, dst_dir, dst_name)?;
+        dst_dir.synced()?;
         match method {
             PublishMethod::HardLink => {
-                src_dir.unlink_child(src_name).with_context(|| {
-                    format!(
-                        "published {} but failed unlinking staging file {}",
-                        dst_dir.path.join(dst_name).display(),
-                        src_dir.path.join(src_name).display()
-                    )
-                })?;
+                src_dir
+                    .unlink_child(src_name)
+                    .map_err(|source| DirError::StagingLeft {
+                        published: dst_dir.path.join(dst_name),
+                        staging: src_dir.path.join(src_name),
+                        source,
+                    })?;
                 if let Some(guard) = guard {
                     guard.disarm();
                 }
-                src_dir.sync().with_context(|| {
-                    format!(
-                        "failed syncing staging dir {} after unlinking temp",
-                        src_dir.path.display()
-                    )
-                })?;
+                src_dir.synced()?;
             }
             PublishMethod::RenameNoReplace => {
                 if let Some(guard) = guard {
@@ -572,23 +598,9 @@ impl SafeDir {
         tmp_name: &str,
         final_name: &str,
         payload: &[u8],
-    ) -> Result<PublishMethod> {
-        let (mut tmp_file, mut guard) = self
-            .create_exclusive_temp_file_0600(tmp_name.to_string())
-            .with_context(|| {
-                format!(
-                    "failed creating staging file {}",
-                    self.path.join(tmp_name).display()
-                )
-            })?;
-        tmp_file
-            .write_all(payload)
-            .with_context(|| format!("failed writing staging file {tmp_name}"))?;
-        tmp_file
-            .flush()
-            .with_context(|| format!("failed flushing staging file {tmp_name}"))?;
-        sync_fd(&tmp_file).with_context(|| format!("failed syncing staging file {tmp_name}"))?;
-        drop(tmp_file);
+    ) -> Result<PublishMethod, DirError> {
+        let (tmp_file, mut guard) = self.create_staging_file(tmp_name)?;
+        self.fill_staging_file(tmp_file, tmp_name, payload)?;
         Self::publish_no_replace_and_sync(self, tmp_name, self, final_name, Some(&mut guard))
     }
 
@@ -596,41 +608,47 @@ impl SafeDir {
     /// atomically replace `final_name` in the same directory via `renameat` + dir sync.
     ///
     /// The temp file is also the lock: while it exists, nobody else can replace `final_name` with
-    /// the same `tmp_name`. `check` runs in between. NEVER use this for immutable blobs.
-    pub fn write_and_replace_atomic_0600(
+    /// the same `tmp_name`. `check` runs in between, and `E` is its error. NEVER use this for
+    /// immutable blobs.
+    pub fn write_and_replace_atomic_0600<E: From<DirError>>(
         &self,
         tmp_name: &str,
         final_name: &str,
         payload: &[u8],
-        check: impl FnOnce() -> Result<()>,
-    ) -> Result<()> {
-        let (mut tmp_file, mut guard) = self
-            .create_exclusive_temp_file_0600(tmp_name.to_string())
-            .with_context(|| {
-                format!(
-                    "failed creating staging file {}",
-                    self.path.join(tmp_name).display()
-                )
-            })?;
+        check: impl FnOnce() -> Result<(), E>,
+    ) -> Result<(), E> {
+        let (tmp_file, mut guard) = self.create_staging_file(tmp_name)?;
         check()?;
-        tmp_file
-            .write_all(payload)
-            .with_context(|| format!("failed writing staging file {tmp_name}"))?;
-        tmp_file
-            .flush()
-            .with_context(|| format!("failed flushing staging file {tmp_name}"))?;
-        sync_fd(&tmp_file).with_context(|| format!("failed syncing staging file {tmp_name}"))?;
-        drop(tmp_file);
-        Self::replace_atomic(self, tmp_name, self, final_name).with_context(|| {
-            format!(
-                "failed atomically replacing {}",
-                self.path.join(final_name).display()
-            )
-        })?;
+        self.fill_staging_file(tmp_file, tmp_name, payload)?;
+        Self::replace_atomic(self, tmp_name, self, final_name)
+            .map_err(|err| DirError::io("replacing", self.path.join(final_name), err))?;
         guard.disarm();
-        self.sync()
-            .with_context(|| format!("failed syncing dir {}", self.path.display()))?;
+        self.synced()?;
         Ok(())
+    }
+
+    fn create_staging_file(&self, name: &str) -> Result<(File, SafeEntryGuard), DirError> {
+        self.create_exclusive_temp_file_0600(name).map_err(|err| {
+            let path = self.path.join(name);
+            if err.kind() == ErrorKind::AlreadyExists {
+                return DirError::Exists(path);
+            }
+            DirError::io("creating staging file", path, err)
+        })
+    }
+
+    /// Write and sync a file of [`Self::create_staging_file`], and close it.
+    fn fill_staging_file(
+        &self,
+        mut file: File,
+        name: &str,
+        payload: &[u8],
+    ) -> Result<(), DirError> {
+        file.write_all(payload)
+            .and_then(|()| file.flush())
+            .map_err(|err| DirError::io("writing staging file", self.path.join(name), err))?;
+        sync_fd(&file)
+            .map_err(|err| DirError::io("syncing staging file", self.path.join(name), err))
     }
 
     /// Unlink a direct child file (`Ok(false)` on `ENOENT`).
@@ -680,9 +698,15 @@ impl SafeDir {
         sync_fd(&*self.fd)
     }
 
+    /// [`Self::sync`] with an error that names the directory.
+    fn synced(&self) -> Result<(), DirError> {
+        self.sync()
+            .map_err(|err| DirError::io("syncing directory", &self.path, err))
+    }
+
     /// Walk `..` descriptors from `self` up to the filesystem root, returning every ancestor
     /// [`DirIdentity`] (excluding `self.identity` itself).
-    fn ancestor_identities(&self) -> Result<Vec<DirIdentity>> {
+    fn ancestor_identities(&self) -> io::Result<Vec<DirIdentity>> {
         let mut ancestors = Vec::new();
         let mut seen = HashSet::new();
         seen.insert(self.identity);
@@ -797,15 +821,10 @@ impl OpenedOrCreatedRootDir {
     }
 
     /// Enforce mode `0700` on `<root>` and durably sync `<root>` when this invocation created it.
-    pub fn finalize_0700(self) -> Result<SafeDir> {
+    pub fn finalize_0700(self) -> Result<SafeDir, DirError> {
         self.dir.ensure_mode_0700()?;
         if self.leaf_created {
-            self.dir.sync().with_context(|| {
-                format!(
-                    "failed syncing newly created local store root {}",
-                    self.dir.path().display()
-                )
-            })?;
+            self.dir.synced()?;
         }
         Ok(self.dir)
     }
@@ -820,7 +839,9 @@ impl OpenedOrCreatedRootDir {
 /// [`OpenedOrCreatedRootDir::remove_created_leaf`] on failure), and only then enforce `0700` via
 /// [`SafeDir::ensure_mode_0700`].
 #[cfg(unix)]
-pub fn open_or_create_root_dir_and_sync_parent(root: &Path) -> Result<OpenedOrCreatedRootDir> {
+pub fn open_or_create_root_dir_and_sync_parent(
+    root: &Path,
+) -> Result<OpenedOrCreatedRootDir, DirError> {
     open_or_create_root_dir_and_sync_parent_with(root, || Ok(()))
 }
 
@@ -828,25 +849,19 @@ pub fn open_or_create_root_dir_and_sync_parent(root: &Path) -> Result<OpenedOrCr
 pub fn open_or_create_root_dir_and_sync_parent_with<F>(
     root: &Path,
     before_leaf_mkdir: F,
-) -> Result<OpenedOrCreatedRootDir>
+) -> Result<OpenedOrCreatedRootDir, DirError>
 where
     F: FnOnce() -> io::Result<()>,
 {
     if !root.is_absolute() {
-        anyhow::bail!(
-            "encrypted local store root must be an absolute path: {}",
-            root.display()
-        );
+        return Err(DirError::Relative(root.to_path_buf()));
     }
-    root.components().try_for_each(|comp| {
-        if matches!(comp, Component::ParentDir | Component::CurDir) {
-            anyhow::bail!(
-                "encrypted local store root must not contain '.' or '..' components: {}",
-                root.display()
-            );
-        }
-        anyhow::Ok(())
-    })?;
+    if root
+        .components()
+        .any(|comp| matches!(comp, Component::ParentDir | Component::CurDir))
+    {
+        return Err(DirError::DotComponents(root.to_path_buf()));
+    }
 
     match openat(
         CWD,
@@ -864,14 +879,10 @@ where
         }
         Err(Errno::NOENT) => {}
         Err(Errno::LOOP | Errno::NOTDIR) => {
-            anyhow::bail!(
-                "local store root {} exists but is not a regular directory",
-                root.display()
-            );
+            return Err(DirError::NotDirectory(root.to_path_buf()));
         }
         Err(err) => {
-            return Err(io::Error::from(err))
-                .with_context(|| format!("failed opening local store root {}", root.display()));
+            return Err(DirError::io(OPENING, root, err));
         }
     }
 
@@ -883,20 +894,14 @@ where
             Ok(_) => Some(Ok(ancestor)),
             Err(err) if err.kind() == ErrorKind::NotFound => {
                 let Some(name) = ancestor.file_name() else {
-                    return Some(Err(anyhow::anyhow!(
-                        "failed determining directory component for {}",
-                        ancestor.display()
-                    )));
+                    return Some(Err(DirError::io(FINDING, ancestor, err)));
                 };
                 missing_components.push(name.to_os_string());
                 None
             }
-            Err(err) => Some(
-                Err(err)
-                    .with_context(|| format!("failed lstat on ancestor {}", ancestor.display())),
-            ),
+            Err(err) => Some(Err(DirError::io(FINDING, ancestor, err))),
         })
-        .with_context(|| format!("failed determining parent directory for {}", root.display()))??;
+        .unwrap_or_else(|| Err(DirError::io(FINDING, root, ErrorKind::NotFound)))?;
     missing_components.reverse();
 
     if missing_components.is_empty() {
@@ -907,8 +912,7 @@ where
             OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
             Mode::empty(),
         )
-        .map_err(io::Error::from)
-        .with_context(|| format!("failed opening local store root {}", root.display()))?;
+        .map_err(|err| DirError::io(OPENING, root, err))?;
         let dir = SafeDir::from_opened_dir_fd(fd, root.to_path_buf(), false)?;
         return Ok(OpenedOrCreatedRootDir {
             dir,
@@ -924,14 +928,7 @@ where
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
         Mode::empty(),
     )
-    .map_err(io::Error::from)
-    .with_context(|| {
-        format!(
-            "failed opening existing ancestor directory {} while creating {}",
-            ancestor.display(),
-            root.display()
-        )
-    })?;
+    .map_err(|err| DirError::io("opening existing ancestor directory", ancestor, err))?;
     let cur_path = ancestor.to_path_buf();
     let mut before_leaf = Some(before_leaf_mkdir);
     let mut leaf_created = false;
@@ -943,52 +940,32 @@ where
             let is_leaf = idx + 1 == missing_components.len();
             let next_path = cur_path.join(comp);
             if is_leaf && let Some(hook) = before_leaf.take() {
-                hook().with_context(|| {
-                    format!("pre-leaf mkdir hook failed for {}", next_path.display())
-                })?;
+                hook().map_err(|err| DirError::io(CREATING, &next_path, err))?;
             }
             let mode = Mode::from_raw_mode(if is_leaf { 0o700 } else { 0o777 });
             let created_this = match mkdirat(&parent_fd, comp.as_os_str(), mode) {
                 Ok(()) => true,
                 Err(Errno::EXIST) => false,
                 Err(err) => {
-                    return Err(io::Error::from(err)).with_context(|| {
-                        format!(
-                            "failed creating directory {} while initializing {}",
-                            next_path.display(),
-                            root.display()
-                        )
-                    });
+                    return Err(DirError::io(CREATING, next_path, err));
                 }
             };
             // Durability barrier: sync the parent holding the component before descending.
-            sync_fd(&parent_fd).with_context(|| {
-                format!(
-                    "failed syncing parent directory {} after creating {}",
-                    cur_path.display(),
-                    next_path.display()
-                )
-            })?;
+            sync_fd(&parent_fd).map_err(|err| DirError::io("syncing directory", &cur_path, err))?;
             let child_fd = openat(
                 &parent_fd,
                 comp.as_os_str(),
                 OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
                 Mode::empty(),
             )
-            .map_err(io::Error::from)
-            .with_context(|| {
-                format!(
-                    "failed opening directory {} with O_DIRECTORY|O_NOFOLLOW",
-                    next_path.display()
-                )
-            })?;
+            .map_err(|err| DirError::io(OPENING, &next_path, err))?;
             if is_leaf {
                 leaf_created = created_this;
                 if created_this {
                     created_leaf_parent = Some((parent_fd, comp.clone()));
                 }
             }
-            anyhow::Ok((child_fd, next_path))
+            Ok((child_fd, next_path))
         },
     )?;
     let dir = SafeDir::from_opened_dir_fd(leaf_fd, root.to_path_buf(), false)?;
@@ -1003,13 +980,14 @@ where
 /// if needed), durably sync every affected parent directory up to the first pre-existing ancestor
 /// (propagating all `openat`/`sync_fd` errors), and open `<root>` as a pinned [`SafeDir`].
 #[cfg(unix)]
-pub fn create_root_dir_0700_and_sync_parent(root: &Path) -> Result<SafeDir> {
+pub fn create_root_dir_0700_and_sync_parent(root: &Path) -> Result<SafeDir, DirError> {
     open_or_create_root_dir_and_sync_parent(root)?.finalize_0700()
 }
 
 #[cfg(unix)]
-pub fn safe_dir_ancestor_identities(dir: &SafeDir) -> Result<Vec<DirIdentity>> {
+pub fn safe_dir_ancestor_identities(dir: &SafeDir) -> Result<Vec<DirIdentity>, DirError> {
     dir.ancestor_identities()
+        .map_err(|err| DirError::io("walking the ancestors of", dir.path(), err))
 }
 
 #[cfg(all(test, unix))]

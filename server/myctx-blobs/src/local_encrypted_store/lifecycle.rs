@@ -1,4 +1,4 @@
-use std::io::{ErrorKind, Write as _};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
@@ -22,7 +22,7 @@ use crate::layout::{
     check_local_plaintext_no_encrypted_artifacts,
 };
 use crate::safe_fs::{
-    PublishMethod, SafeDir, SafeEntryGuard, create_root_dir_0700_and_sync_parent,
+    DirError, PublishMethod, SafeDir, SafeEntryGuard, create_root_dir_0700_and_sync_parent,
     open_or_create_root_dir_and_sync_parent, sync_fd, validate_opened_local_store_dirfd_overlaps,
 };
 
@@ -376,10 +376,8 @@ fn probe_publish_between(src_dir: &SafeDir, dst_dir: &SafeDir, label: &str) -> L
             Some(&mut g_s1),
         ) {
             Ok(m) => m,
-            Err(err)
-                if err
-                    .downcast_ref::<std::io::Error>()
-                    .is_some_and(|e| e.raw_os_error() == Some(Errno::XDEV.raw_os_error())) =>
+            Err(DirError::Publish { source, .. })
+                if source.raw_os_error() == Some(Errno::XDEV.raw_os_error()) =>
             {
                 g_dst.disarm();
                 anyhow::bail!(
@@ -389,15 +387,12 @@ fn probe_publish_between(src_dir: &SafeDir, dst_dir: &SafeDir, label: &str) -> L
                     dst_dir.path().display()
                 );
             }
-            Err(err)
-                if err
-                    .downcast_ref::<std::io::Error>()
-                    .is_some_and(|e| e.kind() == ErrorKind::AlreadyExists) =>
-            {
-                g_dst.disarm();
-                return Err(err);
+            Err(err) => {
+                if matches!(err, DirError::Exists(_)) {
+                    g_dst.disarm();
+                }
+                return Err(err.into());
             }
-            Err(err) => return Err(err),
         };
         if method == PublishMethod::RenameNoReplace {
             src_dir.sync()?;
@@ -431,7 +426,7 @@ fn probe_publish_between(src_dir: &SafeDir, dst_dir: &SafeDir, label: &str) -> L
         dst_dir.sync()?;
 
         match collision {
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => Ok(format!(
+            Err(DirError::Exists(_)) => Ok(format!(
                 "atomic no-replace ({method:?}), EEXIST guard, and sync_fd verified from {} into {}",
                 src_dir.path().display(),
                 dst_dir.path().display()
@@ -528,7 +523,10 @@ pub fn run_local_filesystem_qualification(
             dir
         }
         Err(err) => {
-            checks.push(LocalQualifyCheck::from_result("root_dir_0700", Err(err)));
+            checks.push(LocalQualifyCheck::from_result(
+                "root_dir_0700",
+                Err(err.into()),
+            ));
             return Ok(LocalQualifyReport {
                 root: root.to_path_buf(),
                 is_encrypted,

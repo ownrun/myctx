@@ -202,13 +202,13 @@ fn unlink_blob_in_shard(
     let (hh, jj) = blob_id.shard_components();
     let Some(hh_dir) = blobs_dir
         .open_child_dir_optional(&hh, false)
-        .map_err(BlobError::Internal)?
+        .map_err(anyhow::Error::from)?
     else {
         return Ok(None);
     };
     let Some(jj_dir) = hh_dir
         .open_child_dir_optional(&jj, false)
-        .map_err(BlobError::Internal)?
+        .map_err(anyhow::Error::from)?
     else {
         return Ok(None);
     };
@@ -330,7 +330,7 @@ pub fn list_local_encrypted_blobs_page_sync(
         }
         let Some(hh_dir) = blobs_dir
             .open_child_dir_optional(&hh, false)
-            .map_err(BlobError::Internal)?
+            .map_err(anyhow::Error::from)?
         else {
             return Ok::<_, BlobError>(());
         };
@@ -360,7 +360,7 @@ pub fn list_local_encrypted_blobs_page_sync(
             }
             let Some(jj_dir) = hh_dir
                 .open_child_dir_optional(&jj, false)
-                .map_err(BlobError::Internal)?
+                .map_err(anyhow::Error::from)?
             else {
                 return Ok::<_, BlobError>(());
             };

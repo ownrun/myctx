@@ -1,6 +1,7 @@
 use std::fs;
 use std::io::{self, ErrorKind};
-use std::os::unix::fs::{MetadataExt as _, symlink};
+use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
+use std::path::Path;
 use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context as _, Result};
@@ -45,7 +46,63 @@ fn pinned_directory_identity_rejects_a_symlink_back_to_the_same_directory() -> R
     let moved = base.join("moved");
     fs::rename(&root, &moved)?;
     symlink(&moved, &root)?;
-    assert!(safe.verify_mount_identity().is_err());
+    assert!(matches!(
+        safe.verify_mount_identity(),
+        Err(DirError::NotDirectory(_))
+    ));
+
+    // Another folder at the same path, as after a mount is gone
+    fs::remove_file(&root)?;
+    fs::create_dir(&root)?;
+    assert!(matches!(
+        safe.verify_mount_identity(),
+        Err(DirError::Replaced { .. })
+    ));
+    Ok(())
+}
+
+#[test]
+fn a_taken_name_keeps_its_file_and_leaves_no_staging_file() -> Result<()> {
+    let base = TestTempDir::new("safefs-publish")?;
+    let dir = create_root_dir_0700_and_sync_parent(&base.join("root"))?;
+    dir.write_and_publish_no_replace_0600(".new", "key", b"first")?;
+    assert!(matches!(
+        dir.write_and_publish_no_replace_0600(".new", "key", b"second"),
+        Err(DirError::Exists(path)) if path == dir.path().join("key")
+    ));
+    assert_eq!(fs::read(dir.path().join("key"))?, b"first");
+    assert_eq!(dir.read_dir_names()?, ["key"]);
+
+    // Without its staging file, the error names both files.
+    assert!(matches!(
+        SafeDir::publish_no_replace(&dir, ".new", &dir, "other"),
+        Err(DirError::Publish { from, to, source })
+            if from.ends_with(".new") && to.ends_with("other") && source.kind() == ErrorKind::NotFound
+    ));
+    Ok(())
+}
+
+#[test]
+fn what_others_can_read_and_what_is_too_long_is_refused() -> Result<()> {
+    let base = TestTempDir::new("safefs-owner-only")?;
+    let safe = create_root_dir_0700_and_sync_parent(&base.join("root"))?;
+    let file = base.join("root/key");
+    fs::write(&file, b"four")?;
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600))?;
+    let read = |max| safe.read_owner_only_regular_file_bounded("key", max);
+    assert_eq!(read(4)?.as_deref(), Some(&b"four"[..]));
+    assert!(matches!(read(3), Err(DirError::FileTooLong { max: 3, .. })));
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o640))?;
+    assert!(matches!(
+        read(4),
+        Err(DirError::FileMode { mode: 0o640, .. })
+    ));
+
+    fs::set_permissions(safe.path(), fs::Permissions::from_mode(0o750))?;
+    assert!(matches!(
+        SafeDir::open_root(safe.path(), true),
+        Err(DirError::Mode { mode: 0o750, .. })
+    ));
     Ok(())
 }
 
@@ -64,7 +121,10 @@ fn safe_dir_rejects_symlinks_and_enforces_no_replace() -> Result<()> {
     // Symlink as root rejected
     let root_link = base.join("root-link");
     symlink(&root, &root_link)?;
-    assert!(SafeDir::open_root(&root_link, false).is_err());
+    assert!(matches!(
+        SafeDir::open_root(&root_link, false),
+        Err(DirError::Io { .. })
+    ));
 
     // Publish no-replace succeeds first time, fails closed on EEXIST second time
     let tmp = safe.ensure_child_dir_0700(".tmp")?;
@@ -86,10 +146,10 @@ fn safe_dir_rejects_symlinks_and_enforces_no_replace() -> Result<()> {
         f2.write_all(b"second")?;
         sync_fd(&f2)?;
     }
-    let err = SafeDir::publish_no_replace(&tmp, "b.part", &blobs, "obj1")
-        .err()
-        .context("collision must fail closed")?;
-    assert_eq!(err.kind(), ErrorKind::AlreadyExists);
+    assert!(matches!(
+        SafeDir::publish_no_replace(&tmp, "b.part", &blobs, "obj1"),
+        Err(DirError::Exists(path)) if path.ends_with("blobs/obj1")
+    ));
     assert_eq!(fs::read(root.join("blobs/obj1"))?, b"first");
 
     Ok(())
@@ -115,43 +175,55 @@ fn stage2_overlap_detects_identical_nested_and_symlink_aliases() -> Result<()> {
     ])?;
 
     // Identical directories fail
-    assert!(
+    assert!(matches!(
         validate_local_store_dirfd_overlaps(&[
             (name_a.clone(), dir_a.clone()),
             (name_b.clone(), dir_a.clone()),
-        ])
-        .is_err()
-    );
+        ]),
+        Err(OverlapError::Same(..))
+    ));
 
     // Nested directory fails
-    assert!(
+    assert!(matches!(
         validate_local_store_dirfd_overlaps(&[
             (name_a.clone(), dir_a.clone()),
             (name_b.clone(), dir_nested),
-        ])
-        .is_err()
-    );
+        ]),
+        Err(OverlapError::Nested { inner, .. }) if inner.name == name_b
+    ));
 
     // Symlink pointing to store_a fails (open_root rejects root symlink)
     let alias = base.join("alias");
     symlink(&dir_a, &alias)?;
-    assert!(
+    assert!(matches!(
         validate_local_store_dirfd_overlaps(&[
             (name_a.clone(), dir_a.clone()),
             (name_b.clone(), alias),
-        ])
-        .is_err()
-    );
+        ]),
+        Err(OverlapError::Symlink(_))
+    ));
+
+    // A file instead of a folder fails, and the error says why
+    let file = base.join("file");
+    fs::write(&file, "")?;
+    assert!(matches!(
+        validate_local_store_dirfd_overlaps(&[
+            (name_a.clone(), dir_a.clone()),
+            (name_b.clone(), file.clone()),
+        ]),
+        Err(OverlapError::Check { store, source: DirError::Io { .. } })
+            if store.name == name_b && store.path == file
+    ));
 
     // Symlink ancestor aliasing nested path fails
     let parent_alias = base.join("parent_alias");
     symlink(&dir_a, &parent_alias)?;
-    assert!(
+    assert!(matches!(
         validate_local_store_dirfd_overlaps(
             &[(name_a, dir_a), (name_b, parent_alias.join("sub")),]
-        )
-        .is_err()
-    );
+        ),
+        Err(OverlapError::Nested { .. })
+    ));
 
     Ok(())
 }
@@ -183,69 +255,69 @@ fn stage2_post_open_overlap_validates_target_and_siblings() -> Result<()> {
     )?;
 
     // Same physical directory fails.
-    assert!(
+    assert!(matches!(
         validate_opened_local_store_dirfd_overlaps(
             &target_name,
             &target_safe,
             &[(sib_name.clone(), dir_target.clone())],
-        )
-        .is_err()
-    );
+        ),
+        Err(OverlapError::Same(..))
+    ));
 
     // Target nested inside sibling fails.
-    assert!(
+    assert!(matches!(
         validate_opened_local_store_dirfd_overlaps(
             &target_name,
             &nested_safe,
             &[(sib_name.clone(), dir_sibling.clone())],
-        )
-        .is_err()
-    );
+        ),
+        Err(OverlapError::Nested { inner, .. }) if inner.name == target_name
+    ));
 
     // Existing sibling nested inside target fails.
-    assert!(
+    assert!(matches!(
         validate_opened_local_store_dirfd_overlaps(
             &target_name,
             &target_safe,
             &[(sib_name.clone(), dir_inside_target)],
-        )
-        .is_err()
-    );
+        ),
+        Err(OverlapError::Nested { inner, .. }) if inner.name == sib_name
+    ));
 
     // Not-yet-created sibling whose nearest existing ancestor is inside target fails.
-    assert!(
+    assert!(matches!(
         validate_opened_local_store_dirfd_overlaps(
             &target_name,
             &target_safe,
             &[(sib_name.clone(), dir_target.join("future_sub/deep"))],
-        )
-        .is_err()
-    );
+        ),
+        Err(OverlapError::AncestorInside { inner, .. }) if inner.name == sib_name
+    ));
 
     // Dangling symlink sibling fails closed rather than being skipped as missing.
     let dangling = base.join("dangling_sibling");
     symlink(base.join("does_not_exist"), &dangling)?;
-    assert!(
+    assert!(matches!(
         validate_opened_local_store_dirfd_overlaps(
             &target_name,
             &target_safe,
             &[(sib_name.clone(), dangling)],
-        )
-        .is_err()
-    );
+        ),
+        Err(OverlapError::Symlink(_))
+    ));
 
     // Target opened via symlinked ancestor aliasing sibling fails.
     let alias_to_sib = base.join("alias_to_sib");
     symlink(&dir_sibling, &alias_to_sib)?;
     let aliased_nested = SafeDir::open_root(&alias_to_sib.join("nested"), true)?;
-    assert!(
+    assert!(matches!(
         validate_opened_local_store_dirfd_overlaps(
             &target_name,
             &aliased_nested,
             &[(sib_name, dir_sibling)],
-        )
-        .is_err()
-    );
+        ),
+        Err(OverlapError::Nested { .. })
+    ));
 
     Ok(())
 }
@@ -349,8 +421,6 @@ async fn create_exclusive_temp_file_0600_cleans_up_when_spawn_blocking_cancelled
 
 #[test]
 fn create_root_dir_creates_multi_level_ancestors_and_propagates_parent_open_error() -> Result<()> {
-    use std::os::unix::fs::PermissionsExt as _;
-
     let base = temp_dir("multi-level-root");
     let deep = base.join("lvl1").join("lvl2").join("store_root");
     let safe = create_root_dir_0700_and_sync_parent(&deep)?;
@@ -359,7 +429,14 @@ fn create_root_dir_creates_multi_level_ancestors_and_propagates_parent_open_erro
     assert_eq!(safe.path(), deep.as_path());
 
     // Reject relative / parent components.
-    assert!(create_root_dir_0700_and_sync_parent(&base.join("a/../b")).is_err());
+    assert!(matches!(
+        create_root_dir_0700_and_sync_parent(&base.join("a/../b")),
+        Err(DirError::DotComponents(_))
+    ));
+    assert!(matches!(
+        create_root_dir_0700_and_sync_parent(Path::new("a/b")),
+        Err(DirError::Relative(_))
+    ));
 
     // Non-root: unreadable parent directory (0300 allows mkdir, blocks openat(O_RDONLY))
     // MUST propagate the parent open error instead of silently skipping sync_fd!
@@ -380,8 +457,6 @@ fn create_root_dir_creates_multi_level_ancestors_and_propagates_parent_open_erro
 
 #[test]
 fn open_or_create_root_dir_tracks_eexist_without_chmod_or_removal() -> Result<()> {
-    use std::os::unix::fs::PermissionsExt as _;
-
     let base = TestTempDir::new("safefs-eexist-race")?;
 
     // 1. Pre-existing 0755 directory: leaf_created == false, mode preserved, no removal.
@@ -454,7 +529,7 @@ fn pre_create_overlap_rejects_symlink_target_and_symlinked_ancestor_inside_sibli
     let sib_name = StoreName::try_new("local")?;
 
     // Direct symlink target rejected
-    assert!(
+    assert!(matches!(
         validate_pre_create_local_store_dirfd_overlaps(
             &target_name,
             &link_to_sib,
@@ -462,13 +537,13 @@ fn pre_create_overlap_rejects_symlink_target_and_symlinked_ancestor_inside_sibli
                 (sib_name.clone(), sib_root.clone()),
                 (target_name.clone(), link_to_sib.clone()),
             ],
-        )
-        .is_err()
-    );
+        ),
+        Err(OverlapError::Symlink(_))
+    ));
 
     // Nonexistent target whose nearest existing ancestor is a symlink into sibling rejected
     let nested_via_link = link_to_sib.join("not-yet-created");
-    assert!(
+    assert!(matches!(
         validate_pre_create_local_store_dirfd_overlaps(
             &target_name,
             &nested_via_link,
@@ -476,9 +551,9 @@ fn pre_create_overlap_rejects_symlink_target_and_symlinked_ancestor_inside_sibli
                 (sib_name.clone(), sib_root.clone()),
                 (target_name.clone(), nested_via_link.clone()),
             ],
-        )
-        .is_err()
-    );
+        ),
+        Err(OverlapError::AncestorInside { .. })
+    ));
 
     // Disjoint nonexistent target accepted
     let disjoint = base.join("disjoint_new");

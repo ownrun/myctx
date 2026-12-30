@@ -59,7 +59,13 @@ fn pre_create_local_roots_and_siblings(
         &bundle.store_name,
         target_root,
         &bundle.local_roots,
-    )?;
+    )
+    .with_context(|| {
+        format!(
+            "refusing to initialize local encrypted store {:?}",
+            bundle.store_name
+        )
+    })?;
     #[cfg(not(unix))]
     let _ = target_root;
     Ok(bundle

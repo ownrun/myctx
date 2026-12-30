@@ -48,4 +48,4 @@ pub use registry::StoreRegistry;
 pub use s3::{S3QualificationReport, run_s3_provider_qualification};
 pub use s3_store::{S3EncryptedBlobStore, S3EncryptedGcStore};
 #[cfg(unix)]
-pub use safe_fs::validate_local_store_dirfd_overlaps;
+pub use safe_fs::{OverlapError, validate_local_store_dirfd_overlaps};

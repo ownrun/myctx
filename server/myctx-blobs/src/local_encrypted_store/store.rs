@@ -26,7 +26,8 @@ use crate::lcb2_codec::{
 };
 use crate::options::LocalEncryptedOptions;
 use crate::safe_fs::{
-    PublishMethod, SafeDir, checked_stat_effective_timestamp, invalid_timestamp_sentinel, sync_fd,
+    DirError, PublishMethod, SafeDir, checked_stat_effective_timestamp, invalid_timestamp_sentinel,
+    sync_fd,
 };
 
 /// Application-encrypted (`age 0.13` PQ + `LCB2`) local filesystem blob store (RFC 0008 Section 5).
@@ -275,10 +276,10 @@ impl LocalEncryptedBlobStore {
         tokio::task::spawn_blocking(move || -> Result<(), BlobError> {
             let hh_dir = blobs_dir
                 .ensure_child_dir_0700(&hh)
-                .map_err(BlobError::Internal)?;
+                .map_err(anyhow::Error::from)?;
             let jj_dir = hh_dir
                 .ensure_child_dir_0700(&jj)
-                .map_err(BlobError::Internal)?;
+                .map_err(anyhow::Error::from)?;
 
             let method = match SafeDir::publish_no_replace_and_sync(
                 &tmp_dir,
@@ -288,16 +289,12 @@ impl LocalEncryptedBlobStore {
                 None,
             ) {
                 Ok(m) => m,
-                Err(err)
-                    if err
-                        .downcast_ref::<std::io::Error>()
-                        .is_some_and(|e| e.kind() == ErrorKind::AlreadyExists) =>
-                {
+                Err(DirError::Exists(_)) => {
                     return Err(BlobError::Internal(anyhow::anyhow!(
                         "UUIDv7 collision publishing immutable encrypted blob {blob_name_pub}; refusing overwrite/dedup"
                     )));
                 }
-                Err(err) => return Err(BlobError::Internal(err)),
+                Err(err) => return Err(BlobError::Internal(err.into())),
             };
             if method == PublishMethod::RenameNoReplace {
                 tmp_dir.sync().map_err(BlobError::Io)?;
@@ -337,13 +334,13 @@ impl LocalEncryptedBlobStore {
             let (hh, jj) = blob_id.shard_components();
             let Some(hh_dir) = blobs_dir
                 .open_child_dir_optional(&hh, true)
-                .map_err(BlobError::Internal)?
+                .map_err(anyhow::Error::from)?
             else {
                 return Err(BlobError::NotFound("Blob not found.".to_string()));
             };
             let Some(jj_dir) = hh_dir
                 .open_child_dir_optional(&jj, true)
-                .map_err(BlobError::Internal)?
+                .map_err(anyhow::Error::from)?
             else {
                 return Err(BlobError::NotFound("Blob not found.".to_string()));
             };

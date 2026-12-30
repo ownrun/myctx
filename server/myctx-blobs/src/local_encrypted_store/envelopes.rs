@@ -1,5 +1,3 @@
-use std::io::ErrorKind;
-
 use anyhow::{Context as _, Result};
 use myctx_types::blob::BoxFuture;
 use rustix::fs::FileType;
@@ -13,7 +11,7 @@ use crate::encrypted_store::{
     EnvelopeVersion, KeyEnvelopeBackend, ListedGenerations, VersionedEnvelope,
     classify_gen_envelope_filename, parse_gen_envelope_filename,
 };
-use crate::safe_fs::SafeDir;
+use crate::safe_fs::{DirError, SafeDir};
 
 /// [`KeyEnvelopeBackend`] implementation backed by `<blob_dir>/keys/` via [`SafeDir`].
 ///
@@ -183,9 +181,7 @@ impl KeyEnvelopeBackend for LocalKeyEnvelopeBackend {
                 if let Err(err) =
                     keys_dir.write_and_replace_atomic_0600(&tmp_name, &final_name, &payload, check)
                 {
-                    let running = err
-                        .downcast_ref::<std::io::Error>()
-                        .is_some_and(|e| e.kind() == ErrorKind::AlreadyExists);
+                    let running = matches!(err.downcast_ref(), Some(DirError::Exists(_)));
                     return Err(err.context(if running {
                         format!(
                             "another command is replacing generation {gen_id}, or one stopped halfway. \

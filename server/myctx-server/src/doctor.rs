@@ -297,11 +297,7 @@ pub async fn check_blob_stores(config: &Config) -> DoctorCheck {
     }
 
     #[cfg(unix)]
-    if local_roots.len() > 1
-        && let Err(err) = validate_local_store_dirfd_overlaps(&local_roots)
-    {
-        failures.push(format!("local store root overlap check failed: {err:#}"));
-    }
+    failures.extend(overlap_failure(&local_roots));
 
     if failures.is_empty() {
         DoctorCheck {
@@ -320,6 +316,13 @@ pub async fn check_blob_stores(config: &Config) -> DoctorCheck {
             detail: combined.join(" | "),
         }
     }
+}
+
+/// The text has all causes.
+#[cfg(unix)]
+fn overlap_failure(local_roots: &[(StoreName, PathBuf)]) -> Option<String> {
+    let err = anyhow::Error::from(validate_local_store_dirfd_overlaps(local_roots).err()?);
+    Some(format!("local store root overlap check failed: {err:#}"))
 }
 
 fn check_local_plaintext_store(local: &LocalPlaintextConfig) -> Result<String> {
@@ -881,6 +884,22 @@ enabled = {enabled}
                 .contains("embeddings require a provider")
         );
 
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_report_says_why_the_folders_of_stores_cannot_be_compared() -> anyhow::Result<()> {
+        let dir = myctx_test_basics::TestTempDir::new("doctor-overlap")?;
+        let file = dir.join("file");
+        fs::write(&file, "")?;
+        let stores = [
+            (StoreName::try_new("photos")?, dir.path().to_path_buf()),
+            (StoreName::try_new("scans")?, file),
+        ];
+        let failure = overlap_failure(&stores).unwrap_or_default();
+        assert!(failure.contains("scans"), "{failure}");
+        assert!(failure.contains("Not a directory"), "{failure}");
         Ok(())
     }
 
