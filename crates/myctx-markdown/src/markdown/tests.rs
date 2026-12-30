@@ -126,7 +126,7 @@ fn snake_case_identifiers_do_not_trigger_emphasis() -> anyhow::Result<()> {
 }
 
 #[test]
-fn images_render_as_csp_safe_text_and_autolinks_and_escaped_tables_parse() -> anyhow::Result<()> {
+fn images_links_and_escaped_table_cells_are_read() -> anyhow::Result<()> {
     assert_eq!(
         parse_inlines(
             "See ![Policy chart](https://example.com/chart.png) and ![](https://example.com/a.png)"
@@ -167,7 +167,7 @@ fn images_render_as_csp_safe_text_and_autolinks_and_escaped_tables_parse() -> an
 }
 
 #[test]
-fn strips_unsafe_link_targets_to_label() -> anyhow::Result<()> {
+fn a_link_that_is_not_allowed_leaves_its_label_and_address() -> anyhow::Result<()> {
     assert_eq!(
         parse_inlines("[Click me](javascript:alert(1))"),
         [text("Click me"), address("javascript:alert(1)")]
@@ -463,6 +463,11 @@ fn an_address_that_the_text_does_not_show_is_beside_it() -> anyhow::Result<()> {
     };
     assert_eq!(nodes, [image("a"), start.clone()]);
     assert_eq!(parse_inlines(&picture.replace("![a]", "[]")), [start]);
+    let long = "chapter/".repeat(100);
+    assert_eq!(
+        parse_inlines(&format!("[a]({long})")),
+        [text("a"), address(&long)]
+    );
     Ok(())
 }
 
@@ -685,13 +690,30 @@ fn what_is_nested_too_deep_is_shown_as_it_was_written() -> anyhow::Result<()> {
     let quotes = read(&format!("{}leaf", "> ".repeat(100_000)));
     assert_eq!(depth_of(&quotes), MAX_NESTING);
 
-    let stars = format!("{}leaf{} after", "*a ".repeat(20), " b*".repeat(20));
-    let inlines = parse_inlines(&stars);
-    assert_eq!(inlines.last(), Some(&text(" after")));
-    assert_eq!(
-        plain_text(&inlines, str::to_string).matches('*').count(),
-        2 * (20 - MAX_NESTING)
-    );
+    let nested = |open: &str, close: &str| {
+        let (open, close) = (open.repeat(20), close.repeat(20));
+        format!("{open}leaf{close}")
+    };
+    let too_deep = 20 - MAX_NESTING;
+    [
+        (nested("*a ", " b*"), "*", 2 * too_deep),
+        (nested("**a ", " b**"), "**", 2 * too_deep),
+        (nested("~~a ", " b~~"), "~~", 2 * too_deep),
+        (nested("![a ", " b](c)"), "![", too_deep),
+        // The link is a level too.
+        (
+            format!("[{}](https://example.com/)", nested("*a ", " b*")),
+            "*",
+            2 * (too_deep + 1),
+        ),
+    ]
+    .into_iter()
+    .for_each(|(source, mark, left)| {
+        let shown = plain_text(&parse_inlines(&source), str::to_string);
+        assert_eq!(shown.matches(mark).count(), left, "{source}: {shown}");
+    });
+    let after = parse_inlines(&format!("{} after", nested("*a ", " b*")));
+    assert_eq!(after.last(), Some(&text(" after")));
     Ok(())
 }
 

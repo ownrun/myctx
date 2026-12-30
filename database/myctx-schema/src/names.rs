@@ -7,7 +7,7 @@ use myctx_types::RecordPrefix;
 use sqlx::{AssertSqlSafe, PgConnection};
 
 /// Raise this when `myctx-hidden-text` hides or marks something else, so that the next upgrade reads all names again.
-pub(crate) const RULE: &str = "hidden text 1";
+pub(crate) const RULE: &str = "hidden text 2";
 
 const OTHER_THAN_ASCII: &str = r"~ '[^\u0001-\u007f]'";
 

@@ -133,6 +133,10 @@ mod tests {
             ("~~https://example.com/a~~", "~~<https://example.com/a>~~"),
             ("~https://example.com/a~", "~<https://example.com/a>~"),
             (
+                "[a](b) `c` https://example.com/d",
+                "[a](b) `c` <https://example.com/d>",
+            ),
+            (
                 "https://example.com/__init__.py",
                 "<https://example.com/__init__.py>",
             ),
