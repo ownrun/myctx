@@ -47,7 +47,9 @@ allowed_private_hosts = ["mail.example.com", "10.0.0.7"]
     fn options_have_every_value_of_the_settings() -> anyhow::Result<()> {
         let config = Config::from_toml_and_secrets(
             SETTINGS,
-            RuntimeSecrets::empty_for_db_url("postgres://myctx_mcp:db-password@127.0.0.1/context"),
+            RuntimeSecrets::empty_for_db_url(
+                "postgres://myctx_mcp:db-password@127.0.0.1/context".into(),
+            ),
         )?;
         let SyncOptions {
             poll_tick,

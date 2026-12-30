@@ -172,8 +172,9 @@ blob_dir = "{}"
             blob_dir.path().display()
         );
 
-        let secrets =
-            RuntimeSecrets::empty_for_db_url("postgres://myctx_mcp:pw@127.0.0.1:5432/context");
+        let secrets = RuntimeSecrets::empty_for_db_url(
+            "postgres://myctx_mcp:pw@127.0.0.1:5432/context".into(),
+        );
         let config = Arc::new(Config::from_toml_and_secrets(&toml, secrets)?);
         let main_pool =
             PgPoolOptions::new().connect_lazy("postgres://myctx_mcp:pw@127.0.0.1:5432/context")?;
@@ -880,7 +881,7 @@ recipients = ["{pub_rec}"]
             },
         );
         let mut secrets =
-            RuntimeSecrets::empty_for_db_url("postgres://myctx_mcp:pw@127.0.0.1:1/context");
+            RuntimeSecrets::empty_for_db_url("postgres://myctx_mcp:pw@127.0.0.1:1/context".into());
         secrets.store_secrets = store_secrets;
         let config = Arc::new(Config::from_toml_and_secrets(&toml, secrets)?);
         let registry = Arc::new(myctx_config::stores::open_registry(&config).await?);

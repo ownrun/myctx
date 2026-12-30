@@ -812,7 +812,7 @@ pub fn default_test_runtime_secrets(
     db_url: String,
     store_secrets: HashMap<StoreName, StoreSecrets>,
 ) -> RuntimeSecrets {
-    let mut secrets = RuntimeSecrets::empty_for_db_url(db_url);
+    let mut secrets = RuntimeSecrets::empty_for_db_url(db_url.into());
     secrets.store_secrets = store_secrets;
     secrets
 }

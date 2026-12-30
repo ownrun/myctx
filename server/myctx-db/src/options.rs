@@ -1,14 +1,16 @@
 //! What the pools need to know. The caller reads its settings, checks them and fills in these types.
 
+use std::iter::{once, repeat};
 use std::time::Duration;
 
 use myctx_age_keys::AgeIdentities;
 use myctx_secret::SecretText;
 use nutype::nutype;
+use zeroize::Zeroizing;
 
 /// The address of a PostgreSQL database, usually with a password.
 #[nutype(
-    sanitize(with = |url: SecretText| normalize(url.expose()).into()),
+    sanitize(with = |url: SecretText| normalize(url.expose())),
     derive(Debug, Clone, AsRef)
 )]
 pub struct DatabaseUrl(SecretText);
@@ -42,73 +44,52 @@ pub struct QuotaOptions {
 /// 1. Strips `sslrootcert=system` (used by `libpq`, rejected by `sqlx` + `rustls-webpki`).
 /// 2. Rewrites Unix-socket peer URLs of the form `postgres(ql)://<user>[:<pass>]@/<db>?...host=/...`
 ///    into `postgres(ql):///<db>?user=<user>&...` because `url::Url` rejects userinfo with an empty host.
-fn normalize(raw: &str) -> String {
+fn normalize(raw: &str) -> SecretText {
     let Some((base, query)) = raw.split_once('?') else {
-        return raw.to_string();
+        return raw.into();
     };
-
-    let mut kept: Vec<String> = query
+    let kept: Vec<&str> = query
         .split('&')
         .filter(|kv| *kv != "sslrootcert=system" && !kv.is_empty())
-        .map(ToOwned::to_owned)
         .collect();
-
-    let has_unix_socket_host = kept.iter().any(|kv| {
+    let is_socket = kept.iter().any(|kv| {
         kv.strip_prefix("host=")
             .is_some_and(|v| v.starts_with('/') || v.starts_with("%2F") || v.starts_with("%2f"))
     });
+    let (scheme, login, path) = is_socket
+        .then(|| login_without_host(base))
+        .flatten()
+        .unwrap_or((base, "", ""));
+    let (user, password) = login.split_once(':').unwrap_or((login, ""));
+    let moved = [("user=", user), ("password=", password)]
+        .into_iter()
+        .filter(|(name, value)| !value.is_empty() && !kept.iter().any(|kv| kv.starts_with(name)));
 
-    let rewritten_base = if has_unix_socket_host {
-        let scheme_split = base
-            .strip_prefix("postgresql://")
-            .map(|rest| ("postgresql://", rest))
-            .or_else(|| {
-                base.strip_prefix("postgres://")
-                    .map(|rest| ("postgres://", rest))
-            });
-        if let Some((scheme, rest)) = scheme_split
-            && let Some(slash_idx) = rest.find('/')
-        {
-            let authority = &rest[..slash_idx];
-            let path = &rest[slash_idx..];
-            if let Some(userinfo) = authority.strip_suffix('@')
-                && !userinfo.is_empty()
-            {
-                let (user, pass) = match userinfo.split_once(':') {
-                    Some((u, p)) => (u, Some(p)),
-                    None => (userinfo, None),
-                };
-                let mut prefix = Vec::new();
-                if !user.is_empty() && !kept.iter().any(|kv| kv.starts_with("user=")) {
-                    prefix.push(format!("user={user}"));
-                }
-                if let Some(p) = pass
-                    && !p.is_empty()
-                    && !kept.iter().any(|kv| kv.starts_with("password="))
-                {
-                    prefix.push(format!("password={p}"));
-                }
-                if !prefix.is_empty() {
-                    prefix.extend(kept);
-                    kept = prefix;
-                }
-                Some(format!("{scheme}{path}"))
-            } else {
-                None
-            }
-        } else {
-            None
-        }
-    } else {
-        None
-    };
+    // It has room for all of it. If it had to grow, it could leave an unwiped copy behind.
+    let room = raw.len() + "user=&password=&".len();
+    let mut url = Zeroizing::new(String::with_capacity(room));
+    url.push_str(scheme);
+    url.push_str(path);
+    moved
+        .chain(kept.iter().map(|kv| ("", *kv)))
+        .zip(once('?').chain(repeat('&')))
+        .for_each(|((name, value), separator)| {
+            url.push(separator);
+            url.push_str(name);
+            url.push_str(value);
+        });
+    url.as_str().into()
+}
 
-    let final_base = rewritten_base.as_deref().unwrap_or(base);
-    if kept.is_empty() {
-        final_base.to_string()
-    } else {
-        format!("{final_base}?{}", kept.join("&"))
-    }
+/// The scheme, the login and the path, if the address has a login but no host.
+fn login_without_host(base: &str) -> Option<(&str, &str, &str)> {
+    let scheme = ["postgresql://", "postgres://"]
+        .into_iter()
+        .find(|scheme| base.starts_with(scheme))?;
+    let (scheme, rest) = base.split_at(scheme.len());
+    let (authority, path) = rest.split_at(rest.find('/')?);
+    let login = authority.strip_suffix('@')?;
+    (!login.is_empty()).then_some((scheme, login, path))
 }
 
 #[cfg(test)]
@@ -153,6 +134,14 @@ mod tests {
     #[case::unix_socket_peer_dsn_encoded_host(
         "postgresql://alice@/context?host=%2Frun%2Fpostgresql",
         "postgresql:///context?user=alice&host=%2Frun%2Fpostgresql"
+    )]
+    #[case::unix_socket_with_a_password(
+        "postgresql://context:pass@/context?host=/run/postgresql",
+        "postgresql:///context?user=context&password=pass&host=/run/postgresql"
+    )]
+    #[case::unix_socket_keeps_the_login_of_the_query(
+        "postgresql://alice:old@/context?user=context&password=pass&host=/run/postgresql",
+        "postgresql:///context?user=context&password=pass&host=/run/postgresql"
     )]
     #[case::non_socket_empty_host_untouched(
         "postgresql://context@/context",

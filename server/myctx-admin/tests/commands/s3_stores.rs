@@ -227,7 +227,7 @@ max_proxied_chunks_per_part = 16
         rauthy = env.rauthy.addr,
     );
 
-    let mut secrets = RuntimeSecrets::empty_for_db_url(env.proxy_url.clone());
+    let mut secrets = RuntimeSecrets::empty_for_db_url(env.proxy_url.clone().into());
     secrets.store_secrets = store_secrets;
 
     Config::from_toml_and_secrets(&toml, secrets)

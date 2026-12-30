@@ -1018,7 +1018,7 @@ mod tests {
             enc_fx.toml_block(),
         );
         let mut secrets =
-            RuntimeSecrets::empty_for_db_url("postgres://context:pw@127.0.0.1:5432/context");
+            RuntimeSecrets::empty_for_db_url("postgres://context:pw@127.0.0.1:5432/context".into());
         secrets.store_secrets.insert(
             enc_name.clone(),
             StoreSecrets {

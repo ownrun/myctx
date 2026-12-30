@@ -64,7 +64,7 @@ client_id = "first-client"
 
     /// No value here is the default, so a setting that gets lost on its way changes the result.
     fn options(server_key: &AgeIdentities) -> Result<PoolOptions> {
-        let mut secrets = RuntimeSecrets::empty_for_db_url(URL);
+        let mut secrets = RuntimeSecrets::empty_for_db_url(URL.into());
         secrets.server_key = Some(server_key.clone());
         pool_options(&test_config(
             r#"
@@ -131,7 +131,7 @@ content_bytes = 70
         #[case] settings: &str,
         #[case] expected: (bool, bool),
     ) -> Result<()> {
-        let config = test_config("", settings, RuntimeSecrets::empty_for_db_url(URL))?;
+        let config = test_config("", settings, RuntimeSecrets::empty_for_db_url(URL.into()))?;
         let quotas = pool_options(&config)?.quotas;
         assert_eq!((quotas.limits_embeddings, quotas.limits_files), expected);
         assert_eq!(quotas.policy.is_empty(), settings.is_empty());

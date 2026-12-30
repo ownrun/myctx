@@ -123,8 +123,9 @@ fresh_auth_ttl = "4m"
 "#;
 
     fn options() -> anyhow::Result<OAuthOptions> {
-        let mut secrets =
-            RuntimeSecrets::empty_for_db_url("postgres://myctx_mcp:db-password@127.0.0.1/context");
+        let mut secrets = RuntimeSecrets::empty_for_db_url(
+            "postgres://myctx_mcp:db-password@127.0.0.1/context".into(),
+        );
         secrets.oidc_client_secrets = [("first", "secret-one"), ("second", "secret-two")]
             .map(|(id, secret)| (id.to_owned(), SecretString::from(secret)))
             .into();

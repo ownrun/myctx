@@ -2051,7 +2051,7 @@ fn secret_resolution_single_s3_fallback_preserved_with_local_encrypted_and_cli_l
     // blobs CLI with require_identities=false (gc-blobs) succeeds without reading any identity files
     let gc_cfg = Config::from_toml_for_blobs_cli_with_env(
         &strict_toml,
-        "postgres://context@localhost/context",
+        "postgres://context@localhost/context".into(),
         false,
         None,
         missing,
@@ -2063,7 +2063,7 @@ fn secret_resolution_single_s3_fallback_preserved_with_local_encrypted_and_cli_l
     // blobs CLI with require_identities=true loads identities for BOTH local_enc and myb2
     let verify_cfg = Config::from_toml_for_blobs_cli_with_env(
         &strict_toml,
-        "postgres://context@localhost/context",
+        "postgres://context@localhost/context".into(),
         true,
         None,
         lookup,

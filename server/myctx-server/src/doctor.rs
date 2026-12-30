@@ -787,7 +787,9 @@ default_scopes = ["context:read", "context:write"]
 "#;
         let cfg_with_defaults = Config::from_toml_and_secrets(
             toml_with_defaults,
-            RuntimeSecrets::empty_for_db_url("postgres://myctx_mcp:pw@127.0.0.1:5432/context"),
+            RuntimeSecrets::empty_for_db_url(
+                "postgres://myctx_mcp:pw@127.0.0.1:5432/context".into(),
+            ),
         )?;
         let c_defaults = check_external_as_sanity(&cfg_with_defaults);
         assert!(c_defaults.passed);
@@ -991,8 +993,9 @@ recipients = ["{pub_rec}"]
                     )?),
                 },
             );
-            let mut secrets =
-                RuntimeSecrets::empty_for_db_url("postgres://myctx_mcp:pw@127.0.0.1:5432/context");
+            let mut secrets = RuntimeSecrets::empty_for_db_url(
+                "postgres://myctx_mcp:pw@127.0.0.1:5432/context".into(),
+            );
             secrets.store_secrets = store_secrets;
             Config::from_toml_and_secrets(&toml, secrets)
         };

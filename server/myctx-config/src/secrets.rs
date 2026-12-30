@@ -39,6 +39,7 @@ impl fmt::Debug for StoreSecrets {
 #[derive(Clone)]
 pub struct RuntimeSecrets {
     pub embedding_profiles: BTreeMap<EmbeddingProfile, EmbeddingBackend>,
+    /// As the administrator entered it. `DatabaseUrl` of `myctx-db` makes it fit for `sqlx`.
     pub db_url: SecretText,
     /// Per-provider confidential OIDC client secrets keyed by `OidcProviderId` string.
     pub oidc_client_secrets: HashMap<String, SecretString>,
@@ -89,9 +90,9 @@ impl fmt::Debug for RuntimeSecrets {
 
 impl RuntimeSecrets {
     /// Construct minimal empty `RuntimeSecrets` carrying only the `db_url`.
-    pub fn empty_for_db_url(db_url: impl Into<SecretText>) -> Self {
+    pub fn empty_for_db_url(db_url: SecretText) -> Self {
         Self {
-            db_url: db_url.into(),
+            db_url,
             oidc_client_secrets: HashMap::new(),
             introspection_client_secret: None,
             server_key: None,

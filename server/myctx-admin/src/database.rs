@@ -16,6 +16,7 @@ use myctx_secret::SecretText;
 use myctx_types::{PluginUuid, SealedValue, UserId};
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{PgPool, Row};
+use zeroize::Zeroizing;
 
 use super::database_key::{KeyArgs, RecoveryRecipientArg, cmd_key, keys_for_upgrade};
 use super::old_login::OldLogin as OpenOldLogin;
@@ -153,6 +154,7 @@ pub(super) fn resolve_owner_database_url(explicit: Option<&SecretText>) -> Resul
         && !path.trim().is_empty()
     {
         let contents = fs::read_to_string(path.trim())
+            .map(Zeroizing::new)
             .with_context(|| format!("failed to read DATABASE_URL_FILE at {}", path.trim()))?;
         let trimmed = contents.trim();
         if trimmed.is_empty() {
@@ -160,7 +162,7 @@ pub(super) fn resolve_owner_database_url(explicit: Option<&SecretText>) -> Resul
         }
         return Ok(DatabaseUrl::new(trimmed.into()));
     }
-    if let Ok(raw) = std::env::var("DATABASE_URL")
+    if let Ok(raw) = std::env::var("DATABASE_URL").map(Zeroizing::new)
         && !raw.trim().is_empty()
     {
         return Ok(DatabaseUrl::new(raw.trim().into()));

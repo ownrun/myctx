@@ -316,7 +316,7 @@ impl Config {
     /// - When `target_store` is `Some(name)`, credential/identity checks apply only to that store
     ///   (while full `[files.stores]` namespace validation still runs across all configured stores).
     pub fn load_for_blobs_cli(
-        db_url: impl Into<SecretText>,
+        db_url: SecretText,
         require_identities: bool,
         target_store: Option<&StoreName>,
     ) -> Result<Self> {
@@ -333,7 +333,7 @@ impl Config {
     /// Pure/testable loader for offline blob administration CLIs (no OAuth signing key required).
     pub fn from_toml_for_blobs_cli_with_env(
         toml_str: &str,
-        db_url: impl Into<SecretText>,
+        db_url: SecretText,
         require_identities: bool,
         target_store: Option<&StoreName>,
         lookup_var: impl Fn(&str) -> Option<String>,

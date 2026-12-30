@@ -113,8 +113,9 @@ mod tests {
     const ACCOUNT: &str = "0123456789abcdef0123456789abcdef";
 
     fn options(mode: &str) -> Result<SearchOptions> {
-        let mut secrets =
-            RuntimeSecrets::empty_for_db_url("postgres://myctx_mcp:pw@127.0.0.1:5432/context");
+        let mut secrets = RuntimeSecrets::empty_for_db_url(
+            "postgres://myctx_mcp:pw@127.0.0.1:5432/context".into(),
+        );
         secrets.embedding_profiles = [
             (
                 "default".parse()?,

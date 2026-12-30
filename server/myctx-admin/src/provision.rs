@@ -43,28 +43,36 @@ pub struct BootstrapArgs {
 #[nutype(constructor(visibility = private), derive(Debug, AsRef, PartialEq))]
 struct RolePassword(SecretText);
 
-fn password(name: &str) -> Result<RolePassword> {
-    let value = Zeroizing::new(
-        match (env::var_os(name), env::var_os(format!("{name}_FILE"))) {
-            (Some(_), Some(_)) => anyhow::bail!("set only one of {name} and {name}_FILE"),
-            (None, None) => anyhow::bail!("missing {name} or {name}_FILE"),
-            (Some(raw), None) => raw
-                .into_string()
-                .map_err(|_secret| anyhow::anyhow!("invalid {name}"))?,
-            (None, Some(path)) => fs::read_to_string(path)
-                .with_context(|| format!("cannot read {name}_FILE"))?
-                .trim_end_matches(['\r', '\n'])
-                .to_owned(),
-        },
-    );
-    anyhow::ensure!(
-        value.len() >= 24
-            && value
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')),
-        "{name} must contain at least 24 URL-safe letters, digits, underscores or hyphens"
-    );
-    Ok(RolePassword::new(value.as_str().into()))
+impl RolePassword {
+    /// From the variable with this name, or from the file that the one with `_FILE` after it names.
+    fn read(name: &str) -> Result<Self> {
+        // Only a file may end with a line break.
+        let (text, end): (_, &[char]) =
+            match (env::var_os(name), env::var_os(format!("{name}_FILE"))) {
+                (Some(_), Some(_)) => anyhow::bail!("set only one of {name} and {name}_FILE"),
+                (None, None) => anyhow::bail!("missing {name} or {name}_FILE"),
+                (Some(raw), None) => {
+                    let text = raw
+                        .into_string()
+                        .map_err(|_secret| anyhow::anyhow!("invalid {name}"))?;
+                    (Zeroizing::new(text), &[])
+                }
+                (None, Some(path)) => {
+                    let text = fs::read_to_string(path)
+                        .with_context(|| format!("cannot read {name}_FILE"))?;
+                    (Zeroizing::new(text), &['\r', '\n'])
+                }
+            };
+        let value = text.trim_end_matches(end);
+        anyhow::ensure!(
+            value.len() >= 24
+                && value
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')),
+            "{name} must contain at least 24 URL-safe letters, digits, underscores or hyphens"
+        );
+        Ok(Self::new(value.into()))
+    }
 }
 
 async fn wait_for_postgres(options: &PgConnectOptions, timeout: Duration) -> Result<PgConnection> {
@@ -98,7 +106,7 @@ fn login_refused(error: &anyhow::Error) -> bool {
 }
 
 /// The form in which PostgreSQL stores a password, so that the password itself never reaches it
-/// or its log. `password()` allows only ASCII, which needs no SASLprep.
+/// or its log. [`RolePassword::read`] allows only ASCII, which needs no SASLprep.
 fn scram_verifier(password: &RolePassword) -> Result<String> {
     const ITERATIONS: u32 = 4096;
     let salt: [u8; 16] = rand::random();
@@ -172,8 +180,8 @@ pub async fn cmd_bootstrap(args: BootstrapArgs, plugins: &Plugins) -> Result<()>
         env::var_os("PGHOSTADDR").is_none(),
         "unset PGHOSTADDR and specify the intended server with --host or PGHOST"
     );
-    let owner = password("CONTEXT_OWNER_PASSWORD")?;
-    let runtime = password("MYCTX_MCP_PASSWORD")?;
+    let owner = RolePassword::read("CONTEXT_OWNER_PASSWORD")?;
+    let runtime = RolePassword::read("MYCTX_MCP_PASSWORD")?;
     anyhow::ensure!(owner != runtime, "database passwords must be distinct");
     let options = |user: &str, password: &RolePassword| {
         PgConnectOptions::new_without_pgpass()
@@ -194,7 +202,7 @@ pub async fn cmd_bootstrap(args: BootstrapArgs, plugins: &Plugins) -> Result<()>
         Ok(conn) => conn.close().await?,
         Err(refused) if login_refused(&refused) => {
             let setup = async {
-                let root = password("POSTGRES_PASSWORD")
+                let root = RolePassword::read("POSTGRES_PASSWORD")
                     .context("setting up a new database needs the administrator password")?;
                 anyhow::ensure!(
                     root != owner && root != runtime,
