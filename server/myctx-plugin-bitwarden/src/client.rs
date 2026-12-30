@@ -78,12 +78,7 @@ impl Login {
 }
 
 pub(crate) fn check_server_url(entered: &str) -> Result<ServerUrl, Error> {
-    let server: ServerUrl = entered.parse().map_err(|_invalid| Error::InvalidAddress)?;
-    // Not the length that was entered: `ServerUrl` writes some characters with more bytes.
-    if server.to_string().len() > MAX_TEXT {
-        return Err(Error::InvalidAddress);
-    }
-    Ok(server)
+    entered.parse().map_err(|_invalid| Error::InvalidAddress)
 }
 
 pub(crate) struct Connection {

@@ -25,7 +25,6 @@ const PAPERLESS_TOTAL_TIMEOUT: Duration = Duration::from_secs(30);
 pub const MAX_PAPERLESS_JSON_BYTES: usize = 4 * 1024 * 1024;
 /// Hard cap on downloaded Paperless PDF bytes (`25 MiB`).
 pub const MAX_PAPERLESS_PDF_BYTES: usize = 25 * 1024 * 1024;
-const MAX_PAPERLESS_URL_CHARS: usize = 512;
 const MAX_PAPERLESS_LIST_LIMIT: usize = 50;
 const MAX_PAPERLESS_OCR_IMPORT_CHARS: usize = 200_000;
 
@@ -368,12 +367,6 @@ impl PaperlessTransport for LivePaperlessTransport {
 }
 
 pub fn check_server_url(entered: &str) -> Result<ServerUrl, PluginError> {
-    let length = entered.trim().chars().count();
-    if length > MAX_PAPERLESS_URL_CHARS {
-        return Err(PluginError::Invalid(format!(
-            "Paperless server URL must have at most {MAX_PAPERLESS_URL_CHARS} characters, not {length}."
-        )));
-    }
     entered
         .parse()
         .map_err(|error| PluginError::Invalid(format!("Paperless server URL {error}.")))
