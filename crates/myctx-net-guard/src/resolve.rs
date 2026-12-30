@@ -24,7 +24,7 @@ pub enum ResolveError {
 /// Resolve a host that a user supplied. One non-public address refuses the whole host, unless it is
 /// in `allowed_private_hosts`. Connect only to the returned addresses, or DNS rebinding gets past
 /// the check.
-pub(crate) async fn resolve_and_check(
+pub(crate) async fn resolve_allowed(
     host: &Host,
     port: Port,
     allowed_private_hosts: &[Host],
@@ -34,7 +34,7 @@ pub(crate) async fn resolve_and_check(
         Host::Ip(ip) => vec![SocketAddr::new(*ip, port.into_inner())],
         Host::Name(name) => look_up(name, port, deadline).await?,
     };
-    check_addresses(host, addrs, allowed_private_hosts)
+    refuse_private(host, addrs, allowed_private_hosts)
 }
 
 async fn look_up(
@@ -57,7 +57,7 @@ async fn look_up(
     Ok(addrs)
 }
 
-fn check_addresses(
+fn refuse_private(
     host: &Host,
     addrs: Vec<SocketAddr>,
     allowed_private_hosts: &[Host],
@@ -93,7 +93,7 @@ mod tests {
         #[case] entered: &str,
     ) -> anyhow::Result<()> {
         let host = entered.parse()?;
-        let result = resolve_and_check(
+        let result = resolve_allowed(
             &host,
             Port::try_new(1)?,
             &["other.example".parse()?],
@@ -125,7 +125,7 @@ mod tests {
         #[case] host: &str,
         #[case] allowed: &str,
     ) -> anyhow::Result<()> {
-        let result = resolve_and_check(
+        let result = resolve_allowed(
             &host.parse()?,
             Port::try_new(1)?,
             &[allowed.parse()?],
@@ -145,10 +145,10 @@ mod tests {
         let addrs: Vec<SocketAddr> = ips.iter().map(|ip| (*ip, 993).into()).collect();
         let host = "mail.example".parse()?;
         assert!(matches!(
-            check_addresses(&host, addrs.clone(), &[]),
+            refuse_private(&host, addrs.clone(), &[]),
             Err(ResolveError::NonPublic(_))
         ));
-        let allowed = check_addresses(&host, addrs.clone(), std::slice::from_ref(&host));
+        let allowed = refuse_private(&host, addrs.clone(), std::slice::from_ref(&host));
         assert!(allowed.is_ok_and(|checked| checked == addrs));
         Ok(())
     }
@@ -156,14 +156,14 @@ mod tests {
     #[test]
     fn public_addresses_need_no_permission() -> anyhow::Result<()> {
         let addrs: Vec<SocketAddr> = vec![([1, 1, 1, 1], 993).into(), ([8, 8, 8, 8], 993).into()];
-        let result = check_addresses(&"mail.example".parse()?, addrs.clone(), &[]);
+        let result = refuse_private(&"mail.example".parse()?, addrs.clone(), &[]);
         assert!(result.is_ok_and(|checked| checked == addrs));
         Ok(())
     }
 
     #[test]
     fn host_without_addresses_is_an_error() -> anyhow::Result<()> {
-        let result = check_addresses(
+        let result = refuse_private(
             &"mail.example".parse()?,
             Vec::new(),
             &["mail.example".parse()?],

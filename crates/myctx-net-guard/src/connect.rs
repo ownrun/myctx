@@ -7,7 +7,7 @@ use reqwest::{Client, ClientBuilder, Url};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 
-use crate::resolve::resolve_and_check;
+use crate::resolve::resolve_allowed;
 use crate::{Host, Port, ResolveError};
 
 const LOOKUP_TIMEOUT: Duration = Duration::from_secs(10);
@@ -45,7 +45,7 @@ pub async fn connect_tcp(
     allowed_private_hosts: &[Host],
     deadline: Duration,
 ) -> Result<TcpStream, ConnectError> {
-    let addrs = resolve_and_check(host, port, allowed_private_hosts, deadline).await?;
+    let addrs = resolve_allowed(host, port, allowed_private_hosts, deadline).await?;
     timeout(deadline, TcpStream::connect(&addrs[..]))
         .await
         .map_err(|_elapsed| ConnectError::TimedOut {
@@ -74,7 +74,7 @@ pub async fn http_client_builder(
         .port_or_known_default()
         .and_then(|port| Port::try_new(port).ok())
         .ok_or(ConnectError::InvalidUrl)?;
-    let addrs = resolve_and_check(&host, port, allowed_private_hosts, LOOKUP_TIMEOUT).await?;
+    let addrs = resolve_allowed(&host, port, allowed_private_hosts, LOOKUP_TIMEOUT).await?;
     Ok(pinned(&host, &addrs))
 }
 
