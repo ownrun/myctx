@@ -129,7 +129,10 @@ pub async fn get_record(
                     text_skipped_reason = Some(reason);
                     // A description that somebody wrote must not be replaced, also not by one of an earlier version.
                     let undescribed = file.is_current
-                        && file.description.as_ref().expose().is_empty()
+                        && file
+                            .description
+                            .as_ref()
+                            .is_some_and(|text| text.as_ref().expose().is_empty())
                         && file.storage() == FileStorageKind::Blob;
                     next_step = (reason == NoText::NoText && undescribed).then_some(
                         "Read the file yourself, with `file_as`. Then save what it says as its `text` with `save_record`, so that a search finds it, or ask the person if they want that. If you cannot open it, tell them.",
