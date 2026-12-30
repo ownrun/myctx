@@ -227,6 +227,7 @@ pub struct ContentFileView {
     /// Of the person for the file, which can differ from the document that it is on.
     pub my_access: AclRole,
     pub filename: String,
+    /// Also empty in a list if the file is sensitive.
     pub description: String,
     pub mime_type: String,
     pub external_uri: Option<String>,

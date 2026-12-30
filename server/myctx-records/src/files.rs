@@ -59,7 +59,8 @@ pub struct FileContents {
     pub version_id: VersionUuid,
     pub version: i32,
     pub is_current: bool,
-    pub description: RecordText,
+    /// Missing in a list if the file is sensitive. An empty one is really empty.
+    pub description: Option<RecordText>,
     pub mime_type: String,
     /// A link to another system, such as `paperless:doc/142`.
     pub external_uri: Option<String>,
@@ -89,7 +90,7 @@ impl From<ApprovedRecord> for FileContents {
             version_id: approved.version_id,
             version: approved.version,
             is_current: approved.replaced_at.is_none(),
-            description: approved.body,
+            description: Some(approved.body),
             mime_type: approved.mime_type.unwrap_or_default(),
             external_uri: approved.external_uri,
             size_bytes: approved.size_bytes,
@@ -125,6 +126,7 @@ macro_rules! file_columns {
 /// saw it.
 pub fn map_file(row: &PgRow) -> Result<FileRow, ServiceError> {
     let version_id: Option<VersionUuid> = row.opt_entity_uuid("version_id")?;
+    let sensitive: bool = row.get("sensitive");
     Ok(FileRow {
         id: row.entity_uuid("id")?,
         space: row.validated("space")?,
@@ -133,7 +135,7 @@ pub fn map_file(row: &PgRow) -> Result<FileRow, ServiceError> {
         tags: row.get("tags"),
         starts_on: row.opt_timestamp("starts_on"),
         ends_on: row.opt_timestamp("ends_on"),
-        sensitive: row.get("sensitive"),
+        sensitive,
         revision: row.get("revision"),
         my_access: access_role(row.get("my_access")),
         updated_at: row.timestamp("updated_at"),
@@ -149,7 +151,9 @@ pub fn map_file(row: &PgRow) -> Result<FileRow, ServiceError> {
                     version_id,
                     version: row.get("version"),
                     is_current: row.get("is_current"),
-                    description: row.validated("description")?,
+                    description: (!sensitive)
+                        .then(|| row.validated("description"))
+                        .transpose()?,
                     mime_type: row.get("mime_type"),
                     external_uri: row.get("external_uri"),
                     size_bytes: row.get("size_bytes"),
@@ -229,7 +233,7 @@ pub async fn load_file_in_tx(
     };
     let mut file = map_file(&row)?;
     if let (Some(contents), Some(sealed)) = (&mut file.contents, row.opt_sealed("sealed")?) {
-        contents.description = keys.open_text(file.id, &sealed)?;
+        contents.description = Some(keys.open_text(file.id, &sealed)?);
     }
     if version.is_some() && file.contents.is_none() && may_read(tx, file.id).await? {
         return Ok(None);

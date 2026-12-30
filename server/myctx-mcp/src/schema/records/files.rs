@@ -33,7 +33,7 @@ pub struct AttachedDocument {
 pub struct FileContentsInfo {
     pub version: i32,
     pub is_current: bool,
-    /// Missing where it is the `text`.
+    /// Missing where it is the `text`, and in a list if the file is sensitive.
     #[serde(
         skip_serializing_if = "Option::is_none",
         serialize_with = "myctx_secret::expose_option_in_json"
@@ -81,14 +81,18 @@ const SHOWN_DESCRIPTION: i32 = 300;
 impl From<FileContents> for FileContentsInfo {
     fn from(contents: FileContents) -> Self {
         // It can hold the whole text of a scan.
-        let (description, total) = contents.description.page(0..SHOWN_DESCRIPTION as usize);
+        let (description, total) = contents
+            .description
+            .as_ref()
+            .map(|text| text.page(0..SHOWN_DESCRIPTION as usize))
+            .unzip();
         Self {
             version: contents.version,
             is_current: contents.is_current,
             storage: contents.storage(),
             size_bytes: contents.size_bytes(),
-            description: Some(description),
-            description_truncated: total > SHOWN_DESCRIPTION,
+            description,
+            description_truncated: total.is_some_and(|total| total > SHOWN_DESCRIPTION),
             mime_type: contents.mime_type,
             checksum: contents.checksum,
             external_uri: contents.external_uri,
