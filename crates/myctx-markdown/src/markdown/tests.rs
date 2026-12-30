@@ -41,6 +41,16 @@ fn text(text: &str) -> InlineNode {
     InlineNode::Text(text.to_string())
 }
 
+fn image(name: &str) -> InlineNode {
+    InlineNode::Image {
+        name: name.to_string(),
+    }
+}
+
+fn address(shown: &str) -> InlineNode {
+    whole_address(shown.to_string())
+}
+
 fn paragraph(inlines: Vec<InlineNode>) -> BlockNode {
     BlockNode::Paragraph(inlines)
 }
@@ -69,7 +79,8 @@ fn hrefs(nodes: &[InlineNode]) -> Vec<&str> {
             InlineNode::Text(_)
             | InlineNode::Code(_)
             | InlineNode::LineBreak
-            | InlineNode::Address(_) => Vec::new(),
+            | InlineNode::Image { .. }
+            | InlineNode::Address { .. } => Vec::new(),
         })
         .collect()
 }
@@ -153,10 +164,12 @@ fn images_render_as_csp_safe_text_and_autolinks_and_escaped_tables_parse() -> an
             "See ![Policy chart](https://example.com/chart.png) and ![](https://example.com/a.png)"
         ),
         [
-            text("See [Image: Policy chart]"),
-            InlineNode::Address("https://example.com/chart.png".to_string()),
-            text(" and [Image]"),
-            InlineNode::Address("https://example.com/a.png".to_string()),
+            text("See "),
+            image("Policy chart"),
+            address("https://example.com/chart.png"),
+            text(" and "),
+            image(""),
+            address("https://example.com/a.png"),
         ]
     );
 
@@ -180,7 +193,7 @@ fn images_render_as_csp_safe_text_and_autolinks_and_escaped_tables_parse() -> an
     assert_eq!(headers.len(), 2);
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].len(), 2);
-    assert_eq!(plain_text(&rows[0][0]), "a | b");
+    assert_eq!(plain_text(&rows[0][0], str::to_string), "a | b");
     assert!(rows[0][1].is_empty());
     Ok(())
 }
@@ -189,10 +202,7 @@ fn images_render_as_csp_safe_text_and_autolinks_and_escaped_tables_parse() -> an
 fn strips_unsafe_link_targets_to_label() -> anyhow::Result<()> {
     assert_eq!(
         parse_inlines("[Click me](javascript:alert(1))"),
-        [
-            text("Click me"),
-            InlineNode::Address("javascript:alert(1)".to_string())
-        ]
+        [text("Click me"), address("javascript:alert(1)")]
     );
     Ok(())
 }
@@ -334,7 +344,7 @@ fn only_known_targets_are_links_however_they_are_written() -> anyhow::Result<()>
         let definition = source.split_once("\n\n").map(|(_, line)| text(line));
         let shown: Vec<InlineNode> = iter::once(text("label")).chain(definition).collect();
         let mut nodes = parse_inlines(source);
-        nodes.retain(|node| !matches!(node, InlineNode::Address(_)));
+        nodes.retain(|node| !matches!(node, InlineNode::Address { .. }));
         assert_eq!(nodes, shown, "{source}");
     });
     let own = "https://console.example.com/api/plugins/draft/tok";
@@ -469,7 +479,7 @@ fn an_address_that_the_text_does_not_show_is_beside_it() -> anyhow::Result<()> {
         nodes
             .iter()
             .flat_map(|node| match node {
-                InlineNode::Address(address) => vec![address.as_str()],
+                InlineNode::Address { shown, .. } => vec![shown.as_str()],
                 InlineNode::Link { children, .. } => addresses(children),
                 _ => Vec::new(),
             })
@@ -536,17 +546,19 @@ fn an_address_that_the_text_does_not_show_is_beside_it() -> anyhow::Result<()> {
         addresses(&nodes),
         ["https://img.example/a.svg", "ci.example"]
     );
-    assert_eq!(plain_text(&nodes), "[Image: CI]");
+    assert_eq!(
+        plain_text(&nodes, |name| format!("a picture of {name}")),
+        "a picture of CI"
+    );
 
     let picture = format!("![a](data:image/png;base64,{})", "A".repeat(1000));
     let nodes = parse_inlines(&picture);
-    assert!(
-        matches!(addresses(&nodes).as_slice(), [shown] if shown.ends_with("A... and 922 more characters")),
-        "{nodes:?}"
-    );
-    let unnamed = parse_inlines(&picture.replace("![a]", "[]"));
-    assert!(plain_text(&unnamed).ends_with("A... and 922 more characters"));
-    assert_eq!(unnamed.len(), 1);
+    let start = InlineNode::Address {
+        shown: format!("data:image/png;base64,{}", "A".repeat(78)),
+        left_out: 922,
+    };
+    assert_eq!(nodes, [image("a"), start.clone()]);
+    assert_eq!(parse_inlines(&picture.replace("![a]", "[]")), [start]);
     Ok(())
 }
 
@@ -598,7 +610,7 @@ fn the_caller_can_change_the_limits() -> anyhow::Result<()> {
     };
     let picture = "![a](data:abcdef)";
     assert!(shown(picture, normal).contains("data:abcdef"));
-    assert!(shown(picture, short).contains("data:a... and 5 more characters"));
+    assert!(shown(picture, short).contains(r#"{ shown: "data:a", left_out: 5 }"#));
 
     let few = Limits {
         lines_with_links: 2,
@@ -619,7 +631,7 @@ fn what_only_an_assistant_would_read_is_shown() -> anyhow::Result<()> {
         read(source)
             .iter()
             .map(|block| match block {
-                BlockNode::Paragraph(inlines) => plain_text(inlines) + "\n",
+                BlockNode::Paragraph(inlines) => plain_text(inlines, str::to_string) + "\n",
                 other => format!("{other:?}\n"),
             })
             .collect()
@@ -630,7 +642,7 @@ fn what_only_an_assistant_would_read_is_shown() -> anyhow::Result<()> {
         ("[b]: c\ntext", "[b]: c\ntext\n"),
         ("[a](https://example.com \"note\")", "a (note)\n"),
         ("[a](javascript:x \"note\")", "a (note)\n"),
-        ("![a](https://example.com \"note\")", "[Image: a] (note)\n"),
+        ("![a](https://example.com \"note\")", "a (note)\n"),
         (
             "[](https://console.example.com/)",
             "https://console.example.com/\n",
@@ -775,18 +787,15 @@ fn web_addresses_stay_as_they_are_in_code_images_and_links() -> anyhow::Result<(
     );
     assert_eq!(
         parse_inlines("![https://example.com](a.png)"),
-        [
-            text("[Image: https://example.com]"),
-            InlineNode::Address("a.png".to_string())
-        ]
+        [image("https://example.com"), address("a.png")]
     );
     assert_eq!(
         parse_inlines(
             "![Map][a] <img src=\"https://example.com/a.png\">\n\n[a]: https://example.com/a.png"
         ),
         [
-            text("[Image: Map]"),
-            InlineNode::Address("https://example.com/a.png".to_string()),
+            image("Map"),
+            address("https://example.com/a.png"),
             text(" <img src=\"https://example.com/a.png\">"),
             text("[a]: https://example.com/a.png")
         ]
@@ -856,8 +865,19 @@ fn what_is_nested_too_deep_is_shown_as_it_was_written() -> anyhow::Result<()> {
     let inlines = parse_inlines(&stars);
     assert_eq!(inlines.last(), Some(&text(" after")));
     assert_eq!(
-        plain_text(&inlines).matches('*').count(),
+        plain_text(&inlines, str::to_string).matches('*').count(),
         2 * (20 - Limits::default().nesting_depth)
+    );
+    Ok(())
+}
+
+#[test]
+fn an_image_in_a_heading_keeps_the_id_of_the_heading() -> anyhow::Result<()> {
+    assert_eq!(
+        ids(&read(
+            "# ![Map](a.png)\n\n# ![](a.png)\n\n# See ![Map](a.png)"
+        )),
+        ["image-map", "image", "see-image-map"]
     );
     Ok(())
 }

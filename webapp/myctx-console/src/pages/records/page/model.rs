@@ -7,6 +7,7 @@ use crate::api::ApiClientError;
 use crate::editor::LocalDraftBackup;
 pub use crate::routes::{DocPanel, HistoryMode};
 use crate::ui::format_relative_past;
+use crate::ui::image_text;
 
 pub(super) const INSPECTOR_OPEN_STORAGE_KEY: &str = "lc_reader_inspector_open";
 
@@ -171,7 +172,7 @@ pub fn table_of_contents(blocks: Vec<BlockNode>) -> Vec<HeadingEntry> {
             } if level <= HeadingLevel::H3 => Some(HeadingEntry {
                 id,
                 level,
-                text: plain_text(&inlines),
+                text: plain_text(&inlines, image_text),
             }),
             _ => None,
         })

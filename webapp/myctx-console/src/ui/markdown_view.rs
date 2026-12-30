@@ -25,6 +25,15 @@ pub(crate) fn read_markdown(text: &str) -> Vec<BlockNode> {
     parse_markdown(text, &console, Limits::default())
 }
 
+/// What a reader sees in the place of an image, which the console does not load.
+pub(crate) fn image_text(name: &str) -> String {
+    if name.is_empty() {
+        "[Image]".to_string()
+    } else {
+        format!("[Image: {name}]")
+    }
+}
+
 /// Safe Markdown renderer converting `myctx_markdown` AST directly to Leptos DOM nodes
 /// with zero raw `inner_html`.
 #[component]
@@ -360,10 +369,11 @@ fn render_inlines(inlines: Vec<InlineNode>, on_navigate_href: Callback<String>) 
             InlineNode::Text(t) => view! { <span>{t}</span> }.into_any(),
             InlineNode::Code(c) => view! { <code class="md-inline-code">{c}</code> }.into_any(),
             InlineNode::LineBreak => view! { <br /> }.into_any(),
-            InlineNode::Address(address) => view! {
-                <span class="md-address">" (" {address} ")"</span>
+            InlineNode::Image { name } => view! { <span>{image_text(&name)}</span> }.into_any(),
+            InlineNode::Address { shown, left_out } => {
+                let more = (left_out > 0).then(|| format!("... and {left_out} more characters"));
+                view! { <span class="md-address">" (" {shown} {more} ")"</span> }.into_any()
             }
-            .into_any(),
             InlineNode::Strong(children) => view! {
                 <strong>{render_inlines(children, on_navigate_href)}</strong>
             }
@@ -432,7 +442,7 @@ mod tests {
             matches!(
                 parse_markdown(text, &console, Limits::default()).as_slice(),
                 [BlockNode::Paragraph(nodes)]
-                    if matches!(nodes.as_slice(), [InlineNode::Text(_), InlineNode::Address(_)])
+                    if matches!(nodes.as_slice(), [InlineNode::Text(_), InlineNode::Address { .. }])
             )
         };
         [
@@ -486,6 +496,13 @@ mod tests {
                     [BlockNode::Paragraph(vec![link])]
                 );
             });
+        Ok(())
+    }
+
+    #[test]
+    fn an_image_shows_as_its_name() -> anyhow::Result<()> {
+        assert_eq!(image_text("Map"), "[Image: Map]");
+        assert_eq!(image_text(""), "[Image]");
         Ok(())
     }
 
