@@ -46,12 +46,12 @@ pub struct QuotaOptions {
 /// 2. Rewrites Unix-socket peer URLs of the form `postgres(ql)://<user>[:<pass>]@/<db>?...host=/...`
 ///    into `postgres(ql):///<db>?user=<user>&...` because `url::Url` rejects userinfo with an empty host.
 ///    `sqlx` reads the query like a web form, so what has a meaning there is escaped.
-/// 3. Escapes `?` and `#` in the login, see [`escape_login`].
+/// 3. Escapes `?` and `#` in the password, see [`escape_password`].
 fn normalize(raw: &str) -> SecretText {
     // Without `%`: the login may be escaped already.
     const IN_QUERY: &AsciiSet = &CONTROLS.add(b'&').add(b'+').add(b'#');
 
-    let raw = escape_login(raw);
+    let raw = escape_password(raw);
     let raw = raw.as_str();
     // The login comes first, because a password can have a `?`.
     let (scheme, login, rest) = login_without_host(raw).unwrap_or(("", "", raw));
@@ -99,32 +99,36 @@ fn normalize(raw: &str) -> SecretText {
 
 /// For `psql`, a login goes up to the first `@` before a `/`. For `sqlx`, a `?` or `#` ends it, and `sqlx` can then
 /// log the rest of the password as a setting that it does not know.
-///
-/// `db.example:5432?user=alice@example.com` also looks like a login. It works in `sqlx`, so it stays as it is. A
-/// password like `12?a=b` looks the same, so its `?` must be written as `%3F`.
-fn escape_login(raw: &str) -> Zeroizing<String> {
-    const IN_LOGIN: &AsciiSet = &AsciiSet::EMPTY.add(b'?').add(b'#');
+fn escape_password(raw: &str) -> Zeroizing<String> {
+    const IN_PASSWORD: &AsciiSet = &AsciiSet::EMPTY.add(b'?').add(b'#');
 
-    let is_host_with_query = |login: &str| {
-        login.split_once('?').is_some_and(|(host, query)| {
-            let port = host.rsplit_once(':').map_or("", |(_, port)| port);
-            // An address of IPv6 has a `:` itself.
-            let is_host = host.starts_with('[') || port.bytes().all(|byte| byte.is_ascii_digit());
-            query.contains('=') && is_host
-        })
-    };
-    let (scheme, login, rest) = split_scheme(raw)
-        .and_then(|(scheme, rest)| {
-            let (login, rest) = rest.split_at(rest.find(['@', '/'])?);
-            (rest.starts_with('@') && !is_host_with_query(login)).then_some((scheme, login, rest))
-        })
-        .unwrap_or(("", "", raw));
+    let (before, password, after) = split_password(raw).unwrap_or((raw, "", ""));
     // It has room for all of it, as in `normalize`.
     let mut escaped = Zeroizing::new(String::with_capacity(3 * raw.len()));
-    escaped.push_str(scheme);
-    escaped.extend(utf8_percent_encode(login, IN_LOGIN));
-    escaped.push_str(rest);
+    escaped.push_str(before);
+    escaped.extend(utf8_percent_encode(password, IN_PASSWORD));
+    escaped.push_str(after);
     escaped
+}
+
+/// The password, with what is before and after it.
+///
+/// `db.example:5432?user=alice@example.com` also looks like a login, but `sqlx` can use it, so it has none here. A
+/// password like `12?a=b` looks the same, so its `?` must be written as `%3F`.
+fn split_password(raw: &str) -> Option<(&str, &str, &str)> {
+    let (_, address) = split_scheme(raw)?;
+    let (login, _) = address.split_once('@')?;
+    let (name, password) = login.split_once(':')?;
+    let is_host = name.starts_with('[') || name.contains(['?', '#']);
+    let is_port_with_query = password.split_once('?').is_some_and(|(port, query)| {
+        (port.is_empty() || port.parse::<u16>().is_ok()) && query.contains('=')
+    });
+    if login.contains('/') || is_host || is_port_with_query {
+        return None;
+    }
+    let (before, rest) = raw.split_at(raw.len() - address.len() + name.len() + 1);
+    let (password, after) = rest.split_at(password.len());
+    Some((before, password, after))
 }
 
 fn split_scheme(raw: &str) -> Option<(&str, &str)> {
@@ -204,6 +208,10 @@ mod tests {
         "postgresql://[::1]?user=alice@example.com",
         "postgresql://[::1]?user=alice@example.com"
     )]
+    #[case::nor_is_a_host_without_a_port(
+        "postgresql://db.example?tag@example.com",
+        "postgresql://db.example?tag@example.com"
+    )]
     #[case::non_socket_empty_host_untouched(
         "postgresql://context@/context",
         "postgresql://context@/context"
@@ -216,6 +224,8 @@ mod tests {
     #[case::question_mark_after_a_number("12?abc")]
     #[case::number_sign("12#abc")]
     #[case::several("p?a=b#c&d+e?")]
+    #[case::colon_before_a_number("abc:12?a=b")]
+    #[case::number_that_is_no_port("123456?a=b")]
     fn sqlx_reads_the_whole_password_before_a_host(#[case] password: &str) -> anyhow::Result<()> {
         let raw = format!("postgresql://alice:{password}@db.example:5433/context?sslmode=require");
         let url = DatabaseUrl::new(raw.into());
