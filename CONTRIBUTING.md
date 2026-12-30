@@ -46,7 +46,7 @@ Before you write, read those that your change touches, and **the top of `lib.rs`
 - **A text or number with a rule is a [`nutype`](https://docs.rs/nutype),** not a struct of your own. `sanitize` brings it into one form, `validate` refuses the rest with a typed error, and `derive` has only what is used. Different cases are an enum. The type owns its text, and functions borrow it, such as `&Host`. `HostName` and `Port` in `myctx-net-guard` are short examples.
 - **What belongs to a type is a function of that type:** how to make it, read it, check it or turn it into something else, such as `SessionToken::generate()` and `SessionToken::from_cookie()`. Look there first and use what exists. If something is missing, add it there and not at the place that needs it.
 - **A secret has a type of its own:** a `nutype` around a type of [`myctx-secret`](crates/myctx-secret/src/lib.rs), such as `SessionToken` in `myctx-identity`. Wrap it where it is made or comes in, and call `expose()` only where it is used. If it has a form of its own, such as a prefix, its constructor is private, so that nothing else can become one. A struct holds such types and derives `Debug`. No type borrows a secret, and `Zeroizing` is only for a value inside a function. For a key type of another crate, such as `age`, use a `nutype` around that type and write its `Debug` yourself. Older code still has others: change those in the types that you touch.
-- **Tests** return `anyhow::Result<()>` and use `?` for each step that must work. Unit tests are at the end of the file that they test. If they are much longer than its code, they go to `<module>/tests.rs`, still for that one module. Do not start a `tests.rs` for several modules.
+- **A test with a step that can fail** returns `anyhow::Result<()>` and uses `?` for each one. Unit tests are at the end of the file that they test. If they are much longer than its code, they go to `<module>/tests.rs`, still for that one module. Do not start a `tests.rs` for several modules.
 - **An import names the full path** from `crate::`, so that it says where something is and stays right when the file moves. `super::` is only for `use super::*` in the tests of that module. Older code still has others: change those in the files that you touch.
 - **No Cargo features** in our crates, not even for tests. Helpers for tests go to a crate for tests, such as `myctx-test-basics`.
 - **A crate from others** comes from crates.io, and its license fits Apache-2.0. Copyleft-only ones do not.
@@ -116,10 +116,13 @@ Go through these questions in this order, with your whole diff and the code that
 ### Can somebody use it wrongly?
 
 - **Must a caller remember a step?** Then one function does both. For example, `myctx-net-guard` checks a host and connects.
+- **Must somebody who changes the code remember a step?** Then a test fails if they forget it. An example is a number to raise when a rule changes.
 - **Is text read twice?** Turn it into its type once, where it comes in. The check and the use then get the same value. For a key, whoever starts the program reads the file and checks it, and everything below gets the opened key, not the text or the path.
 - **Is a wrong value refused early?** Refuse it when somebody saves it, not when it is used. Check it with the code that uses it later, not with a copy of its rules: the copy accepts what then fails. A wrong setting stops the start. Never drop or ignore it.
+- **Does a stricter rule meet old values?** Refuse a value where somebody enters it. What is already saved must still open, or a migration corrects it. An ID from another system stays as that system wrote it.
 - **Can a default break its own rule?** Then it must not compile, or a test must fail.
 - **How long can it wait?** The caller sets a time limit or gets a default. It covers the whole call, not each step inside.
+- **How does the time grow with the input?** Try a very long one if it comes from others. Code that reads the rest of a line again for each character is fast in every short test.
 
 ### What does the reader see?
 
@@ -132,6 +135,7 @@ Go through these questions in this order, with your whole diff and the code that
 ### Is it proven?
 
 - **Does the new test fail without the change?** Try it. For a range, test the first and last value and the neighbours that exist. For a performance fix, count requests, database operations or tasks, because times depend on the machine.
+- **Does a test fail if you break the new code?** For code with many cases, run [`cargo mutants`](https://mutants.rs) on the functions that you changed. What no test notices needs a test, or can go.
 - **Does a test depend on the machine in another way?** For example, compare the text of an error with `{error:#}`. `{error:?}` also has a backtrace if `RUST_BACKTRACE` is set, as in CI.
 - **Where else is the same mistake?** Search for it, and fix it everywhere or say where it stays.
 - **What does the fix itself change?** Review it like new code.
