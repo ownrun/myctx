@@ -7,7 +7,7 @@ These records explain why we chose a design. For current behavior see
 
 **Proposed** &nbsp; [Deliver large files as resumable downloads](0009-large-file-delivery.md)
 
-**Proposed** &nbsp; [Plugins: per-plugin access, proxy files, email chains and write-back](0022-plugins.md)
+**Proposed** &nbsp; [Let assistants work with connected accounts](0022-connected-accounts.md)
 
 <a name="accepted-decisions"></a>
 

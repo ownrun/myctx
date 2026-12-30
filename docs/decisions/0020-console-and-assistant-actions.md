@@ -2,7 +2,8 @@
 
 **Accepted.** The code follows it. This page has the rules and the reasons. What each action does is in
 [the list of actions](../actions.md), who may do it in [permissions](../permissions.md), and what an upgrade changes in the
-[changelog](../../CHANGELOG.md).
+[changelog](../../CHANGELOG.md). Proposed [decision 0022](0022-connected-accounts.md#replaced) would change parts of
+sections 1, 3 and 4.
 
 [Decision](#decision) | [The rules in detail](#rules) | [One click](#one-click) | [Plugins and passwords](#plugins) | [Limits](#limitations) |
 [Alternatives](#alternatives) | [What changed](#replaced)
