@@ -139,6 +139,8 @@ fn me_response_distinguishes_signed_in_and_signed_out() -> TestResult {
     let in_json = serde_json::to_string(&signed_in)?;
     let in_back: MeResponse = serde_json::from_str(&in_json)?;
     assert_eq!(in_back, signed_in);
+    let text = format!("{signed_in:?} {signed_in}");
+    assert!(!text.contains("tok"), "{text}");
     Ok(())
 }
 

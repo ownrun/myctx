@@ -33,7 +33,7 @@ The [background jobs](#background-jobs) open no port, so `healthcheck` says noth
 
 This `doctor` command always reads `/etc/myctx/env`. The service reads it only if `EnvironmentFile` is uncommented in its unit.
 
-Probes skip DNS, TLS, and the proxy; also [verify an MCP connection](agent-setup.md#check-the-connection).
+Probes skip DNS, TLS, and the proxy; also [verify an MCP connection](connect-assistant.md#check-the-connection).
 
 <a name="run-administration-commands"></a>
 
@@ -86,7 +86,7 @@ You can run several workers. They share the work through PostgreSQL. Together, a
 **The daily clean-up.** `myctx gc` removes for good what is overdue in the [trash](using.md#delete-and-restore), and then the stored files that nothing uses any more. It logs in as the [database owner](#run-administration-commands), because the server may not delete anything. So it is a service of its own and not part of the worker.
 
 - **Compose, also one-click:** the service `gc` runs `myctx gc --daily`. It repeats after a day, and an hour after an error.
-- **systemd:** `myctx-gc.timer` starts it once a day. [Install both units](setup.md#systemd-gc).
+- **systemd:** `myctx-gc.timer` starts it once a day. [Install both units](server-installation.md#systemd-gc).
 - **Railway:** see [deleted records](../self-hosting/installer/providers/railway/README.md#1-how-the-native-template-works).
 
 Without it, nobody can open what was deleted, but it stays on your disk and counts against the quotas. The **Trash** page then tells people that their deleted records wait for the operator. Set the number of days with `trash_days` in [`config.toml`](../self-hosting/config.toml). A change is for what people delete from then on.
@@ -123,7 +123,7 @@ More: `myctx users --help`, `myctx ownership --help`, [`config.toml`](../self-ho
 Mailboxes, Paperless servers and [password managers](using.md#password-manager) are plugins. They are on as soon as the database has a key. To turn them off, set `enabled = false` under `[plugins]` in `config.toml`.
 
 1. [Make the keys](operations/secrets.md#turn-on-encryption) that encrypt the passwords of the plugins, unless your server has them already.
-2. If one of these servers has a private address, for example on your local network or Tailscale, add its host to `allowed_private_hosts` under `[plugins]`, exactly as users enter it. Every user can then connect to any port on that host.
+2. If one of these servers has a private address, for example on your local network or Tailscale, add its host to `allowed_private_hosts` under `[plugins]`, as users enter it. An IPv6 address matches in every spelling, but an IP address does not allow a name that leads to it. Every user can then connect to any port on that host.
 3. Restart, run `doctor`, and [verify one import](using.md#import) before automatic sync.
 
 <a name="if-the-server-does-not-start"></a>
@@ -148,6 +148,7 @@ sudo journalctl -u myctx -u myctx-worker -n 30 --no-pager
 | `the database has migration ..., which this myctx version does not know` | Start the newer version, or use it to [undo the upgrade](#undo-an-upgrade). |
 | `myctx db migrate` stops at a secret field, a plugin or a key | See [if the upgrade stops](operations/secrets.md#if-the-server-does-not-start). |
 | `MYCTX_SERVER_KEY_FILE and MYCTX_SERVER_KEY are missing` | Give the server its [key](operations/secrets.md#keys). If it is lost, use the [recovery key](operations/secrets.md#lost-server-key). |
+| `its mode is ..., so others can use it` | Make the user that runs myctx the owner of the named file, and set mode `0600`. |
 | `the database key was not sealed by a server with this server key` | This is another server key, or somebody changed the key in the database. Find the right one, or use the [recovery key](operations/secrets.md#lost-server-key). |
 
 `docker compose exec` does not work while the container restarts. Run `docker compose run --rm myctx doctor` instead.
@@ -180,9 +181,9 @@ Check [`CHANGELOG.md`](../CHANGELOG.md) and [releases](https://github.com/ownrun
    ```
 
    `git stash show -p` lists your edits. Make them again in the new files. Then set `MYCTX_IMAGE` in `.env` to the new version.
-3. For an [image-only installation initialized by bootstrap](setup.md#database-bootstrap), run the same setup job with the new image and the saved secrets. It checks the installation and applies pending migrations. Get the new Compose file first, because it can have new services. Keep the app stopped until the job succeeds, then continue at step 5. Bootstrap does not pause existing clients or reset roles. Follow any release-specific role changes first.
+3. For an [image-only installation initialized by bootstrap](server-installation.md#database-bootstrap), run the same setup job with the new image and the saved secrets. It checks the installation and applies pending migrations. Get the new Compose file first, because it can have new services. Keep the app stopped until the job succeeds, then continue at step 5. Bootstrap does not pause existing clients or reset roles. Follow any release-specific role changes first.
 
-   For manual installations, re-apply roles as PostgreSQL superuser, or as the [administrator that ran the setup](setup.md#prepare-postgresql).
+   For manual installations, re-apply roles as PostgreSQL superuser, or as the [administrator that ran the setup](server-installation.md#prepare-postgresql).
 
    ```sh
    # Docker Compose:

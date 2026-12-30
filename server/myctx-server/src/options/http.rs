@@ -25,8 +25,8 @@ pub fn http_options(config: &Config) -> HttpOptions {
             scopes_supported: auth.external_as.scopes_supported.clone(),
             required_scopes: auth.external_as.required_scopes.clone(),
         },
-        session_absolute_ttl: auth.sessions.absolute_ttl,
-        fresh_auth_ttl: auth.sessions.fresh_auth_ttl,
+        session_absolute_ttl: auth.sessions.absolute_ttl.into_inner(),
+        fresh_auth_ttl: auth.sessions.fresh_auth_ttl.into_inner(),
         max_save_request_bytes: server.mcp_max_request_body_bytes,
         file_request_timeout: server.file_request_timeout,
         trash_days: server.trash_days,
@@ -35,14 +35,15 @@ pub fn http_options(config: &Config) -> HttpOptions {
             .default_store_config()
             .is_some_and(|store| store.is_writable()),
         plugin_defaults: PluginDefaults {
-            max_initial_messages: config.plugins.max_initial_messages,
-            poll_interval: config.plugins.default_poll_interval,
+            max_initial_messages: config.plugins.max_initial_messages.into_inner(),
+            poll_interval: config.plugins.default_poll_interval.into_inner(),
         },
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::num::NonZeroU32;
     use std::time::Duration;
 
     use myctx_config::{
@@ -191,7 +192,7 @@ max_initial_messages = 44
                 recipient_policy: RecipientPolicy::LegacyReadOnly,
                 recipients: vec![],
                 store_id: Some(StoreId::now_v7()),
-                active_gen: Some(1),
+                active_gen: Some(NonZeroU32::MIN),
                 min_next_gen: Some(2),
                 generations: vec![],
             },

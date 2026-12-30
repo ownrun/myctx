@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use myctx_age_keys::AgeRecipient;
+use myctx_age_keys::{AgeIdentities, AgeRecipient};
 use myctx_types::{BlobId, GenerationCommitment, S3Bucket, S3Prefix, S3Region, StoreId, StoreName};
 use secrecy::SecretString;
 use url::Url;
@@ -132,7 +132,7 @@ pub enum StoreOptions {
     Encrypted {
         store: EncryptedStoreOptions,
         /// The private `age` keys. They are only needed to open the store.
-        identities: SecretString,
+        identities: AgeIdentities,
     },
 }
 
@@ -141,8 +141,6 @@ pub enum StoreOptions {
 pub struct MaintenanceOptions {
     pub store_name: StoreName,
     pub store: EncryptedStoreOptions,
-    /// `None` if the command gets the private `age` keys in another way, or needs none.
-    pub identities: Option<SecretString>,
 }
 
 /// Where the keys of an encrypted store are.

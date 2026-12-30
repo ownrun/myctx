@@ -1,6 +1,7 @@
 //! Reads one secret after the person approved it.
 
 use jiff::Timestamp;
+use myctx_net_guard::Host;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -66,7 +67,7 @@ pub async fn reveal(
     login: &Login,
     sign_in: SignIn,
     key: ApprovedKey,
-    allowed_private_hosts: &[String],
+    allowed_private_hosts: &[Host],
 ) -> Result<Secret, Error> {
     let target = sign_in.target().cloned().ok_or(Error::OtherApproval)?;
     let session = sign_in.open_session(login, allowed_private_hosts).await?;

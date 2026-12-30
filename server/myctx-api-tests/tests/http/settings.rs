@@ -1,4 +1,5 @@
 //! Settings that are not the defaults reach the routes that use them.
+use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -9,7 +10,8 @@ use http::{Method, StatusCode, header};
 use jiff::{SignedDuration, Timestamp};
 use myctx_api_tests::app_with;
 use myctx_config::{
-    EncryptionMode, LocalEncryptedConfig, RecipientPolicy, StoreConfig, StoreEncryptionConfig,
+    EncryptionMode, FreshAuthTtl, InitialMessages, LocalEncryptedConfig, PollInterval,
+    RecipientPolicy, StoreConfig, StoreEncryptionConfig,
 };
 use myctx_test_server::fixtures::{TestServer, WebClient, build_multipart_body, json_str};
 use myctx_types::{StoreId, StoreName};
@@ -22,9 +24,9 @@ pub fn app(env: &TestServer) -> Result<Router> {
     let mut config = (*env.config).clone();
     config.server.trash_days = 3;
     config.server.mcp_max_request_body_bytes = MAX_SAVE_BYTES;
-    config.auth.sessions.fresh_auth_ttl = Duration::from_mins(4);
-    config.plugins.default_poll_interval = Duration::from_mins(7);
-    config.plugins.max_initial_messages = 40;
+    config.auth.sessions.fresh_auth_ttl = FreshAuthTtl::try_new(Duration::from_mins(4))?;
+    config.plugins.default_poll_interval = PollInterval::try_new(Duration::from_mins(7))?;
+    config.plugins.max_initial_messages = InitialMessages::try_new(40)?;
     app_with(env, Arc::new(config))
 }
 
@@ -109,7 +111,7 @@ async fn uploads_need_a_store_that_accepts_files(
                     recipient_policy: RecipientPolicy::LegacyReadOnly,
                     recipients: vec![],
                     store_id: Some(StoreId::now_v7()),
-                    active_gen: Some(1),
+                    active_gen: Some(NonZeroU32::MIN),
                     min_next_gen: Some(2),
                     generations: vec![],
                 },

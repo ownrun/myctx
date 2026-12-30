@@ -5,19 +5,19 @@ use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_console_api::records::ContentDocumentDetailResponse;
-use myctx_markdown::{HeadingEntry, parse_markdown_with};
+use myctx_markdown::HeadingLevel;
 use myctx_types::{RecordKind, RecordUuid, SpaceName};
 
 use super::email::ParsedEmailBody;
 use super::model::{
     DocPanel, build_heading_ancestors, default_inspector_open, load_initial_inspector_open,
-    plugin_prefix_from_external_key, save_inspector_open_pref,
+    plugin_prefix_from_external_key, save_inspector_open_pref, table_of_contents,
 };
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::routes::{ConsoleRoute, ListFilter};
 use crate::ui::{
     AliveGuard, GenCounter, Icon, IconName, IconSize, InspectorDrawerShell, PreviewTarget,
-    format_bytes, format_relative_past_ts, format_short_date_ts, format_ts_iso,
+    format_bytes, format_relative_past_ts, format_short_date_ts, format_ts_iso, read_markdown,
 };
 
 #[derive(Clone, Copy)]
@@ -149,14 +149,7 @@ pub(super) fn ReaderInspector(
     on_back: Callback<Option<SpaceName>>,
     on_navigate: Callback<ConsoleRoute>,
 ) -> impl IntoView {
-    let toc_headings = Memo::new(move |_| -> Vec<HeadingEntry> {
-        let body = display_body.get();
-        parse_markdown_with(&body, ConsoleRoute::canonicalize_search)
-            .headings
-            .into_iter()
-            .filter(|h| h.level <= 3)
-            .collect()
-    });
+    let toc_headings = Memo::new(move |_| table_of_contents(read_markdown(&display_body.get())));
 
     let toc_ancestors = Memo::new(move |_| build_heading_ancestors(&toc_headings.get()));
 
@@ -164,7 +157,7 @@ pub(super) fn ReaderInspector(
         toc_headings
             .get()
             .into_iter()
-            .filter(|h| h.level == 2 || h.level == 3)
+            .filter(|h| h.level != HeadingLevel::H1)
             .map(|h| h.id)
             .collect()
     });
@@ -225,7 +218,7 @@ pub(super) fn ReaderInspector(
                                         .into_iter()
                                         .map(|h| {
                                             let hid = h.id;
-                                            let cls = format!("insp-toc-link toc-level-{}", h.level);
+                                            let cls = format!("insp-toc-link toc-level-{}", h.level as u8);
                                             view! {
                                                 <button
                                                     type="button"

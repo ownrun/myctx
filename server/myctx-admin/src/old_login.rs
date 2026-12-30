@@ -2,8 +2,8 @@
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
 use anyhow::{Context, Result};
+use myctx_secret::SecretBytes;
 use myctx_types::PluginUuid;
-use zeroize::Zeroizing;
 
 pub struct OldLogin<'a> {
     pub source: PluginUuid,
@@ -19,7 +19,7 @@ pub struct OldLogin<'a> {
 
 impl OldLogin<'_> {
     /// Returns the JSON of the login.
-    pub fn open(&self, key: &[u8; 32]) -> Result<Zeroizing<Vec<u8>>> {
+    pub fn open(&self, key: &[u8; 32]) -> Result<SecretBytes> {
         let nonce: [u8; 12] = self
             .nonce
             .try_into()
@@ -32,7 +32,7 @@ impl OldLogin<'_> {
                     aad: self.place()?.as_bytes(),
                 },
             )
-            .map(Zeroizing::new)
+            .map(SecretBytes::from)
             .map_err(|_opaque| {
                 anyhow::anyhow!("the login does not open with this key, or its row was changed")
             })
@@ -101,7 +101,7 @@ mod tests {
             ciphertext: &ciphertext,
             nonce: &nonce,
         };
-        assert_eq!(login.open(&key)?.as_slice(), b"{}");
+        assert_eq!(login.open(&key)?.expose(), b"{}");
         assert!(login.open(&[0x99; 32]).is_err(), "another key");
         assert!(
             OldLogin {

@@ -30,7 +30,6 @@ jobs:
         with:
           toolchain: stable
           components: clippy
-          targets: wasm32-unknown-unknown
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -46,15 +45,20 @@ jobs:
         # Without other crates or tests, which could enable a dependency feature it forgot to declare.
         run: cargo clippy -p myctx-blobs --locked -- -D warnings
 
-      - name: Lint the crates shared with the console, for the browser
-        run: cargo clippy --target wasm32-unknown-unknown -p myctx-types -p myctx-console-api --locked -- -D warnings
-
       - name: Test the server without a database
         run: cargo test --workspace --exclude myctx-markdown --exclude myctx-console --exclude myctx-browser-tests --exclude myctx-console-tests --exclude myctx-api-tests --exclude myctx-schema-tests --exclude myctx-e2e-tests --locked -- --nocapture
 
   api:
-    name: API and storage tests
+    name: ${{ matrix.name }}
     runs-on: ubuntu-26.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: API tests
+            packages: -p myctx-api-tests
+          - name: Command and storage tests
+            packages: -p myctx -p myctx-admin -p myctx-db -p myctx-transfers -p myctx-search -p myctx-plugin-host -p myctx-web-server
     env:
       MYCTX_TEST_ADMIN_URL: postgresql://postgres:postgres@127.0.0.1:5432/postgres
     services:
@@ -86,16 +90,15 @@ jobs:
         with:
           shared-key: ci-debug-server-api
           cache-on-failure: true
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          # Both jobs use the same dependencies, so one of them saves the cache.
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.name == 'Command and storage tests' }}
 
       - name: Install restic for the backup test
+        if: matrix.name == 'Command and storage tests'
         run: sudo apt-get update && sudo apt-get install --yes restic
 
-      # Cargo builds one dependency graph and runs integration binaries in sequence.
+      # Some tests of private code need the database too, so this includes the unit tests.
       - name: Test the server with PostgreSQL
         env:
           MYCTX_TEST_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
-        run: cargo test --locked -p myctx -p myctx-admin -p myctx-api-tests -p myctx-db -p myctx-transfers -p myctx-search -p myctx-plugin-host --test '*' -- --include-ignored --nocapture
-
-      - name: Test private parts of the server with PostgreSQL
-        run: cargo test --locked -p myctx-web-server -p myctx-plugin-host --lib -- --ignored --nocapture
+        run: cargo test --locked ${{ matrix.packages }} --lib --test '*' -- --include-ignored --nocapture

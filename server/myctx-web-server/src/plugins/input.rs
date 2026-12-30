@@ -122,7 +122,7 @@ pub fn parse_plugin_payload(
                 PluginKind::Imap,
                 serde_json::to_value(settings),
                 Login::of(&login),
-                !login.password.is_empty(),
+                !login.password.as_ref().expose().is_empty(),
                 Some(login.username.clone()),
             )
         }

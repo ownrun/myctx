@@ -1,8 +1,9 @@
 use myctx_types::{AuthTransactionPurpose, TokenHash};
 
-use super::OAuthState;
-use super::session::{SignInStart, begin_oidc_browser_tx};
+use crate::broker::OAuthState;
+use crate::broker::session::{SignInStart, begin_oidc_browser_tx};
 use crate::db::{InviteSummary, lookup_pending_invite_summary};
+use crate::tokens::InviteToken;
 
 pub struct PendingInvite<'a> {
     state: &'a OAuthState,
@@ -23,8 +24,11 @@ pub enum InviteError {
 }
 
 impl OAuthState {
-    pub async fn pending_invite(&self, token: &str) -> anyhow::Result<Option<PendingInvite<'_>>> {
-        let token_hash = TokenHash::of(token);
+    pub async fn pending_invite(
+        &self,
+        token: &InviteToken,
+    ) -> anyhow::Result<Option<PendingInvite<'_>>> {
+        let token_hash = token.hash();
         let summary = lookup_pending_invite_summary(&self.pools, &token_hash).await?;
         Ok(summary.map(|summary| PendingInvite {
             state: self,

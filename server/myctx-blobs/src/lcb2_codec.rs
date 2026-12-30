@@ -7,14 +7,13 @@ use std::sync::Arc;
 use anyhow::{Context as _, Result};
 use bytes::Bytes;
 use futures_util::stream;
-use myctx_age_keys::ParsedIdentities;
+use myctx_age_keys::AgeIdentities;
 use myctx_types::blob::{
     BlobError, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, is_valid_sha256_hex,
     lcb2_ciphertext_len,
 };
 use myctx_types::{BlobId, Sha256Hex, StoreId, StoreName};
 use rand::Rng as _;
-use secrecy::{ExposeSecret as _, SecretString};
 use sha2::{Digest as _, Sha256};
 use subtle::ConstantTimeEq as _;
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
@@ -28,7 +27,7 @@ use crate::crypto::{
     encrypt_lcb2_record, open_lcb2_footer, plan_lcb2_range, seal_lcb2_footer,
 };
 use crate::encrypted_store::KeyEnvelopeBackend;
-use crate::options::{EncryptionOptions, RecipientPolicy};
+use crate::options::EncryptionOptions;
 
 /// Read buffer size for streaming `LCB2` encryption (`64 KiB` keeps RAM O(1)).
 const STREAM_READ_CHUNK_BYTES: usize = 64 * 1024;
@@ -55,28 +54,20 @@ pub struct Lcb2EncryptedStreamSummary {
 }
 
 /// Eagerly fetch, decrypt, and constant-time commitment-verify every generation in
-/// `encryption.generations` through a [`KeyEnvelopeBackend`], immediately drop & zeroize
-/// private `age` identities, and construct the immutable [`StoreKeyRuntime`].
+/// `encryption.generations` through a [`KeyEnvelopeBackend`], and construct the immutable
+/// [`StoreKeyRuntime`]. It does not keep the private `age` keys. The caller drops them.
 ///
 /// Returns `(runtime, loaded_identity_count)`.
 pub async fn open_runtime_from_envelope_backend(
     store_name: &StoreName,
     encryption: &EncryptionOptions,
     backend: &dyn KeyEnvelopeBackend,
-    identities_raw: &SecretString,
+    identities: &AgeIdentities,
 ) -> Result<(Arc<StoreKeyRuntime>, usize)> {
     let store_id = encryption.store_id;
     if encryption.generations.is_empty() {
         anyhow::bail!("encrypted store {store_name:?} must configure at least one generation");
     }
-
-    let allow_legacy_classical = encryption.recipient_policy == RecipientPolicy::LegacyReadOnly;
-    let identities =
-        ParsedIdentities::parse(identities_raw.expose_secret(), allow_legacy_classical)
-            .with_context(|| {
-                format!("failed parsing age private identities for store {store_name:?}")
-            })?;
-    let loaded_identity_count = identities.len();
 
     let mut gen_keks = HashMap::with_capacity(encryption.generations.len());
     for gen_cfg in &encryption.generations {
@@ -89,7 +80,7 @@ pub async fn open_runtime_from_envelope_backend(
         })?;
         let kek = decrypt_gen_kek_envelope(
             &envelope.bytes,
-            &identities,
+            identities,
             store_id,
             gen_cfg.id,
             &gen_cfg.commitment,
@@ -103,15 +94,12 @@ pub async fn open_runtime_from_envelope_backend(
         gen_keks.insert(gen_cfg.id, kek);
     }
 
-    // Drop and zeroize private age identities immediately after eager boot validation.
-    drop(identities);
-
     let runtime = Arc::new(StoreKeyRuntime::new(
         store_id,
         encryption.active_gen,
         gen_keks,
     )?);
-    Ok((runtime, loaded_identity_count))
+    Ok((runtime, identities.count()))
 }
 
 /// Shared O(1)-RAM streaming `LCB2` encryptor with 1-chunk final-record lookahead.

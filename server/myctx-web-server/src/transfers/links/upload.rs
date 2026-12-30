@@ -12,7 +12,7 @@ use myctx_caller::ServiceError;
 use myctx_records::files::contents::UploadedFileResult;
 use myctx_records::quotas::{UploadBudget, upload_budget};
 use myctx_transfers::{
-    FileStore, ReservedUpload, Staged, extract_and_validate_filename, format_bytes,
+    FileStore, ReservedUpload, Staged, UploadToken, extract_and_validate_filename, format_bytes,
     resolve_upload_mime,
 };
 use myctx_types::{DocumentBody, MimeType, UploadFilename};
@@ -79,7 +79,7 @@ pub async fn post_upload_file(
         files: state,
         public_base_url,
     }): State<LinksState>,
-    Path(tok): Path<String>,
+    Path(tok): Path<UploadToken>,
     request: Request,
 ) -> Response {
     if !verify_same_origin(request.headers(), &public_base_url) {
@@ -185,7 +185,7 @@ code{{font-family:ui-monospace,SFMono-Regular,monospace;font-size:.84rem}}
 /// `201 Created` JSON metadata.
 pub async fn put_upload_raw(
     State(state): State<Arc<FilesState>>,
-    Path(tok): Path<String>,
+    Path(tok): Path<UploadToken>,
     Query(query): Query<RawUploadQuery>,
     headers: HeaderMap,
     body: Body,
@@ -197,7 +197,7 @@ pub async fn put_upload_raw(
 
 async fn raw_upload(
     state: &FilesState,
-    tok: &str,
+    tok: &UploadToken,
     query: RawUploadQuery,
     headers: HeaderMap,
     body: Body,

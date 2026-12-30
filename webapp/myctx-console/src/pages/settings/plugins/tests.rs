@@ -247,7 +247,10 @@ fn imap_and_paperless_payload_builders_enforce_rules_and_redact_debug() -> anyho
     assert_eq!(settings.poll_interval, Duration::from_secs(300));
     assert_eq!(settings.sync_mode, SyncModeWire::Manual);
     assert_eq!(login.username, "alice@gmail.com");
-    assert_eq!(login.password, "super-secret-app-password");
+    assert_eq!(
+        login.password.as_ref().expose(),
+        "super-secret-app-password"
+    );
 
     // Tag-only rule without matcher is rejected.
     let mut tag_only = valid_imap.clone();

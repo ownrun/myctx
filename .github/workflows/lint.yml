@@ -3,6 +3,11 @@ name: Lint
 # Checks that do not run the product. Every CI run calls this file.
 on:
   workflow_call:
+    inputs:
+      code:
+        description: Whether anything other than Markdown changed
+        type: boolean
+        required: true
 
 permissions:
   contents: read
@@ -56,12 +61,10 @@ jobs:
       - name: Check the MCP registry entry
         uses: ./.github/actions/validate-mcp
 
-  rust:
-    name: Rust formatting and project rules
+  formatting:
+    name: Rust formatting
+    if: inputs.code
     runs-on: ubuntu-26.04
-    env:
-      # Make explicit loops an error that code cannot allow. Dylint only warns about them by default.
-      DYLINT_RUSTFLAGS: -Fprefer-functional-iteration
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -72,6 +75,18 @@ jobs:
         run: |
           rustup toolchain install nightly-2026-12-19 --profile minimal --component rustfmt --no-self-update
           cargo +nightly-2026-12-19 fmt --all -- --check
+
+  rules:
+    name: Rust project rules
+    if: inputs.code
+    runs-on: ubuntu-26.04
+    env:
+      # Make explicit loops an error that code cannot allow. Dylint only warns about them by default.
+      DYLINT_RUSTFLAGS: -Fprefer-functional-iteration
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Cache lint dependencies and compiler driver
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -86,8 +101,9 @@ jobs:
         run: cargo install --locked --version 6.7.0 cargo-dylint
       - name: Check project rules in all crates
         run: cargo dylint --all --workspace -- --all-targets --locked
-      - name: Check project rules in the crates for the browser
-        run: cargo dylint --all -p myctx-types -p myctx-console-api -p myctx-markdown -p myctx-console -- --target wasm32-unknown-unknown --locked
+      # This also checks our other crates that the console uses.
+      - name: Check project rules in the console for the browser
+        run: cargo dylint --all -p myctx-console -- --target wasm32-unknown-unknown --locked
 
   dependencies:
     name: Dependencies and licenses
@@ -111,5 +127,8 @@ jobs:
       - name: Find unused dependencies
         run: cargo machete --with-metadata
 
-      - name: Check who uses axum and sqlx, licenses, sources and security advisories
-        run: cargo deny check bans licenses sources advisories
+      - name: Check which crates use the database, the file stores and the settings
+        run: cargo deny --exclude-dev check bans
+
+      - name: Check licenses, sources and security advisories
+        run: cargo deny check licenses sources advisories

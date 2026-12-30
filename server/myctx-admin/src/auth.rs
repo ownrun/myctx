@@ -5,16 +5,17 @@ use clap::Args;
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use myctx_db::RowTimestamp;
-use myctx_identity::generate_random_token;
+use myctx_secret::SecretText;
 use myctx_types::{
     CircleName, InviteTtlHours, OidcEmail, OidcIssuer, OidcSubject, TokenHash, UserId,
 };
+use nutype::nutype;
 use serde::Serialize;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
-use super::users::{USERS_LOCK_KEY, resolve_user};
 use crate::owner::{assert_owner, begin_owner_tx};
+use crate::users::{USERS_LOCK_KEY, resolve_user};
 
 const INVITE_LOCK_KEY: i64 = 7103;
 
@@ -99,13 +100,16 @@ pub struct UserIdentityListItem {
     pub last_login_at: Option<Timestamp>,
 }
 
-#[derive(Debug, Clone)]
+/// Whoever opens it first can sign in as the invited person.
+#[nutype(derive(Debug, AsRef))]
+pub struct InviteUrl(SecretText);
+
+#[derive(Debug)]
 pub struct CreatedInvite {
     pub invite_id: Uuid,
     pub user_id: UserId,
     pub username: String,
-    pub token: String,
-    pub invite_url: String,
+    pub invite_url: InviteUrl,
     pub allowed_issuer: Option<String>,
     pub expected_email: Option<String>,
     pub starter_circles: Vec<String>,
@@ -118,15 +122,18 @@ pub struct RevokeSessionsOutcome {
     pub web_sessions_revoked: u64,
 }
 
-fn format_invite_url(public_base_url: Option<&str>, token: &str) -> Result<String> {
+fn format_invite_url(public_base_url: Option<&str>, token: &SecretText) -> Result<InviteUrl> {
+    let token = token.expose();
     match public_base_url.map(str::trim).filter(|s| !s.is_empty()) {
         Some(base) => {
             if !base.starts_with("https://") && !base.starts_with("http://") {
                 anyhow::bail!("--public-base-url must start with https:// or http://");
             }
-            Ok(format!("{}/invite/{token}", base.trim_end_matches('/')))
+            Ok(InviteUrl::new(
+                format!("{}/invite/{token}", base.trim_end_matches('/')).into(),
+            ))
         }
-        None => Ok(format!("/invite/{token}")),
+        None => Ok(InviteUrl::new(format!("/invite/{token}").into())),
     }
 }
 
@@ -218,7 +225,7 @@ pub async fn create_user_invite(pool: &PgPool, args: &UsersInviteArgs) -> Result
     })?;
     let circles: Vec<String> = circle_set.into_iter().collect();
 
-    let token = generate_random_token();
+    let token = SecretText::generate();
     let invite_url = format_invite_url(args.public_base_url.as_deref(), &token)?;
 
     let mut tx = begin_owner_tx(pool, "CLI users invite").await?;
@@ -281,7 +288,7 @@ pub async fn create_user_invite(pool: &PgPool, args: &UsersInviteArgs) -> Result
          VALUES ($1, $2, $3, $4, $5, now() + make_interval(secs => $6))
          RETURNING id, expires_at",
     )
-    .bind(TokenHash::of(&token).to_bytes())
+    .bind(TokenHash::of(token.expose()).to_bytes())
     .bind(target.id.as_uuid())
     .bind(&circles)
     .bind(allowed_issuer.as_deref())
@@ -331,7 +338,6 @@ pub async fn create_user_invite(pool: &PgPool, args: &UsersInviteArgs) -> Result
         invite_id,
         user_id: target.id,
         username: target.username,
-        token,
         invite_url,
         allowed_issuer,
         expected_email,
@@ -537,4 +543,26 @@ pub async fn unlink_user_identity(pool: &PgPool, args: &UsersUnlinkArgs) -> Resu
 
     tx.commit().await?;
     Ok(revoked_sessions)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_text_shows_the_invite_link() -> Result<()> {
+        let invite = CreatedInvite {
+            invite_id: Uuid::now_v7(),
+            user_id: UserId::from_non_nil(Uuid::now_v7())?,
+            username: "alice".to_owned(),
+            invite_url: InviteUrl::new("https://example.com/invite/secret".into()),
+            allowed_issuer: None,
+            expected_email: None,
+            starter_circles: Vec::new(),
+            expires_at: Timestamp::UNIX_EPOCH,
+        };
+        let text = format!("{invite:?}");
+        assert!(!text.contains("secret"), "{text}");
+        Ok(())
+    }
 }

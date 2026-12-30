@@ -6,13 +6,13 @@
 use std::collections::BTreeMap;
 
 use anyhow::{Context as _, Result};
+use myctx_age_keys::AgeIdentities;
 use myctx_blobs::{
     EncryptedStore, EncryptedStoreOptions, EncryptionOptions, KeyLocation, KeySetupOptions,
     LocalEncryptedOptions, MaintenanceOptions, PinnedGeneration, RecipientPolicy, S3Connection,
     S3Credentials, S3SseMode, S3StoreOptions, StoreOptions, StoreRegistry,
 };
 use myctx_types::StoreName;
-use secrecy::SecretString;
 
 use crate::{
     Config, EncryptedStoreBootstrapConfig, EncryptedStoreCliConfig, EncryptedStoreCliTarget,
@@ -49,7 +49,7 @@ pub async fn open_encrypted_stores(config: &Config) -> Result<Vec<(StoreName, En
 /// Open the one store of a command.
 pub async fn open_encrypted_store(
     bundle: &EncryptedStoreCliConfig,
-    identities: &SecretString,
+    identities: &AgeIdentities,
 ) -> Result<EncryptedStore> {
     let options = encrypted_store(&bundle.target, &bundle.files)?;
     EncryptedStore::open(bundle.store_name.clone(), options, identities).await
@@ -103,7 +103,6 @@ pub fn maintenance(bundle: &EncryptedStoreCliConfig) -> Result<MaintenanceOption
     Ok(MaintenanceOptions {
         store_name: bundle.store_name.clone(),
         store: encrypted_store(&bundle.target, &bundle.files)?,
-        identities: bundle.identities.clone(),
     })
 }
 
@@ -151,7 +150,7 @@ fn local_store(local: &LocalEncryptedConfig, files: &FilesConfig) -> Result<Loca
     Ok(LocalEncryptedOptions {
         blob_dir: local.blob_dir.clone(),
         encryption: encryption(&local.encryption)?,
-        upload_cutoff_bytes: files.upload_cutoff_bytes,
+        upload_cutoff_bytes: files.upload_cutoff_bytes.into_inner(),
     })
 }
 
@@ -178,8 +177,8 @@ pub fn s3_connection(store: &S3StoreConfig) -> S3Connection {
             crate::S3SseMode::None => S3SseMode::None,
             crate::S3SseMode::Aes256 => S3SseMode::Aes256,
         },
-        request_timeout: store.request_timeout,
-        connect_timeout: store.connect_timeout,
+        request_timeout: store.request_timeout.into_inner(),
+        connect_timeout: store.connect_timeout.into_inner(),
     }
 }
 
@@ -202,7 +201,7 @@ pub fn encryption(encryption: &StoreEncryptionConfig) -> Result<EncryptionOption
             .generations
             .iter()
             .map(|generation| PinnedGeneration {
-                id: generation.id,
+                id: generation.id.get(),
                 commitment: generation.commitment.clone(),
             })
             .collect(),
@@ -226,7 +225,7 @@ mod tests {
     use myctx_age_keys::AgeRecipient;
     use myctx_test_basics::test_pq_age_recipient;
     use myctx_types::{GenerationCommitment, StoreId};
-    use secrecy::ExposeSecret as _;
+    use secrecy::{ExposeSecret as _, SecretString};
 
     use super::*;
     use crate::{RuntimeSecrets, StoreSecrets};
@@ -246,16 +245,12 @@ mod tests {
         let recipient = test_pq_age_recipient(81)?;
         let s3 = crate::S3Credentials {
             access_key_id: SecretString::from("AKIA_TEST"),
-            access_key_id_path: None,
             secret_access_key: SecretString::from("SECRET_TEST"),
-            secret_access_key_path: None,
             session_token: Some(SecretString::from("SESSION_TEST")),
-            session_token_path: None,
         };
-        let secrets = |s3, identities: &str| StoreSecrets {
-            s3,
-            identities: Some(SecretString::from(identities)),
-            identities_path: None,
+        let secrets = |s3| {
+            let identities = Some(crate::tests::test_identities()?);
+            anyhow::Ok(StoreSecrets { s3, identities })
         };
         config(
             &format!(
@@ -310,11 +305,8 @@ recipients = ["{recipient}"]
                 b = "b".repeat(64),
             ),
             HashMap::from([
-                (
-                    StoreName::try_new("local_enc")?,
-                    secrets(None, "LOCAL-KEYS"),
-                ),
-                (StoreName::try_new("myb2")?, secrets(Some(s3), "S3-KEYS")),
+                (StoreName::try_new("local_enc")?, secrets(None)?),
+                (StoreName::try_new("myb2")?, secrets(Some(s3))?),
             ]),
         )
     }
@@ -325,6 +317,10 @@ recipients = ["{recipient}"]
         let recipients = vec![AgeRecipient::try_new_pq(test_pq_age_recipient(81)?)?];
         let commitment = |letter: &str| GenerationCommitment::try_new(letter.repeat(64));
         let mut stores = registry_options(&config)?;
+        let configured_keys = |name: &str| {
+            let keys = config.secrets.store_identities(&StoreName::try_new(name)?);
+            anyhow::Ok(keys.context("no private keys")?.recipients()?)
+        };
 
         let plain = stores.remove(&StoreName::try_new("local")?);
         assert!(matches!(
@@ -339,7 +335,7 @@ recipients = ["{recipient}"]
         else {
             anyhow::bail!("expected a local encrypted store");
         };
-        assert_eq!(identities.expose_secret(), "LOCAL-KEYS");
+        assert_eq!(identities.recipients()?, configured_keys("local_enc")?);
         assert_eq!(
             *local,
             LocalEncryptedOptions {
@@ -372,7 +368,7 @@ recipients = ["{recipient}"]
         else {
             anyhow::bail!("expected an S3 store");
         };
-        assert_eq!(identities.expose_secret(), "S3-KEYS");
+        assert_eq!(identities.recipients()?, configured_keys("myb2")?);
         assert_eq!(credentials.access_key_id.expose_secret(), "AKIA_TEST");
         assert_eq!(credentials.secret_access_key.expose_secret(), "SECRET_TEST");
         assert_eq!(

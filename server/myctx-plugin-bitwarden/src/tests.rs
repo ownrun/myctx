@@ -64,7 +64,7 @@ struct State {
 
 struct Fake {
     login: Login,
-    allowed: Vec<String>,
+    allowed: Vec<myctx_net_guard::Host>,
     state: Arc<Mutex<State>>,
 }
 
@@ -86,7 +86,7 @@ impl Fake {
         });
         Ok(Self {
             login: login(&server, "alice@example.com")?,
-            allowed: vec!["127.0.0.1".into()],
+            allowed: vec!["127.0.0.1".parse()?],
             state,
         })
     }
@@ -312,7 +312,7 @@ async fn lists_items_without_secrets_after_the_person_approved() -> anyhow::Resu
     let list = list_items(&fake.login, sign_in, key, &fake.allowed).await?;
 
     let bytes = list.to_bytes()?;
-    let saved = String::from_utf8_lossy(&bytes);
+    let saved = String::from_utf8_lossy(bytes.expose());
     ["SECRET", "otpauth", "GEZDGNBV", "bob:"]
         .into_iter()
         .for_each(|secret| assert!(!saved.contains(secret), "{secret} in {saved}"));

@@ -9,6 +9,7 @@ use http::StatusCode;
 use myctx_admin::database::connect;
 use myctx_admin::embedding_models::{ModelAction, run_models};
 use myctx_api_tests::{with_configured_server, with_server};
+use myctx_config::EmbeddingDimensions;
 use myctx_config::search::search_options;
 use myctx_db::db::DbPools;
 use myctx_schema_tests::enroll_embeddings;
@@ -181,7 +182,7 @@ pub async fn run(hybrid: bool) -> Result<()> {
         endpoint: format!("http://{}/embeddings", listener.local_addr()?).parse()?,
         trusted_local: true,
         model: "fixture".into(),
-        dimensions: 4,
+        dimensions: EmbeddingDimensions::try_new(4)?,
         token_file: None,
     };
     let mut candidate = backend.clone();
@@ -194,7 +195,7 @@ pub async fn run(hybrid: bool) -> Result<()> {
     {
         *trusted_local = false;
         *model = "green".into();
-        *dimensions = 5;
+        *dimensions = EmbeddingDimensions::try_new(5)?;
     }
     let inputs = Arc::new(Mutex::new(Vec::<String>::new()));
     let seen = inputs.clone();

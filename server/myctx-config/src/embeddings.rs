@@ -5,6 +5,8 @@ use anyhow::{Context, Result};
 use myctx_types::EmbeddingProfile;
 use serde::Deserialize;
 
+use crate::limits::EmbeddingDimensions;
+
 #[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum EmbeddingMode {
@@ -79,7 +81,7 @@ pub enum EmbeddingBackend {
         endpoint: url::Url,
         trusted_local: bool,
         model: String,
-        dimensions: usize,
+        dimensions: EmbeddingDimensions,
         token_file: Option<PathBuf>,
     },
 }
@@ -193,11 +195,10 @@ impl EmbeddingBackend {
                 .context("missing MYCTX_EMBEDDING_MODEL")?;
             let dimensions = dimensions
                 .context("missing MYCTX_EMBEDDING_DIMENSIONS")?
-                .parse()?;
-            anyhow::ensure!(
-                (2..=4096).contains(&dimensions),
-                "invalid embedding dimensions"
-            );
+                .parse()
+                .map_err(anyhow::Error::from)
+                .and_then(|number| Ok(EmbeddingDimensions::try_new(number)?))
+                .context("invalid MYCTX_EMBEDDING_DIMENSIONS")?;
             Self::OpenAiCompatible {
                 endpoint,
                 trusted_local,
@@ -228,6 +229,8 @@ impl EmbeddingBackend {
 
 #[cfg(test)]
 mod tests {
+    use rstest::rstest;
+
     use super::*;
 
     #[test]
@@ -244,10 +247,7 @@ mod tests {
         let local = "http://127.0.0.1:8080/v1/embeddings";
         assert!(matches!(
             load(local, None),
-            Ok(Some(EmbeddingBackend::OpenAiCompatible {
-                dimensions: 384,
-                ..
-            }))
+            Ok(Some(EmbeddingBackend::OpenAiCompatible { dimensions, .. })) if dimensions.into_inner() == 384
         ));
         assert!(load(local, Some("/secret")).is_err());
         [
@@ -259,6 +259,23 @@ mod tests {
         .for_each(|url| {
             assert!(load(url, None).is_err());
         });
+    }
+
+    #[rstest]
+    #[case("1", Some("must be between 2 and 4096, not 1."))]
+    #[case("2", None)]
+    #[case("4096", None)]
+    #[case("4097", Some("must be between 2 and 4096, not 4097."))]
+    fn the_dimensions_have_a_limit(#[case] entered: &str, #[case] refused: Option<&str>) {
+        let loaded = EmbeddingBackend::load(&|k| match k {
+            "MYCTX_EMBEDDING_URL" => Some("http://127.0.0.1:8080/v1/embeddings".into()),
+            "MYCTX_EMBEDDING_MODEL" => Some("local".into()),
+            "MYCTX_EMBEDDING_DIMENSIONS" => Some(entered.into()),
+            _ => None,
+        });
+        let error = loaded.err().map(|error| format!("{error:#}"));
+        let expected = refused.map(|text| format!("invalid MYCTX_EMBEDDING_DIMENSIONS: {text}"));
+        assert_eq!(error, expected);
     }
 
     #[test]

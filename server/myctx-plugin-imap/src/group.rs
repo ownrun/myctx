@@ -1,18 +1,22 @@
 use std::cmp::{Ordering, Reverse};
 use std::collections::{HashMap, HashSet};
 
-use myctx_email::{
-    normalize_message_id_token, normalize_thread_subject, short_sender_name,
-    subject_has_reply_or_forward_prefix,
-};
+use myctx_email::{Headers, MessageId};
 use myctx_plugin_api::{Conversation, ItemRef, ListedItem, Member, PluginError};
-use myctx_types::{ExternalKey, ImapFolder, ImapMessageFetchRef, ImapUidValidity, PluginUuid};
+use myctx_types::{
+    ExternalKey, ImapFolder, ImapMessageFetchRef, ImapUid, ImapUidValidity, PluginUuid,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::client::ImapSearchHit;
 use crate::email::{
-    ThreadIdMember, compute_external_key_from_message_id, compute_thread_id_for_sorted_members,
+    MailHead, ThreadIdMember, compute_external_key_from_message_id,
+    compute_thread_id_for_sorted_members, normalize_message_id_token, normalize_thread_subject,
+    short_sender_name, shown_id, subject_has_reply_or_forward_prefix,
 };
+
+/// The own ID, the one that the mail answers, and 32 earlier ones.
+const MAX_CONVERSATION_IDS: usize = 34;
 
 /// How a list names a mail.
 #[derive(Serialize, Deserialize)]
@@ -27,7 +31,11 @@ pub struct MailItem {
 /// One message of a list, before it is part of a conversation.
 pub struct Listed {
     item: ItemRef,
-    hit: ImapSearchHit,
+    uid: ImapUid,
+    size_bytes: u32,
+    unseen: bool,
+    head: MailHead,
+    conversation_ids: Vec<String>,
     key: Option<ExternalKey>,
 }
 
@@ -38,10 +46,13 @@ impl Listed {
         uidvalidity: ImapUidValidity,
         hit: ImapSearchHit,
     ) -> Result<Self, PluginError> {
-        let key = hit
+        let headers = Headers::parse(&hit.raw_headers);
+        let conversation_ids = conversation_ids(&headers);
+        let head = MailHead::from(headers);
+        let key = head
             .message_id
-            .as_deref()
-            .and_then(|id| compute_external_key_from_message_id(plugin_id, id))
+            .as_ref()
+            .map(|id| compute_external_key_from_message_id(plugin_id, id))
             .and_then(|key| ExternalKey::try_new(key).ok());
         let item = ItemRef::of(&MailItem {
             place: ImapMessageFetchRef {
@@ -54,27 +65,68 @@ impl Listed {
                 .and_then(|key| key.rsplit_once(':'))
                 .map(|(_, hash)| hash.to_owned()),
         })?;
-        Ok(Self { item, hit, key })
+        Ok(Self {
+            item,
+            uid: hit.uid,
+            size_bytes: hit.size_bytes,
+            unseen: hit.unseen,
+            head,
+            conversation_ids,
+            key,
+        })
     }
 
     fn into_item(self, conversation: Option<Conversation>) -> ListedItem {
-        let Self { item, hit, key } = self;
+        let Self {
+            item,
+            uid,
+            size_bytes,
+            unseen,
+            head,
+            conversation_ids: _,
+            key,
+        } = self;
         ListedItem {
             item,
             key,
-            title: hit.subject,
-            from: hit.from,
-            to: hit.to,
-            date: hit.date,
-            order: hit.uid.get().into(),
-            message_id: hit.message_id,
-            size_bytes: hit.size_bytes,
-            unseen: hit.unseen,
-            has_files: hit.has_attachments,
+            title: head.subject,
+            from: head.from_display,
+            to: head.to_display,
+            date: head.date,
+            order: uid.get().into(),
+            message_id: head.message_id.map(|id| shown_id(id.as_ref())),
+            size_bytes,
+            unseen,
+            has_files: head.has_attachments,
             conversation,
             document: None,
         }
     }
+}
+
+/// Mails with a common ID belong to one conversation. Unlike the IDs in [`MailHead`], these are not cut to what a
+/// document shows, because the mails would not find each other then.
+fn conversation_ids(headers: &Headers) -> Vec<String> {
+    let own = headers.message_id.as_ref().map(MessageId::as_ref);
+    let before = headers
+        .in_reply_to
+        .iter()
+        .take(1)
+        .chain(&headers.references);
+    let mut seen = HashSet::new();
+    let before = before.map(MessageId::as_ref).flat_map(|text| {
+        // Without brackets, several IDs are one text here. A sentence is one text too, but its words are no IDs.
+        let is_list = text.split_whitespace().all(|word| word.contains('@'));
+        let is_id = text.contains('@') || !text.contains(char::is_whitespace);
+        let words = text.split_whitespace().filter(move |_| is_list);
+        words.chain(is_id.then_some(text))
+    });
+    own.into_iter()
+        .chain(before)
+        .filter_map(normalize_message_id_token)
+        .filter(|id| seen.insert(id.clone()))
+        .take(MAX_CONVERSATION_IDS)
+        .collect()
 }
 
 /// Deterministic Disjoint-Set (Union-Find) keeping the smaller index as canonical root.
@@ -116,7 +168,7 @@ impl UnionFind {
 }
 
 fn oldest_first(a: &Listed, b: &Listed) -> Ordering {
-    (a.hit.date, a.hit.uid).cmp(&(b.hit.date, b.hit.uid))
+    (a.head.date, a.uid).cmp(&(b.head.date, b.uid))
 }
 
 /// Group IMAP hits for ONE `plugin_id` using deterministic Union-Find threading:
@@ -142,29 +194,13 @@ pub fn group_into_conversations(
     let mut uf = UnionFind::new(n);
 
     // Pass 1: Primary RFC 5322 Message-ID / In-Reply-To / References unioning.
-    let mut token_owner: HashMap<String, usize> = HashMap::new();
+    let mut token_owner: HashMap<&str, usize> = HashMap::new();
     members.iter().enumerate().for_each(|(idx, member)| {
-        let mut tokens = Vec::with_capacity(2 + member.hit.references.len());
-        if let Some(ref mid) = member.hit.message_id
-            && let Some(norm) = normalize_message_id_token(mid)
-        {
-            tokens.push(norm);
-        }
-        if let Some(ref irt) = member.hit.in_reply_to
-            && let Some(norm) = normalize_message_id_token(irt)
-        {
-            tokens.push(norm);
-        }
-        member.hit.references.iter().for_each(|r| {
-            if let Some(norm) = normalize_message_id_token(r) {
-                tokens.push(norm);
-            }
-        });
-        tokens.into_iter().for_each(|tok| {
-            if let Some(&first_idx) = token_owner.get(&tok) {
+        member.conversation_ids.iter().for_each(|id| {
+            if let Some(&first_idx) = token_owner.get(id.as_str()) {
                 uf.union(idx, first_idx);
             } else {
-                token_owner.insert(tok, idx);
+                token_owner.insert(id, idx);
             }
         });
     });
@@ -172,7 +208,7 @@ pub fn group_into_conversations(
     // Pass 2: Fallback subject grouping within the same `plugin_id`.
     let mut subject_buckets: HashMap<String, Vec<usize>> = HashMap::new();
     members.iter().enumerate().for_each(|(idx, member)| {
-        let norm_subj = normalize_thread_subject(&member.hit.subject);
+        let norm_subj = normalize_thread_subject(&member.head.subject);
         if norm_subj.chars().count() < 4 || norm_subj == "(no subject)" {
             return;
         }
@@ -186,7 +222,7 @@ pub fn group_into_conversations(
         }
         let any_reply_prefix = bucket
             .iter()
-            .any(|&idx| subject_has_reply_or_forward_prefix(&members[idx].hit.subject));
+            .any(|&idx| subject_has_reply_or_forward_prefix(&members[idx].head.subject));
         if any_reply_prefix {
             let first = bucket[0];
             bucket[1..].iter().for_each(|&other| {
@@ -196,7 +232,7 @@ pub fn group_into_conversations(
             // `members` is already sorted chronologically (`date ASC NULLS FIRST, uid ASC`).
             bucket.windows(2).for_each(|pair| {
                 let (a, b) = (pair[0], pair[1]);
-                if let (Some(da), Some(db)) = (members[a].hit.date, members[b].hit.date)
+                if let (Some(da), Some(db)) = (members[a].head.date, members[b].head.date)
                     && (db - da) <= max_window
                 {
                     uf.union(a, b);
@@ -220,12 +256,12 @@ pub fn group_into_conversations(
         let id_members: Vec<ThreadIdMember<'_>> = group
             .iter()
             .map(|m| ThreadIdMember {
-                message_id: m.hit.message_id.as_deref(),
-                in_reply_to: m.hit.in_reply_to.as_deref(),
-                references: &m.hit.references,
+                message_id: m.head.message_id.as_ref().map(MessageId::as_ref),
+                in_reply_to: m.head.in_reply_to.first().map(String::as_str),
+                references: &m.head.references,
                 external_key: m.key.as_ref().map(ExternalKey::as_str),
-                subject: &m.hit.subject,
-                uid: m.hit.uid,
+                subject: &m.head.raw_subject,
+                uid: m.uid,
             })
             .collect();
         let thread_id = compute_thread_id_for_sorted_members(plugin_id, &id_members);
@@ -233,23 +269,23 @@ pub fn group_into_conversations(
         let mut participants = Vec::new();
         let mut seen_participants = HashSet::new();
         group.iter().for_each(|m| {
-            let short = short_sender_name(&m.hit.from);
+            let short = short_sender_name(&m.head.from_display);
             if seen_participants.insert(short.to_lowercase()) && participants.len() < 25 {
                 participants.push(short);
             }
         });
 
-        let unseen = group.iter().any(|m| m.hit.unseen);
-        let has_files = group.iter().any(|m| m.hit.has_attachments);
+        let unseen = group.iter().any(|m| m.unseen);
+        let has_files = group.iter().any(|m| m.head.has_attachments);
         let members = group
             .iter()
             .map(|m| Member {
                 item: m.item.clone(),
                 key: m.key.clone(),
-                from: m.hit.from.clone(),
-                title: m.hit.subject.clone(),
-                date: m.hit.date,
-                has_files: m.hit.has_attachments,
+                from: m.head.from_display.clone(),
+                title: m.head.subject.clone(),
+                date: m.head.date,
+                has_files: m.head.has_attachments,
                 matched,
             })
             .collect::<Vec<_>>();

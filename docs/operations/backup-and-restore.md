@@ -73,7 +73,7 @@ A backup holds ordinary notes in [readable form](secrets.md#what-is-encrypted), 
 
 ## 2. Restore
 
-A database dump does not contain the roles, and it loads only into an empty database. The steps below prepare both. For other [image-only installations](../setup.md#database-bootstrap), do what the [standalone stack](#restore-standalone-stack) does with the bootstrap job.
+A database dump does not contain the roles, and it loads only into an empty database. The steps below prepare both. For other [image-only installations](../server-installation.md#database-bootstrap), do what the [standalone stack](#restore-standalone-stack) does with the bootstrap job.
 
 Drill restores on an isolated same-release host with the offline recovery identity. Put `context.dump` in the working directory and keep myctx stopped until the offline checks pass.
 
@@ -162,7 +162,7 @@ When everything works, run `DROP DATABASE context_empty` as `postgres`.
 
 ### 2.2 Host PostgreSQL
 
-1. Follow [Prepare PostgreSQL](../setup.md#prepare-postgresql) up to `myctx db setup-sql`. Do not run `myctx db migrate`. For semantic search, install `pgvector` and run [`enable-vector.sql`](../../self-hosting/docker/enable-vector.sql) as `postgres`.
+1. Follow [Prepare PostgreSQL](../server-installation.md#prepare-postgresql) up to `myctx db setup-sql`. Do not run `myctx db migrate`. For semantic search, install `pgvector` and run [`enable-vector.sql`](../../self-hosting/docker/enable-vector.sql) as `postgres`.
 2. Restore `context.dump`:
 
    ```bash

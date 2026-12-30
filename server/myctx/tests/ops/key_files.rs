@@ -1,0 +1,192 @@
+//! The commands for an encrypted store take private keys from files. This needs no database.
+use std::fs::{self, Permissions};
+use std::io::Cursor;
+use std::os::unix::fs::PermissionsExt as _;
+use std::process::Command;
+
+use anyhow::{Context as _, Result};
+use myctx_age_keys::{AgeIdentities, ClassicalKeys};
+use myctx_blobs::BlobStore as _;
+use myctx_config::{Config, stores};
+use myctx_test_basics::TestTempDir;
+use myctx_types::{BlobRef, StoreName};
+
+const STORE_KEYS: &str = "MYCTX_STORE_LOCAL_ENC_IDENTITIES_FILE";
+
+/// What the command printed to stdout. If it must fail, also what it said about the error.
+fn myctx(works: bool, config: &str, settings: &[(&str, &str)], args: &[&str]) -> Result<String> {
+    let result = Command::new(env!("CARGO_BIN_EXE_myctx"))
+        .env_clear()
+        .env("MYCTX_CONFIG_TOML", config)
+        .envs(settings.iter().copied())
+        .args(args)
+        .output()?;
+    let stdout = String::from_utf8(result.stdout)?;
+    let stderr = String::from_utf8(result.stderr)?;
+    anyhow::ensure!(
+        result.status.success() == works,
+        "{args:?}: {stdout}{stderr}"
+    );
+    Ok(if works { stdout } else { stdout + &stderr })
+}
+
+#[tokio::test]
+async fn each_command_uses_the_key_file_that_was_named() -> Result<()> {
+    let dir = TestTempDir::new("key-files")?;
+    let make_key = |name: &str| -> Result<(String, String, String)> {
+        let text = myctx(true, "", &[], &["db", "key", "new"])?;
+        let public = text
+            .lines()
+            .find_map(|line| line.strip_prefix("# public key: "))
+            .context("public key")?
+            .to_owned();
+        let file = dir.join(name);
+        fs::write(&file, format!("\n{text}"))?;
+        fs::set_permissions(&file, Permissions::from_mode(0o400))?;
+        Ok((file.to_str().context("path")?.to_owned(), public, text))
+    };
+    let (old, old_public, old_text) = make_key("old")?;
+    let (new, new_public, new_text) = make_key("new")?;
+    let old_private = old_text.lines().last().context("private key")?;
+    let new_private = new_text.lines().last().context("private key")?;
+    let missing = dir.join("missing");
+    let missing = missing.to_str().context("path")?;
+    let done = |config: &str, settings: &[(&str, &str)], args: &[&str]| {
+        myctx(true, config, settings, args)
+    };
+    // Names the option or variable and the file, and never shows the key.
+    let refused = |config: &str, settings: &[(&str, &str)], args: &[&str], named: [&str; 2]| {
+        let said = myctx(false, config, settings, args)?;
+        assert!(named.iter().all(|name| said.contains(name)), "{said}");
+        assert!(
+            !said.contains(old_private) && !said.contains(new_private),
+            "{said}"
+        );
+        anyhow::Ok(said)
+    };
+    let set_mode = |file: &str, mode| fs::set_permissions(file, Permissions::from_mode(mode));
+
+    let store = format!(
+        "[files]\ndefault_store = \"local_enc\"\n[files.stores.local_enc]\ntype = \"local\"\nblob_dir = \"{}\"\n",
+        dir.join("store").display()
+    );
+    let before = format!(
+        "{store}[files.stores.local_enc.encryption]\nmode = \"encrypted\"\nrecipient_policy = \"pq-required\"\nrecipients = [\"{old_public}\"]\n"
+    );
+    let keys = ["keys", "--store", "local_enc"];
+    let init = [&keys[..], &["init"]].concat();
+
+    // A file that others can read is refused, before anything is written.
+    set_mode(&old, 0o644)?;
+    let said = refused(
+        &before,
+        &[],
+        &[&init[..], &["--identity", &old]].concat(),
+        ["--identity", &old],
+    )?;
+    assert!(said.contains("0644") && said.contains("0600"), "{said}");
+    refused(&before, &[(STORE_KEYS, &old)], &init, [STORE_KEYS, &old])?;
+    // An invalid key names the variable that was used, and its file, but no other variable.
+    let invalid = dir.join("invalid");
+    fs::write(&invalid, "DEMO-not-a-key")?;
+    let invalid = invalid.to_str().context("path")?;
+    set_mode(invalid, 0o600)?;
+    let shared = "MYCTX_BLOBS_IDENTITIES_FILE";
+    [(shared, STORE_KEYS), (STORE_KEYS, shared)]
+        .into_iter()
+        .try_for_each(|(used, other)| {
+            let said = refused(&before, &[(used, invalid)], &init, [used, invalid])?;
+            assert!(!said.contains(other) && !said.contains("DEMO"), "{said}");
+            anyhow::Ok(())
+        })?;
+    assert!(!dir.join("store").exists());
+    set_mode(&old, 0o400)?;
+
+    let printed = done(&before, &[(STORE_KEYS, &old)], &init)?;
+    let config = format!("{store}{printed}");
+    // `--identity` is enough. The lost key of the server is not read.
+    let lost = [(STORE_KEYS, missing)];
+    let inspect = |file| [&keys[..], &["inspect", "--identity", file]].concat();
+    done(&config, &lost, &inspect(&old))?;
+    done(
+        &config,
+        &lost,
+        &[&init[..], &["--recover-existing", "--identity", &old]].concat(),
+    )?;
+
+    let name = StoreName::parse_strict("local_enc")?;
+    let loaded = Config::from_toml_for_encrypted_cli_with_env(&config, &name, false, |_| None)?;
+    let opened = stores::open_encrypted_store(
+        &loaded,
+        &AgeIdentities::parse(&old_text, ClassicalKeys::Refused)?,
+    )
+    .await?;
+    let put = opened
+        .put(Box::pin(Cursor::new(b"DEMO".to_vec())), 64)
+        .await?;
+    let BlobRef::StoreV1 { blob_id, .. } = put.blob_ref else {
+        anyhow::bail!("another kind of store");
+    };
+
+    // The new key replaces the old one. Each option keeps its own file.
+    let config = config.replace(&old_public, &new_public);
+    let rewrap = |old, new| {
+        [
+            &keys[..],
+            &[
+                "rewrap",
+                "--all",
+                "--identity",
+                old,
+                "--verify-identity",
+                new,
+            ],
+        ]
+        .concat()
+    };
+    refused(
+        &config,
+        &lost,
+        &rewrap(missing, &new),
+        ["--identity", missing],
+    )?;
+    refused(
+        &config,
+        &lost,
+        &rewrap(&old, missing),
+        ["--verify-identity", missing],
+    )?;
+    let said = myctx(false, &config, &lost, &rewrap(&old, &old))?;
+    assert!(said.contains("--verify-identity check failed"), "{said}");
+    done(&config, &lost, &rewrap(&old, &new))?;
+    done(&config, &[], &inspect(&new))?;
+    myctx(false, &config, &[], &inspect(&old))?;
+
+    let id = blob_id.to_string();
+    let output = dir.join("recovered");
+    let to = output.to_str().context("path")?;
+    let recover = [
+        "recover-blob",
+        "--store",
+        "local_enc",
+        "--blob-id",
+        &id,
+        "--output",
+        to,
+    ];
+    let recover_with = |file| [&recover[..], &["--identity", file]].concat();
+    let said = refused(
+        &config,
+        &[],
+        &recover_with(invalid),
+        ["--identity", invalid],
+    )?;
+    assert!(!said.contains("DEMO"), "{said}");
+    refused(&config, &[], &recover, [STORE_KEYS, "--identity"])?;
+    done(&config, &[], &recover_with(&new))?;
+    assert_eq!(fs::read(&output)?, b"DEMO");
+    fs::remove_file(&output)?;
+    done(&config, &[(STORE_KEYS, &new)], &recover)?;
+    assert_eq!(fs::read(&output)?, b"DEMO");
+    Ok(())
+}

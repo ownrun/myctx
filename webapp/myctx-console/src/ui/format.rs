@@ -346,41 +346,6 @@ pub fn middle_truncate_filename(name: &str, max_len: usize) -> String {
     format!("{head}...{tail}{ext_str}")
 }
 
-/// Strip light Markdown punctuation from browse/search snippets so compact previews stay readable.
-pub fn clean_browse_snippet(raw: &str) -> String {
-    // Replace inline markdown links `[label](url)` with `label`.
-    let mut rest = Some(raw);
-    let unlinked: String = std::iter::from_fn(|| {
-        let text = rest?;
-        let Some((before, after)) = text.split_once('[') else {
-            rest = None;
-            return Some([text, ""]);
-        };
-        let link = after
-            .split_once("](")
-            .and_then(|(label, url)| Some((label, url.split_once(')')?.1)));
-        let (shown, next) = link.unwrap_or(("[", after));
-        rest = Some(next);
-        Some([before, shown])
-    })
-    .flatten()
-    .collect();
-
-    let out = unlinked
-        .split_whitespace()
-        .map(|token| token.trim_matches(|c| matches!(c, '#' | '*' | '_' | '`' | '~' | '|')))
-        .filter(|token| {
-            !token
-                .chars()
-                .all(|c| matches!(c, '-' | ':' | '=' | '_' | '|'))
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
-        .replace(['`', '*', '~'], "")
-        .replace('|', " ");
-    out.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
 /// What a secret of a password manager is, by its key and by the name of a field that the person added.
 pub fn format_secret(key: &str, label: Option<&str>) -> String {
     let known = match key {
@@ -555,14 +520,5 @@ mod tests {
         assert!(trunc.ends_with(".pdf"));
         assert!(trunc.contains("..."));
         assert!(trunc.chars().count() <= 24);
-    }
-
-    #[test]
-    fn cleans_markdown_from_browse_snippets() {
-        assert_eq!(
-            clean_browse_snippet("## **Policy** [details](https://example.com) | --- | `active`"),
-            "Policy details active"
-        );
-        assert_eq!(clean_browse_snippet("  plain   text  "), "plain text");
     }
 }

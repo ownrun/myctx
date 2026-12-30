@@ -5,10 +5,10 @@ use axum::http::request::Parts;
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::Response;
-use myctx_identity::{ConsoleSessionError, WebSessionUser};
+use myctx_identity::{ConsoleSessionError, CsrfToken, WebSessionUser};
 
 use crate::ConsoleState;
-use crate::cookies::AuthCookie;
+use crate::cookies::read_session_token;
 use crate::headers::verify_same_origin;
 use crate::http::{ConsoleRouter, api_error, api_reauth_error};
 
@@ -54,10 +54,10 @@ async fn verify_console_session(
     state: &ConsoleState,
     headers: &HeaderMap,
 ) -> Result<WebSessionUser, Response> {
-    let Some(raw) = AuthCookie::WebSession.read(&state.options, headers) else {
+    let Some(token) = read_session_token(&state.options, headers) else {
         return Err(api_error(StatusCode::UNAUTHORIZED, "Sign in required."));
     };
-    match state.oauth.verify_web_session(raw).await {
+    match state.oauth.verify_web_session(&token).await {
         Ok(session) => Ok(session),
         Err(ConsoleSessionError::Unauthorized) => {
             Err(api_error(StatusCode::UNAUTHORIZED, "Sign in required."))
@@ -73,16 +73,13 @@ async fn verify_console_session(
     }
 }
 
-pub fn verify_csrf(session: &WebSessionUser, submitted: &str) -> bool {
-    session.verify_csrf(submitted)
-}
-
-pub fn submitted_csrf_header(headers: &HeaderMap) -> &str {
+/// Does the request have the token of this session against forged requests?
+pub fn verify_csrf(session: &WebSessionUser, headers: &HeaderMap) -> bool {
     headers
         .get(HEADER_CSRF_TOKEN)
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .unwrap_or("")
+        .and_then(|value| value.to_str().ok())
+        .and_then(CsrfToken::from_request)
+        .is_some_and(|token| token == session.csrf_token)
 }
 
 fn check_api_guards(
@@ -96,7 +93,7 @@ fn check_api_guards(
             "Cross-origin request rejected.",
         ));
     }
-    if !verify_csrf(session, submitted_csrf_header(headers)) {
+    if !verify_csrf(session, headers) {
         return Err(api_error(
             StatusCode::FORBIDDEN,
             "Session security token expired or invalid. Please reload and retry.",

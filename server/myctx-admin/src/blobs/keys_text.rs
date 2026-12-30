@@ -1,12 +1,8 @@
-//! What `myctx keys` reads from the environment and prints for `config.toml`.
+//! What `myctx keys` prints for `config.toml`.
 
-use std::path::PathBuf;
-
-use anyhow::{Context, Result};
-use myctx_age_keys::{AgeRecipient, ParsedIdentities};
 use myctx_blobs::maintenance::{KeysInitOutcome, KeysInspectOutcome, KeysRecoverExistingOutcome};
+use myctx_config::{RecipientPolicy, StoreEncryptionConfig};
 use myctx_types::{GenerationCommitment, StoreId, StoreName};
-use zeroize::Zeroizing;
 
 /// Render the exact copy-paste TOML snippet for `[files.stores.<name>.encryption]`.
 fn render_encryption_toml_snippet(
@@ -15,13 +11,17 @@ fn render_encryption_toml_snippet(
     gen_id: u32,
     min_next_gen: u32,
     commitment: &GenerationCommitment,
-    recipients: &[AgeRecipient],
+    encryption: &StoreEncryptionConfig,
 ) -> String {
+    let policy = match encryption.recipient_policy {
+        RecipientPolicy::PqRequired => "pq-required",
+        RecipientPolicy::LegacyReadOnly => "legacy-read-only",
+    };
     let mut out = String::new();
     out.push_str(&format!("[files.stores.{store_name}.encryption]\n"));
     out.push_str("mode = \"encrypted\"\n");
     out.push_str(&format!("store_id = \"{store_id}\"\n"));
-    out.push_str("recipient_policy = \"pq-required\"\n");
+    out.push_str(&format!("recipient_policy = \"{policy}\"\n"));
     out.push_str(&format!("active_gen = {gen_id}\n"));
     out.push_str(&format!("min_next_gen = {min_next_gen}\n"));
     out.push_str("generations = [\n");
@@ -30,7 +30,7 @@ fn render_encryption_toml_snippet(
     ));
     out.push_str("]\n");
     out.push_str("recipients = [\n");
-    recipients.iter().for_each(|r| {
+    encryption.recipients.iter().for_each(|r| {
         out.push_str(&format!("  \"{}\",\n", r.as_str()));
     });
     out.push_str("]\n");
@@ -38,14 +38,17 @@ fn render_encryption_toml_snippet(
 }
 
 /// Render the exact copy-paste TOML snippet for `[files.stores.<name>.encryption]`.
-pub fn render_keys_init_snippet(outcome: &KeysInitOutcome, recipients: &[AgeRecipient]) -> String {
+pub fn render_keys_init_snippet(
+    outcome: &KeysInitOutcome,
+    encryption: &StoreEncryptionConfig,
+) -> String {
     render_encryption_toml_snippet(
         &outcome.store_name,
         outcome.store_id,
         outcome.gen_id,
         outcome.min_next_gen,
         &outcome.commitment,
-        recipients,
+        encryption,
     )
 }
 
@@ -69,7 +72,7 @@ pub fn render_keys_update_hint(outcome: &KeysInitOutcome) -> String {
 /// Render the trust-on-first-use TOML snippet for `[files.stores.<name>.encryption]`.
 pub fn render_keys_recover_existing_snippet(
     outcome: &KeysRecoverExistingOutcome,
-    recipients: &[AgeRecipient],
+    encryption: &StoreEncryptionConfig,
 ) -> String {
     render_encryption_toml_snippet(
         &outcome.store_name,
@@ -77,14 +80,14 @@ pub fn render_keys_recover_existing_snippet(
         outcome.gen_id,
         outcome.min_next_gen,
         &outcome.commitment,
-        recipients,
+        encryption,
     )
 }
 
 /// Render the trust-on-first-use TOML snippet for `[files.stores.<name>.encryption]`.
 pub fn render_keys_inspect_snippet(
     outcome: &KeysInspectOutcome,
-    recipients: &[AgeRecipient],
+    encryption: &StoreEncryptionConfig,
 ) -> String {
     format!(
         "# NOTE: Single-generation snippet for generation {} only.\n\
@@ -101,60 +104,37 @@ pub fn render_keys_inspect_snippet(
             outcome.gen_id,
             outcome.min_next_gen,
             &outcome.commitment,
-            recipients,
+            encryption,
         )
     )
 }
 
-/// Optional best-effort lookup of env/file identities for `keys init` round-trip self-check.
-/// Bounds file reads to 64 KiB, enforces owner-only permissions (`mode & 0o077 == 0`), and
-/// zeroizes raw file/env buffers immediately after parsing.
-pub fn lookup_optional_identities_from_env(
-    store_name: &StoreName,
-) -> Result<Option<ParsedIdentities>> {
-    let suffix = store_name.env_suffix();
-    let per_store_file = format!("MYCTX_STORE_{suffix}_IDENTITIES_FILE");
-    let per_store_inline = format!("MYCTX_STORE_{suffix}_IDENTITIES");
-
-    if let Some(parsed) = read_optional_identities_pair(&per_store_file, &per_store_inline)? {
-        return Ok(Some(parsed));
-    }
-    read_optional_identities_pair("MYCTX_BLOBS_IDENTITIES_FILE", "MYCTX_BLOBS_IDENTITIES")
-}
-
-fn read_optional_identities_pair(
-    file_var: &str,
-    inline_var: &str,
-) -> Result<Option<ParsedIdentities>> {
-    if let Ok(path_str) = std::env::var(file_var)
-        && !path_str.trim().is_empty()
-    {
-        let path = PathBuf::from(path_str.trim());
-        let parsed = ParsedIdentities::from_file(&path, false)
-            .with_context(|| format!("failed reading {file_var} at {}", path.display()))?;
-        return Ok(Some(parsed));
-    }
-    if let Ok(inline) = std::env::var(inline_var) {
-        let raw = Zeroizing::new(inline);
-        if !raw.trim().is_empty() {
-            let parsed = ParsedIdentities::parse(raw.trim(), false)
-                .with_context(|| format!("failed parsing {inline_var}"))?;
-            return Ok(Some(parsed));
-        }
-    }
-    Ok(None)
-}
-
 #[cfg(test)]
 mod tests {
-    use myctx_config::Config;
+    use anyhow::{Context as _, Result};
+    use myctx_age_keys::{AgeRecipient, new_identity};
+    use myctx_config::{Config, EncryptionMode};
 
     use super::*;
 
+    fn encryption(
+        recipient_policy: RecipientPolicy,
+        recipient: AgeRecipient,
+    ) -> StoreEncryptionConfig {
+        StoreEncryptionConfig {
+            mode: EncryptionMode::Encrypted,
+            store_id: None,
+            recipient_policy,
+            active_gen: None,
+            min_next_gen: None,
+            generations: Vec::new(),
+            recipients: vec![recipient],
+        }
+    }
+
     #[test]
     fn keys_inspect_snippet_includes_multigen_merge_note_and_parses_as_toml() -> Result<()> {
-        let id1 = age::pq::Identity::generate();
-        let rec = AgeRecipient::try_new_pq(id1.to_public().to_string())?;
+        let (_private, recipient) = new_identity()?;
         let outcome = KeysInspectOutcome {
             store_name: StoreName::parse_strict("local_enc")?,
             store_id: StoreId::now_v7(),
@@ -165,7 +145,10 @@ mod tests {
             marker_present: true,
             marker_initial_store_name: Some(StoreName::parse_strict("local_enc")?),
         };
-        let snippet = render_keys_inspect_snippet(&outcome, &[rec]);
+        let snippet = render_keys_inspect_snippet(
+            &outcome,
+            &encryption(RecipientPolicy::PqRequired, recipient),
+        );
         assert!(
             snippet.contains("# NOTE:") && snippet.contains("generations = [...]"),
             "inspect snippet must include multi-gen merge warning: {snippet}"
@@ -178,9 +161,42 @@ mod tests {
         let enc = files
             .encrypted_store(&enc_name)
             .context("expected local_enc in parsed snippet config")?;
-        assert_eq!(enc.active_gen, Some(2));
+        assert_eq!(enc.require_active_gen()?, 2);
         assert_eq!(enc.min_next_gen, Some(3));
         Ok(())
+    }
+
+    #[test]
+    fn printed_settings_keep_the_policy_of_the_store() -> Result<()> {
+        let old_key = "age1pyhcel9ehjhzuztkfgh0aepk8ld627m2403x2qfts9s3dad5gqjscvjkxu";
+        let name = StoreName::parse_strict("old")?;
+        let outcome = KeysInspectOutcome {
+            store_name: name.clone(),
+            store_id: StoreId::now_v7(),
+            gen_id: 1,
+            min_next_gen: 2,
+            commitment: GenerationCommitment::try_new("b".repeat(64))?,
+            envelope_location: "/srv/old/keys/gen-1.age".to_owned(),
+            marker_present: false,
+            marker_initial_store_name: None,
+        };
+        [
+            (RecipientPolicy::PqRequired, new_identity()?.1),
+            (
+                RecipientPolicy::LegacyReadOnly,
+                AgeRecipient::try_new(old_key)?,
+            ),
+        ]
+        .into_iter()
+        .try_for_each(|(policy, recipient)| {
+            let printed = render_keys_inspect_snippet(&outcome, &encryption(policy, recipient));
+            let files = Config::from_toml_files_only(&format!(
+                "[files]\ndefault_store = \"new\"\n\n[files.stores.new]\ntype = \"local\"\nblob_dir = \"/srv/new\"\n\n[files.stores.old]\ntype = \"local\"\nblob_dir = \"/srv/old\"\n\n{printed}"
+            ))?;
+            let store = files.encrypted_store(&name).context("the old store")?;
+            assert_eq!(store.recipient_policy, policy);
+            anyhow::Ok(())
+        })
     }
 
     #[test]

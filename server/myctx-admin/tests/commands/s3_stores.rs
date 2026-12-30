@@ -13,7 +13,7 @@ use myctx_admin::blobs::{
     render_keys_update_hint, run_gc_blobs_with_options, run_keys_drain_uploads,
     run_keys_rotate_gen_reencrypt_encrypted, run_migrate_blobs, run_verify_blobs_encrypted,
 };
-use myctx_age_keys::ParsedIdentities;
+use myctx_age_keys::{AgeIdentities, ClassicalKeys};
 use myctx_blobs::maintenance::{
     RecoverBlobFromStoreOptions, run_keys_init_encrypted, run_keys_rotate_gen_init_encrypted,
     run_recover_blob_from_store,
@@ -31,7 +31,6 @@ use myctx_test_server::fixtures::{
 };
 use myctx_test_stores::MockS3Server;
 use myctx_types::{BlobId, BlobRef, StoreId, StoreName};
-use secrecy::SecretString;
 use serde_json::json;
 use sqlx::Row as _;
 use sqlx::postgres::PgPoolOptions;
@@ -270,8 +269,7 @@ pub async fn s3_operations(env: &TestServer) -> Result<()> {
     let pub_rec = id_rec.to_public().to_string();
     let id_srv_str = id_srv.to_string().expose_secret().to_string();
     let id_rec_str = id_rec.to_string().expose_secret().to_string();
-    let id_srv_secret = SecretString::from(id_srv_str.clone());
-    let parsed_srv = ParsedIdentities::parse(&id_srv_str, false)?;
+    let parsed_srv = AgeIdentities::parse(&id_srv_str, ClassicalKeys::Refused)?;
 
     let b2_ak = "AKIAP3B2KEY";
     let b2_sk = "p3-b2-secret-key";
@@ -333,16 +331,14 @@ recipients = ["{pub_srv}", "{pub_rec}"]
             ep = mock_b2.endpoint(),
             bkt = mock_b2.bucket(),
         );
-        let b2_boot = Config::from_toml_for_encrypted_keys_init_with_env(
-            &b2_boot_toml,
-            &myb2_name,
-            |v| match v {
-                "MYCTX_STORE_MYB2_ACCESS_KEY_ID" => Some(b2_ak.to_string()),
-                "MYCTX_STORE_MYB2_SECRET_ACCESS_KEY" => Some(b2_sk.to_string()),
-                _ => None,
-            },
-            |_| Err(std::io::Error::new(std::io::ErrorKind::NotFound, "unused")),
-        )?;
+        let b2_boot =
+            Config::from_toml_for_encrypted_keys_init_with_env(&b2_boot_toml, &myb2_name, |v| {
+                match v {
+                    "MYCTX_STORE_MYB2_ACCESS_KEY_ID" => Some(b2_ak.to_string()),
+                    "MYCTX_STORE_MYB2_SECRET_ACCESS_KEY" => Some(b2_sk.to_string()),
+                    _ => None,
+                }
+            })?;
         let (b2_boot_store, b2_boot_creds) = b2_boot.target.clone().into_s3(&myb2_name)?;
         let qualify_client = S3Client::new(
             &stores::s3_connection(&b2_boot_store),
@@ -385,16 +381,14 @@ recipients = ["{pub_srv}", "{pub_rec}"]
             ep = mock_r2.endpoint(),
             bkt = mock_r2.bucket(),
         );
-        let r2_boot = Config::from_toml_for_encrypted_keys_init_with_env(
-            &r2_boot_toml,
-            &myr2_name,
-            |v| match v {
-                "MYCTX_STORE_MY_R2_ACCESS_KEY_ID" => Some(r2_ak.to_string()),
-                "MYCTX_STORE_MY_R2_SECRET_ACCESS_KEY" => Some(r2_sk.to_string()),
-                _ => None,
-            },
-            |_| Err(std::io::Error::new(std::io::ErrorKind::NotFound, "unused")),
-        )?;
+        let r2_boot =
+            Config::from_toml_for_encrypted_keys_init_with_env(&r2_boot_toml, &myr2_name, |v| {
+                match v {
+                    "MYCTX_STORE_MY_R2_ACCESS_KEY_ID" => Some(r2_ak.to_string()),
+                    "MYCTX_STORE_MY_R2_SECRET_ACCESS_KEY" => Some(r2_sk.to_string()),
+                    _ => None,
+                }
+            })?;
         let r2_gen1 =
             run_keys_init_encrypted(&stores::key_setup(&r2_boot), Some(&parsed_srv), false).await?;
         assert_eq!(r2_gen1.gen_id, 1);
@@ -420,7 +414,6 @@ recipients = ["{pub_srv}", "{pub_rec}"]
                 "MYCTX_STORE_MYB2_IDENTITIES" => Some(id_srv_str.clone()),
                 _ => None,
             },
-            |_| Err(std::io::Error::new(std::io::ErrorKind::NotFound, "unused")),
         )?;
         let b2_gen2 = run_keys_rotate_gen_init_encrypted(
             &stores::maintenance(&b2_cli_g1)?,
@@ -459,7 +452,6 @@ recipients = ["{pub_srv}", "{pub_rec}"]
                 "MYCTX_STORE_MYB2_IDENTITIES" => Some(id_srv_str.clone()),
                 _ => None,
             },
-            |_| Err(std::io::Error::new(std::io::ErrorKind::NotFound, "unused")),
         )?;
         let (b2_g12_store_cfg, b2_g12_creds) = b2_cli_g12_enc.target.clone().into_s3(&myb2_name)?;
         let b2_connection = stores::s3_connection(&b2_g12_store_cfg);
@@ -467,7 +459,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
             myb2_name.clone(),
             stores::s3_store(&b2_g12_store_cfg, &b2_cli_g12_enc.files)?,
             &stores::s3_credentials(&b2_g12_creds),
-            &id_srv_secret,
+            &parsed_srv,
         )
         .await?;
 
@@ -739,13 +731,12 @@ recipients = ["{pub_srv}", "{pub_rec}"]
                 "MYCTX_STORE_MYB2_IDENTITIES" => Some(id_srv_str.clone()),
                 _ => None,
             },
-            |_| Err(std::io::Error::new(std::io::ErrorKind::NotFound, "unused")),
         )?;
         let s3_b2_g123 = S3EncryptedBlobStore::open(
             myb2_name.clone(),
             stores::s3_store(&b2_cli_g123.store, &b2_cli_g123.files)?,
             &stores::s3_credentials(&b2_cli_g123.credentials),
-            &id_srv_secret,
+            &parsed_srv,
         )
         .await?;
 
@@ -972,14 +963,13 @@ recipients = ["{pub_srv}", "{pub_rec}"]
                 "MYCTX_STORE_MYB2_IDENTITIES" => Some(id_srv_str.clone()),
                 _ => None,
             },
-            |_| Err(std::io::Error::new(std::io::ErrorKind::NotFound, "unused")),
         )?;
         let (b2_g23_store_cfg, b2_g23_creds) = b2_cli_g23.target.clone().into_s3(&myb2_name)?;
         let s3_b2_g23 = S3EncryptedBlobStore::open(
             myb2_name.clone(),
             stores::s3_store(&b2_g23_store_cfg, &b2_cli_g23.files)?,
             &stores::s3_credentials(&b2_g23_creds),
-            &id_srv_secret,
+            &parsed_srv,
         )
         .await?;
         let enc_b2_g23 = EncryptedStore::S3(Arc::new(s3_b2_g23.clone()));
@@ -1008,21 +998,15 @@ recipients = ["{pub_srv}", "{pub_rec}"]
             anyhow::bail!("expected StoreV1");
         };
         let rec_dir = TestTempDir::new("p3-e2e-recover")?;
-        let rec_id_file = rec_dir.join("recovery.key");
-        fs::write(&rec_id_file, &id_rec_str)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            fs::set_permissions(&rec_id_file, fs::Permissions::from_mode(0o600))?;
-        }
         let rec_out = rec_dir.join("recovered-g3.pdf");
         let recovery = stores::maintenance(&b2_cli_g23)?;
+        let recovery_key = AgeIdentities::parse(&id_rec_str, ClassicalKeys::Refused)?;
         let rec_info = run_recover_blob_from_store(
             &recovery,
+            recovery_key.clone(),
             &RecoverBlobFromStoreOptions {
                 blob_id: g3_active_blob_id,
                 output_path: rec_out.clone(),
-                identity_override: Some(rec_id_file),
             },
         )
         .await?;
@@ -1040,10 +1024,10 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         assert!(
             run_recover_blob_from_store(
                 &recovery,
+                recovery_key,
                 &RecoverBlobFromStoreOptions {
                     blob_id: g3_active_blob_id,
                     output_path: rec_out.clone(),
-                    identity_override: None,
                 },
             )
             .await
@@ -1145,16 +1129,14 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         myb2_name.clone(),
         StoreSecrets {
             s3: Some(test_s3_credentials(b2_ak, b2_sk)),
-            identities: Some(id_srv_secret.clone()),
-            identities_path: None,
+            identities: Some(parsed_srv.clone()),
         },
     );
     store_secrets.insert(
         myr2_name.clone(),
         StoreSecrets {
             s3: Some(test_s3_credentials(r2_ak, r2_sk)),
-            identities: Some(id_srv_secret.clone()),
-            identities_path: None,
+            identities: Some(parsed_srv.clone()),
         },
     );
     let full_cfg = build_full_config(env, "myb2", true, &stores_toml, store_secrets.clone())?;
@@ -1421,7 +1403,6 @@ recipients = ["{pub_srv}"]
                 "MYCTX_STORE_MY_GC_SECRET_ACCESS_KEY" => Some(gc_sk.to_string()),
                 _ => None,
             },
-            |_| Err(std::io::Error::new(std::io::ErrorKind::NotFound, "unused")),
         )?;
         let gc_gen1 = run_keys_init_encrypted(&stores::key_setup(&gc_boot), Some(&parsed_srv), false).await?;
         let gc_store_block = TestStore {
@@ -1436,8 +1417,7 @@ recipients = ["{pub_srv}"]
             gc_name.clone(),
             StoreSecrets {
                 s3: Some(test_s3_credentials(gc_ak, gc_sk)),
-                identities: Some(id_srv_secret.clone()),
-                identities_path: None,
+                identities: Some(parsed_srv.clone()),
             },
         );
         let gc_cfg_writer =
@@ -1690,7 +1670,6 @@ default_store = "my_gc"
                 "MYCTX_STORE_MY_GC_SECRET_ACCESS_KEY" => Some(gc_sk.to_string()),
                 _ => None,
             },
-            |_| Err(std::io::Error::new(std::io::ErrorKind::NotFound, "unused")),
         )?;
         let uncfg_err = run_gc_blobs_with_options(
             &gc_missing_store_cfg,
@@ -1757,12 +1736,6 @@ default_store = "my_gc"
                     Some("/nonexistent/shared-unreadable.key".to_string())
                 }
                 _ => None,
-            },
-            |p| {
-                Err(std::io::Error::new(
-                    std::io::ErrorKind::PermissionDenied,
-                    format!("GC must never read file {p}"),
-                ))
             },
         )?;
         assert!(

@@ -11,7 +11,7 @@ use axum::{Router, body};
 use cookie::Cookie;
 use futures_util::FutureExt as _;
 use http::{StatusCode, header};
-use myctx_age_keys::ParsedIdentities;
+use myctx_age_keys::AgeIdentities;
 use myctx_blobs::{BlobStore, encode_hex_lower};
 use myctx_caller::Caller;
 use myctx_config::stores::open_registry;
@@ -20,21 +20,22 @@ use myctx_db::Keys;
 use myctx_db::db::DbPools;
 use myctx_db::tx::UserTx;
 use myctx_identity::db::{NewWebSession, create_web_session};
-use myctx_identity::{OAuthState, generate_random_token};
+use myctx_identity::{CsrfSecret, OAuthState, SessionToken};
 use myctx_plugin_host::PluginSyncEngine;
-use myctx_schema_tests::{TestDatabase, begin_role_tx, enroll_embeddings, isolated, store_blob};
-use myctx_sealing::{SealedKey, new_identity};
+use myctx_schema_tests::{
+    TestDatabase, begin_role_tx, enroll_embeddings, isolated, new_database_key, store_blob,
+};
 use myctx_server::options::{file_options, oauth_options, pool_options, sync_options};
 use myctx_server::{ServerComponents, build_app};
 use myctx_test_basics::TestTempDir;
 use myctx_transfers::FilesState;
 use myctx_types::{
     BlobPutResult, BlobRef, EffectiveScopes, EmbeddingProfile, FILE_EXTRACTOR_VERSION, RecordUuid,
-    SealedValue, StoreId, StoreName, TokenHash, UserId,
+    SealedValue, StoreId, StoreName, UserId,
 };
 use reqwest::redirect::Policy;
 use reqwest::{Client, Method, Response};
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::SecretString;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use sqlx::{Executor, PgConnection, PgPool};
@@ -204,19 +205,18 @@ pub async fn mint_web_cookie(
     issuer: &str,
     sub: &str,
 ) -> Result<String> {
-    let raw_tok = format!("lc_ws_{}", generate_random_token());
-    let token_hash = TokenHash::of(&raw_tok);
+    let token = SessionToken::generate();
     let now = jiff::Timestamp::now();
     create_web_session(
         pools,
         &NewWebSession {
             id: myctx_types::SessionUuid::now_v7(),
-            token_hash,
+            token_hash: token.hash(),
             user_id,
             identity_issuer: myctx_types::StoredOidcIssuer::try_new(issuer)?,
             identity_subject: myctx_types::OidcSubject::try_new(sub)?,
             upstream_sid: None,
-            csrf_secret: [7; 32],
+            csrf_secret: CsrfSecret::generate(),
             authenticated_at: now,
             eligibility_checked_at: now,
             last_seen_at: now,
@@ -227,7 +227,7 @@ pub async fn mint_web_cookie(
     )
     .await
     .map_err(|e| anyhow::anyhow!("failed creating e2e web session: {e:?}"))?;
-    Ok(format!("lc_session={raw_tok}"))
+    Ok(format!("lc_session={}", token.as_ref().expose()))
 }
 
 pub struct TestServer {
@@ -811,11 +811,8 @@ pub fn sha256_hex(data: &[u8]) -> String {
 pub fn test_s3_credentials(access_key: &str, secret_key: &str) -> S3Credentials {
     S3Credentials {
         access_key_id: SecretString::from(access_key),
-        access_key_id_path: None,
         secret_access_key: SecretString::from(secret_key),
-        secret_access_key_path: None,
         session_token: None,
-        session_token_path: None,
     }
 }
 
@@ -886,19 +883,14 @@ pub struct NewFile<'a> {
 }
 
 /// Give the database a key, and return the server key that opens it.
-pub async fn add_database_key(admin: &PgPool) -> Result<SecretString> {
-    let (private, server) = new_identity()?;
-    let (_, recovery) = new_identity()?;
-    let (key, _) = SealedKey::generate(
-        &[server, recovery],
-        &ParsedIdentities::parse(private.expose_secret(), false)?,
-    )?;
+pub async fn add_database_key(admin: &PgPool) -> Result<AgeIdentities> {
+    let (key, _, server_key) = new_database_key()?;
     sqlx::query("INSERT INTO mcp.database_key (sealed, proof) VALUES ($1, $2)")
         .bind(key.sealed)
         .bind(key.proof)
         .execute(admin)
         .await?;
-    Ok(private)
+    Ok(server_key)
 }
 
 /// What the database gets as the text and the encrypted text of a record.

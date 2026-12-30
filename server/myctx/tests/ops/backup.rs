@@ -12,7 +12,7 @@ use myctx_admin::blobs::{
     run_verify_blobs_encrypted,
 };
 use myctx_admin::database::connect;
-use myctx_age_keys::ParsedIdentities;
+use myctx_age_keys::{AgeIdentities, ClassicalKeys};
 use myctx_blobs::maintenance::{run_keys_init_encrypted, run_keys_rotate_gen_init_encrypted};
 use myctx_blobs::{BlobStore as _, LocalPlaintextBlobStore};
 use myctx_config::stores;
@@ -23,14 +23,9 @@ use myctx_test_server::fixtures::{
     StoredBlob, attach_stored_file, check_attachment, encryption_toml_block, sha256_hex,
 };
 use myctx_types::{StoreId, StoreName};
-use secrecy::SecretString;
 use uuid::Uuid;
 
-use super::cli::cli_with;
-
-fn no_file(_: &str) -> std::io::Result<String> {
-    Err(std::io::ErrorKind::NotFound.into())
-}
+use crate::cli::cli_with;
 
 // Uses the same PostgreSQL 18 programs as the service, after a change of the generation key and before `gc`.
 #[tokio::test]
@@ -44,7 +39,7 @@ async fn a_restored_backup_opens_all_files() -> Result<()> {
         let identity = age::pq::Identity::generate();
         let recipient = identity.to_public().to_string();
         let private = identity.to_string().expose_secret().to_owned();
-        let parsed = ParsedIdentities::parse(&private, false)?;
+        let parsed = AgeIdentities::parse(&private, ClassicalKeys::Refused)?;
 
         // An encrypted store with two generation keys, next to a readable one and one in S3.
         let encrypted = format!(
@@ -55,18 +50,14 @@ async fn a_restored_backup_opens_all_files() -> Result<()> {
         let load = |toml: &str| {
             let variable =
                 |v: &str| (v == "MYCTX_STORE_LOCAL_ENC_IDENTITIES").then(|| private.clone());
-            Config::from_toml_for_encrypted_cli_with_env(toml, &name, true, variable, no_file)
+            Config::from_toml_for_encrypted_cli_with_env(toml, &name, true, variable)
         };
         let new_store = format!(
             "{encrypted}\n[files.stores.local_enc.encryption]\nmode = \"encrypted\"\n\
              recipient_policy = \"pq-required\"\nrecipients = [\"{recipient}\"]\n"
         );
-        let new_store = Config::from_toml_for_encrypted_keys_init_with_env(
-            &new_store,
-            &name,
-            |_| None,
-            no_file,
-        )?;
+        let new_store =
+            Config::from_toml_for_encrypted_keys_init_with_env(&new_store, &name, |_| None)?;
         let first =
             run_keys_init_encrypted(&stores::key_setup(&new_store), Some(&parsed), false).await?;
         let generations = |active, all: &[(u32, &str)]| {
@@ -124,8 +115,8 @@ prefix = "prod"
             ),
         );
         let readable = LocalPlaintextBlobStore::open(dir.join("readable"))?;
-        let secret = SecretString::from(private.clone());
-        let store = stores::open_encrypted_store(&load(&toml)?, &secret).await?;
+        let identities = AgeIdentities::parse(&private, ClassicalKeys::Refused)?;
+        let store = stores::open_encrypted_store(&load(&toml)?, &identities).await?;
 
         let mut tx = begin_role_tx(&db.admin, "myctx_user", mom).await?;
         let document: Uuid =
@@ -209,9 +200,8 @@ prefix = "prod"
                 files,
                 target: EncryptedStoreCliTarget::Local(Box::new(local)),
                 identities: None,
-                identities_path: None,
             };
-            let store = stores::open_encrypted_store(&bundle, &secret).await?;
+            let store = stores::open_encrypted_store(&bundle, &identities).await?;
             let pool = connect(&restored_db.owner_url).await?;
             let options = VerifyBlobsOptions {
                 forbid_gen: Some(1),

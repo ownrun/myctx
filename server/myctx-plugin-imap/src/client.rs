@@ -8,10 +8,8 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use futures_util::TryStreamExt;
-use jiff::Timestamp;
 use jiff::civil::Date;
-use myctx_email::parse_rfc5322_header_preview;
-use myctx_outbound::{ResolveError, resolve_public_host};
+use myctx_net_guard::{ConnectError, Host, Port, connect_tcp};
 use myctx_plugin_api::{FIND_NEW_TIMEOUT, Failure, PluginError, Reason};
 use myctx_types::{
     BoxFuture, ImapFolder, ImapMessageFetchRef, ImapTlsMode, ImapUid, ImapUidValidity, MailLogin,
@@ -28,6 +26,7 @@ use crate::settings::ImapCursor;
 /// `async-imap` logs passwords and emails at trace level, so `log/max_level_debug` compiles that out.
 const _: () = assert!(!matches!(log::STATIC_MAX_LEVEL, log::LevelFilter::Trace));
 
+/// For all steps to a session together: the connection, TLS and the sign-in.
 const IMAP_CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 const IMAP_OP_TIMEOUT: Duration = Duration::from_secs(45);
 const IMAP_SESSION_TIMEOUT: Duration = FIND_NEW_TIMEOUT;
@@ -76,20 +75,13 @@ pub struct ImapSearchRequest {
     pub limit: usize,
 }
 
-/// Header-only preview for one message returned by `ImapTransport::search_messages`.
+/// One message with only its headers, returned by `ImapTransport::search_messages`.
 #[derive(Debug, Clone)]
 pub struct ImapSearchHit {
     pub uid: ImapUid,
-    pub from: String,
-    pub to: String,
-    pub subject: String,
-    pub date: Option<Timestamp>,
-    pub message_id: Option<String>,
-    pub in_reply_to: Option<String>,
-    pub references: Vec<String>,
+    pub raw_headers: Vec<u8>,
     pub size_bytes: u32,
     pub unseen: bool,
-    pub has_attachments: bool,
 }
 
 /// Result of an on-demand read-only IMAP search.
@@ -117,7 +109,7 @@ pub trait ImapTransport: Send + Sync {
         &'a self,
         cfg: &'a MailSettings,
         creds: &'a MailLogin,
-        allowed_private_hosts: &'a [String],
+        allowed_private_hosts: &'a [Host],
     ) -> BoxFuture<'a, Result<Vec<String>, PluginError>>;
 
     fn fetch_folder<'a>(
@@ -127,7 +119,7 @@ pub trait ImapTransport: Send + Sync {
         folder: &'a ImapFolder,
         cursor: Option<&'a ImapCursor>,
         max_message_bytes: usize,
-        allowed_private_hosts: &'a [String],
+        allowed_private_hosts: &'a [Host],
     ) -> BoxFuture<'a, Result<FolderFetchResult, PluginError>>;
 
     fn search_messages<'a>(
@@ -135,7 +127,7 @@ pub trait ImapTransport: Send + Sync {
         _cfg: &'a MailSettings,
         _creds: &'a MailLogin,
         _req: &'a ImapSearchRequest,
-        _allowed_private_hosts: &'a [String],
+        _allowed_private_hosts: &'a [Host],
     ) -> BoxFuture<'a, Result<ImapSearchResult, PluginError>> {
         Box::pin(async {
             Err(PluginError::Other(anyhow::anyhow!(
@@ -150,7 +142,7 @@ pub trait ImapTransport: Send + Sync {
         _creds: &'a MailLogin,
         _message: &'a ImapMessageFetchRef,
         _max_message_bytes: usize,
-        _allowed_private_hosts: &'a [String],
+        _allowed_private_hosts: &'a [Host],
     ) -> BoxFuture<'a, Result<FetchedSingleMessage, PluginError>> {
         Box::pin(async {
             Err(PluginError::Other(anyhow::anyhow!(
@@ -167,7 +159,7 @@ pub trait ImapTransport: Send + Sync {
         creds: &'a MailLogin,
         refs: &'a [ImapMessageFetchRef],
         max_message_bytes: usize,
-        allowed_private_hosts: &'a [String],
+        allowed_private_hosts: &'a [Host],
     ) -> BoxFuture<'a, Result<Vec<FetchedSingleMessage>, PluginError>> {
         Box::pin(async move {
             let mut out = Vec::with_capacity(refs.len());
@@ -198,7 +190,7 @@ impl ImapTransport for LiveImapTransport {
         &'a self,
         cfg: &'a MailSettings,
         creds: &'a MailLogin,
-        allowed_private_hosts: &'a [String],
+        allowed_private_hosts: &'a [Host],
     ) -> BoxFuture<'a, Result<Vec<String>, PluginError>> {
         Box::pin(async move {
             let mut session = connect_and_login(cfg, creds, allowed_private_hosts)
@@ -254,7 +246,7 @@ impl ImapTransport for LiveImapTransport {
         folder: &'a ImapFolder,
         cursor: Option<&'a ImapCursor>,
         max_message_bytes: usize,
-        allowed_private_hosts: &'a [String],
+        allowed_private_hosts: &'a [Host],
     ) -> BoxFuture<'a, Result<FolderFetchResult, PluginError>> {
         Box::pin(async move {
             let session_deadline = TokioInstant::now() + IMAP_SESSION_TIMEOUT;
@@ -286,7 +278,7 @@ impl ImapTransport for LiveImapTransport {
         cfg: &'a MailSettings,
         creds: &'a MailLogin,
         req: &'a ImapSearchRequest,
-        allowed_private_hosts: &'a [String],
+        allowed_private_hosts: &'a [Host],
     ) -> BoxFuture<'a, Result<ImapSearchResult, PluginError>> {
         Box::pin(async move {
             let folder = match &req.folder {
@@ -398,7 +390,7 @@ impl ImapTransport for LiveImapTransport {
         creds: &'a MailLogin,
         message: &'a ImapMessageFetchRef,
         max_message_bytes: usize,
-        allowed_private_hosts: &'a [String],
+        allowed_private_hosts: &'a [Host],
     ) -> BoxFuture<'a, Result<FetchedSingleMessage, PluginError>> {
         Box::pin(async move {
             let uid = message.uid;
@@ -424,7 +416,7 @@ impl ImapTransport for LiveImapTransport {
         creds: &'a MailLogin,
         refs: &'a [ImapMessageFetchRef],
         max_message_bytes: usize,
-        allowed_private_hosts: &'a [String],
+        allowed_private_hosts: &'a [Host],
     ) -> BoxFuture<'a, Result<Vec<FetchedSingleMessage>, PluginError>> {
         Box::pin(async move {
             fetch_messages_by_uid_inner(
@@ -449,7 +441,7 @@ fn search_hits(fetches: &[async_imap::types::Fetch], wanted: &[ImapUid]) -> Vec<
         .iter()
         .filter_map(|f| {
             let uid = f.uid.and_then(ImapUid::new)?;
-            let preview = parse_rfc5322_header_preview(f.header()?);
+            let raw_headers = f.header()?;
             if !wanted.contains(&uid) || !seen_uids.insert(uid) {
                 return None;
             }
@@ -458,16 +450,9 @@ fn search_hits(fetches: &[async_imap::types::Fetch], wanted: &[ImapUid]) -> Vec<
                 .any(|fl| matches!(fl, async_imap::types::Flag::Seen));
             Some(ImapSearchHit {
                 uid,
-                from: preview.from,
-                to: preview.to,
-                subject: preview.subject,
-                date: preview.date,
-                message_id: preview.message_id,
-                in_reply_to: preview.in_reply_to,
-                references: preview.references,
+                raw_headers: raw_headers.to_vec(),
                 size_bytes: f.size.unwrap_or(0),
                 unseen: !is_seen,
-                has_attachments: preview.has_attachments,
             })
         })
         .collect();
@@ -499,7 +484,7 @@ async fn logout_best_effort<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debu
 async fn connect_and_login_app(
     cfg: &MailSettings,
     creds: &MailLogin,
-    allowed_private_hosts: &[String],
+    allowed_private_hosts: &[Host],
 ) -> Result<ImapSession, PluginError> {
     connect_and_login(cfg, creds, allowed_private_hosts)
         .await
@@ -840,7 +825,7 @@ async fn fetch_messages_by_uid_inner(
     creds: &MailLogin,
     refs: &[ImapMessageFetchRef],
     max_message_bytes: usize,
-    allowed_private_hosts: &[String],
+    allowed_private_hosts: &[Host],
     enforce_batch_budget: bool,
 ) -> Result<Vec<FetchedSingleMessage>, PluginError> {
     if refs.is_empty() {
@@ -1278,14 +1263,16 @@ fn failure(reason: Reason, error: impl Into<anyhow::Error>) -> Failure {
     }
 }
 
-/// One step on the way to a session. `reason` is for a server that answers in time, but not with a yes.
+/// One step on the way to a session. `deadline` is the same for all of them. `reason` is for a server that answers in
+/// time, but not with a yes.
 async fn step<T, E: Into<anyhow::Error>>(
+    deadline: TokioInstant,
     reason: Reason,
     name: &str,
     failed: String,
     work: impl Future<Output = Result<T, E>>,
 ) -> Result<T, Failure> {
-    timeout(IMAP_CONNECT_TIMEOUT, work)
+    timeout_at(deadline, work)
         .await
         .map_err(|elapsed| {
             failure(
@@ -1299,41 +1286,34 @@ async fn step<T, E: Into<anyhow::Error>>(
 async fn connect_and_login(
     cfg: &MailSettings,
     creds: &MailLogin,
-    allowed_private_hosts: &[String],
+    allowed_private_hosts: &[Host],
 ) -> Result<ImapSession, Failure> {
-    let addrs = resolve_public_host(
-        &cfg.host,
-        cfg.port,
-        allowed_private_hosts,
-        IMAP_CONNECT_TIMEOUT,
-    )
-    .await
-    .map_err(|error| {
-        let reason = if matches!(error, ResolveError::TimedOut(_)) {
-            Reason::TimedOut
-        } else {
-            Reason::Other
-        };
-        failure(reason, error)
-    })?;
+    let deadline = TokioInstant::now() + IMAP_CONNECT_TIMEOUT;
+    let host: Host = cfg
+        .host
+        .parse()
+        .map_err(|error| failure(Reason::Other, error))?;
+    let port = Port::try_new(cfg.port).map_err(|error| failure(Reason::Other, error))?;
     let tls_connector = build_tls_connector().map_err(|error| failure(Reason::Tls, error))?;
-    let server_name = ServerName::try_from(cfg.host.clone())
-        .with_context(|| format!("invalid TLS server name {:?}", cfg.host))
+    let server_name = ServerName::try_from(host.to_string())
+        .with_context(|| format!("invalid TLS server name {host}"))
         .map_err(|error| failure(Reason::Tls, error))?;
 
-    let name = format!("TCP connect to {}:{}", cfg.host, cfg.port);
-    let tcp = step(
-        Reason::Other,
-        &name,
-        format!("{name} failed"),
-        TcpStream::connect(&addrs[..]),
-    )
-    .await?;
+    let tcp = connect_tcp(&host, port, allowed_private_hosts, IMAP_CONNECT_TIMEOUT)
+        .await
+        .map_err(|error| {
+            let reason = match error {
+                ConnectError::TimedOut(_) => Reason::TimedOut,
+                _ => Reason::Other,
+            };
+            failure(reason, error)
+        })?;
 
     let client = match cfg.tls_mode {
         ImapTlsMode::Implicit => {
             let name = format!("TLS handshake with {}", cfg.host);
             let tls_stream = step(
+                deadline,
                 Reason::Tls,
                 &name,
                 format!("{name} failed"),
@@ -1347,6 +1327,7 @@ async fn connect_and_login(
             ));
             let name = "IMAP greeting";
             let greeting = step(
+                deadline,
                 Reason::Other,
                 name,
                 format!("{name} read failed"),
@@ -1361,6 +1342,7 @@ async fn connect_and_login(
             let mut plain_client = async_imap::Client::new(BoundedStream::new(tcp, 64 * 1024));
             let name = "IMAP STARTTLS greeting";
             let greeting = step(
+                deadline,
                 Reason::Tls,
                 name,
                 format!("{name} read failed"),
@@ -1371,6 +1353,7 @@ async fn connect_and_login(
                 .map_err(|error| failure(Reason::Tls, error))?;
 
             step(
+                deadline,
                 Reason::Tls,
                 "IMAP STARTTLS command",
                 "IMAP server rejected STARTTLS upgrade".into(),
@@ -1381,6 +1364,7 @@ async fn connect_and_login(
             let plain_tcp = plain_client.into_inner().inner;
             let name = format!("STARTTLS handshake with {}", cfg.host);
             let tls_stream = step(
+                deadline,
                 Reason::Tls,
                 &name,
                 format!("{name} failed"),
@@ -1392,9 +1376,9 @@ async fn connect_and_login(
         }
     };
 
-    timeout(
-        IMAP_CONNECT_TIMEOUT,
-        client.login(&creds.username, &creds.password),
+    timeout_at(
+        deadline,
+        client.login(&creds.username, creds.password.as_ref().expose()),
     )
     .await
     .context("IMAP LOGIN timed out")
@@ -1402,7 +1386,7 @@ async fn connect_and_login(
     .map_err(|(err, _client)| {
         failure(
             Reason::LoginRefused,
-            login_refused(&err.to_string(), &creds.password),
+            login_refused(&err.to_string(), creds.password.as_ref().expose()),
         )
     })
 }
@@ -1438,6 +1422,7 @@ fn build_tls_connector() -> Result<TlsConnector> {
 
 #[cfg(test)]
 mod tests {
+    use myctx_types::MailPassword;
     use rstest::rstest;
 
     use super::*;
@@ -1455,12 +1440,50 @@ mod tests {
         Ok(())
     }
 
+    /// The TLS name must not have the brackets. Nothing listens on the port, so the connection fails after that.
+    #[tokio::test]
+    async fn an_ipv6_host_can_have_brackets() -> anyhow::Result<()> {
+        let cfg: MailSettings = serde_json::from_str(r#"{"host":"[::1]","port":1}"#)?;
+        let creds = MailLogin {
+            username: "alice".into(),
+            password: MailPassword::new("test".into()),
+        };
+        let Err(err) = connect_and_login(&cfg, &creds, &["::1".parse()?]).await else {
+            anyhow::bail!("nothing listens there");
+        };
+        assert!(
+            matches!(err.error.downcast_ref(), Some(ConnectError::Tcp { .. })),
+            "{err}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn all_steps_share_one_time_limit() -> anyhow::Result<()> {
+        let start = TokioInstant::now();
+        let deadline = start + IMAP_CONNECT_TIMEOUT;
+        let slow = async {
+            tokio::time::sleep(IMAP_CONNECT_TIMEOUT / 2).await;
+            anyhow::Ok(())
+        };
+        let answered = step(deadline, Reason::Tls, "greeting", String::new(), slow).await;
+        assert!(answered.is_ok());
+        let silent = std::future::pending::<anyhow::Result<()>>();
+        let Err(late) = step(deadline, Reason::Tls, "sign-in", String::new(), silent).await else {
+            anyhow::bail!("nobody answers");
+        };
+        assert!(matches!(late.reason, Reason::TimedOut));
+        assert_eq!(late.to_string(), "sign-in timed out");
+        assert_eq!(start.elapsed().as_secs(), IMAP_CONNECT_TIMEOUT.as_secs());
+        Ok(())
+    }
+
     #[tokio::test]
     async fn connect_refuses_private_hosts() -> anyhow::Result<()> {
         let cfg: MailSettings = serde_json::from_str(r#"{"host":"localhost"}"#)?;
         let creds = MailLogin {
             username: "alice".into(),
-            password: "test".into(),
+            password: MailPassword::new("test".into()),
         };
         let Err(err) = connect_and_login(&cfg, &creds, &[]).await else {
             anyhow::bail!("localhost must be refused when not allowlisted");
@@ -1856,11 +1879,13 @@ mod tests {
             uid_fetch_bounded_app(&mut session, &set, SEARCH_FIELDS, 2, 20, label, deadline)
                 .await?;
         let hits = search_hits(&headers, &uids);
+        let subject = |raw: &[u8]| myctx_email::Headers::parse(raw).subject;
         let listed: Vec<_> = hits
             .iter()
-            .map(|hit| (hit.uid.get(), hit.subject.as_str()))
+            .map(|hit| (hit.uid.get(), subject(&hit.raw_headers)))
             .collect();
-        assert_eq!(listed, [(2, "Hi"), (1, "Hi")]);
+        let hi = Some("Hi".to_owned());
+        assert_eq!(listed, [(2, hi.clone()), (1, hi)]);
 
         let groups = vec![(
             ImapFolder::try_new("INBOX")?,

@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use myctx_age_keys::{AgeRecipient, ParsedIdentities};
+use myctx_age_keys::{AgeIdentities, AgeRecipient, ClassicalKeys};
 use myctx_blobs::maintenance::{
     KeysInitOutcome, RecoverBlobFromStoreOptions, RecoverBlobOfflineOptions,
     run_keys_init_encrypted, run_keys_init_recover_existing, run_keys_inspect,
@@ -21,17 +21,13 @@ use myctx_test_stores::{
     test_s3_store_options,
 };
 use myctx_types::{BlobId, BlobRef, StoreId, StoreName};
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::ExposeSecret as _;
 
-fn write_0600_key(dir: &Path, filename: &str, id: &age::pq::Identity) -> Result<PathBuf> {
-    let path = dir.join(filename);
-    fs::write(&path, id.to_string().expose_secret())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
-    }
-    Ok(path)
+fn parsed(id: &age::pq::Identity) -> Result<AgeIdentities> {
+    Ok(AgeIdentities::parse(
+        id.to_string().expose_secret(),
+        ClassicalKeys::Refused,
+    )?)
 }
 
 fn recipient(id: &age::pq::Identity) -> Result<AgeRecipient> {
@@ -72,11 +68,7 @@ fn new_local_store(blob_dir: &Path, key: &AgeRecipient) -> Result<KeySetupOption
     new_store("local_enc", KeyLocation::Local { blob_dir }, key)
 }
 
-fn s3_store(
-    mock: &MockS3Server,
-    encryption: EncryptionOptions,
-    identities: Option<&str>,
-) -> Result<MaintenanceOptions> {
+fn s3_store(mock: &MockS3Server, encryption: EncryptionOptions) -> Result<MaintenanceOptions> {
     let connection = test_s3_connection(&mock.endpoint(), mock.bucket(), "prod")?;
     Ok(MaintenanceOptions {
         store_name: StoreName::parse_strict("myb2")?,
@@ -84,15 +76,10 @@ fn s3_store(
             store: Box::new(test_s3_store_options(connection, encryption)),
             credentials: test_s3_credentials("AKIAUNIT", "secretunit"),
         },
-        identities: identities.map(SecretString::from),
     })
 }
 
-fn local_store(
-    blob_dir: &Path,
-    encryption: EncryptionOptions,
-    identities: Option<&str>,
-) -> Result<MaintenanceOptions> {
+fn local_store(blob_dir: &Path, encryption: EncryptionOptions) -> Result<MaintenanceOptions> {
     Ok(MaintenanceOptions {
         store_name: StoreName::parse_strict("local_enc")?,
         store: EncryptedStoreOptions::Local(Box::new(LocalEncryptedOptions {
@@ -100,7 +87,6 @@ fn local_store(
             encryption,
             upload_cutoff_bytes: 1024 * 1024,
         })),
-        identities: identities.map(SecretString::from),
     })
 }
 
@@ -108,18 +94,18 @@ async fn open_store(options: &MaintenanceOptions, identities: &str) -> Result<En
     EncryptedStore::open(
         options.store_name.clone(),
         options.store.clone(),
-        &SecretString::from(identities),
+        &AgeIdentities::parse(identities, ClassicalKeys::Refused)?,
     )
     .await
 }
 
 #[cfg(unix)]
 struct TestLocalEncFixture {
-    base: TestTempDir,
+    _base: TestTempDir,
     enc_dir: PathBuf,
     store_name: StoreName,
     key1: AgeRecipient,
-    id1_file: PathBuf,
+    id1: AgeIdentities,
     init: KeysInitOutcome,
 }
 
@@ -130,16 +116,15 @@ impl TestLocalEncFixture {
         let enc_dir = base.join("enc");
         let id1 = age::pq::Identity::generate();
         let key1 = recipient(&id1)?;
-        let id1_file = write_0600_key(base.path(), "id1.key", &id1)?;
-        let parsed_id1 = ParsedIdentities::from_file(&id1_file, false)?;
+        let id1 = parsed(&id1)?;
         let boot = new_local_store(&enc_dir, &key1)?;
-        let init = run_keys_init_encrypted(&boot, Some(&parsed_id1), false).await?;
+        let init = run_keys_init_encrypted(&boot, Some(&id1), false).await?;
         Ok(Self {
-            base,
+            _base: base,
             enc_dir,
             store_name: boot.store_name,
             key1,
-            id1_file,
+            id1,
             init,
         })
     }
@@ -148,7 +133,7 @@ impl TestLocalEncFixture {
     fn generation_1(&self, recipients: &[&AgeRecipient]) -> Result<MaintenanceOptions> {
         let commitments = [&self.init.commitment];
         let encryption = test_encryption_options(self.init.store_id, &commitments, recipients);
-        local_store(&self.enc_dir, encryption, None)
+        local_store(&self.enc_dir, encryption)
     }
 }
 
@@ -167,21 +152,22 @@ fn recover_blob_offline_refuses_existing_output_and_writes_0600_atomically() -> 
     let (blob_ct, _sha) = encrypt_lcb2_bytes(plaintext, store_id, 1, &kek, blob_id)?;
 
     let key_file = dir.join("gen-1.age");
-    let id_file = write_0600_key(dir.path(), "recovery.key", &id)?;
     let input_file = dir.join("blob.lcb2");
     let output_file = dir.join("recovered.bin");
     fs::write(&key_file, &key_ct)?;
     fs::write(&input_file, &blob_ct)?;
 
     // 1. `--output == --input` MUST fail and preserve `--input` untouched!
-    let same_err = run_recover_blob_offline(&RecoverBlobOfflineOptions {
-        key_file: key_file.clone(),
-        identity_file: id_file.clone(),
-        store_id,
-        blob_id,
-        input_path: input_file.clone(),
-        output_path: input_file.clone(),
-    });
+    let same_err = run_recover_blob_offline(
+        &RecoverBlobOfflineOptions {
+            key_file: key_file.clone(),
+            store_id,
+            blob_id,
+            input_path: input_file.clone(),
+            output_path: input_file.clone(),
+        },
+        parsed(&id)?,
+    );
     assert!(same_err.is_err());
     assert_eq!(fs::read(&input_file)?, blob_ct);
 
@@ -190,14 +176,16 @@ fn recover_blob_offline_refuses_existing_output_and_writes_0600_atomically() -> 
     let mut bad_ct = blob_ct;
     bad_ct[5] ^= 0xFF;
     fs::write(&bad_input, &bad_ct)?;
-    let bad_res = run_recover_blob_offline(&RecoverBlobOfflineOptions {
-        key_file: key_file.clone(),
-        identity_file: id_file.clone(),
-        store_id,
-        blob_id,
-        input_path: bad_input,
-        output_path: output_file.clone(),
-    });
+    let bad_res = run_recover_blob_offline(
+        &RecoverBlobOfflineOptions {
+            key_file: key_file.clone(),
+            store_id,
+            blob_id,
+            input_path: bad_input,
+            output_path: output_file.clone(),
+        },
+        parsed(&id)?,
+    );
     assert!(bad_res.is_err());
     assert!(!output_file.exists());
     let leftover_partials: Vec<_> = fs::read_dir(dir.path())?
@@ -207,14 +195,16 @@ fn recover_blob_offline_refuses_existing_output_and_writes_0600_atomically() -> 
     assert!(leftover_partials.is_empty());
 
     // 3. Valid recovery writes exact plaintext with mode 0600 on Unix!
-    let info = run_recover_blob_offline(&RecoverBlobOfflineOptions {
-        key_file,
-        identity_file: id_file,
-        store_id,
-        blob_id,
-        input_path: input_file,
-        output_path: output_file.clone(),
-    })?;
+    let info = run_recover_blob_offline(
+        &RecoverBlobOfflineOptions {
+            key_file,
+            store_id,
+            blob_id,
+            input_path: input_file,
+            output_path: output_file.clone(),
+        },
+        parsed(&id)?,
+    )?;
     assert_eq!(info.plaintext_len, plaintext.len() as u64);
     assert_eq!(fs::read(&output_file)?, plaintext);
     #[cfg(unix)]
@@ -233,7 +223,7 @@ async fn keys_rewrap_roundtrip_check_blocks_wrong_recipient_and_escape_hatch_all
     let id1 = age::pq::Identity::generate();
     let id_unrelated = age::pq::Identity::generate();
     let id1_str = id1.to_string().expose_secret().to_string();
-    let parsed_id1 = ParsedIdentities::parse(&id1_str, false)?;
+    let parsed_id1 = AgeIdentities::parse(&id1_str, ClassicalKeys::Refused)?;
 
     let bootstrap = new_s3_store(&mock, &recipient(&id1)?)?;
     let init = run_keys_init_encrypted(&bootstrap, Some(&parsed_id1), false).await?;
@@ -265,13 +255,12 @@ async fn keys_rewrap_roundtrip_check_blocks_wrong_recipient_and_escape_hatch_all
             &[&init.commitment],
             &[&recipient(&id_unrelated)?],
         ),
-        Some(&id1_str),
     )?;
     let before_bytes = mock
         .get_raw_object("prod/keys/gen-1.age")
         .context("missing gen-1.age")?;
     assert!(
-        run_keys_rewrap_encrypted(&cli_bundle, None, None, None, false)
+        run_keys_rewrap_encrypted(&cli_bundle, None, &parsed_id1, None, false)
             .await
             .is_err(),
         "rewrap must fail closed when loaded identities cannot decrypt new recipients"
@@ -283,10 +272,12 @@ async fn keys_rewrap_roundtrip_check_blocks_wrong_recipient_and_escape_hatch_all
     );
 
     // With `--skip-roundtrip-check` escape hatch, rewrap succeeds and `id_unrelated` can open it.
-    let out = run_keys_rewrap_encrypted(&cli_bundle, None, None, None, true).await?;
+    let out = run_keys_rewrap_encrypted(&cli_bundle, None, &parsed_id1, None, true).await?;
     assert_eq!(out.rewrapped.len(), 1);
-    let parsed_unrelated =
-        ParsedIdentities::parse(id_unrelated.to_string().expose_secret(), false)?;
+    let parsed_unrelated = AgeIdentities::parse(
+        id_unrelated.to_string().expose_secret(),
+        ClassicalKeys::Refused,
+    )?;
     let after_bytes = mock
         .get_raw_object("prod/keys/gen-1.age")
         .context("missing rewrapped gen-1.age")?;
@@ -308,7 +299,7 @@ async fn keys_rotate_gen_init_honors_min_next_gen_and_rejects_noncanonical_key_n
 
     let id1 = age::pq::Identity::generate();
     let key1 = recipient(&id1)?;
-    let parsed_id1 = ParsedIdentities::parse(id1.to_string().expose_secret(), false)?;
+    let parsed_id1 = AgeIdentities::parse(id1.to_string().expose_secret(), ClassicalKeys::Refused)?;
 
     let boot = new_s3_store(&mock, &key1)?;
     let init = run_keys_init_encrypted(&boot, Some(&parsed_id1), false).await?;
@@ -320,7 +311,7 @@ async fn keys_rotate_gen_init_honors_min_next_gen_and_rejects_noncanonical_key_n
         min_next_gen: 3,
         ..test_encryption_options(init.store_id, &[&init.commitment], &[&key1])
     };
-    let bundle = s3_store(&mock, encryption, None)?;
+    let bundle = s3_store(&mock, encryption)?;
     let out = run_keys_rotate_gen_init_encrypted(&bundle, Some(&parsed_id1)).await?;
     assert_eq!(out.gen_id, 5);
     assert_eq!(out.min_next_gen, 6);
@@ -345,13 +336,12 @@ async fn local_keys_rotate_gen_init_fails_closed_on_non_regular_canonical_key_en
     use std::os::unix::fs::symlink;
 
     let fx = TestLocalEncFixture::init_new("lc-rotate-local-nonreg").await?;
-    let parsed_id1 = ParsedIdentities::from_file(&fx.id1_file, false)?;
     let bundle = fx.generation_1(&[&fx.key1])?;
 
     // 1. Directory named `gen-9.age` inside `keys/` MUST fail rotation closed (never skipped).
     let dir_entry = fx.enc_dir.join("keys/gen-9.age");
     fs::create_dir(&dir_entry)?;
-    let Err(dir_err) = run_keys_rotate_gen_init_encrypted(&bundle, Some(&parsed_id1)).await else {
+    let Err(dir_err) = run_keys_rotate_gen_init_encrypted(&bundle, Some(&fx.id1)).await else {
         anyhow::bail!("rotate-gen --init-only must fail closed when keys/gen-9.age is a directory");
     };
     assert!(
@@ -367,7 +357,7 @@ async fn local_keys_rotate_gen_init_fails_closed_on_non_regular_canonical_key_en
     // 2. Symlink named `gen-9.age` (even dangling) inside `keys/` MUST also fail closed.
     let sym_entry = fx.enc_dir.join("keys/gen-9.age");
     symlink("/nonexistent/gen-9.age", &sym_entry)?;
-    let Err(sym_err) = run_keys_rotate_gen_init_encrypted(&bundle, Some(&parsed_id1)).await else {
+    let Err(sym_err) = run_keys_rotate_gen_init_encrypted(&bundle, Some(&fx.id1)).await else {
         anyhow::bail!("rotate-gen --init-only must fail closed when keys/gen-9.age is a symlink");
     };
     assert!(
@@ -381,7 +371,7 @@ async fn local_keys_rotate_gen_init_fails_closed_on_non_regular_canonical_key_en
     fs::remove_file(&sym_entry)?;
 
     // 3. Removing the bogus entry allows normal rotation to mint `gen-2.age`.
-    let out = run_keys_rotate_gen_init_encrypted(&bundle, Some(&parsed_id1)).await?;
+    let out = run_keys_rotate_gen_init_encrypted(&bundle, Some(&fx.id1)).await?;
     assert_eq!(out.gen_id, 2);
     assert_eq!(out.min_next_gen, 3);
     assert!(fx.enc_dir.join("keys/gen-2.age").is_file());
@@ -396,7 +386,7 @@ async fn recover_blob_from_s3_streams_verifies_0600_and_refuses_clobber() -> Res
     let id1 = age::pq::Identity::generate();
     let key1 = recipient(&id1)?;
     let id1_str = id1.to_string().expose_secret().to_string();
-    let parsed_id1 = ParsedIdentities::parse(&id1_str, false)?;
+    let parsed_id1 = AgeIdentities::parse(&id1_str, ClassicalKeys::Refused)?;
 
     let boot = new_s3_store(&mock, &key1)?;
     let init = run_keys_init_encrypted(&boot, Some(&parsed_id1), false).await?;
@@ -404,7 +394,6 @@ async fn recover_blob_from_s3_streams_verifies_0600_and_refuses_clobber() -> Res
     let bundle = s3_store(
         &mock,
         test_encryption_options(init.store_id, &[&init.commitment], &[&key1]),
-        Some(&id1_str),
     )?;
 
     let store = open_store(&bundle, &id1_str).await?;
@@ -419,10 +408,10 @@ async fn recover_blob_from_s3_streams_verifies_0600_and_refuses_clobber() -> Res
     let out_path = dir.join("recovered-s3.bin");
     let info = run_recover_blob_from_store(
         &bundle,
+        AgeIdentities::parse(&id1_str, ClassicalKeys::Refused)?,
         &RecoverBlobFromStoreOptions {
             blob_id,
             output_path: out_path.clone(),
-            identity_override: None,
         },
     )
     .await?;
@@ -443,10 +432,10 @@ async fn recover_blob_from_s3_streams_verifies_0600_and_refuses_clobber() -> Res
     assert!(
         run_recover_blob_from_store(
             &bundle,
+            AgeIdentities::parse(&id1_str, ClassicalKeys::Refused)?,
             &RecoverBlobFromStoreOptions {
                 blob_id,
                 output_path: out_path,
-                identity_override: None,
             },
         )
         .await
@@ -459,7 +448,6 @@ async fn recover_blob_from_s3_streams_verifies_0600_and_refuses_clobber() -> Res
 #[tokio::test]
 async fn local_encrypted_keys_init_interrupted_recovery_and_inspect() -> Result<()> {
     let fx = TestLocalEncFixture::init_new("lc-local-init-rec").await?;
-    let parsed_id1 = ParsedIdentities::from_file(&fx.id1_file, false)?;
     let boot = new_local_store(&fx.enc_dir, &fx.key1)?;
 
     // 1. Clean `keys init` on LocalEncrypted creates gen-1.age + .myctx-store
@@ -470,14 +458,14 @@ async fn local_encrypted_keys_init_interrupted_recovery_and_inspect() -> Result<
     assert!(fx.enc_dir.join("keys/gen-1.age").is_file());
 
     // 2. Re-running `keys init` MUST fail closed EVEN WITH `force == true`!
-    let reinit_err = run_keys_init_encrypted(&boot, Some(&parsed_id1), true).await;
+    let reinit_err = run_keys_init_encrypted(&boot, Some(&fx.id1), true).await;
     assert!(
         reinit_err.is_err(),
         "local keys init must NEVER overwrite existing initialized root even with --force"
     );
 
     // 3. `keys inspect` is strictly read-only and matches `init` store_id & commitment
-    let inspected = run_keys_inspect(&boot, 1, &fx.id1_file).await?;
+    let inspected = run_keys_inspect(&boot, 1, &fx.id1).await?;
     assert_eq!(inspected.store_id, fx.init.store_id);
     assert_eq!(inspected.commitment, fx.init.commitment);
     assert!(inspected.marker_present);
@@ -489,21 +477,21 @@ async fn local_encrypted_keys_init_interrupted_recovery_and_inspect() -> Result<
     // 4. Simulate interrupted init (crash between committing keys/gen-1.age and .myctx-store)
     fs::remove_file(fx.enc_dir.join(".myctx-store"))?;
     assert!(
-        run_keys_init_encrypted(&boot, Some(&parsed_id1), false)
+        run_keys_init_encrypted(&boot, Some(&fx.id1), false)
             .await
             .is_err(),
         "normal keys init must refuse when keys/gen-1.age exists without marker"
     );
 
     // `keys init --recover-existing --identity` restores missing .myctx-store
-    let recovered = run_keys_init_recover_existing(&boot, &fx.id1_file).await?;
+    let recovered = run_keys_init_recover_existing(&boot, &fx.id1).await?;
     assert!(recovered.marker_created);
     assert_eq!(recovered.store_id, fx.init.store_id);
     assert_eq!(recovered.commitment, fx.init.commitment);
     assert!(fx.enc_dir.join(".myctx-store").is_file());
 
     // Re-running `--recover-existing` on already-complete root succeeds with marker_created=false
-    let recovered_again = run_keys_init_recover_existing(&boot, &fx.id1_file).await?;
+    let recovered_again = run_keys_init_recover_existing(&boot, &fx.id1).await?;
     assert!(!recovered_again.marker_created);
     assert_eq!(recovered_again.store_id, fx.init.store_id);
     assert_eq!(recovered_again.commitment, fx.init.commitment);
@@ -519,14 +507,11 @@ async fn local_encrypted_keys_rewrap_verify_identity_and_rotate_gen_init() -> Re
     let id2 = age::pq::Identity::generate();
     let id_unrelated = age::pq::Identity::generate();
     let key2 = recipient(&id2)?;
-    let id2_file = write_0600_key(fx.base.path(), "id2.key", &id2)?;
-    let id_unrel_file = write_0600_key(fx.base.path(), "id_unrelated.key", &id_unrelated)?;
-    let parsed_id1 = ParsedIdentities::from_file(&fx.id1_file, false)?;
-    let parsed_id2 = ParsedIdentities::from_file(&id2_file, false)?;
+    let parsed_id2 = parsed(&id2)?;
 
     // Mint gen 2 via `rotate-gen --init-only`
     let g1_bundle = fx.generation_1(&[&fx.key1])?;
-    let g2 = run_keys_rotate_gen_init_encrypted(&g1_bundle, Some(&parsed_id1)).await?;
+    let g2 = run_keys_rotate_gen_init_encrypted(&g1_bundle, Some(&fx.id1)).await?;
     assert_eq!(g2.gen_id, 2);
     assert_eq!(g2.min_next_gen, 3);
     assert!(g2.roundtrip_verified);
@@ -536,7 +521,7 @@ async fn local_encrypted_keys_rewrap_verify_identity_and_rotate_gen_init() -> Re
     fs::write(&bad_key, b"ambiguous")?;
     fs::set_permissions(&bad_key, fs::Permissions::from_mode(0o600))?;
     assert!(
-        run_keys_rotate_gen_init_encrypted(&g1_bundle, Some(&parsed_id1))
+        run_keys_rotate_gen_init_encrypted(&g1_bundle, Some(&fx.id1))
             .await
             .is_err(),
         "non-canonical gen-07.age in local keys/ must fail closed"
@@ -550,7 +535,7 @@ async fn local_encrypted_keys_rewrap_verify_identity_and_rotate_gen_init() -> Re
             active_gen: 2,
             ..test_encryption_options(fx.init.store_id, &commitments, recipients)
         };
-        local_store(&fx.enc_dir, encryption, None)
+        local_store(&fx.enc_dir, encryption)
     };
     let staged_bundle = staged(&[&fx.key1, &key2])?;
 
@@ -561,8 +546,8 @@ async fn local_encrypted_keys_rewrap_verify_identity_and_rotate_gen_init() -> Re
         run_keys_rewrap_encrypted(
             &staged_bundle,
             None,
-            Some(&fx.id1_file),
-            Some(&id_unrel_file),
+            &fx.id1,
+            Some(&parsed(&id_unrelated)?),
             false,
         )
         .await
@@ -576,26 +561,14 @@ async fn local_encrypted_keys_rewrap_verify_identity_and_rotate_gen_init() -> Re
     );
 
     // Passing `--verify-identity id2` succeeds across BOTH generations
-    let out_step1 = run_keys_rewrap_encrypted(
-        &staged_bundle,
-        None,
-        Some(&fx.id1_file),
-        Some(&id2_file),
-        false,
-    )
-    .await?;
+    let out_step1 =
+        run_keys_rewrap_encrypted(&staged_bundle, None, &fx.id1, Some(&parsed_id2), false).await?;
     assert_eq!(out_step1.rewrapped.len(), 2);
 
     // Staged Step 2 rewrap: drop `key1`, keep ONLY `key2`, decrypt with `id1`, verify with `id2`
     let step2_bundle = staged(&[&key2])?;
-    let out_step2 = run_keys_rewrap_encrypted(
-        &step2_bundle,
-        None,
-        Some(&fx.id1_file),
-        Some(&id2_file),
-        false,
-    )
-    .await?;
+    let out_step2 =
+        run_keys_rewrap_encrypted(&step2_bundle, None, &fx.id1, Some(&parsed_id2), false).await?;
     assert_eq!(out_step2.rewrapped.len(), 2);
 
     // Verify `id2` alone decrypts both gen 1 and gen 2, while `id1` can no longer decrypt!
@@ -606,9 +579,7 @@ async fn local_encrypted_keys_rewrap_verify_identity_and_rotate_gen_init() -> Re
             assert!(
                 decrypt_gen_kek_envelope(&ct, &parsed_id2, fx.init.store_id, gid, commit).is_ok()
             );
-            assert!(
-                decrypt_gen_kek_envelope(&ct, &parsed_id1, fx.init.store_id, gid, commit).is_err()
-            );
+            assert!(decrypt_gen_kek_envelope(&ct, &fx.id1, fx.init.store_id, gid, commit).is_err());
             anyhow::Ok(())
         })?;
     Ok(())
@@ -626,7 +597,7 @@ async fn local_encrypted_recover_blob_from_store_and_local_qualify() -> Result<(
     let id1 = age::pq::Identity::generate();
     let key1 = recipient(&id1)?;
     let id1_str = id1.to_string().expose_secret().to_string();
-    let parsed_id1 = ParsedIdentities::parse(&id1_str, false)?;
+    let parsed_id1 = AgeIdentities::parse(&id1_str, ClassicalKeys::Refused)?;
 
     // Pre-init `local-qualify` passes without DB, OAuth, or age identities
     let pre_report = run_local_filesystem_qualification(&enc_dir, true)?;
@@ -648,7 +619,6 @@ async fn local_encrypted_recover_blob_from_store_and_local_qualify() -> Result<(
     let cli_bundle = local_store(
         &enc_dir,
         test_encryption_options(init.store_id, &[&init.commitment], &[&key1]),
-        Some(&id1_str),
     )?;
 
     let store = open_store(&cli_bundle, &id1_str).await?;
@@ -663,10 +633,10 @@ async fn local_encrypted_recover_blob_from_store_and_local_qualify() -> Result<(
     let out_path = base.join("recovered-local.bin");
     let info = run_recover_blob_from_store(
         &cli_bundle,
+        AgeIdentities::parse(&id1_str, ClassicalKeys::Refused)?,
         &RecoverBlobFromStoreOptions {
             blob_id,
             output_path: out_path.clone(),
-            identity_override: None,
         },
     )
     .await?;
@@ -682,38 +652,15 @@ async fn local_encrypted_recover_blob_from_store_and_local_qualify() -> Result<(
     assert!(
         run_recover_blob_from_store(
             &cli_bundle,
+            AgeIdentities::parse(&id1_str, ClassicalKeys::Refused)?,
             &RecoverBlobFromStoreOptions {
                 blob_id,
                 output_path: out_path,
-                identity_override: None,
             },
         )
         .await
         .is_err()
     );
-    Ok(())
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn keys_rewrap_with_identity_override_needs_no_configured_identities() -> Result<()> {
-    let fx = TestLocalEncFixture::init_new("lc-rewrap-override").await?;
-    let new_server_id = age::pq::Identity::generate();
-    let new_server_path = write_0600_key(fx.base.path(), "new-server.key", &new_server_id)?;
-
-    // `--identity` is enough, so the lost key of the server is not needed.
-    let bundle = fx.generation_1(&[&fx.key1, &recipient(&new_server_id)?])?;
-    assert!(bundle.identities.is_none());
-    let outcome = run_keys_rewrap_encrypted(
-        &bundle,
-        None,
-        Some(&fx.id1_file),
-        Some(&new_server_path),
-        false,
-    )
-    .await?;
-    assert_eq!(outcome.rewrapped.len(), 1);
-    assert_eq!(outcome.rewrapped[0].gen_id, 1);
     Ok(())
 }
 
@@ -731,7 +678,7 @@ async fn keys_init_and_recover_existing_reject_stage2_symlink_dirfd_overlaps() -
     let symlink_to_cas = base.join("alias_to_cas");
     let id1 = age::pq::Identity::generate();
     let key1 = recipient(&id1)?;
-    let id1_path = write_0600_key(base.path(), "id1.key", &id1)?;
+    let id1 = parsed(&id1)?;
     let beside = |blob_dir: &Path, local: &Path| -> Result<KeySetupOptions> {
         let mut options = new_local_store(blob_dir, &key1)?;
         let local = (StoreName::parse_strict("local")?, local.to_path_buf());
@@ -773,7 +720,7 @@ async fn keys_init_and_recover_existing_reject_stage2_symlink_dirfd_overlaps() -
     let recover_boot = beside(&parent_alias.join("real_enc"), &real_enc)?;
     std::os::unix::fs::symlink(base.path(), &parent_alias)?;
     assert!(
-        run_keys_init_recover_existing(&recover_boot, &id1_path)
+        run_keys_init_recover_existing(&recover_boot, &id1)
             .await
             .is_err(),
         "keys init --recover-existing must reject overlapping local store roots"
@@ -784,7 +731,7 @@ async fn keys_init_and_recover_existing_reject_stage2_symlink_dirfd_overlaps() -
     let disjoint_boot = beside(&disjoint_new, &cas_dir)?;
     let init_ok = run_keys_init_encrypted(&disjoint_boot, None, false).await?;
     assert!(disjoint_new.join(".myctx-store").exists());
-    let recover_ok = run_keys_init_recover_existing(&disjoint_boot, &id1_path).await?;
+    let recover_ok = run_keys_init_recover_existing(&disjoint_boot, &id1).await?;
     assert_eq!(recover_ok.store_id, init_ok.store_id);
     assert!(!recover_ok.marker_created);
     Ok(())
@@ -797,7 +744,7 @@ async fn auto_fallback_on_501_supports_b2_lifecycle_with_head_guards() -> Result
 
     let id1 = age::pq::Identity::generate();
     let id1_str = id1.to_string().expose_secret().to_string();
-    let parsed_id1 = ParsedIdentities::parse(&id1_str, false)?;
+    let parsed_id1 = AgeIdentities::parse(&id1_str, ClassicalKeys::Refused)?;
 
     let id2 = age::pq::Identity::generate();
     let id2_str = id2.to_string().expose_secret().to_string();
@@ -816,13 +763,14 @@ async fn auto_fallback_on_501_supports_b2_lifecycle_with_head_guards() -> Result
     // 2. keys rewrap automatically falls back on 501 and rotates recipients cleanly.
     let encryption =
         test_encryption_options(init.store_id, &[&init.commitment], &[&recipient(&id2)?]);
-    let bundle = s3_store(&mock, encryption, Some(&format!("{id1_str}\n{id2_str}")))?;
-    let rewrap = run_keys_rewrap_encrypted(&bundle, None, None, None, false).await?;
+    let bundle = s3_store(&mock, encryption)?;
+    let both = AgeIdentities::parse(&format!("{id1_str}\n{id2_str}"), ClassicalKeys::Refused)?;
+    let rewrap = run_keys_rewrap_encrypted(&bundle, None, &both, None, false).await?;
     assert_eq!(rewrap.rewrapped.len(), 1);
     assert_ne!(rewrap.rewrapped[0].old_etag, rewrap.rewrapped[0].new_etag);
 
     // 3. rotate-gen --init-only automatically falls back on 501 and refuses duplicates.
-    let parsed_id2 = ParsedIdentities::parse(&id2_str, false)?;
+    let parsed_id2 = AgeIdentities::parse(&id2_str, ClassicalKeys::Refused)?;
     let rot = run_keys_rotate_gen_init_encrypted(&bundle, Some(&parsed_id2)).await?;
     assert_eq!(rot.gen_id, 2);
     assert_eq!(rot.min_next_gen, 3);

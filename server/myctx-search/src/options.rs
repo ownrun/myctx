@@ -76,23 +76,31 @@ pub enum EncoderPlace {
     TrustedLocal,
 }
 
-/// A service that turns texts into vectors. Its token is read from the file for each request.
+/// A token that is read for each request, so that somebody can replace the file without a restart.
+#[derive(Debug, Clone)]
+pub struct TokenFile {
+    pub path: PathBuf,
+    /// Also checks who else may use the file, and that it has a token. This crate only calls it.
+    pub read: fn(&Path) -> anyhow::Result<SecretString>,
+}
+
+/// A service that turns texts into vectors.
 #[derive(Debug, Clone)]
 pub enum EmbeddingBackend {
     Cloudflare {
         account_id: SecretString,
-        token_file: PathBuf,
+        token_file: TokenFile,
     },
     BgeM3 {
         host: BgeM3Host,
-        token_file: PathBuf,
+        token_file: TokenFile,
     },
     OpenAiCompatible {
         endpoint: Url,
         place: EncoderPlace,
         model: String,
         dimensions: usize,
-        token_file: Option<PathBuf>,
+        token_file: Option<TokenFile>,
     },
 }
 
@@ -112,12 +120,12 @@ impl EmbeddingBackend {
         }
     }
 
-    pub(crate) fn token_file(&self) -> Option<&Path> {
+    pub(crate) fn token_file(&self) -> Option<&TokenFile> {
         match self {
             Self::Cloudflare { token_file, .. } | Self::BgeM3 { token_file, .. } => {
                 Some(token_file)
             }
-            Self::OpenAiCompatible { token_file, .. } => token_file.as_deref(),
+            Self::OpenAiCompatible { token_file, .. } => token_file.as_ref(),
         }
     }
 }
@@ -128,6 +136,13 @@ mod tests {
     use rstest::rstest;
 
     use super::*;
+
+    fn token_file() -> TokenFile {
+        TokenFile {
+            path: "/token".into(),
+            read: |_| anyhow::bail!("this test needs no token"),
+        }
+    }
 
     fn own(place: EncoderPlace) -> Result<EmbeddingBackend> {
         Ok(EmbeddingBackend::OpenAiCompatible {
@@ -141,11 +156,11 @@ mod tests {
 
     #[rstest]
     #[case::cloudflare(
-        Ok(EmbeddingBackend::Cloudflare { account_id: "0".into(), token_file: "/token".into() }),
+        Ok(EmbeddingBackend::Cloudflare { account_id: "0".into(), token_file: token_file() }),
         (false, false)
     )]
     #[case::hosted(
-        Ok(EmbeddingBackend::BgeM3 { host: BgeM3Host::Novita, token_file: "/token".into() }),
+        Ok(EmbeddingBackend::BgeM3 { host: BgeM3Host::Novita, token_file: token_file() }),
         (false, false)
     )]
     #[case::remote(own(EncoderPlace::Remote), (false, false))]

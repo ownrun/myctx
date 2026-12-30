@@ -3,10 +3,7 @@ use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
 
 use jiff::Timestamp;
-use myctx_email::{
-    ParsedEmail, clean_single_line, normalize_message_id_token, normalize_thread_subject,
-    short_sender_name, strip_subject_prefixes_preserve_case,
-};
+use myctx_email::{MessageId, clean_single_line};
 use myctx_plugin_api::{Draft, DraftFile};
 use myctx_types::{
     DocumentTitle, ExternalKey, ImapFolder, ImapUid, MailSettings, PluginUuid, ValidationError,
@@ -14,15 +11,121 @@ use myctx_types::{
 use serde_json::Map;
 use sha2::{Digest as _, Sha256};
 
-use super::EmailSource;
-use super::document::{
-    KEY_SUBJECT_CHARS, append_address_meta_lines, append_attachments_line,
-    append_source_meta_lines, compute_external_key, draft_file, draft_message, matching_rules,
-    merge_email_tags,
+use crate::email::EmailSource;
+use crate::email::document::{
+    KEY_SUBJECT_CHARS, MAX_IN_REPLY_TO, MAX_REFERENCES, append_address_meta_lines,
+    append_attachments_line, append_source_meta_lines, compute_external_key, draft_file,
+    draft_message, matching_rules, merge_email_tags,
 };
+use crate::email::mail::{Mail, shown_id};
 
 const MAX_THREAD_BODY_CHARS: usize = 150_000;
 pub const MAX_ATTACHMENTS_PER_THREAD: usize = 20;
+
+/// The form in which two message IDs are compared. It is a part of the format of the keys.
+pub fn normalize_message_id_token(raw: &str) -> Option<String> {
+    let cleaned = clean_single_line(raw, 256);
+    let stripped = cleaned.trim().trim_matches(|c| c == '<' || c == '>').trim();
+    (!stripped.is_empty()).then(|| stripped.to_lowercase())
+}
+
+/// Strip leading reply/forward prefixes (`Re:`, `Fwd:`, `Fw:`, `Aw:`, `Sv:`, with optional
+/// `[N]`/`(N)` counters) and `[tag]` list prefixes while preserving original casing.
+/// Returns `(stripped_subject, had_reply_or_forward_prefix)`.
+pub fn strip_subject_prefixes_preserve_case(subject: &str) -> (String, bool) {
+    let cleaned = clean_single_line(subject, DocumentTitle::MAX_CHARS);
+    let (rest, had_reply_or_fwd) = std::iter::successors(
+        Some((cleaned.as_str(), false)),
+        |&(rest, had_reply_or_fwd)| {
+            let (rest, reply_or_fwd) = strip_subject_prefix(rest)?;
+            Some((rest, had_reply_or_fwd || reply_or_fwd))
+        },
+    )
+    .last()
+    .unwrap_or((cleaned.as_str(), false));
+
+    (rest.trim().to_string(), had_reply_or_fwd)
+}
+
+/// Strip one leading prefix. Returns the rest and whether it was a reply or forward prefix.
+fn strip_subject_prefix(subject: &str) -> Option<(&str, bool)> {
+    let rest = subject.trim_start();
+
+    // Strip leading `[list-tag]` prefix when followed by a closing `]`.
+    if let Some(after_open) = rest.strip_prefix('[')
+        && let Some(close_idx) = after_open.find(']')
+        && close_idx > 0
+        && !after_open[..close_idx].contains('[')
+    {
+        return Some((&after_open[close_idx + 1..], false));
+    }
+
+    // Strip leading `Re:`, `Fwd:`, `Fw:`, `Aw:`, `Sv:` (case-insensitive, optional `[2]`/`(2)`).
+    let after_colon = ["fwd", "fw", "re", "aw", "sv"]
+        .into_iter()
+        .find_map(|prefix| {
+            let (head, mut after) = rest.split_at_checked(prefix.len())?;
+            if !head.eq_ignore_ascii_case(prefix) {
+                return None;
+            }
+            if let Some(after_br) = after.strip_prefix('[')
+                && let Some(close_idx) = after_br.find(']')
+                && close_idx > 0
+                && after_br[..close_idx].bytes().all(|b| b.is_ascii_digit())
+            {
+                after = &after_br[close_idx + 1..];
+            } else if let Some(after_par) = after.strip_prefix('(')
+                && let Some(close_idx) = after_par.find(')')
+                && close_idx > 0
+                && after_par[..close_idx].bytes().all(|b| b.is_ascii_digit())
+            {
+                after = &after_par[close_idx + 1..];
+            }
+            after.trim_start().strip_prefix(':')
+        })?;
+    Some((after_colon, true))
+}
+
+/// Iteratively strip leading `Re:`, `Fwd:`, `Fw:`, `Aw:`, `Sv:`, and `[tag]` list prefixes,
+/// collapse internal whitespace, trim, and lowercase for deterministic thread fallback matching.
+pub fn normalize_thread_subject(subject: &str) -> String {
+    strip_subject_prefixes_preserve_case(subject)
+        .0
+        .to_lowercase()
+}
+
+/// Returns `true` if `subject` contains a leading reply/forward prefix (`Re:`, `Fwd:`, `Fw:`,
+/// `Aw:`, `Sv:`, optionally preceded by `[tag]` prefixes).
+pub fn subject_has_reply_or_forward_prefix(subject: &str) -> bool {
+    strip_subject_prefixes_preserve_case(subject).1
+}
+
+/// Extract a concise sender display label from an RFC 5322 `From` string
+/// (e.g. `"Dr. Elena Rossi <elena@clinic.example>"` -> `"Dr. Elena Rossi"`).
+pub fn short_sender_name(from: &str) -> String {
+    let cleaned = clean_single_line(from, 160);
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        return "Unknown".to_string();
+    }
+    if let Some(lt_idx) = trimmed.find('<') {
+        let before = trimmed[..lt_idx]
+            .trim()
+            .trim_matches(|c| c == '"' || c == '\'')
+            .trim();
+        if !before.is_empty() {
+            return before.to_string();
+        }
+        let after = &trimmed[lt_idx + 1..];
+        if let Some(gt_idx) = after.find('>') {
+            let addr = after[..gt_idx].trim();
+            if !addr.is_empty() {
+                return addr.to_string();
+            }
+        }
+    }
+    trimmed.to_string()
+}
 
 fn whole_seconds(at: Timestamp) -> String {
     format!("{at:.0}")
@@ -100,14 +203,14 @@ pub fn compute_thread_id_for_sorted_members(
 
 /// The import keys under which this message can be saved: its own, and the one of each conversation that its headers
 /// name.
-pub fn keys_of_message(plugin_id: PluginUuid, parsed: &ParsedEmail) -> Vec<String> {
+pub fn keys_of_message(plugin_id: PluginUuid, parsed: &Mail) -> Vec<String> {
     let own = compute_external_key(plugin_id, parsed);
-    let ids = parsed
-        .references
-        .iter()
-        .chain(&parsed.in_reply_to)
-        .chain(&parsed.message_id)
-        .filter_map(|id| normalize_message_id_token(id));
+    let head = &parsed.head;
+    let ids = (head.references.iter().take(MAX_REFERENCES))
+        .chain(head.in_reply_to.iter().take(MAX_IN_REPLY_TO))
+        .map(String::as_str)
+        .chain(head.message_id.as_ref().map(MessageId::as_ref))
+        .filter_map(normalize_message_id_token);
     ids.chain([own.clone()])
         .map(|seed| compute_thread_external_key(plugin_id, &seed))
         .chain([own])
@@ -119,7 +222,7 @@ pub fn keys_of_message(plugin_id: PluginUuid, parsed: &ParsedEmail) -> Vec<Strin
 pub fn prepare_email_thread_document_for_import(
     source: EmailSource<'_>,
     config: &MailSettings,
-    messages_oldest_first: Vec<(ImapFolder, ImapUid, ParsedEmail)>,
+    messages_oldest_first: Vec<(ImapFolder, ImapUid, Mail)>,
     title_override: Option<DocumentTitle>,
     extra_tags: &[String],
 ) -> Result<Draft<'static>, ValidationError> {
@@ -140,11 +243,11 @@ pub fn prepare_email_thread_document_for_import(
         .iter()
         .zip(&messages)
         .map(|((_, uid, parsed), message)| ThreadIdMember {
-            message_id: parsed.message_id.as_deref(),
-            in_reply_to: parsed.in_reply_to.first().map(String::as_str),
-            references: &parsed.references,
+            message_id: parsed.head.message_id.as_ref().map(MessageId::as_ref),
+            in_reply_to: parsed.head.in_reply_to.first().map(String::as_str),
+            references: &parsed.head.references,
             external_key: Some(message.key.as_str()),
-            subject: &parsed.subject,
+            subject: &parsed.head.raw_subject,
             uid: *uid,
         })
         .collect();
@@ -154,9 +257,9 @@ pub fn prepare_email_thread_document_for_import(
         .last()
         .or_else(|| messages_oldest_first.first())
         .map(|(_, _, p)| {
-            let stripped = strip_subject_prefixes_preserve_case(&p.subject).0;
+            let stripped = strip_subject_prefixes_preserve_case(&p.head.subject).0;
             if stripped.is_empty() {
-                p.subject.clone()
+                p.head.subject.clone()
             } else {
                 stripped
             }
@@ -197,7 +300,7 @@ pub fn prepare_email_thread_document_for_import(
     let starts_on = messages_oldest_first
         .iter()
         .rev()
-        .find_map(|(_, _, p)| p.date);
+        .find_map(|(_, _, p)| p.head.date);
     let body = format_email_thread_markdown(
         source,
         &title,
@@ -228,7 +331,7 @@ fn format_email_thread_markdown(
     source: EmailSource<'_>,
     title: &str,
     file_count: usize,
-    messages_oldest_first: &[(ImapFolder, ImapUid, ParsedEmail)],
+    messages_oldest_first: &[(ImapFolder, ImapUid, Mail)],
 ) -> String {
     let mut out = String::new();
     let count = messages_oldest_first.len();
@@ -240,7 +343,7 @@ fn format_email_thread_markdown(
     messages_oldest_first
         .iter()
         .for_each(|(folder, _, parsed)| {
-            let sender = short_sender_name(&parsed.from_display);
+            let sender = short_sender_name(&parsed.head.from_display);
             if seen_participants.insert(sender.to_lowercase()) && participants.len() < 25 {
                 participants.push(sender);
             }
@@ -265,11 +368,13 @@ fn format_email_thread_markdown(
         folders.join(", ")
     };
     append_source_meta_lines(&mut out, source, &folders_str);
-    let earliest_date = messages_oldest_first.iter().find_map(|(_, _, p)| p.date);
+    let earliest_date = messages_oldest_first
+        .iter()
+        .find_map(|(_, _, p)| p.head.date);
     let latest_date = messages_oldest_first
         .iter()
         .rev()
-        .find_map(|(_, _, p)| p.date);
+        .find_map(|(_, _, p)| p.head.date);
     match (earliest_date, latest_date) {
         (Some(e), Some(l)) if e != l => {
             out.push_str(&format!(
@@ -293,8 +398,9 @@ fn format_email_thread_markdown(
         .iter()
         .enumerate()
         .try_for_each(|(idx, (_, _, parsed))| {
-            let sender = short_sender_name(&parsed.from_display);
+            let sender = short_sender_name(&parsed.head.from_display);
             let date_label = parsed
+                .head
                 .date
                 .map(|dt| dt.strftime("%Y-%m-%d %H:%M UTC").to_string())
                 .unwrap_or_else(|| "Unknown date".to_string());
@@ -302,15 +408,15 @@ fn format_email_thread_markdown(
             let mut section = String::new();
             section.push_str("\n---\n\n");
             section.push_str(&format!("## {sender} ({date_label})\n\n"));
-            append_address_meta_lines(&mut section, parsed);
-            if let Some(dt) = parsed.date {
+            append_address_meta_lines(&mut section, &parsed.head);
+            if let Some(dt) = parsed.head.date {
                 section.push_str(&format!("- **Date:** {}\n", whole_seconds(dt)));
             }
-            section.push_str(&format!("- **Subject:** {}\n", parsed.subject));
-            if let Some(ref mid) = parsed.message_id {
+            section.push_str(&format!("- **Subject:** {}\n", parsed.head.subject));
+            if let Some(ref mid) = parsed.head.message_id {
                 section.push_str(&format!(
                     "- **Message-ID:** `<{}>`\n",
-                    clean_single_line(mid, 180)
+                    shown_id(mid.as_ref())
                 ));
             }
             append_attachments_line(&mut section, parsed.attachments.len());
@@ -353,4 +459,59 @@ fn format_email_thread_markdown(
     }
 
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_thread_subject_strips_reply_forward_and_list_prefixes() {
+        assert_eq!(
+            normalize_thread_subject("Re: Annual Pediatric Well-Visit"),
+            "annual pediatric well-visit"
+        );
+        assert_eq!(
+            normalize_thread_subject("RE: Fwd: [School-List] Re:  Field   Trip  "),
+            "field trip"
+        );
+        assert_eq!(
+            normalize_thread_subject("AW: SV: Fw: Re[2]: Tax Return 2025"),
+            "tax return 2025"
+        );
+        assert_eq!(
+            normalize_thread_subject("[Family] [2026] Summer Trip"),
+            "summer trip"
+        );
+        // Must NOT strip regular words starting with re/fw/aw/sv when not followed by ':'.
+        assert_eq!(
+            normalize_thread_subject("Receipt for your order"),
+            "receipt for your order"
+        );
+        assert_eq!(
+            normalize_thread_subject("Awning quote estimate"),
+            "awning quote estimate"
+        );
+        assert!(subject_has_reply_or_forward_prefix(
+            "[School] Re: Permission Slip"
+        ));
+        assert!(subject_has_reply_or_forward_prefix("Fwd: Flight details"));
+        assert!(!subject_has_reply_or_forward_prefix(
+            "[School] Permission Slip"
+        ));
+        assert!(!subject_has_reply_or_forward_prefix(
+            "Receipt for your order"
+        ));
+
+        assert_eq!(
+            short_sender_name("Dr. Elena Rossi <elena@clinic.example>"),
+            "Dr. Elena Rossi"
+        );
+        assert_eq!(short_sender_name("\"Lee M.\" <lee@example.com>"), "Lee M.");
+        assert_eq!(
+            short_sender_name("<alice@example.com>"),
+            "alice@example.com"
+        );
+        assert_eq!(short_sender_name("alice@example.com"), "alice@example.com");
+    }
 }

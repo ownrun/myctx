@@ -2,11 +2,11 @@
 use std::sync::Arc;
 
 use anyhow::Context as _;
-use myctx_age_keys::ParsedIdentities;
+use myctx_age_keys::AgeIdentities;
 use myctx_caller::ServiceError;
-use myctx_sealing::{DatabaseKey, KeyError, LoginPlace, SealedKey};
+use myctx_sealing::{DatabaseKey, LoginPlace, SealedKey};
+use myctx_secret::SecretBytes;
 use myctx_types::{RecordUuid, SealedValue, VersionUuid};
-use secrecy::{ExposeSecret as _, SecretString};
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row as _};
 use zeroize::Zeroizing;
@@ -26,7 +26,7 @@ impl From<DatabaseKey> for Keys {
 
 impl Keys {
     /// Open the key that the database holds. A database without one, or from before the keys, gives an empty set.
-    pub async fn load(pool: &PgPool, server_key: Option<&SecretString>) -> anyhow::Result<Self> {
+    pub async fn load(pool: &PgPool, server_key: Option<&AgeIdentities>) -> anyhow::Result<Self> {
         let known: bool =
             sqlx::query_scalar("SELECT to_regprocedure('mcp.sealed_database_key()') IS NOT NULL")
                 .fetch_one(pool)
@@ -44,10 +44,7 @@ impl Keys {
         let server_key = server_key.context(
             "the database has encrypted texts or logins, but MYCTX_SERVER_KEY_FILE and MYCTX_SERVER_KEY are missing",
         )?;
-        let identities = ParsedIdentities::parse(server_key.expose_secret(), false)
-            .context("invalid MYCTX_SERVER_KEY_FILE or MYCTX_SERVER_KEY")?;
-        let (key, _info) = SealedKey { sealed, proof }.open(&identities)?;
-        Ok(key.into())
+        Ok(SealedKey { sealed, proof }.open(server_key)?.key.into())
     }
 
     fn key(&self) -> Result<&DatabaseKey, ServiceError> {
@@ -113,7 +110,7 @@ impl Keys {
     pub fn seal_login(
         &self,
         place: &LoginPlace<'_>,
-        login: &[u8],
+        login: &SecretBytes,
     ) -> Result<SealedValue, ServiceError> {
         self.key()?.seal_login(place, login).map_err(failed)
     }
@@ -122,7 +119,7 @@ impl Keys {
         &self,
         place: &LoginPlace<'_>,
         sealed: &SealedValue,
-    ) -> Result<Zeroizing<Vec<u8>>, ServiceError> {
+    ) -> Result<SecretBytes, ServiceError> {
         self.key()?.open_login(place, sealed).map_err(failed)
     }
 
@@ -162,7 +159,7 @@ impl Keys {
     }
 }
 
-fn failed(err: KeyError) -> ServiceError {
+fn failed(err: impl Into<anyhow::Error>) -> ServiceError {
     ServiceError::Internal(err.into())
 }
 
@@ -176,11 +173,13 @@ pub fn sealed(row: &PgRow) -> Result<Option<SealedValue>, ServiceError> {
 
 #[cfg(test)]
 mod tests {
+    use myctx_schema_tests::new_database_key;
+
     use super::*;
 
     #[test]
     fn a_sensitive_text_is_never_stored_readable() -> anyhow::Result<()> {
-        let keys = Keys::from(DatabaseKey::new(&[7; 32])?);
+        let keys = Keys::from(new_database_key()?.1);
         let record = RecordUuid::now_v7();
         let (readable, sealed) = keys.stored_text(record, true, "DEMO")?;
         let sealed = sealed.context("not encrypted")?;

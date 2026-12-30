@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
 use jiff::Timestamp;
-use myctx_age_keys::ParsedIdentities;
+use myctx_age_keys::AgeIdentities;
 use myctx_types::{GenerationCommitment, StoreId, StoreName};
 use rustix::io::Errno;
 use serde::Serialize;
@@ -198,7 +198,7 @@ pub async fn init_local_encrypted_store(
 pub async fn recover_existing_local_encrypted_store(
     root: &Path,
     store_name: &StoreName,
-    identities: &ParsedIdentities,
+    identities: &AgeIdentities,
     sibling_local_roots: &[(StoreName, PathBuf)],
 ) -> Result<LocalRecoverResult> {
     check_local_encrypted_no_cas_artifacts(root)?;
@@ -293,7 +293,7 @@ pub async fn recover_existing_local_encrypted_store(
 pub async fn inspect_local_encrypted_store(
     root: &Path,
     gen_id: u32,
-    identities: &ParsedIdentities,
+    identities: &AgeIdentities,
 ) -> Result<LocalInspectResult> {
     check_local_encrypted_no_cas_artifacts(root)?;
     let root_dir = SafeDir::open_root(root, false).with_context(|| {

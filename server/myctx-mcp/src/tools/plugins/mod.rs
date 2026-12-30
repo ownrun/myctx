@@ -25,7 +25,7 @@ use crate::schema::plugins::{
     ImportPluginItemsOutput, ItemDetails, ManagePluginAction, ManagePluginInput,
     ManagePluginSetupLinkOutput, ManagePluginSyncOutput, ManagePluginTestOutput,
     ManagePluginTriageOutput, PluginSearchHit, SearchPluginItemsInput, SearchPluginItemsOutput,
-    SearchPluginStatus, parse_opt_imap_date_filter, validate_imap_search_term,
+    SearchPluginStatus, SetupUrl, parse_opt_imap_date_filter, validate_imap_search_term,
 };
 use crate::schema::records::read::MAX_GET_TEXT_CHARS;
 use crate::schema::{parse_opt_uuid, parse_uuid};
@@ -421,7 +421,7 @@ async fn manage_plugin_setup_link(
     let base = &deps.options.public_base_url;
     json_success(&ManagePluginSetupLinkOutput {
         action: input.action.as_str(),
-        url: format!("{base}/?draft={token}"),
+        url: SetupUrl::new(format!("{base}/?draft={}", token.as_ref().expose()).into()),
         expires_at,
         mode,
         instructions: format!(

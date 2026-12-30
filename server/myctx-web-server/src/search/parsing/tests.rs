@@ -2,7 +2,6 @@ use myctx_console_api::records::DocumentDetailQuery;
 use myctx_console_api::search::{OverviewQuery, RecordsQuery, SnippetSegment};
 use myctx_console_api::transfers::FileDownloadQuery;
 use myctx_types::TextOf;
-use rstest::rstest;
 
 use super::*;
 
@@ -24,17 +23,6 @@ fn bold_is_stripped_and_matches_stay() {
         strip_bold(segments),
         [seg("Policy for ", false), seg("car", true)]
     );
-}
-
-#[rstest]
-#[case::plain("Hello world 2026.", "Hello world 2026.")]
-#[case::markdown_table(
-    "## Italy 2026 | City | Dates | |---|---| | Rome | Jun 1 |",
-    "Italy 2026 City Dates Rome Jun 1"
-)]
-#[case::only_dividers("| --- | :---: | --- |", "")]
-fn clean_browse_snippet_cases(#[case] raw: &str, #[case] expected: &str) {
-    assert_eq!(clean_browse_snippet(raw), expected);
 }
 
 #[test]

@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use myctx_outbound::ResolveError;
+use myctx_net_guard::{ConnectError, Host};
 use myctx_plugin_api::{
     self as api, Accounts, Approval, Connection, Failure, Login as SavedLogin, PasswordList,
     Passwords, Plugin, PluginError, Reason, Revealed, Settings, Tested, WantedSecret, Wording,
@@ -45,7 +45,7 @@ fn login(connection: &Connection<'_>) -> Result<Login, PluginError> {
     Ok(Login::new(&settings.base_url, connection.login.read()?)?)
 }
 
-fn hosts<'a>(connection: &Connection<'a>) -> &'a [String] {
+fn hosts<'a>(connection: &Connection<'a>) -> &'a [Host] {
     &connection.limits.allowed_private_hosts
 }
 
@@ -158,7 +158,7 @@ impl Passwords for BitwardenPlugin {
             });
             let started = start(&login(connection)?, target, hosts(connection)).await?;
             Ok(api::Started {
-                sign_in: api::SignIn::from_bytes(started.sign_in.to_bytes()?),
+                sign_in: api::SignIn::new(started.sign_in.to_bytes()?.as_slice().into()),
                 words: started.phrase,
                 ends_at: started.expires_at,
             })
@@ -239,7 +239,7 @@ impl From<Error> for PluginError {
             Error::InvalidSavedData | Error::Crypto(_) | Error::Totp(_) | Error::Stopped => {
                 return Self::Other(error.into());
             }
-            Error::Address(ResolveError::TimedOut(_)) => Reason::TimedOut,
+            Error::Address(ConnectError::TimedOut(_)) => Reason::TimedOut,
             Error::Connection(source) if source.is_timeout() => Reason::TimedOut,
             Error::LoginRefused => Reason::LoginRefused,
             Error::Redirect => Reason::Redirected,
@@ -293,7 +293,7 @@ mod tests {
     #[test]
     fn a_key_that_was_saved_before_stays_the_same() -> anyhow::Result<()> {
         let saved = r#"{"email":"alice@example.com","client_id":"user.00000000-0000-4000-8000-000000000001","client_secret":"SECRET","device":"00000000-0000-7000-8000-000000000002"}"#;
-        let login = SavedLogin::from_json(zeroize::Zeroizing::new(saved.as_bytes().to_vec()));
+        let login = SavedLogin::from_json(saved.as_bytes().into());
         assert_eq!(
             BitwardenPlugin.check_login(&login)?.as_json(),
             saved.as_bytes()

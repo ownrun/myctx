@@ -1,10 +1,11 @@
-use std::fmt;
 use std::time::Duration;
 
+use myctx_secret::SecretText;
+use nutype::nutype;
 use serde::{Deserialize, Serialize};
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use zeroize::ZeroizeOnDrop;
 
-use super::{ImapFolder, ImapTlsMode, SyncMode};
+use crate::plugins::{ImapFolder, ImapTlsMode, SyncMode};
 
 /// The settings of one mailbox, without its login. They are saved as JSON, so the names of the fields must stay.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,21 +51,18 @@ pub struct SenderRule {
     pub tags: Vec<String>,
 }
 
-/// The login of one mailbox. It is wiped, and the password is never shown. The fields keep their order, because a login
-/// that did not change must seal to the same value.
-#[derive(Clone, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
+#[nutype(derive(Debug, Clone, AsRef, Deserialize))]
+pub struct MailPassword(SecretText);
+
+/// The login of one mailbox. It is wiped. The fields keep their order, because a login that did not change must seal to
+/// the same value.
+#[derive(Debug, Clone, Serialize, Deserialize, ZeroizeOnDrop)]
 pub struct MailLogin {
     pub username: String,
-    pub password: String,
-}
-
-impl fmt::Debug for MailLogin {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("MailLogin")
-            .field("username", &self.username)
-            .field("password", &"[REDACTED]")
-            .finish()
-    }
+    // The console sends it to the server, and the server seals the login as JSON.
+    #[serde(serialize_with = "myctx_secret::expose_in_json")]
+    #[zeroize(skip)] // It wipes itself.
+    pub password: MailPassword,
 }
 
 fn default_port() -> u16 {

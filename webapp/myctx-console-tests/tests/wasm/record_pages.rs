@@ -104,6 +104,40 @@ async fn the_page_of_a_file_names_its_documents() -> Result<()> {
     page.close().await
 }
 
+/// A name can turn itself around, and a text can have letters that no browser shows.
+#[tokio::test]
+async fn characters_that_hide_something_are_marked() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let [file, document] = [(); 2].map(|()| RecordUuid::now_v7());
+    sign_in(&page).await?;
+    page.route_json(
+        format!("**/api/content/records/{file}*"),
+        file_detail(
+            content_file_view(file, "invoice\u{202E}fdp.exe", "application/pdf"),
+            "alice",
+            Vec::new(),
+        )?,
+    )
+    .await?;
+    page.route_json(
+        format!("**/api/content/records/{document}*"),
+        document_detail(document, "alice", "Trip\u{E0041}", "See\u{E0042} you")?,
+    )
+    .await?;
+
+    page.goto(&env.url(&format!("/?file={file}"))).await?;
+    let name = NameMatch::contains("invoice\u{FFFD}fdp.exe");
+    page.get_by_role("heading", Some(name)).wait_for().await?;
+
+    page.goto(&env.url(&format!("/?document={document}")))
+        .await?;
+    let title = NameMatch::contains("Trip\u{FFFD}");
+    page.get_by_role("heading", Some(title)).wait_for().await?;
+    page.get_by_text("See\u{FFFD} you").wait_for().await?;
+    page.close().await
+}
+
 /// An archived file can be detached, but not attached. The link belongs to the document, so a reader of that cannot.
 #[tokio::test]
 async fn an_archived_file_leaves_a_document_that_the_person_can_change() -> Result<()> {

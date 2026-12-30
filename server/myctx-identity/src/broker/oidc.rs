@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::fmt;
 use std::net::IpAddr;
 use std::time::{Duration as StdDuration, Instant};
 
@@ -13,7 +14,7 @@ use jsonwebtoken::jwk::{
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
 use myctx_access::agents::observe_agent;
 use myctx_caller::{AuthUser, Caller, ErrorCode, ServiceError};
-use myctx_outbound::is_non_public_ip;
+use myctx_net_guard::is_public_ip;
 use myctx_types::{
     AllowedEmailError, AuthScope, DisplayName, DisplayNameError, EffectiveScopes,
     InvalidScopeCombination, OidcEmail, OidcSubject, ProviderRegistrationMode, SERVER_ACTORS,
@@ -23,15 +24,15 @@ use reqwest::header;
 use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
-use subtle::ConstantTimeEq as _;
 use tokio::sync::{Mutex, RwLock};
 use url::{Host, Url};
 use zeroize::Zeroizing;
 
-use super::OAuthState;
 use crate::audit::AuthAuditAction;
+use crate::broker::OAuthState;
 use crate::db::{self, IdentityLookupStatus, ProvisionOidcUserParams};
 use crate::options::{ClientAuthMethod, ExternalAsOptions, ProviderOptions};
+use crate::tokens::SignInNonce;
 
 pub const BCL_EVENT_URI: &str = "http://schemas.openid.net/event/backchannel-logout";
 pub const MAX_OIDC_RESPONSE_BYTES: usize = 256 * 1024;
@@ -223,9 +224,24 @@ pub struct BackchannelLogoutClaims {
     pub events: serde_json::Value,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 pub struct OidcTokenResponse {
     pub id_token: Option<String>,
+}
+
+/// Leaves out the token.
+impl fmt::Debug for OidcTokenResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OidcTokenResponse")
+            .field("has_id_token", &self.id_token.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl fmt::Display for OidcTokenResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(self, f)
+    }
 }
 
 impl OAuthState {
@@ -793,7 +809,7 @@ pub async fn verify_oidc_id_token(
     provider: &OidcProviderRuntime,
     jwks_uri: &str,
     id_token: &str,
-    expected_nonce: &str,
+    expected_nonce: &SignInNonce,
 ) -> Result<(OidcIdTokenClaims, String)> {
     let header = decode_header(id_token).context("malformed OIDC id_token header")?;
     if !is_allowed_oidc_alg(header.alg) {
@@ -849,8 +865,7 @@ pub async fn verify_oidc_id_token(
     let nonce_ok = claims
         .nonce
         .as_deref()
-        .map(|n| bool::from(n.as_bytes().ct_eq(expected_nonce.as_bytes())))
-        .unwrap_or(false);
+        .is_some_and(|nonce| SignInNonce::new(nonce.into()) == *expected_nonce);
     if !nonce_ok {
         return Err(anyhow::anyhow!("OIDC id_token nonce mismatch"));
     }
@@ -1217,8 +1232,8 @@ fn is_link_local_or_unspecified_ip(url: &Url) -> bool {
 fn is_non_public_ip_or_localhost(url: &Url) -> bool {
     match url.host() {
         Some(Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
-        Some(Host::Ipv4(ip)) => is_non_public_ip(ip.into()),
-        Some(Host::Ipv6(ip)) => is_non_public_ip(ip.into()),
+        Some(Host::Ipv4(ip)) => !is_public_ip(ip.into()),
+        Some(Host::Ipv6(ip)) => !is_public_ip(ip.into()),
         None => true,
     }
 }

@@ -1,6 +1,9 @@
 //! How do the bytes of a file get in and out?
 //!
 //! Never knows: How bytes are encrypted and stored, or where a file may go.
+//!
+//! Bytes come and go through the console, an assistant or a link. A link is a secret: until it expires, whoever has it
+//! acts for the person who made it, but only for that one file or upload. Every read of a file asks PostgreSQL first.
 
 pub mod capability;
 pub mod download;
@@ -18,7 +21,9 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-pub use capability::{DownloadCap, FileLinks, MintUploadRequest, UploadCap, UploadState};
+pub use capability::{
+    DownloadCap, DownloadToken, FileLinks, MintUploadRequest, UploadCap, UploadState, UploadToken,
+};
 pub use error::{UploadError, UploadErrorCode, UploadErrorKind};
 pub use multipart::{
     MultipartCaller, MultipartInitInput, MultipartInitResponse, MultipartPartResponse,

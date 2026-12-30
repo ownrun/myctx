@@ -8,6 +8,7 @@ description = "Leaf domain value types, validated newtypes, blob primitives, and
 [dependencies]
 anyhow = { workspace = true }
 hex = { workspace = true }
+myctx-secret = { workspace = true }
 nutype = { workspace = true }
 schemars = { workspace = true }
 serde = { workspace = true }
@@ -25,7 +26,6 @@ uuid = { workspace = true, features = ["js"] }
 [dev-dependencies]
 rstest = { workspace = true }
 serde_json = { workspace = true }
-toml = { workspace = true }
 
 [lints]
 workspace = true

@@ -10,8 +10,8 @@ use axum::{Json, Router, routing::post};
 use clap::Parser;
 use http::StatusCode;
 use myctx_api_tests::with_configured_server;
-use myctx_config::EmbeddingBackend;
 use myctx_config::search::embedding_backend;
+use myctx_config::{EmbeddingBackend, EmbeddingDimensions};
 use myctx_schema_tests::{begin_role_tx, enroll_embeddings};
 use myctx_search::embeddings::model_identity;
 use myctx_test_server::fixtures::{TestServer, WebClient, json_str};
@@ -104,19 +104,23 @@ struct Args {
     bench: bool,
 }
 
-/// Median milliseconds, then mean shared blocks and temporary blocks per request.
+/// Median milliseconds, shared blocks and temporary blocks per request.
 type Results = BTreeMap<String, [f64; 3]>;
 
-// Separate runs of the same code on one CI machine have differed by 18% in
-// time and 4% in blocks.
+// Time varies by up to 28% between runs of the same code on CI, so it only warns.
 const fn slower(old: [f64; 3], new: [f64; 3]) -> bool {
-    new[0] - old[0] > 5.0 && new[0] > old[0] * 1.25 || new[1] > old[1] * 1.1
+    new[0] - old[0] > 5.0 && new[0] > old[0] * 1.25
+}
+// Blocks of the same code have differed by up to 8%. Without an index they went up by 11% to 34%.
+const fn reads_more(old: [f64; 3], new: [f64; 3]) -> bool {
+    new[1] > old[1] * 1.1
 }
 const _: () = assert!(
     slower([100.0, 100.0, 0.0], [126.0, 100.0, 0.0])
-        && slower([100.0, 100.0, 0.0], [100.0, 111.0, 0.0])
-        && !slower([100.0, 100.0, 0.0], [124.0, 109.0, 0.0])
+        && !slower([100.0, 100.0, 0.0], [124.0, 100.0, 0.0])
         && !slower([10.0, 100.0, 0.0], [15.0, 100.0, 0.0])
+        && reads_more([100.0, 100.0, 0.0], [100.0, 111.0, 0.0])
+        && !reads_more([100.0, 100.0, 0.0], [200.0, 109.0, 0.0])
 );
 
 #[tokio::main(flavor = "current_thread")]
@@ -166,6 +170,20 @@ async fn main() -> Result<()> {
         fs::write(path, serde_json::to_vec(&results)?)?;
     }
     report(&baseline, &results, &args);
+    let worse: Vec<_> = results
+        .iter()
+        .filter(|(name, new)| {
+            baseline
+                .get(*name)
+                .is_some_and(|old| reads_more(*old, **new))
+        })
+        .map(|(name, _)| name.as_str())
+        .collect();
+    anyhow::ensure!(
+        worse.is_empty(),
+        "these requests read over 10% more blocks than before: {}",
+        worse.join(", ")
+    );
     Ok(())
 }
 
@@ -192,11 +210,9 @@ fn report(baseline: &Results, results: &Results, args: &Args) {
         );
         if slower(*old, *new) {
             tracing::warn!(
-                "::warning::Search {name} went from {:.1} to {:.1} ms and from {:.0} to {:.0} blocks",
+                "::warning::Search {name} went from {:.1} to {:.1} ms",
                 old[0],
-                new[0],
-                old[1],
-                new[1]
+                new[0]
             );
         }
     });
@@ -287,21 +303,21 @@ async fn measure(env: &TestServer, mode: &str, case: &Case, samples: u32) -> Res
             "no semantic match"
         );
     }
-    let before = blocks(&env.ephemeral_admin_pool).await?;
-    let mut times = Vec::new();
+    let mut before = blocks(&env.ephemeral_admin_pool).await?;
+    let mut costs = [Vec::new(), Vec::new(), Vec::new()];
     for _ in 0..samples {
         let start = Instant::now();
         request().await?;
-        times.push(start.elapsed().as_secs_f64() * 1000.0);
+        costs[0].push(start.elapsed().as_secs_f64() * 1000.0);
+        let after = blocks(&env.ephemeral_admin_pool).await?;
+        costs[1].push(after.0 - before.0);
+        costs[2].push(after.1 - before.1);
+        before = after;
     }
-    let after = blocks(&env.ephemeral_admin_pool).await?;
-    times.sort_by(f64::total_cmp);
-    let count = f64::from(samples);
-    Ok([
-        times[times.len() / 2],
-        (after.0 - before.0) / count,
-        (after.1 - before.1) / count,
-    ])
+    Ok(costs.map(|mut cost| {
+        cost.sort_by(f64::total_cmp);
+        cost[cost.len() / 2]
+    }))
 }
 
 // Top-level statements include function work. Skip this administrator's own.
@@ -354,7 +370,7 @@ async fn encoder() -> Result<EmbeddingBackend> {
         endpoint: format!("http://{}/embeddings", listener.local_addr()?).parse()?,
         trusted_local: true,
         model: "fixture".into(),
-        dimensions: 1024,
+        dimensions: EmbeddingDimensions::try_new(1024)?,
         token_file: None,
     };
     let app = Router::new().route(

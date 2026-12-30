@@ -151,7 +151,9 @@ pub struct ContentDocumentSummary {
     pub space: SpaceName,
     pub prefix: RecordPrefix,
     pub title: String,
+    /// The start of the text as Markdown, or without bold if it has `snippet_segments`.
     pub snippet: String,
+    /// Only if the search marks words in it.
     pub snippet_segments: Option<Vec<SnippetSegment>>,
     pub tags: Vec<String>,
     pub external_key: Option<String>,

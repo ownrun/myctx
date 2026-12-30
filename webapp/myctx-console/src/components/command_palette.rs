@@ -14,7 +14,7 @@ use crate::routes::{
 use crate::search_preview::{PreviewFetchState, PreviewHandoffSlot, SearchPreviewHandle};
 use crate::ui::{
     AliveGuard, Icon, IconName, IconSize, ModalShell, SensitiveSearchNote, TimerSlot,
-    capture_active_element, clean_browse_snippet, format_place, format_relative_past_ts,
+    capture_active_element, format_place, format_relative_past_ts, preview_line,
     restore_focus_deferred, trap_dialog_tab,
 };
 
@@ -875,11 +875,9 @@ pub fn CommandPalette(
                                                                 }).collect_view()}
                                                             </span>
                                                         }.into_any())
-                                                    } else if !doc.snippet.trim().is_empty() {
-                                                        let cleaned = clean_browse_snippet(&doc.snippet);
-                                                        Some(view! { <span class="palette-item-snippet">{cleaned}</span> }.into_any())
                                                     } else {
-                                                        None
+                                                        let line = preview_line(&doc.snippet);
+                                                        (!line.is_empty()).then(|| view! { <span class="palette-item-snippet">{line}</span> }.into_any())
                                                     }
                                                 } else {
                                                     None

@@ -11,8 +11,8 @@ use myctx_test_server::fixtures::{
     FULL_MCP_SCOPES, NewFile, TestServer, WebClient, build_multipart_body, count_disk_blobs,
     json_str, protect, shown,
 };
-use myctx_transfers::UploadState;
 use myctx_transfers::upload::commit_direct_upload;
+use myctx_transfers::{UploadState, UploadToken};
 use myctx_types::{
     ApprovalTime, EffectiveScopes, RecordPrefix, RecordUuid, SpaceName, VersionUuid,
 };
@@ -919,7 +919,8 @@ pub async fn refused_after_storing(env: &TestServer) -> Result<()> {
         .rsplit('/')
         .next()
         .context("token")?;
-    let link = env.files.reserve_upload(token).await?;
+    let token = UploadToken::new(token.into());
+    let link = env.files.reserve_upload(&token).await?;
     let stored = store("by a link").await?;
     let publish = link.publish(
         "late.txt".into(),
@@ -934,7 +935,7 @@ pub async fn refused_after_storing(env: &TestServer) -> Result<()> {
     let state = env
         .files
         .links()
-        .get_upload(token)
+        .get_upload(&token)
         .await?
         .context("the link is gone")?
         .state;

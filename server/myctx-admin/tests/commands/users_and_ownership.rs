@@ -120,6 +120,8 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
     .await?;
     assert!(
         inv.invite_url
+            .as_ref()
+            .expose()
             .starts_with(&format!("{}/invite/", env.base_url))
     );
 

@@ -4,6 +4,7 @@ use anyhow::{Context, Result};
 use clap::{Args, Subcommand, ValueEnum};
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
+use myctx_age_keys::AgeIdentities;
 use myctx_caller::ServiceError;
 use myctx_config::load_server_key;
 use myctx_db::{Keys, RowTimestamp, RowValidated, format_ts};
@@ -30,7 +31,7 @@ pub const USERS_LOCK_KEY: i64 = 7104;
 pub struct UsersArgs {
     /// PostgreSQL owner (`context`) connection URL (defaults to DATABASE_URL or DATABASE_URL_FILE)
     #[arg(long, global = true, env = "DATABASE_URL", hide_env_values = true)]
-    pub database_url: Option<String>,
+    pub database_url: Option<SecretString>,
 
     #[command(subcommand)]
     pub command: UsersCommand,
@@ -129,7 +130,7 @@ pub struct UsersMergeArgs {
 pub struct OwnershipArgs {
     /// PostgreSQL owner (`context`) connection URL (defaults to DATABASE_URL or DATABASE_URL_FILE)
     #[arg(long, global = true, env = "DATABASE_URL", hide_env_values = true)]
-    pub database_url: Option<String>,
+    pub database_url: Option<SecretString>,
 
     #[command(subcommand)]
     pub command: OwnershipCommand,
@@ -1330,7 +1331,7 @@ async fn retire_merged_source_user_and_audit(
 pub async fn merge_users(
     pool: &PgPool,
     args: &UsersMergeArgs,
-    server_key: Option<&SecretString>,
+    server_key: Option<&AgeIdentities>,
     systems: &Plugins,
 ) -> Result<MergeReport> {
     assert_owner(pool).await?;
@@ -1754,7 +1755,7 @@ pub async fn ownership_transfer_document(
 }
 
 pub async fn run_users_cmd(args: UsersArgs, systems: &Plugins) -> Result<()> {
-    let url = resolve_owner_database_url(args.database_url.as_deref())?;
+    let url = resolve_owner_database_url(args.database_url.as_ref())?;
     let pool = connect_same_version(&url).await?;
     let res = match args.command {
         UsersCommand::List(list_args) => {
@@ -1853,7 +1854,7 @@ pub async fn run_users_cmd(args: UsersArgs, systems: &Plugins) -> Result<()> {
                 println!("Starter circles:      {}", inv.starter_circles.join(", "));
             }
             println!("Expires at:           {}", format_ts(inv.expires_at));
-            println!("One-time invite URL:  {}", inv.invite_url);
+            println!("One-time invite URL:  {}", inv.invite_url.as_ref().expose());
             Ok(())
         }
         UsersCommand::Identities(id_args) => {
@@ -1911,7 +1912,7 @@ pub async fn run_users_cmd(args: UsersArgs, systems: &Plugins) -> Result<()> {
 }
 
 pub async fn run_ownership_cmd(args: OwnershipArgs) -> Result<()> {
-    let url = resolve_owner_database_url(args.database_url.as_deref())?;
+    let url = resolve_owner_database_url(args.database_url.as_ref())?;
     let pool = connect_same_version(&url).await?;
     let res = match args.command {
         OwnershipCommand::Orphans(o_args) => {

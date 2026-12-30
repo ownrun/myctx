@@ -13,7 +13,7 @@ hex = { workspace = true }
 jiff = { workspace = true }
 log = { workspace = true }
 myctx-email = { workspace = true }
-myctx-outbound = { workspace = true }
+myctx-net-guard = { workspace = true }
 myctx-plugin-api = { workspace = true }
 myctx-types = { workspace = true }
 serde = { workspace = true }
@@ -26,6 +26,7 @@ webpki-roots = { workspace = true }
 
 [dev-dependencies]
 rstest = { workspace = true }
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

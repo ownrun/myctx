@@ -11,7 +11,6 @@ hex = { workspace = true }
 jiff = { workspace = true }
 jiff-sqlx = { workspace = true }
 myctx-access = { workspace = true }
-myctx-age-keys = { workspace = true }
 myctx-caller = { workspace = true }
 myctx-db = { workspace = true }
 myctx-records = { workspace = true }
@@ -31,7 +30,6 @@ uuid = { workspace = true }
 [dev-dependencies]
 axum = { workspace = true }
 myctx-schema-tests = { workspace = true }
-myctx-sealing = { workspace = true }
 rstest = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }

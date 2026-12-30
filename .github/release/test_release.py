@@ -36,9 +36,9 @@ class Release(unittest.TestCase):
             self.assertFalse(release.candidate("v1.0.0", ["v1.0.0"], check))
 
     def test_release_notes(self):
-        log = "## v1.1.0\n\n[Guide](docs/setup.md)\n\n### Fixes\n\n## v1.0.0\n\nEarlier\n\n## v0.9.0\n\n## v0.8.0\n"
+        log = "## v1.1.0\n\n[Guide](docs/server-installation.md)\n\n### Fixes\n\n## v1.0.0\n\nEarlier\n\n## v0.9.0\n\n## v0.8.0\n"
         body = release.notes("v1.1.0", "example/myctx", log)
-        self.assertIn("/blob/v1.1.0/docs/setup.md", body)
+        self.assertIn("/blob/v1.1.0/docs/server-installation.md", body)
         self.assertIn("### Fixes", body)
         self.assertNotIn("Earlier", body)
         self.assertIn("Earlier", release.notes("v1.0.0", "example/myctx", log))

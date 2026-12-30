@@ -8,13 +8,13 @@ use http::{Method, Request, StatusCode, header};
 use myctx_api_tests::with_server;
 use myctx_blobs::LocalPlaintextBlobStore;
 use myctx_caller::Caller;
-use myctx_config::DbRole;
+use myctx_config::{DbRole, PoolConnections};
 use myctx_db::db::DbPools;
 use myctx_records::files::place::UploadPlace;
 use myctx_server::options::pool_options;
 use myctx_server::{ServerComponents, build_app};
-use myctx_test_server::fixtures::{TestServer, with_fixture};
-use myctx_transfers::{FilesState, MintUploadRequest, UploadState};
+use myctx_test_server::fixtures::{TestServer, json_str, with_fixture};
+use myctx_transfers::{FilesState, MintUploadRequest, UploadState, UploadToken};
 use myctx_types::{AgentId, AuthScope, EffectiveScopes, TokenHash};
 use rstest::rstest;
 use tower::ServiceExt as _;
@@ -23,6 +23,12 @@ use uuid::Uuid;
 #[expect(clippy::disallowed_methods, reason = "a caller of the tests")]
 fn alice_with(env: &TestServer, scopes: EffectiveScopes) -> Caller {
     Caller::new(env.alice_id, scopes, "claude-mcp")
+}
+
+/// The token in the answer of `create_upload_link`.
+fn upload_token(link: &serde_json::Value) -> anyhow::Result<UploadToken> {
+    let token = json_str(link, "upload_url")?.rsplit('/').next();
+    Ok(UploadToken::new(token.context("token")?.into()))
 }
 
 fn replica_app(
@@ -105,6 +111,7 @@ async fn put_upload_raw_enforces_origin_headers_and_token_checks(
         reason: Some(myctx_types::AuditReason::try_new("Upload")?),
     };
     let (tok, _) = caps.mint_upload(request).await?;
+    let text = tok.as_ref().expose();
 
     // 1. Any Origin header -> 403 Forbidden, zero CORS headers, token stays Idle
     let resp_origin = app
@@ -112,7 +119,7 @@ async fn put_upload_raw_enforces_origin_headers_and_token_checks(
         .oneshot(
             Request::builder()
                 .method(Method::PUT)
-                .uri(format!("/u/{tok}/raw"))
+                .uri(format!("/u/{text}/raw"))
                 .header(header::ORIGIN, env.config.server.public_base_url_trimmed())
                 .header("x-filename", "scan.pdf")
                 .body(Body::from("%PDF-1.7\nhello"))?,
@@ -138,7 +145,7 @@ async fn put_upload_raw_enforces_origin_headers_and_token_checks(
         .oneshot(
             Request::builder()
                 .method(Method::PUT)
-                .uri(format!("/u/{tok}/raw"))
+                .uri(format!("/u/{text}/raw"))
                 .body(Body::from("hello"))?,
         )
         .await?;
@@ -157,7 +164,7 @@ async fn put_upload_raw_enforces_origin_headers_and_token_checks(
         .oneshot(
             Request::builder()
                 .method(Method::PUT)
-                .uri(format!("/u/{tok}/raw"))
+                .uri(format!("/u/{text}/raw"))
                 .header("x-filename", "../../..")
                 .body(Body::from("hello"))?,
         )
@@ -170,7 +177,7 @@ async fn put_upload_raw_enforces_origin_headers_and_token_checks(
         .oneshot(
             Request::builder()
                 .method(Method::PUT)
-                .uri(format!("/u/{tok}/raw"))
+                .uri(format!("/u/{text}/raw"))
                 .header("x-filename", "scan.pdf")
                 .header(header::CONTENT_TYPE, "invalid mime type")
                 .body(Body::from("hello"))?,
@@ -184,7 +191,7 @@ async fn put_upload_raw_enforces_origin_headers_and_token_checks(
         .oneshot(
             Request::builder()
                 .method(Method::PUT)
-                .uri(format!("/u/{tok}/raw"))
+                .uri(format!("/u/{text}/raw"))
                 .header("x-filename", "scan.pdf")
                 .header("x-description", "a".repeat(64 * 1024 + 1))
                 .body(Body::from("hello"))?,
@@ -200,7 +207,7 @@ async fn put_upload_raw_enforces_origin_headers_and_token_checks(
         .oneshot(
             Request::builder()
                 .method(Method::PUT)
-                .uri(format!("/u/{tok}/raw"))
+                .uri(format!("/u/{text}/raw"))
                 .header("x-filename", "scan.pdf")
                 .body(Body::from("hello"))?,
         )
@@ -257,6 +264,7 @@ async fn cap_multipart_init_route_enforces_csrf_schema_and_reverts_cap_on_local_
             reason: Some(myctx_types::AuditReason::try_new("Upload")?),
         })
         .await?;
+    let text = tok.as_ref().expose();
 
     // 1. Foreign Origin -> 403 Forbidden, capability stays Idle (failed_attempts = 0)
     let resp_foreign = app
@@ -264,7 +272,7 @@ async fn cap_multipart_init_route_enforces_csrf_schema_and_reverts_cap_on_local_
         .oneshot(
             Request::builder()
                 .method(Method::POST)
-                .uri(format!("/u/{tok}/multipart/init"))
+                .uri(format!("/u/{text}/multipart/init"))
                 .header(header::ORIGIN, "https://evil.example")
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(
@@ -284,7 +292,7 @@ async fn cap_multipart_init_route_enforces_csrf_schema_and_reverts_cap_on_local_
         .oneshot(
             Request::builder()
                 .method(Method::POST)
-                .uri(format!("/u/{tok}/multipart/init"))
+                .uri(format!("/u/{text}/multipart/init"))
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(format!(
                     r#"{{"filename":"clip.mp4","total_size_bytes":20000000,"document_id":"{}"}}"#,
@@ -305,7 +313,7 @@ async fn cap_multipart_init_route_enforces_csrf_schema_and_reverts_cap_on_local_
         .oneshot(
             Request::builder()
                 .method(Method::POST)
-                .uri(format!("/u/{tok}/multipart/init"))
+                .uri(format!("/u/{text}/multipart/init"))
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(
                     r#"{"filename":"clip.mp4","total_size_bytes":20000000}"#,
@@ -344,7 +352,7 @@ async fn shared_state(
     peer: &Arc<FilesState>,
     peer_pools: &DbPools,
 ) -> anyhow::Result<()> {
-    use myctx_test_server::fixtures::{json_str, json_uuid};
+    use myctx_test_server::fixtures::json_uuid;
     use serde_json::json;
 
     let owner = env.alice_id;
@@ -364,27 +372,24 @@ async fn shared_state(
             json!({"document_id":doc_id,"reason":"test takeover"}),
         )
         .await?;
-    let token = json_str(&link, "upload_url")?
-        .rsplit('/')
-        .next()
-        .context("token")?;
+    let token = upload_token(&link)?;
     let issuer = FilesState::new(
         env.files.transfers.options().clone(),
         env.pools.clone(),
         env.blobs.clone(),
     );
-    let abandoned = issuer.reserve_upload(token).await?;
-    assert!(peer.reserve_upload(token).await.is_err());
+    let abandoned = issuer.reserve_upload(&token).await?;
+    assert!(peer.reserve_upload(&token).await.is_err());
     sqlx::query("UPDATE mcp.file_links SET lease_until='-infinity' WHERE digest=$1")
-        .bind(TokenHash::of(token).to_bytes())
+        .bind(TokenHash::of(token.as_ref().expose()).to_bytes())
         .execute(&env.ephemeral_admin_pool)
         .await?;
-    let successor = peer.reserve_upload(token).await?;
+    let successor = peer.reserve_upload(&token).await?;
     let stale: Result<(), _> = abandoned
         .run(async { Err(myctx_caller::ServiceError::Invalid("late error".into())) })
         .await;
     assert!(stale.is_err());
-    assert!(issuer.reserve_upload(token).await.is_err());
+    assert!(issuer.reserve_upload(&token).await.is_err());
     let failed: Result<(), _> = successor
         .run(async { Err(myctx_caller::ServiceError::Invalid("retry".into())) })
         .await;
@@ -392,7 +397,7 @@ async fn shared_state(
     assert_eq!(
         issuer
             .links()
-            .get_upload(token)
+            .get_upload(&token)
             .await?
             .context("retry")?
             .state,
@@ -400,7 +405,7 @@ async fn shared_state(
     );
 
     let upload = || {
-        Request::put(format!("/u/{token}/raw"))
+        Request::put(format!("/u/{}/raw", token.as_ref().expose()))
             .header("x-filename", "replica.pdf")
             .body(Body::from("%PDF-1.4\n%one file\n%%EOF\n"))
     };
@@ -434,7 +439,7 @@ async fn shared_state(
     assert_eq!(
         issuer
             .links()
-            .get_upload(token)
+            .get_upload(&token)
             .await?
             .context("rolled back claim")?
             .state,
@@ -442,7 +447,7 @@ async fn shared_state(
     );
 
     // Retry the same link on both replicas. Only one file may be published.
-    let form = Request::post(format!("/u/{token}"))
+    let form = Request::post(format!("/u/{}", token.as_ref().expose()))
         .header(header::ORIGIN, env.config.server.public_base_url_trimmed())
         .header(
             header::CONTENT_TYPE,
@@ -484,7 +489,7 @@ async fn shared_state(
     assert_eq!(
         issuer
             .links()
-            .get_upload(token)
+            .get_upload(&token)
             .await?
             .context("receipt")?
             .state,
@@ -509,17 +514,12 @@ async fn shared_state(
         )
     };
     let late = new_link().await?;
-    let late_token = json_str(&late, "upload_url")?
-        .rsplit('/')
-        .next()
-        .context("token")?;
-    let accepted = peer.reserve_upload(late_token).await?;
+    let late_token = upload_token(&late)?;
+    let accepted = peer.reserve_upload(&late_token).await?;
     let unused = new_link().await?;
-    let unused_token = json_str(&unused, "upload_url")?
-        .rsplit('/')
-        .next()
-        .context("token")?;
-    let digests = [late_token, unused_token].map(|token| TokenHash::of(token).to_bytes().to_vec());
+    let unused_token = upload_token(&unused)?;
+    let digests = [&late_token, &unused_token]
+        .map(|token| TokenHash::of(token.as_ref().expose()).to_bytes().to_vec());
     sqlx::query("UPDATE mcp.file_links SET issued_at=now()-interval '2 minutes',expires_at=now()-interval '1 minute'
         WHERE digest=ANY($1)").bind(&digests[..]).execute(&env.ephemeral_admin_pool).await?;
     peer.links().prune().await?;
@@ -530,7 +530,7 @@ async fn shared_state(
             .fetch_all(&env.ephemeral_admin_pool)
             .await?;
     assert_eq!(left, digests[..1]);
-    assert!(issuer.reserve_upload(late_token).await.is_err());
+    assert!(issuer.reserve_upload(&late_token).await.is_err());
     let bytes = b"%PDF-1.4\n%slow upload\n%%EOF\n".to_vec();
     let staged = peer
         .transfers
@@ -550,22 +550,19 @@ async fn shared_state(
         published.document_id.context("document")?.into_uuid(),
         doc_id
     );
-    assert!(issuer.reserve_upload(late_token).await.is_err());
+    assert!(issuer.reserve_upload(&late_token).await.is_err());
 
     let retry = new_link().await?;
-    let retry_token = json_str(&retry, "upload_url")?
-        .rsplit('/')
-        .next()
-        .context("token")?;
+    let retry_token = upload_token(&retry)?;
     for _ in 0..5 {
-        let reservation = issuer.reserve_upload(retry_token).await?;
+        let reservation = issuer.reserve_upload(&retry_token).await?;
         let err: Result<(), _> = reservation
             .run(async { Err(myctx_caller::ServiceError::Invalid("invalid upload".into())) })
             .await;
         assert!(err.is_err());
     }
     let exhausted = replica_app(env, peer, peer_pools)?
-        .oneshot(Request::get(format!("/u/{retry_token}")).body(Body::empty())?)
+        .oneshot(Request::get(format!("/u/{}", retry_token.as_ref().expose())).body(Body::empty())?)
         .await?;
     assert_eq!(exhausted.status(), StatusCode::GONE);
     let text = axum::body::to_bytes(exhausted.into_body(), 16384).await?;
@@ -600,7 +597,10 @@ async fn shared_state(
     assert_eq!(stored.caller.scopes().to_strings(), ["vault:read"]);
     let fetch = || {
         Request::get("/f/raw")
-            .header(header::AUTHORIZATION, format!("Bearer {download}"))
+            .header(
+                header::AUTHORIZATION,
+                format!("Bearer {}", download.as_ref().expose()),
+            )
             .body(Body::empty())
     };
     let app = replica_app(env, &Arc::new(issuer), &env.pools)?;
@@ -642,7 +642,7 @@ async fn shared_state(
 async fn a_connection_returns_to_the_pool_without_role_settings_and_locks() -> anyhow::Result<()> {
     with_server(async |env| {
         let mut config = env.config.as_ref().clone();
-        config.server.db_max_connections = 1;
+        config.server.db_max_connections = PoolConnections::try_new(1)?;
         let pools = DbPools::connect(&pool_options(&config)?).await?;
         let mut conn = pools.main_pool().acquire().await?;
         let before: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")

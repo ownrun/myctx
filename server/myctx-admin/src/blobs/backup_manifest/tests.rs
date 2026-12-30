@@ -1,9 +1,8 @@
 use std::fs;
-use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use myctx_age_keys::ParsedIdentities;
+use myctx_age_keys::{AgeIdentities, ClassicalKeys};
 use myctx_blobs::MAX_GEN_ENVELOPE_BYTES;
 use myctx_blobs::maintenance::{KeysInitOutcome, run_keys_init_encrypted};
 use myctx_config::Config;
@@ -13,21 +12,6 @@ use myctx_types::{StoreId, StoreName};
 use secrecy::ExposeSecret as _;
 
 use super::*;
-
-fn no_fs_read(_: &str) -> std::io::Result<String> {
-    Err(std::io::Error::new(ErrorKind::NotFound, "unused"))
-}
-
-fn write_0600_key(dir: &Path, filename: &str, id: &age::pq::Identity) -> Result<PathBuf> {
-    let path = dir.join(filename);
-    fs::write(&path, id.to_string().expose_secret())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
-    }
-    Ok(path)
-}
 
 type PinnedEnc<'a> = (StoreId, u32, u32, &'a [(u32, &'a str)]);
 
@@ -91,16 +75,12 @@ impl TestLocalEncFixture {
         let enc_dir = base.join("enc");
         let id1 = age::pq::Identity::generate();
         let pub1 = id1.to_public().to_string();
-        let id1_file = write_0600_key(base.path(), "id1.key", &id1)?;
-        let parsed_id1 = ParsedIdentities::from_file(&id1_file, false)?;
+        let parsed_id1 =
+            AgeIdentities::parse(id1.to_string().expose_secret(), ClassicalKeys::Refused)?;
         let store_name = StoreName::parse_strict("local_enc")?;
         let boot_toml = local_enc_toml("local_enc", &enc_dir, None, &[&pub1], None, None);
-        let boot = Config::from_toml_for_encrypted_keys_init_with_env(
-            &boot_toml,
-            &store_name,
-            |_| None,
-            no_fs_read,
-        )?;
+        let boot =
+            Config::from_toml_for_encrypted_keys_init_with_env(&boot_toml, &store_name, |_| None)?;
         let init =
             run_keys_init_encrypted(&stores::key_setup(&boot), Some(&parsed_id1), false).await?;
         Ok(Self {

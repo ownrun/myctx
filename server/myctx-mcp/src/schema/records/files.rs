@@ -1,6 +1,8 @@
 use jiff::Timestamp;
 use myctx_records::files::{FileContents, FileRow};
+use myctx_secret::SecretText;
 use myctx_types::{AclRole, FileStorageKind, RecordPrefix, RecordUuid, Sha256Hex};
+use nutype::nutype;
 use serde::Serialize;
 
 pub const INLINE_IMAGE_MIME_TYPES: &[&str] =
@@ -125,6 +127,10 @@ pub struct FileLinkInfo {
     pub file: FileDetails,
 }
 
+/// It has the token that opens the file.
+#[nutype(derive(Debug, AsRef))]
+pub struct DownloadHeader(SecretText);
+
 /// Links to the contents, for `file_as: download`.
 #[derive(Debug, Serialize)]
 pub struct DownloadInfo {
@@ -132,6 +138,27 @@ pub struct DownloadInfo {
     pub download_url: String,
     /// For programs, with `raw_download_header` until `download_expires_at`.
     pub raw_download_url: String,
-    pub raw_download_header: String,
+    #[serde(serialize_with = "myctx_secret::expose_in_json")]
+    pub raw_download_header: DownloadHeader,
     pub download_expires_at: Timestamp,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_answer_shows_the_token_of_a_download() -> anyhow::Result<()> {
+        let info = DownloadInfo {
+            download_url: "https://example.com/files/1".to_owned(),
+            raw_download_url: "https://example.com/f/raw".to_owned(),
+            raw_download_header: DownloadHeader::new("Authorization: Bearer secret".into()),
+            download_expires_at: Timestamp::UNIX_EPOCH,
+        };
+        let text = format!("{info:?}");
+        assert!(!text.contains("secret"), "{text}");
+        let json = serde_json::to_value(&info)?;
+        assert_eq!(json["raw_download_header"], "Authorization: Bearer secret");
+        Ok(())
+    }
 }

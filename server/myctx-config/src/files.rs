@@ -1,15 +1,15 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
+use std::num::NonZeroU32;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use myctx_age_keys::AgeRecipient;
+use myctx_age_keys::{AgeIdentities, AgeRecipient, ClassicalKeys};
 use myctx_types::blob::{
     LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, MAX_STORE_RECIPIENTS, lcb2_ciphertext_len,
 };
 use myctx_types::{GenerationCommitment, S3Bucket, S3Prefix, S3Region, StoreId, StoreName};
-use secrecy::SecretString;
 use serde::Deserialize;
 use url::Url;
 
@@ -18,61 +18,55 @@ use crate::defaults::{
     default_max_capabilities, default_max_concurrent_transfers, default_max_direct_upload_bytes,
     default_max_inline_image_bytes, default_max_open_uploads_per_user,
     default_max_proxied_chunks_per_part, default_multipart_chunks_per_part,
-    default_multipart_session_ttl, default_s3_connect_timeout,
-    default_s3_provider_max_object_bytes, default_s3_provider_max_part_bytes,
-    default_s3_request_timeout, default_true, default_upload_cutoff_bytes, default_upload_ttl,
+    default_multipart_session_ttl, default_s3_provider_max_object_bytes,
+    default_s3_provider_max_part_bytes, default_true, default_upload_cutoff_bytes,
+    default_upload_ttl,
 };
-use crate::duration::deserialize_duration;
+use crate::duration::{deserialize_duration, parse_config_duration};
+use crate::limits::{
+    BlobBytes, ChunksPerPart, ConcurrentTransfers, DirectUploadBytes, DownloadTtl,
+    MultipartSessionTtl, OpenUploads, ProviderPartBytes, S3ConnectTimeout, S3RequestTimeout,
+    UploadCutoff, unwrap_in_const,
+};
 use crate::secrets::S3Credentials;
 
 /// Default store name synthesized when legacy `[files].blob_dir` is used without `[files.stores]`.
 pub const DEFAULT_LOCAL_STORE_NAME: &str = "local";
 
 /// Default single-shot S3 upload cutoff (`8 MiB`, RFC 0006 Section 6.2).
-pub const DEFAULT_UPLOAD_CUTOFF_BYTES: u64 = 8 * 1024 * 1024;
-
-/// Maximum configurable single-shot S3 upload cutoff (`16 MiB`, RFC 0006 Section 4.1).
-pub const MAX_UPLOAD_CUTOFF_BYTES: u64 = 16 * 1024 * 1024;
-
-/// Minimum `LCB2` chunks per non-final multipart part (`5 * 1_048_616 B >= 5 MiB` S3 floor).
-pub const MIN_MULTIPART_CHUNKS_PER_PART: u32 = 5;
-
-/// Structural maximum `LCB2` chunks per multipart part (`5119`, matching AWS 5 GiB part cap
-/// and `mcp.blob_uploads.chunks_per_part` CHECK constraint).
-pub const MAX_MULTIPART_CHUNKS_PER_PART: u32 = 5119;
+pub const DEFAULT_UPLOAD_CUTOFF_BYTES: UploadCutoff =
+    unwrap_in_const(&UploadCutoff::try_new(8 * 1024 * 1024));
 
 /// Default `LCB2` chunks per non-final multipart part (`16` -> `16_777_856 B` ciphertext/part).
-pub const DEFAULT_MULTIPART_CHUNKS_PER_PART: u32 = 16;
+pub const DEFAULT_MULTIPART_CHUNKS_PER_PART: ChunksPerPart =
+    unwrap_in_const(&ChunksPerPart::try_new(16));
 
 /// Default ceiling on proxied `LCB2` chunks per part (`64` -> `67_111_584 B`, safe under Cloudflare 100 MiB cap).
-pub const DEFAULT_MAX_PROXIED_CHUNKS_PER_PART: u32 = 64;
-
-/// Minimum configurable resumable multipart session lifetime (`1m`, backwards-compatible with Phase 1).
-pub const MIN_MULTIPART_SESSION_TTL: Duration = Duration::from_secs(60);
-
-/// Anyone holding a download token can use it, so it must not live long.
-const MAX_DOWNLOAD_TTL: Duration = Duration::from_secs(3600);
-
-/// Maximum configurable resumable multipart session lifetime (`7d`).
-pub const MAX_MULTIPART_SESSION_TTL: Duration = Duration::from_secs(604_800);
+pub const DEFAULT_MAX_PROXIED_CHUNKS_PER_PART: ChunksPerPart =
+    unwrap_in_const(&ChunksPerPart::try_new(64));
 
 /// Default durable resumable multipart session lifetime (`24h`).
-pub const DEFAULT_MULTIPART_SESSION_TTL: Duration = Duration::from_secs(86_400);
+pub const DEFAULT_MULTIPART_SESSION_TTL: MultipartSessionTtl =
+    unwrap_in_const(&MultipartSessionTtl::try_new(Duration::from_secs(86_400)));
 
 /// Default maximum open resumable multipart upload sessions per user.
-pub const DEFAULT_MAX_OPEN_UPLOADS_PER_USER: usize = 8;
+pub const DEFAULT_MAX_OPEN_UPLOADS_PER_USER: OpenUploads =
+    unwrap_in_const(&OpenUploads::try_new(8));
 
 /// Default R2-safe maximum S3 part size (`5 GiB - 5 MiB` = `5_363_466_240 B`, `K_provider_max = 5114`).
-pub const DEFAULT_S3_PROVIDER_MAX_PART_BYTES: u64 = 5_363_466_240;
+pub const DEFAULT_S3_PROVIDER_MAX_PART_BYTES: ProviderPartBytes =
+    unwrap_in_const(&ProviderPartBytes::try_new(5_363_466_240));
 
 /// Default R2-safe maximum S3 object size (`5 TiB - 5 GiB` = `5_492_189_429_760 B`).
 pub const DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES: u64 = 5_492_189_429_760;
 
 /// Default per-request S3 HTTP timeout (`120s`).
-pub const DEFAULT_S3_REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
+pub const DEFAULT_S3_REQUEST_TIMEOUT: S3RequestTimeout =
+    unwrap_in_const(&S3RequestTimeout::try_new(Duration::from_secs(120)));
 
 /// Default S3 TCP/TLS connect timeout (`10s`).
-pub const DEFAULT_S3_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+pub const DEFAULT_S3_CONNECT_TIMEOUT: S3ConnectTimeout =
+    unwrap_in_const(&S3ConnectTimeout::try_new(Duration::from_secs(10)));
 
 /// Legacy plaintext content-addressed local filesystem blob store (`type = "local"` without `[encryption]`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -112,10 +106,20 @@ pub enum RecipientPolicy {
     LegacyReadOnly,
 }
 
+impl RecipientPolicy {
+    /// Only an old store that is read and no longer written may still have classical keys.
+    pub fn classical_keys(self) -> ClassicalKeys {
+        match self {
+            Self::LegacyReadOnly => ClassicalKeys::Allowed,
+            Self::PqRequired => ClassicalKeys::Refused,
+        }
+    }
+}
+
 /// Single pinned generation entry in `[files.stores.<name>.encryption].generations`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GenerationConfig {
-    pub id: u32,
+    pub id: NonZeroU32,
     pub commitment: GenerationCommitment,
 }
 
@@ -127,7 +131,7 @@ pub struct StoreEncryptionConfig {
     pub store_id: Option<StoreId>,
     pub recipient_policy: RecipientPolicy,
     /// Pinned active write generation (`Some` in strict mode; optional in bootstrap mode).
-    pub active_gen: Option<u32>,
+    pub active_gen: Option<NonZeroU32>,
     /// Durable monotonic lower bound for next allocated generation (`Some` in strict mode; optional in bootstrap mode).
     pub min_next_gen: Option<u32>,
     /// Explicit allowlist of accepted generations with trusted SHA-256 KEK commitments.
@@ -146,6 +150,7 @@ impl StoreEncryptionConfig {
     /// Return the configured `active_gen` or fail if absent (strict mode guarantees `Some`).
     pub fn require_active_gen(&self) -> Result<u32> {
         self.active_gen
+            .map(NonZeroU32::get)
             .context("encrypted store encryption.active_gen is not configured")
     }
 
@@ -167,14 +172,14 @@ pub struct S3StoreConfig {
     pub path_style: bool,
     pub allow_insecure_http: bool,
     /// Optional per-store override for single-shot buffered `PutObject` cutoff (`1..=16 MiB`).
-    pub upload_cutoff_bytes: Option<u64>,
+    pub upload_cutoff_bytes: Option<UploadCutoff>,
     /// Optional per-store override for `LCB2` chunks per non-final multipart part (`>= 5`).
-    pub chunks_per_part: Option<u32>,
-    pub provider_max_part_bytes: u64,
+    pub chunks_per_part: Option<ChunksPerPart>,
+    pub provider_max_part_bytes: ProviderPartBytes,
     pub provider_max_object_bytes: u64,
     pub sse: S3SseMode,
-    pub request_timeout: Duration,
-    pub connect_timeout: Duration,
+    pub request_timeout: S3RequestTimeout,
+    pub connect_timeout: S3ConnectTimeout,
     pub encryption: StoreEncryptionConfig,
 }
 
@@ -188,6 +193,7 @@ impl S3StoreConfig {
     pub(crate) fn provider_max_chunks_per_part(&self) -> u32 {
         let usable = self
             .provider_max_part_bytes
+            .into_inner()
             .saturating_sub(LCB2_FOOTER_BYTES);
         let chunks = usable / LCB2_FULL_RECORD_BYTES;
         u32::try_from(chunks).unwrap_or(u32::MAX)
@@ -197,12 +203,14 @@ impl S3StoreConfig {
     pub(crate) fn effective_upload_cutoff_bytes(&self, files: &FilesConfig) -> u64 {
         self.upload_cutoff_bytes
             .unwrap_or(files.upload_cutoff_bytes)
+            .into_inner()
     }
 
     /// Effective `LCB2` chunks per non-final multipart part (store override or global `files.multipart_chunks_per_part`).
     pub(crate) fn effective_chunks_per_part(&self, files: &FilesConfig) -> u32 {
         self.chunks_per_part
             .unwrap_or(files.multipart_chunks_per_part)
+            .into_inner()
     }
 }
 
@@ -236,11 +244,6 @@ impl StoreConfig {
     /// Return `true` iff this store uses the legacy plaintext content-addressed `blob:sha256/*` format.
     pub fn uses_legacy_cas(&self) -> bool {
         matches!(self, Self::LocalPlaintext(_))
-    }
-
-    /// Return `true` iff this store is application-encrypted (`LocalEncrypted` or `S3Encrypted`).
-    pub fn is_encrypted(&self) -> bool {
-        self.encryption().is_some()
     }
 
     /// Return `true` iff this store accepts new writes (`false` when `recipient_policy == LegacyReadOnly`).
@@ -281,6 +284,8 @@ struct RawStoreEncryptionConfig {
     recipients: Vec<String>,
 }
 
+/// The limits are checked later, with the name of the store. An error in here loses its line and
+/// the name of the setting, because serde reads a table with a `type` twice.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawS3StoreConfig {
@@ -303,16 +308,10 @@ struct RawS3StoreConfig {
     provider_max_object_bytes: u64,
     #[serde(default)]
     sse: S3SseMode,
-    #[serde(
-        default = "default_s3_request_timeout",
-        deserialize_with = "deserialize_duration"
-    )]
-    request_timeout: Duration,
-    #[serde(
-        default = "default_s3_connect_timeout",
-        deserialize_with = "deserialize_duration"
-    )]
-    connect_timeout: Duration,
+    #[serde(default)]
+    request_timeout: Option<String>,
+    #[serde(default)]
+    connect_timeout: Option<String>,
     encryption: RawStoreEncryptionConfig,
 }
 
@@ -341,14 +340,11 @@ pub struct RawFilesConfig {
     #[serde(default)]
     inline_threshold_bytes: u64,
     #[serde(default = "default_max_blob_bytes")]
-    max_blob_bytes: u64,
+    max_blob_bytes: BlobBytes,
     #[serde(default = "default_max_direct_upload_bytes")]
-    max_direct_upload_bytes: usize,
-    #[serde(
-        default = "default_download_ttl",
-        deserialize_with = "deserialize_duration"
-    )]
-    download_ttl: Duration,
+    max_direct_upload_bytes: DirectUploadBytes,
+    #[serde(default = "default_download_ttl")]
+    download_ttl: DownloadTtl,
     #[serde(
         default = "default_upload_ttl",
         deserialize_with = "deserialize_duration"
@@ -357,24 +353,21 @@ pub struct RawFilesConfig {
     #[serde(default = "default_max_inline_image_bytes")]
     max_inline_image_bytes: usize,
     #[serde(default = "default_max_concurrent_transfers")]
-    max_concurrent_transfers: usize,
+    max_concurrent_transfers: ConcurrentTransfers,
     #[serde(default = "default_allow_inline_images")]
     allow_inline_images: bool,
     #[serde(default = "default_max_capabilities")]
     max_capabilities: usize,
     #[serde(default = "default_upload_cutoff_bytes")]
-    upload_cutoff_bytes: u64,
+    upload_cutoff_bytes: UploadCutoff,
     #[serde(default = "default_multipart_chunks_per_part")]
-    multipart_chunks_per_part: u32,
+    multipart_chunks_per_part: ChunksPerPart,
     #[serde(default = "default_max_proxied_chunks_per_part")]
-    max_proxied_chunks_per_part: u32,
-    #[serde(
-        default = "default_multipart_session_ttl",
-        deserialize_with = "deserialize_duration"
-    )]
-    multipart_session_ttl: Duration,
+    max_proxied_chunks_per_part: ChunksPerPart,
+    #[serde(default = "default_multipart_session_ttl")]
+    multipart_session_ttl: MultipartSessionTtl,
     #[serde(default = "default_max_open_uploads_per_user")]
-    max_open_uploads_per_user: usize,
+    max_open_uploads_per_user: OpenUploads,
     #[serde(default)]
     multipart_strict_mime_allowlist: bool,
 }
@@ -412,19 +405,19 @@ pub struct FilesConfig {
     pub default_store: StoreName,
     /// All configured named stores (`1..=N`), ordered deterministically by `StoreName`.
     pub stores: BTreeMap<StoreName, StoreConfig>,
-    pub max_blob_bytes: u64,
-    pub max_direct_upload_bytes: usize,
-    pub download_ttl: Duration,
+    pub max_blob_bytes: BlobBytes,
+    pub max_direct_upload_bytes: DirectUploadBytes,
+    pub download_ttl: DownloadTtl,
     pub upload_ttl: Duration,
     pub max_inline_image_bytes: usize,
-    pub max_concurrent_transfers: usize,
+    pub max_concurrent_transfers: ConcurrentTransfers,
     pub allow_inline_images: bool,
     pub max_capabilities: usize,
-    pub upload_cutoff_bytes: u64,
-    pub multipart_chunks_per_part: u32,
-    pub max_proxied_chunks_per_part: u32,
-    pub multipart_session_ttl: Duration,
-    pub max_open_uploads_per_user: usize,
+    pub upload_cutoff_bytes: UploadCutoff,
+    pub multipart_chunks_per_part: ChunksPerPart,
+    pub max_proxied_chunks_per_part: ChunksPerPart,
+    pub multipart_session_ttl: MultipartSessionTtl,
+    pub max_open_uploads_per_user: OpenUploads,
     pub multipart_strict_mime_allowlist: bool,
 }
 
@@ -457,12 +450,14 @@ impl FilesConfig {
         self.stores.get(name).and_then(StoreConfig::encryption)
     }
 
-    /// Return all configured encrypted store names (`LocalEncrypted` + `S3Encrypted`) in deterministic order.
-    pub fn encrypted_store_names(&self) -> Vec<StoreName> {
+    /// All encrypted stores, sorted by name, and whether each may have classical keys.
+    pub fn encrypted_stores(&self) -> BTreeMap<StoreName, ClassicalKeys> {
         self.stores
             .iter()
-            .filter(|(_, cfg)| cfg.is_encrypted())
-            .map(|(name, _)| name.clone())
+            .filter_map(|(name, store)| {
+                let policy = store.encryption()?.recipient_policy;
+                Some((name.clone(), policy.classical_keys()))
+            })
             .collect()
     }
 
@@ -541,8 +536,7 @@ pub struct S3StoreCliConfig {
     pub files: FilesConfig,
     pub store: S3StoreConfig,
     pub credentials: S3Credentials,
-    pub identities: Option<SecretString>,
-    pub identities_path: Option<PathBuf>,
+    pub identities: Option<AgeIdentities>,
 }
 
 /// Backend-specific target for an encrypted-store CLI operation (`LocalEncrypted` or `S3Encrypted`).
@@ -594,8 +588,7 @@ pub struct EncryptedStoreCliConfig {
     pub store_name: StoreName,
     pub files: FilesConfig,
     pub target: EncryptedStoreCliTarget,
-    pub identities: Option<SecretString>,
-    pub identities_path: Option<PathBuf>,
+    pub identities: Option<AgeIdentities>,
 }
 
 /// Bootstrap bundle for `myctx local-qualify --store <name>` on any local store
@@ -613,14 +606,13 @@ fn canonicalize_s3_endpoint(raw: &str, allow_insecure_http: bool, label: &str) -
     if trimmed.is_empty() {
         anyhow::bail!("{label}.endpoint must not be empty");
     }
-    let parsed = Url::parse(trimmed)
-        .with_context(|| format!("invalid {label}.endpoint URL: {trimmed:?}"))?;
+    let parsed = Url::parse(trimmed).with_context(|| format!("invalid {label}.endpoint URL"))?;
     match parsed.scheme() {
         "https" => {}
         "http" if allow_insecure_http => {}
         "http" => {
             anyhow::bail!(
-                "{label}.endpoint uses insecure http:// ({trimmed}); set allow_insecure_http = true ONLY for private LAN/loopback deployments"
+                "{label}.endpoint uses insecure http://; set allow_insecure_http = true ONLY for private LAN/loopback deployments"
             );
         }
         other => {
@@ -630,16 +622,14 @@ fn canonicalize_s3_endpoint(raw: &str, allow_insecure_http: bool, label: &str) -
         }
     }
     let Some(host) = parsed.host_str() else {
-        anyhow::bail!("{label}.endpoint is missing host: {trimmed:?}");
+        anyhow::bail!("{label}.endpoint is missing host");
     };
     if !parsed.username().is_empty()
         || parsed.password().is_some()
         || parsed.query().is_some()
         || parsed.fragment().is_some()
     {
-        anyhow::bail!(
-            "{label}.endpoint must not contain userinfo, query, or fragment: {trimmed:?}"
-        );
+        anyhow::bail!("{label}.endpoint must not contain userinfo, query, or fragment");
     }
     let scheme = parsed.scheme();
     let path = parsed.path().trim_end_matches('/');
@@ -652,7 +642,7 @@ fn canonicalize_s3_endpoint(raw: &str, allow_insecure_http: bool, label: &str) -
     } else {
         format!("{authority}{path}")
     };
-    Url::parse(&canonical).with_context(|| format!("invalid {label}.endpoint URL: {trimmed:?}"))
+    Url::parse(&canonical).with_context(|| format!("invalid {label}.endpoint URL"))
 }
 
 fn prefixes_overlap(a: &S3Prefix, b: &S3Prefix) -> bool {
@@ -855,20 +845,24 @@ fn validate_store_encryption(
     let mut seen_recipients = HashSet::with_capacity(raw.recipients.len());
     let mut has_pq = false;
     let mut has_classical = false;
-    raw.recipients.into_iter().try_for_each(|raw_recipient| {
-        let parsed = AgeRecipient::try_new(&raw_recipient)
-            .with_context(|| format!("invalid {label}.encryption.recipients entry"))?;
-        if !seen_recipients.insert(parsed.as_str().to_string()) {
-            anyhow::bail!("duplicate recipient in {label}.encryption.recipients");
-        }
-        if parsed.is_post_quantum() {
-            has_pq = true;
-        } else {
-            has_classical = true;
-        }
-        recipients.push(parsed);
-        anyhow::Ok(())
-    })?;
+    (1..)
+        .zip(raw.recipients)
+        .try_for_each(|(entry, raw_recipient)| {
+            let parsed = AgeRecipient::try_new(&raw_recipient)
+                .with_context(|| format!("invalid {label}.encryption.recipients, entry {entry}"))?;
+            if !seen_recipients.insert(parsed.as_str().to_string()) {
+                anyhow::bail!(
+                    "{label}.encryption.recipients, entry {entry}, repeats an earlier one"
+                );
+            }
+            if parsed.is_post_quantum() {
+                has_pq = true;
+            } else {
+                has_classical = true;
+            }
+            recipients.push(parsed);
+            anyhow::Ok(())
+        })?;
 
     if has_pq && has_classical {
         anyhow::bail!(
@@ -900,10 +894,10 @@ fn validate_store_encryption(
     let mut seen_gen_ids = HashSet::with_capacity(raw.generations.len());
     let mut max_gen_id: Option<u32> = None;
     raw.generations.into_iter().try_for_each(|g| {
-        if g.id == 0 {
-            anyhow::bail!("{label}.encryption.generations[].id must be >= 1");
-        }
-        if !seen_gen_ids.insert(g.id) {
+        let id = NonZeroU32::new(g.id).with_context(|| {
+            format!("{label}.encryption.generations[].id must be at least 1, not 0")
+        })?;
+        if !seen_gen_ids.insert(id) {
             anyhow::bail!(
                 "duplicate generation id {} in {label}.encryption.generations",
                 g.id
@@ -916,22 +910,24 @@ fn validate_store_encryption(
             )
         })?;
         max_gen_id = Some(max_gen_id.map_or(g.id, |m| m.max(g.id)));
-        generations.push(GenerationConfig {
-            id: g.id,
-            commitment,
-        });
+        generations.push(GenerationConfig { id, commitment });
         anyhow::Ok(())
     })?;
 
-    if let Some(active_gen) = raw.active_gen {
-        if active_gen == 0 {
-            anyhow::bail!("{label}.encryption.active_gen must be >= 1");
-        }
-        if !generations.is_empty() && !seen_gen_ids.contains(&active_gen) {
-            anyhow::bail!(
-                "{label}.encryption.active_gen ({active_gen}) is not present in {label}.encryption.generations"
-            );
-        }
+    let active_gen = raw
+        .active_gen
+        .map(|entered| {
+            NonZeroU32::new(entered)
+                .with_context(|| format!("{label}.encryption.active_gen must be at least 1, not 0"))
+        })
+        .transpose()?;
+    if let Some(active_gen) = active_gen
+        && !generations.is_empty()
+        && !seen_gen_ids.contains(&active_gen)
+    {
+        anyhow::bail!(
+            "{label}.encryption.active_gen ({active_gen}) is not present in {label}.encryption.generations"
+        );
     }
 
     if let (Some(min_next), Some(max_id)) = (raw.min_next_gen, max_gen_id)
@@ -953,7 +949,7 @@ fn validate_store_encryption(
                 "{label}.encryption.generations must contain at least one pinned generation"
             );
         }
-        if raw.active_gen.is_none() {
+        if active_gen.is_none() {
             anyhow::bail!("missing {label}.encryption.active_gen");
         }
         if raw.min_next_gen.is_none() {
@@ -965,7 +961,7 @@ fn validate_store_encryption(
         mode: raw.mode,
         store_id,
         recipient_policy: raw.recipient_policy,
-        active_gen: raw.active_gen,
+        active_gen,
         min_next_gen: raw.min_next_gen,
         generations,
         recipients,
@@ -973,69 +969,19 @@ fn validate_store_encryption(
 }
 
 pub fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Result<FilesConfig> {
-    if raw.max_blob_bytes == 0 {
-        anyhow::bail!("files.max_blob_bytes must be > 0");
-    }
-    if raw.max_direct_upload_bytes == 0 {
-        anyhow::bail!("files.max_direct_upload_bytes must be > 0");
-    }
-    if (raw.max_direct_upload_bytes as u64) > raw.max_blob_bytes {
+    let max_blob_bytes = raw.max_blob_bytes.into_inner();
+    let max_direct_upload_bytes = raw.max_direct_upload_bytes.into_inner();
+    if (max_direct_upload_bytes as u64) > max_blob_bytes {
         anyhow::bail!(
-            "files.max_direct_upload_bytes ({}) must be <= files.max_blob_bytes ({})",
-            raw.max_direct_upload_bytes,
-            raw.max_blob_bytes
+            "files.max_direct_upload_bytes ({max_direct_upload_bytes}) must be <= files.max_blob_bytes ({max_blob_bytes})"
         );
     }
-    if raw.max_concurrent_transfers == 0 {
-        anyhow::bail!("files.max_concurrent_transfers must be >= 1");
-    }
-    if raw.upload_cutoff_bytes == 0 || raw.upload_cutoff_bytes > MAX_UPLOAD_CUTOFF_BYTES {
+    let max_proxied_chunks_per_part = raw.max_proxied_chunks_per_part.into_inner();
+    let multipart_chunks_per_part = raw.multipart_chunks_per_part.into_inner();
+    if max_proxied_chunks_per_part < multipart_chunks_per_part {
         anyhow::bail!(
-            "files.upload_cutoff_bytes ({}) must be between 1 and {MAX_UPLOAD_CUTOFF_BYTES}",
-            raw.upload_cutoff_bytes
+            "files.max_proxied_chunks_per_part ({max_proxied_chunks_per_part}) must be >= files.multipart_chunks_per_part ({multipart_chunks_per_part})"
         );
-    }
-    if !(MIN_MULTIPART_CHUNKS_PER_PART..=MAX_MULTIPART_CHUNKS_PER_PART)
-        .contains(&raw.multipart_chunks_per_part)
-    {
-        anyhow::bail!(
-            "files.multipart_chunks_per_part ({}) must be between {MIN_MULTIPART_CHUNKS_PER_PART} and {MAX_MULTIPART_CHUNKS_PER_PART}",
-            raw.multipart_chunks_per_part
-        );
-    }
-    if !(MIN_MULTIPART_CHUNKS_PER_PART..=MAX_MULTIPART_CHUNKS_PER_PART)
-        .contains(&raw.max_proxied_chunks_per_part)
-    {
-        anyhow::bail!(
-            "files.max_proxied_chunks_per_part ({}) must be between {MIN_MULTIPART_CHUNKS_PER_PART} and {MAX_MULTIPART_CHUNKS_PER_PART}",
-            raw.max_proxied_chunks_per_part
-        );
-    }
-    if raw.max_proxied_chunks_per_part < raw.multipart_chunks_per_part {
-        anyhow::bail!(
-            "files.max_proxied_chunks_per_part ({}) must be >= files.multipart_chunks_per_part ({})",
-            raw.max_proxied_chunks_per_part,
-            raw.multipart_chunks_per_part
-        );
-    }
-    let multipart_session_ttl = raw.multipart_session_ttl;
-    if !(MIN_MULTIPART_SESSION_TTL..=MAX_MULTIPART_SESSION_TTL).contains(&multipart_session_ttl) {
-        anyhow::bail!(
-            "files.multipart_session_ttl must be between {}s and {}s",
-            MIN_MULTIPART_SESSION_TTL.as_secs(),
-            MAX_MULTIPART_SESSION_TTL.as_secs()
-        );
-    }
-    let download_ttl = raw.download_ttl;
-    if !(Duration::from_secs(1)..=MAX_DOWNLOAD_TTL).contains(&download_ttl) {
-        anyhow::bail!(
-            "files.download_ttl ({download_ttl:?}) must be between 1s and {}s",
-            MAX_DOWNLOAD_TTL.as_secs()
-        );
-    }
-    let upload_ttl = raw.upload_ttl;
-    if raw.max_open_uploads_per_user == 0 || raw.max_open_uploads_per_user > 100 {
-        anyhow::bail!("files.max_open_uploads_per_user must be between 1 and 100");
     }
 
     let mut stores: BTreeMap<StoreName, StoreConfig> = BTreeMap::new();
@@ -1107,10 +1053,9 @@ pub fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Resu
                             );
                         }
                         let encryption = validate_store_encryption(raw_encryption, &label, mode)?;
-                        if lcb2_ciphertext_len(raw.max_blob_bytes).is_none() {
+                        if lcb2_ciphertext_len(max_blob_bytes).is_none() {
                             anyhow::bail!(
-                                "files.max_blob_bytes ({}) exceeds LCB2 maximum representable plaintext size",
-                                raw.max_blob_bytes
+                                "files.max_blob_bytes ({max_blob_bytes}) exceeds LCB2 maximum representable plaintext size"
                             );
                         }
                         stores.insert(
@@ -1149,19 +1094,28 @@ pub fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Resu
                                 .with_context(|| format!("invalid {label}.prefix: {p:?}"))?,
                             None => S3Prefix::default(),
                         };
-                        if request_timeout.is_zero() {
-                            anyhow::bail!("{label}.request_timeout must be > 0");
-                        }
-                        if connect_timeout.is_zero() {
-                            anyhow::bail!("{label}.connect_timeout must be > 0");
-                        }
-                        if let Some(cutoff) = upload_cutoff_bytes
-                            && (cutoff == 0 || cutoff > MAX_UPLOAD_CUTOFF_BYTES)
-                        {
-                            anyhow::bail!(
-                                "{label}.upload_cutoff_bytes ({cutoff}) must be between 1 and {MAX_UPLOAD_CUTOFF_BYTES}"
-                            );
-                        }
+                        let invalid = |setting: &str| format!("invalid {label}.{setting}");
+                        let request_timeout = request_timeout
+                            .map_or(Ok(DEFAULT_S3_REQUEST_TIMEOUT), |entered| -> Result<_> {
+                                Ok(S3RequestTimeout::try_new(parse_config_duration(&entered)?)?)
+                            })
+                            .with_context(|| invalid("request_timeout"))?;
+                        let connect_timeout = connect_timeout
+                            .map_or(Ok(DEFAULT_S3_CONNECT_TIMEOUT), |entered| -> Result<_> {
+                                Ok(S3ConnectTimeout::try_new(parse_config_duration(&entered)?)?)
+                            })
+                            .with_context(|| invalid("connect_timeout"))?;
+                        let upload_cutoff_bytes = upload_cutoff_bytes
+                            .map(UploadCutoff::try_new)
+                            .transpose()
+                            .with_context(|| invalid("upload_cutoff_bytes"))?;
+                        let provider_max_part_bytes =
+                            ProviderPartBytes::try_new(provider_max_part_bytes)
+                                .with_context(|| invalid("provider_max_part_bytes"))?;
+                        let chunks_per_part = chunks_per_part
+                            .map(ChunksPerPart::try_new)
+                            .transpose()
+                            .with_context(|| invalid("chunks_per_part"))?;
 
                         let encryption = validate_store_encryption(encryption, &label, mode)?;
                         let s3 = S3StoreConfig {
@@ -1182,32 +1136,23 @@ pub fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Resu
                         };
 
                         let k_provider_max = s3.provider_max_chunks_per_part();
-                        if k_provider_max < MIN_MULTIPART_CHUNKS_PER_PART {
+                        if max_proxied_chunks_per_part > k_provider_max {
                             anyhow::bail!(
-                                "{label}.provider_max_part_bytes ({provider_max_part_bytes}) is too small for minimum {MIN_MULTIPART_CHUNKS_PER_PART} LCB2 chunks per part"
+                                "files.max_proxied_chunks_per_part ({max_proxied_chunks_per_part}) exceeds {label} provider ceiling ({k_provider_max})"
                             );
                         }
-                        if raw.max_proxied_chunks_per_part > k_provider_max {
-                            anyhow::bail!(
-                                "files.max_proxied_chunks_per_part ({}) exceeds {label} provider ceiling ({k_provider_max})",
-                                raw.max_proxied_chunks_per_part
-                            );
-                        }
-                        if let Some(k) = chunks_per_part
-                            && (k < MIN_MULTIPART_CHUNKS_PER_PART
-                                || k > raw.max_proxied_chunks_per_part
-                                || k > k_provider_max)
+                        // The provider takes at least that many, as checked above.
+                        if let Some(k) = chunks_per_part.map(ChunksPerPart::into_inner)
+                            && k > max_proxied_chunks_per_part
                         {
                             anyhow::bail!(
-                                "{label}.chunks_per_part ({k}) must be between {MIN_MULTIPART_CHUNKS_PER_PART} and {}",
-                                raw.max_proxied_chunks_per_part.min(k_provider_max)
+                                "{label}.chunks_per_part ({k}) must be <= files.max_proxied_chunks_per_part ({max_proxied_chunks_per_part})"
                             );
                         }
 
-                        let Some(max_ct_len) = lcb2_ciphertext_len(raw.max_blob_bytes) else {
+                        let Some(max_ct_len) = lcb2_ciphertext_len(max_blob_bytes) else {
                             anyhow::bail!(
-                                "files.max_blob_bytes ({}) exceeds LCB2 maximum representable plaintext size",
-                                raw.max_blob_bytes
+                                "files.max_blob_bytes ({max_blob_bytes}) exceeds LCB2 maximum representable plaintext size"
                             );
                         };
                         if max_ct_len > s3.provider_max_object_bytes {
@@ -1279,8 +1224,8 @@ pub fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Resu
         stores,
         max_blob_bytes: raw.max_blob_bytes,
         max_direct_upload_bytes: raw.max_direct_upload_bytes,
-        download_ttl,
-        upload_ttl,
+        download_ttl: raw.download_ttl,
+        upload_ttl: raw.upload_ttl,
         max_inline_image_bytes: raw.max_inline_image_bytes,
         max_concurrent_transfers: raw.max_concurrent_transfers,
         allow_inline_images: raw.allow_inline_images,
@@ -1288,8 +1233,44 @@ pub fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Resu
         upload_cutoff_bytes: raw.upload_cutoff_bytes,
         multipart_chunks_per_part: raw.multipart_chunks_per_part,
         max_proxied_chunks_per_part: raw.max_proxied_chunks_per_part,
-        multipart_session_ttl,
+        multipart_session_ttl: raw.multipart_session_ttl,
         max_open_uploads_per_user: raw.max_open_uploads_per_user,
         multipart_strict_mime_allowlist: raw.multipart_strict_mime_allowlist,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use myctx_test_basics::test_pq_age_recipient;
+
+    use super::*;
+
+    #[test]
+    fn a_wrong_public_key_is_named_by_its_place_and_not_shown() -> Result<()> {
+        let public = test_pq_age_recipient(7)?;
+        [
+            ("AGE-SECRET-KEY-PQ-1DEMO", "private age key"),
+            ("age1pq1demo", "not a valid public age key"),
+            (public.as_str(), "repeats an earlier one"),
+        ]
+        .into_iter()
+        .try_for_each(|(second, expected)| {
+            let raw = toml::from_str(&format!(
+                "mode = \"encrypted\"\nrecipients = [\"{public}\", \"{second}\"]"
+            ))?;
+            let error = validate_store_encryption(raw, "demo", FilesValidationMode::Strict)
+                .err()
+                .context("a wrong public key was accepted")?;
+            let error = format!("{error:#}");
+            assert!(
+                error.contains("demo.encryption.recipients, entry 2"),
+                "{error}"
+            );
+            assert!(
+                error.contains(expected) && !error.contains(second),
+                "{error}"
+            );
+            anyhow::Ok(())
+        })
+    }
 }

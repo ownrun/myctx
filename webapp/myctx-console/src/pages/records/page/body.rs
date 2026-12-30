@@ -278,7 +278,6 @@ pub(super) fn ReaderReadContent(
                     <MarkdownBodyView
                         source=display_body
                         on_navigate_href=on_navigate_href
-                        canonicalize_internal=ConsoleRoute::canonicalize_search
                         collapsible=true
                         collapsed_sections=collapsed_sections.into()
                         on_toggle_section=Callback::new(move |hid: String| {

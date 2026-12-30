@@ -1,15 +1,16 @@
 //! The key for sensitive texts and logins, which the database holds sealed for the server key and the recovery key.
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use clap::{Args, Subcommand};
-use myctx_age_keys::{AgeRecipient, ParsedIdentities};
+use myctx_age_keys::{AgeIdentities, AgeRecipient, ClassicalKeys, new_identity};
 use myctx_config::load_server_key;
-use myctx_sealing::{DatabaseKey, SealedKey, SealedKeyInfo, new_identity};
+use myctx_sealing::{DatabaseKey, OpenedKey, SealedKey, SealedKeyError};
 use secrecy::ExposeSecret as _;
 use sqlx::{PgExecutor, PgPool};
 
-use super::database::{DatabaseUrlArg, connect_same_version, resolve_owner_database_url};
+use crate::database::{DatabaseUrlArg, connect_same_version, resolve_owner_database_url};
+use crate::key_file::read_identities;
 
 #[derive(Debug, Clone, Default, Args)]
 pub struct RecoveryRecipientArg {
@@ -72,32 +73,8 @@ enum KeyAction {
     },
 }
 
-fn server_identities() -> Result<ParsedIdentities> {
-    find_server_identities()?.context("missing MYCTX_SERVER_KEY_FILE or MYCTX_SERVER_KEY")
-}
-
-fn find_server_identities() -> Result<Option<ParsedIdentities>> {
-    load_server_key()?
-        .map(|key| ParsedIdentities::parse(key.expose_secret(), false))
-        .transpose()
-        .context("invalid MYCTX_SERVER_KEY_FILE or MYCTX_SERVER_KEY")
-}
-
-fn read_identities(file: &Path) -> Result<ParsedIdentities> {
-    ParsedIdentities::parse(
-        ParsedIdentities::read_secret_file(file)?.expose_secret(),
-        false,
-    )
-}
-
-fn recipients(server: &ParsedIdentities, recovery: AgeRecipient) -> Result<Vec<AgeRecipient>> {
-    let mut all = server.recipients()?;
-    anyhow::ensure!(
-        !all.contains(&recovery),
-        "the recovery key is the server key. Make another one with `myctx db key new`"
-    );
-    all.push(recovery);
-    Ok(all)
+fn server_identities() -> Result<AgeIdentities> {
+    load_server_key()?.context("missing MYCTX_SERVER_KEY_FILE or MYCTX_SERVER_KEY")
 }
 
 async fn sealed_key(db: impl PgExecutor<'_>) -> Result<Option<SealedKey>> {
@@ -118,7 +95,7 @@ pub(super) async fn keys_for_upgrade(
         sqlx::query_scalar("SELECT to_regclass('mcp.database_key') IS NOT NULL")
             .fetch_one(pool)
             .await?;
-    let server = find_server_identities()?;
+    let server = load_server_key()?;
     if may_have_one && let Some(present) = sealed_key(pool).await? {
         // `reseal` needs a database of this version, so this must not stop the migration.
         let opened = server.map(|server| present.open(&server));
@@ -127,12 +104,12 @@ pub(super) async fn keys_for_upgrade(
                 "Warning: this server key does not open the key of the database, so the server will not start with it. Use the right one, or replace it with `myctx db key reseal`."
             );
         }
-        let key = opened.and_then(Result::ok).map(|(key, _)| key);
+        let key = opened.and_then(Result::ok).map(|opened| opened.key);
         return Ok((None, key));
     }
     match (server, recovery.parse()?) {
         (Some(server), Some(recovery)) => {
-            let new_key = SealedKey::generate(&recipients(&server, recovery)?, &server)?;
+            let new_key = SealedKey::generate(&server, &recovery)?;
             Ok((Some(new_key), None))
         }
         (None, Some(_)) => {
@@ -151,35 +128,30 @@ pub(super) async fn keys_for_upgrade(
     }
 }
 
-fn describe(key: &DatabaseKey, info: &SealedKeyInfo) {
+fn describe(opened: &OpenedKey) {
     println!(
         "Key {}, made at {}. It opens with:",
-        key.id(),
-        info.created_at
+        opened.key.id(),
+        opened.created_at
     );
-    info.recipients
+    opened
+        .recipients
         .iter()
         .for_each(|recipient| println!("  {recipient}"));
 }
 
-fn open_with_recovery_key(
-    sealed: &SealedKey,
-    recovery: &ParsedIdentities,
-) -> Result<(DatabaseKey, SealedKeyInfo)> {
-    let (key, info) = sealed
+fn open_with_recovery_key(sealed: &SealedKey, recovery: &AgeIdentities) -> Result<OpenedKey> {
+    sealed
         .open_with_recovery_key(recovery)
-        .context("this recovery key does not open the key of the database")?;
-    // The recovery key is the last one. See `recipients`.
-    let expected = info.recipients.last().context("no recovery key")?;
-    anyhow::ensure!(
-        recovery.recipients()?.contains(expected),
-        "this is the server key, not the recovery key"
-    );
-    Ok((key, info))
+        .map_err(|err| match err {
+            SealedKeyError::NotRecoveryKey => err.into(),
+            err => anyhow::Error::new(err)
+                .context("this recovery key does not open the key of the database"),
+        })
 }
 
 async fn open(database: &DatabaseUrlArg) -> Result<(PgPool, SealedKey)> {
-    let url = resolve_owner_database_url(database.database_url.as_deref())?;
+    let url = resolve_owner_database_url(database.database_url.as_ref())?;
     let pool = connect_same_version(&url).await?;
     let sealed = sealed_key(&pool)
         .await?
@@ -196,18 +168,21 @@ pub async fn cmd_key(args: KeyArgs) -> Result<()> {
         KeyAction::Show(database) => {
             let server = server_identities()?;
             let (_pool, sealed) = open(&database).await?;
-            let (key, info) = sealed.open(&server)?;
-            describe(&key, &info);
+            describe(&sealed.open(&server)?);
         }
         KeyAction::Test {
             database,
             recovery_key_file,
         } => {
-            let recovery = read_identities(&recovery_key_file)?;
+            let recovery = read_identities(
+                "--recovery-key-file",
+                &recovery_key_file,
+                ClassicalKeys::Refused,
+            )?;
             let (_pool, sealed) = open(&database).await?;
-            let (key, info) = open_with_recovery_key(&sealed, &recovery)?;
+            let opened = open_with_recovery_key(&sealed, &recovery)?;
             println!("This recovery key works.");
-            describe(&key, &info);
+            describe(&opened);
         }
         KeyAction::Reseal {
             database,
@@ -220,27 +195,23 @@ pub async fn cmd_key(args: KeyArgs) -> Result<()> {
                 .parse()?
                 .context("missing --recovery-recipient or MYCTX_RECOVERY_RECIPIENT")?;
             let (pool, sealed) = open(&database).await?;
-            let opens = match (&recovery_key_file, &old_server_key_file) {
-                (Some(file), _) => {
-                    let old_recovery = read_identities(file)?;
-                    open_with_recovery_key(&sealed, &old_recovery)?;
-                    old_recovery
-                }
-                (None, old_server) => {
-                    let old = old_server.as_deref().map(read_identities).transpose()?;
-                    let old = match old {
-                        Some(old) => old,
-                        None => server_identities()?,
-                    };
-                    // This fails if someone has replaced the key in the database.
-                    sealed.open(&old).context(
-                        "this server key does not open the key of the database. Name the old one with --old-server-key-file, or the recovery key with --recovery-key-file",
-                    )?;
-                    old
-                }
+            let old_recovery = recovery_key_file
+                .map(|file| read_identities("--recovery-key-file", &file, ClassicalKeys::Refused))
+                .transpose()?;
+            let old_server = old_server_key_file
+                .map(|file| read_identities("--old-server-key-file", &file, ClassicalKeys::Refused))
+                .transpose()?;
+            let opened = if let Some(old_recovery) = &old_recovery {
+                open_with_recovery_key(&sealed, old_recovery)?
+            } else {
+                let old = old_server.as_ref().unwrap_or(&server);
+                // This fails if someone has replaced the key in the database.
+                sealed.open(old).context(
+                    "this server key does not open the key of the database. Name the old one with --old-server-key-file, or the recovery key with --recovery-key-file",
+                )?
             };
-            let resealed = sealed.reseal(&opens, &recipients(&server, recovery)?, &server)?;
-            let (key, info) = resealed.open(&server)?;
+            let resealed = opened.reseal(&server, &recovery)?;
+            let opened = resealed.open(&server)?;
             let changed = sqlx::query(
                 "UPDATE mcp.database_key SET sealed = $1, proof = $2, updated_at = now() WHERE sealed = $3",
             )
@@ -253,7 +224,7 @@ pub async fn cmd_key(args: KeyArgs) -> Result<()> {
                 changed.rows_affected() == 1,
                 "the key changed at the same time. Try again"
             );
-            describe(&key, &info);
+            describe(&opened);
         }
     }
     Ok(())

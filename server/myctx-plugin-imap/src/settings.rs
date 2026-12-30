@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use anyhow::Context as _;
+use myctx_net_guard::Host;
 use myctx_plugin_api::{MAX_TAGS, PluginError, Settings};
 use myctx_types::{
     ImapFolder, ImapUid, ImapUidValidity, MailSettings, SenderRule, Tag, ValidationError,
@@ -44,13 +45,7 @@ pub fn settings_of(mail: &MailSettings) -> Result<Settings, PluginError> {
 
 pub fn validate_and_normalize(mail: &mut MailSettings) -> Result<(), PluginError> {
     mail.host = mail.host.trim().to_ascii_lowercase();
-    if mail.host.is_empty()
-        || mail.host.len() > 253
-        || mail
-            .host
-            .chars()
-            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '/' | '\\' | '@'))
-    {
+    if mail.host.parse::<Host>().is_err() {
         return Err(PluginError::Invalid(
             "IMAP host must be a valid hostname or IP address without scheme or path.".to_string(),
         ));

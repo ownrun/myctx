@@ -6,7 +6,7 @@ myctx is a self-hosted MCP server for sharing notes and files across AI assistan
 
 Save a note with one assistant. Update it with another. Choose who can see the note, and what an assistant may open only after asking you.
 
-[Live preview](https://ownrun.github.io/myctx/) | [Try the demo](#run-the-demo) | [Install](#installation) | [Connect an assistant](docs/agent-setup.md)
+[Live preview](https://ownrun.github.io/myctx/) | [Try the demo](#run-the-demo) | [Install](#installation) | [Connect an assistant](docs/connect-assistant.md)
 
 [![CI](https://github.com/ownrun/myctx/actions/workflows/ci.yml/badge.svg)](https://github.com/ownrun/myctx/actions/workflows/ci.yml) [![Release](https://img.shields.io/github/v/release/ownrun/myctx)](https://github.com/ownrun/myctx/releases) [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 
@@ -45,13 +45,13 @@ Give this to a coding agent with access to your server.
 
 ```text
 Install myctx for ongoing use on my server. Follow
-https://github.com/ownrun/myctx/blob/main/docs/setup.md
+https://github.com/ownrun/myctx/blob/main/docs/server-installation.md
 Check my sign-in provider first. Help me choose a hostname, configure
 HTTPS and set up backups. Ask before spending money or going public.
 Connect my agent and verify my permissions.
 ```
 
-[Installation guide](docs/setup.md) | [Documentation](docs/README.md)
+[Installation guide](docs/server-installation.md) | [Documentation](docs/README.md)
 
 <a name="run-the-demo"></a>
 <a name="connect-your-agent"></a>

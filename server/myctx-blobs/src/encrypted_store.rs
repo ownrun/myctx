@@ -4,9 +4,9 @@ use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
 use bytes::Bytes;
+use myctx_age_keys::AgeIdentities;
 use myctx_types::blob::{BlobError, BlobMeta, BlobPutResult, BlobRef, BoxFuture};
 use myctx_types::{BlobId, StoreId, StoreName};
-use secrecy::SecretString;
 use tokio::io::AsyncRead;
 use zeroize::Zeroizing;
 
@@ -458,7 +458,7 @@ impl EncryptedStore {
     pub async fn open(
         store_name: StoreName,
         options: EncryptedStoreOptions,
-        identities: &SecretString,
+        identities: &AgeIdentities,
     ) -> Result<Self> {
         Ok(match options {
             EncryptedStoreOptions::Local(local) => Self::Local(Arc::new(

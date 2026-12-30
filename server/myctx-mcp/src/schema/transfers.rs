@@ -3,7 +3,9 @@ use std::fmt;
 use base64::Engine as _;
 use jiff::Timestamp;
 use myctx_caller::{ErrorCode, ServiceError};
+use myctx_secret::SecretText;
 use myctx_types::{FileStorageKind, RecordPrefix, RecordUuid, Sha256Hex, VersionUuid};
+use nutype::nutype;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -90,10 +92,16 @@ impl fmt::Debug for UploadFileInput {
     }
 }
 
+/// Whoever has it can upload.
+#[nutype(derive(Debug, AsRef))]
+pub struct UploadUrl(SecretText);
+
 #[derive(Debug, Serialize)]
 pub struct CreateUploadLinkOutput {
-    pub upload_url: String,
-    pub raw_upload_url: String,
+    #[serde(serialize_with = "myctx_secret::expose_in_json")]
+    pub upload_url: UploadUrl,
+    #[serde(serialize_with = "myctx_secret::expose_in_json")]
+    pub raw_upload_url: UploadUrl,
     pub expires_at: Timestamp,
     pub ttl_secs: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -219,5 +227,32 @@ pub fn decode_upload_content(
             }
             Ok((decoded, false))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_answer_shows_an_upload_link() -> anyhow::Result<()> {
+        let output = CreateUploadLinkOutput {
+            upload_url: UploadUrl::new("https://example.com/u/secret".into()),
+            raw_upload_url: UploadUrl::new("https://example.com/u/secret/raw".into()),
+            expires_at: Timestamp::UNIX_EPOCH,
+            ttl_secs: 60,
+            document_id: None,
+            replace_file_id: None,
+            space: None,
+            prefix: None,
+            cannot_see: None,
+            max_bytes: 1,
+        };
+        let text = format!("{output:?}");
+        assert!(!text.contains("secret"), "{text}");
+        let json = serde_json::to_value(&output)?;
+        assert_eq!(json["upload_url"], "https://example.com/u/secret");
+        assert_eq!(json["raw_upload_url"], "https://example.com/u/secret/raw");
+        Ok(())
     }
 }

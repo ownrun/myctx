@@ -1,6 +1,11 @@
 //! Which people and assistants get access, and who decided it?
 //!
 //! Never knows: What a record says.
+//!
+//! A circle is a group of people who share records. PostgreSQL decides who may open and change what. This crate changes
+//! who gets access, and says why something was refused. Whoever changes records asks [`rights`] first.
+//!
+//! It also keeps what assistants ask the person for, and the answers. `myctx-records` makes the change.
 
 pub mod actions;
 pub mod agents;

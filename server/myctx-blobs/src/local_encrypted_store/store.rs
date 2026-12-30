@@ -5,12 +5,12 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use anyhow::{Context as _, Result};
+use myctx_age_keys::AgeIdentities;
 use myctx_types::blob::{
     BlobDeleteBatchResult, BlobError, BlobListEntry, BlobListPage, BlobMeta, BlobPutResult,
     BlobRef, BoxFuture, LCB2_FOOTER_BYTES,
 };
 use myctx_types::{BlobId, StoreId, StoreName};
-use secrecy::SecretString;
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncSeekExt as _};
 use zeroize::Zeroizing;
 
@@ -128,11 +128,11 @@ impl LocalEncryptedBlobStore {
     /// - Fails closed before any mutation if `sha256` exists, if `<blob_dir>` is missing/symlink/
     ///   permissive, or if `.myctx-store` is missing or has a mismatched `store_id`.
     /// - Eagerly decrypts and constant-time commitment-verifies every generation in
-    ///   `options.encryption.generations`, then immediately drops & zeroizes private identities.
+    ///   `options.encryption.generations`, and does not keep the private keys.
     pub async fn open(
         store_name: StoreName,
         options: LocalEncryptedOptions,
-        identities_raw: &SecretString,
+        identities: &AgeIdentities,
     ) -> Result<Self> {
         let LocalEncryptedDirs {
             root: root_dir,
@@ -147,7 +147,7 @@ impl LocalEncryptedBlobStore {
             &store_name,
             &options.encryption,
             &env_backend,
-            identities_raw,
+            identities,
         )
         .await?;
 

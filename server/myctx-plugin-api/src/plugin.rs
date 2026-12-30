@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use anyhow::Context as _;
+use myctx_net_guard::Host;
 use myctx_types::{
     BoxFuture, DocumentTitle, ExternalKey, PluginKind, PluginName, PluginUuid, SyncPart,
 };
@@ -129,7 +130,7 @@ impl Connection<'_> {
 #[derive(Debug, Clone)]
 pub struct Limits {
     /// Hosts that may have a private address.
-    pub allowed_private_hosts: Vec<String>,
+    pub allowed_private_hosts: Vec<Host>,
     pub max_item_bytes: usize,
     pub max_file_bytes: u64,
 }

@@ -9,11 +9,12 @@ use myctx_db::from_sqlx;
 use myctx_db::tx::UserTx;
 use myctx_db::{Keys, RowEntityUuid, RowValidated};
 use myctx_records::files::place::UploadPlace;
+use myctx_secret::SecretText;
 use myctx_types::{
     AgentId, AuditReason, AuthScope, DbRole, DocumentBody, EffectiveScopes, FileLinkKind,
     RecordUuid, SealedValue, TokenHash, UploadOutcome, UserId, VersionUuid,
 };
-use rand::Rng;
+use nutype::nutype;
 use secrecy::ExposeSecret;
 use serde::{Deserialize, Serialize};
 use sqlx::{Row, postgres::PgRow, types::Json};
@@ -21,10 +22,20 @@ use uuid::Uuid;
 
 use crate::options::FileOptions;
 
-fn generate_token_256() -> String {
-    let mut bytes = [0u8; 32];
-    rand::rng().fill_bytes(&mut bytes);
-    URL_SAFE_NO_PAD.encode(bytes)
+/// What a program sends to get one version of a file. Any text can be one, only [`FileLinks::get_download`] knows if
+/// it is real.
+#[nutype(derive(Debug, AsRef))]
+pub struct DownloadToken(SecretText);
+
+/// The part of an upload link that lets its holder upload. Any text can be one, only [`FileLinks::get_upload`] knows
+/// if it is real.
+#[nutype(derive(Debug, AsRef, Deserialize))]
+pub struct UploadToken(SecretText);
+
+impl UploadToken {
+    pub(crate) fn hash(&self) -> TokenHash {
+        TokenHash::of(self.as_ref().expose())
+    }
 }
 
 /// A short-lived link to one version of a file (`/f/raw`).
@@ -183,12 +194,12 @@ impl<'a> FileLinks<'a> {
         target: Option<Uuid>,
         payload: T,
         lifetime: Duration,
-    ) -> Result<(String, Timestamp), ServiceError> {
-        let token = generate_token_256();
+    ) -> Result<(SecretText, Timestamp), ServiceError> {
+        let token = SecretText::generate();
         let lifetime_secs = i64::try_from(lifetime.as_secs()).unwrap_or(i64::MAX);
         let expiry: Option<jiff_sqlx::Timestamp> =
             sqlx::query_scalar("SELECT mcp.issue_file_link($1,$2,$3,$4,$5,$6,$7)")
-                .bind(TokenHash::of(&token).to_bytes())
+                .bind(TokenHash::of(token.expose()).to_bytes())
                 .bind(uid.as_uuid())
                 .bind(<&str>::from(kind))
                 .bind(target)
@@ -215,21 +226,23 @@ impl<'a> FileLinks<'a> {
         file_id: VersionUuid,
         role: DbRole,
         caller: &Caller,
-    ) -> Result<(String, Timestamp), ServiceError> {
-        self.issue(
-            caller.user_id(),
-            FileLinkKind::Download,
-            Some(file_id.into_uuid()),
-            Identity::new(role, caller, &[AuthScope::VaultRead]),
-            self.options.download_ttl,
-        )
-        .await
+    ) -> Result<(DownloadToken, Timestamp), ServiceError> {
+        let (token, expires_at) = self
+            .issue(
+                caller.user_id(),
+                FileLinkKind::Download,
+                Some(file_id.into_uuid()),
+                Identity::new(role, caller, &[AuthScope::VaultRead]),
+                self.options.download_ttl,
+            )
+            .await?;
+        Ok((DownloadToken::new(token), expires_at))
     }
 
     pub async fn mint_upload(
         &self,
         req: MintUploadRequest,
-    ) -> Result<(String, Timestamp), ServiceError> {
+    ) -> Result<(UploadToken, Timestamp), ServiceError> {
         // Attaching also changes the document.
         let allowed: &[AuthScope] = if req.place.attach_to().is_some() {
             &[
@@ -261,17 +274,24 @@ impl<'a> FileLinks<'a> {
             }),
             reason: req.reason,
         };
-        self.issue(
-            req.caller.user_id(),
-            FileLinkKind::Upload,
-            target,
-            payload,
-            self.options.upload_ttl,
-        )
-        .await
+        let (token, expires_at) = self
+            .issue(
+                req.caller.user_id(),
+                FileLinkKind::Upload,
+                target,
+                payload,
+                self.options.upload_ttl,
+            )
+            .await?;
+        Ok((UploadToken::new(token), expires_at))
     }
 
-    async fn lookup(&self, token: &str, kind: FileLinkKind) -> Result<Option<PgRow>, ServiceError> {
+    async fn lookup(
+        &self,
+        token: &SecretText,
+        kind: FileLinkKind,
+    ) -> Result<Option<PgRow>, ServiceError> {
+        let token = token.expose();
         if token.len() != 43
             || !token
                 .bytes()
@@ -287,8 +307,11 @@ impl<'a> FileLinks<'a> {
             .map_err(from_sqlx)
     }
 
-    pub async fn get_download(&self, token: &str) -> Result<Option<DownloadCap>, ServiceError> {
-        let Some(row) = self.lookup(token, FileLinkKind::Download).await? else {
+    pub async fn get_download(
+        &self,
+        token: &DownloadToken,
+    ) -> Result<Option<DownloadCap>, ServiceError> {
+        let Some(row) = self.lookup(token.as_ref(), FileLinkKind::Download).await? else {
             return Ok(None);
         };
         let Json(identity): Json<Identity> = row.try_get("payload").map_err(from_sqlx)?;
@@ -307,8 +330,8 @@ impl<'a> FileLinks<'a> {
         }))
     }
 
-    pub async fn get_upload(&self, token: &str) -> Result<Option<UploadCap>, ServiceError> {
-        let Some(row) = self.lookup(token, FileLinkKind::Upload).await? else {
+    pub async fn get_upload(&self, token: &UploadToken) -> Result<Option<UploadCap>, ServiceError> {
+        let Some(row) = self.lookup(token.as_ref(), FileLinkKind::Upload).await? else {
             return Ok(None);
         };
         let Json(payload): Json<Upload> = row.try_get("payload").map_err(from_sqlx)?;

@@ -1,0 +1,126 @@
+use std::fs::File;
+use std::io::{self, Read as _};
+use std::path::Path;
+use std::str::Utf8Error;
+
+use secrecy::SecretString;
+use zeroize::Zeroizing;
+
+const MAX_SECRET_FILE_BYTES: usize = 64 * 1024;
+
+/// Why a file with a secret was refused. The caller names the file.
+#[derive(Debug, thiserror::Error)]
+pub enum SecretFileError {
+    #[error(transparent)]
+    Io(#[from] io::Error),
+    #[error(
+        "its mode is {mode:04o}, so others can use it. Only the user that runs myctx may have access: make them the owner and set mode 0600 or 0400"
+    )]
+    OpenToOthers { mode: u32 },
+    #[error("it can have at most {} KiB, but has more", MAX_SECRET_FILE_BYTES / 1024)]
+    TooLarge,
+    #[error("it is not text")]
+    NotText(#[from] Utf8Error),
+}
+
+/// Read a file with a key, password or token that only its owner may use. The check and the text are from the same
+/// open file, so nobody can swap the file in between.
+pub fn read_secret_file(path: &Path) -> Result<SecretString, SecretFileError> {
+    let file = File::open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let mode = file.metadata()?.permissions().mode() & 0o777;
+        if mode & 0o077 != 0 {
+            return Err(SecretFileError::OpenToOthers { mode });
+        }
+    }
+    // As large as the text can get, because a buffer that grows leaves copies that nobody wipes.
+    let mut bytes = Zeroizing::new(Vec::with_capacity(MAX_SECRET_FILE_BYTES + 1));
+    file.take(MAX_SECRET_FILE_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_SECRET_FILE_BYTES {
+        return Err(SecretFileError::TooLarge);
+    }
+    Ok(SecretString::from(std::str::from_utf8(&bytes)?))
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::fs::{self, Permissions};
+    use std::os::unix::fs::{PermissionsExt as _, symlink};
+
+    use anyhow::{Context as _, Result};
+    use rstest::rstest;
+    use secrecy::ExposeSecret as _;
+
+    use super::*;
+
+    #[rstest]
+    #[case(0o600, true)]
+    #[case(0o400, true)]
+    #[case(0o640, false)]
+    #[case(0o604, false)]
+    #[case(0o610, false)]
+    #[case(0o444, false)]
+    fn only_a_file_of_its_owner_is_read(#[case] mode: u32, #[case] allowed: bool) -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("key");
+        fs::write(&file, "DEMO-key\n")?;
+        fs::set_permissions(&file, Permissions::from_mode(mode))?;
+        // Docker and systemd can put a link there. The rights of the file count, not those of the link.
+        let link = dir.path().join("link");
+        symlink(&file, &link)?;
+
+        [&file, &link].into_iter().try_for_each(|path| {
+            let read = read_secret_file(path);
+            if allowed {
+                assert_eq!(read?.expose_secret(), "DEMO-key\n");
+            } else {
+                let error = read.err().context("a file that others can use was read")?;
+                assert!(
+                    matches!(error, SecretFileError::OpenToOthers { mode: found } if found == mode)
+                );
+                let shown = error.to_string();
+                assert!(
+                    shown.contains(&format!("{mode:04o}")) && shown.contains("0600"),
+                    "{shown}"
+                );
+            }
+            anyhow::Ok(())
+        })
+    }
+
+    #[test]
+    fn a_file_that_is_too_large_or_no_text_is_refused_and_not_shown() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("key");
+        let write = |contents: &[u8]| -> Result<()> {
+            fs::write(&file, contents)?;
+            fs::set_permissions(&file, Permissions::from_mode(0o600))?;
+            Ok(())
+        };
+        write(&vec![b'a'; MAX_SECRET_FILE_BYTES])?;
+        assert_eq!(
+            read_secret_file(&file)?.expose_secret().len(),
+            MAX_SECRET_FILE_BYTES
+        );
+        write(&vec![b'a'; MAX_SECRET_FILE_BYTES + 1])?;
+        assert!(matches!(
+            read_secret_file(&file),
+            Err(SecretFileError::TooLarge)
+        ));
+        // The limit cuts the last letter in two.
+        write(&[&vec![b'a'; MAX_SECRET_FILE_BYTES], "\u{e9}".as_bytes()].concat())?;
+        assert!(matches!(
+            read_secret_file(&file),
+            Err(SecretFileError::TooLarge)
+        ));
+        write(b"DEMO\xff")?;
+        let error = read_secret_file(&file).err().context("no text was read")?;
+        assert!(matches!(error, SecretFileError::NotText(_)));
+        assert!(!format!("{error:?}").contains("DEMO"), "{error:?}");
+        Ok(())
+    }
+}

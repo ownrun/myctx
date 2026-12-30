@@ -3,14 +3,13 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use myctx_age_keys::ParsedIdentities;
+use myctx_age_keys::AgeIdentities;
 use myctx_types::{BlobId, BlobRef, StoreId};
-use secrecy::{ExposeSecret as _, SecretString};
 use sha2::{Digest as _, Sha256};
 use tokio::io::AsyncReadExt as _;
 use uuid::Uuid;
 
-use crate::options::{MaintenanceOptions, RecipientPolicy};
+use crate::options::MaintenanceOptions;
 use crate::{
     BlobStore as _, EncryptedStore, MAX_GEN_ENVELOPE_BYTES, RecoveredBlobInfo,
     decrypt_gen_kek_envelope_unpinned, decrypt_lcb2_reader_to_writer, encode_hex_lower,
@@ -122,7 +121,6 @@ impl Drop for AtomicNoClobberFile {
 #[derive(Debug, Clone)]
 pub struct RecoverBlobOfflineOptions {
     pub key_file: PathBuf,
-    pub identity_file: PathBuf,
     pub store_id: StoreId,
     pub blob_id: BlobId,
     pub input_path: PathBuf,
@@ -137,21 +135,16 @@ pub struct RecoverBlobOfflineOptions {
 /// - Decrypts into a sibling `0600` temp file (`create_new(true)`), runs `flush()` + `sync_all()`,
 ///   and atomically links into `--output` only after full authentication succeeds.
 /// - Tries to remove the temp file on every error path, and logs a warning if that fails.
-pub fn run_recover_blob_offline(opts: &RecoverBlobOfflineOptions) -> Result<RecoveredBlobInfo> {
+pub fn run_recover_blob_offline(
+    opts: &RecoverBlobOfflineOptions,
+    identities: AgeIdentities,
+) -> Result<RecoveredBlobInfo> {
     if opts.output_path.exists() {
         anyhow::bail!(
             "output file {} already exists; refusing to overwrite (remove it or choose a new --output path)",
             opts.output_path.display()
         );
     }
-
-    // Allow legacy classical identities during offline disaster recovery so archived stores stay recoverable.
-    let identities = ParsedIdentities::from_file(&opts.identity_file, true).with_context(|| {
-        format!(
-            "failed loading offline recovery identity from {}",
-            opts.identity_file.display()
-        )
-    })?;
 
     let key_meta = fs::metadata(&opts.key_file)
         .with_context(|| format!("failed to stat key file {}", opts.key_file.display()))?;
@@ -176,6 +169,7 @@ pub fn run_recover_blob_offline(opts: &RecoverBlobOfflineOptions) -> Result<Reco
         )?;
     let key_gen_id = env.gen_id;
     drop(env);
+    // The private keys go away before the file is read, which can take long.
     drop(identities);
 
     let mut input_file = File::open(&opts.input_path).with_context(|| {
@@ -211,7 +205,6 @@ pub fn run_recover_blob_offline(opts: &RecoverBlobOfflineOptions) -> Result<Reco
 pub struct RecoverBlobFromStoreOptions {
     pub blob_id: BlobId,
     pub output_path: PathBuf,
-    pub identity_override: Option<PathBuf>,
 }
 
 /// Direct streaming LCB2 decryptor for any configured encrypted store (`LocalEncrypted` or
@@ -225,6 +218,7 @@ pub struct RecoverBlobFromStoreOptions {
 /// - Tries to remove the temp file on every error path, and logs a warning if that fails.
 pub async fn run_recover_blob_from_store(
     bundle: &MaintenanceOptions,
+    identities: AgeIdentities,
     opts: &RecoverBlobFromStoreOptions,
 ) -> Result<RecoveredBlobInfo> {
     if opts.output_path.exists() {
@@ -234,34 +228,9 @@ pub async fn run_recover_blob_from_store(
         );
     }
 
-    let allow_legacy =
-        bundle.store.encryption().recipient_policy == RecipientPolicy::LegacyReadOnly;
-    let identities_secret: SecretString = if let Some(ref path) = opts.identity_override {
-        let secret = ParsedIdentities::read_secret_file(path).with_context(|| {
-            format!("failed reading override --identity file {}", path.display())
-        })?;
-        let _parsed =
-            ParsedIdentities::parse(secret.expose_secret(), allow_legacy).with_context(|| {
-                format!("failed parsing override --identity file {}", path.display())
-            })?;
-        secret
-    } else {
-        bundle.identities.clone().with_context(|| {
-            format!(
-                "missing age private identities for store {:?} (set MYCTX_STORE_{}_IDENTITIES_FILE, MYCTX_BLOBS_IDENTITIES_FILE, or pass --identity <path>)",
-                bundle.store_name,
-                bundle.store_name.env_suffix()
-            )
-        })?
-    };
-
-    let store = EncryptedStore::open(
-        bundle.store_name.clone(),
-        bundle.store.clone(),
-        &identities_secret,
-    )
-    .await?;
-    drop(identities_secret);
+    let store =
+        EncryptedStore::open(bundle.store_name.clone(), bundle.store.clone(), &identities).await?;
+    drop(identities);
 
     let footer = store
         .verify_blob(opts.blob_id, None, None, true)

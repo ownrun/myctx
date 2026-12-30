@@ -24,13 +24,13 @@ myctx-identity = { workspace = true }
 myctx-plugin-host = { workspace = true }
 myctx-records = { workspace = true }
 myctx-search = { workspace = true }
+myctx-secret = { workspace = true }
 myctx-transfers = { workspace = true }
 myctx-types = { workspace = true }
 percent-encoding = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
-subtle = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "sync", "time"] }
 tokio-util = { workspace = true }
@@ -51,7 +51,6 @@ myctx-schema-tests = { workspace = true }
 myctx-test-basics = { workspace = true }
 myctx-test-stores = { workspace = true }
 rstest = { workspace = true }
-secrecy = { workspace = true }
 sqlx = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 tracing-subscriber = { workspace = true }

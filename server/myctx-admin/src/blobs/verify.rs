@@ -254,7 +254,7 @@ pub async fn cmd_verify_blobs(args: VerifyBlobsArgs) -> Result<()> {
         headers_only: args.headers_only,
         forbid_gen: args.forbid_gen,
     };
-    let db_url = resolve_owner_database_url(args.db.database_url.as_deref())?;
+    let db_url = resolve_owner_database_url(args.db.database_url.as_ref())?;
 
     if let Some(ref raw_store) = args.target.store {
         let store_name = StoreName::parse_strict(raw_store)
@@ -268,7 +268,7 @@ pub async fn cmd_verify_blobs(args: VerifyBlobsArgs) -> Result<()> {
             )
         })?;
         let store = stores::open_encrypted_store(&bundle, &identities).await?;
-        // Drop and zeroize raw age private identities immediately after opening store.
+        // Drop and zeroize the private age keys immediately after opening store.
         drop(identities);
 
         let pool = connect_same_version(&db_url).await?;

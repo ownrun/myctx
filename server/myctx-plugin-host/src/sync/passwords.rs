@@ -348,7 +348,7 @@ impl PluginSyncEngine {
         let sign_in = plugin.login_binding().seal_part(
             self.pools.keys(),
             &sign_in_part(request),
-            started.sign_in.as_bytes(),
+            started.sign_in.as_ref(),
         )?;
         let ends_at = started.ends_at;
         self.pools
@@ -397,7 +397,7 @@ impl PluginSyncEngine {
             plugin
                 .login_binding()
                 .open_part(self.pools.keys(), &sign_in_part(None), &saved)?;
-        let sign_in = SignIn::from_bytes(sign_in);
+        let sign_in = SignIn::new(sign_in);
         let approval = match passwords
             .poll(&connection, &sign_in)
             .await
@@ -522,7 +522,7 @@ impl PluginSyncEngine {
             &sign_in_part(Some(request)),
             &saved,
         )?;
-        let sign_in = SignIn::from_bytes(sign_in);
+        let sign_in = SignIn::new(sign_in);
         let answer = passwords
             .poll(&connection, &sign_in)
             .await

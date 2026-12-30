@@ -81,7 +81,7 @@ impl Runtime {
             wait_for_database(wait_for_db, || connect_database(&config)).await?;
 
         let store_registry = Arc::new(stores::open_registry(&config).await?);
-        // Drop and zeroize all raw age private identities immediately after eager boot validation.
+        // Drop and zeroize all private age keys immediately after eager boot validation.
         config.secrets.drop_private_keys();
         if pools.keys().id().is_none() {
             tracing::warn!(

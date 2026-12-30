@@ -1,4 +1,4 @@
-# See docs/setup.md for DNS, sign-in, prepare.py and first startup.
+# See docs/server-installation.md for DNS, sign-in, prepare.py and first startup.
 x-image: &image ${MYCTX_IMAGE:?set MYCTX_IMAGE in .env to the image you chose}
 
 services:

@@ -2,69 +2,81 @@ use std::collections::BTreeSet;
 
 use leptos::ev;
 use leptos::prelude::*;
-use myctx_markdown::{BlockNode, InlineNode, InternalLinkCanonicalizer, parse_markdown_with};
+use myctx_markdown::{
+    BlockNode, ConsoleLinks, HeadingLevel, InlineNode, LinkTarget, parse_markdown, plain_text,
+};
+use url::{Origin, Url};
 
+use crate::routes::ConsoleRoute;
 use crate::ui::copy_button::{CopyButton, CopyFeedback};
 use crate::ui::hooks::consume_spa_click;
 use crate::ui::icon::{Icon, IconName, IconSize};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum ResolvedLink {
-    Internal(String),
-    External(String),
-    Blocked,
-}
-
-fn current_browser_origin() -> Option<String> {
-    web_sys::window()
-        .and_then(|w| w.location().origin().ok())
-        .filter(|o| !o.is_empty() && o != "null")
-}
-
-/// Canonicalize same-origin absolute Console links through the same internal canonicalizer used
-/// for relative links so absolute links like `https://console.example/?draft=...` cannot bypass
-/// draft stripping or smuggle `/api/plugins/draft/...` URLs.
-fn resolve_markdown_link(
-    href: &str,
-    internal: bool,
-    current_origin: Option<&str>,
-    canonicalize_internal: InternalLinkCanonicalizer,
-) -> ResolvedLink {
-    if internal {
-        return ResolvedLink::Internal(href.to_string());
-    }
-    let Some(origin) = current_origin.map(str::trim).filter(|o| !o.is_empty()) else {
-        return ResolvedLink::External(href.to_string());
+/// Reads a text with the rules for links to this console.
+pub(crate) fn read_markdown(text: &str) -> Vec<BlockNode> {
+    let origin = web_sys::window()
+        .and_then(|window| window.location().origin().ok())
+        .and_then(|address| Url::parse(&address).ok())
+        .map_or_else(Origin::new_opaque, |address| address.origin());
+    let console = ConsoleLinks {
+        origin,
+        page: ConsoleRoute::canonicalize_search,
     };
-    let origin_no_slash = origin.trim_end_matches('/');
-    if href.len() < origin_no_slash.len()
-        || !href
-            .get(..origin_no_slash.len())
-            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(origin_no_slash))
-    {
-        return ResolvedLink::External(href.to_string());
+    parse_markdown(text, &console)
+}
+
+/// Reads a text for a place that shows no links.
+pub(crate) fn read_without_links(text: &str) -> Vec<BlockNode> {
+    let console = ConsoleLinks {
+        origin: Origin::new_opaque(),
+        page: |_| None,
+    };
+    parse_markdown(text, &console)
+}
+
+/// The start of a Markdown text as one line, for lists.
+pub(crate) fn preview_line(text: &str) -> String {
+    let shown = blocks_text(&read_without_links(text));
+    shown.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn blocks_text(blocks: &[BlockNode]) -> String {
+    let texts: Vec<String> = blocks
+        .iter()
+        .map(|block| match block {
+            BlockNode::Heading { inlines, .. } | BlockNode::Paragraph(inlines) => {
+                plain_text(inlines, image_text)
+            }
+            BlockNode::Blockquote(inner) => blocks_text(inner),
+            BlockNode::List {
+                start: Some(first),
+                items,
+            } => (*first..)
+                .zip(items)
+                .map(|(number, item)| format!("{number}. {} ", blocks_text(item)))
+                .collect(),
+            BlockNode::List { start: None, items } => {
+                items.iter().map(|item| blocks_text(item) + " ").collect()
+            }
+            BlockNode::Code { code, .. } => code.clone(),
+            BlockNode::Hr => String::new(),
+            BlockNode::Table { headers, rows } => std::iter::once(headers)
+                .chain(rows)
+                .flatten()
+                .map(|cell| plain_text(cell, image_text) + " ")
+                .collect(),
+        })
+        .collect();
+    texts.join(" ")
+}
+
+/// What a reader sees in the place of an image, which the console does not load.
+pub(crate) fn image_text(name: &str) -> String {
+    if name.is_empty() {
+        "[Image]".to_string()
+    } else {
+        format!("[Image: {name}]")
     }
-    let rest = &href[origin_no_slash.len()..];
-    if !rest.is_empty() && !matches!(rest.as_bytes()[0], b'/' | b'?' | b'#') {
-        // Different host sharing a prefix (e.g. `https://app.example.evil`).
-        return ResolvedLink::External(href.to_string());
-    }
-    let without_hash = rest.split_once('#').map_or(rest, |(before, _)| before);
-    let (path, query) = without_hash
-        .split_once('?')
-        .map_or((without_hash, ""), |(p, q)| (p, q));
-    if path.to_ascii_lowercase().starts_with("/api/plugins/draft") {
-        return ResolvedLink::Blocked;
-    }
-    if path.is_empty() || path == "/" {
-        return canonicalize_internal(query).map_or(ResolvedLink::Blocked, ResolvedLink::Internal);
-    }
-    // Non-root same-origin path: block if query mentions `draft` (raw or percent-encoded).
-    let query_lower = query.to_ascii_lowercase();
-    if query_lower.contains("draft=") || query_lower.contains("draft%3d") {
-        return ResolvedLink::Blocked;
-    }
-    ResolvedLink::External(href.to_string())
 }
 
 /// Safe Markdown renderer converting `myctx_markdown` AST directly to Leptos DOM nodes
@@ -73,12 +85,10 @@ fn resolve_markdown_link(
 pub fn MarkdownBodyView(
     source: Signal<String>,
     on_navigate_href: Callback<String>,
-    canonicalize_internal: InternalLinkCanonicalizer,
     #[prop(optional)] collapsible: bool,
     #[prop(optional)] collapsed_sections: Option<Signal<BTreeSet<String>>>,
     #[prop(optional)] on_toggle_section: Option<Callback<String>>,
 ) -> impl IntoView {
-    let origin = current_browser_origin();
     let (local_collapsed, set_local_collapsed) = signal(BTreeSet::<String>::new());
     let collapsed_sig: Signal<BTreeSet<String>> =
         collapsed_sections.unwrap_or_else(|| local_collapsed.into());
@@ -95,22 +105,18 @@ pub fn MarkdownBodyView(
     view! {
         <div class="md-body">
             {move || {
-                let parsed = parse_markdown_with(&source.get(), canonicalize_internal);
+                let blocks = read_markdown(&source.get());
                 if collapsible {
                     render_collapsible_blocks(
-                        parsed.blocks,
+                        blocks,
                         on_navigate_href,
-                        origin.as_deref(),
-                        canonicalize_internal,
                         collapsed_sig,
                         toggle_cb,
                     )
                 } else {
                     render_blocks(
-                        parsed.blocks,
+                        blocks,
                         on_navigate_href,
-                        origin.as_deref(),
-                        canonicalize_internal,
                     )
                 }
             }}
@@ -122,7 +128,7 @@ enum MarkdownSection {
     Loose(BlockNode),
     Collapsible {
         id: String,
-        level: u8,
+        level: HeadingLevel,
         inlines: Vec<InlineNode>,
         children: Vec<MarkdownSection>,
     },
@@ -132,30 +138,32 @@ fn group_collapsible_sections(blocks: Vec<BlockNode>) -> Vec<MarkdownSection> {
     let mut sections: Vec<MarkdownSection> = Vec::new();
     blocks.into_iter().for_each(|block| match block {
         BlockNode::Heading {
-            id,
-            level: 2,
+            id: Some(id),
+            level: HeadingLevel::H2,
             inlines,
         } => {
             sections.push(MarkdownSection::Collapsible {
                 id,
-                level: 2,
+                level: HeadingLevel::H2,
                 inlines,
                 children: Vec::new(),
             });
         }
         BlockNode::Heading {
-            id,
-            level: 3,
+            id: Some(id),
+            level: HeadingLevel::H3,
             inlines,
         } => {
             let sub = MarkdownSection::Collapsible {
                 id,
-                level: 3,
+                level: HeadingLevel::H3,
                 inlines,
                 children: Vec::new(),
             };
             if let Some(MarkdownSection::Collapsible {
-                level: 2, children, ..
+                level: HeadingLevel::H2,
+                children,
+                ..
             }) = sections.last_mut()
             {
                 children.push(sub);
@@ -164,23 +172,18 @@ fn group_collapsible_sections(blocks: Vec<BlockNode>) -> Vec<MarkdownSection> {
             }
         }
         BlockNode::Heading {
-            id,
-            level: 1,
-            inlines,
-        } => {
-            sections.push(MarkdownSection::Loose(BlockNode::Heading {
-                id,
-                level: 1,
-                inlines,
-            }));
-        }
+            level: HeadingLevel::H1,
+            ..
+        } => sections.push(MarkdownSection::Loose(block)),
         other => {
             if let Some(MarkdownSection::Collapsible {
-                level: 2, children, ..
+                level: HeadingLevel::H2,
+                children,
+                ..
             }) = sections.last_mut()
             {
                 if let Some(MarkdownSection::Collapsible {
-                    level: 3,
+                    level: HeadingLevel::H3,
                     children: sub_children,
                     ..
                 }) = children.last_mut()
@@ -203,8 +206,6 @@ fn group_collapsible_sections(blocks: Vec<BlockNode>) -> Vec<MarkdownSection> {
 fn render_collapsible_sections(
     sections: Vec<MarkdownSection>,
     on_navigate_href: Callback<String>,
-    origin: Option<&str>,
-    canonicalize_internal: InternalLinkCanonicalizer,
     collapsed_sections: Signal<BTreeSet<String>>,
     on_toggle_section: Callback<String>,
 ) -> AnyView {
@@ -212,7 +213,7 @@ fn render_collapsible_sections(
         .into_iter()
         .map(|sec| match sec {
             MarkdownSection::Loose(block) => {
-                render_block(block, on_navigate_href, origin, canonicalize_internal, false)
+                render_block(block, on_navigate_href)
             }
             MarkdownSection::Collapsible {
                 id,
@@ -221,12 +222,10 @@ fn render_collapsible_sections(
                 children,
             } => {
                 let heading_children =
-                    render_inlines(inlines, on_navigate_href, origin, canonicalize_internal);
+                    render_inlines(inlines, on_navigate_href);
                 let body_view = render_collapsible_sections(
                     children,
                     on_navigate_href,
-                    origin,
-                    canonicalize_internal,
                     collapsed_sections,
                     on_toggle_section,
                 );
@@ -259,7 +258,7 @@ fn render_collapsible_sections(
                         </span>
                     </button>
                 };
-                let heading_tag = if level == 2 {
+                let heading_tag = if level == HeadingLevel::H2 {
                     view! {
                         <h2 id=id class="md-h2 md-section-heading md-heading-collapsible">
                             {toggle_btn}
@@ -294,8 +293,6 @@ fn render_collapsible_sections(
 fn render_collapsible_blocks(
     blocks: Vec<BlockNode>,
     on_navigate_href: Callback<String>,
-    origin: Option<&str>,
-    canonicalize_internal: InternalLinkCanonicalizer,
     collapsed_sections: Signal<BTreeSet<String>>,
     on_toggle_section: Callback<String>,
 ) -> AnyView {
@@ -303,113 +300,60 @@ fn render_collapsible_blocks(
     render_collapsible_sections(
         sections,
         on_navigate_href,
-        origin,
-        canonicalize_internal,
         collapsed_sections,
         on_toggle_section,
     )
 }
 
-fn render_blocks(
-    blocks: Vec<BlockNode>,
-    on_navigate_href: Callback<String>,
-    origin: Option<&str>,
-    canonicalize_internal: InternalLinkCanonicalizer,
-) -> AnyView {
-    render_blocks_nested(
-        blocks,
-        on_navigate_href,
-        origin,
-        canonicalize_internal,
-        false,
-    )
-}
-
-fn render_blocks_nested(
-    blocks: Vec<BlockNode>,
-    on_navigate_href: Callback<String>,
-    origin: Option<&str>,
-    canonicalize_internal: InternalLinkCanonicalizer,
-    nested: bool,
-) -> AnyView {
+fn render_blocks(blocks: Vec<BlockNode>, on_navigate_href: Callback<String>) -> AnyView {
     blocks
         .into_iter()
-        .map(|block| {
-            render_block(
-                block,
-                on_navigate_href,
-                origin,
-                canonicalize_internal,
-                nested,
-            )
-        })
+        .map(|block| render_block(block, on_navigate_href))
         .collect_view()
         .into_any()
 }
 
-fn render_block(
-    block: BlockNode,
-    on_navigate_href: Callback<String>,
-    origin: Option<&str>,
-    canonicalize_internal: InternalLinkCanonicalizer,
-    nested: bool,
-) -> AnyView {
+fn render_block(block: BlockNode, on_navigate_href: Callback<String>) -> AnyView {
     match block {
         BlockNode::Heading { id, level, inlines } => {
-            let children = render_inlines(inlines, on_navigate_href, origin, canonicalize_internal);
-            let id_attr = (!nested && !id.is_empty()).then_some(id);
+            let children = render_inlines(inlines, on_navigate_href);
             match level {
-                1 => view! { <h1 id=id_attr class="md-h1">{children}</h1> }.into_any(),
-                2 => view! { <h2 id=id_attr class="md-h2">{children}</h2> }.into_any(),
-                3 => view! { <h3 id=id_attr class="md-h3">{children}</h3> }.into_any(),
-                4 => view! { <h4 id=id_attr class="md-h4">{children}</h4> }.into_any(),
-                5 => view! { <h5 id=id_attr class="md-h5">{children}</h5> }.into_any(),
-                _ => view! { <h6 id=id_attr class="md-h6">{children}</h6> }.into_any(),
+                HeadingLevel::H1 => view! { <h1 id=id class="md-h1">{children}</h1> }.into_any(),
+                HeadingLevel::H2 => view! { <h2 id=id class="md-h2">{children}</h2> }.into_any(),
+                HeadingLevel::H3 => view! { <h3 id=id class="md-h3">{children}</h3> }.into_any(),
+                HeadingLevel::H4 => view! { <h4 id=id class="md-h4">{children}</h4> }.into_any(),
+                HeadingLevel::H5 => view! { <h5 id=id class="md-h5">{children}</h5> }.into_any(),
+                HeadingLevel::H6 => view! { <h6 id=id class="md-h6">{children}</h6> }.into_any(),
             }
         }
         BlockNode::Paragraph(inlines) => view! {
-            <p class="md-p">{render_inlines(inlines, on_navigate_href, origin, canonicalize_internal)}</p>
+            <p class="md-p">{render_inlines(inlines, on_navigate_href)}</p>
         }
         .into_any(),
         BlockNode::Blockquote(inner) => view! {
-            <blockquote class="md-quote">{render_blocks_nested(inner, on_navigate_href, origin, canonicalize_internal, true)}</blockquote>
+            <blockquote class="md-quote">{render_blocks(inner, on_navigate_href)}</blockquote>
         }
         .into_any(),
-        BlockNode::List { ordered, items } => {
-            let rendered_items = items
+        BlockNode::List { start, items } => {
+            let items = items
                 .into_iter()
-                .map(|item| {
-                    let main =
-                        render_inlines(item.inlines, on_navigate_href, origin, canonicalize_internal);
-                    let nested = if item.children.is_empty() {
-                        None
-                    } else {
-                        Some(render_blocks_nested(
-                            item.children,
-                            on_navigate_href,
-                            origin,
-                            canonicalize_internal,
-                            true,
-                        ))
-                    };
-                    view! { <li>{main}{nested}</li> }
-                })
+                .map(|item| view! { <li>{render_blocks(item, on_navigate_href)}</li> })
                 .collect_view();
-            if ordered {
-                view! { <ol class="md-list">{rendered_items}</ol> }.into_any()
+            if start.is_some() {
+                view! { <ol class="md-list" start=start>{items}</ol> }.into_any()
             } else {
-                view! { <ul class="md-list">{rendered_items}</ul> }.into_any()
+                view! { <ul class="md-list">{items}</ul> }.into_any()
             }
         }
-        BlockNode::Code { lang, code } => {
-            view! { <MarkdownCodeBlock lang=lang code=code /> }.into_any()
+        BlockNode::Code { label, code } => {
+            view! { <MarkdownCodeBlock label=label code=code /> }.into_any()
         }
         BlockNode::Hr => view! { <hr class="md-hr" /> }.into_any(),
         BlockNode::Table { headers, rows } => {
             let header_cells = headers
                 .into_iter()
                 .map(|cell| {
-                    view! { <th>{render_inlines(cell, on_navigate_href, origin, canonicalize_internal)}</th> }
+                    view! { <th>{render_inlines(cell, on_navigate_href)}</th> }
                 })
                 .collect_view();
             let body_rows = rows
@@ -418,7 +362,7 @@ fn render_block(
                     let cells = row
                         .into_iter()
                         .map(|cell| {
-                            view! { <td>{render_inlines(cell, on_navigate_href, origin, canonicalize_internal)}</td> }
+                            view! { <td>{render_inlines(cell, on_navigate_href)}</td> }
                         })
                         .collect_view();
                     view! { <tr>{cells}</tr> }
@@ -438,15 +382,15 @@ fn render_block(
 }
 
 #[component]
-fn MarkdownCodeBlock(lang: String, code: String) -> impl IntoView {
+fn MarkdownCodeBlock(label: String, code: String) -> impl IntoView {
     let copy_feedback = CopyFeedback::new();
     let code_copy = code.clone();
-    let lang_label = (!lang.is_empty()).then_some(lang);
+    let label = (!label.is_empty()).then_some(label);
     view! {
         <div class="md-code-block">
             <div class="md-code-head">
                 <span class="md-code-lang mono">
-                    {lang_label.unwrap_or_else(|| "text".to_string())}
+                    {label.unwrap_or_else(|| "text".to_string())}
                 </span>
                 <CopyButton
                     copied=copy_feedback.signal()
@@ -463,67 +407,62 @@ fn MarkdownCodeBlock(lang: String, code: String) -> impl IntoView {
     }
 }
 
-fn render_inlines(
-    inlines: Vec<InlineNode>,
-    on_navigate_href: Callback<String>,
-    origin: Option<&str>,
-    canonicalize_internal: InternalLinkCanonicalizer,
-) -> AnyView {
+fn render_inlines(inlines: Vec<InlineNode>, on_navigate_href: Callback<String>) -> AnyView {
     inlines
         .into_iter()
         .map(|node| match node {
             InlineNode::Text(t) => view! { <span>{t}</span> }.into_any(),
             InlineNode::Code(c) => view! { <code class="md-inline-code">{c}</code> }.into_any(),
+            InlineNode::LineBreak => view! { <br /> }.into_any(),
+            InlineNode::Image { name } => view! { <span>{image_text(&name)}</span> }.into_any(),
+            InlineNode::Address { shown, left_out } => {
+                let more = (left_out > 0).then(|| format!("... and {left_out} more characters"));
+                view! { <span class="md-address">" (" {shown} {more} ")"</span> }.into_any()
+            }
             InlineNode::Strong(children) => view! {
-                <strong>{render_inlines(children, on_navigate_href, origin, canonicalize_internal)}</strong>
+                <strong>{render_inlines(children, on_navigate_href)}</strong>
             }
             .into_any(),
             InlineNode::Em(children) => view! {
-                <em>{render_inlines(children, on_navigate_href, origin, canonicalize_internal)}</em>
+                <em>{render_inlines(children, on_navigate_href)}</em>
             }
             .into_any(),
             InlineNode::Strike(children) => view! {
-                <del>{render_inlines(children, on_navigate_href, origin, canonicalize_internal)}</del>
+                <del>{render_inlines(children, on_navigate_href)}</del>
             }
             .into_any(),
             InlineNode::Link {
-                href,
-                internal,
+                target: LinkTarget::External(url),
                 children,
             } => {
-                let inner = render_inlines(children, on_navigate_href, origin, canonicalize_internal);
-                match resolve_markdown_link(&href, internal, origin, canonicalize_internal) {
-                    ResolvedLink::Internal(canon_href) => {
-                        let click_href = canon_href.clone();
-                        view! {
-                            <a
-                                href=canon_href
-                                class="md-doc-link"
-                                on:click=move |ev: ev::MouseEvent| {
-                                    if ev.default_prevented() || !consume_spa_click(&ev) {
-                                        return;
-                                    }
-                                    let _ = on_navigate_href.try_run(click_href.clone());
-                                }
-                            >
-                                {inner}
-                            </a>
-                        }
-                        .into_any()
-                    }
-                    ResolvedLink::External(ext_href) => view! {
-                        <a
-                            href=ext_href
-                            class="md-link"
-                            target="_blank"
-                            rel="noopener noreferrer"
-                        >
-                            {inner}
-                        </a>
-                    }
-                    .into_any(),
-                    ResolvedLink::Blocked => view! { <span>{inner}</span> }.into_any(),
+                let href = String::from(url);
+                view! {
+                    <a href=href class="md-link" target="_blank" rel="noopener noreferrer">
+                        {render_inlines(children, on_navigate_href)}
+                    </a>
                 }
+                .into_any()
+            }
+            InlineNode::Link {
+                target: LinkTarget::Page(href),
+                children,
+            } => {
+                let click_href = href.clone();
+                view! {
+                    <a
+                        href=href
+                        class="md-doc-link"
+                        on:click=move |ev: ev::MouseEvent| {
+                            if ev.default_prevented() || !consume_spa_click(&ev) {
+                                return;
+                            }
+                            let _ = on_navigate_href.try_run(click_href.clone());
+                        }
+                    >
+                        {render_inlines(children, on_navigate_href)}
+                    </a>
+                }
+                .into_any()
             }
         })
         .collect_view()
@@ -533,146 +472,133 @@ fn render_inlines(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::routes::ConsoleRoute;
 
-    fn mock_canonicalizer(query: &str) -> Option<String> {
-        let mut kept = Vec::new();
-        query.split('&').for_each(|pair| {
-            if pair.is_empty() || pair.starts_with("draft=") {
-                return;
-            }
-            if pair.starts_with("tab=") || pair.starts_with("q=") {
-                kept.push(pair);
-            }
-        });
-        if kept.is_empty() {
-            None
-        } else {
-            Some(format!("/?{}", kept.join("&")))
-        }
+    fn console() -> anyhow::Result<ConsoleLinks> {
+        Ok(ConsoleLinks {
+            origin: Url::parse("https://console.example.com")?.origin(),
+            page: ConsoleRoute::canonicalize_search,
+        })
     }
 
     #[test]
-    fn same_origin_absolute_links_strip_draft_tokens_and_keep_external_links() {
-        let origin = Some("https://console.example.com");
-        let canon = mock_canonicalizer;
-
-        // Pure draft link on same origin is blocked.
-        assert_eq!(
-            resolve_markdown_link(
-                "https://console.example.com/?draft=secret",
-                false,
-                origin,
-                canon
-            ),
-            ResolvedLink::Blocked
-        );
-        // Mixed query on same origin strips draft and becomes internal SPA route.
-        assert_eq!(
-            resolve_markdown_link(
-                "https://console.example.com/?tab=feed&q=a%20b&draft=secret",
-                false,
-                origin,
-                canon,
-            ),
-            ResolvedLink::Internal("/?tab=feed&q=a%20b".to_string())
-        );
-        // Direct /api/plugins/draft/ on same origin is blocked.
-        assert_eq!(
-            resolve_markdown_link(
-                "https://console.example.com/api/plugins/draft/tok123",
-                false,
-                origin,
-                canon
-            ),
-            ResolvedLink::Blocked
-        );
-        // Host prefix spoof stays external (does not match same origin).
-        assert_eq!(
-            resolve_markdown_link(
-                "https://console.example.com.evil.example/?draft=1",
-                false,
-                origin,
-                canon
-            ),
-            ResolvedLink::External("https://console.example.com.evil.example/?draft=1".to_string())
-        );
-        // Relative internal link already canonicalized stays internal.
-        assert_eq!(
-            resolve_markdown_link("/?tab=feed", true, origin, canon),
-            ResolvedLink::Internal("/?tab=feed".to_string())
-        );
-        // Non-root same-origin link with percent-encoded draft parameter is blocked.
-        assert_eq!(
-            resolve_markdown_link(
-                "https://console.example.com/docs/1?foo=1&draft%3Dsecret",
-                false,
-                origin,
-                canon
-            ),
-            ResolvedLink::Blocked
-        );
-        // Non-root same-origin link without draft remains external.
-        assert_eq!(
-            resolve_markdown_link(
-                "https://console.example.com/download/file.pdf",
-                false,
-                origin,
-                canon
-            ),
-            ResolvedLink::External("https://console.example.com/download/file.pdf".to_string())
-        );
+    fn only_pages_of_the_console_are_links_to_it() -> anyhow::Result<()> {
+        let console = console()?;
+        let is_text = |text: &str| {
+            matches!(
+                parse_markdown(text, &console).as_slice(),
+                [BlockNode::Paragraph(nodes)]
+                    if matches!(nodes.as_slice(), [InlineNode::Text(_), InlineNode::Address { .. }])
+            )
+        };
+        [
+            "",
+            "/",
+            "/?draft=secret",
+            "/?dr%61ft=secret",
+            "/api/plugins/draft/tok",
+            "/API/plugins/Draft/tok",
+            "/api/plugins/%64raft/tok",
+            "/%61pi%2Fplugins/draft/tok",
+            "/&#97;pi/plugins/draft/tok",
+            "//api//plugins/draft/tok",
+            "//?draft=secret",
+            "//?space=family",
+            "/%2f.%2f?space=family",
+            "/dr%2561ft",
+            "/u/token",
+            "/f/token",
+            "/a/token",
+            "/index.html?space=family",
+            "/docs/1?foo=1&draft=secret",
+            "/docs/1?foo=1&DRAFT%3Dsecret",
+            "/docs/1?dr%61ft=secret",
+            "/docs/1?draft&#61;secret",
+            "/login?return_to=%2F%3Fdraft%3Dsecret",
+        ]
+        .into_iter()
+        .for_each(|rest| {
+            let text = format!("[label](https://console.example.com{rest})");
+            assert!(is_text(&text), "{rest}");
+        });
+        assert!(is_text("[label](/?draft=secret)"));
+        Ok(())
     }
 
     #[test]
     fn a_link_in_a_text_keeps_the_filters_of_the_list() -> anyhow::Result<()> {
         let list = "/?kind=file&attached=0&sensitive=1&space=family&prefix=House&archived=only";
-        let parsed = parse_markdown_with(
-            &format!("[Old files]({list}&draft=secret)"),
-            ConsoleRoute::canonicalize_search,
-        );
-        let Some(BlockNode::Paragraph(inlines)) = parsed.blocks.first() else {
-            anyhow::bail!("no paragraph in {parsed:?}");
-        };
-        let link = |part: &InlineNode| match part {
-            InlineNode::Link { href, .. } => Some(href.clone()),
-            _ => None,
-        };
-        assert_eq!(inlines.iter().find_map(link).as_deref(), Some(list));
-        assert_eq!(
-            resolve_markdown_link(
-                &format!("https://console.example.com{list}"),
-                false,
-                Some("https://console.example.com"),
-                ConsoleRoute::canonicalize_search,
-            ),
-            ResolvedLink::Internal(list.to_string())
-        );
+        let console = console()?;
+        ["", "https://console.example.com"]
+            .into_iter()
+            .for_each(|address| {
+                let text = format!("[Old files]({address}{list}&draft=secret)");
+                let link = InlineNode::Link {
+                    target: LinkTarget::Page(list.to_string()),
+                    children: vec![InlineNode::Text("Old files".to_string())],
+                };
+                assert_eq!(
+                    parse_markdown(&text, &console),
+                    [BlockNode::Paragraph(vec![link])]
+                );
+            });
         Ok(())
     }
 
     #[test]
-    fn groups_h2_and_nested_h3_blocks_into_collapsible_sections() {
-        let parsed = parse_markdown_with(
+    fn a_preview_is_one_line_without_formatting() -> anyhow::Result<()> {
+        [
+            ("  plain   text  ", "plain text"),
+            (
+                "## **Policy** [details](https://example.com)\n\n---\n\n`active`",
+                "Policy details active",
+            ),
+            (
+                "# Italy\n| City | Dates |\n|---|---|\n| Rome | Jun 1 |",
+                "Italy City Dates Rome Jun 1",
+            ),
+            ("- a\n- b\n\n3. c\n4. d", "a b 3. c 4. d"),
+            ("> a_b * c | d #1\n\n```sh\n# x\n```", "a_b * c | d #1 # x"),
+            ("![Map](a.png)", "[Image: Map]"),
+            ("---\n\n", ""),
+        ]
+        .into_iter()
+        .for_each(|(source, line)| assert_eq!(preview_line(source), line, "{source}"));
+        Ok(())
+    }
+
+    #[test]
+    fn an_image_shows_as_its_name() -> anyhow::Result<()> {
+        assert_eq!(image_text("Map"), "[Image: Map]");
+        assert_eq!(image_text(""), "[Image]");
+        Ok(())
+    }
+
+    #[test]
+    fn groups_h2_and_nested_h3_blocks_into_collapsible_sections() -> anyhow::Result<()> {
+        let blocks = parse_markdown(
             "Intro paragraph\n\n## Section A\n\nBody A\n\n### Sub A1\n\nBody A1\n\n## Section B\n\nBody B\n",
-            mock_canonicalizer,
+            &console()?,
         );
-        let sections = group_collapsible_sections(parsed.blocks);
+        let sections = group_collapsible_sections(blocks);
         assert_eq!(sections.len(), 3);
         assert!(matches!(sections[0], MarkdownSection::Loose(_)));
         assert!(matches!(
             &sections[1],
             MarkdownSection::Collapsible {
-                level: 2,
+                level: HeadingLevel::H2,
                 children,
                 ..
             } if children.len() == 2
                 && matches!(children[0], MarkdownSection::Loose(_))
-                && matches!(children[1], MarkdownSection::Collapsible { level: 3, .. })
+                && matches!(children[1], MarkdownSection::Collapsible { level: HeadingLevel::H3, .. })
         ));
         assert!(matches!(
             sections[2],
-            MarkdownSection::Collapsible { level: 2, .. }
+            MarkdownSection::Collapsible {
+                level: HeadingLevel::H2,
+                ..
+            }
         ));
+        Ok(())
     }
 }

@@ -15,11 +15,14 @@ use myctx_identity::broker::{
     AccessTokenVerifyError, CallbackError, CallbackQuery, CallbackRedirectError, InviteError,
     LogoutError, complete_callback, sanitize_web_return_to, verify_access_token_detailed,
 };
-use myctx_identity::{OAuthState, generate_random_token};
+use myctx_identity::{CsrfSecret, CsrfToken, InviteToken, OAuthState};
+use myctx_secret::SecretText;
 use serde::{Deserialize, Serialize};
-use subtle::ConstantTimeEq as _;
 
-use crate::cookies::AuthCookie;
+use crate::cookies::{
+    AuthCookie, read_auth_tx_token, read_invite_csrf_token, set_auth_tx_token,
+    set_invite_csrf_token, set_session_token,
+};
 use crate::error::HttpError as _;
 use crate::http_util::{add_no_store_headers, escape_html};
 use crate::options::HttpOptions;
@@ -261,18 +264,15 @@ async fn oauth_callback(
     headers: HeaderMap,
     Query(q): Query<CallbackQuery>,
 ) -> Response {
-    let cookie = AuthCookie::AuthTx.read(&options, &headers);
+    let cookie = read_auth_tx_token(&options, &headers);
     let user_agent = headers
         .get(header::USER_AGENT)
         .and_then(|v| v.to_str().ok());
     let mut resp = match complete_callback(&oauth, cookie, user_agent, &q).await {
         Ok(sign_in) => {
             let mut resp = redirect_see_other(&sign_in.return_to);
-            if let Some(token) = sign_in.session_token
-                && let Ok(value) =
-                    HeaderValue::from_str(&AuthCookie::WebSession.set(&options, &token))
-            {
-                resp.headers_mut().append(header::SET_COOKIE, value);
+            if let Some(token) = sign_in.session_token {
+                set_session_token(&options, resp.headers_mut(), &token);
             }
             resp
         }
@@ -292,10 +292,7 @@ async fn oauth_callback(
             error_html_response(err.status_code(), title, &err.to_string())
         }
     };
-    let clear_tx_cookie = AuthCookie::AuthTx.clear(&options);
-    if let Ok(val) = HeaderValue::from_str(&clear_tx_cookie) {
-        resp.headers_mut().append(header::SET_COOKIE, val);
-    }
+    AuthCookie::AuthTx.clear(&options, resp.headers_mut());
     resp
 }
 
@@ -369,17 +366,16 @@ async fn backchannel_logout(
 
 async fn invite_get(
     State(SignInState { options, oauth }): State<SignInState>,
-    Path(token): Path<String>,
+    Path(token): Path<SecretText>,
 ) -> Response {
-    let trimmed = token.trim();
-    if trimmed.is_empty() || trimmed.len() > 256 {
+    let Some(token) = InviteToken::from_request(token.expose()) else {
         return error_html_response(
             StatusCode::BAD_REQUEST,
             "Invalid invite link",
             "This invite link is malformed.",
         );
-    }
-    let invite = match oauth.pending_invite(trimmed).await {
+    };
+    let invite = match oauth.pending_invite(&token).await {
         Ok(Some(s)) => s,
         Ok(None) => {
             return error_html_response(
@@ -408,7 +404,7 @@ async fn invite_get(
         );
     }
 
-    let csrf_token = generate_random_token();
+    let csrf_token = CsrfSecret::generate().token();
     let label = if summary.display_name.trim().is_empty() {
         summary.username.clone()
     } else {
@@ -425,8 +421,8 @@ async fn invite_get(
         r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Accept myctx invite</title><style>body{{font-family:system-ui,-apple-system,sans-serif;max-width:460px;margin:64px auto;padding:0 20px;color:#111}}h1{{font-size:1.35rem}}p{{color:#444;line-height:1.5}}.btn{{display:block;width:100%;margin-top:12px;padding:12px 16px;border:0;border-radius:8px;background:#111;color:#fff;font-size:1rem;cursor:pointer}}</style></head><body><h1>Accept myctx invite</h1><p>Sign in to link your account for <strong>{}</strong>. Expires {}.</p><form method="post" action="/invite/accept"><input type="hidden" name="token" value="{}"><input type="hidden" name="csrf" value="{}">{}</form></body></html>"#,
         escape_html(&label),
         escape_html(&format!("{:.0}", summary.expires_at)),
-        escape_html(trimmed),
-        escape_html(&csrf_token),
+        escape_html(token.as_ref().expose()),
+        escape_html(csrf_token.as_ref().expose()),
         buttons_html
     );
 
@@ -441,17 +437,15 @@ async fn invite_get(
             "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'",
         ),
     );
-    if let Ok(val) = HeaderValue::from_str(&AuthCookie::InviteCsrf.set(&options, &csrf_token)) {
-        resp.headers_mut().append(header::SET_COOKIE, val);
-    }
+    set_invite_csrf_token(&options, resp.headers_mut(), &csrf_token);
     add_no_store_headers(&mut resp);
     resp
 }
 
 #[derive(Debug, Deserialize)]
 struct InviteAcceptForm {
-    token: Option<String>,
-    csrf: Option<String>,
+    token: Option<SecretText>,
+    csrf: Option<SecretText>,
     provider: Option<String>,
 }
 
@@ -460,31 +454,22 @@ async fn invite_accept(
     headers: HeaderMap,
     Form(form): Form<InviteAcceptForm>,
 ) -> Response {
-    let clear_csrf = AuthCookie::InviteCsrf.clear(&options);
     let attach_clear = |mut resp: Response| -> Response {
-        if let Ok(val) = HeaderValue::from_str(&clear_csrf) {
-            resp.headers_mut().append(header::SET_COOKIE, val);
-        }
+        AuthCookie::InviteCsrf.clear(&options, resp.headers_mut());
         resp
     };
 
-    let Some(token) = form
-        .token
-        .as_deref()
-        .map(str::trim)
-        .filter(|t| !t.is_empty())
-    else {
+    let submitted = form.token.as_ref();
+    let Some(token) = submitted.and_then(|token| InviteToken::from_request(token.expose())) else {
         return attach_clear(error_html_response(
             StatusCode::BAD_REQUEST,
             "Invalid invite request",
             "Missing invite token.",
         ));
     };
-    let Some(submitted_csrf) = form
-        .csrf
-        .as_deref()
-        .map(str::trim)
-        .filter(|c| !c.is_empty())
+    let submitted_csrf = form.csrf.as_ref();
+    let Some(submitted_csrf) =
+        submitted_csrf.and_then(|token| CsrfToken::from_request(token.expose()))
     else {
         return attach_clear(error_html_response(
             StatusCode::BAD_REQUEST,
@@ -492,16 +477,14 @@ async fn invite_accept(
             "Missing CSRF token.",
         ));
     };
-    let Some(cookie_csrf) = AuthCookie::InviteCsrf.read(&options, &headers) else {
+    let Some(cookie_csrf) = read_invite_csrf_token(&options, &headers) else {
         return attach_clear(error_html_response(
             StatusCode::BAD_REQUEST,
             "Invalid invite request",
             "Missing CSRF cookie. Reload the invite link and try again.",
         ));
     };
-    let csrf_ok = cookie_csrf.len() == submitted_csrf.len()
-        && bool::from(cookie_csrf.as_bytes().ct_eq(submitted_csrf.as_bytes()));
-    if !csrf_ok {
+    if cookie_csrf != submitted_csrf {
         return attach_clear(error_html_response(
             StatusCode::FORBIDDEN,
             "CSRF validation failed",
@@ -509,7 +492,7 @@ async fn invite_accept(
         ));
     }
 
-    let invite = match oauth.pending_invite(token).await {
+    let invite = match oauth.pending_invite(&token).await {
         Ok(Some(s)) => s,
         Ok(None) => {
             return attach_clear(error_html_response(
@@ -542,10 +525,7 @@ async fn invite_accept(
         )),
         Ok(start) => {
             let mut resp = redirect_found(&start.authorize_url);
-            let set_tx_cookie = AuthCookie::AuthTx.set(&options, &start.tx_token);
-            if let Ok(val) = HeaderValue::from_str(&set_tx_cookie) {
-                resp.headers_mut().append(header::SET_COOKIE, val);
-            }
+            set_auth_tx_token(&options, resp.headers_mut(), &start.tx_token);
             attach_clear(resp)
         }
         Err(InviteError::Provider(err)) => {

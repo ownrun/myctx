@@ -20,7 +20,7 @@ pub use self::model::{HistoryMode, HistoryStateUpdate};
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::diff::{VersionMetaSnapshot, compute_line_diff, compute_metadata_changes};
 use crate::pages::records::change::Questions;
-use crate::routes::{ConsoleRoute, FlashMessage};
+use crate::routes::FlashMessage;
 use crate::ui::{
     AliveGuard, DiffView, DropdownAlign, DropdownMenu, DropdownOption, DropdownSize,
     DropdownVariant, FlashError, GenCounter, Icon, IconName, IconSize, InspectorDrawerShell,
@@ -568,7 +568,6 @@ pub fn HistoryPanel(
                                                             <MarkdownBodyView
                                                                 source=body_sig
                                                                 on_navigate_href=on_navigate_href
-                                                                canonicalize_internal=ConsoleRoute::canonicalize_search
                                                             />
                                                         }
                                                         .into_any()

@@ -9,6 +9,7 @@ use axum::{Form, Json, Router};
 use http::{HeaderMap, StatusCode, header};
 use jsonwebtoken::jwk::{Jwk, PublicKeyUse};
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
+use myctx_net_guard::Host;
 use myctx_plugin_api::{
     Accounts, Answer, Approval, Connection, Login, PasswordItem, PasswordItemKind, PasswordList,
     Passwords, Plugin, PluginError, Reason, Revealed, SecretInfo, Settings, SignIn, Started,
@@ -177,7 +178,7 @@ impl Passwords for MockBitwarden {
             };
             let key = format!("KEY-FOR-THE-ANSWER-{number}/{target}");
             Ok(Started {
-                sign_in: SignIn::from_bytes(key.into_bytes().into()),
+                sign_in: SignIn::new(key.into_bytes().into()),
                 words: "alpha-bravo-charlie-delta-echo".to_owned(),
                 ends_at: jiff::Timestamp::now() + jiff::SignedDuration::from_mins(15),
             })
@@ -314,7 +315,9 @@ pub struct MockImapTransport;
 
 fn check_mock_imap_creds(creds: &MailLogin) -> Result<(), PluginError> {
     connects();
-    if creds.username != "alice@gmail.com" || creds.password != "super-secret-app-pw" {
+    if creds.username != "alice@gmail.com"
+        || creds.password.as_ref().expose() != "super-secret-app-pw"
+    {
         return Err(PluginError::unavailable(
             Reason::LoginRefused,
             "IMAP LOGIN failed: unexpected mock IMAP credentials",
@@ -493,7 +496,7 @@ impl ImapTransport for MockImapTransport {
         &'a self,
         _cfg: &'a MailSettings,
         creds: &'a MailLogin,
-        _allowed_private_hosts: &'a [String],
+        _allowed_private_hosts: &'a [Host],
     ) -> BoxFuture<'a, Result<Vec<String>, PluginError>> {
         Box::pin(async move {
             check_mock_imap_creds(creds)?;
@@ -508,7 +511,7 @@ impl ImapTransport for MockImapTransport {
         _folder: &'a ImapFolder,
         cursor: Option<&'a ImapCursor>,
         _max_message_bytes: usize,
-        _allowed_private_hosts: &'a [String],
+        _allowed_private_hosts: &'a [Host],
     ) -> BoxFuture<'a, Result<FolderFetchResult, PluginError>> {
         Box::pin(async move {
             check_mock_imap_creds(creds)?;
@@ -541,7 +544,7 @@ impl ImapTransport for MockImapTransport {
         _cfg: &'a MailSettings,
         creds: &'a MailLogin,
         req: &'a ImapSearchRequest,
-        _allowed_private_hosts: &'a [String],
+        _allowed_private_hosts: &'a [Host],
     ) -> BoxFuture<'a, Result<ImapSearchResult, PluginError>> {
         Box::pin(async move {
             check_mock_imap_creds(creds)?;
@@ -567,16 +570,17 @@ impl ImapTransport for MockImapTransport {
             if matches_query && matches_from {
                 messages.push(ImapSearchHit {
                     uid: ImapUid::try_new(202).map_err(ValidationError::from)?,
-                    from: from.to_string(),
-                    to: "Alice <alice@gmail.com>".to_string(),
-                    subject: subject.to_string(),
-                    date: "2026-12-12T10:15:00Z".parse().ok(),
-                    message_id: Some("<uscis-receipt-202@uscis.dhs.gov>".to_string()),
-                    in_reply_to: None,
-                    references: Vec::new(),
+                    raw_headers: format!(
+                        "From: {from}\r\n\
+                         To: Alice <alice@gmail.com>\r\n\
+                         Subject: {subject}\r\n\
+                         Date: Sat, 12 Dec 2026 10:15:00 +0000\r\n\
+                         Message-ID: <uscis-receipt-202@uscis.dhs.gov>\r\n\
+                         Content-Type: multipart/mixed; boundary=B\r\n\r\n"
+                    )
+                    .into_bytes(),
                     size_bytes: 640,
                     unseen: true,
-                    has_attachments: true,
                 });
             }
             // A newsletter, for a search with more than one page. The dates do not follow the UIDs.
@@ -588,16 +592,16 @@ impl ImapTransport for MockImapTransport {
                         let uid = ImapUid::new(uid)?;
                         Some(ImapSearchHit {
                             uid,
-                            from: "News <news@letters.example>".to_string(),
-                            to: "Alice <alice@gmail.com>".to_string(),
-                            subject: format!("Weekly {uid}"),
-                            date: format!("2026-12-{day}T09:00:00Z").parse().ok(),
-                            message_id: Some(format!("<weekly-{uid}@letters.example>")),
-                            in_reply_to: None,
-                            references: Vec::new(),
+                            raw_headers: format!(
+                                "From: News <news@letters.example>\r\n\
+                                 To: Alice <alice@gmail.com>\r\n\
+                                 Subject: Weekly {uid}\r\n\
+                                 Date: {day} Dec 2026 09:00:00 +0000\r\n\
+                                 Message-ID: <weekly-{uid}@letters.example>\r\n\r\n"
+                            )
+                            .into_bytes(),
                             size_bytes: 640,
                             unseen: true,
-                            has_attachments: false,
                         })
                     }),
             );
@@ -621,7 +625,7 @@ impl ImapTransport for MockImapTransport {
         creds: &'a MailLogin,
         message: &'a ImapMessageFetchRef,
         _max_message_bytes: usize,
-        _allowed_private_hosts: &'a [String],
+        _allowed_private_hosts: &'a [Host],
     ) -> BoxFuture<'a, Result<FetchedSingleMessage, PluginError>> {
         Box::pin(async move {
             check_mock_imap_creds(creds)?;
@@ -635,7 +639,7 @@ impl ImapTransport for MockImapTransport {
         creds: &'a MailLogin,
         refs: &'a [ImapMessageFetchRef],
         _max_message_bytes: usize,
-        _allowed_private_hosts: &'a [String],
+        _allowed_private_hosts: &'a [Host],
     ) -> BoxFuture<'a, Result<Vec<FetchedSingleMessage>, PluginError>> {
         Box::pin(async move {
             check_mock_imap_creds(creds)?;
@@ -673,7 +677,7 @@ impl PaperlessTransport for MockPaperlessTransport {
         &'a self,
         _cfg: &'a PaperlessSettings,
         creds: &'a PaperlessLogin,
-        _allowed_private_hosts: &'a [String],
+        _allowed_private_hosts: &'a [Host],
     ) -> BoxFuture<'a, Result<PaperlessTestResult, PluginError>> {
         Box::pin(async move {
             check_paperless_token(creds)?;
@@ -690,7 +694,7 @@ impl PaperlessTransport for MockPaperlessTransport {
         creds: &'a PaperlessLogin,
         query: Option<&'a str>,
         place: PaperlessPlace,
-        _allowed_private_hosts: &'a [String],
+        _allowed_private_hosts: &'a [Host],
     ) -> BoxFuture<'a, Result<PaperlessListResult, PluginError>> {
         Box::pin(async move {
             check_paperless_token(creds)?;
@@ -726,7 +730,7 @@ impl PaperlessTransport for MockPaperlessTransport {
         _cfg: &'a PaperlessSettings,
         creds: &'a PaperlessLogin,
         doc_id: PaperlessDocId,
-        _allowed_private_hosts: &'a [String],
+        _allowed_private_hosts: &'a [Host],
     ) -> BoxFuture<'a, Result<PaperlessDocumentDetail, PluginError>> {
         Box::pin(async move {
             check_paperless_token(creds)?;
@@ -751,7 +755,7 @@ impl PaperlessTransport for MockPaperlessTransport {
         _cfg: &'a PaperlessSettings,
         creds: &'a PaperlessLogin,
         doc_id: PaperlessDocId,
-        _allowed_private_hosts: &'a [String],
+        _allowed_private_hosts: &'a [Host],
     ) -> BoxFuture<'a, Result<PaperlessDownloadedPdf, PluginError>> {
         Box::pin(async move {
             check_paperless_token(creds)?;

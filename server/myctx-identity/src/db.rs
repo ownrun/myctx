@@ -4,6 +4,7 @@ use jiff_sqlx::ToSqlx;
 use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_db::db::{DbPools, DbUser, parse_db_user_row};
 use myctx_db::{RowEntityUuid, RowTimestamp, from_sqlx};
+use myctx_secret::KeyLengthError;
 use myctx_types::{
     AuthTransactionPurpose, AuthTxUuid, CircleName, DbRole, DisplayName, OidcProviderId,
     OidcSubject, SessionUuid, StoredOidcIssuer, TokenHash, UserId,
@@ -13,6 +14,7 @@ use sqlx::postgres::PgRow;
 use uuid::Uuid;
 
 use crate::SignIns;
+use crate::tokens::{CsrfSecret, PkceVerifier, SignInNonce};
 
 /// Validated external OIDC identity joined with `mcp.users_ro`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -82,7 +84,7 @@ pub struct InviteSummary {
 }
 
 /// Parameters for creating a durable Web Console session in `mcp.web_sessions`.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct NewWebSession {
     pub id: SessionUuid,
     pub token_hash: TokenHash,
@@ -90,7 +92,7 @@ pub struct NewWebSession {
     pub identity_issuer: StoredOidcIssuer,
     pub identity_subject: OidcSubject,
     pub upstream_sid: Option<String>,
-    pub csrf_secret: [u8; 32],
+    pub csrf_secret: CsrfSecret,
     pub authenticated_at: Timestamp,
     pub eligibility_checked_at: Timestamp,
     pub last_seen_at: Timestamp,
@@ -100,14 +102,14 @@ pub struct NewWebSession {
 }
 
 /// Durable sliding Web Console BFF session stored in `mcp.web_sessions`.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct WebSessionRecord {
     pub id: SessionUuid,
     pub user_id: UserId,
     pub identity_issuer: StoredOidcIssuer,
     pub identity_subject: OidcSubject,
     pub upstream_sid: Option<String>,
-    pub csrf_secret: [u8; 32],
+    pub csrf_secret: CsrfSecret,
     pub authenticated_at: Timestamp,
     pub eligibility_checked_at: Timestamp,
     pub last_seen_at: Timestamp,
@@ -131,13 +133,13 @@ pub struct ActiveWebSession {
 }
 
 /// Durable OIDC PKCE / invite / link / reauth transaction stored in `mcp.auth_transactions`.
-#[derive(Debug, Clone)]
+/// It has no `Debug`, because `return_to` can have the token of a draft.
 pub struct AuthTransactionRecord {
     pub id: AuthTxUuid,
     pub purpose: AuthTransactionPurpose,
     pub provider_id: OidcProviderId,
-    pub nonce: String,
-    pub pkce_verifier: String,
+    pub nonce: SignInNonce,
+    pub pkce_verifier: PkceVerifier,
     pub return_to: String,
     pub invite_token_hash: Option<TokenHash>,
     pub link_user_id: Option<UserId>,
@@ -148,15 +150,15 @@ pub struct AuthTransactionRecord {
 }
 
 /// Parameters for creating a new durable row in `mcp.auth_transactions`.
-#[derive(Debug, Clone)]
+/// It has no `Debug`, because `return_to` can have the token of a draft.
 pub struct NewAuthTransaction {
     pub id: AuthTxUuid,
     pub tx_hash: TokenHash,
     pub purpose: AuthTransactionPurpose,
     pub provider_id: OidcProviderId,
     pub state_hash: TokenHash,
-    pub nonce: String,
-    pub pkce_verifier: String,
+    pub nonce: SignInNonce,
+    pub pkce_verifier: PkceVerifier,
     pub return_to: String,
     pub invite_token_hash: Option<TokenHash>,
     pub link_user_id: Option<UserId>,
@@ -567,7 +569,7 @@ pub async fn create_web_session(
     .bind(session.identity_issuer.as_str())
     .bind(session.identity_subject.as_str())
     .bind(session.upstream_sid.as_deref())
-    .bind(session.csrf_secret.as_slice())
+    .bind(session.csrf_secret.as_ref().expose().as_slice())
     .bind(session.authenticated_at.to_sqlx())
     .bind(session.eligibility_checked_at.to_sqlx())
     .bind(session.last_seen_at.to_sqlx())
@@ -750,8 +752,8 @@ pub(crate) async fn create_auth_transaction(
     .bind(tx.purpose.as_str())
     .bind(tx.provider_id.as_str())
     .bind(tx.state_hash.to_bytes())
-    .bind(&tx.nonce)
-    .bind(&tx.pkce_verifier)
+    .bind(tx.nonce.as_ref().expose())
+    .bind(tx.pkce_verifier.as_ref().expose())
     .bind(&tx.return_to)
     .bind(tx.invite_token_hash.map(TokenHash::to_bytes))
     .bind(tx.link_user_id.map(UserId::into_uuid))
@@ -934,7 +936,12 @@ fn parse_web_session_row(row: PgRow) -> Result<WebSessionRecord, ServiceError> {
             },
         )?,
         upstream_sid: row.get("upstream_sid"),
-        csrf_secret: row.try_get("csrf_secret").map_err(from_sqlx)?,
+        csrf_secret: row
+            .try_get::<Vec<u8>, _>("csrf_secret")
+            .map_err(from_sqlx)?
+            .try_into()
+            .map(CsrfSecret::new)
+            .map_err(|err: KeyLengthError| ServiceError::Internal(err.into()))?,
         authenticated_at: row.timestamp("authenticated_at"),
         eligibility_checked_at: row.timestamp("eligibility_checked_at"),
         last_seen_at: row.timestamp("last_seen_at"),
@@ -967,8 +974,8 @@ fn parse_auth_transaction_row(row: PgRow) -> Result<AuthTransactionRecord, Servi
                 ))
             },
         )?,
-        nonce: row.get("nonce"),
-        pkce_verifier: row.get("pkce_verifier"),
+        nonce: SignInNonce::new(row.get::<String, _>("nonce").into()),
+        pkce_verifier: PkceVerifier::new(row.get::<String, _>("pkce_verifier").into()),
         return_to: row.get("return_to"),
         invite_token_hash: row
             .try_get::<Option<[u8; 32]>, _>("invite_token_hash")
@@ -980,4 +987,54 @@ fn parse_auth_transaction_row(row: PgRow) -> Result<AuthTransactionRecord, Servi
         expires_at: row.timestamp("expires_at"),
         consumed_at: row.opt_timestamp("consumed_at"),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use anyhow::Result;
+
+    use super::*;
+
+    #[test]
+    fn no_text_shows_a_secret() -> Result<()> {
+        let now = Timestamp::now();
+        let user_id = UserId::from_non_nil(Uuid::now_v7())?;
+        let issuer = StoredOidcIssuer::try_new("https://auth.example.com")?;
+        let subject = OidcSubject::try_new("alice")?;
+        let new_session = NewWebSession {
+            id: SessionUuid::now_v7(),
+            token_hash: TokenHash::of("token"),
+            user_id,
+            identity_issuer: issuer.clone(),
+            identity_subject: subject.clone(),
+            upstream_sid: None,
+            csrf_secret: CsrfSecret::generate(),
+            authenticated_at: now,
+            eligibility_checked_at: now,
+            last_seen_at: now,
+            idle_expires_at: now,
+            absolute_expires_at: now,
+            user_agent: String::new(),
+        };
+        let session = WebSessionRecord {
+            id: new_session.id,
+            user_id,
+            identity_issuer: issuer,
+            identity_subject: subject,
+            upstream_sid: None,
+            csrf_secret: CsrfSecret::generate(),
+            authenticated_at: now,
+            eligibility_checked_at: now,
+            last_seen_at: now,
+            idle_expires_at: now,
+            absolute_expires_at: now,
+            revoked_at: None,
+            user_agent: String::new(),
+            created_at: now,
+        };
+        [format!("{new_session:?}"), format!("{session:?}")]
+            .iter()
+            .for_each(|text| assert!(text.contains("CsrfSecret([REDACTED])"), "{text}"));
+        Ok(())
+    }
 }

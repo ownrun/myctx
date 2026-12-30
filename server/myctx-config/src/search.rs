@@ -1,14 +1,16 @@
 //! Turns the settings of embeddings into the options of `myctx-search`.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 
+use anyhow::{Context as _, Result};
 use myctx_search::options::{
-    BgeM3Host, EmbeddingBackend, EmbeddingMode, EncoderPlace, SearchOptions,
+    BgeM3Host, EmbeddingBackend, EmbeddingMode, EncoderPlace, SearchOptions, TokenFile,
 };
 use myctx_types::EmbeddingProfile;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
 
-use crate::Config;
+use crate::{Config, read_secret_file};
 
 pub fn search_options(config: &Config) -> SearchOptions {
     SearchOptions {
@@ -31,27 +33,49 @@ pub fn embedding_profiles(
         .collect()
 }
 
+pub(crate) fn read_token_file(path: &Path) -> Result<SecretString> {
+    let token = read_secret_file(path)
+        .with_context(|| format!("failed to read the embedding token at {}", path.display()))?;
+    let token = token.expose_secret().trim();
+    anyhow::ensure!(
+        !token.is_empty(),
+        "the embedding token at {} is empty",
+        path.display()
+    );
+    Ok(token.into())
+}
+
+fn token_file(path: &Path) -> TokenFile {
+    TokenFile {
+        path: path.to_owned(),
+        read: read_token_file,
+    }
+}
+
 pub fn embedding_backend(backend: &crate::EmbeddingBackend) -> EmbeddingBackend {
     use crate::EmbeddingBackend as Settings;
 
     match backend {
         Settings::Cloudflare {
             account_id,
-            token_file,
+            token_file: path,
         } => EmbeddingBackend::Cloudflare {
             account_id: SecretString::from(account_id.as_str()),
-            token_file: token_file.clone(),
+            token_file: token_file(path),
         },
-        Settings::BgeM3 { host, token_file } => EmbeddingBackend::BgeM3 {
+        Settings::BgeM3 {
+            host,
+            token_file: path,
+        } => EmbeddingBackend::BgeM3 {
             host: bge_m3_host(*host),
-            token_file: token_file.clone(),
+            token_file: token_file(path),
         },
         Settings::OpenAiCompatible {
             endpoint,
             trusted_local: _,
             model,
             dimensions,
-            token_file,
+            token_file: path,
         } => EmbeddingBackend::OpenAiCompatible {
             endpoint: endpoint.clone(),
             place: if backend.accepts_protected_inputs() {
@@ -62,8 +86,8 @@ pub fn embedding_backend(backend: &crate::EmbeddingBackend) -> EmbeddingBackend 
                 EncoderPlace::Remote
             },
             model: model.clone(),
-            dimensions: *dimensions,
-            token_file: token_file.clone(),
+            dimensions: dimensions.into_inner(),
+            token_file: path.as_deref().map(token_file),
         },
     }
 }
@@ -80,15 +104,11 @@ fn bge_m3_host(host: crate::BgeM3Host) -> BgeM3Host {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-
-    use anyhow::{Context as _, Result};
     use rstest::rstest;
-    use secrecy::ExposeSecret as _;
 
     use super::*;
     use crate::tests::test_config;
-    use crate::{EmbeddingBackend as Settings, RuntimeSecrets};
+    use crate::{EmbeddingBackend as Settings, EmbeddingDimensions, RuntimeSecrets};
 
     const ACCOUNT: &str = "0123456789abcdef0123456789abcdef";
 
@@ -116,7 +136,7 @@ mod tests {
                     endpoint: "https://encoder.example.com/v1".parse()?,
                     trusted_local: false,
                     model: "green".into(),
-                    dimensions: 384,
+                    dimensions: EmbeddingDimensions::try_new(384)?,
                     token_file: Some("/keys/own".into()),
                 },
             ),
@@ -140,13 +160,13 @@ mod tests {
             anyhow::bail!("another service");
         };
         assert_eq!(account_id.expose_secret(), ACCOUNT);
-        assert_eq!(token_file, Path::new("/keys/cloudflare"));
+        assert_eq!(token_file.path, Path::new("/keys/cloudflare"));
 
         let EmbeddingBackend::BgeM3 { host, token_file } = &profiles["hosted"] else {
             anyhow::bail!("another service");
         };
         assert_eq!(*host, BgeM3Host::Novita);
-        assert_eq!(token_file, Path::new("/keys/novita"));
+        assert_eq!(token_file.path, Path::new("/keys/novita"));
 
         let EmbeddingBackend::OpenAiCompatible {
             endpoint,
@@ -161,7 +181,10 @@ mod tests {
         assert_eq!(endpoint.as_str(), "https://encoder.example.com/v1");
         assert_eq!(*place, EncoderPlace::Remote);
         assert_eq!((model.as_str(), *dimensions), ("green", 384));
-        assert_eq!(token_file.as_deref(), Some(Path::new("/keys/own")));
+        assert_eq!(
+            token_file.as_ref().map(|token| token.path.as_path()),
+            Some(Path::new("/keys/own"))
+        );
         Ok(())
     }
 
@@ -197,7 +220,7 @@ mod tests {
             endpoint: endpoint.parse().context("endpoint")?,
             trusted_local,
             model: "green".into(),
-            dimensions: 384,
+            dimensions: EmbeddingDimensions::try_new(384)?,
             token_file: None,
         });
         assert!(

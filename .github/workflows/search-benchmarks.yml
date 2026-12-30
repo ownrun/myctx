@@ -10,6 +10,7 @@ on:
       - "database/sql/rules/08_files.sql"
       - "database/sql/rules/11_search.sql"
       - "database/sql/rules/12_embeddings.sql"
+      - "database/sql/tables/*.sql"
       - "domain/myctx-types/src/content/search.rs"
       - "server/myctx-search/**"
       - "server/myctx-records/src/documents.rs"

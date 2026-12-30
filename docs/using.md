@@ -1,6 +1,6 @@
 # Using myctx
 
-[Connect your agent](agent-setup.md) to a server or [try the local demo](../demo/README.md). These examples use fictional data.
+[Connect your agent](connect-assistant.md) to a server or [try the local demo](../demo/README.md). These examples use fictional data.
 
 <a name="save-a-note"></a>
 <a name="3-multi-agent-continuity-and-conflict-safety"></a>
@@ -44,7 +44,7 @@ On your own server, try the fictional [home-policy.pdf](../demo/home-policy.pdf)
 
 A file can stand on its own or be **attached** to documents, one or several. To attach one, open a document's **Attached files** and choose **Upload file** or **Attach existing file**, or open the file and choose **Attach to a document**. **Detach** only removes it from the document. A file has its own name, description, prefix, tags, dates and [readers](sharing.md#files). You can give it all of these but the readers while you upload it. A new file in your personal space is private until you share it. One in the space of a circle is open to the members of the circle.
 
-Search for `policy` in the main search box or [ask an agent to find the file](agent-setup.md#read-only-search). An assistant can find a file by its name without more rights. Opening it requires [file access](sharing.md#two-locks). Search also finds words inside text files, unless they are encrypted or sensitive and your server is not set up to read those. PDFs are found by their name and description. See [searching inside files](operations/search.md#index-pdf-text-and-scans).
+Search for `policy` in the main search box or [ask an agent to find the file](connect-assistant.md#read-only-search). An assistant can find a file by its name without more rights. Opening it requires [file access](sharing.md#two-locks). Search also finds words inside text files, unless they are encrypted or sensitive and your server is not set up to read those. PDFs are found by their name and description. See [searching inside files](operations/search.md#index-pdf-text-and-scans).
 
 **Copy link** gives the address of the page of a document or file. Only people with access can open it.
 
@@ -123,7 +123,7 @@ Put it in the text of a note and mark the note as sensitive. Your assistants can
 
 An assistant that knows the code already can also save it in a sensitive note itself. It then has to ask you before it reads the note again. The code stays in that chat.
 
-The code is [encrypted](operations/secrets.md#what-is-encrypted) in the database and its backups. The title and tags are not. [Approvals](sharing.md#vault-access-and-attachments) explains what happens when an assistant asks. Try it with [a fictional door code](agent-setup.md#studio-vault).
+The code is [encrypted](operations/secrets.md#what-is-encrypted) in the database and its backups. The title and tags are not. [Approvals](sharing.md#vault-access-and-attachments) explains what happens when an assistant asks. Try it with [a fictional door code](connect-assistant.md#studio-vault).
 
 If a password was in an ordinary note before, assistants may have read it. Change the password, and [delete the earlier versions](#delete-and-restore) of the note if you like.
 

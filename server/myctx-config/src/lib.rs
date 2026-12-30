@@ -1,6 +1,9 @@
 //! What is set, is it valid, and which stores and models does it name?
 //!
 //! Never knows: Requests, the database and the rights of its owner.
+//!
+//! A program reads the settings and the secrets when it starts. A wrong value is an error. The program then gives every
+//! other crate only its own options, so that no crate sees the secrets of another one.
 
 mod auth;
 mod cli_loaders;
@@ -8,9 +11,11 @@ mod defaults;
 mod duration;
 mod embeddings;
 mod files;
+mod limits;
 mod prereqs;
 mod quotas;
 pub mod search;
+mod secret_file;
 mod secrets;
 mod server;
 pub mod stores;
@@ -18,7 +23,6 @@ pub mod stores;
 mod tests;
 
 use std::fs;
-use std::time::Duration;
 
 use anyhow::{Context, Result};
 pub use auth::{
@@ -35,21 +39,23 @@ pub use files::{
     DEFAULT_S3_REQUEST_TIMEOUT, DEFAULT_UPLOAD_CUTOFF_BYTES, EncryptedStoreBootstrapConfig,
     EncryptedStoreCliConfig, EncryptedStoreCliTarget, EncryptionMode, FilesConfig,
     GenerationConfig, LocalEncryptedConfig, LocalPlaintextConfig, LocalStoreQualifyConfig,
-    MAX_MULTIPART_CHUNKS_PER_PART, MAX_MULTIPART_SESSION_TTL, MAX_UPLOAD_CUTOFF_BYTES,
-    MIN_MULTIPART_CHUNKS_PER_PART, MIN_MULTIPART_SESSION_TTL, RecipientPolicy, S3SseMode,
-    S3StoreBootstrapConfig, S3StoreCliConfig, S3StoreConfig, StoreConfig, StoreEncryptionConfig,
+    RecipientPolicy, S3SseMode, S3StoreBootstrapConfig, S3StoreCliConfig, S3StoreConfig,
+    StoreConfig, StoreEncryptionConfig,
 };
-use myctx_age_keys::MAX_IDENTITIES_BYTES;
+pub use limits::{
+    EmbeddingDimensions, FreshAuthTtl, InitialMessages, PollInterval, PoolConnections,
+};
+use myctx_net_guard::Host;
 use myctx_types::StoreName;
 pub use myctx_types::{DbRole, Username};
-pub use prereqs::verify_s3_credentials_file_modes;
 pub use quotas::{QuotaLimits, QuotaPeriod, QuotasConfig};
-use secrecy::ExposeSecret;
+pub use secret_file::read_secret_file;
 pub use secrets::{
     RuntimeSecrets, S3Credentials, StoreSecrets, load_old_secrets_key, load_old_sources_key,
-    load_server_key, normalize_database_url, parse_32_byte_key,
+    load_server_key, load_store_identities, normalize_database_url, parse_32_byte_key,
 };
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 pub use server::{DEFAULT_ALLOWED_ORIGINS, OriginsBase, ServerConfig, ServerOriginsConfig};
 
 use crate::auth::{RawAuthConfig, resolve_raw_auth};
@@ -57,8 +63,8 @@ use crate::defaults::{
     default_plugins_max_initial_messages, default_plugins_max_message_bytes,
     default_plugins_max_plugins_per_user, default_plugins_poll_interval, default_plugins_poll_tick,
 };
-use crate::duration::deserialize_duration;
 use crate::files::{FilesValidationMode, RawFilesConfig, resolve_raw_files};
+use crate::limits::{MessageBytes, PluginsPerUser, PollTick};
 use crate::secrets::missing_s3_creds_message;
 use crate::server::{RawServerConfig, resolve_raw_server};
 
@@ -116,27 +122,21 @@ struct RawConfig {
 pub struct PluginsConfig {
     /// Without a value, plugins are on as soon as the database has a key.
     pub enabled: Option<bool>,
-    #[serde(
-        default = "default_plugins_poll_tick",
-        deserialize_with = "deserialize_duration"
-    )]
-    pub poll_tick: Duration,
-    #[serde(
-        default = "default_plugins_poll_interval",
-        deserialize_with = "deserialize_duration"
-    )]
-    pub default_poll_interval: Duration,
+    #[serde(default = "default_plugins_poll_tick")]
+    pub poll_tick: PollTick,
+    #[serde(default = "default_plugins_poll_interval")]
+    pub default_poll_interval: PollInterval,
     #[serde(default = "default_plugins_max_message_bytes")]
-    pub max_message_bytes: usize,
+    pub max_message_bytes: MessageBytes,
     #[serde(default = "default_plugins_max_initial_messages")]
-    pub max_initial_messages: u32,
+    pub max_initial_messages: InitialMessages,
     #[serde(
         default = "default_plugins_max_plugins_per_user",
         alias = "max_sources_per_user"
     )]
-    pub max_plugins_per_user: usize,
+    pub max_plugins_per_user: PluginsPerUser,
     #[serde(default)]
-    pub allowed_private_hosts: Vec<String>,
+    pub allowed_private_hosts: Vec<Host>,
 }
 
 impl PluginsConfig {
@@ -191,6 +191,26 @@ pub enum ConfigReadError {
     },
 }
 
+/// The error says where it is, but not what the line has: that can be a secret in the wrong place.
+fn parse_toml<T: DeserializeOwned>(text: &str) -> Result<T> {
+    toml::from_str(text).map_err(|mut err| {
+        let place = err
+            .span()
+            .and_then(|span| text.get(..span.start))
+            .map(|before| {
+                let line = before.split('\n').count();
+                let column = before.chars().rev().take_while(|c| *c != '\n').count() + 1;
+                format!("line {line}, column {column}")
+            });
+        err.set_input(None);
+        let err = anyhow::Error::new(err);
+        match place {
+            Some(place) => err.context(place),
+            None => err,
+        }
+    })
+}
+
 impl Config {
     fn read_config_toml() -> Result<ConfigToml, ConfigReadError> {
         Self::read_config_from(std::env::var("MYCTX_CONFIG_TOML"), resolve_config_path())
@@ -222,7 +242,7 @@ impl Config {
 
     fn read_raw() -> Result<RawConfig> {
         let ConfigToml { source, contents } = Self::read_config_toml()?;
-        toml::from_str(&contents)
+        parse_toml(&contents)
             .with_context(|| format!("failed to parse configuration from {source}"))
     }
 
@@ -237,13 +257,13 @@ impl Config {
             RuntimeSecrets::load_from_env_for_auth_and_stores(
                 auth,
                 &files.s3_store_names(),
-                &files.encrypted_store_names(),
+                &files.encrypted_stores(),
             )
         })
     }
 
     pub fn from_toml_and_secrets(toml_str: &str, secrets: RuntimeSecrets) -> Result<Self> {
-        let raw: RawConfig = toml::from_str(toml_str).context("failed to parse config.toml")?;
+        let raw: RawConfig = parse_toml(toml_str).context("failed to parse config.toml")?;
         Self::resolve(raw, FilesValidationMode::Strict, |_, _| Ok(secrets))
     }
 
@@ -252,7 +272,7 @@ impl Config {
         toml_str: &str,
         secrets: RuntimeSecrets,
     ) -> Result<Self> {
-        let raw: RawConfig = toml::from_str(toml_str).context("failed to parse config.toml")?;
+        let raw: RawConfig = parse_toml(toml_str).context("failed to parse config.toml")?;
         Self::resolve(raw, FilesValidationMode::Bootstrap, |_, _| Ok(secrets))
     }
 
@@ -265,7 +285,7 @@ impl Config {
         let auth = resolve_raw_auth(raw.auth)?;
         let files = resolve_raw_files(raw.files, files_mode)?;
         let secrets = load_secrets(&auth, &files)?;
-        let mut cfg = Self {
+        let cfg = Self {
             server,
             auth,
             files,
@@ -274,7 +294,7 @@ impl Config {
             quotas: raw.quotas,
             secrets,
         };
-        cfg.validate_and_normalize_with_store_policy(
+        cfg.validate_with_store_policy(
             files_mode,
             files_mode == FilesValidationMode::Strict,
             None,
@@ -282,27 +302,24 @@ impl Config {
         Ok(cfg)
     }
 
-    fn validate_and_normalize_with_store_policy(
-        &mut self,
+    fn validate_with_store_policy(
+        &self,
         files_mode: FilesValidationMode,
         require_identities: bool,
         target_store: Option<&StoreName>,
     ) -> Result<()> {
-        if self.server.db_max_connections == 0 || self.server.db_file_pool_connections == 0 {
-            anyhow::bail!("database pool sizes must be >= 1");
-        }
-        if self.server.db_max_connections + self.server.db_file_pool_connections > 20 {
+        let connections = self.server.db_max_connections.into_inner();
+        let file_connections = self.server.db_file_pool_connections.into_inner();
+        if connections.saturating_add(file_connections) > 20 {
             anyhow::bail!(
-                "db_max_connections ({}) + db_file_pool_connections ({}) exceeds proxy CONNECTION LIMIT 20",
-                self.server.db_max_connections,
-                self.server.db_file_pool_connections
+                "db_max_connections ({connections}) + db_file_pool_connections ({file_connections}) exceeds proxy CONNECTION LIMIT 20"
             );
         }
 
-        if self.files.max_direct_upload_bytes > self.server.mcp_max_request_body_bytes {
+        let max_direct_upload_bytes = self.files.max_direct_upload_bytes.into_inner();
+        if max_direct_upload_bytes > self.server.mcp_max_request_body_bytes {
             anyhow::bail!(
-                "files.max_direct_upload_bytes ({}) must be <= server.mcp_max_request_body_bytes ({})",
-                self.files.max_direct_upload_bytes,
+                "files.max_direct_upload_bytes ({max_direct_upload_bytes}) must be <= server.mcp_max_request_body_bytes ({})",
                 self.server.mcp_max_request_body_bytes
             );
         }
@@ -322,51 +339,21 @@ impl Config {
             anyhow::Ok(())
         })?;
         if files_mode == FilesValidationMode::Strict && require_identities {
-            self.files.encrypted_store_names().into_iter().try_for_each(|name| {
+            self.files.encrypted_stores().into_keys().try_for_each(|name| {
                 if let Some(filter) = target_store
                     && &name != filter
                 {
                     return anyhow::Ok(());
                 }
-                let Some(identities) = self.secrets.store_identities(&name) else {
+                if self.secrets.store_identities(&name).is_none() {
                     let upper = name.env_suffix();
                     anyhow::bail!(
                         "missing age private identities for encrypted store {name:?}: set MYCTX_STORE_{upper}_IDENTITIES_FILE (or MYCTX_BLOBS_IDENTITIES_FILE)"
-                    );
-                };
-                if identities.expose_secret().len() > MAX_IDENTITIES_BYTES {
-                    anyhow::bail!(
-                        "age identities for store {name:?} exceed maximum size of {MAX_IDENTITIES_BYTES} bytes"
                     );
                 }
                 anyhow::Ok(())
             })?;
         }
-
-        if self.plugins.poll_tick < Duration::from_secs(10) {
-            anyhow::bail!("plugins.poll_tick must be >= 10s");
-        }
-        if !(Duration::from_secs(60)..=Duration::from_secs(86_400))
-            .contains(&self.plugins.default_poll_interval)
-        {
-            anyhow::bail!("plugins.default_poll_interval must be between 1m and 24h");
-        }
-        if self.plugins.max_message_bytes < 64 * 1024 {
-            anyhow::bail!("plugins.max_message_bytes must be >= 65536");
-        }
-        if self.plugins.max_initial_messages == 0 || self.plugins.max_initial_messages > 500 {
-            anyhow::bail!("plugins.max_initial_messages must be between 1 and 500");
-        }
-        if self.plugins.max_plugins_per_user == 0 || self.plugins.max_plugins_per_user > 100 {
-            anyhow::bail!("plugins.max_plugins_per_user must be between 1 and 100");
-        }
-        self.plugins.allowed_private_hosts = self
-            .plugins
-            .allowed_private_hosts
-            .iter()
-            .map(|h| h.trim().to_ascii_lowercase())
-            .filter(|h| !h.is_empty())
-            .collect();
 
         Ok(())
     }

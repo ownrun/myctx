@@ -1,0 +1,17 @@
+[package]
+name = "myctx-markdown"
+version = { workspace = true }
+edition = { workspace = true }
+license = { workspace = true }
+publish = false
+description = "Decides what of a text is safe to show, and which links of a Markdown text are allowed"
+
+[dependencies]
+pulldown-cmark = { workspace = true }
+url = { workspace = true }
+
+[dev-dependencies]
+anyhow = { workspace = true }
+
+[lints]
+workspace = true

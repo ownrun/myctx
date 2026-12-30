@@ -1,0 +1,19 @@
+[package]
+name = "myctx-email"
+version = { workspace = true }
+edition = { workspace = true }
+license = { workspace = true }
+description = "Reads raw emails for myctx: headers, text and attachments"
+
+[dependencies]
+html-escape = { workspace = true }
+jiff = { workspace = true }
+mail-parser = { workspace = true }
+nutype = { workspace = true }
+
+[dev-dependencies]
+anyhow = { workspace = true }
+rstest = { workspace = true }
+
+[lints]
+workspace = true

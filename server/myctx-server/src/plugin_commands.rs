@@ -18,8 +18,8 @@ use myctx_plugin_imap::{
 };
 use myctx_transfers::FileStore;
 use myctx_types::{
-    EffectiveScopes, ImapTlsMode, MailLogin, MailSettings, PluginKind, PluginName, PluginUuid,
-    SyncMode, UserId, Username,
+    EffectiveScopes, ImapTlsMode, MailLogin, MailPassword, MailSettings, PluginKind, PluginName,
+    PluginUuid, SyncMode, UserId, Username,
 };
 use zeroize::Zeroizing;
 
@@ -41,7 +41,7 @@ async fn start_engine() -> Result<(DbPools, PluginSyncEngine)> {
     let (pools, _enabled_users) = connect_database(&config).await?;
 
     let store = FileStore::new(Arc::new(stores::open_registry(&config).await?));
-    // Drop and zeroize all raw age private identities immediately after eager boot validation.
+    // Drop and zeroize all private age keys immediately after eager boot validation.
     config.secrets.drop_private_keys();
     let engine = PluginSyncEngine::new(sync_options(&config), pools.clone(), store, plugins());
     Ok((pools, engine))
@@ -142,7 +142,7 @@ pub async fn upsert_plugin(args: ImapPlugin, password: impl Read) -> Result<Upse
 
     let creds = MailLogin {
         username: args.username.trim().to_string(),
-        password: raw_password.to_string(),
+        password: MailPassword::new(raw_password.into()),
     };
     check_login(&creds)?;
 
@@ -189,8 +189,8 @@ pub async fn upsert_plugin(args: ImapPlugin, password: impl Read) -> Result<Upse
         sender_rules: Vec::new(),
         only_matching_rules: false,
         save_attachments: args.save_attachments,
-        max_initial_messages: config.plugins.max_initial_messages,
-        poll_interval: config.plugins.default_poll_interval,
+        max_initial_messages: config.plugins.max_initial_messages.into_inner(),
+        poll_interval: config.plugins.default_poll_interval.into_inner(),
         sync_mode,
     };
     validate_and_normalize(&mut imap_cfg).map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -281,7 +281,7 @@ pub async fn upsert_plugin(args: ImapPlugin, password: impl Read) -> Result<Upse
             &connections,
             &caller,
             owner,
-            config.plugins.max_plugins_per_user,
+            config.plugins.max_plugins_per_user.into_inner(),
             PluginChange {
                 name,
                 kind: PluginKind::Imap,

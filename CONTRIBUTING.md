@@ -1,130 +1,150 @@
 # Contributing to myctx
 
-Follow the [Code of Conduct](CODE_OF_CONDUCT.md). [Report vulnerabilities privately](SECURITY.md#report-a-vulnerability-privately).
+This page leads a change from the idea to `main`, for people and coding agents alike. The commands are in [Build and test](docs/build-and-test.md).
+
+**Always:**
+
+- **This repository is public.** Never put real data about people or their systems, live `myctx` records, passwords or keys into files, commit messages, issues or pull requests. Use the people of the [demo](demo/stories.sql) or `alice` and `bob`, with `example.com` and `*.example`. If a commit has such data, rewrite the branch before you push, because a later commit does not remove it.
+- **You are responsible** for all that is submitted in your name, also if an AI agent made it. Understand it, and submit only what you may contribute under the [license](LICENSE).
+- **If a rule or a [decision](docs/decisions/) is in your way,** say so. Do not work around it.
+
+Follow the [Code of Conduct](CODE_OF_CONDUCT.md), and [report vulnerabilities privately](SECURITY.md#report-a-vulnerability-privately).
 
 <a name="propose-a-design"></a>
 
-## 1. Propose a design
+## 1. Agree on the change
 
-Routine fixes can go straight to a pull request. Discuss changes to the schema, sign-in or MCP compatibility in an issue or draft PR first.
+- **A routine fix** can go straight to a pull request.
+- **A change of the structure, the schema, sign-in or MCP compatibility** starts with an issue or a draft pull request. Describe the problem, the alternatives, their trade-offs and open questions. What lasts becomes a numbered [decision](docs/decisions/), which is accepted at the merge. If it replaces another one, link both.
+- **An issue** follows the [template](.github/ISSUE_TEMPLATE.md), which `gh issue create` does not show when you pass a body. Make sure that a bug is real. Ask the person what only they know, and do not guess.
 
-For substantial changes, outline the problem, alternatives, trade-offs and open questions. Record lasting architectural decisions and their consequences in a numbered [decision record](docs/decisions/). Mark it accepted at merge. If superseded, link both records.
+<a name="layout"></a>
+
+## 2. Find the place
+
+All our crates belong in `crates/`, each in a folder with its name. Some still have to move there ([#390](https://github.com/ownrun/myctx/issues/390)).
+
+- **Each crate answers one question.** It is the first line of its `lib.rs` or `main.rs`, and what the crate never knows comes next. [Decision 0021](docs/decisions/0021-crate-layering.md) explains the layers, says who changes which tables, and has [examples](docs/decisions/0021-crate-layering.md#3-where-does-it-go).
+- **To change a crate,** find the one whose question fits.
+- **To add a crate,** you need a new question, or another system for a plugin. Otherwise it is a module. If it needs the database, the file stores or the settings, add it to the lists in [`deny.toml`](deny.toml) and say why in the pull request. If the crate promises to use neither network nor files, also add a symbolic link `clippy.toml` in its folder to [`no-network-or-files.clippy.toml`](no-network-or-files.clippy.toml).
+- **The top of `lib.rs` explains the crate to somebody who sees it for the first time.** It starts with the question and what the crate never knows. Then come, if there are any: words that need an explanation, what the caller must do itself, and what the crate promises, such as never showing a key. Keep it to a few lines: what a single item does stays at that item. [`myctx-age-keys`](crates/myctx-age-keys/src/lib.rs) is an example.
+- **A topic has [the same name](docs/decisions/0021-crate-layering.md#25-one-name-for-a-topic-everywhere) in every crate.** A page with several topics has the name that a person sees.
+- **Write a crate without I/O and logs, unless it needs them.** I/O is the network, files and the database. Let the caller read and write, and give the crate the values. Return an error with its cause, and let the caller log it. If the crate needs one of them, the top of its `lib.rs` says which and why, and one that logs is in the list for `tracing` in `deny.toml`. `myctx-net-guard`, for example, connects, but does not log.
+
+Everything else is in the folder that its name says, such as `docs/`, `demo/` and `self-hosting/`. Only SQL needs a second look: change access rules in `database/sql/rules/`, and tables and data with a new file in `database/sql/migrations/`. `database/sql/tables/` shows the tables as they are now, so change it together with a migration.
+
+<a name="rules"></a>
+
+## 3. Rules for one area
+
+Before you write, read those that your change touches, and **the top of `lib.rs` in each crate that you change**. It has the rules for only that crate. CI checks some of the rules, and its message says what to do.
+
+### Rules for Rust
+
+- **Our tools refuse** `unsafe`, `unwrap` and `expect` outside tests, `#[allow(...)]`, a `for` or `while` loop that does not `.await`, and the macros in [`dylint.toml`](dylint.toml) without their full path. Use iterators or streams, and fix the cause of a warning.
+- **An error has a type** that implements `std::error::Error`, or is `anyhow` where the application only adds context. It is never a `String`, `&str` or `()`. Keep the cause as its `source`, and match variants, not text. Log an error that you cannot return.
+- **A text or number with a rule is a [`nutype`](https://docs.rs/nutype),** not a struct of your own. `sanitize` brings it into one form, `validate` refuses the rest with a typed error, and `derive` has only what is used. Different cases are an enum. The type owns its text, and functions borrow it, such as `&Host`. `HostName` and `Port` in `myctx-net-guard` are short examples.
+- **What belongs to a type is a function of that type:** how to make it, read it, check it or turn it into something else, such as `SessionToken::generate()` and `SessionToken::from_cookie()`. Look there first and use what exists. If something is missing, add it there and not at the place that needs it.
+- **A secret has a type of its own:** a `nutype` around a type of [`myctx-secret`](crates/myctx-secret/src/lib.rs), such as `SessionToken` in `myctx-identity`. Wrap it where it is made or comes in, and call `expose()` only where it is used. If it has a form of its own, such as a prefix, its constructor is private, so that nothing else can become one. A struct holds such types and derives `Debug`. No type borrows a secret, and `Zeroizing` is only for a value inside a function. For a key type of another crate, such as `age`, use a `nutype` around that type and write its `Debug` yourself. Older code still has others: change those in the types that you touch.
+- **Tests** return `anyhow::Result<()>` and use `?` for each step that must work. Unit tests are at the end of the file that they test. If they are much longer than its code, they go to `<module>/tests.rs`, still for that one module. Do not start a `tests.rs` for several modules.
+- **An import names the full path** from `crate::`, so that it says where something is and stays right when the file moves. `super::` is only for `use super::*` in the tests of that module. Older code still has others: change those in the files that you touch.
+- **No Cargo features** in our crates, not even for tests. Helpers for tests go to a crate for tests, such as `myctx-test-basics`.
+- **A crate from others** comes from crates.io, and its license fits Apache-2.0. Copyleft-only ones do not.
+
+### Rules for access
+
+- **PostgreSQL decides who may see or do what.** The application only passes on the answer. A check in the application alone is not enough. Test allowed and denied access.
+- **Whose rights apply?** A service function takes a `Caller` and opens the transaction with the rights of that person or assistant. Clippy refuses to create a `Caller`, and the few places that do it have an exception with the reason.
+- **Finding a record is not reading it.** Look at each answer: does it show a text to somebody who may only find the record?
+- **Sensitive texts and logins reach PostgreSQL only encrypted.**
+- **Only the rules for the trash delete a record or a version for good.**
+
+Read what [permissions](docs/permissions.md) and the [decisions](docs/decisions/) say about your topic first.
+
+### Rules for SQL
+
+- **Access rules are not in migrations,** because a migration cannot use them ([decision 0013](docs/decisions/0013-sql-layout.md)). These are functions, policies, triggers, views and grants. Change their tests with them.
+- **A migration can be undone.** A test runs it up, down and up again. If data cannot be restored, the test expects that the way down fails with `ERRCODE = '0A000'`. Never change a merged migration. A pull request adds one at most, unless it says why it needs more. While it is open, edit that one.
+- **A text column with a rule has a type with a name,** not a `CHECK` of its own. The Rust type with the same name accepts the same values, so change both together. A list stays `text[]`. Add no column to [`unnamed-columns.txt`](database/unnamed-columns.txt), which has the old ones without such a type.
+- **Locks have [one order](docs/decisions/0018-locking.md#order-of-locks).** Nobody waits for a network while holding one.
+
+### Rules for routes and tools
+
+- **They only translate:** the input into a call of one function of a service, and its result into an answer. They open no transaction, contain no SQL and do not decide who may do what.
+- **Look at the ones next to yours first.** Use the same names, fields, limits and errors. See whether one of them can do it already.
+- **Think of both the console and assistants.** Decide for each new action how both do it and who confirms it.
+- **Nothing that others call disappears silently.** The old name is refused, and the answer says what to use now.
+
+### Rules for docs
+
+- **Explain each fact in one place.** Search the [guides](docs/README.md) for it first, and link to it. Do not repeat what changes often, such as counts, defaults, and lists of crates, commands or SQL objects.
+- **Two guides follow the code.** Update [permissions](docs/permissions.md) with each change of a policy, grant, scope or MCP tool. Add a row to [actions](docs/actions.md) for each new console route or MCP action.
+- **Steps for one release** go to the [changelog](CHANGELOG.md), not to a guide.
+- **Describe what stays.** Name a crate, not the folder where it is today, and do not describe what we are about to remove.
+- **Write short and simple sentences** that are exactly true. No em-dashes, smart quotes, arrows or emoji, also not in code.
+- **Keep the anchor** when you change a heading.
+
+<a name="review-the-change"></a>
+
+## 4. Review the change
+
+Go through these questions in this order, with your whole diff and the code that calls it. Use them to review the changes of others, too.
+
+**Look first for what can go.** Add code only for a case that can happen today, and name who runs into it.
+
+**A question about your change is a finding.** If somebody asks what a thing is or why it is there, see whether it can go or be clearer before you explain it.
+
+### Is it needed?
+
+- **What is lost without it?** Ask this for each type, field, variant, function, option and public item. That something uses it is not enough, because the user may not need it either. Imagine it removed, or written directly where it is used. If nobody misses anything and no rule or decision requires it, remove it.
+- **Does it say something twice?** Examples are an error with a value that the caller has just passed in, a type around another one that adds neither a rule nor a meaning, a function that only prints such a value, and two variants that every caller treats the same.
+- **Does it exist already?** Look in our code, the standard library and the crates that we build anyway, before you add a crate or write your own. Use the type of a library as it is.
+- **Does a protection stop something that can happen,** without an easy way around it? If not, and no rule or decision requires it, remove it, and say so in the pull request.
+- **What did the change leave behind?** Look for what only the old code needed.
+
+### Is it clear?
+
+- **Does the name say what you get or which rule applies,** and no more than the code does? `refuse_private` says its rule. `check_addresses` did not, and `safe`, `handle` or `process` say nothing. Prefer the positive form: `is_public_ip`.
+- **Does the type say what it is?** An ID, a unit, a closed choice, and a name or handle that routes or protects something each have a type of their own. Two meanings get two types, even if their rule is the same. An alias is not a type of its own. Text without a rule that is only shown stays a `String`.
+- **Is a number with a meaning written once?** Two types with the same limit use one constant.
+- **Is it in the right file?** A helper with one user is private and next to that user, not `pub(crate)` in a file of helpers. Only something with a topic and tests of its own gets its own file. If a second module needs it, move it to the module whose topic it is. A module does not import a helper from another one only because it was written there first.
+- **Does a re-export hide that something is in the wrong file?** `pub use` in `lib.rs` names what other crates may use, and `pub(crate) use` can offer the parts of one topic in one place, as `ui` does in the console. But if it only passes on what another module needs, or two modules next to each other import from each other, move what both need to a module of its own.
+- **Are similar things done the same way?** Read the whole module or small crate, not only your diff. Two similar types have similar names, checks and texts of errors, and one thing has one word.
+- **Is it as private as possible?** Use `pub(crate)` only if another module needs it, and `pub` only if another crate does.
+- **Are the comments and guides about this code still true?** They also say what it does not cover.
+
+### Can somebody use it wrongly?
+
+- **Must a caller remember a step?** Then one function does both. For example, `myctx-net-guard` checks a host and connects.
+- **Is text read twice?** Turn it into its type once, where it comes in. The check and the use then get the same value. For a key, whoever starts the program reads the file and checks it, and everything below gets the opened key, not the text or the path.
+- **Is a wrong value refused early?** Refuse it when somebody saves it, not when it is used. Check it with the code that uses it later, not with a copy of its rules: the copy accepts what then fails. A wrong setting stops the start. Never drop or ignore it.
+- **Can a default break its own rule?** Then it must not compile, or a test must fail.
+- **How long can it wait?** The caller sets a time limit or gets a default. It covers the whole call, not each step inside.
+
+### What does the reader see?
+
+- **Does the error say what this reader can do?** Who uses the server cannot change its settings, so the text says to ask the administrator.
+- **Does an error about a limit say what is allowed and what was entered?** For example: `must be between 1m and 24h, not 30s`. This holds for settings too, because whoever reads the log did not enter the value just now. Write a value as the reader would: `7d` and not `168h`, `more than 0` and not `at least 1ns`. The limit of an integer type is not a rule, so do not show it as one.
+- **Can the error show a secret?** Name the setting, the line or the entry. Show a value only if it cannot be a secret in the wrong place. The same goes for the causes of the error, because a library can quote its input.
+- **Can a log line show a secret?** Not if the secret has [a type of its own](#rules-for-rust). A type that still holds a plain one never derives `Debug`. Write its `Debug` and its `Display` yourself, without the secret, also if nothing prints it yet: the next person who needs one would derive it. It can instead have neither of them, with a comment that says so. Then code that logs it does not compile.
+- **Does something stop working?** The changelog says what, and what to do instead.
+
+### Is it proven?
+
+- **Does the new test fail without the change?** Try it. For a range, test the first and last value and the neighbours that exist. For a performance fix, count requests, database operations or tasks, because times depend on the machine.
+- **Does a test depend on the machine in another way?** For example, compare the text of an error with `{error:#}`. `{error:?}` also has a backtrace if `RUST_BACKTRACE` is set, as in CI.
+- **Where else is the same mistake?** Search for it, and fix it everywhere or say where it stays.
+- **What does the fix itself change?** Review it like new code.
 
 <a name="build-and-test"></a>
-
-## 2. Build and test
-
-<a name="rust"></a>
-<a name="21-rust"></a>
-
-Build with stable Rust. A debug build works without the web console and embeds placeholder files instead:
-
-```sh
-cargo build --locked -p myctx
-./target/debug/myctx --help
-```
-
-Follow the [project rules](AGENTS.md#hard-rules). Then run the steps of the [CI](.github/workflows/ci.yml) jobs that match your change. The Rust steps are single commands you can copy. If you change only Markdown, a pull request runs only Lint, except for [`docs/actions.md`](docs/actions.md), which a server test reads. For everything else it runs all jobs but Package, which starts only for packaging files and migrations.
-
-| You changed | CI jobs | You need |
-| --- | --- | --- |
-| Docs or workflows | [Lint](.github/workflows/lint.yml) / Docs, workflows and scripts | `rumdl`, `biome`, Python 3.11+ and `uv` |
-| Any Rust code | Lint / Rust formatting and project rules | rustup, which installs the nightly toolchains these checks use |
-| `database/`, `server/` or `domain/` | [Database](.github/workflows/database.yml) / Access rules and migrations | [PostgreSQL](#postgresql) |
-| | Database / SQL style and types | `uv` and [`dbtype-lint`](https://github.com/ownrun/dbtype-lint) |
-| | [Server](.github/workflows/server.yml) / Lint and unit tests | `rustup target add wasm32-unknown-unknown` |
-| | Server / API and storage tests | [PostgreSQL](#postgresql) |
-| `webapp/` or `domain/` | [Frontend](.github/workflows/frontend.yml) / Lint and unit tests | The same target |
-| `webapp/`, `server/` or `domain/` | Frontend / Browser tests | [Trunk](#web-console), Google Chrome and [PostgreSQL](#postgresql) |
-| `Cargo.toml` or `Cargo.lock` | Lint / Dependencies and licenses | `cargo-machete` and `cargo-deny` |
-| Crates or how they use each other | Server / Lint and unit tests | The same change in [`crates.toml`](crates.toml) |
-| `server.json`, Docker or release files | Lint / Docs, workflows and scripts and [Package](.github/workflows/package.yml) | Nothing. CI runs these for you |
-| `e2e/` | Package / Use the image as an agent | [An image](#mcp-end-to-end) |
-| The demo in `demo/` | Package / Start the demo, and Offline page in [Demo](.github/workflows/demo.yml) | [An image](#mcp-end-to-end) in `MYCTX_IMAGE` |
-
-Some checks run differently on your machine:
-
-- To fix formatting instead of only checking it, leave out `-- --check`.
-- To fix SQL formatting, run `uvx sqlfluff@4.6.1 format database/sql`. Use `lint` instead of `format` to only check it. It does not check code inside `$$` function bodies.
-- To compare SQL types with Rust types, install the tool with `cargo install --locked --git https://github.com/ownrun/dbtype-lint`. Then run `dbtype-lint --sql database/sql/tables --rust domain/myctx-types --known database/unnamed-columns.txt`.
-- Before the `cargo dylint` commands, run `export DYLINT_RUSTFLAGS=-Fprefer-functional-iteration`. Without it, explicit loops only cause a warning.
-- To format YAML files, run `biome format --write .`.
-- To check characters, run `uvx --from git+https://github.com/ownrun/charlint charlint`.
-
-<a name="22-postgresql"></a>
-
-### PostgreSQL
-
-The database tests create databases and change cluster roles, so use a [disposable PostgreSQL 18 cluster](docs/setup.md#prepare-postgresql) with a UTF-8 `LC_CTYPE`, such as `en_US.UTF-8`. Connect over TCP as an administrator, and run one Cargo command at a time:
-
-```sh
-export MYCTX_TEST_ADMIN_URL=postgresql://postgres:postgres@127.0.0.1:5432/postgres
-cargo test --locked -p myctx-schema-tests -p myctx-api-tests -p myctx-db -p myctx-transfers -p myctx-search -p myctx-plugin-host --test '*' -- --include-ignored
-```
-
-- A few tests of private code need it too: `cargo test --locked -p myctx-web-server -p myctx-plugin-host --lib -- --ignored`.
-- To run the SQL tests of one topic, add part of its name: `cargo test --locked -p myctx-schema-tests --test postgres 05_sharing`.
-- The upgrade and vector tests need pgvector. Without it, run `cargo test --locked -p myctx-schema-tests --test postgres`.
-- The browser test with a real server also needs Google Chrome and [the console built first](#web-console). Run `cargo test --locked -p myctx-browser-tests --test e2e`.
-- To test administration commands such as `myctx db bootstrap`, run `cargo test --locked -p myctx -p myctx-admin --test ops --test commands -- --ignored`. The cluster must ask for passwords, as the project's image does. The backup and restore test also needs `restic`, `flock`, `pg_dump` 18 and `MYCTX_TEST_POSTGRES_CONTAINER`, set to the cluster's container ID.
-- To compare search speed, see the [benchmark guide](server/myctx-api-tests/benches/README.md).
-
-### MCP end to end
-
-These tests run an image with PostgreSQL and Rauthy, as described in [compose.yaml](e2e/compose.yaml). They sign in as an agent does and call the MCP tools. They need Docker with Compose.
-
-```sh
-docker build -f self-hosting/docker/Dockerfile -t myctx:e2e .
-MYCTX_IMAGE=myctx:e2e cargo test --locked -p myctx-e2e-tests
-```
-
-<a name="23-web-console"></a>
-
-### Web console
-
-[Trunk](https://github.com/trunk-rs/trunk) compiles the console to WebAssembly and writes it to `webapp/myctx-console/dist/`, which git ignores. The server embeds those files when you build it. Install Trunk and the WebAssembly target once:
-
-```sh
-rustup target add wasm32-unknown-unknown
-cargo install trunk --locked
-```
-
-If the latest Trunk does not work, install the version [CI uses](.github/workflows/frontend.yml). Trunk downloads the other tools it needs.
-
-Build the console, then the server. Rebuild both after changing the console:
-
-```sh
-(cd webapp/myctx-console && trunk build --locked --release)
-cargo build --locked -p myctx
-```
-
-Release builds and browser tests need the console built first.
-
 <a name="send-the-change"></a>
 
-## 3. Send the change
+## 5. Open a pull request
 
-Open a focused pull request against `main`. Include regression tests and updated guides for behavior changes. Maintainers squash-merge once the job "All checks passed" succeeds.
+1. **Bring your branch up to date** with the newest `main`. If another open pull request changes the same files, try a merge with it.
+2. **Answer the [questions](#review-the-change)** and fix what you find.
+3. **Run the [checks](docs/build-and-test.md#checks)** that match your change on the final commit.
+4. **Keep it to one topic.** If the behavior changes, include tests and updated guides.
+5. **Say in the text** what changed and why, what did not change, what you found and left, how you checked it, and which checks you did not run.
 
-Add at most one database migration per pull request, unless the change really needs more. Then say why in the description. While the pull request is open, edit its migration instead of adding another one.
-
-This repository is public. [Keep personal data out of it](AGENTS.md#hard-rules), including commit messages and PR descriptions.
-
-<a name="use-of-ai"></a>
-
-### Use of AI
-
-AI tools and agents are welcome. They may write code and guides, and open issues and pull requests for you. You are responsible for everything submitted in your name:
-
-- Make sure it is correct and tested. Claim only checks that really ran.
-- Be ready to explain it and answer review questions.
-- Confirm that a bug or vulnerability is real before it is reported.
-- Submit only work you have the right to contribute under the [license](LICENSE).
-
-## 4. Publish a release
-
-Submit the workspace version bump, lockfile and a nonempty `## vX.Y.Z` section in [the changelog](CHANGELOG.md) together. CI checks the release notes and validates the versioned MCP Registry metadata before merge. After merging, wait for [CI](.github/workflows/ci.yml) on `main`, then run [Release](.github/workflows/release.yml) on that commit from GitHub Actions. Release creates the tag. Public stable releases also run [Release to the MCP registry](.github/workflows/release-mcp-registry.yml). Prereleases skip the registry and leave `latest` unchanged.
-
-[Package](.github/workflows/package.yml) builds the production Dockerfile natively and copies the Linux downloads out of the images. The last release is upgraded with each download. [Tests](e2e/tests/) use the amd64 image over MCP. It runs for pull requests that change packaging files or migrations, and on `main`. If several commits wait there, only the newest runs. The final CI summary identifies release bundles. If the current commit has no bundle or it expired, manually run CI on `main` first. Release uses the successful run's artifacts without rebuilding them.
-
-Restrict the GitHub `release` environment to `main`. To retry, rerun the failed jobs. A retry replaces an unfinished draft, but never a published version.
+Maintainers squash-merge it when the job "All checks passed" succeeds. They also publish the [releases](.github/release/README.md).

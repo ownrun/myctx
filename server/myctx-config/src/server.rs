@@ -14,6 +14,7 @@ use crate::defaults::{
     default_trash_days,
 };
 use crate::duration::deserialize_duration;
+use crate::limits::{PoolConnections, StatementTimeout};
 
 /// Built-in browser origins allowed for `/mcp` CORS and `rmcp` Origin validation when
 /// `[server.origins].base = "bundled"` (the default).
@@ -58,19 +59,13 @@ pub struct RawServerConfig {
     #[serde(default)]
     origins: ServerOriginsConfig,
     #[serde(default = "default_db_max_connections")]
-    db_max_connections: u32,
+    db_max_connections: PoolConnections,
     #[serde(default = "default_db_file_pool_connections")]
-    db_file_pool_connections: u32,
-    #[serde(
-        default = "default_db_statement_timeout",
-        deserialize_with = "deserialize_duration"
-    )]
-    db_statement_timeout: Duration,
-    #[serde(
-        default = "default_db_file_statement_timeout",
-        deserialize_with = "deserialize_duration"
-    )]
-    db_file_statement_timeout: Duration,
+    db_file_pool_connections: PoolConnections,
+    #[serde(default = "default_db_statement_timeout")]
+    db_statement_timeout: StatementTimeout,
+    #[serde(default = "default_db_file_statement_timeout")]
+    db_file_statement_timeout: StatementTimeout,
     #[serde(default = "default_mcp_max_concurrent")]
     mcp_max_concurrent: usize,
     #[serde(default = "default_mcp_max_request_body_bytes")]
@@ -98,10 +93,10 @@ pub struct ServerConfig {
     pub origins: ServerOriginsConfig,
     /// Normalized canonical browser origins (`base` + `additional`, deduplicated without `:443`).
     pub allowed_origins: Vec<String>,
-    pub db_max_connections: u32,
-    pub db_file_pool_connections: u32,
-    pub db_statement_timeout: Duration,
-    pub db_file_statement_timeout: Duration,
+    pub db_max_connections: PoolConnections,
+    pub db_file_pool_connections: PoolConnections,
+    pub db_statement_timeout: StatementTimeout,
+    pub db_file_statement_timeout: StatementTimeout,
     pub mcp_max_concurrent: usize,
     pub mcp_max_request_body_bytes: usize,
     pub mcp_request_timeout: Duration,
@@ -150,19 +145,12 @@ impl ServerConfig {
 }
 
 pub fn resolve_raw_server(raw: RawServerConfig) -> Result<ServerConfig> {
-    let public_url = Url::parse(&raw.public_base_url)
-        .with_context(|| format!("invalid server.public_base_url: {}", raw.public_base_url))?;
+    let public_url = Url::parse(&raw.public_base_url).context("invalid server.public_base_url")?;
     if !matches!(public_url.scheme(), "https" | "http") || public_url.host_str().is_none() {
-        anyhow::bail!(
-            "server.public_base_url must be http(s) with a host: {}",
-            raw.public_base_url
-        );
+        anyhow::bail!("server.public_base_url must be http(s) with a host");
     }
     if public_url.scheme() == "http" && !is_loopback_url(&public_url) {
-        anyhow::bail!(
-            "server.public_base_url must use https:// for non-loopback hosts: {}",
-            raw.public_base_url
-        );
+        anyhow::bail!("server.public_base_url must use https:// for non-loopback hosts");
     }
     let mut public_base_url = public_url;
     let trimmed_path = public_base_url.path().trim_end_matches('/').to_string();
@@ -179,20 +167,15 @@ pub fn resolve_raw_server(raw: RawServerConfig) -> Result<ServerConfig> {
             anyhow::Ok(())
         })?;
     }
-    raw.origins.additional.iter().try_for_each(|origin| {
-        let canonical = canonicalize_origin(origin)?;
+    let mut additional = raw.origins.additional.iter().enumerate();
+    additional.try_for_each(|(index, origin)| {
+        let canonical = canonicalize_origin(origin)
+            .with_context(|| format!("server.origins.additional, entry {}", index + 1))?;
         if seen_origins.insert(canonical.clone()) {
             allowed_origins.push(canonical);
         }
         anyhow::Ok(())
     })?;
-
-    if !raw.db_statement_timeout.is_zero() && raw.db_statement_timeout.as_millis() == 0 {
-        anyhow::bail!("server.db_statement_timeout must be at least 1ms (or 0s)");
-    }
-    if !raw.db_file_statement_timeout.is_zero() && raw.db_file_statement_timeout.as_millis() == 0 {
-        anyhow::bail!("server.db_file_statement_timeout must be at least 1ms (or 0s)");
-    }
 
     Ok(ServerConfig {
         bind_addr: raw.bind_addr,
@@ -213,15 +196,15 @@ pub fn resolve_raw_server(raw: RawServerConfig) -> Result<ServerConfig> {
 }
 
 fn canonicalize_origin(raw: &str) -> Result<String> {
-    let parsed = Url::parse(raw).with_context(|| format!("invalid origin {raw:?}"))?;
+    let parsed = Url::parse(raw).context("invalid origin")?;
     if !matches!(parsed.scheme(), "https" | "http") {
-        anyhow::bail!("origin must use http or https scheme: {raw:?}");
+        anyhow::bail!("origin must use http or https scheme");
     }
     if parsed.path() != "/" && !parsed.path().is_empty() {
-        anyhow::bail!("origin must not include a path: {raw:?}");
+        anyhow::bail!("origin must not include a path");
     }
     if parsed.query().is_some() || parsed.fragment().is_some() {
-        anyhow::bail!("origin must not include query or fragment: {raw:?}");
+        anyhow::bail!("origin must not include query or fragment");
     }
     let host = parsed.host_str().context("origin missing host")?;
     let scheme = parsed.scheme();
@@ -232,7 +215,7 @@ fn canonicalize_origin(raw: &str) -> Result<String> {
 }
 
 fn origin_with_explicit_port(raw: &str) -> Result<String> {
-    let parsed = Url::parse(raw).with_context(|| format!("invalid origin {raw:?}"))?;
+    let parsed = Url::parse(raw).context("invalid origin")?;
     let host = parsed.host_str().context("origin missing host")?;
     let scheme = parsed.scheme();
     let port = parsed

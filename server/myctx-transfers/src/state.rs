@@ -6,7 +6,6 @@ use myctx_caller::ServiceError;
 use myctx_db::db::DbPools;
 use myctx_db::from_sqlx;
 use myctx_records::files::contents::{NewContents, UploadedFileResult};
-use myctx_types::TokenHash;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -15,7 +14,7 @@ use crate::error::UploadError;
 use crate::options::FileOptions;
 use crate::{
     FileLinks, FileStore, FileTransfers, MultipartCaller, MultipartInitInput,
-    MultipartInitResponse, Staged, UploadCap, UploadState,
+    MultipartInitResponse, Staged, UploadCap, UploadState, UploadToken,
 };
 
 /// File services shared by link redemption and uploads.
@@ -77,7 +76,10 @@ pub struct ReservedUpload<'a> {
 }
 
 impl FilesState {
-    pub async fn reserve_upload(&self, token: &str) -> Result<ReservedUpload<'_>, ServiceError> {
+    pub async fn reserve_upload(
+        &self,
+        token: &UploadToken,
+    ) -> Result<ReservedUpload<'_>, ServiceError> {
         let cap =
             self.links().get_upload(token).await?.ok_or_else(|| {
                 ServiceError::NotFound("Upload link is invalid or expired.".into())
@@ -87,7 +89,7 @@ impl FilesState {
 
     async fn claim_upload(
         &self,
-        token: &str,
+        token: &UploadToken,
         cap: UploadCap,
     ) -> Result<ReservedUpload<'_>, ServiceError> {
         match cap.state {
@@ -109,7 +111,7 @@ impl FilesState {
             UploadState::Idle { .. } | UploadState::InFlight { .. } => {}
         }
         let attempt: Option<Uuid> = sqlx::query_scalar("SELECT mcp.claim_upload($1)")
-            .bind(TokenHash::of(token).to_bytes())
+            .bind(token.hash().to_bytes())
             .fetch_one(self.pools.system())
             .await
             .map_err(from_sqlx)?;
@@ -124,12 +126,12 @@ impl FilesState {
 
     pub async fn init_link_upload(
         &self,
-        token: &str,
+        token: &UploadToken,
         req: LinkMultipartInput,
     ) -> Result<MultipartInitResponse, UploadError> {
         // PostgreSQL keeps this. The token, which it does not know, keeps others from guessing a short description.
         let declaration: [u8; 32] = Sha256::new()
-            .chain_update(token)
+            .chain_update(token.as_ref().expose())
             .chain_update(serde_json::to_vec(&req).map_err(|e| ServiceError::Internal(e.into()))?)
             .finalize()
             .into();
@@ -147,7 +149,7 @@ impl FilesState {
         let caller = MultipartCaller {
             caller: cap.caller.clone(),
             username: cap.db_role.clone(),
-            capability_token_hash: Some(TokenHash::of(token)),
+            capability_token_hash: Some(token.hash()),
         };
         let reason = cap.reason_or("Multipart capability upload");
         // The page sends an empty one if the person wrote nothing.

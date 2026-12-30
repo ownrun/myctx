@@ -1,9 +1,7 @@
 use std::collections::HashSet;
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use anyhow::{Context, Result};
-use myctx_age_keys::ParsedIdentities;
 use myctx_blobs::{
     KeyEnvelopeBackend, LocalEncryptedDirs, LocalKeyEnvelopeBackend, LocalPlaintextBlobStore,
     S3Client, S3KeyEnvelopeBackend, decrypt_gen_kek_envelope, validate_local_store_dirfd_overlaps,
@@ -11,13 +9,11 @@ use myctx_blobs::{
 use myctx_config::stores;
 use myctx_config::{
     ClientAuthMethod, Config, LocalEncryptedConfig, LocalPlaintextConfig, ProviderRegistrationMode,
-    RecipientPolicy, S3StoreConfig, StoreConfig, StoreEncryptionConfig,
-    verify_s3_credentials_file_modes,
+    S3StoreConfig, StoreConfig, StoreEncryptionConfig,
 };
 use myctx_db::db::DbPools;
 use myctx_identity::probe_oidc_provider_discovery_and_jwks;
 use myctx_types::StoreName;
-use secrecy::ExposeSecret as _;
 
 use crate::options::oauth_options;
 use crate::options::pool_options;
@@ -81,19 +77,21 @@ pub fn format_zero_users_hint(config: &Config) -> &'static str {
 pub async fn run_doctor() -> DoctorReport {
     let config = match Config::load_from_env() {
         Ok(cfg) => cfg,
-        Err(err) => {
-            return DoctorReport {
-                checks: vec![DoctorCheck {
-                    index: 1,
-                    name: "Config & secret files",
-                    passed: false,
-                    detail: format!("failed to load configuration: {err}"),
-                }],
-            };
-        }
+        Err(err) => return config_not_loaded(&err),
     };
 
     run_doctor_with_config(&config).await
+}
+
+fn config_not_loaded(err: &anyhow::Error) -> DoctorReport {
+    DoctorReport {
+        checks: vec![DoctorCheck {
+            index: 1,
+            name: "Config & secret files",
+            passed: false,
+            detail: format!("failed to load configuration: {err:#}"),
+        }],
+    }
 }
 
 /// Run all 5 diagnostic checks against an already-loaded `Config`.
@@ -110,7 +108,7 @@ pub async fn run_doctor_with_config(config: &Config) -> DoctorReport {
     DoctorReport { checks }
 }
 
-/// `[1]` Validate required runtime secrets and strict `0600`/`0400` permissions on secret files.
+/// `[1]` Validate required runtime secrets. The rights of their files were checked when they were read.
 pub fn check_config_and_secrets(config: &Config) -> DoctorCheck {
     let result = (|| -> Result<String> {
         let mut parts = Vec::new();
@@ -131,11 +129,8 @@ pub fn check_config_and_secrets(config: &Config) -> DoctorCheck {
                     provider.client_auth
                 );
             }
-            if let Some(path) = config.secrets.oidc_client_secret_path(pid) {
-                let perm = check_key_file_permissions(path, "OIDC client secret file")?;
-                oidc_secret_parts.push(format!("{pid}:{perm}"));
-            } else if config.secrets.oidc_client_secret(pid).is_some() {
-                oidc_secret_parts.push(format!("{pid}:env var"));
+            if config.secrets.oidc_client_secret(pid).is_some() {
+                oidc_secret_parts.push(pid);
             }
             anyhow::Ok(())
         })?;
@@ -159,23 +154,12 @@ pub fn check_config_and_secrets(config: &Config) -> DoctorCheck {
                     "auth.external_as.introspect = true requires {env_name} or {env_name}_FILE"
                 );
             }
-            if let Some(ref path) = config.secrets.introspection_client_secret_path {
-                let perm = check_key_file_permissions(path, "introspection client secret file")?;
-                parts.push(format!("introspection secret ok ({perm})"));
-            } else {
-                parts.push("introspection secret ok (env var)".to_string());
-            }
+            parts.push("introspection secret ok".to_string());
         }
 
         // 3. The key that opens the key of the database
-        if let Some(key) = &config.secrets.server_key {
-            ParsedIdentities::parse(key.expose_secret(), false)
-                .context("invalid MYCTX_SERVER_KEY_FILE or MYCTX_SERVER_KEY")?;
-            let source = match &config.secrets.server_key_path {
-                Some(path) => check_key_file_permissions(path, "server key file")?,
-                None => "env var".to_string(),
-            };
-            parts.push(format!("server key ok ({source})"));
+        if config.secrets.server_key.is_some() {
+            parts.push("server key ok".to_string());
         }
 
         // All other settings and secrets that stop the server when it starts.
@@ -199,32 +183,8 @@ pub fn check_config_and_secrets(config: &Config) -> DoctorCheck {
             index: 1,
             name: "Config & secret files",
             passed: false,
-            detail: err.to_string(),
+            detail: format!("{err:#}"),
         },
-    }
-}
-
-/// Verify that a secret key file on disk is not group- or world-accessible (`0600` or `0400`).
-pub fn check_key_file_permissions(path: &Path, label: &str) -> Result<String> {
-    let meta =
-        fs::metadata(path).with_context(|| format!("failed to stat {label} {}", path.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = meta.permissions().mode() & 0o777;
-        if mode & 0o077 != 0 {
-            anyhow::bail!(
-                "{label} {} has mode {:04o}; expected 0600 or 0400 (no group/world permissions)",
-                path.display(),
-                mode
-            );
-        }
-        Ok(format!("file mode {mode:04o}"))
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = meta;
-        Ok("file readable".to_string())
     }
 }
 
@@ -277,11 +237,10 @@ async fn check_postgres_and_rls(config: &Config) -> DoctorCheck {
 ///   no encrypted store artifacts (`.myctx-store`, `keys`, `blobs`).
 /// - `LocalEncrypted`: verifies `root`, `keys/`, `blobs/`, `.tmp/` exist as non-symlink `0700`
 ///   dirs, no `sha256` artifact, valid `.myctx-store` (`store_id` match; warns on
-///   `initial_store_name` mismatch), identity file
-///   mode `0400`/`0600`, lists `keys/gen-*.age`, eagerly decrypts & commitment-verifies every
+///   `initial_store_name` mismatch), lists `keys/gen-*.age`, eagerly decrypts & commitment-verifies every
 ///   allowlisted generation (immediately zeroizing KEKs), and warns on unlisted/out-of-range
 ///   `gen-*.age`.
-/// - `S3Encrypted`: verifies secret file permissions, executes `ListObjectsV2` on `<prefix>/keys/`,
+/// - `S3Encrypted`: executes `ListObjectsV2` on `<prefix>/keys/`,
 ///   eagerly decrypts & verifies every generation against its SHA-256 commitment, and warns on
 ///   unlisted/retired or out-of-range `gen-<N>.age`.
 pub async fn check_blob_stores(config: &Config) -> DoctorCheck {
@@ -379,18 +338,11 @@ async fn verify_encrypted_store_keys(
     location_label: &str,
     warnings: &mut Vec<String>,
 ) -> Result<String> {
-    if let Some(p) = config.secrets.store_identities_path(store_name) {
-        let _ = check_key_file_permissions(p, "age identities file")?;
-    }
-
-    let identities_raw = config
+    let identities = config
         .secrets
         .store_identities(store_name)
         .with_context(|| format!("missing age identities for encrypted store {store_name:?}"))?;
-    let allow_legacy = enc.recipient_policy == RecipientPolicy::LegacyReadOnly;
-    let identities = ParsedIdentities::parse(identities_raw.expose_secret(), allow_legacy)
-        .with_context(|| format!("failed parsing age identities for store {store_name:?}"))?;
-    let loaded_identity_count = identities.len();
+    let loaded_identity_count = identities.count();
 
     let store_id = enc.require_store_id()?;
     let active_gen = enc.require_active_gen()?;
@@ -406,27 +358,25 @@ async fn verify_encrypted_store_keys(
     // Eagerly read, decrypt, and commitment-verify EVERY allowlisted generation (zeroizing KEKs).
     let mut configured_gen_ids: HashSet<u32> = HashSet::with_capacity(enc.generations.len());
     for g in &enc.generations {
-        configured_gen_ids.insert(g.id);
-        let versioned = backend.read_envelope(g.id).await.with_context(|| {
+        let id = g.id.get();
+        configured_gen_ids.insert(id);
+        let versioned = backend.read_envelope(id).await.with_context(|| {
             format!(
-                "failed reading generation {} envelope at {}",
-                g.id,
-                backend.envelope_location(g.id)
+                "failed reading generation {id} envelope at {}",
+                backend.envelope_location(id)
             )
         })?;
         let kek =
-            decrypt_gen_kek_envelope(&versioned.bytes, &identities, store_id, g.id, &g.commitment)
+            decrypt_gen_kek_envelope(&versioned.bytes, identities, store_id, id, &g.commitment)
                 .with_context(|| {
                     format!(
-                        "generation {} verification failed for {}",
-                        g.id,
-                        backend.envelope_location(g.id)
+                        "generation {id} verification failed for {}",
+                        backend.envelope_location(id)
                     )
                 })?;
         drop(kek);
     }
     let verified_gens = configured_gen_ids.len();
-    drop(identities);
 
     listed.canonical.into_iter().for_each(|gen_id| {
         if !configured_gen_ids.contains(&gen_id) {
@@ -493,7 +443,6 @@ async fn check_s3_store(
         .secrets
         .s3_credentials(store_name)
         .with_context(|| format!("missing S3 credentials for store {store_name:?}"))?;
-    verify_s3_credentials_file_modes(store_name, creds)?;
 
     let connection = stores::s3_connection(store_cfg);
     let client = S3Client::new(&connection, &stores::s3_credentials(creds))
@@ -610,13 +559,18 @@ pub fn check_external_as_sanity(config: &Config) -> DoctorCheck {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+    use std::path::Path;
+
     use axum::http::{HeaderMap, header};
     use axum::routing::get;
     use axum::{Json, Router};
     use jsonwebtoken::jwk::{Jwk, PublicKeyUse};
     use jsonwebtoken::{Algorithm, EncodingKey};
+    use myctx_age_keys::{AgeIdentities, AgeRecipient, ClassicalKeys, new_identity};
     use myctx_config::RuntimeSecrets;
-    use secrecy::SecretString;
+    use rstest::rstest;
+    use secrecy::{ExposeSecret as _, SecretString};
     use tokio::net::TcpListener;
 
     use super::*;
@@ -676,11 +630,8 @@ blob_dir = "{}"
                 "postgres://myctx_mcp:supersecret@127.0.0.1:5432/context".to_string(),
             ),
             oidc_client_secrets: Default::default(),
-            oidc_client_secret_paths: Default::default(),
             introspection_client_secret: None,
-            introspection_client_secret_path: None,
             server_key: None,
-            server_key_path: None,
             embedding_profiles: Default::default(),
             store_secrets: Default::default(),
         };
@@ -844,6 +795,62 @@ blob_dir = "{}"
     }
 
     #[test]
+    fn the_report_says_where_a_wrong_entry_of_the_settings_is() -> anyhow::Result<()> {
+        let dir = myctx_test_basics::TestTempDir::uncreated("doc-wrong-entry");
+        let Err(err) = build_test_config(
+            "https://ctx.example.com",
+            "http://127.0.0.1:8085",
+            dir.path(),
+            "[plugins]\nallowed_private_hosts = [\"mail.example:993\"]",
+        ) else {
+            anyhow::bail!("the entry is no host");
+        };
+        let report = config_not_loaded(&err).format_report();
+        assert!(
+            report.contains("line 16, column 25: a host must be a name or an IP address"),
+            "{report}"
+        );
+        Ok(())
+    }
+
+    #[rstest]
+    #[case::unknown_setting("client_secret = \"made-up-secret\"", "client_secret")]
+    #[case::not_the_name_of_a_variable(
+        "client_auth = \"client_secret_basic\"\nclient_secret_env = \"made-up-secret\"",
+        "client_secret_env"
+    )]
+    #[case::password_in_an_origin(
+        "[server.origins]\nadditional = [\"https://ok.example.com\", \"https://alice:made-up-secret@id.example.com/path\"]",
+        "server.origins.additional, entry 2"
+    )]
+    #[case::password_in_a_url(
+        "internal_url = \"https://alice:made-up-secret@id.example.com\"",
+        "internal_url"
+    )]
+    fn the_report_hides_a_secret_in_the_wrong_place(
+        #[case] settings: &str,
+        #[case] named: &str,
+    ) -> anyhow::Result<()> {
+        let secrets = build_test_config(
+            "https://ctx.example.com",
+            "http://127.0.0.1:8085",
+            Path::new("/var/lib/myctx/blobs"),
+            "",
+        )?
+        .secrets;
+        let toml = format!(
+            "[server]\npublic_base_url = \"https://ctx.example.com\"\n[auth.provider]\nissuer = \"https://id.example.com\"\nclient_id = \"myctx-console\"\n{settings}"
+        );
+        let Err(err) = Config::from_toml_and_secrets(&toml, secrets) else {
+            anyhow::bail!("these settings are wrong");
+        };
+        let report = config_not_loaded(&err).format_report();
+        assert!(report.contains(named), "{report}");
+        assert!(!report.contains("made-up-secret"), "{report}");
+        Ok(())
+    }
+
+    #[test]
     fn external_as_sanity_and_report_formatting_never_leak_secrets() -> anyhow::Result<()> {
         let dir = myctx_test_basics::TestTempDir::uncreated("doc-sanity");
         let https_cfg = build_test_config(
@@ -908,20 +915,13 @@ default_scopes = ["context:read", "context:write"]
         Ok(())
     }
 
-    #[cfg(unix)]
     #[test]
-    fn check_1_validates_the_server_key_and_its_file() -> anyhow::Result<()> {
-        use std::os::unix::fs::PermissionsExt;
-
+    fn check_1_needs_a_server_key_for_plugins() -> anyhow::Result<()> {
         let dir = myctx_test_basics::TestTempDir::new("doc-server-key")?;
-        let key_file = dir.join("server_key");
-        let (private, _public) = myctx_sealing::new_identity()?;
-        let private = private.expose_secret().to_owned();
-        fs::write(&key_file, &private)?;
+        let (private, _public) = new_identity()?;
+        let server_key = AgeIdentities::parse(private.expose_secret(), ClassicalKeys::Refused)?;
 
-        let make_cfg = |enabled: bool,
-                        server_key: Option<String>,
-                        server_key_path: Option<std::path::PathBuf>| {
+        let make_cfg = |enabled: bool, server_key: Option<AgeIdentities>| {
             let toml = format!(
                 r#"
 [server]
@@ -951,11 +951,8 @@ enabled = {enabled}
                     "postgres://myctx_mcp:pw@127.0.0.1:5432/context".to_string(),
                 ),
                 oidc_client_secrets: Default::default(),
-                oidc_client_secret_paths: Default::default(),
                 introspection_client_secret: None,
-                introspection_client_secret_path: None,
-                server_key: server_key.map(SecretString::from),
-                server_key_path,
+                server_key,
                 embedding_profiles: Default::default(),
                 store_secrets: Default::default(),
             };
@@ -963,44 +960,17 @@ enabled = {enabled}
         };
 
         // 1. plugins.enabled = true without key -> FAIL
-        let c_missing = check_config_and_secrets(&make_cfg(true, None, None)?);
+        let c_missing = check_config_and_secrets(&make_cfg(true, None)?);
         assert!(!c_missing.passed);
         assert!(c_missing.detail.contains("MYCTX_SERVER_KEY"));
 
-        // 2. plugins.enabled = true with 0644 key file -> FAIL
-        fs::set_permissions(&key_file, fs::Permissions::from_mode(0o644))?;
-        let c_bad_perm = check_config_and_secrets(&make_cfg(
-            true,
-            Some(private.clone()),
-            Some(key_file.clone()),
-        )?);
-        assert!(!c_bad_perm.passed);
-        assert!(c_bad_perm.detail.contains("server key file"));
-
-        // 3. plugins.enabled = true with 0600 key file -> PASS
-        fs::set_permissions(&key_file, fs::Permissions::from_mode(0o600))?;
-        let c_ok = check_config_and_secrets(&make_cfg(
-            true,
-            Some(private.clone()),
-            Some(key_file.clone()),
-        )?);
+        // 2. plugins.enabled = true with a key -> PASS
+        let c_ok = check_config_and_secrets(&make_cfg(true, Some(server_key))?);
         assert!(c_ok.passed, "expected pass, got: {}", c_ok.detail);
         assert!(c_ok.detail.contains("server key ok"));
 
-        // 4. plugins.enabled = false with an invalid server key -> FAIL
-        let c_disabled_bad =
-            check_config_and_secrets(&make_cfg(false, Some("not-a-valid-key".to_string()), None)?);
-        assert!(!c_disabled_bad.passed);
-
-        // 5. plugins.enabled = false with 0644 key file -> FAIL
-        fs::set_permissions(&key_file, fs::Permissions::from_mode(0o644))?;
-        let c_disabled_perm =
-            check_config_and_secrets(&make_cfg(false, Some(private), Some(key_file))?);
-        assert!(!c_disabled_perm.passed);
-        assert!(c_disabled_perm.detail.contains("server key file"));
-
-        // 6. What only the start of the server checks -> FAIL
-        let mut no_provider = make_cfg(false, None, None)?;
+        // 3. What only the start of the server checks -> FAIL
+        let mut no_provider = make_cfg(false, None)?;
         no_provider.embeddings.mode = myctx_config::EmbeddingMode::Hybrid;
         let c_no_provider = check_config_and_secrets(&no_provider);
         assert!(!c_no_provider.passed);
@@ -1019,8 +989,6 @@ enabled = {enabled}
         use std::collections::HashMap;
         use std::os::unix::fs::PermissionsExt as _;
 
-        use age::secrecy::ExposeSecret as _;
-        use myctx_age_keys::AgeRecipient;
         use myctx_blobs::{GenKekEnvelope, encrypt_gen_kek_envelope, init_local_encrypted_store};
         use myctx_config::StoreSecrets;
         use myctx_types::StoreId;
@@ -1051,12 +1019,7 @@ enabled = {enabled}
         let _marker =
             init_local_encrypted_store(&enc_dir, &init_name, store_id, &env_ct, &[]).await?;
 
-        // Write owner-only identity file (0400)
-        let id_file = base.join("id.key");
-        fs::write(&id_file, id.to_string().expose_secret())?;
-        fs::set_permissions(&id_file, fs::Permissions::from_mode(0o400))?;
-
-        let build_multi_cfg = |enc_store_name: &str, id_path: Option<PathBuf>| {
+        let build_multi_cfg = |enc_store_name: &str| {
             let toml = format!(
                 r#"
 [server]
@@ -1106,10 +1069,10 @@ recipients = ["{pub_rec}"]
                 sname,
                 StoreSecrets {
                     s3: None,
-                    identities: Some(SecretString::from(
-                        id.to_string().expose_secret().to_string(),
-                    )),
-                    identities_path: id_path,
+                    identities: Some(AgeIdentities::parse(
+                        id.to_string().expose_secret(),
+                        ClassicalKeys::Refused,
+                    )?),
                 },
             );
             let mut secrets =
@@ -1119,7 +1082,7 @@ recipients = ["{pub_rec}"]
         };
 
         // 1. Clean check passes with ZERO writes in `.tmp/`
-        let cfg_clean = build_multi_cfg("orig_enc", Some(id_file.clone()))?;
+        let cfg_clean = build_multi_cfg("orig_enc")?;
         let c_clean = check_blob_stores(&cfg_clean).await;
         assert!(c_clean.passed, "expected pass, got: {}", c_clean.detail);
         assert!(c_clean.detail.contains("type=local"));
@@ -1131,7 +1094,7 @@ recipients = ["{pub_rec}"]
         let unlisted_key = enc_dir.join("keys").join("gen-5.age");
         fs::write(&unlisted_key, b"unlisted")?;
         fs::set_permissions(&unlisted_key, fs::Permissions::from_mode(0o600))?;
-        let cfg_renamed = build_multi_cfg("renamed_enc", Some(id_file.clone()))?;
+        let cfg_renamed = build_multi_cfg("renamed_enc")?;
         let c_renamed = check_blob_stores(&cfg_renamed).await;
         assert!(
             c_renamed.passed,
@@ -1172,11 +1135,6 @@ recipients = ["{pub_rec}"]
             "encrypted marker inside LocalPlaintext must fail closed"
         );
         fs::remove_file(cas_dir.join(".myctx-store"))?;
-
-        // 6. Permissive identity file mode (0644) fails closed
-        fs::set_permissions(&id_file, fs::Permissions::from_mode(0o644))?;
-        let c_id_perm = check_blob_stores(&cfg_clean).await;
-        assert!(!c_id_perm.passed, "0644 identity file must fail doctor");
 
         Ok(())
     }

@@ -595,7 +595,7 @@ pub async fn cmd_migrate_blobs(args: MigrateBlobsArgs) -> Result<()> {
         .map_err(|e| anyhow::anyhow!("invalid --from {:?}: {e}", args.from))?;
     let to_store = StoreName::parse_strict(&args.to)
         .map_err(|e| anyhow::anyhow!("invalid --to {:?}: {e}", args.to))?;
-    let url = resolve_owner_database_url(args.db.database_url.as_deref())?;
+    let url = resolve_owner_database_url(args.db.database_url.as_ref())?;
 
     let verify_opt = if args.verify {
         Some(true)
@@ -615,7 +615,7 @@ pub async fn cmd_migrate_blobs(args: MigrateBlobsArgs) -> Result<()> {
 
     let mut config = Config::load_for_blobs_cli(&url, true, None)?;
     let registry = open_registry_for_migrate_blobs(&config, &opts).await?;
-    // Drop and zeroize all raw age private identities immediately after opening stores.
+    // Drop and zeroize all private age keys immediately after opening stores.
     config.secrets.drop_private_keys();
 
     let pool = connect_same_version(&url).await?;
@@ -1037,8 +1037,7 @@ mod tests {
             enc_name.clone(),
             StoreSecrets {
                 s3: None,
-                identities: Some(enc_fx.identities_raw.clone()),
-                identities_path: None,
+                identities: Some(enc_fx.identities.clone()),
             },
         );
         let cfg = Config::from_toml_and_secrets(&toml, secrets)?;

@@ -5,17 +5,17 @@ use std::os::unix::fs::PermissionsExt as _;
 use aes_gcm::aead::{Aead as _, KeyInit as _, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
 use anyhow::{Context, Result};
-use myctx_age_keys::ParsedIdentities;
+use myctx_age_keys::{AgeIdentities, AgeRecipient, ClassicalKeys, new_identity};
 use myctx_blobs::{BlobStore as _, LocalPlaintextBlobStore};
 use myctx_schema_tests::{describe, isolated};
-use myctx_sealing::{LoginPlace, SealedKey, new_identity};
+use myctx_sealing::{LoginPlace, SealedKey};
 use myctx_test_basics::TestTempDir;
 use myctx_types::{PluginUuid, RecordUuid, SealedValue, VersionUuid};
 use secrecy::ExposeSecret as _;
 use sqlx::Executor as _;
 
-use super::cli::cli_with;
-use super::worker::config;
+use crate::cli::cli_with;
+use crate::worker::config;
 
 /// The values were encrypted by an older version for this document, with the public key of the demo.
 /// The first value of the Wi-Fi password was replaced in the save that added it.
@@ -125,6 +125,7 @@ async fn an_upgrade_needs_the_key_of_secret_fields_and_keeps_all_contents() -> R
         assert!(refusal.contains("Nothing was changed"), "{refusal}");
         let key_file = dir.join("secrets_key");
         fs::write(&key_file, "08".repeat(32))?;
+        fs::set_permissions(&key_file, fs::Permissions::from_mode(0o600))?;
         let key_path = key_file.to_str().context("path")?;
         let with_wrong_file = [("MYCTX_SECRETS_KEY_FILE", key_path)];
         let refusal = cli_with(db, &with_wrong_file, &migrate, Some("encrypted with key 9b3738f3e41c42d4"))?;
@@ -184,8 +185,8 @@ async fn an_upgrade_needs_the_key_of_secret_fields_and_keeps_all_contents() -> R
             let (sealed, proof) = sqlx::query_as("SELECT sealed, proof FROM mcp.database_key")
                 .fetch_one(&db.admin)
                 .await?;
-            let recovery = ParsedIdentities::parse(&fs::read_to_string(&recovery_file)?, false)?;
-            Ok(SealedKey { sealed, proof }.open_with_recovery_key(&recovery)?.0)
+            let recovery = AgeIdentities::parse(&fs::read_to_string(&recovery_file)?, ClassicalKeys::Refused)?;
+            Ok(SealedKey { sealed, proof }.open_with_recovery_key(&recovery)?.key)
         };
         let key = database_key().await?;
         let text = key.open_text(RecordUuid::parse(DOCUMENT)?, &SealedValue::try_new(sealed_text)?)?;
@@ -201,7 +202,7 @@ async fn an_upgrade_needs_the_key_of_secret_fields_and_keeps_all_contents() -> R
             owner: &mom.to_string(),
             endpoint: "imap:imap.example.com:993:implicit",
         };
-        assert_eq!(key.open_login(&place, &SealedValue::try_new(login)?)?.as_slice(), LOGIN);
+        assert_eq!(key.open_login(&place, &SealedValue::try_new(login)?)?.expose(), LOGIN);
 
         // The fields are gone, so the key can go too. A later upgrade keeps the key of the database.
         let gone = [("MYCTX_SECRETS_KEY_FILE", "/gone"), ("MYCTX_SOURCES_KEY_FILE", "/gone")];
@@ -225,10 +226,10 @@ async fn an_upgrade_needs_the_key_of_secret_fields_and_keeps_all_contents() -> R
         let real: (Vec<u8>, Vec<u8>) = sqlx::query_as("SELECT sealed, proof FROM mcp.database_key")
             .fetch_one(&db.admin)
             .await?;
-        let (thief, thief_public) = new_identity()?;
+        let (thief, _) = new_identity()?;
         let (forged, _) = SealedKey::generate(
-            &[server_public.parse()?, recovery_public.parse()?, thief_public],
-            &ParsedIdentities::parse(thief.expose_secret(), false)?,
+            &AgeIdentities::parse(thief.expose_secret(), ClassicalKeys::Refused)?,
+            &AgeRecipient::try_new(&server_public)?,
         )?;
         let put = async |(sealed, proof): (Vec<u8>, Vec<u8>)| {
             sqlx::query("UPDATE mcp.database_key SET sealed = $1, proof = $2")

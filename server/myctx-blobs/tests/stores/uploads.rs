@@ -4,6 +4,7 @@ use anyhow::{Context as _, Result};
 use bytes::Bytes;
 use futures_util::{StreamExt as _, stream};
 use http::StatusCode;
+use myctx_age_keys::AgeIdentities;
 use myctx_blobs::uploads::{
     FinishedUpload, MultipartFraming, PartHash, ResumeUploadError, SavedUpload, StorePartError,
 };
@@ -14,7 +15,6 @@ use myctx_blobs::{
 use myctx_test_stores::{MockS3Server, TestS3Fixture};
 use myctx_types::blob::lcb2_ciphertext_len;
 use myctx_types::{BlobRef, Sha256Hex, StoreId};
-use secrecy::SecretString;
 use sha2::{Digest as _, Sha256};
 use tokio::io::AsyncReadExt as _;
 
@@ -25,7 +25,7 @@ struct Uploads {
     mock: MockS3Server,
     store: Arc<S3EncryptedBlobStore>,
     credentials: S3Credentials,
-    identities: SecretString,
+    identities: AgeIdentities,
 }
 
 impl Uploads {
@@ -36,7 +36,7 @@ impl Uploads {
             mock: fixture.mock,
             store: Arc::new(fixture.store),
             credentials: fixture.credentials,
-            identities: fixture.identities_raw,
+            identities: fixture.identities,
         })
     }
 

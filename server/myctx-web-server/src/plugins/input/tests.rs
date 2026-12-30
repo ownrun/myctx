@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use anyhow::Context as _;
 use myctx_types::{
-    AuditReason, EmailImportStatus, ImapFolder, ImapTlsMode, MailLogin, MailSettings,
+    AuditReason, EmailImportStatus, ImapFolder, ImapTlsMode, MailLogin, MailPassword, MailSettings,
     PaperlessLogin, PaperlessSettings, PluginName, RecordUuid, SenderRule, SyncMode,
 };
 
@@ -53,7 +53,7 @@ fn mailbox(
             settings,
             login: MailLogin {
                 username: " alice@gmail.com ".to_string(),
-                password: password.to_string(),
+                password: MailPassword::new(password.into()),
             },
         },
     })

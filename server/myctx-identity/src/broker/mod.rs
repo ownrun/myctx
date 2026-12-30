@@ -23,7 +23,7 @@ pub use self::oidc::{OidcDiscoveryDoc, OidcProbeSummary, probe_oidc_provider_dis
 pub use self::session::sanitize_web_return_to;
 pub use self::session::{
     AUTH_TX_TTL, AuthPruneCounts, ConsoleSessionError, SignInStart, WebSessionUser,
-    compute_pkce_s256, decode_identity_id, encode_identity_id, generate_random_token,
+    decode_identity_id, encode_identity_id,
 };
 use crate::audit::{AuthAuditAction, NewAuthAuditEvent, insert_auth_audit_event};
 use crate::options::{ExternalAsOptions, OAuthOptions, SessionOptions};

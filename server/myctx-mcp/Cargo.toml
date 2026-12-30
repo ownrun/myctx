@@ -15,8 +15,10 @@ myctx-caller = { workspace = true }
 myctx-plugin-host = { workspace = true }
 myctx-records = { workspace = true }
 myctx-search = { workspace = true }
+myctx-secret = { workspace = true }
 myctx-transfers = { workspace = true }
 myctx-types = { workspace = true }
+nutype = { workspace = true }
 rmcp = { workspace = true }
 schemars = { workspace = true }
 serde = { workspace = true }
