@@ -801,11 +801,11 @@ blob_dir = "{}"
 
         use age::secrecy::ExposeSecret as _;
         use myctx_age_keys::{AgeIdentities, AgeRecipient, ClassicalKeys};
-        use myctx_blobs::{
-            GenKekEnvelope, RecipientPolicy, encrypt_gen_kek_envelope, init_local_encrypted_store,
-        };
+        use myctx_blobs::KeyLocation;
+        use myctx_blobs::maintenance::KeysInitOutcome;
         use myctx_config::StoreSecrets;
-        use myctx_types::{StoreId, StoreName};
+        use myctx_test_stores::init_keys;
+        use myctx_types::StoreName;
 
         let base = myctx_test_basics::TestTempDir::new("readyz-multi")?;
         let cas_dir = base.join("cas");
@@ -814,16 +814,15 @@ blob_dir = "{}"
         // Pre-initialize local encrypted store.
         let id = age::pq::Identity::generate();
         let rec = AgeRecipient::try_new(id.to_public().to_string())?;
-        let store_id = StoreId::now_v7();
         let enc_name = StoreName::parse_strict("local_enc")?;
-        let (env, _kek, commitment) = GenKekEnvelope::generate(store_id, 1)?;
-        let env_ct = encrypt_gen_kek_envelope(
-            &env,
-            std::slice::from_ref(&rec),
-            RecipientPolicy::PqRequired,
-        )?;
-        let _marker =
-            init_local_encrypted_store(&enc_dir, &enc_name, store_id, &env_ct, &[]).await?;
+        let location = KeyLocation::Local {
+            blob_dir: enc_dir.clone(),
+        };
+        let KeysInitOutcome {
+            store_id,
+            commitment,
+            ..
+        } = init_keys(&enc_name, location, &rec).await?;
 
         let toml = format!(
             r#"

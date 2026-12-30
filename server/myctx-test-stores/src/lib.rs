@@ -11,13 +11,13 @@ use std::time::Duration;
 use age::secrecy::ExposeSecret as _;
 use anyhow::Result;
 use myctx_age_keys::{AgeIdentities, AgeRecipient, ClassicalKeys};
-use myctx_blobs::crypto::{GenKekEnvelope, encrypt_gen_kek_envelope};
 #[cfg(unix)]
-use myctx_blobs::local_encrypted_store::{LocalEncryptedBlobStore, init_local_encrypted_store};
+use myctx_blobs::local_encrypted_store::LocalEncryptedBlobStore;
+use myctx_blobs::maintenance::{KeysInitOutcome, run_keys_init_encrypted};
 use myctx_blobs::options::{
-    EncryptedStoreOptions, EncryptionOptions, LocalEncryptedOptions, PinnedGeneration,
-    RecipientPolicy, S3AccessKeyId, S3Connection, S3Credentials, S3SecretAccessKey, S3SseMode,
-    S3StoreOptions, StoreOptions,
+    EncryptedStoreOptions, EncryptionOptions, KeyLocation, KeySetupOptions, LocalEncryptedOptions,
+    PinnedGeneration, RecipientPolicy, S3AccessKeyId, S3Connection, S3Credentials,
+    S3SecretAccessKey, S3SseMode, S3StoreOptions, StoreOptions,
 };
 use myctx_blobs::s3_store::S3EncryptedBlobStore;
 #[cfg(unix)]
@@ -85,6 +85,23 @@ pub fn test_encryption_options(
     }
 }
 
+/// Make generation 1 of a new store, as `myctx keys init` does.
+pub async fn init_keys(
+    store_name: &StoreName,
+    location: KeyLocation,
+    recipient: &AgeRecipient,
+) -> Result<KeysInitOutcome> {
+    let setup = KeySetupOptions {
+        store_name: store_name.clone(),
+        location,
+        recipient_policy: RecipientPolicy::PqRequired,
+        recipients: vec![recipient.clone()],
+        has_pinned_keys: false,
+        local_roots: Vec::new(),
+    };
+    run_keys_init_encrypted(&setup, None, false).await
+}
+
 /// Render a `[files.stores.<name>]` + `[files.stores.<name>.encryption]` TOML block for `LocalEncrypted`.
 pub fn local_enc_store_toml_block(
     name: &str,
@@ -137,16 +154,14 @@ impl TestLocalEncFixture {
         let store_name = StoreName::try_new(store_name_str)?;
         let pq_id = age::pq::Identity::generate();
         let recipient = AgeRecipient::try_new(pq_id.to_public().to_string())?;
-        let store_id = StoreId::now_v7();
-        let (env, _kek, commitment) = GenKekEnvelope::generate(store_id, 1)?;
-        let env_ct = encrypt_gen_kek_envelope(
-            &env,
-            std::slice::from_ref(&recipient),
-            RecipientPolicy::PqRequired,
-        )?;
-
-        let _marker =
-            init_local_encrypted_store(&root, &store_name, store_id, &env_ct, &[]).await?;
+        let location = KeyLocation::Local {
+            blob_dir: root.clone(),
+        };
+        let KeysInitOutcome {
+            store_id,
+            commitment,
+            ..
+        } = init_keys(&store_name, location, &recipient).await?;
 
         let options = LocalEncryptedOptions {
             blob_dir: root.clone(),
@@ -239,30 +254,30 @@ impl TestS3Fixture {
         let mock = MockS3Server::start_with_min_part_bytes(bucket, min_mock_part_bytes).await?;
         let pq_id = age::pq::Identity::generate();
         let recipient = AgeRecipient::try_new(pq_id.to_public().to_string())?;
-        let store_id = StoreId::now_v7();
-        let (env, _kek, commitment) = GenKekEnvelope::generate(store_id, 1)?;
-        let env_ct = encrypt_gen_kek_envelope(
-            &env,
-            std::slice::from_ref(&recipient),
-            RecipientPolicy::PqRequired,
-        )?;
-
         let store_name = StoreName::try_new(store_name_str)?;
+        let connection = test_s3_connection(&mock.endpoint(), mock.bucket(), prefix)?;
+        let credentials = test_s3_credentials("AKIA_TEST", "SECRET_TEST");
+        let location = KeyLocation::S3 {
+            connection: Box::new(connection.clone()),
+            credentials: credentials.clone(),
+        };
+        let KeysInitOutcome {
+            store_id,
+            commitment,
+            ..
+        } = init_keys(&store_name, location, &recipient).await?;
+        mock.reset_request_count();
         let options = S3StoreOptions {
             upload_cutoff_bytes,
             chunks_per_part,
             ..test_s3_store_options(
-                test_s3_connection(&mock.endpoint(), mock.bucket(), prefix)?,
+                connection,
                 EncryptionOptions {
                     recipient_policy: policy,
                     ..test_encryption_options(store_id, &[&commitment], &[&recipient])
                 },
             )
         };
-        let credentials = test_s3_credentials("AKIA_TEST", "SECRET_TEST");
-
-        mock.put_raw_object(&options.connection.gen_key_object_key(1), env_ct);
-
         let identities =
             AgeIdentities::parse(pq_id.to_string().expose_secret(), ClassicalKeys::Refused)?;
         let store = S3EncryptedBlobStore::open(

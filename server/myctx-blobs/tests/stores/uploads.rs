@@ -468,7 +468,11 @@ async fn lost_answer_to_finish_is_settled_by_the_footer() -> Result<()> {
     assert!(matches!(damaged, FinishedUpload::Damaged(_)));
     assert!(uploads.mock.get_raw_object(&saved.s3_key).is_some());
 
-    uploads.store.delete_uploaded_object(&saved.s3_key).await?;
+    uploads
+        .store
+        .gc_store()
+        .delete_uploaded_object(&saved.s3_key)
+        .await?;
     let absent = uploads.finish(&saved, &parts).await?;
     assert!(matches!(absent, FinishedUpload::Absent));
     Ok(())
@@ -501,8 +505,16 @@ async fn abort_drops_the_parts_and_can_be_repeated() -> Result<()> {
     uploads.send(&mut saved, 1, &contents).await?;
     assert_eq!(uploads.mock.active_multipart_uploads(), 1);
     let id = uploads.upload_id(&saved)?;
-    uploads.store.abort_upload(&saved.s3_key, id).await?;
+    uploads
+        .store
+        .gc_store()
+        .abort_upload(&saved.s3_key, id)
+        .await?;
     assert_eq!(uploads.mock.active_multipart_uploads(), 0);
-    uploads.store.abort_upload(&saved.s3_key, id).await?;
+    uploads
+        .store
+        .gc_store()
+        .abort_upload(&saved.s3_key, id)
+        .await?;
     Ok(())
 }

@@ -3577,6 +3577,7 @@ dependencies = [
  "myctx-schema",
  "myctx-search",
  "myctx-test-basics",
+ "myctx-test-stores",
  "myctx-transfers",
  "myctx-types",
  "myctx-web-server",

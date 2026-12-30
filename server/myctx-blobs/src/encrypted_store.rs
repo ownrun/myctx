@@ -494,6 +494,56 @@ impl EncryptedStore {
         self.encryption().store_id
     }
 
+    /// What is unusual about the keys and the name of this store, but does not stop it.
+    pub async fn warnings(&self) -> Result<Vec<String>> {
+        let (listed, location, marker) = match self {
+            Self::S3(s) => (
+                s.key_envelope_backend().list_generations().await?,
+                "S3",
+                None,
+            ),
+            Self::Local(l) => (
+                l.key_envelope_backend().list_generations().await?,
+                "keys/",
+                Some(l.marker()),
+            ),
+        };
+        let encryption = self.encryption();
+        let min_next_gen = encryption.min_next_gen;
+        let renamed = marker
+            .filter(|marker| &marker.initial_store_name != self.store_name())
+            .map(|marker| {
+                format!(
+                    "marker initial_store_name {:?} differs from configured store name {:?} \
+                     (destructive gc-blobs will fail closed until names align)",
+                    marker.initial_store_name,
+                    self.store_name()
+                )
+            });
+        let other_names = listed
+            .non_canonical
+            .iter()
+            .map(|name| format!("non-canonical key filename {name:?} in {location}"));
+        let unlisted = listed
+            .canonical
+            .iter()
+            .filter(|id| encryption.generation(**id).is_none())
+            .map(|id| format!("unlisted/retired gen-{id}.age present in {location}"));
+        let too_new = listed
+            .canonical
+            .iter()
+            .filter(|id| **id >= min_next_gen)
+            .map(|id| {
+                format!("gen-{id}.age in {location} has id >= min_next_gen ({min_next_gen})")
+            });
+        Ok(renamed
+            .into_iter()
+            .chain(other_names)
+            .chain(unlisted)
+            .chain(too_new)
+            .collect())
+    }
+
     pub fn as_blob_store(&self) -> Arc<dyn BlobStore> {
         match self {
             Self::S3(s) => s.clone(),

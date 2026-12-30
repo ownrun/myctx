@@ -64,7 +64,12 @@ fn all_stores(config: &Config) -> Result<BTreeMap<StoreName, StoreOptions>> {
         .collect()
 }
 
-fn store_options(config: &Config, name: &StoreName, store: &StoreConfig) -> Result<StoreOptions> {
+/// The options of one store of the settings.
+pub fn store_options(
+    config: &Config,
+    name: &StoreName,
+    store: &StoreConfig,
+) -> Result<StoreOptions> {
     let secrets = &config.secrets;
     Ok(match store {
         StoreConfig::LocalPlaintext(local) => StoreOptions::LocalPlaintext {

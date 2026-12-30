@@ -1,15 +1,12 @@
-use std::collections::HashSet;
 use std::path::PathBuf;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use myctx_blobs::{
-    KeyEnvelopeBackend, LocalEncryptedDirs, LocalKeyEnvelopeBackend, LocalPlaintextBlobStore,
-    S3Client, S3KeyEnvelopeBackend, decrypt_gen_kek_envelope, validate_local_store_dirfd_overlaps,
+    EncryptedStore, LocalPlaintextBlobStore, StoreOptions, validate_local_store_dirfd_overlaps,
 };
 use myctx_config::stores;
 use myctx_config::{
-    ClientAuthMethod, Config, LocalEncryptedConfig, LocalPlaintextConfig, ProviderRegistrationMode,
-    S3StoreConfig, StoreConfig, StoreEncryptionConfig,
+    ClientAuthMethod, Config, LocalPlaintextConfig, ProviderRegistrationMode, StoreConfig,
 };
 use myctx_db::db::DbPools;
 use myctx_identity::probe_oidc_provider_discovery_and_jwks;
@@ -274,11 +271,12 @@ pub async fn check_blob_stores(config: &Config) -> DoctorCheck {
                 }
             },
             StoreConfig::LocalEncrypted(enc) => {
-                match check_local_encrypted_store(config, store_name, enc).await {
+                match check_encrypted_store(config, store_name, store_cfg).await {
                     Ok(msg) => {
                         local_roots.push((store_name.clone(), enc.blob_dir.clone()));
                         details.push(format!(
-                            "[{store_name}{default_tag}] type=local(encrypted) {msg}"
+                            "[{store_name}{default_tag}] type=local(encrypted) {} {msg}",
+                            enc.blob_dir.display()
                         ));
                     }
                     Err(err) => {
@@ -288,10 +286,14 @@ pub async fn check_blob_stores(config: &Config) -> DoctorCheck {
                     }
                 }
             }
-            StoreConfig::S3Encrypted(s3) => match check_s3_store(config, store_name, s3).await {
-                Ok(msg) => details.push(format!("[{store_name}{default_tag}] type=s3 {msg}")),
-                Err(err) => failures.push(format!("[{store_name}{default_tag}] type=s3 {err:#}")),
-            },
+            StoreConfig::S3Encrypted(_) => {
+                match check_encrypted_store(config, store_name, store_cfg).await {
+                    Ok(msg) => details.push(format!("[{store_name}{default_tag}] type=s3 {msg}")),
+                    Err(err) => {
+                        failures.push(format!("[{store_name}{default_tag}] type=s3 {err:#}"))
+                    }
+                }
+            }
         }
     }
 
@@ -330,134 +332,34 @@ fn check_local_plaintext_store(local: &LocalPlaintextConfig) -> Result<String> {
     ))
 }
 
-async fn verify_encrypted_store_keys(
+/// Opens the store as the server does. That reads and checks every key, and changes nothing.
+async fn check_encrypted_store(
     config: &Config,
     store_name: &StoreName,
-    enc: &StoreEncryptionConfig,
-    backend: &dyn KeyEnvelopeBackend,
-    location_label: &str,
-    warnings: &mut Vec<String>,
+    store: &StoreConfig,
 ) -> Result<String> {
-    let identities = config
-        .secrets
-        .store_identities(store_name)
-        .with_context(|| format!("missing age identities for encrypted store {store_name:?}"))?;
-    let loaded_identity_count = identities.count();
-
-    let store_id = enc.require_store_id()?;
-    let active_gen = enc.require_active_gen()?;
-    let min_next_gen = enc.require_min_next_gen()?;
-
-    let listed = backend.list_generations().await?;
-    listed.non_canonical.iter().for_each(|name| {
-        warnings.push(format!(
-            "non-canonical key filename {name:?} in {location_label}"
-        ));
-    });
-
-    // Eagerly read, decrypt, and commitment-verify EVERY allowlisted generation (zeroizing KEKs).
-    let mut configured_gen_ids: HashSet<u32> = HashSet::with_capacity(enc.generations.len());
-    for g in &enc.generations {
-        let id = g.id.get();
-        configured_gen_ids.insert(id);
-        let versioned = backend.read_envelope(id).await.with_context(|| {
-            format!(
-                "failed reading generation {id} envelope at {}",
-                backend.envelope_location(id)
-            )
-        })?;
-        let kek =
-            decrypt_gen_kek_envelope(&versioned.bytes, identities, store_id, id, &g.commitment)
-                .with_context(|| {
-                    format!(
-                        "generation {id} verification failed for {}",
-                        backend.envelope_location(id)
-                    )
-                })?;
-        drop(kek);
-    }
-    let verified_gens = configured_gen_ids.len();
-
-    listed.canonical.into_iter().for_each(|gen_id| {
-        if !configured_gen_ids.contains(&gen_id) {
-            warnings.push(format!(
-                "unlisted/retired gen-{gen_id}.age present in {location_label}"
-            ));
-        }
-        if gen_id >= min_next_gen {
-            warnings.push(format!(
-                "gen-{gen_id}.age in {location_label} has id >= min_next_gen ({min_next_gen})"
-            ));
-        }
-    });
-
+    let StoreOptions::Encrypted { store, identities } =
+        stores::store_options(config, store_name, store)?
+    else {
+        anyhow::bail!("store {store_name:?} is not encrypted");
+    };
+    let store = EncryptedStore::open(store_name.clone(), store, &identities).await?;
+    let warnings = store.warnings().await?;
     let warning_suffix = if warnings.is_empty() {
         String::new()
     } else {
         format!("; WARNING: {}", warnings.join("; "))
     };
-
+    let encryption = store.encryption();
     Ok(format!(
-        "store_id={store_id} active_gen={active_gen} min_next_gen={min_next_gen} verified_gens={verified_gens} identities={loaded_identity_count} recipients={}{warning_suffix}",
-        enc.recipients.len()
+        "store_id={} active_gen={} min_next_gen={} verified_gens={} identities={} recipients={}{warning_suffix}",
+        encryption.store_id,
+        encryption.active_gen,
+        encryption.min_next_gen,
+        encryption.generations.len(),
+        identities.count(),
+        encryption.recipients.len()
     ))
-}
-
-async fn check_local_encrypted_store(
-    config: &Config,
-    store_name: &StoreName,
-    store_cfg: &LocalEncryptedConfig,
-) -> Result<String> {
-    let root = &store_cfg.blob_dir;
-    let dirs =
-        LocalEncryptedDirs::open(store_name, root, store_cfg.encryption.require_store_id()?)?;
-    let mut warnings = Vec::new();
-    let marker = &dirs.marker;
-    if &marker.initial_store_name != store_name {
-        warnings.push(format!(
-            "marker initial_store_name {:?} differs from configured store name {:?} \
-             (destructive gc-blobs will fail closed until names align)",
-            marker.initial_store_name, store_name
-        ));
-    }
-
-    let backend = LocalKeyEnvelopeBackend::new(dirs.keys);
-    let summary = verify_encrypted_store_keys(
-        config,
-        store_name,
-        &store_cfg.encryption,
-        &backend,
-        "keys/",
-        &mut warnings,
-    )
-    .await?;
-    Ok(format!("{} {summary}", root.display()))
-}
-
-async fn check_s3_store(
-    config: &Config,
-    store_name: &StoreName,
-    store_cfg: &S3StoreConfig,
-) -> Result<String> {
-    let creds = config
-        .secrets
-        .s3_credentials(store_name)
-        .with_context(|| format!("missing S3 credentials for store {store_name:?}"))?;
-
-    let connection = stores::s3_connection(store_cfg);
-    let client = S3Client::new(&connection, creds)
-        .with_context(|| format!("failed initializing S3 client for store {store_name:?}"))?;
-    let backend = S3KeyEnvelopeBackend::new(client, connection);
-    let mut warnings = Vec::new();
-    verify_encrypted_store_keys(
-        config,
-        store_name,
-        &store_cfg.encryption,
-        &backend,
-        "S3",
-        &mut warnings,
-    )
-    .await
 }
 
 /// `[4]` Probe OIDC Discovery (`/.well-known/openid-configuration`) and JWKS (`EdDSA`/`ES256`/`RS256`)
@@ -989,9 +891,10 @@ enabled = {enabled}
         use std::collections::HashMap;
         use std::os::unix::fs::PermissionsExt as _;
 
-        use myctx_blobs::{GenKekEnvelope, encrypt_gen_kek_envelope, init_local_encrypted_store};
+        use myctx_blobs::KeyLocation;
+        use myctx_blobs::maintenance::KeysInitOutcome;
         use myctx_config::StoreSecrets;
-        use myctx_types::StoreId;
+        use myctx_test_stores::init_keys;
 
         let base = myctx_test_basics::TestTempDir::new("doc-ro")?;
         let cas_dir = base.join("cas");
@@ -1008,16 +911,15 @@ enabled = {enabled}
         // Initialize `LocalEncrypted` store under initial name `orig_enc`
         let id = age::pq::Identity::generate();
         let rec = AgeRecipient::try_new(id.to_public().to_string())?;
-        let store_id = StoreId::now_v7();
         let init_name = StoreName::parse_strict("orig_enc")?;
-        let (env, _kek, commitment) = GenKekEnvelope::generate(store_id, 1)?;
-        let env_ct = encrypt_gen_kek_envelope(
-            &env,
-            std::slice::from_ref(&rec),
-            myctx_blobs::RecipientPolicy::PqRequired,
-        )?;
-        let _marker =
-            init_local_encrypted_store(&enc_dir, &init_name, store_id, &env_ct, &[]).await?;
+        let location = KeyLocation::Local {
+            blob_dir: enc_dir.clone(),
+        };
+        let KeysInitOutcome {
+            store_id,
+            commitment,
+            ..
+        } = init_keys(&init_name, location, &rec).await?;
 
         let build_multi_cfg = |enc_store_name: &str| {
             let toml = format!(

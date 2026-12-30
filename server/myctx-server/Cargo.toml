@@ -37,6 +37,7 @@ age = { workspace = true }
 jsonwebtoken = { workspace = true }
 myctx-age-keys = { workspace = true }
 myctx-test-basics = { workspace = true }
+myctx-test-stores = { workspace = true }
 rstest = { workspace = true }
 secrecy = { workspace = true }
 tower = { workspace = true }

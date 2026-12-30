@@ -27,7 +27,7 @@ use crate::crypto::{
 use crate::encrypted_store::resolve_write_gen_kek;
 use crate::options::{RecipientPolicy, S3StoreOptions};
 use crate::s3::{CompletedPart, S3Error};
-use crate::s3_store::S3EncryptedBlobStore;
+use crate::s3_store::{S3EncryptedBlobStore, S3EncryptedGcStore};
 
 /// Minimum `LCB2` chunks per non-final multipart part (`5 * 1_048_616 B = 5_243_080 B >= 5 MiB`).
 const MIN_CHUNKS_PER_PART: u64 = 5;
@@ -308,7 +308,10 @@ impl S3EncryptedBlobStore {
             gen_kek: Arc::clone(gen_kek),
         })
     }
+}
 
+/// Cleaning up needs no key of the store.
+impl S3EncryptedGcStore {
     /// Drop an unfinished upload and its parts. Succeeds if S3 no longer knows it.
     pub async fn abort_upload(&self, s3_key: &str, s3_upload_id: &str) -> Result<(), S3Error> {
         self.s3_client()

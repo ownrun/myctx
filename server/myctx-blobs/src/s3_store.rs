@@ -869,6 +869,10 @@ impl S3EncryptedGcStore {
     pub fn blobs_list_prefix(&self) -> String {
         blobs_list_prefix_for(&self.connection)
     }
+
+    pub(crate) fn s3_client(&self) -> &S3Client {
+        &self.client
+    }
 }
 
 fn blobs_list_prefix_for(connection: &S3Connection) -> String {

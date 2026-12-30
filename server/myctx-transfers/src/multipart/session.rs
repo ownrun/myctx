@@ -524,7 +524,10 @@ impl FileTransfers {
                     // Before COMMIT we know this attempt cannot publish, even
                     // if the database is still unreachable during cleanup.
                     if !commit_sent
-                        && let Err(err) = s3_store.abort_upload(&saved.s3_key, &s3_upload_id).await
+                        && let Err(err) = s3_store
+                            .gc_store()
+                            .abort_upload(&saved.s3_key, &s3_upload_id)
+                            .await
                     {
                         tracing::warn!(%upload_id,error=%err,"failed aborting unopened multipart upload");
                     }
@@ -598,7 +601,7 @@ impl FileTransfers {
             // A cancellation or stale initialization cleanup may have already
             // closed this row before S3 returned its ID.
         }
-        if let Err(err) = store.abort_upload(key, s3_id).await {
+        if let Err(err) = store.gc_store().abort_upload(key, s3_id).await {
             tracing::warn!(%upload_id,error=%err,"failed aborting unopened multipart upload");
         } else if pending {
             sqlx::query(
@@ -1382,7 +1385,7 @@ impl FileTransfers {
                     if let Some(ref registry) = self.registry
                         && let Some(s3_store) = registry.s3_store(&store_name)
                     {
-                        s3_store.abort_upload(&s3_key, uid).await.is_ok()
+                        s3_store.gc_store().abort_upload(&s3_key, uid).await.is_ok()
                     } else {
                         false
                     }

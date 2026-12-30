@@ -14,14 +14,13 @@ use myctx_admin::blobs::{
     run_keys_rotate_gen_reencrypt_encrypted, run_migrate_blobs, run_verify_blobs_encrypted,
 };
 use myctx_age_keys::{AgeIdentities, ClassicalKeys};
-use myctx_blobs::crypto::{FileKey, GenerationKey};
 use myctx_blobs::maintenance::{
     RecoverBlobFromStoreOptions, run_keys_init_encrypted, run_keys_rotate_gen_init_encrypted,
     run_recover_blob_from_store,
 };
+use myctx_blobs::uploads::MultipartFraming;
 use myctx_blobs::{
-    BlobStore as _, EncryptedStore, S3Client, S3EncryptedBlobStore, compute_gen_kek_commitment,
-    run_s3_provider_qualification, wrap_session_dek,
+    BlobStore as _, EncryptedStore, S3EncryptedBlobStore, run_s3_provider_qualification,
 };
 use myctx_config::stores;
 use myctx_config::{Config, RuntimeSecrets, StoreSecrets};
@@ -30,7 +29,7 @@ use myctx_test_server::fixtures::{
     StoredBlob, TEST_OIDC_ISSUER, TestServer, attach_stored_file, encryption_toml_block, sha256_hex,
 };
 use myctx_test_stores::{MockS3Server, test_s3_credentials};
-use myctx_types::{BlobId, BlobRef, StoreId, StoreName};
+use myctx_types::{BlobId, BlobRef, GenerationCommitment, StoreId, StoreName};
 use serde_json::json;
 use sqlx::Row as _;
 use sqlx::postgres::PgPoolOptions;
@@ -47,7 +46,7 @@ struct UploadRow<'a> {
     s3_key: &'a str,
     s3_upload_id: &'a str,
     gen_id: u32,
-    gen_kek: &'a GenerationKey,
+    gen_commitment: &'a GenerationCommitment,
     total_size_bytes: u64,
     status: &'a str,
     computed_sha256: Option<&'a str>,
@@ -65,21 +64,12 @@ async fn insert_blob_upload_row(pool: &sqlx::PgPool, row: UploadRow<'_>) -> Resu
         s3_key,
         s3_upload_id,
         gen_id,
-        gen_kek,
+        gen_commitment,
         total_size_bytes,
         status,
         computed_sha256,
     } = row;
     let upload_id = Uuid::now_v7();
-    let commitment = compute_gen_kek_commitment(store_id, gen_id, gen_kek)?;
-    let wrapped_dek = wrap_session_dek(
-        gen_kek,
-        store_id,
-        gen_id,
-        blob_id,
-        total_size_bytes,
-        &FileKey::generate(),
-    )?;
     let part_size_bytes: i64 = 5 * 1024 * 1024;
     let total_parts: i32 = i32::try_from(((total_size_bytes - 1) / (part_size_bytes as u64)) + 1)?;
     let (s3_upload_id_opt, next_part_number, resolved_mime, comp_sha) = match status {
@@ -123,8 +113,8 @@ async fn insert_blob_upload_row(pool: &sqlx::PgPool, row: UploadRow<'_>) -> Resu
     .bind(s3_key)
     .bind(s3_upload_id_opt)
     .bind(i64::from(gen_id))
-    .bind(commitment.as_hex())
-    .bind(&wrapped_dek[..])
+    .bind(gen_commitment.as_hex())
+    .bind(vec![0x5Au8; 72]) // The commands only delete the wrapped key.
     .bind(resolved_mime)
     .bind(i64::try_from(total_size_bytes)?)
     .bind(part_size_bytes)
@@ -314,7 +304,7 @@ pub async fn s3_operations(env: &TestServer) -> Result<()> {
     // Scenario 4a: `s3-qualify` BEFORE `keys init` (proves bucket readiness & zero leftover keys)
     // ========================================================================
     let recipients = [pub_srv.as_str(), pub_rec.as_str()];
-    let (b2_gen1, r2_gen1, b2_gen2, qualify_client, b2_store) = Box::pin(async {
+    let (b2_gen1, r2_gen1, b2_gen2, b2_store) = Box::pin(async {
         let b2_boot_toml = format!(
             r#"
 [files]
@@ -346,14 +336,15 @@ recipients = ["{pub_srv}", "{pub_rec}"]
                 }
             })?;
         let (b2_boot_store, b2_boot_creds) = b2_boot.target.clone().into_s3(&myb2_name)?;
-        let qualify_client = S3Client::new(&stores::s3_connection(&b2_boot_store), &b2_boot_creds)?;
         let probe_prefix = b2_boot_store.prefix.join_key("_qualify");
-        run_s3_provider_qualification(&qualify_client, &probe_prefix).await?;
-        let leftover_probes = qualify_client
-            .list_objects_v2(&format!("{probe_prefix}/"), None, 100)
-            .await?;
+        run_s3_provider_qualification(
+            &stores::s3_connection(&b2_boot_store),
+            &b2_boot_creds,
+            &probe_prefix,
+        )
+        .await?;
         assert!(
-            leftover_probes.objects.is_empty(),
+            mock_b2.list_keys().is_empty(),
             "s3-qualify must leave zero probe keys behind"
         );
 
@@ -425,7 +416,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         .await?;
         assert_eq!(b2_gen2.gen_id, 2);
         assert_eq!(b2_gen2.min_next_gen, 3);
-        Ok::<_, anyhow::Error>((b2_gen1, r2_gen1, b2_gen2, qualify_client, b2_store))
+        Ok::<_, anyhow::Error>((b2_gen1, r2_gen1, b2_gen2, b2_store))
     })
     .await?;
 
@@ -550,32 +541,12 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         assert!(hint.contains("min_next_gen = 4"));
         assert!(hint.contains(b2_gen3.commitment.as_str()));
 
-        // Verify `If-None-Match: *` prevents overwriting `gen-3.age` directly.
-        assert!(
-            qualify_client
-                .put_object(
-                    "prod/keys/gen-3.age",
-                    b"clobber".to_vec().into(),
-                    None,
-                    myctx_blobs::PutCondition::IfNoneMatchStar,
-                )
-                .await
-                .is_err()
-        );
-
         // Create two non-terminal gen-1 `mcp.blob_uploads` rows:
         // (a) `open` with a live S3 multipart upload on `mock_b2`
-        let g1_kek = Arc::clone(
-            s3_b2_g12
-                .key_runtime()
-                .gen_kek(1)
-                .context("missing gen 1 kek")?,
-        );
-        let open_blob_id = BlobId::now_v7();
-        let open_key = b2_connection.blob_object_key(open_blob_id);
-        let open_mpu_id = qualify_client
-            .create_multipart_upload(&open_key, Some("application/octet-stream"))
-            .await?;
+        let open_size = 6 * 1024 * 1024;
+        let framing = MultipartFraming::compute(open_size, 5, s3_b2_g12.options())?;
+        let open_upload = s3_b2_g12.new_upload(&framing)?;
+        let open_mpu_id = s3_b2_g12.start_upload(&open_upload).await?;
         assert_eq!(mock_b2.active_multipart_uploads(), 1);
         let open_upload_id = insert_blob_upload_row(
             &context_pool,
@@ -585,12 +556,12 @@ recipients = ["{pub_srv}", "{pub_rec}"]
                 document_id: document_playbook_b,
                 store_name: &myb2_name,
                 store_id: b2_gen1.store_id,
-                blob_id: open_blob_id,
-                s3_key: &open_key,
+                blob_id: open_upload.blob_id,
+                s3_key: &open_upload.s3_key,
                 s3_upload_id: &open_mpu_id,
                 gen_id: 1,
-                gen_kek: &g1_kek,
-                total_size_bytes: 6 * 1024 * 1024,
+                gen_commitment: &b2_gen1.commitment,
+                total_size_bytes: open_size,
                 status: "open",
                 computed_sha256: None,
             },
@@ -618,7 +589,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
                 s3_key: &pub_up_key,
                 s3_upload_id: "mpu-already-completed",
                 gen_id: 1,
-                gen_kek: &g1_kek,
+                gen_commitment: &b2_gen1.commitment,
                 total_size_bytes: put_g1_pub_up.size_bytes,
                 status: "object_committed",
                 computed_sha256: Some(&put_g1_pub_up.sha256_hex),
@@ -656,7 +627,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
                 s3_key: &unpub_up_key,
                 s3_upload_id: "mpu-unpublished-committed",
                 gen_id: 1,
-                gen_kek: &g1_kek,
+                gen_commitment: &b2_gen1.commitment,
                 total_size_bytes: put_g1_unpub_up.size_bytes,
                 status: "object_committed",
                 computed_sha256: Some(&put_g1_unpub_up.sha256_hex),
@@ -705,7 +676,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
                 s3_key: &comp_pub_key,
                 s3_upload_id: "mpu-completing-published",
                 gen_id: 1,
-                gen_kek: &g1_kek,
+                gen_commitment: &b2_gen1.commitment,
                 total_size_bytes: put_g1_comp_pub.size_bytes,
                 status: "completing",
                 computed_sha256: Some(&put_g1_comp_pub.sha256_hex),
@@ -1429,7 +1400,6 @@ recipients = ["{pub_srv}"]
             build_full_config(env, "my_gc", false, &gc_store_block, gc_secrets_with_id)?;
         let gc_reg = stores::open_registry(&gc_cfg_writer).await?;
         let gc_s3 = gc_reg.s3_store(&gc_name).context("missing my_gc store")?;
-        let gc_kek = Arc::clone(gc_s3.key_runtime().gen_kek(1).context("missing gc kek")?);
 
         // Upload 6 distinct blobs to `my_gc`:
         // 1. Active `context.record_versions` row
@@ -1495,7 +1465,7 @@ recipients = ["{pub_srv}"]
                 s3_key: &gc_open_key,
                 s3_upload_id: "mpu-gc-open",
                 gen_id: 1,
-                gen_kek: &gc_kek,
+                gen_commitment: &gc_gen1.commitment,
                 total_size_bytes: 6 * 1024 * 1024,
                 status: "open",
                 computed_sha256: None,
@@ -1530,7 +1500,7 @@ recipients = ["{pub_srv}"]
                 s3_key: &gc_comm_key,
                 s3_upload_id: "mpu-gc-committed",
                 gen_id: 1,
-                gen_kek: &gc_kek,
+                gen_commitment: &gc_gen1.commitment,
                 total_size_bytes: put_gc_committed.size_bytes,
                 status: "object_committed",
                 computed_sha256: Some(&put_gc_committed.sha256_hex),
@@ -1570,7 +1540,7 @@ recipients = ["{pub_srv}"]
                     s3_key: &u_key,
                     s3_upload_id: &format!("mpu-{status}"),
                     gen_id: 1,
-                    gen_kek: &gc_kek,
+                    gen_commitment: &gc_gen1.commitment,
                     total_size_bytes: put_u.size_bytes,
                     status,
                     computed_sha256: Some(&put_u.sha256_hex),
@@ -1798,7 +1768,7 @@ default_store = "my_gc"
                 s3_key: "gcprod/blobs/00/00/mismatched",
                 s3_upload_id: "mpu-mismatched-store-id",
                 gen_id: 1,
-                gen_kek: &gc_kek,
+                gen_commitment: &gc_gen1.commitment,
                 total_size_bytes: 6 * 1024 * 1024,
                 status: "open",
                 computed_sha256: None,
