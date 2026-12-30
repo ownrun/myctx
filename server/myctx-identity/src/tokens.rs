@@ -10,6 +10,7 @@ use sha2::{Digest as _, Sha256};
 const WEB_SESSION_TOKEN_PREFIX: &str = "lc_ws_";
 const AUTH_TX_TOKEN_PREFIX: &str = "lc_tx_";
 const MAX_RETURN_TO_BYTES: usize = 1024;
+const MAX_INVITE_TOKEN_BYTES: usize = 256;
 
 /// Whoever has it is signed in. Only the browser keeps it, in a cookie. The database has its hash.
 #[nutype(constructor(visibility = private), derive(Debug, AsRef))]
@@ -60,9 +61,12 @@ fn with_prefix(prefix: &str, value: &str) -> Option<SecretText> {
 pub struct InviteToken(SecretText);
 
 impl InviteToken {
-    /// What a request sends in the address or in a form. `None` if it is empty.
+    /// What a request sends in the address or in a form. `None` if it is empty or much longer than one of ours, so that
+    /// we do not even look for it.
     pub fn from_request(value: &str) -> Option<Self> {
-        not_empty(value).map(Self::new)
+        not_empty(value)
+            .filter(|token| token.expose().len() <= MAX_INVITE_TOKEN_BYTES)
+            .map(Self::new)
     }
 
     pub(crate) fn hash(&self) -> TokenHash {
@@ -204,8 +208,11 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_text_is_no_token_of_an_invite() -> Result<()> {
+    fn an_empty_or_too_long_text_is_no_token_of_an_invite() -> Result<()> {
         assert!(InviteToken::from_request("  ").is_none());
+        let longest = "a".repeat(MAX_INVITE_TOKEN_BYTES);
+        assert!(InviteToken::from_request(&format!(" {longest} ")).is_some());
+        assert!(InviteToken::from_request(&format!("{longest}a")).is_none());
         let token = InviteToken::from_request(" abc ").context("a token")?;
         assert_eq!(token.hash(), TokenHash::of("abc"));
         Ok(())

@@ -128,7 +128,7 @@ pub struct FileLinkInfo {
 }
 
 /// It has the token that opens the file.
-#[nutype(derive(Debug, AsRef))]
+#[nutype(constructor(visibility = pub(crate)), derive(Debug, AsRef))]
 pub struct DownloadHeader(SecretText);
 
 /// Links to the contents, for `file_as: download`.

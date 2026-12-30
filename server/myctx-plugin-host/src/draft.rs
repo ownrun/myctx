@@ -11,7 +11,7 @@ use crate::Connections;
 
 /// The part of a setup link that opens the draft, once and only for its owner. Any text can be one, only
 /// [`PluginDraft::consume`] knows if it is real.
-#[nutype(derive(Debug, AsRef, Deserialize))]
+#[nutype(constructor(visibility = private), derive(Debug, AsRef, Deserialize))]
 pub struct DraftToken(SecretText);
 
 impl DraftToken {

@@ -93,7 +93,7 @@ impl fmt::Debug for UploadFileInput {
 }
 
 /// Whoever has it can upload.
-#[nutype(derive(Debug, AsRef))]
+#[nutype(constructor(visibility = pub(crate)), derive(Debug, AsRef))]
 pub struct UploadUrl(SecretText);
 
 #[derive(Debug, Serialize)]

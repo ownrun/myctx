@@ -6,6 +6,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use myctx_plugin_host::draft::DraftToken;
 use myctx_types::QuestionUuid;
 use serde::Deserialize;
 use sha2::{Digest as _, Sha384};
@@ -134,10 +135,9 @@ static ASSETS: LazyLock<EmbeddedAssets> = LazyLock::new(|| {
     }
 });
 
-#[derive(Debug, Deserialize, Default)]
+#[derive(Debug, Deserialize)]
 struct LegacyPluginsQuery {
-    #[serde(default)]
-    draft: Option<String>,
+    draft: Option<DraftToken>,
 }
 
 async fn get_console_index() -> Response {
@@ -248,8 +248,8 @@ async fn get_approval_redirect(Path(id): Path<String>) -> Response {
 async fn get_plugins_legacy_redirect(Query(query): Query<LegacyPluginsQuery>) -> Response {
     if let Some(draft) = query
         .draft
-        .as_deref()
-        .map(str::trim)
+        .as_ref()
+        .map(|draft| draft.as_ref().expose().trim())
         .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
     {
         let encoded = url::form_urlencoded::Serializer::new(String::new())
