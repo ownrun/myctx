@@ -13,9 +13,9 @@ use axum::{
 use myctx_console_api::auth::ConsoleFlashError;
 use myctx_identity::broker::{
     AccessTokenVerifyError, CallbackError, CallbackQuery, CallbackRedirectError, InviteError,
-    LogoutError, complete_callback, sanitize_web_return_to, verify_access_token_detailed,
+    LogoutError, complete_callback, verify_access_token_detailed,
 };
-use myctx_identity::{CsrfSecret, CsrfToken, InviteToken, OAuthState};
+use myctx_identity::{CsrfSecret, CsrfToken, InviteToken, OAuthState, ReturnTo};
 use myctx_secret::SecretText;
 use serde::{Deserialize, Serialize};
 
@@ -270,7 +270,7 @@ async fn oauth_callback(
         .and_then(|v| v.to_str().ok());
     let mut resp = match complete_callback(&oauth, cookie, user_agent, &q).await {
         Ok(sign_in) => {
-            let mut resp = redirect_see_other(&sign_in.return_to);
+            let mut resp = redirect_see_other(sign_in.return_to.as_ref().expose());
             if let Some(token) = sign_in.session_token {
                 set_session_token(&options, resp.headers_mut(), &token);
             }
@@ -547,18 +547,18 @@ async fn invite_accept(
 /// OIDC providers are configured and `?provider=` was omitted.
 pub fn render_web_provider_chooser_response(
     options: &HttpOptions,
-    return_to: &str,
+    return_to: &ReturnTo,
     fresh: bool,
 ) -> Response {
-    let safe_return = sanitize_web_return_to(return_to);
+    let return_to = return_to.as_ref().expose();
     let choices: Vec<(String, String)> = options
         .providers
         .iter()
         .map(|p| {
             let mut ser = url::form_urlencoded::Serializer::new(String::new());
             ser.append_pair("provider", p.id.as_str());
-            if safe_return != "/" {
-                ser.append_pair("return_to", &safe_return);
+            if return_to != "/" {
+                ser.append_pair("return_to", return_to);
             }
             if fresh {
                 ser.append_pair("fresh", "1");
@@ -599,11 +599,11 @@ const fn callback_redirect_flash_code(error: CallbackRedirectError) -> ConsoleFl
     }
 }
 
-fn redirect_with_error(return_to: &str, code: ConsoleFlashError) -> Response {
-    let safe = sanitize_web_return_to(return_to);
-    let (base, fragment) = match safe.split_once('#') {
+fn redirect_with_error(return_to: &ReturnTo, code: ConsoleFlashError) -> Response {
+    let return_to = return_to.as_ref().expose();
+    let (base, fragment) = match return_to.split_once('#') {
         Some((b, f)) => (b, Some(f)),
-        None => (safe.as_str(), None),
+        None => (return_to, None),
     };
     let sep = if base.contains('?') { '&' } else { '?' };
     let mut ser = url::form_urlencoded::Serializer::new(String::new());
@@ -716,7 +716,7 @@ mod return_to_tests {
     #[test]
     fn redirect_with_error_inserts_err_before_hash_fragment() {
         let resp = redirect_with_error(
-            "/?question=01960000-0000-7000-8000-000000000001#records",
+            &ReturnTo::sanitize("/?question=01960000-0000-7000-8000-000000000001#records"),
             ConsoleFlashError::SignInCanceled,
         );
         assert_eq!(resp.status(), StatusCode::SEE_OTHER);
@@ -729,7 +729,10 @@ mod return_to_tests {
             Some("/?question=01960000-0000-7000-8000-000000000001&err=sign_in_canceled#records")
         );
 
-        let resp_no_q = redirect_with_error("/#records", ConsoleFlashError::SignInFailed);
+        let resp_no_q = redirect_with_error(
+            &ReturnTo::sanitize("/#records"),
+            ConsoleFlashError::SignInFailed,
+        );
         let loc_no_q = resp_no_q
             .headers()
             .get(header::LOCATION)

@@ -486,8 +486,8 @@ async fn sign_in_works_soon_after_a_late_start_of_the_provider() -> Result<()> {
 #[test]
 fn no_text_shows_the_token_of_the_provider() {
     let response = OidcTokenResponse {
-        id_token: Some("secret".to_owned()),
+        id_token: Some(OidcIdToken::new("secret".into())),
     };
-    let text = format!("{response:?} {response}");
+    let text = format!("{response:?}");
     assert!(!text.contains("secret"), "{text}");
 }

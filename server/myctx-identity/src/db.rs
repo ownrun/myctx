@@ -14,7 +14,7 @@ use sqlx::postgres::PgRow;
 use uuid::Uuid;
 
 use crate::SignIns;
-use crate::tokens::{CsrfSecret, PkceVerifier, SignInNonce};
+use crate::tokens::{CsrfSecret, PkceVerifier, ReturnTo, SignInNonce};
 
 /// Validated external OIDC identity joined with `mcp.users_ro`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -133,25 +133,22 @@ pub struct ActiveWebSession {
 }
 
 /// Durable OIDC PKCE / invite / link / reauth transaction stored in `mcp.auth_transactions`.
-/// It has no `Debug`, because `return_to` can have the token of a draft.
-pub struct AuthTransactionRecord {
-    pub id: AuthTxUuid,
+#[derive(Debug)]
+pub(crate) struct AuthTransactionRecord {
     pub purpose: AuthTransactionPurpose,
     pub provider_id: OidcProviderId,
     pub nonce: SignInNonce,
     pub pkce_verifier: PkceVerifier,
-    pub return_to: String,
+    pub return_to: ReturnTo,
     pub invite_token_hash: Option<TokenHash>,
     pub link_user_id: Option<UserId>,
     pub require_fresh_auth: bool,
     pub created_at: Timestamp,
-    pub expires_at: Timestamp,
-    pub consumed_at: Option<Timestamp>,
 }
 
 /// Parameters for creating a new durable row in `mcp.auth_transactions`.
-/// It has no `Debug`, because `return_to` can have the token of a draft.
-pub struct NewAuthTransaction {
+#[derive(Debug)]
+pub(crate) struct NewAuthTransaction {
     pub id: AuthTxUuid,
     pub tx_hash: TokenHash,
     pub purpose: AuthTransactionPurpose,
@@ -159,7 +156,7 @@ pub struct NewAuthTransaction {
     pub state_hash: TokenHash,
     pub nonce: SignInNonce,
     pub pkce_verifier: PkceVerifier,
-    pub return_to: String,
+    pub return_to: ReturnTo,
     pub invite_token_hash: Option<TokenHash>,
     pub link_user_id: Option<UserId>,
     pub require_fresh_auth: bool,
@@ -735,17 +732,13 @@ pub(crate) async fn prune_expired_web_sessions(pools: &DbPools) -> Result<u64, S
 pub(crate) async fn create_auth_transaction(
     pools: &DbPools,
     tx: &NewAuthTransaction,
-) -> Result<AuthTransactionRecord, ServiceError> {
-    let row = sqlx::query(
+) -> Result<(), ServiceError> {
+    sqlx::query(
         "INSERT INTO mcp.auth_transactions (
            id, tx_hash, purpose, provider_id, state_hash, nonce, pkce_verifier,
            return_to, invite_token_hash, link_user_id, require_fresh_auth, expires_at
          )
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-         RETURNING
-           id, purpose, provider_id, nonce, pkce_verifier, return_to,
-           invite_token_hash, link_user_id, require_fresh_auth, created_at,
-           expires_at, consumed_at",
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
     )
     .bind(tx.id.as_uuid())
     .bind(tx.tx_hash.to_bytes())
@@ -754,16 +747,16 @@ pub(crate) async fn create_auth_transaction(
     .bind(tx.state_hash.to_bytes())
     .bind(tx.nonce.as_ref().expose())
     .bind(tx.pkce_verifier.as_ref().expose())
-    .bind(&tx.return_to)
+    .bind(tx.return_to.as_ref().expose())
     .bind(tx.invite_token_hash.map(TokenHash::to_bytes))
     .bind(tx.link_user_id.map(UserId::into_uuid))
     .bind(tx.require_fresh_auth)
     .bind(tx.expires_at.to_sqlx())
-    .fetch_one(pools.system())
+    .execute(pools.system())
     .await
     .map_err(from_sqlx)?;
 
-    parse_auth_transaction_row(row)
+    Ok(())
 }
 
 /// Atomically consume a single-use unexpired OIDC transaction matching both `tx_hash` (browser
@@ -781,9 +774,8 @@ pub(crate) async fn consume_auth_transaction(
            AND consumed_at IS NULL
            AND expires_at > now()
          RETURNING
-           id, purpose, provider_id, nonce, pkce_verifier, return_to,
-           invite_token_hash, link_user_id, require_fresh_auth, created_at,
-           expires_at, consumed_at",
+           purpose, provider_id, nonce, pkce_verifier, return_to,
+           invite_token_hash, link_user_id, require_fresh_auth, created_at",
     )
     .bind(tx_hash.to_bytes())
     .bind(state_hash.to_bytes())
@@ -965,7 +957,6 @@ fn parse_auth_transaction_row(row: PgRow) -> Result<AuthTransactionRecord, Servi
         .map(|u| UserId::from_non_nil(u).map_err(|err| ServiceError::Internal(err.into())))
         .transpose()?;
     Ok(AuthTransactionRecord {
-        id: row.entity_uuid("id")?,
         purpose,
         provider_id: OidcProviderId::try_new(row.get::<String, _>("provider_id")).map_err(
             |err| {
@@ -976,7 +967,7 @@ fn parse_auth_transaction_row(row: PgRow) -> Result<AuthTransactionRecord, Servi
         )?,
         nonce: SignInNonce::new(row.get::<String, _>("nonce").into()),
         pkce_verifier: PkceVerifier::new(row.get::<String, _>("pkce_verifier").into()),
-        return_to: row.get("return_to"),
+        return_to: ReturnTo::sanitize(row.get("return_to")),
         invite_token_hash: row
             .try_get::<Option<[u8; 32]>, _>("invite_token_hash")
             .map_err(from_sqlx)?
@@ -984,8 +975,6 @@ fn parse_auth_transaction_row(row: PgRow) -> Result<AuthTransactionRecord, Servi
         link_user_id,
         require_fresh_auth: row.get("require_fresh_auth"),
         created_at: row.timestamp("created_at"),
-        expires_at: row.timestamp("expires_at"),
-        consumed_at: row.opt_timestamp("consumed_at"),
     })
 }
 

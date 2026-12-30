@@ -3,7 +3,7 @@ use myctx_types::{AuthTransactionPurpose, TokenHash};
 use crate::broker::OAuthState;
 use crate::broker::session::{SignInStart, begin_oidc_browser_tx};
 use crate::db::{InviteSummary, lookup_pending_invite_summary};
-use crate::tokens::InviteToken;
+use crate::tokens::{InviteToken, ReturnTo};
 
 pub struct PendingInvite<'a> {
     state: &'a OAuthState,
@@ -80,7 +80,7 @@ impl PendingInvite<'_> {
             self.state,
             provider,
             AuthTransactionPurpose::Invite,
-            "/",
+            ReturnTo::sanitize("/"),
             Some(self.token_hash),
             None,
             false,

@@ -20,22 +20,9 @@ use crate::broker::OAuthState;
 use crate::broker::oidc::{OidcProviderRuntime, discover_oidc_provider};
 use crate::db::{self, NewAuthTransaction};
 use crate::options::ProviderOptions;
-use crate::tokens::{AuthTxToken, CsrfToken, PkceVerifier, SessionToken, SignInNonce};
-
-const MAX_WEB_RETURN_TO_LEN: usize = 1024;
-pub fn sanitize_web_return_to(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if trimmed.is_empty()
-        || trimmed.len() > MAX_WEB_RETURN_TO_LEN
-        || !trimmed.starts_with('/')
-        || trimmed.starts_with("//")
-        || trimmed.starts_with("/\\")
-        || trimmed.chars().any(char::is_control)
-    {
-        return "/".to_string();
-    }
-    trimmed.to_string()
-}
+use crate::tokens::{
+    AuthTxToken, CsrfToken, OidcState, PkceVerifier, ReturnTo, SessionToken, SignInNonce,
+};
 
 pub const AUTH_TX_TTL: Duration = Duration::from_secs(300);
 const SESSION_SLIDING_DEBOUNCE: SignedDuration = SignedDuration::from_secs(300);
@@ -141,16 +128,15 @@ pub async fn begin_oidc_browser_tx(
     state: &OAuthState,
     provider: &OidcProviderRuntime,
     purpose: AuthTransactionPurpose,
-    return_to: &str,
+    return_to: ReturnTo,
     invite_token_hash: Option<TokenHash>,
     link_user_id: Option<UserId>,
     require_fresh_auth: bool,
 ) -> Result<SignInStart> {
-    let safe_return = sanitize_web_return_to(return_to);
     let doc = discover_oidc_provider(state, provider).await?;
 
     let tx_token = AuthTxToken::generate();
-    let upstream_state = SecretText::generate();
+    let upstream_state = OidcState::new(SecretText::generate());
     let auth_tx_ttl = SignedDuration::try_from(AUTH_TX_TTL).unwrap_or(SignedDuration::MAX);
     let expires_at = Timestamp::now() + auth_tx_ttl;
 
@@ -159,16 +145,16 @@ pub async fn begin_oidc_browser_tx(
         tx_hash: tx_token.hash(),
         purpose,
         provider_id: provider.options.id.clone(),
-        state_hash: TokenHash::of(upstream_state.expose()),
+        state_hash: upstream_state.hash(),
         nonce: SignInNonce::new(SecretText::generate()),
         pkce_verifier: PkceVerifier::new(SecretText::generate()),
-        return_to: safe_return,
+        return_to,
         invite_token_hash,
         link_user_id,
         require_fresh_auth,
         expires_at,
     };
-    let _ = db::create_auth_transaction(&state.pools, &new_tx)
+    db::create_auth_transaction(&state.pools, &new_tx)
         .await
         .context("failed creating mcp.auth_transactions row")?;
 
@@ -177,7 +163,7 @@ pub async fn begin_oidc_browser_tx(
         state,
         &provider.options,
         &doc.authorization_endpoint,
-        upstream_state.expose(),
+        upstream_state.as_ref().expose(),
         new_tx.nonce.as_ref().expose(),
         &new_tx.pkce_verifier.challenge(),
         max_age,
@@ -221,7 +207,7 @@ fn build_oidc_authorize_url(
 
 impl OAuthState {
     /// Start an OIDC PKCE browser login (or fresh re-auth) using the default provider.
-    pub async fn begin_web_login(&self, return_to: &str, fresh: bool) -> Result<SignInStart> {
+    pub async fn begin_web_login(&self, return_to: ReturnTo, fresh: bool) -> Result<SignInStart> {
         let provider = self.default_provider();
         let purpose = if fresh {
             AuthTransactionPurpose::Reauth
@@ -235,7 +221,7 @@ impl OAuthState {
     pub async fn begin_web_login_for_provider(
         &self,
         provider_id: &str,
-        return_to: &str,
+        return_to: ReturnTo,
         fresh: bool,
     ) -> Result<SignInStart> {
         let provider = self
@@ -254,7 +240,7 @@ impl OAuthState {
         &self,
         user_id: UserId,
         provider_id: &str,
-        return_to: &str,
+        return_to: ReturnTo,
     ) -> Result<SignInStart> {
         let provider = self
             .resolve_provider(provider_id)

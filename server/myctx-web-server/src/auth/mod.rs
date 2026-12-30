@@ -19,7 +19,8 @@ use myctx_identity::audit::{AuthAuditRow, list_user_auth_audit_log};
 use myctx_identity::db::{
     ActiveWebSession, OidcIdentityRecord, list_user_identities, list_user_web_sessions,
 };
-use myctx_identity::{ConsoleSessionError, WebSessionUser, encode_identity_id};
+use myctx_identity::{ConsoleSessionError, ReturnTo, WebSessionUser, encode_identity_id};
+use myctx_secret::SecretText;
 use myctx_types::{AgentId, RecordUuid, SessionUuid, SpaceName};
 
 use crate::ConsoleState;
@@ -207,9 +208,10 @@ async fn get_console_login(
 ) -> Response {
     let return_to = query
         .return_to
-        .as_deref()
-        .or(query.next.as_deref())
-        .unwrap_or("/");
+        .as_ref()
+        .or(query.next.as_ref())
+        .map_or("/", SecretText::expose);
+    let return_to = ReturnTo::sanitize(return_to);
     let requested_provider = query
         .provider
         .as_deref()
@@ -230,7 +232,7 @@ async fn get_console_login(
         None if state.oauth.has_multiple_providers() => {
             let mut resp = crate::auth::oauth::render_web_provider_chooser_response(
                 &state.options,
-                return_to,
+                &return_to,
                 fresh,
             );
             resp.headers_mut()

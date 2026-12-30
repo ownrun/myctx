@@ -1,11 +1,9 @@
-use std::fmt;
-
 use anyhow::Context as _;
 use jiff::SignedDuration;
 use jiff::Timestamp;
 use myctx_caller::ServiceError;
 use myctx_types::{
-    AuthTransactionPurpose, OidcEmail, ProviderRegistrationMode, SessionUuid, TokenHash, UserId,
+    AuthTransactionPurpose, OidcEmail, ProviderRegistrationMode, SessionUuid, UserId,
 };
 use reqwest::header;
 use serde::Deserialize;
@@ -22,12 +20,12 @@ use crate::broker::oidc::{
 use crate::db::{
     self, AuthTransactionRecord, IdentityLookupStatus, NewWebSession, ProvisionOidcUserParams,
 };
-use crate::tokens::{AuthTxToken, CsrfSecret, SessionToken};
+use crate::tokens::{AuthTxToken, CsrfSecret, OidcCode, OidcState, ReturnTo, SessionToken};
 
 const MAX_USER_AGENT_CHARS: usize = 256;
 
 pub struct SignIn {
-    pub return_to: String,
+    pub return_to: ReturnTo,
     /// The token of the new session. Missing when an identity was linked to an existing one.
     pub session_token: Option<SessionToken>,
 }
@@ -60,47 +58,31 @@ pub enum CallbackError {
     Account(&'static str, #[source] ServiceError),
     #[error("Sign-in requires a redirect")]
     Redirect {
-        return_to: String,
+        return_to: ReturnTo,
         error: CallbackRedirectError,
     },
 }
 
-fn retry(return_to: &str, error: CallbackRedirectError) -> CallbackError {
+fn retry(return_to: &ReturnTo, error: CallbackRedirectError) -> CallbackError {
     CallbackError::Redirect {
-        return_to: return_to.to_owned(),
+        return_to: return_to.clone(),
         error,
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 pub struct CallbackQuery {
-    code: Option<String>,
-    state: Option<String>,
+    code: Option<OidcCode>,
+    state: Option<OidcState>,
     iss: Option<String>,
     error: Option<String>,
-}
-
-/// Leaves out the code and the state, which finish the sign-in.
-impl fmt::Debug for CallbackQuery {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("CallbackQuery")
-            .field("iss", &self.iss)
-            .field("error", &self.error)
-            .finish_non_exhaustive()
-    }
-}
-
-impl fmt::Display for CallbackQuery {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Debug::fmt(self, f)
-    }
 }
 
 struct VerifiedCallbackTx<'a> {
     tx: AuthTransactionRecord,
     provider: &'a OidcProviderRuntime,
     discovery: OidcDiscoveryDoc,
-    upstream_code: String,
+    upstream_code: OidcCode,
 }
 
 struct VerifiedCallbackId {
@@ -155,7 +137,7 @@ async fn consume_and_validate_callback_tx<'a>(
     cookie: Option<AuthTxToken>,
     q: &CallbackQuery,
 ) -> Result<VerifiedCallbackTx<'a>, CallbackError> {
-    let Some(upstream_state) = q.state.as_deref().filter(|s| !s.is_empty()) else {
+    let Some(upstream_state) = q.state.as_ref().filter(|s| !s.as_ref().expose().is_empty()) else {
         return Err(CallbackError::Invalid(
             "Invalid sign-in callback",
             "Missing OIDC state parameter.".to_owned(),
@@ -169,7 +151,7 @@ async fn consume_and_validate_callback_tx<'a>(
         ));
     };
 
-    let state_hash = TokenHash::of(upstream_state);
+    let state_hash = upstream_state.hash();
     let tx = match db::consume_auth_transaction(&state.pools, &tx_token.hash(), &state_hash)
         .await
         .context("failed consuming mcp.auth_transactions row")
@@ -220,7 +202,7 @@ async fn consume_and_validate_callback_tx<'a>(
         return Err(retry(&tx.return_to, code));
     }
 
-    let Some(upstream_code) = q.code.as_deref().filter(|s| !s.is_empty()) else {
+    let Some(upstream_code) = q.code.as_ref().filter(|s| !s.as_ref().expose().is_empty()) else {
         return Err(retry(&tx.return_to, CallbackRedirectError::MissingAuthCode));
     };
 
@@ -250,7 +232,7 @@ async fn consume_and_validate_callback_tx<'a>(
         tx,
         provider,
         discovery,
-        upstream_code: upstream_code.to_string(),
+        upstream_code: upstream_code.clone(),
     })
 }
 
@@ -279,7 +261,7 @@ async fn exchange_callback_code_for_claims(
         let mut form_ser = url::form_urlencoded::Serializer::new(String::new());
         form_ser
             .append_pair("grant_type", "authorization_code")
-            .append_pair("code", &ctx.upstream_code)
+            .append_pair("code", ctx.upstream_code.as_ref().expose())
             .append_pair("redirect_uri", &callback_uri)
             .append_pair("code_verifier", ctx.tx.pkce_verifier.as_ref().expose());
         match apply_oidc_token_client_auth(token_req, &mut form_ser, &ctx.provider.options) {
@@ -326,7 +308,7 @@ async fn exchange_callback_code_for_claims(
         }
     };
 
-    let Some(id_token) = token_body.id_token.as_deref() else {
+    let Some(id_token) = token_body.id_token.as_ref() else {
         return Err(retry(
             &ctx.tx.return_to,
             CallbackRedirectError::MissingIdToken,
@@ -687,7 +669,7 @@ mod tests {
             "state": "secret-state",
             "error": "access_denied",
         }))?;
-        let text = format!("{query:?} {query}");
+        let text = format!("{query:?}");
         assert!(
             !text.contains("secret") && text.contains("access_denied"),
             "{text}"

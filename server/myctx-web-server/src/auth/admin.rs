@@ -8,6 +8,7 @@ use myctx_caller::ServiceError;
 use myctx_console_api::OkResponse;
 use myctx_console_api::auth::{LinkIdentityResponse, LogoutAllResponse};
 use myctx_console_api::endpoints;
+use myctx_identity::ReturnTo;
 
 use crate::ConsoleState;
 use crate::auth::{
@@ -88,7 +89,11 @@ async fn post_api_auth_link_identity(
 
     let start = state
         .oauth
-        .begin_identity_link(session.user_id, provider_id, "/?tab=auth")
+        .begin_identity_link(
+            session.user_id,
+            provider_id,
+            ReturnTo::sanitize("/?tab=auth"),
+        )
         .await
         .map_err(|err| {
             tracing::error!(error = %err, provider_id, "failed starting OIDC identity link flow");

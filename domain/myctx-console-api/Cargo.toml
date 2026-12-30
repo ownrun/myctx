@@ -7,6 +7,7 @@ description = "Portable JSON wire request, response, and error contracts shared 
 
 [dependencies]
 jiff = { workspace = true }
+myctx-secret = { workspace = true }
 myctx-types = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
