@@ -84,7 +84,7 @@ async fn repeat_daily(
 /// The trash goes first, because its files still use their contents. If that fails, the contents wait.
 async fn collect_garbage(args: &GcArgs) -> Result<()> {
     if args.only != Some(GcStep::Contents) {
-        let url = resolve_owner_database_url(args.contents.db.database_url.as_deref())?;
+        let url = resolve_owner_database_url(args.contents.db.database_url.as_ref())?;
         let pool = connect_same_version(&url).await?;
         let report = if args.contents.dry_run {
             overdue(&pool).await.map(|due| {
@@ -111,7 +111,7 @@ async fn collect_garbage(args: &GcArgs) -> Result<()> {
 }
 
 pub async fn cmd_gc_blobs(args: &GcBlobsArgs) -> Result<()> {
-    let url = resolve_owner_database_url(args.db.database_url.as_deref())?;
+    let url = resolve_owner_database_url(args.db.database_url.as_ref())?;
     let store_filter = match args.store {
         Some(ref raw) => Some(
             StoreName::parse_strict(raw)
