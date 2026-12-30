@@ -21,30 +21,18 @@ pub enum ConnectError {
     InvalidUrl,
     #[error(transparent)]
     Address(#[from] ResolveError),
-    #[error("TCP connect to {} timed out", host_and_port(.host, *.port))]
-    TimedOut { host: Host, port: Port },
-    #[error("TCP connect to {} failed", host_and_port(.host, *.port))]
-    Tcp {
-        host: Host,
-        port: Port,
-        source: io::Error,
-    },
+    #[error("TCP connect timed out")]
+    TimedOut,
+    #[error("TCP connect failed")]
+    Tcp(#[source] io::Error),
 }
 
 impl ConnectError {
     pub fn is_timeout(&self) -> bool {
         matches!(
             self,
-            Self::Address(ResolveError::TimedOut(_)) | Self::TimedOut { .. }
+            Self::Address(ResolveError::TimedOut(_)) | Self::TimedOut
         )
-    }
-}
-
-/// An IPv6 address has brackets here, or its end looks like a port.
-fn host_and_port(host: &Host, port: Port) -> String {
-    match host {
-        Host::Ip(ip) => SocketAddr::new(*ip, port.into_inner()).to_string(),
-        Host::Name(name) => format!("{name}:{port}"),
     }
 }
 
@@ -58,15 +46,8 @@ pub async fn connect_tcp(
     let addrs = resolve_allowed(host, port, allowed_private_hosts, deadline).await?;
     timeout(deadline, TcpStream::connect(&addrs[..]))
         .await
-        .map_err(|_elapsed| ConnectError::TimedOut {
-            host: host.clone(),
-            port,
-        })?
-        .map_err(|source| ConnectError::Tcp {
-            host: host.clone(),
-            port,
-            source,
-        })
+        .map_err(|_elapsed| ConnectError::TimedOut)?
+        .map_err(ConnectError::Tcp)
 }
 
 /// For a client of the server of `url`, which a person entered. It connects only to the checked addresses, follows no
@@ -194,23 +175,6 @@ mod tests {
         let link = format!("http://localhost:{}/", addr.port());
         let answer = timeout(DEADLINE, client.get(link).send()).await?;
         assert!(answer.is_err_and(|error| error.is_dns()));
-        Ok(())
-    }
-
-    #[rstest]
-    #[case("mail.example", "mail.example:993")]
-    #[case("10.0.0.7", "10.0.0.7:993")]
-    #[case("::1", "[::1]:993")]
-    fn errors_name_the_host_and_the_port(
-        #[case] host: &str,
-        #[case] expected: &str,
-    ) -> anyhow::Result<()> {
-        let (host, port) = (host.parse()?, Port::try_new(993)?);
-        let error = ConnectError::TimedOut { host, port };
-        assert_eq!(
-            error.to_string(),
-            format!("TCP connect to {expected} timed out")
-        );
         Ok(())
     }
 

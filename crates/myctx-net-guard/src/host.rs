@@ -32,7 +32,7 @@ fn check_name(name: &str) -> Result<(), InvalidHost> {
 /// The port of a server, never 0.
 #[nutype(
     validate(greater_or_equal = 1),
-    derive(Clone, Copy, Debug, PartialEq, Eq, Display)
+    derive(Clone, Copy, Debug, PartialEq, Eq)
 )]
 pub struct Port(u16);
 
