@@ -71,7 +71,7 @@ pub struct QuotaOptions {
 /// 2. Rewrites Unix-socket peer URLs of the form `postgres(ql)://<user>[:<pass>]@/<db>?...host=/...`
 ///    into `postgres(ql):///<db>?user=<user>&...` because `url::Url` rejects userinfo with an empty host.
 ///    `sqlx` reads the query like a web form, so what has a meaning there is escaped.
-/// 3. Escapes `?`, `#` and `/` in the password, see [`split_password`].
+/// 3. Escapes `?` and `#` in the password, see [`escape_password`].
 /// 4. Drops the settings that `sqlx` does not know, and replaces a wrong `sslmode`. It would show their values in the
 ///    log or in an error, and they can be a part of a password that it reads wrongly.
 fn normalize(raw: &str) -> SecretText {
@@ -129,9 +129,10 @@ fn normalize(raw: &str) -> SecretText {
     url.as_str().into()
 }
 
-/// For `sqlx`, a `?`, `#` or `/` ends the login.
+/// For `psql`, a login goes up to the first `@` before a `/`. For `sqlx`, a `?` or `#` ends it, and `sqlx` can then
+/// log the rest of the password as a setting that it does not know.
 fn escape_password(raw: &str) -> Zeroizing<String> {
-    const IN_PASSWORD: &AsciiSet = &AsciiSet::EMPTY.add(b'?').add(b'#').add(b'/');
+    const IN_PASSWORD: &AsciiSet = &AsciiSet::EMPTY.add(b'?').add(b'#');
 
     let (before, password, after) = split_password(raw).unwrap_or((raw, "", ""));
     // It has room for all of it, as in `normalize`.
@@ -142,59 +143,24 @@ fn escape_password(raw: &str) -> Zeroizing<String> {
     escaped
 }
 
-/// The password, with what is before and after it. It goes from the first `:` to the first `@` that a host can follow.
+/// The password, with what is before and after it.
 ///
-/// Another `@` can come later, as in `alice:pass@db.example/my@name`. So `alice:12/abc@db.example` has no password
-/// here: it can be a host with a port and the name `abc@db.example`. If a `/` follows, it is a password.
+/// `db.example:5432?user=alice@example.com` also looks like a login, but `sqlx` can use it, so it has none here. A
+/// password like `12?a=b` looks the same, so its `?` must be written as `%3F`.
 fn split_password(raw: &str) -> Option<(&str, &str, &str)> {
     let (_, address) = split_scheme(raw)?;
-    let (name, rest) = without_query(address).split_once(':')?;
-    let is_port_and_database = rest.split_once('/').is_some_and(|(port, database)| {
-        let is_port = port.is_empty() || port.parse::<u16>().is_ok();
-        is_port && !has_path_after_at(database)
+    let (login, _) = address.split_once('@')?;
+    let (name, password) = login.split_once(':')?;
+    let is_host = name.starts_with('[') || name.contains(['?', '#']);
+    let is_port_with_query = password.split_once('?').is_some_and(|(port, query)| {
+        (port.is_empty() || port.parse::<u16>().is_ok()) && query.contains('=')
     });
-    if name.starts_with('[') || name.contains(['/', '?', '#']) || is_port_and_database {
+    if login.contains('/') || is_host || is_port_with_query {
         return None;
     }
-    let (password, _) = rest
-        .match_indices('@')
-        .map(|(at, _)| rest.split_at(at))
-        .find(|(_, after)| after.strip_prefix('@').is_some_and(is_host))?;
     let (before, rest) = raw.split_at(raw.len() - address.len() + name.len() + 1);
     let (password, after) = rest.split_at(password.len());
     Some((before, password, after))
-}
-
-/// Whether this is a host and what can follow it. A later `@` is in the name of the database or in a setting.
-fn is_host(address: &str) -> bool {
-    let host = address.split(['/', '?', '#']).next().unwrap_or_default();
-    let Some((before, _)) = address.rsplit_once('@') else {
-        return true;
-    };
-    !host.contains('@')
-        && !has_path_after_at(address)
-        && before.strip_prefix(host).is_some_and(|rest| {
-            rest.starts_with('/') || rest.starts_with('?') && rest.contains('=')
-        })
-}
-
-/// Whether a `/` comes after the last `@`. Then the `@` is before a host.
-fn has_path_after_at(address: &str) -> bool {
-    address
-        .rsplit_once('@')
-        .is_some_and(|(_, after)| after.contains('/'))
-}
-
-/// The query starts at the first `?` with a setting of `sqlx` before the next `?`. Any other `?` can be in a password.
-fn without_query(address: &str) -> &str {
-    address
-        .match_indices('?')
-        .map(|(at, _)| address.split_at(at))
-        .find(|(_, query)| {
-            let settings = query.split('?').nth(1).unwrap_or_default();
-            settings.split('&').any(is_sqlx_setting)
-        })
-        .map_or(address, |(before, _)| before)
 }
 
 fn is_sqlx_setting(setting: &str) -> bool {
@@ -333,17 +299,21 @@ mod tests {
         "postgresql://db.example?sslmode=require&user=alice@example.com",
         "postgresql://db.example?sslmode=require&user=alice@example.com"
     )]
-    #[case::the_name_of_a_database_is_no_login(
-        "postgresql://alice:pass@db.example:5432/my@name",
-        "postgresql://alice:pass@db.example:5432/my@name"
+    #[case::nor_is_one_that_is_dropped(
+        "postgresql://db.example?tag@example.com",
+        "postgresql://db.example"
     )]
-    #[case::nor_is_it_after_a_port(
-        "postgresql://db.example:5432/my@name?user=alice",
-        "postgresql://db.example:5432/my@name?user=alice"
+    #[case::an_at_sign_in_the_name_of_a_database(
+        "postgresql://alice:pass@db.example/report@archive.example/2025",
+        "postgresql://alice:pass@db.example/report@archive.example/2025"
     )]
-    #[case::nor_is_a_setting_that_is_dropped(
-        "postgresql://alice:pass@db.example?abc=a@b",
-        "postgresql://alice:pass@db.example"
+    #[case::the_same_without_a_password(
+        "postgresql://alice@[::1]/my@db",
+        "postgresql://alice@[::1]/my@db"
+    )]
+    #[case::an_at_sign_in_a_setting_that_is_dropped(
+        "postgresql://alice:pass@db.example/context?fallback_application_name=job@batch.example/night",
+        "postgresql://alice:pass@db.example/context"
     )]
     #[case::settings_that_sqlx_would_log(
         "postgresql://db.example/context?connect_timeout=10&options%5Bgeqo%5D=off&user=alice&abc",
@@ -383,12 +353,7 @@ mod tests {
     #[case::several("p?a=b#c&d+e?")]
     #[case::colon_before_a_number("abc:12?a=b")]
     #[case::number_that_is_no_port("123456?a=b")]
-    #[case::like_a_port_and_a_query("12?a=b")]
-    #[case::two_parts_before_the_query("p?a&b")]
-    #[case::like_a_port_and_a_database("12/abc")]
-    #[case::like_a_host_and_a_database("p@s/s")]
-    #[case::like_a_host_and_a_query("p@ss?a=b")]
-    #[case::all_of_them("/@:?#&=+")]
+    #[case::like_a_setting("word?user=b")]
     fn sqlx_reads_the_whole_password_before_a_host(#[case] password: &str) -> anyhow::Result<()> {
         let raw = format!("postgresql://alice:{password}@db.example:5433/context?sslmode=require");
         let url = DatabaseUrl::new(raw.into());
@@ -414,15 +379,6 @@ mod tests {
             .context("a wrong mode was accepted")?;
         assert!(!format!("{error} {error:?}").contains("horse"), "{error}");
         Ok(())
-    }
-
-    #[test]
-    fn a_later_at_sign_is_not_the_end_of_the_password() {
-        let url = DatabaseUrl::new("postgresql://alice:a/b?c@db.example/my@name".into());
-        assert_eq!(
-            url.as_ref().expose(),
-            "postgresql://alice:a%2Fb%3Fc@db.example/my@name"
-        );
     }
 
     #[test]
