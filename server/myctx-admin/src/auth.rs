@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::fmt;
 
 use anyhow::{Context, Result};
 use clap::Args;
@@ -99,7 +100,6 @@ pub struct UserIdentityListItem {
     pub last_login_at: Option<Timestamp>,
 }
 
-/// It has no `Debug`, because the token and the address let somebody in.
 #[derive(Clone)]
 pub struct CreatedInvite {
     pub invite_id: Uuid,
@@ -111,6 +111,22 @@ pub struct CreatedInvite {
     pub expected_email: Option<String>,
     pub starter_circles: Vec<String>,
     pub expires_at: Timestamp,
+}
+
+/// Leaves out the token and the address, because they let somebody in.
+impl fmt::Debug for CreatedInvite {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CreatedInvite")
+            .field("invite_id", &self.invite_id)
+            .field("user_id", &self.user_id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl fmt::Display for CreatedInvite {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(self, f)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -538,4 +554,27 @@ pub async fn unlink_user_identity(pool: &PgPool, args: &UsersUnlinkArgs) -> Resu
 
     tx.commit().await?;
     Ok(revoked_sessions)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_text_shows_the_invite_link() -> Result<()> {
+        let invite = CreatedInvite {
+            invite_id: Uuid::now_v7(),
+            user_id: UserId::from_non_nil(Uuid::now_v7())?,
+            username: "alice".to_owned(),
+            token: "secret".to_owned(),
+            invite_url: "https://example.com/invite/secret".to_owned(),
+            allowed_issuer: None,
+            expected_email: None,
+            starter_circles: Vec::new(),
+            expires_at: Timestamp::UNIX_EPOCH,
+        };
+        let text = format!("{invite:?} {invite}");
+        assert!(!text.contains("secret"), "{text}");
+        Ok(())
+    }
 }

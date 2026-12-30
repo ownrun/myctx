@@ -1,3 +1,4 @@
+use std::fmt;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
@@ -100,7 +101,6 @@ pub fn decode_identity_id(id: &str) -> Option<(String, String)> {
 }
 
 /// Verified durable browser session identity for Web Console routes (`/` and `/api/*`).
-/// It has no `Debug`, because it has a token.
 #[derive(Clone)]
 pub struct WebSessionUser {
     pub session_id: SessionUuid,
@@ -116,6 +116,22 @@ pub struct WebSessionUser {
     pub last_seen_at: Timestamp,
     pub idle_expires_at: Timestamp,
     pub absolute_expires_at: Timestamp,
+}
+
+/// Leaves out the token against forged requests.
+impl fmt::Debug for WebSessionUser {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WebSessionUser")
+            .field("session_id", &self.session_id)
+            .field("user_id", &self.user_id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl fmt::Display for WebSessionUser {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(self, f)
+    }
 }
 
 impl WebSessionUser {
@@ -576,5 +592,33 @@ impl OAuthState {
                 errors.join("; ")
             )
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_text_shows_the_token_against_forged_requests() -> Result<()> {
+        let now = Timestamp::now();
+        let session = WebSessionUser {
+            session_id: SessionUuid::now_v7(),
+            user_id: UserId::from_non_nil(uuid::Uuid::now_v7())?,
+            db_role: DbRole::parse("alice")?,
+            display_name: myctx_types::DisplayName::try_new("Alice")?,
+            provider_id: None,
+            oidc_issuer: StoredOidcIssuer::try_new("https://auth.example.com")?,
+            subject: OidcSubject::try_new("alice")?,
+            csrf_token: "secret".to_owned(),
+            authenticated_at: now,
+            eligibility_checked_at: now,
+            last_seen_at: now,
+            idle_expires_at: now,
+            absolute_expires_at: now,
+        };
+        let text = format!("{session:?} {session}");
+        assert!(!text.contains("secret"), "{text}");
+        Ok(())
     }
 }

@@ -159,3 +159,14 @@ async fn slow_anonymous_mcp_body_is_dropped() -> anyhow::Result<()> {
     assert_eq!(started.elapsed(), PUBLIC_MCP_BODY_TIMEOUT);
     Ok(())
 }
+
+#[test]
+fn no_text_shows_the_tokens_of_an_invite() {
+    let form = InviteAcceptForm {
+        token: Some("secret".to_owned()),
+        csrf: Some("secret".to_owned()),
+        provider: None,
+    };
+    let text = format!("{form:?} {form}");
+    assert!(!text.contains("secret"), "{text}");
+}

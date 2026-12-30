@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::fmt;
 use std::net::IpAddr;
 use std::time::{Duration as StdDuration, Instant};
 
@@ -223,10 +224,24 @@ pub struct BackchannelLogoutClaims {
     pub events: serde_json::Value,
 }
 
-/// It has no `Debug`, because it has a token.
 #[derive(Deserialize)]
 pub struct OidcTokenResponse {
     pub id_token: Option<String>,
+}
+
+/// Leaves out the token.
+impl fmt::Debug for OidcTokenResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OidcTokenResponse")
+            .field("has_id_token", &self.id_token.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl fmt::Display for OidcTokenResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(self, f)
+    }
 }
 
 impl OAuthState {
