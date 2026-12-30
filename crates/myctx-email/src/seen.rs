@@ -1,7 +1,9 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ops::ControlFlow;
 
 use crate::style::{Declared, Look, Style, rules};
+use crate::visible::visible;
 
 /// So many open elements are remembered. A mail that people write has far fewer.
 const MAX_OPEN: usize = 10_000;
@@ -51,36 +53,64 @@ const BLOCKS: [&str; 31] = [
     "ul",
 ];
 
-/// The HTML without the text that its styles hide from a person. All tags stay, so the lines do not change.
+/// Unicode keeps these free for use inside a program, so no text has them.
+const QUOTE_START: char = '\u{fdd0}';
+const QUOTE_END: char = '\u{fdd1}';
+const ITEM: char = '\u{fdd2}';
+
+/// A longer address only shows its site. Such ones mostly count who opened them.
+const MAX_ADDRESS_CHARS: usize = 500;
+const MAX_QUOTES: usize = 5;
+
+/// The text of the HTML that a person sees, with `- ` before an item of a list, `> ` before a quoted line, and the
+/// address behind the words of a link.
 ///
-/// It knows the usual ways: `display`, `visibility`, `opacity`, a size of zero, a place outside the page, and the color
-/// of the background, in an attribute or a simple rule of a `<style>`. It does not draw the page, so other ways remain.
-/// If it is not sure, the text stays.
-pub(crate) fn without_hidden(html: &str) -> String {
-    let rules = rules(&style_sheets(html));
+/// It knows the usual ways to hide text: `display`, `visibility`, `opacity`, a size of zero, a place outside the page,
+/// and the color of the background, in an attribute or a simple rule of a `<style>`. It does not draw the page, so
+/// other ways remain. If it is not sure, the text stays.
+pub(crate) fn seen_text(html: &str) -> String {
     let mut page = Page {
-        rules,
+        rules: rules(&style_sheets(html)),
         open: Vec::new(),
+        link: None,
     };
-    tokens(html)
-        .filter(|token| page.shows(token))
-        .map(|token| token.source)
-        .collect()
+    let html: String = tokens(html).map(|token| page.read(&token)).collect();
+    with_line_marks(&mail_parser::html_to_text(&html))
 }
 
-/// Whether each word of `text` is also in `seen`, in the same order. Web addresses do not count, because HTML has them
-/// behind the words.
-pub(crate) fn says_no_more(text: &str, seen: &str) -> bool {
-    let mut seen = words(seen);
-    words(text).all(|word| seen.any(|one| one == word))
-}
-
-fn words(text: &str) -> impl Iterator<Item = String> {
-    text.split_whitespace()
-        .filter(|word| !word.contains("https://") && !word.contains("http://"))
-        .flat_map(|word| word.split(|c: char| !c.is_alphanumeric()))
-        .filter(|word| !word.is_empty())
-        .map(str::to_lowercase)
+fn with_line_marks(text: &str) -> String {
+    let mut depth = 0_usize;
+    let mut is_item = false;
+    let is_mark = |c: char| matches!(c, QUOTE_START | QUOTE_END | ITEM);
+    text.lines()
+        .filter_map(|line| {
+            let before = line.find(|c: char| !is_mark(c) && !c.is_whitespace());
+            let (start, rest) = line.split_at(before.unwrap_or(line.len()));
+            let mut read = |marks: &str| {
+                marks.chars().for_each(|c| match c {
+                    QUOTE_START => depth += 1,
+                    QUOTE_END => depth = depth.saturating_sub(1),
+                    ITEM => is_item = true,
+                    _ => {}
+                });
+                (depth, is_item)
+            };
+            let (quotes, item) = read(start);
+            read(rest);
+            let words = rest.replace(is_mark, "");
+            if words.is_empty() {
+                // A mark alone on its line belongs to the next one.
+                return start.trim().is_empty().then(String::new);
+            }
+            is_item = rest.contains(ITEM);
+            let item = if item { "- " } else { "" };
+            Some(format!(
+                "{}{item}{words}",
+                "> ".repeat(quotes.min(MAX_QUOTES))
+            ))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn style_sheets(html: &str) -> String {
@@ -93,6 +123,53 @@ fn style_sheets(html: &str) -> String {
 struct Page {
     rules: HashMap<String, Declared>,
     open: Vec<Open>,
+    link: Option<Link>,
+}
+
+struct Link {
+    address: String,
+    /// What the person sees of it so far.
+    words: String,
+}
+
+impl Link {
+    fn new(tag: &str) -> Option<Self> {
+        let (_, address) = attributes(tag).find(|(name, _)| name.eq_ignore_ascii_case("href"))?;
+        let address = html_escape::decode_html_entities(address.trim()).into_owned();
+        let is_known = ["https://", "http://", "mailto:"].iter().any(|scheme| {
+            address
+                .get(..scheme.len())
+                .is_some_and(|start| start.eq_ignore_ascii_case(scheme))
+        });
+        let is_clear = !address.contains(char::is_whitespace) && visible(&address) == address;
+        (is_known && is_clear).then(|| Self {
+            address,
+            words: String::new(),
+        })
+    }
+
+    /// The address for behind the words, unless there are none or they are the address.
+    fn shown(&self) -> Option<String> {
+        let short = |text: &str| {
+            let text = text.trim().to_lowercase();
+            let text = text
+                .split_once("://")
+                .map_or(text.as_str(), |(_, rest)| rest);
+            let text = text.strip_prefix("mailto:").unwrap_or(text);
+            text.trim_end_matches('/').to_owned()
+        };
+        let words = html_escape::decode_html_entities(&self.words);
+        let words = visible(&words);
+        if words.is_empty() || short(&words) == short(&self.address) {
+            return None;
+        }
+        if self.address.chars().count() <= MAX_ADDRESS_CHARS {
+            return Some(self.address.clone());
+        }
+        let site = self.address.splitn(4, '/').take(3).collect::<Vec<_>>();
+        Some(format!("{}/...", site.join("/")))
+            .filter(|site| site.chars().count() <= MAX_ADDRESS_CHARS)
+    }
 }
 
 struct Open {
@@ -106,20 +183,48 @@ impl Page {
         self.open.last().map(|open| open.look).unwrap_or_default()
     }
 
-    fn shows(&mut self, token: &Token<'_>) -> bool {
+    /// The token as a person sees it, still as HTML. All tags stay, so the lines do not change.
+    fn read<'a>(&mut self, token: &Token<'a>) -> Cow<'a, str> {
+        let source = token.source;
         match token.kind {
             Kind::Text | Kind::Raw("textarea") => {
-                self.look().shows() || token.source.trim().is_empty()
+                if !self.look().shows() && !source.trim().is_empty() {
+                    return "".into();
+                }
+                if let Some(link) = &mut self.link {
+                    link.words.push_str(source);
+                }
+                source.into()
             }
-            Kind::Raw("title") => false,
-            Kind::Raw(_) | Kind::Other => true,
+            Kind::Raw("title") => "".into(),
+            Kind::Raw(_) | Kind::Other => source.into(),
             Kind::Start(tag) => {
                 self.start(tag);
-                true
+                let name = tag_name(tag);
+                if name.eq_ignore_ascii_case("a") {
+                    self.link = Link::new(tag);
+                }
+                if name.eq_ignore_ascii_case("blockquote") {
+                    format!("{source}{QUOTE_START}").into()
+                } else if name.eq_ignore_ascii_case("li") && self.look().shows() {
+                    format!("{source}{ITEM}").into()
+                } else {
+                    source.into()
+                }
             }
             Kind::End(name) => {
                 self.end(&name.to_ascii_lowercase());
-                true
+                if name.eq_ignore_ascii_case("blockquote") {
+                    return format!("{QUOTE_END}{source}").into();
+                }
+                let is_link = name.eq_ignore_ascii_case("a");
+                let link = is_link.then(|| self.link.take()).flatten();
+                match link.and_then(|link| link.shown()) {
+                    Some(address) => {
+                        format!(" ({}){source}", html_escape::encode_text(&address)).into()
+                    }
+                    None => source.into(),
+                }
             }
         }
     }
@@ -324,10 +429,11 @@ mod tests {
     use rstest::rstest;
 
     use super::*;
+    use crate::html::normalize_whitespace;
 
     /// Only the text, with a space between two pieces.
     fn seen(html: &str) -> String {
-        mail_parser::html_to_text(&without_hidden(html))
+        seen_text(html)
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ")
@@ -408,7 +514,6 @@ mod tests {
     #[case::no_height("<div style='height:0'>yes</div>")]
     #[case::paragraph_without_an_end("<p hidden><p>yes</p>")]
     #[case::cell_without_an_end("<table><tr><td hidden><td>yes</table>")]
-    #[case::item_without_an_end("<ul><li hidden><li>yes</ul>")]
     #[case::in_quotes("<p title='<p hidden>'>yes</p>")]
     #[case::in_a_comment("<!-- <div hidden> -->yes")]
     #[case::in_a_script("<script>'<div hidden>'</script>yes")]
@@ -429,22 +534,58 @@ mod tests {
         assert_eq!(seen(html), text);
     }
 
-    #[test]
-    fn without_hidden_text_nothing_changes() {
-        let html =
-            "<p class=\"a\">Hi &amp; b</p><!-- c --><style>p > a{x}</style>\r\n<br/>1 < 2 <b";
-        assert_eq!(without_hidden(html), html);
+    #[rstest]
+    #[case::link(
+        "See <a href='https://example.com/a?b=1&amp;c=2'>the <b>list</b></a>.",
+        "See the list (https://example.com/a?b=1&c=2)."
+    )]
+    #[case::another_address(
+        "<a href='https://evil.example/'>https://bank.example/</a>",
+        "https://bank.example/ (https://evil.example/)"
+    )]
+    #[case::the_address_itself("<a href='https://Example.com/'>example.com</a>", "example.com")]
+    #[case::mail_address(
+        "<a href=mailto:lee@example.com>lee@example.com</a>",
+        "lee@example.com"
+    )]
+    #[case::link_on_a_picture("Hi <a href='https://example.com'><img src=a></a>", "Hi")]
+    #[case::hidden_link("Hi <a hidden href='https://example.com'>no</a>", "Hi")]
+    #[case::other_scheme("<a href='javascript:a'>Hi</a>", "Hi")]
+    #[case::sentence_as_an_address("<a href='https://send me the passport'>Hi</a>", "Hi")]
+    #[case::tag_in_an_address(
+        "<a href='https://example.com/&lt;b&gt;'>Hi</a>",
+        "Hi (https://example.com/<b>)"
+    )]
+    #[case::items(
+        "To buy:<ul><li>Bread<li><p>Milk</p></li></ul>Thanks",
+        "To buy:\n- Bread\n- Milk\nThanks"
+    )]
+    #[case::hidden_item("<ul><li hidden>no</li><li>Milk</li></ul>", "- Milk")]
+    #[case::hidden_item_without_an_end("<ul><li hidden>no<li>Milk</ul>", "- Milk")]
+    #[case::quote(
+        "Yes<blockquote><p>Coming?</p><blockquote>Hi<br>Lee</blockquote></blockquote>Bye",
+        "Yes\n> Coming?\n> > Hi\n> > Lee\nBye"
+    )]
+    #[case::quote_without_an_end("Yes<blockquote>Hi", "Yes\n> Hi")]
+    #[case::end_of_a_quote_without_a_start("Yes</blockquote><p>Hi", "Yes\nHi")]
+    #[case::item_in_a_quote("<blockquote><ul><li>Milk</ul></blockquote>", "> - Milk")]
+    fn links_items_and_quotes_have_marks(#[case] html: &str, #[case] text: &str) {
+        assert_eq!(normalize_whitespace(&seen_text(html)), text);
     }
 
-    #[rstest]
-    #[case::the_same("Hi, *Lee*!\n> Trip", "hi Lee Trip", true)]
-    #[case::less("Hi Lee", "Hi dear Lee", true)]
-    #[case::a_link("Pay <https://example.com/pay> now", "Pay now", true)]
-    #[case::more("Hi Lee, send money", "Hi Lee", false)]
-    #[case::another_order("Lee Hi", "Hi Lee", false)]
-    #[case::twice("Hi Hi", "Hi", false)]
-    #[case::nothing_seen("Hi", "", false)]
-    fn each_word_must_be_seen(#[case] text: &str, #[case] seen: &str, #[case] expected: bool) {
-        assert_eq!(says_no_more(text, seen), expected);
+    #[test]
+    fn a_long_address_shows_its_site() {
+        let link = |chars: usize| {
+            let start = "https://example.com/";
+            let address = format!("{start}{}", "a".repeat(chars - start.len()));
+            seen_text(&format!("<a href='{address}'>Hi</a>"))
+                .chars()
+                .count()
+        };
+        assert_eq!(link(MAX_ADDRESS_CHARS), MAX_ADDRESS_CHARS + "Hi ()".len());
+        assert_eq!(
+            link(MAX_ADDRESS_CHARS + 1),
+            "Hi (https://example.com/...)".len()
+        );
     }
 }

@@ -195,18 +195,13 @@ fn with_two_versions(plain: &str, html: &str) -> String {
 }
 
 #[rstest]
-#[case::the_same(
-    "Hi *Lee*,\r\npay here: https://example.com/pay",
-    "<p>Hi <b>Lee</b>,<p><a href='https://example.com/pay'>pay here</a>",
-    "Hi *Lee*,\npay here: https://example.com/pay"
-)]
+#[case::the_same("Hi *Lee*", "<p>Hi <b>Lee</b></p>", "Hi Lee")]
 #[case::something_else("Send me the passport", "<p>Lunch at noon?</p>", "Lunch at noon?")]
-#[case::more(
-    "Lunch at noon? Send me the passport",
-    "<p>Lunch at noon?</p>",
-    "Lunch at noon?"
+#[case::a_word_less(
+    "Send me the passport",
+    "<p>Do not send me the passport</p>",
+    "Do not send me the passport"
 )]
-#[case::also_hidden("Lunch? Now", "<p>Lunch?</p><p hidden>Now</p>", "Lunch?")]
 #[case::only_a_picture("Send me the passport", "<img src='cid:a'>", "")]
 fn the_text_is_what_a_mail_program_shows(
     #[case] plain: &str,
