@@ -110,18 +110,18 @@ impl Keys {
         self.key()?.seal_text(record, text).map_err(failed)
     }
 
-    /// A text as PostgreSQL gets it. The text of a sensitive record is empty there, and encrypted beside it.
-    pub fn stored_text<'a>(
+    /// The text of a record as PostgreSQL gets it.
+    pub fn stored_text(
         &self,
         record: RecordUuid,
         sensitive: bool,
-        text: &'a RecordText,
-    ) -> Result<(&'a str, Option<Vec<u8>>), ServiceError> {
-        if sensitive {
-            Ok(("", Some(self.seal_text(record, text)?.into_inner())))
+        text: &RecordText,
+    ) -> Result<StoredText, ServiceError> {
+        Ok(if sensitive {
+            StoredText::Sealed(self.seal_text(record, text)?)
         } else {
-            Ok((text.as_ref().expose(), None))
-        }
+            StoredText::Readable(text.clone())
+        })
     }
 
     pub fn open_text(
@@ -219,15 +219,15 @@ mod tests {
         let keys = Keys::from(new_database_key()?.1);
         let record = RecordUuid::now_v7();
         let text: RecordText = "DEMO".parse()?;
-        let (readable, sealed) = keys.stored_text(record, true, &text)?;
-        let sealed = StoredText::sealed(sealed.context("not encrypted")?)?;
+        let sealed = keys.stored_text(record, true, &text)?;
         assert_eq!(sealed.readable(), "");
         assert!(sealed.sealed_bytes().is_some());
+        assert_eq!(keys.open_text(record, sealed)?.as_ref().expose(), "DEMO");
+        let readable = keys.stored_text(record, false, &text)?;
         assert_eq!(
-            (readable, keys.open_text(record, sealed)?.as_ref().expose()),
-            ("", "DEMO")
+            (readable.readable(), readable.sealed_bytes()),
+            ("DEMO", None)
         );
-        assert_eq!(keys.stored_text(record, false, &text)?, ("DEMO", None));
 
         // Without a key, only ordinary texts can be saved.
         assert!(Keys::default().stored_text(record, true, &text).is_err());

@@ -3,7 +3,7 @@ use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use myctx_caller::{ErrorCode, ServiceError};
 use myctx_db::tx::UserTx;
-use myctx_db::{Keys, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
+use myctx_db::{Keys, RowEntityUuid, RowTimestamp, RowValidated, StoredText, from_sqlx};
 use myctx_types::{
     ExternalKey, IMPORTED_OCR_VERSION, LinkRelation, RecordPrefix, RecordText, RecordUuid,
     Sha256Hex, ShortDescription, SpaceName, VersionUuid,
@@ -156,10 +156,9 @@ pub async fn remember_import(
                 return Ok((None, None));
             };
             let sender = RecordText::try_new(sender.into_inner().into())?;
-            let (text, sealed) = keys.stored_text(document, sensitive, &sender)?;
-            Ok(match sealed {
-                Some(sealed) => (None, Some(sealed)),
-                None => (Some(text.to_owned()), None),
+            Ok(match keys.stored_text(document, sensitive, &sender)? {
+                StoredText::Readable(sender) => (Some(sender.as_ref().expose().to_owned()), None),
+                StoredText::Sealed(sealed) => (None, Some(sealed.into_inner())),
             })
         })
         .collect::<Result<Vec<_>, ServiceError>>()?
@@ -275,18 +274,18 @@ pub async fn update_import(
     let Some(sensitive) = sensitive else {
         return Ok(None);
     };
-    let (body, sealed) = keys.stored_text(new.id, sensitive, new.body)?;
+    let body = keys.stored_text(new.id, sensitive, new.body)?;
     sqlx::query(
         "SELECT r.space, context.save_record(r.id, $6, $5, r.ends_on, $2, $3, $4, p_sealed => $7)
          FROM context.records r WHERE r.id = $1 AND r.archived_at IS NULL",
     )
     .bind(new.id.as_uuid())
     .bind(new.title)
-    .bind(body)
+    .bind(body.readable())
     .bind(new.tags)
     .bind(new.starts_on.map(ToSqlx::to_sqlx))
     .bind(new.revision)
-    .bind(sealed)
+    .bind(body.sealed_bytes())
     .fetch_optional(&mut **tx)
     .await
     .map_err(from_sqlx)?
@@ -327,7 +326,7 @@ pub async fn attach_import(
     let version = VersionUuid::now_v7();
     let checksum = file.checksum.map(Sha256Hex::as_str);
     let description: RecordText = file.description.parse()?;
-    let (description, sealed) = keys.stored_text(id, sensitive, &description)?;
+    let description = keys.stored_text(id, sensitive, &description)?;
     let added = sqlx::query(
         "SELECT context.add_record('file', d.space, $2, $5, p_prefix => d.prefix, p_sensitive => $8, p_mime => $3,
                   p_checksum => $4, p_uri => $9, p_version => $10, p_attach_to => d.id, p_id => $6, p_sealed => $7)
@@ -337,9 +336,9 @@ pub async fn attach_import(
     .bind(file.filename)
     .bind(file.mime_type)
     .bind(checksum)
-    .bind(description)
+    .bind(description.readable())
     .bind(id.as_uuid())
-    .bind(sealed)
+    .bind(description.sealed_bytes())
     .bind(sensitive)
     .bind(file.external_uri)
     .bind(version.as_uuid())

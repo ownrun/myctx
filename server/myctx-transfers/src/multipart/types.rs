@@ -10,8 +10,8 @@ use myctx_db::{RowEntityUuid, RowTimestamp, RowValidated, StoredText, from_sqlx}
 use myctx_records::files::place::UploadPlace;
 use myctx_secret::SecretText;
 use myctx_types::{
-    MultipartUploadStatus, RecordText, RecordUuid, Sha256Hex, StoreName, TokenHash, UploadUuid,
-    UserId, Username, VersionUuid,
+    MultipartUploadStatus, RecordUuid, Sha256Hex, StoreName, TokenHash, UploadUuid, UserId,
+    Username, VersionUuid,
 };
 use sqlx::types::Json;
 use sqlx::{PgConnection, Row as _};
