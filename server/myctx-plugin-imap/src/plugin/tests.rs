@@ -16,13 +16,13 @@ fn parse(
     raw: &[u8],
     files: Option<bool>,
     only_files: Option<&[usize]>,
-) -> Result<ParsedEmail, PluginError> {
-    Files::wished(&Wish {
+) -> Result<Mail, PluginError> {
+    let files = Files::wished(&Wish {
         files,
         only_files: only_files.map(<[usize]>::to_vec),
         ..Wish::default()
-    })?
-    .parse(raw, 1024)
+    })?;
+    Mail::of(&read(raw)?, &files, 1024)
 }
 
 #[test]
@@ -72,7 +72,6 @@ fn selective_attachment_indices_filtering_validation_and_backward_compat() -> Re
     let parsed_pdf_only = parse(raw_multi.as_bytes(), None, Some(&[2]))?;
     assert_eq!(parsed_pdf_only.attachments.len(), 1);
     assert_eq!(parsed_pdf_only.attachments[0].filename, "receipt.pdf");
-    assert!(!parsed_pdf_only.attachments[0].is_inline);
 
     // Duplicate & unordered indices deduplicate into deterministic MIME order
     let parsed_dedup = parse(raw_multi.as_bytes(), None, Some(&[2, 1, 2]))?;
@@ -123,6 +122,53 @@ fn selective_attachment_indices_filtering_validation_and_backward_compat() -> Re
     assert_eq!(parsed_compat_true.attachments.len(), 2);
     let parsed_compat_false = parse(raw_multi.as_bytes(), Some(false), None)?;
     assert!(parsed_compat_false.attachments.is_empty());
+    Ok(())
+}
+
+/// A person chooses files by their number in the preview.
+#[test]
+fn a_file_has_the_same_number_in_the_preview_and_the_import() -> Result<()> {
+    let part = |name: usize| {
+        let (kind, bytes) = match name % 3 {
+            0 => ("application/octet-stream", "TVqQAAMAAAA="),
+            _ => ("application/pdf", "JVBERi0xLjQKJSB0ZXN0Cg=="),
+        };
+        format!(
+            "--B\r\nContent-Type: {kind}; name=\"{name}\"\r\nContent-Transfer-Encoding: base64\r\n\r\n{bytes}\r\n"
+        )
+    };
+    let raw = format!(
+        "Content-Type: multipart/mixed; boundary=B\r\n\r\n--B\r\n\r\nHi\r\n{}--B--\r\n",
+        (0..25).map(part).collect::<String>()
+    );
+    let raw = raw.as_bytes();
+    let names = |only: Option<&[usize]>| -> Result<Vec<String>> {
+        let files = parse(raw, None, only)?.attachments;
+        Ok(files.into_iter().map(|file| file.filename).collect())
+    };
+    let shown: Vec<_> = list_files(&read(raw)?, 1024)
+        .into_iter()
+        .map(|file| (file.filename, file.importable, file.size_bytes))
+        .collect();
+    let expected: Vec<_> = (0..20)
+        .map(|name| match name % 3 {
+            0 => (name.to_string(), false, 8),
+            _ => (format!("{name}.pdf"), true, 16),
+        })
+        .collect();
+    assert_eq!(shown, expected);
+    // Only 20 have a number, and at most 10 are saved.
+    assert_eq!(names(Some(&[0, 1, 19]))?, ["1.pdf", "19.pdf"]);
+    let refused = parse(raw, None, Some(&[20])).map(|_| ());
+    assert!(
+        matches!(&refused, Err(PluginError::Invalid(text)) if text.contains("20 attachment(s)")),
+        "{refused:?}"
+    );
+    let ten =
+        ["1", "2", "4", "5", "7", "8", "10", "11", "13", "14"].map(|name| format!("{name}.pdf"));
+    assert_eq!(names(None)?, ten);
+    let all: Vec<usize> = (0..20).collect();
+    assert_eq!(names(Some(&all))?, ten);
     Ok(())
 }
 
@@ -240,16 +286,9 @@ impl ImapTransport for Folder {
                     .take(req.limit)
                     .map(|uid| ImapSearchHit {
                         uid,
-                        from: "Lee <lee@example.com>".to_owned(),
-                        to: "alice@example.com".to_owned(),
-                        subject: format!("Mail {uid}"),
-                        date: None,
-                        message_id: None,
-                        in_reply_to: None,
-                        references: Vec::new(),
+                        raw_headers: format!("Subject: Mail {uid}\r\n\r\n").into_bytes(),
                         size_bytes: 100,
                         unseen: false,
-                        has_attachments: false,
                     })
                     .collect(),
             })

@@ -1,14 +1,10 @@
 use std::sync::Arc;
 
 use anyhow::Context as _;
-use myctx_email::{
-    AttachmentSelection, ParseEmailWithSelectionError, ParsedEmail, parse_rfc5322,
-    parse_rfc5322_with_selection, parse_rfc5322_with_summary,
-};
+use myctx_email::{Email, MessageId};
 use myctx_plugin_api::{
-    Accounts, Asked, Connection, Draft, Failure, FileInfo, FindsNew, Found, ItemRef, Items, Login,
-    NewItem, News, Page, Plugin, PluginError, Preview, Query, Reason, Settings, Tested, Wish,
-    Wording,
+    Accounts, Asked, Connection, Draft, Failure, FindsNew, Found, ItemRef, Items, Login, NewItem,
+    News, Page, Plugin, PluginError, Preview, Query, Reason, Settings, Tested, Wish, Wording,
 };
 use myctx_types::{
     BoxFuture, ExternalKey, ImapFolder, ImapMessageFetchRef, ImapUid, ImapUidValidity, MailLogin,
@@ -19,14 +15,13 @@ use serde_json::{Map, Value};
 
 use crate::client::{ImapSearchRequest, ImapTransport};
 use crate::email::{
-    EmailSource, compute_external_key, keys_of_message, prepare_email_document,
-    prepare_email_document_for_import, prepare_email_thread_document_for_import,
+    EmailSource, Files, Mail, compute_external_key, keys_of_message, list_files,
+    prepare_email_document, prepare_email_document_for_import,
+    prepare_email_thread_document_for_import,
 };
 use crate::group::{Listed, MailItem, group_into_conversations};
 use crate::login::validate;
 use crate::settings::{ImapCursor, settings_of, validate_and_normalize};
-
-const MAX_ATTACHMENT_INDICES: usize = 64;
 
 static WORDING: Wording = Wording {
     paused: "The mailbox is paused. Turn it on in Settings before you open its mails.",
@@ -252,34 +247,26 @@ impl Items for MailPlugin {
                 .await?;
             let max_file_bytes = limits.max_file_bytes;
             let (parsed, files) = parse_apart(move || {
-                parse_rfc5322_with_summary(&fetched.raw_rfc822, false, max_file_bytes)
-                    .ok_or_else(unreadable)
+                let email = read(&fetched.raw_rfc822)?;
+                let parsed = Mail::of(&email, &Files::No, max_file_bytes)?;
+                Ok((parsed, list_files(&email, max_file_bytes)))
             })
             .await?;
             Ok(Preview {
                 key: ExternalKey::try_new(compute_external_key(connection.id, &parsed))
                     .context("the import key of a mail is wrong")?,
                 saved_keys: keys_of_message(connection.id, &parsed),
-                title: parsed.subject,
-                from: parsed.from_display,
-                to: (!parsed.to_display.is_empty()).then_some(parsed.to_display),
-                cc: parsed.cc_display,
-                reply_to: parsed.reply_to_display,
-                date: parsed.date,
-                message_id: parsed.message_id,
+                title: parsed.head.subject,
+                from: parsed.head.from_display,
+                to: Some(parsed.head.to_display).filter(|to| !to.is_empty()),
+                cc: parsed.head.cc_display,
+                reply_to: parsed.head.reply_to_display,
+                date: parsed.head.date,
+                message_id: parsed.head.message_id.map(MessageId::into_inner),
                 folder: Some(fetched.folder.as_part().map_err(ValidationError::from)?),
                 text: parsed.body_text,
                 text_of_file: false,
-                files: files
-                    .into_iter()
-                    .map(|file| FileInfo {
-                        filename: file.filename,
-                        mime_type: file.mime_type,
-                        size_bytes: file.size_bytes,
-                        importable: file.importable,
-                        is_inline: file.is_inline,
-                    })
-                    .collect(),
+                files,
                 document: None,
             })
         })
@@ -308,9 +295,10 @@ impl Items for MailPlugin {
                             &limits.allowed_private_hosts,
                         )
                         .await?;
-                    let parsed =
-                        parse_apart(move || files.parse(&fetched.raw_rfc822, max_file_bytes))
-                            .await?;
+                    let parsed = parse_apart(move || {
+                        Mail::of(&read(&fetched.raw_rfc822)?, &files, max_file_bytes)
+                    })
+                    .await?;
                     let draft = prepare_email_document_for_import(
                         source(connection, &login),
                         &fetched.folder,
@@ -346,13 +334,14 @@ impl Items for MailPlugin {
                         fetched
                             .into_iter()
                             .map(|message| {
-                                let parsed = files.parse(&message.raw_rfc822, max_file_bytes)?;
+                                let email = read(&message.raw_rfc822)?;
+                                let parsed = Mail::of(&email, &files, max_file_bytes)?;
                                 Ok((message.folder, message.uid, parsed))
                             })
                             .collect::<Result<Vec<_>, _>>()
                     })
                     .await?;
-                    messages.sort_by_key(|(_, uid, parsed)| (parsed.date, *uid));
+                    messages.sort_by_key(|(_, uid, parsed)| (parsed.head.date, *uid));
                     Ok(prepare_email_thread_document_for_import(
                         source(connection, &login),
                         &settings,
@@ -456,9 +445,7 @@ impl FindsNew for MailPlugin {
                         place: place_after(last_uid)?,
                         open: Box::new(move || {
                             let raw = message.raw_rfc822;
-                            let Some(parsed) =
-                                parse_rfc5322(&raw, settings.save_attachments, max_file_bytes)
-                            else {
+                            let Some(email) = Email::parse(&raw) else {
                                 tracing::warn!(
                                     %plugin_id,
                                     %folder,
@@ -468,6 +455,11 @@ impl FindsNew for MailPlugin {
                                 );
                                 return Ok(Found::Unreadable);
                             };
+                            let files = match settings.save_attachments {
+                                true => Files::All,
+                                false => Files::No,
+                            };
+                            let parsed = Mail::of(&email, &files, max_file_bytes)?;
                             let source = EmailSource {
                                 id: plugin_id,
                                 name: &name,
@@ -500,53 +492,9 @@ async fn parse_apart<T: Send + 'static>(
         .map_err(|err| anyhow::anyhow!("email parser task failed: {err}"))?
 }
 
-fn unreadable() -> PluginError {
-    PluginError::WrongFile("Unable to parse RFC 5322 email message.".to_owned())
-}
-
-/// The attachments that an import saves.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Files {
-    All,
-    No,
-    /// Sorted, without repeats.
-    Only(Vec<usize>),
-}
-
-impl Files {
-    fn wished(wish: &Wish) -> Result<Self, PluginError> {
-        match &wish.only_files {
-            Some(indices) if indices.len() > MAX_ATTACHMENT_INDICES => Err(PluginError::Invalid(
-                format!("Too many attachment_indices: maximum is {MAX_ATTACHMENT_INDICES}."),
-            )),
-            Some(indices) => {
-                let mut indices = indices.clone();
-                indices.sort_unstable();
-                indices.dedup();
-                Ok(Self::Only(indices))
-            }
-            None if wish.files.unwrap_or(true) => Ok(Self::All),
-            None => Ok(Self::No),
-        }
-    }
-
-    fn parse(&self, raw: &[u8], max_file_bytes: u64) -> Result<ParsedEmail, PluginError> {
-        let selection = match self {
-            Self::All => AttachmentSelection::All,
-            Self::No => AttachmentSelection::None,
-            Self::Only(indices) => AttachmentSelection::Indices(indices),
-        };
-        parse_rfc5322_with_selection(raw, selection, max_file_bytes)
-            .map(|(parsed, _)| parsed)
-            .map_err(|err| match err {
-                ParseEmailWithSelectionError::MalformedMessage => unreadable(),
-                ParseEmailWithSelectionError::InvalidAttachmentIndex { index, count } => {
-                    PluginError::Invalid(format!(
-                        "Invalid attachment index {index}: email has {count} attachment(s)."
-                    ))
-                }
-            })
-    }
+fn read(raw: &[u8]) -> Result<Email<'_>, PluginError> {
+    Email::parse(raw)
+        .ok_or_else(|| PluginError::WrongFile("Unable to parse RFC 5322 email message.".to_owned()))
 }
 
 #[cfg(test)]

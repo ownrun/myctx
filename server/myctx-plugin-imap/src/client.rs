@@ -8,9 +8,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use futures_util::TryStreamExt;
-use jiff::Timestamp;
 use jiff::civil::Date;
-use myctx_email::parse_rfc5322_header_preview;
 use myctx_net_guard::{ConnectError, Host, Port, connect_tcp};
 use myctx_plugin_api::{FIND_NEW_TIMEOUT, Failure, PluginError, Reason};
 use myctx_types::{
@@ -77,20 +75,13 @@ pub struct ImapSearchRequest {
     pub limit: usize,
 }
 
-/// Header-only preview for one message returned by `ImapTransport::search_messages`.
+/// One message with only its headers, returned by `ImapTransport::search_messages`.
 #[derive(Debug, Clone)]
 pub struct ImapSearchHit {
     pub uid: ImapUid,
-    pub from: String,
-    pub to: String,
-    pub subject: String,
-    pub date: Option<Timestamp>,
-    pub message_id: Option<String>,
-    pub in_reply_to: Option<String>,
-    pub references: Vec<String>,
+    pub raw_headers: Vec<u8>,
     pub size_bytes: u32,
     pub unseen: bool,
-    pub has_attachments: bool,
 }
 
 /// Result of an on-demand read-only IMAP search.
@@ -450,7 +441,7 @@ fn search_hits(fetches: &[async_imap::types::Fetch], wanted: &[ImapUid]) -> Vec<
         .iter()
         .filter_map(|f| {
             let uid = f.uid.and_then(ImapUid::new)?;
-            let preview = parse_rfc5322_header_preview(f.header()?);
+            let raw_headers = f.header()?.to_vec();
             if !wanted.contains(&uid) || !seen_uids.insert(uid) {
                 return None;
             }
@@ -459,16 +450,9 @@ fn search_hits(fetches: &[async_imap::types::Fetch], wanted: &[ImapUid]) -> Vec<
                 .any(|fl| matches!(fl, async_imap::types::Flag::Seen));
             Some(ImapSearchHit {
                 uid,
-                from: preview.from,
-                to: preview.to,
-                subject: preview.subject,
-                date: preview.date,
-                message_id: preview.message_id,
-                in_reply_to: preview.in_reply_to,
-                references: preview.references,
+                raw_headers,
                 size_bytes: f.size.unwrap_or(0),
                 unseen: !is_seen,
-                has_attachments: preview.has_attachments,
             })
         })
         .collect();
@@ -1891,11 +1875,13 @@ mod tests {
             uid_fetch_bounded_app(&mut session, &set, SEARCH_FIELDS, 2, 20, label, deadline)
                 .await?;
         let hits = search_hits(&headers, &uids);
+        let subject = |raw: &[u8]| myctx_email::Headers::parse(raw).subject;
         let listed: Vec<_> = hits
             .iter()
-            .map(|hit| (hit.uid.get(), hit.subject.as_str()))
+            .map(|hit| (hit.uid.get(), subject(&hit.raw_headers)))
             .collect();
-        assert_eq!(listed, [(2, "Hi"), (1, "Hi")]);
+        let hi = Some("Hi".to_owned());
+        assert_eq!(listed, [(2, hi.clone()), (1, hi)]);
 
         let groups = vec![(
             ImapFolder::try_new("INBOX")?,
