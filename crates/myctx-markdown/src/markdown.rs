@@ -2,9 +2,7 @@ use std::collections::HashMap;
 use std::iter::{self, Peekable};
 use std::ops::Range;
 
-use pulldown_cmark::{
-    CodeBlockKind, Event, HeadingLevel, LinkType, OffsetIter, Options, Parser, Tag,
-};
+use pulldown_cmark::{CodeBlockKind, Event, LinkType, OffsetIter, Options, Parser, Tag};
 
 use crate::links::{ConsoleLinks, LinkTarget, safe_link};
 use crate::web_addresses::mark_web_addresses;
@@ -29,18 +27,22 @@ pub enum InlineNode {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HeadingEntry {
-    pub id: String,
-    pub level: u8,
-    pub text: String,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum HeadingLevel {
+    H1 = 1,
+    H2,
+    H3,
+    H4,
+    H5,
+    H6,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BlockNode {
     Heading {
-        id: String,
-        level: u8,
+        /// Each one is different. A heading in a list or quote has none.
+        id: Option<String>,
+        level: HeadingLevel,
         inlines: Vec<InlineNode>,
     },
     Paragraph(Vec<InlineNode>),
@@ -61,15 +63,9 @@ pub enum BlockNode {
     },
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ParsedMarkdown {
-    pub blocks: Vec<BlockNode>,
-    pub headings: Vec<HeadingEntry>,
-}
-
 /// Reads a Markdown text into parts that are safe to show. HTML in it stays text, images become
 /// text, and a link that `console` and the rules for links do not allow leaves only its label.
-pub fn parse_markdown_with(text: &str, console: &ConsoleLinks) -> ParsedMarkdown {
+pub fn parse_markdown_with(text: &str, console: &ConsoleLinks) -> Vec<BlockNode> {
     let text = mark_web_addresses(text);
     let mut reader = Reader {
         text: &text,
@@ -77,21 +73,15 @@ pub fn parse_markdown_with(text: &str, console: &ConsoleLinks) -> ParsedMarkdown
             .into_offset_iter()
             .peekable(),
         console,
-        headings: Vec::new(),
         used_slugs: HashMap::new(),
     };
-    let blocks = reader.blocks(0);
-    ParsedMarkdown {
-        blocks,
-        headings: reader.headings,
-    }
+    reader.blocks(0)
 }
 
 struct Reader<'a> {
     text: &'a str,
     events: Peekable<OffsetIter<'a>>,
     console: &'a ConsoleLinks,
-    headings: Vec<HeadingEntry>,
     used_slugs: HashMap<String, usize>,
 }
 
@@ -168,24 +158,20 @@ impl Reader<'_> {
         Some(block)
     }
 
-    fn heading(&mut self, level: HeadingLevel, depth: usize) -> BlockNode {
-        let level = level as u8;
+    fn heading(&mut self, level: pulldown_cmark::HeadingLevel, depth: usize) -> BlockNode {
         let inlines = self.inlines_to_end(0);
-        let id = if depth == 0 {
-            let text = flatten_inline_text(&inlines);
-            let id = slugify_heading(&text, &mut self.used_slugs);
-            if level <= 3 {
-                self.headings.push(HeadingEntry {
-                    id: id.clone(),
-                    level,
-                    text,
-                });
-            }
-            id
-        } else {
-            String::new()
-        };
-        BlockNode::Heading { id, level, inlines }
+        BlockNode::Heading {
+            id: (depth == 0).then(|| slugify_heading(&plain_text(&inlines), &mut self.used_slugs)),
+            level: match level {
+                pulldown_cmark::HeadingLevel::H1 => HeadingLevel::H1,
+                pulldown_cmark::HeadingLevel::H2 => HeadingLevel::H2,
+                pulldown_cmark::HeadingLevel::H3 => HeadingLevel::H3,
+                pulldown_cmark::HeadingLevel::H4 => HeadingLevel::H4,
+                pulldown_cmark::HeadingLevel::H5 => HeadingLevel::H5,
+                pulldown_cmark::HeadingLevel::H6 => HeadingLevel::H6,
+            },
+            inlines,
+        }
     }
 
     fn code(&mut self, kind: &CodeBlockKind<'_>) -> BlockNode {
@@ -238,7 +224,7 @@ impl Reader<'_> {
                     Tag::Strong => out.push(InlineNode::Strong(children)),
                     Tag::Emphasis => out.push(InlineNode::Em(children)),
                     Tag::Strikethrough => out.push(InlineNode::Strike(children)),
-                    Tag::Image { .. } => match flatten_inline_text(&children).trim() {
+                    Tag::Image { .. } => match plain_text(&children).trim() {
                         "" => push_text(out, "[Image]"),
                         name => push_text(out, &format!("[Image: {name}]")),
                     },
@@ -277,7 +263,8 @@ impl Reader<'_> {
         });
     }
 
-    /// Skips the open part without recursion, and gives it as it was written.
+    /// Skips the open part without recursion, and gives it as it was written. Only a bare web address
+    /// in it has angle brackets now.
     fn skip_to_end(&mut self, range: Range<usize>) -> &str {
         let mut open = 1_usize;
         iter::from_fn(|| {
@@ -293,7 +280,8 @@ impl Reader<'_> {
     }
 }
 
-fn flatten_inline_text(nodes: &[InlineNode]) -> String {
+/// The text without its formatting.
+pub fn plain_text(nodes: &[InlineNode]) -> String {
     let mut out = String::new();
     nodes.iter().for_each(|node| match node {
         InlineNode::Text(s) | InlineNode::Code(s) => out.push_str(s),
@@ -301,7 +289,7 @@ fn flatten_inline_text(nodes: &[InlineNode]) -> String {
         InlineNode::Strong(children)
         | InlineNode::Em(children)
         | InlineNode::Strike(children)
-        | InlineNode::Link { children, .. } => out.push_str(&flatten_inline_text(children)),
+        | InlineNode::Link { children, .. } => out.push_str(&plain_text(children)),
     });
     out
 }
@@ -331,18 +319,26 @@ fn slugify_heading(text: &str, used: &mut HashMap<String, usize>) -> String {
     });
     let base = slug.trim_matches('-');
     let base = if base.is_empty() { "section" } else { base };
-    if let Some(count) = used.get_mut(base) {
-        *count += 1;
-        format!("{base}-{}", *count)
-    } else {
-        used.insert(base.to_string(), 1);
-        base.to_string()
-    }
+    // An ID with a number can also be the text of another heading, so each new one is looked up.
+    let mut number = used.get(base).copied().unwrap_or_default();
+    let id = iter::repeat_with(|| {
+        number += 1;
+        if number == 1 {
+            base.to_string()
+        } else {
+            format!("{base}-{number}")
+        }
+    })
+    .find(|id| !used.contains_key(id))
+    .unwrap_or_default();
+    used.insert(id.clone(), 1);
+    used.insert(base.to_string(), number);
+    id
 }
 
 #[cfg(test)]
 mod tests {
-    use url::{Host, Origin};
+    use url::{Host, Origin, Url};
 
     use super::*;
 
@@ -367,13 +363,12 @@ mod tests {
         safe_link(raw, &console(only_space))
     }
 
-    fn parse_markdown(src: &str) -> ParsedMarkdown {
+    fn parse_markdown(src: &str) -> Vec<BlockNode> {
         parse_markdown_with(src, &console(only_space))
     }
 
     fn parse_inlines(src: &str) -> Vec<InlineNode> {
         parse_markdown(src)
-            .blocks
             .into_iter()
             .flat_map(|block| match block {
                 BlockNode::Paragraph(inlines) => inlines,
@@ -390,14 +385,24 @@ mod tests {
         BlockNode::Paragraph(inlines)
     }
 
+    fn ids(blocks: &[BlockNode]) -> Vec<&str> {
+        blocks
+            .iter()
+            .filter_map(|block| match block {
+                BlockNode::Heading { id, .. } => id.as_deref(),
+                _ => None,
+            })
+            .collect()
+    }
+
     fn hrefs(nodes: &[InlineNode]) -> Vec<&str> {
         nodes
             .iter()
             .flat_map(|node| match node {
-                InlineNode::Link {
-                    target: LinkTarget::Page(href) | LinkTarget::External(href),
-                    ..
-                } => vec![href.as_str()],
+                InlineNode::Link { target, .. } => vec![match target {
+                    LinkTarget::Page(href) => href.as_str(),
+                    LinkTarget::External(url) => url.as_str(),
+                }],
                 InlineNode::Strong(children)
                 | InlineNode::Em(children)
                 | InlineNode::Strike(children) => hrefs(children),
@@ -425,23 +430,22 @@ let x = 1;
 ```
 ";
         let parsed = parse_markdown(md);
-        assert_eq!(parsed.headings.len(), 1);
-        assert_eq!(parsed.headings[0].id, "overview");
-        assert_eq!(parsed.blocks.len(), 5);
+        assert_eq!(ids(&parsed), ["overview"]);
+        assert_eq!(parsed.len(), 5);
         assert!(matches!(
-            parsed.blocks[0],
-            BlockNode::Heading { level: 1, .. }
+            parsed[0],
+            BlockNode::Heading {
+                level: HeadingLevel::H1,
+                ..
+            }
         ));
-        assert!(matches!(
-            parsed.blocks[2],
-            BlockNode::List { start: None, .. }
-        ));
-        assert!(matches!(parsed.blocks[3], BlockNode::Table { .. }));
-        assert!(matches!(parsed.blocks[4], BlockNode::Code { .. }));
+        assert!(matches!(parsed[2], BlockNode::List { start: None, .. }));
+        assert!(matches!(parsed[3], BlockNode::Table { .. }));
+        assert!(matches!(parsed[4], BlockNode::Code { .. }));
     }
 
     #[test]
-    fn sanitizes_unsafe_links_and_strips_draft_tokens() {
+    fn sanitizes_unsafe_links_and_strips_draft_tokens() -> anyhow::Result<()> {
         assert!(sanitize_link("javascript:alert(1)").is_none());
         assert!(sanitize_link("data:text/html,<script>").is_none());
         assert!(sanitize_link("//evil.example/path").is_none());
@@ -450,7 +454,9 @@ let x = 1;
         let ext = sanitize_link("https://example.com/docs");
         assert_eq!(
             ext,
-            Some(LinkTarget::External("https://example.com/docs".to_string()))
+            Some(LinkTarget::External(Url::parse(
+                "https://example.com/docs"
+            )?))
         );
 
         let internal = sanitize_link("/?space=family&draft=ignored");
@@ -458,6 +464,7 @@ let x = 1;
             internal,
             Some(LinkTarget::Page("/?space=family".to_string()))
         );
+        Ok(())
     }
 
     #[test]
@@ -487,16 +494,7 @@ let x = 1;
         let auto = parse_inlines(
             "Visit https://example.com/help. Or <mailto:alice@example.com> and [docs](<https://example.com/a(1)>).",
         );
-        let links: Vec<&str> = auto
-            .iter()
-            .filter_map(|n| match n {
-                InlineNode::Link {
-                    target: LinkTarget::Page(href) | LinkTarget::External(href),
-                    ..
-                } => Some(href.as_str()),
-                _ => None,
-            })
-            .collect();
+        let links = hrefs(&auto);
         assert_eq!(
             links,
             vec![
@@ -507,13 +505,13 @@ let x = 1;
         );
 
         let tbl = parse_markdown("| Expr | Note |\n| --- | --- |\n| a \\| b |\n");
-        let Some(BlockNode::Table { headers, rows }) = tbl.blocks.first() else {
+        let Some(BlockNode::Table { headers, rows }) = tbl.first() else {
             anyhow::bail!("expected leading table block");
         };
         assert_eq!(headers.len(), 2);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].len(), 2);
-        assert_eq!(flatten_inline_text(&rows[0][0]), "a | b");
+        assert_eq!(plain_text(&rows[0][0]), "a | b");
         assert!(rows[0][1].is_empty());
         Ok(())
     }
@@ -532,18 +530,15 @@ let x = 1;
             .map(|n| format!("## Day {n}\n\nA quiet garden path, and a \u{e9}clair for tea.\n\n"))
             .collect();
         let parsed = parse_markdown(&text);
-        assert_eq!(parsed.blocks.len(), 40_000);
-        assert_eq!(
-            parsed.headings.last().map(|h| h.id.as_str()),
-            Some("day-19999")
-        );
+        assert_eq!(parsed.len(), 40_000);
+        assert_eq!(ids(&parsed).last(), Some(&"day-19999"));
     }
 
     #[test]
     fn bounds_block_and_inline_nesting_depth_and_dos_scan_budget() {
         let deep_quote = format!("{}Leaf", "> ".repeat(20));
         let parsed_quote = parse_markdown(&deep_quote);
-        assert!(!parsed_quote.blocks.is_empty());
+        assert!(!parsed_quote.is_empty());
 
         // Pathological unclosed emphasis delimiters should finish quickly under InlineScanState budget.
         let unclosed = "*a ".repeat(2000);
@@ -578,25 +573,18 @@ print(1)
 ## ???
 ";
         let parsed = parse_markdown(md);
+        assert!(parsed.iter().any(|b| matches!(b, BlockNode::Blockquote(_))));
         assert!(
             parsed
-                .blocks
-                .iter()
-                .any(|b| matches!(b, BlockNode::Blockquote(_)))
-        );
-        assert!(
-            parsed
-                .blocks
                 .iter()
                 .any(|b| matches!(b, BlockNode::List { start: Some(1), .. }))
         );
-        assert!(parsed.blocks.iter().any(|b| matches!(b, BlockNode::Hr)));
-        assert!(parsed.blocks.iter().any(|b| matches!(
+        assert!(parsed.iter().any(|b| matches!(b, BlockNode::Hr)));
+        assert!(parsed.iter().any(|b| matches!(
             b,
             BlockNode::Code { lang, code } if lang == "python" && code.contains("print(1)")
         )));
-        let ids: Vec<&str> = parsed.headings.iter().map(|h| h.id.as_str()).collect();
-        assert_eq!(ids, vec!["summary", "summary-2", "section"]);
+        assert_eq!(ids(&parsed), ["summary", "summary-2", "section"]);
     }
 
     #[test]
@@ -622,7 +610,7 @@ print(1)
             &console(only_docs),
         );
         assert!(matches!(
-            parsed.blocks.first(),
+            parsed.first(),
             Some(BlockNode::Paragraph(inlines))
                 if inlines.iter().any(|n| matches!(
                     n,
@@ -660,9 +648,13 @@ print(1)
             "[label][]\n\n[label]: data:text/html,x",
             "[label]\n\n[label]: //evil.example",
             "[label][ref]\n\n[ref]: https://console.example.com/?draft=secret",
+            "[label](https://console.example.com/&#97;pi/plugins/draft/tok)",
+            "[label](https://console.example.com/docs/1?draft&#61;secret)",
         ]
         .into_iter()
         .for_each(|source| assert_eq!(parse_inlines(source), [text("label")], "{source}"));
+        let own = "https://console.example.com/api/plugins/draft/tok";
+        assert_eq!(parse_inlines(own), [text(own)]);
         assert_eq!(
             parse_inlines("<javascript:alert(1)>"),
             [text("javascript:alert(1)")]
@@ -680,6 +672,12 @@ print(1)
             "/API/plugins/Draft/tok",
             "/docs/1?foo=1&draft=secret",
             "/docs/1?foo=1&DRAFT%3Dsecret",
+            "/docs/1?dr%61ft=secret",
+            "/api/plugins/%64raft/tok",
+            "/%61pi%2Fplugins/draft/tok",
+            "//api//plugins/draft/tok",
+            "//?draft=secret",
+            "/login?return_to=%2F%3Fdraft%3Dsecret",
         ];
         blocked
             .into_iter()
@@ -705,16 +703,35 @@ print(1)
         ]
         .into_iter()
         .for_each(|link| {
-            let external = LinkTarget::External(link.to_string());
-            assert_eq!(sanitize_link(link), Some(external));
+            let target = sanitize_link(link);
+            assert!(
+                matches!(&target, Some(LinkTarget::External(url)) if url.as_str() == link),
+                "{target:?}"
+            );
         });
+    }
+
+    #[test]
+    fn each_heading_has_an_id_of_its_own_and_only_outside_of_lists_and_quotes() {
+        ["# a\n# a\n# a 2\n# a", "# a 2\n# a\n# a\n# a"]
+            .into_iter()
+            .zip([["a", "a-2", "a-2-2", "a-3"], ["a-2", "a", "a-3", "a-4"]])
+            .for_each(|(source, expected)| assert_eq!(ids(&parse_markdown(source)), expected));
+        assert_eq!(ids(&parse_markdown("- # a\n\n# a")), ["a"]);
+        assert_eq!(
+            parse_markdown("> # a"),
+            [BlockNode::Blockquote(vec![BlockNode::Heading {
+                id: None,
+                level: HeadingLevel::H1,
+                inlines: vec![text("a")],
+            }])]
+        );
     }
 
     #[test]
     fn html_stays_text() {
         assert_eq!(
-            parse_markdown("<script>alert(1)</script>\n\nA <b onclick=\"x\">word</b> &lt;i&gt;")
-                .blocks,
+            parse_markdown("<script>alert(1)</script>\n\nA <b onclick=\"x\">word</b> &lt;i&gt;"),
             [
                 paragraph(vec![text("<script>alert(1)</script>\n")]),
                 paragraph(vec![text("A <b onclick=\"x\">word</b> <i>")]),
@@ -723,7 +740,7 @@ print(1)
     }
 
     #[test]
-    fn bare_web_addresses_become_links() {
+    fn bare_web_addresses_become_links() -> anyhow::Result<()> {
         [
             ("https://example.com", "https://example.com/"),
             (
@@ -756,11 +773,11 @@ print(1)
         .for_each(|(source, href)| assert_eq!(hrefs(&parse_inlines(source)), [href], "{source}"));
 
         assert_eq!(
-            parse_markdown("|https://example.com/a|b|\n|-|-|\n").blocks,
+            parse_markdown("|https://example.com/a|b|\n|-|-|\n"),
             [BlockNode::Table {
                 headers: vec![
                     vec![InlineNode::Link {
-                        target: LinkTarget::External("https://example.com/a".to_string()),
+                        target: LinkTarget::External(Url::parse("https://example.com/a")?),
                         children: vec![text("https://example.com/a")],
                     }],
                     vec![text("b")],
@@ -768,12 +785,13 @@ print(1)
                 rows: Vec::new(),
             }]
         );
+        Ok(())
     }
 
     #[test]
-    fn web_addresses_stay_as_they_are_in_code_images_and_links() {
+    fn web_addresses_stay_as_they_are_in_code_images_and_links() -> anyhow::Result<()> {
         assert_eq!(
-            parse_markdown("```\nhttps://example.com\n```\n\n    https://example.com").blocks,
+            parse_markdown("```\nhttps://example.com\n```\n\n    https://example.com"),
             [
                 BlockNode::Code {
                     lang: String::new(),
@@ -794,9 +812,15 @@ print(1)
             [text("[Image: https://example.com]")]
         );
         assert_eq!(
+            parse_inlines(
+                "![Map][a] <img src=\"https://example.com/a.png\">\n\n[a]: https://example.com/a.png"
+            ),
+            [text("[Image: Map] <img src=\"https://example.com/a.png\">")]
+        );
+        assert_eq!(
             parse_inlines("[**https://example.com/a**](https://example.com/b)"),
             [InlineNode::Link {
-                target: LinkTarget::External("https://example.com/b".to_string()),
+                target: LinkTarget::External(Url::parse("https://example.com/b")?),
                 children: vec![InlineNode::Strong(vec![text("https://example.com/a")])],
             }]
         );
@@ -804,13 +828,14 @@ print(1)
             .into_iter()
             .for_each(|source| assert_eq!(hrefs(&parse_inlines(source)), [""; 0], "{source}"));
         assert_eq!(parse_inlines(r"\https://a"), [text(r"\https://a")]);
+        Ok(())
     }
 
     #[test]
     fn lists_keep_their_first_number_and_the_blocks_of_an_item() {
         let source = "3. One\n   ```sh\n   a\n     b\n   ```\n   More\n4. Two\n\n   Rest";
         assert_eq!(
-            parse_markdown(source).blocks,
+            parse_markdown(source),
             [BlockNode::List {
                 start: Some(3),
                 items: vec![
@@ -851,19 +876,19 @@ print(1)
         let list: String = (0..12)
             .map(|level| format!("{}- level {level}\n", "  ".repeat(level)))
             .collect();
-        let blocks = parse_markdown(&format!("{list}\nafter")).blocks;
+        let blocks = parse_markdown(&format!("{list}\nafter"));
         assert_eq!(depth_of(&blocks), MAX_NESTING_DEPTH);
         assert!(format!("{blocks:?}").contains("- level 11"));
         assert_eq!(blocks.last(), Some(&paragraph(vec![text("after")])));
 
-        let quotes = parse_markdown(&format!("{}leaf", "> ".repeat(100_000))).blocks;
+        let quotes = parse_markdown(&format!("{}leaf", "> ".repeat(100_000)));
         assert_eq!(depth_of(&quotes), MAX_NESTING_DEPTH);
 
         let stars = format!("{}leaf{} after", "*a ".repeat(20), " b*".repeat(20));
         let inlines = parse_inlines(&stars);
         assert_eq!(inlines.last(), Some(&text(" after")));
         assert_eq!(
-            flatten_inline_text(&inlines).matches('*').count(),
+            plain_text(&inlines).matches('*').count(),
             2 * (20 - MAX_NESTING_DEPTH)
         );
     }

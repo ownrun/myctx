@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use leptos::ev;
 use leptos::prelude::*;
 use myctx_markdown::{
-    BlockNode, ConsoleLinks, InlineNode, LinkTarget, ParsedMarkdown, parse_markdown_with,
+    BlockNode, ConsoleLinks, HeadingLevel, InlineNode, LinkTarget, parse_markdown_with,
 };
 use url::{Origin, Url};
 
@@ -13,7 +13,7 @@ use crate::ui::hooks::consume_spa_click;
 use crate::ui::icon::{Icon, IconName, IconSize};
 
 /// Reads a text with the rules for links to this console.
-pub(crate) fn read_markdown(text: &str) -> ParsedMarkdown {
+pub(crate) fn read_markdown(text: &str) -> Vec<BlockNode> {
     let origin = web_sys::window()
         .and_then(|window| window.location().origin().ok())
         .and_then(|address| Url::parse(&address).ok())
@@ -51,17 +51,17 @@ pub fn MarkdownBodyView(
     view! {
         <div class="md-body">
             {move || {
-                let parsed = read_markdown(&source.get());
+                let blocks = read_markdown(&source.get());
                 if collapsible {
                     render_collapsible_blocks(
-                        parsed.blocks,
+                        blocks,
                         on_navigate_href,
                         collapsed_sig,
                         toggle_cb,
                     )
                 } else {
                     render_blocks(
-                        parsed.blocks,
+                        blocks,
                         on_navigate_href,
                     )
                 }
@@ -74,7 +74,7 @@ enum MarkdownSection {
     Loose(BlockNode),
     Collapsible {
         id: String,
-        level: u8,
+        level: HeadingLevel,
         inlines: Vec<InlineNode>,
         children: Vec<MarkdownSection>,
     },
@@ -84,30 +84,32 @@ fn group_collapsible_sections(blocks: Vec<BlockNode>) -> Vec<MarkdownSection> {
     let mut sections: Vec<MarkdownSection> = Vec::new();
     blocks.into_iter().for_each(|block| match block {
         BlockNode::Heading {
-            id,
-            level: 2,
+            id: Some(id),
+            level: HeadingLevel::H2,
             inlines,
         } => {
             sections.push(MarkdownSection::Collapsible {
                 id,
-                level: 2,
+                level: HeadingLevel::H2,
                 inlines,
                 children: Vec::new(),
             });
         }
         BlockNode::Heading {
-            id,
-            level: 3,
+            id: Some(id),
+            level: HeadingLevel::H3,
             inlines,
         } => {
             let sub = MarkdownSection::Collapsible {
                 id,
-                level: 3,
+                level: HeadingLevel::H3,
                 inlines,
                 children: Vec::new(),
             };
             if let Some(MarkdownSection::Collapsible {
-                level: 2, children, ..
+                level: HeadingLevel::H2,
+                children,
+                ..
             }) = sections.last_mut()
             {
                 children.push(sub);
@@ -116,23 +118,18 @@ fn group_collapsible_sections(blocks: Vec<BlockNode>) -> Vec<MarkdownSection> {
             }
         }
         BlockNode::Heading {
-            id,
-            level: 1,
-            inlines,
-        } => {
-            sections.push(MarkdownSection::Loose(BlockNode::Heading {
-                id,
-                level: 1,
-                inlines,
-            }));
-        }
+            level: HeadingLevel::H1,
+            ..
+        } => sections.push(MarkdownSection::Loose(block)),
         other => {
             if let Some(MarkdownSection::Collapsible {
-                level: 2, children, ..
+                level: HeadingLevel::H2,
+                children,
+                ..
             }) = sections.last_mut()
             {
                 if let Some(MarkdownSection::Collapsible {
-                    level: 3,
+                    level: HeadingLevel::H3,
                     children: sub_children,
                     ..
                 }) = children.last_mut()
@@ -207,7 +204,7 @@ fn render_collapsible_sections(
                         </span>
                     </button>
                 };
-                let heading_tag = if level == 2 {
+                let heading_tag = if level == HeadingLevel::H2 {
                     view! {
                         <h2 id=id class="md-h2 md-section-heading md-heading-collapsible">
                             {toggle_btn}
@@ -266,14 +263,13 @@ fn render_block(block: BlockNode, on_navigate_href: Callback<String>) -> AnyView
     match block {
         BlockNode::Heading { id, level, inlines } => {
             let children = render_inlines(inlines, on_navigate_href);
-            let id_attr = (!id.is_empty()).then_some(id);
             match level {
-                1 => view! { <h1 id=id_attr class="md-h1">{children}</h1> }.into_any(),
-                2 => view! { <h2 id=id_attr class="md-h2">{children}</h2> }.into_any(),
-                3 => view! { <h3 id=id_attr class="md-h3">{children}</h3> }.into_any(),
-                4 => view! { <h4 id=id_attr class="md-h4">{children}</h4> }.into_any(),
-                5 => view! { <h5 id=id_attr class="md-h5">{children}</h5> }.into_any(),
-                _ => view! { <h6 id=id_attr class="md-h6">{children}</h6> }.into_any(),
+                HeadingLevel::H1 => view! { <h1 id=id class="md-h1">{children}</h1> }.into_any(),
+                HeadingLevel::H2 => view! { <h2 id=id class="md-h2">{children}</h2> }.into_any(),
+                HeadingLevel::H3 => view! { <h3 id=id class="md-h3">{children}</h3> }.into_any(),
+                HeadingLevel::H4 => view! { <h4 id=id class="md-h4">{children}</h4> }.into_any(),
+                HeadingLevel::H5 => view! { <h5 id=id class="md-h5">{children}</h5> }.into_any(),
+                HeadingLevel::H6 => view! { <h6 id=id class="md-h6">{children}</h6> }.into_any(),
             }
         }
         BlockNode::Paragraph(inlines) => view! {
@@ -377,10 +373,10 @@ fn render_inlines(inlines: Vec<InlineNode>, on_navigate_href: Callback<String>) 
             }
             .into_any(),
             InlineNode::Link {
-                target: LinkTarget::External(href),
+                target: LinkTarget::External(url),
                 children,
             } => view! {
-                <a href=href class="md-link" target="_blank" rel="noopener noreferrer">
+                <a href=String::from(url) class="md-link" target="_blank" rel="noopener noreferrer">
                     {render_inlines(children, on_navigate_href)}
                 </a>
             }
@@ -435,7 +431,7 @@ mod tests {
                     children: vec![InlineNode::Text("Old files".to_string())],
                 };
                 assert_eq!(
-                    parse_markdown_with(&text, &console).blocks,
+                    parse_markdown_with(&text, &console),
                     [BlockNode::Paragraph(vec![link])]
                 );
             });
@@ -444,26 +440,29 @@ mod tests {
 
     #[test]
     fn groups_h2_and_nested_h3_blocks_into_collapsible_sections() -> anyhow::Result<()> {
-        let parsed = parse_markdown_with(
+        let blocks = parse_markdown_with(
             "Intro paragraph\n\n## Section A\n\nBody A\n\n### Sub A1\n\nBody A1\n\n## Section B\n\nBody B\n",
             &console()?,
         );
-        let sections = group_collapsible_sections(parsed.blocks);
+        let sections = group_collapsible_sections(blocks);
         assert_eq!(sections.len(), 3);
         assert!(matches!(sections[0], MarkdownSection::Loose(_)));
         assert!(matches!(
             &sections[1],
             MarkdownSection::Collapsible {
-                level: 2,
+                level: HeadingLevel::H2,
                 children,
                 ..
             } if children.len() == 2
                 && matches!(children[0], MarkdownSection::Loose(_))
-                && matches!(children[1], MarkdownSection::Collapsible { level: 3, .. })
+                && matches!(children[1], MarkdownSection::Collapsible { level: HeadingLevel::H3, .. })
         ));
         assert!(matches!(
             sections[2],
-            MarkdownSection::Collapsible { level: 2, .. }
+            MarkdownSection::Collapsible {
+                level: HeadingLevel::H2,
+                ..
+            }
         ));
         Ok(())
     }

@@ -1,4 +1,5 @@
-use url::{Origin, Url};
+use percent_encoding::percent_decode_str;
+use url::{Origin, Position, Url};
 
 /// What only the console knows about links to itself.
 #[derive(Debug)]
@@ -14,7 +15,7 @@ pub enum LinkTarget {
     /// A page of this console, as `/?...`.
     Page(String),
     /// A website or a mail address.
-    External(String),
+    External(Url),
 }
 
 /// All rules for links. Only `https:`, `http:`, `mailto:` and pages of the console (`/?...`) are
@@ -40,22 +41,19 @@ pub(crate) fn safe_link(raw: &str, console: &ConsoleLinks) -> Option<LinkTarget>
         return None;
     }
     if own {
-        let query = url.query().unwrap_or_default();
         if url.path() == "/" {
-            return (console.page)(query)
+            return (console.page)(url.query().unwrap_or_default())
                 .filter(|href| href.starts_with("/?"))
                 .map(LinkTarget::Page);
         }
-        let query = query.to_ascii_lowercase();
-        if url
-            .path()
-            .to_ascii_lowercase()
-            .starts_with("/api/plugins/draft")
-            || query.contains("draft=")
-            || query.contains("draft%3d")
-        {
+        // A proxy can decode the path and remove double slashes before our server sees it.
+        let address = percent_decode_str(&url[Position::BeforePath..Position::AfterQuery])
+            .decode_utf8_lossy()
+            .to_ascii_lowercase();
+        let parts: Vec<&str> = address.split('/').filter(|part| !part.is_empty()).collect();
+        if address.contains("draft=") || parts.join("/").contains("api/plugins/draft") {
             return None;
         }
     }
-    Some(LinkTarget::External(url.into()))
+    Some(LinkTarget::External(url))
 }

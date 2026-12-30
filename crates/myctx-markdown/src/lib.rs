@@ -14,4 +14,4 @@ mod markdown;
 mod web_addresses;
 
 pub use links::{ConsoleLinks, LinkTarget};
-pub use markdown::{BlockNode, HeadingEntry, InlineNode, ParsedMarkdown, parse_markdown_with};
+pub use markdown::{BlockNode, HeadingLevel, InlineNode, parse_markdown_with, plain_text};

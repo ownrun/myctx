@@ -3242,6 +3242,7 @@ name = "myctx-markdown"
 version = "0.2.0"
 dependencies = [
  "anyhow",
+ "percent-encoding",
  "pulldown-cmark",
  "url",
 ]

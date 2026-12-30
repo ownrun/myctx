@@ -1,4 +1,4 @@
-use myctx_markdown::HeadingEntry;
+use myctx_markdown::{BlockNode, HeadingLevel, InlineNode};
 use myctx_types::{PluginPrefix, RecordKind, RecordUuid, UserId};
 use uuid::Uuid;
 
@@ -41,21 +41,45 @@ fn formats_version_conflict_and_archived_conflict_messages() {
 }
 
 #[test]
+fn the_table_of_contents_has_three_levels_and_no_headings_from_quotes() {
+    let heading = |id: Option<&str>, level| BlockNode::Heading {
+        id: id.map(str::to_string),
+        level,
+        inlines: vec![InlineNode::Strong(vec![InlineNode::Text(
+            "Part".to_string(),
+        )])],
+    };
+    let toc = table_of_contents(vec![
+        heading(Some("part"), HeadingLevel::H3),
+        heading(Some("part-2"), HeadingLevel::H4),
+        BlockNode::Blockquote(vec![heading(None, HeadingLevel::H1)]),
+    ]);
+    assert_eq!(
+        toc,
+        [HeadingEntry {
+            id: "part".to_string(),
+            level: HeadingLevel::H3,
+            text: "Part".to_string(),
+        }]
+    );
+}
+
+#[test]
 fn builds_heading_ancestors_for_nested_h3_headings() {
     let headings = vec![
         HeadingEntry {
             id: "sec-a".to_string(),
-            level: 2,
+            level: HeadingLevel::H2,
             text: "Section A".to_string(),
         },
         HeadingEntry {
             id: "sub-a1".to_string(),
-            level: 3,
+            level: HeadingLevel::H3,
             text: "Sub A1".to_string(),
         },
         HeadingEntry {
             id: "sec-b".to_string(),
-            level: 2,
+            level: HeadingLevel::H2,
             text: "Section B".to_string(),
         },
     ];
