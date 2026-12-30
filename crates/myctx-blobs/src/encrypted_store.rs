@@ -11,7 +11,7 @@ use crate::crypto::VerifiedBlobReport;
 use crate::key_files::{KeyEnvelopeBackend as _, KeyStoreError, OpenStoreError};
 use crate::local_encrypted_store::LocalEncryptedBlobStore;
 use crate::options::{EncryptedStoreOptions, EncryptionOptions};
-use crate::s3_store::S3EncryptedBlobStore;
+use crate::s3_encrypted_store::S3EncryptedBlobStore;
 
 /// Unified handle over any application-encrypted (`LCB2` + `age 0.13` PQ) blob store backend.
 #[derive(Clone, Debug)]

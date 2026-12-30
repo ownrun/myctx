@@ -8,11 +8,12 @@ use myctx_types::StoreName;
 use myctx_types::blob::{BlobError, BlobPutResult, BlobRef, BoxFuture};
 use tokio::io::AsyncRead;
 
-use crate::blob_store::{BlobRangeStream, BlobStore, LocalPlaintextBlobStore};
+use crate::blob_store::{BlobRangeStream, BlobStore};
 use crate::encrypted_store::EncryptedStore;
 use crate::key_files::OpenStoreError;
+use crate::local_plaintext_store::LocalPlaintextBlobStore;
 use crate::options::{EncryptedStoreOptions, RecipientPolicy, StoreOptions};
-use crate::s3_store::S3EncryptedBlobStore;
+use crate::s3_encrypted_store::S3EncryptedBlobStore;
 use crate::safe_fs::{OverlapError, validate_local_store_dirfd_overlaps};
 
 /// Concrete backend entry managed by [`StoreRegistry`].

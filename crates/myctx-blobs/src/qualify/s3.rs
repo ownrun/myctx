@@ -3,9 +3,8 @@ use bytes::Bytes;
 use http::StatusCode;
 use myctx_types::blob::LCB2_FULL_RECORD_BYTES;
 
-use super::client::S3Client;
-use super::types::PutCondition;
 use crate::options::{S3Connection, S3Credentials};
+use crate::s3::{PutCondition, S3Client};
 
 /// Result of [`run_s3_provider_qualification`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
