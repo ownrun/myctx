@@ -3,8 +3,7 @@ use std::collections::BTreeSet;
 use leptos::ev;
 use leptos::prelude::*;
 use myctx_markdown::{
-    BlockNode, ConsoleLinks, HeadingLevel, InlineNode, Limits, LinkTarget, parse_markdown,
-    plain_text,
+    BlockNode, ConsoleLinks, HeadingLevel, InlineNode, LinkTarget, parse_markdown, plain_text,
 };
 use url::{Origin, Url};
 
@@ -23,7 +22,7 @@ pub(crate) fn read_markdown(text: &str) -> Vec<BlockNode> {
         origin,
         page: ConsoleRoute::canonicalize_search,
     };
-    parse_markdown(text, &console, Limits::default())
+    parse_markdown(text, &console)
 }
 
 /// Reads a text for a place that shows no links.
@@ -32,7 +31,7 @@ pub(crate) fn read_without_links(text: &str) -> Vec<BlockNode> {
         origin: Origin::new_opaque(),
         page: |_| None,
     };
-    parse_markdown(text, &console, Limits::default())
+    parse_markdown(text, &console)
 }
 
 /// The start of a Markdown text as one line, for lists.
@@ -486,7 +485,7 @@ mod tests {
         let console = console()?;
         let is_text = |text: &str| {
             matches!(
-                parse_markdown(text, &console, Limits::default()).as_slice(),
+                parse_markdown(text, &console).as_slice(),
                 [BlockNode::Paragraph(nodes)]
                     if matches!(nodes.as_slice(), [InlineNode::Text(_), InlineNode::Address { .. }])
             )
@@ -538,7 +537,7 @@ mod tests {
                     children: vec![InlineNode::Text("Old files".to_string())],
                 };
                 assert_eq!(
-                    parse_markdown(&text, &console, Limits::default()),
+                    parse_markdown(&text, &console),
                     [BlockNode::Paragraph(vec![link])]
                 );
             });
@@ -579,7 +578,6 @@ mod tests {
         let blocks = parse_markdown(
             "Intro paragraph\n\n## Section A\n\nBody A\n\n### Sub A1\n\nBody A1\n\n## Section B\n\nBody B\n",
             &console()?,
-            Limits::default(),
         );
         let sections = group_collapsible_sections(blocks);
         assert_eq!(sections.len(), 3);

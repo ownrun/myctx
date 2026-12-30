@@ -4,56 +4,45 @@ use std::ops::Range;
 
 use pulldown_cmark::{CodeBlockKind, Event, LinkType, OffsetIter, Options, Parser, Tag};
 
-use crate::links::{ConsoleLinks, LinkTarget, address_beside, label_misleads, safe_link};
+use crate::links::{ConsoleLinks, LinkTarget, address_beside, allowed_target, label_misleads};
 use crate::parts::{BlockNode, HeadingLevel, InlineNode, plain_text};
 use crate::web_addresses::mark_web_addresses;
 
-/// How much of a text is read as Markdown. What is too deep or too long still shows, but as it was
-/// written.
-#[derive(Debug, Clone, Copy)]
-pub struct Limits {
-    /// How deep quotes and lists can be in each other, and also bold text, links and the like. Each
-    /// level needs room on the stack, so a much higher number can stop the program.
-    pub nesting_depth: usize,
-    /// How many characters of a `data:` address show. A picture inside a text can have millions. The
-    /// number of the others shows too.
-    pub data_chars: usize,
-    /// How many lines without an empty line between them can have links. A text with a longer block
-    /// is not read as Markdown.
-    pub lines_with_links: usize,
-}
+/// How deep quotes and lists can be in each other, and also bold text, links and the like. What is
+/// deeper shows as it was written. Each level needs room on the stack, so a much higher number can
+/// stop the program.
+const MAX_NESTING: usize = 8;
 
-impl Default for Limits {
-    fn default() -> Self {
-        Self {
-            nesting_depth: 8,
-            data_chars: 100,
-            lines_with_links: 5_000,
-        }
-    }
-}
+/// How many characters of a `data:` address show. A picture inside a text can have millions. The
+/// number of the others shows too.
+const MAX_DATA_CHARS: usize = 100;
+
+/// How many lines a block with a link can have, because the parser is slow for a link title over very
+/// many lines. A block is all between two empty lines.
+const MAX_LINES_WITH_LINK: usize = 5_000;
 
 pub(crate) const OPTIONS: Options = Options::ENABLE_TABLES.union(Options::ENABLE_STRIKETHROUGH);
 
 /// Reads a Markdown text into parts that are safe to show. HTML in it stays text, images become
 /// text, and a link that is not allowed leaves only its label and address. A link whose label shows
-/// the address of another website stays as it was written.
-pub fn parse_markdown(text: &str, console: &ConsoleLinks, limits: Limits) -> Vec<BlockNode> {
-    // shortcut: also stops a real table or list of that size, see `Limits::lines_with_links`.
-    if has_endless_links(text, limits.lines_with_links) {
+/// the address of another website stays as it was written. A character that turns text around shows as
+/// U+FFFD.
+pub fn parse_markdown(text: &str, console: &ConsoleLinks) -> Vec<BlockNode> {
+    let text = without_overrides(text);
+    // shortcut: also stops a real table, list or block of code of that size, until the parser is faster.
+    if has_link_in_long_block(&text) {
         return vec![BlockNode::Code {
             label: String::new(),
-            code: text.to_string(),
+            code: text,
         }];
     }
-    let text = mark_web_addresses(text);
+    let text = mark_web_addresses(&text);
     let mut reader = Reader {
         text: &text,
         events: Parser::new_ext(&text, OPTIONS)
             .into_offset_iter()
             .peekable(),
         console,
-        limits,
         used_slugs: HashMap::new(),
         shown: 0,
     };
@@ -64,7 +53,6 @@ struct Reader<'a> {
     text: &'a str,
     events: Peekable<OffsetIter<'a>>,
     console: &'a ConsoleLinks,
-    limits: Limits,
     used_slugs: HashMap<String, usize>,
     /// Where the part of the text ends that is read and shown.
     shown: usize,
@@ -154,9 +142,7 @@ impl Reader<'_> {
             }
             Event::Start(Tag::Heading { level, .. }) => self.heading(level, depth),
             Event::Start(Tag::CodeBlock(kind)) => self.code(&kind),
-            Event::Start(Tag::BlockQuote(_) | Tag::List(_))
-                if depth == self.limits.nesting_depth =>
-            {
+            Event::Start(Tag::BlockQuote(_) | Tag::List(_)) if depth == MAX_NESTING => {
                 BlockNode::Paragraph(vec![InlineNode::Text(
                     self.skip_to_end(range.clone()).to_string(),
                 )])
@@ -242,7 +228,7 @@ impl Reader<'_> {
             code.pop();
         }
         BlockNode::Code {
-            label: label.to_string(),
+            label: without_overrides(label),
             code,
         }
     }
@@ -269,7 +255,7 @@ impl Reader<'_> {
             Event::Code(code) => out.push(InlineNode::Code(code.into_string())),
             Event::SoftBreak => push_text(out, " "),
             Event::HardBreak => out.push(InlineNode::LineBreak),
-            Event::Start(_) if depth == self.limits.nesting_depth => {
+            Event::Start(_) if depth == MAX_NESTING => {
                 push_text(out, self.skip_to_end(range.clone()));
             }
             Event::Start(Tag::Strong) => {
@@ -291,7 +277,7 @@ impl Reader<'_> {
                 let name = plain_text(&children, str::to_string).trim().to_string();
                 out.push(InlineNode::Image { name });
                 out.extend(inner_addresses(&children));
-                self.push_address(out, &dest_url);
+                push_address(out, &dest_url);
                 push_title(out, link_type, &title);
             }
             Event::Start(Tag::Link {
@@ -323,13 +309,13 @@ impl Reader<'_> {
         let mut label = label;
         let mut shown = plain_text(&label, image_in_id);
         if shown.trim().is_empty() {
-            label = vec![match self.shorten(&address) {
+            label = vec![match shorten(&address) {
                 (all, 0) => InlineNode::Text(all),
                 (shown, left_out) => InlineNode::Address { shown, left_out },
             }];
             shown.clone_from(&address);
         }
-        match safe_link(&address, self.console) {
+        match allowed_target(&address, self.console) {
             Some(target) if shown != address && label_misleads(&shown, &target, self.console) => {
                 return false;
             }
@@ -344,31 +330,11 @@ impl Reader<'_> {
             None => {
                 out.extend(label);
                 if shown != address {
-                    self.push_address(out, &address);
+                    push_address(out, &address);
                 }
             }
         }
         true
-    }
-
-    fn push_address(&self, out: &mut Vec<InlineNode>, address: &str) {
-        if !address.is_empty() {
-            let (shown, left_out) = self.shorten(address);
-            out.push(InlineNode::Address { shown, left_out });
-        }
-    }
-
-    /// What to show of an address, and how many characters that leaves out.
-    fn shorten(&self, address: &str) -> (String, usize) {
-        let is_data = address
-            .get(..5)
-            .is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:"));
-        match address.char_indices().nth(self.limits.data_chars) {
-            Some((end, _)) if is_data => {
-                (address[..end].to_string(), address[end..].chars().count())
-            }
-            _ => (address.to_string(), 0),
-        }
     }
 
     /// Skips the open part without recursion, and gives it as it was written. Only a bare web address
@@ -385,6 +351,25 @@ impl Reader<'_> {
         })
         .for_each(drop);
         &self.text[range]
+    }
+}
+
+/// What to show of an address, and how many characters that leaves out.
+fn shorten(address: &str) -> (String, usize) {
+    let address = without_overrides(address);
+    let is_data = address
+        .get(..5)
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:"));
+    match address.char_indices().nth(MAX_DATA_CHARS) {
+        Some((end, _)) if is_data => (address[..end].to_string(), address[end..].chars().count()),
+        _ => (address, 0),
+    }
+}
+
+fn push_address(out: &mut Vec<InlineNode>, address: &str) {
+    if !address.is_empty() {
+        let (shown, left_out) = shorten(address);
+        out.push(InlineNode::Address { shown, left_out });
     }
 }
 
@@ -446,24 +431,34 @@ fn push_title(out: &mut Vec<InlineNode>, link_type: LinkType, title: &str) {
     }
 }
 
-/// Does the text have links in more than `most` lines without an empty line between them?
-fn has_endless_links(text: &str, most: usize) -> bool {
+/// Makes the two characters visible that turn the letters after them around, up to the end of the
+/// paragraph: with one before it, `moc.knab.dev` shows as `ved.bank.com`. The parser also decodes
+/// `&#x202E;`, so what it gives must go through here again.
+fn without_overrides(text: &str) -> String {
+    text.replace(['\u{202D}', '\u{202E}'], "\u{FFFD}")
+}
+
+/// Does a block with more than [`MAX_LINES_WITH_LINK`] lines have a link in any of them?
+fn has_link_in_long_block(text: &str) -> bool {
     // Lines and empty lines as the parser sees them.
     let text = text.replace("\r\n", "\n");
     let lines: Vec<&str> = text.split(['\r', '\n']).collect();
     lines
         .split(|line| line.trim_matches([' ', '\t']).is_empty())
-        .any(|block| block.len() > most && block.iter().any(|line| line.contains("](")))
+        .any(|block| {
+            block.len() > MAX_LINES_WITH_LINK && block.iter().any(|line| line.contains("]("))
+        })
 }
 
 fn push_text(out: &mut Vec<InlineNode>, text: &str) {
     if text.is_empty() {
         return;
     }
+    let text = without_overrides(text);
     if let Some(InlineNode::Text(existing)) = out.last_mut() {
-        existing.push_str(text);
+        existing.push_str(&text);
     } else {
-        out.push(InlineNode::Text(text.to_string()));
+        out.push(InlineNode::Text(text));
     }
 }
 

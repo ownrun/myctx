@@ -4,12 +4,13 @@
 use std::iter;
 
 use anyhow::Context;
-use myctx_markdown::{
-    BlockNode, ConsoleLinks, InlineNode, Limits, LinkTarget, parse_markdown, plain_text,
-};
+use myctx_markdown::{BlockNode, ConsoleLinks, InlineNode, LinkTarget, parse_markdown, plain_text};
 use url::Url;
 
 const TEXTS: usize = 100_000;
+
+/// More levels could stop the program.
+const MAX_NESTING: usize = 8;
 
 /// Must show as often as it is in the text.
 const WORD: &str = "WORD";
@@ -84,6 +85,9 @@ const PIECES: &[&str] = &[
     "javascript:x",
     "mailto:a@x.example",
     "<a@x.example>",
+    "\u{202E}",
+    "&#x202E;",
+    "&#8237;",
 ];
 
 #[test]
@@ -105,7 +109,7 @@ fn every_text_shows_all_of_it_and_only_safe_links() -> anyhow::Result<()> {
         let source = iter::repeat_n((), pieces)
             .map(|()| Ok(PIECES[random(PIECES.len())?]))
             .collect::<anyhow::Result<String>>()?;
-        let blocks = parse_markdown(&source, &console, Limits::default());
+        let blocks = parse_markdown(&source, &console);
         check(&source, &blocks, &console).with_context(|| format!("{source:?} gives {blocks:?}"))
     })
 }
@@ -113,6 +117,10 @@ fn every_text_shows_all_of_it_and_only_safe_links() -> anyhow::Result<()> {
 fn check(source: &str, blocks: &[BlockNode], console: &ConsoleLinks) -> anyhow::Result<()> {
     let mut shown = String::new();
     check_blocks(blocks, 0, console, &mut shown)?;
+    anyhow::ensure!(
+        !shown.contains(['\u{202D}', '\u{202E}']),
+        "a character turns the text after it around"
+    );
     // The browser shows the path of a link, but the page shows only its host.
     let in_addresses: usize = source
         .split("](")
@@ -197,7 +205,7 @@ fn check_inlines(
 }
 
 fn check_depth(depth: usize) -> anyhow::Result<()> {
-    anyhow::ensure!(depth <= Limits::default().nesting_depth, "nested too deep");
+    anyhow::ensure!(depth <= MAX_NESTING, "nested too deep");
     Ok(())
 }
 

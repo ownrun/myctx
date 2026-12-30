@@ -114,3 +114,61 @@ fn address_at_start(text: &str) -> &str {
         trim
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bare_web_addresses_get_angle_brackets() -> anyhow::Result<()> {
+        [
+            ("https://example.com", "<https://example.com>"),
+            (
+                "(see HTTP://example.com/a_(b)).",
+                "(see <HTTP://example.com/a_(b)>).",
+            ),
+            ("[https://example.com/a]", "[<https://example.com/a>]"),
+            (
+                "**https://example.com/a**:b",
+                "**<https://example.com/a>**:b",
+            ),
+            ("*https://example.com/a*", "*<https://example.com/a>*"),
+            ("~~https://example.com/a~~", "~~<https://example.com/a>~~"),
+            ("~https://example.com/a~", "~<https://example.com/a>~"),
+            (
+                "https://example.com/__init__.py",
+                "<https://example.com/__init__.py>",
+            ),
+        ]
+        .into_iter()
+        .for_each(|(source, marked)| assert_eq!(mark_web_addresses(source), marked));
+        [
+            "example.com",
+            "<https://example.com/a>",
+            "[a](https://example.com/a)",
+            "`https://example.com`",
+            "xhttps://a",
+            r"\https://a",
+            r"https://a\_b",
+        ]
+        .into_iter()
+        .for_each(|source| assert_eq!(mark_web_addresses(source), source));
+        Ok(())
+    }
+
+    #[test]
+    fn a_label_shows_the_first_address_of_each_word() -> anyhow::Result<()> {
+        let found: Vec<&str> = addresses_in_label(
+            "Go to xhttps://a.example, or <http://b.example/?to=https://c.example>.",
+        )
+        .collect();
+        assert_eq!(
+            found,
+            [
+                "https://a.example",
+                "http://b.example/?to=https://c.example"
+            ]
+        );
+        Ok(())
+    }
+}

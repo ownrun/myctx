@@ -15,5 +15,5 @@ mod parts;
 mod web_addresses;
 
 pub use links::{ConsoleLinks, LinkTarget};
-pub use markdown::{Limits, parse_markdown};
+pub use markdown::parse_markdown;
 pub use parts::{BlockNode, HeadingLevel, InlineNode, plain_text};
