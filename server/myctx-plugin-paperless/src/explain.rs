@@ -14,8 +14,10 @@ pub fn explain(err: &PluginError) -> &'static str {
             Reason::Tls | Reason::Other => "Unable to connect to Paperless-ngx server.",
         },
         PluginError::TooLarge(_) => "Paperless-ngx response exceeded size limit.",
-        PluginError::Invalid(_)
-        | PluginError::Validation(_)
+        PluginError::Invalid(_) => {
+            "Check the URL and the API token of Paperless-ngx in Settings. The URL must start with https, unless the server allows its private host. If you change the URL, enter the API token again."
+        }
+        PluginError::Validation(_)
         | PluginError::Refused(_)
         | PluginError::NotFound
         | PluginError::Changed(_)
