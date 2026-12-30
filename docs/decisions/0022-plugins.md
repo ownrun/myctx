@@ -84,7 +84,7 @@ flowchart LR
 
 ## 3. Credentials and safety
 
-All plugins remain compiled Rust engines under `[plugins]` in [`config.toml`](../../self-hosting/config.toml), registered only in [`plugins.rs`](../../server/myctx-server/src/plugins.rs), each with its own MCP module (`server/myctx-mcp/src/tools/plugins/`) and console module (`webapp/myctx-console/src/systems/`). Credentials are entered only in the console, sealed in `ingest.plugins.login` under `DatabaseKey` ([`myctx-sealing`](../../server/myctx-sealing/)), and every outbound call uses DNS-pinned [`myctx-outbound`](../../server/myctx-outbound/src/resolve.rs) with `.no_proxy()` and HTTP redirects disabled.
+All plugins remain compiled Rust engines under `[plugins]` in [`config.toml`](../../self-hosting/config.toml), registered only in [`plugins.rs`](../../server/myctx-server/src/plugins.rs), each with its own MCP module (`server/myctx-mcp/src/tools/plugins/`) and console module (`webapp/myctx-console/src/systems/`). Credentials are entered only in the console, sealed in `ingest.plugins.login` under `DatabaseKey` ([`myctx-sealing`](../../crates/myctx-sealing/)), and every outbound call uses DNS-pinned [`myctx-net-guard`](../../crates/myctx-net-guard/src/resolve.rs) with `.no_proxy()` and HTTP redirects disabled.
 
 | Plugin (`plugin_kind`) | Crate | Least-privilege credentials |
 | --- | --- | --- |
@@ -98,7 +98,7 @@ All plugins remain compiled Rust engines under `[plugins]` in [`config.toml`](..
 
 - Gmail PKCE handshakes live in **`UNLOGGED ingest.plugin_oauth_flows`**, sealed under `DatabaseKey`, single-use, bound to the initiating console session (preventing login-CSRF), and pruned by `mcp.prune_links()`.
 - Documented `pg_dump --no-unlogged-table-data` backups ([`backup-and-restore.md`](../operations/backup-and-restore.md#back-up-the-instance)) omit the **rows** of both `UNLOGGED` tables while restoring their empty table definitions.
-- `myctx-plugin-gmail` and `myctx-plugin-immich` add zero [`crates.toml`](../../crates.toml) exceptions. `myctx-plugin-api` and `myctx-plugin-host` name no single system (`shared_plugin_code_names_no_system`), `myctx-transfers` stays the sole blob reader (`FileTransfers::find_contents`), and `myctx_mcp` keeps zero direct table grants on `context.*` or `ingest.*` ([`check.sql`](../../database/sql/check.sql), [0011](0011-database-boundary.md)).
+- `myctx-plugin-gmail` and `myctx-plugin-immich` need no exception in [`deny.toml`](../../deny.toml). `myctx-plugin-api` and `myctx-plugin-host` name no single system (`shared_plugin_code_names_no_system`), `myctx-transfers` stays the sole blob reader (`FileTransfers::find_contents`), and `myctx_mcp` keeps zero direct table grants on `context.*` or `ingest.*` ([`check.sql`](../../database/sql/check.sql), [0011](0011-database-boundary.md)).
 
 <a name="proxy-and-import"></a>
 
@@ -158,6 +158,8 @@ A raw `.eml` file contains the whole message and every attachment inside it. If 
 - **Deletion & differing owners:** Deleting the conversation, an extracted attachment, or an earlier version includes the coupled `.eml` (listed on the console confirmation per `0020` section 3). If Dad co-owns an extracted attachment while only Mom owns the `.eml`, the system protects or removes Mom's `.eml` silently and notifies only Mom -- never revealing Mom's hidden `.eml` on Dad's page.
 - **Trash restore & permanent purge:** Restoring an `.eml` from trash is refused while its coupled conversation, any coupled attachment, or any coupled earlier version is trashed, deleted, or more strictly protected. On permanent purge (`16_trash.sql`), PostgreSQL transactionally purges any coupled `.eml` original *before* `record_imports` provenance disappears (or refuses if it cannot be purged together), so a restored `.eml` never resurrects purged bytes, and a new `.eml` never resurrects a trashed attachment.
 
+- **No text of its own:** An `.eml` holds what the conversation document leaves out: all headers, the HTML beside the plain text, characters that nobody sees, and the bytes of each attachment. So `myctx` never reads a text out of it. It is stored as `message/rfc822`, gets no `record_pages`, search aliases or embeddings, and `get_record` shows no text of it. Search finds it only by name, prefix and tags. To download it, the rules for files apply.
+
 ### 5.2 Opt-in auto-follow for ordinary conversations
 
 Mom can turn on **auto-follow** on an owner-only, ordinary conversation so new replies arrive automatically without syncing her whole mailbox. This **reduces spoofing risk** (imported email text always remains untrusted content per `0020`):
@@ -170,6 +172,8 @@ Mom can turn on **auto-follow** on an owner-only, ordinary conversation so new r
 **How it is enforced:**
 
 - Keep `myctx-email` pure (RFC 5322 parsing, MIME extraction, normalized `addr-spec`, thread keys) so `myctx-plugin-gmail` and `myctx-plugin-imap` never depend on each other.
+- The messages of each imported conversation, followed or not, are in `context.record_imports`. Nothing reads them back from the text of the document, which the person can edit (`0021` section 2.8). Conversations from before that table were converted once from the line `Message-Keys`. If no version has that line any more, `myctx` adds no replies and says so.
+- A test for each surface checks that an `.eml` has no text: search, `get_record`, the previews in the console and the embeddings.
 - `.eml` files link via `attachment`, are marked in `ingest.email_originals`, and couple via immutable `context.record_imports` mail provenance (not mutable `derived_from` links), locking the full coupled record set in `0018` ID order across sensitivity changes, deletion, trash restore, and permanent purge. Widen `deleted_imports` to cover ordinary email files so re-import never resurrects trashed attachments.
 - Enabling `.eml` retention (globally or per watch) requires `vault:write` (`saves_files` / MCP sync scope check) even when `save_attachments = false`. IMAP live previews keep [`docs/permissions.md`](../permissions.md#mail-and-paperless-sources) unchanged.
 - Gmail reuses `email:` and `thread:` document keys (no `immich:` key, preserving `0020` section 2.4). Put the shared `email`/`thread`/`paperless` prefix check in [`tables/01_schemas.sql`](../../database/sql/tables/01_schemas.sql) and migrations (never `rules/`, per [0013](0013-sql-layout.md) section 4) across table checks, triggers, triage, and Rust `ExternalKey`.
@@ -227,9 +231,9 @@ sequenceDiagram
 
 **How it is enforced:**
 
-- **Tool & traits:** Add `WriteBack` to `myctx-plugin-api` and `save_to_plugin` to `myctx-mcp` (checked against the tool budget in [`lib.rs`](../../server/myctx-mcp/src/lib.rs); takes no `expected_revision` over MCP per [`AGENTS.md`](../../AGENTS.md#mcp-tools), pinning `version_id` and `revision` server-side).
+- **Tool & traits:** Add `WriteBack` to `myctx-plugin-api` and `save_to_plugin` to `myctx-mcp` (checked against the tool budget in [`lib.rs`](../../server/myctx-mcp/src/lib.rs); takes no `expected_revision` over MCP, like each call that does not save a text or a file, pinning `version_id` and `revision` server-side).
 - **One ID and authoritative status:** Unify request and job lookup so `request_result` and status reads return the authoritative `ingest.plugin_writes` status (never reporting `done` merely because `action_requests.done_at` was stamped at claim time). Only the requesting assistant and the person can read status.
-- **Dedup & zero `crates.toml` exceptions:** `myctx-plugin-host` creates `ingest.plugin_writes` and updates `context.action_requests` through borrowed `&mut UserTx` functions on `myctx-access`, checking bearer scopes at creation time. Action JSON stores a canonical `payload_sha256` so identical retries return the existing link or running/uncertain write.
+- **Dedup without an exception in `deny.toml`:** `myctx-plugin-host` creates `ingest.plugin_writes` and updates `context.action_requests` through borrowed `&mut UserTx` functions on `myctx-access`, checking bearer scopes at creation time. Action JSON stores a canonical `payload_sha256` so identical retries return the existing link or running/uncertain write.
 - **Stale invalidation:** Open requests whose pinned `revision` or plugin `(config, login, owner_user_id, enabled)` drifted are invalidated before dedup and open-link counting.
 - **Allow & lease (`0018`):** On Allow, PostgreSQL locks in order (`3 -> 6 -> 9`), rechecks the originating assistant's `agent_plugins` row, `agents.level`/Read access, sensitive approval, unchanged `revision`/`version_id`, and unchanged plugin `(config, login, owner_user_id, enabled)` (never `updated_at`), and claims `plugin_writes` with `claim_token` and `lease_until` (`0018` section 2.2).
 - **Out-of-tx dispatch & recovery:** `myctx-web-server` calls `myctx-plugin-host` outside DB locks as the person's console `Caller`, rechecking `claim_token` when saving final status (expired claims sweep to `unknown`; denying records `denied`).
@@ -254,4 +258,4 @@ sequenceDiagram
 ### 7.3 Limits and verification
 
 - Ordinary records and proxy OCR stay plaintext in PostgreSQL; plaintext local stores neither encrypt at rest nor verify SHA-256 on read; proxy Range streams keep a residual upstream mutation race and serve raw EXIF on originals; email subjects visible under **Headlines only** can still contain login codes; DMARC proves domains rather than local-parts; opt-in `.eml` retention duplicates attachment bytes in `file_bytes` quota.
-- Each phase updates [`crates.toml`](../../crates.toml), [`database/sql/check.sql`](../../database/sql/check.sql), [`docs/actions.md`](../actions.md), and [`docs/permissions.md`](../permissions.md) with allow/deny tests verified by [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml).
+- Each phase updates [`deny.toml`](../../deny.toml) if a crate gets a new user, [`database/sql/check.sql`](../../database/sql/check.sql), [`docs/actions.md`](../actions.md), and [`docs/permissions.md`](../permissions.md) with allow/deny tests verified by [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml).
