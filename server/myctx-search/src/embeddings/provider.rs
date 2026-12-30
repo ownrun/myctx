@@ -350,9 +350,9 @@ mod tests {
     }
 
     #[test]
-    fn hosts_of_one_model_share_its_stored_vectors() {
+    fn hosts_of_one_model_share_its_stored_vectors() -> Result<()> {
         let cloudflare = EmbeddingBackend::Cloudflare {
-            account_id: CloudflareAccountId::new("0".repeat(32).into()),
+            account_id: CloudflareAccountId::try_new("0".repeat(32).into())?,
             token_file: token_file(),
         };
         HOSTS.into_iter().for_each(|host| {
@@ -362,6 +362,7 @@ mod tests {
             };
             assert_eq!(model_identity(&backend), model_identity(&cloudflare));
         });
+        Ok(())
     }
 
     #[test]

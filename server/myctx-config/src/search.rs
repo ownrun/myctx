@@ -5,8 +5,8 @@ use std::path::Path;
 
 use anyhow::{Context as _, Result};
 use myctx_search::options::{
-    BgeM3Host, CloudflareAccountId, EmbeddingBackend, EmbeddingMode, EmbeddingToken, EncoderPlace,
-    SearchOptions, TokenFile,
+    BgeM3Host, EmbeddingBackend, EmbeddingMode, EmbeddingToken, EncoderPlace, SearchOptions,
+    TokenFile,
 };
 use myctx_types::EmbeddingProfile;
 
@@ -60,7 +60,7 @@ pub fn embedding_backend(backend: &crate::EmbeddingBackend) -> EmbeddingBackend 
             account_id,
             token_file: path,
         } => EmbeddingBackend::Cloudflare {
-            account_id: CloudflareAccountId::new(account_id.clone()),
+            account_id: account_id.clone(),
             token_file: token_file(path),
         },
         Settings::BgeM3 {
@@ -104,6 +104,7 @@ fn bge_m3_host(host: crate::BgeM3Host) -> BgeM3Host {
 
 #[cfg(test)]
 mod tests {
+    use myctx_search::options::CloudflareAccountId;
     use rstest::rstest;
 
     use super::*;
@@ -120,7 +121,7 @@ mod tests {
             (
                 "default".parse()?,
                 Settings::Cloudflare {
-                    account_id: ACCOUNT.into(),
+                    account_id: CloudflareAccountId::try_new(ACCOUNT.into())?,
                     token_file: "/keys/cloudflare".into(),
                 },
             ),
