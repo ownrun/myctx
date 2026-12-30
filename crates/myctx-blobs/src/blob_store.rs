@@ -844,6 +844,7 @@ mod tests {
     use std::io::Cursor;
 
     use myctx_test_basics::TestTempDir;
+    use rstest::rstest;
 
     use super::*;
 
@@ -954,36 +955,87 @@ mod tests {
     async fn a_whole_read_never_returns_damaged_contents_in_full() -> anyhow::Result<()> {
         let root = temp_root("damaged");
         let store = LocalPlaintextBlobStore::open(root.path().to_path_buf())?;
-        let read = async |blob: &BlobPutResult| -> anyhow::Result<(usize, bool)> {
+        let read = async |blob: &BlobPutResult, start, end| -> anyhow::Result<(Vec<u8>, bool)> {
             let mut stream = store
                 .open_range(
                     &blob.blob_ref,
-                    0,
-                    None,
+                    start,
+                    end,
                     None,
                     Some(blob.sha256_hex.as_str()),
                 )
                 .await?;
             let mut out = Vec::new();
             let ok = stream.reader.read_to_end(&mut out).await.is_ok();
-            Ok((out.len(), ok))
+            Ok((out, ok))
         };
 
         let contents = vec![7u8; 200_000];
         let blob = store
             .put(Box::pin(Cursor::new(contents.clone())), 1 << 20)
             .await?;
-        assert_eq!(read(&blob).await?, (contents.len(), true));
+        for end in [None, Some(199_999)] {
+            assert!(read(&blob, 0, end).await? == (contents.clone(), true));
+        }
         let mut damaged = contents.clone();
         damaged[10] ^= 1;
         fs::write(store.blob_path(&blob.sha256_hex)?, &damaged)?;
-        let (len, ok) = read(&blob).await?;
-        assert!(!ok && len < contents.len());
+        for end in [None, Some(199_999)] {
+            let (out, ok) = read(&blob, 0, end).await?;
+            assert!(!ok && out.len() < contents.len());
+        }
+        // A part has no checksum of its own.
+        assert!(read(&blob, 0, Some(199_998)).await? == (damaged[..199_999].to_vec(), true));
+        assert!(read(&blob, 1, None).await? == (damaged[1..].to_vec(), true));
 
         let empty = store.put(Box::pin(Cursor::new(Vec::new())), 1024).await?;
-        assert_eq!(read(&empty).await?, (0, true));
+        assert_eq!(read(&empty, 0, None).await?, (Vec::new(), true));
         fs::write(store.blob_path(&blob.sha256_hex)?, b"")?;
-        assert!(read(&blob).await.is_err());
+        assert!(read(&blob, 0, None).await.is_err());
+        Ok(())
+    }
+
+    #[rstest]
+    #[case::starts_after_the_file(10, None, None)]
+    #[case::ends_before_it_starts(5, Some(4), None)]
+    #[case::last_byte(9, None, Some("9"))]
+    #[case::ends_after_the_file(0, Some(99), Some("0123456789"))]
+    #[tokio::test]
+    async fn a_range_must_start_in_the_file_and_may_end_after_it(
+        #[case] start: u64,
+        #[case] end: Option<u64>,
+        #[case] expected: Option<&str>,
+    ) -> anyhow::Result<()> {
+        let root = temp_root("range");
+        let store = LocalPlaintextBlobStore::open(root.path().to_path_buf())?;
+        let put = store.put(Box::pin(&b"0123456789"[..]), 1024).await?;
+        let opened = store
+            .open_range(&put.blob_ref, start, end, None, None)
+            .await;
+        let Some(expected) = expected else {
+            assert!(matches!(opened, Err(BlobError::BadRequest(_))));
+            return Ok(());
+        };
+        let mut range = opened?;
+        let mut contents = String::new();
+        range.reader.read_to_string(&mut contents).await?;
+        assert_eq!(contents, expected);
+        assert_eq!(range.content_length, expected.len() as u64);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_file_with_another_size_than_recorded_is_not_opened() -> anyhow::Result<()> {
+        let root = temp_root("other-size");
+        let store = LocalPlaintextBlobStore::open(root.path().to_path_buf())?;
+        let put = store.put(Box::pin(&b"0123456789"[..]), 1024).await?;
+        let opened = store
+            .open_range(&put.blob_ref, 0, None, Some(11), None)
+            .await;
+        assert!(matches!(
+            opened,
+            Err(BlobError::Internal(error)) if error.to_string().contains("expected_external_size 11")
+        ));
         Ok(())
     }
 
@@ -1028,9 +1080,12 @@ mod tests {
         let root = temp_root("maxbytes");
         let store = LocalPlaintextBlobStore::open(root.path().to_path_buf())?;
 
-        let big = vec![b'A'; 200];
+        let largest = store
+            .put(Box::pin(Cursor::new(vec![b'A'; 100])), 100)
+            .await?;
+        assert_eq!(largest.size_bytes, 100);
         let err = store
-            .put(Box::pin(Cursor::new(big)), 100)
+            .put(Box::pin(Cursor::new(vec![b'A'; 101])), 100)
             .await
             .err()
             .context("oversized put must fail")?;
@@ -1076,6 +1131,28 @@ mod tests {
         // list_page skips symlinks
         assert!(store.list_page(None, 100).await?.entries.is_empty());
 
+        Ok(())
+    }
+
+    #[test]
+    fn opening_removes_only_old_unfinished_files() -> anyhow::Result<()> {
+        let root = temp_root("unfinished");
+        let tmp = root.join(".tmp");
+        fs::create_dir_all(&tmp)?;
+        let now = SystemTime::now();
+        [
+            ("old.part", STALE_PART_MAX_AGE),
+            ("old.txt", STALE_PART_MAX_AGE),
+            ("new.part", STALE_PART_MAX_AGE * 9 / 10),
+        ]
+        .into_iter()
+        .try_for_each(|(name, age)| fs::File::create(tmp.join(name))?.set_modified(now - age))?;
+        LocalPlaintextBlobStore::open(root.path().to_path_buf())?;
+        let mut left = fs::read_dir(&tmp)?
+            .map(|entry| Ok(entry?.file_name()))
+            .collect::<std::io::Result<Vec<_>>>()?;
+        left.sort();
+        assert_eq!(left, ["new.part", "old.txt"]);
         Ok(())
     }
 
