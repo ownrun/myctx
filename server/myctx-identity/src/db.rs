@@ -1,3 +1,5 @@
+use std::fmt;
+
 use anyhow::Context as _;
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
@@ -82,7 +84,7 @@ pub struct InviteSummary {
 }
 
 /// Parameters for creating a durable Web Console session in `mcp.web_sessions`.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct NewWebSession {
     pub id: SessionUuid,
     pub token_hash: TokenHash,
@@ -99,8 +101,24 @@ pub struct NewWebSession {
     pub user_agent: String,
 }
 
+/// Leaves out the token against forged requests.
+impl fmt::Debug for NewWebSession {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("NewWebSession")
+            .field("id", &self.id)
+            .field("user_id", &self.user_id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl fmt::Display for NewWebSession {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(self, f)
+    }
+}
+
 /// Durable sliding Web Console BFF session stored in `mcp.web_sessions`.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct WebSessionRecord {
     pub id: SessionUuid,
     pub user_id: UserId,
@@ -118,6 +136,22 @@ pub struct WebSessionRecord {
     pub created_at: Timestamp,
 }
 
+/// Leaves out the token against forged requests.
+impl fmt::Debug for WebSessionRecord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WebSessionRecord")
+            .field("id", &self.id)
+            .field("user_id", &self.user_id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl fmt::Display for WebSessionRecord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(self, f)
+    }
+}
+
 /// What a person sees of an active session of theirs. It has no secret.
 #[derive(Debug, Clone)]
 pub struct ActiveWebSession {
@@ -131,7 +165,7 @@ pub struct ActiveWebSession {
 }
 
 /// Durable OIDC PKCE / invite / link / reauth transaction stored in `mcp.auth_transactions`.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct AuthTransactionRecord {
     pub id: AuthTxUuid,
     pub purpose: AuthTransactionPurpose,
@@ -147,8 +181,25 @@ pub struct AuthTransactionRecord {
     pub consumed_at: Option<Timestamp>,
 }
 
+/// Leaves out the nonce and the PKCE verifier.
+impl fmt::Debug for AuthTransactionRecord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AuthTransactionRecord")
+            .field("id", &self.id)
+            .field("purpose", &self.purpose)
+            .field("provider_id", &self.provider_id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl fmt::Display for AuthTransactionRecord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(self, f)
+    }
+}
+
 /// Parameters for creating a new durable row in `mcp.auth_transactions`.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct NewAuthTransaction {
     pub id: AuthTxUuid,
     pub tx_hash: TokenHash,
@@ -162,6 +213,23 @@ pub struct NewAuthTransaction {
     pub link_user_id: Option<UserId>,
     pub require_fresh_auth: bool,
     pub expires_at: Timestamp,
+}
+
+/// Leaves out the nonce and the PKCE verifier.
+impl fmt::Debug for NewAuthTransaction {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("NewAuthTransaction")
+            .field("id", &self.id)
+            .field("purpose", &self.purpose)
+            .field("provider_id", &self.provider_id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl fmt::Display for NewAuthTransaction {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(self, f)
+    }
 }
 
 pub(crate) struct LogoutRequest<'a> {
@@ -980,4 +1048,93 @@ fn parse_auth_transaction_row(row: PgRow) -> Result<AuthTransactionRecord, Servi
         expires_at: row.timestamp("expires_at"),
         consumed_at: row.opt_timestamp("consumed_at"),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use anyhow::Result;
+
+    use super::*;
+
+    #[test]
+    fn no_text_shows_a_secret() -> Result<()> {
+        let now = Timestamp::now();
+        let user_id = UserId::from_non_nil(Uuid::now_v7())?;
+        let issuer = StoredOidcIssuer::try_new("https://auth.example.com")?;
+        let subject = OidcSubject::try_new("alice")?;
+        let provider_id = OidcProviderId::try_new("example")?;
+        let new_session = NewWebSession {
+            id: SessionUuid::now_v7(),
+            token_hash: TokenHash::of("token"),
+            user_id,
+            identity_issuer: issuer.clone(),
+            identity_subject: subject.clone(),
+            upstream_sid: None,
+            csrf_secret: [42; 32],
+            authenticated_at: now,
+            eligibility_checked_at: now,
+            last_seen_at: now,
+            idle_expires_at: now,
+            absolute_expires_at: now,
+            user_agent: String::new(),
+        };
+        let session = WebSessionRecord {
+            id: new_session.id,
+            user_id,
+            identity_issuer: issuer,
+            identity_subject: subject,
+            upstream_sid: None,
+            csrf_secret: [42; 32],
+            authenticated_at: now,
+            eligibility_checked_at: now,
+            last_seen_at: now,
+            idle_expires_at: now,
+            absolute_expires_at: now,
+            revoked_at: None,
+            user_agent: String::new(),
+            created_at: now,
+        };
+        let new_sign_in = NewAuthTransaction {
+            id: AuthTxUuid::now_v7(),
+            tx_hash: TokenHash::of("cookie"),
+            purpose: AuthTransactionPurpose::Login,
+            provider_id: provider_id.clone(),
+            state_hash: TokenHash::of("state"),
+            nonce: "secret-nonce".to_owned(),
+            pkce_verifier: "secret-verifier".to_owned(),
+            return_to: "/".to_owned(),
+            invite_token_hash: None,
+            link_user_id: None,
+            require_fresh_auth: false,
+            expires_at: now,
+        };
+        let sign_in = AuthTransactionRecord {
+            id: new_sign_in.id,
+            purpose: AuthTransactionPurpose::Login,
+            provider_id,
+            nonce: "secret-nonce".to_owned(),
+            pkce_verifier: "secret-verifier".to_owned(),
+            return_to: "/".to_owned(),
+            invite_token_hash: None,
+            link_user_id: None,
+            require_fresh_auth: false,
+            created_at: now,
+            expires_at: now,
+            consumed_at: None,
+        };
+        [
+            format!("{new_session:?} {new_session}"),
+            format!("{session:?} {session}"),
+            format!("{new_sign_in:?} {new_sign_in}"),
+            format!("{sign_in:?} {sign_in}"),
+        ]
+        .iter()
+        .for_each(|text| {
+            assert!(
+                !text.contains("secret") && !text.contains("42, 42"),
+                "{text}"
+            );
+        });
+        Ok(())
+    }
 }

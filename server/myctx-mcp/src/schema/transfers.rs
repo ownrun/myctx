@@ -90,7 +90,7 @@ impl fmt::Debug for UploadFileInput {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Serialize)]
 pub struct CreateUploadLinkOutput {
     pub upload_url: String,
     pub raw_upload_url: String,
@@ -109,6 +109,23 @@ pub struct CreateUploadLinkOutput {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cannot_see: Option<CannotSeeOutput>,
     pub max_bytes: u64,
+}
+
+/// Leaves out the links, because whoever has one can upload.
+impl fmt::Debug for CreateUploadLinkOutput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CreateUploadLinkOutput")
+            .field("expires_at", &self.expires_at)
+            .field("document_id", &self.document_id)
+            .field("replace_file_id", &self.replace_file_id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl fmt::Display for CreateUploadLinkOutput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(self, f)
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -219,5 +236,28 @@ pub fn decode_upload_content(
             }
             Ok((decoded, false))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_text_shows_an_upload_link() {
+        let output = CreateUploadLinkOutput {
+            upload_url: "https://example.com/u/secret".to_owned(),
+            raw_upload_url: "https://example.com/u/secret/raw".to_owned(),
+            expires_at: Timestamp::UNIX_EPOCH,
+            ttl_secs: 60,
+            document_id: None,
+            replace_file_id: None,
+            space: None,
+            prefix: None,
+            cannot_see: None,
+            max_bytes: 1,
+        };
+        let text = format!("{output:?} {output}");
+        assert!(!text.contains("secret"), "{text}");
     }
 }
