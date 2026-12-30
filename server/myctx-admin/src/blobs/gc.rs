@@ -1228,7 +1228,7 @@ required_scopes = ["context:read"]
         // 1. Conflicting options: store = Some(...) AND all_stores = true
         let err = run_gc_blobs_with_options(
             &config,
-            &DatabaseUrl::new("postgres://context:pw@127.0.0.1:1/context".into()),
+            &DatabaseUrl::try_new("postgres://context:pw@127.0.0.1:1/context".into())?,
             GcBlobsOptions {
                 store: Some(StoreName::try_new("local")?),
                 all_stores: true,
@@ -1248,7 +1248,7 @@ required_scopes = ["context:read"]
         // 1b. Short grace period without allow_short_grace MUST fail closed
         let short_err = run_gc_blobs_with_options(
             &config,
-            &DatabaseUrl::new("postgres://context:pw@127.0.0.1:1/context".into()),
+            &DatabaseUrl::try_new("postgres://context:pw@127.0.0.1:1/context".into())?,
             GcBlobsOptions {
                 store: Some(StoreName::try_new("local")?),
                 all_stores: false,
@@ -1265,7 +1265,7 @@ required_scopes = ["context:read"]
         // 2. Unknown store name rejected
         let err = run_gc_blobs_with_options(
             &config,
-            &DatabaseUrl::new("postgres://context:pw@127.0.0.1:1/context".into()),
+            &DatabaseUrl::try_new("postgres://context:pw@127.0.0.1:1/context".into())?,
             GcBlobsOptions {
                 store: Some(StoreName::try_new("missing_store")?),
                 all_stores: false,
@@ -1307,7 +1307,7 @@ required_scopes = ["context:read"]
 
         let err = run_gc_blobs_with_options(
             &config,
-            &DatabaseUrl::new("postgres://context:pw@127.0.0.1:1/context".into()),
+            &DatabaseUrl::try_new("postgres://context:pw@127.0.0.1:1/context".into())?,
             GcBlobsOptions::default(),
         )
         .await

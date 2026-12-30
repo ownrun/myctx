@@ -1601,7 +1601,7 @@ async fn replay(
 async fn administrator_never_runs_owner_code() -> Result<()> {
     exclusive(async |db| {
         db.admin.execute(myctx_schema::SETUP_SQL).await?;
-        let url = DatabaseUrl::new(db.owner_url.as_str().into());
+        let url = DatabaseUrl::try_new(db.owner_url.as_str().into())?;
         let owner = myctx_admin::database::connect(&url).await?;
         myctx_admin::database::cmd_migrate(
             &owner,

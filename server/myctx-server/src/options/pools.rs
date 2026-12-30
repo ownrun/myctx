@@ -1,13 +1,14 @@
 //! Turns the settings of the database and the quotas into the options of `myctx-db`.
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use myctx_config::{Config, QuotasConfig};
 use myctx_db::options::{DatabaseUrl, PoolOptions, QuotaOptions};
 
 /// The options for [`DbPools::connect`](myctx_db::db::DbPools::connect).
 pub fn pool_options(config: &Config) -> Result<PoolOptions> {
     Ok(PoolOptions {
-        url: DatabaseUrl::new(config.secrets.db_url.clone()),
+        url: DatabaseUrl::try_new(config.secrets.db_url.clone())
+            .context("cannot use MYCTX_DB_URL or MYCTX_DB_URL_FILE")?,
         max_connections: config.server.db_max_connections.into_inner(),
         file_max_connections: config.server.db_file_pool_connections.into_inner(),
         statement_timeout: config.server.db_statement_timeout.into_inner(),
@@ -32,7 +33,6 @@ fn quota_options(quotas: &QuotasConfig) -> Result<QuotaOptions> {
 mod tests {
     use std::time::Duration;
 
-    use anyhow::Context as _;
     use myctx_age_keys::{AgeIdentities, ClassicalKeys, new_identity};
     use myctx_config::RuntimeSecrets;
     use rstest::rstest;

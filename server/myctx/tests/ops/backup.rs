@@ -149,7 +149,7 @@ prefix = "prod"
             )
             .await?;
         }
-        let owner = connect(&DatabaseUrl::new(db.owner_url.as_str().into())).await?;
+        let owner = connect(&DatabaseUrl::try_new(db.owner_url.as_str().into())?).await?;
         let options = RotateGenReencryptOptions {
             from_gen: 1,
             to_gen: 2,
@@ -202,7 +202,10 @@ prefix = "prod"
                 identities: None,
             };
             let store = stores::open_encrypted_store(&bundle, &identities).await?;
-            let pool = connect(&DatabaseUrl::new(restored_db.owner_url.as_str().into())).await?;
+            let pool = connect(&DatabaseUrl::try_new(
+                restored_db.owner_url.as_str().into(),
+            )?)
+            .await?;
             let options = VerifyBlobsOptions {
                 forbid_gen: Some(1),
                 ..Default::default()

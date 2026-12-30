@@ -98,7 +98,7 @@ pub async fn local_gc(env: &TestServer) -> Result<()> {
     assert!(
         run_gc_blobs(
             &env.config,
-            &DatabaseUrl::new(env.proxy_url.as_str().into())
+            &DatabaseUrl::try_new(env.proxy_url.as_str().into())?
         )
         .await
         .is_err(),

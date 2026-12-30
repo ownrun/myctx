@@ -313,7 +313,7 @@ impl TestServer {
             tx.commit().await?;
         }
 
-        let context_url = DatabaseUrl::new(db.owner_url.as_str().into());
+        let context_url = DatabaseUrl::try_new(db.owner_url.as_str().into())?;
 
         let rauthy = MockRauthy::start().await?;
         let paperless_url = start_paperless().await?;

@@ -307,7 +307,7 @@ async fn search_timing_and_fallback(#[case] text: &str, #[case] outcome: &str) -
             QuotaOptions::default()
         };
         let pools = DbPools::connect(&PoolOptions {
-            url: DatabaseUrl::new(env.proxy_url.as_str().into()),
+            url: DatabaseUrl::try_new(env.proxy_url.as_str().into())?,
             max_connections: 10,
             file_max_connections: 2,
             statement_timeout: Duration::from_secs(10),

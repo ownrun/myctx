@@ -148,7 +148,7 @@ pub(super) fn resolve_owner_database_url(explicit: Option<&SecretText>) -> Resul
     if let Some(raw) = explicit.map(SecretText::expose)
         && !raw.trim().is_empty()
     {
-        return Ok(DatabaseUrl::new(raw.trim().into()));
+        return DatabaseUrl::try_new(raw.trim().into()).context("cannot use --database-url");
     }
     if let Ok(path) = std::env::var("DATABASE_URL_FILE")
         && !path.trim().is_empty()
@@ -160,12 +160,13 @@ pub(super) fn resolve_owner_database_url(explicit: Option<&SecretText>) -> Resul
         if trimmed.is_empty() {
             anyhow::bail!("DATABASE_URL_FILE at {} is empty", path.trim());
         }
-        return Ok(DatabaseUrl::new(trimmed.into()));
+        return DatabaseUrl::try_new(trimmed.into())
+            .with_context(|| format!("cannot use DATABASE_URL_FILE at {}", path.trim()));
     }
     if let Ok(raw) = std::env::var("DATABASE_URL").map(Zeroizing::new)
         && !raw.trim().is_empty()
     {
-        return Ok(DatabaseUrl::new(raw.trim().into()));
+        return DatabaseUrl::try_new(raw.trim().into()).context("cannot use DATABASE_URL");
     }
     anyhow::bail!("missing --database-url, DATABASE_URL, or DATABASE_URL_FILE")
 }

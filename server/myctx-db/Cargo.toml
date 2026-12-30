@@ -17,6 +17,7 @@ myctx-types = { workspace = true }
 nutype = { workspace = true }
 percent-encoding = { workspace = true }
 sqlx = { workspace = true, features = ["macros", "uuid", "json"] }
+thiserror = { workspace = true }
 tokio = { workspace = true, features = ["sync"] }
 tracing = { workspace = true }
 uuid = { workspace = true }

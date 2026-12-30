@@ -6,40 +6,26 @@ use std::time::Duration;
 use myctx_age_keys::AgeIdentities;
 use myctx_secret::SecretText;
 use nutype::nutype;
-use percent_encoding::{
-    AsciiSet, CONTROLS, PercentDecode, percent_decode_str, utf8_percent_encode,
-};
+use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
 use zeroize::Zeroizing;
 
-/// All settings in an address that `sqlx` 0.9 reads, besides `options[...]`. Compare it with `parse_from_url` there
-/// after an update.
-const SQLX_SETTINGS: [&str; 18] = [
-    "application_name",
-    "dbname",
-    "host",
-    "hostaddr",
-    "options",
-    "password",
-    "port",
-    "ssl-ca",
-    "ssl-cert",
-    "ssl-key",
-    "ssl-mode",
-    "ssl-root-cert",
-    "sslcert",
-    "sslkey",
-    "sslmode",
-    "sslrootcert",
-    "statement-cache-capacity",
-    "user",
-];
-
 /// The address of a PostgreSQL database, usually with a password.
+///
+/// It is clear where the password ends. Otherwise `sqlx` could take a part of it for something else, such as a setting,
+/// and show it in the log.
 #[nutype(
     sanitize(with = |url: SecretText| normalize(url.expose())),
+    validate(with = check_login, error = UnclearDatabaseUrl),
     derive(Debug, Clone, AsRef)
 )]
 pub struct DatabaseUrl(SecretText);
+
+/// Does not show the address, because it has the password in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "the address of the database must look like postgresql://user:password@host/database. Write %40 for every other @. In the password, also write %2F for /, %3F for ?, %23 for # and %25 for %"
+)]
+pub struct UnclearDatabaseUrl;
 
 #[derive(Debug, Clone)]
 pub struct PoolOptions {
@@ -72,37 +58,30 @@ pub struct QuotaOptions {
 ///    into `postgres(ql):///<db>?user=<user>&...` because `url::Url` rejects userinfo with an empty host.
 ///    `sqlx` reads the query like a web form, so what has a meaning there is escaped.
 /// 3. Escapes `?` and `#` in the password, see [`escape_password`].
-/// 4. Drops the settings that `sqlx` does not know, and replaces a wrong `sslmode`. It would show their values in the
-///    log or in an error, and they can be a part of a password that it reads wrongly.
 fn normalize(raw: &str) -> SecretText {
     // Without `%`: the login may be escaped already.
-    const IN_QUERY: &AsciiSet = &CONTROLS.add(b'&').add(b'+').add(b'#');
+    const IN_QUERY: &AsciiSet = &CONTROLS.add(b'&').add(b'+').add(b'#').add(b'@');
 
     let raw = escape_password(raw);
     let raw = raw.as_str();
-    // The login comes first, because a name can have a `?`.
-    let (scheme, login, rest) = login_without_host(raw)
-        .filter(|(_, _, rest)| has_socket(rest))
-        .unwrap_or(("", "", raw));
-    let Some((path, query)) = split_query(rest) else {
+    // The login comes first, because a password can have a `?`.
+    let (scheme, login, rest) = login_without_host(raw).unwrap_or(("", "", raw));
+    let Some((path, query)) = rest.split_once('?') else {
         return raw.into();
     };
-    let (kept, unknown): (Vec<&str>, Vec<&str>) = query
+    let kept: Vec<&str> = query
         .split('&')
         .filter(|kv| *kv != "sslrootcert=system" && !kv.is_empty())
-        .map(|kv| {
-            if has_wrong_sslmode(kv) {
-                "sslmode=not-a-mode"
-            } else {
-                kv
-            }
-        })
-        .partition(|kv| is_sqlx_setting(kv));
-    if !unknown.is_empty() {
-        tracing::warn!(
-            "ignoring settings in the address of the database that myctx does not know. They are not shown, because they can be a part of the password. If the password has a %, @, /, ? or #, write %25, %40, %2F, %3F or %23 for it"
-        );
-    }
+        .collect();
+    let is_socket = kept.iter().any(|kv| {
+        kv.strip_prefix("host=")
+            .is_some_and(|v| v.starts_with('/') || v.starts_with("%2F") || v.starts_with("%2f"))
+    });
+    let (scheme, login, path) = if is_socket {
+        (scheme, login, path)
+    } else {
+        ("", "", &raw[..raw.len() - query.len() - 1])
+    };
     let (user, password) = login.split_once(':').unwrap_or((login, ""));
     let moved = [("user=", user), ("password=", password)]
         .into_iter()
@@ -129,8 +108,18 @@ fn normalize(raw: &str) -> SecretText {
     url.as_str().into()
 }
 
-/// For `psql`, a login goes up to the first `@` before a `/`. For `sqlx`, a `?` or `#` ends it, and `sqlx` can then
-/// log the rest of the password as a setting that it does not know.
+/// For `sqlx`, a `/`, `?` or `#` ends the login. If one of them is in the password, the `@` before the host comes after
+/// it.
+fn check_login(url: &SecretText) -> Result<(), UnclearDatabaseUrl> {
+    let url = url.expose();
+    let (_, address) = split_scheme(url).unwrap_or(("", url));
+    match address.split_once(['/', '?', '#']) {
+        Some((_, after_login)) if after_login.contains('@') => Err(UnclearDatabaseUrl),
+        _ => Ok(()),
+    }
+}
+
+/// For `psql`, a login goes up to the first `@` before a `/`. For `sqlx`, a `?` or `#` also ends it.
 fn escape_password(raw: &str) -> Zeroizing<String> {
     const IN_PASSWORD: &AsciiSet = &AsciiSet::EMPTY.add(b'?').add(b'#');
 
@@ -145,8 +134,8 @@ fn escape_password(raw: &str) -> Zeroizing<String> {
 
 /// The password, with what is before and after it.
 ///
-/// `db.example:5432?user=alice@example.com` also looks like a login, but `sqlx` can use it, so it has none here. A
-/// password like `12?a=b` looks the same, so its `?` must be written as `%3F`.
+/// `db.example:5432?user=alice@example.com` also looks like a login. It has none here, because `example.com` would
+/// become the host. A password like `12?a=b` looks the same, so [`check_login`] refuses both.
 fn split_password(raw: &str) -> Option<(&str, &str, &str)> {
     let (_, address) = split_scheme(raw)?;
     let (login, _) = address.split_once('@')?;
@@ -163,66 +152,11 @@ fn split_password(raw: &str) -> Option<(&str, &str, &str)> {
     Some((before, password, after))
 }
 
-fn is_sqlx_setting(setting: &str) -> bool {
-    let (name, _) = split_setting(setting);
-    SQLX_SETTINGS
-        .iter()
-        .any(|known| name.clone().eq(known.bytes()))
-        || name.take(8).eq(*b"options[")
-}
-
-fn has_wrong_sslmode(setting: &str) -> bool {
-    let (name, value) = split_setting(setting);
-    let is_sslmode = ["sslmode", "ssl-mode"]
-        .iter()
-        .any(|known| name.clone().eq(known.bytes()));
-    let is_right = [
-        "disable",
-        "allow",
-        "prefer",
-        "require",
-        "verify-ca",
-        "verify-full",
-    ]
-    .iter()
-    .any(|mode| {
-        value
-            .clone()
-            .map(|byte| byte.to_ascii_lowercase())
-            .eq(mode.bytes())
-    });
-    is_sslmode && !is_right
-}
-
-/// The name and the value, without their escapes.
-fn split_setting(setting: &str) -> (PercentDecode<'_>, PercentDecode<'_>) {
-    let (name, value) = setting.split_once('=').unwrap_or((setting, ""));
-    (percent_decode_str(name), percent_decode_str(value))
-}
-
-/// The path and the query, without the fragment after a `#`, which `sqlx` ignores.
-fn split_query(address: &str) -> Option<(&str, &str)> {
-    let (address, _) = address.split_once('#').unwrap_or((address, ""));
-    address.split_once('?')
-}
-
 fn split_scheme(raw: &str) -> Option<(&str, &str)> {
     ["postgresql://", "postgres://"]
         .into_iter()
         .find(|scheme| raw.starts_with(scheme))
         .map(|scheme| raw.split_at(scheme.len()))
-}
-
-fn has_socket(address: &str) -> bool {
-    let (_, query) = split_query(address).unwrap_or_default();
-    query
-        .split('&')
-        .filter_map(|setting| setting.strip_prefix("host="))
-        .any(|host| {
-            ["/", "%2F", "%2f"]
-                .iter()
-                .any(|root| host.starts_with(root))
-        })
 }
 
 /// The scheme, the login and what follows, if the address has a login but no host.
@@ -235,7 +169,7 @@ fn login_without_host(raw: &str) -> Option<(&str, &str, &str)> {
 
 #[cfg(test)]
 mod tests {
-    use anyhow::Context as _;
+    use percent_encoding::percent_decode_str;
     use rstest::rstest;
     use sqlx::ConnectOptions as _;
     use sqlx::postgres::PgConnectOptions;
@@ -256,8 +190,8 @@ mod tests {
         "postgresql://user:pass@db.example:5432/context?sslmode=verify-full"
     )]
     #[case::strips_leading_sslrootcert_system(
-        "postgresql://user:pass@db.example:5432/context?sslrootcert=system&application_name=myctx",
-        "postgresql://user:pass@db.example:5432/context?application_name=myctx"
+        "postgresql://user:pass@db.example:5432/context?sslrootcert=system&connect_timeout=10",
+        "postgresql://user:pass@db.example:5432/context?connect_timeout=10"
     )]
     #[case::preserves_custom_sslrootcert_path(
         "postgresql://user:pass@db.example:5432/context?sslmode=verify-full&sslrootcert=/etc/ssl/ca.pem",
@@ -287,64 +221,43 @@ mod tests {
         "postgresql://alice:old@/context?user=context&password=pass&host=/run/postgresql",
         "postgresql:///context?user=context&password=pass&host=/run/postgresql"
     )]
-    #[case::a_query_after_the_host_is_no_login(
-        "postgresql://db.example:5432?user=alice@example.com&dbname=context",
-        "postgresql://db.example:5432?user=alice@example.com&dbname=context"
+    #[case::a_name_with_an_at_sign_after_the_host(
+        "postgresql://db.example:5432?user=alice%40example.com&dbname=context",
+        "postgresql://db.example:5432?user=alice%40example.com&dbname=context"
     )]
-    #[case::nor_is_one_after_an_ipv6_host(
-        "postgresql://[::1]?user=alice@example.com",
-        "postgresql://[::1]?user=alice@example.com"
-    )]
-    #[case::nor_is_a_host_without_a_port(
-        "postgresql://db.example?sslmode=require&user=alice@example.com",
-        "postgresql://db.example?sslmode=require&user=alice@example.com"
-    )]
-    #[case::nor_is_one_that_is_dropped(
-        "postgresql://db.example?tag@example.com",
-        "postgresql://db.example"
-    )]
-    #[case::an_at_sign_in_the_name_of_a_database(
-        "postgresql://alice:pass@db.example/report@archive.example/2025",
-        "postgresql://alice:pass@db.example/report@archive.example/2025"
-    )]
-    #[case::the_same_without_a_password(
-        "postgresql://alice@[::1]/my@db",
-        "postgresql://alice@[::1]/my@db"
-    )]
-    #[case::an_at_sign_in_a_setting_that_is_dropped(
-        "postgresql://alice:pass@db.example/context?fallback_application_name=job@batch.example/night",
-        "postgresql://alice:pass@db.example/context"
-    )]
-    #[case::settings_that_sqlx_would_log(
-        "postgresql://db.example/context?connect_timeout=10&options%5Bgeqo%5D=off&user=alice&abc",
-        "postgresql://db.example/context?options%5Bgeqo%5D=off&user=alice"
-    )]
-    #[case::a_password_after_a_name_with_a_question_mark(
-        "postgresql://a?b:pass@/context?user=alice",
-        "postgresql://a"
-    )]
-    #[case::a_setting_after_the_fragment_does_not_count(
-        "postgresql://alice:pass@db.example/context?abc=job#note&dbname=archive",
-        "postgresql://alice:pass@db.example/context"
-    )]
-    #[case::a_host_in_the_name_of_a_database_is_no_socket(
-        "postgresql://alice@/db&host=/run/postgresql?application_name=myctx",
-        "postgresql://alice@/db&host=/run/postgresql?application_name=myctx"
-    )]
-    #[case::sslmode_in_capitals(
-        "postgresql://db.example/context?sslmode=VERIFY-FULL&ssl-mode=verify%2Dca",
-        "postgresql://db.example/context?sslmode=VERIFY-FULL&ssl-mode=verify%2Dca"
-    )]
-    #[case::a_part_of_a_password(
-        "postgresql://alice:12?user=x&abc@db.example/context",
-        "postgresql://alice:12?user=x"
+    #[case::at_signs_in_the_login(
+        "postgresql://alice@example.com:p@ss@db.example/context",
+        "postgresql://alice@example.com:p@ss@db.example/context"
     )]
     #[case::non_socket_empty_host_untouched(
         "postgresql://context@/context",
         "postgresql://context@/context"
     )]
-    fn an_address_for_psql_also_works_here(#[case] raw: &str, #[case] expected: &str) {
-        assert_eq!(DatabaseUrl::new(raw.into()).as_ref().expose(), expected);
+    fn an_address_for_psql_also_works_here(
+        #[case] raw: &str,
+        #[case] expected: &str,
+    ) -> anyhow::Result<()> {
+        assert_eq!(
+            DatabaseUrl::try_new(raw.into())?.as_ref().expose(),
+            expected
+        );
+        Ok(())
+    }
+
+    #[rstest]
+    #[case::a_password_like_a_port_and_a_setting("postgresql://alice:12?a=b@db.example/context")]
+    #[case::a_password_with_a_slash("postgresql://alice:12/horse@db.example/context")]
+    #[case::a_password_with_an_at_sign_and_more("postgresql://alice:p@ss?horse@db.example")]
+    #[case::the_same_for_a_socket("postgresql://alice:12/horse@/context?host=/run/postgresql")]
+    #[case::two_possible_hosts("postgresql://alice:pass@db.example/report@archive.example/2025")]
+    #[case::a_setting("postgresql://db.example:5432?user=alice@example.com")]
+    #[case::a_setting_after_an_ipv6_host("postgresql://[::1]?user=alice@example.com")]
+    #[case::no_scheme("alice:12?horse@db.example/context")]
+    fn an_unclear_address_is_refused(#[case] raw: &str) {
+        assert_eq!(
+            DatabaseUrl::try_new(raw.into()).err(),
+            Some(UnclearDatabaseUrl)
+        );
     }
 
     #[rstest]
@@ -353,10 +266,9 @@ mod tests {
     #[case::several("p?a=b#c&d+e?")]
     #[case::colon_before_a_number("abc:12?a=b")]
     #[case::number_that_is_no_port("123456?a=b")]
-    #[case::like_a_setting("word?user=b")]
     fn sqlx_reads_the_whole_password_before_a_host(#[case] password: &str) -> anyhow::Result<()> {
         let raw = format!("postgresql://alice:{password}@db.example:5433/context?sslmode=require");
-        let url = DatabaseUrl::new(raw.into());
+        let url = DatabaseUrl::try_new(raw.into())?;
         let read = url.as_ref().expose().parse::<PgConnectOptions>()?;
         assert_eq!((read.get_host(), read.get_port()), ("db.example", 5433));
         assert_eq!(read.get_username(), "alice");
@@ -368,23 +280,9 @@ mod tests {
     }
 
     #[test]
-    fn a_wrong_sslmode_is_refused_without_its_value() -> anyhow::Result<()> {
-        let raw = "postgresql://alice:12?sslmode=horse@db.example/context";
-        let url = DatabaseUrl::new(raw.into());
-        let error = url
-            .as_ref()
-            .expose()
-            .parse::<PgConnectOptions>()
-            .err()
-            .context("a wrong mode was accepted")?;
-        assert!(!format!("{error} {error:?}").contains("horse"), "{error}");
-        Ok(())
-    }
-
-    #[test]
     fn sqlx_reads_the_whole_login_of_an_address_for_a_socket() -> anyhow::Result<()> {
-        let raw = "postgresql://a+b:c&d+e#f=g?h%26i%2Bé@/context?host=/run/postgresql";
-        let url = DatabaseUrl::new(raw.into());
+        let raw = "postgresql://a+b:c&d@e#f=g?h%26i%2Bé@/context?host=/run/postgresql";
+        let url = DatabaseUrl::try_new(raw.into())?;
         let read = url
             .as_ref()
             .expose()
@@ -392,9 +290,9 @@ mod tests {
             .to_url_lossy();
         let login = [Some(read.username()), read.password()]
             .map(|text| percent_decode_str(text.unwrap_or_default()).decode_utf8_lossy());
-        assert_eq!(login, ["a+b", "c&d+e#f=g?h&i+é"]);
+        assert_eq!(login, ["a+b", "c&d@e#f=g?h&i+é"]);
 
-        let again = DatabaseUrl::new(url.as_ref().clone());
+        let again = DatabaseUrl::try_new(url.as_ref().clone())?;
         assert_eq!(again.as_ref().expose(), url.as_ref().expose());
         Ok(())
     }
