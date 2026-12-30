@@ -1,12 +1,12 @@
 use anyhow::{Context as _, Result};
 use bytes::Bytes;
 use http::StatusCode;
+use myctx_blobs::options::S3SessionToken;
 use myctx_blobs::{
     PutCondition, S3Client, S3Connection, S3Credentials, S3Error, S3SseMode,
     run_s3_provider_qualification,
 };
 use myctx_test_stores::{MockS3Server, test_s3_connection, test_s3_credentials};
-use secrecy::SecretString;
 
 fn make_client_for_mock(
     mock: &MockS3Server,
@@ -18,7 +18,7 @@ fn make_client_for_mock(
         ..test_s3_connection(&mock.endpoint(), mock.bucket(), "prod")?
     };
     let credentials = S3Credentials {
-        session_token: session_token.map(|t| SecretString::from(t.to_string())),
+        session_token: session_token.map(|t| S3SessionToken::new(t.into())),
         ..test_s3_credentials("AKIAEXAMPLE", "secret-key-example")
     };
     S3Client::new(&connection, &credentials)

@@ -15,11 +15,11 @@ use myctx_types::blob::{
 };
 use myctx_types::{BlobId, StoreName};
 use tokio::io::{AsyncRead, AsyncReadExt as _};
-use zeroize::Zeroizing;
 
 use crate::blob_store::{BlobRangeStream, BlobStore, BlobStoreGc, encode_hex_lower};
 use crate::crypto::{
-    AuthenticatedLcb2Footer, Lcb2RangePlan, StoreKeyRuntime, encrypt_lcb2_bytes, plan_lcb2_range,
+    AuthenticatedLcb2Footer, GenerationKey, Lcb2RangePlan, StoreKeyRuntime, encrypt_lcb2_bytes,
+    plan_lcb2_range,
 };
 use crate::encrypted_store::{
     S3KeyEnvelopeBackend, extract_encrypted_blob_id, resolve_write_gen_kek,
@@ -417,7 +417,7 @@ impl S3EncryptedBlobStore {
         mut reader: Pin<Box<dyn AsyncRead + Send>>,
         max_bytes: u64,
         gen_id: u32,
-        gen_kek: Zeroizing<[u8; 32]>,
+        gen_kek: Arc<GenerationKey>,
     ) -> Result<BlobPutResult, BlobError> {
         let store_id = self.runtime.store_id();
         let blob_id = BlobId::now_v7();
@@ -528,7 +528,7 @@ impl S3EncryptedBlobStore {
             });
         }
 
-        self.put_multipart_streaming(reader, buf, max_bytes, blob_id, gen_id, &gen_kek)
+        self.put_multipart_streaming(reader, buf, max_bytes, blob_id, gen_id, gen_kek)
             .await
     }
 
@@ -539,7 +539,7 @@ impl S3EncryptedBlobStore {
         max_bytes: u64,
         blob_id: BlobId,
         gen_id: u32,
-        gen_kek: &[u8; 32],
+        gen_kek: Arc<GenerationKey>,
     ) -> Result<BlobPutResult, BlobError> {
         let store_id = self.runtime.store_id();
         let key = self.options.connection.blob_object_key(blob_id);
@@ -583,13 +583,8 @@ impl S3EncryptedBlobStore {
             MultipartAbortGuard::new(self.client.clone(), key.clone(), upload_id.clone());
 
         let result: Result<BlobPutResult, BlobError> = async {
-            let mut encryptor = Lcb2StreamEncryptor::new(
-                store_id,
-                gen_id,
-                Zeroizing::new(*gen_kek),
-                blob_id,
-                max_bytes,
-            )?;
+            let mut encryptor =
+                Lcb2StreamEncryptor::new(store_id, gen_id, gen_kek, blob_id, max_bytes)?;
             let mut part_ct = Vec::with_capacity(part_ct_target + LCB2_FULL_RECORD_BYTES as usize);
             let mut part_number = 1u32;
             let mut completed_parts: Vec<CompletedPart> = Vec::new();

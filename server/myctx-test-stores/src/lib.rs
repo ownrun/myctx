@@ -16,20 +16,20 @@ use myctx_blobs::crypto::{GenKekEnvelope, encrypt_gen_kek_envelope};
 use myctx_blobs::local_encrypted_store::{LocalEncryptedBlobStore, init_local_encrypted_store};
 use myctx_blobs::options::{
     EncryptedStoreOptions, EncryptionOptions, LocalEncryptedOptions, PinnedGeneration,
-    RecipientPolicy, S3Connection, S3Credentials, S3SseMode, S3StoreOptions, StoreOptions,
+    RecipientPolicy, S3AccessKeyId, S3Connection, S3Credentials, S3SecretAccessKey, S3SseMode,
+    S3StoreOptions, StoreOptions,
 };
 use myctx_blobs::s3_store::S3EncryptedBlobStore;
 #[cfg(unix)]
 use myctx_test_basics::TestTempDir;
 use myctx_types::{GenerationCommitment, S3Bucket, S3Prefix, S3Region, StoreId, StoreName};
-use secrecy::SecretString;
 
 pub use crate::mock_s3::{DEFAULT_MOCK_MIN_PART_BYTES, MockS3Server};
 
 pub fn test_s3_credentials(access_key: &str, secret_key: &str) -> S3Credentials {
     S3Credentials {
-        access_key_id: SecretString::from(access_key.to_string()),
-        secret_access_key: SecretString::from(secret_key.to_string()),
+        access_key_id: S3AccessKeyId::new(access_key.into()),
+        secret_access_key: S3SecretAccessKey::new(secret_key.into()),
         session_token: None,
     }
 }

@@ -45,16 +45,13 @@ pub async fn run_keys_drain_uploads(
         .context("keys drain-uploads MUST connect as PostgreSQL owner role `context`")?;
 
     let store_id = bundle.store.encryption.require_store_id()?;
-    let client = S3Client::new(
-        &stores::s3_connection(&bundle.store),
-        &stores::s3_credentials(&bundle.credentials),
-    )
-    .with_context(|| {
-        format!(
-            "failed initializing S3 client for store {:?}",
-            bundle.store_name
-        )
-    })?;
+    let client = S3Client::new(&stores::s3_connection(&bundle.store), &bundle.credentials)
+        .with_context(|| {
+            format!(
+                "failed initializing S3 client for store {:?}",
+                bundle.store_name
+            )
+        })?;
 
     let rows = if let Some(gen_id) = gen_filter {
         sqlx::query(

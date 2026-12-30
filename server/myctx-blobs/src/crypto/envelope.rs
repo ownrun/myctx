@@ -1,6 +1,6 @@
 use std::collections::HashMap;
-use std::fmt;
 use std::io::{Read, Write};
+use std::sync::Arc;
 
 use age::{Decryptor, Encryptor};
 use anyhow::{Context, Result};
@@ -8,13 +8,14 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use jiff::Timestamp;
 use myctx_age_keys::{AgeIdentities, AgeRecipient};
+use myctx_secret::{SecretKey, SecretText};
 use myctx_types::blob::MAX_STORE_RECIPIENTS;
 use myctx_types::{GenerationCommitment, GenerationCommitmentError, StoreId};
-use rand::Rng as _;
+use nutype::nutype;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
 use crate::options::RecipientPolicy;
 
@@ -30,8 +31,22 @@ pub const GEN_KEK_COMMITMENT_DOMAIN: &[u8] = b"myctx-gen-kek-v1";
 /// Hard upper bound (`64 KiB`) on `<prefix>/keys/gen-<N>.age` ciphertexts and decrypted JSON.
 pub const MAX_GEN_ENVELOPE_BYTES: usize = 64 * 1024;
 
+/// Encrypts the key of each file that a store saves. Whoever has it can open all of them.
+#[nutype(constructor(visibility = pub(crate)), derive(Debug, AsRef))]
+pub struct GenerationKey(SecretKey<32>);
+
+impl GenerationKey {
+    pub fn generate() -> Self {
+        Self::new(SecretKey::generate())
+    }
+}
+
+/// A [`GenerationKey`] in base64, as the envelope has it.
+#[nutype(derive(Debug, AsRef, Deserialize))]
+struct GenerationKeyText(SecretText);
+
 /// Plaintext JSON envelope encrypted inside `<prefix>/keys/gen-<N>.age`.
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GenKekEnvelope {
     pub version: u32,
@@ -39,31 +54,13 @@ pub struct GenKekEnvelope {
     pub gen_id: u32,
     pub algorithm: String,
     pub created_at: Timestamp,
-    pub kek_b64: String,
-}
-
-impl fmt::Debug for GenKekEnvelope {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("GenKekEnvelope")
-            .field("version", &self.version)
-            .field("store_id", &self.store_id)
-            .field("gen_id", &self.gen_id)
-            .field("algorithm", &self.algorithm)
-            .field("created_at", &self.created_at)
-            .field("kek_b64", &"[REDACTED]")
-            .finish()
-    }
-}
-
-impl Drop for GenKekEnvelope {
-    fn drop(&mut self) {
-        self.kek_b64.zeroize();
-    }
+    #[serde(serialize_with = "myctx_secret::expose_in_json")]
+    kek_b64: GenerationKeyText,
 }
 
 impl GenKekEnvelope {
     /// Construct a new Tier 1 generation KEK envelope from an explicit 32-byte KEK.
-    pub fn new(store_id: StoreId, gen_id: u32, gen_kek: &[u8; 32]) -> Result<Self> {
+    pub fn new(store_id: StoreId, gen_id: u32, gen_kek: &GenerationKey) -> Result<Self> {
         if gen_id == 0 {
             anyhow::bail!("generation id must be >= 1");
         }
@@ -73,7 +70,9 @@ impl GenKekEnvelope {
             gen_id,
             algorithm: GEN_KEK_ENVELOPE_ALGORITHM.to_string(),
             created_at: Timestamp::now(),
-            kek_b64: BASE64_STANDARD.encode(gen_kek),
+            kek_b64: GenerationKeyText::new(
+                BASE64_STANDARD.encode(gen_kek.as_ref().expose()).into(),
+            ),
         })
     }
 
@@ -81,16 +80,15 @@ impl GenKekEnvelope {
     pub fn generate(
         store_id: StoreId,
         gen_id: u32,
-    ) -> Result<(Self, Zeroizing<[u8; 32]>, GenerationCommitment)> {
-        let mut kek = Zeroizing::new([0u8; 32]);
-        rand::rng().fill_bytes(&mut *kek);
+    ) -> Result<(Self, GenerationKey, GenerationCommitment)> {
+        let kek = GenerationKey::generate();
         let env = Self::new(store_id, gen_id, &kek)?;
         let commitment = compute_gen_kek_commitment(store_id, gen_id, &kek)?;
         Ok((env, kek, commitment))
     }
 
-    /// Validate metadata fields and decode the 32-byte generation KEK into zeroizing memory.
-    pub fn decode_kek(&self) -> Result<Zeroizing<[u8; 32]>> {
+    /// Validate metadata fields and decode the 32-byte generation KEK.
+    pub fn decode_kek(&self) -> Result<GenerationKey> {
         if self.version != GEN_KEK_ENVELOPE_VERSION {
             anyhow::bail!(
                 "unsupported generation KEK envelope version {} (expected {GEN_KEK_ENVELOPE_VERSION})",
@@ -107,20 +105,12 @@ impl GenKekEnvelope {
                 GEN_KEK_ENVELOPE_ALGORITHM
             );
         }
-        let decoded = Zeroizing::new(
-            BASE64_STANDARD
-                .decode(self.kek_b64.trim())
-                .context("invalid base64 in generation KEK envelope")?,
-        );
-        if decoded.len() != 32 {
-            anyhow::bail!(
-                "generation KEK must be exactly 32 bytes (decoded {} bytes)",
-                decoded.len()
-            );
-        }
-        let mut kek = Zeroizing::new([0u8; 32]);
-        kek.copy_from_slice(&decoded);
-        Ok(kek)
+        let kek = BASE64_STANDARD
+            .decode(self.kek_b64.as_ref().expose().trim())
+            .context("invalid base64 in generation KEK envelope")?
+            .try_into()
+            .context("invalid generation KEK in envelope")?;
+        Ok(GenerationKey::new(kek))
     }
 }
 
@@ -129,13 +119,13 @@ impl GenKekEnvelope {
 pub fn compute_gen_kek_commitment(
     store_id: StoreId,
     gen_id: u32,
-    gen_kek: &[u8; 32],
+    gen_kek: &GenerationKey,
 ) -> Result<GenerationCommitment, GenerationCommitmentError> {
     let digest = Sha256::new()
         .chain_update(GEN_KEK_COMMITMENT_DOMAIN)
         .chain_update(store_id.as_bytes())
         .chain_update(gen_id.to_be_bytes())
-        .chain_update(gen_kek)
+        .chain_update(gen_kek.as_ref().expose())
         .finalize()
         .into();
     GenerationCommitment::try_from_bytes(digest)
@@ -145,7 +135,7 @@ pub fn compute_gen_kek_commitment(
 pub fn verify_gen_kek_commitment(
     store_id: StoreId,
     gen_id: u32,
-    gen_kek: &[u8; 32],
+    gen_kek: &GenerationKey,
     expected: &GenerationCommitment,
 ) -> Result<bool, GenerationCommitmentError> {
     let actual = compute_gen_kek_commitment(store_id, gen_id, gen_kek)?;
@@ -214,7 +204,7 @@ pub fn decrypt_gen_kek_envelope_bootstrap(
     ciphertext: &[u8],
     identities: &AgeIdentities,
     expected_gen_id: Option<u32>,
-) -> Result<(GenKekEnvelope, Zeroizing<[u8; 32]>, GenerationCommitment)> {
+) -> Result<(GenKekEnvelope, GenerationKey, GenerationCommitment)> {
     if ciphertext.is_empty() {
         anyhow::bail!("generation KEK envelope is empty");
     }
@@ -263,7 +253,7 @@ pub fn decrypt_gen_kek_envelope_unpinned(
     identities: &AgeIdentities,
     expected_store_id: StoreId,
     expected_gen_id: Option<u32>,
-) -> Result<(GenKekEnvelope, Zeroizing<[u8; 32]>, GenerationCommitment)> {
+) -> Result<(GenKekEnvelope, GenerationKey, GenerationCommitment)> {
     let (envelope, gen_kek, commitment) =
         decrypt_gen_kek_envelope_bootstrap(ciphertext, identities, expected_gen_id)?;
     if envelope.store_id != expected_store_id {
@@ -284,7 +274,7 @@ pub fn decrypt_gen_kek_envelope(
     expected_store_id: StoreId,
     expected_gen_id: u32,
     expected_commitment: &GenerationCommitment,
-) -> Result<Zeroizing<[u8; 32]>> {
+) -> Result<GenerationKey> {
     let (_envelope, gen_kek, _computed) = decrypt_gen_kek_envelope_unpinned(
         ciphertext,
         identities,
@@ -306,22 +296,13 @@ pub fn decrypt_gen_kek_envelope(
 
 /// Immutable per-store cryptographic runtime populated eagerly at boot.
 ///
-/// Holds only commitment-verified generation KEKs in `Zeroizing<[u8; 32]>`; all private `age`
-/// identities are dropped and zeroized immediately after constructing `StoreKeyRuntime`.
+/// Holds only commitment-verified generation KEKs; all private `age` identities are dropped and
+/// zeroized immediately after constructing `StoreKeyRuntime`.
+#[derive(Debug)]
 pub struct StoreKeyRuntime {
     store_id: StoreId,
     active_gen: u32,
-    gen_keks: HashMap<u32, Zeroizing<[u8; 32]>>,
-}
-
-impl fmt::Debug for StoreKeyRuntime {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("StoreKeyRuntime")
-            .field("store_id", &self.store_id)
-            .field("active_gen", &self.active_gen)
-            .field("gen_ids", &self.gen_ids())
-            .finish()
-    }
+    gen_keks: HashMap<u32, Arc<GenerationKey>>,
 }
 
 impl StoreKeyRuntime {
@@ -329,7 +310,7 @@ impl StoreKeyRuntime {
     pub fn new(
         store_id: StoreId,
         active_gen: u32,
-        gen_keks: HashMap<u32, Zeroizing<[u8; 32]>>,
+        gen_keks: HashMap<u32, Arc<GenerationKey>>,
     ) -> Result<Self> {
         if active_gen == 0 {
             anyhow::bail!("active_gen must be >= 1");
@@ -356,7 +337,7 @@ impl StoreKeyRuntime {
     }
 
     /// Return `(active_gen, gen_kek)` for sealing new blobs.
-    pub fn active_gen_kek(&self) -> Result<(u32, &[u8; 32])> {
+    pub fn active_gen_kek(&self) -> Result<(u32, &Arc<GenerationKey>)> {
         let kek = self.gen_keks.get(&self.active_gen).with_context(|| {
             format!(
                 "active generation {} missing from StoreKeyRuntime",
@@ -367,8 +348,8 @@ impl StoreKeyRuntime {
     }
 
     /// Look up the verified KEK for `gen_id`, returning `None` if `gen_id` is not in the allowlist.
-    pub fn gen_kek(&self, gen_id: u32) -> Option<&[u8; 32]> {
-        self.gen_keks.get(&gen_id).map(|k| &**k)
+    pub fn gen_kek(&self, gen_id: u32) -> Option<&Arc<GenerationKey>> {
+        self.gen_keks.get(&gen_id)
     }
 
     pub fn contains_gen(&self, gen_id: u32) -> bool {

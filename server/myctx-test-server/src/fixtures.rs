@@ -15,7 +15,7 @@ use myctx_age_keys::AgeIdentities;
 use myctx_blobs::{BlobStore, encode_hex_lower};
 use myctx_caller::Caller;
 use myctx_config::stores::open_registry;
-use myctx_config::{Config, EmbeddingBackend, RuntimeSecrets, S3Credentials, StoreSecrets};
+use myctx_config::{Config, EmbeddingBackend, RuntimeSecrets, StoreSecrets};
 use myctx_db::Keys;
 use myctx_db::db::DbPools;
 use myctx_db::tx::UserTx;
@@ -35,7 +35,6 @@ use myctx_types::{
 };
 use reqwest::redirect::Policy;
 use reqwest::{Client, Method, Response};
-use secrecy::SecretString;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use sqlx::{Executor, PgConnection, PgPool};
@@ -806,14 +805,6 @@ max_initial_messages = 25
 
 pub fn sha256_hex(data: &[u8]) -> String {
     encode_hex_lower(&Sha256::digest(data))
-}
-
-pub fn test_s3_credentials(access_key: &str, secret_key: &str) -> S3Credentials {
-    S3Credentials {
-        access_key_id: SecretString::from(access_key),
-        secret_access_key: SecretString::from(secret_key),
-        session_token: None,
-    }
 }
 
 pub fn default_test_runtime_secrets(

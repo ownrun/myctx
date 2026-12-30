@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use myctx_age_keys::{AgeIdentities, AgeRecipient, ClassicalKeys};
+use myctx_blobs::options::S3Credentials;
 use myctx_types::blob::{
     LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, MAX_STORE_RECIPIENTS, lcb2_ciphertext_len,
 };
@@ -28,7 +29,6 @@ use crate::limits::{
     MultipartSessionTtl, OpenUploads, ProviderPartBytes, S3ConnectTimeout, S3RequestTimeout,
     UploadCutoff, unwrap_in_const,
 };
-use crate::secrets::S3Credentials;
 
 /// Default store name synthesized when legacy `[files].blob_dir` is used without `[files.stores]`.
 pub const DEFAULT_LOCAL_STORE_NAME: &str = "local";

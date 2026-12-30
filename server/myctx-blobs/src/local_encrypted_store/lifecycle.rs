@@ -27,7 +27,7 @@ use crate::safe_fs::{
 };
 
 /// Result of [`recover_existing_local_encrypted_store`] (`keys init --recover-existing`).
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct LocalRecoverResult {
     pub marker: LocalStoreMarker,
     pub envelope: GenKekEnvelope,
@@ -38,7 +38,7 @@ pub struct LocalRecoverResult {
 }
 
 /// Result of [`inspect_local_encrypted_store`] (`keys inspect`).
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct LocalInspectResult {
     pub marker: Option<LocalStoreMarker>,
     pub envelope: GenKekEnvelope,

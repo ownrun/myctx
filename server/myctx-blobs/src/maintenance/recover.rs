@@ -1,6 +1,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use myctx_age_keys::AgeIdentities;
@@ -192,7 +193,8 @@ pub fn run_recover_blob_offline(
                     opts.key_file.display()
                 );
             }
-            Ok(kek)
+            // It is wiped after it opened the end of the file.
+            Ok(Arc::new(kek))
         },
     )?;
     out_file.commit()?;

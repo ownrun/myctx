@@ -6,9 +6,9 @@ use myctx_types::{BlobId, StoreId};
 use rand::Rng as _;
 use sha2::Sha256;
 use sha2::digest::common::hazmat::{SerializableState, SerializedState};
-use zeroize::Zeroizing;
 
-use super::lcb2::{LCB2_NONCE_BYTES, LCB2_TAG_BYTES};
+use super::envelope::GenerationKey;
+use super::lcb2::{FileKey, LCB2_NONCE_BYTES, LCB2_TAG_BYTES};
 
 /// 14-byte domain-separated prefix for Phase 2 multipart session DEK AAD (RFC 0006 Section 3.3).
 pub const LCB2_SESSION_DEK_AAD_PREFIX: &[u8; 14] = b"LCB2-UPLOAD-V2";
@@ -52,13 +52,13 @@ pub fn build_session_dek_aad(
 /// Wrap a 32-byte `per_blob_dek` under `gen_kek` with an explicit 24-byte nonce and
 /// 58-byte `session_dek_aad`, returning `nonce[24] || wrapped_dek[48]` (exact 72 bytes).
 pub fn wrap_session_dek_with_nonce(
-    gen_kek: &[u8; 32],
+    gen_kek: &GenerationKey,
     nonce: &[u8; LCB2_NONCE_BYTES],
     store_id: StoreId,
     gen_id: u32,
     blob_id: BlobId,
     total_size_bytes: u64,
-    per_blob_dek: &[u8; 32],
+    per_blob_dek: &FileKey,
 ) -> Result<[u8; LCB2_WRAPPED_SESSION_DEK_BYTES]> {
     if gen_id == 0 {
         anyhow::bail!("session DEK gen_id must be >= 1");
@@ -70,13 +70,13 @@ pub fn wrap_session_dek_with_nonce(
     }
 
     let aad = build_session_dek_aad(store_id, gen_id, blob_id, total_size_bytes);
-    let cipher = XChaCha20Poly1305::new(gen_kek.into());
+    let cipher = XChaCha20Poly1305::new(gen_kek.as_ref().expose().into());
     let xnonce = XNonce::from(*nonce);
     let wrapped = cipher
         .encrypt(
             &xnonce,
             Payload {
-                msg: per_blob_dek.as_slice(),
+                msg: per_blob_dek.as_ref().expose(),
                 aad: aad.as_slice(),
             },
         )
@@ -97,12 +97,12 @@ pub fn wrap_session_dek_with_nonce(
 /// Wrap a 32-byte `per_blob_dek` under `gen_kek` with a fresh 24-byte OS CSPRNG nonce and
 /// 58-byte `session_dek_aad`, returning exact 72 bytes (`nonce[24] || wrapped_dek[48]`).
 pub fn wrap_session_dek(
-    gen_kek: &[u8; 32],
+    gen_kek: &GenerationKey,
     store_id: StoreId,
     gen_id: u32,
     blob_id: BlobId,
     total_size_bytes: u64,
-    per_blob_dek: &[u8; 32],
+    per_blob_dek: &FileKey,
 ) -> Result<[u8; LCB2_WRAPPED_SESSION_DEK_BYTES]> {
     let mut nonce = [0u8; LCB2_NONCE_BYTES];
     rand::rng().fill_bytes(&mut nonce);
@@ -120,13 +120,13 @@ pub fn wrap_session_dek(
 /// Unwrap and authenticate a 72-byte `encrypted_dek` (`nonce[24] || wrapped_dek[48]`)
 /// using `gen_kek` and the 58-byte `session_dek_aad`.
 pub fn unwrap_session_dek(
-    gen_kek: &[u8; 32],
+    gen_kek: &GenerationKey,
     store_id: StoreId,
     gen_id: u32,
     blob_id: BlobId,
     total_size_bytes: u64,
     encrypted_dek: &[u8],
-) -> Result<Zeroizing<[u8; 32]>> {
+) -> Result<FileKey> {
     if gen_id == 0 {
         anyhow::bail!("session DEK gen_id must be >= 1");
     }
@@ -138,27 +138,19 @@ pub fn unwrap_session_dek(
     }
 
     let aad = build_session_dek_aad(store_id, gen_id, blob_id, total_size_bytes);
-    let cipher = XChaCha20Poly1305::new(gen_kek.into());
+    let cipher = XChaCha20Poly1305::new(gen_kek.as_ref().expose().into());
     let nonce = XNonce::try_from(&encrypted_dek[0..LCB2_NONCE_BYTES])
         .context("invalid session DEK nonce length")?;
-    let decrypted = Zeroizing::new(
-        cipher
-            .decrypt(
-                &nonce,
-                Payload {
-                    msg: &encrypted_dek[LCB2_NONCE_BYTES..LCB2_WRAPPED_SESSION_DEK_BYTES],
-                    aad: aad.as_slice(),
-                },
-            )
-            .context("session DEK authentication failed")?,
-    );
-    if decrypted.len() != 32 {
-        anyhow::bail!("decrypted session DEK length {} != 32", decrypted.len());
-    }
-
-    let mut dek = Zeroizing::new([0u8; 32]);
-    dek.copy_from_slice(&decrypted);
-    Ok(dek)
+    let dek = cipher
+        .decrypt(
+            &nonce,
+            Payload {
+                msg: &encrypted_dek[LCB2_NONCE_BYTES..LCB2_WRAPPED_SESSION_DEK_BYTES],
+                aad: aad.as_slice(),
+            },
+        )
+        .context("session DEK authentication failed")?;
+    Ok(FileKey::new(dek.try_into()?))
 }
 
 /// Serialize a running `sha2::Sha256` into the versioned 106-byte checkpoint format:

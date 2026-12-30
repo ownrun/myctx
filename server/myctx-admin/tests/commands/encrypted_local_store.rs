@@ -23,9 +23,9 @@ use myctx_config::{Config, StoreSecrets};
 use myctx_test_basics::TestTempDir;
 use myctx_test_server::fixtures::{
     StoredBlob, TEST_OIDC_ISSUER, TestServer, attach_stored_file, check_attachment,
-    default_test_runtime_secrets, encryption_toml_block, sha256_hex, test_s3_credentials,
+    default_test_runtime_secrets, encryption_toml_block, sha256_hex,
 };
-use myctx_test_stores::MockS3Server;
+use myctx_test_stores::{MockS3Server, test_s3_credentials};
 use myctx_types::{BlobRef, StoreId, StoreName};
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;

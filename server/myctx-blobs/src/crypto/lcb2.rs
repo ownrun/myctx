@@ -1,22 +1,24 @@
-use std::fmt;
 use std::io::{Read, Seek, SeekFrom, Write};
+use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use hkdf::Hkdf;
+use myctx_secret::SecretKey;
 use myctx_types::blob::{
     LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, LCB2_MAX_PLAINTEXT_BYTES,
     LCB2_RECORD_OVERHEAD_BYTES, is_valid_sha256_hex, lcb2_ciphertext_len,
 };
 use myctx_types::{BlobId, StoreId};
+use nutype::nutype;
 use rand::Rng as _;
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use super::envelope::StoreKeyRuntime;
+use super::envelope::{GenerationKey, StoreKeyRuntime};
 use crate::blob_store::encode_hex_lower;
 
 /// 4-byte `LCB2` leading magic bytes.
@@ -56,16 +58,27 @@ pub const LCB2_WRAPPED_DEK_AND_HASH_BYTES: usize = 80;
 // Tier 2 / Tier 3: LCB2 Record Framing & 160-Byte Authenticated EOF Footer
 // ============================================================================
 
+/// Each file has its own. The end of the file has it, encrypted with the [`GenerationKey`] of the store.
+#[nutype(constructor(visibility = pub(crate)), derive(Debug, AsRef))]
+pub struct FileKey(SecretKey<32>);
+
+impl FileKey {
+    pub fn generate() -> Self {
+        Self::new(SecretKey::generate())
+    }
+}
+
+/// Encrypts the contents of one file. It is derived from the [`FileKey`] and never saved.
+#[nutype(constructor(visibility = private), derive(Debug, AsRef))]
+pub struct StreamKey(SecretKey<32>);
+
 /// Derive the domain-separated 32-byte `LCB2` record stream key from `per_blob_dek` and `blob_id`:
 /// `HKDF-SHA256(ikm = per_blob_dek, salt = blob_id[16], info = b"myctx-lcb2-stream-v1")`.
-pub fn derive_lcb2_stream_key(
-    per_blob_dek: &[u8; 32],
-    blob_id: BlobId,
-) -> Result<Zeroizing<[u8; 32]>, hkdf::InvalidLength> {
-    let hk = Hkdf::<Sha256>::new(Some(blob_id.as_bytes()), per_blob_dek);
-    let mut out = Zeroizing::new([0u8; 32]);
-    hk.expand(LCB2_STREAM_KEY_INFO, &mut *out)?;
-    Ok(out)
+pub fn derive_lcb2_stream_key(per_blob_dek: &FileKey, blob_id: BlobId) -> Result<StreamKey> {
+    let hk = Hkdf::<Sha256>::new(Some(blob_id.as_bytes()), per_blob_dek.as_ref().expose());
+    let mut out = vec![0u8; 32];
+    hk.expand(LCB2_STREAM_KEY_INFO, &mut out)?;
+    Ok(StreamKey::new(out.try_into()?))
 }
 
 /// Construct the exact 45-byte per-record Associated Data:
@@ -90,7 +103,7 @@ pub fn build_record_aad(
 /// Encrypt a single `LCB2` record with an explicit 24-byte nonce (used directly by deterministic
 /// test vectors and internally by `encrypt_lcb2_record`).
 pub fn encrypt_lcb2_record_with_nonce(
-    stream_key: &[u8; 32],
+    stream_key: &StreamKey,
     nonce: &[u8; LCB2_NONCE_BYTES],
     aad: &[u8; LCB2_RECORD_AAD_BYTES],
     plaintext: &[u8],
@@ -101,7 +114,7 @@ pub fn encrypt_lcb2_record_with_nonce(
             plaintext.len()
         );
     }
-    let cipher = XChaCha20Poly1305::new(stream_key.into());
+    let cipher = XChaCha20Poly1305::new(stream_key.as_ref().expose().into());
     let xnonce = XNonce::from(*nonce);
     let ct = cipher
         .encrypt(
@@ -120,7 +133,7 @@ pub fn encrypt_lcb2_record_with_nonce(
 
 /// Encrypt a single `LCB2` record using a fresh 192-bit OS CSPRNG nonce.
 pub fn encrypt_lcb2_record(
-    stream_key: &[u8; 32],
+    stream_key: &StreamKey,
     aad: &[u8; LCB2_RECORD_AAD_BYTES],
     plaintext: &[u8],
 ) -> Result<Vec<u8>> {
@@ -131,7 +144,7 @@ pub fn encrypt_lcb2_record(
 
 /// Decrypt and authenticate a single `LCB2` record (`nonce[24] || ct || tag[16]`).
 pub fn decrypt_lcb2_record(
-    stream_key: &[u8; 32],
+    stream_key: &StreamKey,
     aad: &[u8; LCB2_RECORD_AAD_BYTES],
     record: &[u8],
 ) -> Result<Vec<u8>> {
@@ -150,7 +163,7 @@ pub fn decrypt_lcb2_record(
     let nonce = XNonce::try_from(&record[0..LCB2_NONCE_BYTES])
         .context("invalid LCB2 record nonce length")?;
     let ct_and_tag = &record[LCB2_NONCE_BYTES..];
-    let cipher = XChaCha20Poly1305::new(stream_key.into());
+    let cipher = XChaCha20Poly1305::new(stream_key.as_ref().expose().into());
     cipher
         .decrypt(
             &nonce,
@@ -173,20 +186,11 @@ pub struct Lcb2FooterHeader {
 }
 
 /// Authenticated 160-byte `LCB2` EOF footer with unwrapped `per_blob_dek` and `plaintext_sha256`.
+#[derive(Debug)]
 pub struct AuthenticatedLcb2Footer {
     pub header: Lcb2FooterHeader,
-    pub per_blob_dek: Zeroizing<[u8; 32]>,
+    pub per_blob_dek: FileKey,
     pub plaintext_sha256: [u8; 32],
-}
-
-impl fmt::Debug for AuthenticatedLcb2Footer {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("AuthenticatedLcb2Footer")
-            .field("header", &self.header)
-            .field("per_blob_dek", &"[REDACTED]")
-            .field("plaintext_sha256", &self.plaintext_sha256_hex())
-            .finish()
-    }
 }
 
 impl AuthenticatedLcb2Footer {
@@ -279,10 +283,10 @@ pub fn parse_lcb2_footer_header(footer_bytes: &[u8]) -> Result<Lcb2FooterHeader>
 
 /// Seal the exact 160-byte authenticated `LCB2` EOF footer using an explicit 24-byte nonce.
 pub fn seal_lcb2_footer_with_nonce(
-    gen_kek: &[u8; 32],
+    gen_kek: &GenerationKey,
     footer_nonce: &[u8; LCB2_NONCE_BYTES],
     header: Lcb2FooterHeader,
-    per_blob_dek: &[u8; 32],
+    per_blob_dek: &FileKey,
     plaintext_sha256: &[u8; 32],
 ) -> Result<[u8; LCB2_FOOTER_BYTES as usize]> {
     let Lcb2FooterHeader {
@@ -310,10 +314,10 @@ pub fn seal_lcb2_footer_with_nonce(
     footer[52..76].copy_from_slice(footer_nonce);
 
     let mut secret_payload = Zeroizing::new([0u8; 64]);
-    secret_payload[0..32].copy_from_slice(per_blob_dek);
+    secret_payload[0..32].copy_from_slice(per_blob_dek.as_ref().expose());
     secret_payload[32..64].copy_from_slice(plaintext_sha256);
 
-    let cipher = XChaCha20Poly1305::new(gen_kek.into());
+    let cipher = XChaCha20Poly1305::new(gen_kek.as_ref().expose().into());
     let xnonce = XNonce::from(*footer_nonce);
     let wrapped = cipher
         .encrypt(
@@ -337,12 +341,12 @@ pub fn seal_lcb2_footer_with_nonce(
 
 /// Seal the 160-byte authenticated `LCB2` EOF footer with a fresh 192-bit OS CSPRNG nonce.
 pub fn seal_lcb2_footer(
-    gen_kek: &[u8; 32],
+    gen_kek: &GenerationKey,
     store_id: StoreId,
     gen_id: u32,
     blob_id: BlobId,
     plaintext_len: u64,
-    per_blob_dek: &[u8; 32],
+    per_blob_dek: &FileKey,
     plaintext_sha256: &[u8; 32],
 ) -> Result<[u8; LCB2_FOOTER_BYTES as usize]> {
     let mut nonce = [0u8; LCB2_NONCE_BYTES];
@@ -369,7 +373,7 @@ pub fn open_lcb2_footer_with_lookup<F>(
     lookup_kek: F,
 ) -> Result<AuthenticatedLcb2Footer>
 where
-    F: FnOnce(u32) -> Result<Zeroizing<[u8; 32]>>,
+    F: FnOnce(u32) -> Result<Arc<GenerationKey>>,
 {
     let header = parse_lcb2_footer_header(footer_bytes)?;
     if header.store_id != expected_store_id {
@@ -388,7 +392,7 @@ where
     }
 
     let gen_kek = lookup_kek(header.gen_id)?;
-    let cipher = XChaCha20Poly1305::new((&*gen_kek).into());
+    let cipher = XChaCha20Poly1305::new((*gen_kek).as_ref().expose().into());
     let footer_nonce =
         XNonce::try_from(&footer_bytes[52..76]).context("invalid LCB2 footer nonce length")?;
     let decrypted = Zeroizing::new(
@@ -408,8 +412,7 @@ where
             decrypted.len()
         );
     }
-    let mut per_blob_dek = Zeroizing::new([0u8; 32]);
-    per_blob_dek.copy_from_slice(&decrypted[0..32]);
+    let per_blob_dek = FileKey::new(decrypted[0..32].to_vec().try_into()?);
     let mut plaintext_sha256 = [0u8; 32];
     plaintext_sha256.copy_from_slice(&decrypted[32..64]);
 
@@ -437,7 +440,7 @@ pub fn open_lcb2_footer(
                     runtime.store_id()
                 )
             })?;
-            Ok(Zeroizing::new(*kek))
+            Ok(Arc::clone(kek))
         },
     )
 }
@@ -582,7 +585,7 @@ pub fn encrypt_lcb2_bytes(
     plaintext: &[u8],
     store_id: StoreId,
     gen_id: u32,
-    gen_kek: &[u8; 32],
+    gen_kek: &GenerationKey,
     blob_id: BlobId,
 ) -> Result<(Vec<u8>, [u8; 32])> {
     let plaintext_len = plaintext.len() as u64;
@@ -590,8 +593,7 @@ pub fn encrypt_lcb2_bytes(
         lcb2_ciphertext_len(plaintext_len).context("plaintext exceeds LCB2_MAX_PLAINTEXT_BYTES")?;
     let num_chunks = lcb2_num_chunks(plaintext_len)?;
 
-    let mut per_blob_dek = Zeroizing::new([0u8; 32]);
-    rand::rng().fill_bytes(&mut *per_blob_dek);
+    let per_blob_dek = FileKey::generate();
     let stream_key = derive_lcb2_stream_key(&per_blob_dek, blob_id)?;
 
     let plaintext_sha256: [u8; 32] = Sha256::digest(plaintext).into();
@@ -751,7 +753,7 @@ pub fn decrypt_lcb2_reader_to_writer<R, W, F>(
 where
     R: Read + Seek,
     W: Write,
-    F: FnOnce(u32) -> Result<Zeroizing<[u8; 32]>>,
+    F: FnOnce(u32) -> Result<Arc<GenerationKey>>,
 {
     let total_ct_len = reader
         .seek(SeekFrom::End(0))

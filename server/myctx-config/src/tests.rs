@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use myctx_age_keys::{AgeIdentities, AgeRecipient, ClassicalKeys, new_identity};
+use myctx_blobs::options::{S3AccessKeyId, S3Credentials, S3SecretAccessKey};
 use myctx_types::{AuthScope, StoreId, StoreName};
 use rstest::rstest;
 use secrecy::{ExposeSecret, SecretString};
@@ -817,8 +818,8 @@ fn s3_test_secrets(stores: &[&str]) -> anyhow::Result<RuntimeSecrets> {
             store_name,
             StoreSecrets {
                 s3: Some(S3Credentials {
-                    access_key_id: SecretString::from("AKIAEXAMPLE".to_string()),
-                    secret_access_key: SecretString::from("SECRETEXAMPLE".to_string()),
+                    access_key_id: S3AccessKeyId::new("AKIAEXAMPLE".into()),
+                    secret_access_key: S3SecretAccessKey::new("SECRETEXAMPLE".into()),
                     session_token: None,
                 }),
                 identities: Some(test_identities()?),
@@ -1316,9 +1317,12 @@ recipients = ["{pq}"]
     assert_eq!(boot.store_name, store_name);
     assert!(boot.store.encryption.store_id.is_none());
     assert!(boot.store.encryption.generations.is_empty());
-    assert_eq!(boot.credentials.access_key_id.expose_secret(), "AKIA-BOOT");
     assert_eq!(
-        boot.credentials.secret_access_key.expose_secret(),
+        boot.credentials.access_key_id.as_ref().expose(),
+        "AKIA-BOOT"
+    );
+    assert_eq!(
+        boot.credentials.secret_access_key.as_ref().expose(),
         "file-secret-wins"
     );
 
@@ -1364,13 +1368,13 @@ fn store_secret_precedence_scoping_and_debug_redaction() -> anyhow::Result<()> {
     let multi = resolve_all_store_secrets(&s3_both, &encrypted_stores(&[&myb2, &my_r2]), lookup)?;
     let b2_sec = multi.get(&myb2).context("myb2 secrets")?;
     let b2_s3 = b2_sec.s3.as_ref().context("myb2 s3 creds")?;
-    assert_eq!(b2_s3.access_key_id.expose_secret(), "b2-ak-from-file");
-    assert_eq!(b2_s3.secret_access_key.expose_secret(), "b2-sk-inline");
+    assert_eq!(b2_s3.access_key_id.as_ref().expose(), "b2-ak-from-file");
+    assert_eq!(b2_s3.secret_access_key.as_ref().expose(), "b2-sk-inline");
     assert_eq!(
         b2_s3
             .session_token
             .as_ref()
-            .map(ExposeSecret::expose_secret),
+            .map(|token| token.as_ref().expose()),
         Some("b2-sts-token")
     );
     assert_eq!(public_keys(b2_sec.identities.as_ref())?, [b2_public]);
@@ -1392,8 +1396,8 @@ fn store_secret_precedence_scoping_and_debug_redaction() -> anyhow::Result<()> {
         .get(&my_r2)
         .and_then(|s| s.s3.as_ref())
         .context("single-store fallback")?;
-    assert_eq!(r2_single.access_key_id.expose_secret(), "unscoped-ak");
-    assert_eq!(r2_single.secret_access_key.expose_secret(), "unscoped-sk");
+    assert_eq!(r2_single.access_key_id.as_ref().expose(), "unscoped-ak");
+    assert_eq!(r2_single.secret_access_key.as_ref().expose(), "unscoped-sk");
 
     // Debug redaction check across RuntimeSecrets
     let mut rt = minimal_secrets();
@@ -1441,8 +1445,8 @@ default_store = "myb2"
         store_name,
         StoreSecrets {
             s3: Some(S3Credentials {
-                access_key_id: SecretString::from("AKIA-TEST".to_string()),
-                secret_access_key: SecretString::from("SK-TEST".to_string()),
+                access_key_id: S3AccessKeyId::new("AKIA-TEST".into()),
+                secret_access_key: S3SecretAccessKey::new("SK-TEST".into()),
                 session_token: None,
             }),
             identities: Some(test_identities()?),
@@ -2062,7 +2066,7 @@ fn secret_resolution_single_s3_fallback_preserved_with_local_encrypted_and_cli_l
         .s3
         .as_ref()
         .context("single-S3 fallback must still work with LocalEncrypted present")?;
-    assert_eq!(s3_creds.access_key_id.expose_secret(), "AKIA-SINGLE-S3");
+    assert_eq!(s3_creds.access_key_id.as_ref().expose(), "AKIA-SINGLE-S3");
     assert_eq!(
         public_keys(s3_sec.identities.as_ref())?,
         std::slice::from_ref(&shared_public)

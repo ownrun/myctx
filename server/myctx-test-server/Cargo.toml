@@ -32,7 +32,6 @@ myctx-test-basics = { workspace = true }
 myctx-transfers = { workspace = true }
 myctx-types = { workspace = true }
 reqwest = { workspace = true }
-secrecy = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }

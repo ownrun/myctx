@@ -15,15 +15,14 @@ use myctx_types::blob::{
     LCB2_MAX_PLAINTEXT_BYTES, LCB2_RECORD_OVERHEAD_BYTES, lcb2_ciphertext_len,
 };
 use myctx_types::{BlobId, GenerationCommitment, Sha256Hex, StoreId};
-use rand::Rng as _;
 use sha2::{Digest as _, Sha256};
-use zeroize::Zeroizing;
 
 use crate::blob_store::encode_hex_lower;
 use crate::crypto::{
-    SHA256_CHECKPOINT_BYTES, build_record_aad, compute_gen_kek_commitment, derive_lcb2_stream_key,
-    deserialize_sha256_checkpoint, encrypt_lcb2_record, open_lcb2_footer, seal_lcb2_footer,
-    serialize_sha256_checkpoint, unwrap_session_dek, verify_gen_kek_commitment, wrap_session_dek,
+    FileKey, GenerationKey, SHA256_CHECKPOINT_BYTES, build_record_aad, compute_gen_kek_commitment,
+    derive_lcb2_stream_key, deserialize_sha256_checkpoint, encrypt_lcb2_record, open_lcb2_footer,
+    seal_lcb2_footer, serialize_sha256_checkpoint, unwrap_session_dek, verify_gen_kek_commitment,
+    wrap_session_dek,
 };
 use crate::encrypted_store::resolve_write_gen_kek;
 use crate::options::{RecipientPolicy, S3StoreOptions};
@@ -239,17 +238,14 @@ impl S3EncryptedBlobStore {
             compute_gen_kek_commitment(store_id, gen_id, &gen_kek).map_err(anyhow::Error::from)?;
         let blob_id = BlobId::now_v7();
 
-        let mut per_blob_dek = Zeroizing::new([0u8; 32]);
-        rand::rng().fill_bytes(&mut *per_blob_dek);
         let wrapped_dek = wrap_session_dek(
             &gen_kek,
             store_id,
             gen_id,
             blob_id,
             framing.total_size_bytes,
-            &per_blob_dek,
+            &FileKey::generate(),
         )?;
-        drop(per_blob_dek);
 
         Ok(SavedUpload {
             store_id,
@@ -309,7 +305,7 @@ impl S3EncryptedBlobStore {
             store: Arc::clone(self),
             saved: saved.clone(),
             gen_id,
-            gen_kek: Zeroizing::new(*gen_kek),
+            gen_kek: Arc::clone(gen_kek),
         })
     }
 
@@ -331,7 +327,7 @@ pub struct PartUpload {
     store: Arc<S3EncryptedBlobStore>,
     saved: SavedUpload,
     gen_id: u32,
-    gen_kek: Zeroizing<[u8; 32]>,
+    gen_kek: Arc<GenerationKey>,
 }
 
 /// The expected sizes of one part.
