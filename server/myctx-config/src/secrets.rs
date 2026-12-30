@@ -170,6 +170,23 @@ pub fn load_store_identities(store_name: &StoreName) -> Result<Option<SecretStri
     find_store_identities(store_name, &|name: &str| std::env::var(name).ok())
 }
 
+/// Where [`load_store_identities`] found the keys: the variable, and the file if it names one. For errors about them.
+pub fn store_identities_source(store_name: &StoreName) -> String {
+    store_identities_vars(store_name)
+        .into_iter()
+        .find_map(|var| {
+            let set = |name: &str| {
+                let value = Zeroizing::new(std::env::var(name).ok()?);
+                (!value.trim().is_empty()).then_some(value)
+            };
+            let file_var = format!("{var}_FILE");
+            set(&file_var)
+                .map(|path| format!("{file_var} at {}", path.trim()))
+                .or_else(|| set(&var).map(|_secret| var))
+        })
+        .unwrap_or_else(|| "the environment".to_owned())
+}
+
 /// The key of former logins of connected services. Only `myctx db migrate` needs it, to encrypt them with the database
 /// key.
 pub fn load_old_sources_key(file: Option<&str>) -> Result<Option<Zeroizing<[u8; 32]>>> {
@@ -412,16 +429,23 @@ pub fn missing_s3_creds_message(store_name: &StoreName, single_s3_store: bool) -
     }
 }
 
-/// The keys of the store itself count, otherwise the ones for all stores. They are never put together.
+/// The keys of the store itself count, otherwise the ones for all stores.
+fn store_identities_vars(store_name: &StoreName) -> [String; 2] {
+    [
+        format!("MYCTX_STORE_{}_IDENTITIES", store_name.env_suffix()),
+        "MYCTX_BLOBS_IDENTITIES".to_owned(),
+    ]
+}
+
+/// The keys from the first variable that is set. Those of two variables are never put together.
 fn find_store_identities(
     store_name: &StoreName,
     lookup_var: &impl Fn(&str) -> Option<String>,
 ) -> Result<Option<SecretString>> {
-    let own = format!("MYCTX_STORE_{}_IDENTITIES", store_name.env_suffix());
-    Ok(match load_secret(&own, lookup_var)? {
-        Some(identities) => Some(identities),
-        None => load_secret("MYCTX_BLOBS_IDENTITIES", lookup_var)?,
-    })
+    store_identities_vars(store_name)
+        .iter()
+        .find_map(|var| load_secret(var, lookup_var).transpose())
+        .transpose()
 }
 
 fn resolve_store_secrets_with(

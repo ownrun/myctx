@@ -1,6 +1,7 @@
 use std::fs::File;
 use std::io::{self, Read as _};
 use std::path::Path;
+use std::str::Utf8Error;
 
 use myctx_age_keys::MAX_IDENTITIES_BYTES;
 use secrecy::SecretString;
@@ -17,6 +18,8 @@ pub enum SecretFileError {
     OpenToOthers { mode: u32 },
     #[error("it can have at most {} KiB, but has more", MAX_IDENTITIES_BYTES / 1024)]
     TooLarge,
+    #[error("it is not text")]
+    NotText(#[from] Utf8Error),
 }
 
 /// Read a file with a key, password or token that only its owner may use. The check and the text are from the same
@@ -33,13 +36,13 @@ pub fn read_secret_file(path: &Path) -> Result<SecretString, SecretFileError> {
         }
     }
     // As large as the text can get, because a buffer that grows leaves copies that nobody wipes.
-    let mut text = Zeroizing::new(String::with_capacity(MAX_IDENTITIES_BYTES + 1));
+    let mut bytes = Zeroizing::new(Vec::with_capacity(MAX_IDENTITIES_BYTES + 1));
     file.take(MAX_IDENTITIES_BYTES as u64 + 1)
-        .read_to_string(&mut text)?;
-    if text.len() > MAX_IDENTITIES_BYTES {
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_IDENTITIES_BYTES {
         return Err(SecretFileError::TooLarge);
     }
-    Ok(SecretString::from(text.as_str()))
+    Ok(SecretString::from(std::str::from_utf8(&bytes)?))
 }
 
 #[cfg(all(test, unix))]
@@ -107,8 +110,15 @@ mod tests {
             read_secret_file(&file),
             Err(SecretFileError::TooLarge)
         ));
+        // The limit cuts the last letter in two.
+        write(&[&vec![b'a'; MAX_IDENTITIES_BYTES], "\u{e9}".as_bytes()].concat())?;
+        assert!(matches!(
+            read_secret_file(&file),
+            Err(SecretFileError::TooLarge)
+        ));
         write(b"DEMO\xff")?;
         let error = read_secret_file(&file).err().context("no text was read")?;
+        assert!(matches!(error, SecretFileError::NotText(_)));
         assert!(!format!("{error:?}").contains("DEMO"), "{error:?}");
         Ok(())
     }

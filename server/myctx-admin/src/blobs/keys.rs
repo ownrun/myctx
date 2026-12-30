@@ -11,7 +11,7 @@ use myctx_blobs::maintenance::{
     run_keys_rewrap_encrypted, run_keys_rotate_gen_init_encrypted,
 };
 use myctx_config::stores;
-use myctx_config::{Config, load_store_identities};
+use myctx_config::{Config, load_store_identities, store_identities_source};
 use myctx_types::StoreName;
 use secrecy::{ExposeSecret as _, SecretString};
 
@@ -148,8 +148,8 @@ struct KeysRewrapTarget {
 fn parse_configured(store_name: &StoreName, identities: &SecretString) -> Result<ParsedIdentities> {
     ParsedIdentities::parse(identities.expose_secret(), false).with_context(|| {
         format!(
-            "invalid age private identities for store {store_name:?} (from MYCTX_STORE_{}_IDENTITIES(_FILE) or MYCTX_BLOBS_IDENTITIES(_FILE))",
-            store_name.env_suffix()
+            "invalid age private identities for store {store_name:?} in {}",
+            store_identities_source(store_name)
         )
     })
 }

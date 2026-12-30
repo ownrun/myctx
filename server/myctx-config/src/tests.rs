@@ -2120,7 +2120,13 @@ fn secret_resolution_single_s3_fallback_preserved_with_local_encrypted_and_cli_l
     );
 
     // Only the shared identity file is set, and it is missing
-    let shared_only = |k: &str| (k == "MYCTX_BLOBS_IDENTITIES_FILE").then(|| missing_id.to_owned());
+    let lookups = std::cell::Cell::new(0);
+    let shared_only = |k: &str| {
+        (k == "MYCTX_BLOBS_IDENTITIES_FILE").then(|| {
+            lookups.set(lookups.get() + 1);
+            missing_id.to_owned()
+        })
+    };
     let load_shared_only = |load_identities| {
         Config::from_toml_for_encrypted_cli_with_env(
             &strict_toml,
@@ -2129,12 +2135,17 @@ fn secret_resolution_single_s3_fallback_preserved_with_local_encrypted_and_cli_l
             shared_only,
         )
     };
-    // No command reads keys that it does not need.
     assert!(load_shared_only(false)?.identities.is_none());
+    assert_eq!(
+        lookups.get(),
+        0,
+        "no command looks for keys that it does not need"
+    );
     let err = load_shared_only(true)
         .err()
         .context("a missing shared identity file must fail")?;
     assert!(format!("{err:#}").contains(missing_id), "{err:#}");
+    assert_eq!(lookups.get(), 1);
 
     // Unified strict CLI loader for S3Encrypted (single-S3 fallback still works!)
     let s3_cli = Config::from_toml_for_encrypted_cli_with_env(&strict_toml, &myb2, true, lookup)?;

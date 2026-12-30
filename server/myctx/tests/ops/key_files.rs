@@ -86,6 +86,19 @@ async fn each_command_uses_the_key_file_that_was_named() -> Result<()> {
     )?;
     assert!(said.contains("0644") && said.contains("0600"), "{said}");
     refused(&before, &[(STORE_KEYS, &old)], &init, [STORE_KEYS, &old])?;
+    // An invalid key names the variable that was used, and its file, but no other variable.
+    let invalid = dir.join("invalid");
+    fs::write(&invalid, "DEMO-not-a-key")?;
+    let invalid = invalid.to_str().context("path")?;
+    set_mode(invalid, 0o600)?;
+    let shared = "MYCTX_BLOBS_IDENTITIES_FILE";
+    [(shared, STORE_KEYS), (STORE_KEYS, shared)]
+        .into_iter()
+        .try_for_each(|(used, other)| {
+            let said = refused(&before, &[(used, invalid)], &init, [used, invalid])?;
+            assert!(!said.contains(other) && !said.contains("DEMO"), "{said}");
+            anyhow::Ok(())
+        })?;
     assert!(!dir.join("store").exists());
     set_mode(&old, 0o400)?;
 
@@ -159,13 +172,11 @@ async fn each_command_uses_the_key_file_that_was_named() -> Result<()> {
         to,
     ];
     let recover_with = |file| [&recover[..], &["--identity", file]].concat();
-    fs::write(missing, "DEMO-not-a-key")?;
-    set_mode(missing, 0o600)?;
     let said = refused(
         &config,
         &[],
-        &recover_with(missing),
-        ["--identity", missing],
+        &recover_with(invalid),
+        ["--identity", invalid],
     )?;
     assert!(!said.contains("DEMO"), "{said}");
     refused(&config, &[], &recover, [STORE_KEYS, "--identity"])?;
