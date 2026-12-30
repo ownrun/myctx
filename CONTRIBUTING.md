@@ -14,27 +14,34 @@ For substantial changes, outline the problem, alternatives, trade-offs and open 
 
 ## 2. Find the place
 
-[`crates.toml`](crates.toml) says for each crate which question it answers, what must stay out of it, which of our crates it may use and which SQL topics only it may change. A [test](domain/myctx-types/tests/crates.rs) compares it with the code.
+[`crates.toml`](crates.toml) lists our crates: which question each one answers, what it never knows, which other crates it may use and which SQL topics only it may change. A test in `myctx-types` compares it with the code. Except for `e2e/`, the folder of a crate has its name. New crates go to `crates/`.
 
-- `crates/` - the new place for all our crates. They move here from the folders below, one after the other ([#390](https://github.com/ownrun/myctx/issues/390)).
-- `domain/` - what the server and the web console share. The list of all endpoints is in [`endpoints.rs`](domain/myctx-console-api/src/endpoints.rs).
-- `server/` - the server, the commands of its owner and the `myctx` program. Each system that a person can connect has a crate `myctx-plugin-*`, and `server/myctx-server/src/plugins.rs` lists them.
-- `webapp/` - the web console in WebAssembly, written with Leptos and built with Trunk. Its client for `/api/*` is in `webapp/myctx-console/src/api/`, shared widgets are in `src/ui/`. `myctx-web-server` embeds the build from `dist/`.
-- `server/myctx-api-tests/` tests the HTTP and MCP contracts, `server/myctx-admin/tests/` the functions behind the commands of the owner, `server/myctx/tests/` the program itself, such as its commands and a backup, `webapp/myctx-console-tests/` the console in Chrome with a fake server, and `webapp/myctx-browser-tests/` with a real one. The tests of file links, indexing and plugin drafts with a database are in `server/myctx-{transfers,search,plugin-host}/tests/`.
-- The modules of `myctx-web-server`, `myctx-mcp`, `myctx-console-api` and the console have the names of the topics: `auth`, `access`, `records`, `transfers`, `search` and `plugins`. [Decision 0021](docs/decisions/0021-crate-layering.md#25-one-name-for-a-topic-everywhere) lists the SQL files of each topic. A page that shows several topics, such as `documents` or `settings`, has the name that a person sees.
-- `database/sql/setup.sql` - the roles, extensions and owner of a database. An administrator runs it, or `myctx db bootstrap` does.
-- `database/sql/check.sql` - what `myctx db check` and the server require of the roles and rights. Change it with the grants in `rules/`.
-- `database/sql/rules/` - the current access rules by topic: functions, policies, triggers, views and grants. `myctx db migrate` loads them as DB owner `context`.
-- `database/sql/migrations/` - `sqlx` PostgreSQL 18 migrations for tables and data.
-- `database/sql/tables/` - the tables as they are now, for reading. A [test](database/myctx-schema-tests/tests/upgrades.rs) compares them with the migrations.
-- `database/sql/{rules,tables}/<topic>.tests/` - the SQL tests of the file with the same name, found at runtime. Every rules file needs tests. Keep manual benchmarks in `database/sql/benchmarks/`.
-- `database/myctx-schema/` - embeds these files in the server, loads the rules and runs the migrations.
-- `database/myctx-schema-tests/` - disposable databases, the runner of the SQL tests, and tests of migrations and upgrades.
-- `.github/release/` - check, test and publish a release. The upgrade and encrypted-store recovery checks share `restore_pg.sh`.
-- `e2e/` - runs the published image with its own PostgreSQL and Rauthy, and uses it over MCP as an agent does. It does not depend on the demos or on other crates of the project.
-- `docs/` - Markdown guides, [architecture decisions](docs/decisions/) and research.
-- `demo/` - a local server with fictional accounts, and the offline page in `preview/`.
-- `self-hosting/` - what people need to run their own server: the `config.toml` template and files for Docker, systemd, HTTPS, sign-in, storage and backups. `installer/` sets up a server without a checkout.
+| Look for | In |
+| --- | --- |
+| Endpoints of the web console | `endpoints.rs` in `myctx-console-api` |
+| Handlers of these endpoints | `myctx-web-server`, which also embeds the built console |
+| The web console, written with Leptos | `myctx-console`: `src/api/` calls the server, `src/ui/` has the shared widgets |
+| MCP tools | `myctx-mcp` |
+| A system that a person can connect | `myctx-plugin-<system>`, listed in `plugins.rs` of `myctx-server` |
+| Tests of HTTP and MCP | `myctx-api-tests` |
+| Tests of the console in Chrome | `myctx-console-tests` with a fake server, `myctx-browser-tests` with a real one |
+| Tests of the program and the commands of the owner | `tests/` of `myctx` and `myctx-admin` |
+| Tests of file links, indexing and plugin drafts with a database | `tests/` of `myctx-transfers`, `myctx-search` and `myctx-plugin-host` |
+| Tests of the published image, over MCP as an agent | `e2e/`. It uses no other crate and no demo |
+| Roles, extensions and owner of a database | `database/sql/setup.sql`. An administrator or `myctx db bootstrap` runs it |
+| What `myctx db check` and the server require of roles and rights | `database/sql/check.sql`. Change it with the grants in `rules/` |
+| Functions, policies, triggers, views and grants | `database/sql/rules/`, by topic. `myctx db migrate` loads them as the owner `context` |
+| Tables as they are now, for reading | `database/sql/tables/`. A test compares them with the migrations |
+| Changes of tables and data | `database/sql/migrations/`, for PostgreSQL 18 |
+| SQL tests | `<topic>.tests/` next to the file that they test. Every rules file needs some |
+| Manual SQL benchmarks | `database/sql/benchmarks/` |
+| The code that loads the SQL files, and its tests | `myctx-schema` and `myctx-schema-tests` |
+| Guides, [decisions](docs/decisions/) and research | `docs/` |
+| A local server with fictional accounts | `demo/`, with the offline page in `preview/` |
+| What people need to run a server | `self-hosting/`. `installer/` sets one up without a checkout |
+| Checks and steps of a release | `.github/release/` |
+
+Modules have the name of their topic: `auth`, `access`, `records`, `transfers`, `search` or `plugins`. [Decision 0021](docs/decisions/0021-crate-layering.md#25-one-name-for-a-topic-everywhere) lists the SQL files of each topic. A page with several topics, such as `documents` or `settings`, has the name that a person sees.
 
 <a name="rules"></a>
 
@@ -44,66 +51,78 @@ They apply to people and coding agents alike.
 
 ### Rules for every change
 
-- **No personal context leaks:** Never put real names, handles, email addresses, personal domains/hosts, IPs, account IDs, encryption recipients, keys, or live `myctx` records into code, tests, docs, examples, screenshots, commit messages, or PR descriptions. Use the fictional [demo cast](demo/stories.sql) (`Mom`, `Dad`, `Lee`, `Harvey`) or `alice` and `bob`, with reserved domains (`example.com`, `*.example`). Check `git diff` before pushing. If personal data enters a branch, rewrite it out before merging instead of hiding it in a later commit.
-- **Printable characters:** Do not use em-dashes, smart quotes, arrows, emoji, or invisible characters in git-tracked files. Letters of any language are fine. [charlint](https://github.com/ownrun/charlint) checks this in CI.
-- **Licenses & supply chain:** `deny.toml` enforces permissive Apache-2.0-compatible licenses (anti-GPL/AGPL), crates.io-only sources, and RustSec advisories. Never add copyleft-only crates.
-- **Performance fixes:** Add a regression test that reproduces the unnecessary work. Count requests, database operations or concurrent tasks where possible. Keep elapsed times as diagnostics when runner load can affect them.
-- **Issues:** Before you open an issue, follow the [issue template](.github/ISSUE_TEMPLATE.md). Ask the person what only they know, and do not guess. `gh issue create` does not show the template when you pass a body.
+- **No personal data:** Never put real names, handles, email addresses, domains, hosts, IPs, account IDs, encryption recipients, keys or live `myctx` records into code, tests, docs, examples, screenshots, commit messages or pull requests. Use the [demo cast](demo/stories.sql) (`Mom`, `Dad`, `Lee`, `Harvey`) or `alice` and `bob`, with `example.com` and `*.example`. Check `git diff` before you push. If personal data is in a branch, rewrite the branch before the merge. A later commit does not remove it.
+- **Characters:** No em-dashes, smart quotes, arrows, emoji or invisible characters in tracked files. Letters of any language are fine. [charlint](https://github.com/ownrun/charlint) checks this.
+- **Dependencies:** Only licenses that fit Apache-2.0, never copyleft-only ones, and only crates from crates.io. [`deny.toml`](deny.toml) checks this and known vulnerabilities.
+- **Performance fixes:** Add a test that reproduces the unnecessary work. Count requests, database operations or tasks where you can. Elapsed times depend on the load of the runner, so use them only as a hint.
+- **Issues:** Follow the [issue template](.github/ISSUE_TEMPLATE.md). `gh issue create` does not show it when you pass a body. Ask the person what only they know, and do not guess.
 
 ### Rules for Rust
 
-- **Rust lints:** `unsafe_code = "forbid"`, `unwrap_used = "deny"`, `expect_used = "deny"` in non-test code. `allow_attributes = "deny"`: fix the cause instead of adding `#[allow(...)]`.
-- **Rust iteration:** Prefer iterator or stream combinators. [Dylint](https://github.com/ownrun/rust-lints) rejects `for`, `while` and `while let` loops unless they `.await` on each iteration.
-- **Rust errors:** Never use `String` or `&str` as the error type in new APIs. Return a typed error that implements `std::error::Error` or use `anyhow::Result` for application-level context. Preserve underlying errors and match variants instead of parsing messages. [Dylint](https://github.com/ownrun/rust-lints) rejects functions that return `String`, `&str` or `()` errors, and code outside tests that matches on the text of an error.
-- **Domain type boundaries:** Strongly type entity and plugin IDs, physical units (such as `Duration` and `Timestamp`), closed enums, routing and security handles (`SpaceName`, `CircleName`, `Username`, `StoredOidcIssuer`, `LinkRelation`, `ExternalKey`, `Sha256Hex`), and write-boundary inputs across `myctx-types`, `myctx-console-api`, and SQL decoding (`RowValidated`). Keep read-only display prose (`title`, `filename`, `tags`, `description`, `snippet`, `plugin_name`, `last_error`) as plain `String` on view DTOs.
-- **`nutype` for a value with a rule:** Make a text or number that has a rule with `#[nutype]`, not as a `String` or `u16` and not as a struct of your own around it. `sanitize` brings it into one form, `validate` refuses the rest with a typed error, and `derive` has only what is used. Use an enum if there are different cases. [`host.rs`](crates/myctx-net-guard/src/host.rs) has short examples: `HostName` and `Port` are made with `nutype`, and `Host` is an IP address or a name. Such a type owns its text, and functions borrow it, such as `&Host` and `&[Host]`.
-- **No Cargo features:** Our crates have no Cargo features, not even for tests. Helpers for tests go to a crate in `[tests]` of [`crates.toml`](crates.toml).
-- **Rust macros:** Call the macros listed in [`dylint.toml`](dylint.toml) by full path, such as `anyhow::bail!`. [Dylint](https://github.com/ownrun/rust-lints) rejects bare calls.
-- **Formatting & imports:** Format with the pinned nightly from the [CI](.github/workflows/ci.yml) formatting step, not stable. Keep import groups in order (`std`/`core`/`alloc` -> external crates -> `crate`/`super`/`self`, separated by one blank line).
-- **Connections of plugins:** A plugin connects only through [`myctx-net-guard`](crates/myctx-net-guard/src/connect.rs). In the folder of a new plugin, add a link `clippy.toml` to [`guarded-network.clippy.toml`](guarded-network.clippy.toml), because no test checks that it is there.
-- **Standalone blob engine:** Keep `myctx-blobs` extractable as an independent OSS crate: preserve the design boundary documented in [`server/myctx-blobs/src/lib.rs`](server/myctx-blobs/src/lib.rs) (no `unsafe`, no `axum`/`sqlx`/DB/app coupling, app-agnostic public types and errors).
+- **Lints:** No `unsafe`. No `unwrap` or `expect` outside tests. No `#[allow(...)]`: fix the cause.
+- **Loops:** Use iterators or streams. `for`, `while` and `while let` are only for loops that `.await` in each iteration.
+- **Errors:** Return a typed error that implements `std::error::Error`, or `anyhow::Result` where the application only adds context. Never use `String`, `&str` or `()` as an error. Keep the underlying error. Match its variants, not its text.
+- **Types:** Give a type to IDs, units (`Duration`, `Timestamp`), closed choices, names and handles that route or protect something (`SpaceName`, `Username`, `ExternalKey`, `Sha256Hex`) and everything that is written. This holds for `myctx-types`, `myctx-console-api` and rows from SQL (`RowValidated`). Text that is only shown, such as `title` or `last_error`, stays a `String`.
+- **`nutype`:** Make a text or number that has a rule with `#[nutype]`, not as a struct of your own. `sanitize` brings it into one form, `validate` refuses the rest with a typed error, and `derive` has only what is used. Use an enum for different cases. The type owns its text, and functions borrow it, such as `&Host`. Short examples are `HostName`, `Port` and `Host` in [`host.rs`](crates/myctx-net-guard/src/host.rs).
+- **No Cargo features** in our crates, not even for tests. Helpers for tests go to a crate in `[tests]` of [`crates.toml`](crates.toml).
+- **Macros:** Call those in [`dylint.toml`](dylint.toml) by full path, such as `anyhow::bail!`.
+- **Format:** Use the nightly from the formatting step of the [CI](.github/workflows/ci.yml). Imports have three groups with a blank line between them: `std`, other crates, then `crate`, `super` and `self`.
+- **Connections of plugins:** A plugin connects only through [`myctx-net-guard`](crates/myctx-net-guard/src/connect.rs). In the folder of a new plugin, add a link `clippy.toml` to [`guarded-network.clippy.toml`](guarded-network.clippy.toml).
+- **`myctx-blobs` stays usable without myctx:** no `axum`, no `sqlx` and nothing else of the application, also not in public types and errors. Its `lib.rs` has the details.
+
+[Dylint](https://github.com/ownrun/rust-lints) checks loops, macros and most rules for errors.
 
 ### Rules for SQL and access
 
-- **SQL & RLS invariants:** All `database/sql/migrations/` files must be paired `<ts>_<desc>.up.sql` + `<ts>_<desc>.down.sql`; never modify already-applied `.up.sql` files. New migrations must pass the [`up -> down -> up` test](database/myctx-schema-tests/tests/postgres.rs) (genuinely irreversible data rewrites must fail closed in `.down.sql` with `ERRCODE = '0A000'`). Enforce all access control inside PostgreSQL RLS under `myctx_user` via `with_read_tx` or `with_write_tx`, which give a [`UserTx`](server/myctx-db/src/db/tx.rs) (never app-only checks, never grant `myctx_mcp` `USAGE` on `context`). The service function chooses between them. It takes a [`Caller`](server/myctx-caller/src/lib.rs), which only the files under `disallowed_methods` in `crates.toml` create. Finding and reading are two layers of tables, so never return a text through the first one, and never delete a record or version for good outside [`16_trash.sql`](database/sql/rules/16_trash.sql) ([decision 0019](docs/decisions/0019-standalone-files.md)). Take locks in [one order](docs/decisions/0018-locking.md#order-of-locks). PostgreSQL never gets the readable text of a sensitive record or a login ([decision 0019](docs/decisions/0019-standalone-files.md)). Test both allowed and denied access. Change a function, policy, trigger, view or grant in `database/sql/rules/`, not in a migration. When a migration changes a table, make the same change in `database/sql/tables/`. A migration cannot use the rules ([decision 0013](docs/decisions/0013-sql-layout.md)).
-- **Text types in SQL:** A text column with a rule takes a type from [`01_schemas.sql`](database/sql/tables/01_schemas.sql) instead of a `CHECK` of its own. The Rust type of the same name in `myctx-types` accepts the same values (`space_name` and `SpaceName`), so change both together. [dbtype-lint](https://github.com/ownrun/dbtype-lint) checks this in CI. [`unnamed-columns.txt`](database/unnamed-columns.txt) lists older columns without a type. Do not add new ones. Lists stay `text[]`, because PostgreSQL cannot compare a list of such a type with a list of texts.
+- **PostgreSQL decides who may do what,** with row-level security for the role `myctx_user`. Never check access only in the application, and never grant `myctx_mcp` `USAGE` on `context`. Test allowed and denied access.
+- **Transactions:** A service function takes a `Caller` and opens a `UserTx` with `with_read_tx` or `with_write_tx`. Only the files under `disallowed_methods` in [`crates.toml`](crates.toml) create a `Caller`.
+- **Finding and reading are two layers of tables.** Never return a text through the first one. PostgreSQL never gets the readable text of a sensitive record or a login ([decision 0019](docs/decisions/0019-standalone-files.md)).
+- **Only [`16_trash.sql`](database/sql/rules/16_trash.sql) deletes** a record or version for good.
+- **Take locks in [one order](docs/decisions/0018-locking.md#order-of-locks).**
+- **Rules are not in migrations:** Change a function, policy, trigger, view or grant in `database/sql/rules/`. A migration cannot use them ([decision 0013](docs/decisions/0013-sql-layout.md)). When it changes a table, make the same change in `database/sql/tables/`.
+- **Migrations come in pairs:** `<ts>_<desc>.up.sql` and `<ts>_<desc>.down.sql`. Never change an applied `.up.sql`. A new one must pass the test that goes up, down and up again. If data cannot be restored, `.down.sql` fails with `ERRCODE = '0A000'`.
+- **Types:** A text column with a rule has a type from [`01_schemas.sql`](database/sql/tables/01_schemas.sql), not a `CHECK` of its own. The Rust type with the same name in `myctx-types` accepts the same values (`space_name` and `SpaceName`), so change both together. [dbtype-lint](https://github.com/ownrun/dbtype-lint) checks this. Do not add columns to [`unnamed-columns.txt`](database/unnamed-columns.txt), the list of old ones without a type. Lists stay `text[]`, because PostgreSQL cannot compare a list of such a type with a list of texts.
 
 ### Rules for HTTP
 
-- **HTTP boundaries:** Keep Axum handlers, browser pages, response headers and status mapping in `myctx-web-server`. A handler or tool opens no transaction: what must happen together is one function of a service. Functions that end in `_in_tx` are for other services and tests. Routes and tools hold a value of each service, such as `Records`, and never the database in it. Keep that field private. Convert database rows in `myctx-web-server` to the `myctx-console-api` types that the console reads. Keep file storage, OAuth and session operations independent of Axum. [`deny.toml`](deny.toml) lists the crates that may use Axum and SQLx.
+- **Axum stays in `myctx-web-server`:** handlers, browser pages, response headers and status codes. File storage, OAuth and sessions do not know it. [`deny.toml`](deny.toml) lists the crates that may use Axum and SQLx.
+- **A handler or tool opens no transaction.** What must happen together is one function of a service. Functions that end in `_in_tx` are for other services and tests.
+- **Routes and tools hold services,** such as `Records`, and never the database in them. Keep that field private.
+- **`myctx-web-server` turns database rows into the types of `myctx-console-api`** that the console reads.
 
 ### Rules for MCP tools
 
-- Keep session summaries in `orient`. Use lowercase `verb_noun` names for other tools. Use `search` for collections, `get` for individual reads, `save` or `set` for writes, and `upload` or `import` for ingestion. Group related lifecycle operations under `manage` with an action enum. Use `create_*_link` for out-of-band actions.
-- When you rename or remove a tool, action or input, add the old name to the [table of old names](server/myctx-mcp/src/old_names.rs), so that a call with it is refused and says the new one.
-- Keep schemas flat with primitive fields and inline enums. Describe outcomes and safe defaults. Gate optional tools on configuration. Check the [router and budget tests](server/myctx-mcp/src/lib.rs) for the tool surface, annotations and size limits.
-- Use the [scope checks](server/myctx-mcp/src/tools/) and the database rules above. Report missing grantable scopes with `INSUFFICIENT_SCOPE` and `required_scopes`. A token with only `vault:read` finds and opens only files. If a record can be found but not read, answer `APPROVAL_REQUIRED` and ask with `create_approval_link`.
-- Never accept credentials of a plugin in tool arguments. Use a single-use console setup link. Open a sensitive record only with an approval of the person, and log each read. Some changes only the person can make, in the console or by allowing one request of the assistant (`PERSON_REQUIRED` with a link): [five rules](docs/decisions/0020-console-and-assistant-actions.md#decision) say which, such as sharing something sensitive, adding an owner or leaving a circle. PostgreSQL decides it, and the tool only passes on the refusal. [The list of actions](docs/actions.md) has the answer for each action.
-- Documents and files are equal records, and an attachment is only a link. An action on records takes one flat list of `ids`, and all of them change or none.
-- Require `expected_revision` to save a record by ID, to replace a file and to go back to a version. The other actions do not take it over MCP. Cover changes in the [schema tests](server/myctx-mcp/src/schema/tests.rs).
+- **Names:** `verb_noun` in lowercase, except `orient`, which has the session summaries. Use `search` for collections, `get` for one record, `save` or `set` for writes, `upload` or `import` to bring something in, `manage` with an action enum for related steps, and `create_*_link` for what happens outside of MCP.
+- **Old names:** When you rename or remove a tool, action or input, add the old name to `old_names.rs` in `myctx-mcp`. A call with it is then refused and says the new one.
+- **Schemas** are flat, with primitive fields and inline enums. Describe results and safe defaults. A tool that needs a setting is only there when it is set. Tests in `myctx-mcp` check the list of tools, their annotations and the size.
+- **Scopes:** Report a missing scope that can be granted with `INSUFFICIENT_SCOPE` and `required_scopes`. A token with only `vault:read` finds and opens only files. If a record can be found but not read, answer `APPROVAL_REQUIRED` and ask with `create_approval_link`.
+- **Logins and sensitive records:** Never take the login of a plugin as an input. Use a setup link of the console that works once. Open a sensitive record only with an approval of the person, and log each read.
+- **Some changes only the person can make,** in the console or by allowing one request (`PERSON_REQUIRED` with a link). [Five rules](docs/decisions/0020-console-and-assistant-actions.md#decision) say which, and [the list of actions](docs/actions.md) has each one. PostgreSQL decides, and the tool passes on the refusal.
+- **Records:** Documents and files are equal, and an attachment is only a link. An action takes one flat list of `ids`, and all of them change or none.
+- **`expected_revision`** is required to save a record by ID, to replace a file and to go back to a version. No other action takes it over MCP. Test changes in the schema tests of `myctx-mcp`.
 
 ### Rules for docs
 
-- **Docs single source of truth:** Never duplicate volatile facts (role/tool/migration counts, CLI subcommand lists, vendor/client/directory inventories, SQL object lists, or numeric defaults) outside the file or code that owns them; link to the [owner](#docs-ssot-ownership-map) instead. Preserve anchors when you change headings.
+Each fact has one owner. Link to it and do not repeat what changes often, such as counts, lists of commands or SQL objects, and defaults. Keep the anchor when you change a heading.
 
 <a name="docs-ssot-ownership-map"></a>
 
-| Fact class | Single authoritative owner | Rule for other docs |
+| Fact | Owner | Rule |
 | --- | --- | --- |
-| Product thesis and entry points | `README.md` | Do not re-pitch in sub-guides |
-| Record model and everyday workflows | `docs/using.md` | Link; do not duplicate walkthroughs |
-| Sharing and access semantics | `docs/sharing.md` | Architecture links here for worked examples |
-| Role, scope and enforcement of each action | `docs/permissions.md` | Update it with any change to a policy, grant, scope check or MCP tool |
-| Console and assistant counterparts of each action, and who confirms it | `docs/actions.md` | Add a row with any new console route or MCP action |
-| System topology and trust boundaries | `docs/architecture.md` | `SECURITY.md` and `docs/operations/` link here |
-| Installation and OIDC prerequisites | `docs/setup.md` | Integration READMEs link here instead of repeating RFC 8707/CIMD/DCR rules |
-| Operational and crypto runbooks | `docs/operations.md` + `docs/operations/*.md` | Keep backup and restore adjacent; move release-specific migrations to `CHANGELOG.md` |
-| CLI subcommands and flags | `myctx --help` | Show only commands a runbook executes; avoid subcommand catalogues |
-| MCP tools, schemas, and limits | `server/myctx-mcp/src/` and `server/myctx-config/src/` | Link schemas and config; never hardcode configurable limits in prose or tool strings |
-| Config defaults and env var names | `self-hosting/config.toml` and `server/myctx-config/` | Link template instead of duplicating env blocks in prose |
-| PostgreSQL roles and SQL schemas | `database/sql/setup.sql`, `database/sql/tables/` and `database/sql/rules/` | Explain conceptual boundaries; avoid full role or table inventories |
-| Demo cast and seed records | `demo/stories.sql` | Reuse the cast across examples |
-| Verification commands | `.github/workflows/ci.yml` and the files it calls | Link to their jobs; do not copy the commands |
+| What myctx is for, and where to start | `README.md` | Do not repeat it in other guides |
+| Records and everyday use | `docs/using.md` | Link to it |
+| Sharing and access | `docs/sharing.md` | The architecture links here for examples |
+| Role, scope and enforcement of each action | `docs/permissions.md` | Update it with each change of a policy, grant, scope or MCP tool |
+| Each action in the console and for assistants, and who confirms it | `docs/actions.md` | Add a row for each new console route or MCP action |
+| Parts of the system and trust boundaries | `docs/architecture.md` | `SECURITY.md` and `docs/operations/` link here |
+| Installation and sign-in provider | `docs/setup.md` | Guides for integrations link here for RFC 8707, CIMD and DCR |
+| Operation and encryption | `docs/operations.md` and `docs/operations/` | Keep backup and restore together. Steps for one release go to `CHANGELOG.md` |
+| Commands and flags | `myctx --help` | Show only commands that a guide runs |
+| MCP tools, schemas and limits | `myctx-mcp` and `myctx-config` | Never write a limit that can be set into a guide or the text of a tool |
+| Settings, defaults and environment variables | `self-hosting/config.toml` and `myctx-config` | Link to the template |
+| Roles and tables of PostgreSQL | `database/sql/` | Explain the idea, do not list all |
+| Demo cast and records | `demo/stories.sql` | Use the same people in all examples |
+| Checks | `.github/workflows/ci.yml` and the files it calls | Link to the jobs, do not copy commands |
 
 <a name="build-and-test"></a>
 
@@ -125,23 +144,25 @@ Run the steps of the [CI](.github/workflows/ci.yml) jobs that match your change.
 | --- | --- | --- |
 | Docs or workflows | [Lint](.github/workflows/lint.yml) / Docs, workflows and scripts | `rumdl`, `biome`, Python 3.11+ and `uv` |
 | Any Rust code | Lint / Rust formatting and project rules | rustup, which installs the nightly toolchains these checks use |
-| `database/`, `server/` or `domain/` | [Database](.github/workflows/database.yml) / Access rules and migrations | [PostgreSQL](#postgresql) |
+| SQL or the server | [Database](.github/workflows/database.yml) / Access rules and migrations | [PostgreSQL](#postgresql) |
 | | Database / SQL style and types | `uv` and [`dbtype-lint`](https://github.com/ownrun/dbtype-lint) |
 | | [Server](.github/workflows/server.yml) / Lint and unit tests | `rustup target add wasm32-unknown-unknown` |
 | | Server / API and storage tests | [PostgreSQL](#postgresql) |
-| `webapp/` or `domain/` | [Frontend](.github/workflows/frontend.yml) / Lint and unit tests | The same target |
-| `webapp/`, `server/` or `domain/` | Frontend / Browser tests | [Trunk](#web-console), Google Chrome and [PostgreSQL](#postgresql) |
+| The web console | [Frontend](.github/workflows/frontend.yml) / Lint and unit tests | The same target |
+| The web console or the server | Frontend / Browser tests | [Trunk](#web-console), Google Chrome and [PostgreSQL](#postgresql) |
 | `Cargo.toml` or `Cargo.lock` | Lint / Dependencies and licenses | `cargo-machete` and `cargo-deny` |
 | Crates or how they use each other | Server / Lint and unit tests | The same change in [`crates.toml`](crates.toml) |
 | `server.json`, Docker or release files | Lint / Docs, workflows and scripts and [Package](.github/workflows/package.yml) | Nothing. CI runs these for you |
 | `e2e/` | Package / Use the image as an agent | [An image](#mcp-end-to-end) |
 | The demo in `demo/` | Package / Start the demo, and Offline page in [Demo](.github/workflows/demo.yml) | [An image](#mcp-end-to-end) in `MYCTX_IMAGE` |
 
+Crates that the server and the console share, such as `myctx-types`, count as both.
+
 Some checks run differently on your machine:
 
 - To fix formatting instead of only checking it, leave out `-- --check`.
 - To fix SQL formatting, run `uvx sqlfluff@4.6.1 format database/sql`. Use `lint` instead of `format` to only check it. It does not check code inside `$$` function bodies.
-- To compare SQL types with Rust types, install the tool with `cargo install --locked --git https://github.com/ownrun/dbtype-lint`. Then run `dbtype-lint --sql database/sql/tables --rust domain/myctx-types --known database/unnamed-columns.txt`.
+- To compare SQL types with Rust types, install the tool with `cargo install --locked --git https://github.com/ownrun/dbtype-lint`. Then run `dbtype-lint --sql database/sql/tables --rust <folder of myctx-types> --known database/unnamed-columns.txt`.
 - Before the `cargo dylint` commands, run `export DYLINT_RUSTFLAGS=-Fprefer-functional-iteration`. Without it, explicit loops only cause a warning.
 - To format YAML files, run `biome format --write .`.
 - To check characters, run `uvx --from git+https://github.com/ownrun/charlint charlint`.
@@ -162,7 +183,7 @@ cargo test --locked -p myctx-schema-tests -p myctx-api-tests -p myctx-db -p myct
 - The upgrade and vector tests need pgvector. Without it, run `cargo test --locked -p myctx-schema-tests --test postgres`.
 - The browser test with a real server also needs Google Chrome and [the console built first](#web-console). Run `cargo test --locked -p myctx-browser-tests --test e2e`.
 - To test administration commands such as `myctx db bootstrap`, run `cargo test --locked -p myctx -p myctx-admin --test ops --test commands -- --ignored`. The cluster must ask for passwords, as the project's image does. The backup and restore test also needs `restic`, `flock`, `pg_dump` 18 and `MYCTX_TEST_POSTGRES_CONTAINER`, set to the cluster's container ID.
-- To compare search speed, see the [benchmark guide](server/myctx-api-tests/benches/README.md).
+- To compare search speed, see `benches/README.md` in `myctx-api-tests`.
 
 ### MCP end to end
 
@@ -177,7 +198,7 @@ MYCTX_IMAGE=myctx:e2e cargo test --locked -p myctx-e2e-tests
 
 ### Web console
 
-[Trunk](https://github.com/trunk-rs/trunk) compiles the console to WebAssembly and writes it to `webapp/myctx-console/dist/`, which git ignores. The server embeds those files when you build it. Install Trunk and the WebAssembly target once:
+[Trunk](https://github.com/trunk-rs/trunk) compiles the console to WebAssembly and writes it to `dist/` in the folder of `myctx-console`, which git ignores. The server embeds those files when you build it. Install Trunk and the WebAssembly target once:
 
 ```sh
 rustup target add wasm32-unknown-unknown
@@ -186,10 +207,10 @@ cargo install trunk --locked
 
 If the latest Trunk does not work, install the version [CI uses](.github/workflows/frontend.yml). Trunk downloads the other tools it needs.
 
-Build the console, then the server. Rebuild both after changing the console:
+Build the console, then the server. Rebuild both after changing the console. Run the first command in the folder of `myctx-console`:
 
 ```sh
-(cd webapp/myctx-console && trunk build --locked --release)
+trunk build --locked --release
 cargo build --locked -p myctx
 ```
 
