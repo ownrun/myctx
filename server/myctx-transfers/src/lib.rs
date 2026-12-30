@@ -1,6 +1,12 @@
 //! How do the bytes of a file get in and out?
 //!
 //! Never knows: How bytes are encrypted and stored, or where a file may go.
+//!
+//! Bytes come and go through the console, an assistant or a link. A link is a secret: until it expires, whoever has it
+//! acts for the person who made it, but only for that one file or upload.
+//!
+//! Every read of a file asks PostgreSQL first. Other crates can save new bytes with a [`FileStore`], but they cannot
+//! replace those of a file.
 
 pub mod capability;
 pub mod download;

@@ -1,6 +1,9 @@
 //! What is set, is it valid, and which stores and models does it name?
 //!
 //! Never knows: Requests, the database and the rights of its owner.
+//!
+//! A program reads the settings and the secrets when it starts. A wrong value is an error. The program then gives every
+//! other crate only its own options, so that no crate sees the secrets of another one.
 
 mod auth;
 mod cli_loaders;

@@ -1,6 +1,9 @@
 //! Which values do the browser and the server share?
 //!
 //! Never knows: How the browser or the server works.
+//!
+//! A value of these types was checked when it was made or read. A wrong one is refused in the same way in the browser
+//! and on the server, so nobody has to check it again. Everything here must also compile for the browser.
 
 #[macro_use]
 mod macros;

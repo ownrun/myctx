@@ -1,6 +1,11 @@
 //! What is there, and how is a change made, also one that an assistant asks for?
 //!
 //! Never knows: Stored bytes, how other systems work, or lists.
+//!
+//! A record is a document or a file. Both are equal, and an attached file is only linked to its document. PostgreSQL
+//! decides who may open and change a record.
+//!
+//! A change that can need a click of the person goes through [`changes`]. The bytes of files are in `myctx-transfers`.
 
 pub mod approved;
 pub mod changes;
