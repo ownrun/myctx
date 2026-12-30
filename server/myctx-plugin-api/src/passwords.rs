@@ -1,6 +1,8 @@
 use anyhow::Context as _;
 use jiff::Timestamp;
+use myctx_secret::SecretBytes;
 use myctx_types::BoxFuture;
+use nutype::nutype;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -66,15 +68,12 @@ pub struct Started {
 }
 
 /// What a password manager keeps while the person is asked. It can hold a key, so save it only encrypted.
-pub struct SignIn(Zeroizing<Vec<u8>>);
+#[nutype(derive(Debug, AsRef))]
+pub struct SignIn(SecretBytes);
 
 impl SignIn {
-    pub fn from_bytes(bytes: Zeroizing<Vec<u8>>) -> Self {
-        Self(bytes)
-    }
-
     pub fn as_bytes(&self) -> &[u8] {
-        &self.0
+        self.as_ref().expose()
     }
 }
 
@@ -147,13 +146,13 @@ pub struct SecretInfo {
 }
 
 impl PasswordList {
-    pub fn to_bytes(&self) -> Result<Zeroizing<Vec<u8>>, PluginError> {
+    pub fn to_bytes(&self) -> Result<SecretBytes, PluginError> {
         let json = serde_json::to_vec(self).context("the list has no JSON")?;
-        Ok(Zeroizing::new(json))
+        Ok(json.into())
     }
 
-    pub fn from_bytes(bytes: &[u8]) -> Result<Self, PluginError> {
-        serde_json::from_slice(bytes)
+    pub fn from_bytes(bytes: &SecretBytes) -> Result<Self, PluginError> {
+        serde_json::from_slice(bytes.expose())
             .map_err(|_may_quote_names| anyhow::anyhow!("the saved list is damaged").into())
     }
 }

@@ -1,6 +1,6 @@
 use myctx_db::Keys;
 use myctx_plugin_api::Login;
-use myctx_sealing::DatabaseKey;
+use myctx_schema_tests::new_database_key;
 use myctx_types::{PluginUuid, UserId};
 use uuid::Uuid;
 
@@ -52,7 +52,7 @@ fn paperless_triage_table_defines_both_plugin_bound_check_patterns() {
 
 #[test]
 fn a_login_opens_only_for_its_plugin_owner_and_server() -> anyhow::Result<()> {
-    let keys = Keys::from(DatabaseKey::new(&[7; 32])?);
+    let keys = Keys::from(new_database_key()?.1);
     let (plugin, owner) = (PluginUuid::now_v7(), UserId::from_non_nil(Uuid::now_v7())?);
     let endpoint = "imap:imap.example.com:993:implicit";
     let binding = LoginBinding::new(plugin, owner, endpoint);
@@ -78,11 +78,11 @@ fn a_login_opens_only_for_its_plugin_owner_and_server() -> anyhow::Result<()> {
 
 #[test]
 fn a_part_of_a_plugin_opens_only_as_itself() -> anyhow::Result<()> {
-    let keys = Keys::from(DatabaseKey::new(&[7; 32])?);
+    let keys = Keys::from(new_database_key()?.1);
     let (plugin, owner) = (PluginUuid::now_v7(), UserId::from_non_nil(Uuid::now_v7())?);
     let binding = LoginBinding::new(plugin, owner, "bitwarden:https://vault.example.com");
-    let list = binding.seal_part(&keys, "list", b"{}")?;
-    assert_eq!(binding.open_part(&keys, "list", &list)?.as_slice(), b"{}");
+    let list = binding.seal_part(&keys, "list", &b"{}"[..].into())?;
+    assert_eq!(binding.open_part(&keys, "list", &list)?.expose(), b"{}");
     assert!(binding.open_part(&keys, "other", &list).is_err());
     assert!(binding.open(&keys, &list).is_err());
     let login = binding.seal(&keys, &Login::of(&serde_json::json!({}))?)?;

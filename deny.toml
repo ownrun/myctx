@@ -18,7 +18,7 @@ deny = [
     "myctx-db",
     "myctx-plugin-host",
     "myctx-schema",
-    "myctx-test-server",
+    "myctx-schema-tests",
   ] },
   { crate = "myctx-config", reason = "it has all secrets, and each crate gets only its own options", wrappers = [
     "myctx-admin",

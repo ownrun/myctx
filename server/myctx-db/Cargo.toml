@@ -12,6 +12,7 @@ jiff-sqlx = { workspace = true }
 myctx-age-keys = { workspace = true }
 myctx-caller = { workspace = true }
 myctx-sealing = { workspace = true }
+myctx-secret = { workspace = true }
 myctx-types = { workspace = true }
 secrecy = { workspace = true }
 sqlx = { workspace = true, features = ["macros", "uuid", "json"] }

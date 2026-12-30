@@ -10,11 +10,23 @@ use std::sync::{Arc, Weak};
 
 use anyhow::{Context, Result};
 use futures_util::FutureExt as _;
+use myctx_age_keys::{AgeIdentities, ClassicalKeys, new_identity};
+use myctx_sealing::{DatabaseKey, SealedKey};
+use secrecy::ExposeSecret as _;
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{Connection, Executor, PgConnection, PgPool, Postgres, Transaction};
 use tokio::sync::{Mutex, Semaphore, SemaphorePermit, oneshot};
 use url::Url;
 use uuid::Uuid;
+
+/// A key as the database holds it, the same key opened, and the server key that opens it.
+pub fn new_database_key() -> Result<(SealedKey, DatabaseKey, AgeIdentities)> {
+    let (secret, _) = new_identity()?;
+    let (_, recovery) = new_identity()?;
+    let server = AgeIdentities::parse(secret.expose_secret(), ClassicalKeys::Refused)?;
+    let (sealed, key) = SealedKey::generate(&server, &recovery)?;
+    Ok((sealed, key, server))
+}
 
 #[derive(Clone)]
 pub struct TestDatabase {

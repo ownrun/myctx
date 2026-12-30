@@ -7,7 +7,6 @@ description = "The database key of myctx: encrypts sensitive texts and logins, a
 
 [dependencies]
 age = { workspace = true }
-anyhow = { workspace = true }
 base64 = { workspace = true }
 chacha20poly1305 = { workspace = true }
 hex = { workspace = true }
@@ -15,13 +14,18 @@ hkdf = { workspace = true }
 hmac = { workspace = true }
 jiff = { workspace = true }
 myctx-age-keys = { workspace = true }
+myctx-secret = { workspace = true }
 myctx-types = { workspace = true }
-rand = { workspace = true }
+nutype = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 thiserror = { workspace = true }
 zeroize = { workspace = true }
+
+[dev-dependencies]
+anyhow = { workspace = true }
+myctx-test-basics = { workspace = true }
 
 [lints]
 workspace = true

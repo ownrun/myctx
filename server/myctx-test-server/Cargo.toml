@@ -27,7 +27,6 @@ myctx-plugin-host = { workspace = true }
 myctx-plugin-imap = { workspace = true }
 myctx-plugin-paperless = { workspace = true }
 myctx-schema-tests = { workspace = true }
-myctx-sealing = { workspace = true }
 myctx-server = { workspace = true }
 myctx-test-basics = { workspace = true }
 myctx-transfers = { workspace = true }

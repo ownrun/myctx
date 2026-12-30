@@ -4,8 +4,9 @@ use myctx_admin::database::{
 };
 use myctx_plugin_host::Plugins;
 use myctx_schema::{MIGRATOR, Secrets, check_version};
-use myctx_schema_tests::{TestDatabase, begin_role_tx, describe, exclusive, isolated};
-use myctx_sealing::DatabaseKey;
+use myctx_schema_tests::{
+    TestDatabase, begin_role_tx, describe, exclusive, isolated, new_database_key,
+};
 use myctx_types::{RecordUuid, SealedValue};
 use sqlx::types::Uuid;
 use sqlx::{Connection, Executor, PgConnection, PgPool};
@@ -545,7 +546,7 @@ async fn an_upgrade_remembers_the_mails_of_the_imports() -> Result<()> {
     isolated(async |db| {
         db.prepare().await?;
         myctx_schema::revert(PgConnection::connect(&db.owner_url).await?, BEFORE).await?;
-        let key = || DatabaseKey::new(&[7; 32]);
+        let (sealed_key, key, server_key) = new_database_key()?;
         let name = |n: u128| RecordUuid::from_non_nil(Uuid::from_u128(n));
         let mail = |n: u8| format!("email:{}:{}", "a".repeat(32), n.to_string().repeat(24));
         let list = |mails: &[u8]| {
@@ -586,7 +587,7 @@ async fn an_upgrade_remembers_the_mails_of_the_imports() -> Result<()> {
             .await?;
             for (version, text) in (1i32..).zip(texts) {
                 let sealed = sensitive
-                    .then(|| key()?.seal_text(name(*n)?, text).map_err(anyhow::Error::from))
+                    .then(|| key.seal_text(name(*n)?, text).map_err(anyhow::Error::from))
                     .transpose()?;
                 sqlx::query(
                     "INSERT INTO context.record_versions (record_id, kind, version, title, body, sealed, tags, created_at, replaced_at)
@@ -631,7 +632,7 @@ async fn an_upgrade_remembers_the_mails_of_the_imports() -> Result<()> {
         assert!(!started, "changed something before it refused");
 
         let secrets = Secrets {
-            database_key: Some(key()?),
+            database_key: Some(sealed_key.open(&server_key)?.key),
             ..Secrets::default()
         };
         myctx_schema::migrate(PgConnection::connect(&db.owner_url).await?, &secrets).await?;
@@ -646,7 +647,7 @@ async fn an_upgrade_remembers_the_mails_of_the_imports() -> Result<()> {
             .map(|(record, import, sender, sealed, dated)| {
                 let sealed = sealed.map(|sealed| {
                     let id = RecordUuid::from_non_nil(record)?;
-                    anyhow::Ok(format!("sealed {}", key()?.open_text(id, &SealedValue::try_new(sealed)?)?))
+                    anyhow::Ok(format!("sealed {}", key.open_text(id, &SealedValue::try_new(sealed)?)?))
                 });
                 let sender = sender.or(sealed.transpose()?).unwrap_or_default();
                 Ok((record.as_u128(), import, sender, dated))

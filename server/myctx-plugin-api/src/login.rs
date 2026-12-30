@@ -3,7 +3,6 @@ use myctx_secret::SecretBytes;
 use nutype::nutype;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use zeroize::Zeroizing;
 
 use crate::PluginError;
 
@@ -18,8 +17,8 @@ impl Login {
         Ok(Self::new(json.into()))
     }
 
-    pub fn from_json(json: Zeroizing<Vec<u8>>) -> Self {
-        Self::new(json.as_slice().into())
+    pub fn from_json(json: SecretBytes) -> Self {
+        Self::new(json)
     }
 
     pub fn as_json(&self) -> &[u8] {

@@ -29,7 +29,6 @@ sqlx = { workspace = true, features = ["uuid", "json"] }
 tokio = { workspace = true, features = ["sync", "time"] }
 tracing = { workspace = true }
 uuid = { workspace = true }
-zeroize = { workspace = true }
 
 [dev-dependencies]
 myctx-blobs = { workspace = true }
