@@ -64,6 +64,7 @@ impl FileTransfers {
         stats.open_expired = open_res.rows_affected();
 
         // 3. Stalled `completing` (> 15m): reconcile via CompleteMultipartUpload + authenticated 160B footer.
+        //    One that is still uncertain and has expired -> `abort_requested`.
         self.sweep_stale_completing_sessions(&mut stats).await?;
 
         // 4. `object_committed` (stalled > 15m OR expired): reconcile under shared advisory lock.
@@ -153,6 +154,7 @@ impl FileTransfers {
                 store = %session.store_name,
                 "sweeper skipping completing session whose store/generation is not loaded"
             );
+            self.end_expired_completing_session(session.id, stats).await;
             return;
         };
         let parts = match load_completed_parts(self.pools.system(), session.id).await {
@@ -196,7 +198,7 @@ impl FileTransfers {
                     blob_id = %session.upload.blob_id,
                     s3_key = %session.upload.s3_key,
                     reason = %reason,
-                    "CRITICAL: the object of a completing upload is not the uploaded file; copy the object to inspect it, because gc-blobs deletes it after the grace period"
+                    "CRITICAL: the check of a completed S3 object failed; copy the object to inspect it, because gc-blobs deletes it after the grace period"
                 );
                 let updated = sqlx::query(
                     "UPDATE mcp.blob_uploads
@@ -210,18 +212,11 @@ impl FileTransfers {
                 .await;
                 stats.completing_quarantined += rows_or_warn(session.id, updated);
             }
-            FinishedUpload::Unchecked(s3_err) => {
-                tracing::warn!(
-                    upload_id = %session.id,
-                    error = %format!("{:#}", anyhow::Error::from(s3_err)),
-                    "sweeper preserving completing session across transient S3 error"
-                );
-            }
             FinishedUpload::Rejected(s3_err) => {
                 tracing::warn!(
                     upload_id = %session.id,
                     error = %format!("{:#}", anyhow::Error::from(s3_err)),
-                    "sweeper moving completing session to abort_requested after definite S3 4xx"
+                    "sweeper moving completing session to abort_requested: S3 can never join its parts"
                 );
                 let updated = sqlx::query(
                     "UPDATE mcp.blob_uploads
@@ -234,14 +229,33 @@ impl FileTransfers {
                 .await;
                 stats.completing_aborted += rows_or_warn(session.id, updated);
             }
-            FinishedUpload::Uncertain(s3_err) => {
+            FinishedUpload::Unchecked(s3_err) | FinishedUpload::Uncertain(s3_err) => {
                 tracing::warn!(
                     upload_id = %session.id,
                     error = %format!("{:#}", anyhow::Error::from(s3_err)),
-                    "sweeper preserving completing session across ambiguous/transient CompleteMultipartUpload error"
+                    "sweeper could not finish completing session; it tries again until the upload expires"
                 );
+                self.end_expired_completing_session(session.id, stats).await;
             }
         }
+    }
+
+    /// An error that never passes would keep the upload forever, and it counts in the limit of open uploads.
+    async fn end_expired_completing_session(
+        &self,
+        upload_id: UploadUuid,
+        stats: &mut MultipartSweepStats,
+    ) {
+        let updated = sqlx::query(
+            "UPDATE mcp.blob_uploads
+             SET status = 'abort_requested',
+                 updated_at = now()
+             WHERE id = $1 AND status = 'completing' AND expires_at < now()",
+        )
+        .bind(upload_id.as_uuid())
+        .execute(self.pools.system())
+        .await;
+        stats.completing_aborted += rows_or_warn(upload_id, updated);
     }
 
     async fn sweep_object_committed_sessions(

@@ -363,11 +363,11 @@ pub enum FinishedUpload {
     Stored { etag: Option<String> },
     /// S3 knows neither the upload nor the object.
     Absent,
-    /// There is an object, but it is not this file. It stays in S3 until garbage collection deletes it.
+    /// There is an object, but its check failed. It stays in S3 until garbage collection deletes it.
     Damaged(String),
     /// S3 no longer knows the upload, and the object could not be checked now.
     Unchecked(S3Error),
-    /// S3 refused for good.
+    /// S3 can never join these parts.
     Rejected(S3Error),
     /// The object may exist. Try again.
     Uncertain(S3Error),
@@ -861,20 +861,15 @@ async fn send_stream_error(
     }
 }
 
-/// Whether S3 refused for good to join the parts. After any other error the object may exist, or the
-/// next attempt may work, so the caller MUST keep the upload and try again. That includes:
-///
-/// - `404`, which leads to a look at the footer.
-/// - A `4xx` that passes: too many or too slow requests, a conflict with another request, credentials
-///   that expired or were replaced, and a wrong clock.
+/// Whether S3 says that these parts can never be joined. After any other error the object may exist, or
+/// the next attempt may work, so the caller MUST keep the upload and try again until it expires.
 fn is_definite_complete_rejection(err: &S3Error) -> bool {
     matches!(
         err,
-        S3Error::HttpStatus { status, code, .. }
-            if (400..=499).contains(status)
-                && !matches!(status, 404 | 408 | 409)
-                && !matches!(code.as_str(), "ExpiredToken" | "InvalidAccessKeyId" | "RequestTimeTooSkewed")
-                && !err.is_retryable()
+        S3Error::HttpStatus { code, .. } if matches!(
+            code.as_str(),
+            "InvalidPart" | "InvalidPartOrder" | "EntityTooSmall" | "EntityTooLarge" | "MalformedXML"
+        )
     )
 }
 
@@ -885,76 +880,35 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_final_refusal_of_s3_ends_an_upload() {
-        // Definite S3 4xx rejections (must transition completing -> abort_requested + 409 UPLOAD_CONFLICT).
-        assert!(is_definite_complete_rejection(&S3Error::HttpStatus {
-            status: 400,
-            code: "InvalidPart".to_string(),
-            message: "ETag mismatch".to_string(),
-            retry_after: None,
-        }));
-        assert!(is_definite_complete_rejection(&S3Error::HttpStatus {
-            status: 400,
-            code: "EntityTooSmall".to_string(),
-            message: "too small".to_string(),
-            retry_after: None,
-        }));
-        assert!(is_definite_complete_rejection(&S3Error::HttpStatus {
-            status: 403,
-            code: "AccessDenied".to_string(),
-            message: "denied".to_string(),
-            retry_after: None,
-        }));
-
-        // Ambiguous or transient errors MUST preserve `completing` (return 503).
-        assert!(!is_definite_complete_rejection(&S3Error::HttpStatus {
-            status: 404,
-            code: "NoSuchUpload".to_string(),
-            message: "gone".to_string(),
-            retry_after: None,
-        }));
-        assert!(!is_definite_complete_rejection(&S3Error::HttpStatus {
-            status: 429,
-            code: "SlowDown".to_string(),
-            message: "rate limited".to_string(),
-            retry_after: Some(Duration::from_secs(5)),
-        }));
-        assert!(
-            [
-                (400, "RequestTimeout"),
-                (400, "ExpiredToken"),
-                (403, "InvalidAccessKeyId"),
-                (403, "RequestTimeTooSkewed"),
-                (408, "HTTP408"),
-                (409, "OperationAborted"),
-            ]
-            .into_iter()
-            .all(|(status, code)| {
-                !is_definite_complete_rejection(&S3Error::HttpStatus {
-                    status,
-                    code: code.to_string(),
-                    message: String::new(),
-                    retry_after: None,
-                })
+    fn only_parts_that_can_never_be_joined_end_an_upload() {
+        let is_final = |status, code: &str| {
+            is_definite_complete_rejection(&S3Error::HttpStatus {
+                status,
+                code: code.to_string(),
+                message: String::new(),
+                retry_after: None,
             })
-        );
-        assert!(!is_definite_complete_rejection(&S3Error::HttpStatus {
-            status: 503,
-            code: "ServiceUnavailable".to_string(),
-            message: "busy".to_string(),
-            retry_after: None,
-        }));
-        assert!(!is_definite_complete_rejection(&S3Error::HttpStatus {
-            status: 200,
-            code: "AmbiguousPost200Error".to_string(),
-            message: "HTTP 200 error body".to_string(),
-            retry_after: None,
-        }));
+        };
+        assert!(is_final(400, "InvalidPart"));
+        assert!(is_final(400, "InvalidPartOrder"));
+        assert!(is_final(400, "EntityTooSmall"));
+        assert!(is_final(400, "EntityTooLarge"));
+        assert!(is_final(400, "MalformedXML"));
+
+        assert!(!is_final(200, "InternalError"));
+        assert!(!is_final(400, "RequestTimeout"));
+        assert!(!is_final(400, "ExpiredToken"));
+        assert!(!is_final(401, "Unauthorized"));
+        assert!(!is_final(403, "AccessDenied"));
+        assert!(!is_final(403, "SignatureDoesNotMatch"));
+        // The text of the answer could not be read.
+        assert!(!is_final(403, "HTTP403"));
+        assert!(!is_final(404, "NoSuchUpload"));
+        assert!(!is_final(409, "OperationAborted"));
+        assert!(!is_final(429, "SlowDown"));
+        assert!(!is_final(503, "ServiceUnavailable"));
         assert!(!is_definite_complete_rejection(&S3Error::Protocol(
             "malformed XML after HTTP 200".to_string()
-        )));
-        assert!(!is_definite_complete_rejection(&S3Error::Signing(
-            "clock skew".to_string()
         )));
         assert!(!is_definite_complete_rejection(&S3Error::AnswerTimeout(
             Duration::from_secs(120)

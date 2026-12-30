@@ -930,7 +930,7 @@ impl FileTransfers {
                     blob_id = %session.upload.blob_id,
                     s3_key = %session.upload.s3_key,
                     reason = %reason,
-                    "CRITICAL: the object of a completing upload is not the uploaded file; copy the object to inspect it, because gc-blobs deletes it after the grace period"
+                    "CRITICAL: the check of a completed S3 object failed; copy the object to inspect it, because gc-blobs deletes it after the grace period"
                 );
                 if let Err(err) = sqlx::query(
                     "UPDATE mcp.blob_uploads
@@ -966,7 +966,7 @@ impl FileTransfers {
                 tracing::warn!(
                     upload_id = %session.id,
                     error = %format!("{:#}", anyhow::Error::from(s3_err)),
-                    "definite S3 4xx error on CompleteMultipartUpload; transitioning to abort_requested"
+                    "S3 can never join these parts; transitioning to abort_requested"
                 );
                 if let Err(err) = sqlx::query(
                     "UPDATE mcp.blob_uploads
