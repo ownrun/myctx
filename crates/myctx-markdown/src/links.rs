@@ -7,9 +7,8 @@ use crate::web_addresses::addresses_in_label;
 pub struct ConsoleLinks {
     /// Its own address in this browser.
     pub origin: Origin,
-    /// Decides what a link to its own address may open. Without a host, as in `/?...`, only the path
-    /// and the query of the address have a meaning.
-    pub own_link: fn(&Url) -> Option<LinkTarget>,
+    /// Gives the address of a page, as `/?...`, for the query of a link to it.
+    pub page: fn(&str) -> Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -20,8 +19,9 @@ pub enum LinkTarget {
     External(Url),
 }
 
-/// Every link goes through here. Only `https:`, `http:`, `mailto:` and `/?...` can be links, and the
-/// console decides about those to itself, with or without its address.
+/// Every link goes through here. Only `https:`, `http:`, `mailto:` and `/?...` can be links. Of its own
+/// address, only a page that the console knows can be one: not a link to upload a file or the secret
+/// of a plugin draft.
 pub(crate) fn safe_link(raw: &str, console: &ConsoleLinks) -> Option<LinkTarget> {
     let raw = raw.trim();
     if raw.contains('\\') || raw.chars().any(char::is_control) {
@@ -29,7 +29,7 @@ pub(crate) fn safe_link(raw: &str, console: &ConsoleLinks) -> Option<LinkTarget>
     }
     if raw.starts_with("/?") {
         let url = Url::parse(&format!("http://console.invalid{raw}")).ok()?;
-        return (console.own_link)(&url);
+        return own_page(&url, console);
     }
     // Refuses what has no scheme, such as `//host` and `/api`.
     let url = Url::parse(raw).ok()?;
@@ -38,9 +38,16 @@ pub(crate) fn safe_link(raw: &str, console: &ConsoleLinks) -> Option<LinkTarget>
         return None;
     }
     if url.origin() == console.origin {
-        return (console.own_link)(&url);
+        return own_page(&url, console);
     }
     Some(LinkTarget::External(url))
+}
+
+fn own_page(url: &Url, console: &ConsoleLinks) -> Option<LinkTarget> {
+    let query = url.query().filter(|_| url.path() == "/")?;
+    (console.page)(query)
+        .filter(|href| href.starts_with("/?"))
+        .map(LinkTarget::Page)
 }
 
 /// Does the label show the address of another website than the link opens? What else a label can

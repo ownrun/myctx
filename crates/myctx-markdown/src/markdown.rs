@@ -7,8 +7,9 @@ use pulldown_cmark::{CodeBlockKind, Event, LinkType, OffsetIter, Options, Parser
 use crate::links::{ConsoleLinks, LinkTarget, address_beside, label_misleads, safe_link};
 use crate::web_addresses::mark_web_addresses;
 
-/// How much of a text is read. What is over a limit still shows, but as it was written.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// How much of a text is read as Markdown. What is too deep or too long still shows, but as it was
+/// written.
+#[derive(Debug, Clone, Copy)]
 pub struct Limits {
     /// How deep quotes and lists can be in each other, and also bold text, links and the like. Each
     /// level needs room on the stack, so a much higher number can stop the program.
@@ -43,6 +44,7 @@ pub enum InlineNode {
     Strike(Vec<InlineNode>),
     Link {
         target: LinkTarget,
+        /// Has no other link in it.
         children: Vec<InlineNode>,
     },
     /// Where the link before it leads, or the address of an image or of a link that is not allowed.
@@ -76,12 +78,14 @@ pub enum BlockNode {
         items: Vec<Vec<BlockNode>>,
     },
     Code {
-        lang: String,
+        /// All that follows the opening marks, usually a language. It can be empty.
+        label: String,
         code: String,
     },
     Hr,
     Table {
         headers: Vec<Vec<InlineNode>>,
+        /// A row can have one more cell than the headers, with all that is too much in it.
         rows: Vec<Vec<Vec<InlineNode>>>,
     },
 }
@@ -89,11 +93,11 @@ pub enum BlockNode {
 /// Reads a Markdown text into parts that are safe to show. HTML in it stays text, images become
 /// text, and a link that is not allowed leaves only its label and address. A link whose label shows
 /// the address of another website stays as it was written.
-pub fn parse_markdown_with(text: &str, console: &ConsoleLinks, limits: Limits) -> Vec<BlockNode> {
+pub fn parse_markdown(text: &str, console: &ConsoleLinks, limits: Limits) -> Vec<BlockNode> {
     // shortcut: also stops a real table or list of that size, see `Limits::lines_with_links`.
     if has_endless_links(text, limits.lines_with_links) {
         return vec![BlockNode::Code {
-            lang: String::new(),
+            label: String::new(),
             code: text.to_string(),
         }];
     }
@@ -279,7 +283,7 @@ impl Reader<'_> {
     }
 
     fn code(&mut self, kind: &CodeBlockKind<'_>) -> BlockNode {
-        let lang = match kind {
+        let label = match kind {
             CodeBlockKind::Fenced(info) => info.trim(),
             CodeBlockKind::Indented => "",
         };
@@ -292,7 +296,7 @@ impl Reader<'_> {
             code.pop();
         }
         BlockNode::Code {
-            lang: lang.to_string(),
+            label: label.to_string(),
             code,
         }
     }
@@ -436,7 +440,7 @@ impl Reader<'_> {
     }
 }
 
-/// The text without its formatting.
+/// The text without its formatting and without each [`InlineNode::Address`].
 pub fn plain_text(nodes: &[InlineNode]) -> String {
     let mut out = String::new();
     nodes.iter().for_each(|node| match node {
@@ -555,22 +559,19 @@ mod tests {
     use super::*;
 
     /// Stands for the reader of addresses of the console. It knows only spaces.
-    fn only_space(url: &Url) -> Option<LinkTarget> {
-        let space = url
-            .query()?
-            .split('&')
-            .find(|pair| pair.starts_with("space="))?;
-        Some(LinkTarget::Page(format!("/?{space}")))
+    fn only_space(query: &str) -> Option<String> {
+        let space = query.split('&').find(|pair| pair.starts_with("space="))?;
+        Some(format!("/?{space}"))
     }
 
-    fn console(own_link: fn(&Url) -> Option<LinkTarget>) -> ConsoleLinks {
+    fn console(page: fn(&str) -> Option<String>) -> ConsoleLinks {
         ConsoleLinks {
             origin: Origin::Tuple(
                 "https".to_string(),
                 Host::Domain("console.example.com".to_string()),
                 443,
             ),
-            own_link,
+            page,
         }
     }
 
@@ -578,12 +579,12 @@ mod tests {
         safe_link(raw, &console(only_space))
     }
 
-    fn parse_markdown(src: &str) -> Vec<BlockNode> {
-        parse_markdown_with(src, &console(only_space), Limits::default())
+    fn read(src: &str) -> Vec<BlockNode> {
+        parse_markdown(src, &console(only_space), Limits::default())
     }
 
     fn parse_inlines(src: &str) -> Vec<InlineNode> {
-        parse_markdown(src)
+        read(src)
             .into_iter()
             .flat_map(|block| match block {
                 BlockNode::Paragraph(inlines) => inlines,
@@ -647,7 +648,7 @@ A **bold** and *italic* note with `code` and ~~old~~.
 let x = 1;
 ```
 ";
-        let parsed = parse_markdown(md);
+        let parsed = read(md);
         assert_eq!(ids(&parsed), ["overview"]);
         assert_eq!(parsed.len(), 5);
         assert!(matches!(
@@ -727,7 +728,7 @@ let x = 1;
             ]
         );
 
-        let tbl = parse_markdown("| Expr | Note |\n| --- | --- |\n| a \\| b |\n");
+        let tbl = read("| Expr | Note |\n| --- | --- |\n| a \\| b |\n");
         let Some(BlockNode::Table { headers, rows }) = tbl.first() else {
             anyhow::bail!("expected leading table block");
         };
@@ -755,7 +756,7 @@ let x = 1;
         let text: String = (0..20_000)
             .map(|n| format!("## Day {n}\n\nA quiet garden path, and a \u{e9}clair for tea.\n\n"))
             .collect();
-        let parsed = parse_markdown(&text);
+        let parsed = read(&text);
         assert_eq!(parsed.len(), 40_000);
         assert_eq!(ids(&parsed).last(), Some(&"day-19999"));
     }
@@ -763,7 +764,7 @@ let x = 1;
     #[test]
     fn text_with_deep_or_unclosed_parts_is_read() {
         let deep_quote = format!("{}Leaf", "> ".repeat(20));
-        let parsed_quote = parse_markdown(&deep_quote);
+        let parsed_quote = read(&deep_quote);
         assert!(!parsed_quote.is_empty());
 
         let unclosed = "*a ".repeat(2000);
@@ -797,7 +798,7 @@ print(1)
 
 ## ???
 ";
-        let parsed = parse_markdown(md);
+        let parsed = read(md);
         assert!(parsed.iter().any(|b| matches!(b, BlockNode::Blockquote(_))));
         assert!(
             parsed
@@ -807,7 +808,7 @@ print(1)
         assert!(parsed.iter().any(|b| matches!(b, BlockNode::Hr)));
         assert!(parsed.iter().any(|b| matches!(
             b,
-            BlockNode::Code { lang, code } if lang == "python" && code.contains("print(1)")
+            BlockNode::Code { label, code } if label == "python" && code.contains("print(1)")
         )));
         assert_eq!(ids(&parsed), ["summary", "summary-2", "section"]);
     }
@@ -827,10 +828,10 @@ print(1)
             parse_inlines("[outer [inner](https://example.com/in)](https://example.com/out)");
         assert!(nested.iter().any(|n| matches!(n, InlineNode::Link { .. })));
 
-        fn only_docs(url: &Url) -> Option<LinkTarget> {
-            (url.query() == Some("tab=docs")).then(|| LinkTarget::Page("/?tab=docs".to_string()))
+        fn only_docs(query: &str) -> Option<String> {
+            (query == "tab=docs").then(|| "/?tab=docs".to_string())
         }
-        let parsed = parse_markdown_with(
+        let parsed = parse_markdown(
             "[ok](/?tab=docs) and [blocked](/?tab=other)",
             &console(only_docs),
             Limits::default(),
@@ -894,7 +895,17 @@ print(1)
     }
 
     #[test]
-    fn the_console_decides_about_links_to_its_own_address() {
+    fn only_pages_can_be_links_to_the_console() {
+        [
+            "https://console.example.com",
+            "https://console.example.com/u/token?space=family",
+            "https://console.example.com//?space=family",
+            "https://console.example.com/%2f.%2f?space=family",
+        ]
+        .into_iter()
+        .for_each(|link| assert_eq!(sanitize_link(link), None, "{link}"));
+        let elsewhere = console(|_| Some("https://evil.example".to_string()));
+        assert_eq!(safe_link("/?space=family", &elsewhere), None);
         [
             "/?space=family&draft=secret",
             "https://console.example.com/?space=family",
@@ -1088,9 +1099,9 @@ print(1)
         let lines = "x\n".repeat(Limits::default().lines_with_links);
         let long = format!("[a](https://example.com/)\n{lines}");
         assert_eq!(
-            parse_markdown(&long),
+            read(&long),
             [BlockNode::Code {
-                lang: String::new(),
+                label: String::new(),
                 code: long.clone(),
             }]
         );
@@ -1108,13 +1119,13 @@ print(1)
             assert_eq!(has_endless_links(&source, 2), over, "{source:?}");
         });
         let apart = format!("[a](https://example.com/)\n\n{lines}");
-        assert_eq!(parse_markdown(&apart).len(), 2);
+        assert_eq!(read(&apart).len(), 2);
     }
 
     #[test]
     fn the_caller_can_change_the_limits() {
-        let read = |source: &str, limits| parse_markdown_with(source, &console(only_space), limits);
-        let shown = |source: &str, limits| format!("{:?}", read(source, limits));
+        let with = |source: &str, limits| parse_markdown(source, &console(only_space), limits);
+        let shown = |source: &str, limits| format!("{:?}", with(source, limits));
         let normal = Limits::default();
 
         let flat = Limits {
@@ -1138,18 +1149,18 @@ print(1)
         };
         let three = "[a](/?space=a)\nb\nc";
         assert!(matches!(
-            read(three, normal).as_slice(),
+            with(three, normal).as_slice(),
             [BlockNode::Paragraph(_)]
         ));
         assert!(
-            matches!(read(three, few).as_slice(), [BlockNode::Code { code, .. }] if code == three)
+            matches!(with(three, few).as_slice(), [BlockNode::Code { code, .. }] if code == three)
         );
     }
 
     #[test]
     fn what_only_an_assistant_would_read_is_shown() {
         let all = |source: &str| -> String {
-            parse_markdown(source)
+            read(source)
                 .iter()
                 .map(|block| match block {
                     BlockNode::Paragraph(inlines) => plain_text(inlines) + "\n",
@@ -1197,8 +1208,8 @@ print(1)
             assert_eq!(shown.matches("note").count(), 1, "{source}: {shown}");
         });
         assert_eq!(
-            parse_markdown("- [b]: note\n- 1. [c]: d"),
-            parse_markdown("- \\[b]: note\n- 1. \\[c]: d")
+            read("- [b]: note\n- 1. [c]: d"),
+            read("- \\[b]: note\n- 1. \\[c]: d")
         );
         assert!(!all("> a\n>\n> - b\n>\n>   c\n>\n> d").contains(">"));
     }
@@ -1208,10 +1219,10 @@ print(1)
         ["# a\n# a\n# a 2\n# a", "# a 2\n# a\n# a\n# a"]
             .into_iter()
             .zip([["a", "a-2", "a-2-2", "a-3"], ["a-2", "a", "a-3", "a-4"]])
-            .for_each(|(source, expected)| assert_eq!(ids(&parse_markdown(source)), expected));
-        assert_eq!(ids(&parse_markdown("- # a\n\n# a")), ["a"]);
+            .for_each(|(source, expected)| assert_eq!(ids(&read(source)), expected));
+        assert_eq!(ids(&read("- # a\n\n# a")), ["a"]);
         assert_eq!(
-            parse_markdown("> # a"),
+            read("> # a"),
             [BlockNode::Blockquote(vec![BlockNode::Heading {
                 id: None,
                 level: HeadingLevel::H1,
@@ -1223,7 +1234,7 @@ print(1)
     #[test]
     fn html_stays_text() {
         assert_eq!(
-            parse_markdown("<script>alert(1)</script>\n\nA <b onclick=\"x\">word</b> &lt;i&gt;"),
+            read("<script>alert(1)</script>\n\nA <b onclick=\"x\">word</b> &lt;i&gt;"),
             [
                 paragraph(vec![text("<script>alert(1)</script>\n")]),
                 paragraph(vec![text("A <b onclick=\"x\">word</b> <i>")]),
@@ -1265,7 +1276,7 @@ print(1)
         .for_each(|(source, href)| assert_eq!(hrefs(&parse_inlines(source)), [href], "{source}"));
 
         assert_eq!(
-            parse_markdown("|https://example.com/a|b|\n|-|-|\n"),
+            read("|https://example.com/a|b|\n|-|-|\n"),
             [BlockNode::Table {
                 headers: vec![
                     vec![InlineNode::Link {
@@ -1283,14 +1294,14 @@ print(1)
     #[test]
     fn web_addresses_stay_as_they_are_in_code_images_and_links() -> anyhow::Result<()> {
         assert_eq!(
-            parse_markdown("```\nhttps://example.com\n```\n\n    https://example.com"),
+            read("```\nhttps://example.com\n```\n\n    https://example.com"),
             [
                 BlockNode::Code {
-                    lang: String::new(),
+                    label: String::new(),
                     code: "https://example.com".to_string()
                 },
                 BlockNode::Code {
-                    lang: String::new(),
+                    label: String::new(),
                     code: "https://example.com".to_string()
                 },
             ]
@@ -1328,14 +1339,14 @@ print(1)
     fn lists_keep_their_first_number_and_the_blocks_of_an_item() {
         let source = "3. One\n   ```sh\n   a\n     b\n   ```\n   More\n4. Two\n\n   Rest";
         assert_eq!(
-            parse_markdown(source),
+            read(source),
             [BlockNode::List {
                 start: Some(3),
                 items: vec![
                     vec![
                         paragraph(vec![text("One")]),
                         BlockNode::Code {
-                            lang: "sh".to_string(),
+                            label: "sh".to_string(),
                             code: "a\n  b".to_string()
                         },
                         paragraph(vec![text("More")]),
@@ -1369,12 +1380,12 @@ print(1)
         let list: String = (0..12)
             .map(|level| format!("{}- level {level}\n", "  ".repeat(level)))
             .collect();
-        let blocks = parse_markdown(&format!("{list}\nafter"));
+        let blocks = read(&format!("{list}\nafter"));
         assert_eq!(depth_of(&blocks), Limits::default().nesting_depth);
         assert!(format!("{blocks:?}").contains("- level 11"));
         assert_eq!(blocks.last(), Some(&paragraph(vec![text("after")])));
 
-        let quotes = parse_markdown(&format!("{}leaf", "> ".repeat(100_000)));
+        let quotes = read(&format!("{}leaf", "> ".repeat(100_000)));
         assert_eq!(depth_of(&quotes), Limits::default().nesting_depth);
 
         let stars = format!("{}leaf{} after", "*a ".repeat(20), " b*".repeat(20));

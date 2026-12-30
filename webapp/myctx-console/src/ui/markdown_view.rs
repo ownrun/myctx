@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use leptos::ev;
 use leptos::prelude::*;
 use myctx_markdown::{
-    BlockNode, ConsoleLinks, HeadingLevel, InlineNode, Limits, LinkTarget, parse_markdown_with,
+    BlockNode, ConsoleLinks, HeadingLevel, InlineNode, Limits, LinkTarget, parse_markdown,
 };
 use url::{Origin, Url};
 
@@ -18,14 +18,11 @@ pub(crate) fn read_markdown(text: &str) -> Vec<BlockNode> {
         .and_then(|window| window.location().origin().ok())
         .and_then(|address| Url::parse(&address).ok())
         .map_or_else(Origin::new_opaque, |address| address.origin());
-    parse_markdown_with(text, &ConsoleLinks { origin, own_link }, Limits::default())
-}
-
-/// Only its pages can be links to this console, and only with what the console knows. All else, such
-/// as a link to upload a file or the secret of a plugin draft, stays text.
-fn own_link(url: &Url) -> Option<LinkTarget> {
-    let query = url.query().filter(|_| url.path() == "/")?;
-    ConsoleRoute::canonicalize_search(query).map(LinkTarget::Page)
+    let console = ConsoleLinks {
+        origin,
+        page: ConsoleRoute::canonicalize_search,
+    };
+    parse_markdown(text, &console, Limits::default())
 }
 
 /// Safe Markdown renderer converting `myctx_markdown` AST directly to Leptos DOM nodes
@@ -294,8 +291,8 @@ fn render_block(block: BlockNode, on_navigate_href: Callback<String>) -> AnyView
                 view! { <ul class="md-list">{items}</ul> }.into_any()
             }
         }
-        BlockNode::Code { lang, code } => {
-            view! { <MarkdownCodeBlock lang=lang code=code /> }.into_any()
+        BlockNode::Code { label, code } => {
+            view! { <MarkdownCodeBlock label=label code=code /> }.into_any()
         }
         BlockNode::Hr => view! { <hr class="md-hr" /> }.into_any(),
         BlockNode::Table { headers, rows } => {
@@ -331,15 +328,15 @@ fn render_block(block: BlockNode, on_navigate_href: Callback<String>) -> AnyView
 }
 
 #[component]
-fn MarkdownCodeBlock(lang: String, code: String) -> impl IntoView {
+fn MarkdownCodeBlock(label: String, code: String) -> impl IntoView {
     let copy_feedback = CopyFeedback::new();
     let code_copy = code.clone();
-    let lang_label = (!lang.is_empty()).then_some(lang);
+    let label = (!label.is_empty()).then_some(label);
     view! {
         <div class="md-code-block">
             <div class="md-code-head">
                 <span class="md-code-lang mono">
-                    {lang_label.unwrap_or_else(|| "text".to_string())}
+                    {label.unwrap_or_else(|| "text".to_string())}
                 </span>
                 <CopyButton
                     copied=copy_feedback.signal()
@@ -424,7 +421,7 @@ mod tests {
     fn console() -> anyhow::Result<ConsoleLinks> {
         Ok(ConsoleLinks {
             origin: Url::parse("https://console.example.com")?.origin(),
-            own_link,
+            page: ConsoleRoute::canonicalize_search,
         })
     }
 
@@ -433,7 +430,7 @@ mod tests {
         let console = console()?;
         let is_text = |text: &str| {
             matches!(
-                parse_markdown_with(text, &console, Limits::default()).as_slice(),
+                parse_markdown(text, &console, Limits::default()).as_slice(),
                 [BlockNode::Paragraph(nodes)]
                     if matches!(nodes.as_slice(), [InlineNode::Text(_), InlineNode::Address(_)])
             )
@@ -485,7 +482,7 @@ mod tests {
                     children: vec![InlineNode::Text("Old files".to_string())],
                 };
                 assert_eq!(
-                    parse_markdown_with(&text, &console, Limits::default()),
+                    parse_markdown(&text, &console, Limits::default()),
                     [BlockNode::Paragraph(vec![link])]
                 );
             });
@@ -494,7 +491,7 @@ mod tests {
 
     #[test]
     fn groups_h2_and_nested_h3_blocks_into_collapsible_sections() -> anyhow::Result<()> {
-        let blocks = parse_markdown_with(
+        let blocks = parse_markdown(
             "Intro paragraph\n\n## Section A\n\nBody A\n\n### Sub A1\n\nBody A1\n\n## Section B\n\nBody B\n",
             &console()?,
             Limits::default(),
