@@ -34,13 +34,14 @@ flowchart TB
     accTitle: What an assistant can do with a mailbox
     accDescr: An assistant reads an ordinary mail at once. For a sensitive one it returns a link, and the person allows it for some time. To archive, delete or save drafts it returns a link, and the person allows the whole list with one click. Sending mail, emptying the trash and forwarding are not offered.
     M(["Assistant<br/>uses a mailbox"]) --> R["<b>At once</b><br/>Read ordinary mail"]
-    M -- "returns a link" --> A["<b>The person allows it</b><br/>Read sensitive mail,<br/>for some time<br/>Archive, delete, save<br/>drafts: one list, once"]
+    M -- "returns a link" --> A["<b>Allowed for<br/>some time</b><br/>Read sensitive<br/>mail"]
+    M -- "returns a link" --> K["<b>One click<br/>for the list</b><br/>Archive<br/>Delete<br/>Save drafts"]
     M --> N["<b>Not offered</b><br/>Send a mail<br/>Empty the trash<br/>Forward mail"]
     classDef now fill:#dcfce7,stroke:#15803d,color:#111827
     classDef person fill:#fef3c7,stroke:#b45309,color:#111827
     classDef never fill:#fee2e2,stroke:#b91c1c,color:#111827
     class R now
-    class A person
+    class A,K person
     class N never
 ```
 
