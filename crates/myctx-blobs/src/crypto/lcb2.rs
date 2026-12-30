@@ -768,12 +768,6 @@ pub fn decrypt_lcb2_bytes(
     if !bool::from(computed_sha.ct_eq(&footer.plaintext_sha256)) {
         return Err(Lcb2Error::DamagedContents);
     }
-    if let Some(exp_sha) = expected_sha256 {
-        let computed_hex = hex::encode(computed_sha);
-        if !bool::from(computed_hex.as_bytes().ct_eq(exp_sha.as_bytes())) {
-            return Err(Lcb2Error::OtherHash);
-        }
-    }
 
     Ok((plaintext, footer))
 }

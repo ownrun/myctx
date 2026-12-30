@@ -10,9 +10,8 @@ use myctx_types::StoreName;
 use rustix::io::Errno;
 
 use super::dir::{
-    DirIdentity, checked_unix_timestamp, create_exclusive_file_0600_with_for_test,
-    open_or_create_root_dir_and_sync_parent_with, should_fallback_fullfsync_to_fsync,
-    validate_single_component,
+    DirIdentity, checked_unix_timestamp, open_or_create_root_dir_and_sync_parent_with,
+    should_fallback_fullfsync_to_fsync, validate_single_component,
 };
 use super::*;
 
@@ -349,11 +348,12 @@ fn create_exclusive_file_0600_unlinks_entry_if_post_create_fails() -> Result<()>
     let root = temp_dir("create-cleanup");
     let safe = create_root_dir_0700_and_sync_parent(root.path())?;
 
-    let err = create_exclusive_file_0600_with_for_test(&safe, "aborted.part", |_| {
-        Err(io::Error::other("injected post-create fchmod failure"))
-    })
-    .err()
-    .context("injected failure must propagate")?;
+    let err = safe
+        .create_exclusive_file_0600_with("aborted.part", |_| {
+            Err(io::Error::other("injected post-create fchmod failure"))
+        })
+        .err()
+        .context("injected failure must propagate")?;
     assert_eq!(err.kind(), ErrorKind::Other);
     assert!(
         !root.join("aborted.part").exists(),

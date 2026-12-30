@@ -2,15 +2,14 @@ use std::collections::HashMap;
 use std::io::Cursor;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::time::SystemTime;
 
 use anyhow::Context as _;
 use bytes::Bytes;
 use myctx_age_keys::AgeIdentities;
 use myctx_types::blob::{
-    BlobDeleteBatchResult, BlobError, BlobListEntry, BlobListPage, BlobMeta, BlobPutResult,
-    BlobRef, BoxFuture, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES,
-    is_valid_sha256_hex, lcb2_ciphertext_len,
+    BlobDeleteBatchResult, BlobError, BlobListEntry, BlobListPage, BlobPutResult, BlobRef,
+    BoxFuture, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, is_valid_sha256_hex,
+    lcb2_ciphertext_len,
 };
 use myctx_types::{BlobId, StoreName};
 use tokio::io::{AsyncRead, AsyncReadExt as _};
@@ -30,7 +29,9 @@ use crate::lcb2_codec::{
     verify_lcb2_blob_with_footer,
 };
 use crate::options::{S3Connection, S3Credentials, S3StoreOptions};
-use crate::s3::{CompletedPart, MAX_DELETE_OBJECTS_BATCH, PutCondition, S3Client, S3Error};
+use crate::s3::{
+    CompletedPart, MAX_DELETE_OBJECTS_BATCH, MAX_UPLOAD_PARTS, PutCondition, S3Client, S3Error,
+};
 
 /// Application-encrypted (`age 0.13` PQ + `LCB2`) S3-compatible blob store.
 #[derive(Clone)]
@@ -173,7 +174,7 @@ impl S3EncryptedBlobStore {
         expected_sha256: Option<&str>,
         headers_only: bool,
     ) -> Result<VerifiedBlobReport, BlobError> {
-        let (footer, footer_etag, total_ct_len, _lm) = self
+        let (footer, footer_etag, total_ct_len) = self
             .fetch_authenticated_footer(blob_id, expected_external_size, expected_sha256)
             .await?;
 
@@ -181,7 +182,6 @@ impl S3EncryptedBlobStore {
             blob_id,
             footer,
             total_ct_len,
-            expected_sha256,
             headers_only,
             |plan| async move { self.fetch_payload_reader(blob_id, &footer_etag, plan).await },
         )
@@ -197,7 +197,7 @@ impl S3EncryptedBlobStore {
         blob_id: BlobId,
         expected_external_size: Option<u64>,
         expected_sha256: Option<&str>,
-    ) -> Result<(AuthenticatedLcb2Footer, String, u64, SystemTime), BlobError> {
+    ) -> Result<(AuthenticatedLcb2Footer, String, u64), BlobError> {
         if let Some(sha) = expected_sha256
             && !is_valid_sha256_hex(sha)
         {
@@ -273,7 +273,6 @@ impl S3EncryptedBlobStore {
                 "S3 EOF footer response missing ETag for {key}"
             ))
         })?;
-        let modified_at = resp.last_modified.unwrap_or_else(SystemTime::now);
         let footer_bytes = resp
             .into_bytes_bounded(LCB2_FOOTER_BYTES as usize)
             .await
@@ -295,7 +294,7 @@ impl S3EncryptedBlobStore {
             expected_sha256,
         )?;
 
-        Ok((footer, footer_etag, total_ct_len, modified_at))
+        Ok((footer, footer_etag, total_ct_len))
     }
 
     async fn fetch_payload_reader(
@@ -349,20 +348,6 @@ impl S3EncryptedBlobStore {
         }
 
         Ok(resp.into_async_read())
-    }
-
-    async fn open_payload_stream_with_footer(
-        &self,
-        blob_id: BlobId,
-        footer: AuthenticatedLcb2Footer,
-        footer_etag: String,
-        plan: Lcb2RangePlan,
-        expected_sha256: Option<&str>,
-    ) -> Result<BlobRangeStream, BlobError> {
-        let upstream = self
-            .fetch_payload_reader(blob_id, &footer_etag, plan)
-            .await?;
-        build_lcb2_decrypt_stream(upstream, blob_id, footer, plan, expected_sha256).await
     }
 
     /// Encrypt and upload a stream explicitly under `target_gen_id` (which must be loaded in this
@@ -478,7 +463,7 @@ impl S3EncryptedBlobStore {
         } else {
             ((max_bytes - 1) / LCB2_CHUNK_BYTES) + 1
         };
-        let min_k_for_10k = max_chunks.div_ceil(10_000);
+        let min_k_for_10k = max_chunks.div_ceil(u64::from(MAX_UPLOAD_PARTS));
         let k = u64::from(self.options.chunks_per_part).max(min_k_for_10k);
         let k_provider_max = u64::from(self.options.provider_max_chunks_per_part);
         if k > k_provider_max {
@@ -538,10 +523,10 @@ impl S3EncryptedBlobStore {
                     ));
                 }
                 while part_ct.len() >= part_ct_target {
-                    if part_number >= 10_000 {
-                        return Err(BlobError::PayloadTooLarge(
-                            "Upload exceeds S3 10,000 multipart part limit.".to_string(),
-                        ));
+                    if part_number >= MAX_UPLOAD_PARTS {
+                        return Err(BlobError::PayloadTooLarge(format!(
+                            "Upload exceeds the S3 limit of {MAX_UPLOAD_PARTS} parts."
+                        )));
                     }
                     let rest = part_ct.split_off(part_ct_target);
                     let to_upload = std::mem::replace(&mut part_ct, rest);
@@ -672,7 +657,7 @@ impl BlobStore for S3EncryptedBlobStore {
                 );
             }
 
-            let (footer, footer_etag, _total_ct_len, _lm) = self
+            let (footer, footer_etag, _total_ct_len) = self
                 .fetch_authenticated_footer(
                     blob_id,
                     expected_external_size,
@@ -682,26 +667,19 @@ impl BlobStore for S3EncryptedBlobStore {
             let plan = plan_lcb2_range(footer.header.plaintext_len, start, end_inclusive)
                 .map_err(|e| BlobError::BadRequest(format!("Invalid byte range: {e}")))?;
 
-            self.open_payload_stream_with_footer(
-                blob_id,
-                footer,
-                footer_etag,
-                plan,
-                expected_sha256.as_deref(),
-            )
-            .await
+            let upstream = self
+                .fetch_payload_reader(blob_id, &footer_etag, plan)
+                .await?;
+            build_lcb2_decrypt_stream(upstream, blob_id, footer, plan).await
         })
     }
 
-    fn stat(&self, blob_ref: &BlobRef) -> BoxFuture<'_, Result<Option<BlobMeta>, BlobError>> {
+    fn size(&self, blob_ref: &BlobRef) -> BoxFuture<'_, Result<Option<u64>, BlobError>> {
         let blob_ref = blob_ref.clone();
         Box::pin(async move {
             let blob_id = self.extract_blob_id(&blob_ref)?;
             match self.fetch_authenticated_footer(blob_id, None, None).await {
-                Ok((footer, _etag, _ct_len, modified_at)) => Ok(Some(BlobMeta {
-                    size_bytes: footer.header.plaintext_len,
-                    modified_at,
-                })),
+                Ok((footer, ..)) => Ok(Some(footer.header.plaintext_len)),
                 Err(BlobError::NotFound(_)) => Ok(None),
                 Err(err) => Err(err),
             }

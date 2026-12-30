@@ -1,5 +1,5 @@
 mod envelope;
-mod lcb2;
+pub(crate) mod lcb2;
 mod session;
 
 #[cfg(test)]

@@ -9,7 +9,7 @@ use myctx_types::{BlobId, S3Bucket, S3Prefix, S3Region};
 use tokio::io::AsyncReadExt as _;
 use tokio::net::TcpListener;
 
-use super::client::{build_request_url_and_host_for_test, normalize_etag, parse_last_modified};
+use super::client::{normalize_etag, parse_last_modified};
 use super::types::{
     MAX_STREAM_DOWNLOAD_TIMEOUT, MIN_STREAM_DOWNLOAD_TIMEOUT, compute_stream_download_timeout,
 };
@@ -29,8 +29,7 @@ fn url_builder_handles_path_style_and_virtual_host_and_rfc3986_encoding() -> Res
     )?;
 
     let path_client = S3Client::new(&base, &creds)?;
-    let (url, host) = build_request_url_and_host_for_test(
-        &path_client,
+    let (url, host) = path_client.build_request_url_and_host(
         Some("prod/blobs/aa/bb/id"),
         &[("continuation-token", "a/b+c=d"), ("list-type", "2")],
     )?;
@@ -46,7 +45,7 @@ fn url_builder_handles_path_style_and_virtual_host_and_rfc3986_encoding() -> Res
     };
     let vhost_client = S3Client::new(&vhost, &creds)?;
     let (vurl, vhost) =
-        build_request_url_and_host_for_test(&vhost_client, Some("prod/keys/gen-1.age"), &[])?;
+        vhost_client.build_request_url_and_host(Some("prod/keys/gen-1.age"), &[])?;
     assert_eq!(vhost, "my-vault-bucket.s3.us-east-1.amazonaws.com");
     assert_eq!(
         vurl,

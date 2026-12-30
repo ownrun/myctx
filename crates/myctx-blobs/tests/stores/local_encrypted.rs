@@ -57,12 +57,7 @@ async fn put_range_stat_verify_and_offline_recover_interop() -> Result<()> {
         };
         assert_eq!(s, store_name);
 
-        // Stat matches plaintext length
-        let meta = store
-            .stat(&put.blob_ref)
-            .await?
-            .context("stat must return Some")?;
-        assert_eq!(meta.size_bytes, payload.len() as u64);
+        assert_eq!(store.size(&put.blob_ref).await?, Some(payload.len() as u64));
 
         // Full read
         let mut full = store
@@ -519,13 +514,13 @@ async fn tamper_truncation_fifo_symlink_oversize_mount_replacement_and_readonly_
 
     // Truncated file fails closed
     fs::write(&blob_path, &orig_ct[..orig_ct.len() - 10])?;
-    assert!(fx.store.stat(&put.blob_ref).await.is_err());
+    assert!(fx.store.size(&put.blob_ref).await.is_err());
 
     // Extended file fails closed
     let mut extended = orig_ct.clone();
     extended.push(0x42);
     fs::write(&blob_path, &extended)?;
-    assert!(fx.store.stat(&put.blob_ref).await.is_err());
+    assert!(fx.store.size(&put.blob_ref).await.is_err());
 
     // Restore valid ciphertext
     fs::write(&blob_path, &orig_ct)?;

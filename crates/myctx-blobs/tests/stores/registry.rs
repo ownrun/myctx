@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::Cursor;
 
-use anyhow::{Context as _, Result};
+use anyhow::Result;
 use myctx_blobs::options::StoreOptions;
 use myctx_blobs::{
     BlobStore as _, EncryptedStore, LocalStoreError, OpenRegistryError, OpenStoreError,
@@ -45,12 +45,12 @@ async fn registry_routes_writes_to_default_s3_and_reads_coexisting_local_and_s3(
         .await?;
     assert_eq!(s3_put.blob_ref.store_name(), Some(&s3_fx.store_name));
 
-    // Pre-existing local blob written directly to LocalPlaintextBlobStore is readable via registry!
-    let (_, local_store) = registry
-        .legacy_cas_store()
-        .context("local store must be registered")?;
-    let local_put = local_store
-        .put(Box::pin(Cursor::new(b"hello-local-legacy".to_vec())), 1024)
+    let local_put = registry
+        .put_to_store(
+            &StoreName::try_new("local")?,
+            Box::pin(Cursor::new(b"hello-local-legacy".to_vec())),
+            1024,
+        )
         .await?;
     assert!(matches!(local_put.blob_ref, BlobRef::LocalSha256(_)));
 
@@ -85,16 +85,6 @@ async fn registry_routes_writes_to_default_s3_and_reads_coexisting_local_and_s3(
 }
 
 #[tokio::test]
-async fn registry_remote_only_never_opens_or_creates_local_blob_dir() -> Result<()> {
-    let s3_fx = TestS3Fixture::open_default("remote-only", "myb2").await?;
-    let stores = BTreeMap::from([(s3_fx.store_name.clone(), s3_fx.store_options())]);
-    let registry = StoreRegistry::open(s3_fx.store_name.clone(), stores).await?;
-    assert!(registry.legacy_cas_store().is_none());
-    assert!(registry.s3_store(&s3_fx.store_name).is_some());
-    Ok(())
-}
-
-#[tokio::test]
 async fn registry_three_store_coexistence_and_mount_health() -> Result<()> {
     use myctx_blobs::options::RecipientPolicy;
     use myctx_test_stores::TestLocalEncFixture;
@@ -118,8 +108,6 @@ async fn registry_three_store_coexistence_and_mount_health() -> Result<()> {
     let registry = StoreRegistry::open(enc_fx.store_name.clone(), stores).await?;
 
     assert_eq!(registry.default_store_name(), &enc_fx.store_name);
-    assert!(registry.uses_legacy_cas(&local_plaintext_name));
-    assert!(!registry.uses_legacy_cas(&enc_fx.store_name));
     assert!(matches!(
         registry.encrypted_store(&enc_fx.store_name),
         Some(EncryptedStore::Local(_))

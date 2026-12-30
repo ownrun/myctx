@@ -765,7 +765,7 @@ async fn single_shot_streaming_pump_aborts_immediately_when_blob_store_fails() -
 
     use axum::body::to_bytes;
     use myctx_blobs::BlobRangeStream;
-    use myctx_types::{BlobError, BlobMeta, BlobPutResult};
+    use myctx_types::{BlobError, BlobPutResult};
     use tokio::io::{AsyncRead, AsyncWriteExt as _};
 
     struct FailAfterPrefixBlobStore {
@@ -816,12 +816,11 @@ async fn single_shot_streaming_pump_aborts_immediately_when_blob_store_fails() -
             Box::pin(async { Ok(false) })
         }
 
-        fn stat(
+        fn size(
             &self,
             _blob_ref: &BlobRef,
-        ) -> Pin<
-            Box<dyn std::future::Future<Output = Result<Option<BlobMeta>, BlobError>> + Send + '_>,
-        > {
+        ) -> Pin<Box<dyn std::future::Future<Output = Result<Option<u64>, BlobError>> + Send + '_>>
+        {
             Box::pin(async { Ok(None) })
         }
     }

@@ -117,7 +117,7 @@ async fn stage_raw_body_stream_rejects_empty_and_oversized_and_streams_blob() ->
     assert_eq!(filename, "scan.pdf");
     assert_eq!(mime, "application/pdf");
     assert_eq!(staged.size_bytes(), pdf_bytes.len() as u64);
-    assert!(local_blobs.stat(staged.blob_ref()).await?.is_some());
+    assert!(local_blobs.size(staged.blob_ref()).await?.is_some());
 
     Ok(())
 }

@@ -26,14 +26,12 @@ use crate::crypto::{
 };
 use crate::encrypted_store::resolve_write_gen_kek;
 use crate::options::{RecipientPolicy, S3StoreOptions};
+use crate::s3::MAX_UPLOAD_PARTS;
 pub use crate::s3::{CompletedPart, S3Error};
 use crate::s3_store::{S3EncryptedBlobStore, S3EncryptedGcStore};
 
 /// Minimum `LCB2` chunks per non-final multipart part (`5 * 1_048_616 B = 5_243_080 B >= 5 MiB`).
 const MIN_CHUNKS_PER_PART: u64 = 5;
-
-/// S3 / Cloudflare R2 maximum number of multipart upload parts (`10_000`).
-const MAX_S3_MULTIPART_PARTS: u64 = 10_000;
 
 /// R2-compliant framing plan computed for a resumable `LCB2` multipart upload.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,7 +46,7 @@ impl MultipartFraming {
     /// Compute and validate the R2-compliant `LCB2` multipart framing plan.
     ///
     /// Guarantees every non-final S3 part carries identical `K * 1_048_616` ciphertext bytes,
-    /// total parts fit in `1..=10_000`, `K <= max_proxied_chunks_per_part`, `K <= K_provider_max`,
+    /// total parts fit in `1..=MAX_UPLOAD_PARTS`, `K <= max_proxied_chunks_per_part`, `K <= K_provider_max`,
     /// and `lcb2_ciphertext_len(total_size_bytes) <= provider_max_object_bytes`.
     pub fn compute(
         total_size_bytes: u64,
@@ -73,7 +71,7 @@ impl MultipartFraming {
         }
 
         let expected_chunks = ((total_size_bytes - 1) / LCB2_CHUNK_BYTES) + 1;
-        let min_k_for_10k = expected_chunks.div_ceil(MAX_S3_MULTIPART_PARTS);
+        let min_k_for_10k = expected_chunks.div_ceil(u64::from(MAX_UPLOAD_PARTS));
         let configured_k = u64::from(store.chunks_per_part);
         let k_provider_max = u64::from(store.provider_max_chunks_per_part);
         let max_proxied_k = u64::from(max_proxied_chunks_per_part);
@@ -97,9 +95,9 @@ impl MultipartFraming {
             BlobError::PayloadTooLarge("Computed part_size_bytes overflow.".to_string())
         })?;
         let total_parts_u64 = ((total_size_bytes - 1) / part_size_bytes) + 1;
-        if total_parts_u64 == 0 || total_parts_u64 > MAX_S3_MULTIPART_PARTS {
+        if total_parts_u64 == 0 || total_parts_u64 > u64::from(MAX_UPLOAD_PARTS) {
             return Err(BlobError::PayloadTooLarge(format!(
-                "Upload requires {total_parts_u64} parts, exceeding S3 limit of {MAX_S3_MULTIPART_PARTS}."
+                "Upload requires {total_parts_u64} parts, exceeding S3 limit of {MAX_UPLOAD_PARTS}."
             )));
         }
         let total_parts = u32::try_from(total_parts_u64).map_err(|_out_of_range| {

@@ -5,13 +5,12 @@ use std::sync::Arc;
 
 use myctx_age_keys::AgeIdentities;
 use myctx_types::StoreName;
-use myctx_types::blob::{BlobError, BlobMeta, BlobPutResult, BlobRef, BoxFuture};
+use myctx_types::blob::{BlobError, BlobPutResult, BlobRef, BoxFuture};
 use tokio::io::AsyncRead;
 
 use crate::blob_store::{BlobRangeStream, BlobStore, LocalPlaintextBlobStore};
 use crate::encrypted_store::{EncryptedStore, OpenStoreError};
-use crate::local_encrypted_store::LocalEncryptedBlobStore;
-use crate::options::{EncryptedStoreOptions, EncryptionOptions, RecipientPolicy, StoreOptions};
+use crate::options::{EncryptedStoreOptions, RecipientPolicy, StoreOptions};
 use crate::s3_store::S3EncryptedBlobStore;
 use crate::safe_fs::{OverlapError, validate_local_store_dirfd_overlaps};
 
@@ -19,41 +18,22 @@ use crate::safe_fs::{OverlapError, validate_local_store_dirfd_overlaps};
 #[derive(Clone, Debug)]
 enum ManagedStore {
     LocalPlaintext(Arc<LocalPlaintextBlobStore>),
-    LocalEncrypted(Arc<LocalEncryptedBlobStore>),
-    S3Encrypted(Arc<S3EncryptedBlobStore>),
+    Encrypted(EncryptedStore),
 }
 
 impl ManagedStore {
     fn as_blob_store(&self) -> Arc<dyn BlobStore> {
         match self {
             Self::LocalPlaintext(s) => s.clone(),
-            Self::LocalEncrypted(s) => s.clone(),
-            Self::S3Encrypted(s) => s.clone(),
+            Self::Encrypted(EncryptedStore::Local(s)) => s.clone(),
+            Self::Encrypted(EncryptedStore::S3(s)) => s.clone(),
         }
     }
 
-    fn as_encrypted(&self) -> Option<EncryptedStore> {
+    fn as_encrypted(&self) -> Option<&EncryptedStore> {
         match self {
             Self::LocalPlaintext(_) => None,
-            Self::LocalEncrypted(s) => Some(EncryptedStore::Local(s.clone())),
-            Self::S3Encrypted(s) => Some(EncryptedStore::S3(s.clone())),
-        }
-    }
-
-    fn encryption(&self) -> Option<&EncryptionOptions> {
-        match self {
-            Self::LocalPlaintext(_) => None,
-            Self::LocalEncrypted(s) => Some(&s.options().encryption),
-            Self::S3Encrypted(s) => Some(&s.options().encryption),
-        }
-    }
-}
-
-impl From<EncryptedStore> for ManagedStore {
-    fn from(store: EncryptedStore) -> Self {
-        match store {
-            EncryptedStore::Local(s) => Self::LocalEncrypted(s),
-            EncryptedStore::S3(s) => Self::S3Encrypted(s),
+            Self::Encrypted(store) => Some(store),
         }
     }
 }
@@ -179,7 +159,7 @@ impl StoreRegistry {
                     if let EncryptedStore::Local(ref local) = opened {
                         local_roots.push((name.clone(), local.root().to_path_buf()));
                     }
-                    stores.insert(name, opened.into());
+                    stores.insert(name, ManagedStore::Encrypted(opened));
                 }
             }
         }
@@ -200,17 +180,6 @@ impl StoreRegistry {
 
     pub fn default_store_name(&self) -> &StoreName {
         &self.default_store
-    }
-
-    /// Return `true` when `name` is registered in this registry.
-    pub fn contains_store(&self, name: &StoreName) -> bool {
-        self.stores.contains_key(name)
-    }
-
-    /// Return `true` when `name` is registered as the legacy `LocalPlaintext` store
-    /// (`blob:sha256/*`).
-    pub fn uses_legacy_cas(&self, name: &StoreName) -> bool {
-        matches!(self.stores.get(name), Some(ManagedStore::LocalPlaintext(_)))
     }
 
     /// Look up any store by `StoreName` as a trait object.
@@ -234,8 +203,8 @@ impl StoreRegistry {
             )));
         }
         if managed
-            .encryption()
-            .is_some_and(|e| e.recipient_policy == RecipientPolicy::LegacyReadOnly)
+            .as_encrypted()
+            .is_some_and(|s| s.encryption().recipient_policy == RecipientPolicy::LegacyReadOnly)
         {
             return Err(BlobError::Forbidden(format!(
                 "Encrypted store {name:?} has recipient_policy = \"legacy-read-only\" and cannot accept writes."
@@ -261,14 +230,14 @@ impl StoreRegistry {
                         )
                     })?;
                 }
-                ManagedStore::LocalEncrypted(local_enc) => {
+                ManagedStore::Encrypted(EncryptedStore::Local(local_enc)) => {
                     local_enc.verify_health().map_err(|err| {
                         BlobError::Internal(anyhow::Error::from(err).context(format!(
                             "local encrypted store {name:?} health check failed"
                         )))
                     })?;
                 }
-                ManagedStore::S3Encrypted(_) => {}
+                ManagedStore::Encrypted(EncryptedStore::S3(_)) => {}
             }
             Ok::<_, BlobError>(())
         })?;
@@ -287,33 +256,24 @@ impl StoreRegistry {
         target.put(reader, max_bytes).await
     }
 
-    /// The single `LocalPlaintext` store, if any.
-    pub fn legacy_cas_store(&self) -> Option<(&StoreName, Arc<LocalPlaintextBlobStore>)> {
-        let name = self.legacy_cas_store_name.as_ref()?;
-        match self.stores.get(name) {
-            Some(ManagedStore::LocalPlaintext(local)) => Some((name, local.clone())),
-            _ => None,
-        }
-    }
-
     /// Look up a named `S3EncryptedBlobStore`.
     pub fn s3_store(&self, name: &StoreName) -> Option<Arc<S3EncryptedBlobStore>> {
         match self.stores.get(name) {
-            Some(ManagedStore::S3Encrypted(s3)) => Some(s3.clone()),
+            Some(ManagedStore::Encrypted(EncryptedStore::S3(s3))) => Some(s3.clone()),
             _ => None,
         }
     }
 
     /// Look up any encrypted store (`LocalEncrypted` or `S3Encrypted`) as an [`EncryptedStore`].
     pub fn encrypted_store(&self, name: &StoreName) -> Option<EncryptedStore> {
-        self.stores.get(name).and_then(ManagedStore::as_encrypted)
+        self.stores.get(name)?.as_encrypted().cloned()
     }
 
     /// Return all registered encrypted stores (`LocalEncrypted` and `S3Encrypted`) in deterministic order.
     pub fn encrypted_stores(&self) -> Vec<(StoreName, EncryptedStore)> {
         self.stores
             .iter()
-            .filter_map(|(name, store)| store.as_encrypted().map(|enc| (name.clone(), enc)))
+            .filter_map(|(name, store)| store.as_encrypted().map(|enc| (name.clone(), enc.clone())))
             .collect()
     }
 
@@ -383,11 +343,11 @@ impl BlobStore for StoreRegistry {
         })
     }
 
-    fn stat(&self, blob_ref: &BlobRef) -> BoxFuture<'_, Result<Option<BlobMeta>, BlobError>> {
+    fn size(&self, blob_ref: &BlobRef) -> BoxFuture<'_, Result<Option<u64>, BlobError>> {
         let blob_ref = blob_ref.clone();
         Box::pin(async move {
             let target = self.resolve_for_ref(&blob_ref)?;
-            target.stat(&blob_ref).await
+            target.size(&blob_ref).await
         })
     }
 

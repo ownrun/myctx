@@ -1295,7 +1295,9 @@ recipients = ["{pub_srv}", "{pub_rec}"]
     .await?;
 
     let collide_pt = b"%PDF-1.7\nExisting active local collision payload\n%%EOF".to_vec();
-    let (_, local_store) = registry.legacy_cas_store().context("missing local store")?;
+    let local_store = registry
+        .store(&StoreName::try_new("local")?)
+        .context("missing local store")?;
     let local_existing_put = local_store
         .put(Box::pin(Cursor::new(collide_pt.clone())), 1024 * 1024)
         .await?;

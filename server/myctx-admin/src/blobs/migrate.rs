@@ -305,33 +305,6 @@ pub async fn run_migrate_blobs(
         )
     })?;
 
-    if from_cfg.is_some() && !registry.contains_store(&opts.from_store) {
-        anyhow::bail!(
-            "migrate-blobs source store {:?} is not open in StoreRegistry",
-            opts.from_store
-        );
-    }
-    if !registry.contains_store(&opts.to_store) {
-        anyhow::bail!(
-            "migrate-blobs destination store {:?} is not open in StoreRegistry",
-            opts.to_store
-        );
-    }
-
-    let to_uses_cas = to_cfg.uses_legacy_cas();
-    if from_cfg.is_some_and(|c| c.uses_legacy_cas() != registry.uses_legacy_cas(&opts.from_store)) {
-        anyhow::bail!(
-            "migrate-blobs source store {:?} type mismatch between config and StoreRegistry",
-            opts.from_store
-        );
-    }
-    if to_uses_cas != registry.uses_legacy_cas(&opts.to_store) {
-        anyhow::bail!(
-            "migrate-blobs destination store {:?} type mismatch between config and StoreRegistry",
-            opts.to_store
-        );
-    }
-
     if !to_cfg.is_writable() {
         anyhow::bail!(
             "migrate-blobs destination store {:?} has recipient_policy = \"legacy-read-only\" and cannot accept writes",
@@ -666,7 +639,7 @@ mod tests {
             (name_ro.clone(), s3_ro.store_options()),
         ]);
         let registry = StoreRegistry::open(local_name.clone(), stores).await?;
-        let (_, local) = registry.legacy_cas_store().context("no local store")?;
+        let local = registry.store(&local_name).context("no local store")?;
 
         // Seed identical plaintext in local store
         let payload = b"%PDF-1.7 identical family tax document bytes".to_vec();
@@ -719,7 +692,7 @@ mod tests {
             "each migrated S3 row MUST use a fresh per_blob_dek and fresh nonces"
         );
         // Source local blob MUST NOT be deleted during migration.
-        assert!(local.stat(&local_put.blob_ref).await?.is_some());
+        assert!(local.size(&local_put.blob_ref).await?.is_some());
 
         // 2. s3_a -> s3_b (cross-S3 migration with full readback verify)
         let s3_b_put = copy_and_verify_single_blob(
@@ -742,11 +715,11 @@ mod tests {
                 .is_some()
         );
         // Source s3_a blob MUST NOT be deleted during migration.
-        assert!(s3_a.store.stat(&s3_a_row1.blob_ref).await?.is_some());
+        assert!(s3_a.store.size(&s3_a_row1.blob_ref).await?.is_some());
 
         // 3. s3_b -> local (remove local copy first to prove s3_b -> local restores it + verifies readback)
         assert!(local.delete(&local_put.blob_ref).await?);
-        assert!(local.stat(&local_put.blob_ref).await?.is_none());
+        assert!(local.size(&local_put.blob_ref).await?.is_none());
 
         let restored_local = copy_and_verify_single_blob(
             &registry,
@@ -759,7 +732,7 @@ mod tests {
         .await?;
         assert_eq!(restored_local.blob_ref, local_put.blob_ref);
         assert_eq!(restored_local.size_bytes, payload.len() as u64);
-        assert!(local.stat(&local_put.blob_ref).await?.is_some());
+        assert!(local.size(&local_put.blob_ref).await?.is_some());
 
         // 4. Writing to a LegacyReadOnly S3 store MUST be rejected!
         let ro_err = registry
@@ -811,7 +784,7 @@ mod tests {
             (s3_name.clone(), s3.store_options()),
         ]);
         let registry = StoreRegistry::open(enc_a_name.clone(), stores).await?;
-        let (_, local) = registry.legacy_cas_store().context("no local store")?;
+        let local = registry.store(&local_name).context("no local store")?;
 
         // Default verify policy: plaintext -> encrypted AND encrypted -> plaintext default to true;
         // encrypted -> encrypted defaults to false.

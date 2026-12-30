@@ -21,7 +21,7 @@ use crate::key_file::{read_identities, take_identities};
         .args(["store", "key_file"])
 ))]
 pub struct RecoverBlobArgs {
-    /// Configured S3 store name for direct S3 streaming recovery (zero Postgres; mutually exclusive with offline `--key-file`/`--store-id`/`--input`)
+    /// Name of the encrypted store in the settings, in a folder or in S3 (not with `--key-file`, `--store-id` or `--input`)
     #[arg(long, conflicts_with_all = ["key_file", "store_id", "input"])]
     store: Option<String>,
     /// Path to generation key envelope file (`gen-<N>.age`, standalone offline mode)

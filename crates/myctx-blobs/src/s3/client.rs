@@ -20,8 +20,8 @@ use url::Url;
 use super::types::{
     BASE_BACKOFF, CompleteMultipartOutput, CompletedPart, ContentRangeHeader, DeleteObjectsOutput,
     GetObjectOutput, HeadObjectOutput, ListObjectsV2Output, MAX_BACKOFF, MAX_DELETE_OBJECTS_BATCH,
-    MAX_RETRY_ATTEMPTS, MAX_XML_BODY_BYTES, PutCondition, PutObjectOutput, S3Error,
-    new_get_object_output,
+    MAX_RETRY_ATTEMPTS, MAX_UPLOAD_PARTS, MAX_XML_BODY_BYTES, PutCondition, PutObjectOutput,
+    S3Error, new_get_object_output,
 };
 use super::xml::{
     build_complete_multipart_xml, build_delete_objects_xml, parse_complete_multipart_xml,
@@ -351,9 +351,9 @@ impl S3Client {
         part_number: u32,
         body: Bytes,
     ) -> Result<CompletedPart, S3Error> {
-        if !(1..=10_000).contains(&part_number) {
+        if !(1..=MAX_UPLOAD_PARTS).contains(&part_number) {
             return Err(S3Error::Protocol(format!(
-                "invalid S3 multipart part_number {part_number} (expected 1..=10000)"
+                "invalid S3 multipart part_number {part_number} (expected 1..={MAX_UPLOAD_PARTS})"
             )));
         }
         let part_num_str = part_number.to_string();
@@ -391,9 +391,9 @@ impl S3Client {
         content_length: u64,
         body: reqwest::Body,
     ) -> Result<CompletedPart, S3Error> {
-        if !(1..=10_000).contains(&part_number) {
+        if !(1..=MAX_UPLOAD_PARTS).contains(&part_number) {
             return Err(S3Error::Protocol(format!(
-                "invalid S3 multipart part_number {part_number} (expected 1..=10000)"
+                "invalid S3 multipart part_number {part_number} (expected 1..={MAX_UPLOAD_PARTS})"
             )));
         }
         let part_num_str = part_number.to_string();
@@ -588,7 +588,7 @@ impl S3Client {
         .await
     }
 
-    fn build_request_url_and_host(
+    pub(crate) fn build_request_url_and_host(
         &self,
         key: Option<&str>,
         query: &[(&str, &str)],
@@ -1012,13 +1012,4 @@ async fn parse_error_response(
         message,
         retry_after,
     }
-}
-
-#[cfg(test)]
-pub fn build_request_url_and_host_for_test(
-    client: &S3Client,
-    key: Option<&str>,
-    query: &[(&str, &str)],
-) -> Result<(String, String), S3Error> {
-    client.build_request_url_and_host(key, query)
 }

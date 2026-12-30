@@ -86,12 +86,7 @@ async fn s3_blob_store_small_single_shot_fast_path_range_stat_and_gc() -> Result
     range.reader.read_to_end(&mut slice).await?;
     assert_eq!(&slice, &payload[5..=14]);
 
-    // Stat returns plaintext size
-    let meta = store
-        .stat(&put.blob_ref)
-        .await?
-        .context("blob stat must be Some")?;
-    assert_eq!(meta.size_bytes, payload.len() as u64);
+    assert_eq!(store.size(&put.blob_ref).await?, Some(payload.len() as u64));
 
     // verify_blob headers-only (1 request) and full (exactly 2 requests: 1 footer + 1 payload, no redundant 2nd footer fetch)
     mock.reset_request_count();
@@ -123,7 +118,7 @@ async fn s3_blob_store_small_single_shot_fast_path_range_stat_and_gc() -> Result
     let del = store.gc_store().delete_batch(&page.entries).await?;
     assert_eq!(del.deleted, vec![put.blob_ref.clone()]);
     assert!(del.failed.is_empty());
-    assert!(store.stat(&put.blob_ref).await?.is_none());
+    assert!(store.size(&put.blob_ref).await?.is_none());
     assert!(
         mock.get_raw_object(&store.options().connection.gen_key_object_key(1))
             .is_some(),

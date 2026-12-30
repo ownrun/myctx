@@ -218,21 +218,6 @@ pub struct BlobPutResult {
     pub stored_size_bytes: Option<u64>,
 }
 
-/// Metadata for a stored blob.
-#[derive(Debug, Clone)]
-pub struct BlobMeta {
-    pub size_bytes: u64,
-    pub modified_at: SystemTime,
-}
-
-/// Legacy local filesystem blob entry (retained for local helper compatibility).
-#[derive(Debug, Clone)]
-pub struct BlobEntry {
-    pub sha256_hex: Sha256Hex,
-    pub size_bytes: u64,
-    pub modified_at: SystemTime,
-}
-
 /// Single entry returned by paginated `BlobStoreGc::list_page` enumeration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlobListEntry {

@@ -78,7 +78,7 @@ mod tests {
         let staged = store.stage(Box::pin(&b"Boiler"[..]), 6).await?;
         let blob = staged.blob_ref().clone();
         store.discard(staged).await;
-        assert!(blobs.stat(&blob).await?.is_some());
+        assert!(blobs.size(&blob).await?.is_some());
         Ok(())
     }
 }

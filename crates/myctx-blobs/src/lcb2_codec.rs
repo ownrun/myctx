@@ -342,7 +342,6 @@ struct Lcb2StreamDecryptState {
     bytes_read_ct: u64,
     full_span_hasher: Option<Sha256>,
     expected_footer_sha256: [u8; 32],
-    expected_external_sha256: Option<String>,
     rec_buf: Vec<u8>,
     done: bool,
 }
@@ -354,14 +353,14 @@ struct Lcb2StreamDecryptState {
 ///   verifies the empty SHA-256 before returning.
 /// - For non-empty blobs, decrypts records `plan.c_first..=plan.c_last`, verifies exact upstream
 ///   byte count (rejecting both truncation and trailing junk), holds back the final plaintext
-///   record on full-span reads until whole-object SHA-256 matches both `footer.plaintext_sha256`
-///   and `expected_sha256`, and yields exact sliced plaintext bytes.
+///   record on full-span reads until whole-object SHA-256 matches `footer.plaintext_sha256`, and
+///   yields exact sliced plaintext bytes. Opening the footer has compared that with the checksum of
+///   the caller.
 pub async fn build_lcb2_decrypt_stream(
     mut upstream: Pin<Box<dyn AsyncRead + Send>>,
     blob_id: BlobId,
     footer: AuthenticatedLcb2Footer,
     plan: Lcb2RangePlan,
-    expected_sha256: Option<&str>,
 ) -> Result<BlobRangeStream, BlobError> {
     let stream_key =
         derive_lcb2_stream_key(&footer.per_blob_dek, blob_id).map_err(anyhow::Error::from)?;
@@ -398,14 +397,6 @@ pub async fn build_lcb2_decrypt_stream(
                 "0-byte LCB2 footer SHA-256 mismatch"
             )));
         }
-        if let Some(exp_sha) = expected_sha256 {
-            let empty_hex = hex::encode(empty_sha);
-            if !bool::from(empty_hex.as_bytes().ct_eq(exp_sha.as_bytes())) {
-                return Err(BlobError::Internal(anyhow::anyhow!(
-                    "0-byte LCB2 expected checksum mismatch"
-                )));
-            }
-        }
         return Ok(BlobRangeStream {
             reader: Box::pin(Cursor::new(Vec::new())),
             total_size: 0,
@@ -430,7 +421,6 @@ pub async fn build_lcb2_decrypt_stream(
             None
         },
         expected_footer_sha256: footer.plaintext_sha256,
-        expected_external_sha256: expected_sha256.map(str::to_string),
         rec_buf: vec![0u8; LCB2_FULL_RECORD_BYTES as usize],
         done: false,
     };
@@ -488,7 +478,7 @@ pub async fn build_lcb2_decrypt_stream(
         }
 
         // Full-span SHA-256 verification: hold back the final plaintext record until whole-object
-        // SHA-256 matches BOTH footer.plaintext_sha256 AND expected_sha256.
+        // SHA-256 matches footer.plaintext_sha256.
         if let Some(ref mut hasher) = st.full_span_hasher {
             hasher.update(&pt);
             if idx == st.plan.c_last {
@@ -498,15 +488,6 @@ pub async fn build_lcb2_decrypt_stream(
                         ErrorKind::InvalidData,
                         "LCB2 full-span plaintext SHA-256 mismatch against EOF footer",
                     ));
-                }
-                if let Some(ref exp_hex) = st.expected_external_sha256 {
-                    let computed_hex = hex::encode(computed);
-                    if !bool::from(computed_hex.as_bytes().ct_eq(exp_hex.as_bytes())) {
-                        return Err(std::io::Error::new(
-                            ErrorKind::InvalidData,
-                            "LCB2 full-span plaintext SHA-256 mismatch against expected checksum",
-                        ));
-                    }
                 }
             }
         }
@@ -615,7 +596,6 @@ pub async fn verify_lcb2_blob_with_footer<F, Fut>(
     blob_id: BlobId,
     footer: AuthenticatedLcb2Footer,
     total_ct_len: u64,
-    expected_sha256: Option<&str>,
     headers_only: bool,
     open_payload: F,
 ) -> Result<VerifiedBlobReport, BlobError>
@@ -643,8 +623,7 @@ where
 
     let plan = plan_lcb2_range(plaintext_len, 0, None).context("LCB2 plan error")?;
     let upstream = open_payload(plan).await?;
-    let mut stream =
-        build_lcb2_decrypt_stream(upstream, blob_id, footer, plan, expected_sha256).await?;
+    let mut stream = build_lcb2_decrypt_stream(upstream, blob_id, footer, plan).await?;
 
     let mut sink = vec![0u8; STREAM_READ_CHUNK_BYTES];
     let mut total_read = 0u64;
@@ -685,7 +664,8 @@ mod tests {
     use myctx_types::blob::LCB2_CHUNK_BYTES;
 
     use super::*;
-    use crate::crypto::{decrypt_lcb2_bytes, encrypt_lcb2_bytes, open_lcb2_footer};
+    use crate::crypto::lcb2::Lcb2Error;
+    use crate::crypto::{decrypt_lcb2_reader_to_writer, encrypt_lcb2_bytes};
 
     fn make_runtime(
         store_id: StoreId,
@@ -747,13 +727,12 @@ mod tests {
             let footer2 = open_lcb2_footer(footer_slice, &runtime, blob_id)?;
             let plan = plan_lcb2_range(size as u64, 0, None)?;
             let payload_slice = ct_oneshot[plan.ct_start as usize..=plan.ct_end as usize].to_vec();
-            let oneshot_hex = hex::encode(oneshot_sha);
+            assert_eq!(footer2.plaintext_sha256, oneshot_sha);
             let mut dec_stream = build_lcb2_decrypt_stream(
                 Box::pin(Cursor::new(payload_slice)),
                 blob_id,
                 footer2,
                 plan,
-                Some(&oneshot_hex),
             )
             .await?;
             let mut got = Vec::new();
@@ -772,8 +751,7 @@ mod tests {
         let runtime = make_runtime(store_id, gen_id, &kek)?;
         let blob_id = BlobId::now_v7();
         let plaintext = b"hello trailing junk test".to_vec();
-        let (ct, sha) = encrypt_lcb2_bytes(&plaintext, store_id, gen_id, &kek, blob_id)?;
-        let sha_hex = hex::encode(sha);
+        let (ct, _) = encrypt_lcb2_bytes(&plaintext, store_id, gen_id, &kek, blob_id)?;
         let footer_bytes = &ct[ct.len() - LCB2_FOOTER_BYTES as usize..];
         let plan = plan_lcb2_range(plaintext.len() as u64, 0, None)?;
 
@@ -781,31 +759,79 @@ mod tests {
         let footer = open_lcb2_footer(footer_bytes, &runtime, blob_id)?;
         let mut with_junk = ct[plan.ct_start as usize..=plan.ct_end as usize].to_vec();
         with_junk.push(0xAA);
-        let mut stream = build_lcb2_decrypt_stream(
-            Box::pin(Cursor::new(with_junk)),
-            blob_id,
-            footer,
-            plan,
-            Some(&sha_hex),
-        )
-        .await?;
+        let mut stream =
+            build_lcb2_decrypt_stream(Box::pin(Cursor::new(with_junk)), blob_id, footer, plan)
+                .await?;
         let mut out = Vec::new();
         assert!(stream.reader.read_to_end(&mut out).await.is_err());
 
         // Truncated record rejected
         let footer = open_lcb2_footer(footer_bytes, &runtime, blob_id)?;
         let truncated = ct[plan.ct_start as usize..plan.ct_end as usize].to_vec();
-        let mut stream = build_lcb2_decrypt_stream(
-            Box::pin(Cursor::new(truncated)),
-            blob_id,
-            footer,
-            plan,
-            Some(&sha_hex),
-        )
-        .await?;
+        let mut stream =
+            build_lcb2_decrypt_stream(Box::pin(Cursor::new(truncated)), blob_id, footer, plan)
+                .await?;
         let mut out = Vec::new();
         assert!(stream.reader.read_to_end(&mut out).await.is_err());
 
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn contents_with_another_hash_than_the_footer_are_refused() -> Result<()> {
+        let store_id = StoreId::now_v7();
+        let kek = Arc::new(GenerationKey::generate());
+        let runtime = make_runtime(store_id, 1, &kek)?;
+        let blob_id = BlobId::now_v7();
+        let chunk = LCB2_CHUNK_BYTES as usize;
+
+        // How much a reader gets before the end is checked: all but the last chunk.
+        for (size, given) in [(0, 0), (17, 0), (chunk + 1, chunk)] {
+            let plaintext = vec![7u8; size];
+            let (mut ct, sha256) = encrypt_lcb2_bytes(&plaintext, store_id, 1, &kek, blob_id)?;
+            let end = ct.len() - LCB2_FOOTER_BYTES as usize;
+            let file_key = open_lcb2_footer(&ct[end..], &runtime, blob_id)?.per_blob_dek;
+            let other = seal_lcb2_footer(
+                &kek,
+                store_id,
+                1,
+                blob_id,
+                size as u64,
+                &file_key,
+                &sha256.map(|byte| !byte),
+            )?;
+            ct[end..].copy_from_slice(&other);
+
+            assert!(matches!(
+                decrypt_lcb2_bytes(&ct, &runtime, blob_id, None, None),
+                Err(Lcb2Error::DamagedContents)
+            ));
+
+            let mut out = Vec::new();
+            let recovered = decrypt_lcb2_reader_to_writer(
+                &mut Cursor::new(&ct),
+                &mut out,
+                store_id,
+                blob_id,
+                |_| Ok(Arc::clone(&kek)),
+            );
+            assert!(matches!(recovered, Err(Lcb2Error::DamagedContents)));
+            assert_eq!(out.len(), given);
+
+            let footer = open_lcb2_footer(&ct[end..], &runtime, blob_id)?;
+            let plan = plan_lcb2_range(size as u64, 0, None)?;
+            let records = Cursor::new(ct[..end].to_vec());
+            let mut out = Vec::new();
+            let read = async {
+                let mut stream =
+                    build_lcb2_decrypt_stream(Box::pin(records), blob_id, footer, plan).await?;
+                stream.reader.read_to_end(&mut out).await?;
+                anyhow::Ok(())
+            };
+            let error = format!("{:#}", read.await.err().context("must be refused")?);
+            assert!(error.contains("SHA-256 mismatch"), "{error}");
+            assert_eq!(out.len(), given);
+        }
         Ok(())
     }
 }
