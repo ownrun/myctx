@@ -14,10 +14,11 @@ myctx-access = { workspace = true }
 myctx-caller = { workspace = true }
 myctx-db = { workspace = true }
 myctx-records = { workspace = true }
+myctx-secret = { workspace = true }
 myctx-transfers = { workspace = true }
 myctx-types = { workspace = true }
+nutype = { workspace = true }
 reqwest = { workspace = true }
-secrecy = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }

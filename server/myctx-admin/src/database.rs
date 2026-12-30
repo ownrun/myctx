@@ -4,7 +4,7 @@ use std::sync::LazyLock;
 
 use anyhow::{Context, Result};
 use clap::{Args, Subcommand};
-use myctx_config::{load_old_secrets_key, load_old_sources_key};
+use myctx_config::{OldSourcesKey, load_old_secrets_key, load_old_sources_key};
 pub use myctx_db::options::DatabaseUrl;
 use myctx_plugin_host::{LoginBinding, Plugins};
 use myctx_schema::{
@@ -264,7 +264,7 @@ pub async fn cmd_migrate(pool: &PgPool, keys: &UpgradeKeyArgs, plugins: &Plugins
 
 fn reseal_login(
     key: &DatabaseKey,
-    old_key: &[u8; 32],
+    old_key: &OldSourcesKey,
     old: &OldLogin,
     plugins: &Plugins,
 ) -> Result<SealedValue> {

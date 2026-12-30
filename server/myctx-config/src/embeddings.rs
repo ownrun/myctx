@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
+use myctx_secret::SecretText;
 use myctx_types::EmbeddingProfile;
 use serde::Deserialize;
 
@@ -67,10 +68,10 @@ impl BgeM3Host {
 }
 
 /// Deployment-only credentials. Tokens are read from owner-only files on demand.
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub enum EmbeddingBackend {
     Cloudflare {
-        account_id: String,
+        account_id: SecretText,
         token_file: PathBuf,
     },
     BgeM3 {
@@ -145,7 +146,7 @@ impl EmbeddingBackend {
     }
 
     fn load(lookup: &impl Fn(&str) -> Option<String>) -> Result<Option<Self>> {
-        let account = lookup("MYCTX_CLOUDFLARE_ACCOUNT_ID");
+        let account = lookup("MYCTX_CLOUDFLARE_ACCOUNT_ID").map(SecretText::from);
         let file = lookup("MYCTX_WORKERS_AI_TOKEN_FILE");
         let local_url = lookup("MYCTX_LOCAL_EMBEDDING_URL");
         let trusted_local = local_url.is_some();
@@ -209,7 +210,8 @@ impl EmbeddingBackend {
         } else if account.is_some() || file.is_some() {
             let account_id = account.context("missing MYCTX_CLOUDFLARE_ACCOUNT_ID")?;
             anyhow::ensure!(
-                account_id.len() == 32 && account_id.bytes().all(|b| b.is_ascii_hexdigit()),
+                account_id.expose().len() == 32
+                    && account_id.expose().bytes().all(|b| b.is_ascii_hexdigit()),
                 "invalid MYCTX_CLOUDFLARE_ACCOUNT_ID"
             );
             Self::Cloudflare {

@@ -4,12 +4,12 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use base64::Engine as _;
 use myctx_age_keys::{AgeIdentities, AgeRecipient, ClassicalKeys, new_identity};
 use myctx_blobs::options::{S3AccessKeyId, S3Credentials, S3SecretAccessKey};
+use myctx_secret::SecretText;
 use myctx_types::{AuthScope, StoreId, StoreName};
 use rstest::rstest;
-use secrecy::{ExposeSecret, SecretString};
+use secrecy::ExposeSecret as _;
 
 use super::*;
 use crate::files::local_paths_overlap_with_case;
@@ -311,9 +311,7 @@ client_secret_env = "MYCTX_RAUTHY_SECRET"
         _ => None,
     })?;
     assert_eq!(
-        loaded
-            .oidc_client_secret("rauthy")
-            .map(ExposeSecret::expose_secret),
+        loaded.oidc_client_secret("rauthy").map(SecretText::expose),
         Some("super-secret")
     );
 
@@ -584,20 +582,6 @@ fn config_path_resolution_uses_only_myctx_config() {
         ),
         DEFAULT_CONFIG_PATH
     );
-}
-
-#[test]
-fn parse_32_byte_key_accepts_hex_and_base64() -> Result<()> {
-    let hex = "01".repeat(32);
-    let parsed_hex = parse_32_byte_key(&hex)?;
-    assert_eq!(*parsed_hex, [1u8; 32]);
-
-    let b64 = base64::engine::general_purpose::STANDARD.encode([2u8; 32]);
-    let parsed_b64 = parse_32_byte_key(&b64)?;
-    assert_eq!(*parsed_b64, [2u8; 32]);
-
-    assert!(parse_32_byte_key("too-short").is_err());
-    Ok(())
 }
 
 #[test]
@@ -2418,7 +2402,7 @@ scopes_supported = ["openid", "email", "groups"]
 required_scopes = ["openid"]
 "#;
     let mut secrets = minimal_secrets();
-    secrets.introspection_client_secret = Some(SecretString::from("introspect-sec".to_string()));
+    secrets.introspection_client_secret = Some("introspect-sec".into());
     let cfg = Config::from_toml_and_secrets(toml, secrets)?;
 
     assert_eq!(
@@ -2871,7 +2855,7 @@ fn a_wrong_token_for_embeddings_is_refused_at_the_start(
 }
 
 #[cfg(unix)]
-type LoadKey = fn(Option<&str>) -> Result<Option<zeroize::Zeroizing<[u8; 32]>>>;
+type LoadKey = fn(Option<&str>) -> Result<Option<Vec<u8>>>;
 
 #[cfg(unix)]
 #[test]
@@ -2884,11 +2868,15 @@ fn an_old_key_from_an_option_names_it_in_errors() -> Result<()> {
     let open = secret_file(&dir, "open", &"08".repeat(32))?;
     fs::set_permissions(&open, fs::Permissions::from_mode(0o644))?;
     let loaders: [(&str, LoadKey); 2] = [
-        ("--secrets-key-file", load_old_secrets_key),
-        ("--sources-key-file", load_old_sources_key),
+        ("--secrets-key-file", |file| {
+            Ok(load_old_secrets_key(file)?.map(|key| key.as_ref().expose().to_vec()))
+        }),
+        ("--sources-key-file", |file| {
+            Ok(load_old_sources_key(file)?.map(|key| key.as_ref().expose().to_vec()))
+        }),
     ];
     loaders.into_iter().try_for_each(|(option, load)| {
-        assert_eq!(load(Some(&good))?.context("key")?[..], [8; 32]);
+        assert_eq!(load(Some(&good))?.context("key")?, [8; 32]);
         [(&malformed, "64 hex"), (&open, "0644")]
             .into_iter()
             .try_for_each(|(file, reason)| {

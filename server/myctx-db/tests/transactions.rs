@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
-use myctx_caller::{Caller, ServiceError};
+use myctx_caller::{Caller, SecretClient, ServiceError};
 use myctx_db::db::DbPools;
 use myctx_db::options::{DatabaseUrl, PoolOptions, QuotaOptions};
 use myctx_db::tx::UserTx;
@@ -48,7 +48,7 @@ async fn a_transaction_knows_who_asks_and_a_read_changes_nothing() -> Result<()>
             "claude-mcp",
         )
         .with_credential_id(Some("token-1".into()))
-        .with_secret_client(Some("{\"binding\":\"b\"}".to_owned().into()))
+        .with_secret_client(Some(SecretClient::new("{\"binding\":\"b\"}".into())))
         .with_reason("Tidy up");
         let id = alice.to_string();
         let expected = |read_only, timeout| {

@@ -1,6 +1,7 @@
 use myctx_config::{ClientAuthMethod, Config, OidcProviderConfig};
 use myctx_identity::options::{
-    self, ExternalAsOptions, OAuthOptions, ProviderOptions, SessionOptions,
+    self, ExternalAsOptions, IntrospectionClientSecret, OAuthOptions, OidcClientSecret,
+    ProviderOptions, SessionOptions,
 };
 
 pub fn oauth_options(config: &Config) -> OAuthOptions {
@@ -22,7 +23,11 @@ pub fn oauth_options(config: &Config) -> OAuthOptions {
             introspect: external_as.introspect,
             introspection_url: external_as.introspection_url.clone(),
             introspection_client_id: external_as.introspection_client_id.clone(),
-            introspection_client_secret: config.secrets.introspection_client_secret().cloned(),
+            introspection_client_secret: config
+                .secrets
+                .introspection_client_secret()
+                .cloned()
+                .map(IntrospectionClientSecret::new),
         },
         sessions: SessionOptions {
             idle_ttl: sessions.idle_ttl.into_inner(),
@@ -47,7 +52,8 @@ fn provider_options(config: &Config, provider: &OidcProviderConfig) -> ProviderO
         client_secret: config
             .secrets
             .oidc_client_secret(provider.id.as_str())
-            .cloned(),
+            .cloned()
+            .map(OidcClientSecret::new),
         scopes: provider.scopes.clone(),
         registration: provider.registration,
         groups_claim: provider.groups_claim.clone(),
@@ -64,8 +70,8 @@ mod tests {
     use std::time::Duration;
 
     use myctx_config::RuntimeSecrets;
+    use myctx_secret::SecretText;
     use myctx_types::ProviderRegistrationMode;
-    use secrecy::{ExposeSecret as _, SecretString};
 
     use super::*;
 
@@ -127,16 +133,16 @@ fresh_auth_ttl = "4m"
             "postgres://myctx_mcp:db-password@127.0.0.1/context".into(),
         );
         secrets.oidc_client_secrets = [("first", "secret-one"), ("second", "secret-two")]
-            .map(|(id, secret)| (id.to_owned(), SecretString::from(secret)))
+            .map(|(id, secret)| (id.to_owned(), secret.into()))
             .into();
-        secrets.introspection_client_secret = Some(SecretString::from("secret-three"));
+        secrets.introspection_client_secret = Some("secret-three".into());
         Ok(oauth_options(&Config::from_toml_and_secrets(
             SETTINGS, secrets,
         )?))
     }
 
-    fn secret(value: Option<&SecretString>) -> Option<&str> {
-        value.map(|s| s.expose_secret())
+    fn secret(value: Option<&impl AsRef<SecretText>>) -> Option<&str> {
+        value.map(|secret| secret.as_ref().expose())
     }
 
     #[test]

@@ -17,7 +17,6 @@ myctx-secret = { workspace = true }
 myctx-search = { workspace = true }
 myctx-types = { workspace = true }
 nutype = { workspace = true }
-secrecy = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
 toml = { workspace = true }
@@ -28,6 +27,7 @@ zeroize = { workspace = true }
 [dev-dependencies]
 myctx-test-basics = { workspace = true }
 rstest = { workspace = true }
+secrecy = { workspace = true }
 serde_json = { workspace = true }
 tempfile = { workspace = true }
 

@@ -5,7 +5,6 @@ use std::path::Path;
 use anyhow::{Context as _, Result};
 use myctx_age_keys::{AgeIdentities, ClassicalKeys};
 use myctx_config::{EncryptedStoreCliConfig, read_secret_file};
-use secrecy::ExposeSecret as _;
 
 pub(crate) fn read_identities(
     option: &str,
@@ -14,7 +13,7 @@ pub(crate) fn read_identities(
 ) -> Result<AgeIdentities> {
     read_secret_file(file)
         .map_err(anyhow::Error::from)
-        .and_then(|text| Ok(AgeIdentities::parse(text.expose_secret(), classical_keys)?))
+        .and_then(|text| Ok(AgeIdentities::parse(text.expose(), classical_keys)?))
         .with_context(|| format!("cannot use {option} {}", file.display()))
 }
 

@@ -11,7 +11,7 @@ use tokio::sync::Notify;
 use tokio::time::timeout;
 
 use super::*;
-use crate::options::{OAuthOptions, SessionOptions};
+use crate::options::{IntrospectionClientSecret, OAuthOptions, SessionOptions};
 
 const ES256_PEM: &str = "\
 -----BEGIN PRIVATE KEY-----
@@ -163,7 +163,7 @@ fn introspection_trusts_the_configured_url_but_checks_a_discovered_one() -> Resu
             introspect: true,
             introspection_url: configured.map(Url::parse).transpose()?,
             introspection_client_id: Some("myctx-rs".into()),
-            introspection_client_secret: Some(SecretString::from("test")),
+            introspection_client_secret: Some(IntrospectionClientSecret::new("test".into())),
         };
         let request = build_introspection_request(&client, &provider, &ext, discovered)?;
         Ok(request.build()?.url().to_string())

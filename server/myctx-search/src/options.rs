@@ -3,9 +3,10 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use myctx_secret::SecretText;
 use myctx_types::EmbeddingProfile;
+use nutype::nutype;
 use reqwest::Url;
-use secrecy::SecretString;
 
 /// The default finds by words only.
 #[derive(Debug, Clone, Default)]
@@ -76,19 +77,27 @@ pub enum EncoderPlace {
     TrustedLocal,
 }
 
+/// Of the service that turns texts into vectors.
+#[nutype(derive(Debug, AsRef))]
+pub struct EmbeddingToken(SecretText);
+
+/// It is part of the address of Workers AI. It opens nothing, but it should not be in a log.
+#[nutype(derive(Debug, Clone, AsRef))]
+pub struct CloudflareAccountId(SecretText);
+
 /// A token that is read for each request, so that somebody can replace the file without a restart.
 #[derive(Debug, Clone)]
 pub struct TokenFile {
     pub path: PathBuf,
     /// Also checks who else may use the file, and that it has a token. This crate only calls it.
-    pub read: fn(&Path) -> anyhow::Result<SecretString>,
+    pub read: fn(&Path) -> anyhow::Result<EmbeddingToken>,
 }
 
 /// A service that turns texts into vectors.
 #[derive(Debug, Clone)]
 pub enum EmbeddingBackend {
     Cloudflare {
-        account_id: SecretString,
+        account_id: CloudflareAccountId,
         token_file: TokenFile,
     },
     BgeM3 {
@@ -156,7 +165,7 @@ mod tests {
 
     #[rstest]
     #[case::cloudflare(
-        Ok(EmbeddingBackend::Cloudflare { account_id: "0".into(), token_file: token_file() }),
+        Ok(EmbeddingBackend::Cloudflare { account_id: CloudflareAccountId::new("0".into()), token_file: token_file() }),
         (false, false)
     )]
     #[case::hosted(

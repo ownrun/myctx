@@ -3,8 +3,9 @@
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use myctx_secret::SecretText;
 use myctx_types::{EffectiveScopes, OidcIssuer, OidcProviderId, ProviderRegistrationMode};
-use secrecy::SecretString;
+use nutype::nutype;
 use url::Url;
 
 #[derive(Debug, Clone)]
@@ -27,6 +28,14 @@ pub enum ClientAuthMethod {
     ClientSecretPost,
 }
 
+/// With it the server proves to a provider who it is when somebody signs in.
+#[nutype(derive(Debug, Clone, AsRef))]
+pub struct OidcClientSecret(SecretText);
+
+/// The same when it asks a provider about the token of an assistant.
+#[nutype(derive(Debug, Clone, AsRef))]
+pub struct IntrospectionClientSecret(SecretText);
+
 /// A service where people sign in.
 #[derive(Debug, Clone)]
 pub struct ProviderOptions {
@@ -36,7 +45,7 @@ pub struct ProviderOptions {
     pub issuer: OidcIssuer,
     pub client_id: String,
     pub client_auth: ClientAuthMethod,
-    pub client_secret: Option<SecretString>,
+    pub client_secret: Option<OidcClientSecret>,
     pub scopes: Vec<String>,
     /// Who may sign in without an invitation.
     pub registration: ProviderRegistrationMode,
@@ -83,7 +92,7 @@ pub struct ExternalAsOptions {
     /// If not set, the provider names the address itself.
     pub introspection_url: Option<Url>,
     pub introspection_client_id: Option<String>,
-    pub introspection_client_secret: Option<SecretString>,
+    pub introspection_client_secret: Option<IntrospectionClientSecret>,
 }
 
 /// How long a sign-in to the console lasts.

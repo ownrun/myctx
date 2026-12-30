@@ -3,7 +3,7 @@ use std::time::Duration;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use jiff::Timestamp;
-use myctx_caller::{Caller, ServiceError};
+use myctx_caller::{Caller, SecretClient, ServiceError};
 use myctx_db::db::DbPools;
 use myctx_db::from_sqlx;
 use myctx_db::tx::UserTx;
@@ -15,7 +15,6 @@ use myctx_types::{
     RecordUuid, SealedValue, TokenHash, UploadOutcome, UserId, VersionUuid,
 };
 use nutype::nutype;
-use secrecy::ExposeSecret;
 use serde::{Deserialize, Serialize};
 use sqlx::{Row, postgres::PgRow, types::Json};
 use uuid::Uuid;
@@ -126,7 +125,9 @@ impl Identity {
             actor: caller.actor().to_owned(),
             scopes: granted,
             agent: scopes.agent_id().cloned(),
-            client: caller.secret_client().map(|c| c.expose_secret().to_owned()),
+            client: caller
+                .secret_client()
+                .map(|c| c.as_ref().expose().to_owned()),
         }
     }
 
@@ -134,7 +135,8 @@ impl Identity {
     #[expect(clippy::disallowed_methods, reason = "the link holds who asks")]
     fn into_caller(self, owner: UserId) -> Result<Caller, ServiceError> {
         let scopes = EffectiveScopes::from_external_scope_str(&self.scopes)?.with_agent(self.agent);
-        Ok(Caller::new(owner, scopes, self.actor).with_secret_client(self.client.map(Into::into)))
+        Ok(Caller::new(owner, scopes, self.actor)
+            .with_secret_client(self.client.map(|client| SecretClient::new(client.into()))))
     }
 }
 

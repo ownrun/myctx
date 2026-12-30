@@ -1,5 +1,4 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::fmt;
 use std::fs;
 use std::path::Path;
 
@@ -7,9 +6,9 @@ use anyhow::{Context, Result};
 use base64::Engine as _;
 use myctx_age_keys::{AgeIdentities, ClassicalKeys};
 use myctx_blobs::options::{S3AccessKeyId, S3Credentials, S3SecretAccessKey, S3SessionToken};
-use myctx_secret::SecretText;
+use myctx_secret::{SecretKey, SecretText};
 use myctx_types::{EmbeddingProfile, StoreName};
-use secrecy::{ExposeSecret, SecretString};
+use nutype::nutype;
 use zeroize::Zeroizing;
 
 use crate::auth::{AuthConfig, ClientAuthMethod};
@@ -17,75 +16,26 @@ use crate::embeddings::EmbeddingBackend;
 use crate::secret_file::{SecretFileError, read_secret_file};
 
 /// Per-store secret bundle (S3 credentials and `age` private identities, never persisted in TOML).
-#[derive(Clone, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct StoreSecrets {
     pub s3: Option<S3Credentials>,
     pub identities: Option<AgeIdentities>,
 }
 
-impl fmt::Debug for StoreSecrets {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("StoreSecrets")
-            .field("s3", &self.s3)
-            .field(
-                "identities",
-                &self.identities.as_ref().map(|_| "[REDACTED]"),
-            )
-            .finish()
-    }
-}
-
 /// Runtime secrets loaded strictly from environment variables or `*_FILE` paths (never in TOML).
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct RuntimeSecrets {
     pub embedding_profiles: BTreeMap<EmbeddingProfile, EmbeddingBackend>,
     /// As the administrator entered it. `DatabaseUrl` of `myctx-db` makes it fit for `sqlx`.
     pub db_url: SecretText,
     /// Per-provider confidential OIDC client secrets keyed by `OidcProviderId` string.
-    pub oidc_client_secrets: HashMap<String, SecretString>,
+    pub oidc_client_secrets: HashMap<String, SecretText>,
     /// Optional RFC 7662 token introspection client secret.
-    pub introspection_client_secret: Option<SecretString>,
+    pub introspection_client_secret: Option<SecretText>,
     /// The private `age` key that opens the key for sensitive texts and logins in the database.
     pub server_key: Option<AgeIdentities>,
     /// Per-store S3 credentials and `age` private identities keyed by `StoreName`.
     pub store_secrets: HashMap<StoreName, StoreSecrets>,
-}
-
-impl fmt::Debug for RuntimeSecrets {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut secret_ids: Vec<&str> = self
-            .oidc_client_secrets
-            .keys()
-            .map(String::as_str)
-            .collect();
-        secret_ids.sort_unstable();
-        let redacted_map: Vec<(&str, &str)> = secret_ids
-            .into_iter()
-            .map(|id| (id, "[REDACTED]"))
-            .collect();
-        let mut store_entries: Vec<(&str, &StoreSecrets)> = self
-            .store_secrets
-            .iter()
-            .map(|(k, v)| (k.as_str(), v))
-            .collect();
-        store_entries.sort_unstable_by_key(|(k, _)| *k);
-        f.debug_struct("RuntimeSecrets")
-            .field("db_url", &"[REDACTED]")
-            .field("oidc_client_secrets", &redacted_map)
-            .field(
-                "introspection_client_secret",
-                &self
-                    .introspection_client_secret
-                    .as_ref()
-                    .map(|_| "[REDACTED]"),
-            )
-            .field(
-                "server_key",
-                &self.server_key.as_ref().map(|_| "[REDACTED]"),
-            )
-            .field("store_secrets", &store_entries)
-            .finish()
-    }
 }
 
 impl RuntimeSecrets {
@@ -134,11 +84,11 @@ impl RuntimeSecrets {
         });
     }
 
-    pub fn oidc_client_secret(&self, provider_id: &str) -> Option<&SecretString> {
+    pub fn oidc_client_secret(&self, provider_id: &str) -> Option<&SecretText> {
         self.oidc_client_secrets.get(provider_id)
     }
 
-    pub fn introspection_client_secret(&self) -> Option<&SecretString> {
+    pub fn introspection_client_secret(&self) -> Option<&SecretText> {
         self.introspection_client_secret.as_ref()
     }
 }
@@ -161,30 +111,35 @@ pub fn load_store_identities(store_name: &StoreName) -> Result<Option<AgeIdentit
 
 /// The key of former logins of connected services. Only `myctx db migrate` needs it, to encrypt them with the database
 /// key.
-pub fn load_old_sources_key(file: Option<&str>) -> Result<Option<Zeroizing<[u8; 32]>>> {
-    load_old_key("MYCTX_SOURCES_KEY", "--sources-key-file", file)
-}
+#[nutype(derive(Debug, AsRef))]
+pub struct OldSourcesKey(SecretKey<32>);
 
 /// The key of former secret fields. Only `myctx db migrate` needs it, to add the fields to their documents.
+#[nutype(derive(Debug, AsRef))]
+pub struct OldSecretsKey(SecretKey<32>);
+
 /// A file named on the command line counts before the environment.
-pub fn load_old_secrets_key(file: Option<&str>) -> Result<Option<Zeroizing<[u8; 32]>>> {
-    load_old_key("MYCTX_SECRETS_KEY", "--secrets-key-file", file)
+pub fn load_old_sources_key(file: Option<&str>) -> Result<Option<OldSourcesKey>> {
+    let key = load_old_key("MYCTX_SOURCES_KEY", "--sources-key-file", file)?;
+    Ok(key.map(OldSourcesKey::new))
 }
 
-fn load_old_key(
-    var: &str,
-    option: &str,
-    file: Option<&str>,
-) -> Result<Option<Zeroizing<[u8; 32]>>> {
+/// A file named on the command line counts before the environment.
+pub fn load_old_secrets_key(file: Option<&str>) -> Result<Option<OldSecretsKey>> {
+    let key = load_old_key("MYCTX_SECRETS_KEY", "--secrets-key-file", file)?;
+    Ok(key.map(OldSecretsKey::new))
+}
+
+fn load_old_key(var: &str, option: &str, file: Option<&str>) -> Result<Option<SecretKey<32>>> {
     if let Some(file) = file {
         return read_secret_file(Path::new(file))
             .map_err(anyhow::Error::from)
-            .and_then(|key| parse_32_byte_key(key.expose_secret()))
+            .and_then(|key| parse_32_byte_key(key.expose()))
             .with_context(|| format!("cannot use {option} {file}"))
             .map(Some);
     }
     load_secret(var, &|name: &str| std::env::var(name).ok())?
-        .map(|key| parse_32_byte_key(key.expose_secret()))
+        .map(|key| parse_32_byte_key(key.expose()))
         .transpose()
         .with_context(|| {
             format!("invalid {var} / {var}_FILE (expected 64 hex chars or base64-encoded 32 bytes)")
@@ -247,7 +202,7 @@ pub fn load_runtime_secrets_with(
 
     Ok(RuntimeSecrets {
         embedding_profiles: EmbeddingBackend::profiles(&lookup_var)?,
-        db_url: db_url.expose_secret().into(),
+        db_url,
         oidc_client_secrets,
         introspection_client_secret,
         server_key,
@@ -259,15 +214,15 @@ pub fn load_runtime_secrets_with(
 fn load_secret(
     var_name: &str,
     lookup_var: &impl Fn(&str) -> Option<String>,
-) -> Result<Option<SecretString>> {
+) -> Result<Option<SecretText>> {
     load_var_or_file(var_name, lookup_var, read_secret_file)
 }
 
 fn load_var_or_file(
     var_name: &str,
     lookup_var: &impl Fn(&str) -> Option<String>,
-    read_file: impl Fn(&Path) -> Result<SecretString, SecretFileError>,
-) -> Result<Option<SecretString>> {
+    read_file: impl Fn(&Path) -> Result<SecretText, SecretFileError>,
+) -> Result<Option<SecretText>> {
     let file_var_name = format!("{var_name}_FILE");
     if let Some(path) = lookup_var(&file_var_name)
         && !path.trim().is_empty()
@@ -275,7 +230,7 @@ fn load_var_or_file(
         let path = path.trim();
         let contents = read_file(Path::new(path))
             .with_context(|| format!("failed to read {file_var_name} at {path}"))?;
-        let trimmed = contents.expose_secret().trim();
+        let trimmed = contents.expose().trim();
         if trimmed.is_empty() {
             anyhow::bail!("{file_var_name} at {path} is empty");
         }
@@ -288,13 +243,12 @@ fn load_var_or_file(
 }
 
 /// Parse a 32-byte key from either 64 ASCII hex chars or standard/URL-safe base64.
-pub fn parse_32_byte_key(raw: &str) -> Result<Zeroizing<[u8; 32]>> {
+fn parse_32_byte_key(raw: &str) -> Result<SecretKey<32>> {
     let trimmed = raw.trim();
-    if trimmed.len() == 64 {
-        let mut out = Zeroizing::new([0u8; 32]);
-        if base16ct::mixed::decode(trimmed, &mut *out).is_ok() {
-            return Ok(out);
-        }
+    // Wiped also if the text turns out not to be hex in the middle.
+    let mut bytes = Zeroizing::new([0; 32]);
+    if trimmed.len() == 64 && base16ct::mixed::decode(trimmed, &mut *bytes).is_ok() {
+        return Ok(bytes.to_vec().try_into()?);
     }
     [
         &base64::engine::general_purpose::STANDARD,
@@ -302,14 +256,7 @@ pub fn parse_32_byte_key(raw: &str) -> Result<Zeroizing<[u8; 32]>> {
         &base64::engine::general_purpose::URL_SAFE,
     ]
     .into_iter()
-    .find_map(|engine| {
-        let decoded = Zeroizing::new(engine.decode(trimmed).ok()?);
-        (decoded.len() == 32).then(|| {
-            let mut out = Zeroizing::new([0u8; 32]);
-            out.copy_from_slice(decoded.as_slice());
-            out
-        })
-    })
+    .find_map(|engine| engine.decode(trimmed).ok()?.try_into().ok())
     .context("key must be 64 hex characters or base64-encoded 32 bytes")
 }
 
@@ -333,7 +280,7 @@ fn load_identities(
     lookup_var: &impl Fn(&str) -> Option<String>,
 ) -> Result<Option<AgeIdentities>> {
     load_secret(var, lookup_var)?
-        .map(|text| AgeIdentities::parse(text.expose_secret(), classical_keys))
+        .map(|text| AgeIdentities::parse(text.expose(), classical_keys))
         .transpose()
         .with_context(|| {
             let file_var = format!("{var}_FILE");
@@ -368,9 +315,7 @@ fn resolve_store_secrets_with(
     lookup_var: &impl Fn(&str) -> Option<String>,
 ) -> Result<StoreSecrets> {
     let upper = store_name.env_suffix();
-    let load = |var: &str| -> Result<Option<SecretText>> {
-        Ok(load_secret(var, lookup_var)?.map(|secret| secret.expose_secret().into()))
-    };
+    let load = |var: &str| load_secret(var, lookup_var);
     let s3 = if is_s3_store {
         let per_ak_var = format!("MYCTX_STORE_{upper}_ACCESS_KEY_ID");
         let per_sk_var = format!("MYCTX_STORE_{upper}_SECRET_ACCESS_KEY");
@@ -502,4 +447,21 @@ pub fn resolve_all_store_secrets_filtered(
         anyhow::Ok(())
     })?;
     Ok(map)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_key_is_hex_or_base64() -> Result<()> {
+        let hex = parse_32_byte_key(&"01".repeat(32))?;
+        assert_eq!(hex.expose(), &[1; 32]);
+
+        let base64 = base64::engine::general_purpose::STANDARD.encode([2; 32]);
+        assert_eq!(parse_32_byte_key(&base64)?.expose(), &[2; 32]);
+
+        assert!(parse_32_byte_key("too-short").is_err());
+        Ok(())
+    }
 }
