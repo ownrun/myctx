@@ -17,8 +17,6 @@ const LOOKUP_TIMEOUT: Duration = Duration::from_secs(10);
 pub enum ConnectError {
     #[error("the URL has no valid host and port")]
     InvalidUrl,
-    #[error("DNS resolution timed out")]
-    LookupTimedOut,
     #[error("DNS resolution failed")]
     Lookup(#[source] io::Error),
     #[error("DNS resolution returned no addresses")]
@@ -27,16 +25,11 @@ pub enum ConnectError {
         "refusing to connect to private/reserved address for host {0}. If this is intended, ask the administrator of the server to allow this host"
     )]
     NonPublic(Host),
-    #[error("TCP connect timed out")]
+    /// The lookup or the connection took too long.
+    #[error("could not connect in time")]
     TimedOut,
     #[error("TCP connect failed")]
     Tcp(#[source] io::Error),
-}
-
-impl ConnectError {
-    pub fn is_timeout(&self) -> bool {
-        matches!(self, Self::LookupTimedOut | Self::TimedOut)
-    }
 }
 
 /// Connect to a server that a person entered. The lookup and the connection each have `time_limit`.

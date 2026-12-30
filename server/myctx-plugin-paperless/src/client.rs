@@ -445,7 +445,7 @@ async fn client_for(
                         "Paperless server URL has no valid host and port.".into(),
                     );
                 }
-                _ if error.is_timeout() => Reason::TimedOut,
+                ConnectError::TimedOut => Reason::TimedOut,
                 _ => Reason::Other,
             };
             PluginError::unavailable(reason, format!("Paperless connection failed: {error}."))

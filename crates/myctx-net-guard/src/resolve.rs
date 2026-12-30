@@ -29,7 +29,10 @@ async fn look_up(
     let lookup = tokio::net::lookup_host((name.as_ref(), port.into_inner()));
     let addrs = timeout(time_limit, lookup)
         .await
-        .map_err(|_elapsed| ConnectError::LookupTimedOut)?
+        .map_err(|_elapsed| {
+            tracing::warn!(host = %name, "host lookup timed out");
+            ConnectError::TimedOut
+        })?
         .map_err(|source| {
             tracing::warn!(host = %name, error = %source, "host lookup failed");
             ConnectError::Lookup(source)
