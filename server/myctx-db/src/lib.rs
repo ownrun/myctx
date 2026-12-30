@@ -2,11 +2,8 @@
 //!
 //! Never knows: The web addresses and tools of the server.
 //!
-//! The type of a transaction says it. A [`UserTx`](tx::UserTx) has the rights of one person or assistant, and the
-//! access rules of PostgreSQL apply. A [`SystemTx`](tx::SystemTx) has no person. PostgreSQL allows it only sign-in,
-//! links, uploads and the queues of background work. The caller chooses the right one, and whether it only reads.
-//!
-//! [`Keys`] encrypts and opens sensitive texts and logins. Without a database key, only that fails.
+//! The type of a transaction says it: a [`UserTx`](tx::UserTx) has the rights of one person or assistant, and a
+//! [`SystemTx`](tx::SystemTx) has no person. The caller chooses the right one, and whether it only reads.
 
 pub mod db;
 mod error;
