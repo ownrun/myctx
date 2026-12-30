@@ -3,20 +3,18 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use reqwest::redirect::Policy;
-use reqwest::{Client, ClientBuilder, Url};
+use reqwest::{Client, ClientBuilder};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 
 use crate::resolve::resolve_allowed;
-use crate::{Host, Port};
+use crate::{Host, Port, ServerUrl};
 
 const LOOKUP_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Messages reach the user, so they never contain the resolved address.
 #[derive(Debug, thiserror::Error)]
 pub enum ConnectError {
-    #[error("the URL has no valid host and port")]
-    InvalidUrl,
     #[error("could not look up the host: check its name")]
     Lookup(#[source] io::Error),
     #[error(
@@ -47,29 +45,18 @@ pub async fn connect_tcp(
     .map_err(|_elapsed| ConnectError::TimedOut)?
 }
 
-/// Where [`http_client_builder`] connects for `url`. A plugin also calls it when somebody saves a URL, so that it does not
-/// save one that can never work.
-pub fn host_and_port(url: &Url) -> Result<(Host, Port), ConnectError> {
-    let host = url.host_str().and_then(|host| host.parse().ok());
-    let port = url
-        .port_or_known_default()
-        .and_then(|port| Port::try_new(port).ok());
-    host.zip(port).ok_or(ConnectError::InvalidUrl)
-}
-
-/// For a client of the server of `url`, which a person entered. It connects only to the checked addresses, follows no
+/// For a client of the server of `url`. It connects only to the checked addresses, follows no
 /// redirects and ignores the proxy of the environment. The caller can change the timeouts of the client. Use it only for
 /// URLs on that server: it does not check others.
 pub async fn http_client_builder(
-    url: &Url,
+    url: &ServerUrl,
     allowed_private_hosts: &[Host],
 ) -> Result<ClientBuilder, ConnectError> {
-    let (host, port) = host_and_port(url)?;
-    let lookup = resolve_allowed(&host, port, allowed_private_hosts);
+    let lookup = resolve_allowed(url.host(), url.port(), allowed_private_hosts);
     let addrs = timeout(LOOKUP_TIMEOUT, lookup)
         .await
         .map_err(|_elapsed| ConnectError::TimedOut)??;
-    Ok(pinned(&host, &addrs))
+    Ok(pinned(url.host(), &addrs))
 }
 
 /// Only to `addrs`, so a later DNS answer cannot lead the client elsewhere.
@@ -129,22 +116,11 @@ mod tests {
     #[case("http://127.0.0.1:8000")]
     #[tokio::test]
     async fn http_needs_permission_for_a_private_host(#[case] url: &str) -> anyhow::Result<()> {
-        let url = Url::parse(url)?;
+        let url: ServerUrl = url.parse()?;
         let refused = http_client_builder(&url, &[]).await;
         assert!(matches!(refused, Err(ConnectError::NonPublic(_))));
-        let allowed = [url.host_str().unwrap_or_default().parse()?];
+        let allowed = [url.host().clone()];
         http_client_builder(&url, &allowed).await?.build()?;
-        Ok(())
-    }
-
-    #[rstest]
-    #[case("http://127.0.0.1:0")]
-    #[case("http://mail..example")]
-    #[case("data:text/plain,a")]
-    #[tokio::test]
-    async fn http_needs_a_host_and_a_port(#[case] url: &str) -> anyhow::Result<()> {
-        let refused = http_client_builder(&Url::parse(url)?, &[]).await;
-        assert!(matches!(refused, Err(ConnectError::InvalidUrl)));
         Ok(())
     }
 
@@ -152,12 +128,12 @@ mod tests {
     #[tokio::test]
     async fn a_plugin_can_set_its_own_timeout() -> anyhow::Result<()> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
-        let url = Url::parse(&format!("http://{}", listener.local_addr()?))?;
+        let url: ServerUrl = format!("http://{}", listener.local_addr()?).parse()?;
         let client = http_client_builder(&url, &["127.0.0.1".parse()?])
             .await?
             .timeout(Duration::from_millis(50))
             .build()?;
-        let answer = timeout(TIME_LIMIT, client.get(url).send()).await?;
+        let answer = timeout(TIME_LIMIT, client.get(url.to_string()).send()).await?;
         assert!(answer.is_err_and(|error| error.is_timeout()));
         Ok(())
     }

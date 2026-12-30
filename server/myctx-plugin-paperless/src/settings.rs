@@ -4,7 +4,7 @@ use myctx_plugin_api::{MAX_TAGS, PluginError, Settings};
 use myctx_types::{PaperlessSettings, Tag};
 use serde_json::Map;
 
-use crate::client::validate_and_normalize_base_url;
+use crate::client::check_server_url;
 
 /// What everybody else needs to know of the settings.
 pub fn settings_of(server: &PaperlessSettings) -> Result<Settings, PluginError> {
@@ -24,7 +24,7 @@ pub fn settings_of(server: &PaperlessSettings) -> Result<Settings, PluginError> 
 }
 
 pub fn validate_and_normalize(server: &mut PaperlessSettings) -> Result<(), PluginError> {
-    server.base_url = validate_and_normalize_base_url(&server.base_url)?;
+    server.base_url = check_server_url(&server.base_url)?.to_string();
 
     server.default_tags = Tag::merge_list(
         server

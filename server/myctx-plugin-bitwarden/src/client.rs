@@ -1,11 +1,11 @@
 //! The connection to the server.
 
-use myctx_net_guard::{Host, host_and_port, http_client_builder};
+use myctx_net_guard::{Host, ServerUrl, http_client_builder};
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use reqwest::{Client, RequestBuilder, Response};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use url::{Url, form_urlencoded};
+use url::form_urlencoded;
 use uuid::Uuid;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
@@ -71,27 +71,19 @@ impl ApiKey {
 impl Login {
     pub fn new(server: &str, key: ApiKey) -> Result<Self, Error> {
         Ok(Self {
-            server: normalize(server)?,
+            server: check_server_url(server)?.to_string(),
             key: key.checked()?,
         })
     }
 }
 
-pub(crate) fn normalize(server: &str) -> Result<String, Error> {
-    let server = server.trim();
-    let url = Url::parse(server).map_err(|_not_an_address| Error::InvalidAddress)?;
-    let is_plain = matches!(url.scheme(), "http" | "https")
-        && host_and_port(&url).is_ok()
-        && url.username().is_empty()
-        && url.password().is_none()
-        && url.query().is_none()
-        && url.fragment().is_none();
-    // Not the length that was entered: `Url` writes some characters with more bytes.
-    let server_url = url.as_str().trim_end_matches('/');
-    if !is_plain || server_url.len() > MAX_TEXT || server.contains(char::is_control) {
+pub(crate) fn check_server_url(entered: &str) -> Result<ServerUrl, Error> {
+    let server: ServerUrl = entered.parse().map_err(|_invalid| Error::InvalidAddress)?;
+    // Not the length that was entered: `ServerUrl` writes some characters with more bytes.
+    if server.to_string().len() > MAX_TEXT {
         return Err(Error::InvalidAddress);
     }
-    Ok(server_url.to_owned())
+    Ok(server)
 }
 
 pub(crate) struct Connection {
@@ -102,17 +94,16 @@ pub(crate) struct Connection {
 impl Connection {
     pub(crate) async fn open(server: &str, allowed_private_hosts: &[Host]) -> Result<Self, Error> {
         // Again, because it can come from saved data.
-        let server = normalize(server)?;
-        let url = Url::parse(&server).map_err(|_not_an_address| Error::InvalidAddress)?;
-        let (host, _port) = host_and_port(&url)?;
-        if url.scheme() != "https" && !allowed_private_hosts.contains(&host) {
+        let server = check_server_url(server)?;
+        if !server.is_https() && !allowed_private_hosts.contains(server.host()) {
             return Err(Error::NotHttps);
         }
-        let client = http_client_builder(&url, allowed_private_hosts)
+        let client = http_client_builder(&server, allowed_private_hosts)
             .await?
             .default_headers(headers())
             .user_agent("myctx")
             .build()?;
+        let server = server.to_string();
         Ok(Self { server, client })
     }
 
