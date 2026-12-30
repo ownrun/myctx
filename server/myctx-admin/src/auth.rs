@@ -99,7 +99,8 @@ pub struct UserIdentityListItem {
     pub last_login_at: Option<Timestamp>,
 }
 
-#[derive(Debug, Clone)]
+/// It has no `Debug`, because the token and the address let somebody in.
+#[derive(Clone)]
 pub struct CreatedInvite {
     pub invite_id: Uuid,
     pub user_id: UserId,

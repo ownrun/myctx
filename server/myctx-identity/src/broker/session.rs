@@ -100,7 +100,8 @@ pub fn decode_identity_id(id: &str) -> Option<(String, String)> {
 }
 
 /// Verified durable browser session identity for Web Console routes (`/` and `/api/*`).
-#[derive(Debug, Clone)]
+/// It has no `Debug`, because it has a token.
+#[derive(Clone)]
 pub struct WebSessionUser {
     pub session_id: SessionUuid,
     pub user_id: UserId,

@@ -223,7 +223,8 @@ pub struct BackchannelLogoutClaims {
     pub events: serde_json::Value,
 }
 
-#[derive(Debug, Deserialize)]
+/// It has no `Debug`, because it has a token.
+#[derive(Deserialize)]
 pub struct OidcTokenResponse {
     pub id_token: Option<String>,
 }
