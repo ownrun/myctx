@@ -240,8 +240,7 @@ async fn streaming_upload_part_times_out_on_stalled_body_write() -> Result<()> {
     assert_eq!(client.streaming_upload_timeout(), Duration::from_secs(360));
     let client = client.with_streaming_upload_timeout(Duration::from_millis(150));
 
-    // Yield one initial chunk and then stall indefinitely so reqwest's response read_timeout
-    // is never armed and only the streaming upload total timeout can abort the request.
+    // Yield one initial chunk and then stall, so that only the streaming upload timeout can end the request.
     let stalled_stream = futures_util::stream::once(async {
         Ok::<Bytes, std::io::Error>(Bytes::from_static(b"partial-chunk"))
     })
@@ -266,6 +265,34 @@ async fn streaming_upload_part_times_out_on_stalled_body_write() -> Result<()> {
     );
 
     accept_task.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_streamed_part_may_take_longer_than_the_request_timeout() -> Result<()> {
+    let mock = MockS3Server::start("test-bucket").await?;
+    let (mut connection, creds) =
+        test_s3_connection_and_creds(mock.endpoint(), mock.bucket(), 120)?;
+    let key = "prod/blobs/part";
+    let upload_id = S3Client::new(&connection, &creds)?
+        .create_multipart_upload(key, None)
+        .await?;
+
+    connection.request_timeout = Duration::from_millis(200);
+    let slow_body = futures_util::stream::iter(0..4).then(|_| async {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        Ok::<Bytes, std::io::Error>(Bytes::from_static(b"0123456789"))
+    });
+    let part = S3Client::new(&connection, &creds)?
+        .upload_part_stream(
+            key,
+            &upload_id,
+            1,
+            40,
+            reqwest::Body::wrap_stream(slow_body),
+        )
+        .await?;
+    assert_eq!(part.part_number, 1);
     Ok(())
 }
 

@@ -363,7 +363,7 @@ pub enum FinishedUpload {
     Stored { etag: Option<String> },
     /// S3 knows neither the upload nor the object.
     Absent,
-    /// There is an object, but it is not this file. It stays in S3.
+    /// There is an object, but it is not this file. It stays in S3 until garbage collection deletes it.
     Damaged(String),
     /// S3 no longer knows the upload, and the object could not be checked now.
     Unchecked(S3Error),
@@ -861,16 +861,20 @@ async fn send_stream_error(
     }
 }
 
-/// Returns `true` ONLY for definite S3 `CompleteMultipartUpload` rejections (`400..=499`,
-/// excluding `404`/`NoSuchUpload` which triggers footer reconciliation and `429` which is transient).
+/// Whether S3 refused for good to join the parts. After any other error the object may exist, or the
+/// next attempt may work, so the caller MUST keep the upload and try again. That includes:
 ///
-/// Every other error (`Transport` body/reset after HTTP 200, `Protocol`, `Signing`, `5xx`, `429`)
-/// is uncertain/transient: the object may exist, so the caller MUST keep the upload and try again.
+/// - `404`, which leads to a look at the footer.
+/// - A `4xx` that passes: too many or too slow requests, a conflict with another request, credentials
+///   that expired, and a wrong clock.
 fn is_definite_complete_rejection(err: &S3Error) -> bool {
     matches!(
         err,
-        S3Error::HttpStatus { status, .. }
-            if (400..=499).contains(status) && *status != 404 && *status != 429
+        S3Error::HttpStatus { status, code, .. }
+            if (400..=499).contains(status)
+                && !matches!(status, 404 | 408 | 409)
+                && !matches!(code.as_str(), "ExpiredToken" | "RequestTimeTooSkewed")
+                && !err.is_retryable()
     )
 }
 
@@ -881,7 +885,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn definite_complete_rejection_classifies_only_non_404_429_4xx() {
+    fn only_a_final_refusal_of_s3_ends_an_upload() {
         // Definite S3 4xx rejections (must transition completing -> abort_requested + 409 UPLOAD_CONFLICT).
         assert!(is_definite_complete_rejection(&S3Error::HttpStatus {
             status: 400,
@@ -915,6 +919,24 @@ mod tests {
             message: "rate limited".to_string(),
             retry_after: Some(Duration::from_secs(5)),
         }));
+        assert!(
+            [
+                (400, "RequestTimeout"),
+                (400, "ExpiredToken"),
+                (403, "RequestTimeTooSkewed"),
+                (408, "HTTP408"),
+                (409, "OperationAborted"),
+            ]
+            .into_iter()
+            .all(|(status, code)| {
+                !is_definite_complete_rejection(&S3Error::HttpStatus {
+                    status,
+                    code: code.to_string(),
+                    message: String::new(),
+                    retry_after: None,
+                })
+            })
+        );
         assert!(!is_definite_complete_rejection(&S3Error::HttpStatus {
             status: 503,
             code: "ServiceUnavailable".to_string(),

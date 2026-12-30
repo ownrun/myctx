@@ -2,7 +2,6 @@ use std::collections::HashMap;
 use std::io::Cursor;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
 
 use anyhow::Context as _;
@@ -40,7 +39,6 @@ pub struct S3EncryptedBlobStore {
     options: S3StoreOptions,
     client: S3Client,
     runtime: Arc<StoreKeyRuntime>,
-    conditional_put_unsupported: Arc<AtomicBool>,
 }
 
 impl std::fmt::Debug for S3EncryptedBlobStore {
@@ -107,6 +105,8 @@ impl Drop for MultipartAbortGuard {
                         );
                     }
                 });
+            } else {
+                tracing::warn!(%key, upload_id = %uid, "cannot abort S3 multipart upload without a runtime");
             }
         }
     }
@@ -132,7 +132,6 @@ impl S3EncryptedBlobStore {
             options,
             client,
             runtime,
-            conditional_put_unsupported: Arc::new(AtomicBool::new(false)),
         })
     }
 
@@ -435,53 +434,16 @@ impl S3EncryptedBlobStore {
                 ));
             }
 
-            let ct_bytes = Bytes::from(ct);
-            let condition = if self.conditional_put_unsupported.load(Ordering::Relaxed) {
-                PutCondition::None
-            } else {
-                PutCondition::IfNoneMatchStar
-            };
-            match self
-                .client
+            // The key is new, so a repeated request can only replace the same bytes.
+            self.client
                 .put_object(
                     &key,
-                    ct_bytes.clone(),
+                    Bytes::from(ct),
                     Some("application/octet-stream"),
-                    condition.clone(),
+                    PutCondition::None,
                 )
                 .await
-            {
-                Ok(_) => {}
-                Err(err)
-                    if !matches!(condition, PutCondition::None) && err.is_not_implemented() =>
-                {
-                    if !self
-                        .conditional_put_unsupported
-                        .swap(true, Ordering::Relaxed)
-                    {
-                        tracing::warn!(
-                            store = self.store_name.as_str(),
-                            bucket = self.client.bucket(),
-                            "S3 provider returned 501 NotImplemented for PutObject If-None-Match: *; \
-                             switching single-shot UUIDv7 blob uploads to unconditional PutObject"
-                        );
-                    }
-                    self.client
-                        .put_object(
-                            &key,
-                            ct_bytes,
-                            Some("application/octet-stream"),
-                            PutCondition::None,
-                        )
-                        .await
-                        .with_context(|| format!("S3 PutObject failed for {key}"))?;
-                }
-                Err(e) => {
-                    return Err(BlobError::Internal(
-                        anyhow::Error::from(e).context(format!("S3 PutObject failed for {key}")),
-                    ));
-                }
-            }
+                .with_context(|| format!("S3 PutObject failed for {key}"))?;
 
             let sha256_hex = myctx_types::Sha256Hex::try_new(hex::encode(plaintext_sha256))
                 .context("invalid computed sha256 hex")?;

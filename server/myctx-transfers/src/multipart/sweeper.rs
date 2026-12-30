@@ -196,7 +196,7 @@ impl FileTransfers {
                     blob_id = %session.upload.blob_id,
                     s3_key = %session.upload.s3_key,
                     reason = %reason,
-                    "CRITICAL: sweeper quarantined completing upload on authenticated EOF footer mismatch; leaving S3 object intact"
+                    "CRITICAL: the object of a completing upload is not the uploaded file; copy the object to inspect it, because gc-blobs deletes it after the grace period"
                 );
                 let updated = sqlx::query(
                     "UPDATE mcp.blob_uploads

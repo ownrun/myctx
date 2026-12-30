@@ -2,6 +2,7 @@ use std::io::Cursor;
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
+use http::StatusCode;
 use myctx_age_keys::{AgeIdentities, AgeRecipient, ClassicalKeys};
 use myctx_blobs::maintenance::run_keys_rotate_gen_init_encrypted;
 use myctx_blobs::options::{
@@ -453,45 +454,28 @@ async fn a_store_opens_without_the_etags_of_its_keys() -> Result<()> {
 }
 
 #[tokio::test]
-async fn single_shot_put_falls_back_on_501_and_caches_for_subsequent_puts() -> Result<()> {
+async fn a_small_file_is_sent_again_after_a_passing_error() -> Result<()> {
     let (mock, store) = setup_s3_store(1024 * 1024, 5, 5 * 1024 * 1024).await?;
+    // Some providers refuse every condition. New contents have none.
     mock.set_reject_conditional_put(true);
-
-    // First small put hits 501 once, caches the fallback, and succeeds on immediate retry.
-    let p1 = b"small B2 blob payload 1".to_vec();
-    let before1 = mock.request_count();
-    let res1 = store
-        .put(Box::pin(Cursor::new(p1.clone())), 1024 * 1024)
-        .await?;
-    let reqs1 = mock.request_count() - before1;
-    assert_eq!(
-        reqs1, 2,
-        "first put should try conditional once then retry unconditional"
+    mock.inject_next_error(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "InternalError",
+        "try again",
     );
-
-    // Second small put skips conditional PutObject completely (1 HTTP request, zero 501s).
-    let p2 = b"small B2 blob payload 2".to_vec();
-    let before2 = mock.request_count();
-    let res2 = store
-        .put(Box::pin(Cursor::new(p2.clone())), 1024 * 1024)
+    let before = mock.request_count();
+    let put = store
+        .put(Box::pin(Cursor::new(b"small file".to_vec())), 1024 * 1024)
         .await?;
-    let reqs2 = mock.request_count() - before2;
-    assert_eq!(
-        reqs2, 1,
-        "subsequent puts should skip conditional PutObject"
-    );
+    assert_eq!(mock.request_count() - before, 2);
 
-    // Both blobs decrypt and verify cleanly (GetObject Range + If-Match still enforced).
-    for (res, expected) in [(&res1, &p1), (&res2, &p2)] {
-        let BlobRef::StoreV1 { blob_id, .. } = res.blob_ref else {
-            anyhow::bail!("expected StoreV1");
-        };
-        let report = store
-            .verify_blob(blob_id, Some(res.size_bytes), Some(&res.sha256_hex), false)
-            .await?;
-        assert!(report.full_payload_verified);
-        assert_eq!(report.plaintext_len, expected.len() as u64);
-    }
+    let BlobRef::StoreV1 { blob_id, .. } = put.blob_ref else {
+        anyhow::bail!("expected StoreV1");
+    };
+    let report = store
+        .verify_blob(blob_id, Some(10), Some(&put.sha256_hex), false)
+        .await?;
+    assert!(report.full_payload_verified);
     Ok(())
 }
 
