@@ -91,11 +91,17 @@ jobs:
       - name: Install restic for the backup test
         run: sudo apt-get update && sudo apt-get install --yes restic
 
-      # Cargo builds one dependency graph and runs integration binaries in sequence.
+      - name: Install nextest
+        uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2.91.9
+        with:
+          tool: cargo-nextest@0.9.154
+          fallback: none
+
+      # Cargo runs one test program after the other. Nextest mixes the tests of all programs.
       - name: Test the server with PostgreSQL
         env:
           MYCTX_TEST_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
-        run: cargo test --locked -p myctx -p myctx-admin -p myctx-api-tests -p myctx-db -p myctx-transfers -p myctx-search -p myctx-plugin-host --test '*' -- --include-ignored --nocapture
+        run: cargo nextest run --locked --no-fail-fast --run-ignored all -p myctx -p myctx-admin -p myctx-api-tests -p myctx-db -p myctx-transfers -p myctx-search -p myctx-plugin-host --test '*'
 
       - name: Test private parts of the server with PostgreSQL
         run: cargo test --locked -p myctx-web-server -p myctx-plugin-host --lib -- --ignored --nocapture

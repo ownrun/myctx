@@ -12,7 +12,7 @@ use anyhow::{Context, Result};
 use futures_util::FutureExt as _;
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{Connection, Executor, PgConnection, PgPool, Postgres, Transaction};
-use tokio::sync::{Mutex, Semaphore, SemaphorePermit, oneshot};
+use tokio::sync::{Semaphore, SemaphorePermit, oneshot};
 use url::Url;
 use uuid::Uuid;
 
@@ -111,23 +111,48 @@ pub fn replace_db_and_creds(
 const DATABASE_SLOTS: u32 = 4;
 static SLOTS: Semaphore = Semaphore::const_new(DATABASE_SLOTS as usize);
 
-struct Roles {
-    active: usize,
-    owner: String,
-    proxy: Option<String>,
-    migrated: Option<String>,
+/// What a test needs. `cargo nextest` runs each test in its own process, so what tests share is in PostgreSQL.
+#[derive(Clone, Copy)]
+enum Need {
+    /// A copy of the migrated database, next to other tests.
+    Copy,
+    /// An empty database, and no other test on the server.
+    Server,
+    /// Another empty database for a test that already has one.
+    Sibling,
 }
 
-static ROLES: Mutex<Roles> = Mutex::const_new(Roles {
-    active: 0,
-    owner: String::new(),
-    proxy: None,
-    migrated: None,
-});
+/// The database that others copy, because each migration of an empty one costs much more.
+const MIGRATED: &str = "lc_e2e_migrated";
+/// The server is disposable, and every process must know the password.
+const PASSWORD: &str = "test";
+/// Tests share this lock. One that needs the whole server, or cleans it up, holds it alone.
+const TESTS: &str = "hashtextextended('myctx tests', 0)";
+/// Held while roles change.
+const ROLES: &str = "hashtextextended('myctx test roles', 0)";
 
-/// Make the database that the others copy, because each migration of an empty one costs much more. Call it with the
-/// lock on the roles, which `setup.sql` changes.
-async fn create_migrated(pool: &PgPool, url: &str, password: &str) -> Result<String> {
+fn admin_url() -> Result<String> {
+    std::env::var("MYCTX_TEST_ADMIN_URL")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .context("Set MYCTX_TEST_ADMIN_URL to a fresh disposable PostgreSQL 18 service")
+}
+
+async fn has_migrated(pool: &PgPool) -> Result<bool> {
+    Ok(
+        sqlx::query_scalar("SELECT EXISTS (SELECT FROM pg_database WHERE datname = $1)")
+            .bind(MIGRATED)
+            .fetch_one(pool)
+            .await?,
+    )
+}
+
+/// Call it with the lock on the roles.
+async fn create_migrated(pool: &PgPool, url: &str) -> Result<()> {
+    if has_migrated(pool).await? {
+        return Ok(());
+    }
+    create_owner(pool).await?;
     let name = format!("lc_e2e_{}", Uuid::now_v7().simple());
     pool.execute(sqlx::AssertSqlSafe(format!(
         "CREATE DATABASE {name} OWNER context"
@@ -138,40 +163,66 @@ async fn create_migrated(pool: &PgPool, url: &str, password: &str) -> Result<Str
             PgConnection::connect(&replace_db_and_creds(url, None, None, &name)?).await?;
         admin.execute(myctx_schema::SETUP_SQL).await?;
         admin.close().await?;
-        let owner = replace_db_and_creds(url, Some("context"), Some(password), &name)?;
+        let owner = replace_db_and_creds(url, Some("context"), Some(PASSWORD), &name)?;
         myctx_schema::migrate(
             PgConnection::connect(&owner).await?,
             &myctx_schema::Secrets::default(),
         )
-        .await
+        .await?;
+        // Under its final name it is always complete.
+        pool.execute(sqlx::AssertSqlSafe(format!(
+            "ALTER DATABASE {name} RENAME TO {MIGRATED}"
+        )))
+        .await?;
+        Ok(())
     }
     .await;
-    if let Err(error) = migrated {
-        finish(Ok(Err(error)), drop_database(pool, &name).await)?;
+    if migrated.is_err() {
+        let cleanup = async {
+            drop_database(pool, &name).await?;
+            drop_roles(pool).await
+        }
+        .await;
+        return finish(Ok(migrated), cleanup);
     }
-    Ok(name)
+    Ok(())
 }
 
 async fn drop_database(pool: &PgPool, name: &str) -> Result<()> {
     pool.execute(sqlx::AssertSqlSafe(format!(
-        "DROP DATABASE {name} WITH (FORCE)"
+        "DROP DATABASE IF EXISTS {name} WITH (FORCE)"
     )))
     .await
     .map(|_| ())
     .context("dropping test database")
 }
 
+async fn drop_roles(pool: &PgPool) -> Result<()> {
+    pool.execute("DROP ROLE IF EXISTS myctx_mcp, myctx_user, context")
+        .await
+        .map(|_| ())
+        .context("dropping test roles")
+}
+
+async fn lock(db: impl sqlx::PgExecutor<'_>, call: &str, key: &str) -> Result<bool> {
+    Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT coalesce(nullif({call}({key})::text, ''), 'true')::boolean"
+    )))
+    .fetch_one(db)
+    .await?)
+}
+
 /// Use a private database and share cluster roles with overlapping fixtures. It has the tables and rules already, so
 /// `prepare` is quick.
 pub async fn isolated(run: impl AsyncFnOnce(&TestDatabase) -> Result<()>) -> Result<()> {
-    run_fixture(Arc::new(SLOTS.acquire().await?), true, run).await
+    run_fixture(Arc::new(SLOTS.acquire().await?), Need::Copy, run).await
 }
 
 /// Migration and bootstrap tests need an empty database in a cluster with no other myctx roles.
 pub async fn exclusive(run: impl AsyncFnOnce(&TestDatabase) -> Result<()>) -> Result<()> {
     run_fixture(
         Arc::new(SLOTS.acquire_many(DATABASE_SLOTS).await?),
-        false,
+        Need::Server,
         run,
     )
     .await
@@ -181,7 +232,7 @@ pub async fn exclusive(run: impl AsyncFnOnce(&TestDatabase) -> Result<()>) -> Re
 // slot and SQL lifecycle on a worker that outlives cancellation and runtime shutdown.
 async fn run_fixture(
     slot: Arc<SemaphorePermit<'static>>,
-    migrated: bool,
+    need: Need,
     run: impl AsyncFnOnce(&TestDatabase) -> Result<()>,
 ) -> Result<()> {
     let (ready, database) = oneshot::channel();
@@ -190,7 +241,7 @@ async fn run_fixture(
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?
-            .block_on(with_roles(slot, migrated, ready, released))
+            .block_on(with_roles(slot, need, ready, released))
     });
     let cleanup = async { worker.await.context("database fixture worker failed")? };
     let Ok(db) = database.await else {
@@ -205,67 +256,68 @@ async fn run_fixture(
 
 async fn with_roles(
     slot: Arc<SemaphorePermit<'static>>,
-    migrated: bool,
+    need: Need,
     ready: oneshot::Sender<TestDatabase>,
     released: oneshot::Receiver<()>,
 ) -> Result<()> {
-    let url = std::env::var("MYCTX_TEST_ADMIN_URL")
-        .ok()
-        .filter(|v| !v.trim().is_empty())
-        .context("Set MYCTX_TEST_ADMIN_URL to a fresh disposable PostgreSQL 18 service")?;
-    let maintenance = replace_db_and_creds(&url, None, None, "postgres")?;
+    let url = admin_url()?;
+    // The one connection holds the locks until the end of the test.
     let pool = PgPoolOptions::new()
         .max_connections(1)
-        .connect(&maintenance)
+        .idle_timeout(None)
+        .max_lifetime(None)
+        .connect(&replace_db_and_creds(&url, None, None, "postgres")?)
         .await?;
-    let password = {
-        let mut roles = ROLES.lock().await;
-        if roles.active == 0 {
-            roles.owner = create_owner(&pool).await?;
-            roles.proxy = None;
-            roles.migrated = None;
+    let source = match need {
+        Need::Copy => {
+            lock(&pool, "pg_advisory_lock_shared", TESTS).await?;
+            lock(&pool, "pg_advisory_lock", ROLES).await?;
+            create_migrated(&pool, &url).await?;
+            lock(&pool, "pg_advisory_unlock", ROLES).await?;
+            MIGRATED
         }
-        roles.active += 1;
-        roles.owner.clone()
+        Need::Server => {
+            lock(&pool, "pg_advisory_lock", TESTS).await?;
+            clean(&pool).await?;
+            create_owner(&pool).await?;
+            "template1"
+        }
+        Need::Sibling => "template1",
     };
-    let result = AssertUnwindSafe(async {
-        let source = if migrated {
-            let mut roles = ROLES.lock().await;
-            match &roles.migrated {
-                Some(name) => name.clone(),
-                None => {
-                    let name = create_migrated(&pool, &url, &password).await?;
-                    roles.migrated.insert(name).clone()
-                }
-            }
-        } else {
-            "template1".to_owned()
-        };
-        with_database(&pool, &url, &password, &source, &slot, ready, released).await
-    })
+    let result = AssertUnwindSafe(with_database(
+        &pool, &url, PASSWORD, source, &slot, ready, released,
+    ))
     .catch_unwind()
     .await;
-    let mut roles = ROLES.lock().await;
-    roles.active -= 1;
-    let cleanup = if roles.active == 0 {
-        async {
-            if let Some(name) = roles.migrated.take() {
-                drop_database(&pool, &name).await?;
+    let cleanup = match need {
+        Need::Copy => {
+            async {
+                lock(&pool, "pg_advisory_unlock_shared", TESTS).await?;
+                // The last test cleans up.
+                if lock(&pool, "pg_try_advisory_lock", TESTS).await? {
+                    clean(&pool).await?;
+                }
+                Ok(())
             }
-            pool.execute("DROP ROLE IF EXISTS myctx_mcp, myctx_user, context")
-                .await
-                .map(|_| ())
-                .context("dropping test roles")
+            .await
         }
-        .await
-    } else {
-        Ok(())
+        Need::Server => drop_roles(&pool).await,
+        Need::Sibling => Ok(()),
     };
-    drop(roles);
+    pool.close().await;
     finish(result, cleanup)
 }
 
-async fn create_owner(pool: &PgPool) -> Result<String> {
+/// Remove what the copies needed. Without that database, the roles may belong to somebody else.
+async fn clean(pool: &PgPool) -> Result<()> {
+    if has_migrated(pool).await? {
+        drop_database(pool, MIGRATED).await?;
+        drop_roles(pool).await?;
+    }
+    Ok(())
+}
+
+async fn create_owner(pool: &PgPool) -> Result<()> {
     let existing: Vec<String> = sqlx::query_scalar(
         "SELECT rolname::text FROM pg_roles WHERE rolname IN ('context','myctx_user','myctx_mcp')",
     )
@@ -275,12 +327,11 @@ async fn create_owner(pool: &PgPool) -> Result<String> {
         existing.is_empty(),
         "Test cluster already has myctx roles: {existing:?}"
     );
-    let password = Uuid::now_v7().simple().to_string();
     pool.execute(sqlx::AssertSqlSafe(format!(
-        "CREATE ROLE context LOGIN PASSWORD '{password}'"
+        "CREATE ROLE context LOGIN PASSWORD '{PASSWORD}'"
     )))
     .await?;
-    Ok(password)
+    Ok(())
 }
 
 /// List everything in the database, to compare it with another one.
@@ -338,7 +389,7 @@ impl TestDatabase {
             .slot
             .upgrade()
             .context("parent fixture already closed")?;
-        run_fixture(slot, false, run).await
+        run_fixture(slot, Need::Sibling, run).await
     }
 
     pub async fn create_user(&self, name: &str) -> Result<Uuid> {
@@ -352,26 +403,30 @@ impl TestDatabase {
 
     pub async fn prepare(&self) -> Result<String> {
         // setup.sql grants access in each database but also updates cluster-wide settings.
-        let mut roles = ROLES.lock().await;
+        let mut roles = PgConnection::connect(&replace_db_and_creds(
+            &admin_url()?,
+            None,
+            None,
+            "postgres",
+        )?)
+        .await?;
+        lock(&mut roles, "pg_advisory_lock", ROLES).await?;
         self.admin.execute(myctx_schema::SETUP_SQL).await?;
+        self.admin
+            .execute(sqlx::AssertSqlSafe(format!(
+                "ALTER ROLE myctx_mcp PASSWORD '{PASSWORD}' CONNECTION LIMIT 100"
+            )))
+            .await?;
+        roles.close().await?;
         myctx_schema::migrate(
             PgConnection::connect(&self.owner_url).await?,
             &myctx_schema::Secrets::default(),
         )
         .await?;
-        if roles.proxy.is_none() {
-            let password = Uuid::now_v7().simple().to_string();
-            self.admin
-                .execute(sqlx::AssertSqlSafe(format!(
-                    "ALTER ROLE myctx_mcp PASSWORD '{password}' CONNECTION LIMIT 100"
-                )))
-                .await?;
-            roles.proxy = Some(password);
-        }
         replace_db_and_creds(
             &self.owner_url,
             Some("myctx_mcp"),
-            roles.proxy.as_deref(),
+            Some(PASSWORD),
             &self.name,
         )
     }
