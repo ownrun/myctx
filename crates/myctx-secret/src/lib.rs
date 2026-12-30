@@ -10,7 +10,7 @@
 
 use std::fmt;
 
-use secrecy::{ExposeSecret as _, ExposeSecretMut as _, SecretBox};
+use secrecy::{ExposeSecret as _, SecretBox};
 use serde::{Deserialize, Deserializer, Serializer};
 use subtle::ConstantTimeEq as _;
 use zeroize::Zeroize;
@@ -36,16 +36,6 @@ pub struct KeyLengthError {
 impl<T: Zeroize + ?Sized> Secret<T> {
     pub fn expose(&self) -> &T {
         self.0.expose_secret()
-    }
-}
-
-impl<const N: usize> SecretKey<N> {
-    /// `fill` writes the key into its final place, so that no copy is left elsewhere. It must write all `N` bytes:
-    /// those that it leaves out stay 0, and nobody notices.
-    pub fn filled_by<E>(fill: impl FnOnce(&mut [u8; N]) -> Result<(), E>) -> Result<Self, E> {
-        let mut key = SecretBox::new(Box::new([0; N]));
-        fill(key.expose_secret_mut())?;
-        Ok(Self(key))
     }
 }
 
@@ -106,20 +96,21 @@ impl From<Vec<u8>> for SecretBytes {
     }
 }
 
+/// To make a new key, fill a `Zeroizing` buffer with random bytes and pass it here.
 impl<const N: usize> TryFrom<&[u8]> for SecretKey<N> {
     type Error = KeyLengthError;
 
     fn try_from(bytes: &[u8]) -> Result<Self, Self::Error> {
-        Self::filled_by(|key| {
-            if bytes.len() != N {
-                return Err(KeyLengthError {
-                    expected: N,
-                    found: bytes.len(),
-                });
-            }
-            key.copy_from_slice(bytes);
-            Ok(())
-        })
+        if bytes.len() != N {
+            return Err(KeyLengthError {
+                expected: N,
+                found: bytes.len(),
+            });
+        }
+        // Copied straight to its final place, so that no copy is left on the stack.
+        let mut key = Box::new([0; N]);
+        key.copy_from_slice(bytes);
+        Ok(Self(SecretBox::new(key)))
     }
 }
 
@@ -201,15 +192,6 @@ mod tests {
             found,
         };
         assert_eq!(SecretKey::<32>::try_from(vec![1; found]), Err(expected));
-    }
-
-    #[test]
-    fn a_key_that_was_not_filled_does_not_exist() {
-        let half = SecretKey::<32>::filled_by(|key| {
-            key[0] = 1;
-            Err("no more random bytes")
-        });
-        assert_eq!(half, Err("no more random bytes"));
     }
 
     #[rstest]
