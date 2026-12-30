@@ -32,18 +32,21 @@ pub enum ConnectError {
     Tcp(#[source] io::Error),
 }
 
-/// Connect to a server that a person entered. The lookup and the connection each have `time_limit`.
+/// Connect to a server that a person entered. `time_limit` is for the lookup and the connection together.
 pub async fn connect_tcp(
     host: &Host,
     port: Port,
     allowed_private_hosts: &[Host],
     time_limit: Duration,
 ) -> Result<TcpStream, ConnectError> {
-    let addrs = resolve_allowed(host, port, allowed_private_hosts, time_limit).await?;
-    timeout(time_limit, TcpStream::connect(&addrs[..]))
-        .await
-        .map_err(|_elapsed| ConnectError::TimedOut)?
-        .map_err(ConnectError::Tcp)
+    timeout(time_limit, async {
+        let addrs = resolve_allowed(host, port, allowed_private_hosts).await?;
+        TcpStream::connect(&addrs[..])
+            .await
+            .map_err(ConnectError::Tcp)
+    })
+    .await
+    .map_err(|_elapsed| ConnectError::TimedOut)?
 }
 
 /// For a client of the server of `url`, which a person entered. It connects only to the checked addresses, follows no
@@ -61,7 +64,10 @@ pub async fn http_client_builder(
         .port_or_known_default()
         .and_then(|port| Port::try_new(port).ok())
         .ok_or(ConnectError::InvalidUrl)?;
-    let addrs = resolve_allowed(&host, port, allowed_private_hosts, LOOKUP_TIMEOUT).await?;
+    let lookup = resolve_allowed(&host, port, allowed_private_hosts);
+    let addrs = timeout(LOOKUP_TIMEOUT, lookup)
+        .await
+        .map_err(|_elapsed| ConnectError::TimedOut)??;
     Ok(pinned(&host, &addrs))
 }
 

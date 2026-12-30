@@ -1,7 +1,4 @@
 use std::net::SocketAddr;
-use std::time::Duration;
-
-use tokio::time::timeout;
 
 use crate::{ConnectError, Host, HostName, Port, is_public_ip};
 
@@ -12,27 +9,17 @@ pub(crate) async fn resolve_allowed(
     host: &Host,
     port: Port,
     allowed_private_hosts: &[Host],
-    time_limit: Duration,
 ) -> Result<Vec<SocketAddr>, ConnectError> {
     let addrs = match host {
         Host::Ip(ip) => vec![SocketAddr::new(*ip, port.into_inner())],
-        Host::Name(name) => look_up(name, port, time_limit).await?,
+        Host::Name(name) => look_up(name, port).await?,
     };
     refuse_private(host, addrs, allowed_private_hosts)
 }
 
-async fn look_up(
-    name: &HostName,
-    port: Port,
-    time_limit: Duration,
-) -> Result<Vec<SocketAddr>, ConnectError> {
-    let lookup = tokio::net::lookup_host((name.as_ref(), port.into_inner()));
-    let addrs = timeout(time_limit, lookup)
+async fn look_up(name: &HostName, port: Port) -> Result<Vec<SocketAddr>, ConnectError> {
+    let addrs = tokio::net::lookup_host((name.as_ref(), port.into_inner()))
         .await
-        .map_err(|_elapsed| {
-            tracing::warn!(host = %name, "host lookup timed out");
-            ConnectError::TimedOut
-        })?
         .map_err(|source| {
             tracing::warn!(host = %name, error = %source, "host lookup failed");
             ConnectError::Lookup(source)
@@ -65,8 +52,6 @@ mod tests {
 
     use super::*;
 
-    const TIME_LIMIT: Duration = Duration::from_secs(10);
-
     #[rstest]
     #[case("127.0.0.1")]
     #[case("::1")]
@@ -77,13 +62,7 @@ mod tests {
         #[case] entered: &str,
     ) -> anyhow::Result<()> {
         let host = entered.parse()?;
-        let result = resolve_allowed(
-            &host,
-            Port::try_new(1)?,
-            &["other.example".parse()?],
-            TIME_LIMIT,
-        )
-        .await;
+        let result = resolve_allowed(&host, Port::try_new(1)?, &["other.example".parse()?]).await;
         assert!(matches!(&result, Err(ConnectError::NonPublic(refused)) if *refused == host));
         if entered == "localhost" {
             let message = result.map_or_else(|e| e.to_string(), |_| String::new());
@@ -109,13 +88,7 @@ mod tests {
         #[case] host: &str,
         #[case] allowed: &str,
     ) -> anyhow::Result<()> {
-        let result = resolve_allowed(
-            &host.parse()?,
-            Port::try_new(1)?,
-            &[allowed.parse()?],
-            TIME_LIMIT,
-        )
-        .await;
+        let result = resolve_allowed(&host.parse()?, Port::try_new(1)?, &[allowed.parse()?]).await;
         assert!(result.is_ok_and(|addrs| {
             !addrs.is_empty() && addrs.iter().all(|a| a.ip().is_loopback() && a.port() == 1)
         }));
