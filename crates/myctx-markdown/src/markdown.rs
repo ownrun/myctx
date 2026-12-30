@@ -214,7 +214,8 @@ impl Reader<'_> {
     fn heading(&mut self, level: pulldown_cmark::HeadingLevel, depth: usize) -> BlockNode {
         let inlines = self.inlines_to_end(0);
         BlockNode::Heading {
-            id: (depth == 0).then(|| slugify_heading(&plain_text(&inlines), &mut self.used_slugs)),
+            id: (depth == 0)
+                .then(|| slugify_heading(&plain_text(&inlines, image_in_id), &mut self.used_slugs)),
             level: match level {
                 pulldown_cmark::HeadingLevel::H1 => HeadingLevel::H1,
                 pulldown_cmark::HeadingLevel::H2 => HeadingLevel::H2,
@@ -287,11 +288,9 @@ impl Reader<'_> {
                 ..
             }) => {
                 let children = self.inlines_to_end(depth + 1);
-                match plain_text(&children).trim() {
-                    "" => push_text(out, "[Image]"),
-                    name => push_text(out, &format!("[Image: {name}]")),
-                }
-                out.extend(inner_addresses(&children).map(InlineNode::Address));
+                let name = plain_text(&children, str::to_string).trim().to_string();
+                out.push(InlineNode::Image { name });
+                out.extend(inner_addresses(&children));
                 self.push_address(out, &dest_url);
                 push_title(out, link_type, &title);
             }
@@ -322,9 +321,12 @@ impl Reader<'_> {
     /// Gives nothing and `false` for a link that misleads.
     fn link(&self, address: String, label: Vec<InlineNode>, out: &mut Vec<InlineNode>) -> bool {
         let mut label = label;
-        let mut shown = plain_text(&label);
+        let mut shown = plain_text(&label, image_in_id);
         if shown.trim().is_empty() {
-            label = vec![InlineNode::Text(self.shorten(&address))];
+            label = vec![match self.shorten(&address) {
+                (all, 0) => InlineNode::Text(all),
+                (shown, left_out) => InlineNode::Address { shown, left_out },
+            }];
             shown.clone_from(&address);
         }
         match safe_link(&address, self.console) {
@@ -337,7 +339,7 @@ impl Reader<'_> {
                     target,
                     children: without_links(label),
                 });
-                out.extend(place.map(InlineNode::Address));
+                out.extend(place.map(whole_address));
             }
             None => {
                 out.extend(label);
@@ -351,20 +353,21 @@ impl Reader<'_> {
 
     fn push_address(&self, out: &mut Vec<InlineNode>, address: &str) {
         if !address.is_empty() {
-            out.push(InlineNode::Address(self.shorten(address)));
+            let (shown, left_out) = self.shorten(address);
+            out.push(InlineNode::Address { shown, left_out });
         }
     }
 
-    fn shorten(&self, address: &str) -> String {
+    /// What to show of an address, and how many characters that leaves out.
+    fn shorten(&self, address: &str) -> (String, usize) {
         let is_data = address
             .get(..5)
             .is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:"));
         match address.char_indices().nth(self.limits.data_chars) {
             Some((end, _)) if is_data => {
-                let left = address[end..].chars().count();
-                format!("{}... and {left} more characters", &address[..end])
+                (address[..end].to_string(), address[end..].chars().count())
             }
-            _ => address.to_string(),
+            _ => (address.to_string(), 0),
         }
     }
 
@@ -385,6 +388,15 @@ impl Reader<'_> {
     }
 }
 
+fn whole_address(shown: String) -> InlineNode {
+    InlineNode::Address { shown, left_out: 0 }
+}
+
+/// The IDs of headings have this word, and links to them must keep working. Nobody sees it.
+fn image_in_id(name: &str) -> String {
+    format!("[Image: {name}]")
+}
+
 /// A web address in the label of a link must not open something else than the link.
 fn without_links(nodes: Vec<InlineNode>) -> Vec<InlineNode> {
     nodes
@@ -397,28 +409,32 @@ fn without_links(nodes: Vec<InlineNode>) -> Vec<InlineNode> {
             other @ (InlineNode::Text(_)
             | InlineNode::Code(_)
             | InlineNode::LineBreak
-            | InlineNode::Address(_)) => vec![other],
+            | InlineNode::Image { .. }
+            | InlineNode::Address { .. }) => vec![other],
         })
         .collect()
 }
 
 /// The addresses of images and links in the text of an image, which has no parts of its own.
-fn inner_addresses(nodes: &[InlineNode]) -> impl Iterator<Item = String> {
+fn inner_addresses(nodes: &[InlineNode]) -> impl Iterator<Item = InlineNode> {
     nodes.iter().flat_map(|node| match node {
-        InlineNode::Address(address) => vec![address.clone()],
+        InlineNode::Address { .. } => vec![node.clone()],
         InlineNode::Link { target, children } => {
             let address = match target {
                 LinkTarget::Page(href) => href.clone(),
                 LinkTarget::External(url) => url.to_string(),
             };
             inner_addresses(children)
-                .chain(iter::once(address))
+                .chain(iter::once(whole_address(address)))
                 .collect()
         }
         InlineNode::Strong(children) | InlineNode::Em(children) | InlineNode::Strike(children) => {
             inner_addresses(children).collect()
         }
-        InlineNode::Text(_) | InlineNode::Code(_) | InlineNode::LineBreak => Vec::new(),
+        InlineNode::Text(_)
+        | InlineNode::Code(_)
+        | InlineNode::LineBreak
+        | InlineNode::Image { .. } => Vec::new(),
     })
 }
 

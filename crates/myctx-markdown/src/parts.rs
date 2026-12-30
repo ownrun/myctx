@@ -13,9 +13,18 @@ pub enum InlineNode {
         /// Has no other link in it.
         children: Vec<InlineNode>,
     },
+    /// The console does not load it. Its address follows it, if it has one.
+    Image {
+        /// It can be empty.
+        name: String,
+    },
     /// Where the link before it leads, or the address of an image or of a link that is not allowed.
     /// An assistant reads it, so a person must see it. It is not a part of the text.
-    Address(String),
+    Address {
+        shown: String,
+        /// How many more characters it has, if it is too long to show.
+        left_out: usize,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -56,8 +65,9 @@ pub enum BlockNode {
     },
 }
 
-/// The text without its formatting and without each [`InlineNode::Address`].
-pub fn plain_text(nodes: &[InlineNode]) -> String {
+/// The text without its formatting and without each [`InlineNode::Address`]. `image` says what to write
+/// for the name of an image.
+pub fn plain_text(nodes: &[InlineNode], image: fn(&str) -> String) -> String {
     let mut out = String::new();
     nodes.iter().for_each(|node| match node {
         InlineNode::Text(s) | InlineNode::Code(s) => out.push_str(s),
@@ -65,8 +75,9 @@ pub fn plain_text(nodes: &[InlineNode]) -> String {
         InlineNode::Strong(children)
         | InlineNode::Em(children)
         | InlineNode::Strike(children)
-        | InlineNode::Link { children, .. } => out.push_str(&plain_text(children)),
-        InlineNode::Address(_) => {}
+        | InlineNode::Link { children, .. } => out.push_str(&plain_text(children, image)),
+        InlineNode::Image { name } => out.push_str(&image(name)),
+        InlineNode::Address { .. } => {}
     });
     out
 }

@@ -170,7 +170,10 @@ fn check_inlines(
         .iter()
         .enumerate()
         .try_for_each(|(at, node)| match node {
-            InlineNode::Text(text) | InlineNode::Code(text) | InlineNode::Address(text) => {
+            InlineNode::Text(text)
+            | InlineNode::Code(text)
+            | InlineNode::Image { name: text }
+            | InlineNode::Address { shown: text, .. } => {
                 shown.push_str(text);
                 Ok(())
             }
@@ -183,7 +186,12 @@ fn check_inlines(
             InlineNode::Link { target, children } => {
                 anyhow::ensure!(!in_link, "a link is in another link");
                 check_inlines(children, depth + 1, true, console, shown)?;
-                check_target(target, &plain_text(children), nodes.get(at + 1), console)
+                check_target(
+                    target,
+                    &plain_text(children, str::to_string),
+                    nodes.get(at + 1),
+                    console,
+                )
             }
         })
 }
@@ -211,7 +219,7 @@ fn check_target(
         "{url} is not allowed"
     );
     let place = url.host_str().unwrap_or(url.path()).to_lowercase();
-    let is_beside = matches!(next, Some(InlineNode::Address(address)) if address.to_lowercase().contains(&place));
+    let is_beside = matches!(next, Some(InlineNode::Address { shown, .. }) if shown.to_lowercase().contains(&place));
     anyhow::ensure!(
         is_beside || label.to_lowercase().contains(&place),
         "nothing shows that the link leads to {place}"
