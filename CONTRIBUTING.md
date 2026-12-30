@@ -24,10 +24,10 @@ Follow the [Code of Conduct](CODE_OF_CONDUCT.md), and [report vulnerabilities pr
 
 All our crates belong in `crates/`, each in a folder with its name. Some still have to move there ([#390](https://github.com/ownrun/myctx/issues/390)).
 
-- **[`crates.toml`](crates.toml) is the plan.** It says for each crate which question it answers, what it never knows, and what it may use and change. [Decision 0021](docs/decisions/0021-crate-layering.md) explains the layers and has [examples](docs/decisions/0021-crate-layering.md#3-where-does-it-go).
+- **Each crate answers one question.** It is the first line of its `lib.rs` or `main.rs`, and what the crate never knows comes next. [Decision 0021](docs/decisions/0021-crate-layering.md) explains the layers, says who changes which tables, and has [examples](docs/decisions/0021-crate-layering.md#3-where-does-it-go).
 - **To change a crate,** find the one whose question fits.
-- **To add a crate,** you need a new question, or another system for a plugin. Otherwise it is a module. `cargo test -p myctx-types --test crates` compares the plan with the code and says what is missing. If the crate promises to use neither network nor files, also add a symbolic link `clippy.toml` in its folder to [`no-network-or-files.clippy.toml`](no-network-or-files.clippy.toml).
-- **The top of `lib.rs` explains the crate to somebody who sees it for the first time.** It starts with the question and what the crate never knows, as in `crates.toml`. Then come, if there are any: words that need an explanation, what the caller must do itself, and what the crate promises, such as never showing a key. Keep it to a few lines: what a single item does stays at that item. [`myctx-age-keys`](crates/myctx-age-keys/src/lib.rs) is an example.
+- **To add a crate,** you need a new question, or another system for a plugin. Otherwise it is a module. If it needs the database, the file stores or the settings, add it to the lists in [`deny.toml`](deny.toml) and say why in the pull request. If the crate promises to use neither network nor files, also add a symbolic link `clippy.toml` in its folder to [`no-network-or-files.clippy.toml`](no-network-or-files.clippy.toml).
+- **The top of `lib.rs` explains the crate to somebody who sees it for the first time.** It starts with the question and what the crate never knows. Then come, if there are any: words that need an explanation, what the caller must do itself, and what the crate promises, such as never showing a key. Keep it to a few lines: what a single item does stays at that item. [`myctx-age-keys`](crates/myctx-age-keys/src/lib.rs) is an example.
 - **A topic has [the same name](docs/decisions/0021-crate-layering.md#25-one-name-for-a-topic-everywhere) in every crate.** A page with several topics has the name that a person sees.
 - **Write a crate without I/O and logs, unless it needs them.** I/O is the network, files and the database. Let the caller read and write, and give the crate the values. Return an error with its cause, and let the caller log it. If the crate needs one of them, the top of its `lib.rs` says which and why, and one that logs is in the list for `tracing` in `deny.toml`. `myctx-net-guard`, for example, connects, but does not log.
 
@@ -46,13 +46,13 @@ Before you write, read those that your change touches, and **the top of `lib.rs`
 - **A text or number with a rule is a [`nutype`](https://docs.rs/nutype),** not a struct of your own. `sanitize` brings it into one form, `validate` refuses the rest with a typed error, and `derive` has only what is used. Different cases are an enum. The type owns its text, and functions borrow it, such as `&Host`. `HostName` and `Port` in `myctx-net-guard` are short examples.
 - **Tests** return `anyhow::Result<()>` and use `?` for each step that must work. Unit tests are at the end of the file that they test. If they are much longer than its code, they go to `<module>/tests.rs`, still for that one module. Do not start a `tests.rs` for several modules.
 - **An import names the full path** from `crate::`, so that it says where something is and stays right when the file moves. `super::` is only for `use super::*` in the tests of that module. Older code still has others: change those in the files that you touch.
-- **No Cargo features** in our crates, not even for tests. Helpers for tests go to a crate in `[tests]` of [`crates.toml`](crates.toml).
+- **No Cargo features** in our crates, not even for tests. Helpers for tests go to a crate for tests, such as `myctx-test-basics`.
 - **A crate from others** comes from crates.io, and its license fits Apache-2.0. Copyleft-only ones do not.
 
 ### Rules for access
 
 - **PostgreSQL decides who may see or do what.** The application only passes on the answer. A check in the application alone is not enough. Test allowed and denied access.
-- **Whose rights apply?** A service function takes a `Caller` and opens the transaction with the rights of that person or assistant. `crates.toml` lists the few places that create a `Caller`, and why.
+- **Whose rights apply?** A service function takes a `Caller` and opens the transaction with the rights of that person or assistant. Clippy refuses to create a `Caller`, and the few places that do it have an exception with the reason.
 - **Finding a record is not reading it.** Look at each answer: does it show a text to somebody who may only find the record?
 - **Sensitive texts and logins reach PostgreSQL only encrypted.**
 - **Only the rules for the trash delete a record or a version for good.**
