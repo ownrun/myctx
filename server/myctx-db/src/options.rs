@@ -48,9 +48,11 @@ pub struct QuotaOptions {
 ///    `sqlx` reads the query like a web form, so what has a meaning there is escaped.
 fn normalize(raw: &str) -> SecretText {
     // Without `%`: the login may be escaped already.
-    const IN_QUERY: &AsciiSet = &CONTROLS.add(b'&').add(b'+').add(b'#').add(b'=');
+    const IN_QUERY: &AsciiSet = &CONTROLS.add(b'&').add(b'+').add(b'#');
 
-    let Some((base, query)) = raw.split_once('?') else {
+    // The login comes first, because a password can have a `?`.
+    let (scheme, login, rest) = login_without_host(raw).unwrap_or(("", "", raw));
+    let Some((path, query)) = rest.split_once('?') else {
         return raw.into();
     };
     let kept: Vec<&str> = query
@@ -61,10 +63,11 @@ fn normalize(raw: &str) -> SecretText {
         kv.strip_prefix("host=")
             .is_some_and(|v| v.starts_with('/') || v.starts_with("%2F") || v.starts_with("%2f"))
     });
-    let (scheme, login, path) = is_socket
-        .then(|| login_without_host(base))
-        .flatten()
-        .unwrap_or((base, "", ""));
+    let (scheme, login, path) = if is_socket {
+        (scheme, login, path)
+    } else {
+        ("", "", &raw[..raw.len() - query.len() - 1])
+    };
     let (user, password) = login.split_once(':').unwrap_or((login, ""));
     let moved = [("user=", user), ("password=", password)]
         .into_iter()
@@ -91,15 +94,15 @@ fn normalize(raw: &str) -> SecretText {
     url.as_str().into()
 }
 
-/// The scheme, the login and the path, if the address has a login but no host.
-fn login_without_host(base: &str) -> Option<(&str, &str, &str)> {
+/// The scheme, the login and what follows, if the address has a login but no host.
+fn login_without_host(raw: &str) -> Option<(&str, &str, &str)> {
     let scheme = ["postgresql://", "postgres://"]
         .into_iter()
-        .find(|scheme| base.starts_with(scheme))?;
-    let (scheme, rest) = base.split_at(scheme.len());
-    let (authority, path) = rest.split_at(rest.find('/')?);
+        .find(|scheme| raw.starts_with(scheme))?;
+    let (scheme, rest) = raw.split_at(scheme.len());
+    let (authority, rest) = rest.split_at(rest.find('/')?);
     let login = authority.strip_suffix('@')?;
-    (!login.is_empty()).then_some((scheme, login, path))
+    (!login.is_empty()).then_some((scheme, login, rest))
 }
 
 #[cfg(test)]
@@ -166,7 +169,7 @@ mod tests {
 
     #[test]
     fn sqlx_reads_the_whole_login_of_an_address_for_a_socket() -> anyhow::Result<()> {
-        let raw = "postgresql://a+b:c&d+e#f=g%26h%2Bé@/context?host=/run/postgresql";
+        let raw = "postgresql://a+b:c&d+e#f=g?h%26i%2Bé@/context?host=/run/postgresql";
         let url = DatabaseUrl::new(raw.into());
         let read = url
             .as_ref()
@@ -175,7 +178,7 @@ mod tests {
             .to_url_lossy();
         let login = [Some(read.username()), read.password()]
             .map(|text| percent_decode_str(text.unwrap_or_default()).decode_utf8_lossy());
-        assert_eq!(login, ["a+b", "c&d+e#f=g&h+é"]);
+        assert_eq!(login, ["a+b", "c&d+e#f=g?h&i+é"]);
 
         let again = DatabaseUrl::new(url.as_ref().clone());
         assert_eq!(again.as_ref().expose(), url.as_ref().expose());
