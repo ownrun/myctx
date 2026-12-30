@@ -7,7 +7,7 @@ mod tests;
 
 pub(crate) use envelope::verify_gen_kek_commitment;
 pub use envelope::{
-    GenKekEnvelope, GenerationKey, MAX_GEN_ENVELOPE_BYTES, StoreKeyRuntime,
+    GenKekEnvelope, GenerationKey, KeyFileError, MAX_GEN_ENVELOPE_BYTES, StoreKeyRuntime,
     compute_gen_kek_commitment, decrypt_gen_kek_envelope, decrypt_gen_kek_envelope_bootstrap,
     decrypt_gen_kek_envelope_unpinned, encrypt_gen_kek_envelope,
 };

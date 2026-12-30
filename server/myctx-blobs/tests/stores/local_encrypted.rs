@@ -15,7 +15,7 @@ use myctx_blobs::maintenance::{
 use myctx_blobs::options::{KeyLocation, KeySetupOptions, LocalEncryptedOptions, RecipientPolicy};
 use myctx_blobs::{
     BlobStore, BlobStoreGc, EncryptedStore, LocalEncryptedBlobStore, LocalEncryptedGcStore,
-    LocalStoreError, StoreRegistry, run_local_filesystem_qualification,
+    LocalStoreError, OpenStoreError, StoreRegistry, run_local_filesystem_qualification,
 };
 use myctx_test_basics::TestTempDir;
 use myctx_test_stores::{TestLocalEncFixture, init_keys};
@@ -265,7 +265,7 @@ async fn fail_closed_on_missing_marker_sha256_mismatched_store_id_and_gc_rename(
             .await
             .err()
             .with_context(|| format!("expected an error with {reason}"))?;
-        let shown = format!("{error:#}");
+        let shown = format!("{:#}", anyhow::Error::from(error));
         assert!(shown.contains(reason), "{shown}");
         [
             "Check that its disk is mounted",
@@ -278,11 +278,12 @@ async fn fail_closed_on_missing_marker_sha256_mismatched_store_id_and_gc_rename(
     // Mismatched store_id fails closed
     let mut bad_id_cfg = fx.options.clone();
     bad_id_cfg.encryption.store_id = StoreId::now_v7();
-    assert!(
-        LocalEncryptedBlobStore::open(StoreName::try_new("local_enc")?, bad_id_cfg, &fx.identities)
-            .await
-            .is_err()
-    );
+    let other_id =
+        LocalEncryptedBlobStore::open(fx.store_name.clone(), bad_id_cfg, &fx.identities).await;
+    assert!(matches!(
+        other_id,
+        Err(OpenStoreError::Local(LocalStoreError::OtherId { found, .. })) if found == fx.store_id
+    ));
 
     // Renamed store_name: GcStore FAILS CLOSED, while runtime opener succeeds with warning
     let renamed = StoreName::try_new("renamed_store")?;

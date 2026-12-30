@@ -90,12 +90,12 @@ fn local_store(blob_dir: &Path, encryption: EncryptionOptions) -> Result<Mainten
 }
 
 async fn open_store(options: &MaintenanceOptions, identities: &str) -> Result<EncryptedStore> {
-    EncryptedStore::open(
+    Ok(EncryptedStore::open(
         options.store_name.clone(),
         options.store.clone(),
         &AgeIdentities::parse(identities, ClassicalKeys::Refused)?,
     )
-    .await
+    .await?)
 }
 
 #[cfg(unix)]

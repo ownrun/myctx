@@ -3,18 +3,17 @@ use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use anyhow::{Context as _, Result};
 use myctx_age_keys::AgeIdentities;
 use myctx_types::StoreName;
 use myctx_types::blob::{BlobError, BlobMeta, BlobPutResult, BlobRef, BoxFuture};
 use tokio::io::AsyncRead;
 
 use crate::blob_store::{BlobRangeStream, BlobStore, LocalPlaintextBlobStore};
-use crate::encrypted_store::EncryptedStore;
+use crate::encrypted_store::{EncryptedStore, OpenStoreError};
 use crate::local_encrypted_store::LocalEncryptedBlobStore;
 use crate::options::{EncryptedStoreOptions, EncryptionOptions, RecipientPolicy, StoreOptions};
 use crate::s3_store::S3EncryptedBlobStore;
-use crate::safe_fs::validate_local_store_dirfd_overlaps;
+use crate::safe_fs::{OverlapError, validate_local_store_dirfd_overlaps};
 
 /// Concrete backend entry managed by [`StoreRegistry`].
 #[derive(Clone, Debug)]
@@ -59,18 +58,33 @@ impl From<EncryptedStore> for ManagedStore {
     }
 }
 
+/// Why the stores of the settings cannot be opened.
+#[derive(Debug, thiserror::Error)]
+pub enum OpenRegistryError {
+    #[error("failed opening store {name:?}")]
+    Store {
+        name: StoreName,
+        source: Box<OpenStoreError>,
+    },
+    #[error("multiple LocalPlaintext stores are not supported")]
+    TwoPlaintextStores,
+    #[error(transparent)]
+    Overlap(#[from] OverlapError),
+    #[error("files.default_store {0:?} is not present in opened stores")]
+    NoDefaultStore(StoreName),
+}
+
 async fn open_encrypted(
     name: &StoreName,
     store: EncryptedStoreOptions,
     identities: &AgeIdentities,
-) -> Result<EncryptedStore> {
-    let kind = match store {
-        EncryptedStoreOptions::Local(_) => "local encrypted",
-        EncryptedStoreOptions::S3 { .. } => "S3",
-    };
+) -> Result<EncryptedStore, OpenRegistryError> {
     EncryptedStore::open(name.clone(), store, identities)
         .await
-        .with_context(|| format!("failed initializing {kind} store {name:?}"))
+        .map_err(|source| OpenRegistryError::Store {
+            name: name.clone(),
+            source: Box::new(source),
+        })
 }
 
 /// URI-routed multi-backend blob store registry supporting permanent coexistence of at most one
@@ -94,7 +108,7 @@ impl StoreRegistry {
     pub async fn open(
         default_store: StoreName,
         stores: BTreeMap<StoreName, StoreOptions>,
-    ) -> Result<Self> {
+    ) -> Result<Self, OpenRegistryError> {
         Self::open_inner(default_store, stores, |_| false).await
     }
 
@@ -105,7 +119,7 @@ impl StoreRegistry {
         stores: BTreeMap<StoreName, StoreOptions>,
         to_store: &StoreName,
         dry_run: bool,
-    ) -> Result<Self> {
+    ) -> Result<Self, OpenRegistryError> {
         Self::open_inner(default_store, stores, |name| dry_run || name != to_store).await
     }
 
@@ -113,7 +127,7 @@ impl StoreRegistry {
     /// opened nor changed.
     pub async fn open_encrypted_stores(
         stores: BTreeMap<StoreName, StoreOptions>,
-    ) -> Result<Vec<(StoreName, EncryptedStore)>> {
+    ) -> Result<Vec<(StoreName, EncryptedStore)>, OpenRegistryError> {
         let mut out = Vec::new();
         let mut local_roots: Vec<(StoreName, PathBuf)> = Vec::new();
         for (name, options) in stores {
@@ -137,7 +151,7 @@ impl StoreRegistry {
         default_store: StoreName,
         options: BTreeMap<StoreName, StoreOptions>,
         cas_readonly_for: impl Fn(&StoreName) -> bool,
-    ) -> Result<Self> {
+    ) -> Result<Self, OpenRegistryError> {
         let mut stores = BTreeMap::new();
         let mut legacy_cas_store_name = None;
         let mut local_roots: Vec<(StoreName, PathBuf)> = Vec::new();
@@ -146,18 +160,16 @@ impl StoreRegistry {
             match options {
                 StoreOptions::LocalPlaintext { blob_dir } => {
                     if legacy_cas_store_name.is_some() {
-                        anyhow::bail!("multiple LocalPlaintext stores are not supported");
+                        return Err(OpenRegistryError::TwoPlaintextStores);
                     }
                     let local = if cas_readonly_for(&name) {
-                        LocalPlaintextBlobStore::open_readonly(blob_dir.clone())
+                        LocalPlaintextBlobStore::open_readonly(blob_dir)
                     } else {
-                        LocalPlaintextBlobStore::open(blob_dir.clone())
+                        LocalPlaintextBlobStore::open(blob_dir)
                     }
-                    .with_context(|| {
-                        format!(
-                            "failed opening local CAS blob store {name:?} at {}",
-                            blob_dir.display()
-                        )
+                    .map_err(|err| OpenRegistryError::Store {
+                        name: name.clone(),
+                        source: Box::new(err.into()),
                     })?;
                     legacy_cas_store_name = Some(name.clone());
                     local_roots.push((name.clone(), local.root().to_path_buf()));
@@ -178,7 +190,7 @@ impl StoreRegistry {
         validate_local_store_dirfd_overlaps(&local_roots)?;
 
         if !stores.contains_key(&default_store) {
-            anyhow::bail!("files.default_store {default_store:?} is not present in opened stores");
+            return Err(OpenRegistryError::NoDefaultStore(default_store));
         }
 
         Ok(Self {

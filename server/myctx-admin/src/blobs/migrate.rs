@@ -71,13 +71,13 @@ pub async fn open_registry_for_migrate_blobs(
     config: &Config,
     opts: &MigrateBlobsOptions,
 ) -> Result<StoreRegistry> {
-    StoreRegistry::open_for_migration(
+    Ok(StoreRegistry::open_for_migration(
         config.files.default_store.clone(),
         registry_options(config)?,
         &opts.to_store,
         opts.dry_run,
     )
-    .await
+    .await?)
 }
 
 /// Per-file failure captured during [`run_migrate_blobs`].

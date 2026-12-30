@@ -1,7 +1,6 @@
 use std::fmt;
 use std::time::{Duration, SystemTime};
 
-use anyhow::{Context as _, Result};
 use aws_credential_types::Credentials;
 use aws_sigv4::http_request::{
     PayloadChecksumKind, PercentEncodingMode, SessionTokenMode, SignableBody, SignableRequest,
@@ -69,10 +68,7 @@ impl fmt::Debug for S3Client {
 }
 
 impl S3Client {
-    pub fn new(connection: &S3Connection, credentials: &S3Credentials) -> Result<Self> {
-        let endpoint = connection.endpoint.as_str().trim_end_matches('/');
-        let endpoint_url = Url::parse(endpoint)
-            .with_context(|| format!("invalid S3 endpoint URL: {endpoint:?}"))?;
+    pub fn new(connection: &S3Connection, credentials: &S3Credentials) -> Result<Self, S3Error> {
         let request_timeout = connection.request_timeout;
         let streaming_upload_timeout = request_timeout.max(MIN_STREAMING_UPLOAD_TIMEOUT);
         let http = reqwest::Client::builder()
@@ -82,12 +78,11 @@ impl S3Client {
             // operations still enforce a total per-request `.timeout(self.request_timeout)`.
             .read_timeout(request_timeout)
             .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .context("failed to build reqwest HTTP client for S3 store")?;
+            .build()?;
 
         Ok(Self {
             http,
-            endpoint_url,
+            endpoint_url: connection.endpoint.clone(),
             region: connection.region.as_str().to_string(),
             bucket: connection.bucket.as_str().to_string(),
             path_style: connection.path_style,

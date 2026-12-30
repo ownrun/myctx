@@ -7,7 +7,9 @@ use myctx_blobs::maintenance::run_keys_rotate_gen_init_encrypted;
 use myctx_blobs::options::{
     EncryptedStoreOptions, KeyLocation, MaintenanceOptions, RecipientPolicy,
 };
-use myctx_blobs::{BlobStore as _, BlobStoreGc as _, EncryptedStore, S3EncryptedBlobStore};
+use myctx_blobs::{
+    BlobStore as _, BlobStoreGc as _, EncryptedStore, OpenStoreError, S3EncryptedBlobStore,
+};
 use myctx_test_stores::{
     MockS3Server, TestS3Fixture, init_keys, test_encryption_options, test_s3_connection,
     test_s3_credentials, test_s3_store_options,
@@ -232,19 +234,35 @@ async fn s3_blob_store_aborts_multipart_on_oversized_stream_and_rejects_bad_comm
             .is_empty()
     );
 
-    // The same key and login no longer open the store after its key file is damaged.
-    let reopen = async || {
-        let (name, options) = (fx.store_name.clone(), fx.options.clone());
+    // The same login no longer opens the store with other settings or a damaged key file.
+    let open = async |options| {
+        let name = fx.store_name.clone();
         S3EncryptedBlobStore::open(name, options, &fx.credentials, &fx.identities).await
     };
+    let reopen = async || open(fx.options.clone()).await;
     reopen().await?;
+    let mut no_generation = fx.options.clone();
+    no_generation.encryption.generations.clear();
+    assert!(matches!(
+        open(no_generation).await,
+        Err(OpenStoreError::Generations(_))
+    ));
+    let mut other_prefix = fx.options.clone();
+    other_prefix.connection.prefix = "other".parse()?;
+    assert!(matches!(
+        open(other_prefix).await,
+        Err(OpenStoreError::ReadKey(_))
+    ));
     let gen_key = store.options().connection.gen_key_object_key(1);
     assert!(mock.mutate_object_bytes(&gen_key, true, |bytes| {
         if let Some(last) = bytes.last_mut() {
             *last ^= 0xFF;
         }
     }));
-    assert!(reopen().await.is_err());
+    assert!(matches!(
+        reopen().await,
+        Err(OpenStoreError::KeyFile { gen_id: 1, .. })
+    ));
     Ok(())
 }
 

@@ -22,11 +22,11 @@ use crate::{
 
 /// Open all stores of the settings.
 pub async fn open_registry(config: &Config) -> Result<StoreRegistry> {
-    StoreRegistry::open(
+    Ok(StoreRegistry::open(
         config.files.default_store.clone(),
         registry_options(config)?,
     )
-    .await
+    .await?)
 }
 
 /// The options of all stores for [`StoreRegistry`].
@@ -44,7 +44,7 @@ pub async fn open_encrypted_stores(config: &Config) -> Result<Vec<(StoreName, En
         .files
         .validate_store_namespaces()
         .context("refused to open encrypted stores due to overlapping store namespaces")?;
-    StoreRegistry::open_encrypted_stores(all_stores(config)?).await
+    Ok(StoreRegistry::open_encrypted_stores(all_stores(config)?).await?)
 }
 
 /// Open the one store of a command.
@@ -53,7 +53,7 @@ pub async fn open_encrypted_store(
     identities: &AgeIdentities,
 ) -> Result<EncryptedStore> {
     let options = encrypted_store(&bundle.target, &bundle.files)?;
-    EncryptedStore::open(bundle.store_name.clone(), options, identities).await
+    Ok(EncryptedStore::open(bundle.store_name.clone(), options, identities).await?)
 }
 
 fn all_stores(config: &Config) -> Result<BTreeMap<StoreName, StoreOptions>> {

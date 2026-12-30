@@ -3,7 +3,6 @@ use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use anyhow::Result;
 use bytes::Bytes;
 use myctx_age_keys::AgeIdentities;
 use myctx_types::blob::{BlobError, BlobMeta, BlobPutResult, BlobRef, BoxFuture};
@@ -12,7 +11,8 @@ use tokio::io::AsyncRead;
 use tokio::task::JoinError;
 
 use crate::blob_store::{BlobRangeStream, BlobStore};
-use crate::crypto::{GenerationKey, MAX_GEN_ENVELOPE_BYTES, StoreKeyRuntime};
+use crate::crypto::{GenerationKey, KeyFileError, MAX_GEN_ENVELOPE_BYTES, StoreKeyRuntime};
+use crate::layout::LocalStoreError;
 use crate::lcb2_codec::VerifiedBlobReport;
 use crate::local_encrypted_store::LocalEncryptedBlobStore;
 use crate::options::{EncryptedStoreOptions, EncryptionOptions, RecipientPolicy, S3Connection};
@@ -93,6 +93,25 @@ pub enum KeyStoreError {
     Dir(#[from] DirError),
     #[error("the task that reads or writes the key failed")]
     Task(#[from] JoinError),
+}
+
+/// Why a store cannot be opened.
+#[derive(Debug, thiserror::Error)]
+pub enum OpenStoreError {
+    #[error(transparent)]
+    Local(#[from] LocalStoreError),
+    #[error("failed preparing the connection to S3")]
+    S3(#[from] S3Error),
+    #[error(transparent)]
+    ReadKey(#[from] KeyStoreError),
+    #[error("the key file of generation {gen_id} cannot be opened")]
+    KeyFile {
+        gen_id: u32,
+        #[source]
+        source: KeyFileError,
+    },
+    #[error(transparent)]
+    Generations(#[from] KeyFileError),
 }
 
 /// Narrow backend abstraction for Tier 1 `keys/gen-<N>.age` envelope storage (RFC 0008 Section 4.2).
@@ -450,7 +469,7 @@ impl EncryptedStore {
         store_name: StoreName,
         options: EncryptedStoreOptions,
         identities: &AgeIdentities,
-    ) -> Result<Self> {
+    ) -> Result<Self, OpenStoreError> {
         Ok(match options {
             EncryptedStoreOptions::Local(local) => Self::Local(Arc::new(
                 LocalEncryptedBlobStore::open(store_name, *local, identities).await?,
@@ -480,7 +499,7 @@ impl EncryptedStore {
     }
 
     /// What is unusual about the keys and the name of this store, but does not stop it.
-    pub async fn warnings(&self) -> Result<Vec<String>> {
+    pub async fn warnings(&self) -> Result<Vec<String>, KeyStoreError> {
         let (listed, location, marker) = match self {
             Self::S3(s) => (
                 s.key_envelope_backend().list_generations().await?,
@@ -629,6 +648,7 @@ impl BlobStore for EncryptedStore {
 
 #[cfg(test)]
 mod tests {
+    use anyhow::Result;
     use myctx_test_stores::MockS3Server;
 
     use super::*;
