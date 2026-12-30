@@ -2,7 +2,7 @@
 use std::sync::Arc;
 
 use anyhow::Context as _;
-use myctx_age_keys::ParsedIdentities;
+use myctx_age_keys::{ClassicalKeys, ParsedIdentities};
 use myctx_caller::ServiceError;
 use myctx_sealing::{DatabaseKey, KeyError, LoginPlace, SealedKey};
 use myctx_types::{RecordUuid, SealedValue, VersionUuid};
@@ -44,8 +44,9 @@ impl Keys {
         let server_key = server_key.context(
             "the database has encrypted texts or logins, but MYCTX_SERVER_KEY_FILE and MYCTX_SERVER_KEY are missing",
         )?;
-        let identities = ParsedIdentities::parse(server_key.expose_secret(), false)
-            .context("invalid MYCTX_SERVER_KEY_FILE or MYCTX_SERVER_KEY")?;
+        let identities =
+            ParsedIdentities::parse(server_key.expose_secret(), ClassicalKeys::Refused)
+                .context("invalid MYCTX_SERVER_KEY_FILE or MYCTX_SERVER_KEY")?;
         let (key, _info) = SealedKey { sealed, proof }.open(&identities)?;
         Ok(key.into())
     }

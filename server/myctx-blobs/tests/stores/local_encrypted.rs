@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
 use anyhow::{Context as _, Result};
-use myctx_age_keys::{AgeRecipient, ParsedIdentities};
+use myctx_age_keys::{AgeRecipient, ClassicalKeys, ParsedIdentities};
 use myctx_blobs::blob_store::{BlobStore, BlobStoreGc};
 use myctx_blobs::crypto::{
     GenKekEnvelope, decrypt_gen_kek_envelope_bootstrap, decrypt_lcb2_reader_to_writer,
@@ -127,7 +127,8 @@ async fn put_range_stat_verify_and_offline_recover_interop() -> Result<()> {
             .join(blob_id.to_string());
         let ct_bytes = fs::read(&ct_path)?;
         let gen1_bytes = fs::read(root.join("keys/gen-1.age"))?;
-        let parsed_ids = ParsedIdentities::parse(pq_id.to_string().expose_secret(), false)?;
+        let parsed_ids =
+            ParsedIdentities::parse(pq_id.to_string().expose_secret(), ClassicalKeys::Refused)?;
         let (_env, gen_kek, _comm) =
             decrypt_gen_kek_envelope_bootstrap(&gen1_bytes, &parsed_ids, Some(1))?;
         let mut recovered = Vec::new();
@@ -157,7 +158,8 @@ async fn interrupted_init_recovery_and_inspect_all_three_states() -> Result<()> 
     let store_name = StoreName::try_new("local_enc")?;
     let pq_id = age::pq::Identity::generate();
     let recipient = AgeRecipient::try_new(pq_id.to_public().to_string())?;
-    let parsed_ids = ParsedIdentities::parse(pq_id.to_string().expose_secret(), false)?;
+    let parsed_ids =
+        ParsedIdentities::parse(pq_id.to_string().expose_secret(), ClassicalKeys::Refused)?;
     let store_id = StoreId::now_v7();
     let (env, _kek, commitment) = GenKekEnvelope::generate(store_id, 1)?;
     let env_ct = encrypt_gen_kek_envelope(
@@ -252,7 +254,8 @@ async fn rewrap_cas_enforces_version_and_local_qualify_passes() -> Result<()> {
     // Re-encrypt to new identity + old identity and CAS-replace
     let pq_id2 = age::pq::Identity::generate();
     let rec2 = AgeRecipient::try_new(pq_id2.to_public().to_string())?;
-    let parsed1 = ParsedIdentities::parse(fx.pq_id.to_string().expose_secret(), false)?;
+    let parsed1 =
+        ParsedIdentities::parse(fx.pq_id.to_string().expose_secret(), ClassicalKeys::Refused)?;
     let (env, _kek, _comm) = decrypt_gen_kek_envelope_bootstrap(&current.bytes, &parsed1, Some(1))?;
     let rewrapped = encrypt_gen_kek_envelope(
         &env,
@@ -265,7 +268,8 @@ async fn rewrap_cas_enforces_version_and_local_qualify_passes() -> Result<()> {
     assert_ne!(new_ver, current.version);
 
     // Verify new identity independently decrypts
-    let parsed2 = ParsedIdentities::parse(pq_id2.to_string().expose_secret(), false)?;
+    let parsed2 =
+        ParsedIdentities::parse(pq_id2.to_string().expose_secret(), ClassicalKeys::Refused)?;
     let reread = backend.read_envelope(1).await?;
     let (env2, _, _) = decrypt_gen_kek_envelope_bootstrap(&reread.bytes, &parsed2, Some(1))?;
     assert_eq!(env2.store_id, fx.store_id);
@@ -760,7 +764,8 @@ async fn init_and_recover_enforce_post_open_stage2_overlap_checks() -> Result<()
 
     let pq_id = age::pq::Identity::generate();
     let rec = AgeRecipient::try_new_pq(pq_id.to_public().to_string())?;
-    let parsed_ids = ParsedIdentities::parse(pq_id.to_string().expose_secret(), false)?;
+    let parsed_ids =
+        ParsedIdentities::parse(pq_id.to_string().expose_secret(), ClassicalKeys::Refused)?;
     let enc_name = StoreName::try_new("local_enc")?;
     let sib_name = StoreName::try_new("local")?;
     let store_id = StoreId::now_v7();

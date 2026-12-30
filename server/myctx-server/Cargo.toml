@@ -37,7 +37,6 @@ zeroize = { workspace = true }
 [dev-dependencies]
 age = { workspace = true }
 jsonwebtoken = { workspace = true }
-myctx-sealing = { workspace = true }
 myctx-test-basics = { workspace = true }
 rstest = { workspace = true }
 tower = { workspace = true }

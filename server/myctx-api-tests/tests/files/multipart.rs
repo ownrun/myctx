@@ -7,7 +7,7 @@ use age::secrecy::ExposeSecret as _;
 use anyhow::{Context, Result};
 use http::{StatusCode, header};
 use myctx_admin::blobs::{VerifyBlobsOptions, run_keys_drain_uploads, run_verify_blobs_encrypted};
-use myctx_age_keys::ParsedIdentities;
+use myctx_age_keys::{ClassicalKeys, ParsedIdentities};
 use myctx_blobs::StoreRegistry;
 use myctx_blobs::maintenance::run_keys_init_encrypted;
 use myctx_caller::{Caller, ServiceError};
@@ -345,7 +345,8 @@ recipients = ["{pub1}", "{pub_recovery}"]
                 _ => None,
             }
         })?;
-    let parsed_id1 = ParsedIdentities::parse(id1.to_string().expose_secret(), false)?;
+    let parsed_id1 =
+        ParsedIdentities::parse(id1.to_string().expose_secret(), ClassicalKeys::Refused)?;
     let init_outcome = run_keys_init_encrypted(
         &stores::key_setup(&bootstrap_bundle),
         Some(&parsed_id1),

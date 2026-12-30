@@ -9,7 +9,7 @@ use http::{StatusCode, header};
 use myctx_admin::blobs::{
     VerifyBlobsOptions, render_keys_init_snippet, run_verify_blobs_encrypted,
 };
-use myctx_age_keys::ParsedIdentities;
+use myctx_age_keys::{ClassicalKeys, ParsedIdentities};
 use myctx_blobs::maintenance::{
     RecoverBlobOfflineOptions, run_keys_init_encrypted, run_keys_rewrap_encrypted,
     run_recover_blob_offline,
@@ -107,7 +107,8 @@ recipients = ["{pub1}", "{pub_recovery}"]
             }
         })?;
 
-    let parsed_id1 = ParsedIdentities::parse(id1.to_string().expose_secret(), false)?;
+    let parsed_id1 =
+        ParsedIdentities::parse(id1.to_string().expose_secret(), ClassicalKeys::Refused)?;
     let setup = stores::key_setup(&bootstrap_bundle);
     let init_outcome = run_keys_init_encrypted(&setup, Some(&parsed_id1), false).await?;
     assert_eq!(init_outcome.gen_id, 1);
@@ -898,7 +899,7 @@ recipients = [{recipients_toml}]
     let rewrap_out = run_keys_rewrap_encrypted(
         &stores::maintenance(&rewrap_bundle)?,
         None,
-        &ParsedIdentities::parse(&both_ids, false)?,
+        &ParsedIdentities::parse(&both_ids, ClassicalKeys::Refused)?,
         None,
         false,
     )
@@ -1117,7 +1118,7 @@ recipients = [{recipients_toml}]
             input_path: raw_ct_file,
             output_path: recovered_file.clone(),
         },
-        ParsedIdentities::parse(&recovery_raw, false)?,
+        ParsedIdentities::parse(&recovery_raw, ClassicalKeys::Refused)?,
     )?;
     assert_eq!(recovered_info.plaintext_len, large_len as u64);
     assert_eq!(recovered_info.plaintext_sha256_hex, large_checksum);

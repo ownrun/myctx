@@ -11,5 +11,5 @@
 mod sealed_key;
 mod value;
 
-pub use sealed_key::{SealedKey, SealedKeyInfo, new_identity};
+pub use sealed_key::{SealedKey, SealedKeyInfo};
 pub use value::{DatabaseKey, KeyError, KeyId, LoginPlace};

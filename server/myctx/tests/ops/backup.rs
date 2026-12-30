@@ -12,7 +12,7 @@ use myctx_admin::blobs::{
     run_verify_blobs_encrypted,
 };
 use myctx_admin::database::connect;
-use myctx_age_keys::ParsedIdentities;
+use myctx_age_keys::{ClassicalKeys, ParsedIdentities};
 use myctx_blobs::maintenance::{run_keys_init_encrypted, run_keys_rotate_gen_init_encrypted};
 use myctx_blobs::{BlobStore as _, LocalPlaintextBlobStore};
 use myctx_config::stores;
@@ -40,7 +40,7 @@ async fn a_restored_backup_opens_all_files() -> Result<()> {
         let identity = age::pq::Identity::generate();
         let recipient = identity.to_public().to_string();
         let private = identity.to_string().expose_secret().to_owned();
-        let parsed = ParsedIdentities::parse(&private, false)?;
+        let parsed = ParsedIdentities::parse(&private, ClassicalKeys::Refused)?;
 
         // An encrypted store with two generation keys, next to a readable one and one in S3.
         let encrypted = format!(

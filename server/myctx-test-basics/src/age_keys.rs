@@ -16,7 +16,8 @@ pub fn test_encode_bech32(hrp: &str, payload: &[u8]) -> Result<String> {
 }
 
 pub fn test_pq_age_recipient(seed: u8) -> Result<String> {
-    let payload: [u8; 1216] = std::array::from_fn(|i| seed.wrapping_add((i % 251) as u8));
+    // Small bytes, because `age` refuses a key with a number above its limit.
+    let payload: [u8; 1216] = std::array::from_fn(|i| seed.wrapping_add((i % 251) as u8) % 13);
     test_encode_bech32("age1pq", &payload)
 }
 

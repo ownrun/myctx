@@ -69,6 +69,7 @@
   - The commands that load all settings, such as `myctx doctor`, now stop at such a file. `doctor` then shows only this error, and no longer the mode of each file.
   - The server, the worker, `myctx sync-plugins` and `myctx upsert-plugin` no longer start if they cannot read the file with the token for embeddings, or if it is empty. Before, only the embeddings failed.
   - Each of these files can have at most 64 KiB.
+- **A public `age` key that cannot work is now refused when the settings are read,** in `recipients` of a store, and when a command uses it as the recovery key. Before, only encrypting with it failed. Keys that `age-keygen` made are not affected.
 - **The web API needs `expected_revision` with `replace_file_id`,** as assistants already did. The console always sends it.
 - **`myctx sync-plugins` refuses to run when `enabled = false` turns plugins off.** Before, it still imported.
 - **`myctx sync-plugins` no longer fails because of a Paperless server.** It now leaves out what finds nothing on its own. Before, it saved an error at each connected Paperless server.

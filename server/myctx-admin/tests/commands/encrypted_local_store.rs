@@ -12,7 +12,7 @@ use myctx_admin::blobs::{
     run_gc_blobs_with_options, run_keys_rotate_gen_reencrypt_encrypted, run_migrate_blobs,
     run_verify_blobs_encrypted, validate_all_referenced_encrypted_stores,
 };
-use myctx_age_keys::ParsedIdentities;
+use myctx_age_keys::{ClassicalKeys, ParsedIdentities};
 use myctx_blobs::maintenance::{
     KeysInitOutcome, RecoverBlobFromStoreOptions, run_keys_init_encrypted,
     run_keys_rotate_gen_init_encrypted, run_recover_blob_from_store,
@@ -160,7 +160,7 @@ fn generate_pq_test_identity() -> Result<(String, String, SecretString, ParsedId
     let id1_str = id1.to_string().expose_secret().to_string();
     drop(id1);
     let id1_secret = SecretString::from(id1_str.clone());
-    let parsed_id1 = ParsedIdentities::parse(&id1_str, false)?;
+    let parsed_id1 = ParsedIdentities::parse(&id1_str, ClassicalKeys::Refused)?;
     Ok((pub1, id1_str, id1_secret, parsed_id1))
 }
 

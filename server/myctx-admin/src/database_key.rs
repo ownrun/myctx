@@ -3,9 +3,9 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use clap::{Args, Subcommand};
-use myctx_age_keys::{AgeRecipient, ParsedIdentities};
+use myctx_age_keys::{AgeRecipient, ClassicalKeys, ParsedIdentities, new_identity};
 use myctx_config::load_server_key;
-use myctx_sealing::{DatabaseKey, SealedKey, SealedKeyInfo, new_identity};
+use myctx_sealing::{DatabaseKey, SealedKey, SealedKeyInfo};
 use secrecy::ExposeSecret as _;
 use sqlx::{PgExecutor, PgPool};
 
@@ -79,7 +79,7 @@ fn server_identities() -> Result<ParsedIdentities> {
 
 fn find_server_identities() -> Result<Option<ParsedIdentities>> {
     load_server_key()?
-        .map(|key| ParsedIdentities::parse(key.expose_secret(), false))
+        .map(|key| ParsedIdentities::parse(key.expose_secret(), ClassicalKeys::Refused))
         .transpose()
         .context("invalid MYCTX_SERVER_KEY_FILE or MYCTX_SERVER_KEY")
 }
@@ -197,7 +197,11 @@ pub async fn cmd_key(args: KeyArgs) -> Result<()> {
             database,
             recovery_key_file,
         } => {
-            let recovery = read_identities("--recovery-key-file", &recovery_key_file, false)?;
+            let recovery = read_identities(
+                "--recovery-key-file",
+                &recovery_key_file,
+                ClassicalKeys::Refused,
+            )?;
             let (_pool, sealed) = open(&database).await?;
             let (key, info) = open_with_recovery_key(&sealed, &recovery)?;
             println!("This recovery key works.");
@@ -215,10 +219,10 @@ pub async fn cmd_key(args: KeyArgs) -> Result<()> {
                 .context("missing --recovery-recipient or MYCTX_RECOVERY_RECIPIENT")?;
             let (pool, sealed) = open(&database).await?;
             let old_recovery = recovery_key_file
-                .map(|file| read_identities("--recovery-key-file", &file, false))
+                .map(|file| read_identities("--recovery-key-file", &file, ClassicalKeys::Refused))
                 .transpose()?;
             let old_server = old_server_key_file
-                .map(|file| read_identities("--old-server-key-file", &file, false))
+                .map(|file| read_identities("--old-server-key-file", &file, ClassicalKeys::Refused))
                 .transpose()?;
             let opens = if let Some(old_recovery) = &old_recovery {
                 open_with_recovery_key(&sealed, old_recovery)?;

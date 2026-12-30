@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
-use myctx_age_keys::ParsedIdentities;
+use myctx_age_keys::{ClassicalKeys, ParsedIdentities};
 use myctx_blobs::{
     KeyEnvelopeBackend, LocalEncryptedDirs, LocalKeyEnvelopeBackend, LocalPlaintextBlobStore,
     S3Client, S3KeyEnvelopeBackend, decrypt_gen_kek_envelope, validate_local_store_dirfd_overlaps,
@@ -161,7 +161,7 @@ pub fn check_config_and_secrets(config: &Config) -> DoctorCheck {
 
         // 3. The key that opens the key of the database
         if let Some(key) = &config.secrets.server_key {
-            ParsedIdentities::parse(key.expose_secret(), false)
+            ParsedIdentities::parse(key.expose_secret(), ClassicalKeys::Refused)
                 .context("invalid MYCTX_SERVER_KEY_FILE or MYCTX_SERVER_KEY")?;
             parts.push("server key ok".to_string());
         }
@@ -346,10 +346,13 @@ async fn verify_encrypted_store_keys(
         .secrets
         .store_identities(store_name)
         .with_context(|| format!("missing age identities for encrypted store {store_name:?}"))?;
-    let allow_legacy = enc.recipient_policy == RecipientPolicy::LegacyReadOnly;
-    let identities = ParsedIdentities::parse(identities_raw.expose_secret(), allow_legacy)
+    let classical_keys = match enc.recipient_policy {
+        RecipientPolicy::LegacyReadOnly => ClassicalKeys::Allowed,
+        RecipientPolicy::PqRequired => ClassicalKeys::Refused,
+    };
+    let identities = ParsedIdentities::parse(identities_raw.expose_secret(), classical_keys)
         .with_context(|| format!("failed parsing age identities for store {store_name:?}"))?;
-    let loaded_identity_count = identities.len();
+    let loaded_identity_count = identities.count();
 
     let store_id = enc.require_store_id()?;
     let active_gen = enc.require_active_gen()?;
@@ -925,7 +928,7 @@ default_scopes = ["context:read", "context:write"]
     #[test]
     fn check_1_validates_the_server_key() -> anyhow::Result<()> {
         let dir = myctx_test_basics::TestTempDir::new("doc-server-key")?;
-        let (private, _public) = myctx_sealing::new_identity()?;
+        let (private, _public) = myctx_age_keys::new_identity()?;
 
         let make_cfg = |enabled: bool, server_key: Option<SecretString>| {
             let toml = format!(

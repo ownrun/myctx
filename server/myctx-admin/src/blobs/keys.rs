@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use clap::{ArgGroup, Args, Subcommand};
-use myctx_age_keys::ParsedIdentities;
+use myctx_age_keys::{ClassicalKeys, ParsedIdentities};
 use myctx_blobs::maintenance::{
     run_keys_init_encrypted, run_keys_init_recover_existing, run_keys_inspect,
     run_keys_rewrap_encrypted, run_keys_rotate_gen_init_encrypted,
@@ -25,7 +25,7 @@ use crate::blobs::rotate::{
     run_keys_rotate_gen_reencrypt_encrypted,
 };
 use crate::database::{DatabaseUrlArg, connect_same_version, resolve_owner_database_url};
-use crate::key_file::{allows_classical, read_identities, take_identities};
+use crate::key_file::{classical_keys, read_identities, take_identities};
 
 #[derive(Args)]
 pub struct KeysArgs {
@@ -146,7 +146,7 @@ struct KeysRewrapTarget {
 }
 
 fn parse_configured(store_name: &StoreName, identities: &SecretString) -> Result<ParsedIdentities> {
-    ParsedIdentities::parse(identities.expose_secret(), false).with_context(|| {
+    ParsedIdentities::parse(identities.expose_secret(), ClassicalKeys::Refused).with_context(|| {
         format!(
             "invalid age private identities for store {store_name:?} in {}",
             store_identities_source(store_name)
@@ -170,7 +170,7 @@ pub async fn cmd_keys(args: KeysArgs) -> Result<()> {
                     .as_deref()
                     .context("--identity <path> is required with --recover-existing")?;
                 let bundle = Config::load_encrypted_store_for_inspect(&store_name)?;
-                let identities = read_identities("--identity", id_path, false)?;
+                let identities = read_identities("--identity", id_path, ClassicalKeys::Refused)?;
                 let outcome =
                     run_keys_init_recover_existing(&stores::key_setup(&bundle), &identities)
                         .await?;
@@ -204,7 +204,7 @@ pub async fn cmd_keys(args: KeysArgs) -> Result<()> {
 
             let bundle = Config::load_encrypted_store_for_keys_init(&store_name)?;
             let verify_identities = match &identity {
-                Some(path) => Some(read_identities("--identity", path, false)?),
+                Some(path) => Some(read_identities("--identity", path, ClassicalKeys::Refused)?),
                 None => load_store_identities(&store_name)?
                     .map(|raw| parse_configured(&store_name, &raw))
                     .transpose()?,
@@ -239,8 +239,8 @@ pub async fn cmd_keys(args: KeysArgs) -> Result<()> {
         }
         KeysAction::Inspect { gen_id, identity } => {
             let bundle = Config::load_encrypted_store_for_inspect(&store_name)?;
-            let allow_classical = allows_classical(bundle.target.encryption());
-            let identities = read_identities("--identity", &identity, allow_classical)?;
+            let classical_keys = classical_keys(bundle.target.encryption());
+            let identities = read_identities("--identity", &identity, classical_keys)?;
             let outcome =
                 run_keys_inspect(&stores::key_setup(&bundle), gen_id, &identities).await?;
             drop(identities);
@@ -275,13 +275,13 @@ pub async fn cmd_keys(args: KeysArgs) -> Result<()> {
                 rewrap_args.target.gen_id
             };
             let decrypt_identities = match &rewrap_args.identity {
-                Some(path) => read_identities("--identity", path, false)?,
+                Some(path) => read_identities("--identity", path, ClassicalKeys::Refused)?,
                 None => parse_configured(&store_name, &take_identities(&mut bundle)?)?,
             };
             let verify_identities = rewrap_args
                 .verify_identity
                 .as_deref()
-                .map(|path| read_identities("--verify-identity", path, false))
+                .map(|path| read_identities("--verify-identity", path, ClassicalKeys::Refused))
                 .transpose()?;
             let outcome = run_keys_rewrap_encrypted(
                 &stores::maintenance(&bundle)?,
@@ -300,7 +300,9 @@ pub async fn cmd_keys(args: KeysArgs) -> Result<()> {
                 Config::load_encrypted_store_for_cli(&store_name, rotate_args.identity.is_none())?;
             if rotate_args.init_only {
                 let verify_identities = match &rotate_args.identity {
-                    Some(path) => Some(read_identities("--identity", path, false)?),
+                    Some(path) => {
+                        Some(read_identities("--identity", path, ClassicalKeys::Refused)?)
+                    }
                     None => bundle
                         .identities
                         .take()

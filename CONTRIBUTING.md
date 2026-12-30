@@ -42,7 +42,7 @@ Before you write, read those that your change touches, and **the top of `lib.rs`
 - **Our tools refuse** `unsafe`, `unwrap` and `expect` outside tests, `#[allow(...)]`, a `for` or `while` loop that does not `.await`, and the macros in [`dylint.toml`](dylint.toml) without their full path. Use iterators or streams, and fix the cause of a warning.
 - **An error has a type** that implements `std::error::Error`, or is `anyhow` where the application only adds context. It is never a `String`, `&str` or `()`. Keep the cause as its `source`, and match variants, not text. Log an error that you cannot return.
 - **A text or number with a rule is a [`nutype`](https://docs.rs/nutype),** not a struct of your own. `sanitize` brings it into one form, `validate` refuses the rest with a typed error, and `derive` has only what is used. Different cases are an enum. The type owns its text, and functions borrow it, such as `&Host`. `HostName` and `Port` in `myctx-net-guard` are short examples.
-- **Tests** return `anyhow::Result<()>` and use `?` for each step that must work.
+- **Tests** return `anyhow::Result<()>` and use `?` for each step that must work. They are at the end of the file that they test. If they are much longer than its code, they go to `<module>/tests.rs`, still for that one module. Do not start a `tests.rs` for several modules.
 - **An import names the full path** from `crate::`, so that it says where something is and stays right when the file moves. `super::` is only for `use super::*` in the tests of the same file. Older code still has others: change those in the files that you touch.
 - **No Cargo features** in our crates, not even for tests. Helpers for tests go to a crate in `[tests]` of [`crates.toml`](crates.toml).
 - **A crate from others** comes from crates.io, and its license fits Apache-2.0. Copyleft-only ones do not.
@@ -103,7 +103,8 @@ Go through these questions in this order, with your whole diff and the code that
 - **Does the name say what you get or which rule applies,** and no more than the code does? `refuse_private` says its rule. `check_addresses` did not, and `safe`, `handle` or `process` say nothing. Prefer the positive form: `is_public_ip`.
 - **Does the type say what it is?** An ID, a unit, a closed choice, and a name or handle that routes or protects something each have a type of their own. Two meanings get two types, even if their rule is the same. An alias is not a type of its own. Text without a rule that is only shown stays a `String`.
 - **Is a number with a meaning written once?** Two types with the same limit use one constant.
-- **Is it in the right file?** If a second module needs something, move it to the module whose topic it is. A module does not import a helper from another one only because it was written there first.
+- **Is it in the right file?** A helper with one user is private and next to that user, not `pub(crate)` in a file of helpers. Only something with a topic and tests of its own gets its own file. If a second module needs it, move it to the module whose topic it is. A module does not import a helper from another one only because it was written there first.
+- **Are similar things done the same way?** Read the whole module or small crate, not only your diff. Two similar types have similar names, checks and texts of errors, and one thing has one word.
 - **Is it as private as possible?** Use `pub(crate)` only if another module needs it, and `pub` only if another crate does.
 - **Are the comments and guides about this code still true?** They also say what it does not cover.
 
@@ -111,7 +112,7 @@ Go through these questions in this order, with your whole diff and the code that
 
 - **Must a caller remember a step?** Then one function does both. For example, `myctx-net-guard` checks a host and connects.
 - **Is text read twice?** Turn it into its type once, where it comes in. The check and the use then get the same value.
-- **Is a wrong value refused early?** Refuse it when somebody saves it, not when it is used. A wrong setting stops the start. Never drop or ignore it.
+- **Is a wrong value refused early?** Refuse it when somebody saves it, not when it is used. Check it with the code that uses it later, not with a copy of its rules: the copy accepts what then fails. A wrong setting stops the start. Never drop or ignore it.
 - **Can a default break its own rule?** Then it must not compile, or a test must fail.
 - **How long can it wait?** The caller sets a time limit or gets a default. It covers the whole call, not each step inside.
 

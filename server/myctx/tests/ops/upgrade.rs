@@ -5,10 +5,10 @@ use std::os::unix::fs::PermissionsExt as _;
 use aes_gcm::aead::{Aead as _, KeyInit as _, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
 use anyhow::{Context, Result};
-use myctx_age_keys::ParsedIdentities;
+use myctx_age_keys::{ClassicalKeys, ParsedIdentities, new_identity};
 use myctx_blobs::{BlobStore as _, LocalPlaintextBlobStore};
 use myctx_schema_tests::{describe, isolated};
-use myctx_sealing::{LoginPlace, SealedKey, new_identity};
+use myctx_sealing::{LoginPlace, SealedKey};
 use myctx_test_basics::TestTempDir;
 use myctx_types::{PluginUuid, RecordUuid, SealedValue, VersionUuid};
 use secrecy::ExposeSecret as _;
@@ -185,7 +185,7 @@ async fn an_upgrade_needs_the_key_of_secret_fields_and_keeps_all_contents() -> R
             let (sealed, proof) = sqlx::query_as("SELECT sealed, proof FROM mcp.database_key")
                 .fetch_one(&db.admin)
                 .await?;
-            let recovery = ParsedIdentities::parse(&fs::read_to_string(&recovery_file)?, false)?;
+            let recovery = ParsedIdentities::parse(&fs::read_to_string(&recovery_file)?, ClassicalKeys::Refused)?;
             Ok(SealedKey { sealed, proof }.open_with_recovery_key(&recovery)?.0)
         };
         let key = database_key().await?;
@@ -229,7 +229,7 @@ async fn an_upgrade_needs_the_key_of_secret_fields_and_keeps_all_contents() -> R
         let (thief, thief_public) = new_identity()?;
         let (forged, _) = SealedKey::generate(
             &[server_public.parse()?, recovery_public.parse()?, thief_public],
-            &ParsedIdentities::parse(thief.expose_secret(), false)?,
+            &ParsedIdentities::parse(thief.expose_secret(), ClassicalKeys::Refused)?,
         )?;
         let put = async |(sealed, proof): (Vec<u8>, Vec<u8>)| {
             sqlx::query("UPDATE mcp.database_key SET sealed = $1, proof = $2")

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use anyhow::{Context as _, Result};
 use bytes::Bytes;
 use futures_util::stream;
-use myctx_age_keys::ParsedIdentities;
+use myctx_age_keys::{ClassicalKeys, ParsedIdentities};
 use myctx_types::blob::{
     BlobError, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, is_valid_sha256_hex,
     lcb2_ciphertext_len,
@@ -70,13 +70,15 @@ pub async fn open_runtime_from_envelope_backend(
         anyhow::bail!("encrypted store {store_name:?} must configure at least one generation");
     }
 
-    let allow_legacy_classical = encryption.recipient_policy == RecipientPolicy::LegacyReadOnly;
-    let identities =
-        ParsedIdentities::parse(identities_raw.expose_secret(), allow_legacy_classical)
-            .with_context(|| {
-                format!("failed parsing age private identities for store {store_name:?}")
-            })?;
-    let loaded_identity_count = identities.len();
+    let classical_keys = match encryption.recipient_policy {
+        RecipientPolicy::LegacyReadOnly => ClassicalKeys::Allowed,
+        RecipientPolicy::PqRequired => ClassicalKeys::Refused,
+    };
+    let identities = ParsedIdentities::parse(identities_raw.expose_secret(), classical_keys)
+        .with_context(|| {
+            format!("failed parsing age private identities for store {store_name:?}")
+        })?;
+    let loaded_identity_count = identities.count();
 
     let mut gen_keks = HashMap::with_capacity(encryption.generations.len());
     for gen_cfg in &encryption.generations {

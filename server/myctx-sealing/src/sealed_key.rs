@@ -1,7 +1,7 @@
 use std::io::{Read as _, Write as _};
 use std::str::FromStr as _;
 
-use age::secrecy::{ExposeSecret as _, SecretString};
+use age::secrecy::ExposeSecret as _;
 use age::{Decryptor, Encryptor};
 use anyhow::{Context as _, Result};
 use base64::Engine as _;
@@ -18,13 +18,6 @@ use crate::DatabaseKey;
 
 const FORMAT: u32 = 1;
 const MAX_BYTES: u64 = 64 * 1024;
-
-/// Make a server key or a recovery key. Returns the private key and the recipient that belongs to it.
-pub fn new_identity() -> Result<(SecretString, AgeRecipient)> {
-    let identity = age::pq::Identity::generate();
-    let recipient = identity.to_public().to_string().parse()?;
-    Ok((identity.to_string(), recipient))
-}
 
 /// The database key as the database holds it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -210,6 +203,7 @@ fn proof(server_key: &str, sealed: &[u8]) -> Result<Hmac<Sha256>> {
 
 #[cfg(test)]
 mod tests {
+    use myctx_age_keys::{ClassicalKeys, new_identity};
     use myctx_types::RecordUuid;
 
     use super::*;
@@ -222,7 +216,7 @@ mod tests {
     fn person() -> Result<Person> {
         let (secret, public) = new_identity()?;
         Ok(Person {
-            opens: ParsedIdentities::parse(secret.expose_secret(), false)?,
+            opens: ParsedIdentities::parse(secret.expose_secret(), ClassicalKeys::Refused)?,
             public,
         })
     }

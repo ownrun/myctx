@@ -7,10 +7,10 @@ use std::process::Command;
 
 use age::secrecy::ExposeSecret as _;
 use anyhow::{Context, Result};
-use myctx_age_keys::ParsedIdentities;
+use myctx_age_keys::{ClassicalKeys, ParsedIdentities, new_identity};
 use myctx_schema::{OldLogin, OpenField, SecretField, Secrets};
 use myctx_schema_tests::{TestDatabase, describe, exclusive};
-use myctx_sealing::{DatabaseKey, LoginPlace, SealedKey, new_identity};
+use myctx_sealing::{DatabaseKey, LoginPlace, SealedKey};
 use myctx_types::{PluginUuid, RecordUuid, SealedValue};
 use rstest::rstest;
 use sqlx::types::Uuid;
@@ -99,7 +99,7 @@ async fn differences(db: &TestDatabase, old: &str, new: &str) -> Result<Vec<Stri
 fn new_key() -> Result<((SealedKey, DatabaseKey), ParsedIdentities)> {
     let (secret, server) = new_identity()?;
     let (_, recovery) = new_identity()?;
-    let opens = ParsedIdentities::parse(secret.expose_secret(), false)?;
+    let opens = ParsedIdentities::parse(secret.expose_secret(), ClassicalKeys::Refused)?;
     Ok((SealedKey::generate(&[server, recovery], &opens)?, opens))
 }
 
