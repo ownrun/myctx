@@ -99,11 +99,14 @@ async fn only_one_command_replaces_a_key() -> Result<()> {
     fs::write(&left, "half a key")?;
     let refused = backend
         .replace_envelope_cas(1, &current.version, &first.bytes)
-        .await;
+        .await
+        .err()
+        .context("replaced a key that another command is replacing")?;
     assert!(matches!(
-        refused,
-        Err(KeyStoreError::Busy { gen_id: 1, lock }) if lock == left
+        &refused,
+        KeyStoreError::Busy { gen_id: 1, lock } if *lock == left
     ));
+    assert!(refused.to_string().contains(".gen-1.age.rewrap"));
     assert!(left.exists());
     assert_eq!(backend.read_envelope(1).await?.version, current.version);
     fs::remove_file(left)?;

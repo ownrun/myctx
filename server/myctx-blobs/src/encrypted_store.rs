@@ -388,6 +388,7 @@ impl KeyEnvelopeBackend for S3KeyEnvelopeBackend {
                 .await
             {
                 Ok(out) => out,
+                Err(S3Error::NotFound { .. }) => return Err(KeyStoreError::Missing(location)),
                 Err(err) if err.is_precondition_failed() => {
                     return Err(KeyStoreError::Changed(location));
                 }
@@ -407,7 +408,10 @@ impl KeyEnvelopeBackend for S3KeyEnvelopeBackend {
                     let Some(head) = head else {
                         return Err(KeyStoreError::Missing(location));
                     };
-                    if head.etag.as_deref() != Some(expected_etag.as_str()) {
+                    let Some(etag) = head.etag else {
+                        return Err(KeyStoreError::UnknownVersion(location));
+                    };
+                    if etag != expected_etag {
                         return Err(KeyStoreError::Changed(location));
                     }
                     self.client
@@ -682,10 +686,14 @@ mod tests {
             mock.set_reject_conditional_put(refuses_conditions);
             let missing = backend.read_envelope(gen_id).await;
             assert!(matches!(missing, Err(KeyStoreError::Missing(_))));
+            let other_version = EnvelopeVersion::S3Etag(Some("\"stale\"".to_string()));
+            let missing = backend
+                .replace_envelope_cas(gen_id, &other_version, b"stale")
+                .await;
+            assert!(matches!(missing, Err(KeyStoreError::Missing(_))));
             backend.create_envelope_exclusive(gen_id, b"first").await?;
             let second = backend.create_envelope_exclusive(gen_id, b"second").await;
             assert!(matches!(second, Err(KeyStoreError::Exists(_))));
-            let other_version = EnvelopeVersion::S3Etag(Some("\"stale\"".to_string()));
             let stale = backend
                 .replace_envelope_cas(gen_id, &other_version, b"stale")
                 .await;
@@ -703,6 +711,15 @@ mod tests {
 
             let current = backend.read_envelope(gen_id).await?;
             assert_eq!(current.bytes, b"first");
+            if refuses_conditions {
+                // Nobody can say whether the key has changed.
+                mock.set_omit_etags(true);
+                let refused = backend
+                    .replace_envelope_cas(gen_id, &current.version, b"unknown")
+                    .await;
+                mock.set_omit_etags(false);
+                assert!(matches!(refused, Err(KeyStoreError::UnknownVersion(_))));
+            }
             backend
                 .replace_envelope_cas(gen_id, &current.version, b"replaced")
                 .await?;
