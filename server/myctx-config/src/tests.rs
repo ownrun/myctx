@@ -30,7 +30,7 @@ fn secret_file(dir: &tempfile::TempDir, name: &str, text: &str) -> Result<String
 pub(crate) fn test_identities() -> Result<AgeIdentities> {
     let (private, _public) = new_identity()?;
     Ok(AgeIdentities::parse(
-        private.as_ref().expose(),
+        private.as_ref(),
         ClassicalKeys::Refused,
     )?)
 }

@@ -354,8 +354,10 @@ async fn s3_blob_store_put_with_gen_targets_explicit_generation_and_rejects_inva
     let mock = MockS3Server::start("put-with-gen-bucket").await?;
     let pq_id = age::pq::Identity::generate();
     let recipient = AgeRecipient::try_new(pq_id.to_public().to_string())?;
-    let identities =
-        AgeIdentities::parse(pq_id.to_string().expose_secret(), ClassicalKeys::Refused)?;
+    let identities = AgeIdentities::parse(
+        &pq_id.to_string().expose_secret().into(),
+        ClassicalKeys::Refused,
+    )?;
     let store_name = StoreName::try_new("myb2")?;
     let connection = test_s3_connection(&mock.endpoint(), mock.bucket(), "prod")?;
     let creds = test_s3_credentials("AKIA_TEST", "SECRET_TEST");

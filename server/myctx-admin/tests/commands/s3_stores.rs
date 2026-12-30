@@ -266,7 +266,7 @@ pub async fn s3_operations(env: &TestServer) -> Result<()> {
     let pub_rec = id_rec.to_public().to_string();
     let id_srv_str = id_srv.to_string().expose_secret().to_string();
     let id_rec_str = id_rec.to_string().expose_secret().to_string();
-    let parsed_srv = AgeIdentities::parse(&id_srv_str, ClassicalKeys::Refused)?;
+    let parsed_srv = AgeIdentities::parse(&id_srv_str.as_str().into(), ClassicalKeys::Refused)?;
 
     let b2_ak = "AKIAP3B2KEY";
     let b2_sk = "p3-b2-secret-key";
@@ -978,7 +978,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         let rec_dir = TestTempDir::new("p3-e2e-recover")?;
         let rec_out = rec_dir.join("recovered-g3.pdf");
         let recovery = stores::maintenance(&b2_cli_g23)?;
-        let recovery_key = AgeIdentities::parse(&id_rec_str, ClassicalKeys::Refused)?;
+        let recovery_key = AgeIdentities::parse(&id_rec_str.as_str().into(), ClassicalKeys::Refused)?;
         let rec_info = run_recover_blob_from_store(
             &recovery,
             recovery_key.clone(),

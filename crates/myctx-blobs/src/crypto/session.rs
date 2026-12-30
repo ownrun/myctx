@@ -92,16 +92,18 @@ pub fn wrap_session_dek_with_nonce(
     }
 
     let aad = build_session_dek_aad(store_id, gen_id, blob_id, total_size_bytes);
-    let cipher = XChaCha20Poly1305::new(gen_kek.as_ref().expose().into());
     let xnonce = XNonce::from(*nonce);
-    let wrapped = cipher
-        .encrypt(
-            &xnonce,
-            Payload {
-                msg: per_blob_dek.as_ref().expose(),
-                aad: aad.as_slice(),
-            },
-        )
+    let wrapped = gen_kek
+        .as_ref()
+        .expose_to(|key| {
+            XChaCha20Poly1305::new(key.into()).encrypt(
+                &xnonce,
+                Payload {
+                    msg: per_blob_dek.as_ref().expose(),
+                    aad: aad.as_slice(),
+                },
+            )
+        })
         .map_err(SessionKeyError::Encrypt)?;
 
     let mut out = [0u8; LCB2_WRAPPED_SESSION_DEK_BYTES];
@@ -152,17 +154,18 @@ pub fn unwrap_session_dek(
         .ok_or(SessionKeyError::Length(encrypted_dek.len()))?;
 
     let aad = build_session_dek_aad(store_id, gen_id, blob_id, total_size_bytes);
-    let cipher = XChaCha20Poly1305::new(gen_kek.as_ref().expose().into());
-    let dek = cipher
-        .decrypt(
-            &XNonce::from(*nonce),
-            Payload {
-                msg: wrapped_dek,
-                aad: aad.as_slice(),
-            },
-        )
-        .map_err(SessionKeyError::CannotOpen)?;
-    Ok(FileKey::new(dek.try_into()?))
+    gen_kek.as_ref().expose_to(|key| {
+        let dek = XChaCha20Poly1305::new(key.into())
+            .decrypt(
+                &XNonce::from(*nonce),
+                Payload {
+                    msg: wrapped_dek,
+                    aad: aad.as_slice(),
+                },
+            )
+            .map_err(SessionKeyError::CannotOpen)?;
+        Ok(FileKey::new(dek.try_into()?))
+    })
 }
 
 /// Serialize a running `sha2::Sha256` into the versioned 106-byte checkpoint format:

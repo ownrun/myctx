@@ -29,6 +29,9 @@ pub enum OpenError {
 pub(crate) struct KeyBytes(SecretKey<32>);
 
 #[nutype(constructor(visibility = private), derive(Debug, AsRef))]
+struct EncryptionKey(SecretKey<32>);
+
+#[nutype(constructor(visibility = private), derive(Debug, AsRef))]
 struct NonceKey(SecretKey<32>);
 
 pub(crate) fn derive_key(
@@ -74,7 +77,7 @@ pub struct LoginPlace<'a> {
 /// a key of its own. So PostgreSQL sees that a save changed nothing, and no random number can be used twice.
 pub struct DatabaseKey {
     id: KeyId,
-    cipher: XChaCha20Poly1305,
+    encryption_key: EncryptionKey,
     nonce_key: NonceKey,
 }
 
@@ -87,14 +90,18 @@ impl fmt::Debug for DatabaseKey {
 impl DatabaseKey {
     /// Only [`SealedKey`](crate::SealedKey) makes and opens keys.
     pub(crate) fn new(key: &KeyBytes) -> Result<Self, InvalidLength> {
-        let derived = Hkdf::<Sha256>::new(None, key.as_ref().expose());
-        let mut id = [0; ID_BYTES];
-        derived.expand(b"myctx:database-key:id", &mut id)?;
-        let encrypt = derive_key(&derived, b"myctx:database-key:encrypt")?;
-        Ok(Self {
-            id: KeyId(id),
-            cipher: XChaCha20Poly1305::new(encrypt.expose().into()),
-            nonce_key: NonceKey::new(derive_key(&derived, b"myctx:database-key:nonce")?),
+        key.as_ref().expose_to(|key| {
+            let derived = Hkdf::<Sha256>::new(None, key);
+            let mut id = [0; ID_BYTES];
+            derived.expand(b"myctx:database-key:id", &mut id)?;
+            Ok(Self {
+                id: KeyId(id),
+                encryption_key: EncryptionKey::new(derive_key(
+                    &derived,
+                    b"myctx:database-key:encrypt",
+                )?),
+                nonce_key: NonceKey::new(derive_key(&derived, b"myctx:database-key:nonce")?),
+            })
         })
     }
 
@@ -160,14 +167,17 @@ impl DatabaseKey {
     fn seal(&self, place: &[u8], data: &[u8]) -> Result<SealedValue, SealError> {
         let nonce = self.nonce(place, data)?;
         let encrypted = self
-            .cipher
-            .encrypt(
-                &XNonce::from(nonce),
-                Payload {
-                    msg: data,
-                    aad: place,
-                },
-            )
+            .encryption_key
+            .as_ref()
+            .expose_to(|key| {
+                XChaCha20Poly1305::new(key.into()).encrypt(
+                    &XNonce::from(nonce),
+                    Payload {
+                        msg: data,
+                        aad: place,
+                    },
+                )
+            })
             .map_err(|_says_nothing| SealError)?;
         SealedValue::from_parts(&self.id.0, &nonce, &encrypted)
             .map_err(|_has_this_format| SealError)
@@ -181,27 +191,36 @@ impl DatabaseKey {
                 server: self.id,
             });
         }
-        self.cipher
-            .decrypt(
-                &XNonce::from(*nonce),
-                Payload {
-                    msg: encrypted,
-                    aad: place,
-                },
-            )
+        self.encryption_key
+            .as_ref()
+            .expose_to(|key| {
+                XChaCha20Poly1305::new(key.into()).decrypt(
+                    &XNonce::from(*nonce),
+                    Payload {
+                        msg: encrypted,
+                        aad: place,
+                    },
+                )
+            })
             .map(SecretBytes::from)
             .map_err(|_wrong| OpenError::Damaged)
     }
 
     fn nonce(&self, place: &[u8], data: &[u8]) -> Result<[u8; NONCE_BYTES], SealError> {
-        let digest: [u8; 32] = Hmac::<Sha256>::new_from_slice(self.nonce_key.as_ref().expose())
-            .map_err(|_any_length_works| SealError)?
-            .chain_update((place.len() as u64).to_be_bytes())
-            .chain_update(place)
-            .chain_update(data)
-            .finalize()
-            .into_bytes()
-            .into();
+        let digest: [u8; 32] = self
+            .nonce_key
+            .as_ref()
+            .expose_to(|key| {
+                Hmac::<Sha256>::new_from_slice(key).map(|mac| {
+                    mac.chain_update((place.len() as u64).to_be_bytes())
+                        .chain_update(place)
+                        .chain_update(data)
+                        .finalize()
+                        .into_bytes()
+                        .into()
+                })
+            })
+            .map_err(|_any_length_works| SealError)?;
         // The first 24 bytes.
         let [nonce @ .., _, _, _, _, _, _, _, _] = digest;
         Ok(nonce)

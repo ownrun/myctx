@@ -25,7 +25,7 @@ use secrecy::ExposeSecret as _;
 
 fn parsed(id: &age::pq::Identity) -> Result<AgeIdentities> {
     Ok(AgeIdentities::parse(
-        id.to_string().expose_secret(),
+        &id.to_string().expose_secret().into(),
         ClassicalKeys::Refused,
     )?)
 }
@@ -94,7 +94,7 @@ async fn open_store(options: &MaintenanceOptions, identities: &str) -> Result<En
     Ok(EncryptedStore::open(
         options.store_name.clone(),
         options.store.clone(),
-        &AgeIdentities::parse(identities, ClassicalKeys::Refused)?,
+        &AgeIdentities::parse(&identities.into(), ClassicalKeys::Refused)?,
     )
     .await?)
 }
@@ -227,7 +227,7 @@ async fn keys_rewrap_roundtrip_check_blocks_wrong_recipient_and_escape_hatch_all
     let id1 = age::pq::Identity::generate();
     let id_unrelated = age::pq::Identity::generate();
     let id1_str = id1.to_string().expose_secret().to_string();
-    let parsed_id1 = AgeIdentities::parse(&id1_str, ClassicalKeys::Refused)?;
+    let parsed_id1 = AgeIdentities::parse(&id1_str.as_str().into(), ClassicalKeys::Refused)?;
 
     let bootstrap = new_s3_store(&mock, &recipient(&id1)?)?;
     let init = run_keys_init_encrypted(&bootstrap, Some(&parsed_id1), false).await?;
@@ -279,7 +279,7 @@ async fn keys_rewrap_roundtrip_check_blocks_wrong_recipient_and_escape_hatch_all
     let out = run_keys_rewrap_encrypted(&cli_bundle, None, &parsed_id1, None, true).await?;
     assert_eq!(out.rewrapped.len(), 1);
     let parsed_unrelated = AgeIdentities::parse(
-        id_unrelated.to_string().expose_secret(),
+        &id_unrelated.to_string().expose_secret().into(),
         ClassicalKeys::Refused,
     )?;
     let inspected = run_keys_inspect(&pinned_boot, 1, &parsed_unrelated).await?;
@@ -299,7 +299,10 @@ async fn keys_rotate_gen_init_honors_min_next_gen_and_rejects_noncanonical_key_n
 
     let id1 = age::pq::Identity::generate();
     let key1 = recipient(&id1)?;
-    let parsed_id1 = AgeIdentities::parse(id1.to_string().expose_secret(), ClassicalKeys::Refused)?;
+    let parsed_id1 = AgeIdentities::parse(
+        &id1.to_string().expose_secret().into(),
+        ClassicalKeys::Refused,
+    )?;
 
     let boot = new_s3_store(&mock, &key1)?;
     let init = run_keys_init_encrypted(&boot, Some(&parsed_id1), false).await?;
@@ -385,7 +388,7 @@ async fn recover_blob_from_s3_streams_verifies_0600_and_refuses_clobber() -> Res
     let id1 = age::pq::Identity::generate();
     let key1 = recipient(&id1)?;
     let id1_str = id1.to_string().expose_secret().to_string();
-    let parsed_id1 = AgeIdentities::parse(&id1_str, ClassicalKeys::Refused)?;
+    let parsed_id1 = AgeIdentities::parse(&id1_str.as_str().into(), ClassicalKeys::Refused)?;
 
     let boot = new_s3_store(&mock, &key1)?;
     let init = run_keys_init_encrypted(&boot, Some(&parsed_id1), false).await?;
@@ -407,7 +410,7 @@ async fn recover_blob_from_s3_streams_verifies_0600_and_refuses_clobber() -> Res
     let out_path = dir.join("recovered-s3.bin");
     let info = run_recover_blob_from_store(
         &bundle,
-        AgeIdentities::parse(&id1_str, ClassicalKeys::Refused)?,
+        AgeIdentities::parse(&id1_str.as_str().into(), ClassicalKeys::Refused)?,
         &RecoverBlobFromStoreOptions {
             blob_id,
             output_path: out_path.clone(),
@@ -427,7 +430,7 @@ async fn recover_blob_from_s3_streams_verifies_0600_and_refuses_clobber() -> Res
     assert!(
         run_recover_blob_from_store(
             &bundle,
-            AgeIdentities::parse(&id1_str, ClassicalKeys::Refused)?,
+            AgeIdentities::parse(&id1_str.as_str().into(), ClassicalKeys::Refused)?,
             &RecoverBlobFromStoreOptions {
                 blob_id,
                 output_path: out_path,
@@ -586,7 +589,7 @@ async fn local_encrypted_recover_blob_from_store_and_local_qualify() -> Result<(
     let id1 = age::pq::Identity::generate();
     let key1 = recipient(&id1)?;
     let id1_str = id1.to_string().expose_secret().to_string();
-    let parsed_id1 = AgeIdentities::parse(&id1_str, ClassicalKeys::Refused)?;
+    let parsed_id1 = AgeIdentities::parse(&id1_str.as_str().into(), ClassicalKeys::Refused)?;
 
     // Pre-init `local-qualify` passes without DB, OAuth, or age identities
     let pre_report = run_local_filesystem_qualification(&enc_dir, true)?;
@@ -622,7 +625,7 @@ async fn local_encrypted_recover_blob_from_store_and_local_qualify() -> Result<(
     let out_path = base.join("recovered-local.bin");
     let info = run_recover_blob_from_store(
         &cli_bundle,
-        AgeIdentities::parse(&id1_str, ClassicalKeys::Refused)?,
+        AgeIdentities::parse(&id1_str.as_str().into(), ClassicalKeys::Refused)?,
         &RecoverBlobFromStoreOptions {
             blob_id,
             output_path: out_path.clone(),
@@ -641,7 +644,7 @@ async fn local_encrypted_recover_blob_from_store_and_local_qualify() -> Result<(
     assert!(
         run_recover_blob_from_store(
             &cli_bundle,
-            AgeIdentities::parse(&id1_str, ClassicalKeys::Refused)?,
+            AgeIdentities::parse(&id1_str.as_str().into(), ClassicalKeys::Refused)?,
             &RecoverBlobFromStoreOptions {
                 blob_id,
                 output_path: out_path,
@@ -655,7 +658,7 @@ async fn local_encrypted_recover_blob_from_store_and_local_qualify() -> Result<(
     fs::remove_file(enc_dir.join(".myctx-store"))?;
     let error = run_recover_blob_from_store(
         &cli_bundle,
-        AgeIdentities::parse(&id1_str, ClassicalKeys::Refused)?,
+        AgeIdentities::parse(&id1_str.as_str().into(), ClassicalKeys::Refused)?,
         &RecoverBlobFromStoreOptions {
             blob_id,
             output_path: base.join("not-recovered.bin"),
@@ -748,7 +751,7 @@ async fn auto_fallback_on_501_supports_b2_lifecycle_with_head_guards() -> Result
 
     let id1 = age::pq::Identity::generate();
     let id1_str = id1.to_string().expose_secret().to_string();
-    let parsed_id1 = AgeIdentities::parse(&id1_str, ClassicalKeys::Refused)?;
+    let parsed_id1 = AgeIdentities::parse(&id1_str.as_str().into(), ClassicalKeys::Refused)?;
 
     let id2 = age::pq::Identity::generate();
     let id2_str = id2.to_string().expose_secret().to_string();
@@ -768,13 +771,16 @@ async fn auto_fallback_on_501_supports_b2_lifecycle_with_head_guards() -> Result
     let encryption =
         test_encryption_options(init.store_id, &[&init.commitment], &[&recipient(&id2)?]);
     let bundle = s3_store(&mock, encryption)?;
-    let both = AgeIdentities::parse(&format!("{id1_str}\n{id2_str}"), ClassicalKeys::Refused)?;
+    let both = AgeIdentities::parse(
+        &format!("{id1_str}\n{id2_str}").into(),
+        ClassicalKeys::Refused,
+    )?;
     let rewrap = run_keys_rewrap_encrypted(&bundle, None, &both, None, false).await?;
     assert_eq!(rewrap.rewrapped.len(), 1);
     assert_ne!(rewrap.rewrapped[0].old_etag, rewrap.rewrapped[0].new_etag);
 
     // 3. rotate-gen --init-only automatically falls back on 501 and refuses duplicates.
-    let parsed_id2 = AgeIdentities::parse(&id2_str, ClassicalKeys::Refused)?;
+    let parsed_id2 = AgeIdentities::parse(&id2_str.as_str().into(), ClassicalKeys::Refused)?;
     let rot = run_keys_rotate_gen_init_encrypted(&bundle, Some(&parsed_id2)).await?;
     assert_eq!(rot.gen_id, 2);
     assert_eq!(rot.min_next_gen, 3);

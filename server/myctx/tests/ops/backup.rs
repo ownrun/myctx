@@ -39,7 +39,7 @@ async fn a_restored_backup_opens_all_files() -> Result<()> {
         let identity = age::pq::Identity::generate();
         let recipient = identity.to_public().to_string();
         let private = identity.to_string().expose_secret().to_owned();
-        let parsed = AgeIdentities::parse(&private, ClassicalKeys::Refused)?;
+        let parsed = AgeIdentities::parse(&private.as_str().into(), ClassicalKeys::Refused)?;
 
         // An encrypted store with two generation keys, next to a readable one and one in S3.
         let encrypted = format!(
@@ -115,7 +115,7 @@ prefix = "prod"
             ),
         );
         let readable = LocalPlaintextBlobStore::open(dir.join("readable"))?;
-        let identities = AgeIdentities::parse(&private, ClassicalKeys::Refused)?;
+        let identities = AgeIdentities::parse(&private.as_str().into(), ClassicalKeys::Refused)?;
         let store = stores::open_encrypted_store(&load(&toml)?, &identities).await?;
 
         let mut tx = begin_role_tx(&db.admin, "myctx_user", mom).await?;

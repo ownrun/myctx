@@ -118,7 +118,7 @@ async fn each_command_uses_the_key_file_that_was_named() -> Result<()> {
     let loaded = Config::from_toml_for_encrypted_cli_with_env(&config, &name, false, |_| None)?;
     let opened = stores::open_encrypted_store(
         &loaded,
-        &AgeIdentities::parse(&old_text, ClassicalKeys::Refused)?,
+        &AgeIdentities::parse(&old_text.as_str().into(), ClassicalKeys::Refused)?,
     )
     .await?;
     let put = opened

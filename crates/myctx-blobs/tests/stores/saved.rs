@@ -116,7 +116,7 @@ fn generation_key() -> Result<Vec<u8>> {
 
 fn identities() -> Result<AgeIdentities> {
     let key = include_str!("saved/key.txt");
-    Ok(AgeIdentities::parse(key, ClassicalKeys::Refused)?)
+    Ok(AgeIdentities::parse(&key.into(), ClassicalKeys::Refused)?)
 }
 
 fn encryption() -> Result<EncryptionOptions> {

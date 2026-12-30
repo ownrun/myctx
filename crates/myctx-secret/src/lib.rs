@@ -3,8 +3,9 @@
 //! Never knows: What a secret opens, or who asks.
 //!
 //! [`SecretText`], [`SecretBytes`] and [`SecretKey`] hide themselves in `Debug`, have no `Display` and are wiped when
-//! they are dropped. Only [`Secret::expose`] shows what is in them, and nobody wipes a copy that the caller makes of
-//! that. `generate()` makes a random text or key, so that nobody has to do it by hand.
+//! they are dropped. Only [`Secret::expose`] and [`Secret::expose_to`] show what is in them. The second one is for
+//! code that gives the secret to another crate: it wipes the copies that this leaves on the stack, as far as it works
+//! without `unsafe`. `generate()` makes a random text or key, so that nobody has to do it by hand.
 //!
 //! Each secret gets a type of its own around one of them, a `nutype` in the crate that it belongs to.
 
@@ -19,7 +20,7 @@ use rand::Rng as _;
 use secrecy::{ExposeSecret as _, SecretBox};
 use serde::{Deserialize, Deserializer, Serializer};
 use subtle::ConstantTimeEq as _;
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::{Zeroize, Zeroizing, zeroize_stack};
 
 /// It cannot be printed:
 ///
@@ -55,8 +56,28 @@ pub struct KeyLengthError {
 }
 
 impl<T: Zeroize + ?Sized> Secret<T> {
+    /// To compare or send it, for example. Nobody wipes a copy that the caller makes.
     pub fn expose(&self) -> &T {
         self.0.expose_secret()
+    }
+
+    /// Gives the secret to code that passes it to another crate, such as a parser or a cipher. A move in Rust can leave
+    /// a copy on the stack, so this wipes the part of it that `work` used.
+    ///
+    /// Everything with the secret in it must be made and dropped in `work`. If the result has it too, it must wipe
+    /// itself and hold it on the heap, such as a [`SecretKey`].
+    ///
+    /// It is no guarantee. The compiler decides where copies are, 16 KiB is only more than we have measured, and a panic
+    /// skips the wipe.
+    pub fn expose_to<R>(&self, work: impl FnOnce(&T) -> R) -> R {
+        /// Asks not to be inlined, so that [`zeroize_stack`] gets the same part of the stack.
+        #[inline(never)]
+        fn run<T: ?Sized, R>(secret: &T, work: impl FnOnce(&T) -> R) -> R {
+            work(secret)
+        }
+        let result = run(self.expose(), work);
+        zeroize_stack::<{ 16 * 1024 }>();
+        result
     }
 }
 
@@ -233,6 +254,7 @@ mod tests {
         let key = SecretKey::<64>::try_from(vec![42; 64])?;
         assert_eq!(format!("{bytes:?} {key:?}"), "[REDACTED] [REDACTED]");
         assert_eq!(bytes.expose(), [42; 3]);
+        assert_eq!(bytes.expose_to(<[u8]>::len), 3);
         assert_eq!(bytes.clone(), bytes);
         assert_eq!(key.expose(), &[42; 64]);
         Ok(())

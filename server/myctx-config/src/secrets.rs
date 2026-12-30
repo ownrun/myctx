@@ -280,7 +280,7 @@ fn load_identities(
     lookup_var: &impl Fn(&str) -> Option<String>,
 ) -> Result<Option<AgeIdentities>> {
     load_secret(var, lookup_var)?
-        .map(|text| AgeIdentities::parse(text.expose(), classical_keys))
+        .map(|text| AgeIdentities::parse(&text, classical_keys))
         .transpose()
         .with_context(|| {
             let file_var = format!("{var}_FILE");

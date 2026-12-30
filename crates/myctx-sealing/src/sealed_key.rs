@@ -7,7 +7,7 @@ use hkdf::{Hkdf, InvalidLength};
 use hmac::{Hmac, KeyInit as _, Mac as _};
 use jiff::Timestamp;
 use myctx_age_keys::{AgeIdentities, AgePrivateKey, AgeRecipient, AgeRecipientError};
-use myctx_secret::{SecretKey, SecretText, expose_in_json};
+use myctx_secret::{SecretBytes, SecretKey, SecretText, expose_in_json};
 use nutype::nutype;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
@@ -98,7 +98,8 @@ impl SealedKey {
     /// Open it with the server key, and only if a server with this key made it.
     pub fn open(&self, server: &AgeIdentities) -> Result<OpenedKey, SealedKeyError> {
         let made_here = server.private_keys().iter().any(|secret| {
-            proof(secret, &self.sealed).is_ok_and(|mac| mac.verify_slice(&self.proof).is_ok())
+            proof(secret, &self.sealed)
+                .is_ok_and(|proof| proof == SecretBytes::from(self.proof.as_slice()))
         });
         if !made_here {
             return Err(SealedKeyError::OtherServer);
@@ -147,10 +148,9 @@ impl SealedKey {
             recipients,
             key,
         } = serde_json::from_slice(&json).map_err(wrong)?;
-        let bytes = STANDARD
-            .decode(key.as_ref().expose())
-            .ok()
-            .and_then(|bytes| bytes.try_into().ok())
+        let bytes = key
+            .as_ref()
+            .expose_to(|key| STANDARD.decode(key).ok()?.try_into().ok())
             .map(KeyBytes::new)
             .ok_or(SealedKeyError::Damaged(None))?;
         Ok(OpenedKey {
@@ -181,10 +181,10 @@ impl SealedKey {
             version: FORMAT,
             created_at,
             recipients,
-            key: KeyText::new(STANDARD.encode(key.as_ref().expose()).into()),
+            key: KeyText::new(key.as_ref().expose_to(|key| STANDARD.encode(key).into())),
         }
         .encrypt()?;
-        let proof = proof(secret, &sealed)?.finalize().into_bytes().to_vec();
+        let proof = proof(secret, &sealed)?.expose().to_vec();
         let sealed = Self { sealed, proof };
         let opened = sealed.open(server)?;
         Ok((sealed, opened))
@@ -223,12 +223,18 @@ impl Contents {
     }
 }
 
-fn proof(server_key: &AgePrivateKey, sealed: &[u8]) -> Result<Hmac<Sha256>, InvalidLength> {
-    let server_key = Hkdf::<Sha256>::new(None, server_key.as_ref().expose().as_bytes());
-    let key = derive_key(&server_key, b"myctx:database-key:proof")?;
-    Ok(Hmac::<Sha256>::new_from_slice(key.expose())
-        .map_err(|_any_length_works| InvalidLength)?
-        .chain_update(sealed))
+/// A secret, so that comparing it takes the same time for every wrong one of its length.
+fn proof(server_key: &AgePrivateKey, sealed: &[u8]) -> Result<SecretBytes, InvalidLength> {
+    server_key.as_ref().expose_to(|server_key| {
+        let server_key = Hkdf::<Sha256>::new(None, server_key.as_bytes());
+        let key = derive_key(&server_key, b"myctx:database-key:proof")?;
+        let proof = Hmac::<Sha256>::new_from_slice(key.expose())
+            .map_err(|_any_length_works| InvalidLength)?
+            .chain_update(sealed)
+            .finalize()
+            .into_bytes();
+        Ok(proof.as_slice().into())
+    })
 }
 
 #[cfg(test)]
@@ -253,7 +259,7 @@ mod tests {
     fn person() -> Result<Person> {
         let (secret, public) = new_identity()?;
         Ok(Person {
-            opens: AgeIdentities::parse(secret.as_ref().expose(), ClassicalKeys::Refused)?,
+            opens: AgeIdentities::parse(secret.as_ref(), ClassicalKeys::Refused)?,
             public,
         })
     }
@@ -261,7 +267,7 @@ mod tests {
     /// Always the same person for the same number.
     fn fixed_person(number: u8) -> Result<Person> {
         let secret = test_encode_bech32("age-secret-key-pq-", &[number; 32])?.to_ascii_uppercase();
-        let opens = AgeIdentities::parse(&secret, ClassicalKeys::Refused)?;
+        let opens = AgeIdentities::parse(&secret.as_str().into(), ClassicalKeys::Refused)?;
         let public = opens.recipients()?.remove(0);
         Ok(Person { opens, public })
     }
@@ -439,7 +445,7 @@ mod tests {
         ));
         let (one, two) = (new_identity()?.0, new_identity()?.0);
         let both = format!("{}\n{}", one.as_ref().expose(), two.as_ref().expose());
-        let both = AgeIdentities::parse(&both, ClassicalKeys::Refused)?;
+        let both = AgeIdentities::parse(&both.as_str().into(), ClassicalKeys::Refused)?;
         assert!(matches!(
             SealedKey::generate(&both, &recovery.public),
             Err(SealedKeyError::ServerKeys(2))

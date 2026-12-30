@@ -823,7 +823,7 @@ default_scopes = ["context:read", "context:write"]
     fn check_1_needs_a_server_key_for_plugins() -> anyhow::Result<()> {
         let dir = myctx_test_basics::TestTempDir::new("doc-server-key")?;
         let (private, _public) = new_identity()?;
-        let server_key = AgeIdentities::parse(private.as_ref().expose(), ClassicalKeys::Refused)?;
+        let server_key = AgeIdentities::parse(private.as_ref(), ClassicalKeys::Refused)?;
 
         let make_cfg = |enabled: bool, server_key: Option<AgeIdentities>| {
             let toml = format!(
@@ -988,7 +988,7 @@ recipients = ["{pub_rec}"]
                 StoreSecrets {
                     s3: None,
                     identities: Some(AgeIdentities::parse(
-                        id.to_string().expose_secret(),
+                        &id.to_string().expose_secret().into(),
                         ClassicalKeys::Refused,
                     )?),
                 },

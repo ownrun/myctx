@@ -65,8 +65,14 @@ pub async fn s3_files(env: &TestServer) -> Result<()> {
     let pub1 = id1.to_public().to_string();
     let pub2 = id2.to_public().to_string();
     let pub_recovery = recovery_id.to_public().to_string();
-    let keys1 = AgeIdentities::parse(id1.to_string().expose_secret(), ClassicalKeys::Refused)?;
-    let keys2 = AgeIdentities::parse(id2.to_string().expose_secret(), ClassicalKeys::Refused)?;
+    let keys1 = AgeIdentities::parse(
+        &id1.to_string().expose_secret().into(),
+        ClassicalKeys::Refused,
+    )?;
+    let keys2 = AgeIdentities::parse(
+        &id2.to_string().expose_secret().into(),
+        ClassicalKeys::Refused,
+    )?;
     let recovery_raw = recovery_id.to_string().expose_secret().to_string();
 
     let access_key = "AKIAE2EPHASE1KEY";
@@ -106,7 +112,10 @@ recipients = ["{pub1}", "{pub_recovery}"]
             }
         })?;
 
-    let parsed_id1 = AgeIdentities::parse(id1.to_string().expose_secret(), ClassicalKeys::Refused)?;
+    let parsed_id1 = AgeIdentities::parse(
+        &id1.to_string().expose_secret().into(),
+        ClassicalKeys::Refused,
+    )?;
     let setup = stores::key_setup(&bootstrap_bundle);
     let init_outcome = run_keys_init_encrypted(&setup, Some(&parsed_id1), false).await?;
     assert_eq!(init_outcome.gen_id, 1);
@@ -889,7 +898,7 @@ recipients = [{recipients_toml}]
     let rewrap_out = run_keys_rewrap_encrypted(
         &stores::maintenance(&rewrap_bundle)?,
         None,
-        &AgeIdentities::parse(&both_ids, ClassicalKeys::Refused)?,
+        &AgeIdentities::parse(&both_ids.as_str().into(), ClassicalKeys::Refused)?,
         None,
         false,
     )
@@ -1108,7 +1117,7 @@ recipients = [{recipients_toml}]
             input_path: raw_ct_file,
             output_path: recovered_file.clone(),
         },
-        AgeIdentities::parse(&recovery_raw, ClassicalKeys::Refused)?,
+        AgeIdentities::parse(&recovery_raw.as_str().into(), ClassicalKeys::Refused)?,
     )?;
     assert_eq!(recovered_info.plaintext_len, large_len as u64);
     assert_eq!(recovered_info.plaintext_sha256_hex, large_checksum);

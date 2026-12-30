@@ -151,10 +151,12 @@ pub fn derive_lcb2_stream_key(
     per_blob_dek: &FileKey,
     blob_id: BlobId,
 ) -> Result<StreamKey, Lcb2Error> {
-    let hk = Hkdf::<Sha256>::new(Some(blob_id.as_bytes()), per_blob_dek.as_ref().expose());
-    let mut out = vec![0u8; 32];
-    hk.expand(LCB2_STREAM_KEY_INFO, &mut out)?;
-    Ok(StreamKey::new(out.try_into()?))
+    per_blob_dek.as_ref().expose_to(|key| {
+        let hk = Hkdf::<Sha256>::new(Some(blob_id.as_bytes()), key);
+        let mut out = vec![0u8; 32];
+        hk.expand(LCB2_STREAM_KEY_INFO, &mut out)?;
+        Ok(StreamKey::new(out.try_into()?))
+    })
 }
 
 /// Construct the exact 45-byte per-record Associated Data:
@@ -187,16 +189,18 @@ pub fn encrypt_lcb2_record_with_nonce(
     if plaintext.len() > LCB2_CHUNK_BYTES as usize {
         return Err(Lcb2Error::ChunkTooLong(plaintext.len()));
     }
-    let cipher = XChaCha20Poly1305::new(stream_key.as_ref().expose().into());
     let xnonce = XNonce::from(*nonce);
-    let ct = cipher
-        .encrypt(
-            &xnonce,
-            Payload {
-                msg: plaintext,
-                aad: aad.as_slice(),
-            },
-        )
+    let ct = stream_key
+        .as_ref()
+        .expose_to(|key| {
+            XChaCha20Poly1305::new(key.into()).encrypt(
+                &xnonce,
+                Payload {
+                    msg: plaintext,
+                    aad: aad.as_slice(),
+                },
+            )
+        })
         .map_err(Lcb2Error::Encrypt)?;
     let mut out = Vec::with_capacity(LCB2_NONCE_BYTES + ct.len());
     out.extend_from_slice(nonce);
@@ -227,15 +231,17 @@ pub fn decrypt_lcb2_record(
         .filter(|_| allowed.contains(&record.len()))
         .ok_or(Lcb2Error::RecordLength(record.len()))?;
     let nonce = XNonce::from(*nonce);
-    let cipher = XChaCha20Poly1305::new(stream_key.as_ref().expose().into());
-    cipher
-        .decrypt(
-            &nonce,
-            Payload {
-                msg: ct_and_tag,
-                aad: aad.as_slice(),
-            },
-        )
+    stream_key
+        .as_ref()
+        .expose_to(|key| {
+            XChaCha20Poly1305::new(key.into()).decrypt(
+                &nonce,
+                Payload {
+                    msg: ct_and_tag,
+                    aad: aad.as_slice(),
+                },
+            )
+        })
         .map_err(Lcb2Error::DamagedRecord)
 }
 
@@ -370,20 +376,20 @@ pub fn seal_lcb2_footer_with_nonce(
     footer[44..52].copy_from_slice(&plaintext_len.to_be_bytes());
     footer[52..76].copy_from_slice(footer_nonce);
 
-    let mut secret_payload = Zeroizing::new([0u8; 64]);
-    secret_payload[0..32].copy_from_slice(per_blob_dek.as_ref().expose());
-    secret_payload[32..64].copy_from_slice(plaintext_sha256);
-
-    let cipher = XChaCha20Poly1305::new(gen_kek.as_ref().expose().into());
-    let xnonce = XNonce::from(*footer_nonce);
-    let wrapped = cipher
-        .encrypt(
-            &xnonce,
-            Payload {
-                msg: &secret_payload[..],
-                aad: &footer[0..LCB2_FOOTER_AAD_BYTES],
-            },
-        )
+    let wrapped = gen_kek
+        .as_ref()
+        .expose_to(|key| {
+            let mut secret_payload = Zeroizing::new([0u8; 64]);
+            secret_payload[0..32].copy_from_slice(per_blob_dek.as_ref().expose());
+            secret_payload[32..64].copy_from_slice(plaintext_sha256);
+            XChaCha20Poly1305::new(key.into()).encrypt(
+                &XNonce::from(*footer_nonce),
+                Payload {
+                    msg: &secret_payload[..],
+                    aad: &footer[0..LCB2_FOOTER_AAD_BYTES],
+                },
+            )
+        })
         .map_err(Lcb2Error::Encrypt)?;
     footer[76..156].copy_from_slice(&wrapped);
     footer[156..160].copy_from_slice(LCB2_FOOTER_MAGIC);
@@ -445,28 +451,25 @@ where
     }
 
     let gen_kek = lookup_kek(header.gen_id)?;
-    let cipher = XChaCha20Poly1305::new((*gen_kek).as_ref().expose().into());
     let mut footer_nonce = [0u8; LCB2_NONCE_BYTES];
     footer_nonce.copy_from_slice(&footer_bytes[52..76]);
-    let decrypted = Zeroizing::new(
-        cipher
-            .decrypt(
-                &XNonce::from(footer_nonce),
-                Payload {
-                    msg: &footer_bytes[76..156],
-                    aad: &footer_bytes[0..LCB2_FOOTER_AAD_BYTES],
-                },
-            )
-            .map_err(Lcb2Error::DamagedFooter)?,
-    );
-    let per_blob_dek = FileKey::new(
-        decrypted[0..32]
-            .to_vec()
-            .try_into()
-            .map_err(Lcb2Error::KeyLength)?,
-    );
-    let mut plaintext_sha256 = [0u8; 32];
-    plaintext_sha256.copy_from_slice(&decrypted[32..64]);
+    let (per_blob_dek, plaintext_sha256) = (*gen_kek).as_ref().expose_to(|key| {
+        let decrypted = Zeroizing::new(
+            XChaCha20Poly1305::new(key.into())
+                .decrypt(
+                    &XNonce::from(footer_nonce),
+                    Payload {
+                        msg: &footer_bytes[76..156],
+                        aad: &footer_bytes[0..LCB2_FOOTER_AAD_BYTES],
+                    },
+                )
+                .map_err(Lcb2Error::DamagedFooter)?,
+        );
+        let mut plaintext_sha256 = [0u8; 32];
+        plaintext_sha256.copy_from_slice(&decrypted[32..64]);
+        let per_blob_dek = FileKey::new(decrypted[0..32].to_vec().try_into()?);
+        Ok::<_, Lcb2Error>((per_blob_dek, plaintext_sha256))
+    })?;
 
     Ok(AuthenticatedLcb2Footer {
         header,

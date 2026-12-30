@@ -18,8 +18,10 @@ use crate::options::RecipientPolicy;
 fn new_key() -> Result<(AgeIdentities, StoreId, Vec<u8>)> {
     let identity = age::pq::Identity::generate();
     let recipient = AgeRecipient::try_new_pq(identity.to_public().to_string())?;
-    let identities =
-        AgeIdentities::parse(identity.to_string().expose_secret(), ClassicalKeys::Refused)?;
+    let identities = AgeIdentities::parse(
+        &identity.to_string().expose_secret().into(),
+        ClassicalKeys::Refused,
+    )?;
     let store_id = StoreId::now_v7();
     let (envelope, _key, _commitment) = GenKekEnvelope::generate(store_id, 1)?;
     let file = encrypt_gen_kek_envelope(&envelope, &[recipient], RecipientPolicy::PqRequired)?;
