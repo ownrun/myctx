@@ -304,8 +304,8 @@ async fn get_object_slow_drip_bounds_async_read_into_bytes_and_error_body() -> R
         anyhow::bail!("slow-drip into_bytes_bounded must time out");
     };
     assert!(
-        matches!(bytes_err, S3Error::Protocol(ref msg) if msg.contains("timed out")),
-        "expected protocol timeout error, got: {bytes_err:?}"
+        matches!(bytes_err, S3Error::AnswerTimeout(_)),
+        "{bytes_err:?}"
     );
     assert!(
         started.elapsed() < Duration::from_secs(3),

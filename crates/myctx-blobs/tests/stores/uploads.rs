@@ -1,11 +1,12 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use bytes::Bytes;
 use futures_util::{StreamExt as _, stream};
 use http::StatusCode;
 use myctx_age_keys::AgeIdentities;
-use myctx_blobs::options::{RecipientPolicy, S3Credentials};
+use myctx_blobs::options::{RecipientPolicy, S3Credentials, S3StoreOptions};
 use myctx_blobs::uploads::{
     CompletedPart, FinishedUpload, MultipartFraming, PartHash, ResumeUploadError, S3Error,
     SavedUpload, StorePartError,
@@ -41,8 +42,13 @@ impl Uploads {
 
     /// Opens the store again, now only for reading.
     async fn make_read_only(&mut self) -> Result<()> {
+        self.reopen(|options| options.encryption.recipient_policy = RecipientPolicy::LegacyReadOnly)
+            .await
+    }
+
+    async fn reopen(&mut self, change: impl FnOnce(&mut S3StoreOptions)) -> Result<()> {
         let mut options = self.store.options().clone();
-        options.encryption.recipient_policy = RecipientPolicy::LegacyReadOnly;
+        change(&mut options);
         let name = self.store.store_name().clone();
         let store =
             S3EncryptedBlobStore::open(name, options, &self.credentials, &self.identities).await?;
@@ -470,6 +476,35 @@ async fn lost_answer_to_finish_is_settled_by_the_footer() -> Result<()> {
         .await?;
     let absent = uploads.finish(&saved, &parts).await?;
     assert!(matches!(absent, FinishedUpload::Absent));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_footer_that_comes_too_slowly_does_not_end_the_upload() -> Result<()> {
+    let mut uploads = Uploads::open().await?;
+    let contents = payload(100);
+    let mut saved = uploads.start(contents.len()).await?;
+    let parts = uploads.send_all(&mut saved, &contents).await?;
+    let stored = uploads.finish(&saved, &parts).await?;
+    assert!(matches!(stored, FinishedUpload::Stored { .. }));
+
+    let usual = uploads.store.options().connection.request_timeout;
+    uploads
+        .reopen(|options| options.connection.request_timeout = Duration::from_secs(1))
+        .await?;
+    uploads.mock.set_drip_bodies(true);
+    let unchecked = uploads.finish(&saved, &parts).await?;
+    assert!(
+        matches!(&unchecked, FinishedUpload::Unchecked(reason) if reason.contains("did not arrive within")),
+        "{unchecked:?}"
+    );
+
+    uploads.mock.set_drip_bodies(false);
+    uploads
+        .reopen(|options| options.connection.request_timeout = usual)
+        .await?;
+    let stored = uploads.finish(&saved, &parts).await?;
+    assert!(matches!(stored, FinishedUpload::Stored { .. }));
     Ok(())
 }
 
