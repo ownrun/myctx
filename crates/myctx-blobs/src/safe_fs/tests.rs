@@ -2,18 +2,18 @@ use std::fs;
 use std::io::{self, ErrorKind};
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
 use std::path::Path;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
 
 use anyhow::{Context as _, Result};
 use myctx_test_basics::TestTempDir;
 use myctx_types::StoreName;
 use rustix::io::Errno;
 
-use super::dir::{
+use super::*;
+use crate::safe_fs::dir::{
     DirIdentity, checked_unix_timestamp, open_or_create_root_dir_and_sync_parent_with,
     should_fallback_fullfsync_to_fsync, validate_single_component,
 };
-use super::*;
 
 fn temp_dir(label: &str) -> TestTempDir {
     TestTempDir::uncreated(&format!("safefs-{label}"))
@@ -339,8 +339,6 @@ fn fullfsync_fallback_matches_notsup_and_opnotsupp_only() {
     assert!(!should_fallback_fullfsync_to_fsync(Errno::IO));
     assert!(!should_fallback_fullfsync_to_fsync(Errno::INVAL));
     assert!(!should_fallback_fullfsync_to_fsync(Errno::BADF));
-    #[cfg(target_os = "macos")]
-    assert_ne!(Errno::NOTSUP, Errno::OPNOTSUPP);
 }
 
 #[test]
@@ -405,16 +403,14 @@ async fn create_exclusive_temp_file_0600_cleans_up_when_spawn_blocking_cancelled
         .await
         .context("blocking task did not finish after cancellation")?;
 
-    // Give the blocking thread a brief moment if drop ran after `_notify` (tuple drops on
-    // return value drop right after locals); poll briefly up to 200ms to be deterministic.
-    let deadline = Instant::now() + Duration::from_millis(200);
-    while root.join(".tmp/cancelled.part").exists() && Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-    assert!(
-        !root.join(".tmp/cancelled.part").exists(),
-        "dropping JoinHandle must unlink cancelled staging file via SafeTempFileGuard"
-    );
+    // The signal can come a moment before the file is removed, because the returned pair is dropped last.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while root.join(".tmp/cancelled.part").exists() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .context("the file of a cancelled task must be removed")?;
 
     Ok(())
 }

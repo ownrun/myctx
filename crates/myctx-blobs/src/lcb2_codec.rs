@@ -662,6 +662,7 @@ mod tests {
 
     use anyhow::Result;
     use myctx_types::blob::LCB2_CHUNK_BYTES;
+    use rstest::rstest;
 
     use super::*;
     use crate::crypto::lcb2::Lcb2Error;
@@ -774,6 +775,35 @@ mod tests {
         let mut out = Vec::new();
         assert!(stream.reader.read_to_end(&mut out).await.is_err());
 
+        Ok(())
+    }
+
+    #[rstest]
+    #[case::no_block(0)]
+    #[case::one_of_three(1)]
+    #[case::two_of_three(2)]
+    #[tokio::test]
+    async fn a_stream_that_ends_before_its_last_block_is_refused(
+        #[case] blocks: usize,
+    ) -> Result<()> {
+        let store_id = StoreId::now_v7();
+        let kek = Arc::new(GenerationKey::generate());
+        let runtime = make_runtime(store_id, 1, &kek)?;
+        let blob_id = BlobId::now_v7();
+        let chunk = LCB2_CHUNK_BYTES as usize;
+        let plaintext = vec![7u8; 2 * chunk + 17];
+        let (mut ct, _) = encrypt_lcb2_bytes(&plaintext, store_id, 1, &kek, blob_id)?;
+        let end = ct.len() - LCB2_FOOTER_BYTES as usize;
+        let footer = open_lcb2_footer(&ct[end..], &runtime, blob_id)?;
+        let plan = plan_lcb2_range(plaintext.len() as u64, 0, None)?;
+        ct.truncate(blocks * LCB2_FULL_RECORD_BYTES as usize);
+
+        let mut stream =
+            build_lcb2_decrypt_stream(Box::pin(Cursor::new(ct)), blob_id, footer, plan).await?;
+        let mut out = Vec::new();
+        let read = stream.reader.read_to_end(&mut out).await;
+        assert!(matches!(read, Err(error) if error.kind() == ErrorKind::UnexpectedEof));
+        assert_eq!(out.len(), blocks * chunk);
         Ok(())
     }
 
