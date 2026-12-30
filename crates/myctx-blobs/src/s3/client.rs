@@ -812,7 +812,7 @@ impl S3Client {
                     tracing::warn!(
                         attempt,
                         delay_ms = delay.as_millis() as u64,
-                        error = %err,
+                        error = %format!("{:#}", anyhow::Error::from(err)),
                         "transient S3 error; retrying with backoff"
                     );
                     tokio::time::sleep(delay).await;

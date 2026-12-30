@@ -4,6 +4,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use anyhow::Context as _;
 use myctx_age_keys::AgeIdentities;
 use myctx_types::blob::{
     BlobError, BlobMeta, BlobPutResult, BlobRef, BoxFuture, LCB2_FOOTER_BYTES,
@@ -226,7 +227,7 @@ impl LocalEncryptedBlobStore {
             tmp_dir.create_exclusive_temp_file_0600(part_name_open)
         })
         .await
-        .map_err(|e| BlobError::Internal(anyhow::anyhow!("create staging file task failed: {e}")))?
+        .context("create staging file task failed")?
         .map_err(BlobError::Io)?;
 
         let mut async_file = tokio::fs::File::from_std(std_part_file);
@@ -257,7 +258,7 @@ impl LocalEncryptedBlobStore {
             Ok::<(), std::io::Error>(())
         })
         .await
-        .map_err(|e| BlobError::Internal(anyhow::anyhow!("sync staging file task failed: {e}")))?
+        .context("sync staging file task failed")?
         .map_err(BlobError::Io)?;
 
         // Ensure shard directories + concurrent shard durability barrier + atomic no-replace publish.
@@ -298,7 +299,7 @@ impl LocalEncryptedBlobStore {
             Ok(())
         })
         .await
-        .map_err(|e| BlobError::Internal(anyhow::anyhow!("publish blob task failed: {e}")))??;
+        .context("publish blob task failed")??;
 
         tmp_guard.disarm();
 
@@ -386,7 +387,7 @@ impl LocalEncryptedBlobStore {
             Ok((file, footer, total_ct_len, modified_at))
         })
         .await
-        .map_err(|e| BlobError::Internal(anyhow::anyhow!("open blob task failed: {e}")))?
+        .context("open blob task failed")?
     }
 
     /// Verify a single local encrypted `LCB2` blob's 160-byte EOF footer (and optionally every
@@ -498,7 +499,7 @@ impl BlobStore for LocalEncryptedBlobStore {
                     },
                 )
                 .await
-                .map_err(|e| BlobError::Internal(anyhow::anyhow!("read blob task failed: {e}")))?;
+                .context("read blob task failed")?;
             }
 
             let mut async_file = tokio::fs::File::from_std(std_file);
@@ -538,7 +539,7 @@ impl BlobStore for LocalEncryptedBlobStore {
                 delete_local_encrypted_blob_sync(&blobs_dir, blob_id)
             })
             .await
-            .map_err(|e| BlobError::Internal(anyhow::anyhow!("delete blob task failed: {e}")))?
+            .context("delete blob task failed")?
         })
     }
 }

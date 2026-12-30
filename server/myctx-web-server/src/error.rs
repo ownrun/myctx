@@ -157,18 +157,26 @@ mod tests {
 
         // With a single subscriber, a parallel test that logs first can disable the log line.
         let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::new());
-        for respond in [
+        let responses = [
             HttpError::into_response as fn(ServiceError) -> Response,
             |err: ServiceError| UploadError::App(err).into_response(),
             crate::http::app_error_response,
-        ] {
+        ];
+        for (respond, on_a_stream) in responses
+            .into_iter()
+            .flat_map(|respond| [(respond, false), (respond, true)])
+        {
             let (mut logs, writer) = std::io::pipe()?;
             let subscriber = tracing_subscriber::fmt()
                 .with_ansi(false)
                 .with_writer(std::sync::Arc::new(writer))
                 .finish();
-            let err =
-                ServiceError::Internal(anyhow::anyhow!("disk 7 offline").context("blob write"));
+            let cause = || anyhow::anyhow!("disk 7 offline").context("blob write");
+            let err = if on_a_stream {
+                ServiceError::Io(std::io::Error::other(cause()))
+            } else {
+                ServiceError::Internal(cause())
+            };
             let resp = tracing::subscriber::with_default(subscriber, || respond(err));
             assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
             let mut logged = String::new();

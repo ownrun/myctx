@@ -367,7 +367,7 @@ pub enum FinishedUpload {
     /// There is an object, but it is not this file. It stays in S3.
     Damaged(String),
     /// S3 no longer knows the upload, and the object could not be checked now.
-    Unchecked(String),
+    Unchecked(S3Error),
     /// S3 refused for good.
     Rejected(S3Error),
     /// The object may exist. Try again.
@@ -488,7 +488,7 @@ impl PartUpload {
                     "S3 416 Range Not Satisfiable on EOF footer fetch: {message}"
                 ));
             }
-            Err(err) => return FinishedUpload::Unchecked(err.to_string()),
+            Err(err) => return FinishedUpload::Unchecked(err),
         };
 
         let Some(cr) = resp.content_range else {
@@ -515,7 +515,7 @@ impl PartUpload {
         let footer_bytes = match resp.into_bytes_bounded(LCB2_FOOTER_BYTES as usize).await {
             Ok(b) => b,
             Err(e @ (S3Error::Transport(_) | S3Error::AnswerTimeout(_))) => {
-                return FinishedUpload::Unchecked(e.to_string());
+                return FinishedUpload::Unchecked(e);
             }
             Err(e) => return FinishedUpload::Damaged(e.to_string()),
         };

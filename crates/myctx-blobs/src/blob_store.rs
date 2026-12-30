@@ -5,6 +5,7 @@ use std::pin::Pin;
 use std::task::Poll;
 use std::time::{Duration, SystemTime};
 
+use anyhow::Context as _;
 use myctx_types::Sha256Hex;
 use myctx_types::blob::{
     BlobDeleteBatchResult, BlobEntry, BlobError, BlobListEntry, BlobListPage, BlobMeta,
@@ -374,9 +375,8 @@ impl BlobStore for LocalPlaintextBlobStore {
             }
 
             let digest = hasher.finalize();
-            let sha_validated = Sha256Hex::try_new(encode_hex_lower(&digest)).map_err(|e| {
-                BlobError::Internal(anyhow::anyhow!("invalid computed sha256 hex: {e}"))
-            })?;
+            let sha_validated = Sha256Hex::try_new(encode_hex_lower(&digest))
+                .context("invalid computed sha256 hex")?;
             let blob_ref = BlobRef::LocalSha256(sha_validated.clone());
             let final_path = self.blob_path(sha_validated.as_str())?;
 
@@ -521,10 +521,8 @@ impl BlobStore for LocalPlaintextBlobStore {
         let blob_ref = blob_ref.clone();
         let expected_sha256 = expected_sha256.map(str::to_string);
         Box::pin(async move {
-            let expected =
-                Sha256Hex::try_new(Self::extract_local_sha256(&blob_ref)?).map_err(|e| {
-                    BlobError::Internal(anyhow::anyhow!("invalid local blob digest: {e}"))
-                })?;
+            let expected = Sha256Hex::try_new(Self::extract_local_sha256(&blob_ref)?)
+                .context("invalid local blob digest")?;
             let mut stream = self
                 .open_range(
                     &blob_ref,
@@ -607,7 +605,7 @@ impl BlobStoreGc for LocalPlaintextBlobStore {
                 scan_blobs_sync(&sha_root, cursor.as_deref(), limit.saturating_add(1))
             })
             .await
-            .map_err(|e| BlobError::Internal(anyhow::anyhow!("blob scan task failed: {e}")))??;
+            .context("blob scan task failed")??;
             let has_more = blobs.len() > limit;
             blobs.truncate(limit);
             let last_hex = blobs.last().map(|b| b.sha256_hex.to_string());
@@ -642,7 +640,9 @@ impl BlobStoreGc for LocalPlaintextBlobStore {
                 match self.delete_unchanged(&blob).await {
                     Ok(true) => out.deleted.push(blob.blob_ref),
                     Ok(false) => {}
-                    Err(err) => out.failed.push((blob.blob_ref, err.to_string())),
+                    Err(err) => out
+                        .failed
+                        .push((blob.blob_ref, format!("{:#}", anyhow::Error::from(err)))),
                 }
             }
             Ok(out)
@@ -697,7 +697,7 @@ async fn ensure_shard_dirs_async(level1: &Path, level2: &Path) -> Result<(), Blo
         })
     })
     .await
-    .map_err(|e| BlobError::Internal(anyhow::anyhow!("shard dir task failed: {e}")))?
+    .context("shard dir task failed")?
     .map_err(BlobError::Io)
 }
 
@@ -707,7 +707,7 @@ async fn sync_dir_async(dir: PathBuf) -> Result<(), BlobError> {
         f.sync_all()
     })
     .await
-    .map_err(|e| BlobError::Internal(anyhow::anyhow!("dir fsync task failed: {e}")))?
+    .context("dir fsync task failed")?
     .map_err(BlobError::Io)
 }
 
@@ -881,7 +881,6 @@ pub fn encode_hex_lower(bytes: &[u8]) -> String {
 mod tests {
     use std::io::Cursor;
 
-    use anyhow::Context as _;
     use myctx_test_basics::TestTempDir;
 
     use super::*;
@@ -891,6 +890,30 @@ mod tests {
     }
 
     /// The program can end at any moment, and a copy in `.tmp` would then be lost. So a new one is never moved.
+    #[tokio::test]
+    async fn a_failed_delete_says_why() -> anyhow::Result<()> {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let root = temp_root("failed-delete");
+        let store = LocalPlaintextBlobStore::open(root.path().to_path_buf())?;
+        let blob_ref = store
+            .put(Box::pin(Cursor::new(b"scan".to_vec())), 1024)
+            .await?
+            .blob_ref;
+        let listed = store.list_page(None, 10).await?.entries;
+        let file = store.blob_path(LocalPlaintextBlobStore::extract_local_sha256(&blob_ref)?)?;
+        let folder = file.parent().context("shard folder")?;
+        fs::set_permissions(folder, fs::Permissions::from_mode(0o500))?;
+        let done = store.delete_batch(&listed).await?;
+        fs::set_permissions(folder, fs::Permissions::from_mode(0o700))?;
+        let denied = std::io::Error::from(rustix::io::Errno::ACCESS).to_string();
+        assert!(
+            matches!(&done.failed[..], [(_, reason)] if reason.contains(&denied)),
+            "{done:?}"
+        );
+        Ok(())
+    }
+
     #[tokio::test]
     async fn a_new_copy_stays_in_its_place() -> anyhow::Result<()> {
         let root = temp_root("new-copy");

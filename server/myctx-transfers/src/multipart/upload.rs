@@ -409,14 +409,6 @@ impl FileTransfers {
         let stored = match part.store(prefix, rest, extend_lease).await {
             Ok(stored) => stored,
             Err(err) => {
-                if let StorePartError::Storage(s3_err) = &err {
-                    tracing::warn!(
-                        upload_id = %upload_id,
-                        part_number,
-                        error = %s3_err,
-                        "S3 UploadPart failed; releasing fenced lease for client retry"
-                    );
-                }
                 self.release_fenced_lease(upload_id, attempt_id, lease_epoch)
                     .await;
                 lease_guard.disarm();
@@ -430,23 +422,21 @@ impl FileTransfers {
                     )
                     .into(),
                     StorePartError::Internal(err) => ServiceError::Internal(err).into(),
-                    StorePartError::StorageStopped(Some(s3_err)) => {
-                        tracing::warn!(
-                            upload_id = %upload_id,
-                            part_number,
-                            http_status = s3_err.http_status(),
-                            retryable = s3_err.is_retryable(),
-                            "S3 UploadPart failed mid-stream; client must retry"
-                        );
-                        storage_part_error(s3_err.is_no_such_upload())
-                    }
                     StorePartError::StorageStopped(None) => ServiceError::Unavailable(
                         "Object storage closed connection during part upload; please retry."
                             .to_string(),
                     )
                     .into(),
-                    StorePartError::Storage(s3_err) => {
-                        storage_part_error(s3_err.is_no_such_upload())
+                    StorePartError::StorageStopped(Some(s3_err))
+                    | StorePartError::Storage(s3_err) => {
+                        let upload_is_gone = s3_err.is_no_such_upload();
+                        tracing::warn!(
+                            upload_id = %upload_id,
+                            part_number,
+                            error = %format!("{:#}", anyhow::Error::from(s3_err)),
+                            "S3 UploadPart failed; client must retry"
+                        );
+                        storage_part_error(upload_is_gone)
                     }
                 });
             }
