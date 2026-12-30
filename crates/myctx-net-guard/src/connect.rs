@@ -7,7 +7,7 @@ use futures_util::stream::FuturesUnordered;
 use reqwest::redirect::Policy;
 use reqwest::{Client, ClientBuilder, Url};
 use tokio::net::TcpStream;
-use tokio::time::{sleep, timeout};
+use tokio::time::timeout;
 
 use crate::resolve::resolve_allowed;
 use crate::{Host, HostName, Port};
@@ -59,8 +59,8 @@ pub async fn connect_tcp(
     .map_err(|_elapsed| ConnectError::TimedOut(host.clone()))?
 }
 
-/// Each address starts a moment after the one before it, so that one that never answers does not use up all the time. If
-/// all fail, the error is the last one.
+/// The next address starts when one fails, or after a moment without an answer, so that one that never answers does not
+/// use up all the time. If all fail, the error is the last one.
 async fn first_to_connect<T, F>(
     addrs: Vec<SocketAddr>,
     connect: impl Fn(SocketAddr) -> F,
@@ -68,23 +68,18 @@ async fn first_to_connect<T, F>(
 where
     F: Future<Output = io::Result<T>>,
 {
-    let connect = &connect;
-    let mut attempts: FuturesUnordered<_> = addrs
-        .into_iter()
-        .zip(0u32..)
-        .map(|(addr, before)| async move {
-            sleep(NEXT_ADDRESS_AFTER * before).await;
-            connect(addr).await
-        })
-        .collect();
+    let mut waiting = addrs.into_iter();
+    let mut attempts = FuturesUnordered::new();
     let mut failed = io::ErrorKind::AddrNotAvailable.into();
-    while let Some(attempt) = attempts.next().await {
-        match attempt {
-            Ok(connected) => return Ok(connected),
-            Err(error) => failed = error,
+    loop {
+        attempts.extend(waiting.next().map(&connect));
+        match timeout(NEXT_ADDRESS_AFTER, attempts.next()).await {
+            Ok(Some(Ok(connected))) => return Ok(connected),
+            Ok(Some(Err(error))) => failed = error,
+            Ok(None) => return Err(failed),
+            Err(_elapsed) => {}
         }
     }
-    Err(failed)
 }
 
 /// For a client of the server of `url`, which a person entered. It connects only to the checked addresses, follows no
@@ -219,12 +214,14 @@ mod tests {
         Ok(())
     }
 
-    /// Address 0 never answers, 1 and 3 connect, and 2 refuses.
+    /// Address 0 never answers, 1 and 3 connect, 2 refuses, and 4 is unreachable.
     #[rstest]
     #[case::first_never_answers(&[0, 1], Ok(1), 1)]
-    #[case::first_fails(&[2, 1], Ok(1), 1)]
+    #[case::two_never_answer(&[0, 0, 1], Ok(1), 2)]
+    #[case::first_fails(&[2, 1], Ok(1), 0)]
+    #[case::second_fails(&[0, 2, 1], Ok(1), 1)]
     #[case::first_wins(&[1, 3], Ok(1), 0)]
-    #[case::all_fail(&[2, 2], Err(io::ErrorKind::ConnectionRefused), 1)]
+    #[case::all_fail(&[2, 4], Err(io::ErrorKind::HostUnreachable), 0)]
     #[case::none(&[], Err(io::ErrorKind::AddrNotAvailable), 0)]
     #[tokio::test(start_paused = true)]
     async fn the_next_address_gets_its_turn(
@@ -239,12 +236,16 @@ mod tests {
                 "192.0.2.0:993" => std::future::pending().await,
                 "192.0.2.1:993" => Ok(1),
                 "192.0.2.2:993" => Err(io::ErrorKind::ConnectionRefused.into()),
+                "192.0.2.4:993" => Err(io::ErrorKind::HostUnreachable.into()),
                 _ => Ok(3),
             }
         })
         .await;
         assert_eq!(connected.map_err(|error| error.kind()), expected);
-        assert_eq!(start.elapsed().as_millis() / 300, waits.into());
+        assert_eq!(
+            start.elapsed().as_millis() / NEXT_ADDRESS_AFTER.as_millis(),
+            waits.into()
+        );
     }
 
     #[tokio::test]
