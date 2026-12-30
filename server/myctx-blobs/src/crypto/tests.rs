@@ -6,7 +6,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use myctx_age_keys::{AgeIdentities, AgeRecipient, ClassicalKeys};
 use myctx_test_basics::{test_classical_age_recipient, test_encode_bech32};
-use myctx_types::blob::{LCB2_FULL_RECORD_BYTES, lcb2_ciphertext_len};
+use myctx_types::blob::{LCB2_FULL_RECORD_BYTES, MAX_STORE_RECIPIENTS, lcb2_ciphertext_len};
 use myctx_types::{BlobId, StoreId};
 use rstest::rstest;
 use secrecy::ExposeSecret as _;
@@ -107,6 +107,18 @@ fn commitment_matches_domain_separated_preimage() -> Result<()> {
         &generation_key(gen_kek)?,
         &commitment
     )?);
+    Ok(())
+}
+
+/// Nothing checks the length when a key file is written, and a longer one cannot be read.
+#[test]
+fn a_key_file_for_all_allowed_recipients_can_be_read() -> Result<()> {
+    let recipients = (0..MAX_STORE_RECIPIENTS)
+        .map(|_| AgeRecipient::try_new(age::pq::Identity::generate().to_public().to_string()))
+        .collect::<Result<Vec<_>, _>>()?;
+    let (envelope, _key, _commitment) = GenKekEnvelope::generate(test_store_id(), u32::MAX)?;
+    let file = encrypt_gen_kek_envelope(&envelope, &recipients, RecipientPolicy::PqRequired)?;
+    assert!(file.len() <= MAX_GEN_ENVELOPE_BYTES, "{}", file.len());
     Ok(())
 }
 

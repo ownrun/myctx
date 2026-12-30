@@ -9,7 +9,9 @@ use secrecy::ExposeSecret as _;
 
 use super::*;
 use crate::crypto::{GenKekEnvelope, encrypt_gen_kek_envelope};
-use crate::encrypted_store::{EnvelopeVersion, KeyEnvelopeBackend as _, ListedGenerations};
+use crate::encrypted_store::{
+    EnvelopeVersion, KeyEnvelopeBackend as _, KeyStoreError, ListedGenerations,
+};
 use crate::options::RecipientPolicy;
 
 /// The key file of generation 1 for a new store, and who can open it.
@@ -60,12 +62,20 @@ async fn only_one_command_replaces_a_key() -> Result<()> {
         open_local_key_envelope_backend_for_maintenance(root.path(), &store_name, store_id)?;
     let first = backend.read_envelope(1).await?;
     let other_version = EnvelopeVersion::LocalSha256("0".repeat(64));
-    assert!(
+    assert!(matches!(
         backend
             .replace_envelope_cas(1, &other_version, &first.bytes)
-            .await
-            .is_err()
-    );
+            .await,
+        Err(KeyStoreError::Changed(_))
+    ));
+    assert!(matches!(
+        backend.create_envelope_exclusive(1, &first.bytes).await,
+        Err(KeyStoreError::Exists(_))
+    ));
+    assert!(matches!(
+        backend.read_envelope(2).await,
+        Err(KeyStoreError::Missing(_))
+    ));
 
     // They all have read the same key.
     let keys: Vec<Vec<u8>> = (0..16).map(|n| vec![n; 4096]).collect();
@@ -77,6 +87,12 @@ async fn only_one_command_replaces_a_key() -> Result<()> {
     let replaced: Vec<_> = results.iter().flatten().collect();
     let current = backend.read_envelope(1).await?;
     assert_eq!(replaced, [&current.version]);
+    assert!(
+        results
+            .iter()
+            .flat_map(|result| result.as_ref().err())
+            .all(|err| { matches!(err, KeyStoreError::Busy { .. } | KeyStoreError::Changed(_)) })
+    );
 
     // A command was stopped halfway.
     let left = root.join("keys/.gen-1.age.rewrap");
@@ -86,6 +102,10 @@ async fn only_one_command_replaces_a_key() -> Result<()> {
         .await
         .err()
         .context("replaced a key that another command is replacing")?;
+    assert!(matches!(
+        &refused,
+        KeyStoreError::Busy { gen_id: 1, lock } if *lock == left
+    ));
     assert!(refused.to_string().contains(".gen-1.age.rewrap"));
     assert!(left.exists());
     assert_eq!(backend.read_envelope(1).await?.version, current.version);

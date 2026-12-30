@@ -1,21 +1,24 @@
 use std::collections::HashSet;
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use anyhow::{Context as _, Result};
+use anyhow::Result;
 use bytes::Bytes;
 use myctx_age_keys::AgeIdentities;
 use myctx_types::blob::{BlobError, BlobMeta, BlobPutResult, BlobRef, BoxFuture};
 use myctx_types::{BlobId, StoreId, StoreName};
 use tokio::io::AsyncRead;
+use tokio::task::JoinError;
 
 use crate::blob_store::{BlobRangeStream, BlobStore};
 use crate::crypto::{GenerationKey, MAX_GEN_ENVELOPE_BYTES, StoreKeyRuntime};
 use crate::lcb2_codec::VerifiedBlobReport;
 use crate::local_encrypted_store::LocalEncryptedBlobStore;
 use crate::options::{EncryptedStoreOptions, EncryptionOptions, RecipientPolicy, S3Connection};
-use crate::s3::{PutCondition, S3Client};
+use crate::s3::{PutCondition, S3Client, S3Error};
 use crate::s3_store::S3EncryptedBlobStore;
+use crate::safe_fs::DirError;
 
 /// Maximum pagination iterations when listing `keys/gen-*.age` envelopes in S3.
 const MAX_KEY_LIST_PAGES: usize = 1000;
@@ -58,6 +61,40 @@ pub struct ListedGenerations {
     pub non_canonical: Vec<String>,
 }
 
+/// Why the key files of a store cannot be listed, read or written. The text is the location of the key,
+/// as in [`KeyEnvelopeBackend::envelope_location`].
+#[derive(Debug, thiserror::Error)]
+pub enum KeyStoreError {
+    #[error("key {0} not found")]
+    Missing(String),
+    #[error("key {0} already exists (refusing to overwrite it)")]
+    Exists(String),
+    #[error("key {0} has changed since it was read (refusing to overwrite it)")]
+    Changed(String),
+    /// A store in S3 did not send the version with the key.
+    #[error("the version of the present key {0} is unknown, so it cannot be replaced safely")]
+    UnknownVersion(String),
+    #[error(
+        "another command is replacing generation {gen_id}, or one stopped halfway. The current key \
+         has not changed. If no command is running, delete {} and try again",
+        lock.display()
+    )]
+    Busy { gen_id: u32, lock: PathBuf },
+    #[error("the list of keys at {0} does not end or misses a page")]
+    BrokenList(String),
+    #[error("failed {action} {location}")]
+    S3 {
+        action: &'static str,
+        location: String,
+        #[source]
+        source: S3Error,
+    },
+    #[error(transparent)]
+    Dir(#[from] DirError),
+    #[error("the task that reads or writes the key failed")]
+    Task(#[from] JoinError),
+}
+
 /// Narrow backend abstraction for Tier 1 `keys/gen-<N>.age` envelope storage (RFC 0008 Section 4.2).
 ///
 /// All cryptographic policy (`pq-required`, recipient validation, KEK generation, commitment
@@ -66,17 +103,18 @@ pub struct ListedGenerations {
 pub trait KeyEnvelopeBackend: Send + Sync {
     /// List canonical `gen-<N>.age` generation IDs and any non-canonical `gen-*.age` filenames
     /// present in `keys/`, sorted ascending.
-    fn list_generations(&self) -> BoxFuture<'_, Result<ListedGenerations>>;
+    fn list_generations(&self) -> BoxFuture<'_, Result<ListedGenerations, KeyStoreError>>;
 
     /// Read `keys/gen-<gen_id>.age` bounded to [`MAX_GEN_ENVELOPE_BYTES`] with its version token.
-    fn read_envelope(&self, gen_id: u32) -> BoxFuture<'_, Result<VersionedEnvelope>>;
+    fn read_envelope(&self, gen_id: u32)
+    -> BoxFuture<'_, Result<VersionedEnvelope, KeyStoreError>>;
 
     /// Atomically create a new `keys/gen-<gen_id>.age` failing closed if it already exists.
     fn create_envelope_exclusive(
         &self,
         gen_id: u32,
         bytes: &[u8],
-    ) -> BoxFuture<'_, Result<EnvelopeVersion>>;
+    ) -> BoxFuture<'_, Result<EnvelopeVersion, KeyStoreError>>;
 
     /// Atomically replace `keys/gen-<gen_id>.age` iff its current version matches `expected`.
     fn replace_envelope_cas(
@@ -84,7 +122,7 @@ pub trait KeyEnvelopeBackend: Send + Sync {
         gen_id: u32,
         expected: &EnvelopeVersion,
         bytes: &[u8],
-    ) -> BoxFuture<'_, Result<EnvelopeVersion>>;
+    ) -> BoxFuture<'_, Result<EnvelopeVersion, KeyStoreError>>;
 
     /// Human-readable location string for diagnostics (e.g. `s3://bucket/prefix/keys/gen-1.age`
     /// or `/var/lib/myctx/blobs-encrypted/keys/gen-1.age`).
@@ -186,11 +224,20 @@ impl S3KeyEnvelopeBackend {
     }
 }
 
+fn failed(action: &'static str, location: &str) -> impl FnOnce(S3Error) -> KeyStoreError {
+    move |source| KeyStoreError::S3 {
+        action,
+        location: location.to_owned(),
+        source,
+    }
+}
+
 impl KeyEnvelopeBackend for S3KeyEnvelopeBackend {
-    fn list_generations(&self) -> BoxFuture<'_, Result<ListedGenerations>> {
+    fn list_generations(&self) -> BoxFuture<'_, Result<ListedGenerations, KeyStoreError>> {
         Box::pin(async move {
             let keys_dir = self.connection.prefix.join_key("keys");
             let prefix = format!("{keys_dir}/");
+            let location = format!("s3://{}/{prefix}", self.connection.bucket);
             let mut canonical = Vec::new();
             let mut non_canonical = Vec::new();
             let mut cursor: Option<String> = None;
@@ -200,39 +247,25 @@ impl KeyEnvelopeBackend for S3KeyEnvelopeBackend {
             loop {
                 pages += 1;
                 if pages > MAX_KEY_LIST_PAGES {
-                    anyhow::bail!(
-                        "S3 ListObjectsV2 on s3://{}/{prefix} exceeded {MAX_KEY_LIST_PAGES} pages",
-                        self.connection.bucket
-                    );
+                    return Err(KeyStoreError::BrokenList(location));
                 }
                 let page = self
                     .client
                     .list_objects_v2(&prefix, cursor.as_deref(), 1000)
                     .await
-                    .with_context(|| {
-                        format!(
-                            "failed listing generation envelopes at s3://{}/{prefix}",
-                            self.connection.bucket
-                        )
-                    })?;
+                    .map_err(failed("listing the keys at", &location))?;
                 page.objects.into_iter().for_each(|obj| {
                     if let Some(rel) = obj.key.strip_prefix(&prefix) {
                         classify_gen_envelope_filename(rel, &mut canonical, &mut non_canonical);
                     }
                 });
                 if page.is_truncated {
-                    let Some(next) = page.next_continuation_token else {
-                        anyhow::bail!(
-                            "S3 ListObjectsV2 on s3://{}/{prefix} returned IsTruncated=true without NextContinuationToken",
-                            self.connection.bucket
-                        );
+                    let next = page
+                        .next_continuation_token
+                        .filter(|next| !next.is_empty() && seen_tokens.insert(next.clone()));
+                    let Some(next) = next else {
+                        return Err(KeyStoreError::BrokenList(location));
                     };
-                    if next.is_empty() || !seen_tokens.insert(next.clone()) {
-                        anyhow::bail!(
-                            "S3 ListObjectsV2 on s3://{}/{prefix} returned empty or duplicate continuation token",
-                            self.connection.bucket
-                        );
-                    }
                     cursor = Some(next);
                 } else {
                     break;
@@ -250,29 +283,22 @@ impl KeyEnvelopeBackend for S3KeyEnvelopeBackend {
         })
     }
 
-    fn read_envelope(&self, gen_id: u32) -> BoxFuture<'_, Result<VersionedEnvelope>> {
+    fn read_envelope(
+        &self,
+        gen_id: u32,
+    ) -> BoxFuture<'_, Result<VersionedEnvelope, KeyStoreError>> {
         Box::pin(async move {
             let key = self.connection.gen_key_object_key(gen_id);
-            let resp = self
-                .client
-                .get_object(&key, None, None)
-                .await
-                .with_context(|| {
-                    format!(
-                        "failed fetching generation {gen_id} KEK envelope at s3://{}/{key}",
-                        self.connection.bucket
-                    )
-                })?;
+            let location = self.envelope_location(gen_id);
+            let resp = match self.client.get_object(&key, None, None).await {
+                Err(S3Error::NotFound { .. }) => return Err(KeyStoreError::Missing(location)),
+                resp => resp.map_err(failed("reading", &location))?,
+            };
             let etag = resp.etag.clone();
             let bytes = resp
                 .into_bytes_bounded(MAX_GEN_ENVELOPE_BYTES)
                 .await
-                .with_context(|| {
-                    format!(
-                        "failed reading generation {gen_id} KEK envelope s3://{}/{key}",
-                        self.connection.bucket
-                    )
-                })?;
+                .map_err(failed("reading", &location))?;
             Ok(VersionedEnvelope {
                 gen_id,
                 bytes: bytes.to_vec(),
@@ -285,10 +311,11 @@ impl KeyEnvelopeBackend for S3KeyEnvelopeBackend {
         &self,
         gen_id: u32,
         bytes: &[u8],
-    ) -> BoxFuture<'_, Result<EnvelopeVersion>> {
+    ) -> BoxFuture<'_, Result<EnvelopeVersion, KeyStoreError>> {
         let payload = Bytes::copy_from_slice(bytes);
         Box::pin(async move {
             let key = self.connection.gen_key_object_key(gen_id);
+            let location = self.envelope_location(gen_id);
             let out = match self
                 .client
                 .put_object(
@@ -300,6 +327,9 @@ impl KeyEnvelopeBackend for S3KeyEnvelopeBackend {
                 .await
             {
                 Ok(out) => out,
+                Err(err) if err.is_precondition_failed() => {
+                    return Err(KeyStoreError::Exists(location));
+                }
                 Err(err) if err.is_not_implemented() => {
                     tracing::warn!(
                         bucket = self.client.bucket(),
@@ -312,18 +342,10 @@ impl KeyEnvelopeBackend for S3KeyEnvelopeBackend {
                         .client
                         .head_object(&key)
                         .await
-                        .with_context(|| {
-                            format!(
-                                "failed checking existing generation {gen_id} KEK envelope s3://{}/{key} before upload",
-                                self.connection.bucket
-                            )
-                        })?
+                        .map_err(failed("looking for", &location))?
                         .is_some()
                     {
-                        anyhow::bail!(
-                            "generation {gen_id} KEK envelope {key:?} already exists in s3://{} (refusing to overwrite existing key)",
-                            self.connection.bucket
-                        );
+                        return Err(KeyStoreError::Exists(location));
                     }
                     self.client
                         .put_object(
@@ -333,21 +355,9 @@ impl KeyEnvelopeBackend for S3KeyEnvelopeBackend {
                             PutCondition::None,
                         )
                         .await
-                        .with_context(|| {
-                            format!(
-                                "failed uploading generation {gen_id} KEK envelope at s3://{}/{key}",
-                                self.connection.bucket
-                            )
-                        })?
+                        .map_err(failed("creating", &location))?
                 }
-                Err(err) => {
-                    return Err(anyhow::Error::new(err)).with_context(|| {
-                        format!(
-                            "failed creating generation {gen_id} KEK envelope at s3://{}/{key} with If-None-Match: * (refusing to overwrite existing key)",
-                            self.connection.bucket
-                        )
-                    });
-                }
+                Err(err) => return Err(failed("creating", &location)(err)),
             };
             Ok(EnvelopeVersion::S3Etag(Some(out.etag)))
         })
@@ -358,16 +368,15 @@ impl KeyEnvelopeBackend for S3KeyEnvelopeBackend {
         gen_id: u32,
         expected: &EnvelopeVersion,
         bytes: &[u8],
-    ) -> BoxFuture<'_, Result<EnvelopeVersion>> {
+    ) -> BoxFuture<'_, Result<EnvelopeVersion, KeyStoreError>> {
         let expected = expected.clone();
         let payload = Bytes::copy_from_slice(bytes);
         Box::pin(async move {
-            let EnvelopeVersion::S3Etag(Some(expected_etag)) = expected else {
-                anyhow::bail!(
-                    "S3KeyEnvelopeBackend::replace_envelope_cas requires EnvelopeVersion::S3Etag(Some(etag))"
-                );
-            };
             let key = self.connection.gen_key_object_key(gen_id);
+            let location = self.envelope_location(gen_id);
+            let EnvelopeVersion::S3Etag(Some(expected_etag)) = expected else {
+                return Err(KeyStoreError::UnknownVersion(location));
+            };
             let out = match self
                 .client
                 .put_object(
@@ -379,6 +388,10 @@ impl KeyEnvelopeBackend for S3KeyEnvelopeBackend {
                 .await
             {
                 Ok(out) => out,
+                Err(S3Error::NotFound { .. }) => return Err(KeyStoreError::Missing(location)),
+                Err(err) if err.is_precondition_failed() => {
+                    return Err(KeyStoreError::Changed(location));
+                }
                 Err(err) if err.is_not_implemented() => {
                     tracing::warn!(
                         bucket = self.client.bucket(),
@@ -391,21 +404,15 @@ impl KeyEnvelopeBackend for S3KeyEnvelopeBackend {
                         .client
                         .head_object(&key)
                         .await
-                        .with_context(|| {
-                            format!(
-                                "failed re-checking generation {gen_id} ({key:?}) before rewrap upload"
-                            )
-                        })?
-                        .with_context(|| {
-                            format!(
-                                "generation {gen_id} ({key:?}) disappeared in S3 before rewrap upload"
-                            )
-                        })?;
-                    if head.etag.as_deref() != Some(expected_etag.as_str()) {
-                        anyhow::bail!(
-                            "generation {gen_id} ({key:?}) ETag changed concurrently (expected {expected_etag}, observed {:?}); refusing to overwrite",
-                            head.etag
-                        );
+                        .map_err(failed("looking for", &location))?;
+                    let Some(head) = head else {
+                        return Err(KeyStoreError::Missing(location));
+                    };
+                    let Some(etag) = head.etag else {
+                        return Err(KeyStoreError::UnknownVersion(location));
+                    };
+                    if etag != expected_etag {
+                        return Err(KeyStoreError::Changed(location));
                     }
                     self.client
                         .put_object(
@@ -415,21 +422,9 @@ impl KeyEnvelopeBackend for S3KeyEnvelopeBackend {
                             PutCondition::None,
                         )
                         .await
-                        .with_context(|| {
-                            format!(
-                                "failed uploading rewrapped generation {gen_id} at s3://{}/{key}",
-                                self.connection.bucket
-                            )
-                        })?
+                        .map_err(failed("replacing", &location))?
                 }
-                Err(err) => {
-                    return Err(anyhow::Error::new(err)).with_context(|| {
-                        format!(
-                            "failed CAS-replacing generation {gen_id} KEK envelope at s3://{}/{key}",
-                            self.connection.bucket
-                        )
-                    });
-                }
+                Err(err) => return Err(failed("replacing", &location)(err)),
             };
             Ok(EnvelopeVersion::S3Etag(Some(out.etag)))
         })
@@ -689,14 +684,20 @@ mod tests {
         // Backblaze B2 refuses a condition with 501.
         for (gen_id, refuses_conditions) in [(1, false), (2, true)] {
             mock.set_reject_conditional_put(refuses_conditions);
+            let missing = backend.read_envelope(gen_id).await;
+            assert!(matches!(missing, Err(KeyStoreError::Missing(_))));
+            let other_version = EnvelopeVersion::S3Etag(Some("\"stale\"".to_string()));
+            let missing = backend
+                .replace_envelope_cas(gen_id, &other_version, b"stale")
+                .await;
+            assert!(matches!(missing, Err(KeyStoreError::Missing(_))));
             backend.create_envelope_exclusive(gen_id, b"first").await?;
             let second = backend.create_envelope_exclusive(gen_id, b"second").await;
-            assert!(second.is_err());
-            let other_version = EnvelopeVersion::S3Etag(Some("\"stale\"".to_string()));
+            assert!(matches!(second, Err(KeyStoreError::Exists(_))));
             let stale = backend
                 .replace_envelope_cas(gen_id, &other_version, b"stale")
                 .await;
-            assert!(stale.is_err());
+            assert!(matches!(stale, Err(KeyStoreError::Changed(_))));
 
             mock.set_omit_etags(true);
             let unknown = backend.read_envelope(gen_id).await?;
@@ -705,13 +706,20 @@ mod tests {
             assert_eq!(unknown.version.as_str(), "");
             let refused = backend
                 .replace_envelope_cas(gen_id, &unknown.version, b"unknown")
-                .await
-                .err()
-                .context("replaced a key of an unknown version")?;
-            assert!(refused.to_string().contains("S3Etag(Some(etag))"));
+                .await;
+            assert!(matches!(refused, Err(KeyStoreError::UnknownVersion(_))));
 
             let current = backend.read_envelope(gen_id).await?;
             assert_eq!(current.bytes, b"first");
+            if refuses_conditions {
+                // Nobody can say whether the key has changed.
+                mock.set_omit_etags(true);
+                let refused = backend
+                    .replace_envelope_cas(gen_id, &current.version, b"unknown")
+                    .await;
+                mock.set_omit_etags(false);
+                assert!(matches!(refused, Err(KeyStoreError::UnknownVersion(_))));
+            }
             backend
                 .replace_envelope_cas(gen_id, &current.version, b"replaced")
                 .await?;

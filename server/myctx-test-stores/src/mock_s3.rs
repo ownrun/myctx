@@ -585,11 +585,14 @@ fn handle_put_object(state: &MockS3State, key: &str, headers: &HeaderMap, body: 
                 "Invalid If-Match ETag",
             );
         };
-        let matches = guard
-            .objects
-            .get(key)
-            .is_some_and(|obj| obj.etag == expected);
-        if !matches {
+        let Some(obj) = guard.objects.get(key) else {
+            return xml_error_response(
+                StatusCode::NOT_FOUND,
+                "NoSuchKey",
+                "The specified key does not exist.",
+            );
+        };
+        if obj.etag != expected {
             return xml_error_response(
                 StatusCode::PRECONDITION_FAILED,
                 "PreconditionFailed",
