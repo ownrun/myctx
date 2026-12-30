@@ -190,7 +190,7 @@ async fn create_migrated(pool: &PgPool, url: &str) -> Result<()> {
 
 async fn drop_database(pool: &PgPool, name: &str) -> Result<()> {
     pool.execute(sqlx::AssertSqlSafe(format!(
-        "DROP DATABASE IF EXISTS {name} WITH (FORCE)"
+        "DROP DATABASE {name} WITH (FORCE)"
     )))
     .await
     .map(|_| ())
