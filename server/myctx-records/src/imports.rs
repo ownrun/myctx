@@ -155,7 +155,7 @@ pub async fn remember_import(
             let Some(sender) = sender.filter(|sender| !sender.as_str().is_empty()) else {
                 return Ok((None, None));
             };
-            let sender: RecordText = sender.as_str().parse()?;
+            let sender = RecordText::try_new(sender.into_inner().into())?;
             let (text, sealed) = keys.stored_text(document, sensitive, &sender)?;
             Ok(match sealed {
                 Some(sealed) => (None, Some(sealed.as_bytes().to_vec())),

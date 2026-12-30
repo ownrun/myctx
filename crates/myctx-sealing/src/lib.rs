@@ -9,7 +9,7 @@
 //! server has, and the recovery key, which a person keeps elsewhere in case the server key is lost. Only a
 //! [`SealedKey`] makes and opens a [`DatabaseKey`].
 //!
-//! No error and no `Debug` shows a key, a login or a text.
+//! No error and no `Debug` shows a secret key, a login or a text.
 //!
 //! This crate is separate so that a process of its own can hold the keys later. See section 8 of
 //! docs/decisions/0019-standalone-files.md.
