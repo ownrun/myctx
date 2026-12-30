@@ -1,13 +1,11 @@
 use std::borrow::Cow;
 
-use mail_parser::{Message, MessageParser, MessagePart, PartKind, PartRole};
+use mail_parser::{Message, MessageParser, MessagePart, PartRole};
 
 use crate::headers::Headers;
 use crate::html::{
     MAX_PARSE_PART_BYTES, html_to_plain_text, normalize_whitespace, truncate_utf8_bytes,
 };
-use crate::seen::seen_text;
-use crate::visible::visible;
 
 /// A whole message.
 pub struct Email<'a>(Message<'a>);
@@ -25,22 +23,8 @@ impl<'a> Email<'a> {
         Headers::of(&self.0)
     }
 
-    /// What a person sees, without HTML. A mail program shows the HTML of a message and not its plain text, and they can
-    /// say different things. So the plain text only counts if there is no HTML.
-    ///
-    /// This is empty if the HTML has only pictures. Of each part of a message, only the first megabyte counts.
+    /// The text without HTML, but with hidden characters. Of each part of a message, only the first megabyte counts.
     pub fn text(&self) -> String {
-        let parts = self.0.html_body().filter_map(|part| match part.kind() {
-            PartKind::Html => Some(seen_text(&part.text()?).into()),
-            PartKind::Text => part.text(),
-            _ => None,
-        });
-        visible(&join(parts, normalize_whitespace))
-    }
-
-    /// Also what a mail program does not show, such as hidden characters. Nobody should read this, but it always stays
-    /// the same for a message.
-    pub fn all_text(&self) -> String {
         let texts = join(self.0.text_bodies(), normalize_whitespace);
         if !texts.is_empty() {
             return texts;

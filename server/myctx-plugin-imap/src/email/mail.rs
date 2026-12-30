@@ -39,7 +39,7 @@ pub struct MailHead {
 pub struct Mail {
     pub head: MailHead,
     pub body_text: String,
-    /// The start of the text with all that is hidden, only for the key of a mail without an ID.
+    /// The start of the text with hidden characters, only for the key of a mail without an ID.
     pub key_text: String,
     pub attachments: Vec<MailFile>,
 }
@@ -47,12 +47,12 @@ pub struct Mail {
 impl Mail {
     /// Fails if `files` names a file that the mail does not have.
     pub fn of(email: &Email<'_>, files: &Files, max_file_bytes: u64) -> Result<Self, PluginError> {
-        let all_text = email.all_text();
+        let text = email.text();
         Ok(Self {
             attachments: files.read(email, max_file_bytes)?,
             head: email.headers().into(),
-            body_text: email.text(),
-            key_text: all_text.chars().take(KEY_TEXT_CHARS).collect(),
+            body_text: visible(&text),
+            key_text: text.chars().take(KEY_TEXT_CHARS).collect(),
         })
     }
 }

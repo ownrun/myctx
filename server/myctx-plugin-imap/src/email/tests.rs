@@ -1040,20 +1040,3 @@ fn hidden_characters_are_not_saved() -> anyhow::Result<()> {
     });
     Ok(())
 }
-
-/// The key must not change with the rules for what is hidden.
-#[test]
-fn text_that_a_mail_program_does_not_show_is_only_in_the_key() -> anyhow::Result<()> {
-    let head = "From: lee@example.com\r\nContent-Type: ";
-    let plain = read(&format!("{head}text/plain\r\n\r\nNow"))?;
-    let both = read(&format!(
-        "{head}multipart/alternative; boundary=B\r\n\r\n--B\r\n\r\nNow\r\n--B\r\nContent-Type: text/html\r\n\r\n<p>Lunch?</p>\r\n--B--\r\n"
-    ))?;
-    assert_eq!(both.body_text, "Lunch?");
-    let id = mailbox()?.id;
-    assert_eq!(
-        compute_external_key(id, &both),
-        compute_external_key(id, &plain)
-    );
-    Ok(())
-}

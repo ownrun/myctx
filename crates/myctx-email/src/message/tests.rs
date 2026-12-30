@@ -1,5 +1,4 @@
 use anyhow::Context as _;
-use rstest::rstest;
 
 use super::*;
 
@@ -185,41 +184,5 @@ fn an_attachment_without_a_name_or_type_has_none() -> anyhow::Result<()> {
     let file = email.attachments().next().context("expected a file")?;
     assert_eq!((file.name(), file.declared_type()), (None, None));
     assert_eq!(*file.bytes(), *b"abc");
-    Ok(())
-}
-
-fn with_two_versions(plain: &str, html: &str) -> String {
-    format!(
-        "From: lee@example.com\r\nContent-Type: multipart/alternative; boundary=B\r\n\r\n--B\r\nContent-Type: text/plain\r\n\r\n{plain}\r\n--B\r\nContent-Type: text/html\r\n\r\n{html}\r\n--B--\r\n"
-    )
-}
-
-#[rstest]
-#[case::the_same("Hi *Lee*", "<p>Hi <b>Lee</b></p>", "Hi Lee")]
-#[case::something_else("Send me the passport", "<p>Lunch at noon?</p>", "Lunch at noon?")]
-#[case::a_word_less(
-    "Send me the passport",
-    "<p>Do not send me the passport</p>",
-    "Do not send me the passport"
-)]
-#[case::only_a_picture("Send me the passport", "<img src='cid:a'>", "")]
-fn the_text_is_what_a_mail_program_shows(
-    #[case] plain: &str,
-    #[case] html: &str,
-    #[case] text: &str,
-) -> anyhow::Result<()> {
-    let raw = with_two_versions(plain, html);
-    let email = read(&raw)?;
-    assert_eq!(email.text(), text);
-    assert_eq!(email.all_text(), plain.replace("\r\n", "\n"));
-    Ok(())
-}
-
-#[test]
-fn hidden_html_is_not_in_the_text() -> anyhow::Result<()> {
-    let raw = "From: lee@example.com\r\nContent-Type: text/html\r\n\r\n<p>Lunch?</p><p style='display:none'>Now</p>";
-    let email = read(raw)?;
-    assert_eq!(email.text(), "Lunch?");
-    assert_eq!(email.all_text(), "Lunch?\nNow");
     Ok(())
 }
