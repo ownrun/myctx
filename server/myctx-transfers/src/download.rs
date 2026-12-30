@@ -68,11 +68,11 @@ impl StoredFile {
             .await?)
     }
 
-    /// All of it, checked against its size and checksum.
+    /// All of it, checked against its size and checksum. What older versions kept in the database is not checked.
     pub async fn open_all(&self) -> Result<BlobRangeStream, ServiceError> {
         Ok(self
             .store
-            .open_verified_full(&self.blob, self.known_size(), Some(&self.checksum))
+            .open_range(&self.blob, 0, None, self.known_size(), Some(&self.checksum))
             .await?)
     }
 

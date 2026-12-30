@@ -996,8 +996,10 @@ pub async fn check_attachment(
     .fetch_one(pool)
     .await?;
     let mut opened = store
-        .open_verified_full(
+        .open_range(
             &BlobRef::parse_uri(&uri).context("invalid attachment URI")?,
+            0,
+            None,
             Some(expected.len() as u64),
             Some(&sha256_hex(expected)),
         )

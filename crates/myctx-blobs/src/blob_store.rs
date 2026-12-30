@@ -52,6 +52,8 @@ pub trait BlobStore: Send + Sync {
     /// `expected_external_size` (plaintext `L_p` that the caller recorded) and
     /// `expected_sha256` (its recorded checksum) allow encrypted S3 stores to target the exact
     /// 160-byte EOF footer offset and authenticate plaintext length and SHA-256 digest.
+    ///
+    /// Reading the whole file checks it against its SHA-256: damaged contents end with an error before the last bytes.
     fn open_range(
         &self,
         blob_ref: &BlobRef,
@@ -61,21 +63,11 @@ pub trait BlobStore: Send + Sync {
         expected_sha256: Option<&str>,
     ) -> BoxFuture<'_, Result<BlobRangeStream, BlobError>>;
 
-    /// Open a full-span verified stream (`0..EOF`) authenticating the complete plaintext against
-    /// `expected_external_size` and `expected_sha256`.
-    fn open_verified_full(
-        &self,
-        blob_ref: &BlobRef,
-        expected_external_size: Option<u64>,
-        expected_sha256: Option<&str>,
-    ) -> BoxFuture<'_, Result<BlobRangeStream, BlobError>> {
-        self.open_range(blob_ref, 0, None, expected_external_size, expected_sha256)
-    }
-
     /// Stat a single blob without reading its payload (returns `None` if absent).
     fn stat(&self, blob_ref: &BlobRef) -> BoxFuture<'_, Result<Option<BlobMeta>, BlobError>>;
 
-    /// Delete an unreferenced blob (used exclusively by offline CLI / GC, NEVER on active files).
+    /// Delete a blob that no file uses. The server does so when an upload fails. Garbage collection uses
+    /// [`BlobStoreGc::delete_batch`].
     fn delete(&self, blob_ref: &BlobRef) -> BoxFuture<'_, Result<bool, BlobError>>;
 }
 
@@ -394,6 +386,7 @@ impl BlobStore for LocalPlaintextBlobStore {
         let expected_sha256 = expected_sha256.map(str::to_string);
         Box::pin(async move {
             let sha256_hex = Self::extract_local_sha256(&blob_ref)?;
+            let expected = Sha256Hex::try_new(sha256_hex).context("invalid local blob digest")?;
             if let Some(ref exp_sha) = expected_sha256
                 && (!is_valid_sha256_hex(exp_sha)
                     || !bool::from(sha256_hex.as_bytes().ct_eq(exp_sha.as_bytes())))
@@ -448,6 +441,10 @@ impl BlobStore for LocalPlaintextBlobStore {
                 if start != 0 || end_inclusive.is_some() {
                     return Err(BlobError::BadRequest("Invalid byte range.".to_string()));
                 }
+                // Nobody has to read an empty stream, so check it now.
+                if hex::encode(Sha256::digest([])) != expected.as_str() {
+                    return Err(BlobError::Io(damaged_blob(&expected)));
+                }
                 return Ok(BlobRangeStream {
                     reader: Box::pin(file.take(0)),
                     total_size: 0,
@@ -472,47 +469,23 @@ impl BlobStore for LocalPlaintextBlobStore {
                     .map_err(BlobError::Io)?;
             }
 
+            let contents = Box::pin(file.take(content_length));
             Ok(BlobRangeStream {
-                reader: Box::pin(file.take(content_length)),
+                reader: if content_length == total_size {
+                    Box::pin(HashCheckedReader {
+                        inner: contents,
+                        hasher: Sha256::new(),
+                        remaining: total_size,
+                        expected,
+                    })
+                } else {
+                    contents
+                },
                 total_size,
                 start,
                 end_inclusive: end,
                 content_length,
             })
-        })
-    }
-
-    fn open_verified_full(
-        &self,
-        blob_ref: &BlobRef,
-        expected_external_size: Option<u64>,
-        expected_sha256: Option<&str>,
-    ) -> BoxFuture<'_, Result<BlobRangeStream, BlobError>> {
-        let blob_ref = blob_ref.clone();
-        let expected_sha256 = expected_sha256.map(str::to_string);
-        Box::pin(async move {
-            let expected = Sha256Hex::try_new(Self::extract_local_sha256(&blob_ref)?)
-                .context("invalid local blob digest")?;
-            let mut stream = self
-                .open_range(
-                    &blob_ref,
-                    0,
-                    None,
-                    expected_external_size,
-                    expected_sha256.as_deref(),
-                )
-                .await?;
-            // Nobody has to read an empty stream, so check it now.
-            if stream.total_size == 0 && hex::encode(Sha256::digest([])) != expected.as_str() {
-                return Err(BlobError::Io(damaged_blob(&expected)));
-            }
-            stream.reader = Box::pin(HashCheckedReader {
-                inner: stream.reader,
-                hasher: Sha256::new(),
-                remaining: stream.total_size,
-                expected,
-            });
-            Ok(stream)
         })
     }
 
@@ -947,12 +920,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_verified_read_never_returns_damaged_contents_in_full() -> anyhow::Result<()> {
+    async fn a_whole_read_never_returns_damaged_contents_in_full() -> anyhow::Result<()> {
         let root = temp_root("damaged");
         let store = LocalPlaintextBlobStore::open(root.path().to_path_buf())?;
         let read = async |blob: &BlobPutResult| -> anyhow::Result<(usize, bool)> {
             let mut stream = store
-                .open_verified_full(&blob.blob_ref, None, Some(blob.sha256_hex.as_str()))
+                .open_range(
+                    &blob.blob_ref,
+                    0,
+                    None,
+                    None,
+                    Some(blob.sha256_hex.as_str()),
+                )
                 .await?;
             let mut out = Vec::new();
             let ok = stream.reader.read_to_end(&mut out).await.is_ok();
