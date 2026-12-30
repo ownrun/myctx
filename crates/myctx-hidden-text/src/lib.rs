@@ -39,7 +39,7 @@ pub fn without_noise(text: String) -> String {
     if !text.contains(is_invisible) {
         return text;
     }
-    text.split_inclusive('\n').map(quiet).collect()
+    text.split_inclusive('\n').map(line_without_noise).collect()
 }
 
 /// Takes out the noise, and puts U+FFFD in the place of each other character that hides something.
@@ -48,7 +48,7 @@ pub fn mark_hidden(text: &str) -> String {
         return text.to_owned();
     }
     text.split_inclusive('\n')
-        .flat_map(|line| Line::new(&quiet(line)).marked())
+        .flat_map(|line| Line::new(&line_without_noise(line)).marked())
         .collect()
 }
 
@@ -75,8 +75,7 @@ pub fn is_invisible(ch: char) -> bool {
     }
 }
 
-/// The line without noise.
-fn quiet(line: &str) -> String {
+fn line_without_noise(line: &str) -> String {
     let right_to_left = line.contains(is_right_to_left);
     let mut before = None;
     line.chars()
@@ -316,6 +315,9 @@ fn writes_without_spaces(ch: char) -> bool {
 mod tests {
     use std::iter;
 
+    use rand::rngs::StdRng;
+    use rand::seq::IndexedRandom as _;
+    use rand::{RngExt as _, SeedableRng as _};
     use rstest::rstest;
     use unicode_bidi::BidiInfo;
 
@@ -610,17 +612,12 @@ mod tests {
 
     /// Random texts, always the same ones.
     fn texts(pieces: &[&str], count: usize) -> impl Iterator<Item = String> {
-        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
-        let mut random = move |below: usize| {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            usize::try_from(state >> 33).map_or(0, |number| number % below)
-        };
+        let mut random = StdRng::seed_from_u64(1);
         iter::repeat_with(move || {
-            let length = 1 + random(12);
-            iter::repeat_with(|| pieces[random(pieces.len())])
-                .take(length)
+            let length = random.random_range(1..=12);
+            (0..length)
+                .filter_map(|_| pieces.choose(&mut random))
+                .copied()
                 .collect()
         })
         .take(count)

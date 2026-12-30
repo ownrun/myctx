@@ -13,6 +13,7 @@ url = { workspace = true }
 
 [dev-dependencies]
 anyhow = { workspace = true }
+rand = { workspace = true }
 
 [lints]
 workspace = true

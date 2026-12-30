@@ -65,10 +65,7 @@ fn hrefs(nodes: &[InlineNode]) -> Vec<&str> {
     nodes
         .iter()
         .flat_map(|node| match node {
-            InlineNode::Link { target, .. } => vec![match target {
-                LinkTarget::Page(href) => href.as_str(),
-                LinkTarget::External(url) => url.as_str(),
-            }],
+            InlineNode::Link { target, .. } => vec![target.address()],
             InlineNode::Strong(children)
             | InlineNode::Em(children)
             | InlineNode::Strike(children) => hrefs(children),
