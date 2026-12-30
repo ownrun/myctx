@@ -13,7 +13,7 @@ use crate::sealed_value::{ID_BYTES, NONCE_BYTES, SealedValue};
 
 /// In practice this never happens: only a value of more than 200 GB is too long.
 #[derive(Debug, thiserror::Error)]
-#[error("cannot encrypt the value")]
+#[error("failed to encrypt the value")]
 pub struct SealError;
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -169,17 +169,12 @@ impl DatabaseKey {
                 },
             )
             .map_err(|_says_nothing| SealError)?;
-        SealedValue::try_new([&[SealedValue::FORMAT], &self.id.0[..], &nonce, &encrypted].concat())
+        SealedValue::from_parts(&self.id.0, &nonce, &encrypted)
             .map_err(|_has_this_format| SealError)
     }
 
     fn open(&self, place: &[u8], sealed: &SealedValue) -> Result<SecretBytes, OpenError> {
-        let damaged = || OpenError::Damaged;
-        let (_format, rest) = sealed.as_bytes().split_first().ok_or_else(damaged)?;
-        let (id, rest) = rest.split_first_chunk::<ID_BYTES>().ok_or_else(damaged)?;
-        let (nonce, encrypted) = rest
-            .split_first_chunk::<NONCE_BYTES>()
-            .ok_or_else(damaged)?;
+        let (id, nonce, encrypted) = sealed.parts().ok_or(OpenError::Damaged)?;
         if *id != self.id.0 {
             return Err(OpenError::OtherKey {
                 value: KeyId(*id),
@@ -336,9 +331,10 @@ mod tests {
         let sealed = key.seal_text(record('1')?, &"DEMO".parse()?)?;
         assert_eq!(key.seal_text(record('1')?, &"DEMO".parse()?)?, sealed);
         assert_ne!(key.seal_text(record('1')?, &"DEMO!".parse()?)?, sealed);
+        let elsewhere = key.seal_text(record('2')?, &"DEMO".parse()?)?;
         assert_ne!(
-            key.seal_text(record('2')?, &"DEMO".parse()?)?.as_bytes()[33..],
-            sealed.as_bytes()[33..]
+            elsewhere.parts().map(|(.., encrypted)| encrypted),
+            sealed.parts().map(|(.., encrypted)| encrypted)
         );
         // PostgreSQL gets the length of the readable text from this.
         assert_eq!(sealed.as_bytes().len(), 4 + SealedValue::EXTRA_BYTES);
