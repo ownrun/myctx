@@ -19,7 +19,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # This file decides what runs and gives the final result. The checks are in the files it calls.
-# CONTRIBUTING.md says which ones match your change and what they need.
+# docs/development.md says which ones match your change and what they need.
 jobs:
   plan:
     name: Choose what to run
