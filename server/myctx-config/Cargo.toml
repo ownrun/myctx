@@ -15,6 +15,7 @@ myctx-blobs = { workspace = true }
 myctx-net-guard = { workspace = true }
 myctx-search = { workspace = true }
 myctx-types = { workspace = true }
+nutype = { workspace = true }
 secrecy = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }

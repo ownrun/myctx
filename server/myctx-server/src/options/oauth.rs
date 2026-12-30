@@ -25,10 +25,10 @@ pub fn oauth_options(config: &Config) -> OAuthOptions {
             introspection_client_secret: config.secrets.introspection_client_secret().cloned(),
         },
         sessions: SessionOptions {
-            idle_ttl: sessions.idle_ttl,
-            absolute_ttl: sessions.absolute_ttl,
-            eligibility_recheck_ttl: sessions.eligibility_recheck_ttl,
-            fresh_auth_ttl: sessions.fresh_auth_ttl,
+            idle_ttl: sessions.idle_ttl.into_inner(),
+            absolute_ttl: sessions.absolute_ttl.into_inner(),
+            eligibility_recheck_ttl: sessions.eligibility_recheck_ttl.into_inner(),
+            fresh_auth_ttl: sessions.fresh_auth_ttl.into_inner(),
         },
     }
 }

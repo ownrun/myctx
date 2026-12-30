@@ -4,10 +4,10 @@ use myctx_plugin_host::options::SyncOptions;
 pub fn sync_options(config: &Config) -> SyncOptions {
     let plugins = &config.plugins;
     SyncOptions {
-        poll_tick: plugins.poll_tick,
-        max_message_bytes: plugins.max_message_bytes,
-        max_blob_bytes: config.files.max_blob_bytes,
-        max_plugins_per_user: plugins.max_plugins_per_user,
+        poll_tick: plugins.poll_tick.into_inner(),
+        max_message_bytes: plugins.max_message_bytes.into_inner(),
+        max_blob_bytes: config.files.max_blob_bytes.into_inner(),
+        max_plugins_per_user: plugins.max_plugins_per_user.into_inner(),
         allowed_private_hosts: plugins.allowed_private_hosts.clone(),
     }
 }

@@ -189,8 +189,8 @@ pub async fn upsert_plugin(args: ImapPlugin, password: impl Read) -> Result<Upse
         sender_rules: Vec::new(),
         only_matching_rules: false,
         save_attachments: args.save_attachments,
-        max_initial_messages: config.plugins.max_initial_messages,
-        poll_interval: config.plugins.default_poll_interval,
+        max_initial_messages: config.plugins.max_initial_messages.into_inner(),
+        poll_interval: config.plugins.default_poll_interval.into_inner(),
         sync_mode,
     };
     validate_and_normalize(&mut imap_cfg).map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -281,7 +281,7 @@ pub async fn upsert_plugin(args: ImapPlugin, password: impl Read) -> Result<Upse
             &connections,
             &caller,
             owner,
-            config.plugins.max_plugins_per_user,
+            config.plugins.max_plugins_per_user.into_inner(),
             PluginChange {
                 name,
                 kind: PluginKind::Imap,

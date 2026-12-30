@@ -4,16 +4,16 @@ use myctx_transfers::options::FileOptions;
 pub fn file_options(config: &Config) -> FileOptions {
     let files = &config.files;
     FileOptions {
-        max_blob_bytes: files.max_blob_bytes,
-        max_direct_upload_bytes: files.max_direct_upload_bytes,
-        download_ttl: files.download_ttl,
+        max_blob_bytes: files.max_blob_bytes.into_inner(),
+        max_direct_upload_bytes: files.max_direct_upload_bytes.into_inner(),
+        download_ttl: files.download_ttl.into_inner(),
         upload_ttl: files.upload_ttl,
         max_capabilities: files.max_capabilities,
-        max_concurrent_transfers: files.max_concurrent_transfers,
-        upload_cutoff_bytes: files.upload_cutoff_bytes,
-        max_proxied_chunks_per_part: files.max_proxied_chunks_per_part,
-        multipart_session_ttl: files.multipart_session_ttl,
-        max_open_uploads_per_user: files.max_open_uploads_per_user,
+        max_concurrent_transfers: files.max_concurrent_transfers.into_inner(),
+        upload_cutoff_bytes: files.upload_cutoff_bytes.into_inner(),
+        max_proxied_chunks_per_part: files.max_proxied_chunks_per_part.into_inner(),
+        multipart_session_ttl: files.multipart_session_ttl.into_inner(),
+        max_open_uploads_per_user: files.max_open_uploads_per_user.into_inner(),
         multipart_strict_mime_allowlist: files.multipart_strict_mime_allowlist,
     }
 }

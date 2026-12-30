@@ -14,6 +14,7 @@ use crate::defaults::{
     default_trash_days,
 };
 use crate::duration::deserialize_duration;
+use crate::limits::{PoolConnections, StatementTimeout};
 
 /// Built-in browser origins allowed for `/mcp` CORS and `rmcp` Origin validation when
 /// `[server.origins].base = "bundled"` (the default).
@@ -58,19 +59,13 @@ pub struct RawServerConfig {
     #[serde(default)]
     origins: ServerOriginsConfig,
     #[serde(default = "default_db_max_connections")]
-    db_max_connections: u32,
+    db_max_connections: PoolConnections,
     #[serde(default = "default_db_file_pool_connections")]
-    db_file_pool_connections: u32,
-    #[serde(
-        default = "default_db_statement_timeout",
-        deserialize_with = "deserialize_duration"
-    )]
-    db_statement_timeout: Duration,
-    #[serde(
-        default = "default_db_file_statement_timeout",
-        deserialize_with = "deserialize_duration"
-    )]
-    db_file_statement_timeout: Duration,
+    db_file_pool_connections: PoolConnections,
+    #[serde(default = "default_db_statement_timeout")]
+    db_statement_timeout: StatementTimeout,
+    #[serde(default = "default_db_file_statement_timeout")]
+    db_file_statement_timeout: StatementTimeout,
     #[serde(default = "default_mcp_max_concurrent")]
     mcp_max_concurrent: usize,
     #[serde(default = "default_mcp_max_request_body_bytes")]
@@ -98,10 +93,10 @@ pub struct ServerConfig {
     pub origins: ServerOriginsConfig,
     /// Normalized canonical browser origins (`base` + `additional`, deduplicated without `:443`).
     pub allowed_origins: Vec<String>,
-    pub db_max_connections: u32,
-    pub db_file_pool_connections: u32,
-    pub db_statement_timeout: Duration,
-    pub db_file_statement_timeout: Duration,
+    pub db_max_connections: PoolConnections,
+    pub db_file_pool_connections: PoolConnections,
+    pub db_statement_timeout: StatementTimeout,
+    pub db_file_statement_timeout: StatementTimeout,
     pub mcp_max_concurrent: usize,
     pub mcp_max_request_body_bytes: usize,
     pub mcp_request_timeout: Duration,
@@ -181,13 +176,6 @@ pub fn resolve_raw_server(raw: RawServerConfig) -> Result<ServerConfig> {
         }
         anyhow::Ok(())
     })?;
-
-    if !raw.db_statement_timeout.is_zero() && raw.db_statement_timeout.as_millis() == 0 {
-        anyhow::bail!("server.db_statement_timeout must be at least 1ms (or 0s)");
-    }
-    if !raw.db_file_statement_timeout.is_zero() && raw.db_file_statement_timeout.as_millis() == 0 {
-        anyhow::bail!("server.db_file_statement_timeout must be at least 1ms (or 0s)");
-    }
 
     Ok(ServerConfig {
         bind_addr: raw.bind_addr,

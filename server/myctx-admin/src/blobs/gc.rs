@@ -71,7 +71,7 @@ fn accumulate_store_gc_totals(
 /// Ensures GC cannot delete in-flight or recently completed multipart objects whose provider
 /// `LastModified` timestamp reflects `CreateMultipartUpload` initiation time.
 pub fn min_safe_gc_grace_period(files: &FilesConfig) -> Duration {
-    GC_GRACE_PERIOD.max(files.multipart_session_ttl)
+    GC_GRACE_PERIOD.max(files.multipart_session_ttl.into_inner())
 }
 
 /// Options governing offline orphan blob garbage collection ([`run_gc_blobs_with_options`]).
