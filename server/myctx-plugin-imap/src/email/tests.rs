@@ -893,6 +893,14 @@ fn rule_finds(head: &str, from: &str, subject: Option<&str>) -> anyhow::Result<b
     Ok(matching_rules(&cfg, &parsed).next().is_some())
 }
 
+#[test]
+fn a_sender_rule_reads_a_subject_as_it_was_sent() -> anyhow::Result<()> {
+    let head = "From: lee@example.com\r\nSubject: Tr\u{200b}ip";
+    assert!(rule_finds(head, "", Some("tr\u{200b}ip"))?);
+    assert!(!rule_finds(head, "", Some("trip"))?);
+    Ok(())
+}
+
 /// If this text changes, mails that did not change look edited.
 #[test]
 fn the_saved_text_of_a_mail_stays_the_same() -> anyhow::Result<()> {

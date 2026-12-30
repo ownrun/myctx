@@ -89,6 +89,7 @@ pub fn list_files(email: &Email<'_>, max_bytes: u64) -> Vec<FileInfo> {
                     let declared = attachment
                         .declared_type()
                         .map(|declared| visible(&declared))
+                        .filter(|declared| !declared.is_empty())
                         .unwrap_or_else(|| "application/octet-stream".to_owned());
                     (sanitize_filename(&name(&attachment), &declared), declared)
                 }
@@ -167,6 +168,17 @@ mod tests {
         let too_large = &list_files(&email, size - 1)[0];
         assert!(!too_large.importable);
         assert_eq!(too_large.size_bytes, PDF.len());
+        Ok(())
+    }
+
+    #[test]
+    fn a_type_that_nobody_sees_is_no_type() -> anyhow::Result<()> {
+        let raw = mail(&[("notes.txt", "Hi")]).replace("application/pdf", "\u{200b}");
+        let email = Email::parse(raw.as_bytes()).context("expected an email")?;
+        assert_eq!(
+            list_files(&email, 1024)[0].mime_type,
+            "application/octet-stream"
+        );
         Ok(())
     }
 
