@@ -19,7 +19,6 @@ use super::lcb2::{
 };
 use super::session::{SessionKeyError, build_session_dek_aad, wrap_session_dek_with_nonce};
 use super::*;
-use crate::blob_store::encode_hex_lower;
 use crate::options::RecipientPolicy;
 
 fn test_store_id() -> StoreId {
@@ -78,7 +77,7 @@ fn commitment_matches_domain_separated_preimage() -> Result<()> {
     manual_preimage.extend_from_slice(&gen_kek);
     assert_eq!(manual_preimage.len(), 68);
 
-    let expected_hex = encode_hex_lower(&Sha256::digest(&manual_preimage));
+    let expected_hex = hex::encode(Sha256::digest(&manual_preimage));
     let commitment = compute_gen_kek_commitment(store_id, gen_id, &generation_key(gen_kek)?)?;
     assert_eq!(commitment.as_hex(), expected_hex);
     assert_eq!(
@@ -269,7 +268,7 @@ fn deterministic_lcb2_vector_record_and_footer() -> Result<()> {
         &runtime,
         blob_id,
         Some(plaintext.len() as u64),
-        Some(&encode_hex_lower(&pt_sha)),
+        Some(&hex::encode(pt_sha)),
     )?;
     assert_eq!(decrypted, plaintext);
     assert_eq!(auth_footer.header.gen_id, gen_id);
@@ -407,7 +406,7 @@ fn lcb2_roundtrip_and_offline_recover_sizes(#[case] size: usize) -> Result<()> {
         assert_eq!(ct.len(), 200);
     }
 
-    let sha_hex = encode_hex_lower(&sha);
+    let sha_hex = hex::encode(sha);
     let (dec, footer) =
         decrypt_lcb2_bytes(&ct, &runtime, blob_id, Some(size as u64), Some(&sha_hex))?;
     assert_eq!(dec, plaintext);

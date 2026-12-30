@@ -23,9 +23,7 @@ mod crypto;
 mod encrypted_store;
 mod layout;
 mod lcb2_codec;
-#[cfg(unix)]
 mod local_encrypted_store;
-#[cfg(unix)]
 pub mod maintenance;
 pub mod options;
 mod registry;
@@ -37,10 +35,8 @@ pub mod uploads;
 pub use blob_store::{BlobRangeStream, BlobStore, BlobStoreGc, LocalPlaintextBlobStore};
 pub use encrypted_store::{EncryptedStore, OpenStoreError};
 pub use layout::LocalStoreError;
-#[cfg(unix)]
 pub use layout::local_store_backup_paths;
 pub use lcb2_codec::VerifiedBlobReport;
-#[cfg(unix)]
 pub use local_encrypted_store::{
     LocalEncryptedBlobStore, LocalEncryptedGcStore, LocalQualifyCheck, LocalQualifyReport,
     TmpSweepStats, run_local_filesystem_qualification,
@@ -48,5 +44,4 @@ pub use local_encrypted_store::{
 pub use registry::{OpenRegistryError, StoreRegistry};
 pub use s3::{S3QualificationReport, run_s3_provider_qualification};
 pub use s3_store::{S3EncryptedBlobStore, S3EncryptedGcStore};
-#[cfg(unix)]
 pub use safe_fs::{OverlapError, validate_local_store_dirfd_overlaps};

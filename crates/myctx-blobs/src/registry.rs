@@ -142,7 +142,6 @@ impl StoreRegistry {
                 }
             }
         }
-        #[cfg(unix)]
         validate_local_store_dirfd_overlaps(&local_roots)?;
         Ok(out)
     }
@@ -186,7 +185,6 @@ impl StoreRegistry {
         }
 
         // Stage 2 dirfd `(st_dev, st_ino)` overlap validation across all opened local stores.
-        #[cfg(unix)]
         validate_local_store_dirfd_overlaps(&local_roots)?;
 
         if !stores.contains_key(&default_store) {

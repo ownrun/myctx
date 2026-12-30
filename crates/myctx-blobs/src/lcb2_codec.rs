@@ -18,7 +18,7 @@ use subtle::ConstantTimeEq as _;
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio_util::io::StreamReader;
 
-use crate::blob_store::{BlobRangeStream, encode_hex_lower};
+use crate::blob_store::BlobRangeStream;
 use crate::crypto::{
     AuthenticatedLcb2Footer, FileKey, GenerationKey, Lcb2RangePlan, StoreKeyRuntime, StreamKey,
     build_record_aad, decrypt_gen_kek_envelope, decrypt_lcb2_bytes, decrypt_lcb2_record,
@@ -243,7 +243,7 @@ impl Lcb2StreamEncryptor {
         out.extend_from_slice(&footer);
         self.ciphertext_len = self.ciphertext_len.saturating_add(LCB2_FOOTER_BYTES);
 
-        let plaintext_sha256_hex = Sha256Hex::try_new(encode_hex_lower(&plaintext_sha256))
+        let plaintext_sha256_hex = Sha256Hex::try_new(hex::encode(plaintext_sha256))
             .context("invalid computed sha256 hex")?;
         Ok(Lcb2EncryptedStreamSummary {
             plaintext_len: self.plaintext_len,
@@ -399,7 +399,7 @@ pub async fn build_lcb2_decrypt_stream(
             )));
         }
         if let Some(exp_sha) = expected_sha256 {
-            let empty_hex = encode_hex_lower(&empty_sha);
+            let empty_hex = hex::encode(empty_sha);
             if !bool::from(empty_hex.as_bytes().ct_eq(exp_sha.as_bytes())) {
                 return Err(BlobError::Internal(anyhow::anyhow!(
                     "0-byte LCB2 expected checksum mismatch"
@@ -500,7 +500,7 @@ pub async fn build_lcb2_decrypt_stream(
                     ));
                 }
                 if let Some(ref exp_hex) = st.expected_external_sha256 {
-                    let computed_hex = encode_hex_lower(&computed);
+                    let computed_hex = hex::encode(computed);
                     if !bool::from(computed_hex.as_bytes().ct_eq(exp_hex.as_bytes())) {
                         return Err(std::io::Error::new(
                             ErrorKind::InvalidData,
@@ -747,7 +747,7 @@ mod tests {
             let footer2 = open_lcb2_footer(footer_slice, &runtime, blob_id)?;
             let plan = plan_lcb2_range(size as u64, 0, None)?;
             let payload_slice = ct_oneshot[plan.ct_start as usize..=plan.ct_end as usize].to_vec();
-            let oneshot_hex = encode_hex_lower(&oneshot_sha);
+            let oneshot_hex = hex::encode(oneshot_sha);
             let mut dec_stream = build_lcb2_decrypt_stream(
                 Box::pin(Cursor::new(payload_slice)),
                 blob_id,
@@ -773,7 +773,7 @@ mod tests {
         let blob_id = BlobId::now_v7();
         let plaintext = b"hello trailing junk test".to_vec();
         let (ct, sha) = encrypt_lcb2_bytes(&plaintext, store_id, gen_id, &kek, blob_id)?;
-        let sha_hex = encode_hex_lower(&sha);
+        let sha_hex = hex::encode(sha);
         let footer_bytes = &ct[ct.len() - LCB2_FOOTER_BYTES as usize..];
         let plan = plan_lcb2_range(plaintext.len() as u64, 0, None)?;
 

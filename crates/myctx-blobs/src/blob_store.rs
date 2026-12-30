@@ -1,5 +1,6 @@
 use std::fs;
 use std::io::{ErrorKind, SeekFrom};
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::task::Poll;
@@ -11,6 +12,7 @@ use myctx_types::blob::{
     BlobDeleteBatchResult, BlobEntry, BlobError, BlobListEntry, BlobListPage, BlobMeta,
     BlobPutResult, BlobRef, BoxFuture, is_valid_sha256_hex,
 };
+use rustix::fs::OFlags;
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq as _;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWriteExt, ReadBuf};
@@ -26,24 +28,6 @@ const STREAM_CHUNK_BYTES: usize = 64 * 1024;
 
 /// Stale partial upload files in `.tmp/*.part` older than 1 hour are swept on startup.
 const STALE_PART_MAX_AGE: Duration = Duration::from_secs(3600);
-
-/// Platform `O_NOFOLLOW` flag so blob reads never traverse symlinks (no `libc` dependency needed).
-#[cfg(any(target_os = "macos", target_os = "freebsd", target_os = "ios"))]
-const O_NOFOLLOW: i32 = 0x0100;
-#[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
-const O_NOFOLLOW: i32 = 0o100_000;
-#[cfg(all(
-    target_os = "linux",
-    not(any(target_arch = "aarch64", target_arch = "arm"))
-))]
-const O_NOFOLLOW: i32 = 0o400_000;
-#[cfg(not(any(
-    target_os = "macos",
-    target_os = "freebsd",
-    target_os = "ios",
-    target_os = "linux"
-)))]
-const O_NOFOLLOW: i32 = 0;
 
 /// Opened byte range stream over a server-managed blob.
 pub struct BlobRangeStream {
@@ -116,7 +100,6 @@ pub trait BlobStoreGc: Send + Sync {
 #[derive(Debug, Clone)]
 pub struct LocalPlaintextBlobStore {
     root: PathBuf,
-    #[cfg(unix)]
     root_dir: SafeDir,
     read_only: bool,
 }
@@ -135,7 +118,6 @@ impl LocalPlaintextBlobStore {
             SafeDir::open_root(&root, true)?;
         }
         ensure_dir_0700(&root)?;
-        #[cfg(unix)]
         let root_dir = SafeDir::open_root(&root, true)?;
         ensure_dir_0700(&root.join("sha256"))?;
         let tmp_dir = root.join(".tmp");
@@ -143,7 +125,6 @@ impl LocalPlaintextBlobStore {
         sweep_stale_tmp_parts(&tmp_dir, STALE_PART_MAX_AGE)?;
         Ok(Self {
             root,
-            #[cfg(unix)]
             root_dir,
             read_only: false,
         })
@@ -166,18 +147,15 @@ impl LocalPlaintextBlobStore {
 
     fn open_existing_inner(root: PathBuf, read_only: bool) -> Result<Self, LocalStoreError> {
         check_local_plaintext_no_encrypted_artifacts(&root)?;
-        #[cfg(unix)]
         let root_dir = SafeDir::open_root(&root, false)?;
         Ok(Self {
             root,
-            #[cfg(unix)]
             root_dir,
             read_only,
         })
     }
 
     /// Check the folders of an existing store without changing them.
-    #[cfg(unix)]
     pub fn check_dirs(root: &Path) -> Result<(), LocalStoreError> {
         check_local_plaintext_no_encrypted_artifacts(root)?;
         let root = SafeDir::open_root(root, true)?;
@@ -197,7 +175,6 @@ impl LocalPlaintextBlobStore {
     /// Mount-aware readiness check for `/readyz` (RFC 0008 Section 6.3): verifies `<root>` still maps
     /// to the pinned `(st_dev, st_ino)` opened at boot and contains no encrypted-store artifacts.
     pub(crate) fn verify_health(&self) -> Result<(), LocalStoreError> {
-        #[cfg(unix)]
         self.root_dir.verify_mount_identity()?;
         check_local_plaintext_no_encrypted_artifacts(&self.root)?;
         Ok(())
@@ -333,11 +310,7 @@ impl BlobStore for LocalPlaintextBlobStore {
 
             // Open exclusive temp file with 0600 permissions
             let mut opts = tokio::fs::OpenOptions::new();
-            opts.write(true).create_new(true);
-            #[cfg(unix)]
-            {
-                opts.mode(0o600);
-            }
+            opts.write(true).create_new(true).mode(0o600);
             let mut tmp_file = opts.open(&tmp_path).await.map_err(BlobError::Io)?;
             let mut tmp_guard = TempPartGuard::new(tmp_path.clone());
 
@@ -375,8 +348,8 @@ impl BlobStore for LocalPlaintextBlobStore {
             }
 
             let digest = hasher.finalize();
-            let sha_validated = Sha256Hex::try_new(encode_hex_lower(&digest))
-                .context("invalid computed sha256 hex")?;
+            let sha_validated =
+                Sha256Hex::try_new(hex::encode(digest)).context("invalid computed sha256 hex")?;
             let blob_ref = BlobRef::LocalSha256(sha_validated.clone());
             let final_path = self.blob_path(sha_validated.as_str())?;
 
@@ -447,10 +420,7 @@ impl BlobStore for LocalPlaintextBlobStore {
 
             let mut opts = tokio::fs::OpenOptions::new();
             opts.read(true);
-            #[cfg(unix)]
-            if O_NOFOLLOW != 0 {
-                opts.custom_flags(O_NOFOLLOW);
-            }
+            opts.custom_flags(OFlags::NOFOLLOW.bits().cast_signed());
             let mut file = match opts.open(&path).await {
                 Ok(f) => f,
                 Err(e) if e.kind() == ErrorKind::NotFound => {
@@ -533,8 +503,7 @@ impl BlobStore for LocalPlaintextBlobStore {
                 )
                 .await?;
             // Nobody has to read an empty stream, so check it now.
-            if stream.total_size == 0 && encode_hex_lower(&Sha256::digest([])) != expected.as_str()
-            {
+            if stream.total_size == 0 && hex::encode(Sha256::digest([])) != expected.as_str() {
                 return Err(BlobError::Io(damaged_blob(&expected)));
             }
             stream.reader = Box::pin(HashCheckedReader {
@@ -652,15 +621,11 @@ impl BlobStoreGc for LocalPlaintextBlobStore {
 
 fn ensure_dir_0700(path: &Path) -> Result<(), DirError> {
     fs::create_dir_all(path).map_err(|err| DirError::io("creating directory", path, err))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let meta = fs::metadata(path)
-            .map_err(|err| DirError::io("reading the mode of directory", path, err))?;
-        if meta.permissions().mode() & 0o777 != 0o700 {
-            fs::set_permissions(path, fs::Permissions::from_mode(0o700))
-                .map_err(|err| DirError::io("setting mode 0700 on directory", path, err))?;
-        }
+    let meta = fs::metadata(path)
+        .map_err(|err| DirError::io("reading the mode of directory", path, err))?;
+    if meta.permissions().mode() & 0o777 != 0o700 {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+            .map_err(|err| DirError::io("setting mode 0700 on directory", path, err))?;
     }
     let probe = path.join(format!(".probe-{}", Uuid::now_v7()));
     fs::write(&probe, b"")
@@ -679,19 +644,15 @@ async fn ensure_shard_dirs_async(level1: &Path, level2: &Path) -> Result<(), Blo
             if !dir.exists() {
                 fs::create_dir_all(dir)?;
             }
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let meta = fs::symlink_metadata(dir)?;
-                if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
-                    return Err(std::io::Error::new(
-                        ErrorKind::PermissionDenied,
-                        "blob shard path is not a regular directory",
-                    ));
-                }
-                if meta.permissions().mode() & 0o777 != 0o700 {
-                    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
-                }
+            let meta = fs::symlink_metadata(dir)?;
+            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                return Err(std::io::Error::new(
+                    ErrorKind::PermissionDenied,
+                    "blob shard path is not a regular directory",
+                ));
+            }
+            if meta.permissions().mode() & 0o777 != 0o700 {
+                fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
             }
             Ok(())
         })
@@ -856,8 +817,7 @@ impl AsyncRead for HashCheckedReader {
         this.hasher.update(read);
         this.remaining = this.remaining.saturating_sub(read.len() as u64);
         if this.remaining == 0
-            && encode_hex_lower(&std::mem::take(&mut this.hasher).finalize())
-                != this.expected.as_str()
+            && hex::encode(std::mem::take(&mut this.hasher).finalize()) != this.expected.as_str()
         {
             buf.set_filled(before);
             return Poll::Ready(Err(damaged_blob(&this.expected)));
@@ -871,10 +831,6 @@ fn damaged_blob(expected: &Sha256Hex) -> std::io::Error {
         ErrorKind::InvalidData,
         format!("local blob {expected} does not match its SHA-256"),
     )
-}
-
-pub fn encode_hex_lower(bytes: &[u8]) -> String {
-    hex::encode(bytes)
 }
 
 #[cfg(test)]
@@ -1038,12 +994,8 @@ mod tests {
             anyhow::Ok(())
         })?;
         // A page that touches this folder fails.
-        #[cfg(unix)]
-        let set_mode = |mode| {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(root.join("sha256/ff"), fs::Permissions::from_mode(mode))
-        };
-        #[cfg(unix)]
+        let set_mode =
+            |mode| fs::set_permissions(root.join("sha256/ff"), fs::Permissions::from_mode(mode));
         set_mode(0o000)?;
         let mut seen = Vec::new();
         let mut cursor = None;
@@ -1052,7 +1004,6 @@ mod tests {
             seen.extend(page.entries.into_iter().map(|e| e.blob_ref.to_uri()));
             cursor = page.next_cursor;
         }
-        #[cfg(unix)]
         set_mode(0o700)?;
         let last = store.list_page(cursor.as_deref(), 2).await?;
         assert!(last.next_cursor.is_none());
@@ -1096,36 +1047,32 @@ mod tests {
         ));
 
         // Symlink inside sha256 shard must be rejected
-        #[cfg(unix)]
-        {
-            let target = root.join("outside.txt");
-            fs::write(&target, b"secret")?;
-            let fake_hex = "a".repeat(64);
-            let fake_ref = BlobRef::LocalSha256(Sha256Hex::try_new(&fake_hex)?);
-            let shard = root.join("sha256").join("aa").join("aa");
-            fs::create_dir_all(&shard)?;
-            std::os::unix::fs::symlink(&target, shard.join(&fake_hex))?;
+        let target = root.join("outside.txt");
+        fs::write(&target, b"secret")?;
+        let fake_hex = "a".repeat(64);
+        let fake_ref = BlobRef::LocalSha256(Sha256Hex::try_new(&fake_hex)?);
+        let shard = root.join("sha256").join("aa").join("aa");
+        fs::create_dir_all(&shard)?;
+        std::os::unix::fs::symlink(&target, shard.join(&fake_hex))?;
 
-            assert!(matches!(
-                store.stat(&fake_ref).await,
-                Err(BlobError::Forbidden(_))
-            ));
-            assert!(matches!(
-                store.open_range(&fake_ref, 0, None, None, None).await,
-                Err(BlobError::Forbidden(_))
-            ));
-            // list_page skips symlinks
-            assert!(store.list_page(None, 100).await?.entries.is_empty());
-        }
+        assert!(matches!(
+            store.stat(&fake_ref).await,
+            Err(BlobError::Forbidden(_))
+        ));
+        assert!(matches!(
+            store.open_range(&fake_ref, 0, None, None, None).await,
+            Err(BlobError::Forbidden(_))
+        ));
+        // list_page skips symlinks
+        assert!(store.list_page(None, 100).await?.entries.is_empty());
 
         Ok(())
     }
 
-    #[cfg(unix)]
     #[test]
     fn open_fails_closed_before_mutation_when_encrypted_artifacts_or_dangling_symlinks_exist()
     -> anyhow::Result<()> {
-        use std::os::unix::fs::{PermissionsExt as _, symlink};
+        use std::os::unix::fs::symlink;
 
         [".myctx-store", "keys", "blobs"]
             .into_iter()
@@ -1202,12 +1149,9 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn open_readonly_never_mutates_0500_dir_and_rejects_writes_and_deletes()
     -> anyhow::Result<()> {
-        use std::os::unix::fs::PermissionsExt as _;
-
         let root = temp_root("readonly-0500");
         let writable = LocalPlaintextBlobStore::open(root.path().to_path_buf())?;
         let payload = b"immutable plaintext cas blob for readonly check";

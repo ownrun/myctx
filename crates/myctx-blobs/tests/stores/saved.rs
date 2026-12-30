@@ -222,7 +222,6 @@ async fn an_s3_store_opens_saved_files() -> Result<()> {
     Ok(())
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn a_local_store_opens_saved_files() -> Result<()> {
     use std::fs;

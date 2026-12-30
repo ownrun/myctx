@@ -1,5 +1,6 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::Write as _;
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -10,7 +11,7 @@ use sha2::{Digest as _, Sha256};
 use tokio::io::AsyncReadExt as _;
 use uuid::Uuid;
 
-use crate::blob_store::{BlobStore as _, encode_hex_lower};
+use crate::blob_store::BlobStore as _;
 use crate::crypto::{
     MAX_GEN_ENVELOPE_BYTES, RecoveredBlobInfo, decrypt_gen_kek_envelope_unpinned,
     decrypt_lcb2_reader_to_writer,
@@ -47,12 +48,7 @@ impl AtomicNoClobberFile {
         let tmp_path = parent_dir.join(format!(".{out_name}.partial-{}", Uuid::now_v7()));
 
         let mut open_opts = OpenOptions::new();
-        open_opts.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt as _;
-            open_opts.mode(0o600);
-        }
+        open_opts.write(true).create_new(true).mode(0o600);
         let file = open_opts.open(&tmp_path).with_context(|| {
             format!(
                 "failed creating 0600 temporary output file {}",
@@ -294,7 +290,7 @@ pub async fn run_recover_blob_from_store(
             footer.plaintext_len
         );
     }
-    let digest_hex = encode_hex_lower(&hasher.finalize());
+    let digest_hex = hex::encode(hasher.finalize());
     if digest_hex != footer.plaintext_sha256_hex.as_str() {
         anyhow::bail!(
             "recovered plaintext SHA-256 mismatch: got {digest_hex}, expected {}",

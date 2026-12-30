@@ -16,7 +16,7 @@ use myctx_types::blob::{
 use myctx_types::{BlobId, StoreName};
 use tokio::io::{AsyncRead, AsyncReadExt as _};
 
-use crate::blob_store::{BlobRangeStream, BlobStore, BlobStoreGc, encode_hex_lower};
+use crate::blob_store::{BlobRangeStream, BlobStore, BlobStoreGc};
 use crate::crypto::{
     AuthenticatedLcb2Footer, GenerationKey, Lcb2RangePlan, StoreKeyRuntime, encrypt_lcb2_bytes,
     plan_lcb2_range,
@@ -483,7 +483,7 @@ impl S3EncryptedBlobStore {
                 }
             }
 
-            let sha256_hex = myctx_types::Sha256Hex::try_new(encode_hex_lower(&plaintext_sha256))
+            let sha256_hex = myctx_types::Sha256Hex::try_new(hex::encode(plaintext_sha256))
                 .context("invalid computed sha256 hex")?;
             return Ok(BlobPutResult {
                 blob_ref: BlobRef::StoreV1 {
