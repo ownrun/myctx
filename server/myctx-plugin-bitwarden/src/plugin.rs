@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use myctx_net_guard::{Host, ResolveError};
+use myctx_net_guard::Host;
 use myctx_plugin_api::{
     self as api, Accounts, Approval, Connection, Failure, Login as SavedLogin, PasswordList,
     Passwords, Plugin, PluginError, Reason, Revealed, Settings, Tested, WantedSecret, Wording,
@@ -239,7 +239,7 @@ impl From<Error> for PluginError {
             Error::InvalidSavedData | Error::Crypto(_) | Error::Totp(_) | Error::Stopped => {
                 return Self::Other(error.into());
             }
-            Error::Address(ResolveError::TimedOut(_)) => Reason::TimedOut,
+            Error::Address(source) if source.is_timeout() => Reason::TimedOut,
             Error::Connection(source) if source.is_timeout() => Reason::TimedOut,
             Error::LoginRefused => Reason::LoginRefused,
             Error::Redirect => Reason::Redirected,

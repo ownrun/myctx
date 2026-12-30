@@ -1,12 +1,11 @@
 use std::collections::{BTreeSet, HashMap};
-use std::net::{IpAddr, SocketAddr};
 use std::num::NonZeroU32;
 use std::time::Duration;
 
 use jiff::Timestamp;
 use jiff::civil::DateTime;
 use jiff::tz::TimeZone;
-use myctx_net_guard::{Host, Port, ResolveError, resolve_public_host};
+use myctx_net_guard::{ConnectError, Host, http_client_builder};
 use myctx_plugin_api::{Content, Draft, DraftFile, DraftMessage, PluginError, Reason};
 use myctx_types::mime::enforce_mime_extension;
 use myctx_types::{
@@ -21,7 +20,6 @@ use url::Url;
 
 use crate::login::validate;
 
-const PAPERLESS_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const PAPERLESS_TOTAL_TIMEOUT: Duration = Duration::from_secs(30);
 /// Hard cap on Paperless JSON API responses (`4 MiB`).
 pub const MAX_PAPERLESS_JSON_BYTES: usize = 4 * 1024 * 1024;
@@ -131,7 +129,7 @@ async fn build_paperless_session(
     allowed_private_hosts: &[Host],
 ) -> Result<(String, reqwest::Client, HeaderValue), PluginError> {
     let base = validate_and_normalize_base_url(&cfg.base_url)?;
-    let client = build_pinned_client(&base, allowed_private_hosts).await?;
+    let client = client_for(&base, allowed_private_hosts).await?;
     let auth = build_auth_header(creds)?;
     Ok((base, client, auth))
 }
@@ -431,59 +429,35 @@ pub fn validate_and_normalize_base_url(raw: &str) -> Result<String, PluginError>
     Ok(normalized)
 }
 
-/// Resolve `base_url`'s host under the shared private-address guard and pin the client to the result.
-async fn build_pinned_client(
+async fn client_for(
     base_url: &str,
     allowed_private_hosts: &[Host],
 ) -> Result<reqwest::Client, PluginError> {
-    let parsed = Url::parse(base_url).map_err(|_not_a_url| {
+    let url = Url::parse(base_url).map_err(|_not_a_url| {
         PluginError::Invalid("Paperless server URL must be a valid URL.".to_string())
     })?;
-    let host: Host = parsed
-        .host_str()
-        .ok_or_else(|| PluginError::Invalid("Paperless server URL must include a host.".into()))?
-        .parse()
-        .map_err(|error| PluginError::Invalid(format!("Paperless server URL: {error}.")))?;
-    let port = parsed
-        .port_or_known_default()
-        .and_then(|port| Port::try_new(port).ok())
-        .ok_or_else(|| PluginError::Invalid("Paperless server URL has no valid port.".into()))?;
-    let addrs = resolve_public_host(
-        &host,
-        port,
-        allowed_private_hosts,
-        PAPERLESS_CONNECT_TIMEOUT,
-    )
-    .await
-    .map_err(|e| {
-        let reason = if matches!(e, ResolveError::TimedOut(_)) {
-            Reason::TimedOut
-        } else {
-            Reason::Other
-        };
-        PluginError::unavailable(reason, format!("Paperless connection failed: {e}."))
-    })?;
-    pinned_client(&host.to_string(), &addrs)
-}
-
-/// The client connects only to `addrs`, so a later DNS answer cannot redirect it.
-fn pinned_client(host: &str, addrs: &[SocketAddr]) -> Result<reqwest::Client, PluginError> {
-    let mut builder = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(PAPERLESS_CONNECT_TIMEOUT)
+    http_client_builder(&url, allowed_private_hosts)
+        .await
+        .map_err(|error| {
+            let reason = match error {
+                ConnectError::InvalidUrl => {
+                    return PluginError::Invalid(
+                        "Paperless server URL has no valid host and port.".into(),
+                    );
+                }
+                _ if error.is_timeout() => Reason::TimedOut,
+                _ => Reason::Other,
+            };
+            PluginError::unavailable(reason, format!("Paperless connection failed: {error}."))
+        })?
         .timeout(PAPERLESS_TOTAL_TIMEOUT)
-        .no_proxy();
-
-    if host.parse::<IpAddr>().is_err() {
-        builder = builder.resolve_to_addrs(host, addrs);
-    }
-
-    builder.build().map_err(|e| {
-        tracing::error!(error = %e, "failed constructing Paperless HTTP client");
-        PluginError::Other(anyhow::anyhow!(
-            "Failed initializing Paperless HTTP client."
-        ))
-    })
+        .build()
+        .map_err(|error| {
+            tracing::error!(%error, "failed constructing Paperless HTTP client");
+            PluginError::Other(anyhow::anyhow!(
+                "Failed initializing Paperless HTTP client."
+            ))
+        })
 }
 
 /// Names only decorate a document, so a failed lookup must not fail the request.
@@ -1010,39 +984,14 @@ mod tests {
 
     #[tokio::test]
     async fn connect_refuses_private_hosts() -> anyhow::Result<()> {
-        let Err(err) = build_pinned_client("http://localhost:8000", &[]).await else {
+        let Err(err) = client_for("http://localhost:8000", &[]).await else {
             anyhow::bail!("localhost must be refused when not allowlisted");
         };
         assert!(
             err.to_string().contains("private/reserved address"),
             "{err}"
         );
-        build_pinned_client("http://[::1]:8000", &["[::1]".parse()?]).await?;
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn client_connects_to_the_checked_address_without_another_lookup() -> anyhow::Result<()> {
-        let listener = TcpListener::bind("127.0.0.1:0").await?;
-        let addr = listener.local_addr()?;
-        let client = pinned_client("paperless.invalid", &[addr])?;
-        let request = client
-            .get(format!("http://paperless.invalid:{}/", addr.port()))
-            .send();
-        let respond = async {
-            let (mut stream, _) = listener.accept().await?;
-            let mut request = [0; 1024];
-            let _ = stream.read(&mut request).await?;
-            stream
-                .write_all(b"HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n")
-                .await?;
-            anyhow::Ok(())
-        };
-        let (response, ()) = timeout(Duration::from_secs(5), async {
-            tokio::try_join!(async { anyhow::Ok(request.await?) }, respond)
-        })
-        .await??;
-        assert_eq!(response.status(), reqwest::StatusCode::NO_CONTENT);
+        client_for("http://[::1]:8000", &["[::1]".parse()?]).await?;
         Ok(())
     }
 

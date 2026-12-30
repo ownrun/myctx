@@ -3,11 +3,12 @@ name = "myctx-net-guard"
 version = { workspace = true }
 edition = { workspace = true }
 license = { workspace = true }
-description = "Checks for myctx that a host is public, or a private one that is allowed"
+description = "Opens the connections of myctx to servers that a person entered, only to public hosts or private ones that are allowed"
 
 [dependencies]
 ipnet = { workspace = true }
 nutype = { workspace = true }
+reqwest = { workspace = true }
 rustls-pki-types = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
@@ -17,6 +18,7 @@ tracing = { workspace = true }
 [dev-dependencies]
 anyhow = { workspace = true }
 rstest = { workspace = true }
+tokio = { workspace = true, features = ["io-util"] }
 
 [lints]
 workspace = true

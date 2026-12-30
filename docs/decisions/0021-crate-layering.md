@@ -150,7 +150,8 @@ Each promise needs only the crates in the last column, not the whole code.
 
 The compiler cannot stop a crate from using the network or files through the standard library.
 Clippy refuses its direct use in the crates that promise to use neither: each links to
-[one list](../../no-network-or-files.clippy.toml).
+[one list](../../no-network-or-files.clippy.toml). In the same way, Clippy refuses that a plugin opens a
+connection without `myctx-net-guard`: each plugin links to [another list](../../guarded-network.clippy.toml).
 
 PostgreSQL stays the security boundary ([decision 0011](0011-database-boundary.md)). These
 borders make mistakes hard to write and easy to see.

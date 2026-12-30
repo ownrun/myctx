@@ -11,7 +11,7 @@ use futures_util::TryStreamExt;
 use jiff::Timestamp;
 use jiff::civil::Date;
 use myctx_email::parse_rfc5322_header_preview;
-use myctx_net_guard::{Host, Port, ResolveError, resolve_public_host};
+use myctx_net_guard::{Host, Port, connect_tcp};
 use myctx_plugin_api::{FIND_NEW_TIMEOUT, Failure, PluginError, Reason};
 use myctx_types::{
     BoxFuture, ImapFolder, ImapMessageFetchRef, ImapTlsMode, ImapUid, ImapUidValidity, MailLogin,
@@ -1306,29 +1306,21 @@ async fn connect_and_login(
         .parse()
         .map_err(|error| failure(Reason::Other, error))?;
     let port = Port::try_new(cfg.port).map_err(|error| failure(Reason::Other, error))?;
-    let addrs = resolve_public_host(&host, port, allowed_private_hosts, IMAP_CONNECT_TIMEOUT)
+    let tls_connector = build_tls_connector().map_err(|error| failure(Reason::Tls, error))?;
+    let server_name = ServerName::try_from(host.to_string())
+        .with_context(|| format!("invalid TLS server name {host}"))
+        .map_err(|error| failure(Reason::Tls, error))?;
+
+    let tcp = connect_tcp(&host, port, allowed_private_hosts, IMAP_CONNECT_TIMEOUT)
         .await
         .map_err(|error| {
-            let reason = if matches!(error, ResolveError::TimedOut(_)) {
+            let reason = if error.is_timeout() {
                 Reason::TimedOut
             } else {
                 Reason::Other
             };
             failure(reason, error)
         })?;
-    let tls_connector = build_tls_connector().map_err(|error| failure(Reason::Tls, error))?;
-    let server_name = ServerName::try_from(host.to_string())
-        .with_context(|| format!("invalid TLS server name {host}"))
-        .map_err(|error| failure(Reason::Tls, error))?;
-
-    let name = format!("TCP connect to {}:{}", cfg.host, cfg.port);
-    let tcp = step(
-        Reason::Other,
-        &name,
-        format!("{name} failed"),
-        TcpStream::connect(&addrs[..]),
-    )
-    .await?;
 
     let client = match cfg.tls_mode {
         ImapTlsMode::Implicit => {

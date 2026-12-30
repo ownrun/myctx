@@ -58,7 +58,7 @@ uses = ["myctx-types"]
 
 [crates.myctx-net-guard]
 layer = "engine"
-question = "Is this host public, or a private one that is allowed?"
+question = "How do we connect to a server that a person entered?"
 never_knows = "Who asks, or why"
 uses = []
 

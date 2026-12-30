@@ -1,22 +1,16 @@
 //! The connection to the server.
 
-use std::net::SocketAddr;
-use std::time::Duration;
-
-use myctx_net_guard::{Port, resolve_public_host};
+use myctx_net_guard::{Host, http_client_builder};
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
-use reqwest::redirect::Policy;
 use reqwest::{Client, RequestBuilder, Response};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use url::{Host, Url, form_urlencoded};
+use url::{Url, form_urlencoded};
 use uuid::Uuid;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::error::Error;
 
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-const TOTAL_TIMEOUT: Duration = Duration::from_secs(30);
 /// For every answer except the whole vault.
 pub(crate) const MAX_ANSWER_BYTES: usize = 2 * 1024 * 1024;
 pub(crate) const MAX_TEXT: usize = 512;
@@ -101,36 +95,27 @@ pub(crate) fn normalize(server: &str) -> Result<String, Error> {
     Ok(server_url.to_owned())
 }
 
-/// Connects only to the addresses that were checked, without redirects and without the proxy of the environment.
 pub(crate) struct Connection {
     server: String,
     client: Client,
 }
 
 impl Connection {
-    pub(crate) async fn open(
-        server: &str,
-        allowed_private_hosts: &[myctx_net_guard::Host],
-    ) -> Result<Self, Error> {
+    pub(crate) async fn open(server: &str, allowed_private_hosts: &[Host]) -> Result<Self, Error> {
         // Again, because it can come from saved data.
         let server = normalize(server)?;
         let url = Url::parse(&server).map_err(|_not_an_address| Error::InvalidAddress)?;
         let host = url.host_str().ok_or(Error::InvalidAddress)?;
-        let port = url
-            .port_or_known_default()
-            .and_then(|port| Port::try_new(port).ok())
-            .ok_or(Error::InvalidAddress)?;
-        let asked = host.parse().map_err(|_not_a_host| Error::InvalidAddress)?;
-        if url.scheme() != "https" && !allowed_private_hosts.contains(&asked) {
+        let host = host.parse().map_err(|_not_a_host| Error::InvalidAddress)?;
+        if url.scheme() != "https" && !allowed_private_hosts.contains(&host) {
             return Err(Error::NotHttps);
         }
-        let addresses =
-            resolve_public_host(&asked, port, allowed_private_hosts, CONNECT_TIMEOUT).await?;
-        let pinned_name = matches!(url.host(), Some(Host::Domain(_))).then_some(host);
-        Ok(Self {
-            server,
-            client: pinned_client(pinned_name, &addresses)?,
-        })
+        let client = http_client_builder(&url, allowed_private_hosts)
+            .await?
+            .default_headers(headers())
+            .user_agent("myctx")
+            .build()?;
+        Ok(Self { server, client })
     }
 
     /// The person made the API key for this. It gives everything the server has, but all of it is encrypted.
@@ -214,9 +199,8 @@ impl Session {
     }
 }
 
-/// `name` is `None` if the address has an IP, which needs no lookup.
-fn pinned_client(name: Option<&str>, addresses: &[SocketAddr]) -> Result<Client, Error> {
-    let headers = HeaderMap::from_iter([
+fn headers() -> HeaderMap {
+    HeaderMap::from_iter([
         (ACCEPT, HeaderValue::from_static("application/json")),
         (
             HeaderName::from_static("device-type"),
@@ -226,19 +210,7 @@ fn pinned_client(name: Option<&str>, addresses: &[SocketAddr]) -> Result<Client,
             HeaderName::from_static("bitwarden-client-version"),
             HeaderValue::from_static(CLIENT_VERSION),
         ),
-    ]);
-    let builder = Client::builder()
-        .default_headers(headers)
-        .user_agent("myctx")
-        .redirect(Policy::none())
-        .no_proxy()
-        .connect_timeout(CONNECT_TIMEOUT)
-        .timeout(TOTAL_TIMEOUT);
-    let builder = match name {
-        Some(name) => builder.resolve_to_addrs(name, addresses),
-        None => builder,
-    };
-    Ok(builder.build()?)
+    ])
 }
 
 pub(crate) async fn fetch<T: DeserializeOwned>(
