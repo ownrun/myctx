@@ -280,13 +280,6 @@ mod tests {
     }
 
     #[test]
-    fn limits_the_length_that_it_saves() {
-        let server = format!("https://vault.example.com/{}", "\u{e9}".repeat(90));
-        let refused = login(&server, "alice@example.com", CLIENT_ID, "secret");
-        assert!(matches!(refused, Err(Error::InvalidAddress)));
-    }
-
-    #[test]
     fn refuses_what_is_no_personal_login() {
         let server = "https://vault.example.com";
         ["", "alice", "alice @example.com"]

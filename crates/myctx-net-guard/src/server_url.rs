@@ -5,8 +5,6 @@ use reqwest::Url;
 
 use crate::{Host, Port};
 
-const MAX_BYTES: usize = 512;
-
 /// The web address of a server that a person entered. It has a valid host and port, and no login, query or fragment.
 /// Its text has no slash at the end, so that a path can follow.
 pub struct ServerUrl {
@@ -19,7 +17,7 @@ pub struct ServerUrl {
 /// It does not show what was entered, because that can have a password.
 #[derive(Debug, thiserror::Error)]
 #[error(
-    "must start with http:// or https:// and have a valid host and port, but no user name, password, query, fragment or spaces, and at most {MAX_BYTES} characters"
+    "must start with http:// or https:// and have a valid host and port, but no user name, password, query, fragment or spaces"
 )]
 pub struct InvalidServerUrl;
 
@@ -51,9 +49,7 @@ impl FromStr for ServerUrl {
             && url.username().is_empty()
             && url.password().is_none()
             && url.query().is_none()
-            && url.fragment().is_none()
-            // Not the length that was entered: `Url` writes some characters with more bytes.
-            && url.as_str().len() <= MAX_BYTES;
+            && url.fragment().is_none();
         let host = url.host_str().and_then(|host| host.parse().ok());
         let port = url
             .port_or_known_default()
@@ -116,15 +112,5 @@ mod tests {
     #[case("https://docs.example/a\u{7f}b")]
     fn refuses_other_addresses(#[case] entered: &str) {
         assert!(entered.parse::<ServerUrl>().is_err());
-    }
-
-    /// Otherwise it would be saved, and refused when it is read again.
-    #[test]
-    fn limits_the_length_of_its_text() {
-        let with_path = |path: &str| format!("https://docs.example/{path}").parse::<ServerUrl>();
-        let left = MAX_BYTES - "https://docs.example/".len();
-        assert!(with_path(&"a".repeat(left)).is_ok());
-        assert!(with_path(&"a".repeat(left + 1)).is_err());
-        assert!(with_path(&"\u{e9}".repeat(left / 2)).is_err());
     }
 }
