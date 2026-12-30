@@ -54,13 +54,13 @@ enum KeysAction {
         /// Generation ID to inspect (defaults to 1)
         #[arg(long = "gen", default_value_t = 1)]
         gen_id: u32,
-        /// Owner-only age private identity file used to decrypt and inspect the generation envelope
+        /// Owner-only age private identity file used to open the key file
         #[arg(long)]
         identity: PathBuf,
     },
-    /// Re-wrap generation key(s) to current PQ recipients using strict CAS
+    /// Encrypt the key file(s) again for the recipients in the settings
     Rewrap(KeysRewrapArgs),
-    /// Mint a new generation (`--init-only`) or re-encrypt blobs from `--from <X>` to `--to <Y>` (Playbook B)
+    /// Mint a new generation (`--init-only`) or re-encrypt blobs from `--from <X>` to `--to <Y>`
     RotateGen(KeysRotateGenArgs),
     /// Drain/abort non-terminal S3 multipart upload sessions for this store (S3-only)
     DrainUploads(KeysDrainUploadsArgs),
@@ -122,10 +122,10 @@ struct KeysDrainUploadsTarget {
 struct KeysRewrapArgs {
     #[command(flatten)]
     target: KeysRewrapTarget,
-    /// Override age private identity file strictly for decrypting existing envelopes (owner-only; ignores env identities)
+    /// Override age private identity file only for opening the present key files (owner-only; ignores env identities)
     #[arg(long)]
     identity: Option<PathBuf>,
-    /// Verify the newly re-encrypted envelope decrypts using ONLY this owner-only age identity file before committing
+    /// Check that this age identity file (owner-only) alone opens the new key file, before it replaces the old one
     #[arg(long, conflicts_with = "skip_roundtrip_check")]
     verify_identity: Option<PathBuf>,
     /// Skip pre-commit round-trip decryption check (escape hatch when rotating a separate offline key)

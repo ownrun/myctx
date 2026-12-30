@@ -141,7 +141,7 @@ impl S3EncryptedBlobStore {
         &self.keys
     }
 
-    /// Construct a least-privilege [`S3EncryptedGcStore`] handle sharing this store's `S3Client`.
+    /// For deleting files and unfinished uploads. It cannot read any file.
     pub fn gc_store(&self) -> S3EncryptedGcStore {
         S3EncryptedGcStore::from_client(
             self.store_name.clone(),
@@ -438,12 +438,12 @@ impl S3EncryptedBlobStore {
         } else {
             ((max_bytes - 1) / LCB2_CHUNK_BYTES) + 1
         };
-        let min_k_for_10k = max_chunks.div_ceil(u64::from(MAX_UPLOAD_PARTS));
-        let k = u64::from(self.options.chunks_per_part).max(min_k_for_10k);
-        let k_provider_max = u64::from(self.options.provider_max_chunks_per_part);
-        if k > k_provider_max {
+        let for_part_limit = max_chunks.div_ceil(u64::from(MAX_UPLOAD_PARTS));
+        let per_part = u64::from(self.options.chunks_per_part).max(for_part_limit);
+        let provider_max = u64::from(self.options.provider_max_chunks_per_part);
+        if per_part > provider_max {
             return Err(BlobError::PayloadTooLarge(format!(
-                "Upload limit requires {k} chunks/part, exceeding provider limit {k_provider_max}."
+                "Upload limit requires {per_part} chunks/part, exceeding provider limit {provider_max}."
             )));
         }
         let max_ct_for_limit = lcb2_ciphertext_len(max_bytes).ok_or_else(|| {
@@ -456,7 +456,7 @@ impl S3EncryptedBlobStore {
         }
 
         let part_ct_target =
-            usize::try_from(k * LCB2_FULL_RECORD_BYTES).map_err(|_out_of_range| {
+            usize::try_from(per_part * LCB2_FULL_RECORD_BYTES).map_err(|_out_of_range| {
                 BlobError::PayloadTooLarge(
                     "Configured multipart part size exceeds platform usize.".into(),
                 )
@@ -572,7 +572,7 @@ impl BlobStore for S3EncryptedBlobStore {
         Box::pin(async move {
             let blob_id = blob_ref.blob_id_in(&self.store_name)?;
 
-            // Single-trip fast path for small full-span GET (L_p <= upload_cutoff_bytes)
+            // A small file is read whole with one request.
             if start == 0
                 && let Some(exp_pt_len) = expected_size
                 && exp_pt_len <= self.options.upload_cutoff_bytes

@@ -73,7 +73,7 @@ impl LocalPlaintextBlobStore {
         })
     }
 
-    /// Open an existing local CAS root strictly read-only WITHOUT creating directories, changing
+    /// Open an existing store only for reading, without creating directories, changing
     /// permissions, or sweeping `.tmp/*.part`.
     ///
     /// Enforces `refuse_encrypted_store` before opening and rejects all write
@@ -82,7 +82,7 @@ impl LocalPlaintextBlobStore {
         Self::open_existing_inner(root, true)
     }
 
-    /// Open an existing local CAS root for offline GC without creating directories,
+    /// Open an existing store for cleaning up, without creating directories,
     /// changing permissions, or sweeping `.tmp/*.part` prior to PostgreSQL validation.
     pub fn open_existing_for_gc(root: PathBuf) -> Result<Self, LocalStoreError> {
         Self::open_existing_inner(root, false)
@@ -196,7 +196,7 @@ impl LocalPlaintextBlobStore {
         match blob_ref {
             BlobRef::LocalSha256(sha) => Ok(sha.as_str()),
             BlobRef::StoreV1 { store, .. } => Err(BlobError::BadRequest(format!(
-                "Remote store blob reference ({store}) cannot be served by LocalPlaintextBlobStore."
+                "The file belongs to store {store}, not to the unencrypted local store."
             ))),
         }
     }

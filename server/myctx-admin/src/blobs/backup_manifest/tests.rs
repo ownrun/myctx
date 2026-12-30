@@ -258,7 +258,7 @@ async fn backup_manifest_json_null_and_fail_closed_cases() -> Result<()> {
     };
     assert!(
         format!("{empty_err:#}").contains("empty"),
-        "expected empty envelope diagnostic, got: {empty_err:#}"
+        "expected an error about the empty key file, got: {empty_err:#}"
     );
 
     // 7. Fail-closed: oversize pinned `keys/gen-1.age` (more than 64 KiB)

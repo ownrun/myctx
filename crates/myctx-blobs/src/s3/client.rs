@@ -128,10 +128,10 @@ impl S3Client {
         self
     }
 
-    /// 1. `PutObject`: `PUT /<key>` with optional strict conditional CAS (`If-None-Match: *` or
-    ///    `If-Match: <etag>`). Retries unconditional buffered puts on transient 5xx/429 errors;
-    ///    never retries conditional writes (`If-None-Match` / `If-Match`) on ambiguous transport
-    ///    errors so an already-committed attempt never returns a misleading 412.
+    /// `PutObject`: `PUT /<key>` with optional strict conditional CAS (`If-None-Match: *` or
+    /// `If-Match: <etag>`). Retries unconditional buffered puts on transient 5xx/429 errors;
+    /// never retries conditional writes (`If-None-Match` / `If-Match`) on ambiguous transport
+    /// errors so an already-committed attempt never returns a misleading 412.
     pub async fn put_object(
         &self,
         key: &str,
@@ -182,7 +182,7 @@ impl S3Client {
         }
     }
 
-    /// 2. `GetObject`: `GET /<key>` with optional `Range` and `If-Match` headers.
+    /// `GetObject`: `GET /<key>` with optional `Range` and `If-Match` headers.
     ///
     /// Strict protocol enforcement: when `range` is `Some(...)`, requires HTTP `206 Partial Content`
     /// and rejects `200 OK` (preventing unbounded full-object reads from broken proxies).
@@ -265,7 +265,7 @@ impl S3Client {
         .await
     }
 
-    /// 3. `HeadObject`: `HEAD /<key>`, returning `Ok(None)` on `404`.
+    /// `HeadObject`: `HEAD /<key>`, returning `Ok(None)` on `404`.
     pub async fn head_object(&self, key: &str) -> Result<Option<HeadObjectOutput>, S3Error> {
         self.retry_loop(|| async move {
             let resp = self
@@ -293,7 +293,7 @@ impl S3Client {
         .await
     }
 
-    /// 4. `DeleteObject`: `DELETE /<key>` (idempotent: treats 204/200/404 as success).
+    /// `DeleteObject`: `DELETE /<key>` (idempotent: treats 204/200/404 as success).
     pub async fn delete_object(&self, key: &str) -> Result<(), S3Error> {
         self.retry_loop(|| async move {
             let resp = self
@@ -308,7 +308,7 @@ impl S3Client {
         .await
     }
 
-    /// 5. `CreateMultipartUpload`: `POST /<key>?uploads`, returning `UploadId`.
+    /// `CreateMultipartUpload`: `POST /<key>?uploads`, returning `UploadId`.
     pub async fn create_multipart_upload(&self, key: &str) -> Result<String, S3Error> {
         self.retry_loop(|| async move {
             let mut extra_headers = vec![("content-type", "application/octet-stream".to_string())];
@@ -412,8 +412,8 @@ impl S3Client {
         Err(parse_error_response(status, resp, Some(key), self.request_timeout).await)
     }
 
-    /// 7. `CompleteMultipartUpload`: `POST /<key>?uploadId=ID` with `quick-xml` serialized XML body.
-    ///    Strictly inspects HTTP `200 OK` bodies for top-level `<Error>` XML elements!
+    /// `CompleteMultipartUpload`: `POST /<key>?uploadId=ID` with `quick-xml` serialized XML body.
+    /// Strictly inspects HTTP `200 OK` bodies for top-level `<Error>` XML elements!
     pub async fn complete_multipart_upload(
         &self,
         key: &str,
@@ -471,7 +471,7 @@ impl S3Client {
         Ok(CompleteMultipartOutput { etag })
     }
 
-    /// 8. `AbortMultipartUpload`: `DELETE /<key>?uploadId=ID` (tolerates `404` / `NoSuchUpload`).
+    /// `AbortMultipartUpload`: `DELETE /<key>?uploadId=ID` (tolerates `404` / `NoSuchUpload`).
     pub async fn abort_multipart_upload(&self, key: &str, upload_id: &str) -> Result<(), S3Error> {
         self.retry_loop(|| async move {
             let resp = self
@@ -496,7 +496,7 @@ impl S3Client {
         .await
     }
 
-    /// 9. `ListObjectsV2`: `GET /?list-type=2&prefix=...&max-keys=...[&continuation-token=...]`.
+    /// `ListObjectsV2`: `GET /?list-type=2&prefix=...&max-keys=...[&continuation-token=...]`.
     pub async fn list_objects_v2(
         &self,
         prefix: &str,
@@ -536,7 +536,7 @@ impl S3Client {
         .await
     }
 
-    /// 10. `DeleteObjects`: `POST /?delete` with `Content-MD5` and `<DeleteResult><Error>` reporting.
+    /// `DeleteObjects`: `POST /?delete` with `Content-MD5` and `<DeleteResult><Error>` reporting.
     pub async fn delete_objects(&self, keys: &[String]) -> Result<DeleteObjectsOutput, S3Error> {
         if keys.is_empty() {
             return Ok(DeleteObjectsOutput::default());

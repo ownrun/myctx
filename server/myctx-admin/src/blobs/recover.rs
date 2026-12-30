@@ -24,7 +24,7 @@ pub struct RecoverBlobArgs {
     /// Name of the encrypted store in the settings, in a folder or in S3 (not with `--key-file`, `--store-id` or `--input`)
     #[arg(long, conflicts_with_all = ["key_file", "store_id", "input"])]
     store: Option<String>,
-    /// Path to generation key envelope file (`gen-<N>.age`, standalone offline mode)
+    /// Path to the key file (`gen-<N>.age`), to recover without the store
     #[arg(
         long,
         alias = "gen-file",

@@ -30,7 +30,7 @@ use tokio::io::AsyncReadExt as _;
 
 const COMMITMENT: &str = "abeee73af2e9a29be16b897758443d5409e664424bd9eed8b46280c7da5cca93";
 const STORE_ID: &str = "01950a1b-0000-7000-8000-000000000001";
-const BLOCK: usize = 1024 * 1024;
+const CHUNK: usize = 1024 * 1024;
 
 /// An encrypted file, where it is in a store, and what is in it.
 struct SavedFile {
@@ -54,20 +54,20 @@ fn saved_files() -> Result<[SavedFile; 3]> {
         contents: Vec::new(),
     };
     let id = "01950a1b-0000-7000-8000-00000000f7e8";
-    let contents: Vec<u8> = (0..BLOCK + 17).map(|i| (i % 251) as u8).collect();
-    let mut encrypted = encrypt_blocks(id, &contents, true)?;
+    let contents: Vec<u8> = (0..CHUNK + 17).map(|i| (i % 251) as u8).collect();
+    let mut encrypted = encrypt_chunks(id, &contents, true)?;
     encrypted.extend(include_bytes!("saved/two-blocks.footer"));
     assert_eq!(
         hex::encode(Sha256::digest(&encrypted)),
         "37dcbd33ba52c00fef77a33d85eb979addc58da0e09df1160f6bdf7c973ccf27"
     );
-    let two_blocks = SavedFile {
+    let two_chunks = SavedFile {
         id,
         path: "blobs/f7/e8/01950a1b-0000-7000-8000-00000000f7e8",
         encrypted,
         contents,
     };
-    Ok([small, empty, two_blocks])
+    Ok([small, empty, two_chunks])
 }
 
 fn fixed<const N: usize>(first: usize, step: usize) -> [u8; N] {
@@ -76,18 +76,18 @@ fn fixed<const N: usize>(first: usize, step: usize) -> [u8; N] {
 
 /// Encrypts without the code of the crate, so that no large file has to be saved here. The callers compare the
 /// result with the hash of what the crate wrote.
-fn encrypt_blocks(id: &str, contents: &[u8], has_last: bool) -> Result<Vec<u8>> {
+fn encrypt_chunks(id: &str, contents: &[u8], has_last: bool) -> Result<Vec<u8>> {
     let blob_id = BlobId::parse(id)?;
     let file_key: [u8; 32] = fixed(0xE1, 251);
     let mut stream_key = [0; 32];
     Hkdf::<Sha256>::new(Some(blob_id.as_bytes()), &file_key)
         .expand(b"myctx-lcb2-stream-v1", &mut stream_key)?;
     let cipher = XChaCha20Poly1305::new(&stream_key.into());
-    let count = contents.len().div_ceil(BLOCK);
+    let count = contents.len().div_ceil(CHUNK);
     contents
-        .chunks(BLOCK)
+        .chunks(CHUNK)
         .enumerate()
-        .try_fold(Vec::new(), |mut file, (index, block)| {
+        .try_fold(Vec::new(), |mut file, (index, chunk)| {
             let aad = [
                 b"LCB2",
                 StoreId::parse(STORE_ID)?.as_bytes().as_slice(),
@@ -99,7 +99,7 @@ fn encrypt_blocks(id: &str, contents: &[u8], has_last: bool) -> Result<Vec<u8>> 
             .concat();
             let nonce: [u8; 24] = fixed(0x51 + index, 7);
             let payload = Payload {
-                msg: block,
+                msg: chunk,
                 aad: &aad,
             };
             file.extend(nonce);
@@ -172,7 +172,7 @@ async fn read(
 }
 
 /// Reads a file in each way that a store has: in one request, by the size in the file, and in parts. The parts are
-/// from the first block, across the border and from the second block, if the file is so long.
+/// from the first chunk, across the border and from the second chunk, if the file is so long.
 async fn check_file(store: &dyn BlobStore, id: &str, contents: &[u8]) -> Result<()> {
     let file = BlobRef::StoreV1 {
         store: StoreName::try_new("photos")?,
@@ -181,7 +181,7 @@ async fn check_file(store: &dyn BlobStore, id: &str, contents: &[u8]) -> Result<
     let size = contents.len();
     assert!(read(store, &file, 0, None, Some(size)).await? == contents);
     assert!(read(store, &file, 0, None, None).await? == contents);
-    let starts = [5, BLOCK - 3, BLOCK + 5];
+    let starts = [5, CHUNK - 3, CHUNK + 5];
     for start in starts.into_iter().filter(|start| start + 7 < size) {
         let to_the_end = read(store, &file, start, None, Some(size)).await?;
         assert!(to_the_end == contents[start..], "from {start} of {id}");
@@ -307,7 +307,7 @@ async fn a_saved_upload_becomes_a_readable_file() -> Result<()> {
     let (mock, store) = open_s3_store("").await?;
     let store = Arc::new(store);
     let id = "01950a1b-0000-7000-8000-00000000c5d6";
-    let contents: Vec<u8> = (0..5 * BLOCK + 100)
+    let contents: Vec<u8> = (0..5 * CHUNK + 100)
         .map(|i| ((i * 31 + 7) & 0xFF) as u8)
         .collect();
     let mut saved = SavedUpload {
@@ -335,8 +335,8 @@ async fn a_saved_upload_becomes_a_readable_file() -> Result<()> {
     let upload_id = store.start_upload(&saved).await?;
     saved.s3_upload_id = Some(upload_id.clone());
 
-    let (first, last) = contents.split_at(5 * BLOCK);
-    let first = encrypt_blocks(id, first, false)?;
+    let (first, last) = contents.split_at(5 * CHUNK);
+    let first = encrypt_chunks(id, first, false)?;
     assert_eq!(
         hex::encode(Sha256::digest(&first)),
         "aa13fb6cd73c20b8632656e77ee420a8803cc8f6782ac8a89c690c1d222d8d9b"

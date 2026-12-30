@@ -10,11 +10,8 @@ use crate::blob_store::BlobStoreGc;
 use crate::options::{S3Connection, S3Credentials};
 use crate::s3::{MAX_DELETE_OBJECTS_BATCH, S3Client, S3Error};
 
-/// Least-privilege S3 GC handle implementing [`BlobStoreGc`] without requiring
-/// `age` private decryption identities.
-///
-/// Used by offline `gc-blobs` so orphan sweeps need only S3 credentials + `context` DB role and
-/// structurally NEVER list, read, or delete `<prefix>/keys/*`.
+/// Lists and deletes files of a store in S3. It has no key of the store, and never touches the key files in
+/// `<prefix>/keys/`.
 #[derive(Clone)]
 pub struct S3EncryptedGcStore {
     store_name: StoreName,
@@ -33,7 +30,7 @@ impl std::fmt::Debug for S3EncryptedGcStore {
 }
 
 impl S3EncryptedGcStore {
-    /// Open an identity-free S3 GC handle using ONLY S3 credentials and config.
+    /// Needs no private key.
     pub fn open(
         store_name: StoreName,
         connection: S3Connection,

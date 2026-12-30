@@ -66,7 +66,8 @@ pub fn normalize_etag(raw: &str) -> Result<String, S3Error> {
     Ok(format!("\"{inner}\""))
 }
 
-/// Conditional write predicate for `PutObject` (strict CAS; zero non-atomic fallback).
+/// When a new object may be written. A server without conditional writes answers 501. `key_files` then looks
+/// for the object first and writes it without a condition, which is not atomic.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PutCondition {
     None,

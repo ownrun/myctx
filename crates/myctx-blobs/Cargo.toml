@@ -3,7 +3,7 @@ name = "myctx-blobs"
 version = { workspace = true }
 edition = { workspace = true }
 license = { workspace = true }
-description = "Content-addressed local, PQ-encrypted local, and encrypted S3 blob storage engine and LCB2 codec for myctx"
+description = "Keeps the files of myctx in a folder or in S3, encrypted or not"
 
 [dependencies]
 age = { workspace = true }

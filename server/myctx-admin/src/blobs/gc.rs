@@ -86,7 +86,7 @@ pub struct GcBlobsOptions {
     /// `max(24h, files.multipart_session_ttl)`.
     pub grace_period: Option<Duration>,
     /// Explicitly permit `grace_period < min_safe_gc_grace_period` (ONLY after quiescing live
-    /// uploads, `migrate-blobs`, and `rotate-gen`, e.g. Playbook B cleanup).
+    /// uploads, `migrate-blobs`, and `rotate-gen`).
     pub allow_short_grace: bool,
     /// When `true`, report eligible orphans without issuing any `delete_batch` calls.
     pub dry_run: bool,
@@ -262,7 +262,7 @@ pub async fn run_gc_blobs_with_options(
                     }
                     .with_context(|| {
                         format!(
-                            "gc-blobs failed opening local CAS store {store_name:?} at {}",
+                            "gc-blobs failed opening unencrypted local store {store_name:?} at {}",
                             local_cfg.blob_dir.display()
                         )
                     })?;

@@ -919,9 +919,9 @@ pub(crate) mod tests {
         Ok(FileKey::new(fixed::<32>(0xE1, 251).to_vec().try_into()?))
     }
 
-    /// The nonce of a block. The first one is also the nonce of the saved uploads.
-    pub(crate) fn fixed_nonce(block: usize) -> [u8; 24] {
-        fixed(0x51 + block, 7)
+    /// The nonce of a chunk. The first one is also the nonce of the saved uploads.
+    pub(crate) fn fixed_nonce(chunk: usize) -> [u8; 24] {
+        fixed(0x51 + chunk, 7)
     }
 
     fn fixed_footer_nonce() -> [u8; 24] {
@@ -1031,17 +1031,17 @@ pub(crate) mod tests {
     fn write_file(blob_id: BlobId, contents: &[u8]) -> Result<Vec<u8>> {
         let (store_id, gen_id) = (test_store_id()?, 7);
         let stream_key = derive_lcb2_stream_key(&fixed_file_key()?, blob_id)?;
-        let blocks = contents.len().div_ceil(1 << 20).max(1);
-        let mut file = (0..blocks).try_fold(Vec::new(), |mut file, index| {
-            let block = &contents[index << 20..contents.len().min((index + 1) << 20)];
+        let chunks = contents.len().div_ceil(1 << 20).max(1);
+        let mut file = (0..chunks).try_fold(Vec::new(), |mut file, index| {
+            let chunk = &contents[index << 20..contents.len().min((index + 1) << 20)];
             let aad =
-                build_record_aad(store_id, gen_id, blob_id, index as u32, index + 1 == blocks);
+                build_record_aad(store_id, gen_id, blob_id, index as u32, index + 1 == chunks);
             let nonce = fixed_nonce(index);
             file.extend(encrypt_lcb2_record_with_nonce(
                 &stream_key,
                 &nonce,
                 &aad,
-                block,
+                chunk,
             )?);
             anyhow::Ok(file)
         })?;
@@ -1070,10 +1070,10 @@ pub(crate) mod tests {
             include_bytes!("../../tests/stores/saved/empty.lcb2")
         );
 
-        let two_blocks = BlobId::parse("01950a1b-0000-7000-8000-00000000f7e8")?;
+        let two_chunks = BlobId::parse("01950a1b-0000-7000-8000-00000000f7e8")?;
         let contents: Vec<u8> = (0..(1 << 20) + 17).map(|i| (i % 251) as u8).collect();
         assert_eq!(
-            hex::encode(Sha256::digest(write_file(two_blocks, &contents)?)),
+            hex::encode(Sha256::digest(write_file(two_chunks, &contents)?)),
             "37dcbd33ba52c00fef77a33d85eb979addc58da0e09df1160f6bdf7c973ccf27"
         );
         Ok(())
@@ -1084,11 +1084,11 @@ pub(crate) mod tests {
     fn large_numbers_keep_their_bytes() -> Result<()> {
         let store_id = test_store_id()?;
         let blob_id = BlobId::parse("01950a1b-0000-7000-8000-00000000a1b2")?;
-        let (block, gen_id, size) = (0x0102, 0x0102_0304, 0x01_0203_0405);
+        let (chunk, gen_id, size) = (0x0102, 0x0102_0304, 0x01_0203_0405);
         let (generation_key, file_key) = (fixed_generation_key()?, fixed_file_key()?);
 
         let stream_key = derive_lcb2_stream_key(&file_key, blob_id)?;
-        let aad = build_record_aad(store_id, gen_id, blob_id, block, false);
+        let aad = build_record_aad(store_id, gen_id, blob_id, chunk, false);
         assert_eq!(
             hex::encode(encrypt_lcb2_record_with_nonce(
                 &stream_key,
@@ -1230,7 +1230,7 @@ pub(crate) mod tests {
             Err(Lcb2Error::Magic)
         ));
 
-        // A block is missing, and the end of the file is whole
+        // A chunk is missing, and the end of the file is whole
         let mut shortened = ct.clone();
         shortened.drain(..LCB2_FULL_RECORD_BYTES as usize);
         assert!(matches!(
@@ -1290,7 +1290,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn offline_recovery_names_the_damaged_block() -> Result<()> {
+    fn offline_recovery_names_the_damaged_chunk() -> Result<()> {
         let mut file = write_file(test_blob_id()?, &vec![7; (2 << 20) + 1])?;
         file[LCB2_FULL_RECORD_BYTES as usize + 40] ^= 0x01;
         let key = Arc::new(fixed_generation_key()?);
@@ -1308,7 +1308,7 @@ pub(crate) mod tests {
     #[rstest]
     #[case::nothing(0)]
     #[case::one_byte_less(199)]
-    fn a_file_too_short_for_a_block_and_a_footer_is_refused(#[case] length: usize) -> Result<()> {
+    fn a_file_too_short_for_a_chunk_and_a_footer_is_refused(#[case] length: usize) -> Result<()> {
         let file = vec![0; length];
         let keys = make_store_keys(test_store_id()?, 7, fixed_generation_key()?)?;
         assert!(matches!(

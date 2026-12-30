@@ -439,11 +439,8 @@ pub async fn rewrap_keys(
     })
 }
 
-/// Mint and publish the next generation key (`keys/gen-<Y>.age`) with strict exclusive CAS on any
-/// encrypted store (`LocalEncrypted` or `S3Encrypted`, Playbook B Step 2).
-///
-/// Computes `next_id = max(config.min_next_gen, max_existing_gen + 1)` with checked `u32`
-/// arithmetic so retired generation IDs are never reused and `u32::MAX` exhaustion fails closed.
+/// Makes the key of the next generation. Its number is higher than those of all keys in the store, and at least
+/// `min_next_gen` of the settings, so that no number is used again.
 pub async fn add_generation(
     options: &MaintenanceOptions,
     verify_identities: Option<&AgeIdentities>,

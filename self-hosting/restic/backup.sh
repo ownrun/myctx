@@ -18,7 +18,7 @@
 #     restic snapshot as encrypted blobs. Keep private `age` identities (including your offline
 #     break-glass recovery key), `/etc/myctx/server_key` in a separate secret store
 #     outside Postgres, local blob dirs, and S3.
-#     Note: `keys/gen-<N>.age` contains only public-key-encrypted KEK envelopes and MUST be
+#     Note: `keys/gen-<N>.age` is a key file. It is encrypted for the `age` recipients and MUST be
 #     backed up alongside `blobs/` and `config.toml`.
 #   - For encrypted S3 stores, either set `S3_BACKUP_REMOTE` below to stage `<prefix>/` into restic
 #     at T1 >= T0, or mirror S3 buckets append-only per docs/operations.md.
@@ -215,12 +215,12 @@ if [[ ! -f "${DUMP_FILE}" || ! -s "${DUMP_FILE}" ]]; then
   exit 1
 fi
 
-# 2. T1 >= T0: Optional incremental stage of encrypted S3 ciphertext + generation key envelopes.
+# 2. T1 >= T0: Optional incremental stage of encrypted S3 ciphertext + key files.
 #    Staging into restic aligns blob retention with PostgreSQL snapshots (daily/weekly/monthly/yearly)
 #    and works cleanly with `restic copy` to a second cloud provider.
 if [[ -n "${S3_BACKUP_REMOTE}" ]]; then
   S3_REMOTE_TRIMMED="${S3_BACKUP_REMOTE%/}"
-  # Fail closed if no generation key envelope exists in the remote prefix.
+  # Fail closed if no key file exists in the remote prefix.
   if [[ -z "$(rclone lsf "${S3_REMOTE_TRIMMED}/keys" --include 'gen-*.age')" ]]; then
     echo "ERROR: no keys/gen-*.age found under ${S3_REMOTE_TRIMMED}; refusing to sync/snapshot" >&2
     exit 1
