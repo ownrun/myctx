@@ -13,7 +13,7 @@ cargo build --locked -p myctx
 
 ## Checks
 
-Run the steps of the [CI](../.github/workflows/ci.yml) jobs that match your change. The Rust steps are single commands you can copy. If you change only Markdown, a pull request runs only Lint, except for [`docs/actions.md`](actions.md), which a server test reads. For everything else it runs all jobs but Package, which starts only for packaging files and migrations.
+Run the steps of the [CI](../.github/workflows/ci.yml) jobs that match your change. The Rust steps are single commands you can copy. If you change only Markdown, a pull request runs only the quick jobs of Lint. A change of [`docs/actions.md`](actions.md) also runs Server, because a test reads that file. For everything else it runs all jobs but Package, which starts only for packaging files and migrations.
 
 | You changed | CI jobs | You need |
 | --- | --- | --- |

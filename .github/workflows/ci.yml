@@ -27,6 +27,7 @@ jobs:
     outputs:
       # Outside of pull requests everything runs.
       code: ${{ steps.changes.outputs.code || 'true' }}
+      server: ${{ steps.changes.outputs.server || 'true' }}
       package: ${{ steps.changes.outputs.package || 'true' }}
       candidate: ${{ steps.release.outputs.candidate }}
       postgres_image: ${{ steps.database.outputs.image }}
@@ -38,7 +39,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # Lint always runs. The other jobs run unless only Markdown changed. The package is slow to build, so a
+      # If only Markdown changed, only the quick jobs of Lint run. The package is slow to build, so a
       # pull request builds it only for changes of the packaging, and for migrations: the package upgrades the
       # last release, and a migration cannot be edited after the merge. Main always builds it.
       - name: Check what the pull request changes
@@ -49,6 +50,8 @@ jobs:
           token: "" # Compare the local checkout, which also lists the old path of a moved file.
           filters: |
             code:
+              - "!**/*.md"
+            server:
               - "!**/*.md"
               - docs/actions.md # A server test reads it.
             package:
@@ -78,7 +81,10 @@ jobs:
 
   lint:
     name: Lint
+    needs: plan
     uses: ./.github/workflows/lint.yml
+    with:
+      code: ${{ needs.plan.outputs.code == 'true' }}
 
   database:
     name: Database
@@ -91,7 +97,7 @@ jobs:
   server:
     name: Server
     needs: plan
-    if: needs.plan.outputs.code == 'true'
+    if: needs.plan.outputs.server == 'true'
     uses: ./.github/workflows/server.yml
     with:
       postgres_image: ${{ needs.plan.outputs.postgres_image }}
