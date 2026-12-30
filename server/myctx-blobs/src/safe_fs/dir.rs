@@ -107,7 +107,7 @@ pub enum DirError {
 
 #[cfg(unix)]
 impl DirError {
-    pub(super) fn io(
+    pub(crate) fn io(
         action: &'static str,
         path: impl Into<PathBuf>,
         source: impl Into<io::Error>,
