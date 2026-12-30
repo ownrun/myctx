@@ -5,7 +5,7 @@ use jiff::Timestamp;
 use myctx_access::sharing::{CannotSee, cannot_see_new};
 use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_db::tx::UserTx;
-use myctx_db::{Keys, RowEntityUuid, RowValidated, SealedValue, from_sqlx};
+use myctx_db::{Keys, RowEntityUuid, RowValidated, StoredText, from_sqlx};
 use myctx_types::{
     RecordKind, RecordLevel, RecordPrefix, RecordText, RecordTitle, RecordUuid, SpaceName, Tag,
     UploadFilename, Username, VersionUuid,
@@ -237,17 +237,14 @@ impl UploadPlace {
         description: RecordText,
         file: VersionUuid,
         keys: &Keys,
-    ) -> Result<(RecordText, Option<SealedValue>), ServiceError> {
-        match self {
+    ) -> Result<StoredText, ServiceError> {
+        Ok(match self {
             Self::New {
                 sensitive: true, ..
-            } => Ok((
-                RecordText::default(),
-                Some(keys.seal_upload(file, &description)?),
-            )),
-            Self::New { .. } => Ok((description, None)),
-            Self::Replace { .. } => Ok((RecordText::default(), None)),
-        }
+            } => StoredText::Sealed(keys.seal_upload(file, &description)?),
+            Self::New { .. } => StoredText::Readable(description),
+            Self::Replace { .. } => StoredText::Readable(RecordText::default()),
+        })
     }
 
     pub fn attach_to(&self) -> Option<RecordUuid> {

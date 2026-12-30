@@ -74,7 +74,7 @@ impl RowValidated for PgRow {
     }
 }
 
-fn sealed_value(raw: Vec<u8>) -> Result<SealedValue, ServiceError> {
+pub(crate) fn sealed_value(raw: Vec<u8>) -> Result<SealedValue, ServiceError> {
     SealedValue::try_new(raw).map_err(|err| ServiceError::Internal(err.into()))
 }
 

@@ -6,7 +6,7 @@ use myctx_access::{MemberOrder, load_document_acl_rows};
 use myctx_caller::{Caller, ErrorCode, ServiceError, VersionConflictDetails};
 use myctx_db::db::DbPools;
 use myctx_db::tx::UserTx;
-use myctx_db::{Keys, RowEntityUuid, RowTimestamp, RowValidated, SealedValue, from_sqlx};
+use myctx_db::{Keys, RowEntityUuid, RowTimestamp, RowValidated, StoredText, from_sqlx};
 use myctx_hidden_text::{first_hidden, without_noise};
 use myctx_types::{
     DocumentTitle, ExternalKey, RecordKind, RecordLevel, RecordPrefix, RecordText, RecordTitle,
@@ -203,13 +203,11 @@ async fn save_fields(
             .map(ToSqlx::to_sqlx)
     };
     // The record is locked, so it stays sensitive or ordinary until the save.
-    let (body, sealed) = patch
+    let body = patch
         .body
-        .as_ref()
+        .clone()
         .map(|body| keys.stored_text(id, before.get("sensitive"), body))
-        .transpose()?
-        .unzip();
-    let sealed = sealed.flatten();
+        .transpose()?;
     let saved: i32 =
         sqlx::query_scalar("SELECT context.save_record($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)")
             .bind(id.as_uuid())
@@ -217,11 +215,11 @@ async fn save_fields(
             .bind(date(patch.starts_on, "starts_on"))
             .bind(date(patch.ends_on, "ends_on"))
             .bind(title)
-            .bind(body)
+            .bind(body.as_ref().map(StoredText::readable))
             .bind(&patch.tags)
             .bind(patch.prefix.as_ref().map(RecordPrefix::as_str))
             .bind(aliases)
-            .bind(sealed.as_ref().map(SealedValue::as_bytes))
+            .bind(body.as_ref().and_then(StoredText::sealed_bytes))
             .fetch_one(&mut **tx)
             .await
             .map_err(from_sqlx)?;
@@ -471,7 +469,7 @@ pub async fn upsert_document(
                 }
                 let id = RecordUuid::now_v7();
                 let body = fields.body.unwrap_or_default();
-                let (body, sealed) = keys.stored_text(id, sensitive, &body)?;
+                let body = keys.stored_text(id, sensitive, body)?;
                 let id: Option<Uuid> = sqlx::query_scalar(
                     "SELECT context.add_record(
                        p_kind => 'document', p_space => $1, p_title => $2, p_body => $3, p_tags => $4,
@@ -480,7 +478,7 @@ pub async fn upsert_document(
                 )
                 .bind(space.as_str())
                 .bind(title.as_str())
-                .bind(body)
+                .bind(body.readable())
                 .bind(fields.tags.as_deref().unwrap_or_default())
                 .bind(fields.prefix.as_ref().map_or("", RecordPrefix::as_str))
                 .bind(fields.starts_on.map(ToSqlx::to_sqlx))
@@ -488,7 +486,7 @@ pub async fn upsert_document(
                 .bind(import_key)
                 .bind(fields.aliases.as_deref().unwrap_or_default())
                 .bind(sensitive)
-                .bind(sealed.as_ref().map(SealedValue::as_bytes))
+                .bind(body.sealed_bytes())
                 .bind(id.as_uuid())
                 .fetch_one(&mut **tx)
                 .await

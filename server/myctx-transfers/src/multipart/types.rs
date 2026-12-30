@@ -6,12 +6,12 @@ use myctx_blobs::uploads::{CompletedPart, MultipartFraming, PartUpload, SavedUpl
 use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_db::db::DbPools;
 use myctx_db::tx::{SystemTx, UserTx};
-use myctx_db::{RowEntityUuid, RowTimestamp, RowValidated, SealedValue, from_sqlx};
+use myctx_db::{RowEntityUuid, RowTimestamp, RowValidated, StoredText, from_sqlx};
 use myctx_records::files::place::UploadPlace;
 use myctx_secret::SecretText;
 use myctx_types::{
-    MultipartUploadStatus, RecordText, RecordUuid, Sha256Hex, StoreName, TokenHash, UploadUuid,
-    UserId, Username, VersionUuid,
+    MultipartUploadStatus, RecordUuid, Sha256Hex, StoreName, TokenHash, UploadUuid, UserId,
+    Username, VersionUuid,
 };
 use sqlx::types::Json;
 use sqlx::{PgConnection, Row as _};
@@ -273,9 +273,7 @@ pub struct UploadSessionRow {
     pub upload: SavedUpload,
     pub s3_etag: Option<String>,
     pub filename: String,
-    pub description: RecordText,
-    /// The description for a sensitive file.
-    pub sealed_description: Option<SealedValue>,
+    pub description: StoredText,
     pub declared_mime_type: Option<String>,
     pub resolved_mime_type: Option<String>,
     pub reason: String,
@@ -352,8 +350,7 @@ pub fn parse_session_row(row: &sqlx::postgres::PgRow) -> Result<UploadSessionRow
         },
         s3_etag: row.get("s3_etag"),
         filename: row.get("filename"),
-        description: row.validated("description")?,
-        sealed_description: row.opt_sealed("sealed")?,
+        description: StoredText::from_row(row, "description")?,
         declared_mime_type: row.get("declared_mime_type"),
         resolved_mime_type: row.get("resolved_mime_type"),
         reason: row.get("reason"),

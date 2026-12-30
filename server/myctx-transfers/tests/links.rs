@@ -7,7 +7,7 @@ use jiff::Timestamp;
 use myctx_caller::{Caller, ServiceError};
 use myctx_db::db::DbPools;
 use myctx_records::files::place::UploadPlace;
-use myctx_schema_tests::isolated;
+use myctx_schema_tests::{isolated, new_database_key};
 use myctx_transfers::options::FileOptions;
 use myctx_transfers::{FileLinks, MintUploadRequest};
 use myctx_types::{
@@ -154,6 +154,52 @@ async fn upload_links_validate_metadata_and_limit_scopes() -> Result<()> {
             assert_eq!(cap.description.as_ref().expose(), "One\ntwo");
             assert_eq!(cap.reason_or("fallback"), expected);
         }
+        pools.close().await;
+        Ok(())
+    })
+    .await
+}
+
+/// What opens again can still have been saved readable, so this looks at the saved link itself.
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL 18"]
+async fn a_link_for_a_sensitive_file_keeps_its_description_encrypted() -> Result<()> {
+    isolated(async |db| {
+        let (_, key, _) = new_database_key()?;
+        let pools = replica(&db.prepare().await?).await?.with_keys(key.into());
+        let alice_id = UserId::from_non_nil(db.create_user("alice").await?)?;
+        let options = options();
+        let caps = FileLinks::new(&pools, &options);
+        let request = MintUploadRequest {
+            place: UploadPlace::New {
+                space: None,
+                prefix: RecordPrefix::default(),
+                sensitive: true,
+                attach_to: None,
+                details: Default::default(),
+            },
+            caller: Caller::new(
+                alice_id,
+                EffectiveScopes::from_scopes([AuthScope::VaultRead, AuthScope::VaultWrite])?,
+                "claude-mcp",
+            ),
+            db_role: DbRole::parse("alice")?,
+            description: RecordText::try_new("The door code is DEMO-42".into())?,
+            reason: None,
+        };
+        let (token, _) = caps.mint_upload(request).await?;
+        let (description, sealed, all): (String, bool, String) = sqlx::query_as(
+            "SELECT payload ->> 'description', payload #>> '{sealed,value}' <> '', payload::text FROM mcp.file_links",
+        )
+        .fetch_one(&db.admin)
+        .await?;
+        assert_eq!((description.as_str(), sealed), ("", true));
+        assert!(!all.contains("DEMO-42"), "{all}");
+        let link = caps.get_upload(&token).await?.context("upload link")?;
+        assert_eq!(
+            link.description.as_ref().expose(),
+            "The door code is DEMO-42"
+        );
         pools.close().await;
         Ok(())
     })

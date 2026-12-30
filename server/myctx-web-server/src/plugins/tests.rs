@@ -1,6 +1,6 @@
 use anyhow::Context as _;
 use jiff::Timestamp;
-use myctx_db::SealedValue;
+use myctx_sealing::SealedValue;
 use myctx_types::{PluginName, PluginUuid};
 use uuid::Uuid;
 

@@ -3,7 +3,7 @@ use jiff_sqlx::ToSqlx;
 use myctx_blobs::S3EncryptedBlobStore;
 use myctx_blobs::uploads::{CompletedPart, FinishedUpload, PartUpload};
 use myctx_caller::{Caller, ServiceError};
-use myctx_db::{RowEntityUuid, RowTimestamp, RowValidated, SealedValue, from_sqlx};
+use myctx_db::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 use myctx_records::files::contents::{
     NewContents, PublishedUpload, UploadedFileResult, uploaded_file,
 };
@@ -305,10 +305,9 @@ impl FileTransfers {
 
         let upload_id = UploadUuid::now_v7();
         let file_id = VersionUuid::now_v7();
-        let (description, sealed_description) =
-            input
-                .place
-                .store_description(description, file_id, self.pools.keys())?;
+        let description = input
+            .place
+            .store_description(description, file_id, self.pools.keys())?;
         let saved = s3_store.new_upload(&framing)?;
 
         let ttl = jiff::SignedDuration::try_from(self.options.multipart_session_ttl)
@@ -417,7 +416,7 @@ impl FileTransfers {
         .bind(&saved.gen_commitment)
         .bind(saved.encrypted_dek.as_deref())
         .bind(filename.as_str())
-        .bind(description.as_ref().expose())
+        .bind(description.readable())
         .bind(declared_mime_type.as_ref().map(MimeType::as_str))
         .bind(reason.as_str())
         .bind(saved.total_size_bytes)
@@ -429,7 +428,7 @@ impl FileTransfers {
         .bind(sensitive)
         .bind(space)
         .bind(prefix)
-        .bind(sealed_description.as_ref().map(SealedValue::as_bytes))
+        .bind(description.sealed_bytes())
         .bind(details)
         .execute(&mut *init_tx)
         .await
@@ -1122,10 +1121,9 @@ impl FileTransfers {
             .with_actor(session.actor.clone())
             .with_reason(reason);
 
-        let description = match &session.sealed_description {
-            Some(sealed) => self.pools.keys().open_upload(session.file_id, sealed)?,
-            None => session.description.clone(),
-        };
+        let description = session
+            .description
+            .open(|sealed| self.pools.keys().open_upload(session.file_id, sealed))?;
         let commit_res = commit_multipart_upload(
             &self.pools,
             &publisher,

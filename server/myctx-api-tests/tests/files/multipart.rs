@@ -13,8 +13,8 @@ use myctx_blobs::maintenance::run_keys_init_encrypted;
 use myctx_caller::{Caller, ServiceError};
 use myctx_config::stores;
 use myctx_config::{Config, S3StoreCliConfig, StoreSecrets};
-use myctx_db::SealedValue;
 use myctx_db::db::DbPools;
+use myctx_db::{RowValidated as _, StoredText};
 use myctx_identity::OAuthState;
 use myctx_records::files::contents::NewContents;
 use myctx_records::files::place::UploadPlace;
@@ -31,8 +31,8 @@ use myctx_transfers::{
     commit_multipart_upload,
 };
 use myctx_types::{
-    BlobPutResult, BlobRef, EffectiveScopes, LCB2_FULL_RECORD_BYTES, RecordPrefix, StoreName,
-    TokenHash, VersionUuid, lcb2_ciphertext_len,
+    BlobPutResult, BlobRef, EffectiveScopes, LCB2_FULL_RECORD_BYTES, RecordPrefix, RecordUuid,
+    StoreName, TokenHash, VersionUuid, lcb2_ciphertext_len,
 };
 use rstest::rstest;
 use serde_json::{Value, json};
@@ -530,14 +530,9 @@ async fn part_boundaries(env: &TestServer, fixture: UploadFixture) -> Result<()>
     .await?;
     assert_eq!(stored_reason, full_reason);
     assert_eq!(readable, "");
-    let stored_description = env
-        .pools
-        .keys()
-        .open_upload(
-            VersionUuid::from_non_nil(file)?,
-            &SealedValue::try_new(sealed)?,
-        )
-        .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+    let file = VersionUuid::from_non_nil(file)?;
+    let stored_description =
+        StoredText::sealed(sealed)?.open(|sealed| env.pools.keys().open_upload(file, sealed))?;
     assert_eq!(stored_description.as_ref().expose(), full_description);
     assert_eq!(init_12m["part_size_bytes"], PART_PLAINTEXT_BYTES as u64);
     assert_eq!(init_12m["total_parts"], 3);
@@ -635,7 +630,7 @@ async fn part_boundaries(env: &TestServer, fixture: UploadFixture) -> Result<()>
 
     // Verify DB state (`context.record_versions` + cleared `encrypted_dek` on published `mcp.blob_uploads`).
     let vf_row = sqlx::query(
-        "SELECT b.uri, f.size_bytes, f.checksum, r.sensitive
+        "SELECT b.uri, f.size_bytes, f.checksum, r.sensitive, f.body, f.sealed
          FROM context.record_versions f JOIN context.blobs b ON b.sha256 = f.checksum
          JOIN context.records r ON r.id = f.record_id WHERE r.id = $1",
     )
@@ -643,6 +638,12 @@ async fn part_boundaries(env: &TestServer, fixture: UploadFixture) -> Result<()>
     .fetch_one(&env.ephemeral_admin_pool)
     .await?;
     assert!(vf_row.get::<bool, _>("sensitive"));
+    assert_eq!(vf_row.get::<String, _>("body"), "");
+    let published = env.pools.keys().open_text(
+        RecordUuid::from_non_nil(file_12m_id)?,
+        &vf_row.sealed("sealed")?,
+    )?;
+    assert_eq!(published.as_ref().expose(), full_description);
     let uri_12m: String = vf_row.get("uri");
     let ext_sz_12m: i64 = vf_row.get("size_bytes");
     let db_sha_12m: String = vf_row.get("checksum");

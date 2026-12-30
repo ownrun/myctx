@@ -11,7 +11,55 @@ use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row as _};
 
 use crate::error::from_sqlx;
-use crate::row::RowValidated as _;
+use crate::row::{RowValidated as _, sealed_value};
+
+/// A text as the database has it: encrypted if its record is sensitive.
+#[derive(Debug)]
+pub enum StoredText {
+    Readable(RecordText),
+    Sealed(SealedValue),
+}
+
+impl StoredText {
+    /// An encrypted text that was not in a column of its own.
+    pub fn sealed(bytes: Vec<u8>) -> Result<Self, ServiceError> {
+        sealed_value(bytes).map(Self::Sealed)
+    }
+
+    /// The text of a row with the column `sealed`, and this one for a readable text.
+    pub fn from_row(row: &PgRow, readable: &str) -> Result<Self, ServiceError> {
+        Ok(match row.opt_sealed("sealed")? {
+            Some(sealed) => Self::Sealed(sealed),
+            None => Self::Readable(row.validated(readable)?),
+        })
+    }
+
+    /// `open_sealed` opens it if it is encrypted, with a function of [`Keys`].
+    pub fn open(
+        &self,
+        open_sealed: impl FnOnce(&SealedValue) -> Result<RecordText, ServiceError>,
+    ) -> Result<RecordText, ServiceError> {
+        match self {
+            Self::Readable(text) => Ok(text.clone()),
+            Self::Sealed(sealed) => open_sealed(sealed),
+        }
+    }
+
+    /// Empty if the text is encrypted.
+    pub fn readable(&self) -> &str {
+        match self {
+            Self::Readable(text) => text.as_ref().expose(),
+            Self::Sealed(_) => "",
+        }
+    }
+
+    pub fn sealed_bytes(&self) -> Option<&[u8]> {
+        match self {
+            Self::Readable(_) => None,
+            Self::Sealed(sealed) => Some(sealed.as_bytes()),
+        }
+    }
+}
 
 /// Encrypts and opens sensitive texts and logins. Without a database key the rest of the server works, and only these
 /// operations fail.
@@ -73,18 +121,18 @@ impl Keys {
         self.key()?.seal_text(record, text).map_err(failed)
     }
 
-    /// A text as PostgreSQL gets it. The text of a sensitive record is empty there, and encrypted beside it.
-    pub fn stored_text<'a>(
+    /// The text of a record as PostgreSQL gets it.
+    pub fn stored_text(
         &self,
         record: RecordUuid,
         sensitive: bool,
-        text: &'a RecordText,
-    ) -> Result<(&'a str, Option<SealedValue>), ServiceError> {
-        if sensitive {
-            Ok(("", Some(self.seal_text(record, text)?)))
+        text: RecordText,
+    ) -> Result<StoredText, ServiceError> {
+        Ok(if sensitive {
+            StoredText::Sealed(self.seal_text(record, &text)?)
         } else {
-            Ok((text.as_ref().expose(), None))
-        }
+            StoredText::Readable(text)
+        })
     }
 
     pub fn open_text(
@@ -175,17 +223,22 @@ mod tests {
         let keys = Keys::from(new_database_key()?.1);
         let record = RecordUuid::now_v7();
         let text: RecordText = "DEMO".parse()?;
-        let (readable, sealed) = keys.stored_text(record, true, &text)?;
-        let sealed = sealed.context("not encrypted")?;
+        let sealed = keys.stored_text(record, true, text.clone())?;
+        assert_eq!(sealed.readable(), "");
+        assert!(sealed.sealed_bytes().is_some());
+        let open = |stored: &StoredText| stored.open(|sealed| keys.open_text(record, sealed));
+        assert_eq!(open(&sealed)?, text);
+        let readable = keys.stored_text(record, false, text.clone())?;
+        assert_eq!(open(&readable)?, text);
         assert_eq!(
-            (readable, keys.open_text(record, &sealed)?.as_ref().expose()),
-            ("", "DEMO")
+            (readable.readable(), readable.sealed_bytes()),
+            ("DEMO", None)
         );
-        assert_eq!(keys.stored_text(record, false, &text)?, ("DEMO", None));
 
         // Without a key, only ordinary texts can be saved.
-        assert!(Keys::default().stored_text(record, true, &text).is_err());
-        assert!(Keys::default().stored_text(record, false, &text).is_ok());
+        let without_key = |sensitive| Keys::default().stored_text(record, sensitive, text.clone());
+        assert!(without_key(true).is_err());
+        assert!(without_key(false).is_ok());
         Ok(())
     }
 }
