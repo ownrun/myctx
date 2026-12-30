@@ -380,7 +380,7 @@ async fn client_for(
         .await
         .map_err(|error| {
             let reason = match error {
-                ConnectError::TimedOut => Reason::TimedOut,
+                ConnectError::TimedOut(_) => Reason::TimedOut,
                 _ => Reason::Other,
             };
             let text = format!("Paperless connection failed: {error}.");

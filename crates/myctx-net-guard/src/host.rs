@@ -30,7 +30,7 @@ fn check_name(name: &str) -> Result<(), InvalidHost> {
 }
 
 /// The port of a server, never 0.
-#[nutype(validate(greater_or_equal = 1), derive(Clone, Copy))]
+#[nutype(validate(greater_or_equal = 1), derive(Clone, Copy, Debug, Display))]
 pub struct Port(u16);
 
 /// It does not show what was entered, because a web address in the wrong place can have a password.

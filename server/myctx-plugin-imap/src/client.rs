@@ -1315,7 +1315,7 @@ async fn connect_and_login(
         .await
         .map_err(|error| {
             let reason = match error {
-                ConnectError::TimedOut => Reason::TimedOut,
+                ConnectError::TimedOut(_) => Reason::TimedOut,
                 _ => Reason::Other,
             };
             failure(reason, error)
@@ -1458,7 +1458,7 @@ mod tests {
             anyhow::bail!("nothing listens there");
         };
         assert!(
-            matches!(err.error.downcast_ref(), Some(ConnectError::Tcp(_))),
+            matches!(err.error.downcast_ref(), Some(ConnectError::Tcp { .. })),
             "{err}"
         );
         Ok(())

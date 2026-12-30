@@ -8,24 +8,28 @@ use tokio::net::TcpStream;
 use tokio::time::timeout;
 
 use crate::resolve::resolve_allowed;
-use crate::{Host, Port, ServerUrl};
+use crate::{Host, HostName, Port, ServerUrl};
 
 const LOOKUP_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Messages reach the user, so they never contain the resolved address.
+/// Messages reach the user, so they never contain the resolved address. They name the host for whoever reads the log.
 #[derive(Debug, thiserror::Error)]
 pub enum ConnectError {
-    #[error("could not look up the host: check its name")]
-    Lookup(#[source] io::Error),
+    #[error("could not look up {host}: check its name")]
+    Lookup { host: HostName, source: io::Error },
     #[error(
         "refusing to connect to private/reserved address for host {0}. If this is intended, ask the administrator of the server to allow this host"
     )]
     NonPublic(Host),
     /// The lookup or the connection took too long.
-    #[error("could not connect in time")]
-    TimedOut,
-    #[error("could not connect: check the host and the port")]
-    Tcp(#[source] io::Error),
+    #[error("could not connect to {0} in time")]
+    TimedOut(Host),
+    #[error("could not connect to {host} on port {port}: check both")]
+    Tcp {
+        host: Host,
+        port: Port,
+        source: io::Error,
+    },
 }
 
 /// Connect to a server that a person entered. `time_limit` is for the lookup and the connection together.
@@ -39,10 +43,14 @@ pub async fn connect_tcp(
         let addrs = resolve_allowed(host, port, allowed_private_hosts).await?;
         TcpStream::connect(&addrs[..])
             .await
-            .map_err(ConnectError::Tcp)
+            .map_err(|source| ConnectError::Tcp {
+                host: host.clone(),
+                port,
+                source,
+            })
     })
     .await
-    .map_err(|_elapsed| ConnectError::TimedOut)?
+    .map_err(|_elapsed| ConnectError::TimedOut(host.clone()))?
 }
 
 /// For a client of the server of `url`. It connects only to the checked addresses, follows no
@@ -55,7 +63,7 @@ pub async fn http_client_builder(
     let lookup = resolve_allowed(url.host(), url.port(), allowed_private_hosts);
     let addrs = timeout(LOOKUP_TIMEOUT, lookup)
         .await
-        .map_err(|_elapsed| ConnectError::TimedOut)??;
+        .map_err(|_elapsed| ConnectError::TimedOut(url.host().clone()))??;
     Ok(pinned(url.host(), &addrs))
 }
 
@@ -135,6 +143,22 @@ mod tests {
             .build()?;
         let answer = timeout(TIME_LIMIT, client.get(url.to_string()).send()).await?;
         assert!(answer.is_err_and(|error| error.is_timeout()));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_failed_connection_names_the_host_and_port() -> anyhow::Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let port = Port::try_new(listener.local_addr()?.port())?;
+        drop(listener);
+        let host = "127.0.0.1".parse()?;
+        let failed = connect_tcp(&host, port, std::slice::from_ref(&host), TIME_LIMIT).await;
+        assert_eq!(
+            failed.err().map(|error| error.to_string()),
+            Some(format!(
+                "could not connect to 127.0.0.1 on port {port}: check both"
+            ))
+        );
         Ok(())
     }
 

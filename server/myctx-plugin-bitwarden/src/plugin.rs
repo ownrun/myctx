@@ -239,7 +239,7 @@ impl From<Error> for PluginError {
             Error::InvalidSavedData | Error::Crypto(_) | Error::Totp(_) | Error::Stopped => {
                 return Self::Other(error.into());
             }
-            Error::Address(ConnectError::TimedOut) => Reason::TimedOut,
+            Error::Address(ConnectError::TimedOut(_)) => Reason::TimedOut,
             Error::Connection(source) if source.is_timeout() => Reason::TimedOut,
             Error::LoginRefused => Reason::LoginRefused,
             Error::Redirect => Reason::Redirected,

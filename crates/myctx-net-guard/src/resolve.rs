@@ -21,7 +21,10 @@ pub(crate) async fn resolve_allowed(
 async fn look_up(name: &HostName, port: Port) -> Result<Vec<SocketAddr>, ConnectError> {
     let addrs = tokio::net::lookup_host((name.as_ref(), port.into_inner()))
         .await
-        .map_err(ConnectError::Lookup)?
+        .map_err(|source| ConnectError::Lookup {
+            host: name.clone(),
+            source,
+        })?
         .collect();
     Ok(addrs)
 }
