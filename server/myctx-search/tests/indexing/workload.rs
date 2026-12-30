@@ -37,6 +37,8 @@ fn plain(text: &str) -> SnippetSegment {
 pub async fn run(env: &StoreFixture) -> Result<()> {
     let contents = store_blob(&env.ephemeral_admin_pool, "abcdefgh").await?;
     let mut tx = env.begin_vault_tx().await?;
+    // Thousands of records in one statement can take longer than a request may.
+    tx.execute("SET LOCAL statement_timeout = '60s'").await?;
     sqlx::query(
         "SELECT context.add_record('document',context.acting_user(),'Review '||n,'abcdefgh',
                 p_tags=>CASE WHEN n=2 THEN ARRAY['needle'] ELSE '{}'::text[] END,
