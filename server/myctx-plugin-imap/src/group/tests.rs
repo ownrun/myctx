@@ -297,11 +297,21 @@ fn ids_connect_messages() -> Result<()> {
 
 #[test]
 fn a_sentence_does_not_connect_messages() -> Result<()> {
-    let monday = "In-Reply-To: Your message of Monday".to_owned();
-    let friday = "In-Reply-To: Your message of Friday".to_owned();
-    assert_eq!(row_sizes(&[monday.clone(), friday])?, [1, 1]);
-    assert_eq!(row_sizes(&[monday.clone(), monday])?, [1, 1]);
-    Ok(())
+    [
+        ("Your message of Monday", "Your message of Friday"),
+        ("Your message of Monday", "Your message of Monday"),
+        (
+            "Your message from lee@example.com of Monday",
+            "Your message from lee@example.com of Friday",
+        ),
+        ("<order 1@example.com>", "<ticket 1@example.com>"),
+    ]
+    .iter()
+    .try_for_each(|(one, other)| {
+        let mails = [one, other].map(|text| format!("In-Reply-To: {text}"));
+        assert_eq!(row_sizes(&mails)?, [1, 1], "{one}, {other}");
+        Ok(())
+    })
 }
 
 #[test]

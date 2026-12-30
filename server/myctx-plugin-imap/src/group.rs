@@ -115,9 +115,10 @@ fn conversation_ids(headers: &Headers) -> Vec<String> {
         .chain(&headers.references);
     let mut seen = HashSet::new();
     let before = before.map(MessageId::as_ref).flat_map(|text| {
-        // Without brackets, several IDs are one text here. It can also be a sentence, and its words are no IDs.
+        // Without brackets, several IDs are one text here. A sentence is one text too, but its words are no IDs.
+        let is_list = text.split_whitespace().all(|word| word.contains('@'));
         let is_id = text.contains('@') || !text.contains(char::is_whitespace);
-        let words = text.split_whitespace().filter(|word| word.contains('@'));
+        let words = text.split_whitespace().filter(move |_| is_list);
         words.chain(is_id.then_some(text))
     });
     own.into_iter()
