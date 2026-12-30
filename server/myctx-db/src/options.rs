@@ -6,6 +6,7 @@ use std::time::Duration;
 use myctx_age_keys::AgeIdentities;
 use myctx_secret::SecretText;
 use nutype::nutype;
+use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
 use zeroize::Zeroizing;
 
 /// The address of a PostgreSQL database, usually with a password.
@@ -44,7 +45,11 @@ pub struct QuotaOptions {
 /// 1. Strips `sslrootcert=system` (used by `libpq`, rejected by `sqlx` + `rustls-webpki`).
 /// 2. Rewrites Unix-socket peer URLs of the form `postgres(ql)://<user>[:<pass>]@/<db>?...host=/...`
 ///    into `postgres(ql):///<db>?user=<user>&...` because `url::Url` rejects userinfo with an empty host.
+///    `sqlx` reads the query like a web form, so what has a meaning there is escaped.
 fn normalize(raw: &str) -> SecretText {
+    // Without `%`: the login may be escaped already.
+    const IN_QUERY: &AsciiSet = &CONTROLS.add(b'&').add(b'+').add(b'#').add(b'=');
+
     let Some((base, query)) = raw.split_once('?') else {
         return raw.into();
     };
@@ -66,18 +71,23 @@ fn normalize(raw: &str) -> SecretText {
         .filter(|(name, value)| !value.is_empty() && !kept.iter().any(|kv| kv.starts_with(name)));
 
     // It has room for all of it. If it had to grow, it could leave an unwiped copy behind.
-    let room = raw.len() + "user=&password=&".len();
+    // Escaping makes one byte into three.
+    let room = 3 * raw.len() + "user=&password=&".len();
     let mut url = Zeroizing::new(String::with_capacity(room));
     url.push_str(scheme);
     url.push_str(path);
+    let mut separators = once('?').chain(repeat('&'));
     moved
-        .chain(kept.iter().map(|kv| ("", *kv)))
-        .zip(once('?').chain(repeat('&')))
+        .zip(&mut separators)
         .for_each(|((name, value), separator)| {
             url.push(separator);
             url.push_str(name);
-            url.push_str(value);
+            url.extend(utf8_percent_encode(value, IN_QUERY));
         });
+    kept.iter().zip(separators).for_each(|(kv, separator)| {
+        url.push(separator);
+        url.push_str(kv);
+    });
     url.as_str().into()
 }
 
@@ -94,7 +104,10 @@ fn login_without_host(base: &str) -> Option<(&str, &str, &str)> {
 
 #[cfg(test)]
 mod tests {
+    use percent_encoding::percent_decode_str;
     use rstest::rstest;
+    use sqlx::ConnectOptions as _;
+    use sqlx::postgres::PgConnectOptions;
 
     use super::*;
 
@@ -149,5 +162,23 @@ mod tests {
     )]
     fn an_address_for_psql_also_works_here(#[case] raw: &str, #[case] expected: &str) {
         assert_eq!(DatabaseUrl::new(raw.into()).as_ref().expose(), expected);
+    }
+
+    #[test]
+    fn sqlx_reads_the_whole_login_of_an_address_for_a_socket() -> anyhow::Result<()> {
+        let raw = "postgresql://a+b:c&d+e#f=g%26h%2Bé@/context?host=/run/postgresql";
+        let url = DatabaseUrl::new(raw.into());
+        let read = url
+            .as_ref()
+            .expose()
+            .parse::<PgConnectOptions>()?
+            .to_url_lossy();
+        let login = [Some(read.username()), read.password()]
+            .map(|text| percent_decode_str(text.unwrap_or_default()).decode_utf8_lossy());
+        assert_eq!(login, ["a+b", "c&d+e#f=g&h+é"]);
+
+        let again = DatabaseUrl::new(url.as_ref().clone());
+        assert_eq!(again.as_ref().expose(), url.as_ref().expose());
+        Ok(())
     }
 }
