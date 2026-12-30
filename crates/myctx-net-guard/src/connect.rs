@@ -73,6 +73,7 @@ where
     let mut failed = io::ErrorKind::AddrNotAvailable.into();
     loop {
         attempts.extend(waiting.next().map(&connect));
+        // This only stops the waiting. The attempts go on, and the caller limits the whole time.
         match timeout(NEXT_ADDRESS_AFTER, attempts.next()).await {
             Ok(Some(Ok(connected))) => return Ok(connected),
             Ok(Some(Err(error))) => failed = error,
@@ -246,6 +247,15 @@ mod tests {
             start.elapsed().as_millis() / NEXT_ADDRESS_AFTER.as_millis(),
             waits.into()
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_time_limit_ends_the_wait_for_silent_addresses() {
+        let addrs = vec![([192, 0, 2, 0], 993).into(); 3];
+        let start = tokio::time::Instant::now();
+        let connecting = first_to_connect(addrs, |_| std::future::pending::<io::Result<()>>());
+        assert!(timeout(TIME_LIMIT, connecting).await.is_err());
+        assert_eq!(start.elapsed().as_secs(), TIME_LIMIT.as_secs());
     }
 
     #[tokio::test]
