@@ -2790,7 +2790,7 @@ fn a_generation_is_not_0(
 ) -> Result<()> {
     let error = s3_store_changed(from, to).err().context("accepted")?;
     assert_eq!(
-        format!("{error:?}"),
+        format!("{error:#}"),
         format!("files.stores.myb2.encryption.{setting} must be at least 1, not 0")
     );
     Ok(())
