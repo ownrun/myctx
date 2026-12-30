@@ -48,7 +48,6 @@ pub struct VerifiedBlobReport {
 pub struct Lcb2EncryptedStreamSummary {
     pub plaintext_len: u64,
     pub ciphertext_len: u64,
-    pub plaintext_sha256: [u8; 32],
     pub plaintext_sha256_hex: Sha256Hex,
 }
 
@@ -129,10 +128,6 @@ impl Lcb2StreamEncryptor {
             pending: Vec::with_capacity(LCB2_CHUNK_BYTES as usize + STREAM_READ_CHUNK_BYTES),
             hasher: Sha256::new(),
         })
-    }
-
-    pub fn plaintext_len(&self) -> u64 {
-        self.plaintext_len
     }
 
     /// Push plaintext bytes into the encryptor, enforcing `max_bytes` and appending any newly
@@ -248,7 +243,6 @@ impl Lcb2StreamEncryptor {
         Ok(Lcb2EncryptedStreamSummary {
             plaintext_len: self.plaintext_len,
             ciphertext_len: self.ciphertext_len,
-            plaintext_sha256,
             plaintext_sha256_hex,
         })
     }

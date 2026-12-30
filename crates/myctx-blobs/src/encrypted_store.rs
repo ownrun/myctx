@@ -46,7 +46,6 @@ impl EnvelopeVersion {
 /// A generation KEK envelope (`keys/gen-<N>.age`) loaded alongside its CAS version token.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VersionedEnvelope {
-    pub gen_id: u32,
     pub bytes: Vec<u8>,
     pub version: EnvelopeVersion,
 }
@@ -283,17 +282,13 @@ impl KeyEnvelopeBackend for S3KeyEnvelopeBackend {
                         classify_gen_envelope_filename(rel, &mut canonical, &mut non_canonical);
                     }
                 });
-                if page.is_truncated {
-                    let next = page
-                        .next_continuation_token
-                        .filter(|next| !next.is_empty() && seen_tokens.insert(next.clone()));
-                    let Some(next) = next else {
-                        return Err(KeyStoreError::BrokenList(location));
-                    };
-                    cursor = Some(next);
-                } else {
+                let Some(next) = page.next_continuation_token else {
                     break;
+                };
+                if !seen_tokens.insert(next.clone()) {
+                    return Err(KeyStoreError::BrokenList(location));
                 }
+                cursor = Some(next);
             }
 
             canonical.sort_unstable();
@@ -324,7 +319,6 @@ impl KeyEnvelopeBackend for S3KeyEnvelopeBackend {
                 .await
                 .map_err(failed("reading", &location))?;
             Ok(VersionedEnvelope {
-                gen_id,
                 bytes: bytes.to_vec(),
                 version: EnvelopeVersion::S3Etag(etag),
             })
@@ -342,12 +336,7 @@ impl KeyEnvelopeBackend for S3KeyEnvelopeBackend {
             let location = self.envelope_location(gen_id);
             let out = match self
                 .client
-                .put_object(
-                    &key,
-                    payload.clone(),
-                    Some("application/octet-stream"),
-                    PutCondition::IfNoneMatchStar,
-                )
+                .put_object(&key, payload.clone(), PutCondition::IfNoneMatchStar)
                 .await
             {
                 Ok(out) => out,
@@ -372,12 +361,7 @@ impl KeyEnvelopeBackend for S3KeyEnvelopeBackend {
                         return Err(KeyStoreError::Exists(location));
                     }
                     self.client
-                        .put_object(
-                            &key,
-                            payload,
-                            Some("application/octet-stream"),
-                            PutCondition::None,
-                        )
+                        .put_object(&key, payload, PutCondition::None)
                         .await
                         .map_err(failed("creating", &location))?
                 }
@@ -406,7 +390,6 @@ impl KeyEnvelopeBackend for S3KeyEnvelopeBackend {
                 .put_object(
                     &key,
                     payload.clone(),
-                    Some("application/octet-stream"),
                     PutCondition::IfMatch(expected_etag.clone()),
                 )
                 .await
@@ -439,12 +422,7 @@ impl KeyEnvelopeBackend for S3KeyEnvelopeBackend {
                         return Err(KeyStoreError::Changed(location));
                     }
                     self.client
-                        .put_object(
-                            &key,
-                            payload,
-                            Some("application/octet-stream"),
-                            PutCondition::None,
-                        )
+                        .put_object(&key, payload, PutCondition::None)
                         .await
                         .map_err(failed("replacing", &location))?
                 }

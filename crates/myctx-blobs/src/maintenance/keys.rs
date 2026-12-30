@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use anyhow::{Context, Result};
 use myctx_age_keys::AgeIdentities;
@@ -49,10 +49,8 @@ fn open_key_envelope_backend_for_maintenance(
     }
 }
 
-fn pre_create_local_roots_and_siblings(
-    bundle: &KeySetupOptions,
-    target_root: &Path,
-) -> Result<Vec<(StoreName, PathBuf)>> {
+/// Refuses to make a store inside another one, or around it.
+fn refuse_overlap(bundle: &KeySetupOptions, target_root: &Path) -> Result<()> {
     validate_pre_create_local_store_dirfd_overlaps(
         &bundle.store_name,
         target_root,
@@ -63,13 +61,7 @@ fn pre_create_local_roots_and_siblings(
             "refusing to initialize local encrypted store {:?}",
             bundle.store_name
         )
-    })?;
-    Ok(bundle
-        .local_roots
-        .iter()
-        .filter(|(name, _)| *name != bundle.store_name)
-        .cloned()
-        .collect())
+    })
 }
 
 /// Public metadata for an initialized generation, including rotation.
@@ -145,13 +137,13 @@ pub async fn run_keys_init_encrypted(
     let envelope_bytes = ciphertext.len();
     let (object_key, etag) = match &bundle.location {
         KeyLocation::Local { blob_dir } => {
-            let sibling_roots = pre_create_local_roots_and_siblings(bundle, blob_dir)?;
+            refuse_overlap(bundle, blob_dir)?;
             let _marker = init_local_encrypted_store(
                 blob_dir,
                 &bundle.store_name,
                 store_id,
                 &ciphertext,
-                &sibling_roots,
+                &bundle.local_roots,
             )
             .await?;
             let location = blob_dir
@@ -228,12 +220,12 @@ pub async fn run_keys_init_recover_existing(
         );
     };
 
-    let sibling_roots = pre_create_local_roots_and_siblings(bundle, blob_dir)?;
+    refuse_overlap(bundle, blob_dir)?;
     let recovered = recover_existing_local_encrypted_store(
         blob_dir,
         &bundle.store_name,
         identities,
-        &sibling_roots,
+        &bundle.local_roots,
     )
     .await?;
 
@@ -257,7 +249,6 @@ pub struct KeysInspectOutcome {
     pub min_next_gen: u32,
     pub commitment: GenerationCommitment,
     pub envelope_location: String,
-    pub marker_present: bool,
     pub marker_initial_store_name: Option<StoreName>,
 }
 
@@ -287,7 +278,6 @@ pub async fn run_keys_inspect(
                 min_next_gen: res.envelope.gen_id.saturating_add(1),
                 commitment: res.commitment,
                 envelope_location: location,
-                marker_present: res.marker.is_some(),
                 marker_initial_store_name: res.marker.map(|m| m.initial_store_name),
             }
         }
@@ -319,7 +309,6 @@ pub async fn run_keys_inspect(
                 min_next_gen: envelope.gen_id.saturating_add(1),
                 commitment,
                 envelope_location: backend.envelope_location(gen_id),
-                marker_present: false,
                 marker_initial_store_name: None,
             }
         }
@@ -340,8 +329,8 @@ pub struct RewrappedGenSummary {
 /// Outcome of `myctx keys --store <name> rewrap`.
 #[derive(Debug, Clone, Serialize)]
 pub struct KeysRewrapOutcome {
-    pub store_name: String,
-    pub store_id: String,
+    pub store_name: StoreName,
+    pub store_id: StoreId,
     pub recipient_count: usize,
     pub rewrapped: Vec<RewrappedGenSummary>,
 }
@@ -488,8 +477,8 @@ pub async fn run_keys_rewrap_encrypted(
     }
 
     Ok(KeysRewrapOutcome {
-        store_name: bundle.store_name.to_string(),
-        store_id: store_id.to_string(),
+        store_name: bundle.store_name.clone(),
+        store_id,
         recipient_count: enc.recipients.len(),
         rewrapped,
     })
@@ -538,9 +527,6 @@ pub async fn run_keys_rotate_gen_init_encrypted(
         None => 1u32,
     };
     let next_id = enc.min_next_gen.max(backend_next);
-    if next_id == 0 {
-        anyhow::bail!("computed next generation ID must be >= 1");
-    }
     if enc.generation(next_id).is_some() {
         anyhow::bail!(
             "computed next generation ID {next_id} already exists in [files.stores.{}.encryption].generations; raise min_next_gen above max configured generation",

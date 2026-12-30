@@ -82,8 +82,6 @@ struct ListContentsXml {
     key: String,
     #[serde(rename = "Size", default)]
     size: Option<String>,
-    #[serde(rename = "ETag", default)]
-    etag: Option<String>,
     #[serde(rename = "LastModified", default)]
     last_modified: Option<String>,
 }
@@ -216,10 +214,6 @@ pub fn parse_list_objects_v2_xml(xml: &str) -> Result<ListObjectsV2Output, S3Err
             })?,
             None => 0,
         };
-        let etag = match entry.etag {
-            Some(raw) if !raw.trim().is_empty() => Some(normalize_etag(&raw)?),
-            _ => None,
-        };
         let last_modified_raw = entry.last_modified.ok_or_else(|| {
             S3Error::Protocol(format!(
                 "missing <LastModified> in ListObjectsV2 entry for key {:?}",
@@ -239,7 +233,6 @@ pub fn parse_list_objects_v2_xml(xml: &str) -> Result<ListObjectsV2Output, S3Err
         objects.push(S3ListedObject {
             key: entry.key,
             size,
-            etag,
             last_modified,
         });
         Ok::<_, S3Error>(())
@@ -256,7 +249,6 @@ pub fn parse_list_objects_v2_xml(xml: &str) -> Result<ListObjectsV2Output, S3Err
 
     Ok(ListObjectsV2Output {
         objects,
-        is_truncated,
         next_continuation_token,
     })
 }

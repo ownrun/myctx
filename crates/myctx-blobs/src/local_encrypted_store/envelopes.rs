@@ -35,7 +35,6 @@ impl LocalKeyEnvelopeBackend {
         };
         let sha_hex = hex::encode(Sha256::digest(&bytes));
         Ok(VersionedEnvelope {
-            gen_id,
             bytes,
             version: EnvelopeVersion::LocalSha256(sha_hex),
         })

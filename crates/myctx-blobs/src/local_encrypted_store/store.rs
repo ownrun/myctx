@@ -81,35 +81,6 @@ pub fn open_store_folder(
         })
 }
 
-/// The checked folders of an initialized encrypted local store. Opening them changes nothing.
-pub struct LocalEncryptedDirs {
-    pub root: SafeDir,
-    pub marker: LocalStoreMarker,
-    pub keys: SafeDir,
-    pub blobs: SafeDir,
-    pub tmp: SafeDir,
-}
-
-impl LocalEncryptedDirs {
-    pub fn open(
-        store_name: &StoreName,
-        blob_dir: &Path,
-        store_id: StoreId,
-    ) -> Result<Self, LocalStoreError> {
-        let (root, marker) = open_verified_local_root(blob_dir, store_name, store_id, false)?;
-        let keys = open_store_folder(&root, store_name, "keys")?;
-        let blobs = open_store_folder(&root, store_name, "blobs")?;
-        let tmp = open_store_folder(&root, store_name, ".tmp")?;
-        Ok(Self {
-            root,
-            marker,
-            keys,
-            blobs,
-            tmp,
-        })
-    }
-}
-
 impl LocalEncryptedBlobStore {
     /// Open an already-initialized encrypted local store (NEVER auto-initializes or sweeps `.tmp/`).
     ///
@@ -122,13 +93,15 @@ impl LocalEncryptedBlobStore {
         options: LocalEncryptedOptions,
         identities: &AgeIdentities,
     ) -> Result<Self, OpenStoreError> {
-        let LocalEncryptedDirs {
-            root: root_dir,
-            marker,
-            keys: keys_dir,
-            blobs: blobs_dir,
-            tmp: tmp_dir,
-        } = LocalEncryptedDirs::open(&store_name, &options.blob_dir, options.encryption.store_id)?;
+        let (root_dir, marker) = open_verified_local_root(
+            &options.blob_dir,
+            &store_name,
+            options.encryption.store_id,
+            false,
+        )?;
+        let keys_dir = open_store_folder(&root_dir, &store_name, "keys")?;
+        let blobs_dir = open_store_folder(&root_dir, &store_name, "blobs")?;
+        let tmp_dir = open_store_folder(&root_dir, &store_name, ".tmp")?;
 
         let env_backend = LocalKeyEnvelopeBackend::new(keys_dir.clone());
         let runtime =

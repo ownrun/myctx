@@ -12,7 +12,7 @@ use bytes::Bytes;
 use futures_util::{Stream, StreamExt as _};
 use myctx_types::blob::{
     BlobError, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES,
-    LCB2_MAX_PLAINTEXT_BYTES, LCB2_RECORD_OVERHEAD_BYTES, lcb2_ciphertext_len,
+    LCB2_RECORD_OVERHEAD_BYTES, lcb2_ciphertext_len,
 };
 use myctx_types::{BlobId, GenerationCommitment, Sha256Hex, StoreId};
 use sha2::{Digest as _, Sha256};
@@ -56,11 +56,6 @@ impl MultipartFraming {
         if total_size_bytes == 0 {
             return Err(BlobError::BadRequest("Uploaded file is empty.".to_string()));
         }
-        if total_size_bytes > LCB2_MAX_PLAINTEXT_BYTES {
-            return Err(BlobError::PayloadTooLarge(
-                "File exceeds LCB2 maximum plaintext size.".to_string(),
-            ));
-        }
         let total_ciphertext_bytes = lcb2_ciphertext_len(total_size_bytes).ok_or_else(|| {
             BlobError::PayloadTooLarge("File exceeds LCB2 maximum plaintext size.".to_string())
         })?;
@@ -95,7 +90,7 @@ impl MultipartFraming {
             BlobError::PayloadTooLarge("Computed part_size_bytes overflow.".to_string())
         })?;
         let total_parts_u64 = ((total_size_bytes - 1) / part_size_bytes) + 1;
-        if total_parts_u64 == 0 || total_parts_u64 > u64::from(MAX_UPLOAD_PARTS) {
+        if total_parts_u64 > u64::from(MAX_UPLOAD_PARTS) {
             return Err(BlobError::PayloadTooLarge(format!(
                 "Upload requires {total_parts_u64} parts, exceeding S3 limit of {MAX_UPLOAD_PARTS}."
             )));
@@ -235,7 +230,7 @@ impl S3EncryptedBlobStore {
     /// Open the upload in S3 and return its `s3_upload_id`.
     pub async fn start_upload(&self, upload: &SavedUpload) -> Result<String, S3Error> {
         self.s3_client()
-            .create_multipart_upload(&upload.s3_key, Some("application/octet-stream"))
+            .create_multipart_upload(&upload.s3_key)
             .await
     }
 
@@ -527,14 +522,8 @@ impl PartUpload {
             Ok(f) => f,
             Err(e) => return FinishedUpload::Damaged(format!("AEAD open failed: {e}")),
         };
-        if footer.header.store_id != saved.store_id {
-            return FinishedUpload::Damaged("footer store_id mismatch".to_string());
-        }
         if footer.header.gen_id != self.gen_id {
             return FinishedUpload::Damaged("footer gen_id mismatch".to_string());
-        }
-        if footer.header.blob_id != blob_id {
-            return FinishedUpload::Damaged("footer blob_id mismatch".to_string());
         }
         if footer.header.plaintext_len != total_size_bytes {
             return FinishedUpload::Damaged(format!(

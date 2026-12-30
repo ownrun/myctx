@@ -22,11 +22,10 @@ use crate::crypto::{
 use crate::encrypted_store::{
     OpenStoreError, S3KeyEnvelopeBackend, extract_encrypted_blob_id, resolve_write_gen_kek,
 };
-pub use crate::lcb2_codec::VerifiedBlobReport;
 use crate::lcb2_codec::{
-    Lcb2StreamEncryptor, build_lcb2_decrypt_stream, decrypt_small_lcb2_to_range_stream,
-    open_and_validate_lcb2_footer, open_runtime_from_envelope_backend,
-    verify_lcb2_blob_with_footer,
+    Lcb2StreamEncryptor, VerifiedBlobReport, build_lcb2_decrypt_stream,
+    decrypt_small_lcb2_to_range_stream, open_and_validate_lcb2_footer,
+    open_runtime_from_envelope_backend, verify_lcb2_blob_with_footer,
 };
 use crate::options::{S3Connection, S3Credentials, S3StoreOptions};
 use crate::s3::{
@@ -421,12 +420,7 @@ impl S3EncryptedBlobStore {
 
             // The key is new, so a repeated request can only replace the same bytes.
             self.client
-                .put_object(
-                    &key,
-                    Bytes::from(ct),
-                    Some("application/octet-stream"),
-                    PutCondition::None,
-                )
+                .put_object(&key, Bytes::from(ct), PutCondition::None)
                 .await
                 .with_context(|| format!("S3 PutObject failed for {key}"))?;
 
@@ -489,7 +483,7 @@ impl S3EncryptedBlobStore {
 
         let upload_id = self
             .client
-            .create_multipart_upload(&key, Some("application/octet-stream"))
+            .create_multipart_upload(&key)
             .await
             .context("S3 CreateMultipartUpload failed")?;
         let mut abort_guard =
@@ -513,15 +507,6 @@ impl S3EncryptedBlobStore {
                     break;
                 }
                 encryptor.push_plaintext(&read_scratch[..n], &mut part_ct)?;
-                let ct_so_far =
-                    lcb2_ciphertext_len(encryptor.plaintext_len()).ok_or_else(|| {
-                        BlobError::PayloadTooLarge("File exceeds LCB2 maximum size.".to_string())
-                    })?;
-                if ct_so_far > self.options.provider_max_object_bytes {
-                    return Err(BlobError::PayloadTooLarge(
-                        "Encrypted file exceeds S3 provider maximum object size.".to_string(),
-                    ));
-                }
                 while part_ct.len() >= part_ct_target {
                     if part_number >= MAX_UPLOAD_PARTS {
                         return Err(BlobError::PayloadTooLarge(format!(
@@ -541,11 +526,6 @@ impl S3EncryptedBlobStore {
             }
 
             let summary = encryptor.finish(&mut part_ct)?;
-            if summary.ciphertext_len > self.options.provider_max_object_bytes {
-                return Err(BlobError::PayloadTooLarge(
-                    "Encrypted file exceeds S3 provider maximum object size.".to_string(),
-                ));
-            }
             if part_ct.is_empty() {
                 return Err(BlobError::Internal(anyhow::anyhow!(
                     "unexpected empty final multipart buffer"
