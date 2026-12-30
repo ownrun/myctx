@@ -7,10 +7,6 @@ use super::client::S3Client;
 use super::types::PutCondition;
 use crate::options::{S3Connection, S3Credentials};
 
-// ============================================================================
-// RFC 0006 Section 6.1 Provider Qualification Test Suite
-// ============================================================================
-
 /// Result of [`run_s3_provider_qualification`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct S3QualificationReport {
@@ -20,7 +16,7 @@ pub struct S3QualificationReport {
     pub conditional_put: bool,
 }
 
-/// Automated S3 Provider Qualification Suite (RFC 0006 Section 6.1).
+/// Automated S3 Provider Qualification Suite.
 ///
 /// Proves that the target S3 backend genuinely enforces:
 /// 1. `PutObject` `If-None-Match: *` -> `412 Precondition Failed` on existing key, and `If-Match`

@@ -50,7 +50,7 @@ pub trait BlobStore: Send + Sync {
     /// Open a managed blob for full or HTTP `Range` streaming.
     ///
     /// `expected_external_size` (plaintext `L_p` that the caller recorded) and
-    /// `expected_sha256` (`context.record_versions.checksum`) allow encrypted S3 stores to target the exact
+    /// `expected_sha256` (its recorded checksum) allow encrypted S3 stores to target the exact
     /// 160-byte EOF footer offset and authenticate plaintext length and SHA-256 digest.
     fn open_range(
         &self,
@@ -133,7 +133,7 @@ impl LocalPlaintextBlobStore {
     /// Open an existing local CAS root strictly read-only WITHOUT creating directories, changing
     /// permissions, or sweeping `.tmp/*.part`.
     ///
-    /// Enforces [`check_local_plaintext_no_encrypted_artifacts`] before opening and rejects all write
+    /// Enforces `check_local_plaintext_no_encrypted_artifacts` before opening and rejects all write
     /// or delete calls (`put`, `delete`, `delete_batch`).
     pub fn open_readonly(root: PathBuf) -> Result<Self, LocalStoreError> {
         Self::open_existing_inner(root, true)
@@ -172,7 +172,7 @@ impl LocalPlaintextBlobStore {
         &self.root
     }
 
-    /// Mount-aware readiness check for `/readyz` (RFC 0008 Section 6.3): verifies `<root>` still maps
+    /// Mount-aware readiness check for `/readyz`: verifies `<root>` still maps
     /// to the pinned `(st_dev, st_ino)` opened at boot and contains no encrypted-store artifacts.
     pub(crate) fn verify_health(&self) -> Result<(), LocalStoreError> {
         self.root_dir.verify_mount_identity()?;

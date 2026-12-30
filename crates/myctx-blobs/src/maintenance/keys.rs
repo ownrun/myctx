@@ -91,7 +91,7 @@ pub struct KeysInitOutcome {
 /// - Refuses to run when `[files.stores.<name>.encryption]` already pins `store_id` or `generations`
 ///   unless `force == true`.
 /// - For `LocalEncrypted`, NEVER overwrites an existing `.myctx-store` or `keys/gen-1.age`
-///   (even with `force == true`) and fails closed if `sha256` exists (RFC 0008 Section 5.5).
+///   (even with `force == true`) and fails closed if `sha256` exists.
 /// - Mints a fresh immutable `StoreId` (UUIDv7) and random 32-byte `gen_kek`.
 /// - Encrypts `GenKekEnvelope` strictly to configured PQ recipients (`recipient_policy = "pq-required"`).
 /// - If `verify_identities` is supplied, verifies round-trip decryption & commitment match BEFORE commit.
@@ -216,7 +216,7 @@ pub struct KeysRecoverExistingOutcome {
 /// `.myctx-store`, or both exist and the operator lost the printed TOML snippet).
 ///
 /// Reconstructed commitments are strictly trust-on-first-use operator output and never modify
-/// `config.toml` automatically (RFC 0008 Section 5.5).
+/// `config.toml` automatically.
 pub async fn run_keys_init_recover_existing(
     bundle: &KeySetupOptions,
     identities: &AgeIdentities,
@@ -262,7 +262,7 @@ pub struct KeysInspectOutcome {
 }
 
 /// Strictly read-only inspection of `keys/gen-<gen_id>.age` on either a `LocalEncrypted` or
-/// `S3Encrypted` store (RFC 0008 Section 5.5). Never mutates disk or S3 and never modifies
+/// `S3Encrypted` store. Never mutates disk or S3 and never modifies
 /// `config.toml`.
 pub async fn run_keys_inspect(
     bundle: &KeySetupOptions,

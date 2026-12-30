@@ -10,13 +10,13 @@ use sha2::digest::common::hazmat::{DeserializeStateError, SerializableState, Ser
 use super::envelope::GenerationKey;
 use super::lcb2::{FileKey, LCB2_NONCE_BYTES};
 
-/// 14-byte domain-separated prefix for Phase 2 multipart session DEK AAD (RFC 0006 Section 3.3).
+/// 14-byte domain-separated prefix for multipart session DEK AAD.
 pub const LCB2_SESSION_DEK_AAD_PREFIX: &[u8; 14] = b"LCB2-UPLOAD-V2";
 
-/// Exact Phase 2 multipart session DEK AAD length (`14 + 16 + 4 + 16 + 8 = 58` bytes).
+/// Exact multipart session DEK AAD length (`14 + 16 + 4 + 16 + 8 = 58` bytes).
 pub const LCB2_SESSION_DEK_AAD_BYTES: usize = 58;
 
-/// Exact Phase 2 wrapped session DEK length (`24` B nonce + `32` B DEK + `16` B tag = `72` B).
+/// Exact wrapped session DEK length (`24` B nonce + `32` B DEK + `16` B tag = `72` B).
 pub const LCB2_WRAPPED_SESSION_DEK_BYTES: usize = 72;
 
 /// Version tag (`u16` BE = `1`) prefixed to serialized `sha2::Sha256` checkpoints.
@@ -27,10 +27,6 @@ pub const SHA256_SERIALIZED_STATE_BYTES: usize = 104;
 
 /// Exact versioned `Sha256` checkpoint byte length (`2` B version + `104` B state = `106` B).
 pub const SHA256_CHECKPOINT_BYTES: usize = 106;
-
-// ============================================================================
-// Phase 2: Session DEK Wrapping (72 B) & Versioned Sha256 Checkpoint (106 B)
-// ============================================================================
 
 /// Why the wrapped key of an unfinished upload cannot be made or opened.
 #[derive(Debug, thiserror::Error)]
@@ -60,7 +56,7 @@ pub enum CheckpointError {
     State(#[source] DeserializeStateError),
 }
 
-/// Construct the exact 58-byte domain-separated AAD for Phase 2 multipart session DEK wrapping:
+/// Construct the exact 58-byte domain-separated AAD for multipart session DEK wrapping:
 /// `b"LCB2-UPLOAD-V2" || store_id[16] || gen_id_be32 || blob_id[16] || total_size_bytes_be64`.
 pub fn build_session_dek_aad(
     store_id: StoreId,

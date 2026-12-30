@@ -2,21 +2,20 @@
 //!
 //! Never knows: Whose bytes they are.
 //!
-//! Standalone-oriented encrypted blob storage engine.
+//! A store keeps files in a folder or in S3. [`StoreRegistry`] opens all stores of a server, from the types of
+//! [`options`].
 //!
-//! `myctx-blobs` stores opaque blobs on a hardened POSIX local disk (content-addressed or
-//! PQ-`age` + `LCB2` streaming-encrypted) or in S3-compatible object storage via a lightweight
-//! SigV4 client.
+//! - [`LocalPlaintextBlobStore`] keeps files as they are, each under its SHA-256. Only reading a whole file checks it.
+//! - [`EncryptedStore`] encrypts them, in a folder or in S3. Each file has the `LCB2` format: encrypted blocks of 1 MiB
+//!   and a footer at the end with the size and the SHA-256. Nobody gets a block before it was checked. An encrypted
+//!   store has numbered keys, called generations. Each is in a file `keys/gen-<N>.age`, encrypted for the `age` keys
+//!   in the options. In a folder, the file `.myctx-store` says which store it is.
 //!
-//! Design boundary (keep it so the crate can later be extracted and published as an independent
-//! open-source crate):
-//! - Zero `unsafe` code.
-//! - Zero `axum`/`sqlx`/database coupling and no HTTP server framework. `deny.toml` rejects `axum`,
-//!   `sqlx` and `myctx-db`.
-//! - Depends only on the leaf `myctx-types`, `myctx-age-keys` and `myctx-secret` crates; never on `myctx-db`,
-//!   `myctx-config` or any app/HTTP crate. The caller turns its settings into the types of [`options`].
-//! - Public types and errors stay app-agnostic: no RLS, user, session, or MCP concepts, and no
-//!   app-specific error mapping (callers map errors at their own boundary).
+//! [`uploads`] saves a large file in parts, also after a restart. [`maintenance`] makes and replaces keys, and gets
+//! files back without a server.
+//!
+//! Keeping files is the task of this crate, so it uses the disk and the network itself. It logs only what it does not
+//! return, such as a cleanup that failed or a request that it sends again.
 
 mod blob_store;
 mod crypto;

@@ -444,7 +444,7 @@ impl S3Client {
 
         // Do NOT blindly retry CompleteMultipartUpload on ambiguous transport error, because
         // S3 may have already committed the object and a retry would return 404 NoSuchUpload.
-        // Callers (Phase 2 reconciler) reconcile ambiguous errors via EOF footer authentication.
+        // `PartUpload::finish` reads the footer to learn what happened.
         let resp = self
             .send_signed_buffered(
                 Method::POST,
@@ -579,10 +579,6 @@ impl S3Client {
         })
         .await
     }
-
-    // ========================================================================
-    // Internal URL construction, SigV4 signing & retry helpers
-    // ========================================================================
 
     fn build_request_url_and_host(
         &self,

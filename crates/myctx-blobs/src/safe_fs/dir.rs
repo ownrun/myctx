@@ -472,7 +472,7 @@ impl SafeDir {
     }
 
     /// Atomically publish `src_dir/src_name` to `dst_dir/dst_name` without replacing an existing
-    /// file (RFC 0008 Section 5.3).
+    /// file.
     ///
     /// Primary: `linkat`. On `EEXIST`, fails closed immediately (NEVER deduplicates or overwrites).
     /// On Linux ONLY, if `linkat` returns `EOPNOTSUPP` or `EPERM`, falls back to

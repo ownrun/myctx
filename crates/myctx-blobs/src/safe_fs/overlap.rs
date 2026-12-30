@@ -80,7 +80,7 @@ fn check_failed(name: &StoreName, path: &Path) -> impl FnOnce(DirError) -> Overl
     }
 }
 
-/// Open an existing local store root for Stage 2 overlap inspection (`Ok(None)` strictly on
+/// Open an existing local store root to look for overlaps (`Ok(None)` strictly on
 /// `lstat ENOENT`; fails closed on symlinks, dangling symlinks, non-directories, or I/O errors).
 fn open_dir_for_overlap(name: &StoreName, path: &Path) -> Result<Option<SafeDir>, OverlapError> {
     let source = match SafeDir::open_root(path, false) {
@@ -138,7 +138,7 @@ fn check_dir_pair_no_overlap(
     Ok(())
 }
 
-/// Stage 2 namespace overlap check (RFC 0008 Section 3.4): inspect `(st_dev, st_ino)` on each
+/// Namespace overlap check: inspect `(st_dev, st_ino)` on each
 /// opened local store root directory descriptor AND every ancestor up to filesystem root across
 /// all configured local stores, rejecting identical or nested real directories even across
 /// symlinks or bind mounts where observable.
@@ -186,7 +186,7 @@ pub fn validate_local_store_dirfd_overlaps(
     Ok(())
 }
 
-/// Pre-create Stage 2 namespace overlap check (RFC 0008 Section 3.4) before `keys init` creates
+/// Pre-create namespace overlap check before `keys init` creates
 /// `target_root`: rejects symlinked `target_root`, runs [`validate_local_store_dirfd_overlaps`]
 /// across all configured local stores, and when `target_root` does not yet exist verifies its
 /// nearest existing ancestor does not resolve (even via intermediate symlinks) to or inside any
@@ -236,7 +236,7 @@ pub fn validate_pre_create_local_store_dirfd_overlaps(
     Ok(())
 }
 
-/// Post-open Stage 2 namespace overlap check (RFC 0008 Section 3.4) against a pinned target
+/// Post-open namespace overlap check against a pinned target
 /// [`SafeDir`] descriptor before writing store artifacts during `keys init` or `--recover-existing`.
 ///
 /// Inspects the target's pinned `(st_dev, st_ino)` identity and all of its `..` ancestor

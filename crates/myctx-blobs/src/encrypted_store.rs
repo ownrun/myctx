@@ -119,7 +119,7 @@ pub enum OpenStoreError {
     Generations(KeyFileError),
 }
 
-/// Narrow backend abstraction for Tier 1 `keys/gen-<N>.age` envelope storage (RFC 0008 Section 4.2).
+/// Narrow backend abstraction for `keys/gen-<N>.age` envelope storage.
 ///
 /// All cryptographic policy (`pq-required`, recipient validation, KEK generation, commitment
 /// computation, round-trip verification, monotonic `min_next_gen` allocation) lives once above
@@ -460,8 +460,7 @@ impl KeyEnvelopeBackend for S3KeyEnvelopeBackend {
     }
 }
 
-/// Unified handle over any application-encrypted (`LCB2` + `age 0.13` PQ) blob store backend
-/// (RFC 0008 Section 4.2).
+/// Unified handle over any application-encrypted (`LCB2` + `age 0.13` PQ) blob store backend.
 #[derive(Clone, Debug)]
 pub enum EncryptedStore {
     S3(Arc<S3EncryptedBlobStore>),

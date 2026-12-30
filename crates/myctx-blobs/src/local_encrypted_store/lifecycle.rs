@@ -79,7 +79,7 @@ pub struct LocalQualifyReport {
     pub checks: Vec<LocalQualifyCheck>,
 }
 
-/// Initialize a new `LocalEncrypted` store root with strict commit ordering (RFC 0008 Section 5.5):
+/// Initialize a new `LocalEncrypted` store root with strict commit ordering:
 /// 1. Pre-check BEFORE mutation: fail closed if `sha256` exists (including symlink).
 /// 2. Open existing `<blob_dir>` (without modifying permissions) or create `<blob_dir>` (`0700`,
 ///    syncing parents), then validate the pinned [`SafeDir`] and its ancestor `(st_dev, st_ino)`
@@ -100,7 +100,7 @@ pub async fn init_local_encrypted_store(
 
     let mut opened_root = open_or_create_root_dir_and_sync_parent(root)?;
 
-    // Post-open Stage 2 overlap check on the pinned `root_dir` descriptor BEFORE chmod or
+    // Post-open overlap check on the pinned `root_dir` descriptor BEFORE chmod or
     // creating any store subdirectories, `keys/gen-1.age`, or `.myctx-store`.
     if let Err(err) = validate_opened_local_store_dirfd_overlaps(
         store_name,
@@ -186,8 +186,7 @@ pub async fn init_local_encrypted_store(
     Ok(marker)
 }
 
-/// Recover an interrupted `keys init` (envelope-only root) or inspect an already-initialized root
-/// (RFC 0008 Section 5.5).
+/// Recover an interrupted `keys init` (envelope-only root) or inspect an already-initialized root.
 ///
 /// Validates the pinned target [`SafeDir`] against `sibling_local_roots` before touching
 /// subdirectories or `.myctx-store`, then uses
@@ -210,7 +209,7 @@ pub async fn recover_existing_local_encrypted_store(
             root.display()
         )
     })?;
-    // Post-open Stage 2 overlap check on the pinned `root_dir` descriptor BEFORE touching
+    // Post-open overlap check on the pinned `root_dir` descriptor BEFORE touching
     // subdirectories or `.myctx-store`.
     validate_opened_local_store_dirfd_overlaps(store_name, &root_dir, sibling_local_roots)
         .with_context(|| {
@@ -286,7 +285,7 @@ pub async fn recover_existing_local_encrypted_store(
 }
 
 /// Strictly read-only inspection of a `LocalEncrypted` store's `keys/gen-<gen_id>.age` envelope
-/// and optional `.myctx-store` marker (RFC 0008 Section 5.5).
+/// and optional `.myctx-store` marker.
 ///
 /// Never mutates disk. If `.myctx-store` is present, asserts
 /// `marker.store_id == envelope.store_id`.
@@ -475,8 +474,7 @@ fn probe_publish_into_temp_shard(
     check
 }
 
-/// Explicitly run POSIX filesystem qualification probes for `myctx local-qualify`
-/// (RFC 0008 Section 6.3).
+/// Explicitly run POSIX filesystem qualification probes for `myctx local-qualify`.
 ///
 /// Works pre-init and post-init without requiring PostgreSQL, OAuth, or `age` identities,
 /// while honoring pre-mutation downgrade guards and cleaning up all probe artifacts.

@@ -29,7 +29,7 @@ pub struct TmpSweepStats {
     pub failed: u64,
 }
 
-/// Least-privilege, identity-free GC handle for `LocalEncrypted` stores (RFC 0008 Section 6.1).
+/// Least-privilege, identity-free GC handle for `LocalEncrypted` stores.
 ///
 /// Used by offline `gc-blobs`:
 /// - Requires ZERO `age` private identities and structurally NEVER opens or enumerates `keys/`.
@@ -275,7 +275,7 @@ pub fn delete_local_encrypted_blobs_batch_sync(
     Ok(out)
 }
 
-/// Sorted bounded incremental pagination over `blobs/<hh>/<jj>/<uuidv7>` (RFC 0008 Section 6.1).
+/// Sorted bounded incremental pagination over `blobs/<hh>/<jj>/<uuidv7>`.
 ///
 /// Walks `<hh>` and `<jj>` shards in lexicographical order, sorts canonical UUIDv7 regular files
 /// within each visited shard, filters keys strictly `> cursor` (`"<hh>/<jj>/<uuidv7>"`), and
