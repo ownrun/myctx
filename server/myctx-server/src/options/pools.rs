@@ -8,10 +8,10 @@ use myctx_db::options::{PoolOptions, QuotaOptions};
 pub fn pool_options(config: &Config) -> Result<PoolOptions> {
     Ok(PoolOptions {
         url: config.secrets.db_url.clone(),
-        max_connections: config.server.db_max_connections,
-        file_max_connections: config.server.db_file_pool_connections,
-        statement_timeout: config.server.db_statement_timeout,
-        file_statement_timeout: config.server.db_file_statement_timeout,
+        max_connections: config.server.db_max_connections.into_inner(),
+        file_max_connections: config.server.db_file_pool_connections.into_inner(),
+        statement_timeout: config.server.db_statement_timeout.into_inner(),
+        file_statement_timeout: config.server.db_file_statement_timeout.into_inner(),
         server_key: config.secrets.server_key.clone(),
         quotas: quota_options(&config.quotas)?,
     })

@@ -1554,8 +1554,8 @@ async fn verify_preview_disabled_plugins_and_triage_check(
         pools: myctx_db::db::DbPools::from_pools(
             console_pool.clone(),
             console_pool.clone(),
-            env.config.server.db_statement_timeout,
-            env.config.server.db_file_statement_timeout,
+            env.config.server.db_statement_timeout.into_inner(),
+            env.config.server.db_file_statement_timeout.into_inner(),
         ),
         oauth: env.oauth.clone(),
         files,

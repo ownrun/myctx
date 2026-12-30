@@ -8,7 +8,7 @@ use http::{Method, Request, StatusCode, header};
 use myctx_api_tests::with_server;
 use myctx_blobs::LocalPlaintextBlobStore;
 use myctx_caller::Caller;
-use myctx_config::DbRole;
+use myctx_config::{DbRole, PoolConnections};
 use myctx_db::db::DbPools;
 use myctx_records::files::place::UploadPlace;
 use myctx_server::options::pool_options;
@@ -642,7 +642,7 @@ async fn shared_state(
 async fn a_connection_returns_to_the_pool_without_role_settings_and_locks() -> anyhow::Result<()> {
     with_server(async |env| {
         let mut config = env.config.as_ref().clone();
-        config.server.db_max_connections = 1;
+        config.server.db_max_connections = PoolConnections::try_new(1)?;
         let pools = DbPools::connect(&pool_options(&config)?).await?;
         let mut conn = pools.main_pool().acquire().await?;
         let before: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")

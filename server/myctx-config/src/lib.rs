@@ -8,6 +8,7 @@ mod defaults;
 mod duration;
 mod embeddings;
 mod files;
+mod limits;
 mod prereqs;
 mod quotas;
 pub mod search;
@@ -18,7 +19,6 @@ pub mod stores;
 mod tests;
 
 use std::fs;
-use std::time::Duration;
 
 use anyhow::{Context, Result};
 pub use auth::{
@@ -35,9 +35,11 @@ pub use files::{
     DEFAULT_S3_REQUEST_TIMEOUT, DEFAULT_UPLOAD_CUTOFF_BYTES, EncryptedStoreBootstrapConfig,
     EncryptedStoreCliConfig, EncryptedStoreCliTarget, EncryptionMode, FilesConfig,
     GenerationConfig, LocalEncryptedConfig, LocalPlaintextConfig, LocalStoreQualifyConfig,
-    MAX_MULTIPART_CHUNKS_PER_PART, MAX_MULTIPART_SESSION_TTL, MAX_UPLOAD_CUTOFF_BYTES,
-    MIN_MULTIPART_CHUNKS_PER_PART, MIN_MULTIPART_SESSION_TTL, RecipientPolicy, S3SseMode,
-    S3StoreBootstrapConfig, S3StoreCliConfig, S3StoreConfig, StoreConfig, StoreEncryptionConfig,
+    RecipientPolicy, S3SseMode, S3StoreBootstrapConfig, S3StoreCliConfig, S3StoreConfig,
+    StoreConfig, StoreEncryptionConfig,
+};
+pub use limits::{
+    EmbeddingDimensions, FreshAuthTtl, InitialMessages, PollInterval, PoolConnections,
 };
 use myctx_age_keys::MAX_IDENTITIES_BYTES;
 use myctx_net_guard::Host;
@@ -59,8 +61,8 @@ use crate::defaults::{
     default_plugins_max_initial_messages, default_plugins_max_message_bytes,
     default_plugins_max_plugins_per_user, default_plugins_poll_interval, default_plugins_poll_tick,
 };
-use crate::duration::deserialize_duration;
 use crate::files::{FilesValidationMode, RawFilesConfig, resolve_raw_files};
+use crate::limits::{MessageBytes, PluginsPerUser, PollTick};
 use crate::secrets::missing_s3_creds_message;
 use crate::server::{RawServerConfig, resolve_raw_server};
 
@@ -118,25 +120,19 @@ struct RawConfig {
 pub struct PluginsConfig {
     /// Without a value, plugins are on as soon as the database has a key.
     pub enabled: Option<bool>,
-    #[serde(
-        default = "default_plugins_poll_tick",
-        deserialize_with = "deserialize_duration"
-    )]
-    pub poll_tick: Duration,
-    #[serde(
-        default = "default_plugins_poll_interval",
-        deserialize_with = "deserialize_duration"
-    )]
-    pub default_poll_interval: Duration,
+    #[serde(default = "default_plugins_poll_tick")]
+    pub poll_tick: PollTick,
+    #[serde(default = "default_plugins_poll_interval")]
+    pub default_poll_interval: PollInterval,
     #[serde(default = "default_plugins_max_message_bytes")]
-    pub max_message_bytes: usize,
+    pub max_message_bytes: MessageBytes,
     #[serde(default = "default_plugins_max_initial_messages")]
-    pub max_initial_messages: u32,
+    pub max_initial_messages: InitialMessages,
     #[serde(
         default = "default_plugins_max_plugins_per_user",
         alias = "max_sources_per_user"
     )]
-    pub max_plugins_per_user: usize,
+    pub max_plugins_per_user: PluginsPerUser,
     #[serde(default)]
     pub allowed_private_hosts: Vec<Host>,
 }
@@ -310,21 +306,18 @@ impl Config {
         require_identities: bool,
         target_store: Option<&StoreName>,
     ) -> Result<()> {
-        if self.server.db_max_connections == 0 || self.server.db_file_pool_connections == 0 {
-            anyhow::bail!("database pool sizes must be >= 1");
-        }
-        if self.server.db_max_connections + self.server.db_file_pool_connections > 20 {
+        let connections = self.server.db_max_connections.into_inner();
+        let file_connections = self.server.db_file_pool_connections.into_inner();
+        if connections.saturating_add(file_connections) > 20 {
             anyhow::bail!(
-                "db_max_connections ({}) + db_file_pool_connections ({}) exceeds proxy CONNECTION LIMIT 20",
-                self.server.db_max_connections,
-                self.server.db_file_pool_connections
+                "db_max_connections ({connections}) + db_file_pool_connections ({file_connections}) exceeds proxy CONNECTION LIMIT 20"
             );
         }
 
-        if self.files.max_direct_upload_bytes > self.server.mcp_max_request_body_bytes {
+        let max_direct_upload_bytes = self.files.max_direct_upload_bytes.into_inner();
+        if max_direct_upload_bytes > self.server.mcp_max_request_body_bytes {
             anyhow::bail!(
-                "files.max_direct_upload_bytes ({}) must be <= server.mcp_max_request_body_bytes ({})",
-                self.files.max_direct_upload_bytes,
+                "files.max_direct_upload_bytes ({max_direct_upload_bytes}) must be <= server.mcp_max_request_body_bytes ({})",
                 self.server.mcp_max_request_body_bytes
             );
         }
@@ -363,24 +356,6 @@ impl Config {
                 }
                 anyhow::Ok(())
             })?;
-        }
-
-        if self.plugins.poll_tick < Duration::from_secs(10) {
-            anyhow::bail!("plugins.poll_tick must be >= 10s");
-        }
-        if !(Duration::from_secs(60)..=Duration::from_secs(86_400))
-            .contains(&self.plugins.default_poll_interval)
-        {
-            anyhow::bail!("plugins.default_poll_interval must be between 1m and 24h");
-        }
-        if self.plugins.max_message_bytes < 64 * 1024 {
-            anyhow::bail!("plugins.max_message_bytes must be >= 65536");
-        }
-        if self.plugins.max_initial_messages == 0 || self.plugins.max_initial_messages > 500 {
-            anyhow::bail!("plugins.max_initial_messages must be between 1 and 500");
-        }
-        if self.plugins.max_plugins_per_user == 0 || self.plugins.max_plugins_per_user > 100 {
-            anyhow::bail!("plugins.max_plugins_per_user must be between 1 and 100");
         }
 
         Ok(())
