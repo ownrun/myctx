@@ -20,6 +20,7 @@ sqlx = { workspace = true, features = ["macros", "uuid", "json"] }
 tokio = { workspace = true, features = ["sync"] }
 tracing = { workspace = true }
 uuid = { workspace = true }
+zeroize = { workspace = true }
 
 [dev-dependencies]
 myctx-schema-tests = { workspace = true }
