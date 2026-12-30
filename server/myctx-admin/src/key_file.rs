@@ -13,7 +13,7 @@ pub(crate) fn read_identities(
 ) -> Result<AgeIdentities> {
     read_secret_file(file)
         .map_err(anyhow::Error::from)
-        .and_then(|text| Ok(AgeIdentities::parse(text.expose(), classical_keys)?))
+        .and_then(|text| Ok(AgeIdentities::parse(&text, classical_keys)?))
         .with_context(|| format!("cannot use {option} {}", file.display()))
 }
 

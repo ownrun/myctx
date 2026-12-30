@@ -171,8 +171,10 @@ impl TestLocalEncFixture {
             },
             upload_cutoff_bytes: 8 * 1024 * 1024,
         };
-        let identities =
-            AgeIdentities::parse(pq_id.to_string().expose_secret(), ClassicalKeys::Refused)?;
+        let identities = AgeIdentities::parse(
+            &pq_id.to_string().expose_secret().into(),
+            ClassicalKeys::Refused,
+        )?;
         let store =
             LocalEncryptedBlobStore::open(store_name.clone(), options.clone(), &identities).await?;
         Ok(Self {
@@ -278,8 +280,10 @@ impl TestS3Fixture {
                 },
             )
         };
-        let identities =
-            AgeIdentities::parse(pq_id.to_string().expose_secret(), ClassicalKeys::Refused)?;
+        let identities = AgeIdentities::parse(
+            &pq_id.to_string().expose_secret().into(),
+            ClassicalKeys::Refused,
+        )?;
         let store = S3EncryptedBlobStore::open(
             store_name.clone(),
             options.clone(),

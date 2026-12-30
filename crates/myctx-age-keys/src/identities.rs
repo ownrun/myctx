@@ -71,6 +71,13 @@ impl fmt::Display for AgeIdentities {
 impl AgeIdentities {
     /// One key on each line. Blank lines, lines with `#` and repeated keys do not count.
     pub fn parse(
+        contents: &SecretText,
+        classical_keys: ClassicalKeys,
+    ) -> Result<Self, AgeIdentitiesError> {
+        contents.expose_to(|contents| Self::parse_lines(contents, classical_keys))
+    }
+
+    fn parse_lines(
         contents: &str,
         classical_keys: ClassicalKeys,
     ) -> Result<Self, AgeIdentitiesError> {
@@ -148,12 +155,12 @@ mod tests {
         let classical = test_encode_bech32("age-secret-key-", &[0x42; 32])?.to_ascii_uppercase();
 
         let text = format!("# offline copy\n\n{first}\n  {second}\n{first}\n");
-        let keys = AgeIdentities::parse(&text, ClassicalKeys::Refused)?;
+        let keys = AgeIdentities::parse(&text.as_str().into(), ClassicalKeys::Refused)?;
         assert_eq!(keys.count(), 2);
         assert_eq!(keys.recipients()?, [first_public, second_public]);
 
         let mixed = format!("{classical}\n{first}");
-        let keys = AgeIdentities::parse(&mixed, ClassicalKeys::Allowed)?;
+        let keys = AgeIdentities::parse(&mixed.as_str().into(), ClassicalKeys::Allowed)?;
         assert_eq!((keys.count(), keys.recipients()?.len()), (2, 1));
 
         [
@@ -167,7 +174,7 @@ mod tests {
         .into_iter()
         .for_each(|(text, expected)| {
             assert_eq!(
-                AgeIdentities::parse(text, ClassicalKeys::Refused).err(),
+                AgeIdentities::parse(&text.into(), ClassicalKeys::Refused).err(),
                 Some(expected)
             );
         });
@@ -187,7 +194,7 @@ mod tests {
             })
             .collect::<Result<String>>()?
             .to_ascii_uppercase();
-        let keys = AgeIdentities::parse(&text, ClassicalKeys::Allowed)?;
+        let keys = AgeIdentities::parse(&text.as_str().into(), ClassicalKeys::Allowed)?;
         assert_eq!((keys.pq.len(), keys.classical.len()), (5, 5));
         // They have room for all ten lines. Lists that grew would have room for eight.
         assert!(keys.pq.capacity() >= 10 && keys.classical.capacity() >= 10);
@@ -201,8 +208,8 @@ mod tests {
         let secret = secret.as_ref().expose();
         let broken = secret.get(..secret.len() - 1).context("a short key")?;
 
-        let keys = AgeIdentities::parse(secret, ClassicalKeys::Refused)?;
-        let error = AgeIdentities::parse(broken, ClassicalKeys::Refused)
+        let keys = AgeIdentities::parse(&secret.into(), ClassicalKeys::Refused)?;
+        let error = AgeIdentities::parse(&broken.into(), ClassicalKeys::Refused)
             .err()
             .context("a broken key was accepted")?;
         assert!(matches!(error, AgeIdentitiesError::Invalid { line: 1, .. }));

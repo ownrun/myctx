@@ -103,7 +103,7 @@ content_bytes = 70
                     limits_files,
                 },
         } = options(&AgeIdentities::parse(
-            private.as_ref().expose(),
+            private.as_ref(),
             ClassicalKeys::Refused,
         )?)?;
         assert_eq!(url.as_ref().expose(), URL);
@@ -140,7 +140,7 @@ content_bytes = 70
     #[test]
     fn debug_output_has_no_secret() -> Result<()> {
         let (private, _public) = new_identity()?;
-        let server_key = AgeIdentities::parse(private.as_ref().expose(), ClassicalKeys::Refused)?;
+        let server_key = AgeIdentities::parse(private.as_ref(), ClassicalKeys::Refused)?;
         let shown = format!("{:?}", options(&server_key)?);
         assert!(shown.contains("file_max_connections: 3"), "{shown}");
         ["db-password", private.as_ref().expose()]

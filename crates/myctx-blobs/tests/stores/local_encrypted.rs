@@ -152,8 +152,10 @@ async fn put_range_stat_verify_and_offline_recover_interop() -> Result<()> {
 async fn an_interrupted_init_can_be_finished() -> Result<()> {
     let identity = age::pq::Identity::generate();
     let recipient = AgeRecipient::try_new(identity.to_public().to_string())?;
-    let identities =
-        AgeIdentities::parse(identity.to_string().expose_secret(), ClassicalKeys::Refused)?;
+    let identities = AgeIdentities::parse(
+        &identity.to_string().expose_secret().into(),
+        ClassicalKeys::Refused,
+    )?;
     let dir = TestTempDir::new("local-enc-interrupted")?;
     fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700))?;
     let setup = KeySetupOptions {

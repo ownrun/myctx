@@ -74,8 +74,10 @@ impl TestLocalEncFixture {
         let enc_dir = base.join("enc");
         let id1 = age::pq::Identity::generate();
         let pub1 = id1.to_public().to_string();
-        let parsed_id1 =
-            AgeIdentities::parse(id1.to_string().expose_secret(), ClassicalKeys::Refused)?;
+        let parsed_id1 = AgeIdentities::parse(
+            &id1.to_string().expose_secret().into(),
+            ClassicalKeys::Refused,
+        )?;
         let store_name = StoreName::parse_strict("local_enc")?;
         let boot_toml = local_enc_toml("local_enc", &enc_dir, None, &[&pub1], None, None);
         let boot =

@@ -184,7 +184,7 @@ async fn an_upgrade_needs_the_key_of_secret_fields_and_keeps_all_contents() -> R
             let (sealed, proof) = sqlx::query_as("SELECT sealed, proof FROM mcp.database_key")
                 .fetch_one(&db.admin)
                 .await?;
-            let recovery = AgeIdentities::parse(&fs::read_to_string(&recovery_file)?, ClassicalKeys::Refused)?;
+            let recovery = AgeIdentities::parse(&fs::read_to_string(&recovery_file)?.into(), ClassicalKeys::Refused)?;
             Ok(SealedKey { sealed, proof }.open_with_recovery_key(&recovery)?.key)
         };
         let key = database_key().await?;
@@ -229,7 +229,7 @@ async fn an_upgrade_needs_the_key_of_secret_fields_and_keeps_all_contents() -> R
             .await?;
         let (thief, _) = new_identity()?;
         let (forged, _) = SealedKey::generate(
-            &AgeIdentities::parse(thief.as_ref().expose(), ClassicalKeys::Refused)?,
+            &AgeIdentities::parse(thief.as_ref(), ClassicalKeys::Refused)?,
             &AgeRecipient::try_new(&server_public)?,
         )?;
         let put = async |(sealed, proof): (Vec<u8>, Vec<u8>)| {

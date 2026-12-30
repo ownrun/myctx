@@ -307,8 +307,10 @@ async fn setup(env: &TestServer) -> Result<UploadFixture> {
     let recovery_id = age::pq::Identity::generate();
     let pub1 = id1.to_public().to_string();
     let pub_recovery = recovery_id.to_public().to_string();
-    let server_keys =
-        AgeIdentities::parse(id1.to_string().expose_secret(), ClassicalKeys::Refused)?;
+    let server_keys = AgeIdentities::parse(
+        &id1.to_string().expose_secret().into(),
+        ClassicalKeys::Refused,
+    )?;
     let access_key = "AKIAE2EPHASE2KEY";
     let secret_key = "e2e-phase2-super-secret-s3-key";
 
@@ -342,7 +344,10 @@ recipients = ["{pub1}", "{pub_recovery}"]
                 _ => None,
             }
         })?;
-    let parsed_id1 = AgeIdentities::parse(id1.to_string().expose_secret(), ClassicalKeys::Refused)?;
+    let parsed_id1 = AgeIdentities::parse(
+        &id1.to_string().expose_secret().into(),
+        ClassicalKeys::Refused,
+    )?;
     let init_outcome = run_keys_init_encrypted(
         &stores::key_setup(&bootstrap_bundle),
         Some(&parsed_id1),

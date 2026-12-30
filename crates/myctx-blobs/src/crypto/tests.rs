@@ -140,7 +140,7 @@ fn pq_gen_kek_envelope_roundtrip_and_policy_enforcement() -> Result<()> {
         id2.to_string().expose_secret(),
         id2.to_string().expose_secret()
     );
-    let parsed = AgeIdentities::parse(&id_text, ClassicalKeys::Refused)?;
+    let parsed = AgeIdentities::parse(&id_text.as_str().into(), ClassicalKeys::Refused)?;
     assert_eq!(parsed.count(), 1);
 
     let recovered = decrypt_gen_kek_envelope(&ct, &parsed, store_id, 1, &commitment)?;
@@ -189,8 +189,11 @@ fn pq_gen_kek_envelope_roundtrip_and_policy_enforcement() -> Result<()> {
         });
 
     let classical_secret = test_encode_bech32("age-secret-key-", &[0x42; 32])?.to_ascii_uppercase();
-    assert!(AgeIdentities::parse(&classical_secret, ClassicalKeys::Refused).is_err());
-    let legacy_parsed = AgeIdentities::parse(&classical_secret, ClassicalKeys::Allowed)?;
+    assert!(
+        AgeIdentities::parse(&classical_secret.as_str().into(), ClassicalKeys::Refused).is_err()
+    );
+    let legacy_parsed =
+        AgeIdentities::parse(&classical_secret.as_str().into(), ClassicalKeys::Allowed)?;
     assert_eq!(legacy_parsed.count(), 1);
     Ok(())
 }
@@ -870,8 +873,10 @@ fn the_envelope_of_a_generation_key_keeps_its_text() -> Result<()> {
 #[test]
 fn an_error_about_a_damaged_key_does_not_show_it() -> Result<()> {
     let identity = age::pq::Identity::generate();
-    let identities =
-        AgeIdentities::parse(identity.to_string().expose_secret(), ClassicalKeys::Refused)?;
+    let identities = AgeIdentities::parse(
+        &identity.to_string().expose_secret().into(),
+        ClassicalKeys::Refused,
+    )?;
     let store_id = test_store_id();
     let key = "AxQlNkdYaXqLnK2+z+DxAhMkNUZXaHmKm6y9zt/wARI=";
     let algorithm = "lcb2-xchacha20poly1305-v1";

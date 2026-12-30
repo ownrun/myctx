@@ -875,7 +875,7 @@ recipients = ["{pub_rec}"]
             StoreSecrets {
                 s3: None,
                 identities: Some(AgeIdentities::parse(
-                    id.to_string().expose_secret(),
+                    &id.to_string().expose_secret().into(),
                     ClassicalKeys::Refused,
                 )?),
             },

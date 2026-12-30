@@ -171,13 +171,15 @@ pub fn compute_gen_kek_commitment(
     gen_id: u32,
     gen_kek: &GenerationKey,
 ) -> Result<GenerationCommitment, GenerationCommitmentError> {
-    let digest = Sha256::new()
-        .chain_update(GEN_KEK_COMMITMENT_DOMAIN)
-        .chain_update(store_id.as_bytes())
-        .chain_update(gen_id.to_be_bytes())
-        .chain_update(gen_kek.as_ref().expose())
-        .finalize()
-        .into();
+    let digest = gen_kek.as_ref().expose_to(|key| {
+        Sha256::new()
+            .chain_update(GEN_KEK_COMMITMENT_DOMAIN)
+            .chain_update(store_id.as_bytes())
+            .chain_update(gen_id.to_be_bytes())
+            .chain_update(key)
+            .finalize()
+            .into()
+    });
     GenerationCommitment::try_from_bytes(digest)
 }
 

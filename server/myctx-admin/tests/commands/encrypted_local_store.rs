@@ -158,7 +158,7 @@ fn generate_pq_test_identity() -> Result<(String, String, AgeIdentities)> {
     let pub1 = id1.to_public().to_string();
     let id1_str = id1.to_string().expose_secret().to_string();
     drop(id1);
-    let parsed_id1 = AgeIdentities::parse(&id1_str, ClassicalKeys::Refused)?;
+    let parsed_id1 = AgeIdentities::parse(&id1_str.as_str().into(), ClassicalKeys::Refused)?;
     Ok((pub1, id1_str, parsed_id1))
 }
 
@@ -577,7 +577,7 @@ async fn phase_migrate_local_to_enc_and_recover(
     )?;
     let rec_info = Box::pin(run_recover_blob_from_store(
         &stores::maintenance(&enc_g2_cli)?,
-        AgeIdentities::parse(&ctx.id1_str, ClassicalKeys::Refused)?,
+        AgeIdentities::parse(&ctx.id1_str.as_str().into(), ClassicalKeys::Refused)?,
         &RecoverBlobFromStoreOptions {
             blob_id: migrated_blob_id,
             output_path: rec_out.clone(),
