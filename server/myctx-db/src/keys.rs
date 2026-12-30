@@ -30,7 +30,7 @@ impl StoredText {
     pub fn from_row(row: &PgRow, readable: &str) -> Result<Self, ServiceError> {
         Ok(match row.opt_sealed("sealed")? {
             Some(sealed) => Self::Sealed(sealed),
-            None => Self::Readable(row.opt_validated(readable)?.unwrap_or_default()),
+            None => Self::Readable(row.validated(readable)?),
         })
     }
 
