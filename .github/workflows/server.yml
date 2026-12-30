@@ -62,7 +62,7 @@ jobs:
           - name: API tests
             packages: -p myctx-api-tests
           - name: Command and storage tests
-            packages: -p myctx -p myctx-admin -p myctx-db -p myctx-transfers -p myctx-search -p myctx-plugin-host
+            packages: -p myctx -p myctx-admin -p myctx-db -p myctx-transfers -p myctx-search -p myctx-plugin-host -p myctx-web-server
     env:
       MYCTX_TEST_ADMIN_URL: postgresql://postgres:postgres@127.0.0.1:5432/postgres
     services:
@@ -101,12 +101,8 @@ jobs:
         if: matrix.name == 'Command and storage tests'
         run: sudo apt-get update && sudo apt-get install --yes restic
 
-      # Cargo builds one dependency graph and runs integration binaries in sequence.
+      # Some tests of private code need the database too, so this includes the unit tests.
       - name: Test the server with PostgreSQL
         env:
           MYCTX_TEST_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
-        run: cargo test --locked ${{ matrix.packages }} --test '*' -- --include-ignored --nocapture
-
-      - name: Test private parts of the server with PostgreSQL
-        if: matrix.name == 'Command and storage tests'
-        run: cargo test --locked -p myctx-web-server -p myctx-plugin-host --lib -- --ignored --nocapture
+        run: cargo test --locked ${{ matrix.packages }} --lib --test '*' -- --include-ignored --nocapture
