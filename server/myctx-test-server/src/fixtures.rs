@@ -20,7 +20,7 @@ use myctx_db::Keys;
 use myctx_db::db::DbPools;
 use myctx_db::tx::UserTx;
 use myctx_identity::db::{NewWebSession, create_web_session};
-use myctx_identity::{OAuthState, generate_random_token};
+use myctx_identity::{CsrfSecret, OAuthState, SessionToken};
 use myctx_plugin_host::PluginSyncEngine;
 use myctx_schema_tests::{TestDatabase, begin_role_tx, enroll_embeddings, isolated, store_blob};
 use myctx_sealing::SealedKey;
@@ -30,7 +30,7 @@ use myctx_test_basics::TestTempDir;
 use myctx_transfers::FilesState;
 use myctx_types::{
     BlobPutResult, BlobRef, EffectiveScopes, EmbeddingProfile, FILE_EXTRACTOR_VERSION, RecordUuid,
-    SealedValue, StoreId, StoreName, TokenHash, UserId,
+    SealedValue, StoreId, StoreName, UserId,
 };
 use reqwest::redirect::Policy;
 use reqwest::{Client, Method, Response};
@@ -204,19 +204,18 @@ pub async fn mint_web_cookie(
     issuer: &str,
     sub: &str,
 ) -> Result<String> {
-    let raw_tok = format!("lc_ws_{}", generate_random_token());
-    let token_hash = TokenHash::of(&raw_tok);
+    let token = SessionToken::generate();
     let now = jiff::Timestamp::now();
     create_web_session(
         pools,
         &NewWebSession {
             id: myctx_types::SessionUuid::now_v7(),
-            token_hash,
+            token_hash: token.hash(),
             user_id,
             identity_issuer: myctx_types::StoredOidcIssuer::try_new(issuer)?,
             identity_subject: myctx_types::OidcSubject::try_new(sub)?,
             upstream_sid: None,
-            csrf_secret: [7; 32],
+            csrf_secret: CsrfSecret::generate(),
             authenticated_at: now,
             eligibility_checked_at: now,
             last_seen_at: now,
@@ -227,7 +226,7 @@ pub async fn mint_web_cookie(
     )
     .await
     .map_err(|e| anyhow::anyhow!("failed creating e2e web session: {e:?}"))?;
-    Ok(format!("lc_session={raw_tok}"))
+    Ok(format!("lc_session={}", token.as_ref().expose()))
 }
 
 pub struct TestServer {

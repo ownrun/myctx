@@ -315,7 +315,9 @@ pub struct MockImapTransport;
 
 fn check_mock_imap_creds(creds: &MailLogin) -> Result<(), PluginError> {
     connects();
-    if creds.username != "alice@gmail.com" || creds.password != "super-secret-app-pw" {
+    if creds.username != "alice@gmail.com"
+        || creds.password.as_ref().expose() != "super-secret-app-pw"
+    {
         return Err(PluginError::unavailable(
             Reason::LoginRefused,
             "IMAP LOGIN failed: unexpected mock IMAP credentials",

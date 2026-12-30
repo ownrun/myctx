@@ -3,15 +3,16 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::http::StatusCode;
 use myctx_caller::ServiceError;
 use myctx_console_api::OkResponse;
 use myctx_console_api::auth::{LinkIdentityResponse, LogoutAllResponse};
 use myctx_console_api::endpoints;
 
-use super::invalidate_feed_cache;
-use super::{LinkIdentityPayload, attach_session_clear_headers, require_fresh_auth};
 use crate::ConsoleState;
+use crate::auth::{
+    LinkIdentityPayload, attach_session_clear_headers, invalidate_feed_cache, require_fresh_auth,
+};
 use crate::cookies::AuthCookie;
 use crate::http::ConsoleRouter;
 use crate::http::EndpointRouter as _;
@@ -102,10 +103,7 @@ async fn post_api_auth_link_identity(
             authorize_url: start.authorize_url,
         },
     );
-    let set_tx_cookie = AuthCookie::AuthTx.set(&state.options, &start.tx_token);
-    if let Ok(val) = HeaderValue::from_str(&set_tx_cookie) {
-        resp.headers_mut().append(header::SET_COOKIE, val);
-    }
+    AuthCookie::AuthTx.set(&state.options, resp.headers_mut(), start.tx_token.as_ref());
     Ok(resp)
 }
 

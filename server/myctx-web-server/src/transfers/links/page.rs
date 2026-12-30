@@ -5,13 +5,15 @@ use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Response};
 use jiff::{SignedDuration, Timestamp};
 use myctx_caller::ServiceError;
-use myctx_identity::generate_random_token;
 use myctx_records::files::place::{UploadPlace, UploadReaders};
+use myctx_secret::SecretText;
 use myctx_transfers::{UploadState, format_bytes};
 
-use super::{FilesState, apply_interstitial_headers, html_error_page, upload_error_response};
 use crate::error::HttpError as _;
 use crate::http_util::escape_html;
+use crate::transfers::links::{
+    FilesState, apply_interstitial_headers, html_error_page, upload_error_response,
+};
 
 const UPLOAD_PAGE_TEMPLATE: &str = include_str!("upload_page.html");
 
@@ -148,7 +150,8 @@ pub async fn get_upload_page(
         Err(err) => return upload_error_response(err),
     };
 
-    let script_nonce = generate_random_token();
+    let script_nonce = SecretText::generate();
+    let script_nonce = script_nonce.expose();
     let max_bytes = state.transfers.options().max_blob_bytes;
     let max_label = format_bytes(max_bytes);
     let remaining = cap.expires_at.duration_since(Timestamp::now());
@@ -180,7 +183,7 @@ pub async fn get_upload_page(
         description_attr,
         escaped_tok: &escaped_tok,
         accept_attr,
-        script_nonce: &script_nonce,
+        script_nonce,
         max_bytes,
         multipart_enabled,
         upload_cutoff_bytes,

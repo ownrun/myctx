@@ -1,0 +1,257 @@
+//! How does a value stay secret?
+//!
+//! Never knows: What a secret opens, or who asks.
+//!
+//! [`SecretText`], [`SecretBytes`] and [`SecretKey`] hide themselves in `Debug`, have no `Display` and are wiped when
+//! they are dropped. Only [`Secret::expose`] shows what is in them, and nobody wipes a copy that the caller makes of
+//! that. `generate()` makes a random text or key, so that nobody has to do it by hand.
+//!
+//! Each secret gets a type of its own around one of them, a `nutype` in the crate that it belongs to.
+
+use std::fmt;
+
+#[cfg(not(target_arch = "wasm32"))]
+use base64::Engine as _;
+#[cfg(not(target_arch = "wasm32"))]
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+#[cfg(not(target_arch = "wasm32"))]
+use rand::Rng as _;
+use secrecy::{ExposeSecret as _, SecretBox};
+use serde::{Deserialize, Deserializer, Serializer};
+use subtle::ConstantTimeEq as _;
+use zeroize::{Zeroize, Zeroizing};
+
+/// It cannot be printed:
+///
+/// ```compile_fail,E0277
+/// format!("{}", myctx_secret::SecretText::from("horse battery"));
+/// ```
+///
+/// Nor does it get into JSON by accident:
+///
+/// ```compile_fail,E0277
+/// serde_json::to_string(&myctx_secret::SecretText::from("horse battery"));
+/// ```
+pub struct Secret<T: Zeroize + ?Sized>(SecretBox<T>);
+
+/// Such as a token or a password.
+pub type SecretText = Secret<str>;
+
+/// Such as a login that is saved as JSON.
+pub type SecretBytes = Secret<[u8]>;
+
+/// Such as a key for encryption, or the random bytes that a token is made of. It cannot be cloned: pass a reference, or share it in an `Arc`.
+///
+/// ```compile_fail,E0599
+/// myctx_secret::SecretKey::<32>::generate().clone();
+/// ```
+pub type SecretKey<const N: usize> = Secret<[u8; N]>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the key must have {expected} bytes, not {found}")]
+pub struct KeyLengthError {
+    pub expected: usize,
+    pub found: usize,
+}
+
+impl<T: Zeroize + ?Sized> Secret<T> {
+    pub fn expose(&self) -> &T {
+        self.0.expose_secret()
+    }
+}
+
+impl<T: Zeroize + ?Sized> fmt::Debug for Secret<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("[REDACTED]")
+    }
+}
+
+/// Takes the same time for every wrong secret of the same length.
+impl<T: Zeroize + AsRef<[u8]> + ?Sized> PartialEq for Secret<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.expose().as_ref().ct_eq(other.expose().as_ref()).into()
+    }
+}
+
+impl Clone for SecretText {
+    fn clone(&self) -> Self {
+        self.expose().into()
+    }
+}
+
+impl Clone for SecretBytes {
+    fn clone(&self) -> Self {
+        self.expose().into()
+    }
+}
+
+impl From<&str> for SecretText {
+    fn from(text: &str) -> Self {
+        Self(SecretBox::new(text.into()))
+    }
+}
+
+/// Copies the text and wipes the old one. To move it could leave a copy behind, if it had room for more.
+impl From<String> for SecretText {
+    fn from(mut text: String) -> Self {
+        let secret = text.as_str().into();
+        text.zeroize();
+        secret
+    }
+}
+
+impl From<&[u8]> for SecretBytes {
+    fn from(bytes: &[u8]) -> Self {
+        Self(SecretBox::new(bytes.into()))
+    }
+}
+
+/// Copies the bytes and wipes the old ones, as for a text.
+impl From<Vec<u8>> for SecretBytes {
+    fn from(mut bytes: Vec<u8>) -> Self {
+        let secret = bytes.as_slice().into();
+        bytes.zeroize();
+        secret
+    }
+}
+
+/// The browser makes no tokens and no keys, so its build needs no random numbers.
+#[cfg(not(target_arch = "wasm32"))]
+impl SecretText {
+    /// 32 random bytes as 43 characters that need no escape in an address, a header or a page.
+    pub fn generate() -> Self {
+        Self::generate_with_prefix("")
+    }
+
+    pub fn generate_with_prefix(prefix: &str) -> Self {
+        // It has room for all of it. If it had to grow, it could leave an unwiped copy behind.
+        let mut text = String::with_capacity(prefix.len() + 43);
+        text.push_str(prefix);
+        URL_SAFE_NO_PAD.encode_string(SecretKey::<32>::generate().expose(), &mut text);
+        text.into()
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<const N: usize> SecretKey<N> {
+    pub fn generate() -> Self {
+        // Filled in its final place, so that no copy is left on the stack.
+        let mut key = Box::new([0; N]);
+        rand::rng().fill_bytes(key.as_mut_slice());
+        Self(SecretBox::new(key))
+    }
+}
+
+/// Copies the bytes and wipes the old ones, also if their length is wrong.
+impl<const N: usize> TryFrom<Vec<u8>> for SecretKey<N> {
+    type Error = KeyLengthError;
+
+    fn try_from(bytes: Vec<u8>) -> Result<Self, Self::Error> {
+        let bytes = Zeroizing::new(bytes);
+        if bytes.len() != N {
+            return Err(KeyLengthError {
+                expected: N,
+                found: bytes.len(),
+            });
+        }
+        // Copied straight to its final place, so that no copy is left on the stack.
+        let mut key = Box::new([0; N]);
+        key.copy_from_slice(&bytes);
+        Ok(Self(SecretBox::new(key)))
+    }
+}
+
+impl<'de> Deserialize<'de> for SecretText {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        String::deserialize(deserializer).map(Self::from)
+    }
+}
+
+/// Writes the secret as it is. A secret has no `Serialize`, so a field that may leave the program says so with
+/// `#[serde(serialize_with = "myctx_secret::expose_in_json")]`.
+pub fn expose_in_json<S: Serializer>(
+    secret: &impl AsRef<SecretText>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(secret.as_ref().expose())
+}
+
+#[cfg(test)]
+mod tests {
+    use nutype::nutype;
+    use rstest::rstest;
+    use serde::Serialize;
+
+    use super::*;
+
+    #[nutype(derive(Debug, Clone, AsRef, Deserialize, PartialEq))]
+    struct Password(SecretText);
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    struct Login {
+        username: String,
+        #[serde(serialize_with = "expose_in_json")]
+        password: Password,
+    }
+
+    #[test]
+    fn a_login_hides_its_password_but_can_be_sent() -> anyhow::Result<()> {
+        let json = r#"{"username":"alice","password":"horse battery"}"#;
+        let login: Login = serde_json::from_str(json)?;
+        assert_eq!(
+            format!("{login:?}"),
+            r#"Login { username: "alice", password: Password([REDACTED]) }"#
+        );
+        assert_eq!(login.password.as_ref().expose(), "horse battery");
+        assert_eq!(serde_json::to_string(&login)?, json);
+        assert_eq!(login.clone(), login);
+        Ok(())
+    }
+
+    #[test]
+    fn bytes_and_keys_hide_themselves() -> anyhow::Result<()> {
+        let bytes = SecretBytes::from(vec![42; 3]);
+        let key = SecretKey::<64>::try_from(vec![42; 64])?;
+        assert_eq!(format!("{bytes:?} {key:?}"), "[REDACTED] [REDACTED]");
+        assert_eq!(bytes.expose(), [42; 3]);
+        assert_eq!(bytes.clone(), bytes);
+        assert_eq!(key.expose(), &[42; 64]);
+        Ok(())
+    }
+
+    #[test]
+    fn every_new_key_is_another_one() {
+        let key = SecretKey::<32>::generate();
+        assert_ne!(key.expose(), &[0; 32]);
+        assert_ne!(key, SecretKey::generate());
+    }
+
+    #[test]
+    fn every_new_text_is_another_one() {
+        let text = SecretText::generate_with_prefix("lc_");
+        assert!(text.expose().starts_with("lc_"));
+        assert_eq!(text.expose().len(), 3 + 43);
+        assert_ne!(text, SecretText::generate_with_prefix("lc_"));
+        assert_eq!(SecretText::generate().expose().len(), 43);
+    }
+
+    #[rstest]
+    #[case::short(16)]
+    #[case::long(33)]
+    fn a_key_with_a_wrong_length_is_refused(#[case] found: usize) {
+        let expected = KeyLengthError {
+            expected: 32,
+            found,
+        };
+        assert_eq!(SecretKey::<32>::try_from(vec![1; found]), Err(expected));
+    }
+
+    #[rstest]
+    #[case::same("abc", true)]
+    #[case::other("abd", false)]
+    #[case::shorter("ab", false)]
+    #[case::empty("", false)]
+    fn secrets_are_compared(#[case] other: &str, #[case] same: bool) {
+        assert_eq!(SecretText::from("abc") == SecretText::from(other), same);
+    }
+}

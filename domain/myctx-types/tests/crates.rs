@@ -381,7 +381,13 @@ fn systems_in(source: &str) -> Option<&'static str> {
         .iter()
         .map(|kind| kind.as_str())
         // Mail, but without that name in it.
-        .chain(["mailbox", "mailsettings", "maillogin", "senderrule"])
+        .chain([
+            "mailbox",
+            "mailsettings",
+            "maillogin",
+            "mailpassword",
+            "senderrule",
+        ])
         .find(|name| code.contains(name))
 }
 

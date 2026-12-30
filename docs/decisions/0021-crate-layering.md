@@ -61,7 +61,7 @@ flowchart TB
         CALLER["myctx-caller"]
     end
     subgraph P0["0 Shared with the browser"]
-        API["myctx-console-api"] --> TYPES["myctx-types"]
+        API["myctx-console-api"] --> TYPES["myctx-types"] --> SECRET["myctx-secret"]
     end
 
     CLI --> SRV & ADM
@@ -93,7 +93,7 @@ flowchart TB
     class PLG,TRA,REC,ACC,SEA,IDN service
     class DB,SCH database
     class PIM,PPA,PBW,PAPI,EML,BLOBS,AGE,SEAL,GUARD,CALLER engine
-    class API,TYPES shared
+    class API,TYPES,SECRET shared
 ```
 
 A crate may only use layers below its own. In the same layer it may only follow the arrows, also over

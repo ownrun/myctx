@@ -3,6 +3,7 @@ members = [
   "crates/myctx-age-keys",
   "crates/myctx-markdown",
   "crates/myctx-net-guard",
+  "crates/myctx-secret",
   "database/myctx-schema",
   "database/myctx-schema-tests",
   "domain/myctx-console-api",
@@ -110,6 +111,7 @@ myctx-schema = { path = "database/myctx-schema" }
 myctx-schema-tests = { path = "database/myctx-schema-tests" }
 myctx-sealing = { path = "server/myctx-sealing" }
 myctx-search = { path = "server/myctx-search" }
+myctx-secret = { path = "crates/myctx-secret" }
 myctx-server = { path = "server/myctx-server" }
 myctx-test-basics = { path = "server/myctx-test-basics" }
 myctx-test-server = { path = "server/myctx-test-server" }

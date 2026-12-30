@@ -11,17 +11,15 @@ use reqwest::header;
 use serde::Deserialize;
 use zeroize::Zeroizing;
 
-use super::OAuthState;
-use super::oidc::{
+use crate::audit::AuthAuditAction;
+use crate::broker::OAuthState;
+use crate::broker::oidc::{
     JWT_CLOCK_SKEW, OidcDiscoveryDoc, OidcIdTokenClaims, OidcProviderRuntime, OidcTokenResponse,
     apply_oidc_token_client_auth, build_oidc_request, derive_jit_username_and_display,
     discover_oidc_provider, extract_groups_from_claims, read_bounded_json, verified_email,
     verify_oidc_id_token,
 };
-use super::session::{
-    AUTH_TX_TOKEN_PREFIX, WEB_SESSION_TOKEN_PREFIX, generate_random_bytes_32, generate_random_token,
-};
-use crate::audit::AuthAuditAction;
+use crate::broker::session::{AuthTxToken, CsrfSecret, SessionToken};
 use crate::db::{
     self, AuthTransactionRecord, IdentityLookupStatus, NewWebSession, ProvisionOidcUserParams,
 };
@@ -31,7 +29,7 @@ const MAX_USER_AGENT_CHARS: usize = 256;
 pub struct SignIn {
     pub return_to: String,
     /// The token of the new session. Missing when an identity was linked to an existing one.
-    pub session_token: Option<String>,
+    pub session_token: Option<SessionToken>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -125,7 +123,7 @@ impl VerifiedCallbackId {
 
 pub async fn complete_callback(
     state: &OAuthState,
-    cookie: Option<&str>,
+    cookie: Option<AuthTxToken>,
     user_agent: Option<&str>,
     q: &CallbackQuery,
 ) -> Result<SignIn, CallbackError> {
@@ -154,7 +152,7 @@ pub async fn complete_callback(
 
 async fn consume_and_validate_callback_tx<'a>(
     state: &'a OAuthState,
-    cookie: Option<&str>,
+    cookie: Option<AuthTxToken>,
     q: &CallbackQuery,
 ) -> Result<VerifiedCallbackTx<'a>, CallbackError> {
     let Some(upstream_state) = q.state.as_deref().filter(|s| !s.is_empty()) else {
@@ -163,7 +161,7 @@ async fn consume_and_validate_callback_tx<'a>(
             "Missing OIDC state parameter.".to_owned(),
         ));
     };
-    let Some(raw_tx_cookie) = cookie.filter(|c| c.starts_with(AUTH_TX_TOKEN_PREFIX)) else {
+    let Some(tx_token) = cookie else {
         return Err(CallbackError::Invalid(
             "Session expired",
             "Missing or expired browser login transaction cookie. Please start sign-in again."
@@ -171,9 +169,8 @@ async fn consume_and_validate_callback_tx<'a>(
         ));
     };
 
-    let tx_hash = TokenHash::of(raw_tx_cookie);
     let state_hash = TokenHash::of(upstream_state);
-    let tx = match db::consume_auth_transaction(&state.pools, &tx_hash, &state_hash)
+    let tx = match db::consume_auth_transaction(&state.pools, &tx_token.hash(), &state_hash)
         .await
         .context("failed consuming mcp.auth_transactions row")
     {
@@ -284,7 +281,7 @@ async fn exchange_callback_code_for_claims(
             .append_pair("grant_type", "authorization_code")
             .append_pair("code", &ctx.upstream_code)
             .append_pair("redirect_uri", &callback_uri)
-            .append_pair("code_verifier", &ctx.tx.pkce_verifier);
+            .append_pair("code_verifier", ctx.tx.pkce_verifier.as_ref().expose());
         match apply_oidc_token_client_auth(token_req, &mut form_ser, &ctx.provider.options) {
             Ok(req) => (req, Zeroizing::new(form_ser.finish())),
             Err(err) => {
@@ -596,7 +593,7 @@ async fn mint_callback_web_session(
     via_label: &'static str,
     verified: &VerifiedCallbackId,
 ) -> Result<SignIn, CallbackError> {
-    let raw_session_token = format!("{WEB_SESSION_TOKEN_PREFIX}{}", generate_random_token());
+    let session_token = SessionToken::generate();
     let session_id = SessionUuid::now_v7();
     let sessions = state.sessions;
     let absolute_ttl =
@@ -632,12 +629,12 @@ async fn mint_callback_web_session(
 
     let new_session = NewWebSession {
         id: session_id,
-        token_hash: TokenHash::of(&raw_session_token),
+        token_hash: session_token.hash(),
         user_id,
         identity_issuer,
         identity_subject,
         upstream_sid: verified.claims.sid.clone(),
-        csrf_secret: generate_random_bytes_32(),
+        csrf_secret: CsrfSecret::generate(),
         authenticated_at: verified.authenticated_at,
         eligibility_checked_at: verified.now,
         last_seen_at: verified.now,
@@ -673,7 +670,7 @@ async fn mint_callback_web_session(
 
     Ok(SignIn {
         return_to: ctx.tx.return_to.clone(),
-        session_token: Some(raw_session_token),
+        session_token: Some(session_token),
     })
 }
 

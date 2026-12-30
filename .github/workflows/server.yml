@@ -47,7 +47,7 @@ jobs:
         run: cargo clippy -p myctx-blobs --locked -- -D warnings
 
       - name: Lint the crates shared with the console, for the browser
-        run: cargo clippy --target wasm32-unknown-unknown -p myctx-types -p myctx-console-api --locked -- -D warnings
+        run: cargo clippy --target wasm32-unknown-unknown -p myctx-secret -p myctx-types -p myctx-console-api --locked -- -D warnings
 
       - name: Test the server without a database
         run: cargo test --workspace --exclude myctx-markdown --exclude myctx-console --exclude myctx-browser-tests --exclude myctx-console-tests --exclude myctx-api-tests --exclude myctx-schema-tests --exclude myctx-e2e-tests --locked -- --nocapture

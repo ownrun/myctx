@@ -24,13 +24,13 @@ use reqwest::header;
 use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
-use subtle::ConstantTimeEq as _;
 use tokio::sync::{Mutex, RwLock};
 use url::{Host, Url};
 use zeroize::Zeroizing;
 
-use super::OAuthState;
 use crate::audit::AuthAuditAction;
+use crate::broker::OAuthState;
+use crate::broker::session::SignInNonce;
 use crate::db::{self, IdentityLookupStatus, ProvisionOidcUserParams};
 use crate::options::{ClientAuthMethod, ExternalAsOptions, ProviderOptions};
 
@@ -809,7 +809,7 @@ pub async fn verify_oidc_id_token(
     provider: &OidcProviderRuntime,
     jwks_uri: &str,
     id_token: &str,
-    expected_nonce: &str,
+    expected_nonce: &SignInNonce,
 ) -> Result<(OidcIdTokenClaims, String)> {
     let header = decode_header(id_token).context("malformed OIDC id_token header")?;
     if !is_allowed_oidc_alg(header.alg) {
@@ -865,8 +865,7 @@ pub async fn verify_oidc_id_token(
     let nonce_ok = claims
         .nonce
         .as_deref()
-        .map(|n| bool::from(n.as_bytes().ct_eq(expected_nonce.as_bytes())))
-        .unwrap_or(false);
+        .is_some_and(|nonce| SignInNonce::new(nonce.into()) == *expected_nonce);
     if !nonce_ok {
         return Err(anyhow::anyhow!("OIDC id_token nonce mismatch"));
     }

@@ -1,6 +1,6 @@
-use std::fmt;
-
 use anyhow::Context as _;
+use myctx_secret::SecretBytes;
+use nutype::nutype;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use zeroize::Zeroizing;
@@ -8,34 +8,28 @@ use zeroize::Zeroizing;
 use crate::PluginError;
 
 /// The login of one connection, as the JSON that is sealed in the database. Only its system reads the fields.
-#[derive(Clone)]
-pub struct Login(Zeroizing<Vec<u8>>);
+#[nutype(constructor(visibility = private), derive(Debug, Clone, AsRef))]
+pub struct Login(SecretBytes);
 
 impl Login {
     /// The fields keep their order, because a login that did not change must seal to the same value.
     pub fn of(login: &impl Serialize) -> Result<Self, PluginError> {
         let json = serde_json::to_vec(login).context("the login has no JSON")?;
-        Ok(Self::from_json(Zeroizing::new(json)))
+        Ok(Self::new(json.into()))
     }
 
     pub fn from_json(json: Zeroizing<Vec<u8>>) -> Self {
-        Self(json)
+        Self::new(json.as_slice().into())
     }
 
     pub fn as_json(&self) -> &[u8] {
-        &self.0
+        self.as_ref().expose()
     }
 
     pub fn read<T: DeserializeOwned>(&self) -> Result<T, PluginError> {
         // The error of the parser can repeat a part of the login.
-        serde_json::from_slice(&self.0)
+        serde_json::from_slice(self.as_json())
             .map_err(|_repeats_the_login| anyhow::anyhow!("the login is damaged").into())
-    }
-}
-
-impl fmt::Debug for Login {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("Login([REDACTED])")
     }
 }
 

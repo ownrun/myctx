@@ -1376,16 +1376,19 @@ async fn connect_and_login(
         }
     };
 
-    timeout_at(deadline, client.login(&creds.username, &creds.password))
-        .await
-        .context("IMAP LOGIN timed out")
-        .map_err(|error| failure(Reason::TimedOut, error))?
-        .map_err(|(err, _client)| {
-            failure(
-                Reason::LoginRefused,
-                login_refused(&err.to_string(), &creds.password),
-            )
-        })
+    timeout_at(
+        deadline,
+        client.login(&creds.username, creds.password.as_ref().expose()),
+    )
+    .await
+    .context("IMAP LOGIN timed out")
+    .map_err(|error| failure(Reason::TimedOut, error))?
+    .map_err(|(err, _client)| {
+        failure(
+            Reason::LoginRefused,
+            login_refused(&err.to_string(), creds.password.as_ref().expose()),
+        )
+    })
 }
 
 /// People see this text, so it must not repeat the password if the server did.
@@ -1419,6 +1422,7 @@ fn build_tls_connector() -> Result<TlsConnector> {
 
 #[cfg(test)]
 mod tests {
+    use myctx_types::MailPassword;
     use rstest::rstest;
 
     use super::*;
@@ -1442,7 +1446,7 @@ mod tests {
         let cfg: MailSettings = serde_json::from_str(r#"{"host":"[::1]","port":1}"#)?;
         let creds = MailLogin {
             username: "alice".into(),
-            password: "test".into(),
+            password: MailPassword::new("test".into()),
         };
         let Err(err) = connect_and_login(&cfg, &creds, &["::1".parse()?]).await else {
             anyhow::bail!("nothing listens there");
@@ -1479,7 +1483,7 @@ mod tests {
         let cfg: MailSettings = serde_json::from_str(r#"{"host":"localhost"}"#)?;
         let creds = MailLogin {
             username: "alice".into(),
-            password: "test".into(),
+            password: MailPassword::new("test".into()),
         };
         let Err(err) = connect_and_login(&cfg, &creds, &[]).await else {
             anyhow::bail!("localhost must be refused when not allowlisted");

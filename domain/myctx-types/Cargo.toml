@@ -8,6 +8,7 @@ description = "Leaf domain value types, validated newtypes, blob primitives, and
 [dependencies]
 anyhow = { workspace = true }
 hex = { workspace = true }
+myctx-secret = { workspace = true }
 nutype = { workspace = true }
 schemars = { workspace = true }
 serde = { workspace = true }

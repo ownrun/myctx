@@ -9,7 +9,9 @@ description = "What the plugins of myctx for other systems have in common"
 anyhow = { workspace = true }
 jiff = { workspace = true }
 myctx-net-guard = { workspace = true }
+myctx-secret = { workspace = true }
 myctx-types = { workspace = true }
+nutype = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
