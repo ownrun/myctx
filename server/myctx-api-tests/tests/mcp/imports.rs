@@ -26,10 +26,10 @@ pub fn mail_payload(name: &str, password: &str, sync_mode: &str) -> Value {
 }
 
 /// What the console sends to connect Paperless.
-pub fn paperless_payload(name: &str) -> Value {
+pub fn paperless_payload(env: &TestServer, name: &str) -> Value {
     json!({ "name": name, "enabled": true, "system": { "paperless": {
         "settings": {
-            "base_url": "https://paperless.example.com", "default_tags": ["paperless"], "include_tags": [],
+            "base_url": env.paperless_url, "default_tags": ["paperless"], "include_tags": [],
             "save_pdf": true, "sync_mode": "manual"
         },
         "login": { "api_token": "pl-test-token-secret" }
@@ -497,7 +497,7 @@ pub async fn assistants_that_import(env: &TestServer) -> Result<()> {
     let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
     env.use_plugins(&[&jwt]).await?;
     let mailbox = mail_plugin(&alice, "manual").await?;
-    let paperless = paperless_payload("Scans");
+    let paperless = paperless_payload(env, "Scans");
     let paperless = alice
         .post_json("/api/plugins", paperless, StatusCode::CREATED)
         .await?;
@@ -867,7 +867,7 @@ pub async fn originals_of_sensitive_records(env: &TestServer) -> Result<()> {
     let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
     env.use_plugins(&[&jwt]).await?;
     let mailbox = mail_plugin(&alice, "manual").await?;
-    let paperless = paperless_payload("Scans");
+    let paperless = paperless_payload(env, "Scans");
     let paperless = alice
         .post_json("/api/plugins", paperless, StatusCode::CREATED)
         .await?;
@@ -1132,7 +1132,7 @@ pub async fn items_of_deleted_records(env: &TestServer) -> Result<()> {
     let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
     env.use_plugins(&[&jwt]).await?;
     let mailbox = mail_plugin(&alice, "manual").await?;
-    let paperless = paperless_payload("Scans");
+    let paperless = paperless_payload(env, "Scans");
     let paperless = alice
         .post_json("/api/plugins", paperless, StatusCode::CREATED)
         .await?;

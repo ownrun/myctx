@@ -13,7 +13,7 @@ use myctx_identity::{OAuthState, SignIns};
 use myctx_plugin_host::options::SyncOptions;
 use myctx_plugin_host::{Connections, Plugins};
 use myctx_plugin_imap::{LiveImapTransport, MailPlugin};
-use myctx_plugin_paperless::{LivePaperlessTransport, PaperlessPlugin};
+use myctx_plugin_paperless::PaperlessPlugin;
 use myctx_records::Records;
 use myctx_records::changes::Changes;
 use myctx_schema_tests::{begin_role_tx, isolated};
@@ -141,7 +141,7 @@ pub fn lazy_pools(db_url: &str) -> anyhow::Result<DbPools> {
 pub fn test_plugins() -> Plugins {
     Plugins::new([
         Arc::new(MailPlugin::new(Arc::new(LiveImapTransport))) as _,
-        Arc::new(PaperlessPlugin::new(Arc::new(LivePaperlessTransport))) as _,
+        Arc::new(PaperlessPlugin) as _,
     ])
 }
 

@@ -150,7 +150,7 @@ pub async fn the_list_of_a_password_manager(env: &TestServer) -> Result<()> {
     let mut added = Vec::new();
     for other in [
         mail_payload("Mail to sync", "super-secret-app-pw", "auto"),
-        paperless_payload("Scans to sync"),
+        paperless_payload(env, "Scans to sync"),
     ] {
         let created = alice
             .post_json("/api/plugins", other, StatusCode::CREATED)
