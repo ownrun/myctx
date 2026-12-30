@@ -122,11 +122,6 @@ impl WebSessionUser {
         let ttl = SignedDuration::try_from(fresh_auth_ttl).unwrap_or(SignedDuration::MAX);
         self.authenticated_at + ttl
     }
-
-    /// Constant-time CSRF token verification against the session's persisted secret.
-    pub fn verify_csrf(&self, submitted: &str) -> bool {
-        CsrfToken::from_request(submitted).is_some_and(|token| token == self.csrf_token)
-    }
 }
 
 /// Typed failure returned by `OAuthState::verify_web_session` so Console `/api/*` can distinguish

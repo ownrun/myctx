@@ -50,7 +50,7 @@ impl AuthCookie {
         extract_cookie(headers, self.name(is_https(options)))
     }
 
-    /// Tells the browser to keep `value`. The functions below take only the type that belongs into the cookie.
+    /// Tells the browser to keep `value`. The functions below take only the type that belongs in the cookie.
     fn set(self, options: &HttpOptions, headers: &mut HeaderMap, value: &SecretText) {
         let max_age = match self {
             Self::WebSession => options.session_absolute_ttl,
@@ -125,6 +125,7 @@ fn is_https(options: &HttpOptions) -> bool {
 #[cfg(test)]
 mod tests {
     use anyhow::Context as _;
+    use axum::http::header::COOKIE;
 
     use super::*;
     use crate::test_support::{test_oauth_options, test_options, test_provider};
@@ -176,6 +177,19 @@ mod tests {
             "lc_session=abc; HttpOnly; SameSite=Lax; Path=/; Max-Age=90000"
         );
         assert!(set(AuthCookie::InviteCsrf, "http://localhost:8090")?.ends_with("Max-Age=600"));
+        Ok(())
+    }
+
+    #[test]
+    fn an_empty_cookie_of_the_invite_page_counts_as_missing() -> anyhow::Result<()> {
+        let provider = test_provider("rauthy", "https://id.example.com")?;
+        let options = test_options(&test_oauth_options("http://localhost:8090", vec![provider]));
+        let read = |cookie| {
+            let headers = HeaderMap::from_iter([(COOKIE, HeaderValue::from_static(cookie))]);
+            read_invite_csrf_token(&options, &headers)
+        };
+        assert!(read("lc_invite_csrf=").is_none());
+        assert_eq!(read("lc_invite_csrf=abc"), CsrfToken::from_request("abc"));
         Ok(())
     }
 

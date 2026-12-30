@@ -31,7 +31,7 @@ use crate::http::EndpointRouter as _;
 use crate::http::{api_error, api_json, api_reauth_error, redirect_found, redirect_with_err};
 use crate::options::HttpOptions;
 use crate::plugins::{PluginDefaultsView, invalidate_feed_cache, load_plugin_views};
-use crate::session::{Session, submitted_csrf_header, verify_csrf};
+use crate::session::{Session, verify_csrf};
 
 pub fn router() -> ConsoleRouter {
     ConsoleRouter::new()
@@ -426,7 +426,7 @@ async fn post_api_logout(State(state): State<Arc<ConsoleState>>, headers: Header
     if let Some(token) = read_session_token(&state.options, &headers)
         && let Ok(session) = state.oauth.verify_web_session(&token).await
     {
-        if !verify_csrf(&session, submitted_csrf_header(&headers)) {
+        if !verify_csrf(&session, &headers) {
             return api_error(
                 StatusCode::FORBIDDEN,
                 "Session security token expired or invalid. Please reload and retry.",

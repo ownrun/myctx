@@ -1,8 +1,7 @@
 use std::sync::Arc;
 
 use anyhow::Context as _;
-use axum::http::StatusCode;
-use axum::http::header;
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use jiff::Timestamp;
 use myctx_identity::audit::AuthAuditRow;
 use myctx_identity::{CsrfToken, WebSessionUser};
@@ -78,7 +77,12 @@ fn verify_csrf_cases(#[case] candidate: &str, #[case] expected: bool) -> anyhow:
         idle_expires_at: now + jiff::SignedDuration::from_hours(7 * 24),
         absolute_expires_at: now + jiff::SignedDuration::from_hours(30 * 24),
     };
-    assert_eq!(verify_csrf(&session, candidate), expected);
+    let headers = HeaderMap::from_iter([(
+        header::HeaderName::from_static("x-csrf-token"),
+        HeaderValue::from_str(candidate)?,
+    )]);
+    assert_eq!(verify_csrf(&session, &headers), expected);
+    assert!(!verify_csrf(&session, &HeaderMap::new()));
     Ok(())
 }
 

@@ -131,12 +131,10 @@ async fn callback_works_once(env: &TestServer) -> Result<()> {
     let replay = start.finish(&srv, json!({})).await?;
     assert_eq!(replay.status(), StatusCode::BAD_REQUEST);
 
-    // Verify session + CSRF + fresh auth.
+    // Verify session + fresh auth.
     let sess = session(&srv, &token).await?;
     assert_eq!(sess.db_role.as_str(), "demo");
     assert!(sess.is_fresh(Duration::from_mins(5)));
-    assert!(sess.verify_csrf(sess.csrf_token.as_ref().expose()));
-    assert!(!sess.verify_csrf("wrong-csrf"));
 
     // Fresh re-auth fails closed when auth_time is missing!
     let start = srv.oauth.begin_web_login("/settings", true).await?;
