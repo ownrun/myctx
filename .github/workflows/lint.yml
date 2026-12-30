@@ -3,6 +3,11 @@ name: Lint
 # Checks that do not run the product. Every CI run calls this file.
 on:
   workflow_call:
+    inputs:
+      code:
+        description: Whether anything other than Markdown changed
+        type: boolean
+        required: true
 
 permissions:
   contents: read
@@ -58,6 +63,7 @@ jobs:
 
   formatting:
     name: Rust formatting
+    if: inputs.code
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -72,6 +78,7 @@ jobs:
 
   rules:
     name: Rust project rules
+    if: inputs.code
     runs-on: ubuntu-26.04
     env:
       # Make explicit loops an error that code cannot allow. Dylint only warns about them by default.
