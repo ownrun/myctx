@@ -458,3 +458,32 @@ async fn a_failure_of_s3_is_tried_again_or_reported() -> Result<()> {
     assert_eq!(del.errors[0].code, "AccessDenied");
     Ok(())
 }
+
+#[rstest]
+#[case::the_last_page_has_no_token(
+    "false",
+    "<NextContinuationToken>more</NextContinuationToken>",
+    Some(None)
+)]
+#[case::a_page_in_the_middle(
+    "true",
+    "<NextContinuationToken>more</NextContinuationToken>",
+    Some(Some("more"))
+)]
+#[case::an_empty_token("true", "<NextContinuationToken></NextContinuationToken>", None)]
+#[case::no_token("true", "", None)]
+fn a_list_goes_on_only_if_s3_says_so_and_how(
+    #[case] truncated: &str,
+    #[case] token: &str,
+    #[case] next: Option<Option<&str>>,
+) {
+    let xml = format!(
+        "<ListBucketResult><IsTruncated>{truncated}</IsTruncated>{token}</ListBucketResult>"
+    );
+    let page = parse_list_objects_v2_xml(&xml).ok();
+    assert_eq!(
+        page.as_ref()
+            .map(|page| page.next_continuation_token.as_deref()),
+        next
+    );
+}
