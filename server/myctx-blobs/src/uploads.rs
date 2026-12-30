@@ -42,9 +42,6 @@ pub struct MultipartFraming {
     pub chunks_per_part: u32,
     pub part_size_bytes: u64,
     pub total_parts: u32,
-    pub final_plaintext_bytes: u64,
-    pub final_chunks: u32,
-    pub total_ciphertext_bytes: u64,
 }
 
 impl MultipartFraming {
@@ -108,49 +105,13 @@ impl MultipartFraming {
         let total_parts = u32::try_from(total_parts_u64).map_err(|_out_of_range| {
             BlobError::PayloadTooLarge("Computed total_parts exceeds u32 maximum.".to_string())
         })?;
-        let final_plaintext_bytes = total_size_bytes - (total_parts_u64 - 1) * part_size_bytes;
-        let final_chunks_u64 = ((final_plaintext_bytes - 1) / LCB2_CHUNK_BYTES) + 1;
-        let final_chunks = u32::try_from(final_chunks_u64).map_err(|_out_of_range| {
-            BlobError::PayloadTooLarge("Computed final_chunks exceeds u32 maximum.".to_string())
-        })?;
 
         Ok(Self {
             total_size_bytes,
             chunks_per_part,
             part_size_bytes,
             total_parts,
-            final_plaintext_bytes,
-            final_chunks,
-            total_ciphertext_bytes,
         })
-    }
-
-    /// Expected plaintext byte count for 1-based `part_number` (`None` if out of range).
-    pub fn expected_part_plaintext_bytes(&self, part_number: u32) -> Option<u64> {
-        if part_number == 0 || part_number > self.total_parts {
-            return None;
-        }
-        if part_number < self.total_parts {
-            Some(self.part_size_bytes)
-        } else {
-            Some(self.final_plaintext_bytes)
-        }
-    }
-
-    /// Expected outbound S3 ciphertext byte count for 1-based `part_number` (`None` if out of range).
-    pub fn expected_part_ciphertext_bytes(&self, part_number: u32) -> Option<u64> {
-        if part_number == 0 || part_number > self.total_parts {
-            return None;
-        }
-        if part_number < self.total_parts {
-            Some(u64::from(self.chunks_per_part) * LCB2_FULL_RECORD_BYTES)
-        } else {
-            Some(
-                self.final_plaintext_bytes
-                    + u64::from(self.final_chunks) * LCB2_RECORD_OVERHEAD_BYTES
-                    + LCB2_FOOTER_BYTES,
-            )
-        }
     }
 }
 

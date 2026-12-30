@@ -229,7 +229,7 @@ mod tests {
     use std::sync::Arc;
 
     use anyhow::Context as _;
-    use myctx_blobs::LocalPlaintextBlobStore;
+    use myctx_blobs::{BlobStoreGc as _, LocalPlaintextBlobStore};
     use myctx_types::{AuthScope, DbRole, EffectiveScopes};
     use sqlx::postgres::PgPoolOptions;
 
@@ -373,7 +373,7 @@ mod tests {
         assert!(matches!(result, Err(ServiceError::Validation(_))));
 
         // Confirm zero blobs were written to disk
-        assert!(local_blobs.list_all_local().await?.is_empty());
+        assert!(local_blobs.list_page(None, 1).await?.entries.is_empty());
         Ok(())
     }
 }

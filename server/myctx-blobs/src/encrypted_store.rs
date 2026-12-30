@@ -654,12 +654,41 @@ mod tests {
         assert_eq!(parse_gen_envelope_filename("keys/gen-1.age"), None);
     }
 
+    fn s3_keys(mock: &MockS3Server) -> Result<S3KeyEnvelopeBackend> {
+        let (connection, login) =
+            test_s3_connection_and_creds(mock.endpoint(), mock.bucket(), 120)?;
+        let client = S3Client::new(&connection, &login)?;
+        Ok(S3KeyEnvelopeBackend::new(client, connection))
+    }
+
+    #[tokio::test]
+    async fn the_list_of_keys_in_s3_has_only_exact_names() -> Result<()> {
+        let mock = MockS3Server::start("key-names").await?;
+        [
+            "gen-1.age",
+            "gen-2.age",
+            "gen-0.age",
+            "gen-07.age",
+            "other.txt",
+        ]
+        .into_iter()
+        .for_each(|name| {
+            mock.put_raw_object(&format!("prod/keys/{name}"), b"key".to_vec());
+        });
+        assert_eq!(
+            s3_keys(&mock)?.list_generations().await?,
+            ListedGenerations {
+                canonical: vec![1, 2],
+                non_canonical: vec!["gen-0.age".to_string(), "gen-07.age".to_string()],
+            }
+        );
+        Ok(())
+    }
+
     #[tokio::test]
     async fn s3_replaces_a_key_only_if_its_version_is_known() -> Result<()> {
         let mock = MockS3Server::start("key-versions").await?;
-        let (connection, login) =
-            test_s3_connection_and_creds(mock.endpoint(), mock.bucket(), 120)?;
-        let backend = S3KeyEnvelopeBackend::new(S3Client::new(&connection, &login)?, connection);
+        let backend = s3_keys(&mock)?;
         // Backblaze B2 refuses a condition with 501.
         for (gen_id, refuses_conditions) in [(1, false), (2, true)] {
             mock.set_reject_conditional_put(refuses_conditions);

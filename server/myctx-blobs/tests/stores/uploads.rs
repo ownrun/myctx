@@ -184,18 +184,19 @@ async fn sizes_of_all_parts_add_up_to_the_object() -> Result<()> {
 
     let total = (1..=framing.total_parts).try_fold(0, |total, number| {
         let sizes = upload.part(number)?.sizes();
+        let is_final = number == framing.total_parts;
+        let before = u64::from(number - 1) * PART as u64;
+        let contents = (size as u64 - before).min(PART as u64);
+        let footer = if is_final { 160 } else { 0 };
+        assert_eq!(sizes.expected_pt_len, contents);
         assert_eq!(
-            Some(sizes.expected_pt_len),
-            framing.expected_part_plaintext_bytes(number)
+            sizes.expected_ct_len,
+            contents + contents.div_ceil(1024 * 1024) * 40 + footer
         );
-        assert_eq!(
-            Some(sizes.expected_ct_len),
-            framing.expected_part_ciphertext_bytes(number)
-        );
-        assert_eq!(sizes.is_final_part, number == framing.total_parts);
+        assert_eq!(sizes.is_final_part, is_final);
         anyhow::Ok(total + sizes.expected_ct_len)
     })?;
-    assert_eq!(total, framing.total_ciphertext_bytes);
+    assert_eq!(Some(total), lcb2_ciphertext_len(size as u64));
     assert!(upload.part(0).is_err());
     assert!(upload.part(framing.total_parts + 1).is_err());
     Ok(())

@@ -188,54 +188,6 @@ impl StoreRegistry {
         })
     }
 
-    /// Construct a `StoreRegistry` from all 3 store backend kinds (`LocalPlaintext`, `LocalEncrypted`,
-    /// and `S3Encrypted`), running Stage 2 dirfd overlap checks across local roots.
-    pub fn from_all_parts(
-        default_store: StoreName,
-        local_plaintext: Option<(StoreName, Arc<LocalPlaintextBlobStore>)>,
-        local_encrypted_stores: impl IntoIterator<Item = (StoreName, Arc<LocalEncryptedBlobStore>)>,
-        s3_stores: impl IntoIterator<Item = (StoreName, Arc<S3EncryptedBlobStore>)>,
-    ) -> Result<Self> {
-        let mut stores = BTreeMap::new();
-        let mut legacy_cas_store_name = None;
-        let mut local_roots: Vec<(StoreName, PathBuf)> = Vec::new();
-
-        if let Some((name, local_store)) = local_plaintext {
-            legacy_cas_store_name = Some(name.clone());
-            local_roots.push((name.clone(), local_store.root().to_path_buf()));
-            stores.insert(name, ManagedStore::LocalPlaintext(local_store));
-        }
-        local_encrypted_stores
-            .into_iter()
-            .try_for_each(|(name, enc)| {
-                if stores.contains_key(&name) {
-                    anyhow::bail!("duplicate store name {name:?} in StoreRegistry");
-                }
-                local_roots.push((name.clone(), enc.root().to_path_buf()));
-                stores.insert(name, ManagedStore::LocalEncrypted(enc));
-                anyhow::Ok(())
-            })?;
-        s3_stores.into_iter().try_for_each(|(name, s3)| {
-            if stores.contains_key(&name) {
-                anyhow::bail!("duplicate store name {name:?} in StoreRegistry");
-            }
-            stores.insert(name, ManagedStore::S3Encrypted(s3));
-            anyhow::Ok(())
-        })?;
-
-        #[cfg(unix)]
-        validate_local_store_dirfd_overlaps(&local_roots)?;
-
-        if !stores.contains_key(&default_store) {
-            anyhow::bail!("default_store {default_store:?} is not registered in StoreRegistry");
-        }
-        Ok(Self {
-            default_store,
-            legacy_cas_store_name,
-            stores,
-        })
-    }
-
     pub fn default_store_name(&self) -> &StoreName {
         &self.default_store
     }
@@ -329,14 +281,6 @@ impl StoreRegistry {
         let name = self.legacy_cas_store_name.as_ref()?;
         match self.stores.get(name) {
             Some(ManagedStore::LocalPlaintext(local)) => Some((name, local.clone())),
-            _ => None,
-        }
-    }
-
-    /// Look up a named `LocalEncryptedBlobStore`.
-    pub fn local_encrypted_store(&self, name: &StoreName) -> Option<Arc<LocalEncryptedBlobStore>> {
-        match self.stores.get(name) {
-            Some(ManagedStore::LocalEncrypted(local_enc)) => Some(local_enc.clone()),
             _ => None,
         }
     }

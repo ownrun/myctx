@@ -292,14 +292,6 @@ impl LocalPlaintextBlobStore {
             ))),
         }
     }
-
-    /// Enumerate all local blobs on disk (helper retained for local filesystem tooling/tests).
-    pub async fn list_all_local(&self) -> Result<Vec<BlobEntry>, BlobError> {
-        let sha_root = self.sha256_dir();
-        tokio::task::spawn_blocking(move || scan_blobs_sync(&sha_root, None, usize::MAX))
-            .await
-            .map_err(|e| BlobError::Internal(anyhow::anyhow!("blob scan task failed: {e}")))?
-    }
 }
 
 /// RAII cleanup guard ensuring `.tmp/<uuid>.part` files are deleted even on client disconnect,

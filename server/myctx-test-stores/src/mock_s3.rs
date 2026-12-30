@@ -384,12 +384,16 @@ async fn change_response(State(state): State<MockS3State>, mut response: Respons
     response
 }
 
-/// `raw` with quotes around it. `None` for one that is weak, empty or has control characters.
+/// `raw` with one pair of quotes around it. `None` for one that is weak, empty or has quotes or control characters inside.
 fn strong_etag(raw: &str) -> Option<String> {
-    let inner = raw.trim().trim_matches('"');
-    let usable = !inner.is_empty()
-        && !inner.starts_with("W/")
-        && !inner.contains(|c: char| c.is_ascii_control());
+    let raw = raw.trim();
+    let inner = raw
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))
+        .unwrap_or(raw);
+    let usable = !raw.starts_with("W/")
+        && !inner.is_empty()
+        && !inner.contains(|c: char| c == '"' || c.is_ascii_control());
     usable.then(|| format!("\"{inner}\""))
 }
 
@@ -1183,6 +1187,8 @@ mod tests {
             ("", StatusCode::BAD_REQUEST),
             ("\"\"", StatusCode::BAD_REQUEST),
             ("W/\"other\"", StatusCode::BAD_REQUEST),
+            ("\"\"other\"\"", StatusCode::BAD_REQUEST),
+            ("\"other", StatusCode::BAD_REQUEST),
             ("\"oth\ter\"", StatusCode::BAD_REQUEST),
         ]
         .into_iter()

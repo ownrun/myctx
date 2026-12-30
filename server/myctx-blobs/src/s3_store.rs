@@ -853,10 +853,6 @@ impl S3EncryptedGcStore {
         }
     }
 
-    pub fn store_name(&self) -> &StoreName {
-        &self.store_name
-    }
-
     /// `key`, if it is the key of a file of this store. Never a key of `<prefix>/keys/`.
     pub(crate) fn file_key<'a>(&self, key: &'a str) -> Result<&'a str, S3Error> {
         key.rsplit('/')

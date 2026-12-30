@@ -25,6 +25,32 @@ fn new_key() -> Result<(AgeIdentities, StoreId, Vec<u8>)> {
 }
 
 #[tokio::test]
+async fn the_list_of_keys_has_only_regular_files_with_exact_names() -> Result<()> {
+    let root = TestTempDir::uncreated("local-enc-list-keys");
+    let store_name = StoreName::try_new("local_enc")?;
+    let (_identities, store_id, file) = new_key()?;
+    init_local_encrypted_store(root.path(), &store_name, store_id, &file, &[]).await?;
+    let backend =
+        open_local_key_envelope_backend_for_maintenance(root.path(), &store_name, store_id)?;
+    backend.create_envelope_exclusive(2, &file).await?;
+    fs::write(root.join("keys/gen-07.age"), "")?;
+    fs::create_dir(root.join("keys/gen-9.age"))?;
+    symlink("/nonexistent/gen-12.age", root.join("keys/gen-12.age"))?;
+    assert_eq!(
+        backend.list_generations().await?,
+        ListedGenerations {
+            canonical: vec![1, 2],
+            non_canonical: vec![
+                "gen-07.age".to_string(),
+                "gen-12.age (non-regular)".to_string(),
+                "gen-9.age (non-regular)".to_string(),
+            ],
+        }
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn only_one_command_replaces_a_key() -> Result<()> {
     let root = TestTempDir::uncreated("local-enc-two-rewraps");
     let store_name = StoreName::try_new("local_enc")?;
@@ -32,13 +58,6 @@ async fn only_one_command_replaces_a_key() -> Result<()> {
     init_local_encrypted_store(root.path(), &store_name, store_id, &file, &[]).await?;
     let backend =
         open_local_key_envelope_backend_for_maintenance(root.path(), &store_name, store_id)?;
-    assert_eq!(
-        backend.list_generations().await?,
-        ListedGenerations {
-            canonical: vec![1],
-            non_canonical: vec![],
-        }
-    );
     let first = backend.read_envelope(1).await?;
     let other_version = EnvelopeVersion::LocalSha256("0".repeat(64));
     assert!(

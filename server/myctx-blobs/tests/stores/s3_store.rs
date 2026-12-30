@@ -209,7 +209,10 @@ async fn s3_blob_store_multipart_streaming_r2_compliance_and_tamper_detection() 
 #[tokio::test]
 async fn s3_blob_store_aborts_multipart_on_oversized_stream_and_rejects_bad_commitment()
 -> Result<()> {
-    let (mock, store) = setup_s3_store(1024 * 1024, 5, 5 * 1024 * 1024).await?;
+    let mib = 1024 * 1024;
+    let fx =
+        TestS3Fixture::open_new("myctx-blobs", "myb2", "prod", mib, 5, 5 * 1024 * 1024).await?;
+    let (mock, store) = (&fx.mock, &fx.store);
 
     // Stream exceeds max_bytes AFTER crossing cutoff -> multipart created and MUST be aborted cleanly
     let big = vec![0x55u8; 3 * 1024 * 1024];
@@ -229,23 +232,19 @@ async fn s3_blob_store_aborts_multipart_on_oversized_stream_and_rejects_bad_comm
             .is_empty()
     );
 
-    // Corrupt gen-1.age on S3 -> reopening fails closed on commitment verification
+    // The same key and login no longer open the store after its key file is damaged.
+    let reopen = async || {
+        let (name, options) = (fx.store_name.clone(), fx.options.clone());
+        S3EncryptedBlobStore::open(name, options, &fx.credentials, &fx.identities).await
+    };
+    reopen().await?;
     let gen_key = store.options().connection.gen_key_object_key(1);
-    mock.mutate_object_bytes(&gen_key, true, |bytes| {
+    assert!(mock.mutate_object_bytes(&gen_key, true, |bytes| {
         if let Some(last) = bytes.last_mut() {
             *last ^= 0xFF;
         }
-    });
-    let pq_id = age::pq::Identity::generate();
-    let creds = test_s3_credentials("AKIA_TEST", "SECRET_TEST");
-    let reopen = S3EncryptedBlobStore::open(
-        store.store_name().clone(),
-        store.options().clone(),
-        &creds,
-        &AgeIdentities::parse(pq_id.to_string().expose_secret(), ClassicalKeys::Refused)?,
-    )
-    .await;
-    assert!(reopen.is_err());
+    }));
+    assert!(reopen().await.is_err());
     Ok(())
 }
 

@@ -3,8 +3,7 @@ use std::io::Cursor;
 use anyhow::{Context as _, Result};
 use clap::Args;
 use futures_util::stream::{self, StreamExt as _};
-use myctx_blobs::StoreRegistry;
-use myctx_blobs::{BlobRangeStream, BlobStore as _};
+use myctx_blobs::{BlobRangeStream, BlobStore as _, StoreRegistry};
 use myctx_config::stores::registry_options;
 use myctx_config::{Config, StoreConfig};
 use myctx_types::{BlobPutResult, BlobRef, StoreName};
@@ -638,14 +637,13 @@ pub async fn cmd_migrate_blobs(args: MigrateBlobsArgs) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::fs;
-    use std::sync::Arc;
 
-    use myctx_blobs::S3EncryptedBlobStore;
-    use myctx_blobs::options::RecipientPolicy;
-    use myctx_blobs::{BlobStore, LocalPlaintextBlobStore};
+    use myctx_blobs::LocalPlaintextBlobStore;
+    use myctx_blobs::options::{RecipientPolicy, StoreOptions};
     use myctx_config::{LocalPlaintextConfig, RuntimeSecrets, StoreSecrets};
-    use myctx_test_stores::{DEFAULT_MOCK_MIN_PART_BYTES, MockS3Server, TestS3Fixture};
+    use myctx_test_stores::{DEFAULT_MOCK_MIN_PART_BYTES, TestS3Fixture};
     use myctx_types::{BlobError, StoreName};
 
     use super::*;
@@ -656,8 +654,8 @@ mod tests {
         bucket: &str,
         prefix: &str,
         policy: RecipientPolicy,
-    ) -> Result<(MockS3Server, Arc<S3EncryptedBlobStore>)> {
-        let fx = TestS3Fixture::open_with_policy(
+    ) -> Result<TestS3Fixture> {
+        TestS3Fixture::open_with_policy(
             bucket,
             store_name,
             prefix,
@@ -666,46 +664,33 @@ mod tests {
             5,
             DEFAULT_MOCK_MIN_PART_BYTES,
         )
-        .await?;
-        Ok((fx.mock, Arc::new(fx.store)))
+        .await
     }
 
     #[tokio::test]
     async fn copy_and_verify_supports_local_to_s3_s3_to_s3_s3_to_local() -> Result<()> {
         let local_root = myctx_test_basics::TestTempDir::uncreated("migrate-local");
-        let local = Arc::new(LocalPlaintextBlobStore::open(
-            local_root.path().to_path_buf(),
-        )?);
-
-        let (mock_a, s3_a) =
-            make_s3_store("s3_a", "mig-bucket-a", "a", RecipientPolicy::PqRequired).await?;
-        let (mock_b, s3_b) =
-            make_s3_store("s3_b", "mig-bucket-b", "b", RecipientPolicy::PqRequired).await?;
-        let (_mock_ro, s3_ro) = make_s3_store(
-            "s3_ro",
-            "mig-bucket-ro",
-            "ro",
-            RecipientPolicy::LegacyReadOnly,
-        )
-        .await?;
-
+        let s3_a = make_s3_store("s3_a", "mig-bucket-a", "a", RecipientPolicy::PqRequired).await?;
+        let s3_b = make_s3_store("s3_b", "mig-bucket-b", "b", RecipientPolicy::PqRequired).await?;
+        let policy = RecipientPolicy::LegacyReadOnly;
+        let s3_ro = make_s3_store("s3_ro", "mig-bucket-ro", "ro", policy).await?;
         let local_name = StoreName::try_new("local")?;
-        let name_a = StoreName::try_new("s3_a")?;
-        let name_b = StoreName::try_new("s3_b")?;
-        let name_ro = StoreName::try_new("s3_ro")?;
+        let name_a = s3_a.store_name.clone();
+        let name_b = s3_b.store_name.clone();
+        let name_ro = s3_ro.store_name.clone();
 
-        let registry = StoreRegistry::from_all_parts(
-            local_name.clone(),
-            Some((local_name.clone(), local.clone())),
-            [],
-            [
-                (name_a.clone(), s3_a.clone()),
-                (name_b.clone(), s3_b.clone()),
-                (name_ro.clone(), s3_ro.clone()),
-            ],
-        )?;
-        assert!(registry.legacy_cas_store().is_some());
-        assert!(registry.s3_store(&name_a).is_some());
+        let blob_dir = local_root.path().to_path_buf();
+        let stores = BTreeMap::from([
+            (
+                local_name.clone(),
+                StoreOptions::LocalPlaintext { blob_dir },
+            ),
+            (name_a.clone(), s3_a.store_options()),
+            (name_b.clone(), s3_b.store_options()),
+            (name_ro.clone(), s3_ro.store_options()),
+        ]);
+        let registry = StoreRegistry::open(local_name.clone(), stores).await?;
+        let (_, local) = registry.legacy_cas_store().context("no local store")?;
 
         // Seed identical plaintext in local store
         let payload = b"%PDF-1.7 identical family tax document bytes".to_vec();
@@ -745,11 +730,13 @@ mod tests {
         let BlobRef::StoreV1 { blob_id: id2, .. } = s3_a_row2.blob_ref else {
             anyhow::bail!("expected StoreV1");
         };
-        let ct1 = mock_a
-            .get_raw_object(&s3_a.options().connection.blob_object_key(id1))
+        let ct1 = s3_a
+            .mock
+            .get_raw_object(&s3_a.options.connection.blob_object_key(id1))
             .context("row1 ciphertext missing")?;
-        let ct2 = mock_a
-            .get_raw_object(&s3_a.options().connection.blob_object_key(id2))
+        let ct2 = s3_a
+            .mock
+            .get_raw_object(&s3_a.options.connection.blob_object_key(id2))
             .context("row2 ciphertext missing")?;
         assert_ne!(
             ct1, ct2,
@@ -774,12 +761,12 @@ mod tests {
             anyhow::bail!("expected StoreV1");
         };
         assert!(
-            mock_b
-                .get_raw_object(&s3_b.options().connection.blob_object_key(id_b))
+            s3_b.mock
+                .get_raw_object(&s3_b.options.connection.blob_object_key(id_b))
                 .is_some()
         );
         // Source s3_a blob MUST NOT be deleted during migration.
-        assert!(s3_a.stat(&s3_a_row1.blob_ref).await?.is_some());
+        assert!(s3_a.store.stat(&s3_a_row1.blob_ref).await?.is_some());
 
         // 3. s3_b -> local (remove local copy first to prove s3_b -> local restores it + verifies readback)
         assert!(local.delete(&local_put.blob_ref).await?);
@@ -813,11 +800,7 @@ mod tests {
     async fn copy_and_verify_supports_all_local_encrypted_combinations_and_default_verify()
     -> Result<()> {
         let local_root = myctx_test_basics::TestTempDir::uncreated("mig-all-cas");
-        let local = Arc::new(LocalPlaintextBlobStore::open(
-            local_root.path().to_path_buf(),
-        )?);
-        let (_mock_s3, s3_store) =
-            make_s3_store("my_s3", "mig-all-s3", "prod", RecipientPolicy::PqRequired).await?;
+        let s3 = make_s3_store("my_s3", "mig-all-s3", "prod", RecipientPolicy::PqRequired).await?;
 
         let enc_a_fx = myctx_test_stores::TestLocalEncFixture::open_new(
             "mig-all-enca",
@@ -835,21 +818,24 @@ mod tests {
         let local_name = StoreName::try_new("local")?;
         let enc_a_name = enc_a_fx.store_name.clone();
         let enc_b_name = enc_b_fx.store_name.clone();
-        let s3_name = StoreName::try_new("my_s3")?;
+        let s3_name = s3.store_name.clone();
         let enc_files = Config::from_toml_files_only(&format!(
             "[files]\ndefault_store = \"local_enc_a\"\n\n{}",
             enc_a_fx.toml_block()
         ))?;
 
-        let registry = StoreRegistry::from_all_parts(
-            enc_a_name.clone(),
-            Some((local_name.clone(), local.clone())),
-            [
-                (enc_a_name.clone(), Arc::new(enc_a_fx.store)),
-                (enc_b_name.clone(), Arc::new(enc_b_fx.store)),
-            ],
-            [(s3_name.clone(), s3_store.clone())],
-        )?;
+        let blob_dir = local_root.path().to_path_buf();
+        let stores = BTreeMap::from([
+            (
+                local_name.clone(),
+                StoreOptions::LocalPlaintext { blob_dir },
+            ),
+            (enc_a_name.clone(), enc_a_fx.store_options()),
+            (enc_b_name.clone(), enc_b_fx.store_options()),
+            (s3_name.clone(), s3.store_options()),
+        ]);
+        let registry = StoreRegistry::open(enc_a_name.clone(), stores).await?;
+        let (_, local) = registry.legacy_cas_store().context("no local store")?;
 
         // Default verify policy: plaintext -> encrypted AND encrypted -> plaintext default to true;
         // encrypted -> encrypted defaults to false.
@@ -859,7 +845,7 @@ mod tests {
         let enc_cfg = enc_files
             .store(&enc_a_name)
             .context("missing local_enc_a")?;
-        let s3_keys = &s3_store.options().encryption;
+        let s3_keys = &s3.options.encryption;
         let s3_cfg = StoreConfig::S3Encrypted(Box::new(test_s3_store_cfg(
             "https://s3.example.com".to_string(),
             "mig-all-s3",

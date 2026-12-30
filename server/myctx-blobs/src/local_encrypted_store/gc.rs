@@ -38,7 +38,6 @@ pub struct TmpSweepStats {
 #[derive(Clone, Debug)]
 pub struct LocalEncryptedGcStore {
     store_name: StoreName,
-    root_dir: SafeDir,
     blobs_dir: SafeDir,
     tmp_dir: SafeDir,
 }
@@ -66,18 +65,9 @@ impl LocalEncryptedGcStore {
         })?;
         Ok(Self {
             store_name,
-            root_dir,
             blobs_dir,
             tmp_dir,
         })
-    }
-
-    pub fn store_name(&self) -> &StoreName {
-        &self.store_name
-    }
-
-    pub fn root(&self) -> &Path {
-        self.root_dir.path()
     }
 
     /// Sweep orphaned `.tmp/*.part` staging files, enforcing the exact same `grace_period`, `cutoff_now`, checked

@@ -569,6 +569,12 @@ async fn local_encrypted_keys_rewrap_verify_identity_and_rotate_gen_init() -> Re
     let out_step1 =
         run_keys_rewrap_encrypted(&staged_bundle, None, &fx.id1, Some(&parsed_id2), false).await?;
     assert_eq!(out_step1.rewrapped.len(), 2);
+    let boot = new_local_store(&fx.enc_dir, &fx.key1)?;
+    let commitments = [(1, &fx.init.commitment), (2, &g2.commitment)];
+    for (gen_id, commitment) in commitments {
+        let inspected = run_keys_inspect(&boot, gen_id, &parsed_id2).await?;
+        assert_eq!(&inspected.commitment, commitment);
+    }
 
     // Staged Step 2 rewrap: drop `key1`, keep ONLY `key2`, decrypt with `id1`, verify with `id2`
     let step2_bundle = staged(&[&key2])?;
@@ -577,8 +583,7 @@ async fn local_encrypted_keys_rewrap_verify_identity_and_rotate_gen_init() -> Re
     assert_eq!(out_step2.rewrapped.len(), 2);
 
     // Verify `id2` alone decrypts both gen 1 and gen 2, while `id1` can no longer decrypt!
-    let boot = new_local_store(&fx.enc_dir, &fx.key1)?;
-    for (gen_id, commitment) in [(1, &fx.init.commitment), (2, &g2.commitment)] {
+    for (gen_id, commitment) in commitments {
         let inspected = run_keys_inspect(&boot, gen_id, &parsed_id2).await?;
         assert_eq!(&inspected.commitment, commitment);
         assert!(run_keys_inspect(&boot, gen_id, &fx.id1).await.is_err());

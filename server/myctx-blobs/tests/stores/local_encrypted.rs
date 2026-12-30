@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io::Cursor;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
@@ -174,6 +174,11 @@ async fn an_interrupted_init_can_be_finished() -> Result<()> {
         fs::set_permissions(dir.join(name), fs::Permissions::from_mode(0o700))
     })?;
     let first = init().await?;
+    // It checks the name and the ID in the marker.
+    let check_marker = || {
+        LocalEncryptedGcStore::open(setup.store_name.clone(), dir.path(), first.store_id).map(drop)
+    };
+    check_marker()?;
     let key = fs::read(dir.join("keys/gen-1.age"))?;
     assert!(init().await.is_err());
 
@@ -189,6 +194,7 @@ async fn an_interrupted_init_can_be_finished() -> Result<()> {
 
     let recovered = run_keys_init_recover_existing(&setup, &identities).await?;
     assert!(recovered.marker_created);
+    check_marker()?;
     assert_eq!(recovered.store_id, first.store_id);
     assert_eq!(recovered.commitment, first.commitment);
 
@@ -532,8 +538,8 @@ async fn tamper_truncation_fifo_symlink_oversize_mount_replacement_and_readonly_
     assert!(matches!(ro_err, BlobError::Forbidden(_)));
 
     // 5. The check for `/readyz` detects replaced directory inode
-    let store = Some((fx.store_name.clone(), Arc::new(fx.store)));
-    let registry = StoreRegistry::from_all_parts(fx.store_name, None, store, None)?;
+    let stores = BTreeMap::from([(fx.store_name.clone(), fx.store_options())]);
+    let registry = StoreRegistry::open(fx.store_name.clone(), stores).await?;
     registry.verify_local_stores_health()?;
     let moved = TestTempDir::uncreated("local-enc-hardening-moved");
     fs::rename(&fx.root, moved.path())?;
@@ -667,7 +673,8 @@ async fn a_cancelled_put_leaves_no_file() -> Result<()> {
         .is_err()
     );
     assert_eq!(staged()?, 0);
-    let stored = fx.store.gc_store()?.list_page(None, 10).await?;
+    let cleanup = LocalEncryptedGcStore::open(fx.store_name, &fx.root, fx.store_id)?;
+    let stored = cleanup.list_page(None, 10).await?;
     assert!(stored.entries.is_empty());
     Ok(())
 }

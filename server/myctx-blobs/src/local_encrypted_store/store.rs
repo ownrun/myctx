@@ -13,7 +13,7 @@ use myctx_types::{BlobId, StoreId, StoreName};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncSeekExt as _};
 
 use super::envelopes::LocalKeyEnvelopeBackend;
-use super::gc::{LocalEncryptedGcStore, delete_local_encrypted_blob_sync};
+use super::gc::delete_local_encrypted_blob_sync;
 use super::marker::{LocalStoreMarker, read_and_validate_marker};
 use crate::blob_store::{BlobRangeStream, BlobStore};
 use crate::crypto::{AuthenticatedLcb2Footer, GenerationKey, StoreKeyRuntime, plan_lcb2_range};
@@ -187,15 +187,6 @@ impl LocalEncryptedBlobStore {
             false,
         )?;
         Ok(())
-    }
-
-    /// Construct an identity-free [`LocalEncryptedGcStore`] handle for this store.
-    pub fn gc_store(&self) -> Result<LocalEncryptedGcStore> {
-        LocalEncryptedGcStore::open(
-            self.store_name.clone(),
-            &self.options.blob_dir,
-            self.options.encryption.store_id,
-        )
     }
 
     fn extract_blob_id(&self, blob_ref: &BlobRef) -> Result<BlobId, BlobError> {
