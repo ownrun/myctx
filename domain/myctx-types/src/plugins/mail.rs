@@ -3,7 +3,7 @@ use std::time::Duration;
 use nutype::nutype;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::{Deserialize, Serialize, Serializer};
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use zeroize::ZeroizeOnDrop;
 
 use super::{ImapFolder, ImapTlsMode, SyncMode};
 
@@ -56,7 +56,7 @@ pub struct MailPassword(SecretString);
 
 /// The login of one mailbox. It is wiped. The fields keep their order, because a login that did not change must seal to
 /// the same value.
-#[derive(Debug, Clone, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
+#[derive(Debug, Clone, Serialize, Deserialize, ZeroizeOnDrop)]
 pub struct MailLogin {
     pub username: String,
     #[serde(serialize_with = "expose_password")]

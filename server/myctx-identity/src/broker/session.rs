@@ -50,7 +50,7 @@ pub const AUTH_TX_TTL: Duration = Duration::from_secs(300);
 const SESSION_SLIDING_DEBOUNCE: SignedDuration = SignedDuration::from_secs(300);
 
 /// Whoever has it is signed in. Only the browser keeps it, in a cookie. The database has its hash.
-#[nutype(derive(Debug, AsRef))]
+#[nutype(constructor(visibility = private), derive(Debug, AsRef))]
 pub struct SessionToken(SecretString);
 
 impl SessionToken {

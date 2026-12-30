@@ -271,10 +271,11 @@ async fn oauth_callback(
         Ok(sign_in) => {
             let mut resp = redirect_see_other(&sign_in.return_to);
             if let Some(token) = sign_in.session_token
-                && let Ok(value) = HeaderValue::from_str(
+                && let Ok(mut value) = HeaderValue::from_str(
                     &AuthCookie::WebSession.set(&options, token.as_ref().expose_secret()),
                 )
             {
+                value.set_sensitive(true);
                 resp.headers_mut().append(header::SET_COOKIE, value);
             }
             resp
