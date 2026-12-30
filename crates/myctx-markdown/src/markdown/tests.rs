@@ -770,6 +770,10 @@ fn web_addresses_stay_as_they_are_in_code_images_and_links() -> anyhow::Result<(
         [InlineNode::Code("https://example.com".to_string())]
     );
     assert_eq!(
+        parse_inlines("https://example.com/a`b`").last(),
+        Some(&InlineNode::Code("b".to_string()))
+    );
+    assert_eq!(
         parse_inlines("![https://example.com](a.png)"),
         [
             text("[Image: https://example.com]"),

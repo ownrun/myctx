@@ -79,7 +79,7 @@ pub(crate) fn addresses_in_label(label: &str) -> impl Iterator<Item = &str> {
 }
 
 fn ends_address(ch: char) -> bool {
-    ch.is_whitespace() || ch.is_control() || matches!(ch, '<' | '>' | '"' | '\'')
+    ch.is_whitespace() || ch.is_control() || matches!(ch, '<' | '>' | '"' | '\'' | '`')
 }
 
 /// Where `http` or `https` before the colon starts.
