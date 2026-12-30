@@ -11,7 +11,6 @@
 mod address;
 mod documents;
 mod draft;
-mod explain;
 #[cfg(test)]
 mod fake_server;
 mod login;
