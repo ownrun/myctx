@@ -234,14 +234,14 @@ fn a_new_text_is_kept_as_written() -> Result<(), ValidationError> {
 }
 
 #[rstest]
-#[case::all(0..10, "Grüße 👋!")]
+#[case::all(0..10, "Grüße \u{1F44B}!")]
 #[case::whole_letters(2..4, "üß")]
-#[case::to_the_end(6..100, "👋!")]
+#[case::to_the_end(6..100, "\u{1F44B}!")]
 #[case::after_the_end(8..10, "")]
 #[case::far_after_the_end(100..200, "")]
 #[case::empty(3..3, "")]
 fn a_page_is_cut_between_characters(#[case] range: std::ops::Range<usize>, #[case] page: &str) {
-    let text = OpenedText::new("Grüße 👋!".into());
+    let text = OpenedText::new("Grüße \u{1F44B}!".into());
     assert_eq!(text.page(range), (OpenedText::new(page.into()), 8));
 }
 
