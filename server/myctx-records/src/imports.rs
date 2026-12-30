@@ -148,7 +148,10 @@ pub async fn remember_import(
     let (senders, sealed): (Vec<Option<String>>, Vec<Option<Vec<u8>>>) = messages
         .iter()
         .map(|message| {
-            let sender = message.sender.map(short_sender).transpose()?;
+            let sender = message
+                .sender
+                .map(ShortDescription::try_shortened)
+                .transpose()?;
             let Some(sender) = sender.filter(|sender| !sender.as_str().is_empty()) else {
                 return Ok((None, None));
             };
@@ -182,16 +185,6 @@ pub async fn remember_import(
         .await
         .map_err(from_sqlx)?;
     Ok(())
-}
-
-/// Another system can send any characters here, and any length.
-fn short_sender(sender: &str) -> Result<ShortDescription, ServiceError> {
-    let printable = sender.chars().filter(|c| !c.is_control());
-    Ok(ShortDescription::try_new(
-        printable
-            .take(ShortDescription::MAX_CHARS)
-            .collect::<String>(),
-    )?)
 }
 
 /// Refuse now what [`add_import`] would refuse later.

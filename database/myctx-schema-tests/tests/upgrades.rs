@@ -3,6 +3,7 @@ use myctx_admin::database::{
     DatabaseUrl, RevertArgs, SearchLanguagesArgs, cmd_migrate, cmd_revert, cmd_search_languages,
     connect,
 };
+use myctx_hidden_text::mark_hidden;
 use myctx_plugin_host::Plugins;
 use myctx_schema::{MIGRATOR, Secrets, check_version};
 use myctx_schema_tests::{
@@ -1566,6 +1567,82 @@ async fn older_entries_name_no_assistant() -> Result<()> {
         owner.execute(change).await?;
         migrate(&owner).await?;
         assert_eq!(named().await?, [0, 0]);
+        owner.close().await;
+        Ok(())
+    })
+    .await
+}
+
+// The server reads names with the strict types, so an old one with a hidden character would stop a whole list.
+#[tokio::test]
+async fn names_show_what_they_hid_after_an_upgrade() -> Result<()> {
+    isolated(async |db| {
+        db.prepare().await?;
+        let owner = connect_owner(db).await?;
+        let before = RevertArgs {
+            database_url: None,
+            steps: None,
+            to: Some(20270113000001),
+            dry_run: false,
+            yes: true,
+        };
+        cmd_revert(&owner, &before).await?;
+        let flag = "\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}";
+        let old = format!("a\u{202E}b {flag}\u{E0041} \u{2764}\u{FE0F}\u{FE0F} in\u{AD}voice s\u{FE0F}");
+        sqlx::query("INSERT INTO context.users(username, display_name) VALUES ('alice', $1)")
+            .bind(&old)
+            .execute(&owner)
+            .await?;
+        sqlx::query(
+            "WITH r AS (
+               INSERT INTO context.records(kind, space, title, prefix, tags)
+               VALUES ('document', 'alice', $1, $1, ARRAY['plain', $1]) RETURNING *
+             ), t AS (INSERT INTO context.record_texts(record_id, body) SELECT id, $1 FROM r)
+             INSERT INTO context.record_versions(record_id, kind, version, title, body, tags, replaced_at)
+             SELECT id, kind, n, title, $1, tags, CASE n WHEN 1 THEN now() END FROM r, generate_series(1, 2) n",
+        )
+        .bind(&old)
+        .execute(&owner)
+        .await?;
+        sqlx::query(
+            "INSERT INTO context.records(kind, space, title, prefix)
+             VALUES ('document', 'alice', 'Folder', U&'Travel/\\200B')",
+        )
+        .execute(&owner)
+        .await?;
+        sqlx::query(
+            "INSERT INTO mcp.user_identities(issuer, subject, user_id, email)
+             SELECT 'https://id.example', U&'alice\\200B', id, U&'alice\\200B@example.com' FROM context.users",
+        )
+        .execute(&owner)
+        .await?;
+        migrate(&owner).await?;
+
+        // An empty part goes with its noise, and a sign-in still belongs to the same person.
+        let (folder, subject, email): (String, String, String) = sqlx::query_as(
+            "SELECT r.prefix::text, i.subject::text, i.email::text
+             FROM context.records r, mcp.user_identities i WHERE r.title = 'Folder'",
+        )
+        .fetch_one(&owner)
+        .await?;
+        assert_eq!(folder, "Travel");
+        assert_eq!(subject, "alice\u{200B}");
+        assert_eq!(email, "alice\u{200B}@example.com");
+        let marked = mark_hidden(&old);
+        let names: Vec<String> = sqlx::query_scalar(
+            "SELECT unnest(ARRAY[r.title, r.prefix, r.tags[2], v.title, v.tags[2], u.display_name])
+             FROM context.records r JOIN context.record_versions v ON v.record_id = r.id AND v.version = 2, context.users u",
+        )
+        .fetch_all(&owner)
+        .await?;
+        assert_eq!(names, vec![marked; 6]);
+        let kept: Vec<String> = sqlx::query_scalar(
+            "SELECT unnest(ARRAY[t.body, v.title, v.body, v.tags[2]])
+             FROM context.record_texts t JOIN context.record_versions v USING (record_id) WHERE v.version = 1",
+        )
+        .fetch_all(&owner)
+        .await?;
+        assert_eq!(kept, vec![old; 4]);
         owner.close().await;
         Ok(())
     })

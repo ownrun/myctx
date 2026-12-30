@@ -20,6 +20,7 @@ uuid = { workspace = true }
 
 [dev-dependencies]
 myctx-admin = { workspace = true }
+myctx-hidden-text = { workspace = true }
 myctx-plugin-host = { workspace = true }
 myctx-types = { workspace = true }
 percent-encoding = { workspace = true }

@@ -4,9 +4,8 @@
 use std::iter;
 
 use anyhow::Context;
-use myctx_markdown::{
-    BlockNode, ConsoleLinks, InlineNode, LinkTarget, mark_hidden, parse_markdown, plain_text,
-};
+use myctx_hidden_text::mark_hidden;
+use myctx_markdown::{BlockNode, ConsoleLinks, InlineNode, LinkTarget, parse_markdown, plain_text};
 use url::Url;
 
 const TEXTS: usize = 100_000;
@@ -91,6 +90,11 @@ const PIECES: &[&str] = &[
     "&#xE0041;",
     "\u{FE0F}",
     "&#xFE0F;",
+    " \u{2764}",
+    "\u{200D}",
+    "&#x200D;",
+    "\u{2067}",
+    "&shy;",
 ];
 
 #[test]

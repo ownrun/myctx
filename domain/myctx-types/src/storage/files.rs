@@ -1,3 +1,6 @@
+use std::iter;
+
+use myctx_hidden_text::{mark_hidden, without_noise};
 use nutype::nutype;
 use serde::{Deserialize, Serialize};
 use strum::{AsRefStr, Display, EnumString, IntoStaticStr, VariantArray};
@@ -184,11 +187,11 @@ impl StoreKind {
 // UploadFilename & Sha256Hex
 // ============================================================================
 
-single_line_validator!(UploadFilename, UploadFilenameError, "filename");
+name_validator!(UploadFilename, UploadFilenameError, "filename");
 
 /// Validated attachment filename (trimmed, nonempty, no control characters).
 #[nutype(
-    sanitize(trim),
+    sanitize(with = without_noise, trim),
     validate(with = UploadFilename::validate, error = UploadFilenameError),
     derive(
         Debug,
@@ -242,14 +245,9 @@ impl UploadFilename {
 
     fn shorten(raw: &str, max: usize, width: fn(char) -> usize) -> Option<String> {
         let size = |text: &str| text.chars().map(width).sum::<usize>();
-        // The last two turn the letters after them around: a program can look like `exe.pdf`.
-        let cleaned: String = raw
-            .chars()
-            .filter(|c| !c.is_control() && !matches!(c, '\u{202D}' | '\u{202E}'))
-            .collect();
-        let name = Self::basename(&cleaned);
-        if size(name) <= max {
-            return (!name.is_empty()).then(|| name.to_owned());
+        let name = Self::without_hidden(raw);
+        if size(&name) <= max {
+            return (!name.is_empty()).then_some(name);
         }
         let (stem, extension) = name
             .rsplit_once('.')
@@ -257,7 +255,7 @@ impl UploadFilename {
                 (1..=Self::MAX_EXTENSION_CHARS).contains(&extension.chars().count())
                     && extension.chars().all(char::is_alphanumeric)
             })
-            .map_or((name, String::new()), |(stem, extension)| {
+            .map_or((name.as_str(), String::new()), |(stem, extension)| {
                 (stem, format!(".{extension}"))
             });
         let room = max - size(&extension);
@@ -268,7 +266,28 @@ impl UploadFilename {
                 (*used <= room).then_some(c)
             })
             .collect();
-        Some(format!("{}{extension}", short.trim_end()))
+        // The cut can go through a flag.
+        Some(Self::without_hidden(&format!(
+            "{}{extension}",
+            short.trim_end()
+        )))
+    }
+
+    /// A hidden character can make a program look like `exe.pdf`. Without the folder or a character beside it, another
+    /// one can lose its use, so this looks again until nothing changes.
+    fn without_hidden(raw: &str) -> String {
+        let clean = |name: &str| -> String {
+            let shown: String = mark_hidden(name)
+                .chars()
+                .filter(|c| !c.is_control() && *c != char::REPLACEMENT_CHARACTER)
+                .collect();
+            Self::basename(&shown).to_owned()
+        };
+        iter::successors(Some(clean(raw)), |name| {
+            Some(clean(name)).filter(|next| next != name)
+        })
+        .last()
+        .unwrap_or_default()
     }
 
     pub fn as_str(&self) -> &str {

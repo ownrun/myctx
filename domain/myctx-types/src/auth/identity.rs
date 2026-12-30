@@ -1,3 +1,4 @@
+use myctx_hidden_text::{first_hidden, without_noise};
 use nutype::nutype;
 
 use crate::macros::truncate_single_line;
@@ -161,11 +162,13 @@ pub enum DisplayNameError {
     TooLong { max: usize, actual: usize },
     #[error("display name must not contain control characters")]
     ControlCharacters,
+    #[error("display name must not contain characters that hide text")]
+    HidesText,
 }
 
 /// Human-friendly display name (`0..=120` Unicode scalar chars, trimmed, no control chars).
 #[nutype(
-    sanitize(trim),
+    sanitize(with = without_noise, trim),
     validate(with = DisplayName::validate, error = DisplayNameError),
     default = "",
     derive(
@@ -202,11 +205,14 @@ impl DisplayName {
         if s.chars().any(char::is_control) {
             return Err(DisplayNameError::ControlCharacters);
         }
+        if first_hidden(s).is_some() {
+            return Err(DisplayNameError::HidesText);
+        }
         Ok(())
     }
 
-    /// Trim and shorten to the character limit, then apply normal validation.
-    /// Invalid characters in the discarded suffix still cause an error.
+    /// Trim and shorten the text of another system, and mark what hides text in it. A control character still causes an
+    /// error, also behind the cut.
     pub fn try_truncated(raw: impl AsRef<str>) -> Result<Self, DisplayNameError> {
         match truncate_single_line(raw.as_ref(), Self::MAX_CHARS) {
             Some(slice) => Self::try_new(slice),

@@ -8,6 +8,7 @@ mod tests;
 pub use bitwarden::*;
 pub use ids::*;
 pub use mail::*;
+use myctx_hidden_text::without_noise;
 use nutype::nutype;
 pub use paperless::*;
 use serde::{Deserialize, Serialize};
@@ -391,11 +392,11 @@ impl SyncPart {
     }
 }
 
-single_line_validator!(PluginName, PluginNameError, "plugin name");
+name_validator!(PluginName, PluginNameError, "plugin name");
 
 /// Validated ingestion plugin display name (`1..=120` chars, trimmed, no control chars).
 #[nutype(
-    sanitize(trim),
+    sanitize(with = without_noise, trim),
     validate(with = PluginName::validate, error = PluginNameError),
     derive(
         Debug,

@@ -55,14 +55,7 @@ pub async fn read_mails(conn: &mut PgConnection, key: Option<&DatabaseKey>) -> R
                     sent_at: None,
                 }));
             } else {
-                let sender = header(body, "- **From:** ").map(|sender| {
-                    let printable = sender.chars().filter(|c| !c.is_control());
-                    ShortDescription::try_new(
-                        printable
-                            .take(ShortDescription::MAX_CHARS)
-                            .collect::<String>(),
-                    )
-                });
+                let sender = header(body, "- **From:** ").map(ShortDescription::try_shortened);
                 let sender = sender.transpose()?.filter(|s| !s.as_str().is_empty());
                 let (sender, sealed) = match (sender, key.filter(|_| sealed.is_some())) {
                     (Some(sender), Some(key)) => {

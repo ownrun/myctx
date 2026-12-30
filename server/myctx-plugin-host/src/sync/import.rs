@@ -7,6 +7,7 @@ use myctx_access::sharing::has_readers_outside;
 use myctx_caller::{AuthUser, Caller, ErrorCode, ServiceError};
 use myctx_db::tx::UserTx;
 use myctx_db::{Keys, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
+use myctx_hidden_text::mark_hidden;
 use myctx_plugin_api::{
     Asked, Content, Draft, DraftFile, DraftMessage, ItemRef, PluginError, Wish,
 };
@@ -223,6 +224,9 @@ impl PluginSyncEngine {
         target: UploadTarget,
         can_add_files: bool,
     ) -> Result<StagedDraft, ServiceError> {
+        // Nobody can correct a mail or a scan, so it is not refused.
+        let title = mark_hidden(&draft.title);
+        let body = mark_hidden(&draft.body);
         let (files, not_allowed) = if can_add_files {
             (draft.files, Vec::new())
         } else {
@@ -239,7 +243,7 @@ impl PluginSyncEngine {
             .collect();
         if !sizes.is_empty() {
             let budget = upload_budget(&self.records, caller, target).await?;
-            budget.check_content(&draft.title, &draft.body)?;
+            budget.check_content(&title, &body)?;
             budget.check_size(sizes.iter().sum())?;
         }
         let mut staged = Vec::with_capacity(files.len());
@@ -248,8 +252,8 @@ impl PluginSyncEngine {
         }
         Ok(StagedDraft {
             kind,
-            title: draft.title,
-            body: draft.body,
+            title,
+            body,
             tags: draft.tags,
             starts_on: draft.starts_on,
             external_key: draft.external_key,
@@ -286,7 +290,7 @@ impl PluginSyncEngine {
             mime_type: file.mime_type,
             description: file.description,
             messages: file.messages,
-            text: file.text,
+            text: mark_hidden(&file.text),
             blob,
         })
     }

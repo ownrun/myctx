@@ -1,3 +1,4 @@
+use myctx_hidden_text::first_hidden;
 use nutype::nutype;
 use url::Url;
 
@@ -9,6 +10,8 @@ pub enum EmailDomainError {
     TooLong { max: usize, actual: usize },
     #[error("email domain must not contain control characters")]
     ControlCharacters,
+    #[error("email domain must not contain characters that hide text")]
+    HidesText,
     #[error("email domain must be a valid bare domain name without @, whitespace, or scheme")]
     InvalidDomain,
 }
@@ -45,6 +48,9 @@ impl EmailDomain {
         }
         if s.chars().any(char::is_control) {
             return Err(EmailDomainError::ControlCharacters);
+        }
+        if first_hidden(s).is_some() {
+            return Err(EmailDomainError::HidesText);
         }
         let len = s.chars().count();
         if len > Self::MAX_CHARS {
@@ -92,6 +98,8 @@ pub enum AllowedEmailError {
     TooLong { max: usize, actual: usize },
     #[error("email address must not contain control characters")]
     ControlCharacters,
+    #[error("email address must not contain characters that hide text")]
+    HidesText,
     #[error("email address must contain a single '@' with non-empty local and valid domain parts")]
     InvalidFormat,
 }
@@ -171,6 +179,9 @@ impl AllowedEmail {
         }
         if s.chars().any(char::is_control) {
             return Err(AllowedEmailError::ControlCharacters);
+        }
+        if first_hidden(s).is_some() {
+            return Err(AllowedEmailError::HidesText);
         }
         let len = s.chars().count();
         if len > Self::MAX_CHARS {

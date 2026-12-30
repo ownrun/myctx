@@ -1,0 +1,17 @@
+[package]
+name = "myctx-hidden-text"
+version = { workspace = true }
+edition = { workspace = true }
+license = { workspace = true }
+publish = false
+description = "Finds the characters of a text that show a person something else than an assistant reads"
+
+[dependencies]
+icu_properties = { workspace = true }
+
+[dev-dependencies]
+rstest = { workspace = true }
+unicode-bidi = { workspace = true }
+
+[lints]
+workspace = true

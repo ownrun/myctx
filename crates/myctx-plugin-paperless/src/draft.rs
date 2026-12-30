@@ -1,3 +1,4 @@
+use myctx_hidden_text::mark_hidden;
 use myctx_plugin_api::{Content, Draft, DraftFile, DraftMessage, PluginError};
 use myctx_types::mime::enforce_mime_extension;
 use myctx_types::{
@@ -31,11 +32,13 @@ pub fn draft<'a>(
         Some(title) => title,
         None => DocumentTitle::try_truncated(&document.title).map_err(ValidationError::from)?,
     };
+    // Nobody here can correct them, so they are not refused.
+    let found_tags: Vec<String> = details.tags.iter().map(|tag| mark_hidden(tag)).collect();
     let tags = Tag::merge_list(
         settings
             .default_tags
             .iter()
-            .chain(&details.tags)
+            .chain(&found_tags)
             .chain(more_tags)
             .map(String::as_str)
             .chain(["paperless"]),
@@ -190,6 +193,9 @@ mod tests {
                 TagError::ControlCharacters
             )))
         ));
+        let marked = draft_of("Trip\u{202E}", None, &["a\u{202E}b".to_owned()], &[])??;
+        assert!(marked.tags.contains(&"a\u{FFFD}b".to_owned()));
+        assert_eq!(marked.title, "Trip\u{FFFD}");
         let tags: Vec<_> = (1..Tag::MAX_PER_DOCUMENT)
             .map(|i| format!("tag{i}"))
             .collect();

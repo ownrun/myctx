@@ -236,10 +236,7 @@ impl TryFrom<RawUpdateContentDocumentInput> for UpdateContentDocumentRequest {
         Ok(Self {
             expected_revision: raw.expected_revision,
             title: raw.title.map(RecordTitle::try_new).transpose()?,
-            text: raw
-                .text
-                .map(|text| RecordText::try_new(text.into()))
-                .transpose()?,
+            text: raw.text.map(RecordText::try_entered).transpose()?,
             tags: raw.tags,
             prefix: raw.prefix.map(RecordPrefix::try_new).transpose()?,
             starts_on: raw.starts_on,

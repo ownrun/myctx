@@ -1,22 +1,32 @@
 // Shared macro and sanitization helpers for semantic domain modules.
 
+use myctx_hidden_text::mark_hidden;
+
 pub(crate) fn to_ascii_lowercase_string(s: String) -> String {
     s.to_ascii_lowercase()
 }
 
-/// Trim and shorten single-line text to `max_chars`. Returns `None` if a truncated suffix
-/// contained control characters so callers still reject them.
-pub(crate) fn truncate_single_line(raw: &str, max_chars: usize) -> Option<&str> {
-    let text = raw.trim();
-    let Some((end, _)) = text.char_indices().nth(max_chars) else {
-        return Some(text);
-    };
+/// Trim and shorten the single-line text of another system to `max_chars`. Nobody can correct it, so a mark takes the
+/// place of what hides text. Returns `None` if there is a control character, also behind the cut, so callers still
+/// reject it.
+pub(crate) fn truncate_single_line(raw: &str, max_chars: usize) -> Option<String> {
+    let raw = raw.trim();
     // Check before cutting: a control character could also become trailing
     // whitespace and be trimmed away by the constructor.
-    if text.chars().any(char::is_control) {
+    if raw.chars().any(char::is_control) {
         return None;
     }
-    Some(&text[..end])
+    let marked = mark_hidden(raw);
+    let text = match marked.trim() {
+        // A text of nothing but noise still needs a character.
+        "" if !raw.is_empty() => "\u{FFFD}",
+        text => text,
+    };
+    Some(match text.char_indices().nth(max_chars) {
+        // The cut can go through a flag or leave a quote open.
+        Some((end, _)) => mark_hidden(&text[..end]),
+        None => text.to_owned(),
+    })
 }
 
 // Keep field-specific errors and sanitizers while sharing the single-line text rules.
@@ -46,6 +56,47 @@ macro_rules! single_line_validator {
                 }
                 if s.chars().any(char::is_control) {
                     return Err($error::ControlCharacters);
+                }
+                Ok(())
+            }
+        }
+    };
+}
+
+// The same for a name that people read, which hides nothing. An ID such as a mail folder uses the macro above, because
+// it must stay as the other system wrote it. One macro for both would need an optional part, which dbtype-lint cannot
+// read.
+macro_rules! name_validator {
+    ($ty:ident, $error:ident, $label:literal) => {
+        #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+        pub enum $error {
+            #[error("{} must not be empty", $label)]
+            Empty,
+            #[error("{} exceeds maximum length of {max} characters (got {actual})", $label)]
+            TooLong { max: usize, actual: usize },
+            #[error("{} must not contain control characters", $label)]
+            ControlCharacters,
+            #[error("{} must not contain characters that hide text", $label)]
+            HidesText,
+        }
+
+        impl $ty {
+            fn validate(s: &str) -> Result<(), $error> {
+                if s.is_empty() {
+                    return Err($error::Empty);
+                }
+                let actual = s.chars().count();
+                if actual > Self::MAX_CHARS {
+                    return Err($error::TooLong {
+                        max: Self::MAX_CHARS,
+                        actual,
+                    });
+                }
+                if s.chars().any(char::is_control) {
+                    return Err($error::ControlCharacters);
+                }
+                if myctx_hidden_text::first_hidden(s).is_some() {
+                    return Err($error::HidesText);
                 }
                 Ok(())
             }
