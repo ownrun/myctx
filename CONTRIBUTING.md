@@ -104,7 +104,7 @@ Release builds and browser tests need the console built first.
 
 ## 3. Send the change
 
-Open a focused pull request against `main`. Include regression tests and updated guides for behavior changes. Maintainers squash-merge once the job "All checks passed" succeeds.
+Review your change against the [review rules](AGENTS.md#review-rules), or let your agent do it. Then open a focused pull request against `main`. Include regression tests and updated guides for behavior changes. Maintainers squash-merge once the job "All checks passed" succeeds.
 
 Add at most one database migration per pull request, unless the change really needs more. Then say why in the description. While the pull request is open, edit its migration instead of adding another one.
 

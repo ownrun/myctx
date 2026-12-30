@@ -46,6 +46,20 @@ Rules for everyone who changes `myctx`, people and coding agents alike. [CONTRIB
 - **Docs single source of truth:** Never duplicate volatile facts (role/tool/migration counts, CLI subcommand lists, vendor/client/directory inventories, SQL object lists, or numeric defaults) outside the file or code that owns them; link to the [owner](#docs-ssot-ownership-map) instead. Preserve anchors when you change headings.
 - **Performance fixes:** Add a regression test that reproduces the unnecessary work. Count requests, database operations or concurrent tasks where possible. Keep elapsed times as diagnostics when runner load can affect them.
 
+## Review Rules
+
+No tool checks these. Before you open or update a pull request, read your whole diff against them. An agent does this as its last step, without being asked: it fixes what it finds, and says in the pull request what it left and why.
+
+- **A name says what you get or which rule applies,** and promises no more than the code does. `refuse_private` says its rule, `check_addresses` did not. Words such as `check`, `safe`, `handle` or `process` alone say nothing. Ask the positive question: `is_public_ip`, not `is_non_public_ip`.
+- **Text becomes a type once, where it comes in.** The check and the use get the same value, not two readings of one text. Use `nutype` for a text or number with a rule and an enum for a choice, such as [`Host`](crates/myctx-net-guard/src/host.rs). The conversion returns a typed error. A wrong value is never dropped or ignored: a wrong setting stops the start.
+- **Use rules that exist.** Before you write a validator or parser, look in the standard library and in what we already build. `HostName` takes its rules from rustls, which checks the same name later.
+- **Do not wrap what a library already has.** Return its own type, such as `reqwest::ClientBuilder`, instead of a struct of options that repeats its methods.
+- **Do not count on callers to remember a step.** If a check must come before an action, one function does both, and Clippy refuses the way around it. [`myctx-net-guard`](crates/myctx-net-guard/src/connect.rs) checks a host and connects, and [a list for Clippy](guarded-network.clippy.toml) refuses other connections in the plugins.
+- **Show as little as possible.** Keep a function private. Use `pub(crate)` if another module needs it, and `pub` only if another crate does.
+- **The caller can set a timeout,** or gets a default.
+- **An error helps without giving a secret away.** Name the setting, the line or the entry. Show the value only if it cannot be a secret in the wrong place. This includes the causes below the error, because a library can quote its input. Log an error that you cannot return.
+- **A test fails without the change.** Try it. For a range, test the first and last value and both neighbours. Tests that can fail return `anyhow::Result<()>` and use `?`.
+
 ## Docs SSOT Ownership Map
 
 | Fact class | Single authoritative owner | Rule for other docs |
