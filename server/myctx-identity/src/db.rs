@@ -6,6 +6,7 @@ use jiff_sqlx::ToSqlx;
 use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_db::db::{DbPools, DbUser, parse_db_user_row};
 use myctx_db::{RowEntityUuid, RowTimestamp, from_sqlx};
+use myctx_secret::KeyLengthError;
 use myctx_types::{
     AuthTransactionPurpose, AuthTxUuid, CircleName, DbRole, DisplayName, OidcProviderId,
     OidcSubject, SessionUuid, StoredOidcIssuer, TokenHash, UserId,
@@ -14,7 +15,7 @@ use sqlx::Row;
 use sqlx::postgres::PgRow;
 use uuid::Uuid;
 
-use crate::SignIns;
+use crate::{CsrfSecret, SignIns};
 
 /// Validated external OIDC identity joined with `mcp.users_ro`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -84,7 +85,7 @@ pub struct InviteSummary {
 }
 
 /// Parameters for creating a durable Web Console session in `mcp.web_sessions`.
-#[derive(Clone)]
+#[derive(Debug)]
 pub struct NewWebSession {
     pub id: SessionUuid,
     pub token_hash: TokenHash,
@@ -92,7 +93,7 @@ pub struct NewWebSession {
     pub identity_issuer: StoredOidcIssuer,
     pub identity_subject: OidcSubject,
     pub upstream_sid: Option<String>,
-    pub csrf_secret: [u8; 32],
+    pub csrf_secret: CsrfSecret,
     pub authenticated_at: Timestamp,
     pub eligibility_checked_at: Timestamp,
     pub last_seen_at: Timestamp,
@@ -101,31 +102,15 @@ pub struct NewWebSession {
     pub user_agent: String,
 }
 
-/// Leaves out the token against forged requests.
-impl fmt::Debug for NewWebSession {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("NewWebSession")
-            .field("id", &self.id)
-            .field("user_id", &self.user_id)
-            .finish_non_exhaustive()
-    }
-}
-
-impl fmt::Display for NewWebSession {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Debug::fmt(self, f)
-    }
-}
-
 /// Durable sliding Web Console BFF session stored in `mcp.web_sessions`.
-#[derive(Clone)]
+#[derive(Debug)]
 pub struct WebSessionRecord {
     pub id: SessionUuid,
     pub user_id: UserId,
     pub identity_issuer: StoredOidcIssuer,
     pub identity_subject: OidcSubject,
     pub upstream_sid: Option<String>,
-    pub csrf_secret: [u8; 32],
+    pub csrf_secret: CsrfSecret,
     pub authenticated_at: Timestamp,
     pub eligibility_checked_at: Timestamp,
     pub last_seen_at: Timestamp,
@@ -134,22 +119,6 @@ pub struct WebSessionRecord {
     pub revoked_at: Option<Timestamp>,
     pub user_agent: String,
     pub created_at: Timestamp,
-}
-
-/// Leaves out the token against forged requests.
-impl fmt::Debug for WebSessionRecord {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("WebSessionRecord")
-            .field("id", &self.id)
-            .field("user_id", &self.user_id)
-            .finish_non_exhaustive()
-    }
-}
-
-impl fmt::Display for WebSessionRecord {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Debug::fmt(self, f)
-    }
 }
 
 /// What a person sees of an active session of theirs. It has no secret.
@@ -635,7 +604,7 @@ pub async fn create_web_session(
     .bind(session.identity_issuer.as_str())
     .bind(session.identity_subject.as_str())
     .bind(session.upstream_sid.as_deref())
-    .bind(session.csrf_secret.as_slice())
+    .bind(session.csrf_secret.as_ref().expose().as_slice())
     .bind(session.authenticated_at.to_sqlx())
     .bind(session.eligibility_checked_at.to_sqlx())
     .bind(session.last_seen_at.to_sqlx())
@@ -1002,7 +971,12 @@ fn parse_web_session_row(row: PgRow) -> Result<WebSessionRecord, ServiceError> {
             },
         )?,
         upstream_sid: row.get("upstream_sid"),
-        csrf_secret: row.try_get("csrf_secret").map_err(from_sqlx)?,
+        csrf_secret: row
+            .try_get::<Vec<u8>, _>("csrf_secret")
+            .map_err(from_sqlx)?
+            .try_into()
+            .map(CsrfSecret::new)
+            .map_err(|err: KeyLengthError| ServiceError::Internal(err.into()))?,
         authenticated_at: row.timestamp("authenticated_at"),
         eligibility_checked_at: row.timestamp("eligibility_checked_at"),
         last_seen_at: row.timestamp("last_seen_at"),
@@ -1070,7 +1044,7 @@ mod tests {
             identity_issuer: issuer.clone(),
             identity_subject: subject.clone(),
             upstream_sid: None,
-            csrf_secret: [42; 32],
+            csrf_secret: CsrfSecret::generate(),
             authenticated_at: now,
             eligibility_checked_at: now,
             last_seen_at: now,
@@ -1084,7 +1058,7 @@ mod tests {
             identity_issuer: issuer,
             identity_subject: subject,
             upstream_sid: None,
-            csrf_secret: [42; 32],
+            csrf_secret: CsrfSecret::generate(),
             authenticated_at: now,
             eligibility_checked_at: now,
             last_seen_at: now,
@@ -1122,18 +1096,16 @@ mod tests {
             expires_at: now,
             consumed_at: None,
         };
+        [format!("{new_session:?}"), format!("{session:?}")]
+            .iter()
+            .for_each(|text| assert!(text.contains("CsrfSecret([REDACTED])"), "{text}"));
         [
-            format!("{new_session:?} {new_session}"),
-            format!("{session:?} {session}"),
             format!("{new_sign_in:?} {new_sign_in}"),
             format!("{sign_in:?} {sign_in}"),
         ]
         .iter()
         .for_each(|text| {
-            assert!(
-                !text.contains("secret") && !text.contains("42, 42"),
-                "{text}"
-            );
+            assert!(!text.contains("secret"), "{text}");
         });
         Ok(())
     }

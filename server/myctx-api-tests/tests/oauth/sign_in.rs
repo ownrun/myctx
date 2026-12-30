@@ -45,7 +45,7 @@ impl Started {
     }
 
     fn from_start(start: &SignInStart) -> Result<Self> {
-        let cookie = format!("lc_tx={}", start.tx_token);
+        let cookie = format!("lc_tx={}", start.tx_token.as_ref().expose());
         Self::new(cookie, &Url::parse(&start.authorize_url)?)
     }
 
@@ -135,7 +135,7 @@ async fn callback_works_once(env: &TestServer) -> Result<()> {
     let sess = session(&srv, &token).await?;
     assert_eq!(sess.db_role.as_str(), "demo");
     assert!(sess.is_fresh(Duration::from_mins(5)));
-    assert!(sess.verify_csrf(&sess.csrf_token));
+    assert!(sess.verify_csrf(sess.csrf_token.as_ref().expose()));
     assert!(!sess.verify_csrf("wrong-csrf"));
 
     // Fresh re-auth fails closed when auth_time is missing!

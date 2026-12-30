@@ -20,7 +20,6 @@ myctx-net-guard = { workspace = true }
 myctx-secret = { workspace = true }
 myctx-types = { workspace = true }
 nutype = { workspace = true }
-rand = { workspace = true }
 reqwest = { workspace = true }
 secrecy = { workspace = true }
 serde = { workspace = true }

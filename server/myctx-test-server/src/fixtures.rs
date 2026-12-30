@@ -20,7 +20,7 @@ use myctx_db::Keys;
 use myctx_db::db::DbPools;
 use myctx_db::tx::UserTx;
 use myctx_identity::db::{NewWebSession, create_web_session};
-use myctx_identity::{OAuthState, SessionToken};
+use myctx_identity::{CsrfSecret, OAuthState, SessionToken};
 use myctx_plugin_host::PluginSyncEngine;
 use myctx_schema_tests::{TestDatabase, begin_role_tx, enroll_embeddings, isolated, store_blob};
 use myctx_sealing::SealedKey;
@@ -215,7 +215,7 @@ pub async fn mint_web_cookie(
             identity_issuer: myctx_types::StoredOidcIssuer::try_new(issuer)?,
             identity_subject: myctx_types::OidcSubject::try_new(sub)?,
             upstream_sid: None,
-            csrf_secret: [7; 32],
+            csrf_secret: CsrfSecret::generate(),
             authenticated_at: now,
             eligibility_checked_at: now,
             last_seen_at: now,

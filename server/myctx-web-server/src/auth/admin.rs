@@ -3,7 +3,7 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
-use axum::http::{StatusCode, header};
+use axum::http::StatusCode;
 use myctx_caller::ServiceError;
 use myctx_console_api::OkResponse;
 use myctx_console_api::auth::{LinkIdentityResponse, LogoutAllResponse};
@@ -103,9 +103,7 @@ async fn post_api_auth_link_identity(
             authorize_url: start.authorize_url,
         },
     );
-    if let Ok(val) = AuthCookie::AuthTx.set(&state.options, &start.tx_token) {
-        resp.headers_mut().append(header::SET_COOKIE, val);
-    }
+    AuthCookie::AuthTx.set(&state.options, resp.headers_mut(), start.tx_token.as_ref());
     Ok(resp)
 }
 

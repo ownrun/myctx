@@ -193,10 +193,7 @@ fn parse_fresh_flag(raw: Option<&str>) -> bool {
 }
 
 fn attach_session_clear_headers(state: &ConsoleState, mut resp: Response) -> Response {
-    let clear_cookie = AuthCookie::WebSession.clear(&state.options);
-    if let Ok(val) = HeaderValue::from_str(&clear_cookie) {
-        resp.headers_mut().append(header::SET_COOKIE, val);
-    }
+    AuthCookie::WebSession.clear(&state.options, resp.headers_mut());
     resp.headers_mut().insert(
         header::HeaderName::from_static("clear-site-data"),
         HeaderValue::from_static("\"cache\""),
@@ -246,9 +243,7 @@ async fn get_console_login(
     match login_res {
         Ok(start) => {
             let mut resp = redirect_found(&start.authorize_url);
-            if let Ok(val) = AuthCookie::AuthTx.set(&state.options, &start.tx_token) {
-                resp.headers_mut().append(header::SET_COOKIE, val);
-            }
+            AuthCookie::AuthTx.set(&state.options, resp.headers_mut(), start.tx_token.as_ref());
             resp
         }
         Err(err) => {
@@ -412,7 +407,7 @@ async fn get_api_me(State(state): State<Arc<ConsoleState>>, headers: HeaderMap) 
             user: username,
             display_name: session.display_name,
             target_space,
-            csrf_token: session.csrf_token,
+            csrf_token: session.csrf_token.as_ref().expose().to_owned(),
             oidc_display_name,
             uploads: build_upload_capabilities(&state),
             trash_days: state.options.trash_days,

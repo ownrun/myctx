@@ -4,17 +4,30 @@
 //!
 //! [`SecretText`], [`SecretBytes`] and [`SecretKey`] hide themselves in `Debug`, have no `Display` and are wiped when
 //! they are dropped. Only [`Secret::expose`] shows what is in them, and nobody wipes a copy that the caller makes of
-//! that.
+//! that. [`SecretKey`] also makes its own random keys, so that nobody has to fill one by hand.
 //!
 //! Each secret gets a type of its own around one of them, a `nutype` in the crate that it belongs to.
 
 use std::fmt;
 
+#[cfg(not(target_arch = "wasm32"))]
+use rand::Rng as _;
 use secrecy::{ExposeSecret as _, SecretBox};
 use serde::{Deserialize, Deserializer, Serializer};
 use subtle::ConstantTimeEq as _;
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
+/// It cannot be printed:
+///
+/// ```compile_fail,E0277
+/// format!("{}", myctx_secret::SecretText::from("horse battery"));
+/// ```
+///
+/// Nor does it get into JSON by accident:
+///
+/// ```compile_fail,E0277
+/// serde_json::to_string(&myctx_secret::SecretText::from("horse battery"));
+/// ```
 pub struct Secret<T: Zeroize + ?Sized>(SecretBox<T>);
 
 /// Such as a token or a password.
@@ -23,7 +36,11 @@ pub type SecretText = Secret<str>;
 /// Such as a login that is saved as JSON.
 pub type SecretBytes = Secret<[u8]>;
 
-/// A key for encryption. It cannot be cloned: pass a reference, or share it in an `Arc`.
+/// Such as a key for encryption, or the random bytes that a token is made of. It cannot be cloned: pass a reference, or share it in an `Arc`.
+///
+/// ```compile_fail,E0599
+/// myctx_secret::SecretKey::<32>::generate().clone();
+/// ```
 pub type SecretKey<const N: usize> = Secret<[u8; N]>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -51,8 +68,6 @@ impl<T: Zeroize + AsRef<[u8]> + ?Sized> PartialEq for Secret<T> {
         self.expose().as_ref().ct_eq(other.expose().as_ref()).into()
     }
 }
-
-impl<T: Zeroize + AsRef<[u8]> + ?Sized> Eq for Secret<T> {}
 
 impl Clone for SecretText {
     fn clone(&self) -> Self {
@@ -96,11 +111,23 @@ impl From<Vec<u8>> for SecretBytes {
     }
 }
 
-/// To make a new key, fill a `Zeroizing` buffer with random bytes and pass it here.
-impl<const N: usize> TryFrom<&[u8]> for SecretKey<N> {
+/// The browser makes no keys, so its build needs no random numbers.
+#[cfg(not(target_arch = "wasm32"))]
+impl<const N: usize> SecretKey<N> {
+    pub fn generate() -> Self {
+        // Filled in its final place, so that no copy is left on the stack.
+        let mut key = Box::new([0; N]);
+        rand::rng().fill_bytes(key.as_mut_slice());
+        Self(SecretBox::new(key))
+    }
+}
+
+/// Copies the bytes and wipes the old ones, also if their length is wrong.
+impl<const N: usize> TryFrom<Vec<u8>> for SecretKey<N> {
     type Error = KeyLengthError;
 
-    fn try_from(bytes: &[u8]) -> Result<Self, Self::Error> {
+    fn try_from(bytes: Vec<u8>) -> Result<Self, Self::Error> {
+        let bytes = Zeroizing::new(bytes);
         if bytes.len() != N {
             return Err(KeyLengthError {
                 expected: N,
@@ -109,19 +136,8 @@ impl<const N: usize> TryFrom<&[u8]> for SecretKey<N> {
         }
         // Copied straight to its final place, so that no copy is left on the stack.
         let mut key = Box::new([0; N]);
-        key.copy_from_slice(bytes);
+        key.copy_from_slice(&bytes);
         Ok(Self(SecretBox::new(key)))
-    }
-}
-
-/// Copies the bytes and wipes the old ones, also if their length is wrong.
-impl<const N: usize> TryFrom<Vec<u8>> for SecretKey<N> {
-    type Error = KeyLengthError;
-
-    fn try_from(mut bytes: Vec<u8>) -> Result<Self, Self::Error> {
-        let key = Self::try_from(bytes.as_slice());
-        bytes.zeroize();
-        key
     }
 }
 
@@ -175,12 +191,19 @@ mod tests {
     #[test]
     fn bytes_and_keys_hide_themselves() -> anyhow::Result<()> {
         let bytes = SecretBytes::from(vec![42; 3]);
-        let key = SecretKey::<64>::try_from([42; 64].as_slice())?;
+        let key = SecretKey::<64>::try_from(vec![42; 64])?;
         assert_eq!(format!("{bytes:?} {key:?}"), "[REDACTED] [REDACTED]");
         assert_eq!(bytes.expose(), [42; 3]);
         assert_eq!(bytes.clone(), bytes);
         assert_eq!(key.expose(), &[42; 64]);
         Ok(())
+    }
+
+    #[test]
+    fn every_new_key_is_another_one() {
+        let key = SecretKey::<32>::generate();
+        assert_ne!(key.expose(), &[0; 32]);
+        assert_ne!(key, SecretKey::generate());
     }
 
     #[rstest]

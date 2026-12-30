@@ -1,10 +1,11 @@
 use std::time::Duration;
 
-use axum::http::header::InvalidHeaderValue;
+use axum::http::header::SET_COOKIE;
 use axum::http::{HeaderMap, HeaderValue};
 use cookie::time::Duration as CookieDuration;
 use cookie::{Cookie, SameSite};
-use myctx_identity::{AUTH_TX_TTL, SessionToken};
+use myctx_identity::{AUTH_TX_TTL, AuthTxToken, SessionToken};
+use myctx_secret::SecretText;
 
 use crate::http_util::extract_cookie;
 use crate::options::HttpOptions;
@@ -49,26 +50,38 @@ impl AuthCookie {
         extract_cookie(headers, self.name(is_https(options)))
     }
 
-    /// The `Set-Cookie` header that stores `value` in the browser. Its `Debug` hides it, because each of these cookies
-    /// is a secret.
-    pub fn set(
-        self,
-        options: &HttpOptions,
-        value: &str,
-    ) -> Result<HeaderValue, InvalidHeaderValue> {
+    /// Tells the browser to keep `value`.
+    pub fn set(self, options: &HttpOptions, headers: &mut HeaderMap, value: &SecretText) {
         let max_age = match self {
             Self::WebSession => options.session_absolute_ttl,
             Self::AuthTx => AUTH_TX_TTL,
             Self::InviteCsrf => INVITE_CSRF_TTL,
         };
-        let mut header = HeaderValue::from_str(&self.build(is_https(options), value, max_age))?;
-        header.set_sensitive(true);
-        Ok(header)
+        self.append(options, headers, value.expose(), max_age);
     }
 
-    /// The `Set-Cookie` value that removes the cookie.
-    pub fn clear(self, options: &HttpOptions) -> String {
-        self.build(is_https(options), "", Duration::ZERO)
+    /// Tells the browser to remove the cookie.
+    pub fn clear(self, options: &HttpOptions, headers: &mut HeaderMap) {
+        self.append(options, headers, "", Duration::ZERO);
+    }
+
+    fn append(
+        self,
+        options: &HttpOptions,
+        headers: &mut HeaderMap,
+        value: &str,
+        max_age: Duration,
+    ) {
+        match HeaderValue::from_str(&self.build(is_https(options), value, max_age)) {
+            Ok(mut cookie) => {
+                // `Debug` of the headers then hides it, because each of these cookies is a secret.
+                cookie.set_sensitive(true);
+                headers.append(SET_COOKIE, cookie);
+            }
+            Err(error) => {
+                tracing::error!(cookie = ?self, %error, "the cookie does not fit into a header")
+            }
+        }
     }
 }
 
@@ -79,12 +92,21 @@ pub fn read_session_token(options: &HttpOptions, headers: &HeaderMap) -> Option<
         .and_then(SessionToken::from_cookie)
 }
 
+/// The sign-in that this browser has started. `None` also if the cookie cannot be one of ours.
+pub fn read_auth_tx_token(options: &HttpOptions, headers: &HeaderMap) -> Option<AuthTxToken> {
+    AuthCookie::AuthTx
+        .read(options, headers)
+        .and_then(AuthTxToken::from_cookie)
+}
+
 fn is_https(options: &HttpOptions) -> bool {
     options.public_base_url.starts_with("https://")
 }
 
 #[cfg(test)]
 mod tests {
+    use anyhow::Context as _;
+
     use super::*;
     use crate::test_support::{test_oauth_options, test_options, test_provider};
 
@@ -120,7 +142,9 @@ mod tests {
         let set = |cookie: AuthCookie, address: &str| {
             let provider = test_provider("rauthy", "https://id.example.com")?;
             let options = test_options(&test_oauth_options(address, vec![provider]));
-            let header = cookie.set(&options, "abc")?;
+            let mut headers = HeaderMap::new();
+            cookie.set(&options, &mut headers, &"abc".into());
+            let header = headers.get(SET_COOKIE).context("no cookie")?;
             assert_eq!(format!("{header:?}"), "Sensitive");
             anyhow::Ok(header.to_str()?.to_owned())
         };
@@ -133,6 +157,16 @@ mod tests {
             "lc_session=abc; HttpOnly; SameSite=Lax; Path=/; Max-Age=90000"
         );
         assert!(set(AuthCookie::InviteCsrf, "http://localhost:8090")?.ends_with("Max-Age=600"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_cookie_that_does_not_fit_into_a_header_is_left_out() -> anyhow::Result<()> {
+        let provider = test_provider("rauthy", "https://id.example.com")?;
+        let options = test_options(&test_oauth_options("http://localhost:8090", vec![provider]));
+        let mut headers = HeaderMap::new();
+        AuthCookie::AuthTx.set(&options, &mut headers, &"two\nlines".into());
+        assert!(headers.is_empty());
         Ok(())
     }
 }

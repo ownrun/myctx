@@ -19,7 +19,7 @@ use crate::broker::oidc::{
     discover_oidc_provider, extract_groups_from_claims, read_bounded_json, verified_email,
     verify_oidc_id_token,
 };
-use crate::broker::session::{AUTH_TX_TOKEN_PREFIX, SessionToken, generate_random_bytes_32};
+use crate::broker::session::{AuthTxToken, CsrfSecret, SessionToken};
 use crate::db::{
     self, AuthTransactionRecord, IdentityLookupStatus, NewWebSession, ProvisionOidcUserParams,
 };
@@ -123,7 +123,7 @@ impl VerifiedCallbackId {
 
 pub async fn complete_callback(
     state: &OAuthState,
-    cookie: Option<&str>,
+    cookie: Option<AuthTxToken>,
     user_agent: Option<&str>,
     q: &CallbackQuery,
 ) -> Result<SignIn, CallbackError> {
@@ -152,7 +152,7 @@ pub async fn complete_callback(
 
 async fn consume_and_validate_callback_tx<'a>(
     state: &'a OAuthState,
-    cookie: Option<&str>,
+    cookie: Option<AuthTxToken>,
     q: &CallbackQuery,
 ) -> Result<VerifiedCallbackTx<'a>, CallbackError> {
     let Some(upstream_state) = q.state.as_deref().filter(|s| !s.is_empty()) else {
@@ -161,7 +161,7 @@ async fn consume_and_validate_callback_tx<'a>(
             "Missing OIDC state parameter.".to_owned(),
         ));
     };
-    let Some(raw_tx_cookie) = cookie.filter(|c| c.starts_with(AUTH_TX_TOKEN_PREFIX)) else {
+    let Some(tx_token) = cookie else {
         return Err(CallbackError::Invalid(
             "Session expired",
             "Missing or expired browser login transaction cookie. Please start sign-in again."
@@ -169,9 +169,8 @@ async fn consume_and_validate_callback_tx<'a>(
         ));
     };
 
-    let tx_hash = TokenHash::of(raw_tx_cookie);
     let state_hash = TokenHash::of(upstream_state);
-    let tx = match db::consume_auth_transaction(&state.pools, &tx_hash, &state_hash)
+    let tx = match db::consume_auth_transaction(&state.pools, &tx_token.hash(), &state_hash)
         .await
         .context("failed consuming mcp.auth_transactions row")
     {
@@ -635,7 +634,7 @@ async fn mint_callback_web_session(
         identity_issuer,
         identity_subject,
         upstream_sid: verified.claims.sid.clone(),
-        csrf_secret: generate_random_bytes_32(),
+        csrf_secret: CsrfSecret::generate(),
         authenticated_at: verified.authenticated_at,
         eligibility_checked_at: verified.now,
         last_seen_at: verified.now,

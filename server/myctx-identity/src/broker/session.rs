@@ -1,4 +1,3 @@
-use std::fmt;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
@@ -7,18 +6,15 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use jiff::SignedDuration;
 use jiff::Timestamp;
 use myctx_caller::{Caller, ServiceError};
-use myctx_secret::SecretText;
+use myctx_secret::{SecretKey, SecretText};
 use myctx_types::{
     AUDIT_ACTOR_UI, AuthTransactionPurpose, AuthTxUuid, DbRole, EffectiveScopes, OidcProviderId,
     OidcSubject, ProviderRegistrationMode, SessionUuid, StoredOidcIssuer, TokenHash, UserId,
     Username,
 };
 use nutype::nutype;
-use rand::Rng as _;
 use sha2::{Digest as _, Sha256};
-use subtle::ConstantTimeEq as _;
 use url::Url;
-use zeroize::Zeroizing;
 
 use crate::SignIns;
 use crate::audit::AuthAuditAction;
@@ -43,7 +39,7 @@ pub fn sanitize_web_return_to(raw: &str) -> String {
 }
 
 const WEB_SESSION_TOKEN_PREFIX: &str = "lc_ws_";
-pub const AUTH_TX_TOKEN_PREFIX: &str = "lc_tx_";
+const AUTH_TX_TOKEN_PREFIX: &str = "lc_tx_";
 /// 32 bytes as base64 without padding.
 const RANDOM_TOKEN_CHARS: usize = 43;
 pub const AUTH_TX_TTL: Duration = Duration::from_secs(300);
@@ -55,20 +51,12 @@ pub struct SessionToken(SecretText);
 
 impl SessionToken {
     pub fn generate() -> Self {
-        let random = Zeroizing::new(generate_random_bytes_32());
-        // It has room for all of it. If it had to grow, it could leave an unwiped copy behind.
-        let mut text = String::with_capacity(WEB_SESSION_TOKEN_PREFIX.len() + RANDOM_TOKEN_CHARS);
-        text.push_str(WEB_SESSION_TOKEN_PREFIX);
-        URL_SAFE_NO_PAD.encode_string(random.as_slice(), &mut text);
-        Self::new(text.into())
+        Self::new(generate_with_prefix(WEB_SESSION_TOKEN_PREFIX))
     }
 
     /// `None` if the cookie cannot be one of ours.
     pub fn from_cookie(value: &str) -> Option<Self> {
-        let value = value.trim();
-        value
-            .starts_with(WEB_SESSION_TOKEN_PREFIX)
-            .then(|| Self::new(value.into()))
+        with_prefix(WEB_SESSION_TOKEN_PREFIX, value).map(Self::new)
     }
 
     pub fn hash(&self) -> TokenHash {
@@ -76,10 +64,61 @@ impl SessionToken {
     }
 }
 
-/// Where to send the browser to sign in, and the token that ties the answer to that browser.
+/// Ties a sign-in to the browser that started it. That browser keeps it in a cookie, and the database has its hash.
+#[nutype(constructor(visibility = private), derive(Debug, AsRef))]
+pub struct AuthTxToken(SecretText);
+
+impl AuthTxToken {
+    pub fn generate() -> Self {
+        Self::new(generate_with_prefix(AUTH_TX_TOKEN_PREFIX))
+    }
+
+    /// `None` if the cookie cannot be one of ours.
+    pub fn from_cookie(value: &str) -> Option<Self> {
+        with_prefix(AUTH_TX_TOKEN_PREFIX, value).map(Self::new)
+    }
+
+    pub fn hash(&self) -> TokenHash {
+        TokenHash::of(self.as_ref().expose())
+    }
+}
+
+fn generate_with_prefix(prefix: &str) -> SecretText {
+    // It has room for all of it. If it had to grow, it could leave an unwiped copy behind.
+    let mut text = String::with_capacity(prefix.len() + RANDOM_TOKEN_CHARS);
+    text.push_str(prefix);
+    URL_SAFE_NO_PAD.encode_string(SecretKey::<32>::generate().expose(), &mut text);
+    text.into()
+}
+
+fn with_prefix(prefix: &str, value: &str) -> Option<SecretText> {
+    let value = value.trim();
+    value.starts_with(prefix).then(|| value.into())
+}
+
+/// Makes a [`CsrfToken`]. The database keeps the one of each session.
+#[nutype(constructor(visibility = pub(crate)), derive(Debug, AsRef))]
+pub struct CsrfSecret(SecretKey<32>);
+
+impl CsrfSecret {
+    pub fn generate() -> Self {
+        Self::new(SecretKey::generate())
+    }
+
+    pub fn token(&self) -> CsrfToken {
+        CsrfToken::new(URL_SAFE_NO_PAD.encode(self.as_ref().expose()).into())
+    }
+}
+
+/// Shows that a request comes from our own page and not from another site.
+#[nutype(derive(Debug, Clone, AsRef, PartialEq))]
+pub struct CsrfToken(SecretText);
+
+/// Where to send the browser to sign in, and the token that ties the answer to that browser. It has no
+/// `Debug`, because the address has the state and the nonce of this sign-in.
 pub struct SignInStart {
     pub authorize_url: String,
-    pub tx_token: String,
+    pub tx_token: AuthTxToken,
 }
 
 /// Per-table deleted row counts returned by `OAuthState::run_prune_expired_auth_rows`.
@@ -100,14 +139,7 @@ impl AuthPruneCounts {
 
 /// Generate a 256-bit OS CSPRNG opaque token encoded as 43-char URL-safe unpadded base64.
 pub fn generate_random_token() -> String {
-    URL_SAFE_NO_PAD.encode(generate_random_bytes_32())
-}
-
-/// Generate 32 random bytes from OS CSPRNG.
-pub fn generate_random_bytes_32() -> [u8; 32] {
-    let mut bytes = [0u8; 32];
-    rand::rng().fill_bytes(&mut bytes);
-    bytes
+    URL_SAFE_NO_PAD.encode(SecretKey::<32>::generate().expose())
 }
 
 /// Compute RFC 7636 PKCE `S256` code challenge (`BASE64URL(SHA256(verifier))`).
@@ -133,7 +165,7 @@ pub fn decode_identity_id(id: &str) -> Option<(String, String)> {
 }
 
 /// Verified durable browser session identity for Web Console routes (`/` and `/api/*`).
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct WebSessionUser {
     pub session_id: SessionUuid,
     pub user_id: UserId,
@@ -142,28 +174,12 @@ pub struct WebSessionUser {
     pub provider_id: Option<OidcProviderId>,
     pub oidc_issuer: StoredOidcIssuer,
     pub subject: OidcSubject,
-    pub csrf_token: String,
+    pub csrf_token: CsrfToken,
     pub authenticated_at: Timestamp,
     pub eligibility_checked_at: Timestamp,
     pub last_seen_at: Timestamp,
     pub idle_expires_at: Timestamp,
     pub absolute_expires_at: Timestamp,
-}
-
-/// Leaves out the token against forged requests.
-impl fmt::Debug for WebSessionUser {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("WebSessionUser")
-            .field("session_id", &self.session_id)
-            .field("user_id", &self.user_id)
-            .finish_non_exhaustive()
-    }
-}
-
-impl fmt::Display for WebSessionUser {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Debug::fmt(self, f)
-    }
 }
 
 impl WebSessionUser {
@@ -194,9 +210,7 @@ impl WebSessionUser {
 
     /// Constant-time CSRF token verification against the session's persisted secret.
     pub fn verify_csrf(&self, submitted: &str) -> bool {
-        let a = self.csrf_token.as_bytes();
-        let b = submitted.trim().as_bytes();
-        !a.is_empty() && a.len() == b.len() && bool::from(a.ct_eq(b))
+        self.csrf_token == CsrfToken::new(submitted.trim().into())
     }
 }
 
@@ -225,8 +239,7 @@ pub async fn begin_oidc_browser_tx(
     let safe_return = sanitize_web_return_to(return_to);
     let doc = discover_oidc_provider(state, provider).await?;
 
-    let raw_tx = format!("{AUTH_TX_TOKEN_PREFIX}{}", generate_random_token());
-    let tx_hash = TokenHash::of(&raw_tx);
+    let tx_token = AuthTxToken::generate();
     let upstream_state = generate_random_token();
     let state_hash = TokenHash::of(&upstream_state);
     let upstream_nonce = generate_random_token();
@@ -237,7 +250,7 @@ pub async fn begin_oidc_browser_tx(
 
     let new_tx = NewAuthTransaction {
         id: AuthTxUuid::now_v7(),
-        tx_hash,
+        tx_hash: tx_token.hash(),
         purpose,
         provider_id: provider.options.id.clone(),
         state_hash,
@@ -265,7 +278,7 @@ pub async fn begin_oidc_browser_tx(
     )?;
     Ok(SignInStart {
         authorize_url: url.into(),
-        tx_token: raw_tx,
+        tx_token,
     })
 }
 
@@ -446,7 +459,7 @@ impl OAuthState {
             provider_id,
             oidc_issuer: session.identity_issuer,
             subject: session.identity_subject,
-            csrf_token: URL_SAFE_NO_PAD.encode(session.csrf_secret),
+            csrf_token: session.csrf_secret.token(),
             authenticated_at: session.authenticated_at,
             eligibility_checked_at: session.eligibility_checked_at,
             last_seen_at,
@@ -640,6 +653,18 @@ mod tests {
     }
 
     #[test]
+    fn the_token_of_a_sign_in_is_not_one_of_a_session() -> Result<()> {
+        let token = AuthTxToken::generate();
+        let text = token.as_ref().expose();
+        assert!(!format!("{token:?}").contains(text));
+        let cookie = AuthTxToken::from_cookie(text).context("our own cookie")?;
+        assert_eq!(cookie.hash(), token.hash());
+        assert!(SessionToken::from_cookie(text).is_none());
+        assert!(AuthTxToken::from_cookie(SessionToken::generate().as_ref().expose()).is_none());
+        Ok(())
+    }
+
+    #[test]
     fn no_text_shows_the_token_against_forged_requests() -> Result<()> {
         let now = Timestamp::now();
         let session = WebSessionUser {
@@ -650,14 +675,14 @@ mod tests {
             provider_id: None,
             oidc_issuer: StoredOidcIssuer::try_new("https://auth.example.com")?,
             subject: OidcSubject::try_new("alice")?,
-            csrf_token: "secret".to_owned(),
+            csrf_token: CsrfToken::new("secret".into()),
             authenticated_at: now,
             eligibility_checked_at: now,
             last_seen_at: now,
             idle_expires_at: now,
             absolute_expires_at: now,
         };
-        let text = format!("{session:?} {session}");
+        let text = format!("{session:?}");
         assert!(!text.contains("secret"), "{text}");
         Ok(())
     }
