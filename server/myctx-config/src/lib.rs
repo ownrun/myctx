@@ -38,7 +38,9 @@ pub use files::{
     RecipientPolicy, S3SseMode, S3StoreBootstrapConfig, S3StoreCliConfig, S3StoreConfig,
     StoreConfig, StoreEncryptionConfig,
 };
-pub use limits::{FreshAuthTtl, InitialMessages, PollInterval, PoolConnections};
+pub use limits::{
+    EmbeddingDimensions, FreshAuthTtl, InitialMessages, PollInterval, PoolConnections,
+};
 use myctx_age_keys::MAX_IDENTITIES_BYTES;
 use myctx_net_guard::Host;
 use myctx_types::StoreName;

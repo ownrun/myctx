@@ -91,6 +91,14 @@ pub struct ChunksPerPart(u32);
 )]
 pub struct ProviderPartBytes(u64);
 
+/// The column `context.embedding_models.dimensions` has the same limit.
+#[nutype(
+    const_fn,
+    validate(with = usize_within::<2, 4096>, error = NumberOutsideLimit),
+    derive(Debug, Clone, Copy, PartialEq, Eq)
+)]
+pub struct EmbeddingDimensions(usize);
+
 #[nutype(
     const_fn,
     validate(with = seconds::<10, NO_MAX>, error = TimeOutsideLimit),

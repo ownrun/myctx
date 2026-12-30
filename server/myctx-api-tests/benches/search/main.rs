@@ -10,8 +10,8 @@ use axum::{Json, Router, routing::post};
 use clap::Parser;
 use http::StatusCode;
 use myctx_api_tests::with_configured_server;
-use myctx_config::EmbeddingBackend;
 use myctx_config::search::embedding_backend;
+use myctx_config::{EmbeddingBackend, EmbeddingDimensions};
 use myctx_schema_tests::{begin_role_tx, enroll_embeddings};
 use myctx_search::embeddings::model_identity;
 use myctx_test_server::fixtures::{TestServer, WebClient, json_str};
@@ -370,7 +370,7 @@ async fn encoder() -> Result<EmbeddingBackend> {
         endpoint: format!("http://{}/embeddings", listener.local_addr()?).parse()?,
         trusted_local: true,
         model: "fixture".into(),
-        dimensions: 1024,
+        dimensions: EmbeddingDimensions::try_new(1024)?,
         token_file: None,
     };
     let app = Router::new().route(
