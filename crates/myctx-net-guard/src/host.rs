@@ -32,7 +32,7 @@ fn check_name(name: &str) -> Result<(), InvalidHost> {
 /// The port of a server, never 0.
 #[nutype(
     validate(greater_or_equal = 1),
-    derive(Clone, Copy, Debug, PartialEq, Eq, Display)
+    derive(Clone, Copy, Debug, PartialEq, Eq)
 )]
 pub struct Port(u16);
 
@@ -128,6 +128,6 @@ mod tests {
     #[test]
     fn a_port_is_never_zero() {
         assert!(Port::try_new(0).is_err());
-        assert!(Port::try_new(993).is_ok_and(|port| port.into_inner() == 993));
+        assert!(Port::try_new(1).is_ok_and(|port| port.into_inner() == 1));
     }
 }

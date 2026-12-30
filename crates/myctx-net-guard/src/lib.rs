@@ -2,7 +2,7 @@
 //!
 //! Never knows: Who asks, or why.
 //!
-//! Keeps connections to hosts that a person entered out of our own network.
+//! Only to public addresses, and to private hosts that the administrator allowed.
 
 mod connect;
 mod host;
@@ -12,4 +12,3 @@ mod resolve;
 pub use connect::{ConnectError, connect_tcp, http_client_builder};
 pub use host::{Host, HostName, InvalidHost, Port, PortError};
 pub use net::is_public_ip;
-pub use resolve::ResolveError;

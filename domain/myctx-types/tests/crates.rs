@@ -74,6 +74,8 @@ struct FoundCrate {
     disallowed_methods: BTreeSet<String>,
     /// Cargo features. An optional dependency makes one too.
     features: BTreeSet<String>,
+    /// The file that its `clippy.toml` is or links to.
+    clippy: Option<PathBuf>,
 }
 
 /// Whoever holds one of these can use the database or its keys, also without a dependency on `myctx-db`. The file
@@ -430,6 +432,7 @@ struct Metadata {
 #[derive(Deserialize)]
 struct Package {
     name: String,
+    manifest_path: PathBuf,
     dependencies: Vec<Dependency>,
     targets: Vec<Target>,
     features: BTreeMap<String, Vec<String>>,
@@ -476,6 +479,11 @@ fn found_crates(metadata: Metadata, sql: &Sql) -> Result<Vec<FoundCrate>> {
                     .map(|d| d.name)
                     .collect(),
                 features: package.features.into_keys().collect(),
+                clippy: package
+                    .manifest_path
+                    .with_file_name("clippy.toml")
+                    .canonicalize()
+                    .ok(),
                 name: package.name,
             })
         })
@@ -530,6 +538,7 @@ fn problems(plan: &Plan, sql: &Sql, found: &[FoundCrate]) -> Vec<String> {
             }
         })
         .chain(found.iter().filter_map(feature_problem))
+        .chain(found.iter().filter_map(plugin_problem))
         .chain(extra)
         .chain(twice)
         .chain(owner_problems(plan, sql))
@@ -677,6 +686,24 @@ fn feature_problem(found: &FoundCrate) -> Option<String> {
             "{} has Cargo features: {}. Remove them and make optional dependencies normal ones. Helpers for tests go to a crate in `tests` of crates.toml.",
             found.name,
             features.join(", ")
+        )
+    })
+}
+
+/// A plugin connects to servers that a person entered, so Clippy must refuse connections that nobody checked.
+fn plugin_problem(found: &FoundCrate) -> Option<String> {
+    let is_plugin = found
+        .name
+        .strip_prefix("myctx-plugin-")
+        .is_some_and(|name| !matches!(name, "api" | "host"));
+    let is_guarded = found
+        .clippy
+        .as_deref()
+        .is_some_and(|file| file.ends_with("guarded-network.clippy.toml"));
+    (is_plugin && !is_guarded).then(|| {
+        format!(
+            "{} could connect to our own network. Add a link `clippy.toml` to guarded-network.clippy.toml in its folder.",
+            found.name
         )
     })
 }
@@ -871,6 +898,7 @@ fn example_crates() -> Vec<FoundCrate> {
             .into_iter()
             .collect(),
         features: BTreeSet::new(),
+        clippy: None,
         source: format!("//! {question}\n//!\n//! Never knows: {never_knows}.\n\nmod a;\n"),
     })
     .into()
@@ -1031,6 +1059,26 @@ fn a_crate_with_a_feature_is_reported(#[case] name: &str) -> Result<()> {
     let problems = problems(&toml::from_str(PLAN)?, &example_sql(), &crates);
     assert_eq!(problems.len(), 1, "{problems:#?}");
     assert!(problems[0].starts_with(&format!("{name} has Cargo features: test-util.")));
+    Ok(())
+}
+
+#[rstest]
+#[case::no_file("myctx-plugin-files", None, true)]
+#[case::other_file("myctx-plugin-files", Some("/a/clippy.toml"), true)]
+#[case::link("myctx-plugin-files", Some("/a/guarded-network.clippy.toml"), false)]
+#[case::shared_code("myctx-plugin-api", None, false)]
+#[case::no_plugin("files", None, false)]
+fn a_plugin_that_could_connect_anywhere_is_reported(
+    #[case] name: &str,
+    #[case] clippy: Option<&str>,
+    #[case] reported: bool,
+) -> Result<()> {
+    let found = FoundCrate {
+        name: name.to_owned(),
+        clippy: clippy.map(PathBuf::from),
+        ..example_crates().pop().context("no example")?
+    };
+    assert_eq!(plugin_problem(&found).is_some(), reported);
     Ok(())
 }
 

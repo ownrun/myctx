@@ -8,7 +8,7 @@ use tokio::net::TcpStream;
 use tokio::time::timeout;
 
 use crate::resolve::resolve_allowed;
-use crate::{Host, Port, ResolveError};
+use crate::{Host, Port};
 
 const LOOKUP_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -17,51 +17,41 @@ const LOOKUP_TIMEOUT: Duration = Duration::from_secs(10);
 pub enum ConnectError {
     #[error("the URL has no valid host and port")]
     InvalidUrl,
-    #[error(transparent)]
-    Address(#[from] ResolveError),
-    #[error("TCP connect to {host}:{port} timed out")]
-    TimedOut { host: Host, port: Port },
-    #[error("TCP connect to {host}:{port} failed")]
-    Tcp {
-        host: Host,
-        port: Port,
-        source: io::Error,
-    },
+    #[error("DNS resolution failed")]
+    Lookup(#[source] io::Error),
+    #[error("DNS resolution returned no addresses")]
+    NoAddresses,
+    #[error(
+        "refusing to connect to private/reserved address for host {0}. If this is intended, ask the administrator of the server to allow this host"
+    )]
+    NonPublic(Host),
+    /// The lookup or the connection took too long.
+    #[error("could not connect in time")]
+    TimedOut,
+    #[error("TCP connect failed")]
+    Tcp(#[source] io::Error),
 }
 
-impl ConnectError {
-    pub fn is_timeout(&self) -> bool {
-        matches!(
-            self,
-            Self::Address(ResolveError::TimedOut(_)) | Self::TimedOut { .. }
-        )
-    }
-}
-
-/// Connect to a server that a person entered. The lookup and the connection each have `deadline`.
+/// Connect to a server that a person entered. `time_limit` is for the lookup and the connection together.
 pub async fn connect_tcp(
     host: &Host,
     port: Port,
     allowed_private_hosts: &[Host],
-    deadline: Duration,
+    time_limit: Duration,
 ) -> Result<TcpStream, ConnectError> {
-    let addrs = resolve_allowed(host, port, allowed_private_hosts, deadline).await?;
-    timeout(deadline, TcpStream::connect(&addrs[..]))
-        .await
-        .map_err(|_elapsed| ConnectError::TimedOut {
-            host: host.clone(),
-            port,
-        })?
-        .map_err(|source| ConnectError::Tcp {
-            host: host.clone(),
-            port,
-            source,
-        })
+    timeout(time_limit, async {
+        let addrs = resolve_allowed(host, port, allowed_private_hosts).await?;
+        TcpStream::connect(&addrs[..])
+            .await
+            .map_err(ConnectError::Tcp)
+    })
+    .await
+    .map_err(|_elapsed| ConnectError::TimedOut)?
 }
 
 /// For a client of the server of `url`, which a person entered. It connects only to the checked addresses, follows no
-/// redirects and ignores the proxy of the environment. The timeouts are defaults that the caller can change. Use the
-/// client only for URLs on that server: it does not check others.
+/// redirects and ignores the proxy of the environment. The caller can change the timeouts of the client. Use it only for
+/// URLs on that server: it does not check others.
 pub async fn http_client_builder(
     url: &Url,
     allowed_private_hosts: &[Host],
@@ -74,7 +64,10 @@ pub async fn http_client_builder(
         .port_or_known_default()
         .and_then(|port| Port::try_new(port).ok())
         .ok_or(ConnectError::InvalidUrl)?;
-    let addrs = resolve_allowed(&host, port, allowed_private_hosts, LOOKUP_TIMEOUT).await?;
+    let lookup = resolve_allowed(&host, port, allowed_private_hosts);
+    let addrs = timeout(LOOKUP_TIMEOUT, lookup)
+        .await
+        .map_err(|_elapsed| ConnectError::TimedOut)??;
     Ok(pinned(&host, &addrs))
 }
 
@@ -101,7 +94,7 @@ mod tests {
 
     use super::*;
 
-    const DEADLINE: Duration = Duration::from_secs(5);
+    const TIME_LIMIT: Duration = Duration::from_secs(5);
 
     /// Nobody can look up the name, and the redirect leads to it again.
     #[tokio::test]
@@ -121,7 +114,7 @@ mod tests {
                 .await?;
             anyhow::Ok(())
         };
-        let (response, ()) = timeout(DEADLINE, async {
+        let (response, ()) = timeout(TIME_LIMIT, async {
             tokio::try_join!(async { anyhow::Ok(request.await?) }, respond)
         })
         .await??;
@@ -137,10 +130,7 @@ mod tests {
     async fn http_needs_permission_for_a_private_host(#[case] url: &str) -> anyhow::Result<()> {
         let url = Url::parse(url)?;
         let refused = http_client_builder(&url, &[]).await;
-        assert!(matches!(
-            refused,
-            Err(ConnectError::Address(ResolveError::NonPublic(_)))
-        ));
+        assert!(matches!(refused, Err(ConnectError::NonPublic(_))));
         let allowed = [url.host_str().unwrap_or_default().parse()?];
         http_client_builder(&url, &allowed).await?.build()?;
         Ok(())
@@ -166,7 +156,7 @@ mod tests {
             .await?
             .timeout(Duration::from_millis(50))
             .build()?;
-        let answer = timeout(DEADLINE, client.get(url).send()).await?;
+        let answer = timeout(TIME_LIMIT, client.get(url).send()).await?;
         assert!(answer.is_err_and(|error| error.is_timeout()));
         Ok(())
     }
@@ -176,12 +166,9 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let port = Port::try_new(listener.local_addr()?.port())?;
         let host = "127.0.0.1".parse()?;
-        let refused = connect_tcp(&host, port, &[], DEADLINE).await;
-        assert!(matches!(
-            refused,
-            Err(ConnectError::Address(ResolveError::NonPublic(_)))
-        ));
-        connect_tcp(&host, port, std::slice::from_ref(&host), DEADLINE).await?;
+        let refused = connect_tcp(&host, port, &[], TIME_LIMIT).await;
+        assert!(matches!(refused, Err(ConnectError::NonPublic(_))));
+        connect_tcp(&host, port, std::slice::from_ref(&host), TIME_LIMIT).await?;
         Ok(())
     }
 }

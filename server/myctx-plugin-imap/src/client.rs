@@ -11,7 +11,7 @@ use futures_util::TryStreamExt;
 use jiff::Timestamp;
 use jiff::civil::Date;
 use myctx_email::parse_rfc5322_header_preview;
-use myctx_net_guard::{Host, Port, connect_tcp};
+use myctx_net_guard::{ConnectError, Host, Port, connect_tcp};
 use myctx_plugin_api::{FIND_NEW_TIMEOUT, Failure, PluginError, Reason};
 use myctx_types::{
     BoxFuture, ImapFolder, ImapMessageFetchRef, ImapTlsMode, ImapUid, ImapUidValidity, MailLogin,
@@ -1314,10 +1314,9 @@ async fn connect_and_login(
     let tcp = connect_tcp(&host, port, allowed_private_hosts, IMAP_CONNECT_TIMEOUT)
         .await
         .map_err(|error| {
-            let reason = if error.is_timeout() {
-                Reason::TimedOut
-            } else {
-                Reason::Other
+            let reason = match error {
+                ConnectError::TimedOut => Reason::TimedOut,
+                _ => Reason::Other,
             };
             failure(reason, error)
         })?;
