@@ -62,7 +62,8 @@ impl Files {
             .enumerate()
             .filter(|(number, _)| chosen(number))
             .filter_map(|(_, attachment)| {
-                let (bytes, SniffedMime { mime }) = importable(&attachment, max_bytes)?;
+                let (bytes, SniffedMime { mime }) =
+                    importable(&attachment, attachment.size(), max_bytes)?;
                 Some(MailFile {
                     filename: importable_name(&attachment, mime),
                     mime_type: mime,
@@ -78,7 +79,8 @@ impl Files {
 pub fn list_files(email: &Email<'_>, max_bytes: u64) -> Vec<FileInfo> {
     numbered(email)
         .map(|attachment| {
-            let importable = importable(&attachment, max_bytes);
+            let size_bytes = attachment.size();
+            let importable = importable(&attachment, size_bytes, max_bytes);
             let (filename, mime_type) = match &importable {
                 Some((_, SniffedMime { mime })) => {
                     (importable_name(&attachment, mime), (*mime).to_owned())
@@ -93,7 +95,7 @@ pub fn list_files(email: &Email<'_>, max_bytes: u64) -> Vec<FileInfo> {
             FileInfo {
                 filename,
                 mime_type,
-                size_bytes: attachment.size(),
+                size_bytes,
                 importable: importable.is_some(),
                 is_inline: attachment.is_inline(),
             }
@@ -108,11 +110,10 @@ fn numbered<'a>(email: &'a Email<'_>) -> impl Iterator<Item = Attachment<'a>> {
 /// The bytes and their type, if myctx saves such a file. The bytes decide, not what the sender says.
 fn importable<'a>(
     attachment: &Attachment<'a>,
+    size: usize,
     max_bytes: u64,
 ) -> Option<(Cow<'a, [u8]>, SniffedMime)> {
-    u64::try_from(attachment.size())
-        .ok()
-        .filter(|size| *size <= max_bytes)?;
+    u64::try_from(size).ok().filter(|size| *size <= max_bytes)?;
     let bytes = attachment.bytes();
     let sniffed = sniff_mime(&bytes)?;
     Some((bytes, sniffed))
@@ -124,4 +125,70 @@ fn name<'a>(attachment: &Attachment<'a>) -> &'a str {
 
 fn importable_name(attachment: &Attachment<'_>, mime: &str) -> String {
     enforce_mime_extension(&sanitize_filename(name(attachment), mime), mime)
+}
+
+#[cfg(test)]
+mod tests {
+    use anyhow::Context as _;
+
+    use super::*;
+
+    const PDF: &str = "%PDF-1.4 lease";
+
+    fn mail(files: &[(&str, &str)]) -> String {
+        let parts: String = files
+            .iter()
+            .map(|(name, text)| {
+                format!(
+                    "--B\r\nContent-Type: application/pdf; name={name}\r\nContent-Disposition: attachment\r\n\r\n{text}\r\n"
+                )
+            })
+            .collect();
+        format!(
+            "From: lee@example.com\r\nContent-Type: multipart/mixed; boundary=B\r\n\r\n{parts}--B--\r\n"
+        )
+    }
+
+    fn saved(raw: &str, files: &Files, max_bytes: u64) -> anyhow::Result<Vec<String>> {
+        let email = Email::parse(raw.as_bytes()).context("expected an email")?;
+        let files = files.read(&email, max_bytes)?;
+        Ok(files.into_iter().map(|file| file.filename).collect())
+    }
+
+    #[test]
+    fn a_file_may_be_as_large_as_the_limit() -> anyhow::Result<()> {
+        let raw = mail(&[("lease.pdf", PDF)]);
+        let email = Email::parse(raw.as_bytes()).context("expected an email")?;
+        let size = u64::try_from(PDF.len())?;
+        assert_eq!(saved(&raw, &Files::All, size)?, ["lease.pdf"]);
+        assert!(saved(&raw, &Files::All, size - 1)?.is_empty());
+        assert!(list_files(&email, size)[0].importable);
+        let too_large = &list_files(&email, size - 1)[0];
+        assert!(!too_large.importable);
+        assert_eq!(too_large.size_bytes, PDF.len());
+        Ok(())
+    }
+
+    #[test]
+    fn at_most_ten_files_are_saved() -> anyhow::Result<()> {
+        let raw = mail(&[("scan.pdf", PDF); 12]);
+        assert_eq!(saved(&raw, &Files::All, 1024)?.len(), 10);
+        let chosen = Files::Only((0..12).collect());
+        assert_eq!(saved(&raw, &chosen, 1024)?.len(), 10);
+        Ok(())
+    }
+
+    #[test]
+    fn a_file_that_is_not_saved_keeps_its_number() -> anyhow::Result<()> {
+        let raw = mail(&[("tool.exe", "MZ"), ("lease.pdf", PDF)]);
+        let email = Email::parse(raw.as_bytes()).context("expected an email")?;
+        let listed: Vec<_> = list_files(&email, 1024)
+            .into_iter()
+            .map(|file| file.importable)
+            .collect();
+        assert_eq!(listed, [false, true]);
+        assert!(saved(&raw, &Files::Only(vec![0]), 1024)?.is_empty());
+        assert_eq!(saved(&raw, &Files::Only(vec![1]), 1024)?, ["lease.pdf"]);
+        Ok(())
+    }
 }

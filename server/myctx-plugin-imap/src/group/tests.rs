@@ -244,10 +244,10 @@ fn union_find_groups_multi_reply_chains_and_subject_fallbacks() -> Result<()> {
 }
 
 /// Some programs write `References` without brackets.
-#[test]
-fn ids_without_brackets_connect_messages() -> Result<()> {
+/// How many mails each row of the list has. Each mail is only its headers, and none has a subject.
+fn row_sizes(mails: &[String]) -> Result<Vec<usize>> {
     let mailbox = PluginUuid::now_v7();
-    let message = |uid: u32, headers: &str| -> Result<Listed> {
+    let messages = (1..).zip(mails).map(|(uid, headers)| {
         let hit = ImapSearchHit {
             uid: ImapUid::try_new(uid)?,
             raw_headers: format!("{headers}\r\n\r\n").into_bytes(),
@@ -255,25 +255,72 @@ fn ids_without_brackets_connect_messages() -> Result<()> {
             unseen: false,
         };
         let folder = ImapFolder::try_new("INBOX")?;
-        Ok(Listed::new(
-            mailbox,
-            &folder,
-            ImapUidValidity::try_new(9001)?,
-            hit,
-        )?)
-    };
-    let messages = vec![
-        message(1, "Message-ID: <b@example.com>")?,
-        message(2, "References: a@example.com B@example.com")?,
-        message(3, "Message-ID: <c@example.com>")?,
+        let uidvalidity = ImapUidValidity::try_new(9001)?;
+        Ok(Listed::new(mailbox, &folder, uidvalidity, hit)?)
+    });
+    let rows = group_into_conversations(mailbox, messages.collect::<Result<_>>()?, false);
+    let size = |row: &ListedItem| row.conversation.as_ref().map_or(1, |all| all.members.len());
+    let mut sizes: Vec<_> = rows.iter().map(size).collect();
+    sizes.sort_unstable();
+    Ok(sizes)
+}
+
+#[test]
+fn ids_connect_messages() -> Result<()> {
+    let long = format!("{}@example.com", "a".repeat(200));
+    let many: String = (0..20).map(|n| format!("visit-{n}@example.com ")).collect();
+    let cases = [
+        (
+            "<b@example.com>".to_owned(),
+            "a@example.com B@example.com".to_owned(),
+        ),
+        (
+            "<b c@example.com>".to_owned(),
+            "<B  C@example.com>".to_owned(),
+        ),
+        ("<no-host>".to_owned(), "<no-host>".to_owned()),
+        (format!("<{long}>"), format!("<{long}>")),
+        ("<visit-19@example.com>".to_owned(), many),
     ];
-    let rows = group_into_conversations(mailbox, messages, false);
-    let sizes: Vec<_> = rows
-        .iter()
-        .map(|row| row.conversation.as_ref().map_or(1, |all| all.members.len()))
-        .collect();
-    assert_eq!(sizes, [1, 2]);
+    cases.iter().try_for_each(|(own, reference)| {
+        ["References", "In-Reply-To"].iter().try_for_each(|header| {
+            let mails = [
+                format!("Message-ID: {own}"),
+                format!("{header}: {reference}"),
+                "Message-ID: <other@example.com>".to_owned(),
+            ];
+            assert_eq!(row_sizes(&mails)?, [1, 2], "{header}: {reference}");
+            Ok(())
+        })
+    })
+}
+
+#[test]
+fn a_sentence_does_not_connect_messages() -> Result<()> {
+    let monday = "In-Reply-To: Your message of Monday".to_owned();
+    let friday = "In-Reply-To: Your message of Friday".to_owned();
+    assert_eq!(row_sizes(&[monday.clone(), friday])?, [1, 1]);
+    assert_eq!(row_sizes(&[monday.clone(), monday])?, [1, 1]);
     Ok(())
+}
+
+#[test]
+fn only_the_first_ids_of_a_message_count() {
+    let references: String = (0..40)
+        // The second one is there twice, and must not take the place of another.
+        .flat_map(|n| std::iter::repeat_n(n, if n == 1 { 2 } else { 1 }))
+        .map(|n| format!("<Visit-{n}@example.com> "))
+        .collect();
+    let headers = format!(
+        "Message-ID: <own@example.com>\r\nIn-Reply-To: <last@example.com>\r\nReferences: {references}\r\n\r\n"
+    );
+    let ids = conversation_ids(&Headers::parse(headers.as_bytes()));
+    assert_eq!(ids.len(), MAX_CONVERSATION_IDS);
+    assert_eq!(
+        ids[..3],
+        ["own@example.com", "last@example.com", "visit-0@example.com"]
+    );
+    assert_eq!(ids[MAX_CONVERSATION_IDS - 1], "visit-31@example.com");
 }
 
 /// Otherwise an import of the reply would make a second document.

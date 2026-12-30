@@ -3,7 +3,9 @@ use std::collections::{HashMap, HashSet};
 
 use myctx_email::{Headers, MessageId};
 use myctx_plugin_api::{Conversation, ItemRef, ListedItem, Member, PluginError};
-use myctx_types::{ExternalKey, ImapFolder, ImapMessageFetchRef, ImapUidValidity, PluginUuid};
+use myctx_types::{
+    ExternalKey, ImapFolder, ImapMessageFetchRef, ImapUid, ImapUidValidity, PluginUuid,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::client::ImapSearchHit;
@@ -12,6 +14,9 @@ use crate::email::{
     compute_thread_id_for_sorted_members, normalize_message_id_token, normalize_thread_subject,
     short_sender_name, subject_has_reply_or_forward_prefix,
 };
+
+/// The own ID, the one that the mail answers, and 32 earlier ones.
+const MAX_CONVERSATION_IDS: usize = 34;
 
 /// How a list names a mail.
 #[derive(Serialize, Deserialize)]
@@ -26,8 +31,11 @@ pub struct MailItem {
 /// One message of a list, before it is part of a conversation.
 pub struct Listed {
     item: ItemRef,
-    hit: ImapSearchHit,
+    uid: ImapUid,
+    size_bytes: u32,
+    unseen: bool,
     head: MailHead,
+    conversation_ids: Vec<String>,
     key: Option<ExternalKey>,
 }
 
@@ -38,7 +46,9 @@ impl Listed {
         uidvalidity: ImapUidValidity,
         hit: ImapSearchHit,
     ) -> Result<Self, PluginError> {
-        let head = MailHead::from(Headers::parse(&hit.raw_headers));
+        let headers = Headers::parse(&hit.raw_headers);
+        let conversation_ids = conversation_ids(&headers);
+        let head = MailHead::from(headers);
         let key = head
             .message_id
             .as_ref()
@@ -57,8 +67,11 @@ impl Listed {
         })?;
         Ok(Self {
             item,
-            hit,
+            uid: hit.uid,
+            size_bytes: hit.size_bytes,
+            unseen: hit.unseen,
             head,
+            conversation_ids,
             key,
         })
     }
@@ -66,8 +79,11 @@ impl Listed {
     fn into_item(self, conversation: Option<Conversation>) -> ListedItem {
         let Self {
             item,
-            hit,
+            uid,
+            size_bytes,
+            unseen,
             head,
+            conversation_ids: _,
             key,
         } = self;
         ListedItem {
@@ -77,15 +93,39 @@ impl Listed {
             from: head.from_display,
             to: head.to_display,
             date: head.date,
-            order: hit.uid.get().into(),
+            order: uid.get().into(),
             message_id: head.message_id.map(MessageId::into_inner),
-            size_bytes: hit.size_bytes,
-            unseen: hit.unseen,
+            size_bytes,
+            unseen,
             has_files: head.has_attachments,
             conversation,
             document: None,
         }
     }
+}
+
+/// Mails with a common ID belong to one conversation. Unlike the IDs in [`MailHead`], these are not cut to what a
+/// document shows, because the mails would not find each other then.
+fn conversation_ids(headers: &Headers) -> Vec<String> {
+    let own = headers.message_id.as_ref().map(MessageId::as_ref);
+    let before = headers
+        .in_reply_to
+        .iter()
+        .take(1)
+        .chain(&headers.references);
+    let mut seen = HashSet::new();
+    let before = before.map(MessageId::as_ref).flat_map(|text| {
+        // Without brackets, several IDs are one text here. It can also be a sentence, and its words are no IDs.
+        let is_id = text.contains('@') || !text.contains(char::is_whitespace);
+        let words = text.split_whitespace().filter(|word| word.contains('@'));
+        words.chain(is_id.then_some(text))
+    });
+    own.into_iter()
+        .chain(before)
+        .filter_map(normalize_message_id_token)
+        .filter(|id| seen.insert(id.clone()))
+        .take(MAX_CONVERSATION_IDS)
+        .collect()
 }
 
 /// Deterministic Disjoint-Set (Union-Find) keeping the smaller index as canonical root.
@@ -127,7 +167,7 @@ impl UnionFind {
 }
 
 fn oldest_first(a: &Listed, b: &Listed) -> Ordering {
-    (a.head.date, a.hit.uid).cmp(&(b.head.date, b.hit.uid))
+    (a.head.date, a.uid).cmp(&(b.head.date, b.uid))
 }
 
 /// Group IMAP hits for ONE `plugin_id` using deterministic Union-Find threading:
@@ -153,21 +193,13 @@ pub fn group_into_conversations(
     let mut uf = UnionFind::new(n);
 
     // Pass 1: Primary RFC 5322 Message-ID / In-Reply-To / References unioning.
-    let mut token_owner: HashMap<String, usize> = HashMap::new();
+    let mut token_owner: HashMap<&str, usize> = HashMap::new();
     members.iter().enumerate().for_each(|(idx, member)| {
-        let head = &member.head;
-        let own = head.message_id.as_ref().map(MessageId::as_ref);
-        let others = head.in_reply_to.iter().take(1).chain(&head.references);
-        let tokens = others
-            // Without brackets, several IDs are one text here.
-            .flat_map(|ids| ids.split_whitespace().chain([ids.as_str()]))
-            .chain(own)
-            .filter_map(normalize_message_id_token);
-        tokens.for_each(|tok| {
-            if let Some(&first_idx) = token_owner.get(&tok) {
+        member.conversation_ids.iter().for_each(|id| {
+            if let Some(&first_idx) = token_owner.get(id.as_str()) {
                 uf.union(idx, first_idx);
             } else {
-                token_owner.insert(tok, idx);
+                token_owner.insert(id, idx);
             }
         });
     });
@@ -228,7 +260,7 @@ pub fn group_into_conversations(
                 references: &m.head.references,
                 external_key: m.key.as_ref().map(ExternalKey::as_str),
                 subject: &m.head.subject,
-                uid: m.hit.uid,
+                uid: m.uid,
             })
             .collect();
         let thread_id = compute_thread_id_for_sorted_members(plugin_id, &id_members);
@@ -242,7 +274,7 @@ pub fn group_into_conversations(
             }
         });
 
-        let unseen = group.iter().any(|m| m.hit.unseen);
+        let unseen = group.iter().any(|m| m.unseen);
         let has_files = group.iter().any(|m| m.head.has_attachments);
         let members = group
             .iter()

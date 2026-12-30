@@ -441,7 +441,7 @@ fn search_hits(fetches: &[async_imap::types::Fetch], wanted: &[ImapUid]) -> Vec<
         .iter()
         .filter_map(|f| {
             let uid = f.uid.and_then(ImapUid::new)?;
-            let raw_headers = f.header()?.to_vec();
+            let raw_headers = f.header()?;
             if !wanted.contains(&uid) || !seen_uids.insert(uid) {
                 return None;
             }
@@ -450,7 +450,7 @@ fn search_hits(fetches: &[async_imap::types::Fetch], wanted: &[ImapUid]) -> Vec<
                 .any(|fl| matches!(fl, async_imap::types::Flag::Seen));
             Some(ImapSearchHit {
                 uid,
-                raw_headers,
+                raw_headers: raw_headers.to_vec(),
                 size_bytes: f.size.unwrap_or(0),
                 unseen: !is_seen,
             })
