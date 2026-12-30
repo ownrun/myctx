@@ -214,7 +214,7 @@ pub async fn run_keys_drain_uploads(
                     tracing::warn!(
                         upload_id = %upload_id,
                         key = %s3_key,
-                        error = %err,
+                        error = %format!("{:#}", anyhow::Error::from(err)),
                         "best-effort AbortMultipartUpload failed during drain-uploads"
                     );
                 }
@@ -228,7 +228,7 @@ pub async fn run_keys_drain_uploads(
                     tracing::warn!(
                         upload_id = %upload_id,
                         key = %s3_key,
-                        error = %err,
+                        error = %format!("{:#}", anyhow::Error::from(err)),
                         "best-effort DeleteObject failed during drain-uploads"
                     );
                 }

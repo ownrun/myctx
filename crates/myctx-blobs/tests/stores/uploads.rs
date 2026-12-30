@@ -495,7 +495,10 @@ async fn a_footer_that_comes_too_slowly_does_not_end_the_upload() -> Result<()> 
     uploads.mock.set_drip_bodies(true);
     let unchecked = uploads.finish(&saved, &parts).await?;
     assert!(
-        matches!(&unchecked, FinishedUpload::Unchecked(reason) if reason.contains("did not arrive within")),
+        matches!(
+            unchecked,
+            FinishedUpload::Unchecked(S3Error::AnswerTimeout(_))
+        ),
         "{unchecked:?}"
     );
 

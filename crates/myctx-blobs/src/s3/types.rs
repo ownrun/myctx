@@ -92,7 +92,8 @@ pub enum S3Error {
     #[error("S3 signing error: {0}")]
     Signing(String),
 
-    #[error("S3 transport error: {0}")]
+    /// `reqwest` says why only in its own causes.
+    #[error("S3 transport error")]
     Transport(#[from] reqwest::Error),
 
     /// S3 answered, but its answer did not arrive completely in time.
@@ -104,14 +105,6 @@ impl S3Error {
     pub fn is_no_such_upload(&self) -> bool {
         matches!(self, Self::NotFound { .. })
             || matches!(self, Self::HttpStatus { code, .. } if code == "NoSuchUpload")
-    }
-
-    /// The status of an S3 error answer that has no variant of its own.
-    pub fn http_status(&self) -> Option<u16> {
-        match self {
-            Self::HttpStatus { status, .. } => Some(*status),
-            _ => None,
-        }
     }
 
     pub(crate) fn is_precondition_failed(&self) -> bool {
@@ -130,7 +123,7 @@ impl S3Error {
         )
     }
 
-    pub fn is_retryable(&self) -> bool {
+    pub(crate) fn is_retryable(&self) -> bool {
         match self {
             Self::HttpStatus { status, code, .. } => {
                 matches!(*status, 429 | 500 | 502 | 503 | 504)
@@ -348,7 +341,7 @@ impl GetObjectOutput {
         let byte_stream = self
             .response
             .bytes_stream()
-            .map_err(|err| std::io::Error::other(format!("S3 body stream error: {err}")));
+            .map_err(|err| std::io::Error::other(S3Error::Transport(err)));
         let inner: Pin<Box<dyn AsyncRead + Send>> = Box::pin(StreamReader::new(byte_stream));
         Box::pin(DeadlineReader {
             inner,

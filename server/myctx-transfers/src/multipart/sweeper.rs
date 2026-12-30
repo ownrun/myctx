@@ -210,17 +210,17 @@ impl FileTransfers {
                 .await;
                 stats.completing_quarantined += rows_or_warn(session.id, updated);
             }
-            FinishedUpload::Unchecked(reason) => {
+            FinishedUpload::Unchecked(s3_err) => {
                 tracing::warn!(
                     upload_id = %session.id,
-                    reason = %reason,
+                    error = %format!("{:#}", anyhow::Error::from(s3_err)),
                     "sweeper preserving completing session across transient S3 error"
                 );
             }
             FinishedUpload::Rejected(s3_err) => {
                 tracing::warn!(
                     upload_id = %session.id,
-                    error = %s3_err,
+                    error = %format!("{:#}", anyhow::Error::from(s3_err)),
                     "sweeper moving completing session to abort_requested after definite S3 4xx"
                 );
                 let updated = sqlx::query(
@@ -237,7 +237,7 @@ impl FileTransfers {
             FinishedUpload::Uncertain(s3_err) => {
                 tracing::warn!(
                     upload_id = %session.id,
-                    error = %s3_err,
+                    error = %format!("{:#}", anyhow::Error::from(s3_err)),
                     "sweeper preserving completing session across ambiguous/transient CompleteMultipartUpload error"
                 );
             }
@@ -413,7 +413,7 @@ impl FileTransfers {
         {
             tracing::warn!(
                 upload_id = %session.id,
-                error = %err,
+                error = %format!("{:#}", anyhow::Error::from(err)),
                 "sweeper AbortMultipartUpload failed; preserving abort_requested"
             );
             stats.abort_requested_deferred += 1;
@@ -486,7 +486,7 @@ impl FileTransfers {
                         tracing::warn!(
                             upload_id = %session.id,
                             s3_key = %session.upload.s3_key,
-                            error = %err,
+                            error = %format!("{:#}", anyhow::Error::from(err)),
                             "sweeper DeleteObject failed; preserving abort_requested"
                         );
                         stats.abort_requested_deferred += 1;

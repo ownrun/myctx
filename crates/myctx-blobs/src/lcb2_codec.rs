@@ -4,8 +4,9 @@ use std::io::{Cursor, ErrorKind};
 use std::pin::Pin;
 use std::sync::Arc;
 
+use anyhow::Context as _;
 use bytes::Bytes;
-use futures_util::stream;
+use futures_util::{TryStreamExt as _, stream};
 use myctx_age_keys::AgeIdentities;
 use myctx_types::blob::{
     BlobError, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, is_valid_sha256_hex,
@@ -196,9 +197,8 @@ impl Lcb2StreamEncryptor {
             self.next_chunk_idx,
             false,
         );
-        let rec = encrypt_lcb2_record(&self.stream_key, &aad, &chunk).map_err(|e| {
-            BlobError::Internal(anyhow::anyhow!("LCB2 record encryption failed: {e}"))
-        })?;
+        let rec = encrypt_lcb2_record(&self.stream_key, &aad, &chunk)
+            .context("LCB2 record encryption failed")?;
         debug_assert_eq!(rec.len(), LCB2_FULL_RECORD_BYTES as usize);
         out.extend_from_slice(&rec);
         self.ciphertext_len = self.ciphertext_len.saturating_add(rec.len() as u64);
@@ -224,10 +224,8 @@ impl Lcb2StreamEncryptor {
             self.next_chunk_idx,
             true,
         );
-        let final_rec =
-            encrypt_lcb2_record(&self.stream_key, &aad, &self.pending).map_err(|e| {
-                BlobError::Internal(anyhow::anyhow!("LCB2 final record encryption failed: {e}"))
-            })?;
+        let final_rec = encrypt_lcb2_record(&self.stream_key, &aad, &self.pending)
+            .context("LCB2 final record encryption failed")?;
         out.extend_from_slice(&final_rec);
         self.ciphertext_len = self.ciphertext_len.saturating_add(final_rec.len() as u64);
 
@@ -241,14 +239,12 @@ impl Lcb2StreamEncryptor {
             &self.per_blob_dek,
             &plaintext_sha256,
         )
-        .map_err(|e| BlobError::Internal(anyhow::anyhow!("LCB2 EOF footer seal failed: {e}")))?;
+        .context("LCB2 EOF footer seal failed")?;
         out.extend_from_slice(&footer);
         self.ciphertext_len = self.ciphertext_len.saturating_add(LCB2_FOOTER_BYTES);
 
         let plaintext_sha256_hex = Sha256Hex::try_new(encode_hex_lower(&plaintext_sha256))
-            .map_err(|e| {
-                BlobError::Internal(anyhow::anyhow!("invalid computed sha256 hex: {e}"))
-            })?;
+            .context("invalid computed sha256 hex")?;
         Ok(Lcb2EncryptedStreamSummary {
             plaintext_len: self.plaintext_len,
             ciphertext_len: self.ciphertext_len,
@@ -298,70 +294,40 @@ where
     Ok(summary)
 }
 
-/// Validate an authenticated `LCB2` EOF footer against observed ciphertext object length,
-/// expected plaintext length (as the caller recorded it), and expected plaintext SHA-256
-/// (`context.record_versions.checksum`) in constant time.
-pub fn validate_authenticated_footer(
+/// Check an authenticated footer against the size of the object, and against the size and checksum of the file that
+/// the caller recorded.
+fn validate_authenticated_footer(
     footer: &AuthenticatedLcb2Footer,
     total_ct_len: u64,
     expected_external_size: Option<u64>,
     expected_sha256: Option<&str>,
-    store_name: &StoreName,
-    blob_id: BlobId,
-) -> Result<(), BlobError> {
+) -> anyhow::Result<()> {
     if let Some(sha) = expected_sha256
         && !is_valid_sha256_hex(sha)
     {
-        return Err(BlobError::Internal(anyhow::anyhow!(
-            "invalid expected_sha256 format passed to encrypted blob store {store_name:?}"
-        )));
+        anyhow::bail!("the recorded checksum is not a SHA-256");
     }
 
-    let computed_ct_len = lcb2_ciphertext_len(footer.header.plaintext_len).ok_or_else(|| {
-        BlobError::Internal(anyhow::anyhow!(
-            "LCB2 footer plaintext_len overflow for store {store_name:?} blob {blob_id}"
-        ))
-    })?;
+    let plaintext_len = footer.header.plaintext_len;
+    let computed_ct_len =
+        lcb2_ciphertext_len(plaintext_len).context("LCB2 footer plaintext_len overflow")?;
     if total_ct_len != computed_ct_len {
-        tracing::error!(
-            store = %store_name,
-            blob_id = %blob_id,
-            total_ct_len,
-            computed_ct_len,
-            "LCB2 ciphertext length bijection failed"
+        anyhow::bail!(
+            "LCB2 object length {total_ct_len} does not match authenticated plaintext_len {plaintext_len} (expected {computed_ct_len})"
         );
-        return Err(BlobError::Internal(anyhow::anyhow!(
-            "LCB2 object length {total_ct_len} does not match authenticated plaintext_len {} (expected {computed_ct_len})",
-            footer.header.plaintext_len
-        )));
     }
-    if let Some(exp_pt_len) = expected_external_size
-        && footer.header.plaintext_len != exp_pt_len
+    if let Some(recorded) = expected_external_size
+        && plaintext_len != recorded
     {
-        tracing::error!(
-            store = %store_name,
-            blob_id = %blob_id,
-            footer_pt_len = footer.header.plaintext_len,
-            expected_pt_len = exp_pt_len,
-            "LCB2 footer plaintext_len mismatch against the recorded size"
+        anyhow::bail!(
+            "LCB2 footer plaintext_len {plaintext_len} is not the recorded size {recorded}"
         );
-        return Err(BlobError::Internal(anyhow::anyhow!(
-            "LCB2 plaintext_len mismatch"
-        )));
     }
     if let Some(exp_sha) = expected_sha256
         && !footer.matches_sha256_hex(exp_sha)
     {
-        tracing::error!(
-            store = %store_name,
-            blob_id = %blob_id,
-            "LCB2 footer plaintext_sha256 mismatch against the recorded checksum"
-        );
-        return Err(BlobError::Internal(anyhow::anyhow!(
-            "LCB2 plaintext_sha256 mismatch against expected checksum"
-        )));
+        anyhow::bail!("LCB2 footer plaintext_sha256 is not the recorded checksum");
     }
-
     Ok(())
 }
 
@@ -404,22 +370,23 @@ pub async fn build_lcb2_decrypt_stream(
 
     if plan.plaintext_len == 0 {
         let mut rec = vec![0u8; plan.last_rec_len];
-        upstream.read_exact(&mut rec).await.map_err(|e| {
-            BlobError::Internal(anyhow::anyhow!("0-byte LCB2 record read failed: {e}"))
-        })?;
+        upstream
+            .read_exact(&mut rec)
+            .await
+            .context("0-byte LCB2 record read failed")?;
         let mut extra = [0u8; 1];
-        let trailing = upstream.read(&mut extra).await.map_err(|e| {
-            BlobError::Internal(anyhow::anyhow!("0-byte LCB2 trailing check failed: {e}"))
-        })?;
+        let trailing = upstream
+            .read(&mut extra)
+            .await
+            .context("0-byte LCB2 trailing check failed")?;
         if trailing != 0 {
             return Err(BlobError::Internal(anyhow::anyhow!(
                 "0-byte LCB2 payload contained unexpected trailing bytes"
             )));
         }
         let aad = build_record_aad(store_id, gen_id, blob_id, 0, true);
-        let pt = decrypt_lcb2_record(&stream_key, &aad, &rec).map_err(|e| {
-            BlobError::Internal(anyhow::anyhow!("0-byte LCB2 record auth failed: {e}"))
-        })?;
+        let pt = decrypt_lcb2_record(&stream_key, &aad, &rec)
+            .context("0-byte LCB2 record auth failed")?;
         if !pt.is_empty() {
             return Err(BlobError::Internal(anyhow::anyhow!(
                 "0-byte LCB2 record decrypted to non-empty plaintext"
@@ -487,7 +454,7 @@ pub async fn build_lcb2_decrypt_stream(
             .map_err(|e| {
                 std::io::Error::new(
                     ErrorKind::UnexpectedEof,
-                    format!("truncated LCB2 record {idx}: {e}"),
+                    anyhow::Error::from(e).context(format!("truncated LCB2 record {idx}")),
                 )
             })?;
         st.bytes_read_ct = st.bytes_read_ct.saturating_add(rec_len as u64);
@@ -495,15 +462,9 @@ pub async fn build_lcb2_decrypt_stream(
         let aad = build_record_aad(st.store_id, st.gen_id, st.blob_id, chunk_idx_u32, is_final);
         let pt =
             decrypt_lcb2_record(&st.stream_key, &aad, &st.rec_buf[..rec_len]).map_err(|e| {
-                tracing::error!(
-                    blob_id = %st.blob_id,
-                    chunk_idx = idx,
-                    error = %e,
-                    "LCB2 streaming record authentication failed"
-                );
                 std::io::Error::new(
                     ErrorKind::InvalidData,
-                    format!("LCB2 record {idx} authentication failed"),
+                    anyhow::Error::from(e).context(format!("failed opening LCB2 record {idx}")),
                 )
             })?;
 
@@ -533,10 +494,6 @@ pub async fn build_lcb2_decrypt_stream(
             if idx == st.plan.c_last {
                 let computed: [u8; 32] = hasher.finalize_reset().into();
                 if !bool::from(computed.ct_eq(&st.expected_footer_sha256)) {
-                    tracing::error!(
-                        blob_id = %st.blob_id,
-                        "CRITICAL: LCB2 full-span SHA-256 mismatch against authenticated EOF footer; aborting stream short of Content-Length"
-                    );
                     return Err(std::io::Error::new(
                         ErrorKind::InvalidData,
                         "LCB2 full-span plaintext SHA-256 mismatch against EOF footer",
@@ -545,10 +502,6 @@ pub async fn build_lcb2_decrypt_stream(
                 if let Some(ref exp_hex) = st.expected_external_sha256 {
                     let computed_hex = encode_hex_lower(&computed);
                     if !bool::from(computed_hex.as_bytes().ct_eq(exp_hex.as_bytes())) {
-                        tracing::error!(
-                            blob_id = %st.blob_id,
-                            "CRITICAL: LCB2 full-span SHA-256 mismatch against expected checksum; aborting stream short of Content-Length"
-                        );
                         return Err(std::io::Error::new(
                             ErrorKind::InvalidData,
                             "LCB2 full-span plaintext SHA-256 mismatch against expected checksum",
@@ -582,6 +535,13 @@ pub async fn build_lcb2_decrypt_stream(
         Ok(Some((out, st)))
     });
 
+    // The caller only sees a reader that fails, so its errors name the file.
+    let chunk_stream = chunk_stream.map_err(move |err| {
+        std::io::Error::new(
+            err.kind(),
+            anyhow::Error::from(err).context(format!("failed reading blob {blob_id}")),
+        )
+    });
     let reader = StreamReader::new(Box::pin(chunk_stream));
     Ok(BlobRangeStream {
         reader: Box::pin(reader),
@@ -603,26 +563,19 @@ pub(crate) fn open_and_validate_lcb2_footer(
     expected_external_size: Option<u64>,
     expected_sha256: Option<&str>,
 ) -> Result<AuthenticatedLcb2Footer, BlobError> {
-    let footer = open_lcb2_footer(footer_bytes, runtime, blob_id).map_err(|e| {
-        tracing::error!(
-            store = %store_name,
-            blob_id = %blob_id,
-            error = %e,
-            "LCB2 EOF footer authentication failed"
-        );
-        BlobError::Internal(anyhow::anyhow!(
-            "LCB2 EOF footer authentication failed: {e}"
-        ))
-    })?;
-    validate_authenticated_footer(
-        &footer,
-        total_ct_len,
-        expected_external_size,
-        expected_sha256,
-        store_name,
-        blob_id,
-    )?;
-    Ok(footer)
+    open_lcb2_footer(footer_bytes, runtime, blob_id)
+        .map_err(anyhow::Error::from)
+        .and_then(|footer| {
+            validate_authenticated_footer(
+                &footer,
+                total_ct_len,
+                expected_external_size,
+                expected_sha256,
+            )?;
+            Ok(footer)
+        })
+        .with_context(|| format!("failed checking blob {blob_id} of store {store_name}"))
+        .map_err(BlobError::Internal)
 }
 
 /// Authenticate and decrypt a complete small `LCB2` ciphertext buffer into an in-memory
@@ -642,15 +595,7 @@ pub(crate) fn decrypt_small_lcb2_to_range_stream(
         expected_external_size,
         expected_sha256,
     )
-    .map_err(|e| {
-        tracing::error!(
-            store = %store_name,
-            blob_id = %blob_id,
-            error = %e,
-            "LCB2 small-object authentication failed"
-        );
-        BlobError::Internal(anyhow::anyhow!("LCB2 authentication failed: {e}"))
-    })?;
+    .with_context(|| format!("failed checking blob {blob_id} of store {store_name}"))?;
     let total_size = footer.header.plaintext_len;
     let end_out = total_size.saturating_sub(1);
     Ok(BlobRangeStream {
@@ -681,8 +626,8 @@ where
     let store_id = footer.header.store_id;
     let gen_id = footer.header.gen_id;
     let plaintext_len = footer.header.plaintext_len;
-    let plaintext_sha256_hex = Sha256Hex::try_new(footer.plaintext_sha256_hex())
-        .map_err(|e| BlobError::Internal(anyhow::anyhow!("invalid footer sha256 hex: {e}")))?;
+    let plaintext_sha256_hex =
+        Sha256Hex::try_new(footer.plaintext_sha256_hex()).context("invalid footer sha256 hex")?;
 
     if headers_only {
         return Ok(VerifiedBlobReport {
@@ -696,8 +641,7 @@ where
         });
     }
 
-    let plan = plan_lcb2_range(plaintext_len, 0, None)
-        .map_err(|e| BlobError::Internal(anyhow::anyhow!("LCB2 plan error: {e}")))?;
+    let plan = plan_lcb2_range(plaintext_len, 0, None).context("LCB2 plan error")?;
     let upstream = open_payload(plan).await?;
     let mut stream =
         build_lcb2_decrypt_stream(upstream, blob_id, footer, plan, expected_sha256).await?;
@@ -705,10 +649,11 @@ where
     let mut sink = vec![0u8; STREAM_READ_CHUNK_BYTES];
     let mut total_read = 0u64;
     loop {
-        let n =
-            stream.reader.read(&mut sink).await.map_err(|e| {
-                BlobError::Internal(anyhow::anyhow!("LCB2 verify stream failed: {e}"))
-            })?;
+        let n = stream
+            .reader
+            .read(&mut sink)
+            .await
+            .context("LCB2 verify stream failed")?;
         if n == 0 {
             break;
         }

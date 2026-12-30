@@ -1250,6 +1250,33 @@ recipients = ["{pub_srv}", "{pub_rec}"]
     assert_eq!(all_store_reports[1].store_name, "myb2");
     assert_eq!(all_store_reports[1].verified, 1);
 
+    // A damaged file is in the report with the reason.
+    let BlobRef::StoreV1 {
+        blob_id: damaged, ..
+    } = &put_b2_extra.blob_ref
+    else {
+        anyhow::bail!("expected StoreV1");
+    };
+    let damaged_key = s3_b2_g23.options().connection.blob_object_key(*damaged);
+    let flip_last = |bytes: &mut Vec<u8>| {
+        if let Some(last) = bytes.last_mut() {
+            *last ^= 1;
+        }
+    };
+    assert!(mock_b2.mutate_object_bytes(&damaged_key, true, flip_last));
+    let rep = run_verify_blobs_encrypted(
+        &EncryptedStore::S3(Arc::new(s3_b2_g23.clone())),
+        &context_pool,
+        VerifyBlobsOptions::default(),
+    )
+    .await?;
+    assert!(
+        matches!(&rep.failures[..], [failure] if failure.error.contains("invalid LCB2 footer magic")),
+        "{:?}",
+        rep.failures
+    );
+    assert!(mock_b2.mutate_object_bytes(&damaged_key, true, flip_last));
+
     // 2c. `myb2 -> local` with contents that a document has twice, and with a local copy that
     // the newest upload has already replaced.
     let put_b2_dup = s3_b2_g23

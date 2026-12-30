@@ -197,7 +197,11 @@ impl ServiceError {
     /// Log the cause that the generic client message hides. The database layer logs its errors itself.
     pub fn log_hidden_cause(&self) {
         match self {
-            Self::Io(err) => tracing::error!(error = %err, "request failed on file I/O"),
+            Self::Io(err) => {
+                let causes: Vec<String> =
+                    anyhow::Chain::new(err).map(ToString::to_string).collect();
+                tracing::error!(error = causes.join(": "), "request failed on file I/O");
+            }
             Self::Internal(err) => {
                 tracing::error!(error = %format!("{err:#}"), "request failed internally");
             }

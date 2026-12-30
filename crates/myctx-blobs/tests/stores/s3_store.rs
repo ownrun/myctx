@@ -9,6 +9,7 @@ use myctx_blobs::options::{
 };
 use myctx_blobs::{
     BlobStore as _, BlobStoreGc as _, EncryptedStore, OpenStoreError, S3EncryptedBlobStore,
+    S3EncryptedGcStore,
 };
 use myctx_test_stores::{
     MockS3Server, TestS3Fixture, init_keys, test_encryption_options, test_s3_connection,
@@ -321,7 +322,13 @@ async fn s3_blob_store_maps_footer_416_and_range_200_and_full_span_206_tamper_to
         )
         .await?;
     let mut partial = Vec::new();
-    assert!(full_206.reader.read_to_end(&mut partial).await.is_err());
+    let damaged = full_206.reader.read_to_end(&mut partial).await;
+    let damaged = anyhow::Error::from(damaged.err().context("damaged record must fail")?);
+    let shown = format!("{damaged:#}");
+    assert!(
+        shown.contains(&blob_id.to_string()) && shown.contains("authentication failed"),
+        "{shown}"
+    );
     assert!((partial.len() as u64) < put.size_bytes);
 
     // 3. Truncated S3 object causing 416 on footer fetch -> mapped to 500 Internal (never 416!)
@@ -414,6 +421,26 @@ async fn s3_blob_store_put_with_gen_targets_explicit_generation_and_rejects_inva
         .err()
         .context("LegacyReadOnly store must reject put_with_gen")?;
     assert!(matches!(ro_err, BlobError::Forbidden(_)));
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_error_says_why_s3_cannot_be_reached() -> Result<()> {
+    // No other test can get this port, only root may use it.
+    let store = S3EncryptedGcStore::open(
+        StoreName::try_new("myb2")?,
+        test_s3_connection("http://127.0.0.1:1", "bucket", "prod")?,
+        &test_s3_credentials("key", "secret"),
+    )?;
+    let refused = store.list_page(None, 10).await;
+    let error = anyhow::Error::from(refused.err().context("nothing listens there")?);
+    assert!(
+        error
+            .chain()
+            .filter_map(|cause| cause.downcast_ref::<std::io::Error>())
+            .any(|cause| cause.kind() == std::io::ErrorKind::ConnectionRefused),
+        "{error:#}"
+    );
     Ok(())
 }
 

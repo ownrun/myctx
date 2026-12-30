@@ -57,7 +57,7 @@ impl FileStore {
         if let BlobRef::StoreV1 { .. } = staged.blob_ref()
             && let Err(err) = self.0.delete(staged.blob_ref()).await
         {
-            tracing::warn!(error = %err, "failed to delete staged blob");
+            tracing::warn!(error = %format!("{:#}", anyhow::Error::from(err)), "failed to delete staged blob");
         }
     }
 }

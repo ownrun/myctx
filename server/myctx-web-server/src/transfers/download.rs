@@ -221,9 +221,16 @@ where
                     next = chunks.next() => next,
                 };
                 let Some(chunk) = next else { break false };
-                if let Err(err) = &chunk {
-                    tracing::warn!(error = %err, "blob read failed; download cut short");
-                }
+                let chunk = chunk.map_err(|err| {
+                    let kind = err.kind();
+                    let error = format!("{:#}", anyhow::Error::from(err));
+                    if kind == std::io::ErrorKind::InvalidData {
+                        tracing::error!(error, "a stored file is damaged; download cut short");
+                    } else {
+                        tracing::warn!(error, "blob read failed; download cut short");
+                    }
+                    std::io::Error::from(kind)
+                });
                 match tokio::time::timeout(DOWNLOAD_IDLE_TIMEOUT, tx.send(chunk)).await {
                     Ok(Ok(())) => {}
                     Ok(Err(_)) => break false,

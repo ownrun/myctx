@@ -200,7 +200,7 @@ pub async fn run_verify_blobs_encrypted(
                 failures.push(VerifyBlobFailure {
                     sha256,
                     uri,
-                    error: err.to_string(),
+                    error: format!("{:#}", anyhow::Error::from(err)),
                 });
             }
         }

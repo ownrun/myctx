@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
 
+use anyhow::Context as _;
 use bytes::Bytes;
 use myctx_age_keys::AgeIdentities;
 use myctx_types::blob::{
@@ -83,7 +84,7 @@ impl MultipartAbortGuard {
             tracing::warn!(
                 key = %self.key,
                 upload_id = %uid,
-                error = %err,
+                error = %format!("{:#}", anyhow::Error::from(err)),
                 "failed to abort S3 multipart upload"
             );
         }
@@ -101,7 +102,7 @@ impl Drop for MultipartAbortGuard {
                         tracing::warn!(
                             key = %key,
                             upload_id = %uid,
-                            error = %err,
+                            error = %format!("{:#}", anyhow::Error::from(err)),
                             "failed to abort S3 multipart upload"
                         );
                     }
@@ -233,9 +234,10 @@ impl S3EncryptedBlobStore {
             }
             Err(err) => {
                 // 416 / 412 / 200-on-Range / transport on footer -> 500 integrity error
-                return Err(BlobError::Internal(anyhow::anyhow!(
-                    "S3 EOF footer fetch failed for {key}: {err}"
-                )));
+                return Err(BlobError::Internal(
+                    anyhow::Error::from(err)
+                        .context(format!("S3 EOF footer fetch failed for {key}")),
+                ));
             }
         };
 
@@ -276,11 +278,7 @@ impl S3EncryptedBlobStore {
         let footer_bytes = resp
             .into_bytes_bounded(LCB2_FOOTER_BYTES as usize)
             .await
-            .map_err(|e| {
-                BlobError::Internal(anyhow::anyhow!(
-                    "failed reading S3 EOF footer bytes for {key}: {e}"
-                ))
-            })?;
+            .with_context(|| format!("failed reading S3 EOF footer bytes for {key}"))?;
         if footer_bytes.len() != LCB2_FOOTER_BYTES as usize {
             return Err(BlobError::Internal(anyhow::anyhow!(
                 "S3 EOF footer truncated ({} bytes) for {key}",
@@ -319,15 +317,10 @@ impl S3EncryptedBlobStore {
                 return Err(BlobError::NotFound("Blob not found.".to_string()));
             }
             Err(err) => {
-                tracing::error!(
-                    store = %self.store_name,
-                    blob_id = %blob_id,
-                    error = %err,
-                    "S3 ETag-bound payload Range GET failed"
-                );
-                return Err(BlobError::Internal(anyhow::anyhow!(
-                    "S3 payload Range GET failed for {key}: {err}"
-                )));
+                return Err(BlobError::Internal(
+                    anyhow::Error::from(err)
+                        .context(format!("S3 payload Range GET failed for {key}")),
+                ));
             }
         };
 
@@ -433,9 +426,8 @@ impl S3EncryptedBlobStore {
             let key = self.options.connection.blob_object_key(blob_id);
             let plaintext_len = buf.len() as u64;
             let (ct, plaintext_sha256) =
-                encrypt_lcb2_bytes(&buf, store_id, gen_id, &gen_kek, blob_id).map_err(|e| {
-                    BlobError::Internal(anyhow::anyhow!("LCB2 encryption failed: {e}"))
-                })?;
+                encrypt_lcb2_bytes(&buf, store_id, gen_id, &gen_kek, blob_id)
+                    .context("LCB2 encryption failed")?;
             let ct_len = ct.len() as u64;
             if ct_len > self.options.provider_max_object_bytes {
                 return Err(BlobError::PayloadTooLarge(
@@ -482,23 +474,17 @@ impl S3EncryptedBlobStore {
                             PutCondition::None,
                         )
                         .await
-                        .map_err(|e| {
-                            BlobError::Internal(anyhow::anyhow!(
-                                "S3 PutObject failed for {key}: {e}"
-                            ))
-                        })?;
+                        .with_context(|| format!("S3 PutObject failed for {key}"))?;
                 }
                 Err(e) => {
-                    return Err(BlobError::Internal(anyhow::anyhow!(
-                        "S3 PutObject failed for {key}: {e}"
-                    )));
+                    return Err(BlobError::Internal(
+                        anyhow::Error::from(e).context(format!("S3 PutObject failed for {key}")),
+                    ));
                 }
             }
 
             let sha256_hex = myctx_types::Sha256Hex::try_new(encode_hex_lower(&plaintext_sha256))
-                .map_err(|e| {
-                BlobError::Internal(anyhow::anyhow!("invalid computed sha256 hex: {e}"))
-            })?;
+                .context("invalid computed sha256 hex")?;
             return Ok(BlobPutResult {
                 blob_ref: BlobRef::StoreV1 {
                     store: self.store_name.clone(),
@@ -558,9 +544,7 @@ impl S3EncryptedBlobStore {
             .client
             .create_multipart_upload(&key, Some("application/octet-stream"))
             .await
-            .map_err(|e| {
-                BlobError::Internal(anyhow::anyhow!("S3 CreateMultipartUpload failed: {e}"))
-            })?;
+            .context("S3 CreateMultipartUpload failed")?;
         let mut abort_guard =
             MultipartAbortGuard::new(self.client.clone(), key.clone(), upload_id.clone());
 
@@ -603,11 +587,7 @@ impl S3EncryptedBlobStore {
                         .client
                         .upload_part(&key, &upload_id, part_number, Bytes::from(to_upload))
                         .await
-                        .map_err(|e| {
-                            BlobError::Internal(anyhow::anyhow!(
-                                "S3 UploadPart {part_number} failed: {e}"
-                            ))
-                        })?;
+                        .with_context(|| format!("S3 UploadPart {part_number} failed"))?;
                     completed_parts.push(completed);
                     part_number += 1;
                 }
@@ -629,19 +609,13 @@ impl S3EncryptedBlobStore {
                 .client
                 .upload_part(&key, &upload_id, part_number, Bytes::from(part_ct))
                 .await
-                .map_err(|e| {
-                    BlobError::Internal(anyhow::anyhow!(
-                        "S3 final UploadPart {part_number} failed: {e}"
-                    ))
-                })?;
+                .with_context(|| format!("S3 final UploadPart {part_number} failed"))?;
             completed_parts.push(completed);
 
             self.client
                 .complete_multipart_upload(&key, &upload_id, &completed_parts)
                 .await
-                .map_err(|e| {
-                    BlobError::Internal(anyhow::anyhow!("S3 CompleteMultipartUpload failed: {e}"))
-                })?;
+                .context("S3 CompleteMultipartUpload failed")?;
 
             Ok(BlobPutResult {
                 blob_ref: BlobRef::StoreV1 {
@@ -716,16 +690,16 @@ impl BlobStore for S3EncryptedBlobStore {
                         return Err(BlobError::NotFound("Blob not found.".to_string()));
                     }
                     Err(err) => {
-                        return Err(BlobError::Internal(anyhow::anyhow!(
-                            "S3 single-trip GET failed for {key}: {err}"
-                        )));
+                        return Err(BlobError::Internal(
+                            anyhow::Error::from(err)
+                                .context(format!("S3 single-trip GET failed for {key}")),
+                        ));
                     }
                 };
-                let ct = resp.into_bytes_bounded(max_ct).await.map_err(|e| {
-                    BlobError::Internal(anyhow::anyhow!(
-                        "S3 single-trip GET read failed for {key}: {e}"
-                    ))
-                })?;
+                let ct = resp
+                    .into_bytes_bounded(max_ct)
+                    .await
+                    .with_context(|| format!("S3 single-trip GET read failed for {key}"))?;
                 return decrypt_small_lcb2_to_range_stream(
                     &ct,
                     &self.runtime,
@@ -781,7 +755,7 @@ impl BlobStore for S3EncryptedBlobStore {
                 .client
                 .head_object(&key)
                 .await
-                .map_err(|e| BlobError::Internal(anyhow::anyhow!("S3 HeadObject failed: {e}")))?
+                .context("S3 HeadObject failed")?
                 .is_some();
             if !exists {
                 return Ok(false);
@@ -789,7 +763,7 @@ impl BlobStore for S3EncryptedBlobStore {
             self.client
                 .delete_object(&key)
                 .await
-                .map_err(|e| BlobError::Internal(anyhow::anyhow!("S3 DeleteObject failed: {e}")))?;
+                .context("S3 DeleteObject failed")?;
             Ok(true)
         })
     }
@@ -879,7 +853,7 @@ async fn s3_list_blobs_page(
     let page = client
         .list_objects_v2(&blobs_prefix, cursor, limit)
         .await
-        .map_err(|e| BlobError::Internal(anyhow::anyhow!("S3 ListObjectsV2 failed: {e}")))?;
+        .context("S3 ListObjectsV2 failed")?;
 
     let mut entries = Vec::with_capacity(page.objects.len());
     page.objects.into_iter().for_each(|obj| {
@@ -936,7 +910,7 @@ async fn s3_delete_blobs_batch(
         let res = client
             .delete_objects(chunk)
             .await
-            .map_err(|e| BlobError::Internal(anyhow::anyhow!("S3 DeleteObjects failed: {e}")))?;
+            .context("S3 DeleteObjects failed")?;
         let mut accounted: std::collections::HashSet<String> =
             std::collections::HashSet::with_capacity(res.deleted.len() + res.errors.len());
         res.deleted.into_iter().for_each(|del_key| {

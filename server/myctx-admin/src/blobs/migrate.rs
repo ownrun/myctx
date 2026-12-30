@@ -499,7 +499,7 @@ async fn migrate_one_row(
     match migrate_one_row_inner(registry, pool, &row, to_store, verify).await {
         Ok(outcome) => outcome,
         Err(err) => {
-            tracing::warn!(sha256 = %row.sha256, uri = ?row.uri, error = %err, "migrate-blobs failed");
+            tracing::warn!(sha256 = %row.sha256, uri = ?row.uri, error = %format!("{err:#}"), "migrate-blobs failed");
             RowMigrateOutcome::Failed(MigrateBlobFailure {
                 sha256: row.sha256,
                 uri: row.uri.unwrap_or_default(),

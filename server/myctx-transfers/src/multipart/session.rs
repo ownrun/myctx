@@ -444,7 +444,7 @@ impl FileTransfers {
                 tracing::error!(
                     upload_id = %upload_id,
                     store = %s3_store.store_name(),
-                    error = %s3_err,
+                    error = %format!("{:#}", anyhow::Error::from(s3_err)),
                     "S3 CreateMultipartUpload failed during multipart init"
                 );
                 if let Err(db_err) = sqlx::query(
@@ -529,7 +529,7 @@ impl FileTransfers {
                             .abort_upload(&saved.s3_key, &s3_upload_id)
                             .await
                     {
-                        tracing::warn!(%upload_id,error=%err,"failed aborting unopened multipart upload");
+                        tracing::warn!(%upload_id, error = %format!("{:#}", anyhow::Error::from(err)), "failed aborting unopened multipart upload");
                     }
                     return Err(db_err.into());
                 }
@@ -602,7 +602,7 @@ impl FileTransfers {
             // closed this row before S3 returned its ID.
         }
         if let Err(err) = store.gc_store().abort_upload(key, s3_id).await {
-            tracing::warn!(%upload_id,error=%err,"failed aborting unopened multipart upload");
+            tracing::warn!(%upload_id, error = %format!("{:#}", anyhow::Error::from(err)), "failed aborting unopened multipart upload");
         } else if pending {
             sqlx::query(
                 "UPDATE mcp.blob_uploads SET status='aborted',encrypted_dek=NULL,updated_at=now()
@@ -951,10 +951,10 @@ impl FileTransfers {
                 ))
                 .into())
             }
-            FinishedUpload::Unchecked(reason) => {
+            FinishedUpload::Unchecked(s3_err) => {
                 tracing::warn!(
                     upload_id = %session.id,
-                    reason = %reason,
+                    error = %format!("{:#}", anyhow::Error::from(s3_err)),
                     "transient S3 failure during completing footer check; preserving completing status"
                 );
                 Err(ServiceError::Unavailable(
@@ -968,7 +968,7 @@ impl FileTransfers {
                 // excluding 404/NoSuchUpload and 429).
                 tracing::warn!(
                     upload_id = %session.id,
-                    error = %s3_err,
+                    error = %format!("{:#}", anyhow::Error::from(s3_err)),
                     "definite S3 4xx error on CompleteMultipartUpload; transitioning to abort_requested"
                 );
                 if let Err(err) = sqlx::query(
@@ -993,7 +993,7 @@ impl FileTransfers {
                 // 5xx, 429) -> MUST preserve `completing` so retry/sweeper reconciles via footer!
                 tracing::warn!(
                     upload_id = %session.id,
-                    error = %s3_err,
+                    error = %format!("{:#}", anyhow::Error::from(s3_err)),
                     "ambiguous/transient S3 error on CompleteMultipartUpload; preserving completing status"
                 );
                 Err(ServiceError::Unavailable(

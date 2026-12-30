@@ -211,7 +211,7 @@ impl Extractor {
                                 Ok(processed) => busy |= processed,
                                 Err(err) => {
                                     failed = true;
-                                    tracing::warn!(user_id = %u.user_id, file_id = ?cursor, error = %err, "file indexing failed");
+                                    tracing::warn!(user_id = %u.user_id, file_id = ?cursor, error = %format!("{err:#}"), "file indexing failed");
                                 }
                             }
                         }

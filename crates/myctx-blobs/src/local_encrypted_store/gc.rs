@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
+use anyhow::Context as _;
 use myctx_types::blob::{
     BlobDeleteBatchResult, BlobError, BlobListEntry, BlobListPage, BlobRef, BoxFuture,
 };
@@ -134,7 +135,7 @@ impl LocalEncryptedGcStore {
             Ok(stats)
         })
         .await
-        .map_err(|e| BlobError::Internal(anyhow::anyhow!("sweep_tmp_orphans task failed: {e}")))?
+        .context("sweep_tmp_orphans task failed")?
     }
 }
 
@@ -157,7 +158,7 @@ impl BlobStoreGc for LocalEncryptedGcStore {
                 )
             })
             .await
-            .map_err(|e| BlobError::Internal(anyhow::anyhow!("list_page task failed: {e}")))?
+            .context("list_page task failed")?
         })
     }
 
@@ -173,7 +174,7 @@ impl BlobStoreGc for LocalEncryptedGcStore {
                 delete_local_encrypted_blobs_batch_sync(&blobs_dir, &store_name, &blobs)
             })
             .await
-            .map_err(|e| BlobError::Internal(anyhow::anyhow!("delete_batch task failed: {e}")))?
+            .context("delete_batch task failed")?
         })
     }
 }
@@ -242,7 +243,8 @@ pub fn delete_local_encrypted_blobs_batch_sync(
         let blob_id = match extract_encrypted_blob_id(store_name, bref) {
             Ok(id) => id,
             Err(err) => {
-                out.failed.push((bref.clone(), err.to_string()));
+                out.failed
+                    .push((bref.clone(), format!("{:#}", anyhow::Error::from(err))));
                 return;
             }
         };
@@ -255,7 +257,8 @@ pub fn delete_local_encrypted_blobs_batch_sync(
                 out.deleted.push(bref.clone());
             }
             Err(err) => {
-                out.failed.push((bref.clone(), err.to_string()));
+                out.failed
+                    .push((bref.clone(), format!("{:#}", anyhow::Error::from(err))));
             }
         }
     });

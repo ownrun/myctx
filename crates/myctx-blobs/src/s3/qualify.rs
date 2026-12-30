@@ -82,8 +82,8 @@ pub async fn run_s3_provider_qualification(
                     .err()
                     .context("qualification: provider ignored If-None-Match: * on existing key!")?;
                 if !dup_err.is_precondition_failed() {
-                    anyhow::bail!(
-                        "qualification: expected 412 PreconditionFailed for If-None-Match: *, got {dup_err}"
+                    return Err(dup_err).context(
+                        "qualification: expected 412 PreconditionFailed for If-None-Match: *",
                     );
                 }
 
@@ -99,8 +99,8 @@ pub async fn run_s3_provider_qualification(
                     .err()
                     .context("qualification: provider ignored stale If-Match on PutObject!")?;
                 if !stale_err.is_precondition_failed() {
-                    anyhow::bail!(
-                        "qualification: expected 412 PreconditionFailed for stale If-Match, got {stale_err}"
+                    return Err(stale_err).context(
+                        "qualification: expected 412 PreconditionFailed for stale If-Match",
                     );
                 }
 
@@ -177,7 +177,7 @@ pub async fn run_s3_provider_qualification(
             .err()
             .context("qualification: provider ignored stale If-Match on GetObject!")?;
         if !get_stale.is_precondition_failed() {
-            anyhow::bail!("qualification: expected 412 for GetObject stale If-Match, got {get_stale}");
+            return Err(get_stale).context("qualification: expected 412 for GetObject stale If-Match");
         }
 
         // 7. GetObject out-of-bounds Range -> 416
@@ -187,7 +187,7 @@ pub async fn run_s3_provider_qualification(
             .err()
             .context("qualification: provider did not return 416 for OOB range!")?;
         if !get_oob.is_range_not_satisfiable() {
-            anyhow::bail!("qualification: expected 416 for OOB range, got {get_oob}");
+            return Err(get_oob).context("qualification: expected 416 for OOB range");
         }
 
         // 8. HeadObject existing & missing
@@ -323,10 +323,10 @@ pub async fn run_s3_provider_qualification(
         if let Some((k, uid)) = open_mpu
             && let Err(err) = client.abort_multipart_upload(&k, &uid).await
         {
-            tracing::warn!(key = %k, upload_id = %uid, error = %err, "failed to abort probe multipart upload");
+            tracing::warn!(key = %k, upload_id = %uid, error = %format!("{:#}", anyhow::Error::from(err)), "failed to abort probe multipart upload");
         }
         if let Err(err) = client.delete_objects(&[cas_key, mpu_key, abort_key]).await {
-            tracing::warn!(error = %err, "failed to delete probe objects");
+            tracing::warn!(error = %format!("{:#}", anyhow::Error::from(err)), "failed to delete probe objects");
         }
     }
 
