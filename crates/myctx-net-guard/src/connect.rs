@@ -2,34 +2,15 @@ use std::io;
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use reqwest::header::HeaderMap;
 use reqwest::redirect::Policy;
-use reqwest::{Client, Url};
+use reqwest::{Client, ClientBuilder, Url};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 
 use crate::resolve::resolve_public_host;
 use crate::{Host, Port, ResolveError};
 
-/// What a plugin can choose for its HTTP client. Redirects and the proxy are not among it.
-pub struct HttpOptions {
-    /// Sent with each request.
-    pub headers: HeaderMap,
-    /// For the lookup, and again for the connection.
-    pub connect_timeout: Duration,
-    /// For a whole request with its answer.
-    pub total_timeout: Duration,
-}
-
-impl Default for HttpOptions {
-    fn default() -> Self {
-        Self {
-            headers: HeaderMap::new(),
-            connect_timeout: Duration::from_secs(10),
-            total_timeout: Duration::from_secs(30),
-        }
-    }
-}
+const LOOKUP_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Messages reach the user, so they never contain the resolved address.
 #[derive(Debug, thiserror::Error)]
@@ -46,8 +27,6 @@ pub enum ConnectError {
         port: Port,
         source: io::Error,
     },
-    #[error("cannot set up the HTTP client")]
-    Client(#[source] reqwest::Error),
 }
 
 impl ConnectError {
@@ -80,13 +59,13 @@ pub async fn connect_tcp(
         })
 }
 
-/// A client for the server of `url`, which a person entered. It follows no
-/// redirects and ignores the proxy of the environment. Use it only for URLs on that server: it does not check others.
-pub async fn http_client(
+/// For a client of the server of `url`, which a person entered. It connects only to the checked addresses, follows no
+/// redirects and ignores the proxy of the environment. The timeouts are defaults that the caller can change. Use the
+/// client only for URLs on that server: it does not check others.
+pub async fn http_client_builder(
     url: &Url,
-    options: HttpOptions,
     allowed_private_hosts: &[Host],
-) -> Result<Client, ConnectError> {
+) -> Result<ClientBuilder, ConnectError> {
     let host: Host = url
         .host_str()
         .and_then(|host| host.parse().ok())
@@ -95,29 +74,22 @@ pub async fn http_client(
         .port_or_known_default()
         .and_then(|port| Port::try_new(port).ok())
         .ok_or(ConnectError::InvalidUrl)?;
-    let addrs =
-        resolve_public_host(&host, port, allowed_private_hosts, options.connect_timeout).await?;
-    pinned_client(&host, &addrs, options).map_err(ConnectError::Client)
+    let addrs = resolve_public_host(&host, port, allowed_private_hosts, LOOKUP_TIMEOUT).await?;
+    Ok(pinned(&host, &addrs))
 }
 
-/// The client connects only to `addrs`, so a later DNS answer cannot lead it elsewhere.
-fn pinned_client(
-    host: &Host,
-    addrs: &[SocketAddr],
-    options: HttpOptions,
-) -> reqwest::Result<Client> {
+/// Only to `addrs`, so a later DNS answer cannot lead the client elsewhere.
+fn pinned(host: &Host, addrs: &[SocketAddr]) -> ClientBuilder {
     let builder = Client::builder()
-        .default_headers(options.headers)
         .redirect(Policy::none())
         .no_proxy()
-        .connect_timeout(options.connect_timeout)
-        .timeout(options.total_timeout);
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(30));
     match host {
         // It needs no lookup.
         Host::Ip(_) => builder,
         Host::Name(name) => builder.resolve_to_addrs(name.as_ref(), addrs),
     }
-    .build()
 }
 
 #[cfg(test)]
@@ -137,7 +109,7 @@ mod tests {
     {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
-        let client = pinned_client(&"server.invalid".parse()?, &[addr], HttpOptions::default())?;
+        let client = pinned(&"server.invalid".parse()?, &[addr]).build()?;
         let request = client
             .get(format!("http://server.invalid:{}/", addr.port()))
             .send();
@@ -162,17 +134,15 @@ mod tests {
     #[case("https://[::1]")]
     #[case("http://127.0.0.1:8000")]
     #[tokio::test]
-    async fn http_client_needs_permission_for_a_private_host(
-        #[case] url: &str,
-    ) -> anyhow::Result<()> {
+    async fn http_needs_permission_for_a_private_host(#[case] url: &str) -> anyhow::Result<()> {
         let url = Url::parse(url)?;
-        let refused = http_client(&url, HttpOptions::default(), &[]).await;
+        let refused = http_client_builder(&url, &[]).await;
         assert!(matches!(
             refused,
             Err(ConnectError::Address(ResolveError::NonPublic(_)))
         ));
         let allowed = [url.host_str().unwrap_or_default().parse()?];
-        http_client(&url, HttpOptions::default(), &allowed).await?;
+        http_client_builder(&url, &allowed).await?.build()?;
         Ok(())
     }
 
@@ -181,8 +151,8 @@ mod tests {
     #[case("http://mail..example")]
     #[case("data:text/plain,a")]
     #[tokio::test]
-    async fn http_client_needs_a_host_and_a_port(#[case] url: &str) -> anyhow::Result<()> {
-        let refused = http_client(&Url::parse(url)?, HttpOptions::default(), &[]).await;
+    async fn http_needs_a_host_and_a_port(#[case] url: &str) -> anyhow::Result<()> {
+        let refused = http_client_builder(&Url::parse(url)?, &[]).await;
         assert!(matches!(refused, Err(ConnectError::InvalidUrl)));
         Ok(())
     }
@@ -192,11 +162,10 @@ mod tests {
     async fn a_plugin_can_set_its_own_timeout() -> anyhow::Result<()> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let url = Url::parse(&format!("http://{}", listener.local_addr()?))?;
-        let options = HttpOptions {
-            total_timeout: Duration::from_millis(50),
-            ..HttpOptions::default()
-        };
-        let client = http_client(&url, options, &["127.0.0.1".parse()?]).await?;
+        let client = http_client_builder(&url, &["127.0.0.1".parse()?])
+            .await?
+            .timeout(Duration::from_millis(50))
+            .build()?;
         let answer = timeout(DEADLINE, client.get(url).send()).await?;
         assert!(answer.is_err_and(|error| error.is_timeout()));
         Ok(())

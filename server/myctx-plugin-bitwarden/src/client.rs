@@ -1,9 +1,7 @@
 //! The connection to the server.
 
-use myctx_net_guard::{Host, HttpOptions, http_client};
-use reqwest::header::{
-    ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, USER_AGENT,
-};
+use myctx_net_guard::{Host, http_client_builder};
+use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use reqwest::{Client, RequestBuilder, Response};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -112,11 +110,11 @@ impl Connection {
         if url.scheme() != "https" && !allowed_private_hosts.contains(&host) {
             return Err(Error::NotHttps);
         }
-        let options = HttpOptions {
-            headers: headers(),
-            ..HttpOptions::default()
-        };
-        let client = http_client(&url, options, allowed_private_hosts).await?;
+        let client = http_client_builder(&url, allowed_private_hosts)
+            .await?
+            .default_headers(headers())
+            .user_agent("myctx")
+            .build()?;
         Ok(Self { server, client })
     }
 
@@ -204,7 +202,6 @@ impl Session {
 fn headers() -> HeaderMap {
     HeaderMap::from_iter([
         (ACCEPT, HeaderValue::from_static("application/json")),
-        (USER_AGENT, HeaderValue::from_static("myctx")),
         (
             HeaderName::from_static("device-type"),
             HeaderValue::from_static(DEVICE_TYPE),

@@ -5,7 +5,7 @@ use std::time::Duration;
 use jiff::Timestamp;
 use jiff::civil::DateTime;
 use jiff::tz::TimeZone;
-use myctx_net_guard::{ConnectError, Host, HttpOptions, http_client};
+use myctx_net_guard::{ConnectError, Host, http_client_builder};
 use myctx_plugin_api::{Content, Draft, DraftFile, DraftMessage, PluginError, Reason};
 use myctx_types::mime::enforce_mime_extension;
 use myctx_types::{
@@ -436,30 +436,27 @@ async fn client_for(
     let url = Url::parse(base_url).map_err(|_not_a_url| {
         PluginError::Invalid("Paperless server URL must be a valid URL.".to_string())
     })?;
-    let options = HttpOptions {
-        total_timeout: PAPERLESS_TOTAL_TIMEOUT,
-        ..HttpOptions::default()
-    };
-    http_client(&url, options, allowed_private_hosts)
+    http_client_builder(&url, allowed_private_hosts)
         .await
-        .map_err(|error| match error {
-            ConnectError::InvalidUrl => {
-                PluginError::Invalid("Paperless server URL has no valid host and port.".into())
-            }
-            ConnectError::Client(error) => {
-                tracing::error!(%error, "failed constructing Paperless HTTP client");
-                PluginError::Other(anyhow::anyhow!(
-                    "Failed initializing Paperless HTTP client."
-                ))
-            }
-            error => {
-                let reason = if error.is_timeout() {
-                    Reason::TimedOut
-                } else {
-                    Reason::Other
-                };
-                PluginError::unavailable(reason, format!("Paperless connection failed: {error}."))
-            }
+        .map_err(|error| {
+            let reason = match error {
+                ConnectError::InvalidUrl => {
+                    return PluginError::Invalid(
+                        "Paperless server URL has no valid host and port.".into(),
+                    );
+                }
+                _ if error.is_timeout() => Reason::TimedOut,
+                _ => Reason::Other,
+            };
+            PluginError::unavailable(reason, format!("Paperless connection failed: {error}."))
+        })?
+        .timeout(PAPERLESS_TOTAL_TIMEOUT)
+        .build()
+        .map_err(|error| {
+            tracing::error!(%error, "failed constructing Paperless HTTP client");
+            PluginError::Other(anyhow::anyhow!(
+                "Failed initializing Paperless HTTP client."
+            ))
         })
 }
 
