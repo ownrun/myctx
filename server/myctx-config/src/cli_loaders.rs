@@ -100,7 +100,7 @@ impl Config {
         R: Fn(&str) -> io::Result<String>,
     {
         let raw: RawFilesOnlyConfig =
-            toml::from_str(toml_str).context("failed to parse [files] in config.toml")?;
+            crate::parse_toml(toml_str).context("failed to parse [files] in config.toml")?;
         let files = resolve_raw_files(raw.files, opts.files_mode)?;
         let store_cfg = files
             .store(store_name)
@@ -175,7 +175,7 @@ impl Config {
     /// Pure/testable strict `[files]`-only loader (no DB, OAuth, S3, or identity secrets required).
     pub fn from_toml_files_only(toml_str: &str) -> Result<FilesConfig> {
         let raw: RawFilesOnlyConfig =
-            toml::from_str(toml_str).context("failed to parse [files] in config.toml")?;
+            crate::parse_toml(toml_str).context("failed to parse [files] in config.toml")?;
         resolve_raw_files(raw.files, FilesValidationMode::Strict)
     }
 
@@ -192,7 +192,7 @@ impl Config {
         store_name: &StoreName,
     ) -> Result<LocalStoreQualifyConfig> {
         let raw: RawFilesOnlyConfig =
-            toml::from_str(toml_str).context("failed to parse [files] in config.toml")?;
+            crate::parse_toml(toml_str).context("failed to parse [files] in config.toml")?;
         let files = resolve_raw_files(raw.files, FilesValidationMode::Bootstrap)?;
         let (blob_dir, is_encrypted) = match files.store(store_name) {
             Some(StoreConfig::LocalPlaintext(local)) => (local.blob_dir.clone(), false),
@@ -430,7 +430,7 @@ impl Config {
         F: Fn(&str) -> Option<String>,
         R: Fn(&str) -> io::Result<String>,
     {
-        let raw: RawConfig = toml::from_str(toml_str).context("failed to parse config.toml")?;
+        let raw: RawConfig = crate::parse_toml(toml_str).context("failed to parse config.toml")?;
         let server = resolve_raw_server(raw.server)?;
         let auth = resolve_raw_auth(raw.auth)?;
         let files = resolve_raw_files(raw.files, FilesValidationMode::Strict)?;

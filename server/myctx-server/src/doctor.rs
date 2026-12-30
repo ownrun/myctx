@@ -618,6 +618,7 @@ mod tests {
     use jsonwebtoken::jwk::{Jwk, PublicKeyUse};
     use jsonwebtoken::{Algorithm, EncodingKey};
     use myctx_config::RuntimeSecrets;
+    use rstest::rstest;
     use secrecy::SecretString;
     use tokio::net::TcpListener;
 
@@ -861,6 +862,43 @@ blob_dir = "{}"
             report.contains("\"mail.example:993\" is not a host"),
             "{report}"
         );
+        Ok(())
+    }
+
+    #[rstest]
+    #[case::unknown_setting("client_secret = \"made-up-secret\"", "client_secret")]
+    #[case::not_the_name_of_a_variable(
+        "client_auth = \"client_secret_basic\"\nclient_secret_env = \"made-up-secret\"",
+        "client_secret_env"
+    )]
+    #[case::password_in_an_origin(
+        "[server.origins]\nadditional = [\"https://ok.example.com\", \"https://alice:made-up-secret@id.example.com/path\"]",
+        "server.origins.additional, entry 2"
+    )]
+    #[case::password_in_a_url(
+        "internal_url = \"https://alice:made-up-secret@id.example.com\"",
+        "internal_url"
+    )]
+    fn the_report_hides_a_secret_in_the_wrong_place(
+        #[case] settings: &str,
+        #[case] named: &str,
+    ) -> anyhow::Result<()> {
+        let secrets = build_test_config(
+            "https://ctx.example.com",
+            "http://127.0.0.1:8085",
+            Path::new("/var/lib/myctx/blobs"),
+            "",
+        )?
+        .secrets;
+        let toml = format!(
+            "[server]\npublic_base_url = \"https://ctx.example.com\"\n[auth.provider]\nissuer = \"https://id.example.com\"\nclient_id = \"myctx-console\"\n{settings}"
+        );
+        let Err(err) = Config::from_toml_and_secrets(&toml, secrets) else {
+            anyhow::bail!("these settings are wrong");
+        };
+        let report = config_not_loaded(&err).format_report();
+        assert!(report.contains(named), "{report}");
+        assert!(!report.contains("made-up-secret"), "{report}");
         Ok(())
     }
 
