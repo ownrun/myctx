@@ -6,14 +6,7 @@
 //! they are dropped. Only [`Secret::expose`] shows what is in them, and nobody wipes a copy that the caller makes of
 //! that.
 //!
-//! Each secret gets a type of its own around one of them, in the crate that it belongs to:
-//!
-//! ```
-//! # use myctx_secret::SecretText;
-//! # use nutype::nutype;
-//! #[nutype(derive(Debug, AsRef))]
-//! pub struct InviteToken(SecretText);
-//! ```
+//! Each secret gets a type of its own around one of them, a `nutype` in the crate that it belongs to.
 
 use std::fmt;
 
@@ -181,7 +174,8 @@ mod tests {
         let bytes = SecretBytes::from(vec![42; 3]);
         let key = SecretKey::<64>::try_from([42; 64].as_slice())?;
         assert_eq!(format!("{bytes:?} {key:?}"), "[REDACTED] [REDACTED]");
-        assert_eq!(bytes.clone().expose(), [42; 3]);
+        assert_eq!(bytes.expose(), [42; 3]);
+        assert_eq!(bytes.clone(), bytes);
         assert_eq!(key.expose(), &[42; 64]);
         Ok(())
     }
