@@ -4,6 +4,7 @@ use leptos::ev;
 use leptos::prelude::*;
 use myctx_markdown::{
     BlockNode, ConsoleLinks, HeadingLevel, InlineNode, Limits, LinkTarget, parse_markdown,
+    plain_text,
 };
 use url::{Origin, Url};
 
@@ -23,6 +24,51 @@ pub(crate) fn read_markdown(text: &str) -> Vec<BlockNode> {
         page: ConsoleRoute::canonicalize_search,
     };
     parse_markdown(text, &console, Limits::default())
+}
+
+/// Reads a text for a place that shows no links.
+pub(crate) fn read_without_links(text: &str) -> Vec<BlockNode> {
+    let console = ConsoleLinks {
+        origin: Origin::new_opaque(),
+        page: |_| None,
+    };
+    parse_markdown(text, &console, Limits::default())
+}
+
+/// The start of a Markdown text as one line, for lists.
+pub(crate) fn preview_line(text: &str) -> String {
+    let shown = blocks_text(&read_without_links(text));
+    shown.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn blocks_text(blocks: &[BlockNode]) -> String {
+    let texts: Vec<String> = blocks
+        .iter()
+        .map(|block| match block {
+            BlockNode::Heading { inlines, .. } | BlockNode::Paragraph(inlines) => {
+                plain_text(inlines, image_text)
+            }
+            BlockNode::Blockquote(inner) => blocks_text(inner),
+            BlockNode::List {
+                start: Some(first),
+                items,
+            } => (*first..)
+                .zip(items)
+                .map(|(number, item)| format!("{number}. {} ", blocks_text(item)))
+                .collect(),
+            BlockNode::List { start: None, items } => {
+                items.iter().map(|item| blocks_text(item) + " ").collect()
+            }
+            BlockNode::Code { code, .. } => code.clone(),
+            BlockNode::Hr => String::new(),
+            BlockNode::Table { headers, rows } => std::iter::once(headers)
+                .chain(rows)
+                .flatten()
+                .map(|cell| plain_text(cell, image_text) + " ")
+                .collect(),
+        })
+        .collect();
+    texts.join(" ")
 }
 
 /// What a reader sees in the place of an image, which the console does not load.
@@ -496,6 +542,27 @@ mod tests {
                     [BlockNode::Paragraph(vec![link])]
                 );
             });
+        Ok(())
+    }
+
+    #[test]
+    fn a_preview_is_one_line_without_formatting() -> anyhow::Result<()> {
+        [
+            ("  plain   text  ", "plain text"),
+            (
+                "## **Policy** [details](https://example.com)\n\n---\n\n`active`",
+                "Policy details active",
+            ),
+            (
+                "# Italy\n| City | Dates |\n|---|---|\n| Rome | Jun 1 |",
+                "Italy City Dates Rome Jun 1",
+            ),
+            ("- a\n- b\n\n3. c\n4. d", "a b 3. c 4. d"),
+            ("> a_b * c | d #1\n\n```sh\n# x\n```", "a_b * c | d #1 # x"),
+            ("![Map](a.png)", "[Image: Map]"),
+        ]
+        .into_iter()
+        .for_each(|(source, line)| assert_eq!(preview_line(source), line, "{source}"));
         Ok(())
     }
 

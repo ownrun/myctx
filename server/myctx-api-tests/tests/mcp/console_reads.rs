@@ -161,7 +161,7 @@ async fn seed_preview_fixtures(env: &TestServer, alice_jwt: &str) -> Result<Prev
         json!({
             "space": "family",
             "title": "Dossier notes",
-            "text": "Bring the dossier and the **important** checklist.",
+            "text": "Bring the dossier and the **important** checklist.\n\n- Keys",
             "reason": "Seed ordinary search hit"
         }),
     )
@@ -411,6 +411,20 @@ async fn verify_preview_overview_documents_and_detail(
         segments.iter().any(|s| s["highlight"] == true),
         "expected at least one highlighted snippet segment, got {segments:?}"
     );
+
+    // Without a search the console gets the Markdown with its lines.
+    let list = alice
+        .get_json("/api/content/records?kind=document&space=family")
+        .await?;
+    let notes = json_arr(&list, "records")?
+        .iter()
+        .find(|i| i["title"] == "Dossier notes")
+        .context("expected the ordinary document in the list")?;
+    assert_eq!(
+        notes["snippet"],
+        "Bring the dossier and the **important** checklist.\n\n- Keys"
+    );
+    assert!(notes["snippet_segments"].is_null());
 
     // Oversized search query (>500 chars) -> 400
     let long_q = "x".repeat(501);

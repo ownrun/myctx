@@ -1,9 +1,10 @@
 use myctx_console_api::Timestamp;
 use myctx_console_api::records::{ContentDocumentDetailResponse, UpdateContentDocumentRequest};
+use myctx_markdown::{BlockNode, plain_text};
 use myctx_types::{AuditReason, DocumentBody, RecordPrefix, RecordTitle, Tag, ValidationError};
 use serde::{Deserialize, Serialize};
 
-use crate::ui::date_text;
+use crate::ui::{date_text, image_text, read_without_links};
 
 /// The prefix and the dates as the fields show them. A date is `2026-12-31`, or empty if there is none.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -599,25 +600,19 @@ fn summarize_body_change(old_body: &str, new_body: &str) -> String {
     let added_slice = &new_lines[prefix..new_lines.len() - suffix];
     let added_count = added_slice.len();
 
-    let extract_heading = |line: &str| -> Option<String> {
-        let hashes = line.bytes().take_while(|&b| b == b'#').count();
-        if !(1..=6).contains(&hashes) {
-            return None;
-        }
-        let rest = &line[hashes..];
-        if !rest.starts_with(' ') && !rest.starts_with('\t') {
-            return None;
-        }
-        let trimmed = rest.trim();
-        (!trimmed.is_empty()).then(|| trimmed.to_string())
+    let headings = |body: &str| -> Vec<String> {
+        read_without_links(body)
+            .iter()
+            .filter_map(|block| match block {
+                BlockNode::Heading { inlines, .. } => Some(plain_text(inlines, image_text)),
+                _ => None,
+            })
+            .filter(|heading| !heading.trim().is_empty())
+            .collect()
     };
-    let old_headings: std::collections::BTreeSet<String> = old_lines
-        .iter()
-        .filter_map(|l| extract_heading(l))
-        .collect();
-    let new_heading = added_slice
-        .iter()
-        .filter_map(|line| extract_heading(line))
+    let old_headings = headings(&old_norm);
+    let new_heading = headings(&new_norm)
+        .into_iter()
         .find(|heading| !old_headings.contains(heading))
         .map(|heading| {
             if heading.chars().count() > 48 {
@@ -1255,6 +1250,12 @@ mod tests {
         assert_eq!(
             summarize_body_change("a", "a\n#nospace\n####### seven\n###   "),
             "Updated body (+3 lines)"
+        );
+
+        // A comment in code is no heading, and the reason has no formatting.
+        assert_eq!(
+            summarize_body_change("a", "a\n```\n# comment\n```\n# **Next** `step`"),
+            "Updated body (+4 lines; added \"Next step\")"
         );
     }
 

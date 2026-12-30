@@ -432,7 +432,7 @@ async fn load_page(tx: &mut UserTx, plan: &Plan) -> Result<RecordPage, ServiceEr
         ($order:literal) => {
             concat!(
                 "SELECT i.id, i.kind, i.space, i.prefix, i.title,
-                   (SELECT left(regexp_replace(left(t.body, 1000), E'[\\r\\n\\t ]+', ' ', 'g'), 240)
+                   (SELECT left(regexp_replace(left(t.body, 1000), E'[\\t ]+', ' ', 'g'), 240)
                     FROM context.record_texts t WHERE t.record_id = i.id AND NOT i.sensitive) AS snippet,
                    i.tags, context.record_key(i.id, i.space, i.external_key) AS external_key, i.starts_on, i.ends_on,
                    floor(extract(epoch FROM (i.ends_on - now())) / 86400)::integer AS days_left,

@@ -10,8 +10,8 @@ use crate::api::transfers::build_file_download_url;
 use crate::components::RouteLink;
 use crate::routes::{ConsoleRoute, FlashMessage, ListFilter};
 use crate::ui::{
-    Icon, IconName, IconSize, PreviewTarget, QuietCheckbox, clean_browse_snippet, format_bytes,
-    format_file_type_label, format_place, format_relative_past_ts, format_ts_iso,
+    Icon, IconName, IconSize, PreviewTarget, QuietCheckbox, format_bytes, format_file_type_label,
+    format_place, format_relative_past_ts, format_ts_iso, preview_line,
 };
 
 /// What a click in a row does.
@@ -240,7 +240,7 @@ fn RecordRow(
             .into_any(),
         )
     } else if !doc.snippet.trim().is_empty() {
-        let cleaned = clean_browse_snippet(&doc.snippet);
+        let cleaned = preview_line(&doc.snippet);
         Some(view! { <span class="doc-row-snippet">{cleaned}</span> }.into_any())
     } else {
         None
