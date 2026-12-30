@@ -8,10 +8,8 @@ use myctx_config::stores::registry_options;
 use myctx_config::{Config, StoreConfig};
 use myctx_types::{BlobPutResult, BlobRef, StoreName};
 use serde::Serialize;
-use sha2::{Digest as _, Sha256};
 use sqlx::PgPool;
 use subtle::ConstantTimeEq as _;
-use tokio::io::AsyncReadExt as _;
 
 use crate::database::{DatabaseUrlArg, connect_same_version, resolve_owner_database_url};
 use crate::owner::{assert_owner, begin_owner_tx};
@@ -244,37 +242,15 @@ async fn verify_destination_blob(registry: &StoreRegistry, put: &BlobPutResult) 
                         put.blob_ref
                     )
                 })?;
-            let mut hasher = Sha256::new();
-            let mut buf = vec![0u8; 64 * 1024];
-            let mut total_read = 0u64;
-            loop {
-                let n = stream.reader.read(&mut buf).await.with_context(|| {
+            // Reading all of it checks its size and SHA-256.
+            tokio::io::copy(&mut stream.reader, &mut tokio::io::sink())
+                .await
+                .with_context(|| {
                     format!(
                         "local readback read failed for newly migrated blob {}",
                         put.blob_ref
                     )
                 })?;
-                if n == 0 {
-                    break;
-                }
-                hasher.update(&buf[..n]);
-                total_read = total_read.saturating_add(n as u64);
-            }
-            if total_read != put.size_bytes {
-                anyhow::bail!(
-                    "local readback length mismatch for {}: read {total_read} B, expected {} B",
-                    put.blob_ref,
-                    put.size_bytes
-                );
-            }
-            let readback_hex = hex::encode(hasher.finalize());
-            if !bool::from(readback_hex.as_bytes().ct_eq(put.sha256_hex.as_bytes())) {
-                anyhow::bail!(
-                    "local readback SHA-256 mismatch for {}: got {readback_hex}, expected {}",
-                    put.blob_ref,
-                    put.sha256_hex
-                );
-            }
         }
     }
     Ok(())

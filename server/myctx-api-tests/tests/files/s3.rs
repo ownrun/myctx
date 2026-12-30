@@ -918,11 +918,13 @@ recipients = [{recipients_toml}]
         S3EncryptedBlobStore::open(store_name.clone(), options_v2.clone(), creds_v2, &keys2)
             .await?;
     let mut reopened_stream = s3_store_v2
-        .open_verified_full(
+        .open_range(
             &BlobRef::StoreV1 {
                 store: store_name.clone(),
                 blob_id: large_blob_id,
             },
+            0,
+            None,
             Some(large_len as u64),
             Some(&large_checksum),
         )

@@ -163,7 +163,7 @@ works once. Process the body as it arrives. Its result has no checksum.
 | What about sensitive files? | Mark them as protected. An agent then needs approval, each link works once and the read is recorded. |
 | Is a resumed file verified? | Encrypted stores authenticate every record sent. The server checks the whole file's SHA-256 only when one request reads all of it. A program must check the file it assembled. |
 
-The plaintext local store verifies neither kind of download. Use an
+The unencrypted local store checks only a request that reads all of a file. Use an
 [encrypted store](../operations/storage.md) for sensitive files.
 
 [RFC 6750](https://www.rfc-editor.org/rfc/rfc6750#section-5.3) asks for the same

@@ -346,12 +346,19 @@ impl LocalEncryptedBlobStore {
             let (mut file, st) = match jj_dir.open_regular_file_readonly(&blob_name) {
                 Ok(Some(v)) => v,
                 Ok(None) => return Err(BlobError::NotFound("Blob not found.".to_string())),
-                Err(e) if e.kind() == ErrorKind::PermissionDenied => {
+                // Without an error number it comes from our own check for a regular file.
+                Err(e)
+                    if e.kind() == ErrorKind::PermissionDenied && e.raw_os_error().is_none() =>
+                {
                     return Err(BlobError::Forbidden(
                         "Invalid blob storage entry.".to_string(),
                     ));
                 }
-                Err(e) => return Err(BlobError::Io(e)),
+                Err(e) => {
+                    return Err(anyhow::Error::from(e)
+                        .context(format!("cannot open blob {blob_id} of store {store_name}"))
+                        .into());
+                }
             };
 
             let total_ct_len = u64::try_from(st.st_size).map_err(|_out_of_range| {

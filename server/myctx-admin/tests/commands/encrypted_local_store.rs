@@ -812,8 +812,10 @@ async fn phase_gc_marker_name_mismatch_guard(
     // Confirm the unreferenced blob was untouched by the refused GC attempt.
     let mut untouched = ctx
         .local_enc_store
-        .open_verified_full(
+        .open_range(
             &orphan_for_mismatch.blob_ref,
+            0,
+            None,
             Some(orphan_for_mismatch.size_bytes),
             Some(&orphan_for_mismatch.sha256_hex),
         )

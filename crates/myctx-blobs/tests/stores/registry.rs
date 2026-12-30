@@ -226,3 +226,42 @@ async fn stores_that_do_not_fit_together_are_not_opened() -> Result<()> {
     ));
     Ok(())
 }
+
+#[tokio::test]
+async fn a_damaged_file_of_an_unencrypted_store_is_never_read_in_full() -> Result<()> {
+    let dir = TestTempDir::uncreated("registry-damaged");
+    let name = StoreName::try_new("local")?;
+    let options = StoreOptions::LocalPlaintext {
+        blob_dir: dir.path().to_path_buf(),
+    };
+    let registry = StoreRegistry::open(name.clone(), BTreeMap::from([(name, options)])).await?;
+    let contents = b"original contents";
+    let put = registry
+        .put(Box::pin(Cursor::new(contents.to_vec())), 1024)
+        .await?;
+    let sha256 = put.sha256_hex.as_str();
+    let path = dir
+        .path()
+        .join("sha256")
+        .join(&sha256[..2])
+        .join(&sha256[2..4])
+        .join(sha256);
+    let read = async |start, end| -> Result<Vec<u8>> {
+        let mut stream = registry
+            .open_range(&put.blob_ref, start, end, None, Some(sha256))
+            .await?;
+        let mut out = Vec::new();
+        stream.reader.read_to_end(&mut out).await?;
+        Ok(out)
+    };
+    assert_eq!(read(0, None).await?, contents);
+    assert_eq!(read(0, Some(16)).await?, contents);
+
+    fs::write(&path, b"0riginal contents")?;
+    assert!(read(0, None).await.is_err());
+    assert!(read(0, Some(16)).await.is_err());
+    // A part has no checksum of its own.
+    assert_eq!(read(0, Some(3)).await?, b"0rig");
+    assert_eq!(read(9, None).await?, b"contents");
+    Ok(())
+}
