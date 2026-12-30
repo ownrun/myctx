@@ -161,7 +161,6 @@ impl PluginSyncEngine {
                     prefix,
                     staged,
                     link,
-                    imported_twice: items.imported_twice(),
                 };
                 let keys = self.pools.keys().clone();
                 self.pools
@@ -669,8 +668,13 @@ struct NewDocument {
     prefix: RecordPrefix,
     staged: StagedDraft,
     link: Option<ImportLink>,
-    /// What a person hears if another import was faster, but its document cannot be used.
-    imported_twice: &'static str,
+}
+
+/// Another import was faster, but its document cannot be used.
+fn imported_twice(label: &str) -> ServiceError {
+    ServiceError::Conflict(format!(
+        "Another import just saved this {label}. Try again."
+    ))
 }
 
 /// Use a document that another import saved since the preflight. Nobody compared the messages of a conversation with
@@ -680,10 +684,9 @@ async fn use_existing(
     existing: SavedImport,
     staged: StagedDraft,
     link: Option<ImportLink>,
-    imported_twice: &str,
 ) -> Result<ImportOutcome, ServiceError> {
     if staged.is_conversation && !existing.archived {
-        return Err(ServiceError::Conflict(imported_twice.to_owned()));
+        return Err(imported_twice(staged.label));
     }
     let outcome = if existing.archived {
         ImportEmailStatus::ArchivedSkip
@@ -725,20 +728,17 @@ async fn insert_document_in_tx(
         prefix,
         staged,
         link,
-        imported_twice,
     } = new;
     add_file_contents(tx, &staged.files).await?;
     // Look again in all spaces, because another import may have been faster.
     if let Some(existing) = find_import(tx, &staged.external_key).await? {
-        return use_existing(tx, existing, staged, link, imported_twice).await;
+        return use_existing(tx, existing, staged, link).await;
     }
     let Some(document_id) = add_import(tx, &staged.document(&space, &prefix)).await? else {
         // Another import or the sync was faster. Use its document.
         return match find_import(tx, &staged.external_key).await? {
-            Some(existing) if !existing.archived => {
-                use_existing(tx, existing, staged, link, imported_twice).await
-            }
-            _ => Err(ServiceError::Conflict(imported_twice.to_string())),
+            Some(existing) if !existing.archived => use_existing(tx, existing, staged, link).await,
+            _ => Err(imported_twice(staged.label)),
         };
     };
     save_files_and_link(
@@ -1001,7 +1001,6 @@ mod tests {
                     not_allowed: Vec::new(),
                 },
                 link: None,
-                imported_twice: "Try again.",
             });
 
             let timeout = Duration::from_secs(30);
@@ -1049,7 +1048,7 @@ mod tests {
             let again = insert_document_in_tx(&mut begin(dad).await?, mail(false, again_scan)?, Keys::default()).await?;
             assert_eq!(again.outcome, ImportEmailStatus::Existing);
             let replies = insert_document_in_tx(&mut begin(dad).await?, mail(true, reply_scan)?, Keys::default()).await;
-            assert!(matches!(replies, Err(ServiceError::Conflict(text)) if text == "Try again."));
+            assert!(matches!(replies, Err(ServiceError::Conflict(text)) if text == "Another import just saved this email. Try again."));
             Ok(())
         })
         .await

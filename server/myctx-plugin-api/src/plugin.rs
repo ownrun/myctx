@@ -62,9 +62,6 @@ pub trait Items: Send + Sync {
     /// The first words of its import keys. The ID of the connection follows after a colon.
     fn key_prefixes(&self) -> &'static [&'static str];
 
-    /// What somebody hears if two imports of the same item met.
-    fn imported_twice(&self) -> &'static str;
-
     /// Whether a list can be limited to a folder, a sender and dates.
     fn can_filter(&self) -> bool {
         false
