@@ -6,13 +6,15 @@
 //! into plain values, so reading a strange email cannot load anything.
 //!
 //! Strangers write emails, so nothing here is checked: anybody can write any sender, and the type and name of an
-//! attachment can be wrong. Texts can have characters that nobody sees, so use [`visible`] before somebody reads them.
-//! Only an [`Address`] does that itself when it is written. The caller decides which attachments it takes, and how large
+//! attachment can be wrong. A subject or name can have characters that nobody sees, so use [`visible`] before somebody
+//! reads it. An [`Address`] does that itself when it is written, and so does [`Email::text`]. The caller decides which attachments it takes, and how large
 //! they may be.
 
 mod headers;
 mod html;
 mod message;
+mod seen;
+mod style;
 mod visible;
 
 pub use headers::{Address, Headers, MessageId, MessageIdError};
