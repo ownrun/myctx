@@ -2,6 +2,8 @@ use std::io;
 use std::net::SocketAddr;
 use std::time::Duration;
 
+use futures_util::StreamExt as _;
+use futures_util::stream::FuturesUnordered;
 use reqwest::redirect::Policy;
 use reqwest::{Client, ClientBuilder, Url};
 use tokio::net::TcpStream;
@@ -11,6 +13,8 @@ use crate::resolve::resolve_allowed;
 use crate::{Host, HostName, Port};
 
 const LOOKUP_TIMEOUT: Duration = Duration::from_secs(10);
+/// As in the HTTP client.
+const NEXT_ADDRESS_AFTER: Duration = Duration::from_millis(300);
 
 /// Messages reach the user, so they never contain the resolved address. They name the host for whoever reads the log.
 #[derive(Debug, thiserror::Error)]
@@ -43,7 +47,7 @@ pub async fn connect_tcp(
 ) -> Result<TcpStream, ConnectError> {
     timeout(time_limit, async {
         let addrs = resolve_allowed(host, port, allowed_private_hosts).await?;
-        TcpStream::connect(&addrs[..])
+        first_to_connect(addrs, TcpStream::connect)
             .await
             .map_err(|source| ConnectError::Tcp {
                 host: host.clone(),
@@ -53,6 +57,30 @@ pub async fn connect_tcp(
     })
     .await
     .map_err(|_elapsed| ConnectError::TimedOut(host.clone()))?
+}
+
+/// The next address starts when one fails, or after a moment without an answer, so that one that never answers does not
+/// use up all the time. If all fail, the error is the last one.
+async fn first_to_connect<T, F>(
+    addrs: Vec<SocketAddr>,
+    connect: impl Fn(SocketAddr) -> F,
+) -> io::Result<T>
+where
+    F: Future<Output = io::Result<T>>,
+{
+    let mut waiting = addrs.into_iter();
+    let mut attempts = FuturesUnordered::new();
+    let mut failed = io::ErrorKind::AddrNotAvailable.into();
+    loop {
+        attempts.extend(waiting.next().map(&connect));
+        // This only stops the waiting. The attempts go on, and the caller limits the whole time.
+        match timeout(NEXT_ADDRESS_AFTER, attempts.next()).await {
+            Ok(Some(Ok(connected))) => return Ok(connected),
+            Ok(Some(Err(error))) => failed = error,
+            Ok(None) => return Err(failed),
+            Err(_elapsed) => {}
+        }
+    }
 }
 
 /// For a client of the server of `url`, which a person entered. It connects only to the checked addresses, follows no
@@ -185,6 +213,49 @@ mod tests {
         let answer = timeout(TIME_LIMIT, client.get(url).send()).await?;
         assert!(answer.is_err_and(|error| error.is_timeout()));
         Ok(())
+    }
+
+    /// Address 0 never answers, 1 and 3 connect, 2 refuses, and 4 is unreachable.
+    #[rstest]
+    #[case::first_never_answers(&[0, 1], Ok(1), 1)]
+    #[case::two_never_answer(&[0, 0, 1], Ok(1), 2)]
+    #[case::first_fails(&[2, 1], Ok(1), 0)]
+    #[case::second_fails(&[0, 2, 1], Ok(1), 1)]
+    #[case::first_wins(&[1, 3], Ok(1), 0)]
+    #[case::all_fail(&[2, 4], Err(io::ErrorKind::HostUnreachable), 0)]
+    #[case::none(&[], Err(io::ErrorKind::AddrNotAvailable), 0)]
+    #[tokio::test(start_paused = true)]
+    async fn the_next_address_gets_its_turn(
+        #[case] addrs: &[u8],
+        #[case] expected: Result<u8, io::ErrorKind>,
+        #[case] waits: u32,
+    ) {
+        let addrs = addrs.iter().map(|&n| ([192, 0, 2, n], 993).into());
+        let start = tokio::time::Instant::now();
+        let connected = first_to_connect(addrs.collect(), |addr: SocketAddr| async move {
+            match addr.to_string().as_str() {
+                "192.0.2.0:993" => std::future::pending().await,
+                "192.0.2.1:993" => Ok(1),
+                "192.0.2.2:993" => Err(io::ErrorKind::ConnectionRefused.into()),
+                "192.0.2.4:993" => Err(io::ErrorKind::HostUnreachable.into()),
+                _ => Ok(3),
+            }
+        })
+        .await;
+        assert_eq!(connected.map_err(|error| error.kind()), expected);
+        assert_eq!(
+            start.elapsed().as_millis() / NEXT_ADDRESS_AFTER.as_millis(),
+            waits.into()
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_time_limit_ends_the_wait_for_silent_addresses() {
+        let addrs = vec![([192, 0, 2, 0], 993).into(); 3];
+        let start = tokio::time::Instant::now();
+        let connecting = first_to_connect(addrs, |_| std::future::pending::<io::Result<()>>());
+        assert!(timeout(TIME_LIMIT, connecting).await.is_err());
+        assert_eq!(start.elapsed().as_secs(), TIME_LIMIT.as_secs());
     }
 
     #[tokio::test]
