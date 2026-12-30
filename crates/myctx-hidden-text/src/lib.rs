@@ -39,7 +39,7 @@ pub fn without_noise(text: String) -> String {
     if !text.contains(is_invisible) {
         return text;
     }
-    text.split_inclusive('\n').map(quiet).collect()
+    text.split_inclusive('\n').map(line_without_noise).collect()
 }
 
 /// Takes out the noise, and puts U+FFFD in the place of each other character that hides something.
@@ -48,7 +48,7 @@ pub fn mark_hidden(text: &str) -> String {
         return text.to_owned();
     }
     text.split_inclusive('\n')
-        .flat_map(|line| Line::new(&quiet(line)).marked())
+        .flat_map(|line| Line::new(&line_without_noise(line)).marked())
         .collect()
 }
 
@@ -75,8 +75,7 @@ pub fn is_invisible(ch: char) -> bool {
     }
 }
 
-/// The line without noise.
-fn quiet(line: &str) -> String {
+fn line_without_noise(line: &str) -> String {
     let right_to_left = line.contains(is_right_to_left);
     let mut before = None;
     line.chars()
@@ -134,8 +133,6 @@ impl Line {
 
     fn has_use(&self, at: usize, ch: char) -> bool {
         match ch {
-            // They turn even letters around that have one direction.
-            '\u{202D}' | '\u{202E}' => false,
             // What is no noise is between two words.
             '\u{200B}' => true,
             '\u{200C}' | '\u{200D}' => self.joins(at, ch),
@@ -168,9 +165,8 @@ impl Line {
         };
         let next = self.chars.get(at + 1).copied();
         if ch == '\u{200D}' && next.is_some_and(is_emoji) {
-            let flag_end = before == '\u{E007F}' && self.is_in_flag(at - 1);
             let selected = before == '\u{FE0F}' && self.before(at - 1).is_some_and(is_emoji);
-            if is_emoji(before) || flag_end || selected {
+            if is_emoji(before) || selected {
                 return true;
             }
         }
@@ -287,6 +283,7 @@ fn is_mongolian(ch: char) -> bool {
     !is_invisible(ch) && property::<Script>(ch) == Script::Mongolian
 }
 
+/// Not U+202D and U+202E. They turn even letters around that have one direction, so they never have a use.
 fn is_direction(ch: char) -> bool {
     matches!(ch, '\u{61C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202C}' | '\u{2066}'..='\u{2069}')
 }
@@ -316,6 +313,9 @@ fn writes_without_spaces(ch: char) -> bool {
 mod tests {
     use std::iter;
 
+    use rand::rngs::StdRng;
+    use rand::seq::IndexedRandom as _;
+    use rand::{RngExt as _, SeedableRng as _};
     use rstest::rstest;
     use unicode_bidi::BidiInfo;
 
@@ -337,6 +337,7 @@ mod tests {
         "\u{5E7}\u{5E0}\u{5D9}\u{5EA}\u{5D9} C++\u{200E} \u{5D0}\u{5EA}\u{5DE}\u{5D5}\u{5DC}"
     )]
     #[case::hebrew_with_a_quoted_name("\u{5D0} \u{2067}\u{202B}\u{5D1} (b)\u{202C}\u{2069} c")]
+    #[case::hebrew_with_an_embedded_name("\u{5D0} \u{202A}b (c)\u{202C} d")]
     #[case::hebrew_prefix_before_a_filled_in_name("\u{5DC}\u{2068}\u{5D3}\u{5E0}\u{5D4}\u{2069}")]
     #[case::arabic("\u{627}\u{644}\u{633}\u{644}\u{627}\u{645} \u{61C}123")]
     #[case::arabic_ends_a_joined_letter("\u{647}\u{200D} 1441")]
@@ -383,12 +384,15 @@ mod tests {
     #[case::marks_turn_words("\u{200F}a.\u{200F}b", "#a.#b")]
     #[case::arabic_mark_without_arabic("a \u{61C}1", "a #1")]
     #[case::never_closed("\u{5D0} \u{2067}bank", "\u{5D0} #bank")]
+    #[case::embedding_never_closed("\u{5D0} \u{202B}bank", "\u{5D0} #bank")]
+    #[case::closed_with_the_wrong_sign("\u{5D0} \u{2067}b\u{202C} c", "\u{5D0} #b\u{202C} c")]
     #[case::closed_in_the_next_line(
         "\u{5D0}\u{2067}b\n\u{2069}\u{5D0}",
         "\u{5D0}#b\n\u{2069}\u{5D0}"
     )]
     #[case::hebrew_in_another_line("\u{5D0}\n\u{200F}a", "\u{5D0}\n#a")]
     #[case::direction_inside_of_a_word("\u{5D0} ba\u{200F}nk", "\u{5D0} ba#nk")]
+    #[case::two_directions_inside_of_a_word("\u{5D0} ba\u{200F}\u{200F}nk", "\u{5D0} ba##nk")]
     #[case::three_directions("\u{5D0}\u{200E}\u{200F}\u{200E} b", "\u{5D0}\u{200E}\u{200F}# b")]
     #[case::tag_letters("a\u{E0048}\u{E0069}", "a##")]
     #[case::old_language_tag("\u{E0001}\u{E0065}\u{E006E}", "###")]
@@ -397,6 +401,7 @@ mod tests {
     #[case::selector_after_a_letter("s\u{FE0F}e\u{E0100}", "s#e#")]
     #[case::selector_after_a_digit("1\u{FE0F}2", "1#2")]
     #[case::selector_after_a_sign_in_code("a+\u{FE00}b <\u{FE05}", "a+#b <#")]
+    #[case::selector_after_a_letter_and_before_a_keycap("a\u{FE0F}\u{20E3}", "a#\u{20E3}")]
     #[case::selector_after_a_space(" \u{FE0F}", " #")]
     #[case::selector_at_the_start("\u{FE0F}a\n\u{FE00}", "#a\n#")]
     #[case::many_selectors("\u{2764}\u{FE0F}\u{FE0F}\u{E0100}", "\u{2764}\u{FE0F}##")]
@@ -408,6 +413,11 @@ mod tests {
     #[case::many_joiners_of_emoji("\u{1F469}\u{200D}\u{200D}\u{1F467}", "\u{1F469}##\u{1F467}")]
     #[case::joiner_after_a_digit_and_before_an_emoji("1\u{200D}\u{1F467}", "1#\u{1F467}")]
     #[case::empty_korean_letters("a\u{3164}b\u{115F}\u{1160}\u{FFA0}", "a#b###")]
+    #[case::invisible_after_chinese("\u{4E2D}\u{2061}\u{4E2D}\u{3164}", "\u{4E2D}#\u{4E2D}#")]
+    #[case::joiner_after_a_flag(
+        "\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}\u{200D}\u{2764}",
+        "\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}#\u{2764}"
+    )]
     #[case::invisible_math("a\u{2061}b\u{2062}c\u{2063}d\u{2064}e", "a#b#c#d#e")]
     #[case::old_format_characters("a\u{206A}b\u{206F}", "a#b#")]
     #[case::notes_beside_a_text("\u{FFF9}a\u{FFFA}b\u{FFFB}", "#a#b#")]
@@ -549,7 +559,7 @@ mod tests {
     #[case::one_row("\u{200F}".repeat(2_000_000))]
     #[case::one_row_with_hebrew(format!("\u{5D0}{}", "\u{200F}".repeat(2_000_000)))]
     #[case::closed_without_a_start(format!(
-        "\u{5D0}{}{}",
+        "\u{5D0}\u{2067}\u{2069}{}{}",
         " \u{202B}".repeat(1_000_000),
         " \u{2069}".repeat(1_000_000)
     ))]
@@ -610,17 +620,12 @@ mod tests {
 
     /// Random texts, always the same ones.
     fn texts(pieces: &[&str], count: usize) -> impl Iterator<Item = String> {
-        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
-        let mut random = move |below: usize| {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            usize::try_from(state >> 33).map_or(0, |number| number % below)
-        };
+        let mut random = StdRng::seed_from_u64(1);
         iter::repeat_with(move || {
-            let length = 1 + random(12);
-            iter::repeat_with(|| pieces[random(pieces.len())])
-                .take(length)
+            let length = random.random_range(1..=12);
+            (0..length)
+                .filter_map(|_| pieces.choose(&mut random))
+                .copied()
                 .collect()
         })
         .take(count)

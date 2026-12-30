@@ -3,11 +3,10 @@ use std::iter::{self, Peekable};
 use std::ops::Range;
 
 use myctx_hidden_text::mark_hidden;
-use pulldown_cmark::{
-    CodeBlockKind, Event, HeadingLevel, LinkType, OffsetIter, Options, Parser, Tag,
-};
+use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, LinkType, OffsetIter, Tag};
 
-use crate::links::{ConsoleLinks, LinkTarget, address_beside, allowed_target, label_misleads};
+use crate::events::events;
+use crate::links::{ConsoleLinks, LinkTarget};
 use crate::parts::{BlockNode, InlineNode, plain_text};
 use crate::web_addresses::bracket_web_addresses;
 
@@ -23,8 +22,6 @@ const MAX_DATA_CHARS: usize = 100;
 /// How many lines a block with a link can have, because the parser is slow for a link title over very
 /// many lines. A block is all between two empty lines.
 const MAX_LINES_WITH_LINK: usize = 5_000;
-
-pub(crate) const OPTIONS: Options = Options::ENABLE_TABLES.union(Options::ENABLE_STRIKETHROUGH);
 
 /// Reads a Markdown text into parts that are safe to show. HTML in it stays text, images become
 /// text, and a link that is not allowed leaves only its label and address. A link whose label shows
@@ -42,9 +39,7 @@ pub fn parse_markdown(text: &str, console: &ConsoleLinks) -> Vec<BlockNode> {
     let text = bracket_web_addresses(&text);
     let mut reader = Reader {
         text: &text,
-        events: Parser::new_ext(&text, OPTIONS)
-            .into_offset_iter()
-            .peekable(),
+        events: events(&text).peekable(),
         console,
         used_slugs: HashMap::new(),
         shown: 0,
@@ -315,12 +310,12 @@ impl Reader<'_> {
             }];
             shown.clone_from(&address);
         }
-        match allowed_target(&address, self.console) {
-            Some(target) if shown != address && label_misleads(&shown, &target, self.console) => {
+        match LinkTarget::allowed(&address, self.console) {
+            Some(target) if shown != address && target.is_contradicted_by(&shown, self.console) => {
                 None
             }
             Some(target) => {
-                let place = address_beside(&shown, &target);
+                let place = target.address_beside(&shown);
                 let link = InlineNode::Link {
                     target,
                     children: without_links(label),
@@ -403,15 +398,9 @@ fn without_links(nodes: Vec<InlineNode>) -> Vec<InlineNode> {
 fn inner_addresses(nodes: &[InlineNode]) -> impl Iterator<Item = InlineNode> {
     nodes.iter().flat_map(|node| match node {
         InlineNode::Address { .. } => vec![node.clone()],
-        InlineNode::Link { target, children } => {
-            let address = match target {
-                LinkTarget::Page(href) => href.clone(),
-                LinkTarget::External(url) => url.to_string(),
-            };
-            inner_addresses(children)
-                .chain(iter::once(whole_address(address)))
-                .collect()
-        }
+        InlineNode::Link { target, children } => inner_addresses(children)
+            .chain(iter::once(whole_address(target.address().to_string())))
+            .collect(),
         InlineNode::Strong(children) | InlineNode::Em(children) | InlineNode::Strike(children) => {
             inner_addresses(children).collect()
         }

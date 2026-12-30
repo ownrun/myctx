@@ -5,13 +5,14 @@
 //! `pulldown-cmark` reads Markdown, and this crate decides what of it may be shown. It gives plain parts, which
 //! the console draws without inserting HTML.
 //!
-//! - **The console must** pass in its own address and a function that knows its pages. For a text that is not
-//!   Markdown, such as a title, it must call `mark_hidden` of `myctx-hidden-text`.
+//! - **The console must** pass in its own address and a function that knows its pages, and show each
+//!   [`InlineNode::Address`].
 //! - **The crate promises** that only allowed addresses are links, that the website of each link shows, and that
 //!   a person sees where a text hides something.
 
 #![warn(unreachable_pub)]
 
+mod events;
 mod links;
 mod markdown;
 mod parts;

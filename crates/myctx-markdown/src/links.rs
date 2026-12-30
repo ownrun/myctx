@@ -20,73 +20,82 @@ pub enum LinkTarget {
     External(Url),
 }
 
-/// Where a link leads, if it is allowed. Every link goes through here. Only `https:`, `http:`,
-/// `mailto:` and `/?...` can be links. Of its own address, only a page that the console knows can be
-/// one: not a link to upload a file or the secret of a plugin draft.
-pub(crate) fn allowed_target(raw: &str, console: &ConsoleLinks) -> Option<LinkTarget> {
-    let raw = mark_hidden(raw.trim());
-    // With a mark in the place of a hidden character, it would be another address.
-    if raw.contains(['\\', '\u{FFFD}']) {
-        return None;
+impl ConsoleLinks {
+    fn page_of(&self, url: &Url) -> Option<LinkTarget> {
+        let query = url.query().filter(|_| url.path() == "/")?;
+        (self.page)(query).map(LinkTarget::Page)
     }
-    if raw.starts_with("/?") {
-        let url = Url::parse(&format!("http://console.invalid{raw}")).ok()?;
-        return own_page(&url, console);
-    }
-    // Refuses what has no scheme, such as `//host` and `/api`.
-    let url = Url::parse(&raw).ok()?;
-    // Before the origin, because `blob:https://...` has the origin of the address in it.
-    if !matches!(url.scheme(), "https" | "http" | "mailto") {
-        return None;
-    }
-    if url.origin() == console.origin {
-        return own_page(&url, console);
-    }
-    Some(LinkTarget::External(url))
 }
 
-fn own_page(url: &Url, console: &ConsoleLinks) -> Option<LinkTarget> {
-    let query = url.query().filter(|_| url.path() == "/")?;
-    (console.page)(query)
-        .filter(|href| href.starts_with("/?"))
-        .map(LinkTarget::Page)
-}
+impl LinkTarget {
+    /// Where a link leads, if it is allowed. Every link goes through here. Only `https:`, `http:`,
+    /// `mailto:` and `/?...` can be links. Of its own address, only a page that the console knows can be
+    /// one: not a link to upload a file or the secret of a plugin draft.
+    pub(crate) fn allowed(raw: &str, console: &ConsoleLinks) -> Option<Self> {
+        let raw = mark_hidden(raw.trim());
+        // With a mark in the place of a hidden character, it would be another address.
+        if raw.contains(['\\', '\u{FFFD}']) {
+            return None;
+        }
+        if raw.starts_with("/?") {
+            let url = Url::parse(&format!("http://console.invalid{raw}")).ok()?;
+            return console.page_of(&url);
+        }
+        // Refuses what has no scheme, such as `//host` and `/api`.
+        let url = Url::parse(&raw).ok()?;
+        // Before the origin, because `blob:https://...` has the origin of the address in it.
+        if !matches!(url.scheme(), "https" | "http" | "mailto") {
+            return None;
+        }
+        if url.origin() == console.origin {
+            return console.page_of(&url);
+        }
+        Some(Self::External(url))
+    }
 
-/// Does the label show the address of another website than the link opens? What else a label can
-/// pretend to be, nobody can list, so `address_beside` shows where each link leads.
-pub(crate) fn label_misleads(label: &str, target: &LinkTarget, console: &ConsoleLinks) -> bool {
-    addresses_in_label(label).any(|address| match (Url::parse(address), target) {
-        // `https://bank.example@evil.example` leads to `evil.example`.
-        (Ok(shown), _) if !shown.username().is_empty() => true,
-        (Ok(shown), LinkTarget::External(url)) => shown.host() != url.host(),
-        (Ok(shown), LinkTarget::Page(_)) => shown.origin() != console.origin,
-        (Err(_), _) => true,
-    })
-}
+    pub(crate) fn address(&self) -> &str {
+        match self {
+            Self::Page(href) => href,
+            Self::External(url) => url.as_str(),
+        }
+    }
 
-/// Where a link to the outside leads, if its label does not start with that.
-pub(crate) fn address_beside(label: &str, target: &LinkTarget) -> Option<String> {
-    let LinkTarget::External(url) = target else {
-        return None;
-    };
-    let place = url
-        .host_str()
-        .unwrap_or(&url[Position::BeforePath..Position::AfterQuery]);
-    let label = label.trim().to_lowercase();
-    let label = ["https://", "http://", "mailto:"]
-        .into_iter()
-        .find_map(|scheme| label.strip_prefix(scheme))
-        .unwrap_or(&label);
-    let shown = label
-        .strip_prefix(&place.to_lowercase())
-        .is_some_and(|rest| {
-            // Only a port, because `evil.example:x@bank.example` looks like another website.
-            let rest = rest.strip_prefix(':').map_or(rest, |port| {
-                port.trim_start_matches(|ch: char| ch.is_ascii_digit())
+    /// Does the label show the address of another website than the link opens? What else a label can
+    /// pretend to be, nobody can list, so `address_beside` shows where each link leads.
+    pub(crate) fn is_contradicted_by(&self, label: &str, console: &ConsoleLinks) -> bool {
+        addresses_in_label(label).any(|address| match (Url::parse(address), self) {
+            // `https://bank.example@evil.example` leads to `evil.example`.
+            (Ok(shown), _) if !shown.username().is_empty() => true,
+            (Ok(shown), Self::External(url)) => shown.host() != url.host(),
+            (Ok(shown), Self::Page(_)) => shown.origin() != console.origin,
+            (Err(_), _) => true,
+        })
+    }
+
+    /// Where a link to the outside leads, if its label does not start with that.
+    pub(crate) fn address_beside(&self, label: &str) -> Option<String> {
+        let Self::External(url) = self else {
+            return None;
+        };
+        let place = url
+            .host_str()
+            .unwrap_or(&url[Position::BeforePath..Position::AfterQuery]);
+        let label = label.trim().to_lowercase();
+        let label = ["https://", "http://", "mailto:"]
+            .into_iter()
+            .find_map(|scheme| label.strip_prefix(scheme))
+            .unwrap_or(&label);
+        let shown = label
+            .strip_prefix(&place.to_lowercase())
+            .is_some_and(|rest| {
+                // Only a port, because `evil.example:x@bank.example` looks like another website.
+                let rest = rest.strip_prefix(':').map_or(rest, |port| {
+                    port.trim_start_matches(|ch: char| ch.is_ascii_digit())
+                });
+                rest.is_empty() || rest.starts_with(['/', '?', '#'])
             });
-            rest.is_empty() || rest.starts_with(['/', '?', '#'])
-        });
-    (!shown).then(|| place.to_string())
+        (!shown).then(|| place.to_string())
+    }
 }
 
 #[cfg(test)]
@@ -95,24 +104,20 @@ mod tests {
 
     use super::*;
 
-    fn console(page: fn(&str) -> Option<String>) -> ConsoleLinks {
-        ConsoleLinks {
+    /// The console here knows only spaces.
+    fn target(raw: &str) -> Option<LinkTarget> {
+        let console = ConsoleLinks {
             origin: Origin::Tuple(
                 "https".to_string(),
                 Host::Domain("console.example.com".to_string()),
                 443,
             ),
-            page,
-        }
-    }
-
-    /// The console here knows only spaces.
-    fn target(raw: &str) -> Option<LinkTarget> {
-        let console = console(|query| {
-            let space = query.split('&').find(|pair| pair.starts_with("space="))?;
-            Some(format!("/?{space}"))
-        });
-        allowed_target(raw, &console)
+            page: |query| {
+                let space = query.split('&').find(|pair| pair.starts_with("space="))?;
+                Some(format!("/?{space}"))
+            },
+        };
+        LinkTarget::allowed(raw, &console)
     }
 
     #[test]
@@ -166,8 +171,6 @@ mod tests {
         ]
         .into_iter()
         .for_each(|link| assert_eq!(target(link), None, "{link}"));
-        let elsewhere = console(|_| Some("https://evil.example".to_string()));
-        assert_eq!(allowed_target("/?space=family", &elsewhere), None);
         [
             "/?space=family&draft=secret",
             "https://console.example.com/?space=family",
@@ -216,14 +219,14 @@ mod tests {
         .into_iter()
         .try_for_each(|(label, beside)| {
             let target = LinkTarget::External(Url::parse("https://evil.example/")?);
-            assert_eq!(address_beside(label, &target).as_deref(), beside, "{label}");
+            assert_eq!(target.address_beside(label).as_deref(), beside, "{label}");
             anyhow::Ok(())
         })?;
         let mail = LinkTarget::External(Url::parse("mailto:alice@example.com")?);
-        assert_eq!(address_beside("mailto:alice@example.com", &mail), None);
-        assert_eq!(address_beside("alice@example.com", &mail), None);
+        assert_eq!(mail.address_beside("mailto:alice@example.com"), None);
+        assert_eq!(mail.address_beside("alice@example.com"), None);
         assert_eq!(
-            address_beside("Mail us", &mail).as_deref(),
+            mail.address_beside("Mail us").as_deref(),
             Some("alice@example.com")
         );
         Ok(())

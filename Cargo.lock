@@ -3220,6 +3220,7 @@ name = "myctx-hidden-text"
 version = "0.2.0"
 dependencies = [
  "icu_properties",
+ "rand 0.10.5",
  "rstest",
  "unicode-bidi",
 ]
@@ -3263,6 +3264,7 @@ dependencies = [
  "anyhow",
  "myctx-hidden-text",
  "pulldown-cmark",
+ "rand 0.10.5",
  "url",
 ]
 

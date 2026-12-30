@@ -1,8 +1,8 @@
 use std::borrow::Cow;
 
-use pulldown_cmark::{Event, Parser, Tag};
+use pulldown_cmark::{Event, Tag};
 
-use crate::markdown::OPTIONS;
+use crate::events::events;
 
 /// Puts bare web addresses into angle brackets, because the parser makes links only of those. This
 /// happens before the text is read, so that `https://example.com/_a_/b` stays in one piece.
@@ -15,55 +15,52 @@ pub(crate) fn bracket_web_addresses(text: &str) -> Cow<'_, str> {
     let mut seen = 0;
     // Where an address must end in each open part. It is 0 where none may become a link.
     let mut ends: Vec<usize> = Vec::new();
-    Parser::new_ext(text, OPTIONS)
-        .into_offset_iter()
-        .for_each(|(event, range)| match event {
-            Event::Start(tag) => {
-                let end = match tag {
-                    Tag::CodeBlock(_) | Tag::Link { .. } | Tag::Image { .. } => 0,
-                    Tag::Emphasis => range.end - 1,
-                    Tag::Strikethrough if !text[range.clone()].starts_with("~~") => range.end - 1,
-                    Tag::Strong | Tag::Strikethrough => range.end - 2,
-                    _ => range.end,
-                };
-                ends.push(ends.last().map_or(end, |&outer| end.min(outer)));
-            }
-            Event::End(_) => {
-                ends.pop();
-            }
-            Event::Text(_) => {
-                let end = ends.last().copied().unwrap_or_default();
-                text[range.clone()]
-                    .match_indices("://")
-                    .for_each(|(at, _)| {
-                        // Not at the end of a longer word, and not after a backslash, which would escape the
-                        // bracket.
-                        let starts_word = |&start: &usize| {
-                            !text[..start].ends_with(|ch: char| {
-                                ch.is_alphanumeric() || matches!(ch, '/' | '\\')
-                            })
-                        };
-                        let Some(start) = scheme_start(text, range.start + at).filter(starts_word)
-                        else {
-                            return;
-                        };
-                        let Some(rest) = text.get(start..end).filter(|_| start >= seen) else {
-                            return;
-                        };
-                        let address = address_at_start(rest);
-                        seen = start + address.len();
-                        // Angle brackets would show the backslash of `\_`.
-                        if !address.contains('\\') {
-                            bracketed.push_str(&text[copied..start]);
-                            bracketed.push('<');
-                            bracketed.push_str(address);
-                            bracketed.push('>');
-                            copied = seen;
-                        }
-                    });
-            }
-            _ => {}
-        });
+    events(text).for_each(|(event, range)| match event {
+        Event::Start(tag) => {
+            let end = match tag {
+                Tag::CodeBlock(_) | Tag::Link { .. } | Tag::Image { .. } => 0,
+                Tag::Emphasis => range.end - 1,
+                Tag::Strikethrough if !text[range.clone()].starts_with("~~") => range.end - 1,
+                Tag::Strong | Tag::Strikethrough => range.end - 2,
+                _ => range.end,
+            };
+            ends.push(ends.last().map_or(end, |&outer| end.min(outer)));
+        }
+        Event::End(_) => {
+            ends.pop();
+        }
+        Event::Text(_) => {
+            let end = ends.last().copied().unwrap_or_default();
+            text[range.clone()]
+                .match_indices("://")
+                .for_each(|(at, _)| {
+                    // Not at the end of a longer word, and not after a backslash, which would escape the
+                    // bracket.
+                    let starts_word = |&start: &usize| {
+                        !text[..start]
+                            .ends_with(|ch: char| ch.is_alphanumeric() || matches!(ch, '/' | '\\'))
+                    };
+                    let Some(start) = scheme_start(text, range.start + at).filter(starts_word)
+                    else {
+                        return;
+                    };
+                    let Some(rest) = text.get(start..end).filter(|_| start >= seen) else {
+                        return;
+                    };
+                    let address = address_at_start(rest);
+                    seen = start + address.len();
+                    // Angle brackets would show the backslash of `\_`.
+                    if !address.contains('\\') {
+                        bracketed.push_str(&text[copied..start]);
+                        bracketed.push('<');
+                        bracketed.push_str(address);
+                        bracketed.push('>');
+                        copied = seen;
+                    }
+                });
+        }
+        _ => {}
+    });
     bracketed.push_str(&text[copied..]);
     Cow::Owned(bracketed)
 }
@@ -135,6 +132,10 @@ mod tests {
             ("*https://example.com/a*", "*<https://example.com/a>*"),
             ("~~https://example.com/a~~", "~~<https://example.com/a>~~"),
             ("~https://example.com/a~", "~<https://example.com/a>~"),
+            (
+                "[a](b) `c` https://example.com/d",
+                "[a](b) `c` <https://example.com/d>",
+            ),
             (
                 "https://example.com/__init__.py",
                 "<https://example.com/__init__.py>",

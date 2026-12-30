@@ -6,6 +6,9 @@ use std::iter;
 use anyhow::Context;
 use myctx_hidden_text::mark_hidden;
 use myctx_markdown::{BlockNode, ConsoleLinks, InlineNode, LinkTarget, parse_markdown, plain_text};
+use rand::rngs::StdRng;
+use rand::seq::IndexedRandom as _;
+use rand::{RngExt as _, SeedableRng as _};
 use url::Url;
 
 const TEXTS: usize = 100_000;
@@ -103,19 +106,16 @@ fn every_text_shows_all_of_it_and_only_safe_links() -> anyhow::Result<()> {
         origin: Url::parse("https://console.example.com")?.origin(),
         page: |query| query.starts_with("space=").then(|| format!("/?{query}")),
     };
-    let mut state = 0x9E37_79B9_7F4A_7C15_u64;
-    // Xorshift, so that the texts never change.
-    let mut random = |below: usize| -> anyhow::Result<usize> {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        Ok(usize::try_from(state >> 33)? % below)
-    };
-    iter::repeat_n((), TEXTS).try_for_each(|()| {
-        let pieces = 1 + random(16)?;
-        let source = iter::repeat_n((), pieces)
-            .map(|()| Ok(PIECES[random(PIECES.len())?]))
-            .collect::<anyhow::Result<String>>()?;
+    let mut random = StdRng::seed_from_u64(1);
+    iter::repeat_with(|| -> String {
+        let pieces = random.random_range(1..=16);
+        (0..pieces)
+            .filter_map(|_| PIECES.choose(&mut random))
+            .copied()
+            .collect()
+    })
+    .take(TEXTS)
+    .try_for_each(|source| {
         let blocks = parse_markdown(&source, &console);
         check(&source, &blocks, &console).with_context(|| format!("{source:?} gives {blocks:?}"))
     })

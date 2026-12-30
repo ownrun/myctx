@@ -10,6 +10,7 @@ description = "Finds the characters of a text that show a person something else 
 icu_properties = { workspace = true }
 
 [dev-dependencies]
+rand = { workspace = true }
 rstest = { workspace = true }
 unicode-bidi = { workspace = true }
 
