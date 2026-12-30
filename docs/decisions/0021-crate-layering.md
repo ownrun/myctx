@@ -1,6 +1,6 @@
 # Give each crate one question and one promise
 
-**Accepted.** The top of each `lib.rs` has the question of the crate and what it never knows. [#390](https://github.com/ownrun/myctx/issues/390) has the work. Proposed [decision 0022](0022-connected-accounts.md#replaced) would change parts of 2.3, 2.4 and 2.9.
+**Accepted.** The top of each `lib.rs` has the question of the crate and what it never knows. [#390](https://github.com/ownrun/myctx/issues/390) has the work. Proposed [decision 0022](0022-connected-accounts.md#replaced) would change parts of 2.3, 2.4, 2.8 and 2.9.
 
 ## 1. Goal
 
