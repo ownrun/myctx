@@ -54,6 +54,8 @@ fn own_page(url: &Url, console: &ConsoleLinks) -> Option<LinkTarget> {
 /// pretend to be, nobody can list, so `address_beside` shows where each link leads.
 pub(crate) fn label_misleads(label: &str, target: &LinkTarget, console: &ConsoleLinks) -> bool {
     addresses_in_label(label).any(|address| match (Url::parse(address), target) {
+        // `https://bank.example@evil.example` leads to `evil.example`.
+        (Ok(shown), _) if !shown.username().is_empty() => true,
         (Ok(shown), LinkTarget::External(url)) => shown.host() != url.host(),
         (Ok(shown), LinkTarget::Page(_)) => shown.origin() != console.origin,
         (Err(_), _) => true,
