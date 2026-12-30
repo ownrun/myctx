@@ -321,6 +321,7 @@ mod tests {
     use myctx_types::{PluginName, SyncMode};
 
     use super::*;
+    use crate::fake_server::spawn_mock_paperless_server;
     use crate::{
         LivePaperlessTransport, PaperlessDownloadedPdf, PaperlessListResult, PaperlessTestResult,
     };
@@ -380,6 +381,111 @@ mod tests {
             matches!(&refused, Err(PluginError::Invalid(text)) if !text.contains("horse-battery")),
             "{refused:?}"
         );
+        Ok(())
+    }
+
+    /// Documents that are already imported are found by these values, so they stay as they are.
+    #[tokio::test]
+    async fn what_an_import_saves_stays_the_same() -> anyhow::Result<()> {
+        let base_url = spawn_mock_paperless_server(|path, auth| {
+            if auth != "Token horse-battery" {
+                return (401, "application/json", Vec::new());
+            }
+            let body = if path.starts_with("/api/documents/418/download/") {
+                "%PDF-1.7"
+            } else if path.starts_with("/api/documents/418/") {
+                r#"{"id":418,"title":" Lease\u0007 ","correspondent":7,"document_type":3,"tags":[1],"created":"2026-04-12T10:00:00Z","archive_serial_number":42,"original_file_name":"scans/lease.tiff","content":" Signed "}"#
+            } else if path.starts_with("/api/documents/") {
+                r#"{"count":3,"next":"more","results":[{"id":418}]}"#
+            } else if path.starts_with("/api/correspondents/") {
+                r#"{"results":[{"id":7,"name":"Oakwood Realty"}]}"#
+            } else if path.starts_with("/api/document_types/") {
+                r#"{"results":[{"id":3,"name":"Contract"}]}"#
+            } else {
+                r#"{"count":1,"results":[{"id":1,"name":"Housing"}]}"#
+            };
+            (200, "application/json", body.as_bytes().to_vec())
+        })
+        .await?;
+        let plugin = plugin();
+        let settings = plugin.check_settings(serde_json::json!({ "base_url": base_url }))?;
+        // An older login can have spaces around the token.
+        let login = Login::of(&serde_json::json!({ "api_token": " horse-battery " }))?;
+        let connection = Connection {
+            id: "01a2d000-0000-7000-8000-000000000051".parse()?,
+            name: &PluginName::try_new("Scans")?,
+            settings: &settings.saved,
+            login: &login,
+            limits: &Limits {
+                allowed_private_hosts: vec!["127.0.0.1".parse()?],
+                max_item_bytes: 1024,
+                max_file_bytes: 1024,
+            },
+        };
+        let query = |after| Query {
+            after,
+            limit: 2,
+            ..Query::default()
+        };
+        let second = plugin.list(&connection, &query(None)).await?.next;
+        assert_eq!(second, Some(serde_json::json!({ "page": 2, "size": 2 })));
+        let third = plugin.list(&connection, &query(second)).await?.next;
+        assert_eq!(third, Some(serde_json::json!({ "page": 3, "size": 2 })));
+
+        let asked = Asked::One(ItemRef::of(&serde_json::json!({ "doc_id": 418 }))?);
+        let wish = |files| Wish {
+            tags: vec!["Home".to_owned()],
+            files: Some(files),
+            ..Wish::default()
+        };
+        let (with_pdf, without) = (wish(true), wish(false));
+        let mut draft = plugin.fetch(&connection, &asked, &with_pdf).await?;
+        let key = "paperless:01a2d000000070008000000000000051:418";
+        assert_eq!(draft.external_key.as_str(), key);
+        assert_eq!(draft.saved_keys, [key]);
+        assert_eq!(draft.messages.len(), 1);
+        assert_eq!(draft.messages[0].key.as_str(), key);
+        assert_eq!(draft.messages[0].sender.as_deref(), Some("Oakwood Realty"));
+        assert_eq!(draft.external_uri.as_deref(), Some("paperless:doc/418"));
+        assert_eq!(draft.title, "Lease");
+        assert_eq!(draft.tags, ["home", "housing", "paperless"]);
+        assert_eq!(draft.starts_on, Some("2026-04-12T10:00:00Z".parse()?));
+        assert_eq!(
+            Value::Object(draft.noted),
+            serde_json::json!({ "kind": "paperless", "doc_id": 418 })
+        );
+        assert_eq!(
+            draft.body,
+            "Paperless-ngx document (paperless:doc/418), from Oakwood Realty, type Contract, dated 2026-04-12.\n\n\
+             - **Source:** Scans\n\
+             - **Reference:** `paperless:doc/418`\n\
+             - **Correspondent:** Oakwood Realty\n\
+             - **Document Type:** Contract\n\
+             - **Created:** 2026-04-12\n\
+             - **Archive Serial Number:** 42\n\
+             - **Paperless Tags:** Housing\n"
+        );
+        let file = draft.files.pop().context("no file")?;
+        assert_eq!(file.filename, "lease.tiff.pdf");
+        assert_eq!(file.description, "Paperless-ngx PDF copy");
+        assert_eq!(file.text, "Signed");
+        let Content::Download(download) = file.content else {
+            anyhow::bail!("expected a download");
+        };
+        let pdf = ("paperless-doc-418.pdf".to_owned(), b"%PDF-1.7".to_vec());
+        assert_eq!(download.await?, pdf);
+
+        let mut link = plugin.fetch(&connection, &asked, &without).await?;
+        let file = link.files.pop().context("no file")?;
+        assert_eq!(file.description, "Paperless-ngx document reference");
+        assert!(matches!(file.content, Content::Elsewhere));
+        Ok(())
+    }
+
+    #[test]
+    fn the_saved_login_keeps_its_form() -> anyhow::Result<()> {
+        let login = plugin().check_login(&Login::of(&serde_json::json!({ "api_token": "t" }))?)?;
+        assert_eq!(login.as_json(), br#"{"api_token":"t"}"#);
         Ok(())
     }
 

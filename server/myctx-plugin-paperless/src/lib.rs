@@ -7,6 +7,8 @@
 
 mod client;
 mod explain;
+#[cfg(test)]
+mod fake_server;
 mod login;
 mod plugin;
 mod settings;
