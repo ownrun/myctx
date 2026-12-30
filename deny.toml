@@ -1,27 +1,45 @@
 [bans]
 multiple-versions = "allow"
-# Only the listed crates may use these four directly. The crates for the browser need no rule:
+# Only the listed crates may use these directly. The crates for the browser need no rule:
 # neither axum, sqlx nor the server crates that use them compile for it.
+# A crate that needs one only for its tests is not listed, because this check runs with `--exclude-dev`:
+#   cargo deny --exclude-dev check bans
 deny = [
-  { crate = "axum", reason = "HTTP belongs in myctx-web-server. myctx-search uses axum only in tests", wrappers = [
+  { crate = "myctx-blobs", reason = "web addresses and tools get a file only from myctx-transfers, which asks who may", wrappers = [
+    "myctx-admin",
+    "myctx-config",
+    "myctx-server",
+    "myctx-test-server",
+    "myctx-test-stores",
+    "myctx-transfers",
+  ] },
+  { crate = "myctx-sealing", reason = "only services get the opened keys", wrappers = [
+    "myctx-admin",
+    "myctx-db",
+    "myctx-plugin-host",
+    "myctx-schema",
+    "myctx-test-server",
+  ] },
+  { crate = "myctx-config", reason = "it has all secrets, and each crate gets only its own options", wrappers = [
+    "myctx-admin",
     "myctx-api-tests",
-    "myctx-browser-tests",
+    "myctx-server",
+    "myctx-test-server",
+  ] },
+  { crate = "axum", reason = "HTTP belongs in myctx-web-server", wrappers = [
+    "myctx-api-tests",
     "myctx-console-tests",
-    "myctx-search",
     "myctx-server",
     "myctx-test-server",
     "myctx-test-stores",
     "myctx-web-server",
   ] },
-  { crate = "sqlx", reason = "myctx-blobs and myctx-config do not know the database", wrappers = [
+  { crate = "sqlx", reason = "only services and the crates below them know the database, not web addresses and tools", wrappers = [
     "jiff-sqlx",
-    "myctx",
     "myctx-access",
     "myctx-admin",
-    "myctx-api-tests",
     "myctx-db",
     "myctx-identity",
-    "myctx-mcp",
     "myctx-plugin-host",
     "myctx-records",
     "myctx-schema",
@@ -30,26 +48,21 @@ deny = [
     "myctx-server",
     "myctx-test-server",
     "myctx-transfers",
-    "myctx-web-server",
   ] },
-  { crate = "myctx-db", reason = "myctx-blobs stays usable without the rest of the server", wrappers = [
+  { crate = "myctx-db", reason = "web addresses and tools open no transaction, and myctx-blobs stays usable without the rest of the server", wrappers = [
     "myctx-access",
     "myctx-admin",
     "myctx-api-tests",
     "myctx-identity",
-    "myctx-mcp",
     "myctx-plugin-host",
     "myctx-records",
     "myctx-search",
     "myctx-server",
     "myctx-test-server",
     "myctx-transfers",
-    "myctx-web-server",
   ] },
   { crate = "myctx-admin", reason = "it bypasses the access rules, so nothing that answers requests may use it", wrappers = [
     "myctx",
-    "myctx-api-tests",
-    "myctx-schema-tests",
   ] },
 ]
 

@@ -126,5 +126,8 @@ jobs:
       - name: Find unused dependencies
         run: cargo machete --with-metadata
 
-      - name: Check who uses axum and sqlx, licenses, sources and security advisories
-        run: cargo deny check bans licenses sources advisories
+      - name: Check which crates use the database, the file stores and the settings
+        run: cargo deny --exclude-dev check bans
+
+      - name: Check licenses, sources and security advisories
+        run: cargo deny check licenses sources advisories

@@ -2,7 +2,7 @@
 # (decision 0021, section 2.3). Each has a link to this file as its clippy.toml, which replaces the one in the root folder.
 disallowed-methods = [
   # As in the root folder.
-  { path = "myctx_caller::Caller::new", reason = "it gives any rights to any person: take the caller of the request. crates.toml lists the only files that make one, and why" },
+  { path = "myctx_caller::Caller::new", reason = "it gives any rights to any person: take the caller of the request. an exception is for one function or statement, and says why" },
   { path = "myctx_caller::Caller::with_actor", reason = "some operations are only for the worker with that name: use only a name that the server knows" },
   { path = "reqwest::get", reason = "it can reach our own network: use myctx_net_guard::http_client_builder" },
   { path = "reqwest::Client::builder", reason = "it can reach our own network: use myctx_net_guard::http_client_builder" },

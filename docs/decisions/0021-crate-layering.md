@@ -1,7 +1,6 @@
 # Give each crate one question and one promise
 
-**Accepted.** [`crates.toml`](../../crates.toml) has every crate with its question, what it never knows and what it
-may use. [#390](https://github.com/ownrun/myctx/issues/390) has the work.
+**Accepted.** The top of each `lib.rs` has the question of the crate and what it never knows. [#390](https://github.com/ownrun/myctx/issues/390) has the work.
 
 ## 1. Goal
 
@@ -104,7 +103,7 @@ and talks to it over HTTP. The server contains its finished files and sends them
 
 ### 2.2 One question for each crate
 
-[`crates.toml`](../../crates.toml) lists the questions. For example, `myctx-access` answers "Which people and
+The first line of each `lib.rs` or `main.rs` is the question. For example, `myctx-access` answers "Which people and
 assistants get access, and who decided it?", and never knows what a record says.
 
 `myctx` itself only reads the command line and calls `myctx-server` or `myctx-admin`.
@@ -135,8 +134,8 @@ Each promise needs only the crates in the last column, not the whole code.
 | The server never works as the owner of the database | Only `myctx-admin` can, and `myctx-server` cannot use that crate | `myctx-admin`, `myctx-db` |
 | All that shares a record or moves it to another space is in one place | Only one service does it. PostgreSQL decides what that allows | `myctx-access`, `database/sql/rules/` |
 | All that takes a record out of sight or brings it back is in one place | Only one service archives, deletes and restores. PostgreSQL decides who sees it then | `myctx-records`, `database/sql/rules/` |
-| The server makes a change for an assistant with the rights of the person only if the person allowed that change | One private function has these rights. It is alone in its file, and it always undoes what it tries. The click of the person makes the change, in the transaction that answers the request. PostgreSQL lets only the console answer. A file that makes a `Caller` needs an exception from Clippy, and the test of `crates.toml` refuses one that is not in its list, or that covers more than one function or statement | `changes/attempt.rs` in `myctx-records`, `context.answer_request` in `10_approvals.sql`, `disallowed_methods` in `crates.toml` |
-| Routes and tools cannot open a transaction | They cannot use `myctx-db`. They only know `myctx-caller` and the services | `crates.toml` |
+| The server makes a change for an assistant with the rights of the person only if the person allowed that change | One private function has these rights. It is alone in its file, and it always undoes what it tries. The click of the person makes the change, in the transaction that answers the request. PostgreSQL lets only the console answer. A file that makes a `Caller` needs an exception from Clippy, and a test refuses one that covers more than one function or statement | `changes/attempt.rs` in `myctx-records`, `context.answer_request` in `10_approvals.sql`, a search for `clippy::disallowed_methods` |
+| Routes and tools cannot open a transaction | They cannot use `myctx-db`. They only know `myctx-caller` and the services | `deny.toml` |
 | An address that a person enters cannot reach our own network | Plugins open every connection through one crate | `myctx-net-guard` |
 | All tools for assistants are in one place | One crate, without SQL | `myctx-mcp` |
 | Routes and tools cannot open a stored file without a check of who asks | They have no access to the file stores. They save new bytes and get files through one service, which asks PostgreSQL first | `myctx-transfers`, `database/sql/rules/` |
@@ -172,8 +171,8 @@ signature with whose rights it runs:
 - **Few places create a `Caller`:** `myctx-identity` after a sign-in, `myctx-transfers` for a file link,
   one module of `myctx-records` to try what an assistant asks for and undo it before it asks the person,
   the command of an administrator that connects a system for a person, and the jobs of the server,
-  marked as background work. Clippy refuses it anywhere else, and `crates.toml`
-  lists each file with an exception.
+  marked as background work. Clippy refuses it anywhere else. Each place has
+  an exception with its reason.
 - **A surface opens no transaction.** What must happen together is one function of one
   service. A request may call several services one after the other.
 - **Another service takes part with a borrowed `UserTx`.** For example, `myctx-transfers`
@@ -201,23 +200,21 @@ and nobody has to search:
 | `plugins` | `14_plugins` | `plugins` |
 
 **Each topic has one owner.** Only that service changes its tables or calls its functions
-that change something. Everyone may read. Only `myctx-admin` may change all of them, because
+that change something. No tool checks this, so look at it in a review. Everyone may read. Only `myctx-admin` may change all of them, because
 its commands work across topics. It also owns `17_keys`. There are two exceptions: `myctx-access`
 changes the space of a record, because this changes who can see it, and `myctx-schema` prepares
 the key and the search in the transaction of an upgrade. Questions, requests and answers
 belong to `access`, although `myctx-records` makes the change.
 
-### 2.6 The plan is a file that CI checks
+### 2.6 Known tools check the borders
 
-`crates.toml` lists for each crate its layer, its question, the crates it may use and its SQL
-topics. A test compares it with `cargo metadata` and with the SQL in the code.
-
-- **A new dependency or a new owner changes this file.** So a person sees in the diff that
-  the structure changes, and not only the code.
-- **Each `lib.rs` starts with the question of the crate and what it never knows.** The test
-  compares it with `crates.toml`. An agent that opens a crate reads its limits first.
-- **[`CONTRIBUTING.md`](../../CONTRIBUTING.md#layout) links to it** instead of repeating the list.
-- **`deny.toml` keeps its lists** for crates from others, such as `sqlx` and `axum`.
+- **`deny.toml` lists who may use** the database, the file stores, the keys, the settings and the commands of the owner, and
+  crates from others such as `sqlx` and `axum`. A new user changes this file, so a person sees it in the diff.
+  It does not count what only tests use.
+- **Clippy** refuses to make a `Caller`, and the network and files where a crate promises to use neither.
+- **One test of ours** (`domain/myctx-types/tests/crates.rs`) has what these tools cannot check: no Cargo features, a guarded
+  network for each plugin, no service that hands out the database, and no exception for Clippy that covers too much.
+- **A review looks at the rest:** the layers, the question of a crate, and who changes which tables.
 
 ### 2.7 Settings, errors and tests
 
@@ -308,8 +305,8 @@ Those for other services take a `UserTx`. A surface cannot create one, so it can
 
 **A surface holds one value for each service**, such as `Records`, and passes it to the functions of that
 service. The connection to the database is a private field of it. Rust lets anybody call the methods of a value
-that they hold, also without a dependency on its crate, so a private field is what stops a surface. The test
-of `crates.toml` refuses a service with a public field or function that hands the connection out.
+that they hold, also without a dependency on its crate, so a private field is what stops a surface. A test
+refuses a service with a public field or function that hands the connection out.
 
 ## 3. Where does it go?
 
@@ -335,6 +332,9 @@ of `crates.toml` refuses a service with a public field or function that hands th
   test instead of the compiler, and a new dependency between two parts is one more `use`.
 - **One crate per topic with its HTTP handlers and tools.** Then no single crate shows what
   an assistant or a browser can do. The same names in all layers help to find things as well.
+- **A file of our own with the plan,** `crates.toml`, and a test that compares it with the code. We had this and removed
+  it. It also checked the layers and who changes which tables. But it was a format that only we know, it repeated what
+  `Cargo.toml` and `lib.rs` say, and its test had to read our SQL and Rust as text.
 - **Keep the crates from before.** Nobody could say in one sentence what `myctx-core`, `myctx-store` or
   `myctx-files` promised.
 - **Uploads as a part of `myctx-records`**, because a file is a record. But an upload runs for
@@ -343,7 +343,7 @@ of `crates.toml` refuses a service with a public field or function that hands th
 - **Owner commands in the crate of their topic.** Then each service has code that bypasses
   the access rules.
 - **Requests as a part of `myctx-access`**, which calls the other services through a trait. Then nobody
-  sees in `crates.toml` that access can change records.
+  sees in its dependencies that access can change records.
 - **Requests as a crate.** We had this and removed it. It also said who can open a record, so it answered
   the question of `myctx-access` a second time.
 - **The name connector for the crates**, such as `myctx-connector-imap`. Contributors would have two words for
