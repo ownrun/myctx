@@ -14,6 +14,7 @@ leptos = { workspace = true }
 myctx-console-api = { workspace = true }
 myctx-markdown = { workspace = true }
 myctx-types = { workspace = true }
+percent-encoding = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 strum = { workspace = true }

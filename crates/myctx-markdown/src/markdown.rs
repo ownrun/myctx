@@ -4,7 +4,7 @@ use std::ops::Range;
 
 use pulldown_cmark::{CodeBlockKind, Event, LinkType, OffsetIter, Options, Parser, Tag};
 
-use crate::links::{ConsoleLinks, LinkTarget, safe_link};
+use crate::links::{ConsoleLinks, LinkTarget, label_misleads, safe_link};
 use crate::web_addresses::mark_web_addresses;
 
 /// Reading and drawing nested parts is recursive, and the parser has no limit of its own. What is
@@ -64,7 +64,8 @@ pub enum BlockNode {
 }
 
 /// Reads a Markdown text into parts that are safe to show. HTML in it stays text, images become
-/// text, and a link that `console` and the rules for links do not allow leaves only its label.
+/// text, and a link that is not allowed leaves only its label. A label that shows another address
+/// than the link opens is no link either, and the real address comes after it.
 pub fn parse_markdown_with(text: &str, console: &ConsoleLinks) -> Vec<BlockNode> {
     let text = mark_web_addresses(text);
     let mut reader = Reader {
@@ -74,8 +75,9 @@ pub fn parse_markdown_with(text: &str, console: &ConsoleLinks) -> Vec<BlockNode>
             .peekable(),
         console,
         used_slugs: HashMap::new(),
+        shown: 0,
     };
-    reader.blocks(0)
+    reader.blocks(0, text.len())
 }
 
 struct Reader<'a> {
@@ -83,6 +85,8 @@ struct Reader<'a> {
     events: Peekable<OffsetIter<'a>>,
     console: &'a ConsoleLinks,
     used_slugs: HashMap<String, usize>,
+    /// Where the part of the text ends that is read and shown.
+    shown: usize,
 }
 
 fn is_inline(event: &Event<'_>) -> bool {
@@ -106,17 +110,50 @@ fn is_inline(event: &Event<'_>) -> bool {
 
 impl Reader<'_> {
     /// Reads the parts of an open block, such as the items of a list, and its end.
-    fn parts<T>(&mut self, read: impl Fn(&mut Self) -> T) -> Vec<T> {
+    fn parts<T>(&mut self, read: impl Fn(&mut Self, Range<usize>) -> T) -> Vec<T> {
         iter::from_fn(|| match self.events.next()? {
-            (Event::Start(_), _) => Some(read(self)),
+            (Event::Start(_), range) => Some(read(self, range)),
             _ => None,
         })
         .collect()
     }
 
-    /// Reads the blocks in an open block, and its end.
-    fn blocks(&mut self, depth: usize) -> Vec<BlockNode> {
-        iter::from_fn(|| self.block(depth)).collect()
+    /// Reads the blocks in an open block that goes to `end`, and its end.
+    fn blocks(&mut self, depth: usize, end: usize) -> Vec<BlockNode> {
+        let mut blocks = Vec::new();
+        iter::from_fn(|| {
+            let next = match self.events.peek() {
+                None | Some((Event::End(_), _)) => end,
+                Some((_, range)) => range.start,
+            };
+            blocks.extend(self.definitions(next));
+            blocks.push(self.block(depth)?);
+            Some(())
+        })
+        .for_each(drop);
+        blocks
+    }
+
+    /// Lines such as `[name]: address` only define a link, and the parser leaves them out. A person
+    /// must see them, because an assistant reads them too.
+    fn definitions(&mut self, next: usize) -> Option<BlockNode> {
+        let skipped = self.text.get(self.shown..next)?;
+        self.shown = next;
+        skipped.contains("]:").then(|| {
+            let mut lines = Vec::new();
+            skipped
+                .lines()
+                // The marks of a quote around it.
+                .map(|line| line.trim_start_matches(['>', ' ', '\t']).trim_end())
+                .filter(|line| !line.is_empty())
+                .for_each(|line| {
+                    if !lines.is_empty() {
+                        lines.push(InlineNode::LineBreak);
+                    }
+                    lines.push(InlineNode::Text(line.to_string()));
+                });
+            BlockNode::Paragraph(lines)
+        })
     }
 
     fn block(&mut self, depth: usize) -> Option<BlockNode> {
@@ -136,17 +173,23 @@ impl Reader<'_> {
             Event::Start(Tag::Heading { level, .. }) => self.heading(level, depth),
             Event::Start(Tag::CodeBlock(kind)) => self.code(&kind),
             Event::Start(Tag::BlockQuote(_) | Tag::List(_)) if depth == MAX_NESTING_DEPTH => {
-                BlockNode::Paragraph(vec![InlineNode::Text(self.skip_to_end(range).to_string())])
+                BlockNode::Paragraph(vec![InlineNode::Text(
+                    self.skip_to_end(range.clone()).to_string(),
+                )])
             }
-            Event::Start(Tag::BlockQuote(_)) => BlockNode::Blockquote(self.blocks(depth + 1)),
+            Event::Start(Tag::BlockQuote(_)) => {
+                BlockNode::Blockquote(self.blocks(depth + 1, range.end))
+            }
             Event::Start(Tag::List(start)) => BlockNode::List {
                 start,
-                items: self.parts(|item| item.blocks(depth + 1)),
+                items: self.parts(|reader, item| {
+                    let blocks = reader.blocks(depth + 1, item.end);
+                    reader.shown = item.end;
+                    blocks
+                }),
             },
             Event::Start(Tag::Table(_)) => {
-                let mut rows = self
-                    .parts(|row| row.parts(|cell| cell.inlines_to_end(0)))
-                    .into_iter();
+                let mut rows = self.parts(Self::row).into_iter();
                 BlockNode::Table {
                     headers: rows.next().unwrap_or_default(),
                     rows: rows.collect(),
@@ -155,7 +198,33 @@ impl Reader<'_> {
             Event::Rule => BlockNode::Hr,
             _ => return None,
         };
+        // The parser counts a definition right after a list as a part of the list, but of no item.
+        if !matches!(block, BlockNode::List { .. }) {
+            self.shown = range.end;
+        }
         Some(block)
+    }
+
+    /// Reads the cells of a row. The parser leaves out cells without a header, which a person must
+    /// see too.
+    fn row(&mut self, range: Range<usize>) -> Vec<Vec<InlineNode>> {
+        let mut end = range.start;
+        let mut cells = Vec::new();
+        iter::from_fn(|| match self.events.next()? {
+            (Event::Start(_), cell) => {
+                end = cell.end;
+                cells.push(self.inlines_to_end(0));
+                Some(())
+            }
+            _ => None,
+        })
+        .for_each(drop);
+        let rest = self.text.get(end..range.end).unwrap_or_default();
+        let rest = rest.trim_matches(|ch: char| ch == '|' || ch.is_whitespace());
+        if !rest.is_empty() {
+            cells.push(vec![InlineNode::Text(rest.to_string())]);
+        }
+        cells
     }
 
     fn heading(&mut self, level: pulldown_cmark::HeadingLevel, depth: usize) -> BlockNode {
@@ -176,7 +245,7 @@ impl Reader<'_> {
 
     fn code(&mut self, kind: &CodeBlockKind<'_>) -> BlockNode {
         let lang = match kind {
-            CodeBlockKind::Fenced(info) => info.split_whitespace().next().unwrap_or_default(),
+            CodeBlockKind::Fenced(info) => info.trim(),
             CodeBlockKind::Indented => "",
         };
         let mut code: String = iter::from_fn(|| match self.events.next()? {
@@ -216,7 +285,7 @@ impl Reader<'_> {
             Event::SoftBreak => push_text(out, " "),
             Event::HardBreak => out.push(InlineNode::LineBreak),
             Event::Start(_) if depth == MAX_NESTING_DEPTH => {
-                push_text(out, self.skip_to_end(range));
+                push_text(out, self.skip_to_end(range.clone()));
             }
             Event::Start(tag) => {
                 let children = self.inlines_to_end(depth + 1);
@@ -224,13 +293,17 @@ impl Reader<'_> {
                     Tag::Strong => out.push(InlineNode::Strong(children)),
                     Tag::Emphasis => out.push(InlineNode::Em(children)),
                     Tag::Strikethrough => out.push(InlineNode::Strike(children)),
-                    Tag::Image { .. } => match plain_text(&children).trim() {
-                        "" => push_text(out, "[Image]"),
-                        name => push_text(out, &format!("[Image: {name}]")),
-                    },
+                    Tag::Image { title, .. } => {
+                        match plain_text(&children).trim() {
+                            "" => push_text(out, "[Image]"),
+                            name => push_text(out, &format!("[Image: {name}]")),
+                        }
+                        push_title(out, &title);
+                    }
                     Tag::Link {
                         link_type,
                         dest_url,
+                        title,
                         ..
                     } => {
                         let address = if link_type == LinkType::Email {
@@ -239,28 +312,38 @@ impl Reader<'_> {
                             dest_url.into_string()
                         };
                         self.link(address, children, out);
+                        push_title(out, &title);
                     }
                     _ => out.extend(children),
                 }
             }
             _ => {}
         }
+        self.shown = range.end;
         Some(())
     }
 
     fn link(&self, address: String, label: Vec<InlineNode>, out: &mut Vec<InlineNode>) {
-        let Some(target) = safe_link(&address, self.console) else {
-            out.extend(label);
-            return;
+        let target = safe_link(&address, self.console);
+        let label = if label.is_empty() {
+            vec![InlineNode::Text(address.clone())]
+        } else {
+            label
         };
-        out.push(InlineNode::Link {
-            target,
-            children: if label.is_empty() {
-                vec![InlineNode::Text(address)]
-            } else {
-                label
-            },
-        });
+        match target {
+            Some(target)
+                if plain_text(&label) != address
+                    && label_misleads(&plain_text(&label), &target, self.console) =>
+            {
+                out.extend(label);
+                push_text(out, &format!(" (link to {address})"));
+            }
+            Some(target) => out.push(InlineNode::Link {
+                target,
+                children: without_links(label),
+            }),
+            None => out.extend(label),
+        }
     }
 
     /// Skips the open part without recursion, and gives it as it was written. Only a bare web address
@@ -292,6 +375,29 @@ pub fn plain_text(nodes: &[InlineNode]) -> String {
         | InlineNode::Link { children, .. } => out.push_str(&plain_text(children)),
     });
     out
+}
+
+/// A web address in the label of a link must not open something else than the link.
+fn without_links(nodes: Vec<InlineNode>) -> Vec<InlineNode> {
+    nodes
+        .into_iter()
+        .flat_map(|node| match node {
+            InlineNode::Link { children, .. } => children,
+            InlineNode::Strong(children) => vec![InlineNode::Strong(without_links(children))],
+            InlineNode::Em(children) => vec![InlineNode::Em(without_links(children))],
+            InlineNode::Strike(children) => vec![InlineNode::Strike(without_links(children))],
+            other @ (InlineNode::Text(_) | InlineNode::Code(_) | InlineNode::LineBreak) => {
+                vec![other]
+            }
+        })
+        .collect()
+}
+
+/// A person must see the title of a link or image, because an assistant reads it too.
+fn push_title(out: &mut Vec<InlineNode>, title: &str) {
+    if !title.trim().is_empty() {
+        push_text(out, &format!(" ({title})"));
+    }
 }
 
 fn push_text(out: &mut Vec<InlineNode>, text: &str) {
@@ -343,19 +449,22 @@ mod tests {
     use super::*;
 
     /// Stands for the reader of addresses of the console. It knows only spaces.
-    fn only_space(query: &str) -> Option<String> {
-        let space = query.split('&').find(|pair| pair.starts_with("space="))?;
-        Some(format!("/?{space}"))
+    fn only_space(url: &Url) -> Option<LinkTarget> {
+        let space = url
+            .query()?
+            .split('&')
+            .find(|pair| pair.starts_with("space="))?;
+        Some(LinkTarget::Page(format!("/?{space}")))
     }
 
-    fn console(page: fn(&str) -> Option<String>) -> ConsoleLinks {
+    fn console(own_link: fn(&Url) -> Option<LinkTarget>) -> ConsoleLinks {
         ConsoleLinks {
             origin: Origin::Tuple(
                 "https".to_string(),
                 Host::Domain("console.example.com".to_string()),
                 443,
             ),
-            page,
+            own_link,
         }
     }
 
@@ -535,12 +644,11 @@ let x = 1;
     }
 
     #[test]
-    fn bounds_block_and_inline_nesting_depth_and_dos_scan_budget() {
+    fn text_with_deep_or_unclosed_parts_is_read() {
         let deep_quote = format!("{}Leaf", "> ".repeat(20));
         let parsed_quote = parse_markdown(&deep_quote);
         assert!(!parsed_quote.is_empty());
 
-        // Pathological unclosed emphasis delimiters should finish quickly under InlineScanState budget.
         let unclosed = "*a ".repeat(2000);
         let inlines = parse_inlines(&unclosed);
         assert!(!inlines.is_empty());
@@ -602,8 +710,8 @@ print(1)
             parse_inlines("[outer [inner](https://example.com/in)](https://example.com/out)");
         assert!(nested.iter().any(|n| matches!(n, InlineNode::Link { .. })));
 
-        fn only_docs(query: &str) -> Option<String> {
-            (query == "tab=docs").then(|| "/?tab=docs".to_string())
+        fn only_docs(url: &Url) -> Option<LinkTarget> {
+            (url.query() == Some("tab=docs")).then(|| LinkTarget::Page("/?tab=docs".to_string()))
         }
         let parsed = parse_markdown_with(
             "[ok](/?tab=docs) and [blocked](/?tab=other)",
@@ -652,7 +760,11 @@ print(1)
             "[label](https://console.example.com/docs/1?draft&#61;secret)",
         ]
         .into_iter()
-        .for_each(|source| assert_eq!(parse_inlines(source), [text("label")], "{source}"));
+        .for_each(|source| {
+            let definition = source.split_once("\n\n").map(|(_, line)| text(line));
+            let shown: Vec<InlineNode> = iter::once(text("label")).chain(definition).collect();
+            assert_eq!(parse_inlines(source), shown, "{source}");
+        });
         let own = "https://console.example.com/api/plugins/draft/tok";
         assert_eq!(parse_inlines(own), [text(own)]);
         assert_eq!(
@@ -662,41 +774,23 @@ print(1)
     }
 
     #[test]
-    fn full_links_to_the_console_follow_the_rules_for_its_pages() {
-        let own = |rest: &str| sanitize_link(&format!("https://console.example.com{rest}"));
-        let blocked = [
-            "",
-            "/",
-            "/?draft=secret",
-            "/api/plugins/draft/tok",
-            "/API/plugins/Draft/tok",
-            "/docs/1?foo=1&draft=secret",
-            "/docs/1?foo=1&DRAFT%3Dsecret",
-            "/docs/1?dr%61ft=secret",
-            "/api/plugins/%64raft/tok",
-            "/%61pi%2Fplugins/draft/tok",
-            "//api//plugins/draft/tok",
-            "//?draft=secret",
-            "/login?return_to=%2F%3Fdraft%3Dsecret",
-        ];
-        blocked
-            .into_iter()
-            .for_each(|rest| assert_eq!(own(rest), None, "{rest}"));
+    fn the_console_decides_about_links_to_its_own_address() {
         [
-            "HTTPS://CONSOLE.example.com/?draft=secret",
-            "https://console.example.com:443/?draft=secret",
-            "https://alice@console.example.com/?draft=secret",
-            "https:console.example.com/?draft=secret",
+            "/?space=family&draft=secret",
+            "https://console.example.com/?space=family",
+            "HTTPS://CONSOLE.example.com/?space=family",
+            "https://console.example.com:443/?space=family",
+            "https://alice@console.example.com/?space=family",
+            "https:console.example.com/?space=family",
         ]
         .into_iter()
-        .for_each(|link| assert_eq!(sanitize_link(link), None, "{link}"));
-
-        assert_eq!(
-            own("/?space=family&draft=secret"),
-            Some(LinkTarget::Page("/?space=family".to_string()))
-        );
+        .for_each(|link| {
+            let page = LinkTarget::Page("/?space=family".to_string());
+            assert_eq!(sanitize_link(link), Some(page), "{link}");
+            let refused = link.replace("space=family", "other=1");
+            assert_eq!(sanitize_link(&refused), None, "{refused}");
+        });
         [
-            "https://console.example.com/download/file.pdf",
             "https://console.example.com.evil.example/?draft=1",
             "https://console.example.com:8443/?draft=1",
             "http://console.example.com/?draft=1",
@@ -709,6 +803,141 @@ print(1)
                 "{target:?}"
             );
         });
+    }
+
+    #[test]
+    fn a_label_with_another_address_is_no_link() {
+        [
+            ("https://bank.example", "https://evil.example/"),
+            ("**https://bank.example**", "https://evil.example/"),
+            ("Go to HTTPS://BANK.example/a now", "https://evil.example/"),
+            ("(www.bank.example)", "https://evil.example/"),
+            ("xhttps://bank.example", "https://evil.example/"),
+            (
+                "www.bank.example/https://evil.example/",
+                "https://evil.example/",
+            ),
+            (
+                "https://evil.example/'https://bank.example",
+                "https://evil.example/",
+            ),
+            ("https://example.com/a", "https://example.com/b"),
+            ("https://example.com", "https://example.com.evil.example/"),
+            ("https://example.com/", "https://example.com@evil.example/"),
+            ("https://bank.example", "/?space=family"),
+            ("https://bank.example", "mailto:eve@evil.example"),
+            ("alice@example.com", "mailto:eve@evil.example"),
+        ]
+        .into_iter()
+        .for_each(|(label, address)| {
+            let nodes = parse_inlines(&format!("[{label}]({address})"));
+            assert_eq!(hrefs(&nodes), [""; 0], "{label}");
+            let shown = format!("{} (link to {address})", label.replace("**", ""));
+            assert_eq!(plain_text(&nodes), shown);
+        });
+        [
+            ("https://example.com/a", "https://example.com/a"),
+            ("http://example.com/a", "https://example.com/a#part"),
+            ("www.example.com", "https://www.example.com/"),
+            ("See www.example.com.", "https://www.example.com/"),
+            (
+                "https://console.example.com/?space=family",
+                "/?space=family",
+            ),
+            ("Alice@example.com", "mailto:alice@example.com?subject=Hi"),
+            ("Node.js", "https://nodejs.example/"),
+            ("@alice", "https://example.com/alice"),
+        ]
+        .into_iter()
+        .for_each(|(label, address)| {
+            let nodes = parse_inlines(&format!("[{label}]({address})"));
+            assert_eq!(hrefs(&nodes), [address], "{label}");
+        });
+        assert_eq!(
+            hrefs(&parse_inlines("<https://example.com/a.>")),
+            ["https://example.com/a."]
+        );
+    }
+
+    #[test]
+    fn no_link_is_in_the_label_of_another_link() -> anyhow::Result<()> {
+        let address = "https://example.com/a";
+        [
+            format!("[<{address}>]({address})"),
+            format!("[**x <{address}>**]({address})"),
+            format!("[~~*x <{address}>*~~]({address})"),
+            format!("[<alice@example.com> <{address}>]({address})"),
+        ]
+        .into_iter()
+        .for_each(|source| {
+            let nodes = parse_inlines(&source);
+            let [InlineNode::Link { children, .. }] = nodes.as_slice() else {
+                assert_eq!(source, "", "{nodes:?}");
+                return;
+            };
+            assert_eq!(hrefs(children), [""; 0], "{source}");
+        });
+        assert_eq!(
+            parse_inlines("[<https://example.com/a>](https://example.com/b)"),
+            [
+                InlineNode::Link {
+                    target: LinkTarget::External(Url::parse(address)?),
+                    children: vec![text(address)],
+                },
+                text(" (link to https://example.com/b)"),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn what_only_an_assistant_would_read_is_shown() {
+        let all = |source: &str| -> String {
+            parse_markdown(source)
+                .iter()
+                .map(|block| match block {
+                    BlockNode::Paragraph(inlines) => plain_text(inlines) + "\n",
+                    other => format!("{other:?}\n"),
+                })
+                .collect()
+        };
+        [
+            ("[//]: # (note)", "[//]: # (note)\n"),
+            ("a\n\n[b]: c\n[b]: d\n\ne", "a\n[b]: c [b]: d\ne\n"),
+            ("[b]: c\ntext", "[b]: c\ntext\n"),
+            ("[a](https://example.com \"note\")", "a (note)\n"),
+            ("[a](javascript:x \"note\")", "a (note)\n"),
+            ("![a](https://example.com \"note\")", "[Image: a] (note)\n"),
+            (
+                "[](https://console.example.com/)",
+                "https://console.example.com/\n",
+            ),
+            ("[](javascript:x)", "javascript:x\n"),
+        ]
+        .into_iter()
+        .for_each(|(source, expected)| assert_eq!(all(source), expected, "{source}"));
+        [
+            "- a\n\n  [b]: note\n- c",
+            "- [b]: note",
+            "- a\n-\n[b]: note\nc",
+            "[b]: note\n> a",
+            "[b]: note\n- a\n  - c",
+            "- a\n- c\n\n[b]: note",
+            "> [b]: note",
+            "> a\n>\n> [b]: note\n>\n> c",
+            "> - a\n>\n> [b]: note",
+            "# a\n[b]: note\n# c",
+            "```\na\n```\n[b]: note",
+            "| a |\n|---|\n| b | note |",
+            "> | a |\n> |---|\n> | b | note | c |",
+            "```sh note\na\n```",
+        ]
+        .into_iter()
+        .for_each(|source| {
+            let shown = all(source);
+            assert_eq!(shown.matches("note").count(), 1, "{source}: {shown}");
+        });
+        assert!(!all("> a\n>\n> - b\n>\n>   c\n>\n> d").contains(">"));
     }
 
     #[test]
@@ -815,14 +1044,10 @@ print(1)
             parse_inlines(
                 "![Map][a] <img src=\"https://example.com/a.png\">\n\n[a]: https://example.com/a.png"
             ),
-            [text("[Image: Map] <img src=\"https://example.com/a.png\">")]
-        );
-        assert_eq!(
-            parse_inlines("[**https://example.com/a**](https://example.com/b)"),
-            [InlineNode::Link {
-                target: LinkTarget::External(Url::parse("https://example.com/b")?),
-                children: vec![InlineNode::Strong(vec![text("https://example.com/a")])],
-            }]
+            [
+                text("[Image: Map] <img src=\"https://example.com/a.png\">"),
+                text("[a]: https://example.com/a.png")
+            ]
         );
         ["xhttps://a", r"\https://a", r"https://a\_b"]
             .into_iter()

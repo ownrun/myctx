@@ -5,7 +5,8 @@ use leptos::prelude::*;
 use myctx_markdown::{
     BlockNode, ConsoleLinks, HeadingLevel, InlineNode, LinkTarget, parse_markdown_with,
 };
-use url::{Origin, Url};
+use percent_encoding::percent_decode_str;
+use url::{Origin, Position, Url};
 
 use crate::routes::ConsoleRoute;
 use crate::ui::copy_button::{CopyButton, CopyFeedback};
@@ -18,11 +19,25 @@ pub(crate) fn read_markdown(text: &str) -> Vec<BlockNode> {
         .and_then(|window| window.location().origin().ok())
         .and_then(|address| Url::parse(&address).ok())
         .map_or_else(Origin::new_opaque, |address| address.origin());
-    let console = ConsoleLinks {
-        origin,
-        page: ConsoleRoute::canonicalize_search,
-    };
-    parse_markdown_with(text, &console)
+    parse_markdown_with(text, &ConsoleLinks { origin, own_link })
+}
+
+/// What a link to this console may open. A page keeps only what the console knows, and no link may
+/// carry the secret of a plugin draft.
+fn own_link(url: &Url) -> Option<LinkTarget> {
+    if url.path() == "/" {
+        let query = url.query().unwrap_or_default();
+        return ConsoleRoute::canonicalize_search(query).map(LinkTarget::Page);
+    }
+    // A proxy can decode the path and remove double slashes before our server sees it.
+    let address = percent_decode_str(&url[Position::BeforePath..Position::AfterQuery])
+        .decode_utf8_lossy()
+        .to_ascii_lowercase();
+    let parts: Vec<&str> = address.split('/').filter(|part| !part.is_empty()).collect();
+    if address.contains("draft=") || parts.join("/").contains("api/plugins/draft") {
+        return None;
+    }
+    Some(LinkTarget::External(url.clone()))
 }
 
 /// Safe Markdown renderer converting `myctx_markdown` AST directly to Leptos DOM nodes
@@ -417,8 +432,47 @@ mod tests {
     fn console() -> anyhow::Result<ConsoleLinks> {
         Ok(ConsoleLinks {
             origin: Url::parse("https://console.example.com")?.origin(),
-            page: ConsoleRoute::canonicalize_search,
+            own_link,
         })
+    }
+
+    #[test]
+    fn no_link_to_the_console_carries_the_secret_of_a_draft() -> anyhow::Result<()> {
+        let console = console()?;
+        let label = [BlockNode::Paragraph(vec![InlineNode::Text(
+            "label".to_string(),
+        )])];
+        [
+            "",
+            "/",
+            "/?draft=secret",
+            "/?dr%61ft=secret",
+            "/api/plugins/draft/tok",
+            "/API/plugins/Draft/tok",
+            "/api/plugins/%64raft/tok",
+            "/%61pi%2Fplugins/draft/tok",
+            "/&#97;pi/plugins/draft/tok",
+            "//api//plugins/draft/tok",
+            "//?draft=secret",
+            "/docs/1?foo=1&draft=secret",
+            "/docs/1?foo=1&DRAFT%3Dsecret",
+            "/docs/1?dr%61ft=secret",
+            "/docs/1?draft&#61;secret",
+            "/login?return_to=%2F%3Fdraft%3Dsecret",
+        ]
+        .into_iter()
+        .for_each(|rest| {
+            let text = format!("[label](https://console.example.com{rest})");
+            assert_eq!(parse_markdown_with(&text, &console), label, "{rest}");
+        });
+        assert_eq!(
+            parse_markdown_with("[label](/?draft=secret)", &console),
+            label
+        );
+
+        let file = Url::parse("https://console.example.com/download/file.pdf")?;
+        assert_eq!(own_link(&file), Some(LinkTarget::External(file)));
+        Ok(())
     }
 
     #[test]

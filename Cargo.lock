@@ -3110,6 +3110,7 @@ dependencies = [
  "myctx-console-api",
  "myctx-markdown",
  "myctx-types",
+ "percent-encoding",
  "serde",
  "serde_json",
  "strum",
@@ -3242,7 +3243,6 @@ name = "myctx-markdown"
 version = "0.2.0"
 dependencies = [
  "anyhow",
- "percent-encoding",
  "pulldown-cmark",
  "url",
 ]

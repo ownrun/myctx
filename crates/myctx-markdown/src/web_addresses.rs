@@ -1,10 +1,15 @@
+use std::borrow::Cow;
+
 use pulldown_cmark::{Event, Parser, Tag};
 
 use crate::markdown::OPTIONS;
 
 /// Puts bare web addresses into angle brackets, because the parser makes links only of those. This
 /// happens before the text is read, so that `https://example.com/_a_/b` stays in one piece.
-pub(crate) fn mark_web_addresses(text: &str) -> String {
+pub(crate) fn mark_web_addresses(text: &str) -> Cow<'_, str> {
+    if !text.contains("://") {
+        return Cow::Borrowed(text);
+    }
     let mut marked = String::with_capacity(text.len());
     let mut copied = 0;
     let mut seen = 0;
@@ -31,7 +36,15 @@ pub(crate) fn mark_web_addresses(text: &str) -> String {
                 text[range.clone()]
                     .match_indices("://")
                     .for_each(|(at, _)| {
-                        let Some(start) = scheme_start(text, range.start + at) else {
+                        // Not at the end of a longer word, and not after a backslash, which would escape the
+                        // bracket.
+                        let starts_word = |&start: &usize| {
+                            !text[..start].ends_with(|ch: char| {
+                                ch.is_alphanumeric() || matches!(ch, '/' | '\\')
+                            })
+                        };
+                        let Some(start) = scheme_start(text, range.start + at).filter(starts_word)
+                        else {
                             return;
                         };
                         let Some(rest) = text.get(start..end).filter(|_| start >= seen) else {
@@ -52,32 +65,41 @@ pub(crate) fn mark_web_addresses(text: &str) -> String {
             _ => {}
         });
     marked.push_str(&text[copied..]);
-    marked
+    Cow::Owned(marked)
 }
 
-/// Where `http` or `https` before the colon starts, unless it is the end of a longer word or comes after a
-/// backslash, which would escape the bracket.
+/// The first web address in each word of a label, also with `www.` instead of a scheme, and also
+/// inside a word: a person sees it there too.
+pub(crate) fn addresses_in_label(label: &str) -> impl Iterator<Item = String> {
+    label.split(ends_address).filter_map(|word| {
+        let scheme = word
+            .match_indices("://")
+            .find_map(|(colon, _)| scheme_start(word, colon));
+        match (scheme, word.to_ascii_lowercase().find("www.")) {
+            (Some(start), None) => Some((start, "")),
+            (Some(start), Some(www)) if start < www => Some((start, "")),
+            (_, www) => www.map(|start| (start, "https://")),
+        }
+        .map(|(start, scheme)| format!("{scheme}{}", address_at_start(&word[start..])))
+    })
+}
+
+fn ends_address(ch: char) -> bool {
+    ch.is_whitespace() || ch.is_control() || matches!(ch, '<' | '>' | '"' | '\'')
+}
+
+/// Where `http` or `https` before the colon starts.
 fn scheme_start(text: &str, colon: usize) -> Option<usize> {
-    ["https", "http"]
-        .into_iter()
-        .find_map(|scheme| {
-            let start = colon.checked_sub(scheme.len())?;
-            let word = text.get(start..colon)?;
-            word.eq_ignore_ascii_case(scheme).then_some(start)
-        })
-        .filter(|&start| {
-            !text[..start].ends_with(|ch: char| ch.is_alphanumeric() || matches!(ch, '/' | '\\'))
-        })
+    ["https", "http"].into_iter().find_map(|scheme| {
+        let start = colon.checked_sub(scheme.len())?;
+        let word = text.get(start..colon)?;
+        word.eq_ignore_ascii_case(scheme).then_some(start)
+    })
 }
 
 /// The address without the punctuation of the sentence around it.
 fn address_at_start(text: &str) -> &str {
-    let address = text
-        .split(|ch: char| {
-            ch.is_whitespace() || ch.is_control() || matches!(ch, '<' | '>' | '"' | '\'')
-        })
-        .next()
-        .unwrap_or_default();
+    let address = text.split(ends_address).next().unwrap_or_default();
     let unmatched = |open: char, close: char| {
         address
             .matches(close)
