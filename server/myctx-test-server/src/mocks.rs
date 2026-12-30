@@ -670,11 +670,12 @@ pub async fn start_paperless() -> Result<String> {
             "/api/documents/",
             get(async move |Query(asked): Query<HashMap<String, String>>| {
                 let text = asked.get("query").map(|text| text.to_ascii_lowercase());
-                let found: Vec<_> = text
-                    .is_none_or(|text| "2026 lease agreement, oakwood realty".contains(&text))
-                    .then_some(list)
-                    .into_iter()
-                    .collect();
+                let has_text =
+                    text.is_none_or(|text| "2026 lease agreement, oakwood realty".contains(&text));
+                let has_tag = asked
+                    .get("tags__id__in")
+                    .is_none_or(|ids| ids.split(',').any(|id| matches!(id, "1" | "2")));
+                let found: Vec<_> = (has_text && has_tag).then_some(list).into_iter().collect();
                 Json(json!({ "count": found.len(), "next": null, "results": found }))
             }),
         )

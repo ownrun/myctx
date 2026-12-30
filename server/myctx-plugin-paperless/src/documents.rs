@@ -46,7 +46,7 @@ impl Server {
         let answer = self
             .json("documents/", &[("page_size", "1".to_owned())])
             .await?;
-        let page: Page<IgnoredAny> = read(&answer, "documents")?;
+        let page: Page<RawDocument> = read(&answer, "documents")?;
         let tags: BTreeSet<_> = self.tags(None).await?.into_values().collect();
         Ok((page.count, tags.into_iter().collect()))
     }
@@ -68,21 +68,21 @@ impl Server {
         query.extend(text.map(|text| ("query", text.to_owned())));
 
         // Only a filter needs the tags before the documents.
-        let all_tags = if include_tags.is_empty() {
+        let filter = if include_tags.is_empty() {
             None
         } else {
             let tags = self.tags(None).await?;
-            let mut wanted: Vec<_> = tags
+            let wanted: BTreeSet<_> = tags
                 .iter()
                 .filter(|(_, name)| include_tags.contains(&name.to_lowercase()))
-                .map(|(id, _)| id.to_string())
+                .map(|(&id, _)| id)
                 .collect();
             if wanted.is_empty() {
                 return Ok(Found::default());
             }
-            wanted.sort_unstable();
-            query.push(("tags__id__in", wanted.join(",")));
-            Some(tags)
+            let ids: Vec<_> = wanted.iter().map(u64::to_string).collect();
+            query.push(("tags__id__in", ids.join(",")));
+            Some((tags, wanted))
         };
 
         let (answer, correspondents, document_types) = tokio::join!(
@@ -97,9 +97,14 @@ impl Server {
             }
             answer => answer?,
         };
-        let page: Page<RawDocument> = read(&answer, "documents list")?;
-        let tags = match all_tags {
-            Some(tags) => tags,
+        let mut page: Page<RawDocument> = read(&answer, "documents list")?;
+        let tags = match filter {
+            Some((tags, wanted)) => {
+                // A server or a proxy can ignore the filter, and the person must not see the other documents.
+                page.results
+                    .retain(|raw| raw.tags.iter().any(|id| wanted.contains(id)));
+                tags
+            }
             None => {
                 let used = page.results.iter().flat_map(|raw| raw.tags.iter().copied());
                 self.tags(Some(used.collect())).await?
@@ -523,6 +528,37 @@ mod tests {
         // Nobody knows tag 3.
         let incomplete = server.document(PaperlessDocId::try_new(2)?).await;
         assert!(matches!(incomplete, Err(PluginError::Unavailable(_))));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_filter_also_works_if_the_server_ignores_it() -> anyhow::Result<()> {
+        let server = connect(|path| {
+            ok(if path.starts_with("/api/documents/") {
+                r#"{"count":9,"next":"page2","results":[{"id":4,"tags":[1,2]},{"id":5,"tags":[1]},{"id":6}]}"#
+            } else {
+                r#"{"count":2,"results":[{"id":1,"name":"Travel"},{"id":2,"name":"Trip"}]}"#
+            })
+        })
+        .await?;
+        let found = server.list(&["trip".to_owned()], None, FIRST).await?;
+        let ids: Vec<_> = found.documents.iter().map(|one| one.doc_id.get()).collect();
+        assert_eq!((ids, found.has_more), (vec![4], true));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_test_of_the_connection_reads_a_document() -> anyhow::Result<()> {
+        let server = connect(|path| {
+            ok(if path.starts_with("/api/documents/") {
+                r#"{"count":1,"results":[{"id":"seven"}]}"#
+            } else {
+                r#"{"results":[]}"#
+            })
+        })
+        .await?;
+        let refused = server.count_and_tags().await;
+        assert!(matches!(refused, Err(PluginError::Unavailable(_))));
         Ok(())
     }
 

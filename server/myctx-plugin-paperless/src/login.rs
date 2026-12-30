@@ -15,7 +15,7 @@ pub fn authorization(login: &PaperlessLogin) -> Result<HeaderValue, PluginError>
         .flatten()
         .ok_or_else(|| {
             PluginError::Invalid(
-                "API token contains invalid control characters or is too long".into(),
+                "API token has characters that are not allowed, or is too long".into(),
             )
         })?;
     header.set_sensitive(true);
@@ -38,6 +38,7 @@ mod tests {
     fn a_token_must_be_one_line_of_text() {
         assert!(header("   ").is_err());
         assert!(header("tok\r\nX-Injected: 1").is_err());
+        assert!(header("café").is_err());
         assert!(header(&"t".repeat(MAX_TOKEN_BYTES)).is_ok());
         assert!(header(&"t".repeat(MAX_TOKEN_BYTES + 1)).is_err());
     }

@@ -53,7 +53,10 @@ async fn respond(
     let path = request.split_whitespace().nth(1).unwrap_or("/");
     let allowed = request
         .lines()
-        .any(|line| line.eq_ignore_ascii_case(&format!("authorization: Token {TOKEN}")));
+        .filter_map(|line| line.split_once(": "))
+        .any(|(name, value)| {
+            name.eq_ignore_ascii_case("authorization") && value == format!("Token {TOKEN}")
+        });
     let (status, body) = if allowed {
         answer(path)
     } else {
