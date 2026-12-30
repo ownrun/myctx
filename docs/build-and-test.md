@@ -18,7 +18,7 @@ Run the steps of the [CI](../.github/workflows/ci.yml) jobs that match your chan
 | You changed | CI jobs | You need |
 | --- | --- | --- |
 | Docs or workflows | [Lint](../.github/workflows/lint.yml) / Docs, workflows and scripts | `rumdl`, `biome`, Python 3.11+ and `uv` |
-| Any Rust code | Lint / Rust formatting and project rules | rustup, which installs the nightly toolchains these checks use |
+| Any Rust code | Lint / Rust formatting, and Rust project rules | rustup, which installs the nightly toolchains these checks use |
 | SQL or the server | [Database](../.github/workflows/database.yml) / Access rules and migrations | [PostgreSQL](#postgresql) |
 | | Database / SQL style and types | `uv` and [`dbtype-lint`](https://github.com/ownrun/dbtype-lint) |
 | | [Server](../.github/workflows/server.yml) / Lint and unit tests | `rustup target add wasm32-unknown-unknown` |
