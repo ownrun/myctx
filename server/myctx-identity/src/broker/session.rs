@@ -67,7 +67,7 @@ impl SessionToken {
 pub struct AuthTxToken(SecretText);
 
 impl AuthTxToken {
-    pub(crate) fn generate() -> Self {
+    fn generate() -> Self {
         Self::new(SecretText::generate_with_prefix(AUTH_TX_TOKEN_PREFIX))
     }
 
@@ -122,7 +122,7 @@ pub struct PkceVerifier(SecretText);
 
 impl PkceVerifier {
     /// The hash that the provider gets first, for the method `S256`.
-    pub(crate) fn challenge(&self) -> String {
+    fn challenge(&self) -> String {
         URL_SAFE_NO_PAD.encode(Sha256::digest(self.as_ref().expose()))
     }
 }
