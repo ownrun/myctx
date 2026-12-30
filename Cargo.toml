@@ -4,6 +4,7 @@ members = [
   "crates/myctx-email",
   "crates/myctx-markdown",
   "crates/myctx-net-guard",
+  "crates/myctx-sealing",
   "crates/myctx-secret",
   "database/myctx-schema",
   "database/myctx-schema-tests",
@@ -26,7 +27,6 @@ members = [
   "server/myctx-plugin-imap",
   "server/myctx-plugin-paperless",
   "server/myctx-records",
-  "server/myctx-sealing",
   "server/myctx-search",
   "server/myctx-server",
   "server/myctx-test-basics",
@@ -109,7 +109,7 @@ myctx-plugin-paperless = { path = "server/myctx-plugin-paperless" }
 myctx-records = { path = "server/myctx-records" }
 myctx-schema = { path = "database/myctx-schema" }
 myctx-schema-tests = { path = "database/myctx-schema-tests" }
-myctx-sealing = { path = "server/myctx-sealing" }
+myctx-sealing = { path = "crates/myctx-sealing" }
 myctx-search = { path = "server/myctx-search" }
 myctx-secret = { path = "crates/myctx-secret" }
 myctx-server = { path = "server/myctx-server" }
