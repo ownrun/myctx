@@ -152,6 +152,21 @@ GRANT EXECUTE ON FUNCTION mcp.prune_links() TO myctx_mcp;
 -- mcp.blob_uploads
 GRANT SELECT, INSERT, UPDATE, DELETE ON mcp.blob_uploads TO myctx_mcp;
 
+-- The description for a sensitive file arrives encrypted, also an empty one. Without this, the file would get no
+-- description and nobody would hear of it. Only new uploads are checked, because the trash empties it later.
+CREATE FUNCTION mcp.check_sealed_upload() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  IF NEW.sensitive AND NEW.sealed_description IS NULL THEN
+    RAISE EXCEPTION 'The description for a sensitive file must be encrypted'
+      USING ERRCODE = '23514', DETAIL = 'text_not_sealed';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+CREATE TRIGGER check_sealed_upload BEFORE INSERT ON mcp.blob_uploads
+FOR EACH ROW EXECUTE FUNCTION mcp.check_sealed_upload();
+
 -- mcp.blob_upload_parts
 GRANT SELECT, INSERT, UPDATE, DELETE ON mcp.blob_upload_parts TO myctx_mcp;
 

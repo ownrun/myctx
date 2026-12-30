@@ -569,4 +569,37 @@ BEGIN
 
 END $$;
 
+-- The description for a sensitive file is there and encrypted, also if it is empty.
+RESET ROLE;
+DO $$
+DECLARE
+  alice uuid := context.resolve_user_id('u_alice');
+  item record; got text; upload uuid;
+BEGIN
+  SET LOCAL ROLE myctx_mcp;
+  FOR item IN SELECT * FROM (VALUES
+    ('an encrypted one', true, '', pg_temp.seal('The code is DEMO-42'), true),
+    ('an empty one', true, '', pg_temp.seal(''), true),
+    ('none', true, '', NULL, false),
+    ('a readable one', true, 'The code is DEMO-42', NULL, false),
+    ('a readable one for an ordinary file', false, 'All the beaches', NULL, true)
+  ) x (what, sensitive, readable, sealed, fits) LOOP
+    got := 'saved';
+    BEGIN
+      INSERT INTO mcp.blob_uploads (user_id, actor, space, store_name, store_id, blob_id, s3_key, chunks_per_part, gen_id,
+        gen_commitment, encrypted_dek, filename, reason, total_size_bytes, part_size_bytes, total_parts, expires_at,
+        sensitive, description, sealed_description)
+      VALUES (alice, 'claude-mcp', 'u_alice', 'myb2', gen_random_uuid(), gen_random_uuid(), 'key', 16, 1, repeat('a', 64),
+        decode(repeat('11', 72), 'hex'), 'codes.pdf', 'Upload', 1000, 16777216, 1, now() + interval '1 day',
+        item.sensitive, item.readable, item.sealed)
+      RETURNING id INTO upload;
+    EXCEPTION WHEN check_violation THEN
+      GET STACKED DIAGNOSTICS got = PG_EXCEPTION_DETAIL;
+    END;
+    ASSERT got = CASE WHEN item.fits THEN 'saved' ELSE 'text_not_sealed' END, format('%s: %s', item.what, got);
+    -- As the trash does it.
+    IF item.fits THEN UPDATE mcp.blob_uploads SET description = '', sealed_description = NULL WHERE id = upload; END IF;
+  END LOOP;
+END $$;
+
 ROLLBACK;
