@@ -963,8 +963,6 @@ impl FileTransfers {
                 .into())
             }
             FinishedUpload::Rejected(s3_err) => {
-                // Definite S3 4xx rejection (e.g. InvalidPart, EntityTooSmall, InvalidPartOrder;
-                // excluding 404/NoSuchUpload and 429).
                 tracing::warn!(
                     upload_id = %session.id,
                     error = %format!("{:#}", anyhow::Error::from(s3_err)),
@@ -988,8 +986,6 @@ impl FileTransfers {
                 ))
             }
             FinishedUpload::Uncertain(s3_err) => {
-                // Uncertain/transient S3 error (Transport body/reset after 200, Protocol, Signing,
-                // 5xx, 429) -> MUST preserve `completing` so retry/sweeper reconciles via footer!
                 tracing::warn!(
                     upload_id = %session.id,
                     error = %format!("{:#}", anyhow::Error::from(s3_err)),

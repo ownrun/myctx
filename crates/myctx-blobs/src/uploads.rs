@@ -866,14 +866,14 @@ async fn send_stream_error(
 ///
 /// - `404`, which leads to a look at the footer.
 /// - A `4xx` that passes: too many or too slow requests, a conflict with another request, credentials
-///   that expired, and a wrong clock.
+///   that expired or were replaced, and a wrong clock.
 fn is_definite_complete_rejection(err: &S3Error) -> bool {
     matches!(
         err,
         S3Error::HttpStatus { status, code, .. }
             if (400..=499).contains(status)
                 && !matches!(status, 404 | 408 | 409)
-                && !matches!(code.as_str(), "ExpiredToken" | "RequestTimeTooSkewed")
+                && !matches!(code.as_str(), "ExpiredToken" | "InvalidAccessKeyId" | "RequestTimeTooSkewed")
                 && !err.is_retryable()
     )
 }
@@ -923,6 +923,7 @@ mod tests {
             [
                 (400, "RequestTimeout"),
                 (400, "ExpiredToken"),
+                (403, "InvalidAccessKeyId"),
                 (403, "RequestTimeTooSkewed"),
                 (408, "HTTP408"),
                 (409, "OperationAborted"),
