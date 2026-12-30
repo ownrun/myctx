@@ -1,6 +1,6 @@
 use anyhow::{Context as _, Result};
 use futures_util::stream::{self, StreamExt as _};
-use myctx_blobs::RecipientPolicy;
+use myctx_blobs::options::RecipientPolicy;
 use myctx_blobs::{BlobStore as _, EncryptedStore};
 use myctx_types::{BlobRef, StoreId, StoreName};
 use serde::Serialize;

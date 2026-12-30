@@ -9,7 +9,7 @@ use myctx_types::StoreName;
 use myctx_types::blob::{BlobError, BlobMeta, BlobPutResult, BlobRef, BoxFuture};
 use tokio::io::AsyncRead;
 
-use crate::blob_store::{BlobRangeStream, BlobStore, BlobStoreGc, LocalPlaintextBlobStore};
+use crate::blob_store::{BlobRangeStream, BlobStore, LocalPlaintextBlobStore};
 use crate::encrypted_store::EncryptedStore;
 use crate::local_encrypted_store::LocalEncryptedBlobStore;
 use crate::options::{EncryptedStoreOptions, EncryptionOptions, RecipientPolicy, StoreOptions};
@@ -26,14 +26,6 @@ enum ManagedStore {
 
 impl ManagedStore {
     fn as_blob_store(&self) -> Arc<dyn BlobStore> {
-        match self {
-            Self::LocalPlaintext(s) => s.clone(),
-            Self::LocalEncrypted(s) => s.clone(),
-            Self::S3Encrypted(s) => s.clone(),
-        }
-    }
-
-    fn as_gc(&self) -> Arc<dyn BlobStoreGc> {
         match self {
             Self::LocalPlaintext(s) => s.clone(),
             Self::LocalEncrypted(s) => s.clone(),
@@ -196,71 +188,8 @@ impl StoreRegistry {
         })
     }
 
-    /// Construct a `StoreRegistry` directly from already-opened `LocalPlaintext` and `S3Encrypted`
-    /// stores (retained for compatibility with existing callers/tests).
-    pub fn from_parts(
-        default_store: StoreName,
-        local: Option<(StoreName, Arc<LocalPlaintextBlobStore>)>,
-        s3_stores: impl IntoIterator<Item = (StoreName, Arc<S3EncryptedBlobStore>)>,
-    ) -> Result<Self> {
-        Self::from_all_parts(default_store, local, std::iter::empty(), s3_stores)
-    }
-
-    /// Construct a `StoreRegistry` from all 3 store backend kinds (`LocalPlaintext`, `LocalEncrypted`,
-    /// and `S3Encrypted`), running Stage 2 dirfd overlap checks across local roots.
-    pub fn from_all_parts(
-        default_store: StoreName,
-        local_plaintext: Option<(StoreName, Arc<LocalPlaintextBlobStore>)>,
-        local_encrypted_stores: impl IntoIterator<Item = (StoreName, Arc<LocalEncryptedBlobStore>)>,
-        s3_stores: impl IntoIterator<Item = (StoreName, Arc<S3EncryptedBlobStore>)>,
-    ) -> Result<Self> {
-        let mut stores = BTreeMap::new();
-        let mut legacy_cas_store_name = None;
-        let mut local_roots: Vec<(StoreName, PathBuf)> = Vec::new();
-
-        if let Some((name, local_store)) = local_plaintext {
-            legacy_cas_store_name = Some(name.clone());
-            local_roots.push((name.clone(), local_store.root().to_path_buf()));
-            stores.insert(name, ManagedStore::LocalPlaintext(local_store));
-        }
-        local_encrypted_stores
-            .into_iter()
-            .try_for_each(|(name, enc)| {
-                if stores.contains_key(&name) {
-                    anyhow::bail!("duplicate store name {name:?} in StoreRegistry");
-                }
-                local_roots.push((name.clone(), enc.root().to_path_buf()));
-                stores.insert(name, ManagedStore::LocalEncrypted(enc));
-                anyhow::Ok(())
-            })?;
-        s3_stores.into_iter().try_for_each(|(name, s3)| {
-            if stores.contains_key(&name) {
-                anyhow::bail!("duplicate store name {name:?} in StoreRegistry");
-            }
-            stores.insert(name, ManagedStore::S3Encrypted(s3));
-            anyhow::Ok(())
-        })?;
-
-        #[cfg(unix)]
-        validate_local_store_dirfd_overlaps(&local_roots)?;
-
-        if !stores.contains_key(&default_store) {
-            anyhow::bail!("default_store {default_store:?} is not registered in StoreRegistry");
-        }
-        Ok(Self {
-            default_store,
-            legacy_cas_store_name,
-            stores,
-        })
-    }
-
     pub fn default_store_name(&self) -> &StoreName {
         &self.default_store
-    }
-
-    /// Return all registered store names in deterministic order.
-    pub fn store_names(&self) -> Vec<StoreName> {
-        self.stores.keys().cloned().collect()
     }
 
     /// Return `true` when `name` is registered in this registry.
@@ -272,32 +201,6 @@ impl StoreRegistry {
     /// (`blob:sha256/*`).
     pub fn uses_legacy_cas(&self, name: &StoreName) -> bool {
         matches!(self.stores.get(name), Some(ManagedStore::LocalPlaintext(_)))
-    }
-
-    /// Return `true` when `name` is backed by local disk (`LocalPlaintext` or `LocalEncrypted`).
-    pub fn is_local(&self, name: &StoreName) -> bool {
-        matches!(
-            self.stores.get(name),
-            Some(ManagedStore::LocalPlaintext(_) | ManagedStore::LocalEncrypted(_))
-        )
-    }
-
-    /// Return `true` when `name` is registered as a `LocalEncrypted` store.
-    pub fn is_local_encrypted(&self, name: &StoreName) -> bool {
-        matches!(self.stores.get(name), Some(ManagedStore::LocalEncrypted(_)))
-    }
-
-    /// Return `true` when `name` is registered as an `S3Encrypted` store.
-    pub fn is_s3(&self, name: &StoreName) -> bool {
-        matches!(self.stores.get(name), Some(ManagedStore::S3Encrypted(_)))
-    }
-
-    /// Return `true` when `name` is an application-encrypted store (`LocalEncrypted` or `S3Encrypted`).
-    pub fn is_encrypted(&self, name: &StoreName) -> bool {
-        matches!(
-            self.stores.get(name),
-            Some(ManagedStore::LocalEncrypted(_) | ManagedStore::S3Encrypted(_))
-        )
     }
 
     /// Look up any store by `StoreName` as a trait object.
@@ -373,12 +276,7 @@ impl StoreRegistry {
         target.put(reader, max_bytes).await
     }
 
-    /// Return the single configured `LocalPlaintextBlobStore` (`LocalPlaintext`), if any.
-    pub fn local_store(&self) -> Option<(&StoreName, Arc<LocalPlaintextBlobStore>)> {
-        self.legacy_cas_store()
-    }
-
-    /// Explicit alias for [`Self::local_store`] returning the single `LocalPlaintext` store, if any.
+    /// The single `LocalPlaintext` store, if any.
     pub fn legacy_cas_store(&self) -> Option<(&StoreName, Arc<LocalPlaintextBlobStore>)> {
         let name = self.legacy_cas_store_name.as_ref()?;
         match self.stores.get(name) {
@@ -387,38 +285,12 @@ impl StoreRegistry {
         }
     }
 
-    /// Look up a named `LocalEncryptedBlobStore`.
-    pub fn local_encrypted_store(&self, name: &StoreName) -> Option<Arc<LocalEncryptedBlobStore>> {
-        match self.stores.get(name) {
-            Some(ManagedStore::LocalEncrypted(local_enc)) => Some(local_enc.clone()),
-            _ => None,
-        }
-    }
-
-    /// Iterate over all registered `LocalEncryptedBlobStore` instances in deterministic order.
-    pub fn local_encrypted_stores(
-        &self,
-    ) -> impl Iterator<Item = (&StoreName, &Arc<LocalEncryptedBlobStore>)> {
-        self.stores.iter().filter_map(|(name, store)| match store {
-            ManagedStore::LocalEncrypted(local_enc) => Some((name, local_enc)),
-            ManagedStore::LocalPlaintext(_) | ManagedStore::S3Encrypted(_) => None,
-        })
-    }
-
     /// Look up a named `S3EncryptedBlobStore`.
     pub fn s3_store(&self, name: &StoreName) -> Option<Arc<S3EncryptedBlobStore>> {
         match self.stores.get(name) {
             Some(ManagedStore::S3Encrypted(s3)) => Some(s3.clone()),
             _ => None,
         }
-    }
-
-    /// Iterate over all registered `S3EncryptedBlobStore` instances in deterministic order.
-    pub fn s3_stores(&self) -> impl Iterator<Item = (&StoreName, &Arc<S3EncryptedBlobStore>)> {
-        self.stores.iter().filter_map(|(name, store)| match store {
-            ManagedStore::S3Encrypted(s3) => Some((name, s3)),
-            ManagedStore::LocalPlaintext(_) | ManagedStore::LocalEncrypted(_) => None,
-        })
     }
 
     /// Look up any encrypted store (`LocalEncrypted` or `S3Encrypted`) as an [`EncryptedStore`].
@@ -432,11 +304,6 @@ impl StoreRegistry {
             .iter()
             .filter_map(|(name, store)| store.as_encrypted().map(|enc| (name.clone(), enc)))
             .collect()
-    }
-
-    /// Look up the [`BlobStoreGc`] handle for any named store (for paginated GC / CLI).
-    pub fn gc(&self, name: &StoreName) -> Option<Arc<dyn BlobStoreGc>> {
-        self.stores.get(name).map(ManagedStore::as_gc)
     }
 
     fn resolve_for_ref(&self, blob_ref: &BlobRef) -> Result<Arc<dyn BlobStore>, BlobError> {

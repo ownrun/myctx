@@ -29,10 +29,6 @@ impl LocalKeyEnvelopeBackend {
         Self { keys_dir }
     }
 
-    pub fn keys_dir(&self) -> &SafeDir {
-        &self.keys_dir
-    }
-
     fn read_envelope_sync(&self, gen_id: u32) -> Result<VersionedEnvelope> {
         let filename = format!("gen-{gen_id}.age");
         let Some(bytes) = self

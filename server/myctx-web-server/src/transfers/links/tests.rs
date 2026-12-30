@@ -76,7 +76,7 @@ async fn upload_error_response_maps_read_only_forbidden_to_403_html() -> anyhow:
 #[tokio::test]
 async fn stage_raw_body_stream_rejects_empty_and_oversized_and_streams_blob() -> anyhow::Result<()>
 {
-    use myctx_blobs::LocalPlaintextBlobStore;
+    use myctx_blobs::{BlobStoreGc as _, LocalPlaintextBlobStore};
     use myctx_test_basics::TestTempDir;
 
     let root = TestTempDir::uncreated("rawstream-test");
@@ -96,7 +96,7 @@ async fn stage_raw_body_stream_rejects_empty_and_oversized_and_streams_blob() ->
         .err()
         .context("oversized body must fail")?;
     assert!(matches!(err_big, ServiceError::TooLarge(_)));
-    assert!(local_blobs.list_all_local().await?.is_empty());
+    assert!(local_blobs.list_page(None, 1).await?.entries.is_empty());
 
     // 3. Valid PDF with curl default Content-Type -> upgrades MIME to application/pdf & stores blob
     let pdf_bytes = b"%PDF-1.7\nraw put stream payload".to_vec();
@@ -105,7 +105,7 @@ async fn stage_raw_body_stream_rejects_empty_and_oversized_and_streams_blob() ->
         stage_raw_body_stream(&store, Body::from(pdf_bytes.clone()), &too_long, None, 4096).await,
         Err(ServiceError::Validation(_))
     ));
-    assert!(local_blobs.list_all_local().await?.is_empty());
+    assert!(local_blobs.list_page(None, 1).await?.entries.is_empty());
     let (filename, mime, staged) = stage_raw_body_stream(
         &store,
         Body::from(pdf_bytes.clone()),
@@ -126,7 +126,7 @@ async fn stage_raw_body_stream_rejects_empty_and_oversized_and_streams_blob() ->
 async fn raw_put_oversized_and_broken_stream_return_413_400_with_zero_orphan_blobs()
 -> anyhow::Result<()> {
     use axum::http::Method;
-    use myctx_blobs::LocalPlaintextBlobStore;
+    use myctx_blobs::{BlobStoreGc as _, LocalPlaintextBlobStore};
     use myctx_test_basics::TestTempDir;
     use tower::ServiceExt as _;
 
@@ -162,7 +162,7 @@ async fn raw_put_oversized_and_broken_stream_return_413_400_with_zero_orphan_blo
         )
         .await?;
     assert_eq!(resp_plus_one.status(), StatusCode::PAYLOAD_TOO_LARGE);
-    assert!(local_blobs.list_all_local().await?.is_empty());
+    assert!(local_blobs.list_page(None, 1).await?.entries.is_empty());
 
     // 2. A single oversized chunk must also fail before storing any bytes.
     let huge_chunk = vec![b'y'; 2 * max_blob_bytes as usize];
@@ -176,7 +176,7 @@ async fn raw_put_oversized_and_broken_stream_return_413_400_with_zero_orphan_blo
         )
         .await?;
     assert_eq!(resp_huge.status(), StatusCode::PAYLOAD_TOO_LARGE);
-    assert!(local_blobs.list_all_local().await?.is_empty());
+    assert!(local_blobs.list_page(None, 1).await?.entries.is_empty());
 
     // A broken pipe remains a transport error even if its text mimics a body limit.
     let broken_chunks = futures_util::stream::iter(vec![
@@ -196,7 +196,7 @@ async fn raw_put_oversized_and_broken_stream_return_413_400_with_zero_orphan_blo
         )
         .await?;
     assert_eq!(resp_broken.status(), StatusCode::BAD_REQUEST);
-    assert!(local_blobs.list_all_local().await?.is_empty());
+    assert!(local_blobs.list_page(None, 1).await?.entries.is_empty());
 
     // Exactly the configured limit remains valid even when the last byte
     // arrives in a separate chunk.
@@ -208,7 +208,7 @@ async fn raw_put_oversized_and_broken_stream_return_413_400_with_zero_orphan_blo
         .oneshot(Request::put("/u/test-tok/raw").body(Body::from_stream(exact))?)
         .await?;
     assert_eq!(resp.status(), StatusCode::CREATED);
-    assert_eq!(local_blobs.list_all_local().await?.len(), 1);
+    assert_eq!(local_blobs.list_page(None, 2).await?.entries.len(), 1);
 
     Ok(())
 }

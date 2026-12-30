@@ -3,10 +3,10 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result};
-use myctx_blobs::blob_store::{BlobStoreGc, LocalPlaintextBlobStore};
-use myctx_blobs::local_encrypted_store::{LocalEncryptedGcStore, TmpSweepStats};
-use myctx_blobs::s3_store::S3EncryptedGcStore;
-use myctx_blobs::safe_fs::validate_local_store_dirfd_overlaps;
+use myctx_blobs::{
+    BlobStoreGc, LocalEncryptedGcStore, LocalPlaintextBlobStore, S3EncryptedGcStore, TmpSweepStats,
+    validate_local_store_dirfd_overlaps,
+};
 use myctx_config::stores::s3_connection;
 use myctx_config::{Config, FilesConfig, StoreConfig, normalize_database_url};
 use myctx_db::RowEntityUuid;
@@ -753,7 +753,8 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use myctx_age_keys::AgeRecipient;
-    use myctx_blobs::{BlobStore, RecipientPolicy};
+    use myctx_blobs::BlobStore;
+    use myctx_blobs::options::RecipientPolicy;
     use myctx_config::{RuntimeSecrets, StoreConfig};
     use myctx_test_stores::{DEFAULT_MOCK_MIN_PART_BYTES, TestS3Fixture};
     use myctx_types::{
@@ -832,7 +833,8 @@ mod tests {
 
         let future_now = SystemTime::now() + GC_GRACE_PERIOD + Duration::from_secs(60);
         let stats =
-            sweep_unreferenced_blobs(&store, &referenced, GC_GRACE_PERIOD, future_now).await?;
+            sweep_unreferenced_blobs(&store.gc_store(), &referenced, GC_GRACE_PERIOD, future_now)
+                .await?;
         assert_eq!(stats.scanned, 2);
         assert_eq!(stats.referenced, 1);
         assert_eq!(stats.deleted, 1);
@@ -1385,7 +1387,7 @@ required_scopes = ["context:read"]
                     blob_ref: invalid_ref.clone(),
                     key: "00/00/invalid".to_string(),
                     size_bytes: 200,
-                    modified_at: myctx_blobs::safe_fs::invalid_timestamp_sentinel(),
+                    modified_at: now + Duration::from_secs(100 * 365 * 86_400),
                 },
                 BlobListEntry {
                     blob_ref: past_ref.clone(),

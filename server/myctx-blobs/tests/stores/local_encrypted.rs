@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io::Cursor;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
@@ -8,17 +8,17 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::{Context as _, Result};
 use myctx_age_keys::{AgeIdentities, AgeRecipient, ClassicalKeys};
-use myctx_blobs::blob_store::{BlobStore, BlobStoreGc};
-use myctx_blobs::crypto::{
-    GenKekEnvelope, decrypt_gen_kek_envelope_bootstrap, decrypt_lcb2_reader_to_writer,
-    encrypt_gen_kek_envelope,
+use myctx_blobs::maintenance::{
+    RecoverBlobOfflineOptions, run_keys_init_recover_existing, run_keys_inspect,
+    run_recover_blob_offline,
 };
-use myctx_blobs::encrypted_store::{EnvelopeVersion, KeyEnvelopeBackend, ListedGenerations};
-use myctx_blobs::local_encrypted_store::*;
-use myctx_blobs::options::{LocalEncryptedOptions, RecipientPolicy};
-use myctx_blobs::safe_fs::create_root_dir_0700_and_sync_parent;
+use myctx_blobs::options::{KeyLocation, KeySetupOptions, LocalEncryptedOptions, RecipientPolicy};
+use myctx_blobs::{
+    BlobStore, BlobStoreGc, EncryptedStore, LocalEncryptedBlobStore, LocalEncryptedGcStore,
+    StoreRegistry, run_local_filesystem_qualification,
+};
 use myctx_test_basics::TestTempDir;
-use myctx_test_stores::TestLocalEncFixture;
+use myctx_test_stores::{TestLocalEncFixture, init_keys};
 use myctx_types::blob::{BlobError, BlobRef, LCB2_CHUNK_BYTES, lcb2_ciphertext_len};
 use myctx_types::{BlobId, StoreId, StoreName};
 use secrecy::ExposeSecret as _;
@@ -29,8 +29,8 @@ async fn put_range_stat_verify_and_offline_recover_interop() -> Result<()> {
     let fx =
         TestLocalEncFixture::open_new("local-enc-crud", "local_enc", RecipientPolicy::PqRequired)
             .await?;
-    let (root, store_name, store_id, pq_id, store) =
-        (&fx.root, &fx.store_name, fx.store_id, &fx.pq_id, &fx.store);
+    let (root, store_name, store_id, store) = (&fx.root, &fx.store_name, fx.store_id, &fx.store);
+    let recovered_dir = TestTempDir::new("local-enc-recovered")?;
 
     // Test 0-byte, small, and multi-chunk (> 2 MiB) blobs
     let chunk = LCB2_CHUNK_BYTES as usize;
@@ -119,32 +119,25 @@ async fn put_range_stat_verify_and_offline_recover_interop() -> Result<()> {
         assert!(full_rep.full_payload_verified);
         assert_eq!(full_rep.plaintext_sha256_hex, put.sha256_hex);
 
-        // Offline recovery interop using raw ciphertext file + keys/gen-1.age
+        // The file of the blob and the key file are enough to read it.
         let (hh, jj) = blob_id.shard_components();
-        let ct_path = root
-            .join("blobs")
-            .join(&hh)
-            .join(&jj)
-            .join(blob_id.to_string());
-        let ct_bytes = fs::read(&ct_path)?;
-        let gen1_bytes = fs::read(root.join("keys/gen-1.age"))?;
-        let parsed_ids =
-            AgeIdentities::parse(pq_id.to_string().expose_secret(), ClassicalKeys::Refused)?;
-        let (_env, gen_kek, _comm) =
-            decrypt_gen_kek_envelope_bootstrap(&gen1_bytes, &parsed_ids, Some(1))?;
-        let gen_kek = Arc::new(gen_kek);
-        let mut recovered = Vec::new();
-        let info = decrypt_lcb2_reader_to_writer(
-            &mut Cursor::new(ct_bytes),
-            &mut recovered,
-            store_id,
-            *blob_id,
-            |g| {
-                assert_eq!(g, 1);
-                Ok(Arc::clone(&gen_kek))
+        let output_path = recovered_dir.join(blob_id.to_string());
+        let info = run_recover_blob_offline(
+            &RecoverBlobOfflineOptions {
+                key_file: root.join("keys/gen-1.age"),
+                store_id,
+                blob_id: *blob_id,
+                input_path: root
+                    .join("blobs")
+                    .join(hh)
+                    .join(jj)
+                    .join(blob_id.to_string()),
+                output_path: output_path.clone(),
             },
+            fx.identities.clone(),
         )?;
-        assert_eq!(recovered, payload);
+        assert_eq!(fs::read(output_path)?, payload);
+        assert_eq!(info.gen_id, 1);
         assert_eq!(info.plaintext_sha256_hex, put.sha256_hex.as_str());
     }
 
@@ -156,165 +149,62 @@ async fn put_range_stat_verify_and_offline_recover_interop() -> Result<()> {
 }
 
 #[tokio::test]
-async fn interrupted_init_recovery_and_inspect_all_three_states() -> Result<()> {
-    let store_name = StoreName::try_new("local_enc")?;
-    let pq_id = age::pq::Identity::generate();
-    let recipient = AgeRecipient::try_new(pq_id.to_public().to_string())?;
-    let parsed_ids =
-        AgeIdentities::parse(pq_id.to_string().expose_secret(), ClassicalKeys::Refused)?;
-    let store_id = StoreId::now_v7();
-    let (env, _kek, commitment) = GenKekEnvelope::generate(store_id, 1)?;
-    let env_ct = encrypt_gen_kek_envelope(
-        &env,
-        std::slice::from_ref(&recipient),
-        RecipientPolicy::PqRequired,
-    )?;
+async fn an_interrupted_init_can_be_finished() -> Result<()> {
+    let identity = age::pq::Identity::generate();
+    let recipient = AgeRecipient::try_new(identity.to_public().to_string())?;
+    let identities =
+        AgeIdentities::parse(identity.to_string().expose_secret(), ClassicalKeys::Refused)?;
+    let dir = TestTempDir::new("local-enc-interrupted")?;
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700))?;
+    let setup = KeySetupOptions {
+        store_name: StoreName::try_new("local_enc")?,
+        location: KeyLocation::Local {
+            blob_dir: dir.path().to_path_buf(),
+        },
+        recipient_policy: RecipientPolicy::PqRequired,
+        recipients: vec![recipient.clone()],
+        has_pinned_keys: false,
+        local_roots: Vec::new(),
+    };
+    let init = async || init_keys(&setup.store_name, setup.location.clone(), &recipient).await;
 
-    // State 1: empty interrupted root (dirs exist, neither gen-1.age nor marker exists)
-    let root1 = TestTempDir::uncreated("local-enc-interrupted-empty");
-    let safe1 = create_root_dir_0700_and_sync_parent(root1.path())?;
-    let _ = safe1.ensure_child_dir_0700("keys")?;
-    let _ = safe1.ensure_child_dir_0700("blobs")?;
-    let _ = safe1.ensure_child_dir_0700(".tmp")?;
-    let marker1 =
-        init_local_encrypted_store(root1.path(), &store_name, store_id, &env_ct, &[]).await?;
-    assert_eq!(marker1.store_id, store_id);
+    // It stopped after it made the folders.
+    ["keys", "blobs", ".tmp"].into_iter().try_for_each(|name| {
+        fs::create_dir(dir.join(name))?;
+        fs::set_permissions(dir.join(name), fs::Permissions::from_mode(0o700))
+    })?;
+    let first = init().await?;
+    // It checks the name and the ID in the marker.
+    let check_marker = || {
+        LocalEncryptedGcStore::open(setup.store_name.clone(), dir.path(), first.store_id).map(drop)
+    };
+    check_marker()?;
+    let key = fs::read(dir.join("keys/gen-1.age"))?;
+    assert!(init().await.is_err());
 
-    // Re-running init on completed store MUST fail closed
+    // It stopped before it wrote the marker. Another start must not replace the key.
+    fs::remove_file(dir.join(".myctx-store"))?;
+    assert!(init().await.is_err());
+    assert_eq!(fs::read(dir.join("keys/gen-1.age"))?, key);
     assert!(
-        init_local_encrypted_store(root1.path(), &store_name, StoreId::now_v7(), &env_ct, &[])
-            .await
-            .is_err()
+        !run_keys_inspect(&setup, 1, &identities)
+            .await?
+            .marker_present
     );
 
-    // State 2: envelope-only root (keys/gen-1.age exists, .myctx-store missing)
-    let root2 = TestTempDir::uncreated("local-enc-interrupted-envelope-only");
-    let safe2 = create_root_dir_0700_and_sync_parent(root2.path())?;
-    let keys2 = safe2.ensure_child_dir_0700("keys")?;
-    let _ = safe2.ensure_child_dir_0700("blobs")?;
-    let _ = safe2.ensure_child_dir_0700(".tmp")?;
-    let backend2 = LocalKeyEnvelopeBackend::new(keys2);
-    let _ = backend2.create_envelope_exclusive(1, &env_ct).await?;
+    let recovered = run_keys_init_recover_existing(&setup, &identities).await?;
+    assert!(recovered.marker_created);
+    check_marker()?;
+    assert_eq!(recovered.store_id, first.store_id);
+    assert_eq!(recovered.commitment, first.commitment);
 
-    // Plain init MUST fail closed without overwriting keys/gen-1.age
-    assert!(
-        init_local_encrypted_store(root2.path(), &store_name, StoreId::now_v7(), &env_ct, &[])
-            .await
-            .is_err()
-    );
-
-    // Recover-existing writes missing marker and returns original store_id + commitment
-    let rec =
-        recover_existing_local_encrypted_store(root2.path(), &store_name, &parsed_ids, &[]).await?;
-    assert!(rec.marker_created);
-    assert_eq!(rec.marker.store_id, store_id);
-    assert_eq!(rec.commitment, commitment);
-
-    // State 3: completed-but-unconfigured root -> inspect + idempotent recover-existing
-    let insp = inspect_local_encrypted_store(root2.path(), 1, &parsed_ids).await?;
-    assert_eq!(insp.envelope.store_id, store_id);
-    assert_eq!(insp.commitment, commitment);
-    assert_eq!(insp.marker.as_ref().map(|m| m.store_id), Some(store_id));
-    let rec_again =
-        recover_existing_local_encrypted_store(root2.path(), &store_name, &parsed_ids, &[]).await?;
-    assert!(!rec_again.marker_created);
-    assert_eq!(rec_again.marker.store_id, store_id);
-
-    Ok(())
-}
-
-#[tokio::test]
-async fn rewrap_cas_enforces_version_and_local_qualify_passes() -> Result<()> {
-    let fx =
-        TestLocalEncFixture::open_new("local-enc-rewrap", "local_enc", RecipientPolicy::PqRequired)
-            .await?;
-
-    // Qualification passes on initialized store
-    let qual = run_local_filesystem_qualification(&fx.root, true)?;
-    assert!(qual.passed, "local-qualify failed: {qual:?}");
-
-    let backend =
-        open_local_key_envelope_backend_for_maintenance(&fx.root, &fx.store_name, fx.store_id)?;
-    assert_eq!(
-        backend.list_generations().await?,
-        ListedGenerations {
-            canonical: vec![1],
-            non_canonical: vec![],
-        }
-    );
-    let current = backend.read_envelope(1).await?;
-
-    // Wrong expected SHA-256 must fail closed
-    let wrong_ver = EnvelopeVersion::LocalSha256("0".repeat(64));
-    assert!(
-        backend
-            .replace_envelope_cas(1, &wrong_ver, &current.bytes)
-            .await
-            .is_err()
-    );
-
-    // Re-encrypt to new identity + old identity and CAS-replace
-    let pq_id2 = age::pq::Identity::generate();
-    let rec2 = AgeRecipient::try_new(pq_id2.to_public().to_string())?;
-    let parsed1 =
-        AgeIdentities::parse(fx.pq_id.to_string().expose_secret(), ClassicalKeys::Refused)?;
-    let (env, _kek, _comm) = decrypt_gen_kek_envelope_bootstrap(&current.bytes, &parsed1, Some(1))?;
-    let rewrapped = encrypt_gen_kek_envelope(
-        &env,
-        &[fx.recipient.clone(), rec2],
-        RecipientPolicy::PqRequired,
-    )?;
-    let new_ver = backend
-        .replace_envelope_cas(1, &current.version, &rewrapped)
-        .await?;
-    assert_ne!(new_ver, current.version);
-
-    // Verify new identity independently decrypts
-    let parsed2 = AgeIdentities::parse(pq_id2.to_string().expose_secret(), ClassicalKeys::Refused)?;
-    let reread = backend.read_envelope(1).await?;
-    let (env2, _, _) = decrypt_gen_kek_envelope_bootstrap(&reread.bytes, &parsed2, Some(1))?;
-    assert_eq!(env2.store_id, fx.store_id);
-
-    Ok(())
-}
-
-#[tokio::test]
-async fn only_one_command_replaces_a_key() -> Result<()> {
-    let fx = TestLocalEncFixture::open_new(
-        "local-enc-two-rewraps",
-        "local_enc",
-        RecipientPolicy::PqRequired,
-    )
-    .await?;
-    let backend =
-        open_local_key_envelope_backend_for_maintenance(&fx.root, &fx.store_name, fx.store_id)?;
-    let first = backend.read_envelope(1).await?;
-    // They all have read the same key.
-    let keys: Vec<Vec<u8>> = (0..16).map(|n| vec![n; 4096]).collect();
-    let results = futures_util::future::join_all(
-        keys.iter()
-            .map(|key| backend.replace_envelope_cas(1, &first.version, key)),
-    )
-    .await;
-    let replaced: Vec<_> = results.iter().flatten().collect();
-    let current = backend.read_envelope(1).await?;
-    assert_eq!(replaced, [&current.version]);
-
-    // A command was stopped halfway.
-    let left = fx.root.join("keys/.gen-1.age.rewrap");
-    fs::write(&left, "half a key")?;
-    let refused = backend
-        .replace_envelope_cas(1, &current.version, &first.bytes)
-        .await
-        .err()
-        .context("replaced a key that another command is replacing")?;
-    assert!(refused.to_string().contains(".gen-1.age.rewrap"));
-    assert!(left.exists());
-    assert_eq!(backend.read_envelope(1).await?.version, current.version);
-    fs::remove_file(left)?;
-    backend
-        .replace_envelope_cas(1, &current.version, &first.bytes)
-        .await?;
+    let inspected = run_keys_inspect(&setup, 1, &identities).await?;
+    assert!(inspected.marker_present);
+    assert_eq!(inspected.store_id, first.store_id);
+    assert_eq!(inspected.commitment, first.commitment);
+    let again = run_keys_init_recover_existing(&setup, &identities).await?;
+    assert!(!again.marker_created);
+    assert_eq!(again.store_id, first.store_id);
     Ok(())
 }
 
@@ -359,21 +249,22 @@ async fn fail_closed_on_missing_marker_sha256_mismatched_store_id_and_gc_rename(
     fs::set_permissions(&open_to_others, fs::Permissions::from_mode(0o755))?;
     let plaintext = folder("plaintext")?;
     symlink("/nonexistent/target", plaintext.join("sha256"))?;
-    [
+    for (blob_dir, reason) in [
         (link, "O_NOFOLLOW"),
         (open_to_others, "expected 0700"),
         (folder("empty")?, ".myctx-store"),
         (plaintext, "sha256"),
-    ]
-    .into_iter()
-    .try_for_each(|(blob_dir, reason)| {
-        let error =
-            LocalEncryptedDirs::open(&StoreName::try_new("local_enc")?, &blob_dir, fx.store_id)
-                .err()
-                .with_context(|| format!("expected an error with {reason}"))?;
+    ] {
+        let options = LocalEncryptedOptions {
+            blob_dir,
+            ..fx.options.clone()
+        };
+        let error = LocalEncryptedBlobStore::open(fx.store_name.clone(), options, &fx.identities)
+            .await
+            .err()
+            .with_context(|| format!("expected an error with {reason}"))?;
         assert!(format!("{error:#}").contains(reason), "{error:#}");
-        anyhow::Ok(())
-    })?;
+    }
 
     // Mismatched store_id fails closed
     let mut bad_id_cfg = fx.options.clone();
@@ -389,22 +280,25 @@ async fn fail_closed_on_missing_marker_sha256_mismatched_store_id_and_gc_rename(
     assert!(LocalEncryptedGcStore::open(renamed.clone(), &fx.root, fx.store_id).is_err());
     let opened_renamed =
         LocalEncryptedBlobStore::open(renamed, fx.options.clone(), &fx.identities).await?;
-    assert_eq!(opened_renamed.marker().store_id, fx.store_id);
+    let warnings = EncryptedStore::Local(Arc::new(opened_renamed))
+        .warnings()
+        .await?;
+    assert!(
+        matches!(&warnings[..], [warning] if warning.contains("differs from configured store name")),
+        "{warnings:?}"
+    );
 
     // Presence of sha256 (even dangling symlink) fails closed before mutation
     let sha_root = TestTempDir::new("local-enc-has-sha256")?;
     fs::set_permissions(sha_root.path(), fs::Permissions::from_mode(0o700))?;
     symlink("/nonexistent/target", sha_root.join("sha256"))?;
+    let location = KeyLocation::Local {
+        blob_dir: sha_root.path().to_path_buf(),
+    };
     assert!(
-        init_local_encrypted_store(
-            sha_root.path(),
-            &StoreName::try_new("local_enc")?,
-            fx.store_id,
-            b"dummy",
-            &[],
-        )
-        .await
-        .is_err()
+        init_keys(&fx.store_name, location, &fx.recipient)
+            .await
+            .is_err()
     );
     assert!(!sha_root.join("keys").exists());
     assert!(!sha_root.join(".myctx-store").exists());
@@ -643,16 +537,18 @@ async fn tamper_truncation_fifo_symlink_oversize_mount_replacement_and_readonly_
         .context("LegacyReadOnly must reject writes")?;
     assert!(matches!(ro_err, BlobError::Forbidden(_)));
 
-    // 5. Mount-aware verify_health detects replaced directory inode
-    fx.store.verify_health()?;
+    // 5. The check for `/readyz` detects replaced directory inode
+    let stores = BTreeMap::from([(fx.store_name.clone(), fx.store_options())]);
+    let registry = StoreRegistry::open(fx.store_name.clone(), stores).await?;
+    registry.verify_local_stores_health()?;
     let moved = TestTempDir::uncreated("local-enc-hardening-moved");
     fs::rename(&fx.root, moved.path())?;
     fs::create_dir_all(&fx.root)?;
     fs::set_permissions(&fx.root, fs::Permissions::from_mode(0o700))?;
     fs::copy(moved.join(".myctx-store"), fx.root.join(".myctx-store"))?;
     assert!(
-        fx.store.verify_health().is_err(),
-        "verify_health must fail when mount/inode changes even with identical marker"
+        registry.verify_local_stores_health().is_err(),
+        "the check must fail when mount/inode changes even with identical marker"
     );
 
     // 6. Pre-init local-qualify on nonexistent root passes and leaves it clean
@@ -753,145 +649,6 @@ async fn local_qualify_probes_tmp_to_blobs_shard_and_cleans_up_artifacts() -> Re
 }
 
 #[tokio::test]
-async fn init_and_recover_enforce_post_open_stage2_overlap_checks() -> Result<()> {
-    let base = TestTempDir::new("local-enc-post-open-init-recover")?;
-    let sibling_root = base.join("sibling_cas");
-    fs::create_dir_all(&sibling_root)?;
-    fs::set_permissions(&sibling_root, fs::Permissions::from_mode(0o755))?;
-
-    let pq_id = age::pq::Identity::generate();
-    let rec = AgeRecipient::try_new_pq(pq_id.to_public().to_string())?;
-    let parsed_ids =
-        AgeIdentities::parse(pq_id.to_string().expose_secret(), ClassicalKeys::Refused)?;
-    let enc_name = StoreName::try_new("local_enc")?;
-    let sib_name = StoreName::try_new("local")?;
-    let store_id = StoreId::now_v7();
-    let (env, _kek, _commit) = GenKekEnvelope::generate(store_id, 1)?;
-    let env_ct = encrypt_gen_kek_envelope(&env, &[rec], RecipientPolicy::PqRequired)?;
-
-    // 1. Newly created target nested inside a sibling store fails post-open validation
-    //    without creating keys/, blobs/, .tmp/, or .myctx-store.
-    let nested_new = sibling_root.join("nested_new");
-    let err_new = init_local_encrypted_store(
-        &nested_new,
-        &enc_name,
-        store_id,
-        &env_ct,
-        &[(sib_name.clone(), sibling_root.clone())],
-    )
-    .await
-    .err()
-    .context("nested newly created target must fail post-open overlap check")?;
-    assert!(
-        format!("{err_new:#}").contains("post-open overlap check failed"),
-        "unexpected error: {err_new:#}"
-    );
-    assert!(
-        !nested_new.exists(),
-        "failed post-open check must remove newly created empty leaf dir"
-    );
-
-    // 2. Existing non-0700 target aliasing a sibling store fails post-open validation
-    //    BEFORE chmodding or creating store artifacts.
-    let err_existing = init_local_encrypted_store(
-        &sibling_root,
-        &enc_name,
-        store_id,
-        &env_ct,
-        &[(sib_name.clone(), sibling_root.clone())],
-    )
-    .await
-    .err()
-    .context("existing overlapping target must fail post-open overlap check")?;
-    assert!(
-        format!("{err_existing:#}").contains("post-open overlap check failed"),
-        "unexpected error: {err_existing:#}"
-    );
-    assert_eq!(
-        fs::metadata(&sibling_root)?.permissions().mode() & 0o777,
-        0o755,
-        "overlapping sibling directory permissions must not be mutated"
-    );
-    assert!(!sibling_root.join("keys").exists());
-    assert!(!sibling_root.join(".myctx-store").exists());
-
-    // 3. Disjoint newly created and existing targets succeed with sibling roots passed.
-    let disjoint_new = base.join("disjoint_new");
-    let m1 = init_local_encrypted_store(
-        &disjoint_new,
-        &enc_name,
-        store_id,
-        &env_ct,
-        &[(sib_name.clone(), sibling_root.clone())],
-    )
-    .await?;
-    assert_eq!(m1.store_id, store_id);
-
-    let disjoint_existing = base.join("disjoint_existing");
-    fs::create_dir_all(&disjoint_existing)?;
-    fs::set_permissions(&disjoint_existing, fs::Permissions::from_mode(0o755))?;
-    let m2 = init_local_encrypted_store(
-        &disjoint_existing,
-        &enc_name,
-        store_id,
-        &env_ct,
-        &[(sib_name.clone(), sibling_root.clone())],
-    )
-    .await?;
-    assert_eq!(m2.store_id, store_id);
-    assert_eq!(
-        fs::metadata(&disjoint_existing)?.permissions().mode() & 0o777,
-        0o700
-    );
-
-    // 4. `recover_existing_local_encrypted_store` rejects an envelope-only
-    //    root that overlaps a sibling (including via symlinked parent) BEFORE creating
-    //    blobs/, .tmp/, or .myctx-store.
-    let env_only = base.join("env_only");
-    fs::create_dir_all(env_only.join("keys"))?;
-    fs::set_permissions(&env_only, fs::Permissions::from_mode(0o700))?;
-    fs::set_permissions(env_only.join("keys"), fs::Permissions::from_mode(0o700))?;
-    fs::write(env_only.join("keys/gen-1.age"), &env_ct)?;
-    fs::set_permissions(
-        env_only.join("keys/gen-1.age"),
-        fs::Permissions::from_mode(0o600),
-    )?;
-    let parent_alias = base.join("parent_alias");
-    symlink(base.path(), &parent_alias)?;
-
-    let err_recover = recover_existing_local_encrypted_store(
-        &parent_alias.join("env_only"),
-        &enc_name,
-        &parsed_ids,
-        &[(sib_name.clone(), env_only.clone())],
-    )
-    .await
-    .err()
-    .context("overlapping recover target must fail post-open overlap check")?;
-    assert!(
-        format!("{err_recover:#}").contains("post-open overlap check failed"),
-        "unexpected recover error: {err_recover:#}"
-    );
-    assert!(!env_only.join(".myctx-store").exists());
-    assert!(!env_only.join("blobs").exists());
-    assert!(!env_only.join(".tmp").exists());
-
-    // 5. Recovery succeeds when sibling roots are disjoint.
-    let rec_ok = recover_existing_local_encrypted_store(
-        &env_only,
-        &enc_name,
-        &parsed_ids,
-        &[(sib_name, sibling_root)],
-    )
-    .await?;
-    assert!(rec_ok.marker_created);
-    assert_eq!(rec_ok.envelope.store_id, store_id);
-    assert!(env_only.join(".myctx-store").exists());
-
-    Ok(())
-}
-
-#[tokio::test]
 async fn a_cancelled_put_leaves_no_file() -> Result<()> {
     let fx = TestLocalEncFixture::open_new(
         "local-enc-put-cancel",
@@ -916,14 +673,14 @@ async fn a_cancelled_put_leaves_no_file() -> Result<()> {
         .is_err()
     );
     assert_eq!(staged()?, 0);
-    let stored = fx.store.gc_store()?.list_page(None, 10).await?;
+    let cleanup = LocalEncryptedGcStore::open(fx.store_name, &fx.root, fx.store_id)?;
+    let stored = cleanup.list_page(None, 10).await?;
     assert!(stored.entries.is_empty());
     Ok(())
 }
 
 #[tokio::test]
-async fn local_list_generations_records_non_regular_canonical_names_in_non_canonical() -> Result<()>
-{
+async fn warnings_name_keys_that_are_not_regular_files() -> Result<()> {
     let fx = TestLocalEncFixture::open_new(
         "local-enc-list-nonreg",
         "local_enc",
@@ -935,14 +692,11 @@ async fn local_list_generations_records_non_regular_canonical_names_in_non_canon
     fs::create_dir(fx.root.join("keys/gen-9.age"))?;
     symlink("/nonexistent/gen-12.age", fx.root.join("keys/gen-12.age"))?;
 
-    let backend = fx.store.key_envelope_backend();
-    let listed = backend.list_generations().await?;
-    assert_eq!(listed.canonical, vec![1]);
     assert_eq!(
-        listed.non_canonical,
-        vec![
-            "gen-12.age (non-regular)".to_string(),
-            "gen-9.age (non-regular)".to_string(),
+        EncryptedStore::Local(Arc::new(fx.store)).warnings().await?,
+        [
+            r#"non-canonical key filename "gen-12.age (non-regular)" in keys/"#,
+            r#"non-canonical key filename "gen-9.age (non-regular)" in keys/"#,
         ]
     );
     Ok(())

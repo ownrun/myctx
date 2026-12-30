@@ -4,13 +4,10 @@ mod overlap;
 #[cfg(all(test, unix))]
 mod tests;
 
-pub use dir::{
-    DirIdentity, PublishMethod, checked_metadata_effective_timestamp, invalid_timestamp_sentinel,
-    validate_single_component,
-};
+pub use dir::{PublishMethod, checked_metadata_effective_timestamp, invalid_timestamp_sentinel};
 #[cfg(unix)]
 pub use dir::{
-    OpenedOrCreatedRootDir, SafeDir, SafeEntryGuard, checked_stat_effective_timestamp,
+    SafeDir, SafeEntryGuard, checked_stat_effective_timestamp,
     create_root_dir_0700_and_sync_parent, open_or_create_root_dir_and_sync_parent, sync_fd,
 };
 #[cfg(unix)]

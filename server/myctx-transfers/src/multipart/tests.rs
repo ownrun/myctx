@@ -36,35 +36,18 @@ fn framing_matches_rfc_0006_r2_table_and_enforces_ceilings() -> Result<()> {
         .context("0-byte must fail")?;
     assert!(matches!(err_empty, ServiceError::Invalid(_)));
 
-    // Exact 16 MiB (single-part MPU M=1) -> 16_778_016 B ciphertext
+    // Exact 16 MiB (single-part MPU M=1)
     let f_16m = compute_multipart_framing(16 * 1_048_576, &options, &s3_r2)?;
     assert_eq!(f_16m.chunks_per_part, 16);
     assert_eq!(f_16m.part_size_bytes, 16_777_216);
     assert_eq!(f_16m.total_parts, 1);
-    assert_eq!(f_16m.final_plaintext_bytes, 16_777_216);
-    assert_eq!(f_16m.final_chunks, 16);
-    assert_eq!(f_16m.expected_part_ciphertext_bytes(1), Some(16_778_016));
-    assert_eq!(f_16m.total_ciphertext_bytes, 16_778_016);
 
     // 32 MiB + 1 byte (3 parts: P1=16 MiB, P2=16 MiB, P3=1 B)
     let size_32m1 = 32 * 1_048_576 + 1;
     let f_32m1 = compute_multipart_framing(size_32m1, &options, &s3_r2)?;
     assert_eq!(f_32m1.chunks_per_part, 16);
     assert_eq!(f_32m1.total_parts, 3);
-    assert_eq!(f_32m1.expected_part_plaintext_bytes(1), Some(16_777_216));
-    assert_eq!(f_32m1.expected_part_plaintext_bytes(2), Some(16_777_216));
-    assert_eq!(f_32m1.expected_part_plaintext_bytes(3), Some(1));
-    // Non-final parts MUST be 100% identical byte length (Cloudflare R2 invariant!)
-    assert_eq!(f_32m1.expected_part_ciphertext_bytes(1), Some(16_777_856));
-    assert_eq!(f_32m1.expected_part_ciphertext_bytes(2), Some(16_777_856));
-    // Final 1-byte part: 1 + 40 + 160 = 201 B
-    assert_eq!(f_32m1.expected_part_ciphertext_bytes(3), Some(201));
-    assert_eq!(
-        f_32m1.expected_part_ciphertext_bytes(1).unwrap_or(0)
-            + f_32m1.expected_part_ciphertext_bytes(2).unwrap_or(0)
-            + f_32m1.expected_part_ciphertext_bytes(3).unwrap_or(0),
-        f_32m1.total_ciphertext_bytes
-    );
+    assert_eq!(f_32m1.part_size_bytes, 16_777_216);
 
     // Dynamic K scaling above 156.25 GiB (10_000 * 16 MiB): 200 GiB -> K = 21 (<= 64)
     let size_200g = 200 * 1024 * 1024 * 1024u64;

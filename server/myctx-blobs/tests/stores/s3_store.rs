@@ -1,18 +1,19 @@
 use std::io::Cursor;
+use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
 use myctx_age_keys::{AgeIdentities, AgeRecipient, ClassicalKeys};
-use myctx_blobs::{
-    BlobError, BlobStore as _, BlobStoreGc as _, EnvelopeVersion, GenKekEnvelope,
-    KeyEnvelopeBackend as _, RecipientPolicy, S3Client, S3EncryptedBlobStore, S3KeyEnvelopeBackend,
-    encrypt_gen_kek_envelope,
+use myctx_blobs::maintenance::run_keys_rotate_gen_init_encrypted;
+use myctx_blobs::options::{
+    EncryptedStoreOptions, KeyLocation, MaintenanceOptions, RecipientPolicy,
 };
+use myctx_blobs::{BlobStore as _, BlobStoreGc as _, EncryptedStore, S3EncryptedBlobStore};
 use myctx_test_stores::{
-    MockS3Server, TestS3Fixture, test_encryption_options, test_s3_connection, test_s3_credentials,
-    test_s3_store_options,
+    MockS3Server, TestS3Fixture, init_keys, test_encryption_options, test_s3_connection,
+    test_s3_credentials, test_s3_store_options,
 };
-use myctx_types::blob::lcb2_ciphertext_len;
-use myctx_types::{BlobRef, StoreId, StoreName};
+use myctx_types::blob::{BlobError, lcb2_ciphertext_len};
+use myctx_types::{BlobRef, GenerationCommitment, StoreName};
 use secrecy::ExposeSecret as _;
 use tokio::io::AsyncReadExt as _;
 
@@ -109,13 +110,13 @@ async fn s3_blob_store_small_single_shot_fast_path_range_stat_and_gc() -> Result
     );
 
     // list_page strictly scoped to blobs/ (never includes keys/gen-1.age!)
-    let page = store.list_page(None, 100).await?;
+    let page = store.gc_store().list_page(None, 100).await?;
     assert_eq!(page.entries.len(), 1);
     assert_eq!(page.entries[0].blob_ref, put.blob_ref);
     assert!(page.next_cursor.is_none());
 
     // delete_batch deletes blob and never touches keys/gen-1.age
-    let del = store.delete_batch(&page.entries).await?;
+    let del = store.gc_store().delete_batch(&page.entries).await?;
     assert_eq!(del.deleted, vec![put.blob_ref.clone()]);
     assert!(del.failed.is_empty());
     assert!(store.stat(&put.blob_ref).await?.is_none());
@@ -208,7 +209,10 @@ async fn s3_blob_store_multipart_streaming_r2_compliance_and_tamper_detection() 
 #[tokio::test]
 async fn s3_blob_store_aborts_multipart_on_oversized_stream_and_rejects_bad_commitment()
 -> Result<()> {
-    let (mock, store) = setup_s3_store(1024 * 1024, 5, 5 * 1024 * 1024).await?;
+    let mib = 1024 * 1024;
+    let fx =
+        TestS3Fixture::open_new("myctx-blobs", "myb2", "prod", mib, 5, 5 * 1024 * 1024).await?;
+    let (mock, store) = (&fx.mock, &fx.store);
 
     // Stream exceeds max_bytes AFTER crossing cutoff -> multipart created and MUST be aborted cleanly
     let big = vec![0x55u8; 3 * 1024 * 1024];
@@ -219,25 +223,28 @@ async fn s3_blob_store_aborts_multipart_on_oversized_stream_and_rejects_bad_comm
         .context("oversized upload must fail")?;
     assert!(matches!(err, BlobError::PayloadTooLarge(_)));
     assert_eq!(mock.active_multipart_uploads(), 0);
-    assert!(store.list_page(None, 100).await?.entries.is_empty());
+    assert!(
+        store
+            .gc_store()
+            .list_page(None, 100)
+            .await?
+            .entries
+            .is_empty()
+    );
 
-    // Corrupt gen-1.age on S3 -> reopening fails closed on commitment verification
+    // The same key and login no longer open the store after its key file is damaged.
+    let reopen = async || {
+        let (name, options) = (fx.store_name.clone(), fx.options.clone());
+        S3EncryptedBlobStore::open(name, options, &fx.credentials, &fx.identities).await
+    };
+    reopen().await?;
     let gen_key = store.options().connection.gen_key_object_key(1);
-    mock.mutate_object_bytes(&gen_key, true, |bytes| {
+    assert!(mock.mutate_object_bytes(&gen_key, true, |bytes| {
         if let Some(last) = bytes.last_mut() {
             *last ^= 0xFF;
         }
-    });
-    let pq_id = age::pq::Identity::generate();
-    let creds = test_s3_credentials("AKIA_TEST", "SECRET_TEST");
-    let reopen = S3EncryptedBlobStore::open(
-        store.store_name().clone(),
-        store.options().clone(),
-        &creds,
-        &AgeIdentities::parse(pq_id.to_string().expose_secret(), ClassicalKeys::Refused)?,
-    )
-    .await;
-    assert!(reopen.is_err());
+    }));
+    assert!(reopen().await.is_err());
     Ok(())
 }
 
@@ -316,34 +323,29 @@ async fn s3_blob_store_put_with_gen_targets_explicit_generation_and_rejects_inva
     let mock = MockS3Server::start("put-with-gen-bucket").await?;
     let pq_id = age::pq::Identity::generate();
     let recipient = AgeRecipient::try_new(pq_id.to_public().to_string())?;
-    let store_id = StoreId::now_v7();
-    let (env1, _kek1, commit1) = GenKekEnvelope::generate(store_id, 1)?;
-    let (env2, _kek2, commit2) = GenKekEnvelope::generate(store_id, 2)?;
-    mock.put_raw_object(
-        "prod/keys/gen-1.age",
-        encrypt_gen_kek_envelope(
-            &env1,
-            std::slice::from_ref(&recipient),
-            RecipientPolicy::PqRequired,
-        )?,
-    );
-    mock.put_raw_object(
-        "prod/keys/gen-2.age",
-        encrypt_gen_kek_envelope(
-            &env2,
-            std::slice::from_ref(&recipient),
-            RecipientPolicy::PqRequired,
-        )?,
-    );
-
-    let store_name = StoreName::try_new("myb2")?;
-    let options = test_s3_store_options(
-        test_s3_connection(&mock.endpoint(), mock.bucket(), "prod")?,
-        test_encryption_options(store_id, &[&commit1, &commit2], &[&recipient]),
-    );
-    let creds = test_s3_credentials("AKIA_TEST", "SECRET_TEST");
     let identities =
         AgeIdentities::parse(pq_id.to_string().expose_secret(), ClassicalKeys::Refused)?;
+    let store_name = StoreName::try_new("myb2")?;
+    let connection = test_s3_connection(&mock.endpoint(), mock.bucket(), "prod")?;
+    let creds = test_s3_credentials("AKIA_TEST", "SECRET_TEST");
+    let location = KeyLocation::S3 {
+        connection: Box::new(connection.clone()),
+        credentials: creds.clone(),
+    };
+    let first = init_keys(&store_name, location, &recipient).await?;
+    let options = |commitments: &[&GenerationCommitment]| {
+        let encryption = test_encryption_options(first.store_id, commitments, &[&recipient]);
+        test_s3_store_options(connection.clone(), encryption)
+    };
+    let with_first = MaintenanceOptions {
+        store_name: store_name.clone(),
+        store: EncryptedStoreOptions::S3 {
+            store: Box::new(options(&[&first.commitment])),
+            credentials: creds.clone(),
+        },
+    };
+    let second = run_keys_rotate_gen_init_encrypted(&with_first, None).await?;
+    let options = options(&[&first.commitment, &second.commitment]);
     let store =
         S3EncryptedBlobStore::open(store_name.clone(), options.clone(), &creds, &identities)
             .await?;
@@ -392,49 +394,10 @@ async fn s3_blob_store_put_with_gen_targets_explicit_generation_and_rejects_inva
 }
 
 #[tokio::test]
-async fn s3_runtime_open_succeeds_without_envelope_etag_while_cas_replace_requires_etag()
--> Result<()> {
-    let pq_id = age::pq::Identity::generate();
-    let recipient = AgeRecipient::try_new(pq_id.to_public().to_string())?;
-    let store_id = StoreId::now_v7();
-    let (env, _kek, commitment) = GenKekEnvelope::generate(store_id, 1)?;
-    let env_ct = encrypt_gen_kek_envelope(
-        &env,
-        std::slice::from_ref(&recipient),
-        RecipientPolicy::PqRequired,
-    )?;
-    let mock = MockS3Server::start("noetag-bucket").await?;
-    mock.put_raw_object("prod/keys/gen-1.age", env_ct.clone());
-    mock.set_omit_etags(true);
-
-    let store_name = StoreName::try_new("noetag")?;
-    let options = test_s3_store_options(
-        test_s3_connection(&mock.endpoint(), mock.bucket(), "prod")?,
-        test_encryption_options(store_id, &[&commitment], &[&recipient]),
-    );
-    let creds = test_s3_credentials("AKIA_NOETAG", "SECRET_NOETAG");
-    let identities =
-        AgeIdentities::parse(pq_id.to_string().expose_secret(), ClassicalKeys::Refused)?;
-
-    // Runtime open MUST succeed even when GetObject omits ETag.
-    let store = S3EncryptedBlobStore::open(store_name, options, &creds, &identities).await?;
-
-    let backend = store.key_envelope_backend();
-    let loaded = backend.read_envelope(1).await?;
-    assert_eq!(loaded.version, EnvelopeVersion::S3Etag(None));
-    assert_eq!(loaded.version.as_str(), "");
-
-    // Conditional CAS replacement MUST fail closed when ETag is missing.
-    let cas_err = backend
-        .replace_envelope_cas(1, &loaded.version, &env_ct)
-        .await
-        .err()
-        .context("replace_envelope_cas must reject EnvelopeVersion::S3Etag(None)")?;
-    assert!(
-        cas_err.to_string().contains("S3Etag(Some(etag))"),
-        "unexpected CAS error: {cas_err:#}"
-    );
-
+async fn a_store_opens_without_the_etags_of_its_keys() -> Result<()> {
+    let fx = TestS3Fixture::open_default("noetag-bucket", "noetag").await?;
+    fx.mock.set_omit_etags(true);
+    S3EncryptedBlobStore::open(fx.store_name, fx.options, &fx.credentials, &fx.identities).await?;
     Ok(())
 }
 
@@ -482,7 +445,7 @@ async fn single_shot_put_falls_back_on_501_and_caches_for_subsequent_puts() -> R
 }
 
 #[tokio::test]
-async fn s3_list_generations_separates_canonical_and_non_canonical() -> Result<()> {
+async fn warnings_name_unexpected_keys_in_s3() -> Result<()> {
     let fx = TestS3Fixture::open_default("list-gens", "myb2").await?;
     fx.mock.put_raw_object("keys/gen-2.age", b"dummy".to_vec());
     fx.mock.put_raw_object("keys/gen-07.age", b"bad".to_vec());
@@ -490,13 +453,14 @@ async fn s3_list_generations_separates_canonical_and_non_canonical() -> Result<(
     fx.mock
         .put_raw_object("keys/other.txt", b"ignored".to_vec());
 
-    let client = S3Client::new(&fx.options.connection, &fx.credentials)?;
-    let backend = S3KeyEnvelopeBackend::new(client, fx.options.connection);
-    let listed = backend.list_generations().await?;
-    assert_eq!(listed.canonical, vec![1, 2]);
     assert_eq!(
-        listed.non_canonical,
-        vec!["gen-0.age".to_string(), "gen-07.age".to_string()]
+        EncryptedStore::S3(Arc::new(fx.store)).warnings().await?,
+        [
+            r#"non-canonical key filename "gen-0.age" in S3"#,
+            r#"non-canonical key filename "gen-07.age" in S3"#,
+            "unlisted/retired gen-2.age present in S3",
+            "gen-2.age in S3 has id >= min_next_gen (2)",
+        ]
     );
     Ok(())
 }

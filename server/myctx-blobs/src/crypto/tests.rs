@@ -11,6 +11,7 @@ use rstest::rstest;
 use secrecy::ExposeSecret as _;
 use sha2::{Digest, Sha256};
 
+use super::lcb2::{Lcb2FooterHeader, parse_lcb2_footer_header};
 use super::lcb2::{encrypt_lcb2_record_with_nonce, seal_lcb2_footer_with_nonce};
 use super::session::{build_session_dek_aad, wrap_session_dek_with_nonce};
 use super::*;

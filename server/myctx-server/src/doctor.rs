@@ -1,9 +1,8 @@
 use std::path::PathBuf;
 
 use anyhow::Result;
-use myctx_blobs::{
-    EncryptedStore, LocalPlaintextBlobStore, StoreOptions, validate_local_store_dirfd_overlaps,
-};
+use myctx_blobs::options::StoreOptions;
+use myctx_blobs::{EncryptedStore, LocalPlaintextBlobStore, validate_local_store_dirfd_overlaps};
 use myctx_config::stores;
 use myctx_config::{
     ClientAuthMethod, Config, LocalPlaintextConfig, ProviderRegistrationMode, StoreConfig,
@@ -891,8 +890,8 @@ enabled = {enabled}
         use std::collections::HashMap;
         use std::os::unix::fs::PermissionsExt as _;
 
-        use myctx_blobs::KeyLocation;
         use myctx_blobs::maintenance::KeysInitOutcome;
+        use myctx_blobs::options::KeyLocation;
         use myctx_config::StoreSecrets;
         use myctx_test_stores::init_keys;
 

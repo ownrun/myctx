@@ -55,14 +55,12 @@ pub struct Lcb2EncryptedStreamSummary {
 /// Eagerly fetch, decrypt, and constant-time commitment-verify every generation in
 /// `encryption.generations` through a [`KeyEnvelopeBackend`], and construct the immutable
 /// [`StoreKeyRuntime`]. It does not keep the private `age` keys. The caller drops them.
-///
-/// Returns `(runtime, loaded_identity_count)`.
 pub async fn open_runtime_from_envelope_backend(
     store_name: &StoreName,
     encryption: &EncryptionOptions,
     backend: &dyn KeyEnvelopeBackend,
     identities: &AgeIdentities,
-) -> Result<(Arc<StoreKeyRuntime>, usize)> {
+) -> Result<Arc<StoreKeyRuntime>> {
     let store_id = encryption.store_id;
     if encryption.generations.is_empty() {
         anyhow::bail!("encrypted store {store_name:?} must configure at least one generation");
@@ -93,12 +91,8 @@ pub async fn open_runtime_from_envelope_backend(
         gen_keks.insert(gen_cfg.id, Arc::new(kek));
     }
 
-    let runtime = Arc::new(StoreKeyRuntime::new(
-        store_id,
-        encryption.active_gen,
-        gen_keks,
-    )?);
-    Ok((runtime, identities.count()))
+    let runtime = StoreKeyRuntime::new(store_id, encryption.active_gen, gen_keks)?;
+    Ok(Arc::new(runtime))
 }
 
 /// Shared O(1)-RAM streaming `LCB2` encryptor with 1-chunk final-record lookahead.
@@ -150,14 +144,6 @@ impl Lcb2StreamEncryptor {
 
     pub fn plaintext_len(&self) -> u64 {
         self.plaintext_len
-    }
-
-    pub fn ciphertext_len(&self) -> u64 {
-        self.ciphertext_len
-    }
-
-    pub fn pending_len(&self) -> usize {
-        self.pending.len()
     }
 
     /// Push plaintext bytes into the encryptor, enforcing `max_bytes` and appending any newly

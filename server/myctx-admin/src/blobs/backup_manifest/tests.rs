@@ -3,7 +3,6 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use myctx_age_keys::{AgeIdentities, ClassicalKeys};
-use myctx_blobs::MAX_GEN_ENVELOPE_BYTES;
 use myctx_blobs::maintenance::{KeysInitOutcome, run_keys_init_encrypted};
 use myctx_config::Config;
 use myctx_config::stores;
@@ -261,8 +260,8 @@ async fn backup_manifest_json_null_and_fail_closed_cases() -> Result<()> {
         "expected empty envelope diagnostic, got: {empty_err:#}"
     );
 
-    // 7. Fail-closed: oversize pinned `keys/gen-1.age` (> MAX_GEN_ENVELOPE_BYTES)
-    fs::write(&gen1_path, vec![b'x'; MAX_GEN_ENVELOPE_BYTES + 1])?;
+    // 7. Fail-closed: oversize pinned `keys/gen-1.age` (more than 64 KiB)
+    fs::write(&gen1_path, vec![b'x'; 64 * 1024 + 1])?;
     fs::set_permissions(&gen1_path, fs::Permissions::from_mode(0o600))?;
     let Err(oversize_err) = build_backup_manifest_with_env(&cfg_path, &[]) else {
         anyhow::bail!("oversize pinned keys/gen-1.age must fail closed");

@@ -7,19 +7,15 @@ use std::time::SystemTime;
 use anyhow::{Context as _, Result};
 use myctx_age_keys::AgeIdentities;
 use myctx_types::blob::{
-    BlobDeleteBatchResult, BlobError, BlobListEntry, BlobListPage, BlobMeta, BlobPutResult,
-    BlobRef, BoxFuture, LCB2_FOOTER_BYTES,
+    BlobError, BlobMeta, BlobPutResult, BlobRef, BoxFuture, LCB2_FOOTER_BYTES,
 };
 use myctx_types::{BlobId, StoreId, StoreName};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncSeekExt as _};
 
 use super::envelopes::LocalKeyEnvelopeBackend;
-use super::gc::{
-    LocalEncryptedGcStore, delete_local_encrypted_blob_sync,
-    delete_local_encrypted_blobs_batch_sync, list_local_encrypted_blobs_page_sync,
-};
+use super::gc::delete_local_encrypted_blob_sync;
 use super::marker::{LocalStoreMarker, read_and_validate_marker};
-use crate::blob_store::{BlobRangeStream, BlobStore, BlobStoreGc};
+use crate::blob_store::{BlobRangeStream, BlobStore};
 use crate::crypto::{AuthenticatedLcb2Footer, GenerationKey, StoreKeyRuntime, plan_lcb2_range};
 use crate::encrypted_store::{extract_encrypted_blob_id, resolve_write_gen_kek};
 use crate::layout::check_local_encrypted_no_cas_artifacts;
@@ -30,8 +26,7 @@ use crate::lcb2_codec::{
 };
 use crate::options::LocalEncryptedOptions;
 use crate::safe_fs::{
-    DirIdentity, PublishMethod, SafeDir, checked_stat_effective_timestamp,
-    invalid_timestamp_sentinel, sync_fd,
+    PublishMethod, SafeDir, checked_stat_effective_timestamp, invalid_timestamp_sentinel, sync_fd,
 };
 
 /// Application-encrypted (`age 0.13` PQ + `LCB2`) local filesystem blob store (RFC 0008 Section 5).
@@ -45,7 +40,6 @@ pub struct LocalEncryptedBlobStore {
     keys_dir: SafeDir,
     marker: LocalStoreMarker,
     runtime: Arc<StoreKeyRuntime>,
-    loaded_identity_count: usize,
 }
 
 impl std::fmt::Debug for LocalEncryptedBlobStore {
@@ -55,7 +49,6 @@ impl std::fmt::Debug for LocalEncryptedBlobStore {
             .field("root", &self.root_dir.path())
             .field("store_id", &self.marker.store_id)
             .field("runtime", &self.runtime)
-            .field("loaded_identity_count", &self.loaded_identity_count)
             .finish()
     }
 }
@@ -142,7 +135,7 @@ impl LocalEncryptedBlobStore {
         } = LocalEncryptedDirs::open(&store_name, &options.blob_dir, options.encryption.store_id)?;
 
         let env_backend = LocalKeyEnvelopeBackend::new(keys_dir.clone());
-        let (runtime, loaded_identity_count) = open_runtime_from_envelope_backend(
+        let runtime = open_runtime_from_envelope_backend(
             &store_name,
             &options.encryption,
             &env_backend,
@@ -159,7 +152,6 @@ impl LocalEncryptedBlobStore {
             keys_dir,
             marker,
             runtime,
-            loaded_identity_count,
         })
     }
 
@@ -175,30 +167,18 @@ impl LocalEncryptedBlobStore {
         self.root_dir.path()
     }
 
-    pub fn root_identity(&self) -> DirIdentity {
-        self.root_dir.identity()
-    }
-
-    pub fn marker(&self) -> &LocalStoreMarker {
+    pub(crate) fn marker(&self) -> &LocalStoreMarker {
         &self.marker
     }
 
-    pub fn key_runtime(&self) -> &Arc<StoreKeyRuntime> {
-        &self.runtime
-    }
-
-    pub fn loaded_identity_count(&self) -> usize {
-        self.loaded_identity_count
-    }
-
-    pub fn key_envelope_backend(&self) -> LocalKeyEnvelopeBackend {
+    pub(crate) fn key_envelope_backend(&self) -> LocalKeyEnvelopeBackend {
         LocalKeyEnvelopeBackend::new(self.keys_dir.clone())
     }
 
     /// Mount-aware readiness check for `/readyz` (RFC 0008 Section 6.3): re-stats `<blob_dir>` to assert
     /// `(st_dev, st_ino)` matches the pinned boot descriptor and confirms `.myctx-store` is
     /// still readable with matching `store_id`.
-    pub fn verify_health(&self) -> Result<()> {
+    pub(crate) fn verify_health(&self) -> Result<()> {
         self.root_dir.verify_mount_identity()?;
         let _ = read_and_validate_marker(
             &self.root_dir,
@@ -207,15 +187,6 @@ impl LocalEncryptedBlobStore {
             false,
         )?;
         Ok(())
-    }
-
-    /// Construct an identity-free [`LocalEncryptedGcStore`] handle for this store.
-    pub fn gc_store(&self) -> Result<LocalEncryptedGcStore> {
-        LocalEncryptedGcStore::open(
-            self.store_name.clone(),
-            &self.options.blob_dir,
-            self.options.encryption.store_id,
-        )
     }
 
     fn extract_blob_id(&self, blob_ref: &BlobRef) -> Result<BlobId, BlobError> {
@@ -575,46 +546,6 @@ impl BlobStore for LocalEncryptedBlobStore {
             })
             .await
             .map_err(|e| BlobError::Internal(anyhow::anyhow!("delete blob task failed: {e}")))?
-        })
-    }
-}
-
-impl BlobStoreGc for LocalEncryptedBlobStore {
-    fn list_page(
-        &self,
-        cursor: Option<&str>,
-        limit: usize,
-    ) -> BoxFuture<'_, Result<BlobListPage, BlobError>> {
-        let blobs_dir = self.blobs_dir.clone();
-        let store_name = self.store_name.clone();
-        let cursor = cursor.map(str::to_string);
-        Box::pin(async move {
-            tokio::task::spawn_blocking(move || {
-                list_local_encrypted_blobs_page_sync(
-                    &blobs_dir,
-                    &store_name,
-                    cursor.as_deref(),
-                    limit,
-                )
-            })
-            .await
-            .map_err(|e| BlobError::Internal(anyhow::anyhow!("list_page task failed: {e}")))?
-        })
-    }
-
-    fn delete_batch(
-        &self,
-        blobs: &[BlobListEntry],
-    ) -> BoxFuture<'_, Result<BlobDeleteBatchResult, BlobError>> {
-        let blobs_dir = self.blobs_dir.clone();
-        let store_name = self.store_name.clone();
-        let blobs: Vec<BlobRef> = blobs.iter().map(|b| b.blob_ref.clone()).collect();
-        Box::pin(async move {
-            tokio::task::spawn_blocking(move || {
-                delete_local_encrypted_blobs_batch_sync(&blobs_dir, &store_name, &blobs)
-            })
-            .await
-            .map_err(|e| BlobError::Internal(anyhow::anyhow!("delete_batch task failed: {e}")))?
         })
     }
 }

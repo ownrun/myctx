@@ -202,7 +202,7 @@ impl LocalPlaintextBlobStore {
         Ok(())
     }
 
-    pub fn is_read_only(&self) -> bool {
+    pub(crate) fn is_read_only(&self) -> bool {
         self.read_only
     }
 
@@ -212,7 +212,7 @@ impl LocalPlaintextBlobStore {
 
     /// Mount-aware readiness check for `/readyz` (RFC 0008 Section 6.3): verifies `<root>` still maps
     /// to the pinned `(st_dev, st_ino)` opened at boot and contains no encrypted-store artifacts.
-    pub fn verify_health(&self) -> Result<()> {
+    pub(crate) fn verify_health(&self) -> Result<()> {
         #[cfg(unix)]
         self.root_dir.verify_mount_identity()?;
         check_local_plaintext_no_encrypted_artifacts(&self.root)?;
@@ -291,14 +291,6 @@ impl LocalPlaintextBlobStore {
                 "Remote store blob reference ({store}) cannot be served by LocalPlaintextBlobStore."
             ))),
         }
-    }
-
-    /// Enumerate all local blobs on disk (helper retained for local filesystem tooling/tests).
-    pub async fn list_all_local(&self) -> Result<Vec<BlobEntry>, BlobError> {
-        let sha_root = self.sha256_dir();
-        tokio::task::spawn_blocking(move || scan_blobs_sync(&sha_root, None, usize::MAX))
-            .await
-            .map_err(|e| BlobError::Internal(anyhow::anyhow!("blob scan task failed: {e}")))?
     }
 }
 

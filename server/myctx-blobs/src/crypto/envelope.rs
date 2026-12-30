@@ -332,10 +332,6 @@ impl StoreKeyRuntime {
         self.store_id
     }
 
-    pub fn active_gen(&self) -> u32 {
-        self.active_gen
-    }
-
     /// Return `(active_gen, gen_kek)` for sealing new blobs.
     pub fn active_gen_kek(&self) -> Result<(u32, &Arc<GenerationKey>)> {
         let kek = self.gen_keks.get(&self.active_gen).with_context(|| {
@@ -350,20 +346,5 @@ impl StoreKeyRuntime {
     /// Look up the verified KEK for `gen_id`, returning `None` if `gen_id` is not in the allowlist.
     pub fn gen_kek(&self, gen_id: u32) -> Option<&Arc<GenerationKey>> {
         self.gen_keks.get(&gen_id)
-    }
-
-    pub fn contains_gen(&self, gen_id: u32) -> bool {
-        self.gen_keks.contains_key(&gen_id)
-    }
-
-    pub fn gen_count(&self) -> usize {
-        self.gen_keks.len()
-    }
-
-    /// Sorted list of allowed generation IDs loaded into this runtime.
-    pub fn gen_ids(&self) -> Vec<u32> {
-        let mut ids: Vec<u32> = self.gen_keks.keys().copied().collect();
-        ids.sort_unstable();
-        ids
     }
 }

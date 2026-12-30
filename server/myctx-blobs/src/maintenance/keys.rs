@@ -6,16 +6,21 @@ use myctx_types::{GenerationCommitment, StoreId, StoreName};
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 
+use crate::blob_store::encode_hex_lower;
+use crate::crypto::{
+    GenKekEnvelope, decrypt_gen_kek_envelope, decrypt_gen_kek_envelope_bootstrap,
+    encrypt_gen_kek_envelope,
+};
+use crate::encrypted_store::{KeyEnvelopeBackend, S3KeyEnvelopeBackend};
+use crate::local_encrypted_store::{
+    init_local_encrypted_store, inspect_local_encrypted_store,
+    open_local_key_envelope_backend_for_maintenance, recover_existing_local_encrypted_store,
+};
 use crate::options::{
     EncryptedStoreOptions, KeyLocation, KeySetupOptions, MaintenanceOptions, RecipientPolicy,
 };
-use crate::{
-    GenKekEnvelope, KeyEnvelopeBackend, S3Client, S3KeyEnvelopeBackend, decrypt_gen_kek_envelope,
-    decrypt_gen_kek_envelope_bootstrap, encode_hex_lower, encrypt_gen_kek_envelope,
-    init_local_encrypted_store, inspect_local_encrypted_store,
-    open_local_key_envelope_backend_for_maintenance, recover_existing_local_encrypted_store,
-    validate_pre_create_local_store_dirfd_overlaps,
-};
+use crate::s3::S3Client;
+use crate::safe_fs::validate_pre_create_local_store_dirfd_overlaps;
 
 fn open_key_envelope_backend_for_maintenance(
     bundle: &MaintenanceOptions,

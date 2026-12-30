@@ -102,16 +102,13 @@ impl S3Client {
         &self.bucket
     }
 
-    pub fn region(&self) -> &str {
-        &self.region
-    }
-
     /// Return the total per-part timeout applied to streaming uploads (`upload_part_stream`).
     pub fn streaming_upload_timeout(&self) -> Duration {
         self.streaming_upload_timeout
     }
 
     /// Override the total per-part timeout applied to streaming uploads (`upload_part_stream`).
+    #[cfg(test)]
     pub fn with_streaming_upload_timeout(mut self, timeout: Duration) -> Self {
         self.streaming_upload_timeout = timeout.max(Duration::from_millis(1));
         self

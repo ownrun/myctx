@@ -10,7 +10,6 @@ use myctx_types::{BlobId, StoreId, StoreName};
 use rustix::fs::FileType;
 use serde::Serialize;
 
-use super::marker::LocalStoreMarker;
 use super::store::open_verified_local_root;
 use crate::blob_store::BlobStoreGc;
 use crate::encrypted_store::extract_encrypted_blob_id;
@@ -39,17 +38,15 @@ pub struct TmpSweepStats {
 #[derive(Clone, Debug)]
 pub struct LocalEncryptedGcStore {
     store_name: StoreName,
-    root_dir: SafeDir,
     blobs_dir: SafeDir,
     tmp_dir: SafeDir,
-    marker: LocalStoreMarker,
 }
 
 impl LocalEncryptedGcStore {
     /// Open an identity-free GC handle for a configured `LocalEncrypted` store.
     pub fn open(store_name: StoreName, blob_dir: &Path, store_id: StoreId) -> Result<Self> {
         // Strict store_name check: destructive GC fails closed on rename/name-reuse mismatch!
-        let (root_dir, marker) = open_verified_local_root(
+        let (root_dir, _marker) = open_verified_local_root(
             blob_dir,
             &store_name,
             store_id,
@@ -68,23 +65,9 @@ impl LocalEncryptedGcStore {
         })?;
         Ok(Self {
             store_name,
-            root_dir,
             blobs_dir,
             tmp_dir,
-            marker,
         })
-    }
-
-    pub fn store_name(&self) -> &StoreName {
-        &self.store_name
-    }
-
-    pub fn root(&self) -> &Path {
-        self.root_dir.path()
-    }
-
-    pub fn marker(&self) -> &LocalStoreMarker {
-        &self.marker
     }
 
     /// Sweep orphaned `.tmp/*.part` staging files, enforcing the exact same `grace_period`, `cutoff_now`, checked

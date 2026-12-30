@@ -12,14 +12,14 @@ use age::secrecy::ExposeSecret as _;
 use anyhow::Result;
 use myctx_age_keys::{AgeIdentities, AgeRecipient, ClassicalKeys};
 #[cfg(unix)]
-use myctx_blobs::local_encrypted_store::LocalEncryptedBlobStore;
+use myctx_blobs::LocalEncryptedBlobStore;
+use myctx_blobs::S3EncryptedBlobStore;
 use myctx_blobs::maintenance::{KeysInitOutcome, run_keys_init_encrypted};
 use myctx_blobs::options::{
     EncryptedStoreOptions, EncryptionOptions, KeyLocation, KeySetupOptions, LocalEncryptedOptions,
     PinnedGeneration, RecipientPolicy, S3AccessKeyId, S3Connection, S3Credentials,
     S3SecretAccessKey, S3SseMode, S3StoreOptions, StoreOptions,
 };
-use myctx_blobs::s3_store::S3EncryptedBlobStore;
 #[cfg(unix)]
 use myctx_test_basics::TestTempDir;
 use myctx_types::{GenerationCommitment, S3Bucket, S3Prefix, S3Region, StoreId, StoreName};

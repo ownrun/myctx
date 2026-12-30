@@ -562,24 +562,16 @@ async fn single_shot_multipart_hygiene_limits_and_fragmented_prefix_replay() -> 
 async fn single_shot_encrypted_local_store() -> anyhow::Result<()> {
     use std::collections::BTreeMap;
 
-    use myctx_blobs::{LocalEncryptedBlobStore, RecipientPolicy, StoreRegistry};
+    use myctx_blobs::StoreRegistry;
+    use myctx_blobs::options::RecipientPolicy;
     use myctx_test_stores::TestLocalEncFixture;
 
     let fix =
         TestLocalEncFixture::open_new("console-enc", "local_enc", RecipientPolicy::PqRequired)
             .await?;
-    let store = Arc::new(
-        LocalEncryptedBlobStore::open(fix.store_name.clone(), fix.options.clone(), &fix.identities)
-            .await?,
-    );
-    let mut local_enc_map = BTreeMap::new();
-    local_enc_map.insert(fix.store_name.clone(), store);
-    let blobs: Arc<dyn BlobStore> = Arc::new(StoreRegistry::from_all_parts(
-        fix.store_name.clone(),
-        None,
-        local_enc_map,
-        BTreeMap::new(),
-    )?);
+    let stores = BTreeMap::from([(fix.store_name.clone(), fix.store_options())]);
+    let blobs: Arc<dyn BlobStore> =
+        Arc::new(StoreRegistry::open(fix.store_name.clone(), stores).await?);
 
     let captured: Arc<tokio::sync::Mutex<Option<ParsedSingleShotUpload>>> =
         Arc::new(tokio::sync::Mutex::new(None));

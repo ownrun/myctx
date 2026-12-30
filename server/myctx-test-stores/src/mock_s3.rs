@@ -17,7 +17,6 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use jiff::Timestamp;
 use md5::{Digest as _, Md5};
-use myctx_blobs::normalize_etag;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use tokio::net::TcpListener;
@@ -313,6 +312,15 @@ impl MockS3Server {
         }
     }
 
+    /// Store a part without a request, and return its ETag. `None` if there is no such upload.
+    pub fn put_raw_part(&self, s3_upload_id: &str, number: u32, bytes: Vec<u8>) -> Option<String> {
+        let mut guard = self.state.inner.lock().ok()?;
+        let etag = guard.next_etag(&bytes);
+        let upload = guard.uploads.get_mut(s3_upload_id)?;
+        upload.parts.insert(number, (bytes, etag.clone()));
+        Some(etag)
+    }
+
     /// Retrieve all recorded `UploadPart` ciphertext bodies for `(s3_upload_id, part_number)`.
     pub fn recorded_part_attempts(&self, s3_upload_id: &str, part_number: u32) -> Vec<Vec<u8>> {
         self.state
@@ -374,6 +382,19 @@ async fn change_response(State(state): State<MockS3State>, mut response: Respons
         *response.body_mut() = Body::from_stream(bytes);
     }
     response
+}
+
+/// `raw` with one pair of quotes around it. `None` for one that is weak, empty or has quotes or control characters inside.
+fn strong_etag(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    let inner = raw
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))
+        .unwrap_or(raw);
+    let usable = !raw.starts_with("W/")
+        && !inner.is_empty()
+        && !inner.contains(|c: char| c == '"' || c.is_ascii_control());
+    usable.then(|| format!("\"{inner}\""))
 }
 
 fn check_sigv4_and_injected_error(
@@ -557,7 +578,7 @@ fn handle_put_object(state: &MockS3State, key: &str, headers: &HeaderMap, body: 
     }
 
     if let Some(im) = headers.get(header::IF_MATCH).and_then(|v| v.to_str().ok()) {
-        let Ok(expected) = normalize_etag(im) else {
+        let Some(expected) = strong_etag(im) else {
             return xml_error_response(
                 StatusCode::BAD_REQUEST,
                 "InvalidArgument",
@@ -609,7 +630,7 @@ fn handle_get_object(state: &MockS3State, key: &str, headers: &HeaderMap) -> Res
     drop(guard);
 
     if let Some(im) = headers.get(header::IF_MATCH).and_then(|v| v.to_str().ok()) {
-        let Ok(expected) = normalize_etag(im) else {
+        let Some(expected) = strong_etag(im) else {
             return xml_error_response(
                 StatusCode::BAD_REQUEST,
                 "InvalidArgument",
@@ -847,7 +868,7 @@ fn handle_complete_multipart(
                 "One or more specified parts could not be found",
             ));
         };
-        let norm_req = normalize_etag(req_etag).unwrap_or_default();
+        let norm_req = strong_etag(req_etag).unwrap_or_default();
         if norm_req != *stored_etag {
             return ControlFlow::Break(xml_error_response(
                 StatusCode::BAD_REQUEST,
@@ -1166,6 +1187,8 @@ mod tests {
             ("", StatusCode::BAD_REQUEST),
             ("\"\"", StatusCode::BAD_REQUEST),
             ("W/\"other\"", StatusCode::BAD_REQUEST),
+            ("\"\"other\"\"", StatusCode::BAD_REQUEST),
+            ("\"other", StatusCode::BAD_REQUEST),
             ("\"oth\ter\"", StatusCode::BAD_REQUEST),
         ]
         .into_iter()

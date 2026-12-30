@@ -5,16 +5,14 @@ use bytes::Bytes;
 use futures_util::{StreamExt as _, stream};
 use http::StatusCode;
 use myctx_age_keys::AgeIdentities;
-use myctx_blobs::crypto::GenerationKey;
+use myctx_blobs::options::{RecipientPolicy, S3Credentials};
 use myctx_blobs::uploads::{
-    FinishedUpload, MultipartFraming, PartHash, ResumeUploadError, SavedUpload, StorePartError,
+    CompletedPart, FinishedUpload, MultipartFraming, PartHash, ResumeUploadError, S3Error,
+    SavedUpload, StorePartError,
 };
-use myctx_blobs::{
-    BlobError, BlobStore as _, CompletedPart, RecipientPolicy, S3Credentials, S3EncryptedBlobStore,
-    S3Error, compute_gen_kek_commitment, encode_hex_lower,
-};
+use myctx_blobs::{BlobStore as _, S3EncryptedBlobStore};
 use myctx_test_stores::{MockS3Server, TestS3Fixture};
-use myctx_types::blob::lcb2_ciphertext_len;
+use myctx_types::blob::{BlobError, lcb2_ciphertext_len};
 use myctx_types::{BlobRef, Sha256Hex, StoreId};
 use sha2::{Digest as _, Sha256};
 use tokio::io::AsyncReadExt as _;
@@ -144,10 +142,7 @@ async fn parts_of_separate_requests_become_one_readable_file() -> Result<()> {
         .await?;
     let third = uploads.send(&mut saved, 3, &contents[2 * PART..]).await?;
     let sha256 = saved.computed_sha256.clone().context("no hash")?;
-    assert_eq!(
-        sha256.as_str(),
-        encode_hex_lower(&Sha256::digest(&contents))
-    );
+    assert_eq!(sha256.as_str(), hex::encode(Sha256::digest(&contents)));
 
     let parts = [first.completed, second.completed, third.completed];
     let finished = uploads.finish(&saved, &parts).await?;
@@ -189,18 +184,19 @@ async fn sizes_of_all_parts_add_up_to_the_object() -> Result<()> {
 
     let total = (1..=framing.total_parts).try_fold(0, |total, number| {
         let sizes = upload.part(number)?.sizes();
+        let is_final = number == framing.total_parts;
+        let before = u64::from(number - 1) * PART as u64;
+        let contents = (size as u64 - before).min(PART as u64);
+        let footer = if is_final { 160 } else { 0 };
+        assert_eq!(sizes.expected_pt_len, contents);
         assert_eq!(
-            Some(sizes.expected_pt_len),
-            framing.expected_part_plaintext_bytes(number)
+            sizes.expected_ct_len,
+            contents + contents.div_ceil(1024 * 1024) * 40 + footer
         );
-        assert_eq!(
-            Some(sizes.expected_ct_len),
-            framing.expected_part_ciphertext_bytes(number)
-        );
-        assert_eq!(sizes.is_final_part, number == framing.total_parts);
+        assert_eq!(sizes.is_final_part, is_final);
         anyhow::Ok(total + sizes.expected_ct_len)
     })?;
-    assert_eq!(total, framing.total_ciphertext_bytes);
+    assert_eq!(Some(total), lcb2_ciphertext_len(size as u64));
     assert!(upload.part(0).is_err());
     assert!(upload.part(framing.total_parts + 1).is_err());
     Ok(())
@@ -407,10 +403,9 @@ async fn resume_refuses_another_store_or_key() -> Result<()> {
         }),
         Some(ResumeUploadError::InvalidCommitment)
     ));
-    let other_key = compute_gen_kek_commitment(saved.store_id, 1, &GenerationKey::generate())?;
     assert!(matches!(
         resume(SavedUpload {
-            gen_commitment: other_key.as_hex().to_string(),
+            gen_commitment: "ab".repeat(32),
             ..saved
         }),
         Some(ResumeUploadError::OtherKey)

@@ -9,7 +9,7 @@ use myctx_types::blob::{BlobError, BlobMeta, BlobPutResult, BlobRef, BoxFuture};
 use myctx_types::{BlobId, StoreId, StoreName};
 use tokio::io::AsyncRead;
 
-use crate::blob_store::{BlobRangeStream, BlobStore, BlobStoreGc};
+use crate::blob_store::{BlobRangeStream, BlobStore};
 use crate::crypto::{GenerationKey, MAX_GEN_ENVELOPE_BYTES, StoreKeyRuntime};
 use crate::lcb2_codec::VerifiedBlobReport;
 use crate::local_encrypted_store::LocalEncryptedBlobStore;
@@ -483,13 +483,6 @@ impl EncryptedStore {
         }
     }
 
-    pub fn key_runtime(&self) -> &Arc<StoreKeyRuntime> {
-        match self {
-            Self::S3(s) => s.key_runtime(),
-            Self::Local(l) => l.key_runtime(),
-        }
-    }
-
     pub fn store_id(&self) -> StoreId {
         self.encryption().store_id
     }
@@ -542,20 +535,6 @@ impl EncryptedStore {
             .chain(unlisted)
             .chain(too_new)
             .collect())
-    }
-
-    pub fn as_blob_store(&self) -> Arc<dyn BlobStore> {
-        match self {
-            Self::S3(s) => s.clone(),
-            Self::Local(l) => l.clone(),
-        }
-    }
-
-    pub fn as_gc(&self) -> Arc<dyn BlobStoreGc> {
-        match self {
-            Self::S3(s) => s.clone(),
-            Self::Local(l) => l.clone(),
-        }
     }
 
     /// Encrypt and write a stream explicitly under `target_gen_id`.
@@ -658,7 +637,10 @@ impl BlobStore for EncryptedStore {
 
 #[cfg(test)]
 mod tests {
+    use myctx_test_stores::MockS3Server;
+
     use super::*;
+    use crate::s3::tests::test_s3_connection_and_creds;
 
     #[test]
     fn parse_gen_envelope_filename_strict() {
@@ -670,5 +652,74 @@ mod tests {
         assert_eq!(parse_gen_envelope_filename("gen-1.age.tmp"), None);
         assert_eq!(parse_gen_envelope_filename("gen-abc.age"), None);
         assert_eq!(parse_gen_envelope_filename("keys/gen-1.age"), None);
+    }
+
+    fn s3_keys(mock: &MockS3Server) -> Result<S3KeyEnvelopeBackend> {
+        let (connection, login) =
+            test_s3_connection_and_creds(mock.endpoint(), mock.bucket(), 120)?;
+        let client = S3Client::new(&connection, &login)?;
+        Ok(S3KeyEnvelopeBackend::new(client, connection))
+    }
+
+    #[tokio::test]
+    async fn the_list_of_keys_in_s3_has_only_exact_names() -> Result<()> {
+        let mock = MockS3Server::start("key-names").await?;
+        [
+            "gen-1.age",
+            "gen-2.age",
+            "gen-0.age",
+            "gen-07.age",
+            "other.txt",
+        ]
+        .into_iter()
+        .for_each(|name| {
+            mock.put_raw_object(&format!("prod/keys/{name}"), b"key".to_vec());
+        });
+        assert_eq!(
+            s3_keys(&mock)?.list_generations().await?,
+            ListedGenerations {
+                canonical: vec![1, 2],
+                non_canonical: vec!["gen-0.age".to_string(), "gen-07.age".to_string()],
+            }
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn s3_replaces_a_key_only_if_its_version_is_known() -> Result<()> {
+        let mock = MockS3Server::start("key-versions").await?;
+        let backend = s3_keys(&mock)?;
+        // Backblaze B2 refuses a condition with 501.
+        for (gen_id, refuses_conditions) in [(1, false), (2, true)] {
+            mock.set_reject_conditional_put(refuses_conditions);
+            backend.create_envelope_exclusive(gen_id, b"first").await?;
+            let second = backend.create_envelope_exclusive(gen_id, b"second").await;
+            assert!(second.is_err());
+            let other_version = EnvelopeVersion::S3Etag(Some("\"stale\"".to_string()));
+            let stale = backend
+                .replace_envelope_cas(gen_id, &other_version, b"stale")
+                .await;
+            assert!(stale.is_err());
+
+            mock.set_omit_etags(true);
+            let unknown = backend.read_envelope(gen_id).await?;
+            mock.set_omit_etags(false);
+            assert_eq!(unknown.version, EnvelopeVersion::S3Etag(None));
+            assert_eq!(unknown.version.as_str(), "");
+            let refused = backend
+                .replace_envelope_cas(gen_id, &unknown.version, b"unknown")
+                .await
+                .err()
+                .context("replaced a key of an unknown version")?;
+            assert!(refused.to_string().contains("S3Etag(Some(etag))"));
+
+            let current = backend.read_envelope(gen_id).await?;
+            assert_eq!(current.bytes, b"first");
+            backend
+                .replace_envelope_cas(gen_id, &current.version, b"replaced")
+                .await?;
+            assert_eq!(backend.read_envelope(gen_id).await?.bytes, b"replaced");
+        }
+        Ok(())
     }
 }
