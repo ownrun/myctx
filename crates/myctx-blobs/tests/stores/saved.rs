@@ -317,7 +317,7 @@ async fn a_saved_upload_becomes_a_readable_file() -> Result<()> {
         s3_upload_id: None,
         chunks_per_part: 5,
         gen_id: 7,
-        gen_commitment: COMMITMENT.to_owned(),
+        gen_commitment: GenerationCommitment::try_new(COMMITMENT)?,
         encrypted_dek: Some(hex::decode(
             "51585f666d747b828990979ea5acb3bac1c8cfd6dde4ebf2bb6cc4b65d730e5364a2f1edb6bf9953\
              70ad86a9998b3c833f598ffce9bcd804757aa78bb651c559bc4b91c09698b9c3",

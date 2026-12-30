@@ -166,8 +166,8 @@ impl FileTransfers {
             return Err(ServiceError::Ended("Upload session has expired.".to_string()).into());
         }
 
-        let total_parts = session.upload.total_parts_u32()?;
-        let next_part = session.next_part_u32()?;
+        let total_parts = session.upload.total_parts;
+        let next_part = session.next_part_number;
         if part_number < 1 || part_number > total_parts {
             return Err(UploadError::coded(
                 UploadErrorCode::InvalidPartNumber,

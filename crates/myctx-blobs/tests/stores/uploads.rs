@@ -16,7 +16,7 @@ use myctx_test_stores::{
     MockS3Server, TestS3Fixture, test_encryption_options, test_s3_connection, test_s3_store_options,
 };
 use myctx_types::blob::{BlobError, lcb2_ciphertext_len};
-use myctx_types::{BlobRef, Sha256Hex, StoreId};
+use myctx_types::{BlobRef, GenerationCommitment, Sha256Hex, StoreId};
 use rstest::rstest;
 use sha2::{Digest as _, Sha256};
 use tokio::io::AsyncReadExt as _;
@@ -459,13 +459,6 @@ async fn resume_refuses_another_store_or_key() -> Result<()> {
     ));
     assert!(matches!(
         resume(SavedUpload {
-            gen_id: -1,
-            ..saved.clone()
-        }),
-        Some(ResumeUploadError::InvalidGeneration)
-    ));
-    assert!(matches!(
-        resume(SavedUpload {
             gen_id: 2,
             ..saved.clone()
         }),
@@ -473,14 +466,7 @@ async fn resume_refuses_another_store_or_key() -> Result<()> {
     ));
     assert!(matches!(
         resume(SavedUpload {
-            gen_commitment: "short".to_string(),
-            ..saved.clone()
-        }),
-        Some(ResumeUploadError::InvalidCommitment)
-    ));
-    assert!(matches!(
-        resume(SavedUpload {
-            gen_commitment: "ab".repeat(32),
+            gen_commitment: GenerationCommitment::try_new("ab".repeat(32))?,
             ..saved
         }),
         Some(ResumeUploadError::OtherKey)

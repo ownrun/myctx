@@ -116,40 +116,18 @@ pub struct SavedUpload {
     pub s3_key: String,
     /// Empty until [`S3EncryptedBlobStore::start_upload`] returned it.
     pub s3_upload_id: Option<String>,
-    pub chunks_per_part: i32,
-    pub gen_id: i64,
-    pub gen_commitment: String,
+    pub chunks_per_part: u32,
+    pub gen_id: u32,
+    pub gen_commitment: GenerationCommitment,
     /// The key of the file, encrypted with the key of the store. Empty once the upload ended.
     pub encrypted_dek: Option<Vec<u8>>,
-    pub total_size_bytes: i64,
-    pub part_size_bytes: i64,
-    pub total_parts: i32,
+    pub total_size_bytes: u64,
+    pub part_size_bytes: u64,
+    pub total_parts: u32,
     /// From [`PartHash::Checkpoint`] of the part before.
     pub sha256_checkpoint: Option<Vec<u8>>,
     /// From [`PartHash::Final`].
     pub computed_sha256: Option<Sha256Hex>,
-}
-
-impl SavedUpload {
-    pub fn total_size_u64(&self) -> anyhow::Result<u64> {
-        u64::try_from(self.total_size_bytes)
-            .map_err(|_out_of_range| anyhow::anyhow!("negative total_size_bytes of a saved upload"))
-    }
-
-    pub fn part_size_u64(&self) -> anyhow::Result<u64> {
-        u64::try_from(self.part_size_bytes)
-            .map_err(|_out_of_range| anyhow::anyhow!("negative part_size_bytes of a saved upload"))
-    }
-
-    pub fn total_parts_u32(&self) -> anyhow::Result<u32> {
-        u32::try_from(self.total_parts)
-            .map_err(|_out_of_range| anyhow::anyhow!("invalid total_parts of a saved upload"))
-    }
-
-    fn chunks_per_part_u32(&self) -> anyhow::Result<u32> {
-        u32::try_from(self.chunks_per_part)
-            .map_err(|_out_of_range| anyhow::anyhow!("invalid chunks_per_part of a saved upload"))
-    }
 }
 
 /// Why a saved upload cannot go on in this store.
@@ -157,12 +135,8 @@ impl SavedUpload {
 pub enum ResumeUploadError {
     #[error("Upload store_id no longer matches live store configuration.")]
     OtherStore,
-    #[error("Upload generation id is invalid.")]
-    InvalidGeneration,
     #[error("Upload encryption generation has been revoked.")]
     GenerationNotLoaded,
-    #[error("Upload generation commitment is invalid.")]
-    InvalidCommitment,
     #[error("Upload encryption generation commitment no longer matches the keys of the store.")]
     OtherKey,
     #[error("{0}")]
@@ -203,21 +177,13 @@ impl S3EncryptedBlobStore {
             blob_id,
             s3_key: self.options().connection.blob_object_key(blob_id),
             s3_upload_id: None,
-            chunks_per_part: i32::try_from(framing.chunks_per_part).map_err(|_out_of_range| {
-                BlobError::PayloadTooLarge("chunks_per_part exceeds INTEGER maximum.".to_string())
-            })?,
-            gen_id: i64::from(gen_id),
-            gen_commitment: gen_commitment.as_hex().to_string(),
+            chunks_per_part: framing.chunks_per_part,
+            gen_id,
+            gen_commitment,
             encrypted_dek: Some(wrapped_key.to_vec()),
-            total_size_bytes: i64::try_from(framing.total_size_bytes).map_err(|_out_of_range| {
-                BlobError::PayloadTooLarge("File size exceeds BIGINT maximum.".to_string())
-            })?,
-            part_size_bytes: i64::try_from(framing.part_size_bytes).map_err(|_out_of_range| {
-                BlobError::PayloadTooLarge("Part size exceeds BIGINT maximum.".to_string())
-            })?,
-            total_parts: i32::try_from(framing.total_parts).map_err(|_out_of_range| {
-                BlobError::PayloadTooLarge("total_parts exceeds INTEGER maximum.".to_string())
-            })?,
+            total_size_bytes: framing.total_size_bytes,
+            part_size_bytes: framing.part_size_bytes,
+            total_parts: framing.total_parts,
             sha256_checkpoint: None,
             computed_sha256: None,
         })
@@ -240,15 +206,11 @@ impl S3EncryptedBlobStore {
         if store_id != saved.store_id {
             return Err(ResumeUploadError::OtherStore);
         }
-        let gen_id = u32::try_from(saved.gen_id)
-            .map_err(|_out_of_range| ResumeUploadError::InvalidGeneration)?;
-        let Some(generation_key) = keys.key(gen_id) else {
+        let Some(generation_key) = keys.key(saved.gen_id) else {
             return Err(ResumeUploadError::GenerationNotLoaded);
         };
-        let expected_commitment = GenerationCommitment::try_new(&saved.gen_commitment)
-            .map_err(|_invalid| ResumeUploadError::InvalidCommitment)?;
         if !generation_key
-            .has_commitment(store_id, gen_id, &expected_commitment)
+            .has_commitment(store_id, saved.gen_id, &saved.gen_commitment)
             .map_err(|err| ResumeUploadError::Internal(err.into()))?
         {
             return Err(ResumeUploadError::OtherKey);
@@ -256,7 +218,6 @@ impl S3EncryptedBlobStore {
         Ok(ResumedUpload {
             store: Arc::clone(self),
             saved: saved.clone(),
-            gen_id,
             generation_key: Arc::clone(generation_key),
         })
     }
@@ -266,7 +227,6 @@ impl S3EncryptedBlobStore {
 pub struct ResumedUpload {
     store: Arc<S3EncryptedBlobStore>,
     saved: SavedUpload,
-    gen_id: u32,
     generation_key: Arc<GenerationKey>,
 }
 
@@ -356,10 +316,13 @@ impl ResumedUpload {
         if !self.store.accepts_uploads() {
             anyhow::bail!("the store is read-only and cannot accept parts");
         }
-        let total_size_bytes = self.saved.total_size_u64()?;
-        let part_size_bytes = self.saved.part_size_u64()?;
-        let total_parts = self.saved.total_parts_u32()?;
-        let chunks_per_part = self.saved.chunks_per_part_u32()?;
+        let SavedUpload {
+            total_size_bytes,
+            part_size_bytes,
+            total_parts,
+            chunks_per_part,
+            ..
+        } = self.saved;
         let Some(ref s3_upload_id) = self.saved.s3_upload_id else {
             anyhow::bail!("open multipart upload missing s3_upload_id");
         };
@@ -433,9 +396,7 @@ impl ResumedUpload {
     /// Whether the object is this whole file, by its authenticated 160B EOF footer.
     async fn check_footer(&self) -> FinishedUpload {
         let saved = &self.saved;
-        let Ok(total_size_bytes) = saved.total_size_u64() else {
-            return FinishedUpload::Damaged("invalid total_size_bytes".to_string());
-        };
+        let total_size_bytes = saved.total_size_bytes;
         let blob_id = saved.blob_id;
         let Some(ref expected_sha) = saved.computed_sha256 else {
             return FinishedUpload::Damaged("missing computed_sha256".to_string());
@@ -504,7 +465,7 @@ impl ResumedUpload {
             Ok(f) => f,
             Err(e) => return FinishedUpload::Damaged(format!("AEAD open failed: {e}")),
         };
-        if footer.header.gen_id != self.gen_id {
+        if footer.header.gen_id != saved.gen_id {
             return FinishedUpload::Damaged("footer gen_id mismatch".to_string());
         }
         if footer.header.plaintext_len != total_size_bytes {
@@ -552,10 +513,9 @@ impl UploadPart<'_> {
         let ResumedUpload {
             store,
             saved,
-            gen_id,
             generation_key,
         } = self.upload;
-        let gen_id = *gen_id;
+        let gen_id = saved.gen_id;
         let store_id = saved.store_id;
         let blob_id = saved.blob_id;
         let part_number = self.part_number;

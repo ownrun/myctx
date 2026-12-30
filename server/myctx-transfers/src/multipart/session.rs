@@ -1,3 +1,4 @@
+use anyhow::Context as _;
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use myctx_blobs::S3EncryptedBlobStore;
@@ -411,17 +412,17 @@ impl FileTransfers {
         .bind(saved.store_id.as_uuid())
         .bind(saved.blob_id.as_uuid())
         .bind(&saved.s3_key)
-        .bind(saved.chunks_per_part)
-        .bind(saved.gen_id)
-        .bind(&saved.gen_commitment)
+        .bind(i32::try_from(saved.chunks_per_part).context("chunks_per_part")?)
+        .bind(i64::from(saved.gen_id))
+        .bind(saved.gen_commitment.as_hex())
         .bind(saved.encrypted_dek.as_deref())
         .bind(filename.as_str())
         .bind(description.readable())
         .bind(declared_mime_type.as_ref().map(MimeType::as_str))
         .bind(reason.as_str())
-        .bind(saved.total_size_bytes)
-        .bind(saved.part_size_bytes)
-        .bind(saved.total_parts)
+        .bind(i64::try_from(saved.total_size_bytes).context("total_size_bytes")?)
+        .bind(i64::try_from(saved.part_size_bytes).context("part_size_bytes")?)
+        .bind(i32::try_from(saved.total_parts).context("total_parts")?)
         .bind(expected_sha256.as_ref().map(myctx_types::Sha256Hex::as_str))
         .bind(expires_at.to_sqlx())
         .bind(caller.caller.scopes().agent_id().map(AgentId::as_str))
@@ -649,10 +650,10 @@ impl FileTransfers {
             ));
         }
 
-        let total_size_bytes = session.upload.total_size_u64()?;
-        let part_size_bytes = session.upload.part_size_u64()?;
-        let total_parts = session.upload.total_parts_u32()?;
-        let next_part_number = session.next_part_u32()?;
+        let total_size_bytes = session.upload.total_size_bytes;
+        let part_size_bytes = session.upload.part_size_bytes;
+        let total_parts = session.upload.total_parts;
+        let next_part_number = session.next_part_number;
         let uploaded_bytes = session.uploaded_bytes();
         let active_in_flight = if session.lease_active {
             session.in_flight_part.and_then(|p| u32::try_from(p).ok())
@@ -782,8 +783,8 @@ impl FileTransfers {
                             "A part upload is currently in flight; wait for it to finish before completing.",
                         ));
                     }
-                    let total_parts = session.upload.total_parts_u32()?;
-                    let next_part = session.next_part_u32()?;
+                    let total_parts = session.upload.total_parts;
+                    let next_part = session.next_part_number;
                     if next_part != total_parts + 1 {
                         return Err(UploadError::coded_with_details(
                             UploadErrorCode::IncompleteUpload,
@@ -1088,7 +1089,7 @@ impl FileTransfers {
 
         let store_name = session.store_name.clone();
         let blob_id = session.upload.blob_id;
-        let total_size_bytes = session.upload.total_size_u64()?;
+        let total_size_bytes = session.upload.total_size_bytes;
         let Some(ref computed_sha) = session.upload.computed_sha256 else {
             return Err(ServiceError::Internal(anyhow::anyhow!(
                 "object_committed session missing computed_sha256"
@@ -1256,7 +1257,7 @@ impl FileTransfers {
         };
         // Not the title of the file, which somebody can have changed since.
         let filename = place.file_name(&session.filename, &mime_type)?;
-        let size_bytes = session.upload.total_size_u64()?;
+        let size_bytes = session.upload.total_size_bytes;
         let keys = self.pools.keys().clone();
         self.pools
             .with_read_tx(&caller.caller, move |tx| {
