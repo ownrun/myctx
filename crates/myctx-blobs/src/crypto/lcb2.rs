@@ -18,7 +18,6 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use super::envelope::{GenerationKey, StoreKeyRuntime};
-use crate::blob_store::encode_hex_lower;
 
 /// 4-byte `LCB2` leading magic bytes.
 pub const LCB2_MAGIC: &[u8; 4] = b"LCB2";
@@ -264,7 +263,7 @@ pub struct AuthenticatedLcb2Footer {
 
 impl AuthenticatedLcb2Footer {
     pub fn plaintext_sha256_hex(&self) -> String {
-        encode_hex_lower(&self.plaintext_sha256)
+        hex::encode(self.plaintext_sha256)
     }
 
     /// Constant-time comparison against an expected 64-char lowercase hex SHA-256 checksum.
@@ -771,7 +770,7 @@ pub fn decrypt_lcb2_bytes(
         return Err(Lcb2Error::DamagedContents);
     }
     if let Some(exp_sha) = expected_sha256 {
-        let computed_hex = encode_hex_lower(&computed_sha);
+        let computed_hex = hex::encode(computed_sha);
         if !bool::from(computed_hex.as_bytes().ct_eq(exp_sha.as_bytes())) {
             return Err(Lcb2Error::OtherHash);
         }
@@ -894,7 +893,7 @@ where
                         gen_id: footer.header.gen_id,
                         blob_id: footer.header.blob_id,
                         plaintext_len,
-                        plaintext_sha256_hex: encode_hex_lower(&computed_sha),
+                        plaintext_sha256_hex: hex::encode(computed_sha),
                     }));
                 }
 

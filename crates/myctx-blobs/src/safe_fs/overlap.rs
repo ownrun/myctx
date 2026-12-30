@@ -1,36 +1,26 @@
-#[cfg(unix)]
 use std::collections::{HashMap, HashSet};
-#[cfg(unix)]
 use std::fmt;
-#[cfg(unix)]
 use std::fs;
-#[cfg(unix)]
 use std::io::ErrorKind;
-#[cfg(unix)]
 use std::path::{Path, PathBuf};
 
-#[cfg(unix)]
 use myctx_types::StoreName;
 
-#[cfg(unix)]
 use super::dir::{DirError, DirIdentity, SafeDir, safe_dir_ancestor_identities};
 
 /// The name of a local store and its folder.
-#[cfg(unix)]
 #[derive(Debug)]
 pub struct StoreFolder {
     pub name: StoreName,
     pub path: PathBuf,
 }
 
-#[cfg(unix)]
 impl fmt::Display for StoreFolder {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{:?} ({})", self.name, self.path.display())
     }
 }
 
-#[cfg(unix)]
 impl StoreFolder {
     fn new(name: &StoreName, path: &Path) -> Self {
         Self {
@@ -41,7 +31,6 @@ impl StoreFolder {
 }
 
 /// Why the folders of the local stores cannot be used together. One store could delete the files of another one.
-#[cfg(unix)]
 #[derive(Debug, thiserror::Error)]
 pub enum OverlapError {
     #[error("local stores {0} and {1} resolve to the same physical directory")]
@@ -73,7 +62,6 @@ pub enum OverlapError {
 
 /// Return the nearest existing ancestor of `path` (starting from `path.parent()`), using
 /// `symlink_metadata` so dangling symlinks are detected rather than skipped.
-#[cfg(unix)]
 fn nearest_existing_ancestor(path: &Path) -> Result<Option<&Path>, DirError> {
     path.ancestors()
         .skip(1)
@@ -85,7 +73,6 @@ fn nearest_existing_ancestor(path: &Path) -> Result<Option<&Path>, DirError> {
         .transpose()
 }
 
-#[cfg(unix)]
 fn check_failed(name: &StoreName, path: &Path) -> impl FnOnce(DirError) -> OverlapError {
     move |source| OverlapError::Check {
         store: StoreFolder::new(name, path),
@@ -95,7 +82,6 @@ fn check_failed(name: &StoreName, path: &Path) -> impl FnOnce(DirError) -> Overl
 
 /// Open an existing local store root for Stage 2 overlap inspection (`Ok(None)` strictly on
 /// `lstat ENOENT`; fails closed on symlinks, dangling symlinks, non-directories, or I/O errors).
-#[cfg(unix)]
 fn open_dir_for_overlap(name: &StoreName, path: &Path) -> Result<Option<SafeDir>, OverlapError> {
     let source = match SafeDir::open_root(path, false) {
         Ok(dir) => return Ok(Some(dir)),
@@ -110,7 +96,6 @@ fn open_dir_for_overlap(name: &StoreName, path: &Path) -> Result<Option<SafeDir>
 
 /// Canonicalize `nearest` (an existing ancestor of a not-yet-created store root) and collect
 /// `(st_dev, st_ino)` for it and every ancestor up to the filesystem root.
-#[cfg(unix)]
 fn canonical_ancestor_identities(nearest: &Path) -> Result<HashSet<DirIdentity>, DirError> {
     fs::canonicalize(nearest)
         .map_err(|err| DirError::io("resolving ancestor", nearest, err))?
@@ -123,7 +108,6 @@ fn canonical_ancestor_identities(nearest: &Path) -> Result<HashSet<DirIdentity>,
         .collect()
 }
 
-#[cfg(unix)]
 fn check_dir_pair_no_overlap(
     a_name: &StoreName,
     a_dir: &SafeDir,
@@ -158,7 +142,6 @@ fn check_dir_pair_no_overlap(
 /// opened local store root directory descriptor AND every ancestor up to filesystem root across
 /// all configured local stores, rejecting identical or nested real directories even across
 /// symlinks or bind mounts where observable.
-#[cfg(unix)]
 pub fn validate_local_store_dirfd_overlaps(
     stores: &[(StoreName, PathBuf)],
 ) -> Result<(), OverlapError> {
@@ -208,7 +191,6 @@ pub fn validate_local_store_dirfd_overlaps(
 /// across all configured local stores, and when `target_root` does not yet exist verifies its
 /// nearest existing ancestor does not resolve (even via intermediate symlinks) to or inside any
 /// existing sibling local store.
-#[cfg(unix)]
 pub fn validate_pre_create_local_store_dirfd_overlaps(
     target_store: &StoreName,
     target_root: &Path,
@@ -266,7 +248,6 @@ pub fn validate_pre_create_local_store_dirfd_overlaps(
 ///   target.
 /// - Fails closed if a sibling store path is a symlink (including dangling symlinks) or cannot be
 ///   opened.
-#[cfg(unix)]
 pub fn validate_opened_local_store_dirfd_overlaps(
     target_store: &StoreName,
     target_dir: &SafeDir,

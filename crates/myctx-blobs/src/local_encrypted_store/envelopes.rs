@@ -4,7 +4,6 @@ use sha2::{Digest as _, Sha256};
 use subtle::ConstantTimeEq as _;
 use uuid::Uuid;
 
-use crate::blob_store::encode_hex_lower;
 use crate::crypto::MAX_GEN_ENVELOPE_BYTES;
 use crate::encrypted_store::{
     EnvelopeVersion, KeyEnvelopeBackend, KeyStoreError, ListedGenerations, VersionedEnvelope,
@@ -34,7 +33,7 @@ impl LocalKeyEnvelopeBackend {
         else {
             return Err(KeyStoreError::Missing(self.envelope_location(gen_id)));
         };
-        let sha_hex = encode_hex_lower(&Sha256::digest(&bytes));
+        let sha_hex = hex::encode(Sha256::digest(&bytes));
         Ok(VersionedEnvelope {
             gen_id,
             bytes,
@@ -126,7 +125,7 @@ impl KeyEnvelopeBackend for LocalKeyEnvelopeBackend {
                     }
                     published => published?,
                 };
-                let sha_hex = encode_hex_lower(&Sha256::digest(&payload));
+                let sha_hex = hex::encode(Sha256::digest(&payload));
                 Ok(EnvelopeVersion::LocalSha256(sha_hex))
             })
             .await
@@ -176,7 +175,7 @@ impl KeyEnvelopeBackend for LocalKeyEnvelopeBackend {
                     replaced => replaced?,
                 }
 
-                let new_sha = encode_hex_lower(&Sha256::digest(&payload));
+                let new_sha = hex::encode(Sha256::digest(&payload));
                 Ok(EnvelopeVersion::LocalSha256(new_sha))
             })
             .await

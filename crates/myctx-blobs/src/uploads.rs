@@ -17,7 +17,6 @@ use myctx_types::blob::{
 use myctx_types::{BlobId, GenerationCommitment, Sha256Hex, StoreId};
 use sha2::{Digest as _, Sha256};
 
-use crate::blob_store::encode_hex_lower;
 pub use crate::crypto::CheckpointError;
 use crate::crypto::{
     FileKey, GenerationKey, SHA256_CHECKPOINT_BYTES, build_record_aad, compute_gen_kek_commitment,
@@ -825,7 +824,7 @@ impl UploadPart<'_> {
                 {
                     return Err(ProducerError::ChannelClosed);
                 }
-                PartHash::Final(encode_hex_lower(&digest))
+                PartHash::Final(hex::encode(digest))
             } else {
                 PartHash::Checkpoint(serialize_sha256_checkpoint(&hasher))
             };

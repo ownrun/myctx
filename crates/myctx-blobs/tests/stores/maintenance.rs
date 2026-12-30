@@ -1,4 +1,5 @@
 use std::fs;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -98,7 +99,6 @@ async fn open_store(options: &MaintenanceOptions, identities: &str) -> Result<En
     .await?)
 }
 
-#[cfg(unix)]
 struct TestLocalEncFixture {
     _base: TestTempDir,
     enc_dir: PathBuf,
@@ -108,7 +108,6 @@ struct TestLocalEncFixture {
     init: KeysInitOutcome,
 }
 
-#[cfg(unix)]
 impl TestLocalEncFixture {
     async fn init_new(label: &str) -> Result<Self> {
         let base = TestTempDir::new(label)?;
@@ -216,12 +215,8 @@ async fn recover_blob_offline_refuses_existing_output_and_writes_0600_atomically
     )?;
     assert_eq!(info.plaintext_len, plaintext.len() as u64);
     assert_eq!(fs::read(&output_file)?, plaintext);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        let mode = fs::metadata(&output_file)?.permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600, "recovered plaintext must have mode 0600");
-    }
+    let mode = fs::metadata(&output_file)?.permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600, "recovered plaintext must have mode 0600");
     Ok(())
 }
 
@@ -334,7 +329,6 @@ async fn keys_rotate_gen_init_honors_min_next_gen_and_rejects_noncanonical_key_n
     Ok(())
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn local_keys_rotate_gen_init_fails_closed_on_non_regular_canonical_key_entry() -> Result<()>
 {
@@ -426,12 +420,8 @@ async fn recover_blob_from_s3_streams_verifies_0600_and_refuses_clobber() -> Res
     assert_eq!(info.plaintext_len, payload.len() as u64);
     assert_eq!(info.plaintext_sha256_hex, put.sha256_hex.as_str());
     assert_eq!(fs::read(&out_path)?, payload);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        let mode = fs::metadata(&out_path)?.permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600);
-    }
+    let mode = fs::metadata(&out_path)?.permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
 
     // Refuses to overwrite existing output path!
     assert!(
@@ -449,7 +439,6 @@ async fn recover_blob_from_s3_streams_verifies_0600_and_refuses_clobber() -> Res
     Ok(())
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn local_encrypted_keys_init_interrupted_recovery_and_inspect() -> Result<()> {
     let fx = TestLocalEncFixture::init_new("lc-local-init-rec").await?;
@@ -503,11 +492,8 @@ async fn local_encrypted_keys_init_interrupted_recovery_and_inspect() -> Result<
     Ok(())
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn local_encrypted_keys_rewrap_verify_identity_and_rotate_gen_init() -> Result<()> {
-    use std::os::unix::fs::PermissionsExt as _;
-
     let fx = TestLocalEncFixture::init_new("lc-local-rewrap").await?;
     let id2 = age::pq::Identity::generate();
     let id_unrelated = age::pq::Identity::generate();
@@ -591,11 +577,8 @@ async fn local_encrypted_keys_rewrap_verify_identity_and_rotate_gen_init() -> Re
     Ok(())
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn local_encrypted_recover_blob_from_store_and_local_qualify() -> Result<()> {
-    use std::os::unix::fs::PermissionsExt as _;
-
     use myctx_blobs::run_local_filesystem_qualification;
 
     let base = TestTempDir::new("lc-local-rec-qual")?;
@@ -688,11 +671,8 @@ async fn local_encrypted_recover_blob_from_store_and_local_qualify() -> Result<(
     Ok(())
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn keys_init_and_recover_existing_reject_stage2_symlink_dirfd_overlaps() -> Result<()> {
-    use std::os::unix::fs::PermissionsExt as _;
-
     let base = TestTempDir::new("lc-init-overlap")?;
     let cas_dir = base.join("cas");
     fs::create_dir_all(cas_dir.join("sha256"))?;

@@ -6,7 +6,6 @@ use myctx_types::{GenerationCommitment, StoreId, StoreName};
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 
-use crate::blob_store::encode_hex_lower;
 use crate::crypto::{
     GenKekEnvelope, decrypt_gen_kek_envelope, decrypt_gen_kek_envelope_bootstrap,
     encrypt_gen_kek_envelope,
@@ -54,7 +53,6 @@ fn pre_create_local_roots_and_siblings(
     bundle: &KeySetupOptions,
     target_root: &Path,
 ) -> Result<Vec<(StoreName, PathBuf)>> {
-    #[cfg(unix)]
     validate_pre_create_local_store_dirfd_overlaps(
         &bundle.store_name,
         target_root,
@@ -66,8 +64,6 @@ fn pre_create_local_roots_and_siblings(
             bundle.store_name
         )
     })?;
-    #[cfg(not(unix))]
-    let _ = target_root;
     Ok(bundle
         .local_roots
         .iter()
@@ -163,7 +159,7 @@ pub async fn run_keys_init_encrypted(
                 .join(format!("gen-{gen_id}.age"))
                 .display()
                 .to_string();
-            let sha_hex = encode_hex_lower(&Sha256::digest(&ciphertext));
+            let sha_hex = hex::encode(Sha256::digest(&ciphertext));
             (location, sha_hex)
         }
         KeyLocation::S3 {

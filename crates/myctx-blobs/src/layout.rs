@@ -158,7 +158,6 @@ pub(crate) fn check_local_encrypted_no_cas_artifacts(root: &Path) -> Result<(), 
 
 /// Check a local store without changing it, and return what a backup must contain. A plaintext store
 /// has no `encryption`.
-#[cfg(unix)]
 pub fn local_store_backup_paths(
     name: &StoreName,
     blob_dir: &Path,

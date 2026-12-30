@@ -94,7 +94,6 @@ async fn registry_remote_only_never_opens_or_creates_local_blob_dir() -> Result<
     Ok(())
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn registry_three_store_coexistence_and_mount_health() -> Result<()> {
     use myctx_blobs::options::RecipientPolicy;

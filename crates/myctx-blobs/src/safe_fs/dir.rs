@@ -1,25 +1,19 @@
-#[cfg(unix)]
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read as _, Write as _};
-#[cfg(unix)]
 use std::os::fd::{AsFd, OwnedFd};
-#[cfg(unix)]
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Component, Path, PathBuf};
-#[cfg(unix)]
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-#[cfg(unix)]
 use rustix::fs::{
     AtFlags, CWD, Dir, FileType, Mode, OFlags, Stat, fchmod, fstat, linkat, mkdirat, openat,
     renameat, statat, unlinkat,
 };
 #[cfg(target_os = "linux")]
 use rustix::fs::{RenameFlags, renameat_with};
-#[cfg(unix)]
 use rustix::io::Errno;
 
 /// Year 9999-12-31T23:59:59Z expressed as seconds since `UNIX_EPOCH`.
@@ -30,11 +24,8 @@ use rustix::io::Errno;
 const FAR_FUTURE_SENTINEL_SECS: u64 = 253_402_300_799;
 
 // What failed, for `DirError::Io`.
-#[cfg(unix)]
 const OPENING: &str = "opening (O_DIRECTORY|O_NOFOLLOW) directory";
-#[cfg(unix)]
 const CREATING: &str = "creating directory";
-#[cfg(unix)]
 const FINDING: &str = "finding ancestor directory";
 
 /// Device + inode pair uniquely identifying an opened directory on POSIX filesystems.
@@ -44,7 +35,6 @@ pub struct DirIdentity {
     pub ino: u64,
 }
 
-#[cfg(unix)]
 impl DirIdentity {
     pub fn from_metadata(meta: &fs::Metadata) -> Self {
         Self {
@@ -55,7 +45,6 @@ impl DirIdentity {
 }
 
 /// Why a folder of a local store, or a file in it, cannot be used.
-#[cfg(unix)]
 #[derive(Debug, thiserror::Error)]
 pub enum DirError {
     #[error("failed {action} {}", path.display())]
@@ -105,7 +94,6 @@ pub enum DirError {
     DotComponents(PathBuf),
 }
 
-#[cfg(unix)]
 impl DirError {
     pub(crate) fn io(
         action: &'static str,
@@ -171,34 +159,24 @@ pub fn checked_unix_timestamp(secs: i128, nanos: i128) -> Option<SystemTime> {
 
 /// Convert `fstat` signed `st_mtime`/`st_ctime` seconds + nanoseconds with checked arithmetic,
 /// returning `Some(max(mtime, ctime))` only when BOTH are valid (NEVER `UNIX_EPOCH` fallback).
-#[cfg(unix)]
 pub fn checked_stat_effective_timestamp(st: &Stat) -> Option<SystemTime> {
     let mtime = checked_unix_timestamp(i128::from(st.st_mtime), i128::from(st.st_mtime_nsec))?;
     let ctime = checked_unix_timestamp(i128::from(st.st_ctime), i128::from(st.st_ctime_nsec))?;
     Some(mtime.max(ctime))
 }
 
-/// Convert `std::fs::Metadata` timestamps with checked arithmetic (`max(mtime, ctime)` on Unix),
+/// Convert `std::fs::Metadata` timestamps with checked arithmetic (`max(mtime, ctime)`),
 /// returning `None` if either timestamp is negative or overflows (NEVER `UNIX_EPOCH` fallback).
 pub fn checked_metadata_effective_timestamp(meta: &fs::Metadata) -> Option<SystemTime> {
-    #[cfg(unix)]
-    {
-        let mtime =
-            checked_unix_timestamp(i128::from(meta.mtime()), i128::from(meta.mtime_nsec()))?;
-        let ctime =
-            checked_unix_timestamp(i128::from(meta.ctime()), i128::from(meta.ctime_nsec()))?;
-        Some(mtime.max(ctime))
-    }
-    #[cfg(not(unix))]
-    {
-        meta.modified().ok()
-    }
+    let mtime = checked_unix_timestamp(i128::from(meta.mtime()), i128::from(meta.mtime_nsec()))?;
+    let ctime = checked_unix_timestamp(i128::from(meta.ctime()), i128::from(meta.ctime_nsec()))?;
+    Some(mtime.max(ctime))
 }
 
 /// Return `true` when a macOS `fcntl_fullfsync` error indicates unsupported filesystem barrier
 /// semantics and should fall back to `fsync` (`ENOTSUP` / `EOPNOTSUPP`; Darwin distinguishes
 /// `ENOTSUP = 45` from `EOPNOTSUPP = 102`).
-#[cfg(all(unix, any(test, target_os = "macos")))]
+#[cfg(any(test, target_os = "macos"))]
 pub fn should_fallback_fullfsync_to_fsync(err: Errno) -> bool {
     err == Errno::NOTSUP || err == Errno::OPNOTSUPP
 }
@@ -207,7 +185,6 @@ pub fn should_fallback_fullfsync_to_fsync(err: Errno) -> bool {
 ///
 /// On macOS (`target_os = "macos"`), calls `fcntl_fullfsync` and falls back to `fsync` ONLY on
 /// `ENOTSUP` or `EOPNOTSUPP`. On other Unix platforms, calls `fsync`.
-#[cfg(unix)]
 pub fn sync_fd<Fd: AsFd>(fd: Fd) -> io::Result<()> {
     #[cfg(target_os = "macos")]
     {
@@ -226,7 +203,6 @@ pub fn sync_fd<Fd: AsFd>(fd: Fd) -> io::Result<()> {
 }
 
 /// Pinned POSIX directory descriptor enforcing single-component no-symlink operations.
-#[cfg(unix)]
 #[derive(Clone)]
 pub struct SafeDir {
     fd: Arc<File>,
@@ -234,7 +210,6 @@ pub struct SafeDir {
     identity: DirIdentity,
 }
 
-#[cfg(unix)]
 impl std::fmt::Debug for SafeDir {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SafeDir")
@@ -244,7 +219,6 @@ impl std::fmt::Debug for SafeDir {
     }
 }
 
-#[cfg(unix)]
 impl SafeDir {
     /// Open an existing root directory with `O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC`,
     /// verify via `fstat` that it is a directory (and mode `0700` when `require_mode_0700`),
@@ -741,14 +715,12 @@ impl SafeDir {
 
 /// RAII drop guard that removes a staged temporary file (`unlink_child`) or empty directory
 /// (`rmdir_child`) via its pinned [`SafeDir`] on error, cancellation, or panic.
-#[cfg(unix)]
 pub struct SafeEntryGuard {
     dir: SafeDir,
     name: Option<String>,
     is_dir: bool,
 }
 
-#[cfg(unix)]
 impl SafeEntryGuard {
     pub fn file(dir: SafeDir, name: String) -> Self {
         Self {
@@ -771,7 +743,6 @@ impl SafeEntryGuard {
     }
 }
 
-#[cfg(unix)]
 impl Drop for SafeEntryGuard {
     fn drop(&mut self) {
         if let Some(name) = self.name.take() {
@@ -789,7 +760,6 @@ impl Drop for SafeEntryGuard {
 
 /// Outcome of [`open_or_create_root_dir_and_sync_parent`] prior to post-open validation and
 /// `0700` permission enforcement.
-#[cfg(unix)]
 #[derive(Debug)]
 pub struct OpenedOrCreatedRootDir {
     /// Pinned non-symlink directory descriptor for `<root>`.
@@ -800,7 +770,6 @@ pub struct OpenedOrCreatedRootDir {
     created_leaf_parent: Option<(OwnedFd, OsString)>,
 }
 
-#[cfg(unix)]
 impl OpenedOrCreatedRootDir {
     /// Remove the empty leaf directory ONLY if this invocation's own leaf `mkdirat` created it,
     /// using the pinned parent directory descriptor. Returns `Ok(false)` when `leaf_created` is
@@ -842,14 +811,12 @@ impl OpenedOrCreatedRootDir {
 /// permissions should call this helper, run [`validate_opened_local_store_dirfd_overlaps`] (calling
 /// [`OpenedOrCreatedRootDir::remove_created_leaf`] on failure), and only then enforce `0700` via
 /// [`SafeDir::ensure_mode_0700`].
-#[cfg(unix)]
 pub fn open_or_create_root_dir_and_sync_parent(
     root: &Path,
 ) -> Result<OpenedOrCreatedRootDir, DirError> {
     open_or_create_root_dir_and_sync_parent_with(root, || Ok(()))
 }
 
-#[cfg(unix)]
 pub fn open_or_create_root_dir_and_sync_parent_with<F>(
     root: &Path,
     before_leaf_mkdir: F,
@@ -983,18 +950,16 @@ where
 /// Create `<root>` with mode `0700` (creating missing parent directories component-by-component
 /// if needed), durably sync every affected parent directory up to the first pre-existing ancestor
 /// (propagating all `openat`/`sync_fd` errors), and open `<root>` as a pinned [`SafeDir`].
-#[cfg(unix)]
 pub fn create_root_dir_0700_and_sync_parent(root: &Path) -> Result<SafeDir, DirError> {
     open_or_create_root_dir_and_sync_parent(root)?.finalize_0700()
 }
 
-#[cfg(unix)]
 pub fn safe_dir_ancestor_identities(dir: &SafeDir) -> Result<Vec<DirIdentity>, DirError> {
     dir.ancestor_identities()
         .map_err(|err| DirError::io("walking the ancestors of", dir.path(), err))
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 pub fn create_exclusive_file_0600_with_for_test<F>(
     dir: &SafeDir,
     name: &str,
