@@ -10,9 +10,7 @@ mod connect;
 mod host;
 mod net;
 mod resolve;
-mod server_url;
 
 pub use connect::{ConnectError, connect_tcp, http_client_builder};
 pub use host::{Host, HostName, InvalidHost, Port, PortError};
 pub use net::is_public_ip;
-pub use server_url::{InvalidServerUrl, ServerUrl};

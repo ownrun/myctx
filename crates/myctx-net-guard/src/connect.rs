@@ -3,18 +3,20 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use reqwest::redirect::Policy;
-use reqwest::{Client, ClientBuilder};
+use reqwest::{Client, ClientBuilder, Url};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 
 use crate::resolve::resolve_allowed;
-use crate::{Host, HostName, Port, ServerUrl};
+use crate::{Host, HostName, Port};
 
 const LOOKUP_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Messages reach the user, so they never contain the resolved address. They name the host for whoever reads the log.
 #[derive(Debug, thiserror::Error)]
 pub enum ConnectError {
+    #[error("the URL has no valid host and port")]
+    InvalidUrl,
     #[error("could not look up {host}: check its name")]
     Lookup { host: HostName, source: io::Error },
     #[error(
@@ -53,18 +55,26 @@ pub async fn connect_tcp(
     .map_err(|_elapsed| ConnectError::TimedOut(host.clone()))?
 }
 
-/// For a client of the server of `url`. It connects only to the checked addresses, follows no
-/// redirects and ignores the proxy of the environment. The caller can change the timeouts of the client. Use it only for
-/// URLs on that server: it does not check others.
+/// For a client of the server of `url`, which a person entered. It connects only to the checked addresses, follows no
+/// redirects and ignores the proxy of the environment. The caller can change the timeouts of the client. Use it only for URLs on that server: it
+/// does not check others.
 pub async fn http_client_builder(
-    url: &ServerUrl,
+    url: &Url,
     allowed_private_hosts: &[Host],
 ) -> Result<ClientBuilder, ConnectError> {
-    let lookup = resolve_allowed(url.host(), url.port(), allowed_private_hosts);
+    let host: Host = url
+        .host_str()
+        .and_then(|host| host.parse().ok())
+        .ok_or(ConnectError::InvalidUrl)?;
+    let port = url
+        .port_or_known_default()
+        .and_then(|port| Port::try_new(port).ok())
+        .ok_or(ConnectError::InvalidUrl)?;
+    let lookup = resolve_allowed(&host, port, allowed_private_hosts);
     let addrs = timeout(LOOKUP_TIMEOUT, lookup)
         .await
-        .map_err(|_elapsed| ConnectError::TimedOut(url.host().clone()))??;
-    Ok(pinned(url.host(), &addrs))
+        .map_err(|_elapsed| ConnectError::TimedOut(host.clone()))??;
+    Ok(pinned(&host, &addrs))
 }
 
 /// Only to `addrs`, so a later DNS answer cannot lead the client elsewhere.
@@ -92,16 +102,14 @@ mod tests {
 
     const TIME_LIMIT: Duration = Duration::from_secs(5);
 
-    /// Nobody can look up the name, and the redirect leads to it again.
-    #[tokio::test]
-    async fn client_connects_to_the_checked_address_and_follows_no_redirect() -> anyhow::Result<()>
-    {
-        let listener = TcpListener::bind("127.0.0.1:0").await?;
-        let addr = listener.local_addr()?;
-        let client = pinned(&"server.invalid".parse()?, &[addr]).build()?;
-        let request = client
-            .get(format!("http://server.invalid:{}/", addr.port()))
-            .send();
+    /// The answer to one request. It is a redirect, and nobody answers a client that follows it.
+    async fn status(
+        client: ClientBuilder,
+        host: &str,
+        listener: &TcpListener,
+    ) -> anyhow::Result<StatusCode> {
+        let url = format!("http://{host}:{}/", listener.local_addr()?.port());
+        let request = client.build()?.get(url).send();
         let respond = async {
             let (mut stream, _) = listener.accept().await?;
             let _ = stream.read(&mut [0; 1024]).await?;
@@ -114,7 +122,26 @@ mod tests {
             tokio::try_join!(async { anyhow::Ok(request.await?) }, respond)
         })
         .await??;
-        assert_eq!(response.status(), StatusCode::FOUND);
+        Ok(response.status())
+    }
+
+    /// Nobody can look up the name.
+    #[tokio::test]
+    async fn client_connects_to_the_checked_address() -> anyhow::Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let client = pinned(&"server.invalid".parse()?, &[listener.local_addr()?]);
+        let status = status(client, "server.invalid", &listener).await?;
+        assert_eq!(status, StatusCode::FOUND);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn client_follows_no_redirect() -> anyhow::Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}", listener.local_addr()?).parse()?;
+        let client = http_client_builder(&url, &["127.0.0.1".parse()?]).await?;
+        let status = status(client, "127.0.0.1", &listener).await?;
+        assert_eq!(status, StatusCode::FOUND);
         Ok(())
     }
 
@@ -124,11 +151,25 @@ mod tests {
     #[case("http://127.0.0.1:8000")]
     #[tokio::test]
     async fn http_needs_permission_for_a_private_host(#[case] url: &str) -> anyhow::Result<()> {
-        let url: ServerUrl = url.parse()?;
+        let url = Url::parse(url)?;
         let refused = http_client_builder(&url, &[]).await;
         assert!(matches!(refused, Err(ConnectError::NonPublic(_))));
-        let allowed = [url.host().clone()];
+        let allowed = [url.host_str().unwrap_or_default().parse()?];
         http_client_builder(&url, &allowed).await?.build()?;
+        Ok(())
+    }
+
+    #[rstest]
+    #[case("http://127.0.0.1:0")]
+    #[case("http://mail..example")]
+    #[case("data:text/plain,a")]
+    #[case("file:///etc/passwd")]
+    #[case("file://localhost/etc/passwd")]
+    #[case("unix:/run/server.sock")]
+    #[tokio::test]
+    async fn http_needs_a_host_and_a_port(#[case] url: &str) -> anyhow::Result<()> {
+        let refused = http_client_builder(&Url::parse(url)?, &["localhost".parse()?]).await;
+        assert!(matches!(refused, Err(ConnectError::InvalidUrl)));
         Ok(())
     }
 
@@ -136,12 +177,12 @@ mod tests {
     #[tokio::test]
     async fn a_plugin_can_set_its_own_timeout() -> anyhow::Result<()> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
-        let url: ServerUrl = format!("http://{}", listener.local_addr()?).parse()?;
+        let url = Url::parse(&format!("http://{}", listener.local_addr()?))?;
         let client = http_client_builder(&url, &["127.0.0.1".parse()?])
             .await?
             .timeout(Duration::from_millis(50))
             .build()?;
-        let answer = timeout(TIME_LIMIT, client.get(url.to_string()).send()).await?;
+        let answer = timeout(TIME_LIMIT, client.get(url).send()).await?;
         assert!(answer.is_err_and(|error| error.is_timeout()));
         Ok(())
     }

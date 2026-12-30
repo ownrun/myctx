@@ -8,7 +8,7 @@ use myctx_plugin_api::{
 use myctx_types::{BitwardenSettings, BoxFuture, PluginKind, SyncMode};
 use serde_json::{Map, Value};
 
-use crate::client::check_server_url;
+use crate::client::normalize;
 use crate::{
     ApiKey, ApprovedKey, Error, Login, Secret, SignIn, Target, check_login, list_items, reveal,
     start,
@@ -62,7 +62,7 @@ impl Plugin for BitwardenPlugin {
         let entered: BitwardenSettings = serde_json::from_value(entered)
             .map_err(|err| PluginError::Invalid(format!("Invalid Bitwarden settings: {err}.")))?;
         settings_of(&BitwardenSettings {
-            base_url: check_server_url(&entered.base_url)?.to_string(),
+            base_url: normalize(&entered.base_url)?,
         })
     }
 

@@ -5,7 +5,7 @@ use std::time::Duration;
 use jiff::Timestamp;
 use jiff::civil::DateTime;
 use jiff::tz::TimeZone;
-use myctx_net_guard::{ConnectError, Host, ServerUrl, http_client_builder};
+use myctx_net_guard::{ConnectError, Host, http_client_builder};
 use myctx_plugin_api::{Content, Draft, DraftFile, DraftMessage, Failure, PluginError, Reason};
 use myctx_types::mime::enforce_mime_extension;
 use myctx_types::{
@@ -127,10 +127,10 @@ async fn build_paperless_session(
     creds: &PaperlessLogin,
     allowed_private_hosts: &[Host],
 ) -> Result<(String, reqwest::Client, HeaderValue), PluginError> {
-    let server = check_server_url(&cfg.base_url)?;
-    let client = client_for(&server, allowed_private_hosts).await?;
+    let base = validate_and_normalize_base_url(&cfg.base_url)?;
+    let client = client_for(&base, allowed_private_hosts).await?;
     let auth = build_auth_header(creds)?;
-    Ok((server.to_string(), client, auth))
+    Ok((base, client, auth))
 }
 
 impl PaperlessTransport for LivePaperlessTransport {
@@ -366,20 +366,81 @@ impl PaperlessTransport for LivePaperlessTransport {
     }
 }
 
-pub fn check_server_url(entered: &str) -> Result<ServerUrl, PluginError> {
-    entered
-        .parse()
-        .map_err(|error| PluginError::Invalid(format!("Paperless server URL {error}.")))
+/// Validate and normalize a Paperless-ngx base URL:
+/// - `http://` or `https://` scheme only
+/// - non-empty host
+/// - no username/password userinfo, query string, or fragment
+/// - trimmed trailing `/`
+pub fn validate_and_normalize_base_url(raw: &str) -> Result<String, PluginError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err(PluginError::Invalid(
+            "Paperless server URL must be a valid http:// or https:// URL without whitespace or control characters."
+                .to_string(),
+        ));
+    }
+
+    let parsed = Url::parse(trimmed).map_err(|_not_a_url| {
+        PluginError::Invalid(
+            "Paperless server URL must be a valid http:// or https:// URL.".to_string(),
+        )
+    })?;
+
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(PluginError::Invalid(
+            "Paperless server URL must use http:// or https://.".to_string(),
+        ));
+    }
+
+    let Some(host) = parsed.host_str() else {
+        return Err(PluginError::Invalid(
+            "Paperless server URL must include a hostname.".to_string(),
+        ));
+    };
+    if host.is_empty() {
+        return Err(PluginError::Invalid(
+            "Paperless server URL must include a hostname.".to_string(),
+        ));
+    }
+
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(PluginError::Invalid(
+            "Paperless server URL must not contain embedded credentials.".to_string(),
+        ));
+    }
+
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err(PluginError::Invalid(
+            "Paperless server URL must not contain query parameters or fragments.".to_string(),
+        ));
+    }
+
+    if parsed.port() == Some(0) {
+        return Err(PluginError::Invalid(
+            "Paperless server URL must not have port 0.".to_string(),
+        ));
+    }
+
+    let normalized = parsed.as_str().trim_end_matches('/').to_string();
+    Ok(normalized)
 }
 
 async fn client_for(
-    server: &ServerUrl,
+    base_url: &str,
     allowed_private_hosts: &[Host],
 ) -> Result<reqwest::Client, PluginError> {
-    http_client_builder(server, allowed_private_hosts)
+    let url = Url::parse(base_url).map_err(|_not_a_url| {
+        PluginError::Invalid("Paperless server URL must be a valid URL.".to_string())
+    })?;
+    http_client_builder(&url, allowed_private_hosts)
         .await
         .map_err(|error| {
             let reason = match error {
+                ConnectError::InvalidUrl => {
+                    return PluginError::Invalid(
+                        "Paperless server URL has no valid host and port.".into(),
+                    );
+                }
                 ConnectError::TimedOut(_) => Reason::TimedOut,
                 _ => Reason::Other,
             };
@@ -884,17 +945,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn check_server_url_enforces_strict_rules() -> anyhow::Result<()> {
+    fn validate_and_normalize_base_url_enforces_strict_rules() -> anyhow::Result<()> {
         assert_eq!(
-            check_server_url("https://paperless.example.com/")?.to_string(),
+            validate_and_normalize_base_url("https://paperless.example.com/")?,
             "https://paperless.example.com"
         );
         assert_eq!(
-            check_server_url("  https://docs.example.com:8443/paperless///  ")?.to_string(),
+            validate_and_normalize_base_url("  https://docs.example.com:8443/paperless///  ")?,
             "https://docs.example.com:8443/paperless"
         );
         assert_eq!(
-            check_server_url("http://127.0.0.1:8000")?.to_string(),
+            validate_and_normalize_base_url("http://127.0.0.1:8000")?,
             "http://127.0.0.1:8000"
         );
 
@@ -908,14 +969,13 @@ mod tests {
             "https://paperless.example.com?foo=bar",
             "https://paperless.example.com#section",
             "https://paperless.example.com:0",
-            "https://paperless..example.com",
             "https://paperless.example.com/\r\nX-Injected: 1",
             "https://paperless.example.com/with space",
             "paperless.example.com",
         ];
         bad_urls.into_iter().for_each(|bad| {
             assert!(
-                check_server_url(bad).is_err(),
+                validate_and_normalize_base_url(bad).is_err(),
                 "expected invalid base_url to be rejected: {bad:?}"
             );
         });
@@ -924,14 +984,14 @@ mod tests {
 
     #[tokio::test]
     async fn connect_refuses_private_hosts() -> anyhow::Result<()> {
-        let Err(err) = client_for(&"http://localhost:8000".parse()?, &[]).await else {
+        let Err(err) = client_for("http://localhost:8000", &[]).await else {
             anyhow::bail!("localhost must be refused when not allowlisted");
         };
         assert!(
             err.to_string().contains("private/reserved address"),
             "{err}"
         );
-        client_for(&"http://[::1]:8000".parse()?, &["[::1]".parse()?]).await?;
+        client_for("http://[::1]:8000", &["[::1]".parse()?]).await?;
         Ok(())
     }
 

@@ -34,7 +34,7 @@ fn check_name(name: &str) -> Result<(), InvalidHost> {
 pub struct Port(u16);
 
 /// It does not show what was entered, because a web address in the wrong place can have a password.
-#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, thiserror::Error)]
 #[error("a host must be a name or an IP address")]
 pub struct InvalidHost;
 
@@ -117,7 +117,7 @@ mod tests {
     #[case("10.0.0.7 10.0.0.8")]
     #[case("mail..example")]
     fn refuses_what_is_not_a_host(#[case] entered: &str) {
-        assert_eq!(entered.parse::<Host>(), Err(InvalidHost));
+        assert!(entered.parse::<Host>().is_err());
     }
 
     #[test]

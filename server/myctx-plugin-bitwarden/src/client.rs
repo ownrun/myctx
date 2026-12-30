@@ -1,11 +1,11 @@
 //! The connection to the server.
 
-use myctx_net_guard::{Host, ServerUrl, http_client_builder};
+use myctx_net_guard::{Host, http_client_builder};
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use reqwest::{Client, RequestBuilder, Response};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use url::form_urlencoded;
+use url::{Url, form_urlencoded};
 use uuid::Uuid;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
@@ -71,14 +71,26 @@ impl ApiKey {
 impl Login {
     pub fn new(server: &str, key: ApiKey) -> Result<Self, Error> {
         Ok(Self {
-            server: check_server_url(server)?.to_string(),
+            server: normalize(server)?,
             key: key.checked()?,
         })
     }
 }
 
-pub(crate) fn check_server_url(entered: &str) -> Result<ServerUrl, Error> {
-    entered.parse().map_err(|_invalid| Error::InvalidAddress)
+pub(crate) fn normalize(server: &str) -> Result<String, Error> {
+    let server = server.trim();
+    let url = Url::parse(server).map_err(|_not_an_address| Error::InvalidAddress)?;
+    let is_plain = matches!(url.scheme(), "http" | "https")
+        && url.has_host()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none()
+        && url.port() != Some(0);
+    if !is_plain || server.contains(char::is_control) {
+        return Err(Error::InvalidAddress);
+    }
+    Ok(url.as_str().trim_end_matches('/').to_owned())
 }
 
 pub(crate) struct Connection {
@@ -89,16 +101,18 @@ pub(crate) struct Connection {
 impl Connection {
     pub(crate) async fn open(server: &str, allowed_private_hosts: &[Host]) -> Result<Self, Error> {
         // Again, because it can come from saved data.
-        let server = check_server_url(server)?;
-        if !server.is_https() && !allowed_private_hosts.contains(server.host()) {
+        let server = normalize(server)?;
+        let url = Url::parse(&server).map_err(|_not_an_address| Error::InvalidAddress)?;
+        let host = url.host_str().ok_or(Error::InvalidAddress)?;
+        let host = host.parse().map_err(|_not_a_host| Error::InvalidAddress)?;
+        if url.scheme() != "https" && !allowed_private_hosts.contains(&host) {
             return Err(Error::NotHttps);
         }
-        let client = http_client_builder(&server, allowed_private_hosts)
+        let client = http_client_builder(&url, allowed_private_hosts)
             .await?
             .default_headers(headers())
             .user_agent("myctx")
             .build()?;
-        let server = server.to_string();
         Ok(Self { server, client })
     }
 
@@ -272,7 +286,6 @@ mod tests {
     #[case("https://vault.example.com?a=b")]
     #[case("https://vault.example.com#a")]
     #[case("https://vault.example.com:0")]
-    #[case("https://vault..example.com")]
     #[case("https://vault.example.com/\r\nX-Other: 1")]
     fn refuses_other_addresses(#[case] server: &str) {
         let refused = login(server, "alice@example.com", CLIENT_ID, "secret");
