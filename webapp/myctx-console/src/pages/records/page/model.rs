@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use myctx_markdown::HeadingEntry;
+use myctx_markdown::{BlockNode, HeadingLevel, plain_text};
 use myctx_types::{PluginPrefix, RecordKind, RecordUuid, UserId};
 
 use crate::api::ApiClientError;
@@ -151,14 +151,41 @@ pub fn format_save_conflict_message(kind: RecordKind, err: &ApiClientError) -> S
     err.message.clone()
 }
 
+/// A line in the table of contents.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeadingEntry {
+    pub id: String,
+    pub level: HeadingLevel,
+    pub text: String,
+}
+
+/// The table of contents has only the first three levels.
+pub fn table_of_contents(blocks: Vec<BlockNode>) -> Vec<HeadingEntry> {
+    blocks
+        .into_iter()
+        .filter_map(|block| match block {
+            BlockNode::Heading {
+                id: Some(id),
+                level,
+                inlines,
+            } if level <= HeadingLevel::H3 => Some(HeadingEntry {
+                id,
+                level,
+                text: plain_text(&inlines),
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
 pub fn build_heading_ancestors(headings: &[HeadingEntry]) -> BTreeMap<String, Vec<String>> {
     let mut map = BTreeMap::new();
     let mut current_h2: Option<String> = None;
     headings.iter().for_each(|h| {
-        if h.level == 2 {
+        if h.level == HeadingLevel::H2 {
             current_h2 = Some(h.id.clone());
             map.insert(h.id.clone(), vec![h.id.clone()]);
-        } else if h.level == 3 {
+        } else if h.level == HeadingLevel::H3 {
             let mut chain = Vec::new();
             if let Some(parent) = &current_h2 {
                 chain.push(parent.clone());
@@ -166,7 +193,7 @@ pub fn build_heading_ancestors(headings: &[HeadingEntry]) -> BTreeMap<String, Ve
             chain.push(h.id.clone());
             map.insert(h.id.clone(), chain);
         } else {
-            if h.level == 1 {
+            if h.level == HeadingLevel::H1 {
                 current_h2 = None;
             }
             map.insert(h.id.clone(), vec![h.id.clone()]);

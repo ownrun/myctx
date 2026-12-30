@@ -32,6 +32,8 @@
 .md-body ul, .md-body ol { margin: 0 0 13px; padding-left: 22px; }
 .md-body li { margin: 4px 0; }
 .md-body li > ul, .md-body li > ol { margin: 4px 0 0; }
+.md-body li > p { margin: 0; }
+.md-body li > * + p { margin-top: 8px; }
 .md-body blockquote {
   margin: 16px 0;
   padding: 10px 16px;
@@ -45,6 +47,7 @@
 .md-body code { background: var(--surface-subtle); padding: 1px 5px; border-radius: 4px; font-size: 12.5px; }
 .md-body hr { border: none; border-top: 1px solid var(--border); margin: 22px 0; }
 .md-body a { color: var(--fg); text-decoration: underline; text-decoration-color: var(--border-strong); text-underline-offset: 2px; }
+.md-body .md-address { color: var(--muted); font-size: 12.5px; }
 .md-body a:hover { text-decoration-color: var(--fg); }
 .md-body a.md-doc-link {
   padding: 0 3px;
@@ -107,7 +110,7 @@
   background: var(--surface-subtle);
 }
 
-.md-code-lang { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: var(--subtle); text-transform: lowercase; }
+.md-code-lang { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: var(--subtle); }
 
 .md-code-copy {
   display: inline-flex;

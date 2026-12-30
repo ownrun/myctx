@@ -1,6 +1,7 @@
 [workspace]
 members = [
   "crates/myctx-age-keys",
+  "crates/myctx-markdown",
   "crates/myctx-net-guard",
   "database/myctx-schema",
   "database/myctx-schema-tests",
@@ -35,7 +36,6 @@ members = [
   "webapp/myctx-browser-tests",
   "webapp/myctx-console",
   "webapp/myctx-console-tests",
-  "webapp/myctx-markdown",
 ]
 default-members = ["server/myctx"]
 resolver = "3"
@@ -97,7 +97,7 @@ myctx-console-tests = { path = "webapp/myctx-console-tests" }
 myctx-db = { path = "server/myctx-db" }
 myctx-email = { path = "server/myctx-email" }
 myctx-identity = { path = "server/myctx-identity" }
-myctx-markdown = { path = "webapp/myctx-markdown" }
+myctx-markdown = { path = "crates/myctx-markdown" }
 myctx-mcp = { path = "server/myctx-mcp" }
 myctx-net-guard = { path = "crates/myctx-net-guard" }
 myctx-plugin-api = { path = "server/myctx-plugin-api" }
@@ -122,6 +122,7 @@ md-5 = "0.11"
 nutype = { version = "0.8", features = ["serde"] }
 pbkdf2 = "0.13"
 percent-encoding = "2"
+pulldown-cmark = { version = "0.13", default-features = false }
 quick-xml = { version = "0.43", features = ["serialize", "overlapped-lists"] }
 rand = "0.10"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "stream"] }

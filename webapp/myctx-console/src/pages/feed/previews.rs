@@ -436,7 +436,6 @@ pub(super) fn EmailThreadPreviewBody(state: FeedState, hit: EmailFeedHitView) ->
                                                             view! {
                                                                 <MarkdownBodyView
                                                                     source=Signal::derive({ let body = prev.body; move || body.clone() })
-                                                                    canonicalize_internal=ConsoleRoute::canonicalize_search
                                                                     on_navigate_href=Callback::new(move |href: String| {
                                                                         if let ConsoleRoute::Record { id, kind: RecordKind::Document, view: DocPanel::Reader, .. } = ConsoleRoute::from_search(href.trim_start_matches('/')) {
                                                                             let _ = state.on_open_doc.try_run(id);
@@ -589,7 +588,6 @@ pub(super) fn SingleEmailPreviewBody(
                     let body = prev.body;
                     move || body.clone()
                 })
-                canonicalize_internal=ConsoleRoute::canonicalize_search
                 on_navigate_href=Callback::new(move |href: String| {
                     if let ConsoleRoute::Record { id, kind: RecordKind::Document, view: DocPanel::Reader, .. } = ConsoleRoute::from_search(href.trim_start_matches('/')) {
                         let _ = state.on_open_doc.try_run(id);

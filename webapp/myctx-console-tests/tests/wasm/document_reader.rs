@@ -37,6 +37,10 @@ fn router_setup_email_doc(doc_id: RecordUuid) -> Result<ContentDocumentDetailRes
         "## Troubleshooting",
         "",
         "Reboot the modem if needed.",
+        "",
+        "3. Unplug the router",
+        "4. Wait a minute  ",
+        "   and plug it in",
     ]
     .join("\n");
 
@@ -210,6 +214,13 @@ async fn document_reader_renders_csp_safe_image_text_email_envelope_and_toggles_
         .wait_for()
         .await?;
     assert_eq!(page.locator(r#"a[href*="wire.png"]"#).count().await?, 0);
+    assert_eq!(
+        page.locator(r#".md-body ol[start="3"] > li"#)
+            .count()
+            .await?,
+        2
+    );
+    assert_eq!(page.locator(".md-body li br").count().await?, 1);
 
     // Email envelope appears in the reader byline and Email headers disclosure in the Details inspector.
     let inspector = page.get_by_role(
