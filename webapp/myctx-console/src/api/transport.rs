@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use gloo_net::http::Request;
 use myctx_console_api::endpoint::Method;
+use myctx_markdown::mark_hidden;
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{AbortController, AbortSignal, FormData, RequestCredentials, RequestMode};
@@ -375,6 +376,10 @@ pub(crate) async fn execute<T>(
     })?;
 
     guard.finish();
+
+    // Here for all texts at once: titles, names, previews and the editor.
+    // shortcut: a tag or folder with such a character cannot be sent back as it is, until one needs it.
+    let text = mark_hidden(&text);
 
     if !ok {
         return Err(parse_api_error_for_effect(

@@ -242,7 +242,11 @@ impl UploadFilename {
 
     fn shorten(raw: &str, max: usize, width: fn(char) -> usize) -> Option<String> {
         let size = |text: &str| text.chars().map(width).sum::<usize>();
-        let cleaned: String = raw.chars().filter(|c| !c.is_control()).collect();
+        // The last two turn the letters after them around: a program can look like `exe.pdf`.
+        let cleaned: String = raw
+            .chars()
+            .filter(|c| !c.is_control() && !matches!(c, '\u{202D}' | '\u{202E}'))
+            .collect();
         let name = Self::basename(&cleaned);
         if size(name) <= max {
             return (!name.is_empty()).then(|| name.to_owned());

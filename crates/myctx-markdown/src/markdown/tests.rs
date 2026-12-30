@@ -751,7 +751,7 @@ fn bare_web_addresses_become_links() -> anyhow::Result<()> {
 }
 
 #[test]
-fn no_character_turns_the_text_after_it_around() -> anyhow::Result<()> {
+fn no_character_hides_text_or_turns_it_around() -> anyhow::Result<()> {
     [
         "Sign in at \u{202E}[moc.knab.dev](https://moc.knab.dev/)",
         "[Sign in\u{202E}](https://moc.knab.dev/)",
@@ -767,6 +767,8 @@ fn no_character_turns_the_text_after_it_around() -> anyhow::Result<()> {
         "```&#x202E;\na\n```",
         "```\n\u{202E}\n```",
         "[a]: \u{202E}",
+        "a &#xE0041; b",
+        "a&#xFE00;&#xFE01;",
         "| a |\n|---|\n| b | \u{202E} |",
     ]
     .into_iter()
@@ -774,6 +776,7 @@ fn no_character_turns_the_text_after_it_around() -> anyhow::Result<()> {
         let shown = format!("{:?}", read(source));
         // `Debug` writes them as an escape.
         assert!(!shown.contains("\\u{202"), "{source:?}: {shown}");
+        assert!(!shown.contains("\\u{e00"), "{source:?}: {shown}");
         assert_eq!(shown.matches('\u{FFFD}').count(), 1, "{source:?}: {shown}");
     });
     let long = format!("[a](b)\u{202E}{}", "\nx".repeat(MAX_LINES_WITH_LINK));

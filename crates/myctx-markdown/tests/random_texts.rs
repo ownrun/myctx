@@ -4,7 +4,9 @@
 use std::iter;
 
 use anyhow::Context;
-use myctx_markdown::{BlockNode, ConsoleLinks, InlineNode, LinkTarget, parse_markdown, plain_text};
+use myctx_markdown::{
+    BlockNode, ConsoleLinks, InlineNode, LinkTarget, mark_hidden, parse_markdown, plain_text,
+};
 use url::Url;
 
 const TEXTS: usize = 100_000;
@@ -88,6 +90,10 @@ const PIECES: &[&str] = &[
     "\u{202E}",
     "&#x202E;",
     "&#8237;",
+    "\u{E0041}",
+    "&#xE0041;",
+    "\u{FE0F}",
+    "&#xFE0F;",
 ];
 
 #[test]
@@ -117,10 +123,6 @@ fn every_text_shows_all_of_it_and_only_safe_links() -> anyhow::Result<()> {
 fn check(source: &str, blocks: &[BlockNode], console: &ConsoleLinks) -> anyhow::Result<()> {
     let mut shown = String::new();
     check_blocks(blocks, 0, console, &mut shown)?;
-    anyhow::ensure!(
-        !shown.contains(['\u{202D}', '\u{202E}']),
-        "a character turns the text after it around"
-    );
     // The browser shows the path of a link, but the page shows only its host.
     let in_addresses: usize = source
         .split("](")
@@ -154,9 +156,8 @@ fn check_blocks(
             .iter()
             .try_for_each(|item| check_blocks(item, depth + 1, console, shown)),
         BlockNode::Code { label, code } => {
-            shown.push_str(label);
-            shown.push_str(code);
-            Ok(())
+            show(label, shown)?;
+            show(code, shown)
         }
         BlockNode::Hr => Ok(()),
         BlockNode::Table { headers, rows } => iter::once(headers)
@@ -181,10 +182,7 @@ fn check_inlines(
             InlineNode::Text(text)
             | InlineNode::Code(text)
             | InlineNode::Image { name: text }
-            | InlineNode::Address { shown: text, .. } => {
-                shown.push_str(text);
-                Ok(())
-            }
+            | InlineNode::Address { shown: text, .. } => show(text, shown),
             InlineNode::LineBreak => Ok(()),
             InlineNode::Strong(children)
             | InlineNode::Em(children)
@@ -202,6 +200,12 @@ fn check_inlines(
                 )
             }
         })
+}
+
+fn show(text: &str, shown: &mut String) -> anyhow::Result<()> {
+    anyhow::ensure!(mark_hidden(text) == text, "{text:?} hides something");
+    shown.push_str(text);
+    Ok(())
 }
 
 fn check_depth(depth: usize) -> anyhow::Result<()> {

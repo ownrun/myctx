@@ -4,6 +4,7 @@ use std::ops::Range;
 
 use pulldown_cmark::{CodeBlockKind, Event, LinkType, OffsetIter, Options, Parser, Tag};
 
+use crate::hidden::{is_variation_selector, mark_hidden};
 use crate::links::{ConsoleLinks, LinkTarget, address_beside, allowed_target, label_misleads};
 use crate::parts::{BlockNode, HeadingLevel, InlineNode, plain_text};
 use crate::web_addresses::mark_web_addresses;
@@ -25,10 +26,10 @@ pub(crate) const OPTIONS: Options = Options::ENABLE_TABLES.union(Options::ENABLE
 
 /// Reads a Markdown text into parts that are safe to show. HTML in it stays text, images become
 /// text, and a link that is not allowed leaves only its label and address. A link whose label shows
-/// the address of another website stays as it was written. A character that turns text around shows as
-/// U+FFFD.
+/// the address of another website stays as it was written. Hidden
+/// characters are marked as in [`mark_hidden`], also those written as `&#x202E;`.
 pub fn parse_markdown(text: &str, console: &ConsoleLinks) -> Vec<BlockNode> {
-    let text = without_overrides(text);
+    let text = mark_hidden(text);
     // shortcut: also stops a real table, list or block of code of that size, until the parser is faster.
     if has_link_in_long_block(&text) {
         return vec![BlockNode::Code {
@@ -228,7 +229,7 @@ impl Reader<'_> {
             code.pop();
         }
         BlockNode::Code {
-            label: without_overrides(label),
+            label: mark_hidden(label),
             code,
         }
     }
@@ -356,7 +357,7 @@ impl Reader<'_> {
 
 /// What to show of an address, and how many characters that leaves out.
 fn shorten(address: &str) -> (String, usize) {
-    let address = without_overrides(address);
+    let address = mark_hidden(address);
     let is_data = address
         .get(..5)
         .is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:"));
@@ -431,13 +432,6 @@ fn push_title(out: &mut Vec<InlineNode>, link_type: LinkType, title: &str) {
     }
 }
 
-/// Makes the two characters visible that turn the letters after them around, up to the end of the
-/// paragraph: with one before it, `moc.knab.dev` shows as `ved.bank.com`. The parser also decodes
-/// `&#x202E;`, so what it gives must go through here again.
-fn without_overrides(text: &str) -> String {
-    text.replace(['\u{202D}', '\u{202E}'], "\u{FFFD}")
-}
-
 /// Does a block with more than [`MAX_LINES_WITH_LINK`] lines have a link in any of them?
 fn has_link_in_long_block(text: &str) -> bool {
     // Lines and empty lines as the parser sees them.
@@ -454,8 +448,12 @@ fn push_text(out: &mut Vec<InlineNode>, text: &str) {
     if text.is_empty() {
         return;
     }
-    let text = without_overrides(text);
+    // Again, because the parser decodes `&#x202E;`, each as a text of its own.
+    let text = mark_hidden(text);
     if let Some(InlineNode::Text(existing)) = out.last_mut() {
+        if existing.ends_with(is_variation_selector) && text.starts_with(is_variation_selector) {
+            existing.push('\u{FFFD}');
+        }
         existing.push_str(&text);
     } else {
         out.push(InlineNode::Text(text));
