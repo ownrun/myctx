@@ -8,7 +8,11 @@ pub fn service_error(err: PluginError) -> ServiceError {
             ServiceError::Invalid(message)
         }
         PluginError::Validation(err) => ServiceError::Validation(err),
-        PluginError::Unavailable(failure) => ServiceError::PluginFailed(failure.to_string()),
+        PluginError::Unavailable(failure) => {
+            // The person sees only the text, without the causes.
+            tracing::warn!(error = %format!("{:#}", failure.error), "a plugin could not use the other system");
+            ServiceError::PluginFailed(failure.to_string())
+        }
         PluginError::NotFound => ServiceError::NotFound(err.to_string()),
         PluginError::Changed(message) => ServiceError::Conflict(message),
         PluginError::TooLarge(message) => ServiceError::TooLarge(message),

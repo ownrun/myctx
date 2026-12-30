@@ -2,7 +2,7 @@ use std::net::SocketAddr;
 
 use crate::{ConnectError, Host, HostName, Port, is_public_ip};
 
-/// Resolve a host that a user supplied. One non-public address refuses the whole host, unless it is
+/// Resolve a host that a person entered. One non-public address refuses the whole host, unless it is
 /// in `allowed_private_hosts`. Connect only to the returned addresses, or DNS rebinding gets past
 /// the check.
 /// It has no time limit of its own, so the caller sets one for all that it does.
@@ -21,9 +21,9 @@ pub(crate) async fn resolve_allowed(
 async fn look_up(name: &HostName, port: Port) -> Result<Vec<SocketAddr>, ConnectError> {
     let addrs = tokio::net::lookup_host((name.as_ref(), port.into_inner()))
         .await
-        .map_err(|source| {
-            tracing::warn!(host = %name, error = %source, "host lookup failed");
-            ConnectError::Lookup(source)
+        .map_err(|source| ConnectError::Lookup {
+            host: name.clone(),
+            source,
         })?
         .collect();
     Ok(addrs)
@@ -34,14 +34,7 @@ fn refuse_private(
     addrs: Vec<SocketAddr>,
     allowed_private_hosts: &[Host],
 ) -> Result<Vec<SocketAddr>, ConnectError> {
-    if addrs.is_empty() {
-        return Err(ConnectError::NoAddresses);
-    }
-
-    if !allowed_private_hosts.contains(host)
-        && let Some(addr) = addrs.iter().find(|addr| !is_public_ip(addr.ip()))
-    {
-        tracing::warn!(%host, resolved_ip = %addr.ip(), "refusing connection to non-public IP");
+    if !allowed_private_hosts.contains(host) && !addrs.iter().all(|addr| is_public_ip(addr.ip())) {
         return Err(ConnectError::NonPublic(host.clone()));
     }
     Ok(addrs)
@@ -116,17 +109,6 @@ mod tests {
         let addrs: Vec<SocketAddr> = vec![([1, 1, 1, 1], 993).into(), ([8, 8, 8, 8], 993).into()];
         let result = refuse_private(&"mail.example".parse()?, addrs.clone(), &[]);
         assert!(result.is_ok_and(|checked| checked == addrs));
-        Ok(())
-    }
-
-    #[test]
-    fn host_without_addresses_is_an_error() -> anyhow::Result<()> {
-        let result = refuse_private(
-            &"mail.example".parse()?,
-            Vec::new(),
-            &["mail.example".parse()?],
-        );
-        assert!(matches!(result, Err(ConnectError::NoAddresses)));
         Ok(())
     }
 }

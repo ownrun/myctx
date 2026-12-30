@@ -6,7 +6,7 @@ use jiff::Timestamp;
 use jiff::civil::DateTime;
 use jiff::tz::TimeZone;
 use myctx_net_guard::{ConnectError, Host, http_client_builder};
-use myctx_plugin_api::{Content, Draft, DraftFile, DraftMessage, PluginError, Reason};
+use myctx_plugin_api::{Content, Draft, DraftFile, DraftMessage, Failure, PluginError, Reason};
 use myctx_types::mime::enforce_mime_extension;
 use myctx_types::{
     BoxFuture, DocumentTitle, ExternalKey, PaperlessDocId, PaperlessLogin, PaperlessSettings,
@@ -25,7 +25,6 @@ const PAPERLESS_TOTAL_TIMEOUT: Duration = Duration::from_secs(30);
 pub const MAX_PAPERLESS_JSON_BYTES: usize = 4 * 1024 * 1024;
 /// Hard cap on downloaded Paperless PDF bytes (`25 MiB`).
 pub const MAX_PAPERLESS_PDF_BYTES: usize = 25 * 1024 * 1024;
-const MAX_PAPERLESS_URL_CHARS: usize = 512;
 const MAX_PAPERLESS_LIST_LIMIT: usize = 50;
 const MAX_PAPERLESS_OCR_IMPORT_CHARS: usize = 200_000;
 
@@ -374,10 +373,7 @@ impl PaperlessTransport for LivePaperlessTransport {
 /// - trimmed trailing `/`
 pub fn validate_and_normalize_base_url(raw: &str) -> Result<String, PluginError> {
     let trimmed = raw.trim();
-    if trimmed.is_empty()
-        || trimmed.chars().count() > MAX_PAPERLESS_URL_CHARS
-        || trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
-    {
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
         return Err(PluginError::Invalid(
             "Paperless server URL must be a valid http:// or https:// URL without whitespace or control characters."
                 .to_string(),
@@ -445,10 +441,14 @@ async fn client_for(
                         "Paperless server URL has no valid host and port.".into(),
                     );
                 }
-                ConnectError::TimedOut => Reason::TimedOut,
+                ConnectError::TimedOut(_) => Reason::TimedOut,
                 _ => Reason::Other,
             };
-            PluginError::unavailable(reason, format!("Paperless connection failed: {error}."))
+            let text = format!("Paperless connection failed: {error}.");
+            PluginError::Unavailable(Failure {
+                reason,
+                error: anyhow::Error::new(error).context(text),
+            })
         })?
         .timeout(PAPERLESS_TOTAL_TIMEOUT)
         .build()

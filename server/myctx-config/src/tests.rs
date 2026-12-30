@@ -2520,7 +2520,7 @@ fn an_error_of_toml_says_where_it_is() {
 }
 
 #[test]
-fn an_allowed_private_host_that_is_none_is_named() -> anyhow::Result<()> {
+fn an_allowed_private_host_that_is_none_is_refused_without_showing_it() -> anyhow::Result<()> {
     let load = |hosts: &str| {
         let toml = format!(
             "[server]\npublic_base_url = \"https://ctx.example.com\"\n[auth.provider]\nissuer = \"https://auth.example.com/auth/v1\"\nclient_id = \"myctx-console\"\n[plugins]\nallowed_private_hosts = {hosts}"
@@ -2529,18 +2529,26 @@ fn an_allowed_private_host_that_is_none_is_named() -> anyhow::Result<()> {
     };
     let good = load(r#"[" Mail.Example ", "10.0.0.7", "[fd00::1]", "fd00::2"]"#)?;
     assert_eq!(good.plugins.allowed_private_hosts.len(), 4);
-    ["", "[mail.example]", "mail.example:993", "10.0.0.0/24"]
-        .into_iter()
-        .for_each(|host| {
-            let error = load(&format!("[\"10.0.0.7\", \"{host}\"]"))
-                .err()
-                .map(|err| format!("{err:#}"))
-                .unwrap_or_default();
-            assert!(
-                error.contains(&format!("\"{host}\" is not a host")),
-                "{error}"
-            );
-        });
+    [
+        "",
+        "[mail.example]",
+        "mail.example:993",
+        "10.0.0.0/24",
+        "https://alice:made-up-secret@paperless.example",
+    ]
+    .into_iter()
+    .for_each(|host| {
+        let error = load(&format!("[\"10.0.0.7\", \"{host}\"]"))
+            .err()
+            .map(|err| format!("{err:#}"))
+            .unwrap_or_default();
+        assert!(
+            error.contains("line 7, column 25: a host must be a name or an IP address"),
+            "{error}"
+        );
+        assert!(!error.contains("made-up-secret"), "{error}");
+        assert!(host.is_empty() || !error.contains(host), "{error}");
+    });
     Ok(())
 }
 
