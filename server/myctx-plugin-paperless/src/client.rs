@@ -2,22 +2,20 @@ use std::collections::{BTreeSet, HashMap};
 use std::num::NonZeroU32;
 use std::time::Duration;
 
-use jiff::Timestamp;
-use jiff::civil::DateTime;
-use jiff::tz::TimeZone;
 use myctx_net_guard::{ConnectError, Host, http_client_builder};
-use myctx_plugin_api::{Content, Draft, DraftFile, DraftMessage, Failure, PluginError, Reason};
-use myctx_types::mime::enforce_mime_extension;
-use myctx_types::{
-    BoxFuture, DocumentTitle, ExternalKey, PaperlessDocId, PaperlessLogin, PaperlessSettings,
-    PluginUuid, Tag, UploadFilename, ValidationError,
-};
+use myctx_plugin_api::{Failure, PluginError, Reason};
+use myctx_types::{BoxFuture, PaperlessDocId, PaperlessLogin, PaperlessSettings};
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_DISPOSITION, HeaderValue};
 use serde::{Deserialize, Serialize};
-use serde_json::Map;
 use tokio::time::timeout;
 use url::Url;
 
+use crate::address::validate_and_normalize_base_url;
+use crate::documents::{
+    PaperlessDocumentDetail, PaperlessDocumentSummary, PaperlessPage, RawNamedObject,
+    RawPaperlessDoc, clean_opt_string, map_raw_detail, map_raw_summary,
+};
+use crate::draft::sanitize_pdf_filename;
 use crate::login::validate;
 
 const PAPERLESS_TOTAL_TIMEOUT: Duration = Duration::from_secs(30);
@@ -26,26 +24,12 @@ pub const MAX_PAPERLESS_JSON_BYTES: usize = 4 * 1024 * 1024;
 /// Hard cap on downloaded Paperless PDF bytes (`25 MiB`).
 pub const MAX_PAPERLESS_PDF_BYTES: usize = 25 * 1024 * 1024;
 const MAX_PAPERLESS_LIST_LIMIT: usize = 50;
-const MAX_PAPERLESS_OCR_IMPORT_CHARS: usize = 200_000;
 
 /// Result of `PaperlessTransport::test_connection`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PaperlessTestResult {
     pub document_count: u64,
     pub tags: Vec<String>,
-}
-
-/// Summary of one Paperless-ngx document returned by `list_documents`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PaperlessDocumentSummary {
-    pub doc_id: PaperlessDocId,
-    pub title: String,
-    pub correspondent: Option<String>,
-    pub document_type: Option<String>,
-    pub tags: Vec<String>,
-    pub created: Option<Timestamp>,
-    pub archive_serial_number: Option<i64>,
-    pub original_file_name: Option<String>,
 }
 
 /// Paginated list result returned by `PaperlessTransport::list_documents`.
@@ -60,20 +44,6 @@ pub struct PaperlessListResult {
 pub struct PaperlessPlace {
     pub page: NonZeroU32,
     pub size: usize,
-}
-
-/// Full Paperless-ngx document returned by `PaperlessTransport::get_document`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PaperlessDocumentDetail {
-    pub doc_id: PaperlessDocId,
-    pub title: String,
-    pub correspondent: Option<String>,
-    pub document_type: Option<String>,
-    pub tags: Vec<String>,
-    pub created: Option<Timestamp>,
-    pub archive_serial_number: Option<i64>,
-    pub original_file_name: Option<String>,
-    pub content: String,
 }
 
 /// Verified PDF binary downloaded from Paperless-ngx `/api/documents/{id}/download/`.
@@ -366,65 +336,6 @@ impl PaperlessTransport for LivePaperlessTransport {
     }
 }
 
-/// Validate and normalize a Paperless-ngx base URL:
-/// - `http://` or `https://` scheme only
-/// - non-empty host
-/// - no username/password userinfo, query string, or fragment
-/// - trimmed trailing `/`
-pub fn validate_and_normalize_base_url(raw: &str) -> Result<String, PluginError> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
-        return Err(PluginError::Invalid(
-            "Paperless server URL must be a valid http:// or https:// URL without whitespace or control characters."
-                .to_string(),
-        ));
-    }
-
-    let parsed = Url::parse(trimmed).map_err(|_not_a_url| {
-        PluginError::Invalid(
-            "Paperless server URL must be a valid http:// or https:// URL.".to_string(),
-        )
-    })?;
-
-    if !matches!(parsed.scheme(), "http" | "https") {
-        return Err(PluginError::Invalid(
-            "Paperless server URL must use http:// or https://.".to_string(),
-        ));
-    }
-
-    let Some(host) = parsed.host_str() else {
-        return Err(PluginError::Invalid(
-            "Paperless server URL must include a hostname.".to_string(),
-        ));
-    };
-    if host.is_empty() {
-        return Err(PluginError::Invalid(
-            "Paperless server URL must include a hostname.".to_string(),
-        ));
-    }
-
-    if !parsed.username().is_empty() || parsed.password().is_some() {
-        return Err(PluginError::Invalid(
-            "Paperless server URL must not contain embedded credentials.".to_string(),
-        ));
-    }
-
-    if parsed.query().is_some() || parsed.fragment().is_some() {
-        return Err(PluginError::Invalid(
-            "Paperless server URL must not contain query parameters or fragments.".to_string(),
-        ));
-    }
-
-    if parsed.port() == Some(0) {
-        return Err(PluginError::Invalid(
-            "Paperless server URL must not have port 0.".to_string(),
-        ));
-    }
-
-    let normalized = parsed.as_str().trim_end_matches('/').to_string();
-    Ok(normalized)
-}
-
 async fn client_for(
     base_url: &str,
     allowed_private_hosts: &[Host],
@@ -666,136 +577,6 @@ async fn fetch_tags(
     })?
 }
 
-#[derive(Debug, Deserialize)]
-struct PaperlessPage<T> {
-    #[serde(default)]
-    count: u64,
-    #[serde(default)]
-    next: Option<String>,
-    #[serde(default = "Vec::new")]
-    results: Vec<T>,
-}
-
-#[derive(Debug, Deserialize)]
-struct RawNamedObject {
-    id: u64,
-    #[serde(default)]
-    name: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct RawPaperlessDoc {
-    id: u64,
-    #[serde(default)]
-    title: String,
-    #[serde(default)]
-    correspondent: Option<u64>,
-    #[serde(default)]
-    document_type: Option<u64>,
-    #[serde(default)]
-    tags: Vec<u64>,
-    #[serde(default)]
-    created: Option<String>,
-    #[serde(default)]
-    created_date: Option<String>,
-    #[serde(default)]
-    archive_serial_number: Option<i64>,
-    #[serde(default)]
-    original_file_name: Option<String>,
-    #[serde(default)]
-    content: Option<String>,
-}
-
-/// Parse Paperless-ngx `created` / `created_date` timestamps (RFC 3339, naive datetime, or YYYY-MM-DD).
-pub fn parse_paperless_datetime(raw: &str) -> Option<Timestamp> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    // A civil date and time, or a date alone, has no offset and counts as UTC.
-    trimmed.parse().ok().or_else(|| {
-        TimeZone::UTC
-            .to_timestamp(trimmed.parse::<DateTime>().ok()?)
-            .ok()
-    })
-}
-
-fn resolve_tag_names(tag_ids: &[u64], tags_map: &HashMap<u64, String>) -> Vec<String> {
-    let mut names: Vec<String> = tag_ids
-        .iter()
-        .filter_map(|id| tags_map.get(id).cloned())
-        .collect();
-    names.sort();
-    names.dedup();
-    names
-}
-
-fn clean_opt_string(raw: Option<String>) -> Option<String> {
-    raw.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
-}
-
-fn map_raw_summary(
-    raw: RawPaperlessDoc,
-    corr_map: &HashMap<u64, String>,
-    types_map: &HashMap<u64, String>,
-    tags_map: &HashMap<u64, String>,
-) -> Result<PaperlessDocumentSummary, PluginError> {
-    let doc_id = PaperlessDocId::try_new(raw.id).map_err(|_out_of_range| {
-        PluginError::unavailable(
-            Reason::Other,
-            "Paperless-ngx returned an invalid document ID outside 1..=999999999999.",
-        )
-    })?;
-    let title = {
-        let t = raw.title.trim();
-        if t.is_empty() {
-            format!("Paperless document #{doc_id}")
-        } else {
-            t.to_string()
-        }
-    };
-    let created = raw
-        .created
-        .as_deref()
-        .and_then(parse_paperless_datetime)
-        .or_else(|| {
-            raw.created_date
-                .as_deref()
-                .and_then(parse_paperless_datetime)
-        });
-    Ok(PaperlessDocumentSummary {
-        doc_id,
-        title,
-        correspondent: raw.correspondent.and_then(|id| corr_map.get(&id).cloned()),
-        document_type: raw.document_type.and_then(|id| types_map.get(&id).cloned()),
-        tags: resolve_tag_names(&raw.tags, tags_map),
-        created,
-        archive_serial_number: raw.archive_serial_number,
-        original_file_name: clean_opt_string(raw.original_file_name),
-    })
-}
-
-fn map_raw_detail(
-    raw: RawPaperlessDoc,
-    corr_map: &HashMap<u64, String>,
-    types_map: &HashMap<u64, String>,
-    tags_map: &HashMap<u64, String>,
-) -> Result<PaperlessDocumentDetail, PluginError> {
-    let content = raw.content.clone().unwrap_or_default();
-    let summary = map_raw_summary(raw, corr_map, types_map, tags_map)?;
-    Ok(PaperlessDocumentDetail {
-        doc_id: summary.doc_id,
-        title: summary.title,
-        correspondent: summary.correspondent,
-        document_type: summary.document_type,
-        tags: summary.tags,
-        created: summary.created,
-        archive_serial_number: summary.archive_serial_number,
-        original_file_name: summary.original_file_name,
-        content,
-    })
-}
-
 fn extract_content_disposition_filename(header_val: &str) -> Option<String> {
     header_val.split(';').find_map(|part| {
         let trimmed = part.trim();
@@ -807,179 +588,13 @@ fn extract_content_disposition_filename(header_val: &str) -> Option<String> {
     })
 }
 
-/// Sanitize a Paperless document filename to a safe basename (no path traversal or control chars).
-pub fn sanitize_pdf_filename(raw: Option<&str>, doc_id: PaperlessDocId) -> String {
-    raw.and_then(UploadFilename::sanitize_truncated)
-        .map(|name| enforce_mime_extension(&name, "application/pdf"))
-        .unwrap_or_else(|| format!("paperless-doc-{doc_id}.pdf"))
-}
-
-/// Build clean Markdown body, normalized tags, title, and metadata for importing a Paperless document.
-pub fn prepare_paperless_document_for_import(
-    plugin_id: PluginUuid,
-    plugin_name: &str,
-    cfg: &PaperlessSettings,
-    doc: &PaperlessDocumentDetail,
-    title_override: Option<DocumentTitle>,
-    extra_tags: &[String],
-) -> Result<Draft<'static>, PluginError> {
-    let external_key = ExternalKey::try_new(format_paperless_external_key(plugin_id, doc.doc_id))
-        .map_err(|err| PluginError::Other(err.into()))?;
-    let external_uri = format_paperless_external_uri(doc.doc_id);
-
-    let title = match title_override {
-        Some(title) => title.into_inner(),
-        None => {
-            let cleaned: String = doc.title.chars().filter(|ch| !ch.is_control()).collect();
-            if cleaned.trim().is_empty() {
-                format!("Paperless document #{}", doc.doc_id)
-            } else {
-                DocumentTitle::try_truncated(cleaned)
-                    .map_err(ValidationError::from)?
-                    .into_inner()
-            }
-        }
-    };
-    let tags = Tag::merge_list(
-        cfg.default_tags
-            .iter()
-            .chain(&doc.tags)
-            .chain(extra_tags)
-            .map(String::as_str)
-            .chain(["paperless"]),
-        Tag::MAX_PER_DOCUMENT,
-    )?;
-
-    // Build crisp 1-2 line summary + structured metadata.
-    let mut summary_parts = vec![format!("Paperless-ngx document ({external_uri})")];
-    if let Some(ref corr) = doc.correspondent {
-        summary_parts.push(format!("from {corr}"));
-    }
-    if let Some(ref dtype) = doc.document_type {
-        summary_parts.push(format!("type {dtype}"));
-    }
-    if let Some(created) = doc.created {
-        summary_parts.push(format!("dated {}", created.strftime("%Y-%m-%d")));
-    }
-
-    let mut body = String::new();
-    body.push_str(&summary_parts.join(", "));
-    body.push_str(".\n\n");
-    body.push_str(&format!("- **Source:** {plugin_name}\n"));
-    body.push_str(&format!("- **Reference:** `{external_uri}`\n"));
-    if let Some(ref corr) = doc.correspondent {
-        body.push_str(&format!("- **Correspondent:** {corr}\n"));
-    }
-    if let Some(ref dtype) = doc.document_type {
-        body.push_str(&format!("- **Document Type:** {dtype}\n"));
-    }
-    if let Some(created) = doc.created {
-        body.push_str(&format!(
-            "- **Created:** {}\n",
-            created.strftime("%Y-%m-%d")
-        ));
-    }
-    if let Some(asn) = doc.archive_serial_number {
-        body.push_str(&format!("- **Archive Serial Number:** {asn}\n"));
-    }
-    if !doc.tags.is_empty() {
-        body.push_str(&format!("- **Paperless Tags:** {}\n", doc.tags.join(", ")));
-    }
-
-    // File content follows the attachment's permissions, including after protection.
-    let ocr = doc
-        .content
-        .trim()
-        .chars()
-        .filter(|c| *c != '\0')
-        .take(MAX_PAPERLESS_OCR_IMPORT_CHARS)
-        .collect();
-
-    Ok(Draft {
-        external_key: external_key.clone(),
-        label: "document",
-        saved_keys: vec![external_key.as_str().to_owned()],
-        is_conversation: false,
-        title,
-        body,
-        tags,
-        starts_on: doc.created,
-        files: vec![DraftFile {
-            filename: sanitize_pdf_filename(doc.original_file_name.as_deref(), doc.doc_id),
-            mime_type: "application/pdf",
-            description: "Paperless-ngx document reference",
-            messages: vec![0],
-            text: ocr,
-            content: Content::Elsewhere,
-        }],
-        messages: vec![DraftMessage {
-            key: external_key,
-            sender: doc.correspondent.clone(),
-            date: doc.created,
-        }],
-        noted: Map::from_iter([
-            ("kind".to_owned(), "paperless".into()),
-            ("doc_id".to_owned(), doc.doc_id.get().into()),
-        ]),
-        external_uri: Some(external_uri),
-    })
-}
-
-/// Format the canonical plugin-bound Paperless `external_key`: `paperless:<plugin32>:<doc_id>`.
-pub fn format_paperless_external_key(plugin_id: PluginUuid, doc_id: PaperlessDocId) -> String {
-    format!("paperless:{}:{doc_id}", plugin_id.as_uuid().simple())
-}
-
-/// The address that an imported document keeps of its original: `paperless:doc/<doc_id>`.
-pub fn format_paperless_external_uri(doc_id: PaperlessDocId) -> String {
-    format!("paperless:doc/{doc_id}")
-}
-
 #[cfg(test)]
 mod tests {
-    use anyhow::Context as _;
-    use myctx_types::{SyncMode, TagError};
+    use myctx_types::{DocumentTitle, PluginUuid, SyncMode};
 
     use super::*;
+    use crate::draft::prepare_paperless_document_for_import;
     use crate::fake_server::spawn_mock_paperless_server;
-
-    #[test]
-    fn validate_and_normalize_base_url_enforces_strict_rules() -> anyhow::Result<()> {
-        assert_eq!(
-            validate_and_normalize_base_url("https://paperless.example.com/")?,
-            "https://paperless.example.com"
-        );
-        assert_eq!(
-            validate_and_normalize_base_url("  https://docs.example.com:8443/paperless///  ")?,
-            "https://docs.example.com:8443/paperless"
-        );
-        assert_eq!(
-            validate_and_normalize_base_url("http://127.0.0.1:8000")?,
-            "http://127.0.0.1:8000"
-        );
-
-        let bad_urls = [
-            "",
-            "   ",
-            "ftp://paperless.example.com",
-            "file:///etc/passwd",
-            "https://user:pass@paperless.example.com",
-            "https://user@paperless.example.com",
-            "https://paperless.example.com?foo=bar",
-            "https://paperless.example.com#section",
-            "https://paperless.example.com:0",
-            "https://paperless.example.com/\r\nX-Injected: 1",
-            "https://paperless.example.com/with space",
-            "paperless.example.com",
-        ];
-        bad_urls.into_iter().for_each(|bad| {
-            assert!(
-                validate_and_normalize_base_url(bad).is_err(),
-                "expected invalid base_url to be rejected: {bad:?}"
-            );
-        });
-        Ok(())
-    }
 
     #[tokio::test]
     async fn connect_refuses_private_hosts() -> anyhow::Result<()> {
@@ -991,87 +606,6 @@ mod tests {
             "{err}"
         );
         client_for("http://[::1]:8000", &["[::1]".parse()?]).await?;
-        Ok(())
-    }
-
-    #[test]
-    fn imported_pdf_filenames_preserve_the_extension_and_doc_id_fallback() -> anyhow::Result<()> {
-        let doc_7 = PaperlessDocId::try_new(7)?;
-        assert_eq!(
-            sanitize_pdf_filename(Some("../..."), doc_7),
-            "paperless-doc-7.pdf"
-        );
-        let stem = "界".repeat(UploadFilename::MAX_CHARS);
-        let filename = sanitize_pdf_filename(Some(&format!("dir/{stem}.pdf")), doc_7);
-        assert_eq!(filename.chars().count(), UploadFilename::MAX_CHARS);
-        assert!(filename.ends_with(".pdf"));
-        Ok(())
-    }
-
-    #[test]
-    fn paperless_rejects_invalid_or_excess_tags_instead_of_dropping_them() -> anyhow::Result<()> {
-        let cfg: PaperlessSettings =
-            serde_json::from_str(r#"{"base_url":"https://paperless.example.com"}"#)?;
-        let mut doc = PaperlessDocumentDetail {
-            doc_id: PaperlessDocId::try_new(1)?,
-            title: "Trip".into(),
-            correspondent: None,
-            document_type: None,
-            tags: vec!["bad\ntag".into()],
-            created: None,
-            archive_serial_number: None,
-            original_file_name: None,
-            content: String::new(),
-        };
-        let prepare = |doc: &PaperlessDocumentDetail, extra: &[String]| {
-            prepare_paperless_document_for_import(
-                PluginUuid::now_v7(),
-                "Docs",
-                &cfg,
-                doc,
-                None,
-                extra,
-            )
-        };
-        assert!(matches!(
-            prepare(&doc, &[]),
-            Err(PluginError::Validation(ValidationError::Tag(
-                TagError::ControlCharacters
-            )))
-        ));
-        doc.tags = (1..Tag::MAX_PER_DOCUMENT)
-            .map(|i| format!("tag{i}"))
-            .collect();
-        assert_eq!(
-            prepare(&doc, &[" Paperless ".into()])?.tags.len(),
-            Tag::MAX_PER_DOCUMENT
-        );
-        assert!(matches!(
-            prepare(&doc, &["extra".into()]),
-            Err(PluginError::Validation(ValidationError::TooManyTags { .. }))
-        ));
-        Ok(())
-    }
-
-    #[test]
-    fn parse_paperless_datetime_handles_rfc3339_and_date_only() -> anyhow::Result<()> {
-        let dt1 = parse_paperless_datetime("2026-03-15T14:30:00Z").context("rfc3339")?;
-        assert_eq!(
-            dt1.strftime("%Y-%m-%d %H:%M").to_string(),
-            "2026-03-15 14:30"
-        );
-
-        let dt2 = parse_paperless_datetime("2026-03-15").context("date-only")?;
-        assert_eq!(dt2.strftime("%Y-%m-%d").to_string(), "2026-03-15");
-
-        let dt3 = parse_paperless_datetime("2026-03-15T08:15:22").context("naive")?;
-        assert_eq!(
-            dt3.strftime("%Y-%m-%d %H:%M").to_string(),
-            "2026-03-15 08:15"
-        );
-
-        assert!(parse_paperless_datetime("").is_none());
-        assert!(parse_paperless_datetime("not-a-date").is_none());
         Ok(())
     }
 

@@ -13,8 +13,9 @@ use myctx_types::{
 use serde::Deserialize as _;
 use serde_json::{Map, Value};
 
-use crate::client::{
-    PaperlessDocumentDetail, PaperlessDocumentSummary, PaperlessPlace, PaperlessTransport,
+use crate::client::{PaperlessPlace, PaperlessTransport};
+use crate::documents::{PaperlessDocumentDetail, PaperlessDocumentSummary};
+use crate::draft::{
     format_paperless_external_key, format_paperless_external_uri,
     prepare_paperless_document_for_import,
 };
