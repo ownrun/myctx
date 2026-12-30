@@ -24,7 +24,7 @@ pub enum ResolveError {
 /// Resolve a host that a user supplied. One non-public address refuses the whole host, unless it is
 /// in `allowed_private_hosts`. Connect only to the returned addresses, or DNS rebinding gets past
 /// the check.
-pub(crate) async fn resolve_public_host(
+pub(crate) async fn resolve_and_check(
     host: &Host,
     port: Port,
     allowed_private_hosts: &[Host],
@@ -93,7 +93,7 @@ mod tests {
         #[case] entered: &str,
     ) -> anyhow::Result<()> {
         let host = entered.parse()?;
-        let result = resolve_public_host(
+        let result = resolve_and_check(
             &host,
             Port::try_new(1)?,
             &["other.example".parse()?],
@@ -125,7 +125,7 @@ mod tests {
         #[case] host: &str,
         #[case] allowed: &str,
     ) -> anyhow::Result<()> {
-        let result = resolve_public_host(
+        let result = resolve_and_check(
             &host.parse()?,
             Port::try_new(1)?,
             &[allowed.parse()?],
