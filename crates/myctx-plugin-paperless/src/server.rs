@@ -3,7 +3,7 @@ use std::time::Duration;
 use myctx_net_guard::{ConnectError, Host, http_client_builder};
 use myctx_plugin_api::{Failure, PluginError, Reason};
 use myctx_types::{PaperlessDocId, PaperlessLogin};
-use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_DISPOSITION, HeaderValue};
+use reqwest::header::{ACCEPT, AUTHORIZATION, HeaderValue};
 use reqwest::{Client, Response, StatusCode, Url};
 
 use crate::address::Address;
@@ -44,6 +44,20 @@ impl Server {
         })
     }
 
+    /// The first page of a list, which every server has.
+    pub async fn first_page(
+        &self,
+        path: &str,
+        query: &[(&str, String)],
+    ) -> Result<Vec<u8>, PluginError> {
+        self.json(path, query).await.map_err(|error| match error {
+            PluginError::NotFound => PluginError::Invalid(format!(
+                "Paperless-ngx was not found: `api/{path}` is missing below this URL. Check the URL in Settings."
+            )),
+            error => error,
+        })
+    }
+
     /// The JSON at a path below `/api/`.
     pub async fn json(&self, path: &str, query: &[(&str, String)]) -> Result<Vec<u8>, PluginError> {
         let mut url = self.address.api(path);
@@ -54,18 +68,11 @@ impl Server {
         read_body(response, MAX_JSON_BYTES, "Paperless JSON response").await
     }
 
-    /// The PDF of a document, and its name if the server says one.
-    pub async fn pdf(
-        &self,
-        doc_id: PaperlessDocId,
-    ) -> Result<(Option<String>, Vec<u8>), PluginError> {
+    /// The PDF of a document. It has the name of the original file, and not the one in the header, which old versions of
+    /// Paperless-ngx damage.
+    pub async fn pdf(&self, doc_id: PaperlessDocId) -> Result<Vec<u8>, PluginError> {
         let url = self.address.api(&format!("documents/{doc_id}/download/"));
         let response = self.get(url, "application/pdf, */*").await?;
-        let name = response
-            .headers()
-            .get(CONTENT_DISPOSITION)
-            .and_then(|header| header.to_str().ok())
-            .and_then(filename);
         let bytes = read_body(response, MAX_PDF_BYTES, "Paperless PDF download").await?;
         if !bytes.starts_with(b"%PDF-") {
             return Err(PluginError::WrongFile(
@@ -73,7 +80,7 @@ impl Server {
                     .to_owned(),
             ));
         }
-        Ok((name, bytes))
+        Ok(bytes)
     }
 
     async fn get(&self, url: Url, accept: &'static str) -> Result<Response, PluginError> {
@@ -161,17 +168,6 @@ async fn read_body(
     Ok(body)
 }
 
-fn filename(disposition: &str) -> Option<String> {
-    disposition.split(';').find_map(|part| {
-        let part = part.trim();
-        let name = part
-            .strip_prefix("filename=")
-            .or_else(|| part.strip_prefix("FILENAME="))?;
-        let name = name.trim().trim_matches('"').trim_matches('\'');
-        (!name.is_empty()).then(|| name.to_owned())
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -255,19 +251,12 @@ mod tests {
             (200, file.as_bytes().to_vec())
         })
         .await?;
-        let (name, bytes) = server.pdf(PaperlessDocId::try_new(418)?).await?;
-        assert_eq!((name, bytes), (None, b"%PDF-1.7".to_vec()));
+        assert_eq!(
+            server.pdf(PaperlessDocId::try_new(418)?).await?,
+            b"%PDF-1.7"
+        );
         let refused = server.pdf(PaperlessDocId::try_new(419)?).await;
         assert!(matches!(refused, Err(PluginError::WrongFile(_))));
         Ok(())
-    }
-
-    #[test]
-    fn a_header_can_name_the_file() {
-        assert_eq!(
-            filename(r#"attachment; filename="lease 2026.pdf""#).as_deref(),
-            Some("lease 2026.pdf")
-        );
-        assert_eq!(filename("attachment"), None);
     }
 }

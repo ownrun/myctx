@@ -198,10 +198,10 @@ impl Items for PaperlessPlugin {
             let (settings, server) = open(connection).await?;
             let document = server.document(doc_id).await?;
             let pdf = if wish.files.unwrap_or(settings.save_pdf) {
-                Content::Download(Box::pin(async move {
-                    let (name, bytes) = server.pdf(doc_id).await?;
-                    Ok((pdf_name(name.as_deref(), doc_id), bytes))
-                }))
+                let name = pdf_name(document.details.original_file_name.as_deref(), doc_id);
+                Content::Download(Box::pin(
+                    async move { Ok((name, server.pdf(doc_id).await?)) },
+                ))
             } else {
                 Content::Elsewhere
             };
@@ -405,7 +405,7 @@ mod tests {
         let Content::Download(download) = file.content else {
             anyhow::bail!("expected a download");
         };
-        let pdf = ("paperless-doc-418.pdf".to_owned(), b"%PDF-1.7".to_vec());
+        let pdf = ("lease.tiff.pdf".to_owned(), b"%PDF-1.7".to_vec());
         assert_eq!(download.await?, pdf);
 
         let mut link = PaperlessPlugin.fetch(&connection, &asked, &without).await?;

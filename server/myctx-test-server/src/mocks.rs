@@ -686,7 +686,8 @@ pub async fn start_paperless() -> Result<String> {
                 (
                     [(
                         header::CONTENT_DISPOSITION,
-                        r#"attachment; filename="lease-2026.pdf""#,
+                        // As old versions of Paperless-ngx damage it.
+                        r#"attachment; filename="b'Lease.pdf'"; filename*=utf-8''Lease.pdf"#,
                     )],
                     "%PDF-1.4\n%mock-paperless-lease-418\n%%EOF\n",
                 )
