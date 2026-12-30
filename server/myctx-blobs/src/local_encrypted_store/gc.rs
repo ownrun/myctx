@@ -2,7 +2,6 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
-use anyhow::{Context as _, Result};
 use myctx_types::blob::{
     BlobDeleteBatchResult, BlobError, BlobListEntry, BlobListPage, BlobRef, BoxFuture,
 };
@@ -10,9 +9,10 @@ use myctx_types::{BlobId, StoreId, StoreName};
 use rustix::fs::FileType;
 use serde::Serialize;
 
-use super::store::open_verified_local_root;
+use super::store::{open_store_folder, open_verified_local_root};
 use crate::blob_store::BlobStoreGc;
 use crate::encrypted_store::extract_encrypted_blob_id;
+use crate::layout::LocalStoreError;
 use crate::safe_fs::{SafeDir, checked_stat_effective_timestamp, invalid_timestamp_sentinel};
 
 /// Summary returned by [`LocalEncryptedGcStore::sweep_tmp_orphans`].
@@ -44,25 +44,15 @@ pub struct LocalEncryptedGcStore {
 
 impl LocalEncryptedGcStore {
     /// Open an identity-free GC handle for a configured `LocalEncrypted` store.
-    pub fn open(store_name: StoreName, blob_dir: &Path, store_id: StoreId) -> Result<Self> {
+    pub fn open(
+        store_name: StoreName,
+        blob_dir: &Path,
+        store_id: StoreId,
+    ) -> Result<Self, LocalStoreError> {
         // Strict store_name check: destructive GC fails closed on rename/name-reuse mismatch!
-        let (root_dir, _marker) = open_verified_local_root(
-            blob_dir,
-            &store_name,
-            store_id,
-            true,
-            &format!(
-                "gc-blobs failed opening local encrypted store {:?} at {}",
-                store_name,
-                blob_dir.display()
-            ),
-        )?;
-        let blobs_dir = root_dir.open_child_dir("blobs", true).with_context(|| {
-            format!("gc-blobs failed opening blobs/ in local encrypted store {store_name:?}")
-        })?;
-        let tmp_dir = root_dir.open_child_dir(".tmp", true).with_context(|| {
-            format!("gc-blobs failed opening .tmp/ in local encrypted store {store_name:?}")
-        })?;
+        let (root_dir, _marker) = open_verified_local_root(blob_dir, &store_name, store_id, true)?;
+        let blobs_dir = open_store_folder(&root_dir, &store_name, "blobs")?;
+        let tmp_dir = open_store_folder(&root_dir, &store_name, ".tmp")?;
         Ok(Self {
             store_name,
             blobs_dir,

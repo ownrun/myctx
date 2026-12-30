@@ -15,7 +15,7 @@ use myctx_blobs::maintenance::{
 use myctx_blobs::options::{KeyLocation, KeySetupOptions, LocalEncryptedOptions, RecipientPolicy};
 use myctx_blobs::{
     BlobStore, BlobStoreGc, EncryptedStore, LocalEncryptedBlobStore, LocalEncryptedGcStore,
-    StoreRegistry, run_local_filesystem_qualification,
+    LocalStoreError, StoreRegistry, run_local_filesystem_qualification,
 };
 use myctx_test_basics::TestTempDir;
 use myctx_test_stores::{TestLocalEncFixture, init_keys};
@@ -277,7 +277,10 @@ async fn fail_closed_on_missing_marker_sha256_mismatched_store_id_and_gc_rename(
 
     // Renamed store_name: GcStore FAILS CLOSED, while runtime opener succeeds with warning
     let renamed = StoreName::try_new("renamed_store")?;
-    assert!(LocalEncryptedGcStore::open(renamed.clone(), &fx.root, fx.store_id).is_err());
+    assert!(matches!(
+        LocalEncryptedGcStore::open(renamed.clone(), &fx.root, fx.store_id),
+        Err(LocalStoreError::Renamed { name, .. }) if name == renamed
+    ));
     let opened_renamed =
         LocalEncryptedBlobStore::open(renamed, fx.options.clone(), &fx.identities).await?;
     let warnings = EncryptedStore::Local(Arc::new(opened_renamed))
@@ -287,6 +290,18 @@ async fn fail_closed_on_missing_marker_sha256_mismatched_store_id_and_gc_rename(
         matches!(&warnings[..], [warning] if warning.contains("differs from configured store name")),
         "{warnings:?}"
     );
+
+    // A backup does not contain `.tmp`, so only its error says how to add it after a restore
+    for (missing, has_hint) in [("blobs", false), (".tmp", true)] {
+        let moved = fx.root.join("moved");
+        fs::rename(fx.root.join(missing), &moved)?;
+        let error = LocalEncryptedGcStore::open(fx.store_name.clone(), &fx.root, fx.store_id)
+            .err()
+            .with_context(|| format!("opened a store without {missing}"))?;
+        assert!(matches!(&error, LocalStoreError::Folder { folder, .. } if *folder == missing));
+        assert_eq!(error.to_string().contains("after a restore"), has_hint);
+        fs::rename(&moved, fx.root.join(missing))?;
+    }
 
     // Presence of sha256 (even dangling symlink) fails closed before mutation
     let sha_root = TestTempDir::new("local-enc-has-sha256")?;
@@ -546,10 +561,12 @@ async fn tamper_truncation_fifo_symlink_oversize_mount_replacement_and_readonly_
     fs::create_dir_all(&fx.root)?;
     fs::set_permissions(&fx.root, fs::Permissions::from_mode(0o700))?;
     fs::copy(moved.join(".myctx-store"), fx.root.join(".myctx-store"))?;
-    assert!(
-        registry.verify_local_stores_health().is_err(),
-        "the check must fail when mount/inode changes even with identical marker"
-    );
+    let changed = registry
+        .verify_local_stores_health()
+        .err()
+        .context("the check must fail when mount/inode changes even with identical marker")?;
+    let shown = format!("{:#}", anyhow::Error::from(changed));
+    assert!(shown.contains("mount/inode changed"), "{shown}");
 
     // 6. Pre-init local-qualify on nonexistent root passes and leaves it clean
     let preinit = TestTempDir::uncreated("local-enc-preinit-qualify");

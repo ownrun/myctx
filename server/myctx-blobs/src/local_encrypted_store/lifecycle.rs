@@ -14,11 +14,11 @@ use super::marker::{
     LOCAL_MARKER_FORMAT, LOCAL_MARKER_VERSION, LocalStoreMarker, read_marker_from_dir,
     write_marker_exclusive,
 };
-use super::store::open_verified_local_root;
+use super::store::{open_store_folder, open_verified_local_root};
 use crate::crypto::{GenKekEnvelope, decrypt_gen_kek_envelope_bootstrap};
 use crate::encrypted_store::KeyEnvelopeBackend;
 use crate::layout::{
-    LOCAL_STORE_MARKER_FILE, check_local_encrypted_no_cas_artifacts,
+    LOCAL_STORE_MARKER_FILE, LocalStoreError, check_local_encrypted_no_cas_artifacts,
     check_local_plaintext_no_encrypted_artifacts,
 };
 use crate::safe_fs::{
@@ -335,21 +335,9 @@ pub fn open_local_key_envelope_backend_for_maintenance(
     root: &Path,
     store_name: &StoreName,
     expected_store_id: StoreId,
-) -> Result<LocalKeyEnvelopeBackend> {
-    let (root_dir, _marker) = open_verified_local_root(
-        root,
-        store_name,
-        expected_store_id,
-        false,
-        &format!(
-            "failed opening local encrypted store {:?} at {} for key maintenance",
-            store_name,
-            root.display()
-        ),
-    )?;
-    let keys_dir = root_dir.open_child_dir("keys", true).with_context(|| {
-        format!("failed opening 0700 keys/ in local encrypted store {store_name:?}")
-    })?;
+) -> Result<LocalKeyEnvelopeBackend, LocalStoreError> {
+    let (root_dir, _marker) = open_verified_local_root(root, store_name, expected_store_id, false)?;
+    let keys_dir = open_store_folder(&root_dir, store_name, "keys")?;
     Ok(LocalKeyEnvelopeBackend::new(keys_dir))
 }
 

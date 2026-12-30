@@ -13,5 +13,5 @@ pub use lifecycle::{
     inspect_local_encrypted_store, open_local_key_envelope_backend_for_maintenance,
     recover_existing_local_encrypted_store, run_local_filesystem_qualification,
 };
-pub use marker::read_and_validate_marker;
+pub use marker::{LOCAL_MARKER_FORMAT, LOCAL_MARKER_VERSION, read_and_validate_marker};
 pub use store::LocalEncryptedBlobStore;

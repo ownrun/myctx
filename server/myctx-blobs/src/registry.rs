@@ -244,17 +244,18 @@ impl StoreRegistry {
         self.stores.iter().try_for_each(|(name, managed)| {
             match managed {
                 ManagedStore::LocalPlaintext(local) => {
-                    local.verify_health().map_err(|e| {
-                        BlobError::Internal(anyhow::anyhow!(
-                            "local CAS store {name:?} health check failed: {e:#}"
-                        ))
+                    local.verify_health().map_err(|err| {
+                        BlobError::Internal(
+                            anyhow::Error::from(err)
+                                .context(format!("local CAS store {name:?} health check failed")),
+                        )
                     })?;
                 }
                 ManagedStore::LocalEncrypted(local_enc) => {
-                    local_enc.verify_health().map_err(|e| {
-                        BlobError::Internal(anyhow::anyhow!(
-                            "local encrypted store {name:?} health check failed: {e:#}"
-                        ))
+                    local_enc.verify_health().map_err(|err| {
+                        BlobError::Internal(anyhow::Error::from(err).context(format!(
+                            "local encrypted store {name:?} health check failed"
+                        )))
                     })?;
                 }
                 ManagedStore::S3Encrypted(_) => {}
