@@ -5,6 +5,7 @@ use crate::{ConnectError, Host, HostName, Port, is_public_ip};
 /// Resolve a host that a user supplied. One non-public address refuses the whole host, unless it is
 /// in `allowed_private_hosts`. Connect only to the returned addresses, or DNS rebinding gets past
 /// the check.
+/// It has no time limit of its own, so the caller sets one for all that it does.
 pub(crate) async fn resolve_allowed(
     host: &Host,
     port: Port,
