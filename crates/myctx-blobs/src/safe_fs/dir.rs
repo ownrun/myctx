@@ -446,7 +446,8 @@ impl SafeDir {
         Ok((file, guard))
     }
 
-    fn create_exclusive_file_0600_with<F>(&self, name: &str, post_create: F) -> io::Result<File>
+    /// [`Self::create_exclusive_file_0600`] with another step than its `fchmod` after creating.
+    pub fn create_exclusive_file_0600_with<F>(&self, name: &str, post_create: F) -> io::Result<File>
     where
         F: FnOnce(&OwnedFd) -> io::Result<()>,
     {

@@ -1,6 +1,5 @@
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::Write as _;
-use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -20,8 +19,8 @@ use crate::encrypted_store::EncryptedStore;
 use crate::options::MaintenanceOptions;
 use crate::safe_fs::{SafeDir, SafeEntryGuard, sync_fd};
 
-/// The recovered file. It gets its name only in [`Self::commit`], never replaces another file, and is removed if
-/// anything fails before.
+/// The recovered file. Only its owner may read it, if the disk knows such rights (exFAT does not). It gets its name
+/// only in [`Self::commit`], never replaces another file, and is removed if anything fails before.
 struct NewOutputFile {
     file: File,
     dir: SafeDir,
@@ -58,17 +57,13 @@ impl NewOutputFile {
         let dir = SafeDir::open_root(&parent, false)?;
 
         let tmp_name = format!(".{name}.partial-{}", Uuid::now_v7());
-        let tmp_path = parent.join(&tmp_name);
-        // Not `create_exclusive_temp_file_0600`: its `fchmod` fails on some disks, such as a network share.
-        let file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&tmp_path)
+        // Without `fchmod`, which fails on some disks, such as a network share.
+        let file = dir
+            .create_exclusive_file_0600_with(&tmp_name, |_| Ok(()))
             .with_context(|| {
                 format!(
-                    "failed creating 0600 temporary output file {}",
-                    tmp_path.display()
+                    "failed creating temporary output file {}",
+                    parent.join(&tmp_name).display()
                 )
             })?;
         Ok(Self {
@@ -80,7 +75,7 @@ impl NewOutputFile {
         })
     }
 
-    fn commit(mut self) -> Result<()> {
+    fn commit(self) -> Result<()> {
         sync_fd(&self.file).with_context(|| {
             format!(
                 "failed syncing recovered output file {}",
@@ -88,14 +83,14 @@ impl NewOutputFile {
             )
         })?;
         drop(self.file);
-        SafeDir::publish_no_replace_and_sync(
-            &self.dir,
-            &self.tmp_name,
-            &self.dir,
-            &self.name,
-            Some(&mut self.guard),
-        )?;
-        Ok(())
+        SafeDir::publish_no_replace(&self.dir, &self.tmp_name, &self.dir, &self.name)?;
+        drop(self.guard);
+        self.dir.sync().with_context(|| {
+            format!(
+                "the recovered file {} is complete, but a power cut may lose it, because its folder cannot be synced",
+                self.dir.path().join(&self.name).display()
+            )
+        })
     }
 }
 
@@ -114,7 +109,7 @@ pub struct RecoverBlobOfflineOptions {
 /// Safety guarantees:
 /// - Refuses to overwrite an existing `--output` file (preventing `--output == --input`
 ///   destruction or clobbering unrelated files).
-/// - Decrypts into a sibling `0600` temp file (`create_new(true)`), syncs it, and gives it the name
+/// - Decrypts into a new temp file next to it, syncs it, and gives it the name
 ///   `--output` only after full authentication succeeds.
 /// - Tries to remove the temp file on every error path, and logs a warning if that fails.
 pub fn run_recover_blob_offline(
@@ -195,7 +190,7 @@ pub struct RecoverBlobFromStoreOptions {
 ///
 /// Safety guarantees:
 /// - Refuses to overwrite an existing `--output` file before opening the blob.
-/// - Decrypts into a sibling `0600` temp file (`create_new(true)`), authenticates every 1 MiB
+/// - Decrypts into a new temp file next to it, authenticates every 1 MiB
 ///   record plus full-span plaintext SHA-256, syncs it, and gives it the name `--output` only
 ///   after full verification succeeds.
 /// - Tries to remove the temp file on every error path, and logs a warning if that fails.

@@ -117,21 +117,13 @@ impl LocalPlaintextBlobStore {
         ensure_dir_0700(&root)?;
         root.ancestors()
             .take(missing)
-            .try_for_each(|dir| match sync_parent(dir) {
-                // Creating a folder there needs fewer rights than opening it for the sync.
-                Err(error) if error.kind() == ErrorKind::PermissionDenied => {
-                    tracing::warn!(path = %dir.display(), %error, "cannot sync the parent of a new folder");
-                    Ok(())
-                }
-                synced => synced
-                    .map_err(|err| DirError::io("syncing the parent of directory", dir, err)),
-            })?;
+            .for_each(|dir| log_unsynced(dir, sync_parent(dir)));
         let root_dir = SafeDir::open_root(&root, true)?;
         ensure_dir_0700(&root.join("sha256"))?;
         let tmp_dir = root.join(".tmp");
         ensure_dir_0700(&tmp_dir)?;
         // Also if the folders were there: an earlier start may have ended before this.
-        sync_dir(&root).map_err(|err| DirError::io("syncing directory", &root, err))?;
+        log_unsynced(&root, sync_dir(&root));
         sweep_stale_tmp_parts(&tmp_dir, STALE_PART_MAX_AGE)?;
         Ok(Self {
             root,
@@ -668,6 +660,13 @@ async fn sync_dir_async(dir: PathBuf) -> Result<(), BlobError> {
 /// Without this, a power cut can lose what was created in `dir` or moved there.
 fn sync_dir(dir: &Path) -> std::io::Result<()> {
     fs::File::open(dir)?.sync_all()
+}
+
+/// Only for opening the store: it can still read. An upload syncs its folders itself and fails.
+fn log_unsynced(dir: &Path, synced: std::io::Result<()>) {
+    if let Err(error) = synced {
+        tracing::warn!(path = %dir.display(), %error, "cannot sync a folder of the store, so a power cut may lose what was created in it");
+    }
 }
 
 /// A folder itself is an entry of its parent.
