@@ -1,6 +1,6 @@
-# Development
+# Build and test
 
-How to build myctx and run its checks. [Contributing](../CONTRIBUTING.md) has the rules.
+The commands for your machine. [Contributing](../CONTRIBUTING.md) says what a change must be like.
 
 ## Build
 

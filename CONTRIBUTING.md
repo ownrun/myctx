@@ -1,6 +1,6 @@
 # Contributing to myctx
 
-This page leads a change from the idea to `main`, for people and coding agents alike. [Development](docs/development.md) says how to build and test.
+This page leads a change from the idea to `main`, for people and coding agents alike. The commands are in [Build and test](docs/build-and-test.md).
 
 **Always:**
 
@@ -131,7 +131,7 @@ Read what [permissions](docs/permissions.md) and the [decisions](docs/decisions/
 ## 5. Open a pull request
 
 1. **Bring your branch up to date** with the newest `main`. If another open pull request changes the same files, try a merge with it.
-2. **Run the [checks](docs/development.md#checks)** that match your change on that commit.
+2. **Run the [checks](docs/build-and-test.md#checks)** that match your change on that commit.
 3. **Answer the [questions](#review-the-change)** and fix what you find. Then run the checks again.
 4. **Keep it to one topic.** If the behavior changes, include tests and updated guides.
 5. **Say in the text** what changed and why, what did not change, what you found and left, how you checked it, and which checks you did not run.
