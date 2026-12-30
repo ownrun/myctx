@@ -1295,7 +1295,7 @@ fn tightened_wire_payloads_views_and_query_structs_roundtrip() -> TestResult {
 
     use crate::access::AgentTokenView;
     use crate::access::{CirclesListQuery, OptionalReasonRequest};
-    use crate::auth::{LoginQuery, WebSessionView};
+    use crate::auth::WebSessionView;
     use crate::plugins::{EmailFeedPluginStatusView, ItemImportPayload, ItemSearchPayload};
     use crate::records::DocumentDetailQuery;
     use crate::search::{OverviewQuery, RecordsQuery};
@@ -1543,14 +1543,6 @@ fn tightened_wire_payloads_views_and_query_structs_roundtrip() -> TestResult {
         }))
         .is_err()
     );
-
-    // LoginQuery stays permissive for unknown provider / non-truthy fresh query strings.
-    let login_q: LoginQuery = serde_json::from_value(serde_json::json!({
-        "provider": "BAD PROVIDER!",
-        "fresh": "maybe"
-    }))?;
-    assert_eq!(login_q.provider.as_deref(), Some("BAD PROVIDER!"));
-    assert_eq!(login_q.fresh.as_deref(), Some("maybe"));
 
     Ok(())
 }

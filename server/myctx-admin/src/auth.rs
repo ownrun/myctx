@@ -101,7 +101,7 @@ pub struct UserIdentityListItem {
 }
 
 /// Whoever opens it first can sign in as the invited person.
-#[nutype(derive(Debug, AsRef))]
+#[nutype(constructor(visibility = private), derive(Debug, AsRef))]
 pub struct InviteUrl(SecretText);
 
 #[derive(Debug)]

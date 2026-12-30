@@ -60,23 +60,6 @@ impl ConsoleFlashError {
     }
 }
 
-/// Query parameters accepted by the browser redirect endpoint `GET /login`.
-///
-/// Fields stay permissive `Option<String>` so unknown `provider` values render the HTML
-/// unknown-provider error page instead of an Axum `QueryRejection` text error, and any
-/// non-truthy `fresh` value is treated as `false`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LoginQuery {
-    #[serde(default)]
-    pub return_to: Option<String>,
-    #[serde(default)]
-    pub next: Option<String>,
-    #[serde(default)]
-    pub provider: Option<String>,
-    #[serde(default)]
-    pub fresh: Option<String>,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WebSessionView {
     pub id: SessionUuid,

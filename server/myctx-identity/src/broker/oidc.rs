@@ -1,5 +1,4 @@
 use std::collections::HashSet;
-use std::fmt;
 use std::net::IpAddr;
 use std::time::{Duration as StdDuration, Instant};
 
@@ -32,7 +31,7 @@ use crate::audit::AuthAuditAction;
 use crate::broker::OAuthState;
 use crate::db::{self, IdentityLookupStatus, ProvisionOidcUserParams};
 use crate::options::{ClientAuthMethod, ExternalAsOptions, ProviderOptions};
-use crate::tokens::SignInNonce;
+use crate::tokens::{OidcIdToken, SignInNonce};
 
 pub const BCL_EVENT_URI: &str = "http://schemas.openid.net/event/backchannel-logout";
 pub const MAX_OIDC_RESPONSE_BYTES: usize = 256 * 1024;
@@ -224,24 +223,9 @@ pub struct BackchannelLogoutClaims {
     pub events: serde_json::Value,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 pub struct OidcTokenResponse {
-    pub id_token: Option<String>,
-}
-
-/// Leaves out the token.
-impl fmt::Debug for OidcTokenResponse {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("OidcTokenResponse")
-            .field("has_id_token", &self.id_token.is_some())
-            .finish_non_exhaustive()
-    }
-}
-
-impl fmt::Display for OidcTokenResponse {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Debug::fmt(self, f)
-    }
+    pub id_token: Option<OidcIdToken>,
 }
 
 impl OAuthState {
@@ -808,9 +792,10 @@ pub async fn verify_oidc_id_token(
     state: &OAuthState,
     provider: &OidcProviderRuntime,
     jwks_uri: &str,
-    id_token: &str,
+    id_token: &OidcIdToken,
     expected_nonce: &SignInNonce,
 ) -> Result<(OidcIdTokenClaims, String)> {
+    let id_token = id_token.as_ref().expose();
     let header = decode_header(id_token).context("malformed OIDC id_token header")?;
     if !is_allowed_oidc_alg(header.alg) {
         return Err(anyhow::anyhow!(

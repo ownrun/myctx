@@ -187,3 +187,27 @@ async fn single_shot_upload_route_auth_and_capabilities() -> anyhow::Result<()> 
 
     Ok(())
 }
+
+#[rstest::rstest]
+#[case::nothing(json!({}), "/")]
+#[case::return_to(json!({"return_to": "/?tab=plugins"}), "/?tab=plugins")]
+#[case::old_name(json!({"next": "/?tab=auth"}), "/?tab=auth")]
+#[case::return_to_wins(json!({"return_to": "/?tab=plugins", "next": "/?tab=auth"}), "/?tab=plugins")]
+#[case::other_site(json!({"next": "//example.com"}), "/")]
+fn a_sign_in_returns_to_the_page_in_the_address(
+    #[case] query: serde_json::Value,
+    #[case] page: &str,
+) -> anyhow::Result<()> {
+    let query: LoginQuery = serde_json::from_value(query)?;
+    assert_eq!(query.return_to().as_ref().expose(), page);
+    Ok(())
+}
+
+#[test]
+fn a_sign_in_takes_any_text_for_the_provider() -> anyhow::Result<()> {
+    let query: LoginQuery =
+        serde_json::from_value(json!({"provider": "BAD PROVIDER!", "fresh": "maybe"}))?;
+    assert_eq!(query.provider.as_deref(), Some("BAD PROVIDER!"));
+    assert!(!parse_fresh_flag(query.fresh.as_deref()));
+    Ok(())
+}

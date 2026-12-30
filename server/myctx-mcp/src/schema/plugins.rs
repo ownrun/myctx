@@ -284,7 +284,7 @@ pub struct ManagePluginInput {
 }
 
 /// It has the token of a draft.
-#[nutype(derive(Debug, AsRef))]
+#[nutype(constructor(visibility = pub(crate)), derive(Debug, AsRef))]
 pub struct SetupUrl(SecretText);
 
 #[derive(Debug, Serialize)]

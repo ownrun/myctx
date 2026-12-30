@@ -3226,6 +3226,7 @@ dependencies = [
  "myctx-types",
  "nutype",
  "reqwest",
+ "rstest",
  "secrecy",
  "serde",
  "serde_json",

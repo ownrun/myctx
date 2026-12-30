@@ -8,7 +8,7 @@ use jsonwebtoken::EncodingKey;
 use myctx_caller::{ErrorCode, ServiceError};
 use myctx_identity::audit::AuthAuditAction;
 use myctx_identity::{
-    ConsoleSessionError, SessionToken, SignInStart, WebSessionUser, encode_identity_id,
+    ConsoleSessionError, ReturnTo, SessionToken, SignInStart, WebSessionUser, encode_identity_id,
 };
 use myctx_test_server::fixtures::{
     TestServer, extract_html_input_value, extract_location_url, extract_query_params,
@@ -41,7 +41,11 @@ impl Started {
     }
 
     async fn login(srv: &MultiIdpServer) -> Result<Self> {
-        Self::from_start(&srv.oauth.begin_web_login("/", false).await?)
+        Self::from_start(
+            &srv.oauth
+                .begin_web_login(ReturnTo::sanitize("/"), false)
+                .await?,
+        )
     }
 
     fn from_start(start: &SignInStart) -> Result<Self> {
@@ -137,7 +141,10 @@ async fn callback_works_once(env: &TestServer) -> Result<()> {
     assert!(sess.is_fresh(Duration::from_mins(5)));
 
     // Fresh re-auth fails closed when auth_time is missing!
-    let start = srv.oauth.begin_web_login("/settings", true).await?;
+    let start = srv
+        .oauth
+        .begin_web_login(ReturnTo::sanitize("/settings"), true)
+        .await?;
     assert!(start.authorize_url.contains("max_age=300"));
     let fresh = Started::from_start(&start)?
         .finish(&srv, json!({ "auth_time": null }))
@@ -371,7 +378,7 @@ async fn link_and_unlink(env: &TestServer) -> Result<()> {
 
     let start = srv
         .oauth
-        .begin_identity_link(sess.user_id, "second", "/?tab=account")
+        .begin_identity_link(sess.user_id, "second", ReturnTo::sanitize("/?tab=account"))
         .await?;
     let resp = Started::from_start(&start)?
         .finish(

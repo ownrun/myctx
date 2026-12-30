@@ -9,6 +9,8 @@ use sha2::{Digest as _, Sha256};
 
 const WEB_SESSION_TOKEN_PREFIX: &str = "lc_ws_";
 const AUTH_TX_TOKEN_PREFIX: &str = "lc_tx_";
+const MAX_RETURN_TO_BYTES: usize = 1024;
+const MAX_INVITE_TOKEN_BYTES: usize = 256;
 
 /// Whoever has it is signed in. Only the browser keeps it, in a cookie. The database has its hash.
 #[nutype(constructor(visibility = private), derive(Debug, AsRef))]
@@ -59,13 +61,33 @@ fn with_prefix(prefix: &str, value: &str) -> Option<SecretText> {
 pub struct InviteToken(SecretText);
 
 impl InviteToken {
-    /// What a request sends in the address or in a form. `None` if it is empty.
+    /// What a request sends in the address or in a form. `None` if it is empty or much longer than one of ours, so that
+    /// we do not even look for it.
     pub fn from_request(value: &str) -> Option<Self> {
-        not_empty(value).map(Self::new)
+        not_empty(value)
+            .filter(|token| token.expose().len() <= MAX_INVITE_TOKEN_BYTES)
+            .map(Self::new)
     }
 
     pub(crate) fn hash(&self) -> TokenHash {
         TokenHash::of(self.as_ref().expose())
+    }
+}
+
+/// The page of the console that a person sees after the sign-in. Its address can have the token of a draft.
+#[nutype(constructor(visibility = private), derive(Debug, Clone, AsRef))]
+pub struct ReturnTo(SecretText);
+
+impl ReturnTo {
+    /// The start page for everything that is not a path here, so that a link to us cannot lead to another site.
+    pub fn sanitize(raw: &str) -> Self {
+        let path = raw.trim();
+        let is_ours = path.len() <= MAX_RETURN_TO_BYTES
+            && path.starts_with('/')
+            && !path.starts_with("//")
+            && !path.starts_with("/\\")
+            && !path.chars().any(char::is_control);
+        Self::new(if is_ours { path } else { "/" }.into())
     }
 }
 
@@ -99,9 +121,32 @@ fn not_empty(value: &str) -> Option<SecretText> {
     (!value.is_empty()).then(|| value.into())
 }
 
-/// The provider repeats it in its answer, which shows that the answer belongs to this sign-in.
+/// The provider repeats it in the [`OidcIdToken`], which shows that the token belongs to this sign-in.
 #[nutype(constructor(visibility = pub(crate)), derive(Debug, AsRef, PartialEq))]
 pub struct SignInNonce(SecretText);
+
+/// The provider sends it back with the browser, which shows that the answer belongs to this sign-in. The database has
+/// its hash.
+#[nutype(constructor(visibility = private), derive(Debug, AsRef, Deserialize))]
+pub struct OidcState(SecretText);
+
+impl OidcState {
+    pub(crate) fn generate() -> Self {
+        Self::new(SecretText::generate())
+    }
+
+    pub(crate) fn hash(&self) -> TokenHash {
+        TokenHash::of(self.as_ref().expose())
+    }
+}
+
+/// What the browser brings back from the provider. We redeem it there for an [`OidcIdToken`].
+#[nutype(constructor(visibility = private), derive(Debug, AsRef, Deserialize))]
+pub struct OidcCode(SecretText);
+
+/// Says who signed in, with the signature of the provider.
+#[nutype(constructor(visibility = private), derive(Debug, AsRef, Deserialize))]
+pub struct OidcIdToken(SecretText);
 
 /// Shows the provider that whoever redeems the code also started the sign-in (PKCE, RFC 7636).
 #[nutype(constructor(visibility = pub(crate)), derive(Debug, AsRef))]
@@ -117,6 +162,7 @@ impl PkceVerifier {
 #[cfg(test)]
 mod tests {
     use anyhow::{Context as _, Result};
+    use rstest::rstest;
 
     use super::*;
 
@@ -144,9 +190,33 @@ mod tests {
         Ok(())
     }
 
+    #[rstest]
+    #[case::page(" /?draft=secret ", "/?draft=secret")]
+    #[case::empty("", "/")]
+    #[case::other_site("https://example.com", "/")]
+    #[case::other_host("//example.com", "/")]
+    #[case::other_host_with_a_backslash("/\\example.com", "/")]
+    #[case::line_break("/a\nb", "/")]
+    fn a_person_returns_only_to_a_page_of_ours(#[case] raw: &str, #[case] page: &str) {
+        let return_to = ReturnTo::sanitize(raw);
+        assert_eq!(return_to.as_ref().expose(), page);
+        assert_eq!(format!("{return_to:?}"), "ReturnTo([REDACTED])");
+    }
+
     #[test]
-    fn an_empty_text_is_no_token_of_an_invite() -> Result<()> {
+    fn a_return_address_has_a_limit() {
+        let longest = format!("/{}", "a".repeat(MAX_RETURN_TO_BYTES - 1));
+        assert_eq!(ReturnTo::sanitize(&longest).as_ref().expose(), longest);
+        let longer = format!("{longest}a");
+        assert_eq!(ReturnTo::sanitize(&longer).as_ref().expose(), "/");
+    }
+
+    #[test]
+    fn an_empty_or_too_long_text_is_no_token_of_an_invite() -> Result<()> {
         assert!(InviteToken::from_request("  ").is_none());
+        let longest = "a".repeat(MAX_INVITE_TOKEN_BYTES);
+        assert!(InviteToken::from_request(&format!(" {longest} ")).is_some());
+        assert!(InviteToken::from_request(&format!("{longest}a")).is_none());
         let token = InviteToken::from_request(" abc ").context("a token")?;
         assert_eq!(token.hash(), TokenHash::of("abc"));
         Ok(())
