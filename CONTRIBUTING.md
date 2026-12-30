@@ -111,7 +111,7 @@ Go through these questions in this order, with your whole diff and the code that
 ### Can somebody use it wrongly?
 
 - **Must a caller remember a step?** Then one function does both. For example, `myctx-net-guard` checks a host and connects.
-- **Is text read twice?** Turn it into its type once, where it comes in. The check and the use then get the same value.
+- **Is text read twice?** Turn it into its type once, where it comes in. The check and the use then get the same value. For a key, whoever starts the program reads the file and checks it, and everything below gets the opened key, not the text or the path.
 - **Is a wrong value refused early?** Refuse it when somebody saves it, not when it is used. Check it with the code that uses it later, not with a copy of its rules: the copy accepts what then fails. A wrong setting stops the start. Never drop or ignore it.
 - **Can a default break its own rule?** Then it must not compile, or a test must fail.
 - **How long can it wait?** The caller sets a time limit or gets a default. It covers the whole call, not each step inside.
@@ -121,6 +121,7 @@ Go through these questions in this order, with your whole diff and the code that
 - **Does the error say what this reader can do?** Who uses the server cannot change its settings, so the text says to ask the administrator.
 - **Does an error about a limit say what is allowed and what was entered?** For example: `must be between 1m and 24h, not 30s`. This holds for settings too, because whoever reads the log did not enter the value just now. Write a value as the reader would: `7d` and not `168h`, `more than 0` and not `at least 1ns`. The limit of an integer type is not a rule, so do not show it as one.
 - **Can the error show a secret?** Name the setting, the line or the entry. Show a value only if it cannot be a secret in the wrong place. The same goes for the causes of the error, because a library can quote its input.
+- **Can a log line show a secret?** A type with a key, password or token as plain text does not derive `Debug`. Leave `Debug` out, so that printing the type does not compile. If something needs it, write one that hides the secret, or keep the secret in a `SecretString`.
 - **Does something stop working?** The changelog says what, and what to do instead.
 
 ### Is it proven?
