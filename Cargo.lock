@@ -3733,7 +3733,6 @@ dependencies = [
  "myctx-types",
  "percent-encoding",
  "rstest",
- "secrecy",
  "serde",
  "serde_json",
  "sha2 0.11.3",
