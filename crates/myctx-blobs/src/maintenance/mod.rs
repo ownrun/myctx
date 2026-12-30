@@ -5,8 +5,8 @@ mod recover;
 
 pub use keys::{
     KeysInitOutcome, KeysInspectOutcome, KeysRecoverExistingOutcome, KeysRewrapOutcome,
-    RewrappedGenSummary, run_keys_init_encrypted, run_keys_init_recover_existing, run_keys_inspect,
-    run_keys_rewrap_encrypted, run_keys_rotate_gen_init_encrypted,
+    NewKeyCheck, RewrappedGenSummary, run_keys_init_encrypted, run_keys_init_recover_existing,
+    run_keys_inspect, run_keys_rewrap_encrypted, run_keys_rotate_gen_init_encrypted,
 };
 pub use recover::{
     RecoverBlobFromStoreOptions, RecoverBlobOfflineOptions, run_recover_blob_from_store,

@@ -143,6 +143,19 @@ impl BlobRef {
             Self::StoreV1 { store, .. } => Some(store),
         }
     }
+
+    /// The ID of this file in the encrypted store `name`. Refused if the file is in another store.
+    pub fn blob_id_in(&self, name: &StoreName) -> Result<BlobId, BlobError> {
+        match self {
+            Self::StoreV1 { store, blob_id } if store == name => Ok(*blob_id),
+            Self::StoreV1 { store, .. } => Err(BlobError::BadRequest(format!(
+                "Blob reference belongs to store {store:?}, not {name:?}."
+            ))),
+            Self::LocalSha256(_) => Err(BlobError::BadRequest(format!(
+                "Local sha256 blob reference cannot be served by encrypted store {name:?}."
+            ))),
+        }
+    }
 }
 
 impl fmt::Display for BlobRef {

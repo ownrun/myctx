@@ -12,8 +12,7 @@ use serde::Serialize;
 
 use super::store::{open_store_folder, open_verified_local_root};
 use crate::blob_store::BlobStoreGc;
-use crate::encrypted_store::extract_encrypted_blob_id;
-use crate::layout::LocalStoreError;
+use crate::layout::{LocalStoreError, is_shard_name};
 use crate::safe_fs::{SafeDir, checked_stat_effective_timestamp, invalid_timestamp_sentinel};
 
 /// Summary returned by [`LocalEncryptedGcStore::sweep_tmp_orphans`].
@@ -179,10 +178,6 @@ impl BlobStoreGc for LocalEncryptedGcStore {
     }
 }
 
-fn is_hex_shard(s: &str) -> bool {
-    s.len() == 2 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-}
-
 /// Unlink a regular blob file in `blobs/<hh>/<jj>/<blob_id>` if present, returning
 /// `Ok(Some((hh, jj, jj_dir)))` when an entry was unlinked and its shard directory needs syncing,
 /// or `Ok(None)` when the shard or blob did not exist.
@@ -240,7 +235,7 @@ pub fn delete_local_encrypted_blobs_batch_sync(
     let mut synced_shards: BTreeSet<(String, String)> = BTreeSet::new();
 
     blobs.iter().for_each(|bref| {
-        let blob_id = match extract_encrypted_blob_id(store_name, bref) {
+        let blob_id = match bref.blob_id_in(store_name) {
             Ok(id) => id,
             Err(err) => {
                 out.failed
@@ -307,7 +302,7 @@ pub fn list_local_encrypted_blobs_page_sync(
         .read_dir_names()
         .map_err(BlobError::Io)?
         .into_iter()
-        .filter(|n| is_hex_shard(n))
+        .filter(|n| is_shard_name(n))
         .collect();
     l1_names.sort();
 
@@ -340,7 +335,7 @@ pub fn list_local_encrypted_blobs_page_sync(
             .read_dir_names()
             .map_err(BlobError::Io)?
             .into_iter()
-            .filter(|n| is_hex_shard(n))
+            .filter(|n| is_shard_name(n))
             .collect();
         l2_names.sort();
 

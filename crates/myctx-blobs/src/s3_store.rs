@@ -19,9 +19,7 @@ use crate::crypto::{
     AuthenticatedLcb2Footer, GenerationKey, Lcb2RangePlan, StoreKeyRuntime, encrypt_lcb2_bytes,
     plan_lcb2_range,
 };
-use crate::encrypted_store::{
-    OpenStoreError, S3KeyEnvelopeBackend, extract_encrypted_blob_id, resolve_write_gen_kek,
-};
+use crate::encrypted_store::{OpenStoreError, S3KeyEnvelopeBackend};
 use crate::lcb2_codec::{
     Lcb2StreamEncryptor, VerifiedBlobReport, build_lcb2_decrypt_stream,
     decrypt_small_lcb2_to_range_stream, open_and_validate_lcb2_footer,
@@ -62,6 +60,13 @@ struct MultipartAbortGuard {
     upload_id: Option<String>,
 }
 
+async fn abort_and_log(client: &S3Client, key: &str, upload_id: &str) {
+    if let Err(err) = client.abort_multipart_upload(key, upload_id).await {
+        let error = format!("{:#}", anyhow::Error::from(err));
+        tracing::warn!(key, upload_id, error, "failed to abort S3 multipart upload");
+    }
+}
+
 impl MultipartAbortGuard {
     fn new(client: S3Client, key: String, upload_id: String) -> Self {
         Self {
@@ -76,15 +81,8 @@ impl MultipartAbortGuard {
     }
 
     async fn abort_now(&mut self) {
-        if let Some(uid) = self.upload_id.take()
-            && let Err(err) = self.client.abort_multipart_upload(&self.key, &uid).await
-        {
-            tracing::warn!(
-                key = %self.key,
-                upload_id = %uid,
-                error = %format!("{:#}", anyhow::Error::from(err)),
-                "failed to abort S3 multipart upload"
-            );
+        if let Some(uid) = self.upload_id.take() {
+            abort_and_log(&self.client, &self.key, &uid).await;
         }
     }
 }
@@ -95,16 +93,7 @@ impl Drop for MultipartAbortGuard {
             let client = self.client.clone();
             let key = self.key.clone();
             if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                handle.spawn(async move {
-                    if let Err(err) = client.abort_multipart_upload(&key, &uid).await {
-                        tracing::warn!(
-                            key = %key,
-                            upload_id = %uid,
-                            error = %format!("{:#}", anyhow::Error::from(err)),
-                            "failed to abort S3 multipart upload"
-                        );
-                    }
-                });
+                handle.spawn(async move { abort_and_log(&client, &key, &uid).await });
             } else {
                 tracing::warn!(%key, upload_id = %uid, "cannot abort S3 multipart upload without a runtime");
             }
@@ -185,10 +174,6 @@ impl S3EncryptedBlobStore {
             |plan| async move { self.fetch_payload_reader(blob_id, &footer_etag, plan).await },
         )
         .await
-    }
-
-    fn extract_blob_id(&self, blob_ref: &BlobRef) -> Result<BlobId, BlobError> {
-        extract_encrypted_blob_id(&self.store_name, blob_ref)
     }
 
     async fn fetch_authenticated_footer(
@@ -360,23 +345,22 @@ impl S3EncryptedBlobStore {
         max_bytes: u64,
         target_gen_id: u32,
     ) -> Result<BlobPutResult, BlobError> {
-        let (gen_id, gen_kek) = resolve_write_gen_kek(
-            &self.store_name,
-            self.options.encryption.recipient_policy,
-            &self.runtime,
-            Some(target_gen_id),
-        )?;
-        self.put_with_resolved_gen(reader, max_bytes, gen_id, gen_kek)
+        self.put_in_generation(reader, max_bytes, Some(target_gen_id))
             .await
     }
 
-    async fn put_with_resolved_gen(
+    /// `gen_id` is `None` for the active generation.
+    async fn put_in_generation(
         &self,
         mut reader: Pin<Box<dyn AsyncRead + Send>>,
         max_bytes: u64,
-        gen_id: u32,
-        gen_kek: Arc<GenerationKey>,
+        gen_id: Option<u32>,
     ) -> Result<BlobPutResult, BlobError> {
+        let (gen_id, gen_kek) = self.runtime.key_for_writing(
+            &self.store_name,
+            self.options.encryption.recipient_policy,
+            gen_id,
+        )?;
         let store_id = self.runtime.store_id();
         let blob_id = BlobId::now_v7();
         let cutoff_usize = usize::try_from(self.options.upload_cutoff_bytes).unwrap_or(usize::MAX);
@@ -575,16 +559,7 @@ impl BlobStore for S3EncryptedBlobStore {
         reader: Pin<Box<dyn AsyncRead + Send>>,
         max_bytes: u64,
     ) -> BoxFuture<'_, Result<BlobPutResult, BlobError>> {
-        Box::pin(async move {
-            let (gen_id, gen_kek) = resolve_write_gen_kek(
-                &self.store_name,
-                self.options.encryption.recipient_policy,
-                &self.runtime,
-                None,
-            )?;
-            self.put_with_resolved_gen(reader, max_bytes, gen_id, gen_kek)
-                .await
-        })
+        Box::pin(self.put_in_generation(reader, max_bytes, None))
     }
 
     fn open_range(
@@ -598,7 +573,7 @@ impl BlobStore for S3EncryptedBlobStore {
         let blob_ref = blob_ref.clone();
         let expected_sha256 = expected_sha256.map(str::to_string);
         Box::pin(async move {
-            let blob_id = self.extract_blob_id(&blob_ref)?;
+            let blob_id = blob_ref.blob_id_in(&self.store_name)?;
 
             // Single-trip fast path for small full-span GET (L_p <= upload_cutoff_bytes)
             if start == 0
@@ -657,7 +632,7 @@ impl BlobStore for S3EncryptedBlobStore {
     fn size(&self, blob_ref: &BlobRef) -> BoxFuture<'_, Result<Option<u64>, BlobError>> {
         let blob_ref = blob_ref.clone();
         Box::pin(async move {
-            let blob_id = self.extract_blob_id(&blob_ref)?;
+            let blob_id = blob_ref.blob_id_in(&self.store_name)?;
             match self.fetch_authenticated_footer(blob_id, None, None).await {
                 Ok((footer, ..)) => Ok(Some(footer.header.plaintext_len)),
                 Err(BlobError::NotFound(_)) => Ok(None),
@@ -669,7 +644,7 @@ impl BlobStore for S3EncryptedBlobStore {
     fn delete(&self, blob_ref: &BlobRef) -> BoxFuture<'_, Result<bool, BlobError>> {
         let blob_ref = blob_ref.clone();
         Box::pin(async move {
-            let blob_id = self.extract_blob_id(&blob_ref)?;
+            let blob_id = blob_ref.blob_id_in(&self.store_name)?;
             let key = self.options.connection.blob_object_key(blob_id);
             let exists = self
                 .client
@@ -739,12 +714,15 @@ impl S3EncryptedGcStore {
         }
     }
 
-    /// `key`, if it is the key of a file of this store. Never a key of `<prefix>/keys/`.
+    /// The file that `key` belongs to. `None` for all other keys, such as those in `<prefix>/keys/`.
+    fn blob_id_of_key(&self, key: &str) -> Option<BlobId> {
+        let blob_id = BlobId::parse_canonical(key.rsplit('/').next()?).ok()?;
+        (self.connection.blob_object_key(blob_id) == key).then_some(blob_id)
+    }
+
+    /// `key`, if it is the key of a file of this store.
     pub(crate) fn file_key<'a>(&self, key: &'a str) -> Result<&'a str, S3Error> {
-        key.rsplit('/')
-            .next()
-            .and_then(|id| id.parse::<BlobId>().ok())
-            .filter(|id| self.connection.blob_object_key(*id) == key)
+        self.blob_id_of_key(key)
             .map(|_own| key)
             .ok_or_else(|| S3Error::OtherKey {
                 key: key.to_string(),
@@ -756,110 +734,6 @@ impl S3EncryptedGcStore {
     }
 }
 
-fn blobs_list_prefix_for(connection: &S3Connection) -> String {
-    let base = connection.prefix.join_key("blobs");
-    format!("{base}/")
-}
-
-async fn s3_list_blobs_page(
-    client: &S3Client,
-    store_name: &StoreName,
-    connection: &S3Connection,
-    cursor: Option<&str>,
-    limit: usize,
-) -> Result<BlobListPage, BlobError> {
-    // Strictly scoped to `<prefix>/blobs/` -- NEVER lists `<prefix>/keys/`!
-    let blobs_prefix = blobs_list_prefix_for(connection);
-    let page = client
-        .list_objects_v2(&blobs_prefix, cursor, limit)
-        .await
-        .context("S3 ListObjectsV2 failed")?;
-
-    let mut entries = Vec::with_capacity(page.objects.len());
-    page.objects.into_iter().for_each(|obj| {
-        let Some(rel) = obj.key.strip_prefix(&blobs_prefix) else {
-            return;
-        };
-        let parts: Vec<&str> = rel.split('/').collect();
-        if parts.len() != 3 {
-            return;
-        }
-        let Ok(blob_id) = BlobId::parse_canonical(parts[2]) else {
-            return;
-        };
-        let (expected_hh, expected_jj) = blob_id.shard_components();
-        if parts[0] != expected_hh || parts[1] != expected_jj {
-            return;
-        }
-        entries.push(BlobListEntry {
-            blob_ref: BlobRef::StoreV1 {
-                store: store_name.clone(),
-                blob_id,
-            },
-            key: obj.key,
-            size_bytes: obj.size,
-            modified_at: obj.last_modified,
-        });
-    });
-
-    Ok(BlobListPage {
-        entries,
-        next_cursor: page.next_continuation_token,
-    })
-}
-
-async fn s3_delete_blobs_batch(
-    client: &S3Client,
-    store_name: &StoreName,
-    connection: &S3Connection,
-    blobs: &[BlobRef],
-) -> Result<BlobDeleteBatchResult, BlobError> {
-    let mut key_to_ref: HashMap<String, BlobRef> = HashMap::with_capacity(blobs.len());
-    let mut keys: Vec<String> = Vec::with_capacity(blobs.len());
-    blobs.iter().try_for_each(|b| {
-        let blob_id = extract_encrypted_blob_id(store_name, b)?;
-        let key = connection.blob_object_key(blob_id);
-        if key_to_ref.insert(key.clone(), b.clone()).is_none() {
-            keys.push(key);
-        }
-        Ok::<_, BlobError>(())
-    })?;
-
-    let mut out = BlobDeleteBatchResult::default();
-    for chunk in keys.chunks(MAX_DELETE_OBJECTS_BATCH) {
-        let res = client
-            .delete_objects(chunk)
-            .await
-            .context("S3 DeleteObjects failed")?;
-        let mut accounted: std::collections::HashSet<String> =
-            std::collections::HashSet::with_capacity(res.deleted.len() + res.errors.len());
-        res.deleted.into_iter().for_each(|del_key| {
-            accounted.insert(del_key.clone());
-            if let Some(bref) = key_to_ref.get(&del_key) {
-                out.deleted.push(bref.clone());
-            }
-        });
-        res.errors.into_iter().for_each(|err| {
-            accounted.insert(err.key.clone());
-            if let Some(bref) = key_to_ref.get(&err.key) {
-                out.failed
-                    .push((bref.clone(), format!("{}: {}", err.code, err.message)));
-            }
-        });
-        chunk.iter().for_each(|req_key| {
-            if !accounted.contains(req_key)
-                && let Some(bref) = key_to_ref.get(req_key)
-            {
-                out.failed.push((
-                    bref.clone(),
-                    "key omitted from S3 DeleteObjects response".to_string(),
-                ));
-            }
-        });
-    }
-    Ok(out)
-}
-
 impl BlobStoreGc for S3EncryptedGcStore {
     fn list_page(
         &self,
@@ -868,14 +742,32 @@ impl BlobStoreGc for S3EncryptedGcStore {
     ) -> BoxFuture<'_, Result<BlobListPage, BlobError>> {
         let cursor = cursor.map(str::to_string);
         Box::pin(async move {
-            s3_list_blobs_page(
-                &self.client,
-                &self.store_name,
-                &self.connection,
-                cursor.as_deref(),
-                limit,
-            )
-            .await
+            // Never lists `<prefix>/keys/`.
+            let prefix = format!("{}/", self.connection.prefix.join_key("blobs"));
+            let page = self
+                .client
+                .list_objects_v2(&prefix, cursor.as_deref(), limit)
+                .await
+                .context("S3 ListObjectsV2 failed")?;
+            let entries = page
+                .objects
+                .into_iter()
+                .filter_map(|obj| {
+                    Some(BlobListEntry {
+                        blob_ref: BlobRef::StoreV1 {
+                            store: self.store_name.clone(),
+                            blob_id: self.blob_id_of_key(&obj.key)?,
+                        },
+                        key: obj.key,
+                        size_bytes: obj.size,
+                        modified_at: obj.last_modified,
+                    })
+                })
+                .collect();
+            Ok(BlobListPage {
+                entries,
+                next_cursor: page.next_continuation_token,
+            })
         })
     }
 
@@ -885,7 +777,51 @@ impl BlobStoreGc for S3EncryptedGcStore {
     ) -> BoxFuture<'_, Result<BlobDeleteBatchResult, BlobError>> {
         let blobs: Vec<BlobRef> = blobs.iter().map(|b| b.blob_ref.clone()).collect();
         Box::pin(async move {
-            s3_delete_blobs_batch(&self.client, &self.store_name, &self.connection, &blobs).await
+            let mut key_to_ref: HashMap<String, BlobRef> = HashMap::with_capacity(blobs.len());
+            let mut keys: Vec<String> = Vec::with_capacity(blobs.len());
+            blobs.iter().try_for_each(|b| {
+                let blob_id = b.blob_id_in(&self.store_name)?;
+                let key = self.connection.blob_object_key(blob_id);
+                if key_to_ref.insert(key.clone(), b.clone()).is_none() {
+                    keys.push(key);
+                }
+                Ok::<_, BlobError>(())
+            })?;
+
+            let mut out = BlobDeleteBatchResult::default();
+            for chunk in keys.chunks(MAX_DELETE_OBJECTS_BATCH) {
+                let res = self
+                    .client
+                    .delete_objects(chunk)
+                    .await
+                    .context("S3 DeleteObjects failed")?;
+                let mut accounted: std::collections::HashSet<String> =
+                    std::collections::HashSet::with_capacity(res.deleted.len() + res.errors.len());
+                res.deleted.into_iter().for_each(|del_key| {
+                    accounted.insert(del_key.clone());
+                    if let Some(bref) = key_to_ref.get(&del_key) {
+                        out.deleted.push(bref.clone());
+                    }
+                });
+                res.errors.into_iter().for_each(|err| {
+                    accounted.insert(err.key.clone());
+                    if let Some(bref) = key_to_ref.get(&err.key) {
+                        out.failed
+                            .push((bref.clone(), format!("{}: {}", err.code, err.message)));
+                    }
+                });
+                chunk.iter().for_each(|req_key| {
+                    if !accounted.contains(req_key)
+                        && let Some(bref) = key_to_ref.get(req_key)
+                    {
+                        out.failed.push((
+                            bref.clone(),
+                            "key omitted from S3 DeleteObjects response".to_string(),
+                        ));
+                    }
+                });
+            }
+            Ok(out)
         })
     }
 }

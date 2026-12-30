@@ -16,7 +16,7 @@ use super::marker::{
 };
 use super::store::{open_store_folder, open_verified_local_root};
 use crate::crypto::{GenKekEnvelope, decrypt_gen_kek_envelope_bootstrap};
-use crate::encrypted_store::KeyEnvelopeBackend;
+use crate::encrypted_store::{EnvelopeVersion, KeyEnvelopeBackend};
 use crate::layout::{
     LOCAL_STORE_MARKER_FILE, LocalStoreError, check_local_encrypted_no_cas_artifacts,
     check_local_plaintext_no_encrypted_artifacts,
@@ -40,6 +40,8 @@ pub struct LocalRecoverResult {
 /// Result of [`inspect_local_encrypted_store`] (`keys inspect`).
 #[derive(Debug)]
 pub struct LocalInspectResult {
+    /// Where the key file is.
+    pub location: String,
     pub marker: Option<LocalStoreMarker>,
     pub envelope: GenKekEnvelope,
     pub commitment: GenerationCommitment,
@@ -89,13 +91,15 @@ pub struct LocalQualifyReport {
 ///    exists (NEVER overwrites or regenerates, even with `--force`).
 /// 5. Commit step A: publish `keys/gen-1.age` atomically (`EEXIST` fails closed).
 /// 6. Commit step B: publish `.myctx-store` atomically LAST (commit point).
+///
+/// Returns where the key file is, and its version.
 pub async fn init_local_encrypted_store(
     root: &Path,
     store_name: &StoreName,
     store_id: StoreId,
     gen1_envelope_bytes: &[u8],
     sibling_local_roots: &[(StoreName, PathBuf)],
-) -> Result<LocalStoreMarker> {
+) -> Result<(String, EnvelopeVersion)> {
     check_local_encrypted_no_cas_artifacts(root)?;
 
     let mut opened_root = open_or_create_root_dir_and_sync_parent(root)?;
@@ -161,7 +165,7 @@ pub async fn init_local_encrypted_store(
 
     // Commit step A: `keys/gen-1.age` first.
     let backend = LocalKeyEnvelopeBackend::new(keys_dir);
-    let _ = backend
+    let version = backend
         .create_envelope_exclusive(1, gen1_envelope_bytes)
         .await
         .with_context(|| {
@@ -182,7 +186,7 @@ pub async fn init_local_encrypted_store(
     };
     write_marker_exclusive(&root_dir, &marker)?;
 
-    Ok(marker)
+    Ok((backend.envelope_location(1), version))
 }
 
 /// Recover an interrupted `keys init` (envelope-only root) or inspect an already-initialized root.
@@ -321,6 +325,7 @@ pub async fn inspect_local_encrypted_store(
     }
 
     Ok(LocalInspectResult {
+        location: backend.envelope_location(gen_id),
         marker,
         envelope,
         commitment,

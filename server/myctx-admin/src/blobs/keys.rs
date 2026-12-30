@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 use clap::{ArgGroup, Args, Subcommand};
 use myctx_age_keys::ClassicalKeys;
 use myctx_blobs::maintenance::{
-    run_keys_init_encrypted, run_keys_init_recover_existing, run_keys_inspect,
+    NewKeyCheck, run_keys_init_encrypted, run_keys_init_recover_existing, run_keys_inspect,
     run_keys_rewrap_encrypted, run_keys_rotate_gen_init_encrypted,
 };
 use myctx_config::stores;
@@ -272,8 +272,11 @@ pub async fn cmd_keys(args: KeysArgs) -> Result<()> {
                 &stores::maintenance(&bundle)?,
                 target_gen,
                 &decrypt_identities,
-                verify_identities.as_ref(),
-                rewrap_args.skip_roundtrip_check,
+                match &verify_identities {
+                    Some(identities) => NewKeyCheck::Only(identities),
+                    None if rewrap_args.skip_roundtrip_check => NewKeyCheck::Skip,
+                    None => NewKeyCheck::SameIdentities,
+                },
             )
             .await?;
             drop((decrypt_identities, verify_identities));

@@ -8,8 +8,8 @@ use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use jiff::Timestamp;
 use myctx_age_keys::{AgeIdentities, AgeRecipient, AgeRecipientError};
 use myctx_secret::{KeyLengthError, SecretKey, SecretText};
-use myctx_types::blob::MAX_STORE_RECIPIENTS;
-use myctx_types::{GenerationCommitment, GenerationCommitmentError, StoreId};
+use myctx_types::blob::{BlobError, MAX_STORE_RECIPIENTS};
+use myctx_types::{GenerationCommitment, GenerationCommitmentError, StoreId, StoreName};
 use nutype::nutype;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -375,5 +375,28 @@ impl StoreKeyRuntime {
     /// Look up the verified KEK for `gen_id`, returning `None` if `gen_id` is not in the allowlist.
     pub fn gen_kek(&self, gen_id: u32) -> Option<&Arc<GenerationKey>> {
         self.gen_keks.get(&gen_id)
+    }
+
+    /// The key for a new file: that of `gen_id`, or the active one. Refused in a read-only store.
+    pub fn key_for_writing(
+        &self,
+        store_name: &StoreName,
+        policy: RecipientPolicy,
+        gen_id: Option<u32>,
+    ) -> Result<(u32, Arc<GenerationKey>), BlobError> {
+        if policy == RecipientPolicy::LegacyReadOnly {
+            return Err(BlobError::Forbidden(format!(
+                "Encrypted store {store_name:?} is legacy-read-only and cannot accept writes."
+            )));
+        }
+        let Some(gen_id) = gen_id else {
+            return Ok(self.active_gen_kek());
+        };
+        let gen_kek = self.gen_kek(gen_id).ok_or_else(|| {
+            BlobError::BadRequest(format!(
+                "Generation {gen_id} is not loaded in encrypted store {store_name:?}."
+            ))
+        })?;
+        Ok((gen_id, Arc::clone(gen_kek)))
     }
 }

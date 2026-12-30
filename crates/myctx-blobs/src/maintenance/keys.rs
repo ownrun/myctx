@@ -4,7 +4,6 @@ use anyhow::{Context, Result};
 use myctx_age_keys::AgeIdentities;
 use myctx_types::{GenerationCommitment, StoreId, StoreName};
 use serde::Serialize;
-use sha2::{Digest as _, Sha256};
 
 use crate::crypto::{
     GenKekEnvelope, decrypt_gen_kek_envelope, decrypt_gen_kek_envelope_bootstrap,
@@ -17,6 +16,7 @@ use crate::local_encrypted_store::{
 };
 use crate::options::{
     EncryptedStoreOptions, KeyLocation, KeySetupOptions, MaintenanceOptions, RecipientPolicy,
+    S3Connection, S3Credentials,
 };
 use crate::s3::S3Client;
 use crate::safe_fs::validate_pre_create_local_store_dirfd_overlaps;
@@ -35,18 +35,20 @@ fn open_key_envelope_backend_for_maintenance(
             Ok(Box::new(backend))
         }
         EncryptedStoreOptions::S3 { store, credentials } => {
-            let client = S3Client::new(&store.connection, credentials).with_context(|| {
-                format!(
-                    "failed initializing S3 client for store {:?}",
-                    bundle.store_name
-                )
-            })?;
-            Ok(Box::new(S3KeyEnvelopeBackend::new(
-                client,
-                store.connection.clone(),
-            )))
+            let backend = open_s3_key_files(&bundle.store_name, &store.connection, credentials)?;
+            Ok(Box::new(backend))
         }
     }
+}
+
+fn open_s3_key_files(
+    store_name: &StoreName,
+    connection: &S3Connection,
+    credentials: &S3Credentials,
+) -> Result<S3KeyEnvelopeBackend> {
+    let client = S3Client::new(connection, credentials)
+        .with_context(|| format!("failed initializing S3 client for store {store_name:?}"))?;
+    Ok(S3KeyEnvelopeBackend::new(client, connection.clone()))
 }
 
 /// Refuses to make a store inside another one, or around it.
@@ -138,7 +140,7 @@ pub async fn run_keys_init_encrypted(
     let (object_key, etag) = match &bundle.location {
         KeyLocation::Local { blob_dir } => {
             refuse_overlap(bundle, blob_dir)?;
-            let _marker = init_local_encrypted_store(
+            let (location, version) = init_local_encrypted_store(
                 blob_dir,
                 &bundle.store_name,
                 store_id,
@@ -146,26 +148,14 @@ pub async fn run_keys_init_encrypted(
                 &bundle.local_roots,
             )
             .await?;
-            let location = blob_dir
-                .join("keys")
-                .join(format!("gen-{gen_id}.age"))
-                .display()
-                .to_string();
-            let sha_hex = hex::encode(Sha256::digest(&ciphertext));
-            (location, sha_hex)
+            (location, version.as_str().to_string())
         }
         KeyLocation::S3 {
             connection,
             credentials,
         } => {
-            let client = S3Client::new(connection, credentials).with_context(|| {
-                format!(
-                    "failed initializing S3 client for store {:?}",
-                    bundle.store_name
-                )
-            })?;
             let key = connection.gen_key_object_key(gen_id);
-            let backend = S3KeyEnvelopeBackend::new(client, (**connection).clone());
+            let backend = open_s3_key_files(&bundle.store_name, connection, credentials)?;
             let ver = backend
                 .create_envelope_exclusive(gen_id, &ciphertext)
                 .await
@@ -266,18 +256,13 @@ pub async fn run_keys_inspect(
     let outcome = match &bundle.location {
         KeyLocation::Local { blob_dir } => {
             let res = inspect_local_encrypted_store(blob_dir, gen_id, identities).await?;
-            let location = blob_dir
-                .join("keys")
-                .join(format!("gen-{gen_id}.age"))
-                .display()
-                .to_string();
             KeysInspectOutcome {
                 store_name: bundle.store_name.clone(),
                 store_id: res.envelope.store_id,
                 gen_id: res.envelope.gen_id,
                 min_next_gen: res.envelope.gen_id.saturating_add(1),
                 commitment: res.commitment,
-                envelope_location: location,
+                envelope_location: res.location,
                 marker_initial_store_name: res.marker.map(|m| m.initial_store_name),
             }
         }
@@ -285,13 +270,7 @@ pub async fn run_keys_inspect(
             connection,
             credentials,
         } => {
-            let client = S3Client::new(connection, credentials).with_context(|| {
-                format!(
-                    "failed initializing S3 client for store {:?}",
-                    bundle.store_name
-                )
-            })?;
-            let backend = S3KeyEnvelopeBackend::new(client, (**connection).clone());
+            let backend = open_s3_key_files(&bundle.store_name, connection, credentials)?;
             let versioned = backend.read_envelope(gen_id).await?;
             let (envelope, kek, commitment) =
                 decrypt_gen_kek_envelope_bootstrap(&versioned.bytes, identities, Some(gen_id))
@@ -335,23 +314,25 @@ pub struct KeysRewrapOutcome {
     pub rewrapped: Vec<RewrappedGenSummary>,
 }
 
+/// Which private keys must open a new key file before it replaces the old one.
+pub enum NewKeyCheck<'a> {
+    /// Those that opened the old one.
+    SameIdentities,
+    Only(&'a AgeIdentities),
+    Skip,
+}
+
 /// Re-wrap one (`Some(gen_id)`) or all (`None`) configured generations in any encrypted store
 /// (`LocalEncrypted` or `S3Encrypted`) to the store's current PQ `recipients`, using strict CAS
 /// (`If-Match` on S3; a temp file that only one command can create + SHA-256 CAS + atomic `renameat` on local).
 ///
-/// - `decrypt_identities` only open the present envelopes.
-/// - `verify_identities` (mutually exclusive with `skip_roundtrip_check`) must open each new envelope on their own
-///   before it is committed. Without them, `decrypt_identities` must open it.
+/// `decrypt_identities` open the present envelopes.
 pub async fn run_keys_rewrap_encrypted(
     bundle: &MaintenanceOptions,
     target_gen: Option<u32>,
     decrypt_identities: &AgeIdentities,
-    verify_identities: Option<&AgeIdentities>,
-    skip_roundtrip_check: bool,
+    check: NewKeyCheck<'_>,
 ) -> Result<KeysRewrapOutcome> {
-    if skip_roundtrip_check && verify_identities.is_some() {
-        anyhow::bail!("--verify-identity cannot be combined with --skip-roundtrip-check");
-    }
     if bundle.store.encryption().recipient_policy != RecipientPolicy::PqRequired {
         anyhow::bail!(
             "store {:?} has recipient_policy = \"legacy-read-only\" and cannot be rewrapped (migrate off legacy generations via rotate-gen)",
@@ -421,39 +402,27 @@ pub async fn run_keys_rewrap_encrypted(
         drop(new_env);
         drop(kek);
 
-        if !skip_roundtrip_check {
-            if let Some(verify_only) = verify_identities {
-                let verified_kek = decrypt_gen_kek_envelope(
-                    &new_ct,
-                    verify_only,
-                    store_id,
-                    g.id,
-                    &g.commitment,
-                )
-                .with_context(|| {
-                    format!(
-                        "independent --verify-identity check failed for rewrapped generation {}: \
-                         --verify-identity cannot decrypt the newly re-encrypted envelope on its own",
-                        g.id
-                    )
-                })?;
-                drop(verified_kek);
-            } else {
-                let verified_kek = decrypt_gen_kek_envelope(
-                    &new_ct,
-                    decrypt_identities,
-                    store_id,
-                    g.id,
-                    &g.commitment,
-                )
-                .with_context(|| {
-                    format!(
-                        "round-trip verification failed for rewrapped generation {}: loaded identities cannot decrypt the new recipients (pass --verify-identity <new_key>, include the new identity alongside the old one, or pass --skip-roundtrip-check)",
-                        g.id
-                    )
-                })?;
-                drop(verified_kek);
-            }
+        let must_open = match check {
+            NewKeyCheck::SameIdentities => Some((
+                decrypt_identities,
+                format!(
+                    "round-trip verification failed for rewrapped generation {}: loaded identities cannot decrypt the new recipients (pass --verify-identity <new_key>, include the new identity alongside the old one, or pass --skip-roundtrip-check)",
+                    g.id
+                ),
+            )),
+            NewKeyCheck::Only(identities) => Some((
+                identities,
+                format!(
+                    "independent --verify-identity check failed for rewrapped generation {}: \
+                     --verify-identity cannot decrypt the newly re-encrypted envelope on its own",
+                    g.id
+                ),
+            )),
+            NewKeyCheck::Skip => None,
+        };
+        if let Some((identities, failed)) = must_open {
+            decrypt_gen_kek_envelope(&new_ct, identities, store_id, g.id, &g.commitment)
+                .context(failed)?;
         }
 
         let envelope_bytes = new_ct.len();

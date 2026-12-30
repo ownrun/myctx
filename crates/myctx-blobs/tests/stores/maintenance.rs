@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use myctx_age_keys::{AgeIdentities, AgeRecipient, ClassicalKeys};
 use myctx_blobs::maintenance::{
-    RecoverBlobFromStoreOptions, RecoverBlobOfflineOptions, run_keys_init_encrypted,
+    NewKeyCheck, RecoverBlobFromStoreOptions, RecoverBlobOfflineOptions, run_keys_init_encrypted,
     run_keys_init_recover_existing, run_keys_inspect, run_keys_rewrap_encrypted,
     run_keys_rotate_gen_init_encrypted, run_recover_blob_from_store, run_recover_blob_offline,
 };
@@ -317,13 +317,9 @@ async fn keys_rewrap_roundtrip_check_blocks_wrong_recipient_and_escape_hatch_all
         .get_raw_object("prod/keys/gen-1.age")
         .context("missing gen-1.age")?;
     assert_refused(
-        run_keys_rewrap_encrypted(&cli_bundle, None, &parsed_id1, None, false).await,
+        run_keys_rewrap_encrypted(&cli_bundle, None, &parsed_id1, NewKeyCheck::SameIdentities)
+            .await,
         "round-trip verification failed",
-    );
-    let verify = Some(&parsed_unrelated);
-    assert_refused(
-        run_keys_rewrap_encrypted(&cli_bundle, None, &parsed_id1, verify, true).await,
-        "cannot be combined",
     );
     assert_eq!(
         mock.get_raw_object("prod/keys/gen-1.age").as_deref(),
@@ -332,7 +328,7 @@ async fn keys_rewrap_roundtrip_check_blocks_wrong_recipient_and_escape_hatch_all
     );
 
     // With `--skip-roundtrip-check` escape hatch, rewrap succeeds and `id_unrelated` can open it.
-    let out = run_keys_rewrap_encrypted(&cli_bundle, None, &parsed_id1, None, true).await?;
+    let out = run_keys_rewrap_encrypted(&cli_bundle, None, &parsed_id1, NewKeyCheck::Skip).await?;
     assert_eq!(out.rewrapped.len(), 1);
     let inspected = run_keys_inspect(&pinned_boot, 1, &parsed_unrelated).await?;
     assert_eq!(inspected.commitment, init.commitment);
@@ -367,7 +363,7 @@ async fn the_keys_of_a_read_only_store_are_never_written() -> Result<()> {
         "\"legacy-read-only\" and cannot be initialized",
     );
     assert_refused(
-        run_keys_rewrap_encrypted(&options, None, &identities, None, false).await,
+        run_keys_rewrap_encrypted(&options, None, &identities, NewKeyCheck::SameIdentities).await,
         "\"legacy-read-only\" and cannot be rewrapped",
     );
     assert_refused(
@@ -610,7 +606,13 @@ async fn local_encrypted_keys_rewrap_verify_identity_and_rotate_gen_init() -> Re
     let g1_before = fs::read(fx.root.join("keys/gen-1.age"))?;
     let verify = parsed(&id_unrelated)?;
     assert_refused(
-        run_keys_rewrap_encrypted(&staged_bundle, None, &fx.identities, Some(&verify), false).await,
+        run_keys_rewrap_encrypted(
+            &staged_bundle,
+            None,
+            &fx.identities,
+            NewKeyCheck::Only(&verify),
+        )
+        .await,
         "--verify-identity check failed",
     );
     assert_eq!(
@@ -624,8 +626,7 @@ async fn local_encrypted_keys_rewrap_verify_identity_and_rotate_gen_init() -> Re
         &staged_bundle,
         None,
         &fx.identities,
-        Some(&parsed_id2),
-        false,
+        NewKeyCheck::Only(&parsed_id2),
     )
     .await?;
     assert_eq!(out_step1.rewrapped.len(), 2);
@@ -642,8 +643,7 @@ async fn local_encrypted_keys_rewrap_verify_identity_and_rotate_gen_init() -> Re
         &step2_bundle,
         None,
         &fx.identities,
-        Some(&parsed_id2),
-        false,
+        NewKeyCheck::Only(&parsed_id2),
     )
     .await?;
     assert_eq!(out_step2.rewrapped.len(), 2);
@@ -848,7 +848,8 @@ async fn auto_fallback_on_501_supports_b2_lifecycle_with_head_guards() -> Result
             .into(),
         ClassicalKeys::Refused,
     )?;
-    let rewrap = run_keys_rewrap_encrypted(&bundle, None, &both, None, false).await?;
+    let rewrap =
+        run_keys_rewrap_encrypted(&bundle, None, &both, NewKeyCheck::SameIdentities).await?;
     assert_eq!(rewrap.rewrapped.len(), 1);
     assert_ne!(rewrap.rewrapped[0].old_etag, rewrap.rewrapped[0].new_etag);
 

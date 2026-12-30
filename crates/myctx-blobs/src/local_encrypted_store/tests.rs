@@ -1,5 +1,6 @@
 use std::fs;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
+use std::path::Path;
 
 use anyhow::{Context as _, Result};
 use myctx_age_keys::{AgeIdentities, AgeRecipient, ClassicalKeys};
@@ -177,7 +178,7 @@ async fn init_and_recover_enforce_post_open_stage2_overlap_checks() -> Result<()
 
     // 3. Disjoint newly created and existing targets succeed with sibling roots passed.
     let disjoint_new = base.join("disjoint_new");
-    let m1 = init_local_encrypted_store(
+    let (location, _) = init_local_encrypted_store(
         &disjoint_new,
         &enc_name,
         store_id,
@@ -185,12 +186,13 @@ async fn init_and_recover_enforce_post_open_stage2_overlap_checks() -> Result<()
         &[(sib_name.clone(), sibling_root.clone())],
     )
     .await?;
-    assert_eq!(m1.store_id, store_id);
+    assert_eq!(fs::read(&location)?, env_ct);
+    assert!(Path::new(&location).starts_with(&disjoint_new));
 
     let disjoint_existing = base.join("disjoint_existing");
     fs::create_dir_all(&disjoint_existing)?;
     fs::set_permissions(&disjoint_existing, fs::Permissions::from_mode(0o755))?;
-    let m2 = init_local_encrypted_store(
+    let (location, _) = init_local_encrypted_store(
         &disjoint_existing,
         &enc_name,
         store_id,
@@ -198,7 +200,7 @@ async fn init_and_recover_enforce_post_open_stage2_overlap_checks() -> Result<()
         &[(sib_name.clone(), sibling_root.clone())],
     )
     .await?;
-    assert_eq!(m2.store_id, store_id);
+    assert!(Path::new(&location).starts_with(&disjoint_existing));
     assert_eq!(
         fs::metadata(&disjoint_existing)?.permissions().mode() & 0o777,
         0o700

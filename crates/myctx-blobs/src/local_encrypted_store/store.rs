@@ -13,8 +13,8 @@ use super::envelopes::LocalKeyEnvelopeBackend;
 use super::gc::delete_local_encrypted_blob_sync;
 use super::marker::{LocalStoreMarker, read_and_validate_marker};
 use crate::blob_store::{BlobRangeStream, BlobStore};
-use crate::crypto::{AuthenticatedLcb2Footer, GenerationKey, StoreKeyRuntime, plan_lcb2_range};
-use crate::encrypted_store::{OpenStoreError, extract_encrypted_blob_id, resolve_write_gen_kek};
+use crate::crypto::{AuthenticatedLcb2Footer, StoreKeyRuntime, plan_lcb2_range};
+use crate::encrypted_store::OpenStoreError;
 use crate::layout::{LocalStoreError, check_local_encrypted_no_cas_artifacts};
 use crate::lcb2_codec::{
     VerifiedBlobReport, build_lcb2_decrypt_stream, decrypt_small_lcb2_to_range_stream,
@@ -154,10 +154,6 @@ impl LocalEncryptedBlobStore {
         Ok(())
     }
 
-    fn extract_blob_id(&self, blob_ref: &BlobRef) -> Result<BlobId, BlobError> {
-        extract_encrypted_blob_id(&self.store_name, blob_ref)
-    }
-
     /// Encrypt and publish a stream explicitly under `target_gen_id`, allocating a fresh UUIDv7
     /// `BlobId` and fresh 32-byte OS CSPRNG `per_blob_dek`.
     pub async fn put_with_gen(
@@ -166,23 +162,22 @@ impl LocalEncryptedBlobStore {
         max_bytes: u64,
         target_gen_id: u32,
     ) -> Result<BlobPutResult, BlobError> {
-        let (gen_id, gen_kek) = resolve_write_gen_kek(
-            &self.store_name,
-            self.options.encryption.recipient_policy,
-            &self.runtime,
-            Some(target_gen_id),
-        )?;
-        self.put_with_resolved_gen(reader, max_bytes, gen_id, gen_kek)
+        self.put_in_generation(reader, max_bytes, Some(target_gen_id))
             .await
     }
 
-    async fn put_with_resolved_gen(
+    /// `gen_id` is `None` for the active generation.
+    async fn put_in_generation(
         &self,
         reader: Pin<Box<dyn AsyncRead + Send>>,
         max_bytes: u64,
-        gen_id: u32,
-        gen_kek: Arc<GenerationKey>,
+        gen_id: Option<u32>,
     ) -> Result<BlobPutResult, BlobError> {
+        let (gen_id, gen_kek) = self.runtime.key_for_writing(
+            &self.store_name,
+            self.options.encryption.recipient_policy,
+            gen_id,
+        )?;
         let store_id = self.runtime.store_id();
         let blob_id = BlobId::now_v7();
         let blob_name = blob_id.to_string();
@@ -400,16 +395,7 @@ impl BlobStore for LocalEncryptedBlobStore {
         reader: Pin<Box<dyn AsyncRead + Send>>,
         max_bytes: u64,
     ) -> BoxFuture<'_, Result<BlobPutResult, BlobError>> {
-        Box::pin(async move {
-            let (gen_id, gen_kek) = resolve_write_gen_kek(
-                &self.store_name,
-                self.options.encryption.recipient_policy,
-                &self.runtime,
-                None,
-            )?;
-            self.put_with_resolved_gen(reader, max_bytes, gen_id, gen_kek)
-                .await
-        })
+        Box::pin(self.put_in_generation(reader, max_bytes, None))
     }
 
     fn open_range(
@@ -423,7 +409,7 @@ impl BlobStore for LocalEncryptedBlobStore {
         let blob_ref = blob_ref.clone();
         let expected_sha256 = expected_sha256.map(str::to_string);
         Box::pin(async move {
-            let blob_id = self.extract_blob_id(&blob_ref)?;
+            let blob_id = blob_ref.blob_id_in(&self.store_name)?;
             let (std_file, footer, total_ct_len) = self
                 .open_pinned_blob_and_footer(
                     blob_id,
@@ -487,7 +473,7 @@ impl BlobStore for LocalEncryptedBlobStore {
     fn size(&self, blob_ref: &BlobRef) -> BoxFuture<'_, Result<Option<u64>, BlobError>> {
         let blob_ref = blob_ref.clone();
         Box::pin(async move {
-            let blob_id = self.extract_blob_id(&blob_ref)?;
+            let blob_id = blob_ref.blob_id_in(&self.store_name)?;
             match self.open_pinned_blob_and_footer(blob_id, None, None).await {
                 Ok((_, footer, _)) => Ok(Some(footer.header.plaintext_len)),
                 Err(BlobError::NotFound(_)) => Ok(None),
@@ -499,7 +485,7 @@ impl BlobStore for LocalEncryptedBlobStore {
     fn delete(&self, blob_ref: &BlobRef) -> BoxFuture<'_, Result<bool, BlobError>> {
         let blob_ref = blob_ref.clone();
         Box::pin(async move {
-            let blob_id = self.extract_blob_id(&blob_ref)?;
+            let blob_id = blob_ref.blob_id_in(&self.store_name)?;
             let blobs_dir = self.blobs_dir.clone();
             tokio::task::spawn_blocking(move || {
                 delete_local_encrypted_blob_sync(&blobs_dir, blob_id)

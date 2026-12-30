@@ -11,11 +11,11 @@ use tokio::io::AsyncRead;
 use tokio::task::JoinError;
 
 use crate::blob_store::{BlobRangeStream, BlobStore};
-use crate::crypto::{GenerationKey, KeyFileError, MAX_GEN_ENVELOPE_BYTES, StoreKeyRuntime};
+use crate::crypto::{KeyFileError, MAX_GEN_ENVELOPE_BYTES};
 use crate::layout::LocalStoreError;
 use crate::lcb2_codec::VerifiedBlobReport;
 use crate::local_encrypted_store::LocalEncryptedBlobStore;
-use crate::options::{EncryptedStoreOptions, EncryptionOptions, RecipientPolicy, S3Connection};
+use crate::options::{EncryptedStoreOptions, EncryptionOptions, S3Connection};
 use crate::s3::{PutCondition, S3Client, S3Error};
 use crate::s3_store::S3EncryptedBlobStore;
 use crate::safe_fs::DirError;
@@ -180,48 +180,6 @@ pub(crate) fn classify_gen_envelope_filename(
         } else {
             non_canonical.push(name.to_string());
         }
-    }
-}
-
-/// Extract a validated `BlobId` from a `BlobRef` targeting an encrypted store (`S3Encrypted` or
-/// `LocalEncrypted`), rejecting mismatched store names and legacy `sha256` refs.
-pub(crate) fn extract_encrypted_blob_id(
-    store_name: &StoreName,
-    blob_ref: &BlobRef,
-) -> Result<BlobId, BlobError> {
-    match blob_ref {
-        BlobRef::StoreV1 { store, blob_id } if store == store_name => Ok(*blob_id),
-        BlobRef::StoreV1 { store, .. } => Err(BlobError::BadRequest(format!(
-            "Blob reference belongs to store {store:?}, not {store_name:?}."
-        ))),
-        BlobRef::LocalSha256(_) => Err(BlobError::BadRequest(format!(
-            "Local sha256 blob reference cannot be served by encrypted store {store_name:?}."
-        ))),
-    }
-}
-
-/// Enforce `RecipientPolicy` write eligibility and resolve the target (or active) generation KEK.
-pub(crate) fn resolve_write_gen_kek(
-    store_name: &StoreName,
-    policy: RecipientPolicy,
-    runtime: &StoreKeyRuntime,
-    target_gen_id: Option<u32>,
-) -> Result<(u32, Arc<GenerationKey>), BlobError> {
-    if policy == RecipientPolicy::LegacyReadOnly {
-        return Err(BlobError::Forbidden(format!(
-            "Encrypted store {store_name:?} is legacy-read-only and cannot accept writes."
-        )));
-    }
-    match target_gen_id {
-        Some(gen_id) => {
-            let Some(gen_kek) = runtime.gen_kek(gen_id) else {
-                return Err(BlobError::BadRequest(format!(
-                    "Generation {gen_id} is not loaded in encrypted store {store_name:?}."
-                )));
-            };
-            Ok((gen_id, Arc::clone(gen_kek)))
-        }
-        None => Ok(runtime.active_gen_kek()),
     }
 }
 

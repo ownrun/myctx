@@ -17,6 +17,16 @@ use crate::encrypted_store::EncryptedStore;
 use crate::options::MaintenanceOptions;
 use crate::safe_fs::{SafeDir, SafeEntryGuard, sync_fd};
 
+fn refuse_existing(output_path: &Path) -> Result<()> {
+    if output_path.exists() {
+        anyhow::bail!(
+            "output file {} already exists; refusing to overwrite (remove it or choose a new --output path)",
+            output_path.display()
+        );
+    }
+    Ok(())
+}
+
 /// The recovered file. Only its owner may read it, if the disk knows such rights (exFAT does not). It gets its name
 /// only in [`Self::commit`], never replaces another file, and is removed if anything fails before.
 struct NewOutputFile {
@@ -29,12 +39,7 @@ struct NewOutputFile {
 
 impl NewOutputFile {
     fn create(output_path: &Path) -> Result<Self> {
-        if output_path.exists() {
-            anyhow::bail!(
-                "output file {} already exists; refusing to overwrite (remove it or choose a new --output path)",
-                output_path.display()
-            );
-        }
+        refuse_existing(output_path)?;
         let name = output_path
             .file_name()
             .and_then(|name| name.to_str())
@@ -114,12 +119,7 @@ pub fn run_recover_blob_offline(
     opts: &RecoverBlobOfflineOptions,
     identities: AgeIdentities,
 ) -> Result<RecoveredBlobInfo> {
-    if opts.output_path.exists() {
-        anyhow::bail!(
-            "output file {} already exists; refusing to overwrite (remove it or choose a new --output path)",
-            opts.output_path.display()
-        );
-    }
+    refuse_existing(&opts.output_path)?;
 
     let key_meta = fs::metadata(&opts.key_file)
         .with_context(|| format!("failed to stat key file {}", opts.key_file.display()))?;
@@ -197,12 +197,7 @@ pub async fn run_recover_blob_from_store(
     identities: AgeIdentities,
     opts: &RecoverBlobFromStoreOptions,
 ) -> Result<RecoveredBlobInfo> {
-    if opts.output_path.exists() {
-        anyhow::bail!(
-            "output file {} already exists; refusing to overwrite (remove it or choose a new --output path)",
-            opts.output_path.display()
-        );
-    }
+    refuse_existing(&opts.output_path)?;
 
     let store = EncryptedStore::open(bundle.store_name.clone(), bundle.store.clone(), &identities)
         .await
