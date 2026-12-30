@@ -572,6 +572,7 @@ pub async fn sign_in_rights_for_files(env: &TestServer) -> Result<()> {
             .contents
             .context("contents")?
             .description
+            .context("description")?
             .as_ref()
             .expose(),
         "Bilby salary"
