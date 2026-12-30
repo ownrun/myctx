@@ -1,6 +1,7 @@
 [workspace]
 members = [
   "crates/myctx-age-keys",
+  "crates/myctx-blobs",
   "crates/myctx-email",
   "crates/myctx-markdown",
   "crates/myctx-net-guard",
@@ -15,7 +16,6 @@ members = [
   "server/myctx-access",
   "server/myctx-admin",
   "server/myctx-api-tests",
-  "server/myctx-blobs",
   "server/myctx-caller",
   "server/myctx-config",
   "server/myctx-db",
@@ -90,7 +90,7 @@ myctx-access = { path = "server/myctx-access" }
 myctx-admin = { path = "server/myctx-admin" }
 myctx-age-keys = { path = "crates/myctx-age-keys" }
 myctx-api-tests = { path = "server/myctx-api-tests" }
-myctx-blobs = { path = "server/myctx-blobs" }
+myctx-blobs = { path = "crates/myctx-blobs" }
 myctx-caller = { path = "server/myctx-caller" }
 myctx-config = { path = "server/myctx-config" }
 myctx-console-api = { path = "domain/myctx-console-api" }
