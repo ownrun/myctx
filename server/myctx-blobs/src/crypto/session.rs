@@ -1,14 +1,14 @@
-use anyhow::{Context as _, Result};
-use chacha20poly1305::aead::{Aead, KeyInit, Payload};
+use chacha20poly1305::aead::{self, Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
+use myctx_secret::KeyLengthError;
 use myctx_types::blob::LCB2_MAX_PLAINTEXT_BYTES;
 use myctx_types::{BlobId, StoreId};
 use rand::Rng as _;
 use sha2::Sha256;
-use sha2::digest::common::hazmat::{SerializableState, SerializedState};
+use sha2::digest::common::hazmat::{DeserializeStateError, SerializableState, SerializedState};
 
 use super::envelope::GenerationKey;
-use super::lcb2::{FileKey, LCB2_NONCE_BYTES, LCB2_TAG_BYTES};
+use super::lcb2::{FileKey, LCB2_NONCE_BYTES};
 
 /// 14-byte domain-separated prefix for Phase 2 multipart session DEK AAD (RFC 0006 Section 3.3).
 pub const LCB2_SESSION_DEK_AAD_PREFIX: &[u8; 14] = b"LCB2-UPLOAD-V2";
@@ -31,6 +31,34 @@ pub const SHA256_CHECKPOINT_BYTES: usize = 106;
 // ============================================================================
 // Phase 2: Session DEK Wrapping (72 B) & Versioned Sha256 Checkpoint (106 B)
 // ============================================================================
+
+/// Why the wrapped key of an unfinished upload cannot be made or opened.
+#[derive(Debug, thiserror::Error)]
+pub enum SessionKeyError {
+    #[error("session DEK gen_id must be >= 1")]
+    ZeroGeneration,
+    #[error("session DEK total_size_bytes {0} exceeds LCB2_MAX_PLAINTEXT_BYTES")]
+    TooLong(u64),
+    #[error("XChaCha20-Poly1305 session DEK encryption failed")]
+    Encrypt(#[source] aead::Error),
+    #[error("encrypted session DEK must be exactly {expected} bytes (got {0})", expected = LCB2_WRAPPED_SESSION_DEK_BYTES)]
+    Length(usize),
+    #[error("session DEK authentication failed")]
+    CannotOpen(#[source] aead::Error),
+    #[error(transparent)]
+    KeyLength(#[from] KeyLengthError),
+}
+
+/// Why the saved hash of an unfinished upload cannot go on.
+#[derive(Debug, thiserror::Error)]
+pub enum CheckpointError {
+    #[error("Sha256 checkpoint must be exactly {expected} bytes (got {0})", expected = SHA256_CHECKPOINT_BYTES)]
+    Length(usize),
+    #[error("unsupported Sha256 checkpoint version {0} (expected {expected})", expected = SHA256_CHECKPOINT_VERSION)]
+    Version(u16),
+    #[error("corrupt Sha256 checkpoint state")]
+    State(#[source] DeserializeStateError),
+}
 
 /// Construct the exact 58-byte domain-separated AAD for Phase 2 multipart session DEK wrapping:
 /// `b"LCB2-UPLOAD-V2" || store_id[16] || gen_id_be32 || blob_id[16] || total_size_bytes_be64`.
@@ -59,14 +87,12 @@ pub fn wrap_session_dek_with_nonce(
     blob_id: BlobId,
     total_size_bytes: u64,
     per_blob_dek: &FileKey,
-) -> Result<[u8; LCB2_WRAPPED_SESSION_DEK_BYTES]> {
+) -> Result<[u8; LCB2_WRAPPED_SESSION_DEK_BYTES], SessionKeyError> {
     if gen_id == 0 {
-        anyhow::bail!("session DEK gen_id must be >= 1");
+        return Err(SessionKeyError::ZeroGeneration);
     }
     if total_size_bytes > LCB2_MAX_PLAINTEXT_BYTES {
-        anyhow::bail!(
-            "session DEK total_size_bytes {total_size_bytes} exceeds LCB2_MAX_PLAINTEXT_BYTES"
-        );
+        return Err(SessionKeyError::TooLong(total_size_bytes));
     }
 
     let aad = build_session_dek_aad(store_id, gen_id, blob_id, total_size_bytes);
@@ -80,13 +106,7 @@ pub fn wrap_session_dek_with_nonce(
                 aad: aad.as_slice(),
             },
         )
-        .context("XChaCha20-Poly1305 session DEK encryption failed")?;
-    if wrapped.len() != 32 + LCB2_TAG_BYTES {
-        anyhow::bail!(
-            "unexpected wrapped session DEK length {} (expected 48)",
-            wrapped.len()
-        );
-    }
+        .map_err(SessionKeyError::Encrypt)?;
 
     let mut out = [0u8; LCB2_WRAPPED_SESSION_DEK_BYTES];
     out[0..LCB2_NONCE_BYTES].copy_from_slice(nonce);
@@ -103,7 +123,7 @@ pub fn wrap_session_dek(
     blob_id: BlobId,
     total_size_bytes: u64,
     per_blob_dek: &FileKey,
-) -> Result<[u8; LCB2_WRAPPED_SESSION_DEK_BYTES]> {
+) -> Result<[u8; LCB2_WRAPPED_SESSION_DEK_BYTES], SessionKeyError> {
     let mut nonce = [0u8; LCB2_NONCE_BYTES];
     rand::rng().fill_bytes(&mut nonce);
     wrap_session_dek_with_nonce(
@@ -126,30 +146,26 @@ pub fn unwrap_session_dek(
     blob_id: BlobId,
     total_size_bytes: u64,
     encrypted_dek: &[u8],
-) -> Result<FileKey> {
+) -> Result<FileKey, SessionKeyError> {
     if gen_id == 0 {
-        anyhow::bail!("session DEK gen_id must be >= 1");
+        return Err(SessionKeyError::ZeroGeneration);
     }
-    if encrypted_dek.len() != LCB2_WRAPPED_SESSION_DEK_BYTES {
-        anyhow::bail!(
-            "encrypted session DEK must be exactly {LCB2_WRAPPED_SESSION_DEK_BYTES} bytes (got {})",
-            encrypted_dek.len()
-        );
-    }
+    let (nonce, wrapped_dek) = encrypted_dek
+        .split_first_chunk::<LCB2_NONCE_BYTES>()
+        .filter(|_| encrypted_dek.len() == LCB2_WRAPPED_SESSION_DEK_BYTES)
+        .ok_or(SessionKeyError::Length(encrypted_dek.len()))?;
 
     let aad = build_session_dek_aad(store_id, gen_id, blob_id, total_size_bytes);
     let cipher = XChaCha20Poly1305::new(gen_kek.as_ref().expose().into());
-    let nonce = XNonce::try_from(&encrypted_dek[0..LCB2_NONCE_BYTES])
-        .context("invalid session DEK nonce length")?;
     let dek = cipher
         .decrypt(
-            &nonce,
+            &XNonce::from(*nonce),
             Payload {
-                msg: &encrypted_dek[LCB2_NONCE_BYTES..LCB2_WRAPPED_SESSION_DEK_BYTES],
+                msg: wrapped_dek,
                 aad: aad.as_slice(),
             },
         )
-        .context("session DEK authentication failed")?;
+        .map_err(SessionKeyError::CannotOpen)?;
     Ok(FileKey::new(dek.try_into()?))
 }
 
@@ -167,21 +183,17 @@ pub fn serialize_sha256_checkpoint(hasher: &Sha256) -> [u8; SHA256_CHECKPOINT_BY
 
 /// Restore a `sha2::Sha256` from a 106-byte versioned checkpoint, validating length (`106`),
 /// version (`1`), and internal block-buffer state.
-pub fn deserialize_sha256_checkpoint(bytes: &[u8]) -> Result<Sha256> {
-    if bytes.len() != SHA256_CHECKPOINT_BYTES {
-        anyhow::bail!(
-            "Sha256 checkpoint must be exactly {SHA256_CHECKPOINT_BYTES} bytes (got {})",
-            bytes.len()
-        );
-    }
-    let version = u16::from_be_bytes([bytes[0], bytes[1]]);
+pub fn deserialize_sha256_checkpoint(bytes: &[u8]) -> Result<Sha256, CheckpointError> {
+    let wrong_length = CheckpointError::Length(bytes.len());
+    let Some((version, state)) = bytes.split_first_chunk::<2>() else {
+        return Err(wrong_length);
+    };
+    let Ok(state) = SerializedState::<Sha256>::try_from(state) else {
+        return Err(wrong_length);
+    };
+    let version = u16::from_be_bytes(*version);
     if version != SHA256_CHECKPOINT_VERSION {
-        anyhow::bail!(
-            "unsupported Sha256 checkpoint version {version} (expected {SHA256_CHECKPOINT_VERSION})"
-        );
+        return Err(CheckpointError::Version(version));
     }
-    let serialized = SerializedState::<Sha256>::try_from(&bytes[2..SHA256_CHECKPOINT_BYTES])
-        .context("invalid Sha256 serialized state length")?;
-    <Sha256 as SerializableState>::deserialize(&serialized)
-        .context("corrupt Sha256 checkpoint state")
+    <Sha256 as SerializableState>::deserialize(&state).map_err(CheckpointError::State)
 }

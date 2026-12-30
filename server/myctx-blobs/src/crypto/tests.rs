@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::error::Error as _;
 use std::io::Cursor;
 use std::sync::Arc;
 
@@ -11,9 +12,12 @@ use rstest::rstest;
 use secrecy::ExposeSecret as _;
 use sha2::{Digest, Sha256};
 
-use super::lcb2::{Lcb2FooterHeader, parse_lcb2_footer_header};
-use super::lcb2::{encrypt_lcb2_record_with_nonce, seal_lcb2_footer_with_nonce};
-use super::session::{build_session_dek_aad, wrap_session_dek_with_nonce};
+use super::envelope::KeyFileError;
+use super::lcb2::{
+    Lcb2Error, Lcb2FooterHeader, RangeError, encrypt_lcb2_record_with_nonce,
+    parse_lcb2_footer_header, seal_lcb2_footer_with_nonce,
+};
+use super::session::{SessionKeyError, build_session_dek_aad, wrap_session_dek_with_nonce};
 use super::*;
 use crate::blob_store::encode_hex_lower;
 use crate::options::RecipientPolicy;
@@ -57,7 +61,8 @@ fn generation_key(bytes: [u8; 32]) -> Result<GenerationKey> {
 }
 
 fn make_runtime(store_id: StoreId, gen_id: u32, kek: GenerationKey) -> Result<StoreKeyRuntime> {
-    StoreKeyRuntime::new(store_id, gen_id, HashMap::from([(gen_id, Arc::new(kek))]))
+    let keys = HashMap::from([(gen_id, Arc::new(kek))]);
+    Ok(StoreKeyRuntime::new(store_id, gen_id, keys)?)
 }
 
 #[test]
@@ -132,33 +137,45 @@ fn pq_gen_kek_envelope_roundtrip_and_policy_enforcement() -> Result<()> {
 
     // Wrong commitment rejected
     let wrong_commitment = compute_gen_kek_commitment(store_id, 1, &GenerationKey::generate())?;
-    assert!(decrypt_gen_kek_envelope(&ct, &parsed, store_id, 1, &wrong_commitment).is_err());
+    let open = |store_id, gen_id, commitment| {
+        decrypt_gen_kek_envelope(&ct, &parsed, store_id, gen_id, commitment)
+    };
+    assert!(matches!(
+        open(store_id, 1, &wrong_commitment),
+        Err(KeyFileError::OtherKey { .. })
+    ));
 
     // Wrong store_id or gen_id rejected
-    assert!(decrypt_gen_kek_envelope(&ct, &parsed, StoreId::now_v7(), 1, &commitment).is_err());
-    assert!(decrypt_gen_kek_envelope(&ct, &parsed, store_id, 2, &commitment).is_err());
+    assert!(matches!(
+        open(StoreId::now_v7(), 1, &commitment),
+        Err(KeyFileError::OtherStore { .. })
+    ));
+    assert!(matches!(
+        open(store_id, 2, &commitment),
+        Err(KeyFileError::OtherGeneration {
+            expected: 2,
+            found: 1
+        })
+    ));
 
     // LegacyReadOnly policy is strictly forbidden as writer
-    assert!(
-        encrypt_gen_kek_envelope(
-            &env,
-            std::slice::from_ref(&r1),
-            RecipientPolicy::LegacyReadOnly
-        )
-        .is_err()
-    );
+    let seal =
+        |recipients: &[AgeRecipient], policy| encrypt_gen_kek_envelope(&env, recipients, policy);
+    assert!(matches!(
+        seal(std::slice::from_ref(&r1), RecipientPolicy::LegacyReadOnly),
+        Err(KeyFileError::ReadOnlyStore)
+    ));
 
     // Classical & mixed PQ+classical recipients rejected
     let classical_rec = AgeRecipient::try_new(test_classical_age_recipient(9)?)?;
-    assert!(
-        encrypt_gen_kek_envelope(
-            &env,
-            &[r1, classical_rec.clone()],
-            RecipientPolicy::PqRequired
-        )
-        .is_err()
-    );
-    assert!(encrypt_gen_kek_envelope(&env, &[classical_rec], RecipientPolicy::PqRequired).is_err());
+    [vec![r1, classical_rec.clone()], vec![classical_rec]]
+        .iter()
+        .for_each(|recipients| {
+            assert!(matches!(
+                seal(recipients, RecipientPolicy::PqRequired),
+                Err(KeyFileError::Recipient(_))
+            ));
+        });
 
     let classical_secret = test_encode_bech32("age-secret-key-", &[0x42; 32])?.to_ascii_uppercase();
     assert!(AgeIdentities::parse(&classical_secret, ClassicalKeys::Refused).is_err());
@@ -212,7 +229,14 @@ fn deterministic_lcb2_vector_record_and_footer() -> Result<()> {
     assert_eq!(&footer[4..6], &3u16.to_be_bytes());
     let mut rc1_footer = footer;
     rc1_footer[4..6].copy_from_slice(&2u16.to_be_bytes());
-    assert!(parse_lcb2_footer_header(&rc1_footer).is_err());
+    assert!(matches!(
+        parse_lcb2_footer_header(&rc1_footer),
+        Err(Lcb2Error::Unsupported {
+            field: "version",
+            found: 2,
+            expected: 3
+        })
+    ));
     assert_eq!(footer[6], 20);
     assert_eq!(footer[7], 0);
     assert_eq!(&footer[156..160], b"2BCL");
@@ -415,13 +439,19 @@ fn lcb2_rejects_tampering_reorder_truncation_extension_and_cross_domain() -> Res
     // 1. Bit-flip in record 0 ciphertext
     let mut flipped_rec = ct.clone();
     flipped_rec[40] ^= 0x80;
-    assert!(decrypt_lcb2_bytes(&flipped_rec, &runtime, blob_id, None, None).is_err());
+    assert!(matches!(
+        decrypt_lcb2_bytes(&flipped_rec, &runtime, blob_id, None, None),
+        Err(Lcb2Error::DamagedRecord(_))
+    ));
 
     // 2. Bit-flip in footer
     let mut flipped_footer = ct.clone();
     let len = flipped_footer.len();
     flipped_footer[len - 10] ^= 0x01;
-    assert!(decrypt_lcb2_bytes(&flipped_footer, &runtime, blob_id, None, None).is_err());
+    assert!(matches!(
+        decrypt_lcb2_bytes(&flipped_footer, &runtime, blob_id, None, None),
+        Err(Lcb2Error::DamagedFooter(_))
+    ));
 
     // 3. Reorder record 0 and record 1 (identical length R = 1_048_616)
     let r = LCB2_FULL_RECORD_BYTES as usize;
@@ -430,29 +460,81 @@ fn lcb2_rejects_tampering_reorder_truncation_extension_and_cross_domain() -> Res
     let rec1 = reordered[r..2 * r].to_vec();
     reordered[0..r].copy_from_slice(&rec1);
     reordered[r..2 * r].copy_from_slice(&rec0);
-    assert!(decrypt_lcb2_bytes(&reordered, &runtime, blob_id, None, None).is_err());
+    assert!(matches!(
+        decrypt_lcb2_bytes(&reordered, &runtime, blob_id, None, None),
+        Err(Lcb2Error::DamagedRecord(_))
+    ));
 
     // 4. Truncation (drop 1 byte)
-    assert!(decrypt_lcb2_bytes(&ct[..ct.len() - 1], &runtime, blob_id, None, None).is_err());
+    assert!(matches!(
+        decrypt_lcb2_bytes(&ct[..ct.len() - 1], &runtime, blob_id, None, None),
+        Err(Lcb2Error::Magic)
+    ));
+
+    // A block is missing, and the end of the file is whole
+    let mut shortened = ct.clone();
+    shortened.drain(..LCB2_FULL_RECORD_BYTES as usize);
+    assert!(matches!(
+        decrypt_lcb2_bytes(&shortened, &runtime, blob_id, None, None),
+        Err(Lcb2Error::Length { .. })
+    ));
 
     // 5. Extension (append 1 byte)
     let mut extended = ct.clone();
     extended.push(0x00);
-    assert!(decrypt_lcb2_bytes(&extended, &runtime, blob_id, None, None).is_err());
+    assert!(matches!(
+        decrypt_lcb2_bytes(&extended, &runtime, blob_id, None, None),
+        Err(Lcb2Error::Magic)
+    ));
+
+    // Each mark of the footer is checked
+    [ct.len() - 160, ct.len() - 1].into_iter().for_each(|mark| {
+        let mut damaged = ct.clone();
+        damaged[mark] ^= 0x01;
+        assert!(matches!(
+            decrypt_lcb2_bytes(&damaged, &runtime, blob_id, None, None),
+            Err(Lcb2Error::Magic)
+        ));
+    });
 
     // 6. Cross-blob swap
-    assert!(decrypt_lcb2_bytes(&ct, &runtime, BlobId::now_v7(), None, None).is_err());
+    assert!(matches!(
+        decrypt_lcb2_bytes(&ct, &runtime, BlobId::now_v7(), None, None),
+        Err(Lcb2Error::OtherBlob { .. })
+    ));
 
     // 7. Cross-store swap
     let other_store_rt = make_runtime(StoreId::now_v7(), gen_id, generation_key(gen_kek)?)?;
-    assert!(decrypt_lcb2_bytes(&ct, &other_store_rt, blob_id, None, None).is_err());
+    assert!(matches!(
+        decrypt_lcb2_bytes(&ct, &other_store_rt, blob_id, None, None),
+        Err(Lcb2Error::OtherStore { .. })
+    ));
 
     // 8. Cross-gen (gen 1 revoked / only gen 2 loaded)
     let other_gen_rt = make_runtime(store_id, 2, generation_key(gen_kek)?)?;
-    assert!(decrypt_lcb2_bytes(&ct, &other_gen_rt, blob_id, None, None).is_err());
+    assert!(matches!(
+        decrypt_lcb2_bytes(&ct, &other_gen_rt, blob_id, None, None),
+        Err(Lcb2Error::NoKey { gen_id: 1, .. })
+    ));
 
     // 9. Wrong expected checksum
-    assert!(decrypt_lcb2_bytes(&ct, &runtime, blob_id, None, Some(&"0".repeat(64))).is_err());
+    assert!(matches!(
+        decrypt_lcb2_bytes(&ct, &runtime, blob_id, None, Some(&"0".repeat(64))),
+        Err(Lcb2Error::OtherHash)
+    ));
+    Ok(())
+}
+
+#[rstest]
+#[case::too_short(39)]
+#[case::too_long(1_048_617)]
+fn a_record_of_a_wrong_length_is_refused(#[case] length: usize) -> Result<()> {
+    let stream_key = derive_lcb2_stream_key(&fixed_file_key()?, test_blob_id())?;
+    let aad = build_record_aad(test_store_id(), 1, test_blob_id(), 0, true);
+    assert!(matches!(
+        decrypt_lcb2_record(&stream_key, &aad, &vec![0; length]),
+        Err(Lcb2Error::RecordLength(found)) if found == length
+    ));
     Ok(())
 }
 
@@ -494,7 +576,18 @@ fn lcb2_range_plan_matches_rfc_boundary_table() -> Result<()> {
     assert!(p5.is_full_span);
 
     // Past EOF rejected
-    assert!(plan_lcb2_range(2_500_000, 2_500_000, Some(2_500_099)).is_err());
+    assert!(matches!(
+        plan_lcb2_range(2_500_000, 2_500_000, Some(2_500_099)),
+        Err(RangeError::Start { .. })
+    ));
+    assert!(matches!(
+        plan_lcb2_range(2_500_000, 2, Some(1)),
+        Err(RangeError::End { .. })
+    ));
+    assert!(matches!(
+        plan_lcb2_range(0, 0, Some(0)),
+        Err(RangeError::OfEmpty)
+    ));
     Ok(())
 }
 
@@ -547,109 +640,59 @@ fn session_dek_wrap_unwrap_and_tamper_aad_rejection() -> Result<()> {
     )?;
     assert_ne!(wrapped[0..24], wrapped2[0..24]);
 
-    // Tamper in nonce, ciphertext, and tag all rejected
+    // A changed nonce, ciphertext or tag, another key and each part of the AAD
+    let open = |wrapped: &[u8], kek: &GenerationKey, store_id, gen_id, blob_id, size| {
+        unwrap_session_dek(kek, store_id, gen_id, blob_id, size, wrapped)
+    };
+    let size = total_size_bytes;
     [0usize, 23, 24, 55, 56, 71].into_iter().for_each(|idx| {
         let mut tampered = wrapped;
         tampered[idx] ^= 0x01;
         assert!(
-            unwrap_session_dek(
-                &gen_kek,
-                store_id,
-                gen_id,
-                blob_id,
-                total_size_bytes,
-                &tampered
-            )
-            .is_err(),
+            matches!(
+                open(&tampered, &gen_kek, store_id, gen_id, blob_id, size),
+                Err(SessionKeyError::CannotOpen(_))
+            ),
             "tampered byte at index {idx} must fail"
         );
     });
-
-    // Wrong gen_kek or any AAD component rejected
     let mut wrong_kek = gen_kek_bytes;
     wrong_kek[0] ^= 0xFF;
-    assert!(
-        unwrap_session_dek(
-            &generation_key(wrong_kek)?,
-            store_id,
-            gen_id,
-            blob_id,
-            total_size_bytes,
-            &wrapped
-        )
-        .is_err()
-    );
-    assert!(
-        unwrap_session_dek(
-            &gen_kek,
-            StoreId::now_v7(),
-            gen_id,
-            blob_id,
-            total_size_bytes,
-            &wrapped
-        )
-        .is_err()
-    );
-    assert!(
-        unwrap_session_dek(
-            &gen_kek,
-            store_id,
-            gen_id + 1,
-            blob_id,
-            total_size_bytes,
-            &wrapped
-        )
-        .is_err()
-    );
-    assert!(
-        unwrap_session_dek(
-            &gen_kek,
-            store_id,
-            gen_id,
-            BlobId::now_v7(),
-            total_size_bytes,
-            &wrapped
-        )
-        .is_err()
-    );
-    assert!(
-        unwrap_session_dek(
-            &gen_kek,
-            store_id,
-            gen_id,
-            blob_id,
-            total_size_bytes + 1,
-            &wrapped
-        )
-        .is_err()
-    );
+    let wrong_kek = generation_key(wrong_kek)?;
+    [
+        open(&wrapped, &wrong_kek, store_id, gen_id, blob_id, size),
+        open(&wrapped, &gen_kek, StoreId::now_v7(), gen_id, blob_id, size),
+        open(&wrapped, &gen_kek, store_id, gen_id + 1, blob_id, size),
+        open(&wrapped, &gen_kek, store_id, gen_id, BlobId::now_v7(), size),
+        open(&wrapped, &gen_kek, store_id, gen_id, blob_id, size + 1),
+    ]
+    .into_iter()
+    .enumerate()
+    .for_each(|(case, opened)| {
+        assert!(
+            matches!(opened, Err(SessionKeyError::CannotOpen(_))),
+            "case {case}"
+        );
+    });
 
     // Wrong lengths and gen_id = 0 rejected
-    assert!(
-        unwrap_session_dek(
-            &gen_kek,
-            store_id,
-            gen_id,
-            blob_id,
-            total_size_bytes,
-            &wrapped[..71]
-        )
-        .is_err()
-    );
-    assert!(
-        unwrap_session_dek(&gen_kek, store_id, 0, blob_id, total_size_bytes, &wrapped).is_err()
-    );
-    assert!(
-        wrap_session_dek(
-            &gen_kek,
-            store_id,
-            0,
-            blob_id,
-            total_size_bytes,
-            &per_blob_dek
-        )
-        .is_err()
-    );
+    let longer = [&wrapped[..], &[0]].concat();
+    [&[][..], &wrapped[..71], &longer]
+        .into_iter()
+        .for_each(|bytes| {
+            assert!(matches!(
+                open(bytes, &gen_kek, store_id, gen_id, blob_id, size),
+                Err(SessionKeyError::Length(length)) if length == bytes.len()
+            ));
+        });
+    assert!(matches!(
+        open(&wrapped, &gen_kek, store_id, 0, blob_id, size),
+        Err(SessionKeyError::ZeroGeneration)
+    ));
+    assert!(matches!(
+        wrap_session_dek(&gen_kek, store_id, 0, blob_id, size, &per_blob_dek),
+        Err(SessionKeyError::ZeroGeneration)
+    ));
     Ok(())
 }
 
@@ -753,25 +796,43 @@ fn sha256_checkpoint_rejects_invalid_length_version_and_corrupt_state() {
     let valid = serialize_sha256_checkpoint(&hasher);
 
     // Wrong lengths
-    assert!(deserialize_sha256_checkpoint(&[]).is_err());
-    assert!(deserialize_sha256_checkpoint(&valid[..105]).is_err());
+    assert!(matches!(
+        deserialize_sha256_checkpoint(&[]),
+        Err(CheckpointError::Length(0))
+    ));
+    assert!(matches!(
+        deserialize_sha256_checkpoint(&valid[..105]),
+        Err(CheckpointError::Length(105))
+    ));
     let mut too_long = valid.to_vec();
     too_long.push(0);
-    assert!(deserialize_sha256_checkpoint(&too_long).is_err());
+    assert!(matches!(
+        deserialize_sha256_checkpoint(&too_long),
+        Err(CheckpointError::Length(107))
+    ));
 
     // Wrong versions
     let mut v0 = valid;
     v0[0..2].copy_from_slice(&0u16.to_be_bytes());
-    assert!(deserialize_sha256_checkpoint(&v0).is_err());
+    assert!(matches!(
+        deserialize_sha256_checkpoint(&v0),
+        Err(CheckpointError::Version(0))
+    ));
 
     let mut v2 = valid;
     v2[0..2].copy_from_slice(&2u16.to_be_bytes());
-    assert!(deserialize_sha256_checkpoint(&v2).is_err());
+    assert!(matches!(
+        deserialize_sha256_checkpoint(&v2),
+        Err(CheckpointError::Version(2))
+    ));
 
     // Corrupt buffer position byte (last byte of 104-byte state >= 64)
     let mut corrupt = valid;
     corrupt[105] = 0xFF;
-    assert!(deserialize_sha256_checkpoint(&corrupt).is_err());
+    assert!(matches!(
+        deserialize_sha256_checkpoint(&corrupt),
+        Err(CheckpointError::State(_))
+    ));
 }
 
 /// Its key has each kind of character that Base64 has.
@@ -791,5 +852,44 @@ fn the_envelope_of_a_generation_key_keeps_its_text() -> Result<()> {
         "{shown}"
     );
     assert_eq!(serde_json::to_string(&read)?, text);
+    Ok(())
+}
+
+/// The libraries for JSON and Base64 repeat their input in an error.
+#[test]
+fn an_error_about_a_damaged_key_does_not_show_it() -> Result<()> {
+    let identity = age::pq::Identity::generate();
+    let identities =
+        AgeIdentities::parse(identity.to_string().expose_secret(), ClassicalKeys::Refused)?;
+    let store_id = test_store_id();
+    let key = "AxQlNkdYaXqLnK2+z+DxAhMkNUZXaHmKm6y9zt/wARI=";
+    let algorithm = "lcb2-xchacha20poly1305-v1";
+    let contents = |version: &str, algorithm: &str, key: &str| {
+        format!(
+            r#"{{"version":{version},"store_id":"{store_id}","gen_id":1,"algorithm":"{algorithm}","created_at":"2026-12-10T09:00:00Z","kek_b64":"{key}"}}"#
+        )
+    };
+    let open = |contents: String| -> Result<_> {
+        let file = age::encrypt(&identity.to_public(), contents.as_bytes())?;
+        Ok(decrypt_gen_kek_envelope_bootstrap(&file, &identities, None))
+    };
+    assert!(open(contents("3", algorithm, key))?.is_ok());
+    let in_wrong_place = open(contents(&format!("\"{key}\""), algorithm, key))?;
+    assert!(matches!(in_wrong_place, Err(KeyFileError::Json)));
+    let as_algorithm = open(contents("3", key, key))?;
+    assert!(matches!(as_algorithm, Err(KeyFileError::Algorithm)));
+    let not_base64 = open(contents("3", algorithm, &key.replace('+', "!")))?;
+    assert!(matches!(not_base64, Err(KeyFileError::Key)));
+    let too_short = open(contents("3", algorithm, &key[4..]))?;
+    assert!(matches!(too_short, Err(KeyFileError::KeyLength(_))));
+    [in_wrong_place, as_algorithm, not_base64, too_short]
+        .into_iter()
+        .filter_map(Result::err)
+        .for_each(|err| {
+            // The causes from JSON and Base64 can show single characters of the key.
+            assert!(err.source().is_none(), "{err:?}");
+            let shown = format!("{err:?}") + &format!("{:#}", anyhow::Error::from(err));
+            assert!(!shown.contains(&key[4..12]), "{shown}");
+        });
     Ok(())
 }

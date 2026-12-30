@@ -18,6 +18,7 @@ use myctx_types::{BlobId, GenerationCommitment, Sha256Hex, StoreId};
 use sha2::{Digest as _, Sha256};
 
 use crate::blob_store::encode_hex_lower;
+pub use crate::crypto::CheckpointError;
 use crate::crypto::{
     FileKey, GenerationKey, SHA256_CHECKPOINT_BYTES, build_record_aad, compute_gen_kek_commitment,
     derive_lcb2_stream_key, deserialize_sha256_checkpoint, encrypt_lcb2_record, open_lcb2_footer,
@@ -206,7 +207,8 @@ impl S3EncryptedBlobStore {
             blob_id,
             framing.total_size_bytes,
             &FileKey::generate(),
-        )?;
+        )
+        .map_err(anyhow::Error::from)?;
 
         Ok(SavedUpload {
             store_id,
@@ -344,7 +346,7 @@ pub enum StorePartError<E> {
         expected: u64,
     },
     #[error("corrupt sha256_checkpoint: {0}")]
-    CorruptCheckpoint(#[source] anyhow::Error),
+    CorruptCheckpoint(#[source] CheckpointError),
     #[error("{0}")]
     Internal(#[source] anyhow::Error),
     /// S3 stopped reading in the middle of the part, with an error or without one.
@@ -609,6 +611,7 @@ impl UploadPart<'_> {
             total_size_bytes,
             encrypted_dek,
         )
+        .map_err(anyhow::Error::from)
         .and_then(|dek| {
             let key = derive_lcb2_stream_key(&dek, blob_id)?;
             Ok((dek, key))
@@ -680,7 +683,7 @@ impl UploadPart<'_> {
                             hasher.update(&pending);
                             let aad = build_record_aad(store_id, gen_id, blob_id, chunk_idx, false);
                             let rec = encrypt_lcb2_record(&stream_key, &aad, &pending)
-                                .map_err(StorePartError::Internal)?;
+                                .map_err(|err| StorePartError::Internal(err.into()))?;
                             chunk_idx = chunk_idx.checked_add(1).ok_or_else(|| {
                                 StorePartError::Internal(anyhow::anyhow!("LCB2 chunk_idx overflow"))
                             })?;
@@ -789,7 +792,7 @@ impl UploadPart<'_> {
                 Ok(r) => r,
                 Err(e) => {
                     send_stream_error(&tx_ct, std::io::Error::other(e.to_string())).await;
-                    return Err(ProducerError::Failed(StorePartError::Internal(e)));
+                    return Err(ProducerError::Failed(StorePartError::Internal(e.into())));
                 }
             };
             if tx_ct.send(Ok(Bytes::from(final_rec))).await.is_err() {
@@ -810,7 +813,7 @@ impl UploadPart<'_> {
                     Ok(f) => f,
                     Err(e) => {
                         send_stream_error(&tx_ct, std::io::Error::other(e.to_string())).await;
-                        return Err(ProducerError::Failed(StorePartError::Internal(e)));
+                        return Err(ProducerError::Failed(StorePartError::Internal(e.into())));
                     }
                 };
                 if tx_ct
