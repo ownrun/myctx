@@ -13,8 +13,7 @@ use crate::systems::sender_name;
 use crate::ui::{
     DropdownAlign, DropdownMenu, DropdownOption, DropdownSize, DropdownVariant, FlashError,
     FlushRadioRow, Icon, IconName, IconSize, MarkdownBodyView, NotEncryptedHint, QuietCheckbox,
-    SectionHead, format_bytes, format_email_date_ts, format_place, format_relative_past_ts,
-    format_ts_iso,
+    SectionHead, date_text, format_bytes, format_email_date_ts, format_place, format_ts_iso,
 };
 
 #[component]
@@ -188,11 +187,11 @@ pub(super) fn PaperlessPreviewBody(
     is_already_saved: bool,
 ) -> impl IntoView {
     let pl_tags = pl.tags;
-    let pl_created_label = pl
-        .created
-        .map(format_email_date_ts)
-        .or_else(|| hit_date_fallback.map(format_relative_past_ts))
-        .unwrap_or_else(|| "Unknown".to_string());
+    // It is a day and not a moment, so the time zone of the person does not count.
+    let pl_created_label = match pl.created.or(hit_date_fallback) {
+        None => "Unknown".to_string(),
+        day => date_text(day),
+    };
     let pl_plugin = if pl.plugin_name.trim().is_empty() {
         hit_plugin_name
     } else {

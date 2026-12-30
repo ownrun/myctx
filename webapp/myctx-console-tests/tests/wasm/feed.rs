@@ -1726,6 +1726,11 @@ async fn narrow_paperless_feed_reader_uses_single_topbar_2_radio_attachment_mode
         .filter_has_text("Riverview Clinic")
         .wait_for()
         .await?;
+    // The day of the document, without a time of day that would move it in another time zone.
+    page.locator(".feed-kv-val")
+        .filter_has_text("2026-12-21 \u{00B7} Home Paperless")
+        .wait_for()
+        .await?;
     assert_eq!(page.locator("header.mobile-topbar").count().await?, 0);
     assert_eq!(page.locator("header.canvas-topbar").count().await?, 1);
     assert!(page.locator(".mobile-triage-dock").is_visible().await?);

@@ -51,9 +51,9 @@ impl Server {
         query: &[(&str, String)],
     ) -> Result<Vec<u8>, PluginError> {
         self.json(path, query).await.map_err(|error| match error {
-            PluginError::NotFound => PluginError::Invalid(
-                "There is no Paperless-ngx at this URL. Check the URL in Settings.".to_owned(),
-            ),
+            PluginError::NotFound => PluginError::Invalid(format!(
+                "Paperless-ngx was not found: `api/{path}` is missing below this URL. Check the URL in Settings."
+            )),
             error => error,
         })
     }
@@ -68,8 +68,8 @@ impl Server {
         read_body(response, MAX_JSON_BYTES, "Paperless JSON response").await
     }
 
-    /// The PDF of a document. The name in its header is no use: old versions damage it, and new ones leave out all letters
-    /// that are not Latin.
+    /// The PDF of a document. It has the name of the original file, and not the one in the header, which old versions of
+    /// Paperless-ngx damage.
     pub async fn pdf(&self, doc_id: PaperlessDocId) -> Result<Vec<u8>, PluginError> {
         let url = self.address.api(&format!("documents/{doc_id}/download/"));
         let response = self.get(url, "application/pdf, */*").await?;

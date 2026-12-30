@@ -786,7 +786,7 @@ mod tests {
     #[tokio::test]
     async fn a_wrong_url_is_not_a_missing_document() -> anyhow::Result<()> {
         let server = connect(|_| (404, Vec::new())).await?;
-        let is_wrong_url = |error: Option<PluginError>| matches!(error, Some(PluginError::Invalid(text)) if text.contains("Check the URL"));
+        let is_wrong_url = |error: Option<PluginError>| matches!(error, Some(PluginError::Invalid(text)) if text.contains("`api/") && text.contains("Check the URL"));
         assert!(is_wrong_url(server.count_and_tags().await.err()));
         assert!(is_wrong_url(server.list(&[], None, FIRST).await.err()));
         assert!(is_wrong_url(server.names("tags", None).await.err()));
