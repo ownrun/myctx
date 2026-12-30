@@ -53,7 +53,8 @@ pub trait BlobStore: Send + Sync {
     /// `expected_sha256` (its recorded checksum) allow encrypted S3 stores to target the exact
     /// 160-byte EOF footer offset and authenticate plaintext length and SHA-256 digest.
     ///
-    /// Reading the whole file checks it against its SHA-256: damaged contents end with an error before the last bytes.
+    /// In the stores of this crate, reading the whole file checks it against its SHA-256: damaged contents end with
+    /// an error before the last bytes.
     fn open_range(
         &self,
         blob_ref: &BlobRef,
