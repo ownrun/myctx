@@ -18,7 +18,7 @@ use tokio_util::io::StreamReader;
 
 use crate::blob_store::BlobRangeStream;
 use crate::crypto::{
-    AuthenticatedLcb2Footer, FileKey, GenerationKey, Lcb2RangePlan, StoreKeyRuntime, StreamKey,
+    AuthenticatedLcb2Footer, FileKey, GenerationKey, Lcb2RangePlan, StoreKeys, StreamKey,
     build_record_aad, decrypt_lcb2_bytes, decrypt_lcb2_record, derive_lcb2_stream_key,
     encrypt_lcb2_record, open_lcb2_footer, plan_lcb2_range, seal_lcb2_footer,
 };
@@ -54,9 +54,9 @@ pub struct Lcb2EncryptedStreamSummary {
 pub struct Lcb2StreamEncryptor {
     store_id: StoreId,
     gen_id: u32,
-    gen_kek: Arc<GenerationKey>,
+    generation_key: Arc<GenerationKey>,
     blob_id: BlobId,
-    per_blob_dek: FileKey,
+    file_key: FileKey,
     stream_key: StreamKey,
     max_bytes: u64,
     plaintext_len: u64,
@@ -67,23 +67,22 @@ pub struct Lcb2StreamEncryptor {
 }
 
 impl Lcb2StreamEncryptor {
-    /// Create a new streaming `LCB2` encryptor with a fresh 32-byte OS CSPRNG `per_blob_dek`.
+    /// Create a new streaming `LCB2` encryptor with a fresh 32-byte OS CSPRNG `file_key`.
     pub fn new(
         store_id: StoreId,
         gen_id: u32,
-        gen_kek: Arc<GenerationKey>,
+        generation_key: Arc<GenerationKey>,
         blob_id: BlobId,
         max_bytes: u64,
     ) -> Result<Self, BlobError> {
-        let per_blob_dek = FileKey::generate();
-        let stream_key =
-            derive_lcb2_stream_key(&per_blob_dek, blob_id).map_err(anyhow::Error::from)?;
+        let file_key = FileKey::generate();
+        let stream_key = derive_lcb2_stream_key(&file_key, blob_id).map_err(anyhow::Error::from)?;
         Ok(Self {
             store_id,
             gen_id,
-            gen_kek,
+            generation_key,
             blob_id,
-            per_blob_dek,
+            file_key,
             stream_key,
             max_bytes,
             plaintext_len: 0,
@@ -190,12 +189,12 @@ impl Lcb2StreamEncryptor {
 
         let plaintext_sha256: [u8; 32] = self.hasher.finalize().into();
         let footer = seal_lcb2_footer(
-            &self.gen_kek,
+            &self.generation_key,
             self.store_id,
             self.gen_id,
             self.blob_id,
             self.plaintext_len,
-            &self.per_blob_dek,
+            &self.file_key,
             &plaintext_sha256,
         )
         .context("LCB2 EOF footer seal failed")?;
@@ -218,7 +217,7 @@ pub async fn encrypt_lcb2_stream_to_writer<R, W>(
     mut writer: W,
     store_id: StoreId,
     gen_id: u32,
-    gen_kek: Arc<GenerationKey>,
+    generation_key: Arc<GenerationKey>,
     blob_id: BlobId,
     max_bytes: u64,
 ) -> Result<Lcb2EncryptedStreamSummary, BlobError>
@@ -226,7 +225,8 @@ where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    let mut encryptor = Lcb2StreamEncryptor::new(store_id, gen_id, gen_kek, blob_id, max_bytes)?;
+    let mut encryptor =
+        Lcb2StreamEncryptor::new(store_id, gen_id, generation_key, blob_id, max_bytes)?;
     let mut read_buf = vec![0u8; STREAM_READ_CHUNK_BYTES];
     let mut ct_buf =
         Vec::with_capacity(LCB2_FULL_RECORD_BYTES as usize + LCB2_FOOTER_BYTES as usize);
@@ -321,7 +321,7 @@ pub async fn build_lcb2_decrypt_stream(
     plan: Lcb2RangePlan,
 ) -> Result<BlobRangeStream, BlobError> {
     let stream_key =
-        derive_lcb2_stream_key(&footer.per_blob_dek, blob_id).map_err(anyhow::Error::from)?;
+        derive_lcb2_stream_key(&footer.file_key, blob_id).map_err(anyhow::Error::from)?;
     let store_id = footer.header.store_id;
     let gen_id = footer.header.gen_id;
 
@@ -495,14 +495,14 @@ pub async fn build_lcb2_decrypt_stream(
 /// plaintext size, and expected SHA-256 against the authenticated header.
 pub(crate) fn open_and_validate_lcb2_footer(
     footer_bytes: &[u8],
-    runtime: &StoreKeyRuntime,
+    keys: &StoreKeys,
     store_name: &StoreName,
     blob_id: BlobId,
     total_ct_len: u64,
     expected_external_size: Option<u64>,
     expected_sha256: Option<&str>,
 ) -> Result<AuthenticatedLcb2Footer, BlobError> {
-    open_lcb2_footer(footer_bytes, runtime, blob_id)
+    open_lcb2_footer(footer_bytes, keys, blob_id)
         .map_err(anyhow::Error::from)
         .and_then(|footer| {
             validate_authenticated_footer(
@@ -521,20 +521,15 @@ pub(crate) fn open_and_validate_lcb2_footer(
 /// full-span [`BlobRangeStream`].
 pub(crate) fn decrypt_small_lcb2_to_range_stream(
     ct: &[u8],
-    runtime: &StoreKeyRuntime,
+    keys: &StoreKeys,
     store_name: &StoreName,
     blob_id: BlobId,
     expected_external_size: Option<u64>,
     expected_sha256: Option<&str>,
 ) -> Result<BlobRangeStream, BlobError> {
-    let (plaintext, footer) = decrypt_lcb2_bytes(
-        ct,
-        runtime,
-        blob_id,
-        expected_external_size,
-        expected_sha256,
-    )
-    .with_context(|| format!("failed checking blob {blob_id} of store {store_name}"))?;
+    let (plaintext, footer) =
+        decrypt_lcb2_bytes(ct, keys, blob_id, expected_external_size, expected_sha256)
+            .with_context(|| format!("failed checking blob {blob_id} of store {store_name}"))?;
     let total_size = footer.header.plaintext_len;
     let end_out = total_size.saturating_sub(1);
     Ok(BlobRangeStream {
@@ -627,21 +622,21 @@ mod tests {
     use crate::crypto::lcb2::Lcb2Error;
     use crate::crypto::lcb2::{decrypt_lcb2_reader_to_writer, encrypt_lcb2_bytes};
 
-    fn make_runtime(
+    fn make_store_keys(
         store_id: StoreId,
         gen_id: u32,
-        kek: &Arc<GenerationKey>,
-    ) -> Result<StoreKeyRuntime> {
-        let keys = HashMap::from([(gen_id, Arc::clone(kek))]);
-        Ok(StoreKeyRuntime::new(store_id, gen_id, keys)?)
+        generation_key: &Arc<GenerationKey>,
+    ) -> Result<StoreKeys> {
+        let keys = HashMap::from([(gen_id, Arc::clone(generation_key))]);
+        Ok(StoreKeys::new(store_id, gen_id, keys)?)
     }
 
     #[tokio::test]
     async fn stream_encryptor_matches_one_shot_format_across_boundaries() -> Result<()> {
         let store_id = StoreId::now_v7();
         let gen_id = 1u32;
-        let kek = Arc::new(GenerationKey::generate());
-        let runtime = make_runtime(store_id, gen_id, &kek)?;
+        let generation_key = Arc::new(GenerationKey::generate());
+        let keys = make_store_keys(store_id, gen_id, &generation_key)?;
 
         let chunk = LCB2_CHUNK_BYTES as usize;
         let sizes = [0usize, 1, 17, chunk - 1, chunk, chunk + 1, chunk * 2 + 123];
@@ -656,7 +651,7 @@ mod tests {
                 &mut ct_stream,
                 store_id,
                 gen_id,
-                Arc::clone(&kek),
+                Arc::clone(&generation_key),
                 blob_id,
                 (size as u64).max(1024),
             )
@@ -672,7 +667,7 @@ mod tests {
             // One-shot decryptor must decrypt streaming output identically
             let (dec_pt, footer) = decrypt_lcb2_bytes(
                 &ct_stream,
-                &runtime,
+                &keys,
                 blob_id,
                 Some(size as u64),
                 Some(&summary.plaintext_sha256_hex),
@@ -682,9 +677,9 @@ mod tests {
 
             // Streaming decryptor must also decrypt one-shot output identically
             let (ct_oneshot, oneshot_sha) =
-                encrypt_lcb2_bytes(&plaintext, store_id, gen_id, &kek, blob_id)?;
+                encrypt_lcb2_bytes(&plaintext, store_id, gen_id, &generation_key, blob_id)?;
             let footer_slice = &ct_oneshot[ct_oneshot.len() - LCB2_FOOTER_BYTES as usize..];
-            let footer2 = open_lcb2_footer(footer_slice, &runtime, blob_id)?;
+            let footer2 = open_lcb2_footer(footer_slice, &keys, blob_id)?;
             let plan = plan_lcb2_range(size as u64, 0, None)?;
             let payload_slice = ct_oneshot[plan.ct_start as usize..=plan.ct_end as usize].to_vec();
             assert_eq!(footer2.plaintext_sha256, oneshot_sha);
@@ -707,16 +702,16 @@ mod tests {
     async fn decrypt_stream_rejects_trailing_junk_and_truncation() -> Result<()> {
         let store_id = StoreId::now_v7();
         let gen_id = 1u32;
-        let kek = Arc::new(GenerationKey::generate());
-        let runtime = make_runtime(store_id, gen_id, &kek)?;
+        let generation_key = Arc::new(GenerationKey::generate());
+        let keys = make_store_keys(store_id, gen_id, &generation_key)?;
         let blob_id = BlobId::now_v7();
         let plaintext = b"hello trailing junk test".to_vec();
-        let (ct, _) = encrypt_lcb2_bytes(&plaintext, store_id, gen_id, &kek, blob_id)?;
+        let (ct, _) = encrypt_lcb2_bytes(&plaintext, store_id, gen_id, &generation_key, blob_id)?;
         let footer_bytes = &ct[ct.len() - LCB2_FOOTER_BYTES as usize..];
         let plan = plan_lcb2_range(plaintext.len() as u64, 0, None)?;
 
         // Trailing extra byte rejected
-        let footer = open_lcb2_footer(footer_bytes, &runtime, blob_id)?;
+        let footer = open_lcb2_footer(footer_bytes, &keys, blob_id)?;
         let mut with_junk = ct[plan.ct_start as usize..=plan.ct_end as usize].to_vec();
         with_junk.push(0xAA);
         let mut stream =
@@ -726,7 +721,7 @@ mod tests {
         assert!(stream.reader.read_to_end(&mut out).await.is_err());
 
         // Truncated record rejected
-        let footer = open_lcb2_footer(footer_bytes, &runtime, blob_id)?;
+        let footer = open_lcb2_footer(footer_bytes, &keys, blob_id)?;
         let truncated = ct[plan.ct_start as usize..plan.ct_end as usize].to_vec();
         let mut stream =
             build_lcb2_decrypt_stream(Box::pin(Cursor::new(truncated)), blob_id, footer, plan)
@@ -746,14 +741,14 @@ mod tests {
         #[case] blocks: usize,
     ) -> Result<()> {
         let store_id = StoreId::now_v7();
-        let kek = Arc::new(GenerationKey::generate());
-        let runtime = make_runtime(store_id, 1, &kek)?;
+        let generation_key = Arc::new(GenerationKey::generate());
+        let keys = make_store_keys(store_id, 1, &generation_key)?;
         let blob_id = BlobId::now_v7();
         let chunk = LCB2_CHUNK_BYTES as usize;
         let plaintext = vec![7u8; 2 * chunk + 17];
-        let (mut ct, _) = encrypt_lcb2_bytes(&plaintext, store_id, 1, &kek, blob_id)?;
+        let (mut ct, _) = encrypt_lcb2_bytes(&plaintext, store_id, 1, &generation_key, blob_id)?;
         let end = ct.len() - LCB2_FOOTER_BYTES as usize;
-        let footer = open_lcb2_footer(&ct[end..], &runtime, blob_id)?;
+        let footer = open_lcb2_footer(&ct[end..], &keys, blob_id)?;
         let plan = plan_lcb2_range(plaintext.len() as u64, 0, None)?;
         ct.truncate(blocks * LCB2_FULL_RECORD_BYTES as usize);
 
@@ -769,19 +764,20 @@ mod tests {
     #[tokio::test]
     async fn contents_with_another_hash_than_the_footer_are_refused() -> Result<()> {
         let store_id = StoreId::now_v7();
-        let kek = Arc::new(GenerationKey::generate());
-        let runtime = make_runtime(store_id, 1, &kek)?;
+        let generation_key = Arc::new(GenerationKey::generate());
+        let keys = make_store_keys(store_id, 1, &generation_key)?;
         let blob_id = BlobId::now_v7();
         let chunk = LCB2_CHUNK_BYTES as usize;
 
         // How much a reader gets before the end is checked: all but the last chunk.
         for (size, given) in [(0, 0), (17, 0), (chunk + 1, chunk)] {
             let plaintext = vec![7u8; size];
-            let (mut ct, sha256) = encrypt_lcb2_bytes(&plaintext, store_id, 1, &kek, blob_id)?;
+            let (mut ct, sha256) =
+                encrypt_lcb2_bytes(&plaintext, store_id, 1, &generation_key, blob_id)?;
             let end = ct.len() - LCB2_FOOTER_BYTES as usize;
-            let file_key = open_lcb2_footer(&ct[end..], &runtime, blob_id)?.per_blob_dek;
+            let file_key = open_lcb2_footer(&ct[end..], &keys, blob_id)?.file_key;
             let other = seal_lcb2_footer(
-                &kek,
+                &generation_key,
                 store_id,
                 1,
                 blob_id,
@@ -792,7 +788,7 @@ mod tests {
             ct[end..].copy_from_slice(&other);
 
             assert!(matches!(
-                decrypt_lcb2_bytes(&ct, &runtime, blob_id, None, None),
+                decrypt_lcb2_bytes(&ct, &keys, blob_id, None, None),
                 Err(Lcb2Error::DamagedContents)
             ));
 
@@ -802,12 +798,12 @@ mod tests {
                 &mut out,
                 store_id,
                 blob_id,
-                |_| Ok(Arc::clone(&kek)),
+                |_| Ok(Arc::clone(&generation_key)),
             );
             assert!(matches!(recovered, Err(Lcb2Error::DamagedContents)));
             assert_eq!(out.len(), given);
 
-            let footer = open_lcb2_footer(&ct[end..], &runtime, blob_id)?;
+            let footer = open_lcb2_footer(&ct[end..], &keys, blob_id)?;
             let plan = plan_lcb2_range(size as u64, 0, None)?;
             let records = Cursor::new(ct[..end].to_vec());
             let mut out = Vec::new();

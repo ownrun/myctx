@@ -18,17 +18,17 @@ use zeroize::Zeroizing;
 
 use crate::options::RecipientPolicy;
 
-/// Current JSON generation KEK envelope schema version.
-const GEN_KEK_ENVELOPE_VERSION: u32 = 3;
+/// Current JSON key file schema version.
+const KEY_FILE_VERSION: u32 = 3;
 
-/// Canonical algorithm tag stored in generation KEK envelopes.
-const GEN_KEK_ENVELOPE_ALGORITHM: &str = "lcb2-xchacha20poly1305-v1";
+/// Canonical algorithm tag stored in key files.
+const KEY_FILE_ALGORITHM: &str = "lcb2-xchacha20poly1305-v1";
 
-/// Domain tag for the SHA-256 generation KEK commitment.
-const GEN_KEK_COMMITMENT_DOMAIN: &[u8] = b"myctx-gen-kek-v1";
+/// Domain tag for the SHA-256 generation key commitment.
+const COMMITMENT_DOMAIN: &[u8] = b"myctx-gen-kek-v1";
 
 /// Hard upper bound (`64 KiB`) on `<prefix>/keys/gen-<N>.age` ciphertexts.
-pub const MAX_GEN_ENVELOPE_BYTES: usize = 64 * 1024;
+pub const MAX_KEY_FILE_BYTES: usize = 64 * 1024;
 
 /// Why a file with a [`GenerationKey`] cannot be written, opened or used.
 #[derive(Debug, thiserror::Error)]
@@ -36,52 +36,52 @@ pub enum KeyFileError {
     #[error("generation id must be >= 1")]
     ZeroGeneration,
     #[error(
-        "stores with recipient_policy = \"legacy-read-only\" are strictly forbidden from encrypting or writing generation KEK envelopes"
+        "stores with recipient_policy = \"legacy-read-only\" are strictly forbidden from writing key files"
     )]
     ReadOnlyStore,
-    #[error("generation KEK encryption requires 1..={max} PQ recipients (got {0})", max = MAX_STORE_RECIPIENTS)]
+    #[error("a key file requires 1..={max} PQ recipients (got {0})", max = MAX_STORE_RECIPIENTS)]
     RecipientCount(usize),
     #[error(transparent)]
     Recipient(#[from] AgeRecipientError),
-    #[error("failed to serialize generation KEK envelope")]
+    #[error("failed to serialize the key file")]
     Serialize(#[source] serde_json::Error),
     #[error("failed to initialize age PQ encryptor")]
     Seal(#[source] EncryptError),
-    #[error("failed to write generation KEK envelope")]
+    #[error("failed to write the key file")]
     Write(#[source] io::Error),
-    #[error("generation KEK envelope is empty")]
+    #[error("key file is empty")]
     Empty,
-    #[error("generation KEK envelope exceeds maximum size of {max} bytes (got {0})", max = MAX_GEN_ENVELOPE_BYTES)]
+    #[error("key file exceeds maximum size of {max} bytes (got {0})", max = MAX_KEY_FILE_BYTES)]
     TooLong(usize),
     #[error("invalid age ciphertext header")]
     Header(#[source] DecryptError),
-    #[error("failed to decrypt generation KEK envelope")]
+    #[error("failed to decrypt key file")]
     CannotOpen(#[source] DecryptError),
-    #[error("failed reading decrypted generation KEK envelope")]
+    #[error("failed reading decrypted key file")]
     Read(#[source] io::Error),
     /// Has no cause, because that error can repeat a part of the key. The same goes for [`Self::Key`].
-    #[error("failed to parse decrypted generation KEK JSON")]
+    #[error("failed to parse the JSON in the key file")]
     Json,
-    #[error("invalid generation KEK in envelope")]
+    #[error("invalid generation key in the key file")]
     Key,
     #[error(transparent)]
     KeyLength(#[from] KeyLengthError),
-    #[error("unsupported generation KEK envelope version {0} (expected {expected})", expected = GEN_KEK_ENVELOPE_VERSION)]
+    #[error("unsupported key file version {0} (expected {expected})", expected = KEY_FILE_VERSION)]
     Version(u32),
     /// Does not say what was found, because in a damaged file that can be the key.
-    #[error("unsupported generation KEK envelope algorithm (expected {expected:?})", expected = GEN_KEK_ENVELOPE_ALGORITHM)]
+    #[error("unsupported key file algorithm (expected {expected:?})", expected = KEY_FILE_ALGORITHM)]
     Algorithm,
-    #[error("generation KEK envelope gen_id mismatch: expected {expected}, got {found}")]
+    #[error("key file gen_id mismatch: expected {expected}, got {found}")]
     OtherGeneration { expected: u32, found: u32 },
-    #[error("generation KEK envelope store_id mismatch: expected {expected}, got {found}")]
+    #[error("key file store_id mismatch: expected {expected}, got {found}")]
     OtherStore { expected: StoreId, found: StoreId },
     #[error(
-        "generation KEK commitment mismatch for store {store_id} gen {gen_id}: refusing unauthenticated key material"
+        "commitment mismatch for store {store_id} gen {gen_id}: refusing unauthenticated key material"
     )]
     OtherKey { store_id: StoreId, gen_id: u32 },
     #[error(transparent)]
     Commitment(#[from] GenerationCommitmentError),
-    #[error("active_gen {0} is missing from verified generation KEK map")]
+    #[error("active_gen {0} is not among the checked keys of the store")]
     NoActiveKey(u32),
 }
 
@@ -93,16 +93,48 @@ impl GenerationKey {
     pub fn generate() -> Self {
         Self::new(SecretKey::generate())
     }
+
+    /// The value in the settings by which this key is recognized:
+    /// `SHA-256("myctx-gen-kek-v1" || store_id[16] || gen_id_be32 || key[32])`.
+    pub fn commitment(
+        &self,
+        store_id: StoreId,
+        gen_id: u32,
+    ) -> Result<GenerationCommitment, GenerationCommitmentError> {
+        let digest = self.as_ref().expose_to(|key| {
+            Sha256::new()
+                .chain_update(COMMITMENT_DOMAIN)
+                .chain_update(store_id.as_bytes())
+                .chain_update(gen_id.to_be_bytes())
+                .chain_update(key)
+                .finalize()
+                .into()
+        });
+        GenerationCommitment::try_from_bytes(digest)
+    }
+
+    /// Whether this is the key with the commitment `expected`. Compares in constant time.
+    pub fn has_commitment(
+        &self,
+        store_id: StoreId,
+        gen_id: u32,
+        expected: &GenerationCommitment,
+    ) -> Result<bool, GenerationCommitmentError> {
+        let actual = self.commitment(store_id, gen_id)?;
+        let actual_bytes = actual.try_as_bytes()?;
+        let expected_bytes = expected.try_as_bytes()?;
+        Ok(bool::from(actual_bytes.ct_eq(&expected_bytes)))
+    }
 }
 
-/// A [`GenerationKey`] in base64, as the envelope has it.
+/// A [`GenerationKey`] in base64, as the key file has it.
 #[nutype(derive(Debug, AsRef, Deserialize))]
 struct GenerationKeyText(SecretText);
 
-/// Plaintext JSON envelope encrypted inside `<prefix>/keys/gen-<N>.age`.
+/// What is encrypted in the key file `<prefix>/keys/gen-<N>.age`, as JSON.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct GenKekEnvelope {
+pub struct KeyFileContents {
     pub version: u32,
     pub store_id: StoreId,
     pub gen_id: u32,
@@ -112,254 +144,210 @@ pub struct GenKekEnvelope {
     kek_b64: GenerationKeyText,
 }
 
-impl GenKekEnvelope {
-    /// Construct a new generation KEK envelope from an explicit 32-byte KEK.
+impl KeyFileContents {
+    /// The contents for the key `generation_key`.
     pub fn new(
         store_id: StoreId,
         gen_id: u32,
-        gen_kek: &GenerationKey,
+        generation_key: &GenerationKey,
     ) -> Result<Self, KeyFileError> {
         if gen_id == 0 {
             return Err(KeyFileError::ZeroGeneration);
         }
         Ok(Self {
-            version: GEN_KEK_ENVELOPE_VERSION,
+            version: KEY_FILE_VERSION,
             store_id,
             gen_id,
-            algorithm: GEN_KEK_ENVELOPE_ALGORITHM.to_string(),
+            algorithm: KEY_FILE_ALGORITHM.to_string(),
             created_at: Timestamp::now(),
             kek_b64: GenerationKeyText::new(
-                gen_kek
+                generation_key
                     .as_ref()
                     .expose_to(|key| BASE64_STANDARD.encode(key).into()),
             ),
         })
     }
 
-    /// Generate a fresh 32-byte OS CSPRNG generation KEK, its envelope, and its SHA-256 commitment.
+    /// A new random key, the contents of its key file, and its commitment.
     pub fn generate(
         store_id: StoreId,
         gen_id: u32,
     ) -> Result<(Self, GenerationKey, GenerationCommitment), KeyFileError> {
-        let kek = GenerationKey::generate();
-        let env = Self::new(store_id, gen_id, &kek)?;
-        let commitment = compute_gen_kek_commitment(store_id, gen_id, &kek)?;
-        Ok((env, kek, commitment))
+        let generation_key = GenerationKey::generate();
+        let contents = Self::new(store_id, gen_id, &generation_key)?;
+        let commitment = generation_key.commitment(store_id, gen_id)?;
+        Ok((contents, generation_key, commitment))
     }
 
-    /// Validate metadata fields and decode the 32-byte generation KEK.
-    fn decode_kek(&self) -> Result<GenerationKey, KeyFileError> {
-        if self.version != GEN_KEK_ENVELOPE_VERSION {
+    /// Validate metadata fields and decode the 32-byte generation key.
+    fn decode_key(&self) -> Result<GenerationKey, KeyFileError> {
+        if self.version != KEY_FILE_VERSION {
             return Err(KeyFileError::Version(self.version));
         }
         if self.gen_id == 0 {
             return Err(KeyFileError::ZeroGeneration);
         }
-        if self.algorithm != GEN_KEK_ENVELOPE_ALGORITHM {
+        if self.algorithm != KEY_FILE_ALGORITHM {
             return Err(KeyFileError::Algorithm);
         }
         self.kek_b64.as_ref().expose_to(|text| {
-            let kek = BASE64_STANDARD
+            let generation_key = BASE64_STANDARD
                 .decode(text.trim())
                 .map_err(|_may_repeat_the_key| KeyFileError::Key)?
                 .try_into()?;
-            Ok(GenerationKey::new(kek))
+            Ok(GenerationKey::new(generation_key))
         })
     }
-}
 
-/// Compute the SHA-256 commitment for a generation KEK:
-/// `SHA-256("myctx-gen-kek-v1" || store_id[16] || gen_id_be32 || gen_kek[32])`.
-pub fn compute_gen_kek_commitment(
-    store_id: StoreId,
-    gen_id: u32,
-    gen_kek: &GenerationKey,
-) -> Result<GenerationCommitment, GenerationCommitmentError> {
-    let digest = gen_kek.as_ref().expose_to(|key| {
-        Sha256::new()
-            .chain_update(GEN_KEK_COMMITMENT_DOMAIN)
-            .chain_update(store_id.as_bytes())
-            .chain_update(gen_id.to_be_bytes())
-            .chain_update(key)
-            .finalize()
-            .into()
-    });
-    GenerationCommitment::try_from_bytes(digest)
-}
+    /// The key file, encrypted for 1 to 16 post-quantum `recipients`. Refused for a read-only store.
+    pub fn seal(
+        &self,
+        recipients: &[AgeRecipient],
+        policy: RecipientPolicy,
+    ) -> Result<Vec<u8>, KeyFileError> {
+        if policy == RecipientPolicy::LegacyReadOnly {
+            return Err(KeyFileError::ReadOnlyStore);
+        }
+        if recipients.is_empty() || recipients.len() > MAX_STORE_RECIPIENTS {
+            return Err(KeyFileError::RecipientCount(recipients.len()));
+        }
 
-/// Constant-time check that `(store_id, gen_id, gen_kek)` matches `expected`.
-pub fn verify_gen_kek_commitment(
-    store_id: StoreId,
-    gen_id: u32,
-    gen_kek: &GenerationKey,
-    expected: &GenerationCommitment,
-) -> Result<bool, GenerationCommitmentError> {
-    let actual = compute_gen_kek_commitment(store_id, gen_id, gen_kek)?;
-    let actual_bytes = actual.try_as_bytes()?;
-    let expected_bytes = expected.try_as_bytes()?;
-    Ok(bool::from(actual_bytes.ct_eq(&expected_bytes)))
-}
+        // Refuses wrong contents before they are encrypted.
+        let _key = self.decode_key()?;
 
-/// Encrypt a `GenKekEnvelope` to 1..=16 hybrid post-quantum `age 0.13` recipients.
-///
-/// Strictly forbids `RecipientPolicy::LegacyReadOnly` as a writer and rejects classical or mixed
-/// classical+PQ recipient sets.
-pub fn encrypt_gen_kek_envelope(
-    envelope: &GenKekEnvelope,
-    recipients: &[AgeRecipient],
-    policy: RecipientPolicy,
-) -> Result<Vec<u8>, KeyFileError> {
-    if policy == RecipientPolicy::LegacyReadOnly {
-        return Err(KeyFileError::ReadOnlyStore);
-    }
-    if recipients.is_empty() || recipients.len() > MAX_STORE_RECIPIENTS {
-        return Err(KeyFileError::RecipientCount(recipients.len()));
+        let pq_recipients = recipients
+            .iter()
+            .map(AgeRecipient::to_age)
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let plaintext = Zeroizing::new(serde_json::to_vec(self).map_err(KeyFileError::Serialize)?);
+        let encryptor =
+            Encryptor::with_recipients(pq_recipients.iter().map(|r| r as &dyn age::Recipient))
+                .map_err(KeyFileError::Seal)?;
+
+        let mut ciphertext = Vec::with_capacity(pq_recipients.len() * 1700 + 512);
+        let mut writer = encryptor
+            .wrap_output(&mut ciphertext)
+            .map_err(KeyFileError::Write)?;
+        writer.write_all(&plaintext).map_err(KeyFileError::Write)?;
+        writer.finish().map_err(KeyFileError::Write)?;
+        Ok(ciphertext)
     }
 
-    // Validate envelope fields before encryption
-    let _kek = envelope.decode_kek()?;
+    /// Opens a key file, but checks neither its store nor its commitment. Whoever can write the file
+    /// chooses the key, so this is only for `keys init --recover-existing` and `keys inspect`, which show
+    /// the values that belong into the settings.
+    pub fn open_unverified(
+        ciphertext: &[u8],
+        identities: &AgeIdentities,
+        expected_gen_id: Option<u32>,
+    ) -> Result<(Self, GenerationKey, GenerationCommitment), KeyFileError> {
+        if ciphertext.is_empty() {
+            return Err(KeyFileError::Empty);
+        }
+        if ciphertext.len() > MAX_KEY_FILE_BYTES {
+            return Err(KeyFileError::TooLong(ciphertext.len()));
+        }
 
-    let pq_recipients = recipients
-        .iter()
-        .map(AgeRecipient::to_age)
-        .collect::<Result<Vec<_>, _>>()?;
+        let decryptor = Decryptor::new(ciphertext).map_err(KeyFileError::Header)?;
+        let mut reader = decryptor
+            .decrypt(identities.iter())
+            .map_err(KeyFileError::CannotOpen)?;
 
-    let plaintext = Zeroizing::new(serde_json::to_vec(envelope).map_err(KeyFileError::Serialize)?);
-    let encryptor =
-        Encryptor::with_recipients(pq_recipients.iter().map(|r| r as &dyn age::Recipient))
-            .map_err(KeyFileError::Seal)?;
+        let mut plaintext = Zeroizing::new(Vec::new());
+        // Needs no limit: the contents are always shorter than `ciphertext`.
+        reader
+            .read_to_end(&mut plaintext)
+            .map_err(KeyFileError::Read)?;
 
-    let mut ciphertext = Vec::with_capacity(pq_recipients.len() * 1700 + 512);
-    let mut writer = encryptor
-        .wrap_output(&mut ciphertext)
-        .map_err(KeyFileError::Write)?;
-    writer.write_all(&plaintext).map_err(KeyFileError::Write)?;
-    writer.finish().map_err(KeyFileError::Write)?;
-    Ok(ciphertext)
+        let contents: Self =
+            serde_json::from_slice(&plaintext).map_err(|_may_repeat_the_key| KeyFileError::Json)?;
+        if let Some(expected) = expected_gen_id
+            && contents.gen_id != expected
+        {
+            return Err(KeyFileError::OtherGeneration {
+                expected,
+                found: contents.gen_id,
+            });
+        }
+
+        let generation_key = contents.decode_key()?;
+        let commitment = generation_key.commitment(contents.store_id, contents.gen_id)?;
+        Ok((contents, generation_key, commitment))
+    }
+
+    /// Opens a key file of the store `expected_store_id`, but does not check its commitment. This is for
+    /// recovering a file without the settings of the store.
+    pub fn open_for_store(
+        ciphertext: &[u8],
+        identities: &AgeIdentities,
+        expected_store_id: StoreId,
+        expected_gen_id: Option<u32>,
+    ) -> Result<(Self, GenerationKey, GenerationCommitment), KeyFileError> {
+        let (contents, generation_key, commitment) =
+            Self::open_unverified(ciphertext, identities, expected_gen_id)?;
+        if contents.store_id != expected_store_id {
+            return Err(KeyFileError::OtherStore {
+                expected: expected_store_id,
+                found: contents.store_id,
+            });
+        }
+        Ok((contents, generation_key, commitment))
+    }
+
+    /// Opens a key file, and checks its store, its generation and its commitment.
+    pub fn open_verified(
+        ciphertext: &[u8],
+        identities: &AgeIdentities,
+        expected_store_id: StoreId,
+        expected_gen_id: u32,
+        expected_commitment: &GenerationCommitment,
+    ) -> Result<GenerationKey, KeyFileError> {
+        let (_contents, generation_key, _computed) = Self::open_for_store(
+            ciphertext,
+            identities,
+            expected_store_id,
+            Some(expected_gen_id),
+        )?;
+        if !generation_key.has_commitment(
+            expected_store_id,
+            expected_gen_id,
+            expected_commitment,
+        )? {
+            return Err(KeyFileError::OtherKey {
+                store_id: expected_store_id,
+                gen_id: expected_gen_id,
+            });
+        }
+        Ok(generation_key)
+    }
 }
 
-/// Bootstrap-only decryption of a `keys/gen-<N>.age` envelope without a pre-pinned `store_id` or
-/// commitment.
-///
-/// Strictly intended for `keys init --recover-existing` and `keys inspect` when reconstructing the
-/// initial trust-on-first-use TOML snippet after an interrupted `keys init` or lost terminal
-/// output. Runtime openers MUST use [`decrypt_gen_kek_envelope`] with pinned `store_id` and
-/// SHA-256 commitment.
-pub fn decrypt_gen_kek_envelope_bootstrap(
-    ciphertext: &[u8],
-    identities: &AgeIdentities,
-    expected_gen_id: Option<u32>,
-) -> Result<(GenKekEnvelope, GenerationKey, GenerationCommitment), KeyFileError> {
-    if ciphertext.is_empty() {
-        return Err(KeyFileError::Empty);
-    }
-    if ciphertext.len() > MAX_GEN_ENVELOPE_BYTES {
-        return Err(KeyFileError::TooLong(ciphertext.len()));
-    }
-
-    let decryptor = Decryptor::new(ciphertext).map_err(KeyFileError::Header)?;
-    let mut reader = decryptor
-        .decrypt(identities.iter())
-        .map_err(KeyFileError::CannotOpen)?;
-
-    let mut plaintext = Zeroizing::new(Vec::new());
-    // Needs no limit: the contents are always shorter than `ciphertext`.
-    reader
-        .read_to_end(&mut plaintext)
-        .map_err(KeyFileError::Read)?;
-
-    let envelope: GenKekEnvelope =
-        serde_json::from_slice(&plaintext).map_err(|_may_repeat_the_key| KeyFileError::Json)?;
-    if let Some(expected) = expected_gen_id
-        && envelope.gen_id != expected
-    {
-        return Err(KeyFileError::OtherGeneration {
-            expected,
-            found: envelope.gen_id,
-        });
-    }
-
-    let gen_kek = envelope.decode_kek()?;
-    let commitment = compute_gen_kek_commitment(envelope.store_id, envelope.gen_id, &gen_kek)?;
-    Ok((envelope, gen_kek, commitment))
-}
-
-/// Decrypt a `<prefix>/keys/gen-<N>.age` envelope without a pre-pinned commitment (for offline
-/// disaster recovery CLI `recover-blob` when only `--gen-file` and `--store-id` are provided).
-pub fn decrypt_gen_kek_envelope_unpinned(
-    ciphertext: &[u8],
-    identities: &AgeIdentities,
-    expected_store_id: StoreId,
-    expected_gen_id: Option<u32>,
-) -> Result<(GenKekEnvelope, GenerationKey, GenerationCommitment), KeyFileError> {
-    let (envelope, gen_kek, commitment) =
-        decrypt_gen_kek_envelope_bootstrap(ciphertext, identities, expected_gen_id)?;
-    if envelope.store_id != expected_store_id {
-        return Err(KeyFileError::OtherStore {
-            expected: expected_store_id,
-            found: envelope.store_id,
-        });
-    }
-    Ok((envelope, gen_kek, commitment))
-}
-
-/// Decrypt a `<prefix>/keys/gen-<N>.age` envelope, validate `(version, algorithm, store_id, gen_id)`,
-/// and verify its SHA-256 KEK commitment in constant time against `expected_commitment`.
-pub fn decrypt_gen_kek_envelope(
-    ciphertext: &[u8],
-    identities: &AgeIdentities,
-    expected_store_id: StoreId,
-    expected_gen_id: u32,
-    expected_commitment: &GenerationCommitment,
-) -> Result<GenerationKey, KeyFileError> {
-    let (_envelope, gen_kek, _computed) = decrypt_gen_kek_envelope_unpinned(
-        ciphertext,
-        identities,
-        expected_store_id,
-        Some(expected_gen_id),
-    )?;
-    if !verify_gen_kek_commitment(
-        expected_store_id,
-        expected_gen_id,
-        &gen_kek,
-        expected_commitment,
-    )? {
-        return Err(KeyFileError::OtherKey {
-            store_id: expected_store_id,
-            gen_id: expected_gen_id,
-        });
-    }
-    Ok(gen_kek)
-}
-
-/// Immutable per-store cryptographic runtime populated eagerly at boot.
-///
-/// Holds only commitment-verified generation KEKs; all private `age` identities are dropped and
-/// zeroized immediately after constructing `StoreKeyRuntime`.
+/// The keys of one store. Each was checked against its commitment when the store was opened.
 #[derive(Debug)]
-pub struct StoreKeyRuntime {
+pub struct StoreKeys {
     store_id: StoreId,
     active: (u32, Arc<GenerationKey>),
-    gen_keks: HashMap<u32, Arc<GenerationKey>>,
+    keys: HashMap<u32, Arc<GenerationKey>>,
 }
 
-impl StoreKeyRuntime {
-    /// Build an immutable `StoreKeyRuntime` from eagerly validated generation KEKs.
+impl StoreKeys {
+    /// Refused if the key for new files, that of `active_gen`, is not among `keys`.
     pub fn new(
         store_id: StoreId,
         active_gen: u32,
-        gen_keks: HashMap<u32, Arc<GenerationKey>>,
+        keys: HashMap<u32, Arc<GenerationKey>>,
     ) -> Result<Self, KeyFileError> {
-        if active_gen == 0 || gen_keks.contains_key(&0) {
+        if active_gen == 0 || keys.contains_key(&0) {
             return Err(KeyFileError::ZeroGeneration);
         }
-        let active_key = gen_keks
+        let active_key = keys
             .get(&active_gen)
             .ok_or(KeyFileError::NoActiveKey(active_gen))?;
         Ok(Self {
             store_id,
             active: (active_gen, Arc::clone(active_key)),
-            gen_keks,
+            keys,
         })
     }
 
@@ -367,14 +355,14 @@ impl StoreKeyRuntime {
         self.store_id
     }
 
-    /// Return `(active_gen, gen_kek)` for sealing new blobs.
-    fn active_gen_kek(&self) -> (u32, Arc<GenerationKey>) {
+    /// Return `(active_gen, generation_key)` for sealing new blobs.
+    fn active_key(&self) -> (u32, Arc<GenerationKey>) {
         self.active.clone()
     }
 
-    /// Look up the verified KEK for `gen_id`, returning `None` if `gen_id` is not in the allowlist.
-    pub fn gen_kek(&self, gen_id: u32) -> Option<&Arc<GenerationKey>> {
-        self.gen_keks.get(&gen_id)
+    /// The key of `gen_id`, if the settings have this generation.
+    pub fn key(&self, gen_id: u32) -> Option<&Arc<GenerationKey>> {
+        self.keys.get(&gen_id)
     }
 
     /// The key for a new file: that of `gen_id`, or the active one. Refused in a read-only store.
@@ -390,14 +378,14 @@ impl StoreKeyRuntime {
             )));
         }
         let Some(gen_id) = gen_id else {
-            return Ok(self.active_gen_kek());
+            return Ok(self.active_key());
         };
-        let gen_kek = self.gen_kek(gen_id).ok_or_else(|| {
+        let generation_key = self.key(gen_id).ok_or_else(|| {
             BlobError::BadRequest(format!(
                 "Generation {gen_id} is not loaded in encrypted store {store_name:?}."
             ))
         })?;
-        Ok((gen_id, Arc::clone(gen_kek)))
+        Ok((gen_id, Arc::clone(generation_key)))
     }
 }
 
@@ -411,48 +399,41 @@ mod tests {
     use secrecy::ExposeSecret as _;
 
     use super::*;
-    use crate::crypto::lcb2::tests::{fixed_generation_key, generation_key, test_store_id};
+    use crate::crypto::lcb2::tests::{fixed_generation_key, generation_key_from, test_store_id};
 
     #[test]
     fn commitment_matches_domain_separated_preimage() -> Result<()> {
         let store_id = test_store_id()?;
         let gen_id = 1u32;
-        let gen_kek = [0x42u8; 32];
+        let generation_key = [0x42u8; 32];
 
         let mut manual_preimage = Vec::new();
         manual_preimage.extend_from_slice(b"myctx-gen-kek-v1");
         manual_preimage.extend_from_slice(store_id.as_bytes());
         manual_preimage.extend_from_slice(&gen_id.to_be_bytes());
-        manual_preimage.extend_from_slice(&gen_kek);
+        manual_preimage.extend_from_slice(&generation_key);
         assert_eq!(manual_preimage.len(), 68);
 
         let expected_hex = hex::encode(Sha256::digest(&manual_preimage));
-        let commitment = compute_gen_kek_commitment(store_id, gen_id, &generation_key(gen_kek)?)?;
+        let commitment = generation_key_from(generation_key)?.commitment(store_id, gen_id)?;
         assert_eq!(commitment.as_hex(), expected_hex);
         assert_eq!(
-            compute_gen_kek_commitment(store_id, 7, &fixed_generation_key()?)?.as_hex(),
+            fixed_generation_key()?.commitment(store_id, 7)?.as_hex(),
             "abeee73af2e9a29be16b897758443d5409e664424bd9eed8b46280c7da5cca93"
         );
-        assert!(verify_gen_kek_commitment(
+        assert!(generation_key_from(generation_key)?.has_commitment(
             store_id,
             gen_id,
-            &generation_key(gen_kek)?,
             &commitment
         )?);
 
-        // Flipping 1 bit in KEK or changing gen_id fails verification
-        let mut bad_kek = gen_kek;
-        bad_kek[31] ^= 0x01;
-        assert!(!verify_gen_kek_commitment(
-            store_id,
-            gen_id,
-            &generation_key(bad_kek)?,
-            &commitment
-        )?);
-        assert!(!verify_gen_kek_commitment(
+        // Another key or gen_id fails verification
+        let mut wrong_key = generation_key;
+        wrong_key[31] ^= 0x01;
+        assert!(!generation_key_from(wrong_key)?.has_commitment(store_id, gen_id, &commitment)?);
+        assert!(!generation_key_from(generation_key)?.has_commitment(
             store_id,
             gen_id + 1,
-            &generation_key(gen_kek)?,
             &commitment
         )?);
         Ok(())
@@ -464,22 +445,22 @@ mod tests {
         let recipients = (0..MAX_STORE_RECIPIENTS)
             .map(|_| AgeRecipient::try_new(age::pq::Identity::generate().to_public().to_string()))
             .collect::<Result<Vec<_>, _>>()?;
-        let (envelope, _key, _commitment) = GenKekEnvelope::generate(test_store_id()?, u32::MAX)?;
-        let file = encrypt_gen_kek_envelope(&envelope, &recipients, RecipientPolicy::PqRequired)?;
-        assert!(file.len() <= MAX_GEN_ENVELOPE_BYTES, "{}", file.len());
+        let (contents, _key, _commitment) = KeyFileContents::generate(test_store_id()?, u32::MAX)?;
+        let file = contents.seal(&recipients, RecipientPolicy::PqRequired)?;
+        assert!(file.len() <= MAX_KEY_FILE_BYTES, "{}", file.len());
         Ok(())
     }
 
     #[test]
-    fn pq_gen_kek_envelope_roundtrip_and_policy_enforcement() -> Result<()> {
+    fn only_allowed_recipients_can_open_a_key_file() -> Result<()> {
         let id1 = age::pq::Identity::generate();
         let id2 = age::pq::Identity::generate();
         let r1 = AgeRecipient::try_new(id1.to_public().to_string())?;
         let r2 = AgeRecipient::try_new(id2.to_public().to_string())?;
 
         let store_id = test_store_id()?;
-        let (env, kek, commitment) = GenKekEnvelope::generate(store_id, 1)?;
-        let ct = encrypt_gen_kek_envelope(&env, &[r1.clone(), r2], RecipientPolicy::PqRequired)?;
+        let (contents, generation_key, commitment) = KeyFileContents::generate(store_id, 1)?;
+        let ct = contents.seal(&[r1.clone(), r2], RecipientPolicy::PqRequired)?;
         // Two PQ stanzas + GREASE + payload fits comfortably in 3-5 KiB
         assert!(ct.len() > 2500 && ct.len() < 8192);
 
@@ -492,13 +473,13 @@ mod tests {
         let parsed = AgeIdentities::parse(&id_text.as_str().into(), ClassicalKeys::Refused)?;
         assert_eq!(parsed.count(), 1);
 
-        let recovered = decrypt_gen_kek_envelope(&ct, &parsed, store_id, 1, &commitment)?;
-        assert_eq!(recovered.as_ref(), kek.as_ref());
+        let recovered = KeyFileContents::open_verified(&ct, &parsed, store_id, 1, &commitment)?;
+        assert_eq!(recovered.as_ref(), generation_key.as_ref());
 
         // Wrong commitment rejected
-        let wrong_commitment = compute_gen_kek_commitment(store_id, 1, &GenerationKey::generate())?;
+        let wrong_commitment = GenerationKey::generate().commitment(store_id, 1)?;
         let open = |store_id, gen_id, commitment| {
-            decrypt_gen_kek_envelope(&ct, &parsed, store_id, gen_id, commitment)
+            KeyFileContents::open_verified(&ct, &parsed, store_id, gen_id, commitment)
         };
         assert!(matches!(
             open(store_id, 1, &wrong_commitment),
@@ -519,9 +500,7 @@ mod tests {
         ));
 
         // LegacyReadOnly policy is strictly forbidden as writer
-        let seal = |recipients: &[AgeRecipient], policy| {
-            encrypt_gen_kek_envelope(&env, recipients, policy)
-        };
+        let seal = |recipients: &[AgeRecipient], policy| contents.seal(recipients, policy);
         assert!(matches!(
             seal(std::slice::from_ref(&r1), RecipientPolicy::LegacyReadOnly),
             Err(KeyFileError::ReadOnlyStore)
@@ -552,15 +531,15 @@ mod tests {
 
     /// Its key has each kind of character that Base64 has.
     #[test]
-    fn the_envelope_of_a_generation_key_keeps_its_text() -> Result<()> {
+    fn the_contents_of_a_key_file_keep_their_text() -> Result<()> {
         let text = r#"{"version":3,"store_id":"01950a1b-0000-7000-8000-000000000001","gen_id":7,"algorithm":"lcb2-xchacha20poly1305-v1","created_at":"2026-12-10T09:00:00.123456789Z","kek_b64":"AxQlNkdYaXqLnK2+z+DxAhMkNUZXaHmKm6y9zt/wARI="}"#;
-        let gen_kek = fixed_generation_key()?;
-        let mut written = GenKekEnvelope::new(test_store_id()?, 7, &gen_kek)?;
+        let generation_key = fixed_generation_key()?;
+        let mut written = KeyFileContents::new(test_store_id()?, 7, &generation_key)?;
         written.created_at = "2026-12-10T09:00:00.123456789Z".parse()?;
         assert_eq!(serde_json::to_string(&written)?, text);
-        let read: GenKekEnvelope = serde_json::from_str(text)?;
-        assert_eq!(read.decode_kek()?.as_ref(), gen_kek.as_ref());
-        assert_eq!(format!("{gen_kek:?}"), "GenerationKey([REDACTED])");
+        let read: KeyFileContents = serde_json::from_str(text)?;
+        assert_eq!(read.decode_key()?.as_ref(), generation_key.as_ref());
+        assert_eq!(format!("{generation_key:?}"), "GenerationKey([REDACTED])");
         let shown = format!("{read:?}");
         assert!(
             shown.contains("kek_b64: GenerationKeyText([REDACTED])"),
@@ -588,7 +567,7 @@ mod tests {
         };
         let open = |contents: String| -> Result<_> {
             let file = age::encrypt(&identity.to_public(), contents.as_bytes())?;
-            Ok(decrypt_gen_kek_envelope_bootstrap(&file, &identities, None))
+            Ok(KeyFileContents::open_unverified(&file, &identities, None))
         };
         assert!(open(contents("3", algorithm, key))?.is_ok());
         let in_wrong_place = open(contents(&format!("\"{key}\""), algorithm, key))?;

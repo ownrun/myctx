@@ -14,7 +14,7 @@ use tokio::io::{AsyncRead, AsyncReadExt as _};
 
 use crate::blob_store::{BlobRangeStream, BlobStore};
 use crate::crypto::{
-    AuthenticatedLcb2Footer, GenerationKey, Lcb2RangePlan, StoreKeyRuntime, encrypt_lcb2_bytes,
+    AuthenticatedLcb2Footer, GenerationKey, Lcb2RangePlan, StoreKeys, encrypt_lcb2_bytes,
     plan_lcb2_range,
 };
 use crate::crypto::{
@@ -22,7 +22,7 @@ use crate::crypto::{
     decrypt_small_lcb2_to_range_stream, open_and_validate_lcb2_footer,
     verify_lcb2_blob_with_footer,
 };
-use crate::key_files::{OpenStoreError, S3KeyEnvelopeBackend, open_runtime_from_envelope_backend};
+use crate::key_files::{OpenStoreError, S3KeyFiles, open_store_keys};
 use crate::options::{S3Credentials, S3StoreOptions};
 use crate::s3::{CompletedPart, MAX_UPLOAD_PARTS, PutCondition, S3Client, S3Error};
 use crate::s3_encrypted_store::gc::S3EncryptedGcStore;
@@ -33,7 +33,7 @@ pub struct S3EncryptedBlobStore {
     store_name: StoreName,
     options: S3StoreOptions,
     client: S3Client,
-    runtime: Arc<StoreKeyRuntime>,
+    keys: Arc<StoreKeys>,
 }
 
 impl std::fmt::Debug for S3EncryptedBlobStore {
@@ -42,7 +42,7 @@ impl std::fmt::Debug for S3EncryptedBlobStore {
             .field("store_name", &self.store_name)
             .field("bucket", &self.options.connection.bucket)
             .field("prefix", &self.options.connection.prefix)
-            .field("runtime", &self.runtime)
+            .field("keys", &self.keys)
             .field("upload_cutoff_bytes", &self.options.upload_cutoff_bytes)
             .field("chunks_per_part", &self.options.chunks_per_part)
             .finish()
@@ -110,21 +110,19 @@ impl S3EncryptedBlobStore {
         identities: &AgeIdentities,
     ) -> Result<Self, OpenStoreError> {
         let client = S3Client::new(&options.connection, credentials)?;
-        let env_backend = S3KeyEnvelopeBackend::new(client.clone(), options.connection.clone());
-        let runtime =
-            open_runtime_from_envelope_backend(&options.encryption, &env_backend, identities)
-                .await?;
+        let key_files = S3KeyFiles::new(client.clone(), options.connection.clone());
+        let keys = open_store_keys(&options.encryption, &key_files, identities).await?;
 
         Ok(Self {
             store_name,
             options,
             client,
-            runtime,
+            keys,
         })
     }
 
-    pub(crate) fn key_envelope_backend(&self) -> S3KeyEnvelopeBackend {
-        S3KeyEnvelopeBackend::new(self.client.clone(), self.options.connection.clone())
+    pub(crate) fn key_files(&self) -> S3KeyFiles {
+        S3KeyFiles::new(self.client.clone(), self.options.connection.clone())
     }
 
     pub fn store_name(&self) -> &StoreName {
@@ -139,8 +137,8 @@ impl S3EncryptedBlobStore {
         &self.client
     }
 
-    pub(crate) fn key_runtime(&self) -> &Arc<StoreKeyRuntime> {
-        &self.runtime
+    pub(crate) fn keys(&self) -> &Arc<StoreKeys> {
+        &self.keys
     }
 
     /// Construct a least-privilege [`S3EncryptedGcStore`] handle sharing this store's `S3Client`.
@@ -269,7 +267,7 @@ impl S3EncryptedBlobStore {
 
         let footer = open_and_validate_lcb2_footer(
             &footer_bytes,
-            &self.runtime,
+            &self.keys,
             &self.store_name,
             blob_id,
             total_ct_len,
@@ -334,7 +332,7 @@ impl S3EncryptedBlobStore {
     }
 
     /// Encrypt and upload a stream explicitly under `target_gen_id` (which must be loaded in this
-    /// store's `StoreKeyRuntime`), allocating a fresh `BlobId` (UUIDv7) and fresh `per_blob_dek`.
+    /// store's `StoreKeys`), allocating a fresh `BlobId` (UUIDv7) and fresh `file_key`.
     ///
     /// Used by `keys rotate-gen --from <X> --to <Y>` so re-encryption targets `Y` cleanly even
     /// when `active_gen != Y`. Always rejects `RecipientPolicy::LegacyReadOnly`.
@@ -355,12 +353,12 @@ impl S3EncryptedBlobStore {
         max_bytes: u64,
         gen_id: Option<u32>,
     ) -> Result<BlobPutResult, BlobError> {
-        let (gen_id, gen_kek) = self.runtime.key_for_writing(
+        let (gen_id, generation_key) = self.keys.key_for_writing(
             &self.store_name,
             self.options.encryption.recipient_policy,
             gen_id,
         )?;
-        let store_id = self.runtime.store_id();
+        let store_id = self.keys.store_id();
         let blob_id = BlobId::now_v7();
         let cutoff_usize = usize::try_from(self.options.upload_cutoff_bytes).unwrap_or(usize::MAX);
         let mut buf = Vec::new();
@@ -392,7 +390,7 @@ impl S3EncryptedBlobStore {
             let key = self.options.connection.blob_object_key(blob_id);
             let plaintext_len = buf.len() as u64;
             let (ct, plaintext_sha256) =
-                encrypt_lcb2_bytes(&buf, store_id, gen_id, &gen_kek, blob_id)
+                encrypt_lcb2_bytes(&buf, store_id, gen_id, &generation_key, blob_id)
                     .context("LCB2 encryption failed")?;
             let ct_len = ct.len() as u64;
             if ct_len > self.options.provider_max_object_bytes {
@@ -420,7 +418,7 @@ impl S3EncryptedBlobStore {
             });
         }
 
-        self.put_multipart_streaming(reader, buf, max_bytes, blob_id, gen_id, gen_kek)
+        self.put_multipart_streaming(reader, buf, max_bytes, blob_id, gen_id, generation_key)
             .await
     }
 
@@ -431,9 +429,9 @@ impl S3EncryptedBlobStore {
         max_bytes: u64,
         blob_id: BlobId,
         gen_id: u32,
-        gen_kek: Arc<GenerationKey>,
+        generation_key: Arc<GenerationKey>,
     ) -> Result<BlobPutResult, BlobError> {
-        let store_id = self.runtime.store_id();
+        let store_id = self.keys.store_id();
         let key = self.options.connection.blob_object_key(blob_id);
         let max_chunks = if max_bytes == 0 {
             1
@@ -474,7 +472,7 @@ impl S3EncryptedBlobStore {
 
         let result: Result<BlobPutResult, BlobError> = async {
             let mut encryptor =
-                Lcb2StreamEncryptor::new(store_id, gen_id, gen_kek, blob_id, max_bytes)?;
+                Lcb2StreamEncryptor::new(store_id, gen_id, generation_key, blob_id, max_bytes)?;
             let mut part_ct = Vec::with_capacity(part_ct_target + LCB2_FULL_RECORD_BYTES as usize);
             let mut part_number = 1u32;
             let mut completed_parts: Vec<CompletedPart> = Vec::new();
@@ -603,7 +601,7 @@ impl BlobStore for S3EncryptedBlobStore {
                     .with_context(|| format!("S3 single-trip GET read failed for {key}"))?;
                 return decrypt_small_lcb2_to_range_stream(
                     &ct,
-                    &self.runtime,
+                    &self.keys,
                     &self.store_name,
                     blob_id,
                     Some(exp_pt_len),

@@ -50,7 +50,7 @@ enum KeysAction {
         #[arg(long, requires = "identity", conflicts_with = "force")]
         recover_existing: bool,
     },
-    /// Strictly read-only inspection of a generation KEK envelope (`keys/gen-<N>.age`) and store marker
+    /// Show what is in a key file (`keys/gen-<N>.age`) and store marker
     Inspect {
         /// Generation ID to inspect (defaults to 1)
         #[arg(long = "gen", default_value_t = 1)]
@@ -239,7 +239,7 @@ pub async fn cmd_keys(args: KeysArgs) -> Result<()> {
             writeln!(
                 notes,
                 "Inspected store {:?} gen {} at {} (store_id={}, {marker_note}).",
-                outcome.store_name, outcome.gen_id, outcome.envelope_location, outcome.store_id
+                outcome.store_name, outcome.gen_id, outcome.location, outcome.store_id
             )?;
             writeln!(
                 notes,

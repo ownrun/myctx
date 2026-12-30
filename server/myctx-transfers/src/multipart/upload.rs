@@ -195,7 +195,7 @@ impl FileTransfers {
             ));
         }
 
-        // Validate store_id, gen_id, and gen_commitment against live StoreKeyRuntime.
+        // Validate store_id, gen_id, and gen_commitment against the keys of the store.
         let upload = self.resume_session_upload(&session, true)?;
 
         let attempt_id = Uuid::now_v7();

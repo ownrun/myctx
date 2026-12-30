@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use myctx_types::{StoreId, StoreName};
 
-use crate::crypto::MAX_GEN_ENVELOPE_BYTES;
+use crate::crypto::MAX_KEY_FILE_BYTES;
 use crate::pinned_dir::DirError;
 
 /// Written last when an encrypted local store is initialized.
@@ -110,7 +110,7 @@ pub enum LocalStoreError {
     #[error("key {} is empty", .0.display())]
     EmptyKey(PathBuf),
     #[error(
-        "key {} exceeds maximum envelope size of {MAX_GEN_ENVELOPE_BYTES} bytes",
+        "key {} exceeds the maximum key file size of {MAX_KEY_FILE_BYTES} bytes",
         .0.display()
     )]
     KeyTooLong(PathBuf),

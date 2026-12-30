@@ -8,7 +8,7 @@ use tokio::io::AsyncRead;
 
 use crate::blob_store::{BlobRangeStream, BlobStore};
 use crate::crypto::VerifiedBlobReport;
-use crate::key_files::{KeyEnvelopeBackend as _, KeyStoreError, OpenStoreError};
+use crate::key_files::{KeyFiles as _, KeyStoreError, OpenStoreError};
 use crate::local_encrypted_store::LocalEncryptedBlobStore;
 use crate::options::{EncryptedStoreOptions, EncryptionOptions};
 use crate::s3_encrypted_store::S3EncryptedBlobStore;
@@ -58,13 +58,9 @@ impl EncryptedStore {
     /// What is unusual about the keys and the name of this store, but does not stop it.
     pub async fn warnings(&self) -> Result<Vec<String>, KeyStoreError> {
         let (listed, location, marker) = match self {
-            Self::S3(s) => (
-                s.key_envelope_backend().list_generations().await?,
-                "S3",
-                None,
-            ),
+            Self::S3(s) => (s.key_files().list_generations().await?, "S3", None),
             Self::Local(l) => (
-                l.key_envelope_backend().list_generations().await?,
+                l.key_files().list_generations().await?,
                 "keys/",
                 Some(l.marker()),
             ),

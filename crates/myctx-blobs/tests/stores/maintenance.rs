@@ -257,7 +257,7 @@ async fn offline_recovery_says_which_key_is_needed() -> Result<()> {
         (
             key("gen-1.age"),
             StoreId::now_v7(),
-            "envelope store_id mismatch",
+            "key file store_id mismatch",
         ),
         (longest, fx.store_id, "invalid age ciphertext header"),
         (too_long, fx.store_id, &size_refused),
@@ -334,7 +334,7 @@ async fn keys_rewrap_roundtrip_check_blocks_wrong_recipient_and_escape_hatch_all
     assert_eq!(inspected.commitment, init.commitment);
     assert_refused(
         run_keys_inspect(&pinned_boot, 1, &parsed_id1).await,
-        "failed to decrypt generation KEK envelope",
+        "failed to decrypt key file",
     );
     Ok(())
 }
@@ -654,7 +654,7 @@ async fn local_encrypted_keys_rewrap_verify_identity_and_rotate_gen_init() -> Re
         assert_eq!(&inspected.commitment, commitment);
         assert_refused(
             run_keys_inspect(&boot, gen_id, &fx.identities).await,
-            "failed to decrypt generation KEK envelope",
+            "failed to decrypt key file",
         );
     }
     Ok(())

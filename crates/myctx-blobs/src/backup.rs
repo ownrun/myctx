@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use myctx_types::StoreName;
 
-use crate::crypto::MAX_GEN_ENVELOPE_BYTES;
+use crate::crypto::MAX_KEY_FILE_BYTES;
 use crate::layout::{
     LOCAL_STORE_MARKER_FILE, LocalStoreError, check_local_encrypted_no_cas_artifacts,
     check_local_plaintext_no_encrypted_artifacts,
@@ -42,7 +42,7 @@ pub fn local_store_backup_paths(
         if stat.st_size == 0 {
             return Err(LocalStoreError::EmptyKey(path));
         }
-        if stat.st_size > MAX_GEN_ENVELOPE_BYTES as i64 {
+        if stat.st_size > MAX_KEY_FILE_BYTES as i64 {
             return Err(LocalStoreError::KeyTooLong(path));
         }
         Ok(())

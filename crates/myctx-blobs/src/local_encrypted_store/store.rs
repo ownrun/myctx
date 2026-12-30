@@ -11,13 +11,11 @@ use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncSeekExt as _};
 
 use crate::blob_store::{BlobRangeStream, BlobStore};
 use crate::crypto::{
-    AuthenticatedLcb2Footer, StoreKeyRuntime, VerifiedBlobReport, build_lcb2_decrypt_stream,
+    AuthenticatedLcb2Footer, StoreKeys, VerifiedBlobReport, build_lcb2_decrypt_stream,
     decrypt_small_lcb2_to_range_stream, encrypt_lcb2_stream_to_writer,
     open_and_validate_lcb2_footer, plan_lcb2_range, verify_lcb2_blob_with_footer,
 };
-use crate::key_files::{
-    LocalKeyEnvelopeBackend, OpenStoreError, open_runtime_from_envelope_backend,
-};
+use crate::key_files::{LocalKeyFiles, OpenStoreError, open_store_keys};
 use crate::layout::LocalStoreError;
 use crate::local_encrypted_store::gc::delete_local_encrypted_blob_sync;
 use crate::local_encrypted_store::marker::{
@@ -36,7 +34,7 @@ pub struct LocalEncryptedBlobStore {
     tmp_dir: SafeDir,
     keys_dir: SafeDir,
     marker: LocalStoreMarker,
-    runtime: Arc<StoreKeyRuntime>,
+    keys: Arc<StoreKeys>,
 }
 
 impl std::fmt::Debug for LocalEncryptedBlobStore {
@@ -45,7 +43,7 @@ impl std::fmt::Debug for LocalEncryptedBlobStore {
             .field("store_name", &self.store_name)
             .field("root", &self.root_dir.path())
             .field("store_id", &self.marker.store_id)
-            .field("runtime", &self.runtime)
+            .field("keys", &self.keys)
             .finish()
     }
 }
@@ -72,10 +70,8 @@ impl LocalEncryptedBlobStore {
         let blobs_dir = open_store_folder(&root_dir, &store_name, "blobs")?;
         let tmp_dir = open_store_folder(&root_dir, &store_name, ".tmp")?;
 
-        let env_backend = LocalKeyEnvelopeBackend::new(keys_dir.clone());
-        let runtime =
-            open_runtime_from_envelope_backend(&options.encryption, &env_backend, identities)
-                .await?;
+        let key_files = LocalKeyFiles::new(keys_dir.clone());
+        let keys = open_store_keys(&options.encryption, &key_files, identities).await?;
 
         Ok(Self {
             store_name,
@@ -85,7 +81,7 @@ impl LocalEncryptedBlobStore {
             tmp_dir,
             keys_dir,
             marker,
-            runtime,
+            keys,
         })
     }
 
@@ -105,8 +101,8 @@ impl LocalEncryptedBlobStore {
         &self.marker
     }
 
-    pub(crate) fn key_envelope_backend(&self) -> LocalKeyEnvelopeBackend {
-        LocalKeyEnvelopeBackend::new(self.keys_dir.clone())
+    pub(crate) fn key_files(&self) -> LocalKeyFiles {
+        LocalKeyFiles::new(self.keys_dir.clone())
     }
 
     /// Mount-aware readiness check for `/readyz`: re-stats `<blob_dir>` to assert
@@ -124,7 +120,7 @@ impl LocalEncryptedBlobStore {
     }
 
     /// Encrypt and publish a stream explicitly under `target_gen_id`, allocating a fresh UUIDv7
-    /// `BlobId` and fresh 32-byte OS CSPRNG `per_blob_dek`.
+    /// `BlobId` and fresh 32-byte OS CSPRNG `file_key`.
     pub async fn put_with_gen(
         &self,
         reader: Pin<Box<dyn AsyncRead + Send>>,
@@ -142,12 +138,12 @@ impl LocalEncryptedBlobStore {
         max_bytes: u64,
         gen_id: Option<u32>,
     ) -> Result<BlobPutResult, BlobError> {
-        let (gen_id, gen_kek) = self.runtime.key_for_writing(
+        let (gen_id, generation_key) = self.keys.key_for_writing(
             &self.store_name,
             self.options.encryption.recipient_policy,
             gen_id,
         )?;
-        let store_id = self.runtime.store_id();
+        let store_id = self.keys.store_id();
         let blob_id = BlobId::now_v7();
         let blob_name = blob_id.to_string();
         let part_name = format!("{blob_name}.part");
@@ -168,7 +164,7 @@ impl LocalEncryptedBlobStore {
             &mut async_file,
             store_id,
             gen_id,
-            gen_kek,
+            generation_key,
             blob_id,
             max_bytes,
         )
@@ -254,7 +250,7 @@ impl LocalEncryptedBlobStore {
         expected_sha256: Option<&str>,
     ) -> Result<(std::fs::File, AuthenticatedLcb2Footer, u64), BlobError> {
         let blobs_dir = self.blobs_dir.clone();
-        let runtime = self.runtime.clone();
+        let keys = self.keys.clone();
         let store_name = self.store_name.clone();
         let expected_sha256 = expected_sha256.map(str::to_string);
 
@@ -311,7 +307,7 @@ impl LocalEncryptedBlobStore {
 
             let footer = open_and_validate_lcb2_footer(
                 &footer_bytes,
-                &runtime,
+                &keys,
                 &store_name,
                 blob_id,
                 total_ct_len,
@@ -397,7 +393,7 @@ impl BlobStore for LocalEncryptedBlobStore {
                 && footer.header.plaintext_len <= self.options.upload_cutoff_bytes
                 && let Ok(ct_usize) = usize::try_from(total_ct_len)
             {
-                let runtime = self.runtime.clone();
+                let keys = self.keys.clone();
                 let store_name = self.store_name.clone();
                 let exp_pt = footer.header.plaintext_len;
                 let exp_sha = expected_sha256.clone();
@@ -415,7 +411,7 @@ impl BlobStore for LocalEncryptedBlobStore {
                         }
                         decrypt_small_lcb2_to_range_stream(
                             &ct,
-                            &runtime,
+                            &keys,
                             &store_name,
                             blob_id,
                             Some(exp_pt),
