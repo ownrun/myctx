@@ -107,7 +107,7 @@ pub async fn complete_callback(
     state: &OAuthState,
     cookie: Option<AuthTxToken>,
     user_agent: Option<&str>,
-    q: &CallbackQuery,
+    q: CallbackQuery,
 ) -> Result<SignIn, CallbackError> {
     let ctx = consume_and_validate_callback_tx(state, cookie, q).await?;
     let verified = exchange_callback_code_for_claims(state, &ctx).await?;
@@ -135,9 +135,9 @@ pub async fn complete_callback(
 async fn consume_and_validate_callback_tx<'a>(
     state: &'a OAuthState,
     cookie: Option<AuthTxToken>,
-    q: &CallbackQuery,
+    q: CallbackQuery,
 ) -> Result<VerifiedCallbackTx<'a>, CallbackError> {
-    let Some(upstream_state) = q.state.as_ref().filter(|s| !s.as_ref().expose().is_empty()) else {
+    let Some(upstream_state) = q.state.filter(|s| !s.as_ref().expose().is_empty()) else {
         return Err(CallbackError::Invalid(
             "Invalid sign-in callback",
             "Missing OIDC state parameter.".to_owned(),
@@ -202,7 +202,7 @@ async fn consume_and_validate_callback_tx<'a>(
         return Err(retry(&tx.return_to, code));
     }
 
-    let Some(upstream_code) = q.code.as_ref().filter(|s| !s.as_ref().expose().is_empty()) else {
+    let Some(upstream_code) = q.code.filter(|s| !s.as_ref().expose().is_empty()) else {
         return Err(retry(&tx.return_to, CallbackRedirectError::MissingAuthCode));
     };
 
@@ -232,7 +232,7 @@ async fn consume_and_validate_callback_tx<'a>(
         tx,
         provider,
         discovery,
-        upstream_code: upstream_code.clone(),
+        upstream_code,
     })
 }
 

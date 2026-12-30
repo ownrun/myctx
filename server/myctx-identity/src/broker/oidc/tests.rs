@@ -484,10 +484,10 @@ async fn sign_in_works_soon_after_a_late_start_of_the_provider() -> Result<()> {
 }
 
 #[test]
-fn no_text_shows_the_token_of_the_provider() {
-    let response = OidcTokenResponse {
-        id_token: Some(OidcIdToken::new("secret".into())),
-    };
+fn no_text_shows_the_token_of_the_provider() -> Result<()> {
+    let response: OidcTokenResponse =
+        serde_json::from_value(serde_json::json!({"id_token": "secret"}))?;
     let text = format!("{response:?}");
     assert!(!text.contains("secret"), "{text}");
+    Ok(())
 }

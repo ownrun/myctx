@@ -127,21 +127,25 @@ pub struct SignInNonce(SecretText);
 
 /// The provider sends it back with the browser, which shows that the answer belongs to this sign-in. The database has
 /// its hash.
-#[nutype(constructor(visibility = pub(crate)), derive(Debug, AsRef, Deserialize))]
+#[nutype(constructor(visibility = private), derive(Debug, AsRef, Deserialize))]
 pub struct OidcState(SecretText);
 
 impl OidcState {
+    pub(crate) fn generate() -> Self {
+        Self::new(SecretText::generate())
+    }
+
     pub(crate) fn hash(&self) -> TokenHash {
         TokenHash::of(self.as_ref().expose())
     }
 }
 
 /// What the browser brings back from the provider. We redeem it there for an [`OidcIdToken`].
-#[nutype(constructor(visibility = pub(crate)), derive(Debug, Clone, AsRef, Deserialize))]
+#[nutype(constructor(visibility = private), derive(Debug, AsRef, Deserialize))]
 pub struct OidcCode(SecretText);
 
 /// Says who signed in, with the signature of the provider.
-#[nutype(constructor(visibility = pub(crate)), derive(Debug, AsRef, Deserialize))]
+#[nutype(constructor(visibility = private), derive(Debug, AsRef, Deserialize))]
 pub struct OidcIdToken(SecretText);
 
 /// Shows the provider that whoever redeems the code also started the sign-in (PKCE, RFC 7636).

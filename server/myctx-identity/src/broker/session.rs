@@ -136,7 +136,7 @@ pub async fn begin_oidc_browser_tx(
     let doc = discover_oidc_provider(state, provider).await?;
 
     let tx_token = AuthTxToken::generate();
-    let upstream_state = OidcState::new(SecretText::generate());
+    let upstream_state = OidcState::generate();
     let auth_tx_ttl = SignedDuration::try_from(AUTH_TX_TTL).unwrap_or(SignedDuration::MAX);
     let expires_at = Timestamp::now() + auth_tx_ttl;
 

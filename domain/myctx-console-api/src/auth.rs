@@ -1,7 +1,6 @@
 use std::fmt;
 
 use jiff::Timestamp;
-use myctx_secret::SecretText;
 pub use myctx_types::ProviderRegistrationMode;
 use myctx_types::{
     DisplayName, OidcIssuer, OidcProviderId, OidcSubject, SessionUuid, SpaceName, StoredOidcIssuer,
@@ -59,24 +58,6 @@ impl ConsoleFlashError {
     pub fn from_code(raw: &str) -> Option<Self> {
         raw.parse().ok()
     }
-}
-
-/// Query parameters accepted by the browser redirect endpoint `GET /login`.
-///
-/// Fields stay permissive `Option<String>` so unknown `provider` values render the HTML
-/// unknown-provider error page instead of an Axum `QueryRejection` text error, and any
-/// non-truthy `fresh` value is treated as `false`.
-#[derive(Debug, Deserialize)]
-pub struct LoginQuery {
-    /// Can have the token of a draft, like `next`.
-    #[serde(default)]
-    pub return_to: Option<SecretText>,
-    #[serde(default)]
-    pub next: Option<SecretText>,
-    #[serde(default)]
-    pub provider: Option<String>,
-    #[serde(default)]
-    pub fresh: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

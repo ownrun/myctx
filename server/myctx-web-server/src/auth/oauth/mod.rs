@@ -268,7 +268,7 @@ async fn oauth_callback(
     let user_agent = headers
         .get(header::USER_AGENT)
         .and_then(|v| v.to_str().ok());
-    let mut resp = match complete_callback(&oauth, cookie, user_agent, &q).await {
+    let mut resp = match complete_callback(&oauth, cookie, user_agent, q).await {
         Ok(sign_in) => {
             let mut resp = redirect_see_other(sign_in.return_to.as_ref().expose());
             if let Some(token) = sign_in.session_token {

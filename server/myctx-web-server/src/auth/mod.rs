@@ -11,8 +11,8 @@ use myctx_access::approvals::activity_names;
 use myctx_caller::ServiceError;
 use myctx_console_api::auth::{
     AuthAuditEntryView, AuthInfoResponse, AuthProviderView, AuthProvidersResponse,
-    ConsoleFlashError, LinkIdentityPayload, LoginQuery, LogoutResponse, MeResponse,
-    UploadCapabilitiesView, UserIdentityView, WebSessionView,
+    ConsoleFlashError, LinkIdentityPayload, LogoutResponse, MeResponse, UploadCapabilitiesView,
+    UserIdentityView, WebSessionView,
 };
 use myctx_console_api::endpoints;
 use myctx_identity::audit::{AuthAuditRow, list_user_auth_audit_log};
@@ -22,6 +22,7 @@ use myctx_identity::db::{
 use myctx_identity::{ConsoleSessionError, ReturnTo, WebSessionUser, encode_identity_id};
 use myctx_secret::SecretText;
 use myctx_types::{AgentId, RecordUuid, SessionUuid, SpaceName};
+use serde::Deserialize;
 
 use crate::ConsoleState;
 use crate::cookies::{AuthCookie, read_session_token, set_auth_tx_token};
@@ -202,16 +203,29 @@ fn attach_session_clear_headers(state: &ConsoleState, mut resp: Response) -> Res
     resp
 }
 
+/// Takes any text, so that an unknown `provider` gets our page and not an error of the framework. A `fresh` that we do
+/// not know counts as `false`.
+#[derive(Debug, Deserialize)]
+struct LoginQuery {
+    return_to: Option<SecretText>,
+    /// The old name of `return_to`.
+    next: Option<SecretText>,
+    provider: Option<String>,
+    fresh: Option<String>,
+}
+
+impl LoginQuery {
+    fn return_to(&self) -> ReturnTo {
+        let page = self.return_to.as_ref().or(self.next.as_ref());
+        ReturnTo::sanitize(page.map_or("/", SecretText::expose))
+    }
+}
+
 async fn get_console_login(
     State(state): State<Arc<ConsoleState>>,
     Query(query): Query<LoginQuery>,
 ) -> Response {
-    let return_to = query
-        .return_to
-        .as_ref()
-        .or(query.next.as_ref())
-        .map_or("/", SecretText::expose);
-    let return_to = ReturnTo::sanitize(return_to);
+    let return_to = query.return_to();
     let requested_provider = query
         .provider
         .as_deref()
