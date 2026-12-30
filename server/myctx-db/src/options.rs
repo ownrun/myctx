@@ -22,7 +22,7 @@ pub struct DatabaseUrl(SecretText);
 /// Does not show the address, because it has the password in it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error(
-    "the address of the database must look like postgresql://user:password@host/database, with the password only before the @, and without tabs and line breaks. Write %40 for every other @. In the password, also write %2F for /, %3F for ?, %23 for # and %25 for %"
+    "the address of the database must look like postgresql://user:password@host/database, with the password only before the @, and without tabs and line breaks. Write %40 for every other @ and %23 for every #. In the password, also write %2F for /, %3F for ? and %25 for %"
 )]
 pub struct UnclearDatabaseUrl;
 
@@ -77,15 +77,15 @@ fn normalize(raw: &str) -> SecretText {
     [login, host, path, separator, &query].concat().into()
 }
 
-/// For `sqlx`, a `/`, `?` or `#` ends the login. If one of them is in the password, the `@` before the host comes after
-/// it. Without `//` there is no login, and `sqlx` takes all of it for the name of the database. It also drops tabs and
-/// line breaks without a word, which would change the password.
+/// For `sqlx`, a `/` or `?` ends the login. If one of them is in the password, the `@` before the host comes after it.
+/// Without `//` there is no login, and `sqlx` takes all of it for the name of the database. It also drops tabs, line
+/// breaks and all that follows a `#` without a word, which would change the password or the host.
 ///
 /// In a setting, a `&` in the password would start the next setting, and `sqlx` logs the ones that it does not know.
 /// `sslpassword` of `psql` is one of these.
 fn check_login(url: &SecretText) -> Result<(), UnclearDatabaseUrl> {
     let (_, address) = split_scheme(url.expose()).ok_or(UnclearDatabaseUrl)?;
-    let (_, after_login) = address.split_once(['/', '?', '#']).unwrap_or_default();
+    let (_, after_login) = address.split_once(['/', '?']).unwrap_or_default();
     let (_, settings) = address.split_once('?').unwrap_or_default();
     let has_password = settings
         .split('&')
@@ -94,7 +94,7 @@ fn check_login(url: &SecretText) -> Result<(), UnclearDatabaseUrl> {
             let name = percent_decode_str(name).decode_utf8_lossy();
             name.to_lowercase().ends_with("password")
         });
-    if has_password || after_login.contains('@') || address.contains(['\t', '\n', '\r']) {
+    if has_password || after_login.contains('@') || address.contains(['#', '\t', '\n', '\r']) {
         return Err(UnclearDatabaseUrl);
     }
     Ok(())
@@ -205,6 +205,9 @@ mod tests {
     #[case::a_setting("postgresql://db.example:5432?user=alice@example.com")]
     #[case::a_setting_after_an_ipv6_host("postgresql://[::1]?user=alice@example.com")]
     #[case::a_number_sign("postgresql://db.example#note@example.com")]
+    #[case::a_socket_after_a_number_sign(
+        "postgresql://alice@/context?host=db.example#note&host=/run/postgresql"
+    )]
     #[case::no_slashes("postgresql:alice:horse@db.example/context")]
     #[case::no_scheme("alice:horse@db.example/context")]
     #[case::a_line_break("postgresql://alice:12\nhorse@db.example/context")]
@@ -226,6 +229,15 @@ mod tests {
         let read = read.to_url_lossy();
         let found = percent_decode_str(read.password().unwrap_or_default()).decode_utf8()?;
         assert_eq!(found, "p?a=b#c/d@e%&f+");
+        Ok(())
+    }
+
+    #[test]
+    fn a_name_in_a_setting_wins_over_the_login() -> anyhow::Result<()> {
+        let raw = "postgresql://alice@/context?user=context&host=/run/postgresql";
+        let url = DatabaseUrl::try_new(raw.into())?;
+        let read = url.as_ref().expose().parse::<PgConnectOptions>()?;
+        assert_eq!(read.get_username(), "context");
         Ok(())
     }
 
