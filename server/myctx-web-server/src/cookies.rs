@@ -1,6 +1,7 @@
 use std::time::Duration;
 
-use axum::http::HeaderMap;
+use axum::http::header::InvalidHeaderValue;
+use axum::http::{HeaderMap, HeaderValue};
 use cookie::time::Duration as CookieDuration;
 use cookie::{Cookie, SameSite};
 use myctx_identity::{AUTH_TX_TTL, SessionToken};
@@ -48,14 +49,21 @@ impl AuthCookie {
         extract_cookie(headers, self.name(is_https(options)))
     }
 
-    /// The `Set-Cookie` value that stores `value` in the browser.
-    pub fn set(self, options: &HttpOptions, value: &str) -> String {
+    /// The `Set-Cookie` header that stores `value` in the browser. Its `Debug` hides it, because each of these cookies
+    /// is a secret.
+    pub fn set(
+        self,
+        options: &HttpOptions,
+        value: &str,
+    ) -> Result<HeaderValue, InvalidHeaderValue> {
         let max_age = match self {
             Self::WebSession => options.session_absolute_ttl,
             Self::AuthTx => AUTH_TX_TTL,
             Self::InviteCsrf => INVITE_CSRF_TTL,
         };
-        self.build(is_https(options), value, max_age)
+        let mut header = HeaderValue::from_str(&self.build(is_https(options), value, max_age))?;
+        header.set_sensitive(true);
+        Ok(header)
     }
 
     /// The `Set-Cookie` value that removes the cookie.
@@ -112,7 +120,9 @@ mod tests {
         let set = |cookie: AuthCookie, address: &str| {
             let provider = test_provider("rauthy", "https://id.example.com")?;
             let options = test_options(&test_oauth_options(address, vec![provider]));
-            anyhow::Ok(cookie.set(&options, "abc"))
+            let header = cookie.set(&options, "abc")?;
+            assert_eq!(format!("{header:?}"), "Sensitive");
+            anyhow::Ok(header.to_str()?.to_owned())
         };
         assert_eq!(
             set(AuthCookie::WebSession, "https://ctx.example.com")?,

@@ -15,8 +15,6 @@ use myctx_search::text::{NoText, read_text};
 use myctx_transfers::security::{is_inline_preview_allowed, sniff_mime};
 use myctx_types::{RecordOrVersionUuid, Sha256Hex};
 
-use super::download::ManagedBlob;
-use super::links::html_error_page;
 use crate::ConsoleState;
 use crate::cookies::read_session_token;
 use crate::headers::build_content_disposition;
@@ -25,6 +23,8 @@ use crate::http::{
     redirect_found, redirect_with_err,
 };
 use crate::session::Session;
+use crate::transfers::download::ManagedBlob;
+use crate::transfers::links::html_error_page;
 
 pub fn router() -> ConsoleRouter {
     crate::http::browser_headers(

@@ -10,7 +10,7 @@
 
 use std::fmt;
 
-use secrecy::{ExposeSecret as _, SecretBox};
+use secrecy::{ExposeSecret as _, ExposeSecretMut as _, SecretBox};
 use serde::{Deserialize, Deserializer, Serializer};
 use subtle::ConstantTimeEq as _;
 use zeroize::Zeroize;
@@ -40,13 +40,12 @@ impl<T: Zeroize + ?Sized> Secret<T> {
 }
 
 impl<const N: usize> SecretKey<N> {
-    /// `fill` writes the key into its final place, so that no copy is left elsewhere.
+    /// `fill` writes the key into its final place, so that no copy is left elsewhere. It must write all `N` bytes:
+    /// those that it leaves out stay 0, and nobody notices.
     pub fn filled_by<E>(fill: impl FnOnce(&mut [u8; N]) -> Result<(), E>) -> Result<Self, E> {
-        let mut key = Box::new([0; N]);
-        let filled = fill(&mut key);
-        // First, because it also wipes a key that is only half there.
-        let key = Self(SecretBox::new(key));
-        filled.map(|()| key)
+        let mut key = SecretBox::new(Box::new([0; N]));
+        fill(key.expose_secret_mut())?;
+        Ok(Self(key))
     }
 }
 
@@ -112,13 +111,26 @@ impl<const N: usize> TryFrom<&[u8]> for SecretKey<N> {
 
     fn try_from(bytes: &[u8]) -> Result<Self, Self::Error> {
         Self::filled_by(|key| {
-            let wrong_length = KeyLengthError {
-                expected: N,
-                found: bytes.len(),
-            };
-            *key = *<&[u8; N]>::try_from(bytes).map_err(|_wrong_length| wrong_length)?;
+            if bytes.len() != N {
+                return Err(KeyLengthError {
+                    expected: N,
+                    found: bytes.len(),
+                });
+            }
+            key.copy_from_slice(bytes);
             Ok(())
         })
+    }
+}
+
+/// Copies the bytes and wipes the old ones, also if their length is wrong.
+impl<const N: usize> TryFrom<Vec<u8>> for SecretKey<N> {
+    type Error = KeyLengthError;
+
+    fn try_from(mut bytes: Vec<u8>) -> Result<Self, Self::Error> {
+        let key = Self::try_from(bytes.as_slice());
+        bytes.zeroize();
+        key
     }
 }
 
@@ -188,10 +200,7 @@ mod tests {
             expected: 32,
             found,
         };
-        assert_eq!(
-            SecretKey::<32>::try_from(vec![1; found].as_slice()),
-            Err(expected)
-        );
+        assert_eq!(SecretKey::<32>::try_from(vec![1; found]), Err(expected));
     }
 
     #[test]

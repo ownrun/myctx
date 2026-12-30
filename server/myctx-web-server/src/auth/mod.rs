@@ -246,8 +246,7 @@ async fn get_console_login(
     match login_res {
         Ok(start) => {
             let mut resp = redirect_found(&start.authorize_url);
-            let set_cookie = AuthCookie::AuthTx.set(&state.options, &start.tx_token);
-            if let Ok(val) = HeaderValue::from_str(&set_cookie) {
+            if let Ok(val) = AuthCookie::AuthTx.set(&state.options, &start.tx_token) {
                 resp.headers_mut().append(header::SET_COOKIE, val);
             }
             resp

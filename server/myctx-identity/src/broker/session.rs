@@ -20,10 +20,10 @@ use subtle::ConstantTimeEq as _;
 use url::Url;
 use zeroize::Zeroizing;
 
-use super::OAuthState;
-use super::oidc::{OidcProviderRuntime, discover_oidc_provider};
 use crate::SignIns;
 use crate::audit::AuthAuditAction;
+use crate::broker::OAuthState;
+use crate::broker::oidc::{OidcProviderRuntime, discover_oidc_provider};
 use crate::db::{self, NewAuthTransaction};
 use crate::options::ProviderOptions;
 

@@ -270,11 +270,8 @@ async fn oauth_callback(
         Ok(sign_in) => {
             let mut resp = redirect_see_other(&sign_in.return_to);
             if let Some(token) = sign_in.session_token
-                && let Ok(mut value) = HeaderValue::from_str(
-                    &AuthCookie::WebSession.set(&options, token.as_ref().expose()),
-                )
+                && let Ok(value) = AuthCookie::WebSession.set(&options, token.as_ref().expose())
             {
-                value.set_sensitive(true);
                 resp.headers_mut().append(header::SET_COOKIE, value);
             }
             resp
@@ -444,7 +441,7 @@ async fn invite_get(
             "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'",
         ),
     );
-    if let Ok(val) = HeaderValue::from_str(&AuthCookie::InviteCsrf.set(&options, &csrf_token)) {
+    if let Ok(val) = AuthCookie::InviteCsrf.set(&options, &csrf_token) {
         resp.headers_mut().append(header::SET_COOKIE, val);
     }
     add_no_store_headers(&mut resp);
@@ -560,8 +557,7 @@ async fn invite_accept(
         )),
         Ok(start) => {
             let mut resp = redirect_found(&start.authorize_url);
-            let set_tx_cookie = AuthCookie::AuthTx.set(&options, &start.tx_token);
-            if let Ok(val) = HeaderValue::from_str(&set_tx_cookie) {
+            if let Ok(val) = AuthCookie::AuthTx.set(&options, &start.tx_token) {
                 resp.headers_mut().append(header::SET_COOKIE, val);
             }
             attach_clear(resp)

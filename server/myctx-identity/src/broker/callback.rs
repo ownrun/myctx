@@ -11,15 +11,15 @@ use reqwest::header;
 use serde::Deserialize;
 use zeroize::Zeroizing;
 
-use super::OAuthState;
-use super::oidc::{
+use crate::audit::AuthAuditAction;
+use crate::broker::OAuthState;
+use crate::broker::oidc::{
     JWT_CLOCK_SKEW, OidcDiscoveryDoc, OidcIdTokenClaims, OidcProviderRuntime, OidcTokenResponse,
     apply_oidc_token_client_auth, build_oidc_request, derive_jit_username_and_display,
     discover_oidc_provider, extract_groups_from_claims, read_bounded_json, verified_email,
     verify_oidc_id_token,
 };
-use super::session::{AUTH_TX_TOKEN_PREFIX, SessionToken, generate_random_bytes_32};
-use crate::audit::AuthAuditAction;
+use crate::broker::session::{AUTH_TX_TOKEN_PREFIX, SessionToken, generate_random_bytes_32};
 use crate::db::{
     self, AuthTransactionRecord, IdentityLookupStatus, NewWebSession, ProvisionOidcUserParams,
 };

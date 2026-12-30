@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 use url::Url;
 use uuid::Uuid;
 
-use super::{MultiIdpServer, patched, sign_jwt, with_database};
+use crate::oauth::{MultiIdpServer, patched, sign_jwt, with_database};
 
 /// A sign-in at the first provider that waits for the browser to come back.
 struct Started {
