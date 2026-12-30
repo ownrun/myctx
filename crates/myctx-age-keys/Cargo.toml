@@ -8,8 +8,8 @@ description = "Checks and makes the age keys of myctx"
 [dependencies]
 age = { workspace = true }
 bech32 = { workspace = true }
+myctx-secret = { workspace = true }
 nutype = { workspace = true }
-secrecy = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
 

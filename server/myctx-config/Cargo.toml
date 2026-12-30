@@ -27,7 +27,6 @@ zeroize = { workspace = true }
 [dev-dependencies]
 myctx-test-basics = { workspace = true }
 rstest = { workspace = true }
-secrecy = { workspace = true }
 serde_json = { workspace = true }
 tempfile = { workspace = true }
 

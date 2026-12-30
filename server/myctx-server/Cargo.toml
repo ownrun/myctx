@@ -40,7 +40,6 @@ myctx-secret = { workspace = true }
 myctx-test-basics = { workspace = true }
 myctx-test-stores = { workspace = true }
 rstest = { workspace = true }
-secrecy = { workspace = true }
 tower = { workspace = true }
 url = { workspace = true }
 

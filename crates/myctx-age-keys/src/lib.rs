@@ -9,10 +9,12 @@
 //! allows it with [`ClassicalKeys`].
 //!
 //! No error, `Debug` or `Display` shows a private key. Only [`new_identity`] and [`AgeIdentities::private_keys`] give
-//! one out as text, in a `SecretString`.
+//! one out as text, in an [`AgePrivateKey`].
 
 mod identities;
 mod recipient;
 
-pub use identities::{AgeIdentities, AgeIdentitiesError, ClassicalKeys, new_identity};
+pub use identities::{
+    AgeIdentities, AgeIdentitiesError, AgePrivateKey, ClassicalKeys, new_identity,
+};
 pub use recipient::{AgeRecipient, AgeRecipientError};

@@ -1,6 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use age::secrecy::ExposeSecret as _;
 use anyhow::{Context, Result};
 use myctx_age_keys::{AgeIdentities, ClassicalKeys};
 use myctx_blobs::maintenance::{KeysInitOutcome, run_keys_init_encrypted};
@@ -8,7 +9,6 @@ use myctx_config::Config;
 use myctx_config::stores;
 use myctx_test_basics::TestTempDir;
 use myctx_types::{StoreId, StoreName};
-use secrecy::ExposeSecret as _;
 
 use super::*;
 
