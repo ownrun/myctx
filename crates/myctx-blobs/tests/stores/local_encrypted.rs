@@ -562,19 +562,23 @@ async fn tamper_truncation_fifo_symlink_oversize_mount_replacement_and_readonly_
 
     // A restore as another user can leave a file that this program may not read. The error says so.
     fs::set_permissions(&blob_path, fs::Permissions::from_mode(0o000))?;
+    let refused = fs::File::open(&blob_path).is_err();
     let unreadable = fx
         .store
         .open_range(&put.blob_ref, 0, None, None, None)
         .await;
     fs::set_permissions(&blob_path, fs::Permissions::from_mode(0o600))?;
-    let error = anyhow::Error::from(unreadable.err().context("the file cannot be read")?);
-    assert!(
-        error
-            .chain()
-            .filter_map(|cause| cause.downcast_ref::<std::io::Error>())
-            .any(|cause| cause.raw_os_error().is_some()),
-        "{error:#}"
-    );
+    // The user root may read every file.
+    if refused {
+        let error = anyhow::Error::from(unreadable.err().context("the file cannot be read")?);
+        assert!(
+            error
+                .chain()
+                .filter_map(|cause| cause.downcast_ref::<std::io::Error>())
+                .any(|cause| cause.raw_os_error().is_some()),
+            "{error:#}"
+        );
+    }
 
     // 4. LegacyReadOnly policy rejects puts
     let mut ro_cfg = fx.options.clone();
