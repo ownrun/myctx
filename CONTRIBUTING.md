@@ -14,34 +14,41 @@ For substantial changes, outline the problem, alternatives, trade-offs and open 
 
 ## 2. Find the place
 
-[`crates.toml`](crates.toml) lists our crates: which question each one answers, what it never knows, which other crates it may use and which SQL topics only it may change. A test in `myctx-types` compares it with the code. Except for `e2e/`, the folder of a crate has its name. New crates go to `crates/`.
+All our crates belong in `crates/`, each in a folder with its name. Some still have to move there ([#390](https://github.com/ownrun/myctx/issues/390)).
+
+**[`crates.toml`](crates.toml) is the plan.** For each crate it has the question that it answers, what it never knows, which of our crates it may use and which SQL topics only it may change. Find the crate whose question fits your change. [Examples](docs/decisions/0021-crate-layering.md#3-where-does-it-go) show where typical changes go. A crate uses only its own layer and the ones above it in this table:
+
+| Layer | What is in it |
+| --- | --- |
+| `shared` | Types that the browser and the server share |
+| `engine` | One job without our database or settings, such as encryption, reading an email or one plugin |
+| `database` | The connection with the rights of somebody, and the schema |
+| `service` | One topic with all its rules, such as records or access |
+| `surface` | What others can call: web addresses and MCP tools |
+| `assembly` | The settings, the start of the server and the commands of its owner |
+| `program` | The command line |
+| `browser` | The web console. It uses only `shared`, and no other layer uses it |
+
+Crates for tests are in `[tests]` of the same file.
+
+**To add a crate,** you need a new question. Otherwise it is a module. Create `crates/<name>`, add it to `Cargo.toml` and `crates.toml`, and start its `lib.rs` with the same question and limit. `cargo test -p myctx-types --test crates` compares the plan with the code. If the crate promises to use neither network nor files, add a link `clippy.toml` to [`no-network-or-files.clippy.toml`](no-network-or-files.clippy.toml). A plugin links to [another list](#rules-for-rust).
+
+**A topic has the same module name in every crate:** `auth`, `access`, `records`, `transfers`, `search` and `plugins`. [Decision 0021](docs/decisions/0021-crate-layering.md#25-one-name-for-a-topic-everywhere) lists the SQL files of each. A page with several topics, such as `documents` or `settings`, has the name that a person sees.
+
+What is not a crate:
 
 | Look for | In |
 | --- | --- |
-| Endpoints of the web console | `endpoints.rs` in `myctx-console-api` |
-| Handlers of these endpoints | `myctx-web-server`, which also embeds the built console |
-| The web console, written with Leptos | `myctx-console`: `src/api/` calls the server, `src/ui/` has the shared widgets |
-| MCP tools | `myctx-mcp` |
-| A system that a person can connect | `myctx-plugin-<system>`, listed in `plugins.rs` of `myctx-server` |
-| Tests of HTTP and MCP | `myctx-api-tests` |
-| Tests of the console in Chrome | `myctx-console-tests` with a fake server, `myctx-browser-tests` with a real one |
-| Tests of the program and the commands of the owner | `tests/` of `myctx` and `myctx-admin` |
-| Tests of file links, indexing and plugin drafts with a database | `tests/` of `myctx-transfers`, `myctx-search` and `myctx-plugin-host` |
-| Tests of the published image, over MCP as an agent | `e2e/`. It uses no other crate and no demo |
-| Roles, extensions and owner of a database | `database/sql/setup.sql`. An administrator or `myctx db bootstrap` runs it |
-| What `myctx db check` and the server require of roles and rights | `database/sql/check.sql` |
-| Functions, policies, triggers, views and grants | `database/sql/rules/`, by topic. `myctx db migrate` loads them as the owner `context` |
+| Functions, policies, triggers, views and grants | `database/sql/rules/`, by topic. `myctx db migrate` loads them |
 | Tables as they are now, for reading | `database/sql/tables/`. A test compares them with the migrations |
-| Changes of tables and data | `database/sql/migrations/`, for PostgreSQL 18 |
+| Changes of tables and data | `database/sql/migrations/` |
 | SQL tests | `<topic>.tests/` next to the file that they test |
-| Manual SQL benchmarks | `database/sql/benchmarks/` |
-| The code that loads the SQL files, and its tests | `myctx-schema` and `myctx-schema-tests` |
+| Roles, extensions and owner of a database | `database/sql/setup.sql` |
+| What the server requires of roles and rights | `database/sql/check.sql` |
 | Guides, [decisions](docs/decisions/) and research | `docs/` |
-| A local server with fictional accounts | `demo/`, with the offline page in `preview/` |
-| What people need to run a server | `self-hosting/`. `installer/` sets one up without a checkout |
+| A local server with fictional accounts | `demo/` |
+| What people need to run a server | `self-hosting/` |
 | Checks and steps of a release | `.github/release/` |
-
-A topic has the same module name in every crate: `auth`, `access`, `records`, `transfers`, `search` and `plugins`. [Decision 0021](docs/decisions/0021-crate-layering.md#25-one-name-for-a-topic-everywhere) lists the SQL files of each topic. A page with several topics, such as `documents` or `settings`, has the name that a person sees.
 
 <a name="rules"></a>
 
@@ -67,7 +74,7 @@ They apply to people and coding agents alike.
 - **No Cargo features** in our crates, not even for tests. Helpers for tests go to a crate in `[tests]` of [`crates.toml`](crates.toml).
 - **Macros:** Call those in [`dylint.toml`](dylint.toml) by full path, such as `anyhow::bail!`.
 - **Format:** Use the nightly from the formatting step of the [CI](.github/workflows/ci.yml). Imports have three groups with a blank line between them: `std`, other crates, then `crate`, `super` and `self`.
-- **Connections of plugins:** A plugin connects only through [`myctx-net-guard`](crates/myctx-net-guard/src/connect.rs). In the folder of a new plugin, add a link `clippy.toml` to [`guarded-network.clippy.toml`](guarded-network.clippy.toml).
+- **Connections of plugins:** A plugin connects only through [`myctx-net-guard`](crates/myctx-net-guard/src/connect.rs). In the folder of a new plugin, add a link `clippy.toml` to [`guarded-network.clippy.toml`](guarded-network.clippy.toml). A test checks that it is there.
 - **`myctx-blobs` stays usable without myctx:** no `axum`, no `sqlx` and nothing else of the application, also not in public types and errors. Its `lib.rs` has the details.
 
 [Dylint](https://github.com/ownrun/rust-lints) checks loops, macros and most rules for errors.
@@ -103,7 +110,11 @@ They apply to people and coding agents alike.
 
 ### Rules for docs
 
-Each fact has one owner. Link to it and do not repeat what changes often, such as counts, lists of commands or SQL objects, and defaults. Keep the anchor when you change a heading.
+- **Each fact has one owner.** Link to it and do not repeat what changes often, such as counts, defaults, and lists of crates, commands or SQL objects.
+- **Describe what stays.** Name a crate, not the folder where it is today, and do not describe what we are about to remove.
+- **Write short and simple sentences** that are exactly true.
+- **Rules are only in this file.** `AGENTS.md` says which part to read for which task.
+- **Keep the anchor** when you change a heading.
 
 <a name="docs-ssot-ownership-map"></a>
 
@@ -220,23 +231,41 @@ Release builds and browser tests need the console built first.
 
 ## 5. Review the change
 
-Tools cannot check these rules for you. Before you open or update a pull request, read your whole diff and the code that calls it against them. An agent does this without being asked. Fix what you find, run the checks again, and say in the pull request what you left and why. Use the same rules to review the change of somebody else.
+Tools cannot answer these questions for you. Before you open or update a pull request, read your whole diff and the code that calls it, and go through them in this order. An agent does this without being asked. Fix what you find, run the checks again, and say in the pull request what you left and why. Use the same questions for the change of somebody else.
 
-- **Who needs this?** Ask it for each type, field, function, error and public item, before you ask whether it has a good name. Read the callers. Delete it if nothing breaks without it and no rule or decision requires it. Look also at what your change leaves behind. If somebody asks what a thing is, first see whether it can go.
-- **A protection stops something that can happen,** and has no easy way around it. Otherwise leave it out. If you remove one, say so in the pull request.
-- **A name says what you get or which rule applies,** and promises no more than the code does. `refuse_private` says its rule, `check_addresses` did not. Words such as `check`, `safe`, `handle` or `process` alone say nothing. Ask the positive question: `is_public_ip`, not `is_non_public_ip`.
-- **Text becomes a type once, where it comes in.** The check and the use get the same value, not two readings of one text. A setting has its type from the file to the place that uses it. [`nutype`](#rules-for-rust) makes such types.
-- **A wrong value is refused early.** Refuse it when somebody saves it, not only when it is used. A wrong setting stops the start. Never drop or ignore it.
-- **Use what exists.** Before you write a validator, a parser or a client, look in the standard library, in what we already build, and then for a crate from others. `HostName` takes its rules from rustls, which checks the same name later. If you write your own, say in the pull request why.
-- **Do not wrap what a library already has.** Return its own type, such as `reqwest::ClientBuilder`, instead of a struct of options that repeats its methods.
-- **Do not count on callers to remember a step.** If a check must come before an action, one function does both, and Clippy refuses the way around it. [`myctx-net-guard`](crates/myctx-net-guard/src/connect.rs) checks a host and connects, and [a list for Clippy](guarded-network.clippy.toml) refuses other connections in the plugins.
-- **Show as little as possible.** Keep a function private. Use `pub(crate)` if another module needs it, and `pub` only if another crate does.
-- **The caller can set a timeout,** or gets a default. It covers the whole call, not each step inside.
-- **An error has only what the caller or the reader needs.** Do not repeat what the caller has just passed in. Say what this reader can do: somebody who uses the server cannot change its settings, so the text says to ask the administrator. Log an error that you cannot return.
-- **An error gives no secret away.** Name the setting, the line or the entry. Show the value only if it cannot be a secret in the wrong place. Look at the causes below the error too, because a library can quote its input.
-- **A comment is true.** Read the comments next to your change again. They promise no more than the code does, and say what it does not cover.
-- **The changelog says what stops working.** If something worked before and is refused now, such as a value in the settings, say so and what to write instead.
-- **A new test fails without the change.** Try it. For a range, test the first and last value and the neighbours that exist. Tests that can fail return `anyhow::Result<()>` and use `?`.
+**A question about your change is a review too.** If somebody asks what a thing is or why it is there, first see whether it can go or be clearer. Explain it only then.
+
+### Is it needed?
+
+- **Who needs it?** Ask this for each type, field, variant, function, option and public item, before you look for a better name. Read the callers. Delete it if nothing breaks without it and no rule or decision requires it.
+- **Does it exist already?** Look in our code, the standard library and the crates that we build anyway, and only then for a new one. If you write your own, say why in the pull request. Use the type of a library as it is, and do not wrap it in one that repeats its options.
+- **Does a protection stop something that can happen,** without an easy way around it? Otherwise leave it out. If you remove one, say so in the pull request.
+- **What did the change leave behind?** Look for types, variants and texts that only the old code needed.
+
+### Is it clear?
+
+- **Does the name say what you get or which rule applies?** It promises no more than the code does. `refuse_private` says its rule. `check_addresses` did not, and `safe`, `handle` or `process` say nothing. Prefer the positive form: `is_public_ip`.
+- **Does the type say what it is?** Text becomes a type once, where it comes in. The check and the use then get the same value, not two readings of one text. Different cases are an enum. [`nutype`](#rules-for-rust) makes types with a rule.
+- **Is it as private as possible?** Use `pub(crate)` only if another module needs it, and `pub` only if another crate does.
+- **Are the comments and guides still true?** Read those about the code that you changed. They also say what the code does not cover.
+
+### Can somebody use it wrongly?
+
+- **Must a caller remember a step?** Then one function does both, and a test or Clippy refuses the way around it. [`myctx-net-guard`](crates/myctx-net-guard/src/connect.rs) checks a host and connects.
+- **Is a wrong value refused early?** Refuse it when somebody saves it, not when it is used. A wrong setting stops the start. Never drop or ignore it.
+- **How long can it take?** The caller sets a time limit or gets a default. It covers the whole call, not each step inside.
+
+### What does the reader see?
+
+- **Does the error have what the reader needs, and no more?** Do not repeat what the caller has just passed in. Say what this reader can do: who uses the server cannot change its settings, so the text says to ask the administrator. Log an error that you cannot return.
+- **Can the error show a secret?** Name the setting, the line or the entry. Show the value only if it cannot be a secret in the wrong place. Look at the causes below the error too, because a library can quote its input.
+- **Does something stop working?** The changelog says what, and what to write instead.
+
+### Is it proven?
+
+- **Does the new test fail without the change?** Try it. For a range, test the first and last value and the neighbours that exist. Tests that can fail return `anyhow::Result<()>` and use `?`.
+- **Where else is the same mistake?** Search for it, and fix it everywhere or say where it stays.
+- **What does the fix itself change?** Review it like new code. For example, an error with more details can show a secret in a report that people share.
 
 <a name="send-the-change"></a>
 
