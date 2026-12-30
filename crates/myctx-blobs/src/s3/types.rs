@@ -17,18 +17,18 @@ pub const MAX_DELETE_OBJECTS_BATCH: usize = 1000;
 pub const MAX_UPLOAD_PARTS: u32 = 10_000;
 
 /// Minimum wall-clock deadline applied to streaming `GetObject` downloads (`360 s`).
-pub const MIN_STREAM_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(360);
+const MIN_STREAM_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(360);
 
 /// Maximum wall-clock deadline applied to streaming `GetObject` downloads (`4 hours`).
-pub const MAX_STREAM_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(4 * 60 * 60);
+const MAX_STREAM_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(4 * 60 * 60);
 
 /// Minimum throughput floor (`64 KiB/s`) used to scale streaming `GetObject` deadlines
 /// when `Content-Length` is known.
-pub const STREAM_DOWNLOAD_MIN_BYTES_PER_SEC: u64 = 64 * 1024;
+const STREAM_DOWNLOAD_MIN_BYTES_PER_SEC: u64 = 64 * 1024;
 
 /// Compute the wall-clock deadline for a streaming `GetObject` download:
 /// `max(request_timeout, 360s) + content_length / 64 KiB/s`, clamped to `<= 4 hours`.
-pub fn compute_stream_download_timeout(
+fn compute_stream_download_timeout(
     request_timeout: Duration,
     content_length: Option<u64>,
 ) -> Duration {
@@ -406,4 +406,68 @@ pub struct DeleteObjectError {
 pub struct DeleteObjectsOutput {
     pub deleted: Vec<String>,
     pub errors: Vec<DeleteObjectError>,
+}
+
+#[cfg(test)]
+mod tests {
+    use rstest::rstest;
+
+    use super::*;
+
+    #[test]
+    fn a_weak_etag_is_refused() {
+        assert!(normalize_etag("W/\"abc123\"").is_err());
+        assert!(normalize_etag("w/\"abc123\"").is_err());
+        assert_eq!(
+            normalize_etag("\"abc123\"").ok().as_deref(),
+            Some("\"abc123\"")
+        );
+    }
+
+    #[rstest]
+    #[case::without_quotes("abc", Some("\"abc\""))]
+    #[case::empty("", None)]
+    #[case::empty_in_quotes("\"\"", None)]
+    #[case::control_character("a\tb", None)]
+    fn an_etag_gets_quotes_or_is_refused(#[case] raw: &str, #[case] expected: Option<&str>) {
+        assert_eq!(normalize_etag(raw).ok().as_deref(), expected);
+    }
+
+    #[rstest]
+    #[case::whole_file("bytes 0-9/10", Some((0, 9, 10)))]
+    #[case::last_byte("bytes 9-9/10", Some((9, 9, 10)))]
+    #[case::end_after_the_file("bytes 0-10/10", None)]
+    #[case::end_before_the_start("bytes 5-4/10", None)]
+    #[case::no_range("bytes */10", None)]
+    #[case::no_unit("0-9/10", None)]
+    fn a_content_range_must_fit_together(
+        #[case] raw: &str,
+        #[case] expected: Option<(u64, u64, u64)>,
+    ) {
+        let read = ContentRangeHeader::parse(raw).ok();
+        assert_eq!(read.map(|r| (r.start, r.end_inclusive, r.total)), expected);
+    }
+
+    #[test]
+    fn compute_stream_download_timeout_scales_with_size_and_clamps() {
+        assert_eq!(
+            compute_stream_download_timeout(Duration::from_secs(120), None),
+            MIN_STREAM_DOWNLOAD_TIMEOUT
+        );
+        assert_eq!(
+            compute_stream_download_timeout(Duration::from_secs(600), None),
+            Duration::from_secs(600)
+        );
+        assert_eq!(
+            compute_stream_download_timeout(Duration::from_secs(120), Some(50 * 1024 * 1024)),
+            Duration::from_secs(360 + 800)
+        );
+        assert_eq!(
+            compute_stream_download_timeout(
+                Duration::from_secs(120),
+                Some(10 * 1024 * 1024 * 1024)
+            ),
+            MAX_STREAM_DOWNLOAD_TIMEOUT
+        );
+    }
 }

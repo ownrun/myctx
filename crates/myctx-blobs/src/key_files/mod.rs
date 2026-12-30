@@ -211,8 +211,29 @@ pub async fn open_runtime_from_envelope_backend(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
+    use anyhow::Result;
+    use myctx_age_keys::{AgeRecipient, ClassicalKeys};
+    use myctx_types::StoreId;
+    use secrecy::ExposeSecret as _;
+
     use super::*;
+    use crate::crypto::{GenKekEnvelope, encrypt_gen_kek_envelope};
+    use crate::options::RecipientPolicy;
+
+    /// The key file of generation 1 for a new store, and who can open it.
+    pub(crate) fn new_key() -> Result<(AgeIdentities, StoreId, Vec<u8>)> {
+        let identity = age::pq::Identity::generate();
+        let recipient = AgeRecipient::try_new_pq(identity.to_public().to_string())?;
+        let identities = AgeIdentities::parse(
+            &identity.to_string().expose_secret().into(),
+            ClassicalKeys::Refused,
+        )?;
+        let store_id = StoreId::now_v7();
+        let (envelope, _key, _commitment) = GenKekEnvelope::generate(store_id, 1)?;
+        let file = encrypt_gen_kek_envelope(&envelope, &[recipient], RecipientPolicy::PqRequired)?;
+        Ok((identities, store_id, file))
+    }
 
     #[test]
     fn parse_gen_envelope_filename_strict() {

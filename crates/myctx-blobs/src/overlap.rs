@@ -297,3 +297,234 @@ pub fn validate_opened_local_store_dirfd_overlaps(
             Ok(())
         })
 }
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::symlink;
+
+    use anyhow::Result;
+    use myctx_test_basics::TestTempDir;
+
+    use super::*;
+    use crate::pinned_dir::create_root_dir_0700_and_sync_parent;
+
+    #[test]
+    fn stage2_overlap_detects_identical_nested_and_symlink_aliases() -> Result<()> {
+        let base = TestTempDir::uncreated("safefs-overlap");
+        let dir_a = base.join("a");
+        let dir_nested = dir_a.join("sub");
+        let dir_b = base.join("b");
+        let _ = create_root_dir_0700_and_sync_parent(&dir_a)?;
+        let _ = create_root_dir_0700_and_sync_parent(&dir_nested)?;
+        let _ = create_root_dir_0700_and_sync_parent(&dir_b)?;
+
+        let name_a = StoreName::try_new("store_a")?;
+        let name_b = StoreName::try_new("store_b")?;
+
+        // Disjoint directories pass
+        validate_local_store_dirfd_overlaps(&[
+            (name_a.clone(), dir_a.clone()),
+            (name_b.clone(), dir_b),
+        ])?;
+
+        // Identical directories fail
+        assert!(matches!(
+            validate_local_store_dirfd_overlaps(&[
+                (name_a.clone(), dir_a.clone()),
+                (name_b.clone(), dir_a.clone()),
+            ]),
+            Err(OverlapError::Same(..))
+        ));
+
+        // Nested directory fails
+        assert!(matches!(
+            validate_local_store_dirfd_overlaps(&[
+                (name_a.clone(), dir_a.clone()),
+                (name_b.clone(), dir_nested),
+            ]),
+            Err(OverlapError::Nested { inner, .. }) if inner.name == name_b
+        ));
+
+        // Symlink pointing to store_a fails (open_root rejects root symlink)
+        let alias = base.join("alias");
+        symlink(&dir_a, &alias)?;
+        assert!(matches!(
+            validate_local_store_dirfd_overlaps(&[
+                (name_a.clone(), dir_a.clone()),
+                (name_b.clone(), alias),
+            ]),
+            Err(OverlapError::Symlink(_))
+        ));
+
+        // A file instead of a folder fails, and the error says why
+        let file = base.join("file");
+        fs::write(&file, "")?;
+        assert!(matches!(
+            validate_local_store_dirfd_overlaps(&[
+                (name_a.clone(), dir_a.clone()),
+                (name_b.clone(), file.clone()),
+            ]),
+            Err(OverlapError::Check { store, source: DirError::Io { .. } })
+                if store.name == name_b && store.path == file
+        ));
+
+        // Symlink ancestor aliasing nested path fails
+        let parent_alias = base.join("parent_alias");
+        symlink(&dir_a, &parent_alias)?;
+        assert!(matches!(
+            validate_local_store_dirfd_overlaps(&[
+                (name_a, dir_a),
+                (name_b, parent_alias.join("sub")),
+            ]),
+            Err(OverlapError::Nested { .. })
+        ));
+
+        Ok(())
+    }
+
+    #[test]
+    fn stage2_post_open_overlap_validates_target_and_siblings() -> Result<()> {
+        let base = TestTempDir::uncreated("safefs-post-open-overlap");
+        let dir_target = base.join("target");
+        let dir_sibling = base.join("sibling");
+        let dir_inside_target = dir_target.join("child");
+        let dir_inside_sibling = dir_sibling.join("nested");
+        let target_safe = create_root_dir_0700_and_sync_parent(&dir_target)?;
+        let _ = create_root_dir_0700_and_sync_parent(&dir_sibling)?;
+        let _ = create_root_dir_0700_and_sync_parent(&dir_inside_target)?;
+        let nested_safe = create_root_dir_0700_and_sync_parent(&dir_inside_sibling)?;
+
+        let target_name = StoreName::try_new("local_enc")?;
+        let sib_name = StoreName::try_new("local")?;
+
+        // Disjoint existing + non-existent siblings pass, and self-entry is ignored.
+        validate_opened_local_store_dirfd_overlaps(
+            &target_name,
+            &target_safe,
+            &[
+                (target_name.clone(), dir_target.clone()),
+                (sib_name.clone(), dir_sibling.clone()),
+                (StoreName::try_new("future")?, base.join("not_created_yet")),
+            ],
+        )?;
+
+        // Same physical directory fails.
+        assert!(matches!(
+            validate_opened_local_store_dirfd_overlaps(
+                &target_name,
+                &target_safe,
+                &[(sib_name.clone(), dir_target.clone())],
+            ),
+            Err(OverlapError::Same(..))
+        ));
+
+        // Target nested inside sibling fails.
+        assert!(matches!(
+            validate_opened_local_store_dirfd_overlaps(
+                &target_name,
+                &nested_safe,
+                &[(sib_name.clone(), dir_sibling.clone())],
+            ),
+            Err(OverlapError::Nested { inner, .. }) if inner.name == target_name
+        ));
+
+        // Existing sibling nested inside target fails.
+        assert!(matches!(
+            validate_opened_local_store_dirfd_overlaps(
+                &target_name,
+                &target_safe,
+                &[(sib_name.clone(), dir_inside_target)],
+            ),
+            Err(OverlapError::Nested { inner, .. }) if inner.name == sib_name
+        ));
+
+        // Not-yet-created sibling whose nearest existing ancestor is inside target fails.
+        assert!(matches!(
+            validate_opened_local_store_dirfd_overlaps(
+                &target_name,
+                &target_safe,
+                &[(sib_name.clone(), dir_target.join("future_sub/deep"))],
+            ),
+            Err(OverlapError::AncestorInside { inner, .. }) if inner.name == sib_name
+        ));
+
+        // Dangling symlink sibling fails closed rather than being skipped as missing.
+        let dangling = base.join("dangling_sibling");
+        symlink(base.join("does_not_exist"), &dangling)?;
+        assert!(matches!(
+            validate_opened_local_store_dirfd_overlaps(
+                &target_name,
+                &target_safe,
+                &[(sib_name.clone(), dangling)],
+            ),
+            Err(OverlapError::Symlink(_))
+        ));
+
+        // Target opened via symlinked ancestor aliasing sibling fails.
+        let alias_to_sib = base.join("alias_to_sib");
+        symlink(&dir_sibling, &alias_to_sib)?;
+        let aliased_nested = SafeDir::open_root(&alias_to_sib.join("nested"), true)?;
+        assert!(matches!(
+            validate_opened_local_store_dirfd_overlaps(
+                &target_name,
+                &aliased_nested,
+                &[(sib_name, dir_sibling)],
+            ),
+            Err(OverlapError::Nested { .. })
+        ));
+
+        Ok(())
+    }
+
+    #[test]
+    fn pre_create_overlap_rejects_symlink_target_and_symlinked_ancestor_inside_sibling()
+    -> Result<()> {
+        let base = TestTempDir::new("safefs-precreate")?;
+        let sib_root = base.join("sibling");
+        let _ = create_root_dir_0700_and_sync_parent(&sib_root)?;
+        let link_to_sib = base.join("link_to_sib");
+        symlink(&sib_root, &link_to_sib)?;
+
+        let target_name = StoreName::try_new("local_enc")?;
+        let sib_name = StoreName::try_new("local")?;
+
+        // Direct symlink target rejected
+        assert!(matches!(
+            validate_pre_create_local_store_dirfd_overlaps(
+                &target_name,
+                &link_to_sib,
+                &[
+                    (sib_name.clone(), sib_root.clone()),
+                    (target_name.clone(), link_to_sib.clone()),
+                ],
+            ),
+            Err(OverlapError::Symlink(_))
+        ));
+
+        // Nonexistent target whose nearest existing ancestor is a symlink into sibling rejected
+        let nested_via_link = link_to_sib.join("not-yet-created");
+        assert!(matches!(
+            validate_pre_create_local_store_dirfd_overlaps(
+                &target_name,
+                &nested_via_link,
+                &[
+                    (sib_name.clone(), sib_root.clone()),
+                    (target_name.clone(), nested_via_link.clone()),
+                ],
+            ),
+            Err(OverlapError::AncestorInside { .. })
+        ));
+
+        // Disjoint nonexistent target accepted
+        let disjoint = base.join("disjoint_new");
+        validate_pre_create_local_store_dirfd_overlaps(
+            &target_name,
+            &disjoint,
+            &[
+                (sib_name, sib_root),
+                (target_name.clone(), disjoint.clone()),
+            ],
+        )?;
+        Ok(())
+    }
+}

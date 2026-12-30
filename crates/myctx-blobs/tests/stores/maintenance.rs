@@ -661,31 +661,15 @@ async fn local_encrypted_keys_rewrap_verify_identity_and_rotate_gen_init() -> Re
 }
 
 #[tokio::test]
-async fn local_encrypted_recover_blob_from_store_and_local_qualify() -> Result<()> {
-    use myctx_blobs::run_local_filesystem_qualification;
-
+async fn local_encrypted_recover_blob_from_store() -> Result<()> {
     let base = TestTempDir::new("lc-local-rec-qual")?;
     let enc_dir = base.join("enc");
     let id1 = age::pq::Identity::generate();
     let key1 = recipient(&id1)?;
     let parsed_id1 = parsed(&id1)?;
 
-    // Pre-init `local-qualify` passes without DB, OAuth, or age identities
-    let pre_report = run_local_filesystem_qualification(&enc_dir, true)?;
-    assert!(
-        pre_report.passed,
-        "pre-init local-qualify failed: {pre_report:?}"
-    );
-
     let boot = new_local_store(&enc_dir, &key1)?;
     let init = run_keys_init_encrypted(&boot, Some(&parsed_id1), false).await?;
-
-    // Post-init `local-qualify` also passes (and probes both `blobs/` and `keys/`)
-    let post_report = run_local_filesystem_qualification(&enc_dir, true)?;
-    assert!(
-        post_report.passed,
-        "post-init local-qualify failed: {post_report:?}"
-    );
 
     let cli_bundle = local_store(
         &enc_dir,

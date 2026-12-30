@@ -226,7 +226,7 @@ pub fn delete_local_encrypted_blob_sync(
     }
 }
 
-pub fn delete_local_encrypted_blobs_batch_sync(
+fn delete_local_encrypted_blobs_batch_sync(
     blobs_dir: &SafeDir,
     store_name: &StoreName,
     blobs: &[BlobRef],
@@ -284,7 +284,7 @@ fn sync_shard(blobs_dir: &SafeDir, hh: &str, jj: &str) -> anyhow::Result<()> {
 /// within each visited shard, filters keys strictly `> cursor` (`"<hh>/<jj>/<uuidv7>"`), and
 /// returns at most `limit` entries with `next_cursor` set to the last returned key iff more
 /// entries exist.
-pub fn list_local_encrypted_blobs_page_sync(
+fn list_local_encrypted_blobs_page_sync(
     blobs_dir: &SafeDir,
     store_name: &StoreName,
     cursor: Option<&str>,

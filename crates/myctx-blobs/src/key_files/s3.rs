@@ -233,7 +233,7 @@ mod tests {
     use myctx_test_stores::MockS3Server;
 
     use super::*;
-    use crate::s3::tests::test_s3_connection_and_creds;
+    use crate::options::tests::test_s3_connection_and_creds;
 
     fn s3_keys(mock: &MockS3Server) -> Result<S3KeyEnvelopeBackend> {
         let (connection, login) =

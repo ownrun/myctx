@@ -189,3 +189,111 @@ impl KeyEnvelopeBackend for LocalKeyEnvelopeBackend {
             .to_string()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::os::unix::fs::symlink;
+
+    use anyhow::{Context as _, Result};
+    use myctx_test_basics::TestTempDir;
+    use myctx_types::StoreName;
+
+    use super::*;
+    use crate::key_files::tests::new_key;
+    use crate::local_encrypted_store::{
+        init_local_encrypted_store, open_local_key_envelope_backend_for_maintenance,
+    };
+
+    #[tokio::test]
+    async fn the_list_of_keys_has_only_regular_files_with_exact_names() -> Result<()> {
+        let root = TestTempDir::uncreated("local-enc-list-keys");
+        let store_name = StoreName::try_new("local_enc")?;
+        let (_identities, store_id, file) = new_key()?;
+        init_local_encrypted_store(root.path(), &store_name, store_id, &file, &[]).await?;
+        let backend =
+            open_local_key_envelope_backend_for_maintenance(root.path(), &store_name, store_id)?;
+        backend.create_envelope_exclusive(2, &file).await?;
+        fs::write(root.join("keys/gen-07.age"), "")?;
+        fs::create_dir(root.join("keys/gen-9.age"))?;
+        symlink("/nonexistent/gen-12.age", root.join("keys/gen-12.age"))?;
+        assert_eq!(
+            backend.list_generations().await?,
+            ListedGenerations {
+                canonical: vec![1, 2],
+                non_canonical: vec![
+                    "gen-07.age".to_string(),
+                    "gen-12.age (non-regular)".to_string(),
+                    "gen-9.age (non-regular)".to_string(),
+                ],
+            }
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn only_one_command_replaces_a_key() -> Result<()> {
+        let root = TestTempDir::uncreated("local-enc-two-rewraps");
+        let store_name = StoreName::try_new("local_enc")?;
+        let (_identities, store_id, file) = new_key()?;
+        init_local_encrypted_store(root.path(), &store_name, store_id, &file, &[]).await?;
+        let backend =
+            open_local_key_envelope_backend_for_maintenance(root.path(), &store_name, store_id)?;
+        let first = backend.read_envelope(1).await?;
+        let other_version = EnvelopeVersion::LocalSha256("0".repeat(64));
+        assert!(matches!(
+            backend
+                .replace_envelope_cas(1, &other_version, &first.bytes)
+                .await,
+            Err(KeyStoreError::Changed(_))
+        ));
+        assert!(matches!(
+            backend.create_envelope_exclusive(1, &first.bytes).await,
+            Err(KeyStoreError::Exists(_))
+        ));
+        assert!(matches!(
+            backend.read_envelope(2).await,
+            Err(KeyStoreError::Missing(_))
+        ));
+
+        // They all have read the same key.
+        let keys: Vec<Vec<u8>> = (0..16).map(|n| vec![n; 4096]).collect();
+        let results = futures_util::future::join_all(
+            keys.iter()
+                .map(|key| backend.replace_envelope_cas(1, &first.version, key)),
+        )
+        .await;
+        let replaced: Vec<_> = results.iter().flatten().collect();
+        let current = backend.read_envelope(1).await?;
+        assert_eq!(replaced, [&current.version]);
+        assert!(
+            results
+                .iter()
+                .flat_map(|result| result.as_ref().err())
+                .all(|err| {
+                    matches!(err, KeyStoreError::Busy { .. } | KeyStoreError::Changed(_))
+                })
+        );
+
+        // A command was stopped halfway.
+        let left = root.join("keys/.gen-1.age.rewrap");
+        fs::write(&left, "half a key")?;
+        let refused = backend
+            .replace_envelope_cas(1, &current.version, &first.bytes)
+            .await
+            .err()
+            .context("replaced a key that another command is replacing")?;
+        assert!(matches!(
+            &refused,
+            KeyStoreError::Busy { gen_id: 1, lock } if *lock == left
+        ));
+        assert!(refused.to_string().contains(".gen-1.age.rewrap"));
+        assert!(left.exists());
+        assert_eq!(backend.read_envelope(1).await?.version, current.version);
+        fs::remove_file(left)?;
+        backend
+            .replace_envelope_cas(1, &current.version, &first.bytes)
+            .await?;
+        Ok(())
+    }
+}
