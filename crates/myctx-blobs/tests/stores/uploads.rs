@@ -85,7 +85,7 @@ impl Uploads {
             PartHash::Checkpoint(state) => saved.sha256_checkpoint = Some(state.to_vec()),
             PartHash::Final(sha256) => {
                 saved.sha256_checkpoint = None;
-                saved.computed_sha256 = Some(Sha256Hex::try_new(sha256)?);
+                saved.computed_sha256 = Some(sha256);
             }
         }
         Ok(Sent {

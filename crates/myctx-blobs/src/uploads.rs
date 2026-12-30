@@ -294,8 +294,8 @@ pub struct UploadPart<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PartHash {
     Checkpoint([u8; SHA256_CHECKPOINT_BYTES]),
-    /// SHA-256 of the whole file, in hex.
-    Final(String),
+    /// SHA-256 of the whole file.
+    Final(Sha256Hex),
 }
 
 /// A part that S3 has saved.
@@ -793,7 +793,9 @@ impl UploadPart<'_> {
                 {
                     return Err(ProducerError::ChannelClosed);
                 }
-                PartHash::Final(hex::encode(digest))
+                let sha256 = Sha256Hex::try_new(hex::encode(digest))
+                    .map_err(|err| ProducerError::Failed(StorePartError::Internal(err.into())))?;
+                PartHash::Final(sha256)
             } else {
                 PartHash::Checkpoint(serialize_sha256_checkpoint(&hasher))
             };

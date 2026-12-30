@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use myctx_age_keys::AgeIdentities;
 use myctx_types::blob::{BlobError, BlobPutResult, BlobRef, BoxFuture};
-use myctx_types::{BlobId, StoreId, StoreName};
+use myctx_types::{BlobId, Sha256Hex, StoreId, StoreName};
 use tokio::io::AsyncRead;
 
 use crate::blob_store::{BlobRangeStream, BlobStore};
@@ -120,7 +120,7 @@ impl EncryptedStore {
         &self,
         blob_id: BlobId,
         expected_size: Option<u64>,
-        expected_sha256: Option<&str>,
+        expected_sha256: Option<&Sha256Hex>,
         footer_only: bool,
     ) -> Result<VerifiedBlobReport, BlobError> {
         match self {
@@ -154,7 +154,7 @@ impl BlobStore for EncryptedStore {
         start: u64,
         end_inclusive: Option<u64>,
         expected_size: Option<u64>,
-        expected_sha256: Option<&str>,
+        expected_sha256: Option<&Sha256Hex>,
     ) -> BoxFuture<'_, Result<BlobRangeStream, BlobError>> {
         match self {
             Self::S3(s) => s.open_range(

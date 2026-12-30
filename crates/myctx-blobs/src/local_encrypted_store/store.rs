@@ -6,7 +6,7 @@ use std::sync::Arc;
 use anyhow::Context as _;
 use myctx_age_keys::AgeIdentities;
 use myctx_types::blob::{BlobError, BlobPutResult, BlobRef, BoxFuture, LCB2_FOOTER_BYTES};
-use myctx_types::{BlobId, StoreName};
+use myctx_types::{BlobId, Sha256Hex, StoreName};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncSeekExt as _};
 
 use crate::blob_store::{BlobRangeStream, BlobStore};
@@ -247,12 +247,12 @@ impl LocalEncryptedBlobStore {
         &self,
         blob_id: BlobId,
         expected_size: Option<u64>,
-        expected_sha256: Option<&str>,
+        expected_sha256: Option<&Sha256Hex>,
     ) -> Result<(std::fs::File, AuthenticatedLcb2Footer, u64), BlobError> {
         let blobs_dir = self.blobs_dir.clone();
         let keys = self.keys.clone();
         let store_name = self.store_name.clone();
-        let expected_sha256 = expected_sha256.map(str::to_string);
+        let expected_sha256 = expected_sha256.cloned();
 
         tokio::task::spawn_blocking(move || {
             let (hh, jj) = blob_id.shard_components();
@@ -312,7 +312,7 @@ impl LocalEncryptedBlobStore {
                 blob_id,
                 total_ct_len,
                 expected_size,
-                expected_sha256.as_deref(),
+                expected_sha256.as_ref(),
             )?;
 
             Ok((file, footer, total_ct_len))
@@ -327,7 +327,7 @@ impl LocalEncryptedBlobStore {
         &self,
         blob_id: BlobId,
         expected_size: Option<u64>,
-        expected_sha256: Option<&str>,
+        expected_sha256: Option<&Sha256Hex>,
         footer_only: bool,
     ) -> Result<VerifiedBlobReport, BlobError> {
         let (std_file, footer, total_ct_len) = self
@@ -369,14 +369,14 @@ impl BlobStore for LocalEncryptedBlobStore {
         start: u64,
         end_inclusive: Option<u64>,
         expected_size: Option<u64>,
-        expected_sha256: Option<&str>,
+        expected_sha256: Option<&Sha256Hex>,
     ) -> BoxFuture<'_, Result<BlobRangeStream, BlobError>> {
         let blob_ref = blob_ref.clone();
-        let expected_sha256 = expected_sha256.map(str::to_string);
+        let expected_sha256 = expected_sha256.cloned();
         Box::pin(async move {
             let blob_id = blob_ref.blob_id_in(&self.store_name)?;
             let (std_file, footer, total_ct_len) = self
-                .open_pinned_blob_and_footer(blob_id, expected_size, expected_sha256.as_deref())
+                .open_pinned_blob_and_footer(blob_id, expected_size, expected_sha256.as_ref())
                 .await?;
 
             let plan = plan_lcb2_range(footer.header.plaintext_len, start, end_inclusive)
@@ -411,7 +411,7 @@ impl BlobStore for LocalEncryptedBlobStore {
                             &store_name,
                             blob_id,
                             Some(exp_pt),
-                            exp_sha.as_deref(),
+                            exp_sha.as_ref(),
                         )
                     },
                 )

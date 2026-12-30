@@ -289,7 +289,7 @@ impl BlobStore for TestBlobStore {
         _start: u64,
         _end_inclusive: Option<u64>,
         _expected_external_size: Option<u64>,
-        _expected_sha256: Option<&str>,
+        _expected_sha256: Option<&myctx_types::Sha256Hex>,
     ) -> myctx_types::BoxFuture<'_, Result<myctx_blobs::BlobRangeStream, myctx_types::BlobError>>
     {
         Box::pin(async { Err(myctx_types::BlobError::Io(std::io::Error::other("noop"))) })

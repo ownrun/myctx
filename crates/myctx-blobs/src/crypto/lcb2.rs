@@ -7,9 +7,9 @@ use hkdf::{Hkdf, InvalidLength};
 use myctx_secret::{KeyLengthError, SecretKey};
 use myctx_types::blob::{
     LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, LCB2_MAX_PLAINTEXT_BYTES,
-    LCB2_RECORD_OVERHEAD_BYTES, is_valid_sha256_hex, lcb2_ciphertext_len,
+    LCB2_RECORD_OVERHEAD_BYTES, lcb2_ciphertext_len,
 };
-use myctx_types::{BlobId, BlobIdError, StoreId, StoreIdError};
+use myctx_types::{BlobId, BlobIdError, Sha256Hex, StoreId, StoreIdError};
 use nutype::nutype;
 use rand::Rng as _;
 use sha2::{Digest, Sha256};
@@ -265,11 +265,8 @@ impl AuthenticatedLcb2Footer {
         hex::encode(self.plaintext_sha256)
     }
 
-    /// Constant-time comparison against an expected 64-char lowercase hex SHA-256 checksum.
-    pub fn matches_sha256_hex(&self, expected_hex: &str) -> bool {
-        if !is_valid_sha256_hex(expected_hex) {
-            return false;
-        }
+    /// Constant-time comparison with the recorded checksum.
+    pub fn matches_sha256_hex(&self, expected_hex: &Sha256Hex) -> bool {
         let actual_hex = self.plaintext_sha256_hex();
         bool::from(actual_hex.as_bytes().ct_eq(expected_hex.as_bytes()))
     }
@@ -681,7 +678,7 @@ pub fn decrypt_lcb2_bytes(
     keys: &StoreKeys,
     expected_blob_id: BlobId,
     expected_size: Option<u64>,
-    expected_sha256: Option<&str>,
+    expected_sha256: Option<&Sha256Hex>,
 ) -> Result<(Vec<u8>, AuthenticatedLcb2Footer), Lcb2Error> {
     let total_ct_len = ciphertext.len() as u64;
     if total_ct_len < LCB2_RECORD_OVERHEAD_BYTES + LCB2_FOOTER_BYTES {
@@ -1019,7 +1016,7 @@ pub(crate) mod tests {
             &keys,
             blob_id,
             Some(plaintext.len() as u64),
-            Some(&hex::encode(pt_sha)),
+            Some(&Sha256Hex::try_new(hex::encode(pt_sha))?),
         )?;
         assert_eq!(decrypted, plaintext);
         assert_eq!(auth_footer.header.gen_id, gen_id);
@@ -1155,8 +1152,13 @@ pub(crate) mod tests {
         }
 
         let sha_hex = hex::encode(sha);
-        let (dec, footer) =
-            decrypt_lcb2_bytes(&ct, &keys, blob_id, Some(size as u64), Some(&sha_hex))?;
+        let (dec, footer) = decrypt_lcb2_bytes(
+            &ct,
+            &keys,
+            blob_id,
+            Some(size as u64),
+            Some(&Sha256Hex::try_new(&sha_hex)?),
+        )?;
         assert_eq!(dec, plaintext);
         assert_eq!(footer.header.plaintext_len, size as u64);
 
@@ -1283,7 +1285,13 @@ pub(crate) mod tests {
 
         // 9. Wrong expected checksum
         assert!(matches!(
-            decrypt_lcb2_bytes(&ct, &keys, blob_id, None, Some(&"0".repeat(64))),
+            decrypt_lcb2_bytes(
+                &ct,
+                &keys,
+                blob_id,
+                None,
+                Some(&Sha256Hex::try_new("0".repeat(64))?)
+            ),
             Err(Lcb2Error::OtherHash)
         ));
         Ok(())

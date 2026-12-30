@@ -7,9 +7,9 @@ use bytes::Bytes;
 use myctx_age_keys::AgeIdentities;
 use myctx_types::blob::{
     BlobError, BlobPutResult, BlobRef, BoxFuture, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES,
-    LCB2_FULL_RECORD_BYTES, is_valid_sha256_hex, lcb2_ciphertext_len,
+    LCB2_FULL_RECORD_BYTES, lcb2_ciphertext_len,
 };
-use myctx_types::{BlobId, StoreName};
+use myctx_types::{BlobId, Sha256Hex, StoreName};
 use tokio::io::{AsyncRead, AsyncReadExt as _};
 
 use crate::blob_store::{BlobRangeStream, BlobStore};
@@ -156,7 +156,7 @@ impl S3EncryptedBlobStore {
         &self,
         blob_id: BlobId,
         expected_size: Option<u64>,
-        expected_sha256: Option<&str>,
+        expected_sha256: Option<&Sha256Hex>,
         footer_only: bool,
     ) -> Result<VerifiedBlobReport, BlobError> {
         let (footer, footer_etag, total_ct_len) = self
@@ -177,16 +177,8 @@ impl S3EncryptedBlobStore {
         &self,
         blob_id: BlobId,
         expected_size: Option<u64>,
-        expected_sha256: Option<&str>,
+        expected_sha256: Option<&Sha256Hex>,
     ) -> Result<(AuthenticatedLcb2Footer, String, u64), BlobError> {
-        if let Some(sha) = expected_sha256
-            && !is_valid_sha256_hex(sha)
-        {
-            return Err(BlobError::Internal(anyhow::anyhow!(
-                "invalid expected_sha256 format passed to S3EncryptedBlobStore"
-            )));
-        }
-
         let key = self.options.connection.blob_object_key(blob_id);
         let (range_header, expected_ct_len_opt) = match expected_size {
             Some(exp_pt_len) => {
@@ -405,7 +397,7 @@ impl S3EncryptedBlobStore {
                 .await
                 .with_context(|| format!("S3 PutObject failed for {key}"))?;
 
-            let sha256_hex = myctx_types::Sha256Hex::try_new(hex::encode(plaintext_sha256))
+            let sha256_hex = Sha256Hex::try_new(hex::encode(plaintext_sha256))
                 .context("invalid computed sha256 hex")?;
             return Ok(BlobPutResult {
                 blob_ref: BlobRef::StoreV1 {
@@ -565,10 +557,10 @@ impl BlobStore for S3EncryptedBlobStore {
         start: u64,
         end_inclusive: Option<u64>,
         expected_size: Option<u64>,
-        expected_sha256: Option<&str>,
+        expected_sha256: Option<&Sha256Hex>,
     ) -> BoxFuture<'_, Result<BlobRangeStream, BlobError>> {
         let blob_ref = blob_ref.clone();
-        let expected_sha256 = expected_sha256.map(str::to_string);
+        let expected_sha256 = expected_sha256.cloned();
         Box::pin(async move {
             let blob_id = blob_ref.blob_id_in(&self.store_name)?;
 
@@ -605,12 +597,12 @@ impl BlobStore for S3EncryptedBlobStore {
                     &self.store_name,
                     blob_id,
                     Some(exp_pt_len),
-                    expected_sha256.as_deref(),
+                    expected_sha256.as_ref(),
                 );
             }
 
             let (footer, footer_etag, _total_ct_len) = self
-                .fetch_authenticated_footer(blob_id, expected_size, expected_sha256.as_deref())
+                .fetch_authenticated_footer(blob_id, expected_size, expected_sha256.as_ref())
                 .await?;
             let plan = plan_lcb2_range(footer.header.plaintext_len, start, end_inclusive)
                 .map_err(|e| BlobError::BadRequest(format!("Invalid byte range: {e}")))?;

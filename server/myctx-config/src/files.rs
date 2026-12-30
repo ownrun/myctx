@@ -134,7 +134,7 @@ pub struct StoreEncryptionConfig {
     pub active_gen: Option<NonZeroU32>,
     /// Durable monotonic lower bound for next allocated generation (`Some` in strict mode; optional in bootstrap mode).
     pub min_next_gen: Option<u32>,
-    /// Explicit allowlist of accepted generations with trusted SHA-256 KEK commitments.
+    /// The generations that are accepted, each with the commitment of its key.
     pub generations: Vec<GenerationConfig>,
     /// Public `age` recipients (`1..=16` entries; never mixed classical + PQ).
     pub recipients: Vec<AgeRecipient>,

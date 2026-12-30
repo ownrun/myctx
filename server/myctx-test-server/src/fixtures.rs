@@ -32,7 +32,7 @@ use myctx_test_basics::TestTempDir;
 use myctx_transfers::FilesState;
 use myctx_types::{
     BlobPutResult, BlobRef, EffectiveScopes, EmbeddingProfile, FILE_EXTRACTOR_VERSION, RecordUuid,
-    StoreId, StoreName, UserId,
+    Sha256Hex, StoreId, StoreName, UserId,
 };
 use reqwest::redirect::Policy;
 use reqwest::{Client, Method, Response};
@@ -1001,7 +1001,7 @@ pub async fn check_attachment(
             0,
             None,
             Some(expected.len() as u64),
-            Some(&sha256_hex(expected)),
+            Some(&Sha256Hex::try_new(sha256_hex(expected))?),
         )
         .await?;
     let mut data = Vec::new();
