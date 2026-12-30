@@ -109,7 +109,7 @@ impl Fake {
     /// Starts, saves, lets the person approve and asks for the answer.
     async fn approve(&self, target: Option<Target>) -> anyhow::Result<(SignIn, Approval)> {
         let started = start(&self.login, target, &self.allowed).await?;
-        let sign_in = SignIn::from_bytes(started.sign_in.to_bytes()?.expose())?;
+        let sign_in = SignIn::from_bytes(&started.sign_in.to_bytes()?)?;
         self.change(|state| {
             state
                 .approved_key
@@ -301,7 +301,7 @@ async fn lists_items_without_secrets_after_the_person_approved() -> anyhow::Resu
         fingerprint("alice@example.com", &public_key)?
     );
 
-    let sign_in = SignIn::from_bytes(started.sign_in.to_bytes()?.expose())?;
+    let sign_in = SignIn::from_bytes(&started.sign_in.to_bytes()?)?;
     assert!(matches!(
         sign_in.poll(&fake.allowed).await?,
         Answer::Waiting
@@ -483,7 +483,7 @@ async fn refuses_items_that_are_gone_changed_or_not_the_right_one() -> anyhow::R
 async fn an_approval_fits_only_its_purpose_and_login() -> anyhow::Result<()> {
     let fake = Fake::new().await?;
     let (sign_in, key) = fake.approve(target(1, "password")).await?;
-    let copy = SignIn::from_bytes(sign_in.to_bytes()?.expose())?;
+    let copy = SignIn::from_bytes(&sign_in.to_bytes()?)?;
     let list = list_items(&fake.login, sign_in, key, &fake.allowed).await;
     assert!(matches!(list, Err(Error::OtherApproval)));
 
@@ -548,7 +548,7 @@ async fn understands_waiting_denied_and_gone() -> anyhow::Result<()> {
     };
     let mut saved: Value = serde_json::from_slice(sign_in.to_bytes()?.expose())?;
     saved["expires_at"] = json!("2026-01-01T00:00:00Z");
-    let expired = SignIn::from_bytes(saved.to_string().as_bytes())?;
+    let expired = SignIn::from_bytes(&saved.to_string().into_bytes().into())?;
     assert!(matches!(expired.poll(&fake.allowed).await?, Answer::Gone));
     let late = list_items(&fake.login, expired, key, &fake.allowed).await;
     assert!(matches!(late, Err(Error::Expired)));
@@ -579,7 +579,7 @@ async fn errors_do_not_quote_secrets() -> anyhow::Result<()> {
     let code = saved["access_code"].as_str().unwrap_or_default().to_owned();
     // Nobody listens there.
     saved["server"] = json!("http://127.0.0.1:1");
-    let unreachable = SignIn::from_bytes(saved.to_string().as_bytes())?;
+    let unreachable = SignIn::from_bytes(&saved.to_string().into_bytes().into())?;
     let Err(error) = unreachable.poll(&fake.allowed).await else {
         anyhow::bail!("connected to nobody");
     };

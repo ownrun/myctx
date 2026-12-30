@@ -1,4 +1,4 @@
-//! The secrets of an invite, of a sign-in and of a session in the browser.
+//! The secrets of an invite, of a sign-in, of a session in the browser and of approvals.
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -115,6 +115,10 @@ impl CsrfToken {
         not_empty(value).map(Self::new)
     }
 }
+
+/// Ties the approvals of an assistant to its exact token. The database keeps the one of this server.
+#[nutype(constructor(visibility = pub(crate)), derive(Debug, AsRef))]
+pub(crate) struct ApprovalBindingKey(SecretKey<32>);
 
 fn not_empty(value: &str) -> Option<SecretText> {
     let value = value.trim();

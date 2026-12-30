@@ -4,18 +4,17 @@ use jiff_sqlx::ToSqlx;
 use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_db::db::{DbPools, DbUser, parse_db_user_row};
 use myctx_db::{RowEntityUuid, RowTimestamp, from_sqlx};
-use myctx_secret::{KeyLengthError, SecretKey};
+use myctx_secret::KeyLengthError;
 use myctx_types::{
     AuthTransactionPurpose, AuthTxUuid, CircleName, DbRole, DisplayName, OidcProviderId,
     OidcSubject, SessionUuid, StoredOidcIssuer, TokenHash, UserId,
 };
-use nutype::nutype;
 use sqlx::Row;
 use sqlx::postgres::PgRow;
 use uuid::Uuid;
 
 use crate::SignIns;
-use crate::tokens::{CsrfSecret, PkceVerifier, ReturnTo, SignInNonce};
+use crate::tokens::{ApprovalBindingKey, CsrfSecret, PkceVerifier, ReturnTo, SignInNonce};
 
 /// Validated external OIDC identity joined with `mcp.users_ro`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -870,10 +869,6 @@ pub(crate) async fn prune_expired_logout_token_jtis(pools: &DbPools) -> Result<u
         .map_err(from_sqlx)?;
     Ok(res.rows_affected())
 }
-
-/// Ties the approvals of an assistant to its exact token.
-#[nutype(constructor(visibility = private), derive(Debug, AsRef))]
-pub(crate) struct ApprovalBindingKey(SecretKey<32>);
 
 pub(crate) async fn approval_binding_key(pools: &DbPools) -> anyhow::Result<ApprovalBindingKey> {
     let bytes = sqlx::query_scalar::<_, Vec<u8>>(
