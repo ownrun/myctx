@@ -11,7 +11,7 @@ use myctx_blobs::uploads::{
 };
 use myctx_blobs::{
     BlobError, BlobStore as _, CompletedPart, RecipientPolicy, S3Credentials, S3EncryptedBlobStore,
-    compute_gen_kek_commitment, encode_hex_lower,
+    S3Error, compute_gen_kek_commitment, encode_hex_lower,
 };
 use myctx_test_stores::{MockS3Server, TestS3Fixture};
 use myctx_types::blob::lcb2_ciphertext_len;
@@ -468,7 +468,11 @@ async fn lost_answer_to_finish_is_settled_by_the_footer() -> Result<()> {
     assert!(matches!(damaged, FinishedUpload::Damaged(_)));
     assert!(uploads.mock.get_raw_object(&saved.s3_key).is_some());
 
-    uploads.store.delete_uploaded_object(&saved.s3_key).await?;
+    uploads
+        .store
+        .gc_store()
+        .delete_uploaded_object(&saved.s3_key)
+        .await?;
     let absent = uploads.finish(&saved, &parts).await?;
     assert!(matches!(absent, FinishedUpload::Absent));
     Ok(())
@@ -501,8 +505,54 @@ async fn abort_drops_the_parts_and_can_be_repeated() -> Result<()> {
     uploads.send(&mut saved, 1, &contents).await?;
     assert_eq!(uploads.mock.active_multipart_uploads(), 1);
     let id = uploads.upload_id(&saved)?;
-    uploads.store.abort_upload(&saved.s3_key, id).await?;
+    uploads
+        .store
+        .gc_store()
+        .abort_upload(&saved.s3_key, id)
+        .await?;
     assert_eq!(uploads.mock.active_multipart_uploads(), 0);
-    uploads.store.abort_upload(&saved.s3_key, id).await?;
+    uploads
+        .store
+        .gc_store()
+        .abort_upload(&saved.s3_key, id)
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn cleanup_refuses_everything_but_the_files_of_its_store() -> Result<()> {
+    let uploads = Uploads::open().await?;
+    let contents = payload(PART);
+    let mut saved = uploads.start(2 * PART).await?;
+    uploads.send(&mut saved, 1, &contents).await?;
+    let upload_id = uploads.upload_id(&saved)?;
+    let connection = &uploads.store.options().connection;
+    let key_file = connection.gen_key_object_key(1);
+    let blobs = saved
+        .s3_key
+        .strip_suffix(&saved.blob_id.to_string())
+        .context("the key ends with the ID")?;
+    let folder = blobs.split("blobs/").next().context("no prefix")?;
+    let refused = [
+        key_file.clone(),
+        format!("other/{}", saved.s3_key),
+        format!("{blobs}../../../keys/gen-1.age"),
+        format!("{folder}blobs/00/{}", saved.blob_id),
+        format!("{folder}blobs/"),
+        String::new(),
+    ];
+    assert!(uploads.mock.get_raw_object(&key_file).is_some());
+
+    uploads.mock.reset_request_count();
+    let cleanup = uploads.store.gc_store();
+    for key in &refused {
+        let deleted = cleanup.delete_uploaded_object(key).await;
+        assert!(matches!(deleted, Err(S3Error::OtherKey { .. })), "{key}");
+        let aborted = cleanup.abort_upload(key, upload_id).await;
+        assert!(matches!(aborted, Err(S3Error::OtherKey { .. })), "{key}");
+    }
+    assert_eq!(uploads.mock.request_count(), 0);
+    assert!(uploads.mock.get_raw_object(&key_file).is_some());
+    assert_eq!(uploads.mock.active_multipart_uploads(), 1);
     Ok(())
 }

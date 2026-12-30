@@ -5,6 +5,7 @@ use myctx_types::blob::LCB2_FULL_RECORD_BYTES;
 
 use super::client::S3Client;
 use super::types::PutCondition;
+use crate::options::{S3Connection, S3Credentials};
 
 // ============================================================================
 // RFC 0006 Section 6.1 Provider Qualification Test Suite
@@ -33,9 +34,11 @@ pub struct S3QualificationReport {
 /// 5. Paginated `ListObjectsV2` (`IsTruncated` + `continuation-token`).
 /// 6. `DeleteObjects` (`Content-MD5` + zero partial `<Error>`).
 pub async fn run_s3_provider_qualification(
-    client: &S3Client,
+    connection: &S3Connection,
+    credentials: &S3Credentials,
     key_prefix: &str,
 ) -> Result<S3QualificationReport> {
+    let client = &S3Client::new(connection, credentials)?;
     let prefix = key_prefix.trim_matches('/');
     let qualify_key = |suffix: &str| {
         if prefix.is_empty() {

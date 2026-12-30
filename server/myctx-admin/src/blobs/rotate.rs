@@ -95,8 +95,8 @@ pub async fn run_keys_rotate_gen_reencrypt_encrypted(
         );
     }
 
-    let runtime = store.key_runtime();
-    if runtime.active_gen() == opts.from_gen {
+    let encryption = store.encryption();
+    if encryption.active_gen == opts.from_gen {
         anyhow::bail!(
             "Barrier Step 1 guard: refusing to re-encrypt off generation {} while active_gen still points to {}; switch active_gen to {} and restart the server first",
             opts.from_gen,
@@ -104,15 +104,15 @@ pub async fn run_keys_rotate_gen_reencrypt_encrypted(
             opts.to_gen
         );
     }
-    if runtime.active_gen() != opts.to_gen {
+    if encryption.active_gen != opts.to_gen {
         anyhow::bail!(
             "Barrier Step 1 guard: target generation --to {} must equal active_gen ({}) in store {:?} so blobs are never re-encrypted onto a non-active generation",
             opts.to_gen,
-            runtime.active_gen(),
+            encryption.active_gen,
             store.store_name()
         );
     }
-    if !runtime.contains_gen(opts.from_gen) {
+    if encryption.generation(opts.from_gen).is_none() {
         anyhow::bail!(
             "source generation {} is not loaded in store {:?} (check [files.stores.{}.encryption].generations)",
             opts.from_gen,
@@ -120,7 +120,7 @@ pub async fn run_keys_rotate_gen_reencrypt_encrypted(
             store.store_name()
         );
     }
-    if !runtime.contains_gen(opts.to_gen) {
+    if encryption.generation(opts.to_gen).is_none() {
         anyhow::bail!(
             "target generation {} is not loaded in store {:?} (check [files.stores.{}.encryption].generations)",
             opts.to_gen,
@@ -134,7 +134,7 @@ pub async fn run_keys_rotate_gen_reencrypt_encrypted(
         .context("keys rotate-gen MUST connect as PostgreSQL owner role `context`")?;
 
     let store_name = store.store_name().as_str();
-    let store_id = runtime.store_id();
+    let store_id = store.store_id();
 
     // Barrier Step 2 guard: zero non-terminal uploads may remain pinned to `(store_id, from_gen)`.
     let non_terminal_uploads: i64 = sqlx::query_scalar(

@@ -752,18 +752,13 @@ mod tests {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use age::secrecy::ExposeSecret as _;
-    use myctx_age_keys::{AgeIdentities, AgeRecipient, ClassicalKeys};
-    use myctx_blobs::crypto::{GenKekEnvelope, encrypt_gen_kek_envelope};
-    use myctx_blobs::s3_store::S3EncryptedBlobStore;
+    use myctx_age_keys::AgeRecipient;
     use myctx_blobs::{BlobStore, RecipientPolicy};
     use myctx_config::{RuntimeSecrets, StoreConfig};
-    use myctx_test_stores::{
-        MockS3Server, test_encryption_options, test_s3_connection, test_s3_credentials,
-        test_s3_store_options,
-    };
+    use myctx_test_stores::{DEFAULT_MOCK_MIN_PART_BYTES, TestS3Fixture};
     use myctx_types::{
-        BlobDeleteBatchResult, BlobError, BlobListPage, BoxFuture, StoreId, StoreName,
+        BlobDeleteBatchResult, BlobError, BlobListPage, BoxFuture, GenerationCommitment, StoreId,
+        StoreName,
     };
 
     use super::*;
@@ -815,27 +810,13 @@ mod tests {
     #[tokio::test]
     async fn sweep_s3_store_respects_references_grace_and_never_touches_keys() -> anyhow::Result<()>
     {
-        let mock = MockS3Server::start("gc-s3-bucket").await?;
-        let pq_id = age::pq::Identity::generate();
-        let recipient = AgeRecipient::try_new(pq_id.to_public().to_string())?;
-        let store_id = StoreId::now_v7();
-        let (env, _kek, commitment) = GenKekEnvelope::generate(store_id, 1)?;
-        let env_ct = encrypt_gen_kek_envelope(
-            &env,
-            std::slice::from_ref(&recipient),
-            RecipientPolicy::PqRequired,
-        )?;
-        mock.put_raw_object("prod/keys/gen-1.age", env_ct);
-
-        let options = test_s3_store_options(
-            test_s3_connection(&mock.endpoint(), "gc-s3-bucket", "prod")?,
-            test_encryption_options(store_id, &[&commitment], &[&recipient]),
-        );
-        let store = S3EncryptedBlobStore::open(
-            StoreName::try_new("myb2")?,
-            options,
-            &test_s3_credentials("AKIA_GC", "SECRET_GC"),
-            &AgeIdentities::parse(pq_id.to_string().expose_secret(), ClassicalKeys::Refused)?,
+        let TestS3Fixture { mock, store, .. } = TestS3Fixture::open_new(
+            "gc-s3-bucket",
+            "myb2",
+            "prod",
+            1024 * 1024,
+            5,
+            DEFAULT_MOCK_MIN_PART_BYTES,
         )
         .await?;
 
@@ -867,48 +848,40 @@ mod tests {
     #[tokio::test]
     async fn s3_gc_store_sweeps_without_identities_supports_dry_run_and_preserves_keys()
     -> anyhow::Result<()> {
-        let mock = MockS3Server::start("gc-store-bucket").await?;
-        let pq_id = age::pq::Identity::generate();
-        let recipient = AgeRecipient::try_new(pq_id.to_public().to_string())?;
-        let store_id = StoreId::now_v7();
-        let (env, _kek, commitment) = GenKekEnvelope::generate(store_id, 1)?;
-        let env_ct = encrypt_gen_kek_envelope(
-            &env,
-            std::slice::from_ref(&recipient),
-            RecipientPolicy::PqRequired,
-        )?;
-        mock.put_raw_object("prod/keys/gen-1.age", env_ct);
-
-        let store_name = StoreName::try_new("myb2")?;
-        let options = test_s3_store_options(
-            test_s3_connection(&mock.endpoint(), "gc-store-bucket", "prod")?,
-            test_encryption_options(store_id, &[&commitment], &[&recipient]),
-        );
-
-        // Populate blobs using full S3EncryptedBlobStore, then drop it so GC uses S3EncryptedGcStore alone.
-        let writer = S3EncryptedBlobStore::open(
-            store_name.clone(),
-            options.clone(),
-            &test_s3_credentials("AKIA_GC", "SECRET_GC"),
-            &AgeIdentities::parse(pq_id.to_string().expose_secret(), ClassicalKeys::Refused)?,
+        let TestS3Fixture {
+            mock,
+            store,
+            store_name,
+            options,
+            credentials,
+            ..
+        } = TestS3Fixture::open_new(
+            "gc-store-bucket",
+            "myb2",
+            "prod",
+            1024 * 1024,
+            5,
+            DEFAULT_MOCK_MIN_PART_BYTES,
         )
         .await?;
-        let referenced_blob = writer
+
+        // Populate blobs using full S3EncryptedBlobStore, then drop it so GC uses S3EncryptedGcStore alone.
+        let referenced_blob = store
             .put(Box::pin(Cursor::new(b"live-file".to_vec())), 1024)
             .await?;
-        let fresh_orphan = writer
+        let fresh_orphan = store
             .put(Box::pin(Cursor::new(b"fresh-orphan".to_vec())), 1024)
             .await?;
-        let old_orphan = writer
+        let old_orphan = store
             .put(
                 Box::pin(Cursor::new(b"expired-orphan-bytes".to_vec())),
                 1024,
             )
             .await?;
-        let skew_orphan = writer
+        let skew_orphan = store
             .put(Box::pin(Cursor::new(b"future-clock-skew".to_vec())), 1024)
             .await?;
-        drop(writer);
+        drop(store);
 
         let now = SystemTime::now();
         let BlobRef::StoreV1 {
@@ -946,11 +919,7 @@ mod tests {
         assert!(mock.set_object_last_modified(&skew_key, now + Duration::from_secs(3600)));
 
         // Open S3EncryptedGcStore with S3 credentials ONLY (no age private identities!).
-        let gc_store = S3EncryptedGcStore::open(
-            store_name,
-            connection,
-            &test_s3_credentials("AKIA_GC", "SECRET_GC"),
-        )?;
+        let gc_store = S3EncryptedGcStore::open(store_name, connection, &credentials)?;
         let mut referenced = HashSet::new();
         referenced.insert(referenced_blob.blob_ref.clone());
 
@@ -1015,38 +984,30 @@ mod tests {
     #[tokio::test]
     async fn sweep_s3_reports_partial_delete_errors_without_false_deleted_counts()
     -> anyhow::Result<()> {
-        let mock = MockS3Server::start("gc-partial-err").await?;
-        let pq_id = age::pq::Identity::generate();
-        let recipient = AgeRecipient::try_new(pq_id.to_public().to_string())?;
-        let store_id = StoreId::now_v7();
-        let (env, _kek, commitment) = GenKekEnvelope::generate(store_id, 1)?;
-        let env_ct = encrypt_gen_kek_envelope(
-            &env,
-            std::slice::from_ref(&recipient),
-            RecipientPolicy::PqRequired,
-        )?;
-        mock.put_raw_object("vault/keys/gen-1.age", env_ct);
-
-        let store_name = StoreName::try_new("myb2")?;
-        let options = test_s3_store_options(
-            test_s3_connection(&mock.endpoint(), "gc-partial-err", "vault")?,
-            test_encryption_options(store_id, &[&commitment], &[&recipient]),
-        );
-
-        let writer = S3EncryptedBlobStore::open(
-            store_name.clone(),
-            options.clone(),
-            &test_s3_credentials("AKIA_GC", "SECRET_GC"),
-            &AgeIdentities::parse(pq_id.to_string().expose_secret(), ClassicalKeys::Refused)?,
+        let TestS3Fixture {
+            mock,
+            store,
+            store_name,
+            options,
+            credentials,
+            ..
+        } = TestS3Fixture::open_new(
+            "gc-partial-err",
+            "myb2",
+            "vault",
+            1024 * 1024,
+            5,
+            DEFAULT_MOCK_MIN_PART_BYTES,
         )
         .await?;
-        let ok_orphan = writer
+
+        let ok_orphan = store
             .put(Box::pin(Cursor::new(b"delete-ok-payload".to_vec())), 1024)
             .await?;
-        let err_orphan = writer
+        let err_orphan = store
             .put(Box::pin(Cursor::new(b"delete-err-payload".to_vec())), 1024)
             .await?;
-        drop(writer);
+        drop(store);
 
         let BlobRef::StoreV1 { blob_id: ok_id, .. } = ok_orphan.blob_ref else {
             anyhow::bail!("expected StoreV1");
@@ -1064,11 +1025,7 @@ mod tests {
         // Inject `<DeleteResult><Error>` for `err_key` only.
         mock.set_delete_error_keys([err_key.clone()]);
 
-        let gc_store = S3EncryptedGcStore::open(
-            store_name,
-            connection,
-            &test_s3_credentials("AKIA_GC", "SECRET_GC"),
-        )?;
+        let gc_store = S3EncryptedGcStore::open(store_name, connection, &credentials)?;
         let future_now = SystemTime::now() + GC_GRACE_PERIOD + Duration::from_secs(60);
         let stats = sweep_unreferenced_blobs_with_options(
             &gc_store,
@@ -1243,8 +1200,8 @@ mod tests {
         let recipient = AgeRecipient::try_new(pq_id.to_public().to_string())?;
         let store_id_a = StoreId::now_v7();
         let store_id_b = StoreId::now_v7();
-        let (_env_a, _kek_a, comm_a) = GenKekEnvelope::generate(store_id_a, 1)?;
-        let (_env_b, _kek_b, comm_b) = GenKekEnvelope::generate(store_id_b, 1)?;
+        let comm_a = GenerationCommitment::try_from_bytes([0xA1; 32])?;
+        let comm_b = GenerationCommitment::try_from_bytes([0xB2; 32])?;
 
         let toml = r#"
 [server]

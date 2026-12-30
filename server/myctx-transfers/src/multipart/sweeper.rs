@@ -407,6 +407,7 @@ impl FileTransfers {
         // Step 5a: Abort multipart upload if an s3_upload_id exists (tolerates NoSuchUpload).
         if let Some(ref s3_upload_id) = session.upload.s3_upload_id
             && let Err(err) = s3_store
+                .gc_store()
                 .abort_upload(&session.upload.s3_key, s3_upload_id)
                 .await
         {
@@ -478,6 +479,7 @@ impl FileTransfers {
             match check_res {
                 Ok(Some(false)) => {
                     if let Err(err) = s3_store
+                        .gc_store()
                         .delete_uploaded_object(&session.upload.s3_key)
                         .await
                     {

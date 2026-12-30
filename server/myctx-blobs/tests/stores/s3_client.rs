@@ -8,11 +8,11 @@ use myctx_blobs::{
 };
 use myctx_test_stores::{MockS3Server, test_s3_connection, test_s3_credentials};
 
-fn make_client_for_mock(
+fn connection_and_login(
     mock: &MockS3Server,
     sse: S3SseMode,
     session_token: Option<&str>,
-) -> Result<S3Client> {
+) -> Result<(S3Connection, S3Credentials)> {
     let connection = S3Connection {
         sse,
         ..test_s3_connection(&mock.endpoint(), mock.bucket(), "prod")?
@@ -21,14 +21,24 @@ fn make_client_for_mock(
         session_token: session_token.map(|t| S3SessionToken::new(t.into())),
         ..test_s3_credentials("AKIAEXAMPLE", "secret-key-example")
     };
+    Ok((connection, credentials))
+}
+
+fn make_client_for_mock(
+    mock: &MockS3Server,
+    sse: S3SseMode,
+    session_token: Option<&str>,
+) -> Result<S3Client> {
+    let (connection, credentials) = connection_and_login(mock, sse, session_token)?;
     S3Client::new(&connection, &credentials)
 }
 
 #[tokio::test]
 async fn provider_qualification_suite_passes_against_strict_r2_mock() -> Result<()> {
     let mock = MockS3Server::start("myctx-test").await?;
-    let client = make_client_for_mock(&mock, S3SseMode::Aes256, Some("temp-sts-token"))?;
-    let report = run_s3_provider_qualification(&client, "prod").await?;
+    let (connection, login) =
+        connection_and_login(&mock, S3SseMode::Aes256, Some("temp-sts-token"))?;
+    let report = run_s3_provider_qualification(&connection, &login, "prod").await?;
     assert!(report.conditional_put);
 
     assert!(!mock.seen_session_tokens().is_empty());
@@ -50,8 +60,8 @@ async fn provider_qualification_auto_falls_back_on_501_like_b2() -> Result<()> {
     // Zero-config: detects 501 NotImplemented on conditional PutObject, reports
     // conditional_put = false, passes GetObject Range+If-Match, HeadObject, multipart,
     // ListObjectsV2, and DeleteObjects probes, and leaves zero probe keys behind.
-    let client = make_client_for_mock(&mock, S3SseMode::None, None)?;
-    let report = run_s3_provider_qualification(&client, "prod").await?;
+    let (connection, login) = connection_and_login(&mock, S3SseMode::None, None)?;
+    let report = run_s3_provider_qualification(&connection, &login, "prod").await?;
     assert!(!report.conditional_put);
     assert!(mock.list_keys().is_empty());
     assert_eq!(mock.active_multipart_uploads(), 0);

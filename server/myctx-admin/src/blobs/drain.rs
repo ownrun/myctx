@@ -1,5 +1,5 @@
 use anyhow::{Context as _, Result};
-use myctx_blobs::S3Client;
+use myctx_blobs::S3EncryptedGcStore;
 use myctx_config::S3StoreCliConfig;
 use myctx_config::stores;
 use myctx_db::{RowEntityUuid, RowValidated};
@@ -45,13 +45,11 @@ pub async fn run_keys_drain_uploads(
         .context("keys drain-uploads MUST connect as PostgreSQL owner role `context`")?;
 
     let store_id = bundle.store.encryption.require_store_id()?;
-    let client = S3Client::new(&stores::s3_connection(&bundle.store), &bundle.credentials)
-        .with_context(|| {
-            format!(
-                "failed initializing S3 client for store {:?}",
-                bundle.store_name
-            )
-        })?;
+    let cleanup = S3EncryptedGcStore::open(
+        bundle.store_name.clone(),
+        stores::s3_connection(&bundle.store),
+        &bundle.credentials,
+    )?;
 
     let rows = if let Some(gen_id) = gen_filter {
         sqlx::query(
@@ -208,7 +206,7 @@ pub async fn run_keys_drain_uploads(
             .context("failed committing drain-uploads transaction")?;
 
         if let Some(s3_upload_id) = abort_upload {
-            match client.abort_multipart_upload(&s3_key, &s3_upload_id).await {
+            match cleanup.abort_upload(&s3_key, &s3_upload_id).await {
                 Ok(()) => s3_aborted_mpus = s3_aborted_mpus.saturating_add(1),
                 Err(err) => {
                     s3_cleanup_errors = s3_cleanup_errors.saturating_add(1);
@@ -222,7 +220,7 @@ pub async fn run_keys_drain_uploads(
             }
         }
         if delete_object {
-            match client.delete_object(&s3_key).await {
+            match cleanup.delete_uploaded_object(&s3_key).await {
                 Ok(()) => s3_deleted_objects = s3_deleted_objects.saturating_add(1),
                 Err(err) => {
                     s3_cleanup_errors = s3_cleanup_errors.saturating_add(1);

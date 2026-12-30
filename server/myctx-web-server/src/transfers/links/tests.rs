@@ -217,43 +217,11 @@ async fn raw_put_oversized_and_broken_stream_return_413_400_with_zero_orphan_blo
 #[ignore = "requires disposable PostgreSQL 18"]
 async fn managed_blob_head_ignores_range_with_zero_s3_calls_and_handles_zero_byte_suffix()
 -> anyhow::Result<()> {
-    use age::secrecy::ExposeSecret as _;
-    use myctx_age_keys::{AgeIdentities, AgeRecipient, ClassicalKeys};
-    use myctx_blobs::RecipientPolicy;
-    use myctx_blobs::crypto::{GenKekEnvelope, encrypt_gen_kek_envelope};
-    use myctx_blobs::s3_store::S3EncryptedBlobStore;
-    use myctx_test_stores::{
-        MockS3Server, test_encryption_options, test_s3_connection, test_s3_credentials,
-        test_s3_store_options,
-    };
-    use myctx_types::{StoreId, StoreName};
+    use myctx_test_stores::TestS3Fixture;
 
-    let mock = MockS3Server::start("head-test").await?;
-    let pq_id = age::pq::Identity::generate();
-    let recipient = AgeRecipient::try_new(pq_id.to_public().to_string())?;
-    let store_id = StoreId::now_v7();
-    let (env, _kek, commitment) = GenKekEnvelope::generate(store_id, 1)?;
-    let env_ct = encrypt_gen_kek_envelope(
-        &env,
-        std::slice::from_ref(&recipient),
-        RecipientPolicy::PqRequired,
-    )?;
-    mock.put_raw_object("keys/gen-1.age", env_ct);
-
-    let options = test_s3_store_options(
-        test_s3_connection(&mock.endpoint(), "head-test", "")?,
-        test_encryption_options(store_id, &[&commitment], &[&recipient]),
-    );
-    let s3 = Arc::new(
-        S3EncryptedBlobStore::open(
-            StoreName::try_new("myb2")?,
-            options,
-            &test_s3_credentials("AKIA_HEAD", "SECRET_HEAD"),
-            &AgeIdentities::parse(pq_id.to_string().expose_secret(), ClassicalKeys::Refused)?,
-        )
-        .await?,
-    );
-    let blobs: Arc<dyn BlobStore> = s3;
+    let TestS3Fixture { mock, store, .. } =
+        TestS3Fixture::open_default("head-test", "myb2").await?;
+    let blobs: Arc<dyn BlobStore> = Arc::new(store);
     let fixture = local_files()?;
     let transfers = &fixture.transfers;
 

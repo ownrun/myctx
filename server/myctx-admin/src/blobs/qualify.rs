@@ -2,7 +2,7 @@
 
 use anyhow::{Context, Result};
 use clap::Args;
-use myctx_blobs::{S3Client, run_local_filesystem_qualification, run_s3_provider_qualification};
+use myctx_blobs::{run_local_filesystem_qualification, run_s3_provider_qualification};
 use myctx_config::Config;
 use myctx_config::stores;
 use myctx_types::{S3Prefix, StoreName};
@@ -33,13 +33,6 @@ pub async fn cmd_s3_qualify(args: S3QualifyArgs) -> Result<()> {
             "`s3-qualify` only supports S3 stores (for local stores run `myctx local-qualify --store {store_name}`)"
         )
     })?;
-    let client = S3Client::new(&stores::s3_connection(&bundle.store), &bundle.credentials)
-        .with_context(|| {
-            format!(
-                "failed initializing S3 client for store {:?}",
-                bundle.store_name
-            )
-        })?;
     let probe_prefix = match args.prefix {
         Some(ref raw) => {
             let validated = S3Prefix::try_new(raw)
@@ -48,7 +41,13 @@ pub async fn cmd_s3_qualify(args: S3QualifyArgs) -> Result<()> {
         }
         None => bundle.store.prefix.join_key("_qualify"),
     };
-    let report = run_s3_provider_qualification(&client, &probe_prefix).await?;
+    let report = run_s3_provider_qualification(
+        &stores::s3_connection(&bundle.store),
+        &bundle.credentials,
+        &probe_prefix,
+    )
+    .await
+    .with_context(|| format!("failed qualifying store {:?}", bundle.store_name))?;
     println!(
         "{}",
         serde_json::to_string_pretty(&serde_json::json!({
