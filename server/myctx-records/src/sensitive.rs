@@ -110,13 +110,16 @@ async fn convert_texts(
                 let body = keys.text(id, row)?.unwrap_or_default();
                 let sealed = match keys::sealed(row)? {
                     Some(sealed) => sealed,
-                    None => keys.seal_text(id, &body)?,
+                    None => keys.seal_text(id, body.as_ref().expose())?,
                 };
                 Ok((id, body, sealed))
             })
             .collect::<Result<Vec<_>, ServiceError>>()?;
     let records: Vec<_> = texts.iter().map(|(id, ..)| id.into_uuid()).collect();
-    let bodies: Vec<_> = texts.iter().map(|(_, body, _)| body.as_str()).collect();
+    let bodies: Vec<_> = texts
+        .iter()
+        .map(|(_, body, _)| body.as_ref().expose())
+        .collect();
     let sealed: Vec<_> = texts.iter().map(|(.., sealed)| sealed.as_bytes()).collect();
     sqlx::query("SELECT context.set_sensitive($1, $2, $3, $4, $5, $6, $7, $8)")
         .bind(first.as_uuid())

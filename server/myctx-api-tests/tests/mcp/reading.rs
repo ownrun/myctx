@@ -568,7 +568,12 @@ pub async fn sign_in_rights_for_files(env: &TestServer) -> Result<()> {
         .await?
         .context("the file")?;
     assert_eq!(
-        opened.contents.context("contents")?.description,
+        opened
+            .contents
+            .context("contents")?
+            .description
+            .as_ref()
+            .expose(),
         "Bilby salary"
     );
     assert!(opened.attached_to.is_empty());

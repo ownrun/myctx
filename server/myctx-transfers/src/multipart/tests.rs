@@ -3,7 +3,8 @@ use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_records::files::place::UploadPlace;
 use myctx_test_stores::{test_encryption_options, test_s3_connection, test_s3_store_options};
 use myctx_types::{
-    EffectiveScopes, GenerationCommitment, RecordLevel, RecordUuid, StoreId, UserId, Username,
+    DocumentBody, EffectiveScopes, GenerationCommitment, RecordLevel, RecordUuid, StoreId, UserId,
+    Username,
 };
 use uuid::Uuid;
 
@@ -146,7 +147,7 @@ async fn init_upload_rejects_local_default_store_with_400_coded_error() -> Resul
                     details: Default::default(),
                 },
                 filename: "video.mp4".to_string(),
-                description: String::new(),
+                description: DocumentBody::default(),
                 declared_mime_type: None,
                 total_size_bytes: 20 * 1_048_576,
                 expected_sha256: None,

@@ -10,8 +10,8 @@ use myctx_db::tx::{SystemTx, UserTx};
 use myctx_db::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 use myctx_records::files::place::UploadPlace;
 use myctx_types::{
-    MultipartUploadStatus, RecordUuid, SealedValue, Sha256Hex, StoreName, TokenHash, UploadUuid,
-    UserId, Username, VersionUuid,
+    DocumentBody, MultipartUploadStatus, OpenedText, RecordUuid, SealedValue, Sha256Hex, StoreName,
+    TokenHash, UploadUuid, UserId, Username, VersionUuid,
 };
 use sqlx::types::Json;
 use sqlx::{PgConnection, Row as _};
@@ -148,7 +148,7 @@ impl MultipartCaller {
 pub struct MultipartInitInput {
     pub place: UploadPlace,
     pub filename: String,
-    pub description: String,
+    pub description: DocumentBody,
     pub declared_mime_type: Option<String>,
     pub total_size_bytes: u64,
     pub expected_sha256: Option<Sha256Hex>,
@@ -272,7 +272,7 @@ pub struct UploadSessionRow {
     pub upload: SavedUpload,
     pub s3_etag: Option<String>,
     pub filename: String,
-    pub description: String,
+    pub description: OpenedText,
     /// The description for a sensitive file.
     pub sealed_description: Option<SealedValue>,
     pub declared_mime_type: Option<String>,
@@ -351,7 +351,7 @@ pub fn parse_session_row(row: &sqlx::postgres::PgRow) -> Result<UploadSessionRow
         },
         s3_etag: row.get("s3_etag"),
         filename: row.get("filename"),
-        description: row.get("description"),
+        description: OpenedText::new(row.get::<String, _>("description").into()),
         sealed_description: sealed(row)?,
         declared_mime_type: row.get("declared_mime_type"),
         resolved_mime_type: row.get("resolved_mime_type"),

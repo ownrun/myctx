@@ -202,7 +202,7 @@ async fn save_fields(
             .map(ToSqlx::to_sqlx)
     };
     // The record is locked, so it stays sensitive or ordinary until the save.
-    let body = patch.body.as_ref().map(DocumentBody::as_str);
+    let body = patch.body.as_ref().map(|body| body.as_ref().expose());
     let (body, sealed) = body
         .map(|body| keys.stored_text(id, before.get("sensitive"), body))
         .transpose()?
@@ -468,7 +468,7 @@ pub async fn upsert_document(
                     return Err(aliases_refused());
                 }
                 let id = RecordUuid::now_v7();
-                let body = fields.body.as_ref().map_or("", DocumentBody::as_str);
+                let body = fields.body.as_ref().map_or("", |body| body.as_ref().expose());
                 let (body, sealed) = keys.stored_text(id, sensitive, body)?;
                 let id: Option<Uuid> = sqlx::query_scalar(
                     "SELECT context.add_record(

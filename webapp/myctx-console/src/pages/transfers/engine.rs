@@ -380,7 +380,7 @@ impl UploadController {
             sensitive,
             details: file.details,
         };
-        Some((target, file.description.into_inner()))
+        Some((target, file.description.as_ref().expose().to_owned()))
     }
 
     /// Whether the person can send what they typed about a new file.
@@ -926,7 +926,7 @@ impl UploadController {
                     let description = if desc.is_empty() {
                         None
                     } else {
-                        match DocumentBody::try_new(desc) {
+                        match DocumentBody::try_new(desc.into()) {
                             Ok(d) => Some(d),
                             Err(err) => {
                                 set_upload_state.update(|s| {

@@ -6,10 +6,9 @@ use myctx_age_keys::AgeIdentities;
 use myctx_caller::ServiceError;
 use myctx_sealing::{DatabaseKey, LoginPlace, SealedKey};
 use myctx_secret::SecretBytes;
-use myctx_types::{RecordUuid, SealedValue, VersionUuid};
+use myctx_types::{OpenedText, RecordUuid, SealedValue, VersionUuid};
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row as _};
-use zeroize::Zeroizing;
 
 use crate::error::from_sqlx;
 
@@ -87,7 +86,7 @@ impl Keys {
         &self,
         record: RecordUuid,
         sealed: &SealedValue,
-    ) -> Result<String, ServiceError> {
+    ) -> Result<OpenedText, ServiceError> {
         self.key()?.open_text(record, sealed).map_err(failed)
     }
 
@@ -103,7 +102,7 @@ impl Keys {
         &self,
         file: VersionUuid,
         sealed: &SealedValue,
-    ) -> Result<String, ServiceError> {
+    ) -> Result<OpenedText, ServiceError> {
         self.key()?.open_upload(file, sealed).map_err(failed)
     }
 
@@ -124,10 +123,17 @@ impl Keys {
     }
 
     /// The text of a row with the columns `body` and `sealed`. It is missing if the caller may not read it.
-    pub fn text(&self, record: RecordUuid, row: &PgRow) -> Result<Option<String>, ServiceError> {
+    pub fn text(
+        &self,
+        record: RecordUuid,
+        row: &PgRow,
+    ) -> Result<Option<OpenedText>, ServiceError> {
         match sealed(row)? {
             Some(sealed) => self.open_text(record, &sealed).map(Some),
-            None => row.try_get("body").map_err(from_sqlx),
+            None => {
+                let body: Option<String> = row.try_get("body").map_err(from_sqlx)?;
+                Ok(body.map(|body| OpenedText::new(body.into())))
+            }
         }
     }
 
@@ -139,21 +145,23 @@ impl Keys {
         row: &PgRow,
         offset: i32,
         max: i32,
-    ) -> Result<(String, i32), ServiceError> {
+    ) -> Result<(OpenedText, i32), ServiceError> {
         let Some(sealed) = sealed(row)? else {
+            let body: String = row.try_get("body").map_err(from_sqlx)?;
             return Ok((
-                row.try_get("body").map_err(from_sqlx)?,
+                OpenedText::new(body.into()),
                 row.try_get("body_total_chars").map_err(from_sqlx)?,
             ));
         };
-        let text = Zeroizing::new(self.open_text(record, &sealed)?);
-        let part = text
+        let text = self.open_text(record, &sealed)?;
+        let text = text.as_ref().expose();
+        let part: String = text
             .chars()
             .skip(usize::try_from(offset).unwrap_or(0))
             .take(usize::try_from(max).unwrap_or(0))
             .collect();
         Ok((
-            part,
+            OpenedText::new(part.into()),
             i32::try_from(text.chars().count()).unwrap_or(i32::MAX),
         ))
     }
@@ -184,7 +192,7 @@ mod tests {
         let (readable, sealed) = keys.stored_text(record, true, "DEMO")?;
         let sealed = sealed.context("not encrypted")?;
         assert_eq!(
-            (readable, keys.open_text(record, &sealed)?.as_str()),
+            (readable, keys.open_text(record, &sealed)?.as_ref().expose()),
             ("", "DEMO")
         );
         assert_eq!(keys.stored_text(record, false, "DEMO")?, ("DEMO", None));

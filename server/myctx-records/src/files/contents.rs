@@ -6,7 +6,8 @@ use myctx_caller::ServiceError;
 use myctx_db::tx::UserTx;
 use myctx_db::{Keys, RowTimestamp, RowValidated, from_sqlx};
 use myctx_types::{
-    RecordPrefix, RecordUuid, SealedValue, Sha256Hex, SpaceName, UploadFilename, VersionUuid,
+    DocumentBody, OpenedText, RecordPrefix, RecordUuid, SealedValue, Sha256Hex, SpaceName,
+    UploadFilename, VersionUuid,
 };
 use sqlx::Row;
 
@@ -26,7 +27,7 @@ pub struct UploadedFileResult {
     pub prefix: RecordPrefix,
     pub sensitive: bool,
     pub filename: String,
-    pub description: String,
+    pub description: OpenedText,
     pub mime_type: String,
     pub size_bytes: u64,
     pub checksum: Sha256Hex,
@@ -42,7 +43,7 @@ pub struct NewContents {
     /// The title of a new file that has no other.
     pub filename: String,
     /// Not used for a new version, which keeps the description of the file.
-    pub description: String,
+    pub description: DocumentBody,
     pub mime_type: String,
 }
 
@@ -76,7 +77,7 @@ pub async fn add_contents(
             let title = place.file_name(&filename, &mime_type)?;
             // The encrypted text belongs to its record, so choose the ID here.
             let id = RecordUuid::now_v7();
-            let (body, sealed) = keys.stored_text(id, *sensitive, &description)?;
+            let (body, sealed) = keys.stored_text(id, *sensitive, description.as_ref().expose())?;
             sqlx::query(
                 "SELECT context.add_record('file', coalesce($1, context.acting_user()), $2, $3, p_prefix => $4,
                    p_sensitive => $5, p_mime => $6, p_checksum => $7, p_version => $8, p_attach_to => $9,

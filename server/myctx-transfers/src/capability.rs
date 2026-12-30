@@ -154,7 +154,9 @@ impl SealedDescription {
             .map_err(|err| ServiceError::Internal(err.into()))?;
         let sealed =
             SealedValue::try_new(bytes).map_err(|err| ServiceError::Internal(err.into()))?;
-        Ok(DocumentBody::try_new(keys.open_upload(self.id, &sealed)?)?)
+        Ok(DocumentBody::try_new(
+            keys.open_upload(self.id, &sealed)?.into_inner(),
+        )?)
     }
 }
 
@@ -162,7 +164,7 @@ impl SealedDescription {
 struct Upload {
     identity: Identity,
     place: UploadPlace,
-    #[serde(default)]
+    #[serde(default, serialize_with = "myctx_secret::expose_in_json")]
     description: DocumentBody,
     /// The description for a sensitive file.
     #[serde(default, skip_serializing_if = "Option::is_none")]

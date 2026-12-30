@@ -15,8 +15,8 @@ use myctx_console_tests::fixtures::{
 };
 use myctx_console_tests::{FilePayload, NameMatch, Page, RouteAction, RouteRequest, WasmTestEnv};
 use myctx_types::{
-    AclRole, DocumentBody, PageNumber, RecordPrefix, RecordUuid, SpaceName, StoreName, UploadUuid,
-    Username, VersionUuid,
+    AclRole, PageNumber, RecordPrefix, RecordUuid, SpaceName, StoreName, UploadUuid, Username,
+    VersionUuid,
 };
 use tokio::sync::{Mutex, Notify};
 
@@ -611,7 +611,7 @@ async fn a_large_file_goes_up_in_parts_and_old_unfinished_uploads_are_gone() -> 
     assert_eq!(started[0].attach_to, None);
     let description = started[0].description.as_ref();
     assert_eq!(
-        description.map(DocumentBody::as_str),
+        description.map(|text| text.as_ref().expose()),
         Some("Two lines\nabout it")
     );
     let details = &started[0].details;

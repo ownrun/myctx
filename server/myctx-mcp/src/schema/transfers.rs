@@ -4,7 +4,7 @@ use base64::Engine as _;
 use jiff::Timestamp;
 use myctx_caller::{ErrorCode, ServiceError};
 use myctx_secret::SecretText;
-use myctx_types::{FileStorageKind, RecordPrefix, RecordUuid, Sha256Hex, VersionUuid};
+use myctx_types::{FileStorageKind, OpenedText, RecordPrefix, RecordUuid, Sha256Hex, VersionUuid};
 use nutype::nutype;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -79,7 +79,7 @@ impl fmt::Debug for UploadFileInput {
                 &self.content_base64.as_ref().map(String::len),
             )
             .field("mime_type", &self.mime_type)
-            .field("text", &self.text)
+            .field("text_bytes", &self.text.as_ref().map(String::len))
             .field("title", &self.title)
             .field("tags", &self.tags)
             .field("starts_on", &self.starts_on)
@@ -134,7 +134,8 @@ pub struct UploadFileOutput {
     /// True without asking if it was attached to a sensitive document.
     pub sensitive: bool,
     pub filename: String,
-    pub description: String,
+    #[serde(serialize_with = "myctx_secret::expose_in_json")]
+    pub description: OpenedText,
     pub mime_type: String,
     pub storage: FileStorageKind,
     pub size_bytes: u64,

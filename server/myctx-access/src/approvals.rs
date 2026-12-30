@@ -9,9 +9,9 @@ use myctx_db::{
     RowEntityUuid, RowTimestamp, RowValidated, collect_entity_uuids, from_sqlx, to_raw_uuids,
 };
 use myctx_types::{
-    AgentId, AgentName, ApprovalTime, AskStatus, AuditReason, AuthScope, CircleName, QuestionUuid,
-    RecordKind, RecordLevel, RecordPrefix, RecordUuid, SealedValue, Sha256Hex, SpaceName,
-    StoredOidcIssuer, Username, VersionUuid,
+    AgentId, AgentName, ApprovalTime, AskStatus, AuditReason, AuthScope, CircleName, OpenedText,
+    QuestionUuid, RecordKind, RecordLevel, RecordPrefix, RecordUuid, SealedValue, Sha256Hex,
+    SpaceName, StoredOidcIssuer, Username, VersionUuid,
 };
 use serde::Deserialize;
 use sqlx::Row;
@@ -124,7 +124,7 @@ pub struct ApprovedRecord {
     pub version_id: VersionUuid,
     pub version: i32,
     pub title: String,
-    pub body: String,
+    pub body: OpenedText,
     pub tags: Option<Vec<String>>,
     pub starts_on: Option<Timestamp>,
     pub ends_on: Option<Timestamp>,
@@ -132,9 +132,6 @@ pub struct ApprovedRecord {
     pub external_uri: Option<String>,
     pub size_bytes: Option<i64>,
     pub checksum: Option<Sha256Hex>,
-    /// Where the contents of a file are. `data` holds them if they are in the database.
-    pub uri: Option<String>,
-    pub data: Option<Vec<u8>>,
     pub changed_at: Timestamp,
     pub changed_by: String,
     pub actor_app: Option<String>,
@@ -154,7 +151,7 @@ impl SealedApprovedRecord {
     /// `decrypt` opens the text of the record with this ID.
     pub fn open(
         mut self,
-        decrypt: impl FnOnce(RecordUuid, &SealedValue) -> Result<String, ServiceError>,
+        decrypt: impl FnOnce(RecordUuid, &SealedValue) -> Result<OpenedText, ServiceError>,
     ) -> Result<ApprovedRecord, ServiceError> {
         if let Some(sealed) = self.sealed {
             self.record.body = decrypt(self.record.record_id, &sealed)?;
@@ -183,7 +180,11 @@ pub async fn read_approved(
                     version_id: row.entity_uuid("version_id")?,
                     version: row.get("version"),
                     title: row.get("title"),
-                    body: row.get::<Option<_>, _>("body").unwrap_or_default(),
+                    body: OpenedText::new(
+                        row.get::<Option<String>, _>("body")
+                            .unwrap_or_default()
+                            .into(),
+                    ),
                     tags: row.get("tags"),
                     starts_on: row.opt_timestamp("starts_on"),
                     ends_on: row.opt_timestamp("ends_on"),
@@ -191,8 +192,6 @@ pub async fn read_approved(
                     external_uri: row.get("external_uri"),
                     size_bytes: row.get("size_bytes"),
                     checksum: row.opt_validated("checksum")?,
-                    uri: row.get("uri"),
-                    data: row.get("data"),
                     changed_at: row.timestamp("changed_at"),
                     changed_by: row.get("changed_by"),
                     actor_app: row.get("actor_app"),

@@ -76,7 +76,11 @@ pub struct MultipartInitRequest {
     pub sensitive: bool,
     pub filename: UploadFilename,
     pub total_size_bytes: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "myctx_secret::expose_option_in_json"
+    )]
     pub description: Option<DocumentBody>,
     #[serde(default, skip_serializing_if = "NewFileDetails::is_empty")]
     pub details: NewFileDetails,

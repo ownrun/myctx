@@ -221,12 +221,30 @@ fn document_body_is_kept_as_written() -> Result<(), ValidationError> {
     ]
     .into_iter()
     .try_for_each(|text| {
-        assert_eq!(DocumentBody::try_new(text.clone())?.as_str(), text);
+        assert_eq!(
+            DocumentBody::try_new(text.as_str().into())?
+                .as_ref()
+                .expose(),
+            text
+        );
         Ok::<_, ValidationError>(())
     })?;
     assert_eq!(
-        DocumentBody::try_new("a\0b"),
+        DocumentBody::try_new("a\0b".into()),
         Err(DocumentBodyError::NulByte)
+    );
+    Ok(())
+}
+
+#[test]
+fn a_text_hides_itself() -> Result<(), ValidationError> {
+    let texts = (
+        DocumentBody::try_new("DEMO-42".into())?,
+        OpenedText::new("DEMO-42".into()),
+    );
+    assert_eq!(
+        format!("{texts:?}"),
+        "(DocumentBody([REDACTED]), OpenedText([REDACTED]))"
     );
     Ok(())
 }

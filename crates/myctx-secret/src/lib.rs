@@ -73,6 +73,8 @@ impl<T: Zeroize + AsRef<[u8]> + ?Sized> PartialEq for Secret<T> {
     }
 }
 
+impl<T: Zeroize + AsRef<[u8]> + ?Sized> Eq for Secret<T> {}
+
 impl Clone for SecretText {
     fn clone(&self) -> Self {
         self.expose().into()
@@ -176,6 +178,17 @@ pub fn expose_in_json<S: Serializer>(
     serializer.serialize_str(secret.as_ref().expose())
 }
 
+/// The same for a field that can be missing.
+pub fn expose_option_in_json<S: Serializer>(
+    secret: &Option<impl AsRef<SecretText>>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    match secret {
+        Some(secret) => expose_in_json(secret, serializer),
+        None => serializer.serialize_none(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use nutype::nutype;
@@ -192,19 +205,25 @@ mod tests {
         username: String,
         #[serde(serialize_with = "expose_in_json")]
         password: Password,
+        #[serde(serialize_with = "expose_option_in_json")]
+        old_password: Option<Password>,
     }
 
     #[test]
     fn a_login_hides_its_password_but_can_be_sent() -> anyhow::Result<()> {
-        let json = r#"{"username":"alice","password":"horse battery"}"#;
+        let json = r#"{"username":"alice","password":"horse battery","old_password":"staple"}"#;
         let login: Login = serde_json::from_str(json)?;
         assert_eq!(
             format!("{login:?}"),
-            r#"Login { username: "alice", password: Password([REDACTED]) }"#
+            r#"Login { username: "alice", password: Password([REDACTED]), old_password: Some(Password([REDACTED])) }"#
         );
         assert_eq!(login.password.as_ref().expose(), "horse battery");
         assert_eq!(serde_json::to_string(&login)?, json);
         assert_eq!(login.clone(), login);
+
+        let json = json.replace(r#""staple""#, "null");
+        let login: Login = serde_json::from_str(&json)?;
+        assert_eq!(serde_json::to_string(&login)?, json);
         Ok(())
     }
 

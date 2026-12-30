@@ -3130,6 +3130,7 @@ name = "myctx-console-api"
 version = "0.2.0"
 dependencies = [
  "jiff",
+ "myctx-secret",
  "myctx-types",
  "serde",
  "serde_json",
@@ -3182,7 +3183,6 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
- "zeroize",
 ]
 
 [[package]]

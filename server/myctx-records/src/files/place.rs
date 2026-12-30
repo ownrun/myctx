@@ -243,7 +243,7 @@ impl UploadPlace {
                 sensitive: true, ..
             } => Ok((
                 DocumentBody::default(),
-                Some(keys.seal_upload(file, description.as_str())?),
+                Some(keys.seal_upload(file, description.as_ref().expose())?),
             )),
             Self::New { .. } => Ok((description, None)),
             Self::Replace { .. } => Ok((DocumentBody::default(), None)),

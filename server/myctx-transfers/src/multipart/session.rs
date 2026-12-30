@@ -267,7 +267,7 @@ impl FileTransfers {
         };
 
         let filename = extract_and_validate_filename(&input.filename)?;
-        let description = DocumentBody::try_new(input.description.trim())?;
+        let description = DocumentBody::try_new(input.description.as_ref().expose().trim().into())?;
         let declared_mime_type = match input.declared_mime_type.as_deref() {
             Some(raw) if !raw.trim().is_empty() => {
                 let norm = MimeType::from_header(raw).map_err(|_invalid| {
@@ -298,7 +298,7 @@ impl FileTransfers {
             &caller.caller,
             &input.place,
             filename.as_str(),
-            description.as_str(),
+            description.as_ref().expose(),
             input.total_size_bytes,
         )
         .await?;
@@ -417,7 +417,7 @@ impl FileTransfers {
         .bind(&saved.gen_commitment)
         .bind(saved.encrypted_dek.as_deref())
         .bind(filename.as_str())
-        .bind(description.as_str())
+        .bind(description.as_ref().expose())
         .bind(declared_mime_type.as_ref().map(MimeType::as_str))
         .bind(reason.as_str())
         .bind(saved.total_size_bytes)
@@ -1132,7 +1132,7 @@ impl FileTransfers {
             NewContents {
                 place: session.place.clone(),
                 filename: session.filename.clone(),
-                description,
+                description: DocumentBody::try_new(description.into_inner())?,
                 mime_type: resolved_mime.clone(),
             },
             BlobPutResult {

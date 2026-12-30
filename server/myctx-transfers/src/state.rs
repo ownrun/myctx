@@ -6,6 +6,7 @@ use myctx_caller::ServiceError;
 use myctx_db::db::DbPools;
 use myctx_db::from_sqlx;
 use myctx_records::files::contents::{NewContents, UploadedFileResult};
+use myctx_types::DocumentBody;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -55,7 +56,8 @@ impl FilesState {
     }
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+/// Not `Debug`, because the description can be sensitive.
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct LinkMultipartInput {
     filename: String,
@@ -135,6 +137,12 @@ impl FilesState {
             .chain_update(serde_json::to_vec(&req).map_err(|e| ServiceError::Internal(e.into()))?)
             .finalize()
             .into();
+        // The page sends an empty one if the person wrote nothing.
+        let description = req
+            .description
+            .filter(|text| !text.trim().is_empty())
+            .map(|text| DocumentBody::try_new(text.into()))
+            .transpose()?;
         let reservation = match self.links().get_upload(token).await? {
             None
             | Some(UploadCap {
@@ -152,11 +160,7 @@ impl FilesState {
             capability_token_hash: Some(token.hash()),
         };
         let reason = cap.reason_or("Multipart capability upload");
-        // The page sends an empty one if the person wrote nothing.
-        let description = req
-            .description
-            .filter(|text| !text.trim().is_empty())
-            .unwrap_or_else(|| cap.description.as_str().to_owned());
+        let description = description.unwrap_or_else(|| cap.description.clone());
 
         // Any failure after the claim must happen inside `run_multipart`, which releases the link.
         reservation
@@ -302,7 +306,7 @@ impl ReservedUpload<'_> {
     pub async fn publish(
         &self,
         filename: String,
-        description: Option<String>,
+        description: Option<DocumentBody>,
         mime_type: String,
         staged: Staged,
         default_reason: &'static str,
@@ -316,8 +320,8 @@ impl ReservedUpload<'_> {
                 place: cap.place.clone(),
                 filename,
                 description: description
-                    .filter(|text| !text.trim().is_empty())
-                    .unwrap_or_else(|| cap.description.as_str().to_owned()),
+                    .filter(|text| !text.as_ref().expose().trim().is_empty())
+                    .unwrap_or_else(|| cap.description.clone()),
                 mime_type,
             },
             staged,

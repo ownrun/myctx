@@ -13,7 +13,9 @@ use myctx_access::{
 use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_db::tx::UserTx;
 use myctx_db::{Keys, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
-use myctx_types::{AclRole, RecordKind, RecordPrefix, RecordUuid, SpaceName, VersionUuid};
+use myctx_types::{
+    AclRole, OpenedText, RecordKind, RecordPrefix, RecordUuid, SpaceName, VersionUuid,
+};
 use serde::Serialize;
 use sqlx::Row;
 
@@ -52,7 +54,7 @@ pub struct DocumentVersionDetailRow {
     pub change_reason: Option<String>,
     pub changed_fields: Vec<String>,
     pub title: String,
-    pub body: String,
+    pub body: OpenedText,
     pub body_total_chars: i32,
     /// Missing in an old version of a file, which does not know its tags and dates.
     pub tags: Option<Vec<String>>,
@@ -68,7 +70,7 @@ pub struct RecordText {
     pub version: i32,
     /// Missing for an earlier version that was approved. The approval shows only this one.
     pub latest_version: Option<i32>,
-    pub body: String,
+    pub body: OpenedText,
     pub body_total_chars: i32,
     /// Only of the current version. An approved read does not return them.
     pub search_aliases: Option<Vec<String>>,
@@ -80,12 +82,13 @@ impl RecordText {
     /// Show this page of `text`.
     pub fn show(&mut self, text: &str, page: Range<usize>) {
         self.body_total_chars = text.chars().count() as i32;
-        self.body = text.chars().skip(page.start).take(page.len()).collect();
+        let shown: String = text.chars().skip(page.start).take(page.len()).collect();
+        self.body = OpenedText::new(shown.into());
     }
 
     /// Where the next page starts, after this one that starts at `offset`.
     pub fn next_offset(&self, offset: i32) -> Option<i32> {
-        let end = offset.saturating_add(self.body.chars().count() as i32);
+        let end = offset.saturating_add(self.body.as_ref().expose().chars().count() as i32);
         (end < self.body_total_chars).then_some(end)
     }
 }
@@ -163,7 +166,7 @@ impl DocumentDetailRecord {
             version_id: approved.version_id,
             version: approved.version,
             latest_version: is_current.then_some(approved.version),
-            body: String::new(),
+            body: OpenedText::default(),
             body_total_chars: 0,
             search_aliases: None,
             change: by_number.then_some(RecordChange {
@@ -174,7 +177,7 @@ impl DocumentDetailRecord {
                 changed_fields: None,
             }),
         };
-        text.show(&approved.body, page);
+        text.show(approved.body.as_ref().expose(), page);
         self.text = Some(text);
     }
 }

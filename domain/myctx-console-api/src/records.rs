@@ -101,7 +101,7 @@ pub struct UpdateContentDocumentRequest {
     pub expected_revision: i32,
     #[serde(default)]
     pub title: Option<RecordTitle>,
-    #[serde(default)]
+    #[serde(default, serialize_with = "myctx_secret::expose_option_in_json")]
     pub text: Option<DocumentBody>,
     #[serde(default)]
     pub tags: Option<Vec<String>>,

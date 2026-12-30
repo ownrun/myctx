@@ -26,7 +26,11 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
         Some("Family Travel Notes")
     );
     assert_eq!(
-        validated.patch.body.as_ref().map(DocumentBody::as_str),
+        validated
+            .patch
+            .body
+            .as_ref()
+            .map(|body| body.as_ref().expose()),
         Some("## Plan\n\n- Pack passports\t(2)\n")
     );
     assert_eq!(
@@ -64,7 +68,11 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
     let empty_body =
         validate_update_document_request(UpdateContentDocumentRequest::try_from(empty_body_raw)?)?;
     assert_eq!(
-        empty_body.patch.body.as_ref().map(DocumentBody::as_str),
+        empty_body
+            .patch
+            .body
+            .as_ref()
+            .map(|body| body.as_ref().expose()),
         Some("")
     );
     assert_eq!(empty_body.reason, "Edited in web console");
@@ -335,7 +343,7 @@ async fn patch_body_limit_and_validation() -> anyhow::Result<()> {
         Ok(api_json(
             StatusCode::OK,
             &serde_json::json!({
-                "body_len": validated.patch.body.as_ref().map(DocumentBody::as_str).map(str::len).unwrap_or(0),
+                "body_len": validated.patch.body.as_ref().map(|body| body.as_ref().expose()).map(str::len).unwrap_or(0),
             }),
         ))
     }

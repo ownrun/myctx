@@ -1,7 +1,7 @@
 use jiff::Timestamp;
 use myctx_records::files::{FileContents, FileRow};
 use myctx_secret::SecretText;
-use myctx_types::{AclRole, FileStorageKind, RecordPrefix, RecordUuid, Sha256Hex};
+use myctx_types::{AclRole, FileStorageKind, OpenedText, RecordPrefix, RecordUuid, Sha256Hex};
 use nutype::nutype;
 use serde::Serialize;
 
@@ -34,8 +34,11 @@ pub struct FileContentsInfo {
     pub version: i32,
     pub is_current: bool,
     /// Missing where it is the `text`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "myctx_secret::expose_option_in_json"
+    )]
+    pub description: Option<OpenedText>,
     /// Only the start of it. All of it is the `text` of `get_record` with `text_of: description`.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub description_truncated: bool,
@@ -78,17 +81,15 @@ const SHOWN_DESCRIPTION: usize = 300;
 impl From<FileContents> for FileContentsInfo {
     fn from(contents: FileContents) -> Self {
         // It can hold the whole text of a scan.
-        let mut description = contents.description.clone();
+        let description = contents.description.as_ref().expose();
         let end = description.char_indices().nth(SHOWN_DESCRIPTION);
-        if let Some((end, _)) = end {
-            description.truncate(end);
-        }
+        let shown = end.map_or(description, |(end, _)| &description[..end]);
         Self {
             version: contents.version,
             is_current: contents.is_current,
             storage: contents.storage(),
             size_bytes: contents.size_bytes(),
-            description: Some(description),
+            description: Some(OpenedText::new(shown.into())),
             description_truncated: end.is_some(),
             mime_type: contents.mime_type,
             checksum: contents.checksum,

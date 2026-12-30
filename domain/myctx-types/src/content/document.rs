@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 
+use myctx_secret::SecretText;
 use nutype::nutype;
 
 use crate::error::ValidationError;
@@ -170,26 +171,31 @@ pub enum DocumentBodyError {
     NulByte,
 }
 
-/// The text of a document, of any length and kept as written.
+/// The text of a document or the description of a file as somebody wants to save it, of any length and kept as written.
+/// It can be sensitive, so it hides itself.
 #[nutype(
     validate(with = DocumentBody::validate, error = DocumentBodyError),
-    default = "",
-    derive(Debug, Clone, PartialEq, Eq, Default, AsRef, TryFrom, Serialize, Deserialize)
+    default = SecretText::from(""),
+    derive(Debug, Clone, PartialEq, Eq, Default, AsRef, TryFrom, Deserialize)
 )]
-pub struct DocumentBody(String);
+pub struct DocumentBody(SecretText);
 
 impl DocumentBody {
-    fn validate(s: &str) -> Result<(), DocumentBodyError> {
-        if s.contains('\0') {
+    fn validate(text: &SecretText) -> Result<(), DocumentBodyError> {
+        if text.expose().contains('\0') {
             return Err(DocumentBodyError::NulByte);
         }
         Ok(())
     }
-
-    pub fn as_str(&self) -> &str {
-        self.as_ref()
-    }
 }
+
+/// What somebody may read of a record: its text, its description or its sender, all of it or one page. It can be
+/// sensitive, so it hides itself, also if it is not: the program cannot tell them apart everywhere.
+#[nutype(
+    default = SecretText::from(""),
+    derive(Debug, Clone, PartialEq, Eq, Default, AsRef)
+)]
+pub struct OpenedText(SecretText);
 
 single_line_validator!(Tag, TagError, "tag");
 

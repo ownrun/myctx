@@ -71,7 +71,7 @@ impl NewFileChoice {
                 .map_err(ValidationError::from)?,
             description: self
                 .description
-                .with(|text| DocumentBody::try_new(text.trim()))
+                .with(|text| DocumentBody::try_new(text.trim().into()))
                 .map_err(ValidationError::from)?,
             details: NewFileDetails {
                 title: None,
@@ -153,7 +153,7 @@ mod tests {
         choice.reset("lease.pdf".into());
         let plain = choice.chosen(false)?;
         assert_eq!(plain.name.as_str(), "lease.pdf");
-        assert!(plain.details.is_empty() && plain.description.as_str().is_empty());
+        assert!(plain.details.is_empty() && plain.description.as_ref().expose().is_empty());
 
         choice.description.set(" Two years\nwith Lee ".into());
         choice.tags.set("Home, , rent".into());
@@ -162,7 +162,7 @@ mod tests {
             .set("rent paper\n\nWashington, DC".into());
         choice.ends_on.set("2027-01-31".into());
         let file = choice.chosen(false)?;
-        assert_eq!(file.description.as_str(), "Two years\nwith Lee");
+        assert_eq!(file.description.as_ref().expose(), "Two years\nwith Lee");
         assert_eq!(file.details.tags, ["home", "rent"]);
         assert_eq!(
             file.details.search_aliases,

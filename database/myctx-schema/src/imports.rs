@@ -6,7 +6,7 @@ use futures_util::TryStreamExt as _;
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx as _;
 use myctx_sealing::DatabaseKey;
-use myctx_types::{RecordUuid, SealedValue, ShortDescription};
+use myctx_types::{OpenedText, RecordUuid, SealedValue, ShortDescription};
 use sqlx::types::Uuid;
 use sqlx::{Executor as _, PgConnection};
 
@@ -38,15 +38,16 @@ pub async fn read_mails(conn: &mut PgConnection, key: Option<&DatabaseKey>) -> R
         while let Some((record, own_key, body, sealed)) = texts.try_next().await? {
             let id = RecordUuid::from_non_nil(record)?;
             let body = match &sealed {
-                None => body,
+                None => OpenedText::new(body.into()),
                 Some(sealed) => key
                     .context("the database has sensitive mails, and only the server key opens them. Run this again with MYCTX_SERVER_KEY_FILE or MYCTX_SERVER_KEY as the server has it. Nothing was changed")?
                     .open_text(id, &SealedValue::try_new(sealed.clone())?)
                     .with_context(|| format!("cannot read the sensitive mail {record}. Nothing was changed"))?,
             };
+            let body = body.as_ref().expose();
             if own_key.starts_with("thread:") {
                 // Somebody may have shortened the list later, so each version counts.
-                mails.extend(listed_mails(&body, &own_key).map(|key| Mail {
+                mails.extend(listed_mails(body, &own_key).map(|key| Mail {
                     record,
                     key,
                     sender: None,
@@ -54,7 +55,7 @@ pub async fn read_mails(conn: &mut PgConnection, key: Option<&DatabaseKey>) -> R
                     sent_at: None,
                 }));
             } else {
-                let sender = header(&body, "- **From:** ").map(|sender| {
+                let sender = header(body, "- **From:** ").map(|sender| {
                     let printable = sender.chars().filter(|c| !c.is_control());
                     ShortDescription::try_new(
                         printable
@@ -75,7 +76,7 @@ pub async fn read_mails(conn: &mut PgConnection, key: Option<&DatabaseKey>) -> R
                     sender,
                     sealed,
                     // The mail can have had no valid date.
-                    sent_at: header(&body, "- **Date:** ").and_then(|date| date.parse().ok()),
+                    sent_at: header(body, "- **Date:** ").and_then(|date| date.parse().ok()),
                 });
             }
         }

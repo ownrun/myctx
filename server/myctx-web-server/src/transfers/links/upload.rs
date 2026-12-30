@@ -254,7 +254,7 @@ impl LinkBody {
             let text = std::str::from_utf8(value.as_bytes()).map_err(|_not_text| {
                 ServiceError::Invalid("X-Description header must be valid UTF-8.".into())
             })?;
-            Some(DocumentBody::try_new(text.trim())?)
+            Some(DocumentBody::try_new(text.trim().into())?)
         } else {
             None
         };
@@ -326,7 +326,7 @@ async fn upload_from_link(
                 ParsedUpload {
                     filename,
                     mime_type,
-                    description: description.map(DocumentBody::into_inner),
+                    description,
                     reason: None,
                     place: None,
                     staged,

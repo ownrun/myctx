@@ -108,7 +108,7 @@ pub(crate) fn file_view(f: FileRow) -> Option<ContentFileView> {
         size_bytes: contents.size_bytes(),
         downloadable,
         preview_kind: classify_preview_kind(downloadable, &contents.mime_type),
-        description: contents.description,
+        description: contents.description.as_ref().expose().to_owned(),
         mime_type: contents.mime_type,
         external_uri: contents.external_uri,
         created_at: contents.created_at,

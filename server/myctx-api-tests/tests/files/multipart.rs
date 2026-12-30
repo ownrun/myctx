@@ -535,7 +535,7 @@ async fn part_boundaries(env: &TestServer, fixture: UploadFixture) -> Result<()>
             &SealedValue::try_new(sealed)?,
         )
         .map_err(|e| anyhow::anyhow!("{e:?}"))?;
-    assert_eq!(stored_description, full_description);
+    assert_eq!(stored_description.as_ref().expose(), full_description);
     assert_eq!(init_12m["part_size_bytes"], PART_PLAINTEXT_BYTES as u64);
     assert_eq!(init_12m["total_parts"], 3);
     assert_eq!(init_12m["chunks_per_part"], PART_CHUNKS);
@@ -1786,7 +1786,7 @@ async fn publisher_and_sweeper(env: &TestServer, fixture: UploadFixture) -> Resu
                 details: Default::default(),
             },
             filename: "bob-sweeper-first.pdf".to_string(),
-            description: String::new(),
+            description: Default::default(),
             mime_type: "application/pdf".to_string(),
         },
         BlobPutResult {
@@ -3154,7 +3154,7 @@ async fn limits_of_a_person(env: &TestServer, fixture: UploadFixture) -> Result<
                     details: Default::default(),
                 },
                 filename: "scan.pdf".to_owned(),
-                description: String::new(),
+                description: Default::default(),
                 declared_mime_type: None,
                 total_size_bytes: 12 * MIB as u64,
                 expected_sha256: None,
