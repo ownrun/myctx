@@ -20,8 +20,6 @@ pub enum AgeRecipientError {
     ClassicalRefused,
 }
 
-const PQ_PREFIX: &str = "age1pq1";
-
 /// A public key, post-quantum (`age1pq1...`, ML-KEM-768 and X25519) or classical (`age1...`, X25519).
 #[nutype(
     sanitize(trim),
@@ -51,12 +49,7 @@ impl AgeRecipient {
         {
             return Err(AgeRecipientError::PrivateKey);
         }
-        let valid = if s.starts_with(PQ_PREFIX) {
-            age::pq::Recipient::from_str(s).is_ok()
-        } else {
-            is_classical(s)
-        };
-        if valid {
+        if age::pq::Recipient::from_str(s).is_ok() || is_classical(s) {
             Ok(())
         } else {
             Err(AgeRecipientError::Invalid)
@@ -68,7 +61,7 @@ impl AgeRecipient {
     }
 
     pub fn is_post_quantum(&self) -> bool {
-        self.as_str().starts_with(PQ_PREFIX)
+        self.as_str().starts_with("age1pq1")
     }
 
     /// To encrypt for this key with `age`. Refuses a classical key.
