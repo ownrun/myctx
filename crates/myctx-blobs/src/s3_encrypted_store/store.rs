@@ -77,9 +77,11 @@ impl MultipartAbortGuard {
         self.upload_id = None;
     }
 
+    /// Keeps the ID until S3 has answered, so that `drop` can still abort if this is cancelled.
     async fn abort_now(&mut self) {
-        if let Some(uid) = self.upload_id.take() {
-            abort_and_log(&self.client, &self.key, &uid).await;
+        if let Some(uid) = &self.upload_id {
+            abort_and_log(&self.client, &self.key, uid).await;
+            self.disarm();
         }
     }
 }
