@@ -129,3 +129,34 @@ pub fn write_marker_exclusive(root: &SafeDir, marker: &LocalStoreMarker) -> Resu
     let _ = root.write_and_publish_no_replace_0600(&tmp_name, LOCAL_STORE_MARKER_FILE, &payload)?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    use myctx_test_basics::TestTempDir;
+
+    use super::*;
+
+    #[test]
+    fn the_marker_file_keeps_its_bytes() -> Result<()> {
+        let dir = TestTempDir::new("marker")?;
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700))?;
+        let root = SafeDir::open_root(dir.path(), true)?;
+        let marker = LocalStoreMarker {
+            marker_version: LOCAL_MARKER_VERSION,
+            format: LOCAL_MARKER_FORMAT.to_owned(),
+            store_id: StoreId::parse("01950a1b-0000-7000-8000-000000000001")?,
+            initial_store_name: StoreName::try_new("photos")?,
+            created_at: "2026-12-10T09:00:00.123456789Z".parse()?,
+        };
+        write_marker_exclusive(&root, &marker)?;
+        assert_eq!(
+            fs::read_to_string(dir.join(".myctx-store"))?,
+            include_str!("../../tests/stores/saved/marker.json")
+        );
+        assert_eq!(read_marker_from_dir(&root)?, Some(marker));
+        Ok(())
+    }
+}
